@@ -1118,6 +1118,8 @@ export interface ComponentSlots {
       | 'terminal_monologue'
     chatcn_tool_variant?:
       | 'inline'
+      | 'inline_aui_merged'
+      | 'beui_aui_merged'
       | 'card'
       | 'aui_tool_call'
       | 'aui_tool_timeline'
@@ -1133,6 +1135,8 @@ export interface ComponentSlots {
       | 'shadcn_trace'
     chatcn_thinking_variant?:
       | 'label'
+      | 'rareui_icon_shimmer'
+      | 'icon_only_phase'
       | 'timer'
       | 'motif'
       | 'aicss_thinking_reasoning'
@@ -1157,6 +1161,12 @@ export interface ComponentSlots {
       | 'gradient_accent'
     chatcn_run_status_variant?:
       | 'transitions_states'
+      | 'transitions_slide_swap'
+      | 'transitions_fade_scale'
+      | 'word_flip'
+      | 'beui_reasoning_cascade'
+      | 'beui_reasoning_swap'
+      | 'beui_reasoning_scramble'
       | 'phase_stepper'
       | 'terminal_status'
       | 'floating_ribbon'
@@ -1219,7 +1229,9 @@ export interface ComponentSlots {
     chatcn_trace_grouping?: boolean
     chatcn_trace_variant?:
       | 'chatcn'
+      | 'chatcn_trace_group'
       | 'beui_agent_activity'
+      | 'kokonut_tool_calls'
       | 'aui_tool_timeline'
       | 'aui_run_activity'
       | 'shadcn_trace'
@@ -1254,7 +1266,14 @@ export interface ComponentSlots {
     chatcn_file_card_variant?: 'default' | 'compact' | 'uistacks_attachment' | 'beui_file_tree'
     chatcn_agent_card_variant?: 'card' | 'row' | 'ai_elements_agent'
     chatcn_rate_limit_variant?: 'inline' | 'docked' | 'beui_alert'
-    agent_tree_rail_style?: 'curved' | 'hierarchy_line' | 'straight' | 'dotted' | 'step_nodes' | 'minimal'
+    agent_tree_rail_style?:
+      | 'curved'
+      | 'hierarchy_line'
+      | 'ai_elements_cot'
+      | 'straight'
+      | 'dotted'
+      | 'step_nodes'
+      | 'minimal'
     agent_tree_show_icons?: boolean
     agent_tree_show_durations?: boolean
     agent_tree_density?: 'compact' | 'balanced' | 'spacious'
@@ -1264,6 +1283,10 @@ export interface ComponentSlots {
       | 'card'
       | 'beui_ran_tools'
       | 'kokonut_used_tools'
+      | 'chatcn_trace_group'
+      | 'shadcn_trace'
+      | 'aui_tool_timeline'
+      | 'aui_run_activity'
       | 'minimal'
       | 'pill'
       | 'accent_rail'
@@ -1279,6 +1302,8 @@ export interface ComponentSlots {
       | 'matrix_twinkle'
       | 'matrix_orbit'
       | 'matrix_pulse'
+      | 'rareui_animated_icon'
+      | 'phase_icon_pulse'
       | 'aicss_orb'
       | 'libraries_thinking_orb'
       | 'halaska_orb'
@@ -1589,6 +1614,14 @@ export interface ComponentSlots {
       | 'composer_deck_recorder'
       | 'assistant_ui_composer_voice'
       | 'tweenly_ai_recorder'
+    agent_phase_vocabulary?:
+      | 'zenko_default'
+      | 'atelier_craft'
+      | 'systems_ops'
+      | 'zen_minimal'
+      | 'spark_playful'
+      | 'custom'
+    agent_phase_custom_words?: Record<string, string>
   }
   dashboard?: {
     layout: 'bento_grid' | 'editorial_stack' | 'compact_ops'

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { AnimatePresence, motion } from 'motion/react'
 import {
   BookOpen,
   Bookmark,
@@ -591,73 +592,14 @@ export function SidebarChatExplorer({
             )}
           </div>
 
-          {creatingProject && !inlinePreview && (
-            <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)]/85 p-2">
-              <input
-                autoFocus
-                value={draftProjectName}
-                onChange={(e) => setDraftProjectName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void submitCreateProject()
-                  if (e.key === 'Escape') {
-                    setCreatingProject(false)
-                    setCreatingForChatId(null)
-                  }
-                }}
-                placeholder="Project name..."
-                aria-label="Project name"
-                className="w-full rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-[12px] text-[var(--fg)] placeholder:text-[var(--muted)] outline-none focus:border-[var(--accent)]"
-              />
-              <div className="mt-1.5 grid grid-cols-6 gap-1">
-                {iconOptions.map((opt) => {
-                  const selected = draftProjectIcon === opt.value
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      title={opt.label}
-                      aria-label={`Project icon ${opt.label}`}
-                      onClick={() => setDraftProjectIcon(opt.value)}
-                      className={cn(
-                        'flex h-6 w-full cursor-pointer items-center justify-center rounded border transition-colors',
-                        selected
-                          ? 'border-[var(--accent)]/60 bg-[color-mix(in_srgb,var(--accent)_14%,var(--card))] text-[var(--accent)]'
-                          : 'border-transparent bg-[var(--card)]/50 text-[var(--muted)] hover:text-[var(--fg)]',
-                      )}
-                    >
-                      <ProjectIconGlyph icon={opt.value} size={12} />
-                    </button>
-                  )
-                })}
-              </div>
-              <div className="mt-2 flex items-center justify-end gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCreatingProject(false)
-                    setCreatingForChatId(null)
-                  }}
-                  className="cursor-pointer rounded px-2 py-0.5 text-[11px] text-[var(--muted)] hover:text-[var(--fg)]"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={!draftProjectName.trim()}
-                  onClick={() => void submitCreateProject()}
-                  className="cursor-pointer rounded bg-[var(--accent)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--primary-fg)] disabled:opacity-45"
-                >
-                  Create
-                </button>
-              </div>
-            </div>
-          )}
-
-          {projects.length === 0 && !creatingProject ? (
+          {projects.length === 0 ? (
             !inlinePreview && (
               <button
                 type="button"
-                onClick={() => setCreatingProject(true)}
+                onClick={() => {
+                  setCreatingForChatId(null)
+                  setCreatingProject(true)
+                }}
                 className="flex cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[12px] text-[var(--muted)]/80 transition-colors hover:bg-[var(--card)]/55 hover:text-[var(--fg)]"
               >
                 <FolderPlus size={13} />
@@ -669,7 +611,6 @@ export function SidebarChatExplorer({
               {projects.map((proj) => {
                 const items = byProject.get(proj.id) || []
                 const isExpanded = Boolean(trimmedQuery ? items.length > 0 : expandedProjects[proj.id])
-                const isEditing = editingProjectId === proj.id
 
                 if (trimmedQuery && items.length === 0 && !fuzzyMatch(trimmedQuery, proj.name)) {
                   return null
@@ -677,82 +618,34 @@ export function SidebarChatExplorer({
 
                 return (
                   <div key={proj.id} data-project-folder={proj.id} className="flex flex-col">
-                    {isEditing ? (
-                      <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)]/85 p-2">
-                        <input
-                          autoFocus
-                          value={editProjectName}
-                          onChange={(e) => setEditProjectName(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') submitEditProject(proj.id)
-                            if (e.key === 'Escape') setEditingProjectId(null)
-                          }}
-                          className="w-full rounded border border-[var(--accent)]/60 bg-[var(--surface)] px-2 py-1 text-[12px] text-[var(--fg)] outline-none"
-                        />
-                        <div className="mt-1.5 grid grid-cols-6 gap-1">
-                          {iconOptions.map((opt) => (
-                            <button
-                              key={opt.value}
-                              type="button"
-                              title={opt.label}
-                              onClick={() => setEditProjectIcon(opt.value)}
-                              className={cn(
-                                'flex h-6 w-full cursor-pointer items-center justify-center rounded border transition-colors',
-                                editProjectIcon === opt.value
-                                  ? 'border-[var(--accent)]/60 bg-[color-mix(in_srgb,var(--accent)_14%,var(--card))] text-[var(--accent)]'
-                                  : 'border-transparent bg-[var(--card)]/50 text-[var(--muted)] hover:text-[var(--fg)]',
-                              )}
-                            >
-                              <ProjectIconGlyph icon={opt.value} size={12} />
-                            </button>
-                          ))}
-                        </div>
-                        <div className="mt-1.5 flex justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setEditingProjectId(null)}
-                            className="cursor-pointer px-2 py-0.5 text-[11px] text-[var(--muted)]"
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => submitEditProject(proj.id)}
-                            className="cursor-pointer rounded bg-[var(--accent)] px-2 py-0.5 text-[11px] font-medium text-[var(--primary-fg)]"
-                          >
-                            Save
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div
-                        role="button"
-                        tabIndex={0}
-                        onClick={() =>
-                          setExpandedProjects((prev) => ({ ...prev, [proj.id]: !isExpanded }))
-                        }
-                        onKeyDown={(e) =>
-                          e.key === 'Enter' &&
-                          setExpandedProjects((prev) => ({ ...prev, [proj.id]: !isExpanded }))
-                        }
-                        className="group flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-2 py-1.5 text-[13px] text-[var(--fg)]/88 transition-colors hover:bg-[var(--card)]/55"
-                      >
-                        <ChevronRight
-                          size={12}
-                          className={cn(
-                            'shrink-0 text-[var(--muted)] transition-transform duration-150',
-                            isExpanded && 'rotate-90',
-                          )}
-                        />
-                        <ProjectIconGlyph
-                          icon={proj.icon}
-                          open={isExpanded}
-                          size={13.5}
-                          className="shrink-0 text-[var(--muted)] group-hover:text-[var(--accent)]"
-                        />
-                        <span className="min-w-0 flex-1 truncate font-medium">{proj.name}</span>
-                        {items.length > 0 && (
-                          <span className="shrink-0 font-mono text-[10px] text-[var(--muted)] group-hover:hidden">
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() =>
+                        setExpandedProjects((prev) => ({ ...prev, [proj.id]: !isExpanded }))
+                      }
+                      onKeyDown={(e) =>
+                        e.key === 'Enter' &&
+                        setExpandedProjects((prev) => ({ ...prev, [proj.id]: !isExpanded }))
+                      }
+                      className="group flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-2 py-1.5 text-[13px] text-[var(--fg)]/88 transition-colors hover:bg-[var(--card)]/55"
+                    >
+                      <ChevronRight
+                        size={12}
+                        className={cn(
+                          'shrink-0 text-[var(--muted)] transition-transform duration-150',
+                          isExpanded && 'rotate-90',
+                        )}
+                      />
+                      <ProjectIconGlyph
+                        icon={proj.icon}
+                        open={isExpanded}
+                        size={13.5}
+                        className="shrink-0 text-[var(--muted)] group-hover:text-[var(--accent)]"
+                      />
+                      <span className="min-w-0 flex-1 truncate font-medium">{proj.name}</span>
+                      {items.length > 0 && (
+                        <span className="shrink-0 font-mono text-[10px] text-[var(--muted)] group-hover:hidden">
                             {items.length}
                           </span>
                         )}
@@ -782,9 +675,8 @@ export function SidebarChatExplorer({
                           </div>
                         )}
                       </div>
-                    )}
 
-                    {isExpanded && !isEditing && (
+                    {isExpanded && (
                       <div className="ml-3.5 mt-0.5 flex flex-col gap-0.5 border-l border-[var(--border)]/75 pl-2">
                         {items.length === 0 ? (
                           <span className="px-2 py-1 font-mono text-[10.5px] text-[var(--muted)]/75">
@@ -1020,6 +912,176 @@ export function SidebarChatExplorer({
               <span>Delete project</span>
             </button>
           </div>,
+          document.body,
+        )}
+
+      {/* Portaled Floating Create / Edit Project Dialog with Blurred Backdrop */}
+      {!inlinePreview &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <AnimatePresence>
+            {(creatingProject || editingProjectId !== null) && (() => {
+              const isEdit = editingProjectId !== null
+              const activeName = isEdit ? editProjectName : draftProjectName
+              const activeIcon = isEdit ? editProjectIcon : draftProjectIcon
+              const closeDialog = () => {
+                if (isEdit) {
+                  setEditingProjectId(null)
+                } else {
+                  setCreatingProject(false)
+                  setCreatingForChatId(null)
+                }
+              }
+              const handleSubmit = () => {
+                if (!activeName.trim()) return
+                if (isEdit && editingProjectId) {
+                  submitEditProject(editingProjectId)
+                } else {
+                  void submitCreateProject()
+                }
+              }
+              return (
+                <motion.div
+                  key="project-modal-backdrop"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label={isEdit ? 'Edit project' : 'Create new project'}
+                  data-slot="project-floating-dialog"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.16, ease: 'easeOut' }}
+                  onClick={closeDialog}
+                  className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-md"
+                >
+                  <motion.div
+                    initial={{ opacity: 0, scale: 0.95, y: 8 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.96, y: 6 }}
+                    transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                    onClick={(e) => e.stopPropagation()}
+                    className="w-full max-w-[420px] overflow-hidden rounded-[16px] border border-[var(--border)] bg-[var(--card)] shadow-[0_24px_64px_rgba(0,0,0,0.58)]"
+                  >
+                    {/* Header */}
+                    <div className="flex items-center justify-between gap-3 border-b border-[var(--border)]/75 px-5 py-4">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span className="flex size-8 shrink-0 items-center justify-center rounded-[10px] border border-[color-mix(in_srgb,var(--accent)_35%,var(--border))] bg-[color-mix(in_srgb,var(--accent)_12%,var(--surface))] text-[var(--accent)]">
+                          <ProjectIconGlyph icon={activeIcon} size={15} />
+                        </span>
+                        <div className="min-w-0">
+                          <h3 className="truncate text-[14px] font-semibold text-[var(--fg)]">
+                            {isEdit ? 'Edit Project' : 'New Project'}
+                          </h3>
+                          <p className="truncate text-[11.5px] text-[var(--muted)]">
+                            {isEdit
+                              ? 'Update folder name and workspace icon'
+                              : 'Group related sessions under a dedicated folder'}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label="Close dialog"
+                        onClick={closeDialog}
+                        className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--fg)]"
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+
+                    {/* Body */}
+                    <div className="flex flex-col gap-4 px-5 py-4">
+                      <div className="flex flex-col gap-1.5">
+                        <label
+                          htmlFor="zenko-project-name-input"
+                          className="font-mono text-[10.5px] font-medium uppercase tracking-wider text-[var(--muted)]"
+                        >
+                          Project Name
+                        </label>
+                        <input
+                          id="zenko-project-name-input"
+                          autoFocus
+                          value={activeName}
+                          onChange={(e) =>
+                            isEdit
+                              ? setEditProjectName(e.target.value)
+                              : setDraftProjectName(e.target.value)
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleSubmit()
+                            if (e.key === 'Escape') closeDialog()
+                          }}
+                          placeholder="e.g. Core Engine, Research, Design System…"
+                          aria-label="Project name"
+                          className="w-full rounded-[10px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[13px] text-[var(--fg)] placeholder:text-[var(--muted)]/65 outline-none transition-colors focus:border-[var(--accent)]"
+                        />
+                      </div>
+
+                      <div className="flex flex-col gap-2">
+                        <span className="font-mono text-[10.5px] font-medium uppercase tracking-wider text-[var(--muted)]">
+                          Folder Icon
+                        </span>
+                        <div className="grid grid-cols-4 gap-1.5">
+                          {iconOptions.map((opt) => {
+                            const selected = activeIcon === opt.value
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                title={opt.label}
+                                aria-label={`Project icon ${opt.label}`}
+                                onClick={() =>
+                                  isEdit
+                                    ? setEditProjectIcon(opt.value)
+                                    : setDraftProjectIcon(opt.value)
+                                }
+                                className={cn(
+                                  'flex cursor-pointer items-center gap-2 rounded-[9px] border px-2.5 py-2 text-[11.5px] transition-all',
+                                  selected
+                                    ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_13%,var(--surface))] font-medium text-[var(--accent)]'
+                                    : 'border-[var(--border)]/65 bg-[var(--surface)]/70 text-[var(--muted)] hover:border-[var(--border-strong)] hover:text-[var(--fg)]',
+                                )}
+                              >
+                                <ProjectIconGlyph icon={opt.value} size={13.5} className="shrink-0" />
+                                <span className="truncate">{opt.label}</span>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Footer */}
+                    <div className="flex items-center justify-between gap-3 border-t border-[var(--border)]/75 bg-[var(--surface)]/55 px-5 py-3">
+                      <span className="inline-flex min-w-0 items-center gap-1.5 text-[11.5px] text-[var(--muted)]">
+                        <ProjectIconGlyph icon={activeIcon} size={12.5} className="shrink-0 text-[var(--accent)]" />
+                        <span className="truncate font-mono text-[11px] text-[var(--fg)]/80">
+                          {activeName.trim() || 'Untitled project'}
+                        </span>
+                      </span>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={closeDialog}
+                          className="cursor-pointer rounded-[8px] border border-[var(--border)] bg-transparent px-3 py-1.5 text-[12px] text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!activeName.trim()}
+                          onClick={handleSubmit}
+                          className="cursor-pointer rounded-[8px] bg-[var(--accent)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--primary-fg)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          {isEdit ? 'Save Changes' : 'Create Project'}
+                        </button>
+                      </div>
+                    </div>
+                  </motion.div>
+                </motion.div>
+              )
+            })()}
+          </AnimatePresence>,
           document.body,
         )}
     </div>

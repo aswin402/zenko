@@ -190,7 +190,7 @@ export function ComposerRimLoader({
           bloom={useGlow ? 14 : 0}
           bloomStrength={useGlow ? 0.3 : 0}
           glow={useGlow}
-          surface={true}
+          surface={active}
           radius={radius}
         >
           {children}
@@ -232,7 +232,7 @@ export function ComposerRimLoader({
         data-rim-tone={chatSlot?.composer_loader_color_tone || 'theme_accent'}
         data-rim-gradient={useGradient ? 'on' : 'off'}
         data-rim-glow={useGlow ? 'on' : 'off'}
-        className={cn('relative p-[1.5px]', rimChrome, className)}
+        className={cn('relative', active && 'p-[1.5px]', rimChrome, className)}
         style={{ borderRadius: `${radius}px` }}
       >
         <span
@@ -257,7 +257,7 @@ export function ComposerRimLoader({
           />
         </span>
         <div
-          className="relative z-10 bg-[var(--bg)]"
+          className={cn('relative z-10', active ? 'bg-[var(--bg)]' : 'bg-transparent')}
           style={{ borderRadius: `${Math.max(2, radius - 2)}px` }}
         >
           {children}

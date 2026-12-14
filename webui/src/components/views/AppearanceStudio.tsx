@@ -54,6 +54,11 @@ import type {
   ZModeDescriptor,
 } from '@/lib/types'
 import { cn } from '@/lib/utils'
+import {
+  AGENT_PHASE_VOCABULARY_PACKS,
+  EDITABLE_AGENT_PHASES,
+  resolvePhaseWord,
+} from '@/components/chat/ThinkingActivityKit'
 import { CUSTOMIZABLE_ICON_OPTIONS, ZenkoIcon } from '@/components/beui/ZenkoIcon'
 import { BouncyAccordion } from '@/components/motion/bouncy-accordion'
 import { SmoothCaretInput } from '@/components/skiperui/smooth-caret'
@@ -1059,6 +1064,115 @@ export function AppearanceStudio({
             })
           }
         />
+      )
+    }
+
+    if (ctrl.kind === 'cards' && ctrl.path === 'components.chat_page.agent_phase_vocabulary') {
+      const options = filterControlOptionsForUi(ctrl, ui)
+      const chatSlot = ui.components.chat_page
+      const vocabKey = String(currentVal || 'zenko_default')
+      const customWords = chatSlot.agent_phase_custom_words || {}
+      return (
+        <div
+          key={ctrl.path}
+          data-studio-control={ctrl.path}
+          className={cn(
+            'flex flex-col gap-3 px-4 py-3.5 transition-colors',
+            isHighlighted && 'bg-[color-mix(in_srgb,var(--accent)_7%,transparent)]',
+          )}
+        >
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+            <div className="min-w-0 sm:max-w-[46%]">
+              <div className="text-[13px] font-medium text-[var(--fg)]">{ctrl.label}</div>
+              <p className="mt-0.5 text-[11.5px] leading-snug text-[var(--muted)]">
+                {ctrl.description}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1 sm:justify-end">
+              {options.map((opt) => {
+                const active = vocabKey === opt.value
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    title={opt.hint}
+                    onClick={() => applyCardOption(ctrl.path, opt.value)}
+                    className={cn(
+                      'cursor-pointer rounded-full border px-2.5 py-1 text-[11.5px] transition-colors duration-150',
+                      active
+                        ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_13%,var(--bg))] font-medium text-[var(--fg)]'
+                        : 'border-transparent bg-transparent text-[var(--muted)] hover:border-[var(--border)] hover:bg-[var(--bg)]/80 hover:text-[var(--fg)]',
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          {/* Active vocabulary word chips */}
+          <div className="flex flex-wrap items-center gap-1.5 rounded-[10px] border border-[var(--border)]/65 bg-[var(--bg)]/55 px-3 py-2">
+            {EDITABLE_AGENT_PHASES.map((ph) => (
+              <span
+                key={ph.key}
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--border)]/75 bg-[var(--surface)]/80 px-2 py-0.5 font-mono text-[10.5px] text-[var(--fg)]/88"
+              >
+                <span className="text-[var(--muted)]">{ph.title}:</span>
+                <span style={{ color: 'var(--accent)' }}>{resolvePhaseWord(ph.key, chatSlot)}…</span>
+              </span>
+            ))}
+          </div>
+
+          {/* Custom word editor when Custom Words pack is selected */}
+          {vocabKey === 'custom' ? (
+            <div className="flex flex-col gap-2.5 rounded-[10px] border border-[var(--border)] bg-[var(--surface)]/55 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[10.5px] uppercase tracking-wider text-[var(--muted)]">
+                  Custom Live Phase Verbs
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onPatchUi((draft) => {
+                      draft.components.chat_page.agent_phase_custom_words = {}
+                    })
+                  }
+                  className="inline-flex cursor-pointer items-center gap-1 rounded px-2 py-0.5 font-mono text-[10.5px] text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
+                >
+                  <RotateCcw className="size-3" />
+                  Reset words
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {EDITABLE_AGENT_PHASES.map((ph) => (
+                  <label key={ph.key} className="flex flex-col gap-1">
+                    <span className="font-mono text-[10px] text-[var(--muted)]">{ph.title}</span>
+                    <input
+                      type="text"
+                      value={customWords[ph.key] ?? ''}
+                      placeholder={AGENT_PHASE_VOCABULARY_PACKS.zenko_default[ph.key]}
+                      onChange={(e) => {
+                        const val = e.target.value
+                        onPatchUi((draft) => {
+                          if (!draft.components.chat_page.agent_phase_custom_words) {
+                            draft.components.chat_page.agent_phase_custom_words = {}
+                          }
+                          if (val.trim()) {
+                            draft.components.chat_page.agent_phase_custom_words[ph.key] = val
+                          } else {
+                            delete draft.components.chat_page.agent_phase_custom_words[ph.key]
+                          }
+                        })
+                      }}
+                      className="w-full rounded-[7px] border border-[var(--border)] bg-[var(--bg)] px-2 py-1 font-mono text-[11.5px] text-[var(--fg)] placeholder:text-[var(--muted)]/55 outline-none focus:border-[var(--accent)]"
+                    />
+                  </label>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </div>
       )
     }
 

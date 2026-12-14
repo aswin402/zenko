@@ -1,7 +1,17 @@
 'use client'
 
 import { memo, type CSSProperties, type ReactNode } from 'react'
-import { Pencil, Search, Sparkles, Wrench } from 'lucide-react'
+import {
+  Compass,
+  Cpu,
+  FolderSearch,
+  Pencil,
+  PencilLine,
+  Search,
+  Sparkles,
+  Terminal,
+  Wrench,
+} from 'lucide-react'
 import type { ComponentSlots } from '@/lib/types'
 import { resolveComponentChrome } from '@/lib/chrome'
 import { cn } from '@/lib/utils'
@@ -9,6 +19,7 @@ import {
   TransitionsMatrixLoader,
   TransitionsThinkingStates,
   type MatrixVariant,
+  type ThinkingSwapStyle,
 } from '@/components/transitions/TransitionsPack'
 import {
   ThinkingIndicator,
@@ -18,6 +29,7 @@ import { RunStatus } from '@/components/ui/chatcn/run-status'
 import { ShimmerText } from '@/components/ui/chatcn/shimmer-text'
 import { formatChatcnDuration, useChatcnElapsed } from '@/hooks/use-chatcn-elapsed'
 import { ThinkingShimmer as BeuiThinkingShimmer } from '@/components/beui-kit/components/agents/loading-states/thinking-shimmer'
+import { ReasoningText as BeuiReasoningText } from '@/components/beui-kit/components/agents/loading-states/reasoning-text'
 import { AgentProgress as BeuiAgentProgress } from '@/components/beui-kit/components/agents/loading-states/agent-progress'
 import {
   Loader as BeuiLoader,
@@ -30,7 +42,11 @@ import {
   LibrariesThinkingOrb,
   type ThinkingOrbState,
 } from '@/components/libraries/LibrariesDevKit'
-import { AiStatus as RareUiAiStatus } from '@/components/rareui/ai-status'
+import {
+  AiStatus as RareUiAiStatus,
+  AiStatusIcon as RareUiAiStatusIcon,
+  type AiStatusState as RareUiStatusState,
+} from '@/components/rareui/ai-status'
 import { AiCssOrb } from '@/components/aicss/AiCssKit'
 import { PixelLoader as EaseUiPixelLoader } from '@/components/easeui/pixel-loader'
 import { ThinkingIndicator as AuiThinkingIndicator } from '@/components/assistant-ui/elements/thinking-indicator'
@@ -117,41 +133,179 @@ export function resolveThinkingLoaderColors(chatSlot?: ComponentSlots['chat_page
   }
 }
 
+export type AgentLivePhase =
+  | 'thinking'
+  | 'planning'
+  | 'searching'
+  | 'reading'
+  | 'editing'
+  | 'running'
+  | 'analyzing'
+  | 'working'
+  | 'writing'
+
+export const EDITABLE_AGENT_PHASES: readonly { key: AgentLivePhase; title: string }[] = [
+  { key: 'thinking', title: 'Thinking' },
+  { key: 'planning', title: 'Planning' },
+  { key: 'searching', title: 'Searching' },
+  { key: 'reading', title: 'Reading' },
+  { key: 'editing', title: 'Editing' },
+  { key: 'running', title: 'Running' },
+  { key: 'analyzing', title: 'Analyzing' },
+  { key: 'writing', title: 'Writing' },
+]
+
+export const AGENT_PHASE_VOCABULARY_PACKS: Readonly<
+  Record<string, Readonly<Record<AgentLivePhase, string>>>
+> = {
+  zenko_default: {
+    thinking: 'Thinking',
+    planning: 'Planning',
+    searching: 'Searching',
+    reading: 'Reading',
+    editing: 'Editing',
+    running: 'Running',
+    analyzing: 'Analyzing',
+    working: 'Working',
+    writing: 'Writing',
+  },
+  atelier_craft: {
+    thinking: 'Pondering',
+    planning: 'Sketching',
+    searching: 'Scouting',
+    reading: 'Perusing',
+    editing: 'Sculpting',
+    running: 'Forging',
+    analyzing: 'Distilling',
+    working: 'Crafting',
+    writing: 'Composing',
+  },
+  systems_ops: {
+    thinking: 'Reasoning',
+    planning: 'Architecting',
+    searching: 'Indexing',
+    reading: 'Inspecting',
+    editing: 'Patching',
+    running: 'Executing',
+    analyzing: 'Profiling',
+    working: 'Processing',
+    writing: 'Streaming',
+  },
+  zen_minimal: {
+    thinking: 'Focusing',
+    planning: 'Mapping',
+    searching: 'Seeking',
+    reading: 'Reviewing',
+    editing: 'Refining',
+    running: 'Verifying',
+    analyzing: 'Weighing',
+    working: 'Working',
+    writing: 'Drafting',
+  },
+  spark_playful: {
+    thinking: 'Noodling',
+    planning: 'Plotting',
+    searching: 'Spelunking',
+    reading: 'Skimming',
+    editing: 'Tinkering',
+    running: 'Crunching',
+    analyzing: 'Decoding',
+    working: 'Brewing',
+    writing: 'Storytelling',
+  },
+}
+
+export function resolvePhaseWord(
+  phase: AgentLivePhase,
+  chatSlot?: ComponentSlots['chat_page'],
+): string {
+  const vocabKey = chatSlot?.agent_phase_vocabulary || 'zenko_default'
+  if (vocabKey === 'custom') {
+    const custom = chatSlot?.agent_phase_custom_words?.[phase]?.trim()
+    if (custom) return custom
+  }
+  const pack =
+    AGENT_PHASE_VOCABULARY_PACKS[vocabKey] || AGENT_PHASE_VOCABULARY_PACKS.zenko_default
+  return pack[phase] || AGENT_PHASE_VOCABULARY_PACKS.zenko_default[phase]
+}
+
+export function resolveAgentCycleWords(
+  chatSlot?: ComponentSlots['chat_page'],
+  phases: readonly AgentLivePhase[] = [
+    'thinking',
+    'planning',
+    'searching',
+    'reading',
+    'editing',
+    'running',
+    'writing',
+  ],
+): string[] {
+  return phases.map((p) => `${resolvePhaseWord(p, chatSlot)}…`)
+}
+
 export const DEFAULT_THINKING_CYCLE_STATES: readonly string[] = [
   'Thinking…',
-  'Analyzing context…',
-  'Evaluating next step…',
+  'Planning…',
+  'Analyzing…',
 ]
 
 export const DEFAULT_AGENT_STATE_CYCLE: readonly string[] = [
-  'Thinking',
-  'Searching workspace',
-  'Working on changes',
-  'Writing response',
+  'Thinking…',
+  'Planning…',
+  'Searching…',
+  'Reading…',
+  'Editing…',
+  'Running…',
+  'Writing…',
 ]
 
-export type AgentLivePhase = 'thinking' | 'searching' | 'working' | 'writing'
-
-export const AGENT_PHASE_META: Readonly<Record<AgentLivePhase, { label: string; icon: typeof Pencil }>> = {
+export const AGENT_PHASE_META: Readonly<
+  Record<AgentLivePhase, { label: string; icon: typeof Pencil }>
+> = {
   thinking: { label: 'Thinking', icon: Sparkles },
+  planning: { label: 'Planning', icon: Compass },
   searching: { label: 'Searching', icon: Search },
+  reading: { label: 'Reading', icon: FolderSearch },
+  editing: { label: 'Editing', icon: Pencil },
+  running: { label: 'Running', icon: Terminal },
+  analyzing: { label: 'Analyzing', icon: Cpu },
   working: { label: 'Working', icon: Wrench },
-  writing: { label: 'Writing', icon: Pencil },
+  writing: { label: 'Writing', icon: PencilLine },
 }
 
 const PHASE_TO_ORB_STATE: Readonly<Record<AgentLivePhase, ThinkingOrbState>> = {
   thinking: 'breathing',
+  planning: 'solving',
   searching: 'searching',
+  reading: 'listening',
+  editing: 'shaping',
+  running: 'working',
+  analyzing: 'weaving',
   working: 'working',
   writing: 'composing',
 }
 
+export const PHASE_TO_RAREUI_STATE: Readonly<Record<AgentLivePhase, RareUiStatusState>> = {
+  thinking: 'thinking',
+  planning: 'thinking',
+  searching: 'researching',
+  reading: 'researching',
+  editing: 'writing',
+  running: 'analyzing',
+  analyzing: 'analyzing',
+  working: 'analyzing',
+  writing: 'writing',
+}
+
 export const ThinkingLoaderGlyph = memo(function ThinkingLoaderGlyph({
   chatSlot,
+  phase = 'thinking',
   forceShow = false,
   className,
 }: {
   chatSlot: ComponentSlots['chat_page']
+  phase?: AgentLivePhase
   forceShow?: boolean
   className?: string
 }) {
@@ -434,6 +588,40 @@ export const ThinkingLoaderGlyph = memo(function ThinkingLoaderGlyph({
     )
   }
 
+  if (style === 'rareui_animated_icon') {
+    const rareState = PHASE_TO_RAREUI_STATE[phase] || 'thinking'
+    return (
+      <span
+        data-slot="thinking-loader"
+        data-loader-style="rareui_animated_icon"
+        data-phase={phase}
+        className={cn('inline-flex size-4.5 shrink-0 items-center justify-center', loaderChrome, className)}
+        style={{ color: dotColors.active }}
+      >
+        <RareUiAiStatusIcon state={rareState} />
+      </span>
+    )
+  }
+
+  if (style === 'phase_icon_pulse') {
+    const PhaseIcon = (AGENT_PHASE_META[phase] || AGENT_PHASE_META.thinking).icon
+    return (
+      <span
+        data-slot="thinking-loader"
+        data-loader-style="phase_icon_pulse"
+        data-phase={phase}
+        aria-hidden="true"
+        className={cn('inline-flex size-4 shrink-0 items-center justify-center', loaderChrome, className)}
+        style={{ color: dotColors.active }}
+      >
+        <PhaseIcon
+          className="size-3.5 animate-pulse"
+          style={{ animationDuration: `${cycleMs}ms` }}
+        />
+      </span>
+    )
+  }
+
   const beuiVar = BEUI_LOADER_STYLE_MAP[style]
   if (beuiVar) {
     return (
@@ -452,28 +640,67 @@ export const ThinkingLoaderGlyph = memo(function ThinkingLoaderGlyph({
 })
 
 export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
-  label = 'Thinking',
+  label,
+  phase = 'thinking',
   states,
   startedAt,
   chatSlot,
   className,
 }: {
   label?: string
+  phase?: AgentLivePhase
   states?: readonly string[]
   startedAt?: number
   chatSlot: ComponentSlots['chat_page']
   className?: string
 }) {
+  const resolvedLabel = label ?? resolvePhaseWord(phase, chatSlot)
   const rawVariant = chatSlot.chatcn_thinking_variant || 'label'
   const thinkingChrome = resolveComponentChrome(chatSlot, 'thinking_indicator', {
     padIfStyled: 'px-2.5 py-1',
   })
   const showLoader = chatSlot.chatcn_thinking_show_loader !== false
-  const loaderNode = showLoader ? <ThinkingLoaderGlyph chatSlot={chatSlot} /> : null
+  const loaderNode = showLoader ? <ThinkingLoaderGlyph chatSlot={chatSlot} phase={phase} /> : null
+  const rareState = PHASE_TO_RAREUI_STATE[phase] || 'thinking'
+  const dotColors = resolveThinkingLoaderColors(chatSlot)
 
   const RENDERERS: Record<string, () => ReactNode> = {
+    rareui_icon_shimmer: () => (
+      <div
+        data-slot="thinking-indicator"
+        data-variant="rareui_icon_shimmer"
+        data-phase={phase}
+        className={cn('inline-flex items-center gap-2 text-[13.5px]', thinkingChrome, className)}
+      >
+        <span
+          aria-hidden="true"
+          className="inline-flex size-5 shrink-0 items-center justify-center"
+          style={{ color: dotColors.active }}
+        >
+          <RareUiAiStatusIcon state={rareState} />
+        </span>
+        <ShimmerText active={true}>{resolvedLabel}</ShimmerText>
+      </div>
+    ),
+    icon_only_phase: () => (
+      <div
+        role="status"
+        aria-label={resolvedLabel}
+        title={resolvedLabel}
+        data-slot="thinking-indicator"
+        data-variant="icon_only_phase"
+        data-phase={phase}
+        className={cn(
+          'inline-flex size-6 items-center justify-center rounded-full',
+          thinkingChrome,
+          className,
+        )}
+        style={{ color: dotColors.active }}
+      >
+        <RareUiAiStatusIcon state={rareState} />
+      </div>
+    ),
     aicss_thinking_reasoning: () => {
-      const dotColors = resolveThinkingLoaderColors(chatSlot)
       return (
         <div
           data-slot="thinking-indicator"
@@ -485,18 +712,17 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
           )}
         >
           <AiCssOrb size={15} color={dotColors.active} />
-          <span className="aicss-shimmer-label font-medium">{label}…</span>
+          <span className="aicss-shimmer-label font-medium">{resolvedLabel}…</span>
         </div>
       )
     },
     aicss_orb: () => {
-      const dotColors = resolveThinkingLoaderColors(chatSlot)
       return (
         <AiCssOrb
           size={18}
           color={dotColors.active}
           pill
-          label={label}
+          label={resolvedLabel}
           className={cn(thinkingChrome, className)}
         />
       )
@@ -507,7 +733,7 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
         data-variant="aui_thinking_indicator"
         className={cn('inline-flex items-center gap-2', thinkingChrome, className)}
       >
-        <AuiThinkingIndicator label={label} />
+        <AuiThinkingIndicator label={resolvedLabel} />
       </div>
     ),
     easeui_pixel_loader: () => (
@@ -516,19 +742,19 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
         data-variant="easeui_pixel_loader"
         className={cn('inline-flex items-center gap-2', thinkingChrome, className)}
       >
-        <EaseUiPixelLoader label={label} showElapsed />
+        <EaseUiPixelLoader label={resolvedLabel} showElapsed />
       </div>
     ),
     beui_pro_thinking: () => (
       <BeuiProThinkingLoader
-        label={`${label}…`}
+        label={`${resolvedLabel}…`}
         active
         className={cn(thinkingChrome, className)}
       />
     ),
     kokonut_loading: () => (
       <KokonutAILoading
-        label={`${label}…`}
+        label={`${resolvedLabel}…`}
         active
         className={cn(thinkingChrome, className)}
       />
@@ -536,7 +762,7 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
     beautifului_thinking_state: () => (
       <BeautifulUiThinkingState
         mode="steps"
-        label={label}
+        label={resolvedLabel}
         streaming={true}
         defaultOpen={false}
         rows={[{ primary: 'Analyzing workspace context…', done: false }]}
@@ -551,8 +777,12 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
       >
         {loaderNode}
         <TransitionsThinkingStates
-          label={label}
-          states={states && states.length > 1 ? states : DEFAULT_THINKING_CYCLE_STATES}
+          label={resolvedLabel}
+          states={
+            states && states.length > 1
+              ? states
+              : resolveAgentCycleWords(chatSlot, ['thinking', 'planning', 'analyzing'])
+          }
           showBuiltInLoader={false}
         />
       </div>
@@ -564,17 +794,16 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
         className={cn('inline-flex items-center gap-2', thinkingChrome, className)}
       >
         {loaderNode}
-        <UiStacksThinkingState active={true} label={label} />
+        <UiStacksThinkingState active={true} label={resolvedLabel} />
       </div>
     ),
     halaska_orb: () => {
-      const dotColors = resolveThinkingLoaderColors(chatSlot)
       return (
         <HalaskaOrb
           size={18}
           variant="orbit"
           pill
-          label={label}
+          label={resolvedLabel}
           color={dotColors.active}
           baseColor={dotColors.base}
           className={cn(thinkingChrome, className)}
@@ -582,7 +811,6 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
       )
     },
     libraries_thinking_orb: () => {
-      const dotColors = resolveThinkingLoaderColors(chatSlot)
       const orbState = (chatSlot.thinking_orb_state || 'working') as ThinkingOrbState
       return (
         <div
@@ -596,7 +824,7 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
             color={dotColors.active}
             baseColor={dotColors.base}
           />
-          <ShimmerText active={true}>{label}</ShimmerText>
+          <ShimmerText active={true}>{resolvedLabel}</ShimmerText>
         </div>
       )
     },
@@ -606,7 +834,7 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
         data-variant="rareui_ai_status"
         className={cn('inline-flex items-center gap-2', thinkingChrome, className)}
       >
-        <RareUiAiStatus state="thinking" label={label} timer={true} shimmer={true} />
+        <RareUiAiStatus state={rareState} label={resolvedLabel} timer={true} shimmer={true} />
       </div>
     ),
     ai_elements_shimmer: () => (
@@ -616,7 +844,7 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
         className={cn('inline-flex items-center gap-2.5', thinkingChrome, className)}
       >
         {loaderNode}
-        <AiElementsShimmer>{label}</AiElementsShimmer>
+        <AiElementsShimmer>{resolvedLabel}</AiElementsShimmer>
       </div>
     ),
     beui_shimmer: () => (
@@ -626,11 +854,10 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
         className={cn('inline-flex items-center gap-2', thinkingChrome, className)}
       >
         {loaderNode}
-        <BeuiThinkingShimmer>{label}</BeuiThinkingShimmer>
+        <BeuiThinkingShimmer>{resolvedLabel}</BeuiThinkingShimmer>
       </div>
     ),
     beui_loader: () => {
-      const dotColors = resolveThinkingLoaderColors(chatSlot)
       return (
         <div
           data-slot="thinking-indicator"
@@ -638,7 +865,7 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
           className={cn('inline-flex items-center gap-2 text-xs text-[var(--muted)]', thinkingChrome, className)}
         >
           {loaderNode ?? <BeuiLoader variant="dot-matrix" size={15} color={dotColors.active} />}
-          <BeuiThinkingShimmer>{label}</BeuiThinkingShimmer>
+          <BeuiThinkingShimmer>{resolvedLabel}</BeuiThinkingShimmer>
         </div>
       )
     },
@@ -653,7 +880,7 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
         )}
       >
         {loaderNode}
-        <span>{label}…</span>
+        <span>{resolvedLabel}…</span>
       </div>
     ),
     typewriter_reveal: () => (
@@ -664,7 +891,7 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
       >
         {loaderNode}
         <span className="zenko-think-typewriter inline-flex items-center overflow-hidden whitespace-nowrap font-mono text-[13px]">
-          {label}…
+          {resolvedLabel}…
         </span>
       </div>
     ),
@@ -675,8 +902,8 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
         className={cn('inline-flex items-center gap-2 text-[13.5px] font-medium text-[var(--fg)]/90', thinkingChrome, className)}
       >
         {loaderNode}
-        <span className="inline-flex items-baseline" aria-label={`${label}…`}>
-          {`${label}…`.split('').map((ch, idx) => (
+        <span className="inline-flex items-baseline" aria-label={`${resolvedLabel}…`}>
+          {`${resolvedLabel}…`.split('').map((ch, idx) => (
             <span
               key={idx}
               aria-hidden="true"
@@ -696,7 +923,7 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
         className={cn('inline-flex items-center gap-2 text-[13.5px] font-medium text-[var(--fg)]', thinkingChrome, className)}
       >
         {loaderNode}
-        <span className="zenko-think-blur-focus">{label}…</span>
+        <span className="zenko-think-blur-focus">{resolvedLabel}…</span>
       </div>
     ),
     gradient_accent: () => (
@@ -706,7 +933,7 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
         className={cn('inline-flex items-center gap-2 text-[13.5px] font-semibold', thinkingChrome, className)}
       >
         {loaderNode}
-        <span className="zenko-think-gradient-flow">{label}…</span>
+        <span className="zenko-think-gradient-flow">{resolvedLabel}…</span>
       </div>
     ),
   }
@@ -727,13 +954,26 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
       <ThinkingIndicator
         active={true}
         variant={chatcnVariant}
-        label={label}
+        label={resolvedLabel}
         startedAt={startedAt}
         delay={0}
       />
     </div>
   )
 })
+
+const TRANSITIONS_SWAP_MAP: Readonly<Record<string, ThinkingSwapStyle>> = {
+  transitions_states: 'blur_vertical',
+  transitions_slide_swap: 'slide_horizontal',
+  transitions_fade_scale: 'focus_scale',
+  word_flip: 'word_flip',
+}
+
+const BEUI_REASONING_MODE_MAP: Readonly<Record<string, 'cascade' | 'swap' | 'scramble'>> = {
+  beui_reasoning_cascade: 'cascade',
+  beui_reasoning_swap: 'swap',
+  beui_reasoning_scramble: 'scramble',
+}
 
 export const LiveStateStatusRow = memo(function LiveStateStatusRow({
   isRunning,
@@ -752,320 +992,124 @@ export const LiveStateStatusRow = memo(function LiveStateStatusRow({
   chatSlot: ComponentSlots['chat_page']
   className?: string
 }) {
-  const variant = chatSlot.chatcn_run_status_variant || 'plain'
+  const rawVariant = chatSlot.chatcn_run_status_variant || 'plain'
+  const variant = rawVariant === 'floating_ribbon' ? 'plain' : rawVariant
   const showIcon = chatSlot.chatcn_run_status_show_icon !== false
   const showTimer = chatSlot.chatcn_run_status_show_timer !== false
-  const showLoader = chatSlot.chatcn_run_status_show_loader !== false
+  const showLoader = Boolean(chatSlot.chatcn_run_status_show_loader)
   const runStatusChrome = resolveComponentChrome(chatSlot, 'run_status', {
     padIfStyled: 'px-2.5 py-1',
   })
 
   const { ms } = useChatcnElapsed({ running: isRunning, startedAt, durationMs })
-  const meta = AGENT_PHASE_META[phase]
+  const meta = AGENT_PHASE_META[phase] || AGENT_PHASE_META.thinking
+  const phaseLabel = resolvePhaseWord(phase, chatSlot)
   const Icon = meta.icon
+  const rareState: RareUiStatusState = !isRunning
+    ? 'done'
+    : PHASE_TO_RAREUI_STATE[phase] || 'thinking'
   const secondsLabel =
     showTimer && ms !== undefined && ms >= 1000
       ? formatChatcnDuration(ms, { precise: false }).replace(/\u00a0/g, '')
       : undefined
+  const activeCycleWords =
+    cycleStates && cycleStates.length > 1 ? [...cycleStates] : resolveAgentCycleWords(chatSlot)
 
   if (!isRunning && variant !== 'badge') return null
 
-  if (variant === 'phase_stepper') {
-    const stages: readonly { id: AgentLivePhase; short: string }[] = [
-      { id: 'thinking', short: 'Think' },
-      { id: 'searching', short: 'Search' },
-      { id: 'working', short: 'Tools' },
-      { id: 'writing', short: 'Write' },
-    ]
-    const activeIdx = Math.max(0, stages.findIndex((s) => s.id === phase))
+  const loaderNode = showLoader ? (
+    <ThinkingLoaderGlyph chatSlot={chatSlot} phase={phase} forceShow />
+  ) : null
+
+  const swapStyle = TRANSITIONS_SWAP_MAP[variant]
+  if (swapStyle) {
     return (
       <div
         role="status"
         data-slot="chatcn-calm-status"
-        data-variant="phase_stepper"
+        data-variant={variant}
+        data-phase={phase}
         className={cn(
-          'inline-flex flex-wrap items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)]/80 px-3 py-1 text-[11.5px] select-none',
+          'chatcn-text-14 inline-flex min-h-6 items-center gap-2 select-none',
           runStatusChrome,
           className,
         )}
       >
-        {showLoader ? <ThinkingLoaderGlyph chatSlot={chatSlot} forceShow /> : null}
-        <span className="inline-flex items-center gap-1.5">
-          {stages.map((st, idx) => {
-            const reached = idx <= activeIdx
-            const current = idx === activeIdx
-            return (
-              <span key={st.id} className="inline-flex items-center gap-1.5">
-                {idx > 0 ? (
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      'h-px w-3 transition-colors',
-                      reached ? 'bg-[var(--accent)]/60' : 'bg-[var(--border)]',
-                    )}
-                  />
-                ) : null}
-                <span
-                  className={cn(
-                    'inline-flex items-center gap-1 transition-colors',
-                    current
-                      ? 'font-medium text-[var(--fg)]'
-                      : reached
-                        ? 'text-[var(--muted)]'
-                        : 'text-[var(--muted)]/50',
-                  )}
-                >
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      'size-1.5 rounded-full',
-                      current
-                        ? 'bg-[var(--accent)] animate-pulse'
-                        : reached
-                          ? 'bg-[var(--accent)]/60'
-                          : 'bg-[var(--border-strong)]',
-                    )}
-                  />
-                  <span>{st.short}</span>
-                </span>
-              </span>
-            )
-          })}
-        </span>
-        {secondsLabel ? (
-          <span className="border-l border-[var(--border)] pl-2 font-mono text-[11px] tabular-nums text-[var(--muted)]">
-            {secondsLabel}
-          </span>
-        ) : null}
-      </div>
-    )
-  }
-
-  if (variant === 'terminal_status') {
-    return (
-      <div
-        role="status"
-        data-slot="chatcn-calm-status"
-        data-variant="terminal_status"
-        className={cn(
-          'inline-flex items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 font-mono text-[11.5px] text-[var(--fg)] select-none',
-          runStatusChrome,
-          className,
-        )}
-      >
-        <span className="font-semibold text-[var(--accent)]">[RUN]</span>
-        {showLoader ? <ThinkingLoaderGlyph chatSlot={chatSlot} forceShow /> : null}
-        <span>{meta.label.toLowerCase()}…</span>
-        {secondsLabel ? (
-          <span className="tabular-nums text-[var(--muted)]">({secondsLabel})</span>
-        ) : null}
-      </div>
-    )
-  }
-
-  if (variant === 'floating_ribbon') {
-    return (
-      <div
-        role="status"
-        data-slot="chatcn-calm-status"
-        data-variant="floating_ribbon"
-        className={cn(
-          'inline-flex items-center gap-2 rounded-full border border-[color-mix(in_srgb,var(--accent)_30%,var(--border))] bg-[color-mix(in_srgb,var(--card)_84%,transparent)] px-3 py-1 text-[12.5px] backdrop-blur-md select-none',
-          runStatusChrome,
-          className,
-        )}
-      >
-        {showLoader ? (
-          <ThinkingLoaderGlyph chatSlot={chatSlot} forceShow />
-        ) : (
-          <span aria-hidden="true" className="size-2 rounded-full bg-[var(--accent)] animate-pulse" />
-        )}
-        {showIcon ? <Icon aria-hidden="true" className="size-3.5 text-[var(--accent)]" /> : null}
-        <ShimmerText active={isRunning}>{meta.label}</ShimmerText>
-        {secondsLabel ? (
-          <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]">
-            {secondsLabel}
-          </span>
-        ) : null}
-      </div>
-    )
-  }
-
-  if (variant === 'aui_run_activity') {
-    return (
-      <div
-        role="status"
-        data-slot="chatcn-calm-status"
-        data-variant="aui_run_activity"
-        className={cn('w-full max-w-md', className)}
-      >
-        <AuiRunActivity
-          status={isRunning ? 'running' : 'complete'}
-          statusLabel={meta.label}
-          durationLabel={secondsLabel}
-          open={false}
-          onOpenChange={() => {}}
-          entries={[
-            { id: 'ra-1', kind: 'tool', label: 'Inspecting workspace context', content: 'Loaded active workspace files.' },
-            { id: 'ra-2', kind: 'commentary', label: `${meta.label}…`, content: isRunning ? 'Streaming live step.' : 'Completed step.' },
-          ]}
-          className={runStatusChrome}
-        />
-      </div>
-    )
-  }
-
-  if (variant === 'aicss_orb') {
-    const dotColors = resolveThinkingLoaderColors(chatSlot)
-    return (
-      <AiCssOrb
-        size={18}
-        color={dotColors.active}
-        pill
-        label={secondsLabel ? `${meta.label} · ${secondsLabel}` : meta.label}
-        className={cn(runStatusChrome, className)}
-      />
-    )
-  }
-
-  if (variant === 'uistacks_generation_progress') {
-    return (
-      <UiStacksGenerationProgress
-        title={meta.label}
-        status={isRunning ? 'generating' : 'done'}
-        elapsedLabel={secondsLabel}
-        className={cn(runStatusChrome, className)}
-      />
-    )
-  }
-
-  if (variant === 'transitions_states') {
-    return (
-      <div
-        role="status"
-        data-slot="chatcn-calm-status"
-        data-variant="transitions_states"
-        className={cn(
-          'chatcn-text-14 inline-flex min-h-6 items-center gap-2.5 select-none',
-          runStatusChrome,
-          className,
-        )}
-      >
-        {showLoader ? (
-          <ThinkingLoaderGlyph chatSlot={chatSlot} forceShow />
-        ) : showIcon ? (
+        {loaderNode}
+        {showIcon ? (
           <Icon aria-hidden="true" className="text-chatcn-fg-subtle size-3.5 shrink-0" />
         ) : null}
         <TransitionsThinkingStates
-          label={meta.label}
+          label={`${phaseLabel}…`}
           states={cycleStates && cycleStates.length > 1 ? cycleStates : undefined}
           elapsedLabel={secondsLabel}
+          transitionStyle={swapStyle}
           showBuiltInLoader={false}
         />
       </div>
     )
   }
 
-  if (variant === 'rareui_ai_status') {
-    const rareState =
-      !isRunning
-        ? 'done'
-        : phase === 'searching'
-          ? 'researching'
-          : phase === 'working'
-            ? 'analyzing'
-            : phase === 'writing'
-              ? 'writing'
-              : 'thinking'
+  const beuiReasoningMode = BEUI_REASONING_MODE_MAP[variant]
+  if (beuiReasoningMode) {
+    const phrases =
+      cycleStates && cycleStates.length > 1
+        ? [...cycleStates]
+        : [
+            phaseLabel,
+            ...activeCycleWords
+              .map((w) => w.replace(/…$/, ''))
+              .filter((w) => w.toLowerCase() !== phaseLabel.toLowerCase())
+              .slice(0, 4),
+          ]
     return (
       <div
         role="status"
         data-slot="chatcn-calm-status"
-        data-variant="rareui_ai_status"
-        className={cn('inline-flex items-center gap-2', runStatusChrome, className)}
-      >
-        <RareUiAiStatus
-          state={rareState}
-          label={meta.label}
-          timer={showTimer}
-          elapsed={showTimer && ms !== undefined ? Math.floor(ms / 1000) : undefined}
-          shimmer={isRunning}
-        />
-      </div>
-    )
-  }
-
-  if (variant === 'uistacks_thinking_state') {
-    return (
-      <div
-        role="status"
-        data-slot="chatcn-calm-status"
-        data-variant="uistacks_thinking_state"
-        className={cn('inline-flex items-center gap-2', runStatusChrome, className)}
-      >
-        {showLoader ? <ThinkingLoaderGlyph chatSlot={chatSlot} forceShow /> : null}
-        <UiStacksThinkingState
-          active={isRunning}
-          label={meta.label}
-          elapsedLabel={secondsLabel}
-        />
-      </div>
-    )
-  }
-
-  if (variant === 'halaska_orb') {
-    const dotColors = resolveThinkingLoaderColors(chatSlot)
-    return (
-      <HalaskaOrb
-        size={18}
-        variant="orbit"
-        pill
-        label={secondsLabel ? `${meta.label} · ${secondsLabel}` : meta.label}
-        color={dotColors.active}
-        baseColor={dotColors.base}
-        className={cn(runStatusChrome, className)}
-      />
-    )
-  }
-
-  if (variant === 'libraries_thinking_orb') {
-    const dotColors = resolveThinkingLoaderColors(chatSlot)
-    return (
-      <div
-        role="status"
-        data-slot="chatcn-calm-status"
-        data-variant="libraries_thinking_orb"
+        data-variant={variant}
+        data-phase={phase}
         className={cn(
-          'chatcn-text-14 inline-flex min-h-6 items-center gap-2.5 select-none',
+          'inline-flex min-h-6 items-center gap-2 select-none',
           runStatusChrome,
           className,
         )}
       >
-        <LibrariesThinkingOrb
-          state={PHASE_TO_ORB_STATE[phase] || 'working'}
-          size={20}
-          color={dotColors.active}
-          baseColor={dotColors.base}
+        {loaderNode}
+        {showIcon ? (
+          <Icon aria-hidden="true" className="text-chatcn-fg-subtle size-3.5 shrink-0" />
+        ) : null}
+        <BeuiReasoningText
+          phrases={phrases}
+          variant={beuiReasoningMode}
+          indicator={null}
+          className="text-[13.5px] text-[var(--fg)]/88"
         />
-        <ShimmerText active={isRunning}>{meta.label}</ShimmerText>
         {secondsLabel ? (
-          <span className="chatcn-text-13 text-chatcn-fg-subtle tabular-nums">{secondsLabel}</span>
+          <span className="font-mono text-[11.5px] tabular-nums text-[var(--muted)]">
+            {secondsLabel}
+          </span>
         ) : null}
       </div>
     )
   }
 
-  if (variant === 'beui_progress') {
+  if (variant === 'rareui_ai_status') {
     return (
       <div
+        role="status"
         data-slot="chatcn-calm-status"
-        data-variant="beui_progress"
+        data-variant="rareui_ai_status"
+        data-phase={phase}
         className={cn('inline-flex items-center gap-2', runStatusChrome, className)}
       >
-        {showLoader ? <ThinkingLoaderGlyph chatSlot={chatSlot} forceShow /> : null}
-        <BeuiAgentProgress
-          label={meta.label}
-          elapsedSeconds={showTimer && ms !== undefined ? Math.floor(ms / 1000) : 0}
+        {loaderNode}
+        <RareUiAiStatus
+          state={rareState}
+          label={phaseLabel}
+          showIcon={showIcon}
+          timer={showTimer}
+          elapsed={showTimer && ms !== undefined ? Math.floor(ms / 1000) : undefined}
+          shimmer={isRunning}
         />
       </div>
     )
@@ -1075,7 +1119,7 @@ export const LiveStateStatusRow = memo(function LiveStateStatusRow({
     return (
       <RunStatus
         status={isRunning ? 'running' : 'done'}
-        label={isRunning ? meta.label : 'Done'}
+        label={isRunning ? phaseLabel : 'Done'}
         startedAt={showTimer ? startedAt : undefined}
         durationMs={showTimer ? durationMs : undefined}
         variant="badge"
@@ -1084,70 +1128,23 @@ export const LiveStateStatusRow = memo(function LiveStateStatusRow({
     )
   }
 
-  if (variant === 'live_bar') {
-    const cycleMs = LOADER_SPEED_MS[chatSlot.chatcn_thinking_loader_speed || 'normal'] ?? 1200
-    const dotColors = resolveThinkingLoaderColors(chatSlot)
-    return (
-      <div
-        role="status"
-        data-slot="chatcn-calm-status"
-        data-variant="live_bar"
-        className={cn(
-          'flex w-full max-w-xs flex-col gap-1.5 select-none',
-          runStatusChrome,
-          className,
-        )}
-      >
-        <div className="flex items-center justify-between gap-2 text-[13px]">
-          <span className="inline-flex items-center gap-2">
-            {showLoader ? (
-              <ThinkingLoaderGlyph chatSlot={chatSlot} forceShow />
-            ) : showIcon ? (
-              <Icon aria-hidden="true" className="text-chatcn-fg-subtle size-3.5 shrink-0" />
-            ) : null}
-            <ShimmerText active={isRunning}>{meta.label}</ShimmerText>
-          </span>
-          {secondsLabel ? (
-            <span className="font-mono text-[11.5px] tabular-nums text-[var(--muted)]">
-              {secondsLabel}
-            </span>
-          ) : null}
-        </div>
-        <span
-          aria-hidden="true"
-          className="relative block h-1 w-full overflow-hidden rounded-full"
-          style={
-            {
-              '--zenko-loader-cycle': `${cycleMs}ms`,
-              backgroundColor: dotColors.base,
-            } as CSSProperties
-          }
-        >
-          <span
-            className="zenko-bar-indeterminate block h-full w-1/3 rounded-full"
-            style={{ backgroundColor: dotColors.active }}
-          />
-        </span>
-      </div>
-    )
-  }
-
   return (
     <div
       role="status"
       data-slot="chatcn-calm-status"
       data-variant="plain"
+      data-phase={phase}
       className={cn(
         'chatcn-text-14 inline-flex h-6 items-center gap-2 select-none',
         runStatusChrome,
         className,
       )}
     >
-      {showLoader ? <ThinkingLoaderGlyph chatSlot={chatSlot} /> : null}
+      {loaderNode}
       {showIcon ? (
         <Icon aria-hidden="true" className="text-chatcn-fg-subtle size-3.5 shrink-0" />
       ) : null}
-      <ShimmerText active={isRunning}>{meta.label}</ShimmerText>
+      <ShimmerText active={isRunning}>{`${phaseLabel}…`}</ShimmerText>
       {secondsLabel ? (
         <span className="chatcn-text-13 text-chatcn-fg-subtle tabular-nums">{secondsLabel}</span>
       ) : null}

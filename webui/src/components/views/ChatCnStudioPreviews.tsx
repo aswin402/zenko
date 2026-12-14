@@ -62,10 +62,12 @@ import { AssistantMessageFooter } from '@/components/chat/ChatElements'
 import { ThinkingDepthInlineSection } from '@/components/chat/ThinkingControl'
 import {
   AGENT_PHASE_META,
-  DEFAULT_AGENT_STATE_CYCLE,
+  EDITABLE_AGENT_PHASES,
   LiveStateStatusRow,
   ThinkingAnimationRow,
   ThinkingLoaderGlyph,
+  resolveAgentCycleWords,
+  resolvePhaseWord,
   type AgentLivePhase,
 } from '@/components/chat/ThinkingActivityKit'
 import { PromptInputButton } from '@/components/ui/chatcn/prompt-input'
@@ -82,6 +84,7 @@ import { LibrariesMetalFx } from '@/components/libraries/LibrariesDevKit'
 import SmoothUiContextMeter from '@/components/smoothui/ai-context-meter'
 import KokonutContextMeter from '@/components/kokonutui/ai-context-meter'
 import { KokonutReasoning } from '@/components/kokonutui/ai-extended'
+import KokonutAIToolCalls from '@/components/kokonutui/ai-tool-calls'
 import { AiCssThinkingReasoning } from '@/components/aicss/AiCssKit'
 import {
   AuiContextDisplay,
@@ -506,6 +509,10 @@ function ChatCnModeOverviewPreview({ ui, replayTick = 0 }: { ui: UiCustomization
 
 function ChatCnTreeRailPreview({ ui }: { ui: UiCustomization }) {
   const chatSlot = ui.components.chat_page
+  const railStyle = chatSlot.agent_tree_rail_style || 'curved'
+  const traceVariant = chatSlot.chatcn_trace_variant || 'chatcn'
+  const traceDensity = (chatSlot.chatcn_trace_density || 'default') as 'default' | 'compact'
+  const railChrome = resolveComponentChrome(chatSlot, 'agent_tree_rail', { padIfStyled: 'px-3 py-2' })
   const treeTimeline: ExecutionTimelineEntry[] = [
     { id: 'tr-th1', kind: 'thinking', text: SAMPLE_THOUGHT, durationMs: 976 },
     { id: 'tr-tl1', kind: 'tools', tools: SAMPLE_TOOLS_1.slice(0, 2) },
@@ -527,18 +534,120 @@ function ChatCnTreeRailPreview({ ui }: { ui: UiCustomization }) {
   ]
   return (
     <ChatCnPreviewStage ui={ui} maxWidth="max-w-[660px]">
-      <ChatCnAgentFlow
-        mode="interleaved"
-        timeline={treeTimeline}
-        aggregatedThinking={SAMPLE_THOUGHT}
-        aggregatedTools={SAMPLE_TOOLS_1}
-        finalText=""
-        isLive={true}
-        isRunning={true}
-        startedAt={Date.now() - 4200}
-        thoughtDurationMs={1400}
-        chatSlot={chatSlot}
-      />
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-[var(--muted)]">
+          <span>
+            rail: <strong style={{ color: 'var(--accent)' }}>{railStyle}</strong> · trace:{' '}
+            <strong className="text-[var(--fg)]">{traceVariant}</strong>
+          </span>
+          <span>density: {traceDensity}</span>
+        </div>
+
+        <ChatCnAgentFlow
+          mode="interleaved"
+          timeline={treeTimeline}
+          aggregatedThinking={SAMPLE_THOUGHT}
+          aggregatedTools={SAMPLE_TOOLS_1}
+          finalText=""
+          isLive={true}
+          isRunning={true}
+          startedAt={Date.now() - 4200}
+          thoughtDurationMs={1400}
+          chatSlot={chatSlot}
+        />
+
+        {traceVariant !== 'chatcn' ? (
+          <div className="border-t border-[var(--border)]/60 pt-3">
+            <div className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+              Multi-Step Trace Style · {traceVariant}
+            </div>
+            {traceVariant === 'chatcn_trace_group' ? (
+              <TraceGroup status="done" title="3 tool spans" durationMs={1240} defaultOpen className={railChrome}>
+                <Trace density={traceDensity}>
+                  <TraceStep status="done" label="Search code" detail="src/middleware/auth.ts" durationMs={410} />
+                  <TraceStep status="done" label="Edit file" detail="src/middleware/auth.ts" durationMs={220} />
+                  <TraceStep status="done" label="Run tests" detail="28 passed" durationMs={610} />
+                </Trace>
+              </TraceGroup>
+            ) : traceVariant === 'shadcn_trace' ? (
+              <ShadcnTrace
+                title="Execution Trace"
+                compact={traceDensity === 'compact'}
+                className={railChrome}
+                spans={[
+                  { id: 'ts1', label: 'Search code', detail: 'src/middleware/auth.ts', status: 'done', durationMs: 410, output: 'Matched jwt.verify at line 42' },
+                  { id: 'ts2', label: 'Edit file', detail: 'src/middleware/auth.ts', status: 'done', durationMs: 220, output: 'Pinned algorithms: ["HS256"]' },
+                  { id: 'ts3', label: 'Run tests', detail: 'cargo test --workspace', status: 'running' },
+                ]}
+              />
+            ) : traceVariant === 'aui_tool_timeline' ? (
+              <AuiToolTimeline
+                open={true}
+                onOpenChange={() => {}}
+                visibleSteps={3}
+                streaming={false}
+                restingLabel="Ran 3 tools"
+                activeLabel="Running tools…"
+                stats={[{ file: 'src/middleware/auth.ts', added: 4, removed: 1 }]}
+                className={railChrome}
+                steps={[
+                  { id: '1', verb: 'Read', chip: 'src/middleware/auth.ts', icon: Brain },
+                  { id: '2', verb: 'Edit', chip: 'src/middleware/auth.ts', icon: Pencil },
+                  { id: '3', verb: 'Run', chip: 'cargo test --workspace', icon: Terminal },
+                ]}
+              />
+            ) : traceVariant === 'aui_run_activity' ? (
+              <AuiRunActivity
+                status="complete"
+                statusLabel="Completed 3 steps"
+                durationLabel="1.2s"
+                open={true}
+                onOpenChange={() => {}}
+                className={railChrome}
+                entries={[
+                  { id: 'ra1', kind: 'tool', label: 'Search code · src/middleware/auth.ts', content: 'Found unpinned verify call.' },
+                  { id: 'ra2', kind: 'tool', label: 'Edit file · src/middleware/auth.ts', content: 'Pinned HS256 algorithm allowlist.' },
+                  { id: 'ra3', kind: 'tool', label: 'Run tests · cargo test', content: '28 tests passed.' },
+                ]}
+              />
+            ) : traceVariant === 'kokonut_tool_calls' ? (
+              <KokonutAIToolCalls
+                defaultOpen
+                className={railChrome}
+                calls={[
+                  { id: 'kt1', tool: 'read_file', done: 'Read file', detail: 'src/middleware/auth.ts', durationMs: 210, state: 'output-available' },
+                  { id: 'kt2', tool: 'edit_file', done: 'Edited file', detail: 'src/middleware/auth.ts (+4 -1)', durationMs: 380, state: 'output-available' },
+                  { id: 'kt3', tool: 'shell_exec', done: 'Ran tests', detail: 'cargo test --workspace', durationMs: 1420, state: 'output-available' },
+                ]}
+              />
+            ) : traceVariant === 'beui_agent_activity' ? (
+              <BeuiAgentActivity
+                status="complete"
+                duration={2}
+                defaultOpen
+                className={railChrome}
+                items={[
+                  { id: 'ba1', type: 'tool', action: 'read', target: 'src/middleware/auth.ts' },
+                  { id: 'ba2', type: 'tool', action: 'edit', target: 'src/middleware/auth.ts', additions: 4, deletions: 1 },
+                  { id: 'ba3', type: 'tool', action: 'run', target: 'cargo test --workspace' },
+                ]}
+              />
+            ) : (
+              <AiElementsChainOfThought
+                title="Chain of Thought"
+                durationLabel="1.2s"
+                defaultOpen
+                className={railChrome}
+                steps={[
+                  { id: 'c1', label: 'Inspect JWT verification middleware', status: 'complete', kind: 'thought' },
+                  { id: 'c2', label: 'Pin algorithms: ["HS256"] in auth.ts', status: 'complete', kind: 'thought' },
+                  { id: 'c3', label: 'Run regression suite (28 passed)', status: 'complete', kind: 'thought' },
+                ]}
+              />
+            )}
+          </div>
+        ) : null}
+      </div>
     </ChatCnPreviewStage>
   )
 }
@@ -1631,11 +1740,14 @@ function ChatCnReasoningEffortPreview({ ui }: { ui: UiCustomization }) {
 
 function ChatCnThinkingLoaderPreview({ ui, replayTick = 0 }: { ui: UiCustomization; replayTick?: number }) {
   const chatSlot = ui.components.chat_page
+  const [phase, setPhase] = useState<AgentLivePhase>('thinking')
   const enabled = chatSlot.chatcn_thinking_show_loader !== false
   const style = chatSlot.chatcn_thinking_loader_style || 'matrix_scan'
   const speed = chatSlot.chatcn_thinking_loader_speed || 'normal'
   const tone = chatSlot.chatcn_thinking_loader_dot_tone || 'theme_accent'
   const isHidden = !enabled || style === 'none'
+  const isIconLoader = style === 'rareui_animated_icon' || style === 'phase_icon_pulse'
+  const previewPhases: readonly AgentLivePhase[] = ['thinking', 'planning', 'searching', 'editing', 'running', 'writing']
 
   return (
     <ChatCnPreviewStage ui={ui} key={`tl-${replayTick}`}>
@@ -1648,6 +1760,25 @@ function ChatCnThinkingLoaderPreview({ ui, replayTick = 0 }: { ui: UiCustomizati
             tone: {tone} · speed: {speed}
           </span>
         </div>
+        {isIconLoader ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {previewPhases.map((p) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => setPhase(p)}
+                className={cn(
+                  'cursor-pointer rounded-md border px-2 py-0.5 font-mono text-[10.5px] transition-colors',
+                  phase === p
+                    ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--fg)]'
+                    : 'border-[var(--border)] text-[var(--muted)] hover:text-[var(--fg)]',
+                )}
+              >
+                {resolvePhaseWord(p, chatSlot)}
+              </button>
+            ))}
+          </div>
+        ) : null}
         <div className="flex items-center gap-3 py-2">
           {isHidden ? (
             <span className="chatcn-text-13 text-chatcn-fg-subtle">
@@ -1655,8 +1786,10 @@ function ChatCnThinkingLoaderPreview({ ui, replayTick = 0 }: { ui: UiCustomizati
             </span>
           ) : (
             <>
-              <ThinkingLoaderGlyph chatSlot={chatSlot} />
-              <span className="chatcn-text-14 text-chatcn-fg-muted">Paired with Thinking / Live State</span>
+              <ThinkingLoaderGlyph chatSlot={chatSlot} phase={phase} />
+              <span className="chatcn-text-14 text-chatcn-fg-muted">
+                Paired with {resolvePhaseWord(phase, chatSlot)} / Live State
+              </span>
             </>
           )}
         </div>
@@ -1667,34 +1800,34 @@ function ChatCnThinkingLoaderPreview({ ui, replayTick = 0 }: { ui: UiCustomizati
 
 function ChatCnRunStatusPreview({ ui, replayTick = 0 }: { ui: UiCustomization; replayTick?: number }) {
   const chatSlot = ui.components.chat_page
-  const [phase, setPhase] = useState<AgentLivePhase>('writing')
+  const [phase, setPhase] = useState<AgentLivePhase>('thinking')
   const startedAt = Date.now() - 3000
-  const phases: readonly AgentLivePhase[] = ['thinking', 'searching', 'working', 'writing']
+  const cycleWords = resolveAgentCycleWords(chatSlot)
 
   return (
     <ChatCnPreviewStage ui={ui} key={`rs-${replayTick}`}>
       <div className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center gap-1.5">
-          {phases.map((p) => (
+          {EDITABLE_AGENT_PHASES.map((ph) => (
             <button
-              key={p}
+              key={ph.key}
               type="button"
-              onClick={() => setPhase(p)}
+              onClick={() => setPhase(ph.key)}
               className={cn(
                 'cursor-pointer rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors',
-                phase === p
+                phase === ph.key
                   ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--fg)]'
                   : 'border-[var(--border)] text-[var(--muted)] hover:text-[var(--fg)]',
               )}
             >
-              {AGENT_PHASE_META[p].label}
+              {resolvePhaseWord(ph.key, chatSlot)}
             </button>
           ))}
         </div>
         <LiveStateStatusRow
           isRunning={true}
           phase={phase}
-          cycleStates={DEFAULT_AGENT_STATE_CYCLE}
+          cycleStates={cycleWords}
           startedAt={startedAt}
           chatSlot={chatSlot}
         />
@@ -2544,7 +2677,7 @@ export function renderChatCnStudioPreview(
     chatcn_thinking_indicator: () => (
       <ChatCnPreviewStage ui={ui} key={`ti-${replayTick}`}>
         <ThinkingAnimationRow
-          label="Thinking"
+          phase="thinking"
           startedAt={Date.now() - 2000}
           chatSlot={chatSlot}
         />

@@ -222,16 +222,18 @@ export function ReasoningText({
           className,
         )}
       >
-        <span aria-hidden="true" className="inline-flex size-3 shrink-0 items-center justify-center">
-          {indicator ?? (
-            <Loader
-              variant="ascii-line"
-              size={14}
-              speed={0.8}
-              label={t("reasoning")}
-            />
-          )}
-        </span>
+        {indicator !== null ? (
+          <span aria-hidden="true" className="inline-flex size-3 shrink-0 items-center justify-center">
+            {indicator ?? (
+              <Loader
+                variant="ascii-line"
+                size={14}
+                speed={0.8}
+                label={t("reasoning")}
+              />
+            )}
+          </span>
+        ) : null}
 
         <span aria-hidden="true" className="grid overflow-hidden text-left">
           <span className="invisible col-start-1 row-start-1 whitespace-nowrap">

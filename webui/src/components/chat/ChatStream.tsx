@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type CSSProperties, type Rea
 import {
   CheckCircle2,
   Compass,
+  EyeOff,
   FileText,
   FolderSearch,
   Pencil,
@@ -875,6 +876,7 @@ export function ChatStream({
   onResolveApproval,
   onResolveClarification,
   centeredComposer,
+  isTemporaryChat = false,
 }: {
   sessionId?: string | null
   events: SessionEvent[]
@@ -916,6 +918,7 @@ export function ChatStream({
   onResolveApproval: (id: string, decision: 'approve' | 'deny' | 'always_allow') => void
   onResolveClarification?: (id: string, resolution: AskUserResolution) => void | Promise<void>
   centeredComposer?: ReactNode
+  isTemporaryChat?: boolean
 }) {
   const [editingEventId, setEditingEventId] = useState<string | null>(null)
   const [chatSearchQuery, setChatSearchQuery] = useState('')
@@ -1198,11 +1201,27 @@ export function ChatStream({
         )}
       >
         <EmptyState
-          title="What are we building?"
+          title={
+            isTemporaryChat ? (
+              <span className="inline-flex flex-col items-center gap-3">
+                <span
+                  aria-hidden="true"
+                  className="flex size-12 items-center justify-center rounded-full border border-[color-mix(in_srgb,var(--accent)_38%,var(--border))] bg-[color-mix(in_srgb,var(--accent)_14%,var(--surface))] text-[var(--accent)] shadow-[0_10px_28px_rgba(0,0,0,0.22)]"
+                >
+                  <EyeOff className="size-5" />
+                </span>
+                <span>Incognito Chat</span>
+              </span>
+            ) : (
+              'What are we building?'
+            )
+          }
           description={
-            setupCompleted
-              ? 'Ask Zenko anything — code, debug, research, or orchestrate tasks.'
-              : 'Configure an AI provider in Settings to start chatting with Zenko.'
+            isTemporaryChat
+              ? 'Private temporary session — not saved to chat history or long-term memory.'
+              : setupCompleted
+                ? 'Ask Zenko anything — code, debug, research, or orchestrate tasks.'
+                : 'Configure an AI provider in Settings to start chatting with Zenko.'
           }
           align={emptyAlign}
           composer={centeredComposer}

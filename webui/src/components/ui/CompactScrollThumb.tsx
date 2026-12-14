@@ -16,6 +16,8 @@ interface CompactScrollOverlayProps {
   topOffsetPx?: number
   /** Use chat-scoped scrollbar CSS variables (`--chat-scrollbar-*`) instead of global `--scrollbar-*`. */
   chatScoped?: boolean
+  /** Strictly cap thumb height to `maxThumbPx` even when global `--scrollbar-thumb-height` is taller. */
+  strictMax?: boolean
   className?: string
 }
 
@@ -46,8 +48,11 @@ export function CompactScrollOverlay({
   maxThumbPx = 20,
   insetPx = 8,
   topOffsetPx = 0,
+  chatScoped = false,
+  strictMax,
   className,
 }: CompactScrollOverlayProps) {
+  const enforceStrictMax = strictMax ?? chatScoped
   const [metrics, setMetrics] = useState({
     overflow: false,
     thumbHeight: maxThumbPx,
@@ -80,8 +85,13 @@ export function CompactScrollOverlay({
     }
     const trackHeight = Math.max(20, usableHeight - insetPx * 2)
     const globalHeight = readGlobalThumbHeightPx(el, maxThumbPx)
-    const effectiveMax = Math.min(trackHeight, globalHeight)
-    const effectiveMin = Math.max(8, Math.min(effectiveMax, Math.min(minThumbPx, Math.round(globalHeight * 0.65))))
+    const effectiveMax = enforceStrictMax
+      ? Math.min(trackHeight, maxThumbPx, globalHeight)
+      : Math.min(trackHeight, globalHeight)
+    const effectiveMin = Math.max(
+      8,
+      Math.min(effectiveMax, Math.min(minThumbPx, Math.round(effectiveMax * 0.72))),
+    )
     const proportional = Math.round((clientHeight / scrollHeight) * trackHeight)
     const thumbHeight = Math.max(effectiveMin, Math.min(effectiveMax, proportional))
     const travel = Math.max(1, trackHeight - thumbHeight)
@@ -94,7 +104,7 @@ export function CompactScrollOverlay({
         ? prev
         : { overflow: true, thumbHeight, thumbTop },
     )
-  }, [targetRef, minThumbPx, maxThumbPx, insetPx, topOffsetPx])
+  }, [targetRef, minThumbPx, maxThumbPx, insetPx, topOffsetPx, enforceStrictMax])
 
   useLayoutEffect(() => {
     const el = targetRef.current

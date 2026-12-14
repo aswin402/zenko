@@ -1315,7 +1315,7 @@ pub struct ChatPageSlotConfig {
     pub chatcn_run_status_show_icon: bool,
     #[serde(default = "default_true_ui")]
     pub chatcn_run_status_show_timer: bool,
-    #[serde(default = "default_true_ui")]
+    #[serde(default)]
     pub chatcn_run_status_show_loader: bool,
     // ─── Composer Menus & Popover Motion ─────────────────────────────────────
     #[serde(default = "default_composer_menu_animation")]
@@ -1569,6 +1569,10 @@ pub struct ChatPageSlotConfig {
     pub chatcn_show_voice_mic: bool,
     #[serde(default = "default_prompt_voice_mic_variant")]
     pub prompt_voice_mic_variant: String,
+    #[serde(default = "default_agent_phase_vocabulary")]
+    pub agent_phase_vocabulary: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub agent_phase_custom_words: BTreeMap<String, String>,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -1733,7 +1737,7 @@ impl Default for ChatPageSlotConfig {
             chatcn_thinking_loader_base_color: None,
             chatcn_run_status_show_icon: true,
             chatcn_run_status_show_timer: true,
-            chatcn_run_status_show_loader: true,
+            chatcn_run_status_show_loader: false,
             composer_menu_animation: default_composer_menu_animation(),
             composer_menu_density: default_composer_menu_density(),
             chatcn_mode_switcher_variant: default_chatcn_mode_switcher_variant(),
@@ -1857,6 +1861,8 @@ impl Default for ChatPageSlotConfig {
             composer_autocomplete_hint: default_composer_autocomplete_hint(),
             chatcn_show_voice_mic: true,
             prompt_voice_mic_variant: default_prompt_voice_mic_variant(),
+            agent_phase_vocabulary: default_agent_phase_vocabulary(),
+            agent_phase_custom_words: BTreeMap::new(),
         }
     }
 }
@@ -1883,8 +1889,9 @@ fn default_composer_focus_color() -> String { "theme_accent".into() }
 fn default_composer_focus_width_px() -> f32 { 1.5 }
 fn default_composer_focus_intensity() -> String { "balanced".into() }
 fn default_chatcn_sources_variant() -> String { "chatcn_source_document".into() }
-fn default_composer_backdrop_style() -> String { "soft_blur_shadow".into() }
+fn default_composer_backdrop_style() -> String { "none".into() }
 fn default_composer_backdrop_blur_px() -> u8 { 12 }
+fn default_agent_phase_vocabulary() -> String { "zenko_default".into() }
 fn default_todo_drawer_max_rows() -> u8 { 4 }
 fn default_chat_page_max_width_px() -> u16 { 960 }
 fn default_chatcn_streaming_caret_style() -> String { "pulse_dot".into() }

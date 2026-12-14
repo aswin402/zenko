@@ -1856,6 +1856,7 @@ export default function App() {
           return (
           <div
             data-chat-bg={ui.components.chat_page.background}
+            data-temp-chat={isTemporaryChat ? 'true' : undefined}
             className="zenko-chat-bg relative flex min-h-0 flex-1 flex-col overflow-hidden"
           >
             <FloatingModeMenu
@@ -1924,6 +1925,7 @@ export default function App() {
               stoppedRun={stoppedRun}
               activeModel={activeModel}
               ui={ui}
+              isTemporaryChat={isTemporaryChat}
               setupCompleted={Boolean(config?.general?.setup_completed || hasProviderKey)}
               centeredComposer={useCenteredEmptyComposer ? promptComposerNode : undefined}
               onRewindCheckpoint={async (checkpointId, mode, overwriteManual) => {

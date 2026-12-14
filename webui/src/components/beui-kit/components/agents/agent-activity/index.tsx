@@ -13,6 +13,7 @@ import {
 } from "@/components/beui-kit/lib/ease";
 import { useStatusOpen } from "@/components/beui-kit/lib/hooks/use-status-open";
 import { useMessages } from "@/components/beui-kit/lib/i18n";
+import { CompactScrollOverlay } from "@/components/ui/CompactScrollThumb";
 import { cn } from "@/lib/utils";
 import { ActivityRow } from "./activity-row";
 import {
@@ -237,17 +238,18 @@ export function AgentActivity({
         open={expanded}
         openHeight={viewportHeight}
       >
-        <div
-          ref={viewportRef}
-          className={cn(
-            "scrollbar-hide pr-1",
-            capped && expanded && !working ? "overflow-y-auto" : "overflow-y-hidden",
-          )}
-          style={{ height: viewportHeight, maskImage, WebkitMaskImage: maskImage }}
-        >
-          <motion.div
-            ref={contentRef}
-            role="list"
+        <div className="relative min-w-0">
+          <div
+            ref={viewportRef}
+            className={cn(
+              "scrollbar-hide pr-2.5",
+              capped && expanded && !working ? "overflow-y-auto" : "overflow-y-hidden",
+            )}
+            style={{ height: viewportHeight, maskImage, WebkitMaskImage: maskImage }}
+          >
+            <motion.div
+              ref={contentRef}
+              role="list"
             initial={false}
             animate={{ y: streamOffset }}
             transition={reduce ? { duration: 0 } : SPRING_LAYOUT}
@@ -276,7 +278,18 @@ export function AgentActivity({
                 </motion.div>
               ))}
             </AnimatePresence>
-          </motion.div>
+            </motion.div>
+          </div>
+          {capped && expanded && !working ? (
+            <CompactScrollOverlay
+              targetRef={viewportRef}
+              minThumbPx={8}
+              maxThumbPx={14}
+              insetPx={5}
+              chatScoped={true}
+              strictMax={true}
+            />
+          ) : null}
         </div>
       </AgentDisclosure>
     </div>

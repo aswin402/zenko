@@ -211,14 +211,20 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_tree_rail",
                 group: "Agent Work Flow & Canvas",
                 label: "Agent Tree Rail & Steps",
-                description: "Customize the connector rail, spacing density, icons, timings, border, corner radius, and background of the agent execution tree.",
+                description: "Customize the connector rail (Curved, Hierarchy Line, AI Elements Chain of Thought, Straight, Dotted, Step Nodes), multi-step trace style, spacing density, icons, timings, and surface chrome.",
                 preview: "chatcn_tree_rail",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.agent_tree_rail_style",
                         "Tree Rail Connector",
-                        "Curved elbows, hierarchy line, straight guide, dotted line, step nodes, or borderless indent.",
+                        "Curved elbows, hierarchy line, AI Elements Chain of Thought spine, straight guide, dotted line, step nodes, or borderless indent.",
                         OPT_AGENT_TREE_RAIL_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_trace_variant",
+                        "Multi-Step Trace Style",
+                        "Separated trace timeline & activity feed styles (ChatCN Trace/Group, shadcn Trace, Assistant-UI Timeline/Run Activity, KokonutUI, BeUI Activity, AI Elements CoT).",
+                        OPT_CHATCN_TRACE_VARIANT,
                     ),
                     cards_ctrl(
                         "components.chat_page.agent_tree_rail_color_tone",
@@ -231,6 +237,17 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Row Spacing",
                         "Compact, balanced, or spacious vertical rhythm between thought and tool steps.",
                         OPT_AGENT_TREE_DENSITY,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_trace_density",
+                        "Trace Row Density",
+                        "Default comfortable spacing or compact high-density trace rows.",
+                        OPT_CHATCN_TRACE_DENSITY,
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_trace_grouping",
+                        "Group Multi-Step Traces",
+                        "Wrap consecutive runs of 3+ tool calls in a collapsible summary group.",
                     ),
                     toggle_ctrl(
                         "components.chat_page.agent_tree_show_icons",
@@ -302,19 +319,19 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_worked_for_activity",
                 group: "Agent Work Flow & Canvas",
                 label: "Worked For: Agent Activity Box",
-                description: "Customize the nested collapsible 'Agent Activity' box inside Worked For — container style, expanded scrollable tool calls style, border, corner radius & background.",
+                description: "Customize the nested collapsible 'Agent Activity' box header (Structured Box, BeUI Ran Tools, KokonutUI Used Tools, ChatCN Trace Group, shadcn Trace, Assistant-UI Tool Timeline / Run Activity) and expanded tool header rows.",
                 preview: "chatcn_worked_for_activity",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.worked_for_activity_style",
-                        "Agent Activity Box Style",
-                        "Structured box, BeUI \"Ran N tools\", KokonutUI \"Used N tools\", minimal line, compact pill, accent left rail, or subtle glass.",
+                        "Agent Activity Box Header",
+                        "Structured box, BeUI \"Ran N tools\", KokonutUI \"Used N tools\", ChatCN Trace Group, shadcn Trace, Assistant-UI Tool Timeline / Run Activity, minimal line, pill, accent rail, or glass.",
                         OPT_WORKED_FOR_ACTIVITY_STYLE,
                     ),
                     cards_ctrl(
                         "components.chat_page.chatcn_tool_variant",
-                        "Expanded Tool Calls Style",
-                        "Choose how tool calls render inside the scrollable Agent Activity drawer.",
+                        "Expanded Tool Header Style",
+                        "Choose how individual clickable tool headers render inside the scrollable Agent Activity drawer.",
                         OPT_CHATCN_TOOL_VARIANT,
                     ),
                     surface_chrome("components.chat_page.component_chrome.worked_for_activity"),
@@ -1216,14 +1233,14 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.chatcn_thinking_variant",
-                        "Thinking Text Animation",
-                        "Choose how the `Thinking…` text itself animates while the agent reasons (loader glyphs live in Thinking Loader & Progress Bar).",
+                        "Thinking Animation Style",
+                        "Choose how the `Thinking…` indicator animates — Shimmer Sweep, RareUI Animated Icon + Shimmer, Icon-Only Animated Phase, BeUI, AI Elements, Transitions.dev Blur-Swap, or Kinetic text styles.",
                         OPT_CHATCN_THINKING_VARIANT,
                     ),
                     toggle_ctrl(
                         "components.chat_page.chatcn_thinking_show_loader",
                         "Show Companion Loader",
-                        "Pair the thinking text animation with your chosen loader from Thinking Loader & Progress Bar (turn off for text-only).",
+                        "Pair the thinking animation with your chosen loader from Thinking Loader & Progress Bar (turn off for icon-only or text-only).",
                     ),
                     surface_chrome("components.chat_page.component_chrome.thinking_indicator"),
                 ],
@@ -1232,7 +1249,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_thinking_loader",
                 group: "Live Activity & Reasoning",
                 label: "Thinking Loader & Progress Bar",
-                description: "Dedicated loading animation paired with thinking and live status — Transitions.dev 4×4 Matrix Dot Loader, BeUI Agent Progress, EaseUI Pixel Grid, Assistant-UI Dots/Squares, BeUI micro-loaders, or None.",
+                description: "Dedicated loading animation paired with thinking and live status — Transitions.dev 4×4 Matrix Dots, RareUI Animated Phase Icon, Contextual Phase Icon, BeUI Agent Progress, EaseUI Pixel Grid, Assistant-UI loaders, or None.",
                 preview: "chatcn_thinking_loader",
                 controls: &[
                     toggle_ctrl(
@@ -1243,7 +1260,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     cards_ctrl(
                         "components.chat_page.chatcn_thinking_loader_style",
                         "Loader Style",
-                        "Pick Transitions.dev Matrix Dot patterns, BeUI Agent Progress, EaseUI Pixel Grid, Assistant-UI loaders, BeUI micro-loaders, or None.",
+                        "Pick Transitions.dev Matrix Dots, RareUI Animated Phase Icons, Contextual Phase Icon, BeUI Agent Progress, EaseUI Pixel Grid, Assistant-UI loaders, or None.",
                         OPT_CHATCN_THINKING_LOADER_STYLE,
                     ),
                     toggle_ctrl(
@@ -1270,24 +1287,30 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_run_status",
                 group: "Live Activity & Reasoning",
                 label: "Live State Animation",
-                description: "Customize live phase transitions (`Thinking` → `Searching` → `Working` → `Writing`) with Plain Shimmer, Transitions.dev Blur-Swap States, Glass Status Ribbon, or RareUI AI Status.",
+                description: "Customize live phase transitions (`Thinking`, `Planning`, `Searching`, `Reading`, `Editing`, `Running`, `Writing`) independently from loaders — with Transitions.dev Blur/Slide/Focus Swaps, Kinetic Word Flip, BeUI Reasoning Text, RareUI AI Status, and customizable unique phase words.",
                 preview: "chatcn_run_status",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.chatcn_run_status_variant",
                         "Live State Style",
-                        "How live agent phases animate and transition between Thinking, Searching, Working, and Writing.",
+                        "How live agent status phrases animate cleanly between Thinking, Planning, Searching, Reading, Editing, Running & Writing (loader separated).",
                         OPT_CHATCN_RUN_STATUS_VARIANT,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.agent_phase_vocabulary",
+                        "Action & Phase Words",
+                        "Customize the words shown while the agent thinks, plans, searches, reads, edits, runs commands, and writes (or define your own Custom Words).",
+                        OPT_AGENT_PHASE_VOCABULARY,
                     ),
                     toggle_ctrl(
                         "components.chat_page.chatcn_run_status_show_loader",
-                        "Show Loader Alongside State",
-                        "Display your configured Thinking Loader next to live phase transitions.",
+                        "Show Companion Loader",
+                        "Optionally pair your separate Thinking Loader alongside live phase transitions (OFF by default so Live State animates alone).",
                     ),
                     toggle_ctrl(
                         "components.chat_page.chatcn_run_status_show_icon",
                         "Show Phase Icon",
-                        "Display contextual icons (sparkle, search, wrench, pencil) for each live phase.",
+                        "Display contextual icons (sparkle, compass, search, file, pencil, terminal) for each live phase.",
                     ),
                     toggle_ctrl(
                         "components.chat_page.chatcn_run_status_show_timer",
@@ -1344,7 +1367,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     cards_ctrl(
                         "components.chat_page.chatcn_reasoning_variant",
                         "Thinking Disclosure Style",
-                        "Minimal chevron line, inline vertical guide, structured card, AI Elements Chain of Thought, KokonutUI, BeUI, Kobra, AIMRAN Stretchtext, or Terminal Monologue.",
+                        "Minimal chevron line, inline vertical guide, structured card, KokonutUI AI Reasoning, or Terminal Monologue.",
                         OPT_CHATCN_REASONING_VARIANT,
                     ),
                     surface_chrome("components.chat_page.component_chrome.reasoning"),
@@ -1652,30 +1675,19 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 ],
             },
 
-            // ── Group 6: Specialized Tools (Unified Header + Per-Tool Drawers) ──
+            // ── Group 6: Specialized Tools (Pure Tool Header + Per-Tool Drawers) ──
             StudioSubComponent {
                 id: "chatcn_tool_call",
                 group: "Specialized Tools",
-                label: "Tool Header, Trace & Activity",
-                description: "Unified header & row customization for ALL tool calls, traces, and agent activity rows (ChatCN, shadcn Trace, Assistant-UI, KokonutUI, AI Elements, BeUI, BeautifulUI, EaseUI). Expandable drawer bodies are customized separately in the Drawer entries below.",
+                label: "Tool Header",
+                description: "Pure per-tool clickable header row customization for individual tool calls (Inline, Inline + Assistant-UI merged, BeUI + Assistant-UI merged, Card, Assistant-UI, AI Elements, BeUI Result, BeautifulUI Chips, EaseUI Chip). Multi-step traces live in Agent Tree Rail & Worked For: Agent Activity Box; expandable bodies live in Drawer entries below.",
                 preview: "chatcn_tool_call",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.chatcn_tool_variant",
-                        "Tool Row Header Variant",
-                        "Controls the clickable tool header row across all tools (Inline, Card, ChatCN Trace/Group, shadcn Trace, Assistant-UI, KokonutUI, AI Elements, BeUI Activity/Result, BeautifulUI Chips, EaseUI Chip).",
+                        "Tool Header Style",
+                        "Controls the clickable tool header row across all individual tools (Inline, Inline + Assistant-UI, BeUI + Assistant-UI, Card, Assistant-UI, AI Elements, BeUI Result, BeautifulUI Chips, EaseUI Chip).",
                         OPT_CHATCN_TOOL_VARIANT,
-                    ),
-                    cards_ctrl(
-                        "components.chat_page.chatcn_trace_density",
-                        "Trace Row Density",
-                        "Default comfortable spacing or compact high-density trace rows.",
-                        OPT_CHATCN_TRACE_DENSITY,
-                    ),
-                    toggle_ctrl(
-                        "components.chat_page.chatcn_trace_grouping",
-                        "Group Multi-Step Traces",
-                        "Wrap consecutive runs of 3+ tool calls in a collapsible summary group.",
                     ),
                     toggle_ctrl(
                         "components.chat_page.chatcn_specialized_tools",
@@ -1705,7 +1717,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_tool_bash",
                 group: "Specialized Tools",
                 label: "Drawer: Bash / Shell",
-                description: "Expanded drawer body for shell_exec / pty commands (ChatCN Terminal Drawer, Assistant-UI Terminal Block, Assistant-UI Code Runner, AIMRAN Copy Command, or KokonutUI AI Terminal). Header row is controlled by Tool Header, Trace & Activity.",
+                description: "Expanded drawer body for shell_exec / pty commands (ChatCN Terminal Drawer, Assistant-UI Terminal Block, Assistant-UI Code Runner, AIMRAN Copy Command, or KokonutUI AI Terminal). Header row is controlled by Tool Header.",
                 preview: "chatcn_tool_bash",
                 controls: &[
                     cards_ctrl(

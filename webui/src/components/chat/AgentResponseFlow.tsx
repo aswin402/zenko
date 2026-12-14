@@ -21,7 +21,9 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import {
+  Activity,
   Brain,
+  Check,
   ChevronDown,
   ChevronRight,
   CircleX,
@@ -30,6 +32,7 @@ import {
   FileText,
   Gauge,
   Globe,
+  Layers,
   Loader2,
   Pencil,
   Plug,
@@ -58,6 +61,7 @@ import {
   LiveStateStatusRow,
   ThinkingAnimationRow,
   ThinkingLoaderGlyph,
+  resolvePhaseWord,
   type AgentLivePhase,
 } from '@/components/chat/ThinkingActivityKit'
 import {
@@ -442,7 +446,14 @@ function splitIntoWorkPhases(entries: readonly ExecutionTimelineEntry[]): WorkPh
  * Curved Tree-Rail Row Renderers (21st.dev `ai-agent-response` visual grammar)
  * ========================================================================== */
 
-type TreeRailStyle = 'curved' | 'hierarchy_line' | 'straight' | 'dotted' | 'step_nodes' | 'minimal'
+type TreeRailStyle =
+  | 'curved'
+  | 'hierarchy_line'
+  | 'ai_elements_cot'
+  | 'straight'
+  | 'dotted'
+  | 'step_nodes'
+  | 'minimal'
 type TreeRailDensity = 'compact' | 'balanced' | 'spacious'
 
 const TREE_RAIL_COLOR_PALETTE: Readonly<Record<string, string>> = {
@@ -562,6 +573,28 @@ function TreeRailRow({
             className="pointer-events-none absolute left-[4.5px] top-[11px] size-[6px] rounded-full border bg-[var(--bg)]"
             style={{ borderColor: railColor }}
           />
+        </>
+      ) : null}
+
+      {railStyle === 'ai_elements_cot' ? (
+        <>
+          {!isLast ? (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute left-[8.5px] top-[18px] bottom-0 w-px"
+              style={{ backgroundColor: railColor }}
+            />
+          ) : null}
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute left-[1.5px] top-[5px] flex size-[15px] items-center justify-center rounded-full border bg-[var(--surface)]"
+            style={{ borderColor: railColor }}
+          >
+            <span
+              className="size-[5px] rounded-full"
+              style={{ backgroundColor: 'var(--accent)' }}
+            />
+          </span>
         </>
       ) : null}
 
@@ -911,6 +944,139 @@ const ToolTreeRow = memo(function ToolTreeRow({
         onDeny={onResolveApproval ? (id) => onResolveApproval(id, 'deny') : undefined}
         onRetryTool={onRetryTool}
       />
+    )
+  }
+
+  if (rawToolVariant === 'inline_aui_merged' || rawToolVariant === 'beui_aui_merged') {
+    const isBeuiMerged = rawToolVariant === 'beui_aui_merged'
+    const isRun = tool.status === 'running'
+    const isErr = tool.status === 'error'
+    return (
+      <div
+        data-slot="agent-tool-row"
+        data-variant={rawToolVariant}
+        className={cn(
+          'min-w-0 overflow-hidden',
+          isBeuiMerged &&
+            'rounded-[var(--radius-sm)] border border-[var(--border)]/65 bg-[var(--surface)]/50 transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface)]/85',
+          toolChrome,
+        )}
+      >
+        <button
+          type="button"
+          onClick={() => setExpanded((o) => !o)}
+          aria-expanded={expanded}
+          className={cn(
+            'group/tool flex w-full min-w-0 cursor-pointer items-center gap-2 text-left text-[13px] leading-5 text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
+            isBeuiMerged ? 'px-2.5 py-1.5' : 'py-0.5',
+          )}
+        >
+          {showIcons ? (
+            isBeuiMerged ? (
+              <span
+                aria-hidden="true"
+                className={cn(
+                  'flex size-5 shrink-0 items-center justify-center rounded-md border bg-[var(--card)] transition-colors',
+                  isErr
+                    ? 'border-[var(--destructive)]/50 text-[var(--destructive)]'
+                    : isRun
+                      ? 'border-[var(--accent)]/50 text-[var(--accent)]'
+                      : 'border-[var(--border)] text-[var(--muted)] group-hover/tool:text-[var(--accent)]',
+                )}
+              >
+                {isRun ? (
+                  <Loader2 className="size-3 animate-spin" />
+                ) : isErr ? (
+                  <CircleX className="size-3" />
+                ) : (
+                  <Icon className="size-3" />
+                )}
+              </span>
+            ) : isRun ? (
+              <Loader2
+                aria-hidden="true"
+                className="size-3.5 shrink-0 animate-spin text-[var(--accent)]"
+              />
+            ) : isErr ? (
+              <CircleX aria-hidden="true" className="size-3.5 shrink-0 text-[var(--destructive)]" />
+            ) : (
+              <Icon
+                aria-hidden="true"
+                className="size-3.5 shrink-0 text-[var(--muted)]/85 group-hover/tool:text-[var(--accent)]"
+              />
+            )
+          ) : null}
+
+          <span className="shrink-0 font-medium text-[var(--fg)]/88">
+            {isRun ? <ShimmerText active={true}>{`${desc.verb}…`}</ShimmerText> : desc.verb}
+          </span>
+
+          {target.text ? (
+            <span
+              className={cn(
+                'inline-flex max-w-[340px] min-w-0 items-center gap-1.5 rounded-md border px-1.5 py-0.5 font-mono text-[11.5px]',
+                isBeuiMerged
+                  ? 'border-[var(--border)]/75 bg-[var(--card)]/85 text-[var(--fg)]/88'
+                  : 'border-[var(--border)] bg-[var(--surface)] text-[var(--fg)]/90',
+              )}
+            >
+              {target.isFile && showIcons ? (
+                <FileText aria-hidden="true" className="size-3 shrink-0 text-[var(--muted)]" />
+              ) : null}
+              <span className="truncate">{target.text}</span>
+            </span>
+          ) : null}
+
+          <span className="ml-auto inline-flex shrink-0 items-center gap-1.5">
+            {durLabel ? (
+              <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]/65">
+                {durLabel}
+              </span>
+            ) : null}
+            {isRun ? (
+              <span className="size-1.5 rounded-full bg-[var(--accent)] animate-pulse" />
+            ) : isErr ? (
+              <CircleX aria-hidden="true" className="size-3.5 text-[var(--destructive)]" />
+            ) : (
+              <Check aria-hidden="true" className="size-3.5 text-[var(--accent)]/85" />
+            )}
+            <ChevronRight
+              aria-hidden="true"
+              className={cn(
+                'size-3.5 text-[var(--muted)]/65 transition-transform duration-150',
+                expanded && 'rotate-90 text-[var(--fg)]',
+              )}
+            />
+          </span>
+        </button>
+
+        {expanded ? (
+          <div
+            className={cn(
+              'min-w-0',
+              isBeuiMerged
+                ? 'border-t border-[var(--border)]/60 px-2.5 pb-2.5 pt-2'
+                : 'mt-1.5 ml-1.5 border-l border-[var(--border)] pl-3',
+            )}
+          >
+            <ChatCnToolRenderer
+              tool={tool}
+              chatSlot={chatSlot}
+              variant="card"
+              drawerOnly={true}
+              diffStyle={chatSlot.diff_style}
+              bashVariant={chatSlot.chatcn_tool_bash_variant}
+              codeExecVariant={chatSlot.chatcn_tool_code_exec_variant}
+              webSearchVariant={chatSlot.chatcn_tool_web_search_variant}
+              fileDiffChromeClass={fileDiffChrome}
+              specialized={chatSlot.chatcn_specialized_tools !== false}
+              showCommitCards={chatSlot.chatcn_show_commit_cards !== false}
+              showSubagents={chatSlot.chatcn_show_subagents !== false}
+              onRetryTool={onRetryTool}
+            />
+          </div>
+        ) : null}
+      </div>
     )
   }
 
@@ -1643,10 +1809,11 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
           </div>
           <CompactScrollOverlay
             targetRef={scrollRef}
-            minThumbPx={10}
-            maxThumbPx={18}
-            insetPx={6}
+            minThumbPx={8}
+            maxThumbPx={14}
+            insetPx={5}
             chatScoped={true}
+            strictMax={true}
           />
         </div>
       )
@@ -1792,10 +1959,11 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
           </div>
           <CompactScrollOverlay
             targetRef={scrollRef}
-            minThumbPx={10}
-            maxThumbPx={18}
-            insetPx={6}
+            minThumbPx={8}
+            maxThumbPx={14}
+            insetPx={5}
             chatScoped={true}
+            strictMax={true}
           />
         </div>
       ) : null}
@@ -1943,6 +2111,36 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
                 : `Ran ${items.length} ${items.length === 1 ? 'tool' : 'tools'}`}
             </span>
           </span>
+        ) : chatSlot.worked_for_activity_style === 'chatcn_trace_group' ? (
+          <span className="inline-flex min-w-0 items-center gap-2 text-[12px] font-medium text-[var(--muted)]">
+            <Layers aria-hidden="true" className="size-3 shrink-0 text-[var(--accent)]" />
+            <span className="truncate text-[var(--fg)]/88">
+              {activeToolLabel
+                ? `${activeToolLabel}…`
+                : `${items.length} tool ${items.length === 1 ? 'span' : 'spans'}`}
+            </span>
+          </span>
+        ) : chatSlot.worked_for_activity_style === 'shadcn_trace' ? (
+          <span className="inline-flex min-w-0 items-center gap-2 text-[12px] font-medium text-[var(--muted)]">
+            <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-[var(--accent)]" />
+            <span className="truncate font-semibold text-[var(--fg)]/90">
+              {activeToolLabel ? `Execution Trace · ${activeToolLabel}…` : 'Execution Trace'}
+            </span>
+          </span>
+        ) : chatSlot.worked_for_activity_style === 'aui_tool_timeline' ? (
+          <span className="inline-flex min-w-0 items-center gap-2 text-[12px] font-medium text-[var(--muted)]">
+            <Sparkles aria-hidden="true" className="size-3 shrink-0 text-[var(--accent)]" />
+            <span className="truncate text-[var(--fg)]/88">
+              {activeToolLabel ? `${activeToolLabel}…` : 'Tool Timeline'}
+            </span>
+          </span>
+        ) : chatSlot.worked_for_activity_style === 'aui_run_activity' ? (
+          <span className="inline-flex min-w-0 items-center gap-2 text-[12px] font-medium text-[var(--muted)]">
+            <Activity aria-hidden="true" className="size-3 shrink-0 text-[var(--accent)]" />
+            <span className="truncate text-[var(--fg)]/88">
+              {activeToolLabel ? `Run Activity · ${activeToolLabel}…` : 'Run Activity'}
+            </span>
+          </span>
         ) : (
           <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-[var(--muted)]">
             {showIcons ? <Wrench className="size-3 shrink-0 text-[var(--accent)]" /> : null}
@@ -1993,10 +2191,11 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
         </div>
         <CompactScrollOverlay
           targetRef={scrollRef}
-          minThumbPx={10}
-          maxThumbPx={18}
-          insetPx={6}
+          minThumbPx={8}
+          maxThumbPx={14}
+          insetPx={5}
           chatScoped={true}
+          strictMax={true}
         />
       </div>
     </div>
@@ -2024,6 +2223,10 @@ export type WorkedForGroupStyle =
   | 'card'
   | 'beui_ran_tools'
   | 'kokonut_used_tools'
+  | 'chatcn_trace_group'
+  | 'shadcn_trace'
+  | 'aui_tool_timeline'
+  | 'aui_run_activity'
   | 'minimal'
   | 'pill'
   | 'accent_rail'
@@ -2033,6 +2236,13 @@ const WORKED_FOR_GROUP_WRAPPER_CLASSES: Readonly<Record<WorkedForGroupStyle, str
   card: 'min-w-0 overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border)]/65 bg-[var(--surface)]/45',
   beui_ran_tools: 'min-w-0 overflow-hidden',
   kokonut_used_tools: 'min-w-0 overflow-hidden',
+  chatcn_trace_group:
+    'min-w-0 overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border)]/75 bg-[var(--card)]/70',
+  shadcn_trace:
+    'min-w-0 overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/65 shadow-xs',
+  aui_tool_timeline: 'min-w-0 overflow-hidden',
+  aui_run_activity:
+    'min-w-0 overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border)]/70 bg-[var(--surface)]/50',
   minimal: 'min-w-0',
   pill: 'min-w-0',
   accent_rail: 'min-w-0 border-l-2 border-[var(--accent)]/65 pl-2.5',
@@ -2046,6 +2256,14 @@ const WORKED_FOR_GROUP_BUTTON_CLASSES: Readonly<Record<WorkedForGroupStyle, stri
     'inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-lg border border-[var(--border)]/65 bg-[var(--surface)]/55 px-2.5 py-1 text-left text-[12.5px] text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)]',
   kokonut_used_tools:
     'inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-lg border border-[var(--border)]/65 bg-[var(--surface)]/55 px-2.5 py-1 text-left text-[12.5px] text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)]',
+  chatcn_trace_group:
+    'flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-[12.5px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
+  shadcn_trace:
+    'flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-[12.5px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
+  aui_tool_timeline:
+    'inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-full border border-[var(--border)]/70 bg-[var(--surface)]/65 px-2.5 py-1 text-left text-[12.5px] text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)]',
+  aui_run_activity:
+    'flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-[12.5px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
   minimal:
     'inline-flex min-w-0 cursor-pointer items-center gap-2 py-1 text-left text-[12.5px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
   pill: 'inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-full border border-[var(--border)]/75 bg-[var(--surface)]/75 px-3 py-1 text-left text-[12px] text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)]',
@@ -2081,12 +2299,19 @@ export function WorkedForSubgroup({
   children: ReactNode
 }) {
   const [open, setOpen] = useState(defaultOpen)
-  const isWrapperFramed = groupStyle === 'card' || groupStyle === 'glass' || groupStyle === 'accent_rail'
+  const isWrapperFramed =
+    groupStyle === 'card' ||
+    groupStyle === 'glass' ||
+    groupStyle === 'accent_rail' ||
+    groupStyle === 'chatcn_trace_group' ||
+    groupStyle === 'shadcn_trace' ||
+    groupStyle === 'aui_run_activity'
   const isInlineCompact =
     groupStyle === 'minimal' ||
     groupStyle === 'pill' ||
     groupStyle === 'beui_ran_tools' ||
-    groupStyle === 'kokonut_used_tools'
+    groupStyle === 'kokonut_used_tools' ||
+    groupStyle === 'aui_tool_timeline'
   const effectiveCount = toolCount ?? tools?.length ?? 0
   const noun = effectiveCount === 1 ? 'tool' : 'tools'
   const durStr = durationMs && durationMs > 0 ? formatCompactDuration(durationMs) : ''
@@ -2156,6 +2381,61 @@ export function WorkedForSubgroup({
             {durStr ? (
               <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--muted)]/75">
                 {durStr}
+              </span>
+            ) : null}
+          </span>
+        ) : groupStyle === 'chatcn_trace_group' ? (
+          <span className="inline-flex min-w-0 items-center gap-2">
+            <Layers aria-hidden="true" className="size-3.5 shrink-0 text-[var(--accent)]" />
+            <span className="truncate font-medium text-[var(--fg)]/90">
+              {`${effectiveCount} tool ${effectiveCount === 1 ? 'span' : 'spans'}`}
+            </span>
+            {durStr ? (
+              <span className="shrink-0 rounded bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums text-[var(--muted)]">
+                {durStr}
+              </span>
+            ) : null}
+          </span>
+        ) : groupStyle === 'shadcn_trace' ? (
+          <span className="inline-flex min-w-0 items-center gap-2">
+            <span
+              aria-hidden="true"
+              className={cn(
+                'size-2 shrink-0 rounded-full',
+                failedCount > 0 ? 'bg-[var(--destructive)]' : 'bg-[var(--accent)]',
+              )}
+            />
+            <span className="truncate font-semibold text-[var(--fg)]">Execution Trace</span>
+            <span className="shrink-0 rounded-full border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 font-mono text-[10px] tabular-nums text-[var(--muted)]">
+              {effectiveCount} {effectiveCount === 1 ? 'span' : 'spans'}
+            </span>
+            {durStr ? (
+              <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--muted)]/75">
+                {durStr}
+              </span>
+            ) : null}
+          </span>
+        ) : groupStyle === 'aui_tool_timeline' ? (
+          <span className="inline-flex min-w-0 items-center gap-2">
+            <Sparkles aria-hidden="true" className="size-3.5 shrink-0 text-[var(--accent)]" />
+            <span className="truncate font-medium text-[var(--fg)]/90">
+              {`Tool timeline · ${effectiveCount} ${effectiveCount === 1 ? 'step' : 'steps'}`}
+            </span>
+            {durStr ? (
+              <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--muted)]/75">
+                {durStr}
+              </span>
+            ) : null}
+          </span>
+        ) : groupStyle === 'aui_run_activity' ? (
+          <span className="inline-flex min-w-0 items-center gap-2">
+            <Activity aria-hidden="true" className="size-3.5 shrink-0 text-[var(--accent)]" />
+            <span className="truncate font-medium text-[var(--fg)]/90">
+              {`Run Activity · ${effectiveCount} ${noun}`}
+            </span>
+            {durStr ? (
+              <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--muted)]/75">
+                · {durStr}
               </span>
             ) : null}
           </span>
@@ -2240,10 +2520,11 @@ export function WorkedForThoughtsStreamBody({
         </div>
         <CompactScrollOverlay
           targetRef={scrollRef}
-          minThumbPx={10}
-          maxThumbPx={18}
-          insetPx={6}
+          minThumbPx={8}
+          maxThumbPx={14}
+          insetPx={5}
           chatScoped={true}
+          strictMax={true}
         />
       </div>
     )
@@ -2531,20 +2812,37 @@ function deriveLivePhaseLabel(
   entries: readonly ExecutionTimelineEntry[],
   aggregatedTools?: readonly NormalizedToolStep[],
   finalText?: string,
-): { label: string; phase: 'thinking' | 'tool' | 'writing' } {
+  chatSlot?: ComponentSlots['chat_page'],
+): { label: string; phase: AgentLivePhase } {
   const runningTool = resolveRunningToolFromState(entries, aggregatedTools)
   if (runningTool) {
-    const desc = getToolDescriptor(unwrapNormalizedTool(runningTool).name)
+    const toolName = unwrapNormalizedTool(runningTool).name
+    const phase = deriveCalmPhase({
+      isRunning: true,
+      liveText: '',
+      liveThinking: '',
+      activeToolName: toolName,
+    })
+    const vocabKey = chatSlot?.agent_phase_vocabulary || 'zenko_default'
+    if (vocabKey !== 'zenko_default') {
+      const customWord = resolvePhaseWord(phase, chatSlot)
+      return {
+        label: customWord.endsWith('…') ? customWord : `${customWord}…`,
+        phase,
+      }
+    }
+    const desc = getToolDescriptor(toolName)
     const progressive = LIVE_VERB_PROGRESSIVE[desc.verb] || `${desc.verb}…`
     return {
       label: progressive.endsWith('…') ? progressive : `${progressive}…`,
-      phase: 'tool',
+      phase,
     }
   }
   if (finalText && finalText.trim().length > 0) {
-    return { label: 'Writing…', phase: 'writing' }
+    const word = resolvePhaseWord('writing', chatSlot)
+    return { label: word.endsWith('…') ? word : `${word}…`, phase: 'writing' }
   }
-  return { label: 'Thinking', phase: 'thinking' }
+  return { label: resolvePhaseWord('thinking', chatSlot), phase: 'thinking' }
 }
 
 /**
@@ -2584,8 +2882,8 @@ export function LiveInterleavedHeaderRow({
     (e) => e.kind === 'thinking' || e.kind === 'tools' || e.kind === 'compaction' || e.kind === 'note',
   )
   const livePhase = useMemo(
-    () => deriveLivePhaseLabel(entries, aggregatedTools, finalText),
-    [entries, aggregatedTools, finalText],
+    () => deriveLivePhaseLabel(entries, aggregatedTools, finalText, chatSlot),
+    [entries, aggregatedTools, finalText, chatSlot],
   )
   const durLabel =
     chatSlot.worked_for_show_duration !== false ? formatCompactDuration(elapsedMs) : ''
@@ -2630,6 +2928,7 @@ export function LiveInterleavedHeaderRow({
         {isRunning ? (
           <ThinkingAnimationRow
             label={livePhase.label}
+            phase={livePhase.phase}
             startedAt={undefined}
             chatSlot={chatSlot}
             className="shrink-0"
@@ -3178,6 +3477,15 @@ function CompletedWorkedForDrawer({
  * Live Phase Derivation (Mode 2 Calm Live State)
  * ========================================================================== */
 
+const PHASE_TOOL_RULES: readonly { patterns: readonly string[]; phase: AgentLivePhase }[] = [
+  { patterns: ['plan', 'todo', 'task', 'brainstorm', 'roadmap'], phase: 'planning' },
+  { patterns: ['search', 'fetch', 'browse', 'grep', 'glob', 'find', 'web'], phase: 'searching' },
+  { patterns: ['read', 'view', 'cat', 'ls', 'inspect', 'recall', 'memory_get'], phase: 'reading' },
+  { patterns: ['edit', 'write', 'patch', 'replace', 'create', 'save', 'delete'], phase: 'editing' },
+  { patterns: ['shell', 'bash', 'exec', 'pty', 'run', 'test', 'cargo', 'npm'], phase: 'running' },
+  { patterns: ['analyz', 'audit', 'review', 'diff', 'graph', 'trace'], phase: 'analyzing' },
+]
+
 function deriveCalmPhase(opts: {
   isRunning: boolean
   liveText: string
@@ -3187,10 +3495,8 @@ function deriveCalmPhase(opts: {
   if (opts.liveText.trim().length > 0) return 'writing'
   if (opts.activeToolName) {
     const n = opts.activeToolName.toLowerCase()
-    if (n.includes('search') || n.includes('fetch') || n.includes('browse') || n.includes('grep')) {
-      return 'searching'
-    }
-    return 'working'
+    const hit = PHASE_TOOL_RULES.find((rule) => rule.patterns.some((p) => n.includes(p)))
+    return hit ? hit.phase : 'working'
   }
   return 'thinking'
 }
@@ -3329,7 +3635,7 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
   }
 
   const renderThinkingIndicatorNode = (label: string) => (
-    <ThinkingAnimationRow label={label} startedAt={startedAt} chatSlot={chatSlot} />
+    <ThinkingAnimationRow label={label} phase={calmPhase} startedAt={startedAt} chatSlot={chatSlot} />
   )
 
   const renderUnmatchedApprovals = () => {

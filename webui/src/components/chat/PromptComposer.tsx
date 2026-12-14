@@ -138,25 +138,25 @@ const COMPOSER_BACKDROP_PRESETS: Readonly<Record<ComposerBackdropStyle, Composer
   soft_blur_shadow: {
     hasVeil: true,
     blurScale: 1,
-    topFadePct: 46,
-    midFadePct: 78,
-    botFadePct: 92,
+    topFadePct: 0,
+    midFadePct: 0,
+    botFadePct: 0,
     shadowVariant: 'soft',
   },
   deep_frosted_veil: {
     hasVeil: true,
     blurScale: 1.35,
-    topFadePct: 68,
-    midFadePct: 88,
-    botFadePct: 97,
+    topFadePct: 0,
+    midFadePct: 0,
+    botFadePct: 0,
     shadowVariant: 'deep',
   },
   top_bottom_vignette: {
     hasVeil: true,
     blurScale: 0.65,
-    topFadePct: 62,
-    midFadePct: 84,
-    botFadePct: 96,
+    topFadePct: 38,
+    midFadePct: 68,
+    botFadePct: 86,
     shadowVariant: 'subtle',
   },
   crisp_shadow: {
@@ -687,9 +687,9 @@ export const PromptComposer = memo(function PromptComposer({
     setGhostState({ text: '', source: 'history' })
   }, [value])
   const rawBackdropStyle = (chatSlot?.composer_backdrop_style ||
-    'soft_blur_shadow') as ComposerBackdropStyle
+    'none') as ComposerBackdropStyle
   const backdropSpec =
-    COMPOSER_BACKDROP_PRESETS[rawBackdropStyle] || COMPOSER_BACKDROP_PRESETS.soft_blur_shadow
+    COMPOSER_BACKDROP_PRESETS[rawBackdropStyle] || COMPOSER_BACKDROP_PRESETS.none
   const backdropBlurPx = Math.max(
     0,
     Math.min(
@@ -826,25 +826,14 @@ export const PromptComposer = memo(function PromptComposer({
               }}
             />
           ) : null}
-          {/* Soft top-to-bottom theme canvas vignette fading above & below the floating card */}
-          <div
-            className="absolute inset-0"
-            style={{
-              background: `linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--bg) ${backdropSpec.topFadePct}%, transparent) 26%, color-mix(in srgb, var(--bg) ${backdropSpec.midFadePct}%, transparent) 62%, color-mix(in srgb, var(--bg) ${backdropSpec.botFadePct}%, transparent) 100%)`,
-            }}
-          />
-          {/* Subtle top & bottom ambient edge shadow bands */}
-          {showBackdropShadow ? (
-            <>
-              <div
-                className="zenko-composer-edge-top pointer-events-none absolute inset-x-0 top-2 h-8"
-                data-shadow-variant={backdropSpec.shadowVariant}
-              />
-              <div
-                className="zenko-composer-edge-bottom pointer-events-none absolute inset-x-0 bottom-0 h-6"
-                data-shadow-variant={backdropSpec.shadowVariant}
-              />
-            </>
+          {/* Optional feathered theme canvas vignette (only for top_bottom_vignette preset) */}
+          {backdropSpec.botFadePct > 0 ? (
+            <div
+              className="absolute inset-0"
+              style={{
+                background: `linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--bg) ${backdropSpec.topFadePct}%, transparent) 26%, color-mix(in srgb, var(--bg) ${backdropSpec.midFadePct}%, transparent) 62%, color-mix(in srgb, var(--bg) ${backdropSpec.botFadePct}%, transparent) 100%)`,
+              }}
+            />
           ) : null}
         </div>
       ) : null}

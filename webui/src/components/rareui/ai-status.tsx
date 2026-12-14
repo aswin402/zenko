@@ -92,6 +92,7 @@ export type AiStatusProps = Omit<React.ComponentProps<'div'>, 'children'> & {
     timer?: boolean
     elapsed?: number
     shimmer?: boolean
+    showIcon?: boolean
 }
 
 function AiStatus({
@@ -104,6 +105,7 @@ function AiStatus({
     timer = true,
     elapsed,
     shimmer,
+    showIcon = true,
     className,
     ...props
 }: AiStatusProps) {
@@ -159,22 +161,24 @@ function AiStatus({
             className={cn('flex h-8 w-fit items-center gap-2 text-[13.5px] text-[var(--fg)]', className)}
             {...props}
         >
-            <span data-slot="ai-status-icon" className="relative flex size-5 shrink-0 items-center justify-center">
-                <AnimatePresence initial={false} mode="popLayout">
-                    <motion.span
-                        key={state}
-                        aria-hidden
-                        variants={iconVariants}
-                        initial="enter"
-                        animate="center"
-                        exit="exit"
-                        transition={reduced ? INSTANT : ICON}
-                        className="flex items-center justify-center"
-                    >
-                        {icon ?? config.icon ?? <AiStatusIcon state={state} />}
-                    </motion.span>
-                </AnimatePresence>
-            </span>
+            {showIcon ? (
+                <span data-slot="ai-status-icon" className="relative flex size-5 shrink-0 items-center justify-center">
+                    <AnimatePresence initial={false} mode="popLayout">
+                        <motion.span
+                            key={state}
+                            aria-hidden
+                            variants={iconVariants}
+                            initial="enter"
+                            animate="center"
+                            exit="exit"
+                            transition={reduced ? INSTANT : ICON}
+                            className="flex items-center justify-center"
+                        >
+                            {icon ?? config.icon ?? <AiStatusIcon state={state} />}
+                        </motion.span>
+                    </AnimatePresence>
+                </span>
+            ) : null}
 
             {/* the row springs between widths, so the detail and timer glide instead of jumping */}
             <motion.div

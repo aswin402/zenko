@@ -79,18 +79,22 @@ export function TransitionsMatrixLoader({
   );
 }
 
-/** Thinking States (28-thinking-states.md): shimmers current state & swaps vertically through blur. */
+export type ThinkingSwapStyle = "blur_vertical" | "slide_horizontal" | "focus_scale" | "word_flip";
+
+/** Thinking States (28-thinking-states.md): shimmers current state & swaps smoothly through blur/slide/scale/flip. */
 export function TransitionsThinkingStates({
   label,
   states,
   elapsedLabel,
   showBuiltInLoader = false,
+  transitionStyle = "blur_vertical",
   className,
 }: {
   label: string;
   states?: readonly string[];
   elapsedLabel?: string;
   showBuiltInLoader?: boolean;
+  transitionStyle?: ThinkingSwapStyle;
   className?: string;
 }) {
   const reduced = useReducedMotion() === true;
@@ -133,7 +137,7 @@ export function TransitionsThinkingStates({
   return (
     <span className={cn("inline-flex items-center gap-2.5 text-[13px]", className)}>
       {showBuiltInLoader ? <TransitionsMatrixLoader variant="orbit" rounded /> : null}
-      <span className="t-think text-left font-medium" role="status">
+      <span className="t-think text-left font-medium" data-swap-style={transitionStyle} role="status">
         <span className="t-think-sizer" aria-hidden="true">
           {longest}
         </span>

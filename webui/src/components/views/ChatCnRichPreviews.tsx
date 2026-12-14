@@ -1177,55 +1177,91 @@ export function renderChatCnRichStudioPreview(
       )
     },
 
-    // ── Specialized Tools ────────────────────────────────────────────────────
+    // ── Specialized Tools (Pure Tool Header Preview) ─────────────────────────
     chatcn_tool_call: () => (
       <ChatCnPreviewStage ui={ui}>
-        {rawToolVariant === 'chatcn_trace' ? (
-          <Trace density={traceDensity} className={toolChrome}>
-            <TraceStep status="done" label="Search code" detail="src/lib/runs.ts" durationMs={420} />
-            <TraceStep status="done" label="Edit file" detail="src/lib/runs.ts" durationMs={118} />
-            <TraceStep status="running" label="Run tests" detail="cargo test --workspace" />
-          </Trace>
-        ) : rawToolVariant === 'chatcn_trace_group' ? (
-          <TraceGroup
-            status="done"
-            title="3 tool calls"
-            durationMs={1240}
-            defaultOpen
-            className={toolChrome}
-          >
-            <Trace density={traceDensity}>
-              <TraceStep status="done" label="Search code" detail="getRuns" durationMs={410} />
-              <TraceStep status="done" label="Edit file" detail="src/lib/runs.ts" durationMs={220} />
-              <TraceStep status="done" label="Run tests" detail="4 passed" durationMs={610} />
-            </Trace>
-          </TraceGroup>
-        ) : rawToolVariant === 'shadcn_trace' ? (
-          <ShadcnTrace
-            title="Execution Trace"
-            compact={traceDensity === 'compact'}
-            className={toolChrome}
-            spans={[
-              { id: 's1', label: 'Search code', detail: 'src/lib/runs.ts', status: 'done', durationMs: 420, output: 'Matched 3 references in src/lib/runs.ts' },
-              { id: 's2', label: 'Edit file', detail: 'src/lib/runs.ts', status: 'done', durationMs: 118, output: 'Added limit=20 pagination guard' },
-              { id: 's3', label: 'Run tests', detail: 'cargo test --workspace', status: 'running' },
-            ]}
-          />
-        ) : rawToolVariant === 'aui_run_activity' ? (
-          <AuiRunActivity
-            status="complete"
-            statusLabel="Completed 3 steps"
-            durationLabel="1.2s"
-            open={true}
-            onOpenChange={() => {}}
-            className={toolChrome}
-            entries={[
-              { id: 'ra1', kind: 'tool', label: 'Search code · src/lib/runs.ts', content: 'Found 3 query references.' },
-              { id: 'ra2', kind: 'tool', label: 'Edit file · src/lib/runs.ts', content: 'Removed eager logs join and added limit=20.' },
-              { id: 'ra3', kind: 'tool', label: 'Run tests · cargo test --workspace', content: 'All workspace tests passed.' },
-            ]}
-          />
-        ) : rawToolVariant === 'aui_tool_call' ? (
+        {rawToolVariant === 'inline_aui_merged' || rawToolVariant === 'beui_aui_merged' ? (() => {
+          const isBeui = rawToolVariant === 'beui_aui_merged'
+          const demoRows = [
+            { id: 'm1', verb: 'Searched', target: 'src/lib/runs.ts', isFile: true, dur: '412ms', state: 'done' as const, icon: FolderSearch },
+            { id: 'm2', verb: 'Edited', target: 'src/lib/runs.ts', isFile: true, dur: '180ms', state: 'done' as const, icon: Pencil },
+            { id: 'm3', verb: 'Running', target: 'cargo test --workspace', isFile: false, dur: '1.2s', state: 'running' as const, icon: Terminal },
+          ]
+          return (
+            <div className="flex flex-col gap-1.5">
+              {demoRows.map((row) => {
+                const RowIcon = row.icon
+                const isRun = row.state === 'running'
+                return (
+                  <div
+                    key={row.id}
+                    data-slot="agent-tool-row"
+                    data-variant={rawToolVariant}
+                    className={cn(
+                      'min-w-0 overflow-hidden',
+                      isBeui &&
+                        'rounded-[var(--radius-sm)] border border-[var(--border)]/65 bg-[var(--surface)]/55',
+                      toolChrome,
+                    )}
+                  >
+                    <div
+                      className={cn(
+                        'flex w-full min-w-0 items-center gap-2 text-[13px] leading-5 text-[var(--muted)]',
+                        isBeui ? 'px-2.5 py-1.5' : 'py-0.5',
+                      )}
+                    >
+                      {isBeui ? (
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            'flex size-5 shrink-0 items-center justify-center rounded-md border bg-[var(--card)]',
+                            isRun
+                              ? 'border-[var(--accent)]/50 text-[var(--accent)]'
+                              : 'border-[var(--border)] text-[var(--muted)]',
+                          )}
+                        >
+                          <RowIcon className="size-3" />
+                        </span>
+                      ) : (
+                        <RowIcon
+                          aria-hidden="true"
+                          className={cn(
+                            'size-3.5 shrink-0',
+                            isRun ? 'text-[var(--accent)]' : 'text-[var(--muted)]/85',
+                          )}
+                        />
+                      )}
+                      <span className="shrink-0 font-medium text-[var(--fg)]/88">
+                        {isRun ? `${row.verb}…` : row.verb}
+                      </span>
+                      <span
+                        className={cn(
+                          'inline-flex min-w-0 items-center gap-1.5 rounded-md border px-1.5 py-0.5 font-mono text-[11.5px]',
+                          isBeui
+                            ? 'border-[var(--border)]/75 bg-[var(--card)]/85 text-[var(--fg)]/88'
+                            : 'border-[var(--border)] bg-[var(--surface)] text-[var(--fg)]/90',
+                        )}
+                      >
+                        <span className="truncate">{row.target}</span>
+                      </span>
+                      <span className="ml-auto inline-flex shrink-0 items-center gap-1.5">
+                        <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]/65">
+                          {row.dur}
+                        </span>
+                        {isRun ? (
+                          <span className="size-1.5 rounded-full bg-[var(--accent)] animate-pulse" />
+                        ) : (
+                          <span className="font-mono text-[11px] text-[var(--accent)]">✓</span>
+                        )}
+                        <span className="font-mono text-[11px] text-[var(--muted)]/60">›</span>
+                      </span>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )
+        })() : rawToolVariant === 'aui_tool_call' ? (
           <AuiToolCall
             label="Search code"
             activeLabel="Searching code…"

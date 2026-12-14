@@ -166,6 +166,7 @@ pub(crate) const OPT_CHATCN_REASONING_STREAM_STYLE: &[StudioOption] = &[
 pub(crate) const OPT_AGENT_TREE_RAIL_STYLE: &[StudioOption] = &[
     StudioOption { value: "curved", label: "Curved Elbow", hint: "Smooth curved branch elbows connecting each thought, tool, and compaction step (Default)" },
     StudioOption { value: "hierarchy_line", label: "Hierarchy Line", hint: "Clean continuous vertical hierarchy guide matching the Studio left navigation rail" },
+    StudioOption { value: "ai_elements_cot", label: "AI Elements Chain of Thought", hint: "shadcn/ui AI Elements vertical Chain of Thought spine with circular step icon nodes" },
     StudioOption { value: "straight", label: "Straight Rail", hint: "Clean crisp vertical guide line with perpendicular ticks" },
     StudioOption { value: "dotted", label: "Dotted Guide", hint: "Subtle dashed vertical guide rail along execution steps" },
     StudioOption { value: "step_nodes", label: "Step Nodes", hint: "Vertical rail anchored with small circular node markers per step" },
@@ -254,6 +255,10 @@ pub(crate) const OPT_WORKED_FOR_ACTIVITY_STYLE: &[StudioOption] = &[
     StudioOption { value: "card", label: "Structured Box", hint: "Subtle bordered surface box with icon, step count & chevron (Default)" },
     StudioOption { value: "beui_ran_tools", label: "BeUI \"Ran N tools\"", hint: "BeUI Agent Activity collapsible trigger showing \"Ran N tools\" + elapsed duration" },
     StudioOption { value: "kokonut_used_tools", label: "KokonutUI \"Used N tools\"", hint: "KokonutUI overlapping circular tool icon stack + \"Used N tools\" summary trigger" },
+    StudioOption { value: "chatcn_trace_group", label: "ChatCN Trace Group", hint: "Collapsible ChatCN trace summary header showing tool span count & cumulative latency" },
+    StudioOption { value: "shadcn_trace", label: "shadcn Trace Card", hint: "Structured New-York collapsible trace header with span pill & status indicator" },
+    StudioOption { value: "aui_tool_timeline", label: "Assistant-UI Tool Timeline", hint: "Assistant-UI timeline summary header with live pulse marker & step count" },
+    StudioOption { value: "aui_run_activity", label: "Assistant-UI Run Activity", hint: "Assistant-UI run activity log header with badge counter & elapsed clock" },
     StudioOption { value: "minimal", label: "Minimal Line", hint: "Clean borderless inline toggle row expanding the scrollable tool feed below" },
     StudioOption { value: "pill", label: "Compact Pill", hint: "Rounded capsule trigger expanding the scrollable tool drawer underneath" },
     StudioOption { value: "accent_rail", label: "Accent Left Rail", hint: "Crisp 2px global-accent vertical bar framing header and scrollable tool drawer" },
@@ -262,6 +267,8 @@ pub(crate) const OPT_WORKED_FOR_ACTIVITY_STYLE: &[StudioOption] = &[
 
 pub(crate) const OPT_CHATCN_THINKING_VARIANT: &[StudioOption] = &[
     StudioOption { value: "label", label: "Shimmer Sweep", hint: "Quiet shimmering `Thinking` text sweep (Default)" },
+    StudioOption { value: "rareui_icon_shimmer", label: "RareUI Animated Icon + Shimmer", hint: "RareUI spring-morphing SVG phase icon paired with shimmering label (no matrix dots)" },
+    StudioOption { value: "icon_only_phase", label: "Animated Phase Icon Only", hint: "Minimal animated phase icon glyph alone — replaces matrix loaders with expressive status icons" },
     StudioOption { value: "beui_shimmer", label: "BeUI Text Shimmer", hint: "BeUI animated kinetic light sweep across thinking text" },
     StudioOption { value: "ai_elements_shimmer", label: "AI Elements Shimmer", hint: "shadcn/ui AI Elements high-contrast linear gradient text shimmer" },
     StudioOption { value: "transitions_thinking_states", label: "Transitions.dev Blur-Swap", hint: "Smooth cross-blur vertical phrase swap (`Thinking…` → `Analyzing…`)" },
@@ -277,6 +284,8 @@ pub(crate) const OPT_CHATCN_THINKING_LOADER_STYLE: &[StudioOption] = &[
     StudioOption { value: "matrix_twinkle", label: "Matrix Dot — Twinkle", hint: "Transitions.dev 4×4 Matrix Dot Loader with organic randomized twinkle" },
     StudioOption { value: "matrix_orbit", label: "Matrix Dot — Orbit", hint: "Transitions.dev 4×4 Matrix Dot Loader orbiting clockwise around a steady core" },
     StudioOption { value: "matrix_pulse", label: "Matrix Dot — Pulse", hint: "Transitions.dev 4×4 Matrix Dot Loader pulsing radially from center out" },
+    StudioOption { value: "rareui_animated_icon", label: "RareUI Animated Phase Icon", hint: "RareUI spring-animated SVG sparkle, magnifier, telemetry bars & pen icons" },
+    StudioOption { value: "phase_icon_pulse", label: "Contextual Phase Icon", hint: "Active icon-pack glyph softly morphing and breathing for each live phase" },
     StudioOption { value: "beui_progress", label: "BeUI Agent Progress", hint: "BeUI animated 3×3 pulse matrix paired with live tabular elapsed seconds" },
     StudioOption { value: "easeui_pixel_loader", label: "EaseUI Pixel Grid", hint: "EaseUI crisp animated monochrome/accent pixel loader" },
     StudioOption { value: "aui_loading_dots", label: "Assistant-UI Dots", hint: "Assistant-UI rhythmic 3-dot generation loader" },
@@ -322,36 +331,41 @@ pub(crate) const OPT_CHATCN_REASONING_VARIANT: &[StudioOption] = &[
     StudioOption { value: "minimal", label: "Minimal Line", hint: "Quiet `Thought for 2 s >` inline chevron disclosure (Default)" },
     StudioOption { value: "inline", label: "Inline Guide", hint: "Icon trigger with vertical guide rule along expanded thoughts" },
     StudioOption { value: "card", label: "Structured Card", hint: "Self-contained collapsible reasoning container" },
-    StudioOption { value: "ai_elements_cot", label: "AI Elements Chain of Thought", hint: "shadcn/ui AI Elements vertical step-by-step Chain of Thought with badges" },
     StudioOption { value: "kokonut_reasoning", label: "KokonutUI AI Reasoning", hint: "KokonutUI collapsible reasoning card with accent thought rail & timing badge" },
-    StudioOption { value: "beui_reasoning", label: "BeUI Reasoning Text", hint: "BeUI animated reasoning status phrases + collapsible thought drawer" },
-    StudioOption { value: "kobra_reasoning", label: "Kobra Reasoning Steps", hint: "Kobra collapsible multi-step thought checklist with status glyphs" },
-    StudioOption { value: "aimran_stretchtext", label: "AIMRAN Stretchtext", hint: "AIMRAN inline expandable stretchtext prose revealing deeper thoughts in place" },
     StudioOption { value: "terminal_monologue", label: "Terminal Monologue", hint: "Structured monospace `$ thought` trace container with collapse toggle" },
 ];
 
 pub(crate) const OPT_CHATCN_TOOL_VARIANT: &[StudioOption] = &[
     StudioOption { value: "inline", label: "Inline Row", hint: "Borderless single-line row with icon, target, duration & expandable guide (Default)" },
+    StudioOption { value: "inline_aui_merged", label: "Inline + Assistant-UI Tool Call", hint: "Merged Zenko Inline Row with Assistant-UI shimmer verb, file badge, status check & chevron" },
+    StudioOption { value: "beui_aui_merged", label: "BeUI + Assistant-UI Tool Call", hint: "Merged BeUI tactile icon tile & hover row with Assistant-UI running/check badge & chevron" },
     StudioOption { value: "card", label: "Card", hint: "Structured collapsible container per tool call" },
-    StudioOption { value: "chatcn_trace", label: "ChatCN Trace Timeline", hint: "Structured vertical execution trace timeline with per-step timings" },
-    StudioOption { value: "chatcn_trace_group", label: "ChatCN Trace Group", hint: "Collapsible summary container grouping multi-step tool executions" },
-    StudioOption { value: "shadcn_trace", label: "shadcn Trace", hint: "Structured New-York collapsible span trace card with status badges & output inspector" },
-    StudioOption { value: "aui_tool_call", label: "Assistant-UI Tool Call", hint: "Assistant-UI elements/tool-call expandable request/result execution card" },
-    StudioOption { value: "aui_tool_timeline", label: "Assistant-UI Tool Timeline", hint: "Assistant-UI elements/tool-timeline vertical step rail with cumulative timing" },
-    StudioOption { value: "aui_run_activity", label: "Assistant-UI Run Activity", hint: "Assistant-UI elements/run-activity grouped execution run feed with live counters" },
-    StudioOption { value: "kokonut_tool_calls", label: "KokonutUI AI Tool Calls", hint: "KokonutUI overlapping icon stack, folding tool rail & live step durations" },
-    StudioOption { value: "ai_elements_tool", label: "AI Elements Tool", hint: "shadcn/ui AI Elements collapsible tool card with status badge, Parameters & Result" },
-    StudioOption { value: "beui_activity", label: "BeUI Agent Activity", hint: "BeUI collapsible chronological activity stream grouping tools & timings" },
-    StudioOption { value: "beui_tool_result", label: "BeUI Tool Result", hint: "BeUI structured tool result disclosure card with syntax-highlighted output" },
-    StudioOption { value: "beautifului_tool_chips", label: "BeautifulUI Tool Chips", hint: "beautifului.dev compact tool-call rows & inline file-diff chips with expandable output" },
+    StudioOption { value: "aui_tool_call", label: "Assistant-UI Tool Call", hint: "Assistant-UI elements/tool-call expandable request/result execution row" },
+    StudioOption { value: "ai_elements_tool", label: "AI Elements Tool", hint: "shadcn/ui AI Elements collapsible tool header with status badge, Parameters & Result" },
+    StudioOption { value: "beui_tool_result", label: "BeUI Tool Result", hint: "BeUI structured tool result disclosure header with syntax-highlighted output" },
+    StudioOption { value: "beautifului_tool_chips", label: "BeautifulUI Tool Chips", hint: "beautifului.dev compact tool-call rows & inline file-diff chips" },
     StudioOption { value: "easeui_tool_chip", label: "EaseUI Tool Chip", hint: "EaseUI compact status pill badge for concise tool invocations" },
 ];
 
 pub(crate) const OPT_CHATCN_RUN_STATUS_VARIANT: &[StudioOption] = &[
-    StudioOption { value: "plain", label: "Plain Shimmer", hint: "Quiet icon + shimmering verb + elapsed seconds (`Writing 3s`) (Default)" },
-    StudioOption { value: "transitions_states", label: "Transitions.dev Blur-Swap States", hint: "Shimmering live state (`Thinking` / `Searching` / `Working` / `Writing`) swapping vertically through blur" },
-    StudioOption { value: "floating_ribbon", label: "Glass Status Ribbon", hint: "Translucent hairline pill with live accent beacon, active phase, and elapsed clock" },
-    StudioOption { value: "rareui_ai_status", label: "RareUI AI Status", hint: "RareUI spring-morphing icon, shimmer label & live timer" },
+    StudioOption { value: "plain", label: "Plain Shimmer", hint: "Quiet shimmering phase verb + elapsed seconds (`Thinking`, `Planning`, `Editing`, `Writing`) (Default)" },
+    StudioOption { value: "transitions_states", label: "Transitions.dev Blur-Swap Vertical", hint: "Smooth vertical cross-blur phrase swap across live agent phases (loader separated)" },
+    StudioOption { value: "transitions_slide_swap", label: "Transitions.dev Horizontal Slide-Swap", hint: "Crisp horizontal glide + optical blur swap as the agent transitions phases" },
+    StudioOption { value: "transitions_fade_scale", label: "Transitions.dev Focus-Scale Swap", hint: "Subtle depth zoom & optical focus reveal for calm status transitions" },
+    StudioOption { value: "word_flip", label: "Kinetic Word Flip", hint: "3D-inspired vertical word flip cycling live phases cleanly in place" },
+    StudioOption { value: "beui_reasoning_cascade", label: "BeUI Reasoning — Cascade", hint: "BeUI cascading phrase transitions across active agent states (moved from Thinking Style)" },
+    StudioOption { value: "beui_reasoning_swap", label: "BeUI Reasoning — Swap", hint: "BeUI spring-eased upward phrase swap for crisp live status cues" },
+    StudioOption { value: "beui_reasoning_scramble", label: "BeUI Reasoning — Scramble", hint: "BeUI kinetic character-scramble decode between live agent states" },
+    StudioOption { value: "rareui_ai_status", label: "RareUI AI Status", hint: "RareUI spring-morphing animated SVG phase icon, shimmer label & live timer" },
+];
+
+pub(crate) const OPT_AGENT_PHASE_VOCABULARY: &[StudioOption] = &[
+    StudioOption { value: "zenko_default", label: "Zenko Crisp", hint: "Thinking · Planning · Searching · Reading · Editing · Running · Analyzing · Writing (Default)" },
+    StudioOption { value: "atelier_craft", label: "Atelier & Craft", hint: "Pondering · Sketching · Scouting · Perusing · Sculpting · Forging · Distilling · Composing" },
+    StudioOption { value: "systems_ops", label: "Systems Telemetry", hint: "Reasoning · Architecting · Indexing · Inspecting · Patching · Executing · Profiling · Streaming" },
+    StudioOption { value: "zen_minimal", label: "Zen Minimal", hint: "Focusing · Mapping · Seeking · Reviewing · Refining · Verifying · Weighing · Drafting" },
+    StudioOption { value: "spark_playful", label: "Playful & Expressive", hint: "Noodling · Plotting · Spelunking · Skimming · Tinkering · Crunching · Decoding · Storytelling" },
+    StudioOption { value: "custom", label: "Custom Words", hint: "Define your own custom unique words for Thinking, Planning, Searching, Reading, Editing, Running & Writing" },
 ];
 
 pub(crate) const OPT_STREAMING_CARET_STYLE: &[StudioOption] = &[
@@ -633,11 +647,11 @@ pub(crate) const OPT_COMPOSER_FOCUS_COLOR: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_COMPOSER_BACKDROP_STYLE: &[StudioOption] = &[
-    StudioOption { value: "soft_blur_shadow", label: "Soft Blur + Shadow", hint: "Feathered top & bottom backdrop blur with balanced floating elevation shadow (Default)" },
-    StudioOption { value: "deep_frosted_veil", label: "Deep Frosted Veil", hint: "Richer frosted glass blur above & below composer with deeper grounding shadow" },
-    StudioOption { value: "top_bottom_vignette", label: "Top & Bottom Vignette", hint: "Smooth feathered theme-canvas vignette fade above & below composer with gentle blur" },
+    StudioOption { value: "none", label: "None (Clean Float)", hint: "Zero surrounding background or veil around the floating chat input (Default)" },
     StudioOption { value: "crisp_shadow", label: "Shadow Only", hint: "Crystal-clear transparent surroundings with soft top & bottom floating shadow only" },
-    StudioOption { value: "none", label: "None (Raw Float)", hint: "Zero top/bottom backdrop blur or shadow around the floating chat input" },
+    StudioOption { value: "soft_blur_shadow", label: "Soft Blur + Shadow", hint: "Pure feathered backdrop blur without dark rectangle slab + floating elevation shadow" },
+    StudioOption { value: "deep_frosted_veil", label: "Deep Frosted Blur", hint: "Stronger feathered frosted glass blur behind the composer with deeper grounding shadow" },
+    StudioOption { value: "top_bottom_vignette", label: "Top & Bottom Vignette", hint: "Gentle feathered theme-canvas vignette fade above & below composer" },
 ];
 
 pub(crate) const OPT_SOURCES_STYLE_CHATCN: &[StudioOption] = &[
@@ -765,11 +779,13 @@ pub(crate) const OPT_CHATCN_COMPOSER_CHROME_BG: &[StudioOption] = &[
 
 pub(crate) const OPT_CHATCN_TRACE_VARIANT: &[StudioOption] = &[
     StudioOption { value: "chatcn", label: "ChatCN Trace", hint: "Clean vertical ChatCN execution trace timeline (Default)" },
-    StudioOption { value: "beui_agent_activity", label: "BeUI Agent Activity", hint: "@beui/agent-activity spring-gliding chronological trace & tool stream with auto-collapse" },
+    StudioOption { value: "chatcn_trace_group", label: "ChatCN Trace Group", hint: "Collapsible summary container grouping consecutive multi-step tool executions" },
+    StudioOption { value: "shadcn_trace", label: "shadcn Trace", hint: "Structured New-York collapsible span trace card with status badges & output inspector" },
     StudioOption { value: "aui_tool_timeline", label: "Assistant-UI Tool Timeline", hint: "Assistant-UI elements/tool-timeline vertical execution timeline with latency stats" },
     StudioOption { value: "aui_run_activity", label: "Assistant-UI Run Activity", hint: "Assistant-UI elements/run-activity live streaming step log & phase pill" },
-    StudioOption { value: "shadcn_trace", label: "shadcn Trace", hint: "Structured New-York collapsible span trace card with status badges & output inspector" },
-    StudioOption { value: "ai_elements_cot", label: "AI Elements Chain of Thought", hint: "shadcn/ui AI Elements step-by-step trace spine with context chips" },
+    StudioOption { value: "kokonut_tool_calls", label: "KokonutUI AI Tool Calls", hint: "KokonutUI overlapping circular icon stack & folding tool trace rail" },
+    StudioOption { value: "beui_agent_activity", label: "BeUI Agent Activity", hint: "@beui/agent-activity spring-gliding chronological trace & tool stream" },
+    StudioOption { value: "ai_elements_cot", label: "AI Elements Chain of Thought", hint: "shadcn/ui AI Elements step-by-step Chain of Thought trace spine with node icons" },
 ];
 
 pub(crate) const OPT_CHATCN_TRACE_GROUP_VARIANT: &[StudioOption] = &[

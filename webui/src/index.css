@@ -267,6 +267,42 @@ html, body, #root {
   );
 }
 
+/* Temporary Chat (Chrome Incognito–inspired full chat page color shift, derived strictly from active theme tokens) */
+[data-temp-chat="true"] {
+  --zenko-incognito-canvas: color-mix(in srgb, var(--accent) 13%, color-mix(in srgb, var(--surface) 82%, var(--bg)));
+  --zenko-incognito-surface: color-mix(in srgb, var(--accent) 9%, color-mix(in srgb, var(--card) 86%, var(--surface)));
+  --zenko-incognito-card: color-mix(in srgb, var(--accent) 7%, var(--card));
+  --zenko-incognito-border: color-mix(in srgb, var(--accent) 26%, var(--border));
+  --bg: var(--zenko-incognito-canvas);
+  --surface: var(--zenko-incognito-surface);
+  --card: var(--zenko-incognito-card);
+  --border: var(--zenko-incognito-border);
+  --chatcn-bg: var(--zenko-incognito-canvas);
+  --chatcn-surface: var(--zenko-incognito-surface);
+  --chatcn-card: var(--zenko-incognito-card);
+  --chatcn-border: var(--zenko-incognito-border);
+  background-color: var(--zenko-incognito-canvas);
+  transition: background-color 260ms ease, border-color 260ms ease;
+}
+[data-mode="light"] [data-temp-chat="true"] {
+  --zenko-incognito-canvas: color-mix(in srgb, var(--fg) 10%, color-mix(in srgb, var(--accent) 10%, var(--surface)));
+  --zenko-incognito-surface: color-mix(in srgb, var(--fg) 6%, color-mix(in srgb, var(--accent) 7%, var(--card)));
+  --zenko-incognito-card: color-mix(in srgb, var(--accent) 5%, var(--card));
+  --zenko-incognito-border: color-mix(in srgb, var(--accent) 28%, var(--border));
+  --bg: var(--zenko-incognito-canvas);
+  --surface: var(--zenko-incognito-surface);
+  --card: var(--zenko-incognito-card);
+  --border: var(--zenko-incognito-border);
+  --chatcn-bg: var(--zenko-incognito-canvas);
+  --chatcn-surface: var(--zenko-incognito-surface);
+  --chatcn-card: var(--zenko-incognito-card);
+  --chatcn-border: var(--zenko-incognito-border);
+  background-color: var(--zenko-incognito-canvas);
+}
+[data-temp-chat="true"] .zenko-chat-bg {
+  background-color: var(--zenko-incognito-canvas);
+}
+
 /* Surface customization modes (in @layer components so Tailwind utilities win cleanly) */
 @layer components {
   .z-surface-card,
@@ -1898,6 +1934,45 @@ html, body, #root {
   transition: none;
   transform: translateY(var(--think-distance));
   filter: blur(var(--think-blur));
+  opacity: 0;
+}
+.t-think[data-swap-style="slide_horizontal"] .t-think-text.is-exit {
+  transform: translateX(-10px);
+  filter: blur(var(--think-blur));
+  opacity: 0;
+}
+.t-think[data-swap-style="slide_horizontal"] .t-think-text.is-enter-start {
+  transition: none;
+  transform: translateX(12px);
+  filter: blur(var(--think-blur));
+  opacity: 0;
+}
+.t-think[data-swap-style="focus_scale"] .t-think-text.is-exit {
+  transform: scale(0.94);
+  filter: blur(calc(var(--think-blur) * 1.4));
+  opacity: 0;
+}
+.t-think[data-swap-style="focus_scale"] .t-think-text.is-enter-start {
+  transition: none;
+  transform: scale(1.06);
+  filter: blur(calc(var(--think-blur) * 1.4));
+  opacity: 0;
+}
+.t-think[data-swap-style="word_flip"] {
+  perspective: 360px;
+}
+.t-think[data-swap-style="word_flip"] .t-think-text {
+  transform-origin: 50% 50%;
+}
+.t-think[data-swap-style="word_flip"] .t-think-text.is-exit {
+  transform: rotateX(72deg) translateY(-4px);
+  filter: blur(1.5px);
+  opacity: 0;
+}
+.t-think[data-swap-style="word_flip"] .t-think-text.is-enter-start {
+  transition: none;
+  transform: rotateX(-72deg) translateY(4px);
+  filter: blur(1.5px);
   opacity: 0;
 }
 

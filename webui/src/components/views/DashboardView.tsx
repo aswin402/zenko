@@ -3,11 +3,18 @@ import type { EChartsCoreOption } from 'echarts/core'
 import { RecapCard } from 'motion-brew/recap-card'
 import {
   Activity,
+  Bookmark,
+  Brain,
+  Clock,
+  Compass,
   Cpu,
   KeyRound,
+  Lock,
   Palette,
+  Plug,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   Terminal,
   Zap,
 } from 'lucide-react'
@@ -47,6 +54,23 @@ import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import { UiStacksAgentRoster } from '@/components/uistacks'
 import { ChatCnHandoff, ChatCnSubagent } from '@/components/chatcn'
+
+const VAULT_SLOT_CATEGORY_RULES: readonly { match: string; tag: string }[] = [
+  { match: 'TOKEN', tag: 'Auth' },
+  { match: 'SECRET', tag: 'Auth' },
+  { match: 'ADMIN', tag: 'Auth' },
+  { match: 'TELEGRAM', tag: 'Gateway' },
+  { match: 'DISCORD', tag: 'Gateway' },
+  { match: 'SLACK', tag: 'Gateway' },
+  { match: 'WHATSAPP', tag: 'Gateway' },
+  { match: 'API_KEY', tag: 'Provider' },
+]
+
+function classifyVaultSlot(name: string): string {
+  const upper = name.toUpperCase()
+  const hit = VAULT_SLOT_CATEGORY_RULES.find((rule) => upper.includes(rule.match))
+  return hit ? hit.tag : 'Vault'
+}
 
 function formatUptime(secs: number): string {
   if (secs < 60) return `${secs}s`
@@ -1595,11 +1619,12 @@ export function DashboardView({
 
         {/* 1b. UiArc Usage Meter & BeUI Pro API Keys Manager */}
         {(showUsageMeter || showApiKeys) && (
-          <div className={cn('grid gap-5', showUsageMeter && showApiKeys ? gridTwoCol : 'grid-cols-1')}>
+          <div className={cn('grid items-start gap-5', showUsageMeter && showApiKeys ? gridTwoCol : 'grid-cols-1')}>
             {showUsageMeter && (() => {
               const dailySpend = activeTelemetry?.daily_cost_usd ?? 0
               const spendCap = Math.max(0.01, dailySpendLimitUsd || 5)
               const spendPct = Math.min(100, (dailySpend / spendCap) * 100)
+              const spendRemaining = Math.max(0, spendCap - dailySpend)
               const kvPct = Math.min(100, Math.max(0, activeTelemetry?.cache_hit_pct ?? 0))
               const rssVal = Number(rssMb) || 0
               const rssPct = Math.min(100, (rssVal / 64) * 100)
@@ -1614,6 +1639,7 @@ export function DashboardView({
                       : 'KV cache efficiency'
                   }
                   primaryPct={dailySpend > 0 ? spendPct : kvPct}
+                  secondaryBadge={`KV ${kvPct.toFixed(0)}%`}
                   segments={[
                     {
                       id: 'spend',
@@ -1624,24 +1650,31 @@ export function DashboardView({
                     },
                     {
                       id: 'kv_cache',
-                      label: 'KV Prompt Cache Reuse',
+                      label: 'KV Cache Reuse',
                       valueLabel: `${kvPct.toFixed(1)}%`,
-                      hint: `${formatCompactTokens(data?.total_cache_read_tokens ?? 0)} cached`,
+                      hint: `${formatCompactTokens(data?.total_cache_read_tokens ?? 0)} hit`,
                       pct: kvPct,
                     },
                     {
                       id: 'memory_rss',
-                      label: 'Daemon Memory (VmRSS)',
+                      label: 'Daemon Memory',
                       valueLabel: `${rssMb} MB`,
                       hint: '64 MB target',
                       pct: rssPct,
                     },
                     {
                       id: 'skills',
-                      label: 'Active Skills & Playbooks',
+                      label: 'Active Skills',
                       valueLabel: `${skillOn}/${data?.counts.skills_total ?? 0}`,
+                      hint: 'enabled',
                       pct: (skillOn / skillTotal) * 100,
                     },
+                  ]}
+                  summaryPills={[
+                    { label: 'Budget Left', value: `$${spendRemaining.toFixed(2)}` },
+                    { label: 'Uptime', value: formatUptime(activeTelemetry?.uptime_secs ?? 0) },
+                    { label: 'Sessions', value: String(data?.counts.sessions ?? 0) },
+                    { label: 'Tokens', value: formatCompactTokens(data?.total_tokens ?? 0) },
                   ]}
                 />
               )
@@ -1659,7 +1692,7 @@ export function DashboardView({
 
         {/* 2. Storage & zenko_vault Visual Inspector */}
         {dash.show_storage_vault && (
-          <div className={cn('grid gap-5', gridTwoCol)}>
+          <div className={cn('grid items-start gap-5', gridTwoCol)}>
             <div className="z-surface-card flex flex-col gap-3">
               <div className="flex items-center justify-between gap-2">
                 <div>
@@ -1685,16 +1718,34 @@ export function DashboardView({
               </div>
             </div>
 
-            <div className="z-surface-card flex flex-col gap-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <ShieldCheck size={16} style={{ color: 'var(--accent)' }} />
-                  <h2 className="text-[14px] font-semibold text-[var(--fg)]">
-                    zenko_vault Security & Inventory
-                  </h2>
+            <div
+              data-slot="vault-security-inventory"
+              className="z-surface-card flex flex-col gap-4"
+            >
+              {/* Vault Header */}
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span
+                    className="flex size-7 shrink-0 items-center justify-center rounded-[8px] border"
+                    style={{
+                      color: 'var(--accent)',
+                      borderColor: 'color-mix(in srgb, var(--accent) 34%, var(--border))',
+                      backgroundColor: 'color-mix(in srgb, var(--accent) 10%, var(--surface))',
+                    }}
+                  >
+                    <ShieldCheck size={15} />
+                  </span>
+                  <div className="min-w-0">
+                    <h2 className="truncate text-[14px] font-semibold text-[var(--fg)]">
+                      zenko_vault Security & Inventory
+                    </h2>
+                    <p className="truncate font-mono text-[11px] text-[var(--muted)]">
+                      AEAD-sealed credentials, zero-leak redaction & workspace entity counts
+                    </p>
+                  </div>
                 </div>
                 <span
-                  className="rounded-full border px-2 py-0.5 font-mono text-[10px]"
+                  className="shrink-0 rounded-full border px-2.5 py-0.5 font-mono text-[10px]"
                   style={{
                     color: vault?.encrypted ? 'var(--accent)' : 'var(--muted)',
                     borderColor: vault?.encrypted
@@ -1709,64 +1760,171 @@ export function DashboardView({
                 </span>
               </div>
 
-              <div className="grid grid-cols-3 gap-2 font-mono text-[11px]">
-                <div className="z-card-item flex flex-col gap-0.5 p-2.5">
-                  <span className="text-[10px] text-[var(--muted)]">Stored Secrets</span>
-                  <span className="text-[15px] font-semibold text-[var(--fg)]">
-                    {vault?.key_count ?? 0}
-                  </span>
+              {/* Security Posture KPI Trio */}
+              <div className="grid grid-cols-3 gap-2.5 font-mono text-[11px]">
+                <div className="z-card-item flex flex-col gap-1 p-2.5">
+                  <div className="flex items-center justify-between text-[10px] text-[var(--muted)]">
+                    <span>Stored Secrets</span>
+                    <KeyRound size={11} style={{ color: 'var(--accent)' }} />
+                  </div>
+                  <div className="flex items-baseline gap-1.5">
+                    <span className="text-[17px] font-semibold tabular-nums text-[var(--fg)]">
+                      {vault?.key_count ?? 0}
+                    </span>
+                    <span className="text-[9.5px] text-[var(--muted)]">slots</span>
+                  </div>
                 </div>
-                <div className="z-card-item flex flex-col gap-0.5 p-2.5">
-                  <span className="text-[10px] text-[var(--muted)]">Vault Size</span>
-                  <span className="text-[15px] font-semibold text-[var(--fg)]">
-                    {formatBytes(vault?.size_bytes ?? 0)}
-                  </span>
+                <div className="z-card-item flex flex-col gap-1 p-2.5">
+                  <div className="flex items-center justify-between text-[10px] text-[var(--muted)]">
+                    <span>Vault Footprint</span>
+                    <Lock size={11} className="text-[var(--muted)]" />
+                  </div>
+                  <div className="flex items-baseline gap-1.5">
+                    <span className="text-[17px] font-semibold tabular-nums text-[var(--fg)]">
+                      {formatBytes(vault?.size_bytes ?? 0)}
+                    </span>
+                    <span className="text-[9.5px] text-[var(--muted)]">sealed</span>
+                  </div>
                 </div>
-                <div className="z-card-item flex flex-col gap-0.5 p-2.5">
-                  <span className="text-[10px] text-[var(--muted)]">Redaction</span>
-                  <span className="text-[15px] font-semibold text-[var(--fg)]">Active</span>
+                <div className="z-card-item flex flex-col gap-1 p-2.5">
+                  <div className="flex items-center justify-between text-[10px] text-[var(--muted)]">
+                    <span>Redaction</span>
+                    <span
+                      aria-hidden="true"
+                      className="size-1.5 rounded-full"
+                      style={{ backgroundColor: 'var(--accent)' }}
+                    />
+                  </div>
+                  <div className="flex items-baseline gap-1.5">
+                    <span className="text-[15px] font-semibold text-[var(--fg)]">Enforced</span>
+                    <span className="text-[9.5px] text-[var(--muted)]">stdout</span>
+                  </div>
                 </div>
               </div>
 
-              <div className="flex flex-col gap-1.5">
-                <span className="font-mono text-[10.5px] uppercase tracking-wider text-[var(--muted)]">
-                  Encrypted Key Slots (Values Never Exposed)
-                </span>
+              {/* Structured Encrypted Key Slot Matrix */}
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center justify-between font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                  <span>Encrypted Key Slots (Values Never Exposed)</span>
+                  <span className="tabular-nums">{vault?.key_names.length ?? 0} active</span>
+                </div>
                 {vault && vault.key_names.length > 0 ? (
-                  <div className="flex flex-wrap gap-1.5">
-                    {vault.key_names.map((name) => (
-                      <span
-                        key={name}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg)]/70 px-2.5 py-0.5 font-mono text-[10.5px] text-[var(--fg)]/90"
-                      >
-                        <KeyRound size={10.5} style={{ color: 'var(--accent)' }} />
-                        {name}
-                      </span>
-                    ))}
+                  <div className="grid grid-cols-1 gap-1.5">
+                    {vault.key_names.map((name) => {
+                      const category = classifyVaultSlot(name)
+                      return (
+                        <div
+                          key={name}
+                          className="flex items-center justify-between gap-2.5 rounded-[10px] border border-[var(--border)]/75 bg-[var(--surface)]/65 px-3 py-2 font-mono text-[11px]"
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span
+                              className="flex size-5 shrink-0 items-center justify-center rounded-md border"
+                              style={{
+                                color: 'var(--accent)',
+                                borderColor: 'color-mix(in srgb, var(--accent) 30%, var(--border))',
+                                backgroundColor: 'color-mix(in srgb, var(--accent) 10%, transparent)',
+                              }}
+                            >
+                              <KeyRound size={10.5} />
+                            </span>
+                            <span className="truncate font-medium text-[var(--fg)]">{name}</span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <span className="hidden tracking-[0.18em] text-[10px] text-[var(--muted)]/60 sm:inline">
+                              ••••••••
+                            </span>
+                            <span className="rounded-full border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 text-[9.5px] text-[var(--muted)]">
+                              {category}
+                            </span>
+                            <span
+                              className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[9.5px]"
+                              style={{
+                                color: 'var(--accent)',
+                                borderColor: 'color-mix(in srgb, var(--accent) 32%, var(--border))',
+                              }}
+                            >
+                              <Lock size={8.5} />
+                              AEAD
+                            </span>
+                          </div>
+                        </div>
+                      )
+                    })}
                   </div>
                 ) : (
-                  <span className="font-mono text-[11px] text-[var(--muted)]">
+                  <div className="rounded-[10px] border border-dashed border-[var(--border)] bg-[var(--surface)]/40 px-3 py-3 font-mono text-[11px] text-[var(--muted)]">
                     No API keys or tokens stored in vault.enc yet.
-                  </span>
+                  </div>
                 )}
               </div>
 
-              {/* Workspace Entity Inventory */}
-              <div className="mt-auto grid grid-cols-3 gap-2 border-t border-[var(--border)]/60 pt-3 font-mono text-[11px] sm:grid-cols-6">
-                {[
-                  ['Memory', data?.counts.memories ?? 0],
-                  ['Skills', `${data?.counts.skills_enabled ?? 0}/${data?.counts.skills_total ?? 0}`],
-                  ['Cron', data?.counts.cron_jobs ?? 0],
-                  ['Goals', data?.counts.goal_loops ?? 0],
-                  ['MCP', data?.counts.mcp_servers ?? 0],
-                  ['Checkpoints', data?.counts.checkpoints ?? 0],
-                ].map(([label, val]) => (
-                  <div key={String(label)} className="flex flex-col">
-                    <span className="text-[10px] text-[var(--muted)]">{label}</span>
-                    <span className="font-semibold text-[var(--fg)]">{val}</span>
+              {/* Workspace Asset Inventory Visual Cards */}
+              {(() => {
+                const invItems = [
+                  { label: 'Memory', value: data?.counts.memories ?? 0, display: String(data?.counts.memories ?? 0), icon: Brain },
+                  {
+                    label: 'Skills',
+                    value: data?.counts.skills_enabled ?? 0,
+                    display: `${data?.counts.skills_enabled ?? 0}/${data?.counts.skills_total ?? 0}`,
+                    icon: Sparkles,
+                  },
+                  { label: 'Cron', value: data?.counts.cron_jobs ?? 0, display: String(data?.counts.cron_jobs ?? 0), icon: Clock },
+                  { label: 'Goals', value: data?.counts.goal_loops ?? 0, display: String(data?.counts.goal_loops ?? 0), icon: Compass },
+                  { label: 'MCP', value: data?.counts.mcp_servers ?? 0, display: String(data?.counts.mcp_servers ?? 0), icon: Plug },
+                  {
+                    label: 'Checkpoints',
+                    value: data?.counts.checkpoints ?? 0,
+                    display: String(data?.counts.checkpoints ?? 0),
+                    icon: Bookmark,
+                  },
+                ]
+                const maxCount = Math.max(1, ...invItems.map((it) => it.value))
+                return (
+                  <div className="flex flex-col gap-2 border-t border-[var(--border)]/65 pt-3">
+                    <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                      Workspace Asset Inventory
+                    </span>
+                    <div className="grid grid-cols-2 gap-2 font-mono text-[11px] sm:grid-cols-3">
+                      {invItems.map((item) => {
+                        const ItemIcon = item.icon
+                        const fillPct = item.value > 0 ? Math.max(14, Math.round((item.value / maxCount) * 100)) : 0
+                        return (
+                          <div
+                            key={item.label}
+                            className="flex flex-col gap-1.5 rounded-[9px] border border-[var(--border)]/65 bg-[var(--surface)]/55 px-2.5 py-2"
+                          >
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="inline-flex items-center gap-1.5 text-[10px] text-[var(--muted)]">
+                                <ItemIcon
+                                  size={11}
+                                  style={{ color: item.value > 0 ? 'var(--accent)' : 'var(--muted)' }}
+                                />
+                                {item.label}
+                              </span>
+                              <span className="text-[12.5px] font-semibold tabular-nums text-[var(--fg)]">
+                                {item.display}
+                              </span>
+                            </div>
+                            <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--border)]/70">
+                              <div
+                                className="h-full rounded-full transition-all duration-300"
+                                style={{
+                                  width: `${fillPct}%`,
+                                  backgroundColor:
+                                    item.value > 0
+                                      ? 'color-mix(in srgb, var(--accent) 82%, var(--fg))'
+                                      : 'transparent',
+                                }}
+                              />
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
                   </div>
-                ))}
-              </div>
+                )
+              })()}
             </div>
           </div>
         )}

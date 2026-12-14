@@ -91,9 +91,13 @@ export function FloatingModeMenu({
           className="pointer-events-none absolute inset-0 z-10"
           style={{
             background:
-              'radial-gradient(ellipse 85% 42% at 50% 0%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 72%)',
+              modeKind === 'temp'
+                ? 'radial-gradient(ellipse 90% 48% at 50% 0%, color-mix(in srgb, var(--accent) 13%, transparent), transparent 74%)'
+                : 'radial-gradient(ellipse 85% 42% at 50% 0%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 72%)',
             boxShadow:
-              'inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, var(--border))',
+              modeKind === 'temp'
+                ? undefined
+                : 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, var(--border))',
           }}
         />
       )}
