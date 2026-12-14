@@ -28,7 +28,12 @@ import {
   WorkedForThoughtsStreamBody,
   type WorkedForGroupStyle,
 } from '@/components/chat/AgentResponseFlow'
-import { formatTokenCount, resolveGlobalMenuOpenAnimation } from '@/lib/api'
+import {
+  formatTokenCount,
+  normalizeReasoningStreamStyle,
+  normalizeReasoningVariant,
+  resolveGlobalMenuOpenAnimation,
+} from '@/lib/api'
 import {
   ContextMeterControl,
   ContextMeterMenuContent,
@@ -54,7 +59,6 @@ import { SmoothCaretTextarea } from '@/components/chat/SmoothCaretTextarea'
 import { ModelPicker } from '@/components/chat/ModelPicker'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { HeroScrollShadow } from '@/components/ui/HeroScrollShadow'
-import { BeautifulUiThinkingState } from '@/components/beautifului/BeautifulUiKit'
 import { ScrollEffectsOverlay } from '@/components/skiperui/scroll-effects'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import { ZModeControl } from '@/components/chat/ZModeControl'
@@ -98,9 +102,7 @@ import { RunActivity as AuiRunActivity } from '@/components/assistant-ui/element
 import { ToolTimeline as AuiToolTimeline } from '@/components/assistant-ui/elements/tool-timeline'
 import { BeuiProContextMeter } from '@/components/beui-pro'
 import { UiArcUsageMeter } from '@/components/uiarc/usage-meter'
-import { KobraReasoningSteps } from '@/components/kobra'
 import { TransitionsReasoningStream } from '@/components/transitions/TransitionsPack'
-import { Stretchtext } from '@/components/aimran/stretchtext'
 import { AgentActivity as BeuiAgentActivity } from '@/components/beui-kit/components/agents/agent-activity'
 import {
   ToolResult as BeuiToolResult,
@@ -126,7 +128,6 @@ import { Message as BeuiMessage, MessageContent as BeuiMessageContent } from '@/
 import { MessageBubble as BeuiMessageBubble, MessageBubbleContent as BeuiMessageBubbleContent } from '@/components/beui-kit/components/agents/message-bubble'
 import { MessageScroller as BeuiMessageScroller } from '@/components/beui-kit/components/agents/message-scroller'
 import { ContextMeter as BeuiContextMeter } from '@/components/beui-kit/components/agents/context-meter'
-import { ReasoningText as BeuiReasoningText } from '@/components/beui-kit/components/agents/loading-states/reasoning-text'
 import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionChain'
 import type { NormalizedToolStep } from '@/components/chat/ChatElements'
 import {
@@ -2722,7 +2723,7 @@ export function renderChatCnStudioPreview(
       )
     },
     chatcn_reasoning_stream: () => {
-      const streamStyle = chatSlot.chatcn_reasoning_stream_style || 'transitions_reasoning'
+      const streamStyle = normalizeReasoningStreamStyle(chatSlot.chatcn_reasoning_stream_style)
       const streamChrome = resolveComponentChrome(chatSlot, 'reasoning_stream', {
         padIfStyled: 'px-3 py-2',
       })
@@ -2768,7 +2769,7 @@ export function renderChatCnStudioPreview(
             ) : streamStyle === 'accent_rail_scroll' ? (
               <div className={cn('flex flex-col gap-1.5', streamChrome)}>
                 <div className="flex items-center gap-2 text-[12.5px] font-medium text-[var(--fg)]">
-                  <span className="inline-block size-2 rounded-full bg-[var(--accent)] animate-pulse" />
+                  <Brain aria-hidden="true" className="size-3.5 shrink-0 text-[var(--accent)] animate-pulse" />
                   <span>Thinking</span>
                   <span className="font-mono text-[11px] text-[var(--muted)]">2.2s</span>
                 </div>
@@ -2819,25 +2820,11 @@ export function renderChatCnStudioPreview(
       )
     },
     chatcn_reasoning: () => {
-      const rawVar = chatSlot.chatcn_reasoning_variant || 'minimal'
+      const rawVar = normalizeReasoningVariant(chatSlot.chatcn_reasoning_variant)
       const chrome = resolveComponentChrome(chatSlot, 'reasoning', { padIfStyled: 'px-3 py-2' })
       return (
-        <ChatCnPreviewStage ui={ui} key={`r-${replayTick}`}>
-          {rawVar === 'accent_rail_scroll' ? (
-            <div
-              data-reasoning-variant="accent_rail_scroll"
-              className={cn('flex flex-col gap-1.5', chrome)}
-            >
-              <div className="flex items-center gap-2 text-[12.5px] font-medium text-[var(--fg)]">
-                <span className="inline-block size-2 rounded-full bg-[var(--accent)]" />
-                <span>Thought process</span>
-                <span className="font-mono text-[11px] text-[var(--muted)]">2.0s</span>
-              </div>
-              <div className="zenko-chat-scroll max-h-32 overflow-y-auto border-l-2 border-[var(--accent)]/70 pl-3 text-[12.5px] leading-relaxed text-[var(--muted)] whitespace-pre-wrap">
-                {SAMPLE_THOUGHT}
-              </div>
-            </div>
-          ) : rawVar === 'terminal_monologue' ? (
+        <ChatCnPreviewStage ui={ui} key={`r-${rawVar}-${replayTick}`}>
+          {rawVar === 'terminal_monologue' ? (
             <div
               data-reasoning-variant="terminal_monologue"
               className={cn(
@@ -2851,55 +2838,6 @@ export function renderChatCnStudioPreview(
               </div>
               <div className="whitespace-pre-wrap">{SAMPLE_THOUGHT}</div>
             </div>
-          ) : rawVar === 'aicss_thinking_reasoning' ? (
-            <AiCssThinkingReasoning
-              title="Thought process"
-              content={SAMPLE_THOUGHT}
-              durationLabel="2.0s"
-              streaming={false}
-              defaultOpen
-              className={chrome}
-            />
-          ) : rawVar === 'kobra_reasoning' ? (
-            <KobraReasoningSteps
-              thinking={SAMPLE_THOUGHT}
-              durationLabel="2.0s"
-              defaultOpen
-              className={chrome}
-            />
-          ) : rawVar === 'transitions_reasoning' ? (
-            <TransitionsReasoningStream
-              text={SAMPLE_THOUGHT}
-              streaming={true}
-              title="Thinking"
-              durationLabel="2.0s"
-              defaultOpen
-              className={chrome}
-            />
-          ) : rawVar === 'beautifului_thinking_state' ? (
-            <BeautifulUiThinkingState
-              mode="reasoning"
-              label="Thought process"
-              durationLabel="2.0s"
-              streaming={false}
-              defaultOpen
-              rows={[
-                { primary: 'Checking src/middleware/auth.ts for JWT algorithm pinning' },
-                { primary: 'Confirmed missing algorithms allowlist in jwt.verify()' },
-                { primary: 'Preparing minimal HS256 patch & regression unit tests' },
-              ]}
-              className={chrome}
-            />
-          ) : rawVar === 'aimran_stretchtext' ? (
-            <Stretchtext
-              className={chrome}
-              kicker="Tap the underlined reasoning"
-              segments={[
-                { kind: 'text', text: 'Checked ' },
-                { kind: 'expand', id: 'jwt', trigger: 'JWT verification', detail: SAMPLE_THOUGHT },
-                { kind: 'text', text: ' before pinning HS256.' },
-              ]}
-            />
           ) : rawVar === 'kokonut_reasoning' ? (
             <KokonutReasoning
               title="Thought process"
@@ -2908,50 +2846,6 @@ export function renderChatCnStudioPreview(
               defaultOpen
               className={chrome}
             />
-          ) : rawVar === 'ai_elements_cot' ? (
-            <AiElementsChainOfThought
-              title="Chain of Thought"
-              durationLabel="2.0s"
-              className={chrome}
-              steps={[
-                {
-                  id: 'cot-1',
-                  label: 'Inspecting JWT verification path',
-                  description: SAMPLE_THOUGHT,
-                  status: 'complete',
-                  kind: 'search',
-                  badges: ['src/middleware/auth.ts', 'RFC 7519'],
-                },
-                {
-                  id: 'cot-2',
-                  label: 'Pinning HS256 algorithm allowlist and validating regression suite',
-                  status: 'active',
-                  kind: 'thought',
-                },
-              ]}
-            />
-          ) : rawVar === 'beui_agent_activity' ? (
-            <BeuiAgentActivity
-              items={[
-                { id: 'r1', type: 'text', content: 'Checking JWT verification middleware for algorithm confusion…' },
-                { id: 'r2', type: 'text', content: SAMPLE_THOUGHT },
-                { id: 'r3', type: 'text', content: 'Pinning HS256 allowlist and preparing regression unit tests.' },
-              ]}
-              contentType="text"
-              status="working"
-              duration={2}
-              defaultOpen={true}
-              collapseOnComplete={false}
-              maxHeight={148}
-              className={chrome}
-            />
-          ) : rawVar === 'beui_reasoning' ? (
-            <div className={cn('flex flex-col gap-2', chrome)}>
-              <BeuiReasoningText
-                phrases={['Analyzing query plan…', 'Checking index selectivity…', 'Drafting optimization…']}
-              />
-              <p className="text-xs leading-relaxed text-[var(--muted)]">{SAMPLE_THOUGHT}</p>
-            </div>
           ) : (
             <Reasoning
               text={SAMPLE_THOUGHT}

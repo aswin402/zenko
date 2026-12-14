@@ -4,6 +4,20 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.181] - 2026-12-14
+
+Restored the floating composer's top & bottom feathered blur + elevation shadow (`soft_blur_shadow` default) while eliminating the full-width surrounding background box around the chatbox UI, fixed live Reasoning Style & Reasoning Stream updates (including auto-healing legacy removed `kobra_reasoning` saved configs), and removed accent bullet dots across reasoning components.
+
+### Fixed & Changed
+- **Scoped Top & Bottom Composer Blur + Elevation Shadow (Zero Surrounding Box) (`crates/zenko-core/src/{ui,studio_schema/mod}.rs`, `webui/src/lib/api.ts`, `webui/src/components/chat/PromptComposer.tsx`, `webui/src/index.css`):**
+  - Restored `composer_backdrop_style` default to `"soft_blur_shadow"` (`Soft Blur + Shadow`) with feathered top (`composer-edge-blur-top`) and bottom (`composer-edge-blur-bottom`) rim blur + `.zenko-composer-edge-top` / `.zenko-composer-edge-bottom` ambient shadow bands strictly anchored to the composer column instead of a full-width `inset-x-0` surrounding slab.
+  - Replaced opaque `--bg`-mixed `--composer-shadow-color-top/bot` tokens with pure translucent shadows and moved `.zenko-composer-float-shadow` onto an un-chromed `composer-elevation-shell` wrapper so custom `Prompt Input Shell` borders no longer wipe out top & bottom floating elevation shadows.
+- **Live Reasoning Style & Reasoning Stream Updates + Legacy Config Auto-Healing (`webui/src/lib/api.ts`, `webui/src/components/chat/AgentResponseFlow.tsx`, `webui/src/components/views/ChatCnStudioPreviews.tsx`):**
+  - Added declarative `normalizeReasoningVariant()` and `normalizeReasoningStreamStyle()` helpers wired into `normalizeUiCustomization()`, `ThoughtTreeRow`, `VerticalScrollableThinkingStream`, `WorkedForThoughtsStreamBody`, and Studio previews so previously saved removed values (such as `kobra_reasoning`) automatically heal to `"minimal"` instead of locking live chat onto `KobraReasoningSteps`.
+  - Fixed `ThoughtTreeRow` so all 5 active **Thinking Style** variants (`minimal`, `inline`, `card`, `kokonut_reasoning`, `terminal_monologue`) and all 5 active **Reasoning Stream** styles (`transitions_reasoning`, `beui_agent_activity`, `aicss_thinking_reasoning`, `accent_rail_scroll`, `terminal_monologue`) reflect immediately in live and completed turns, and stopped legacy `vertical_stream_style = "aicss_scroll"` from overriding `chatcn_reasoning_stream_style` in Vertical Stream mode.
+- **Removed Accent Dots Across Reasoning Styles (`webui/src/components/kobra/index.tsx`, `webui/src/components/aicss/AiCssKit.tsx`, `webui/src/components/views/ChatCnStudioPreviews.tsx`):**
+  - Removed the accent bullet dot markers in `KobraReasoningSteps`, replaced the dot/orb marker in `AiCssThinkingReasoning` and the `accent_rail_scroll` Reasoning Stream header with a clean theme `Brain` icon, and verified zero dot glyphs across all reasoning renderers.
+
 ## [0.1.180] - 2026-12-14
 
 Upgraded Left Sidebar project creation/editing into a centered portaled floating dialog with a blurred backdrop, redesigned the Dashboard **Runtime & Budget Usage** and **zenko_vault Security & Inventory** widgets into balanced, high-density visual components with zero dead space, transformed **Temporary Chat** into a Chrome-Incognito–inspired full chat page color shift derived dynamically from the active theme, removed the default dark surrounding background slab around the floating chat input box, capped Vertical Stream Agent Activity vertical scrollbars to a crisp compact pill, decoupled **Live State Animation** from **Thinking Loader** with customizable unique agent phase words & animated RareUI phase icons, moved **AI Elements Chain of Thought** into **Agent Tree Rail & Steps**, and cleanly separated **Tool Header** (adding two merged Assistant-UI styles) from multi-step trace and Worked For activity headers.

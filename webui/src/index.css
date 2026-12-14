@@ -2720,12 +2720,12 @@ html, body, #root {
 /* Floating Composer Top & Bottom Blur + Elevation Shadow + Whole-Shell Focus Ring */
 :root {
   --composer-float-shadow: 0 0 0 0 transparent;
-  --composer-shadow-color-top: color-mix(in srgb, var(--bg) 74%, rgba(0, 0, 0, 0.56));
-  --composer-shadow-color-bot: color-mix(in srgb, var(--bg) 82%, rgba(0, 0, 0, 0.72));
+  --composer-shadow-color-top: color-mix(in srgb, #000000 54%, transparent);
+  --composer-shadow-color-bot: color-mix(in srgb, #000000 68%, transparent);
 }
 [data-mode="light"] {
-  --composer-shadow-color-top: color-mix(in srgb, var(--fg) 10%, transparent);
-  --composer-shadow-color-bot: color-mix(in srgb, var(--fg) 16%, transparent);
+  --composer-shadow-color-top: color-mix(in srgb, var(--fg) 11%, transparent);
+  --composer-shadow-color-bot: color-mix(in srgb, var(--fg) 17%, transparent);
 }
 .zenko-composer-float-shadow[data-composer-shadow="soft"] {
   --composer-float-shadow: 0 -14px 28px -14px var(--composer-shadow-color-top), 0 18px 34px -12px var(--composer-shadow-color-bot), 0 4px 12px -4px var(--composer-shadow-color-top);
@@ -2744,10 +2744,10 @@ html, body, #root {
   box-shadow: var(--composer-float-shadow);
 }
 .zenko-composer-edge-top {
-  background: linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--composer-shadow-color-top) 36%, transparent) 100%);
+  background: linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--composer-shadow-color-top) 34%, transparent) 100%);
 }
 .zenko-composer-edge-bottom {
-  background: linear-gradient(to top, color-mix(in srgb, var(--composer-shadow-color-bot) 42%, transparent) 0%, transparent 100%);
+  background: linear-gradient(to top, transparent 0%, color-mix(in srgb, var(--composer-shadow-color-bot) 38%, transparent) 100%);
 }
 @property --zenko-focus-angle {
   syntax: "<angle>";

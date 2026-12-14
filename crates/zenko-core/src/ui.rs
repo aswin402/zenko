@@ -1889,7 +1889,7 @@ fn default_composer_focus_color() -> String { "theme_accent".into() }
 fn default_composer_focus_width_px() -> f32 { 1.5 }
 fn default_composer_focus_intensity() -> String { "balanced".into() }
 fn default_chatcn_sources_variant() -> String { "chatcn_source_document".into() }
-fn default_composer_backdrop_style() -> String { "none".into() }
+fn default_composer_backdrop_style() -> String { "soft_blur_shadow".into() }
 fn default_composer_backdrop_blur_px() -> u8 { 12 }
 fn default_agent_phase_vocabulary() -> String { "zenko_default".into() }
 fn default_todo_drawer_max_rows() -> u8 { 4 }

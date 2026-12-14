@@ -177,11 +177,13 @@ export function AiCssThinkingReasoning({
               headerNode
             ) : (
               <>
-                {streaming ? (
-                  <AiCssOrb size={15} />
-                ) : (
-                  <Brain className="size-3.5 shrink-0 text-[var(--accent)]" />
-                )}
+                <Brain
+                  aria-hidden="true"
+                  className={cn(
+                    'size-3.5 shrink-0 text-[var(--accent)]',
+                    streaming && 'animate-pulse',
+                  )}
+                />
                 <span
                   className={cn(
                     'truncate text-[12.5px] font-medium',

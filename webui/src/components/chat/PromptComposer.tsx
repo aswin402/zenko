@@ -153,10 +153,10 @@ const COMPOSER_BACKDROP_PRESETS: Readonly<Record<ComposerBackdropStyle, Composer
   },
   top_bottom_vignette: {
     hasVeil: true,
-    blurScale: 0.65,
-    topFadePct: 38,
-    midFadePct: 68,
-    botFadePct: 86,
+    blurScale: 0.75,
+    topFadePct: 36,
+    midFadePct: 0,
+    botFadePct: 48,
     shadowVariant: 'subtle',
   },
   crisp_shadow: {
@@ -687,9 +687,9 @@ export const PromptComposer = memo(function PromptComposer({
     setGhostState({ text: '', source: 'history' })
   }, [value])
   const rawBackdropStyle = (chatSlot?.composer_backdrop_style ||
-    'none') as ComposerBackdropStyle
+    'soft_blur_shadow') as ComposerBackdropStyle
   const backdropSpec =
-    COMPOSER_BACKDROP_PRESETS[rawBackdropStyle] || COMPOSER_BACKDROP_PRESETS.none
+    COMPOSER_BACKDROP_PRESETS[rawBackdropStyle] || COMPOSER_BACKDROP_PRESETS.soft_blur_shadow
   const backdropBlurPx = Math.max(
     0,
     Math.min(
@@ -801,42 +801,6 @@ export const PromptComposer = memo(function PromptComposer({
           : 'px-5 pb-4 pt-2 sm:px-14 md:px-16',
       )}
     >
-      {showBackdropVeil ? (
-        <div
-          aria-hidden="true"
-          data-slot="composer-floating-backdrop"
-          data-backdrop-style={rawBackdropStyle}
-          data-blur-px={backdropBlurPx}
-          className={cn(
-            'pointer-events-none absolute inset-x-0 bottom-0 z-0',
-            previewBackdrop ? 'top-0' : '-top-8',
-          )}
-        >
-          {/* Feathered top & bottom backdrop blur veil — blurs scrolled content above & below composer */}
-          {backdropBlurPx > 0 ? (
-            <div
-              className="absolute inset-0"
-              style={{
-                backdropFilter: `blur(${backdropBlurPx}px)`,
-                WebkitBackdropFilter: `blur(${backdropBlurPx}px)`,
-                maskImage:
-                  'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.55) 18%, #000 40%, #000 88%, rgba(0,0,0,0.85) 100%)',
-                WebkitMaskImage:
-                  'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.55) 18%, #000 40%, #000 88%, rgba(0,0,0,0.85) 100%)',
-              }}
-            />
-          ) : null}
-          {/* Optional feathered theme canvas vignette (only for top_bottom_vignette preset) */}
-          {backdropSpec.botFadePct > 0 ? (
-            <div
-              className="absolute inset-0"
-              style={{
-                background: `linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--bg) ${backdropSpec.topFadePct}%, transparent) 26%, color-mix(in srgb, var(--bg) ${backdropSpec.midFadePct}%, transparent) 62%, color-mix(in srgb, var(--bg) ${backdropSpec.botFadePct}%, transparent) 100%)`,
-              }}
-            />
-          ) : null}
-        </div>
-      ) : null}
       <div
         style={composerCustomMaxWidthStyle}
         className={cn(
@@ -959,7 +923,6 @@ export const PromptComposer = memo(function PromptComposer({
           clearOnSubmit={false}
           className={cn(
             customShellClass,
-            showBackdropShadow && 'zenko-composer-float-shadow',
             loaderActive && composerLoaderStyle === 'boardui_composer_loader' && 'bg-transparent shadow-none',
             promptInputChrome,
           )}
@@ -1338,24 +1301,125 @@ export const PromptComposer = memo(function PromptComposer({
             chatSlot?.component_chrome?.prompt_input,
           )
           return (
-            <div className="flex w-full min-w-0 flex-col">
-              {showTodoDrawer ? (
-                <ComposerTodoDrawer tasks={sessionTasks} chatSlot={chatSlot} />
-              ) : null}
-              <ComposerFocusFrame
-                chatSlot={chatSlot}
-                rawComposerVariant={rawComposerVariant}
-                previewFocused={previewFocused}
-              >
-                <ComposerRimLoader
-                  chatSlot={chatSlot}
-                  active={loaderActive}
-                  themeMode={themeMode}
-                  radius={shellRadiusPx}
+            <div className="relative flex w-full min-w-0 flex-col">
+              {/* Scoped top & bottom feathered blur + ambient shadow strips — strictly along top & bottom edges of the composer with ZERO surrounding full-width background box */}
+              {showBackdropVeil ? (
+                <div
+                  aria-hidden="true"
+                  data-slot="composer-floating-backdrop"
+                  data-backdrop-style={rawBackdropStyle}
+                  data-blur-px={backdropBlurPx}
+                  className="pointer-events-none absolute inset-0 z-0"
                 >
-                  {promptInputEl}
-                </ComposerRimLoader>
-              </ComposerFocusFrame>
+                  {/* Top feathered blur + ambient shadow band */}
+                  <div
+                    data-slot="composer-edge-blur-top"
+                    className="pointer-events-none absolute inset-x-0 -top-8 h-9"
+                    style={{
+                      maskImage:
+                        'linear-gradient(to right, transparent 0%, black 7%, black 93%, transparent 100%)',
+                      WebkitMaskImage:
+                        'linear-gradient(to right, transparent 0%, black 7%, black 93%, transparent 100%)',
+                    }}
+                  >
+                    {backdropBlurPx > 0 ? (
+                      <div
+                        className="absolute inset-0"
+                        style={{
+                          backdropFilter: `blur(${backdropBlurPx}px)`,
+                          WebkitBackdropFilter: `blur(${backdropBlurPx}px)`,
+                          maskImage:
+                            'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.55) 45%, #000 92%, transparent 100%)',
+                          WebkitMaskImage:
+                            'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.55) 45%, #000 92%, transparent 100%)',
+                        }}
+                      />
+                    ) : null}
+                    {backdropSpec.topFadePct > 0 ? (
+                      <div
+                        className="absolute inset-0"
+                        style={{
+                          background: `linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--bg) ${backdropSpec.topFadePct}%, transparent) 100%)`,
+                        }}
+                      />
+                    ) : null}
+                    {showBackdropShadow ? (
+                      <div
+                        className="zenko-composer-edge-top absolute inset-x-2 bottom-0 h-7"
+                        data-shadow-variant={backdropSpec.shadowVariant}
+                      />
+                    ) : null}
+                  </div>
+                  {/* Bottom feathered blur + ambient grounding shadow band */}
+                  <div
+                    data-slot="composer-edge-blur-bottom"
+                    className="pointer-events-none absolute inset-x-0 -bottom-5 h-6"
+                    style={{
+                      maskImage:
+                        'linear-gradient(to right, transparent 0%, black 7%, black 93%, transparent 100%)',
+                      WebkitMaskImage:
+                        'linear-gradient(to right, transparent 0%, black 7%, black 93%, transparent 100%)',
+                    }}
+                  >
+                    {backdropBlurPx > 0 ? (
+                      <div
+                        className="absolute inset-0"
+                        style={{
+                          backdropFilter: `blur(${backdropBlurPx}px)`,
+                          WebkitBackdropFilter: `blur(${backdropBlurPx}px)`,
+                          maskImage:
+                            'linear-gradient(to top, transparent 0%, rgba(0,0,0,0.6) 45%, #000 92%, transparent 100%)',
+                          WebkitMaskImage:
+                            'linear-gradient(to top, transparent 0%, rgba(0,0,0,0.6) 45%, #000 92%, transparent 100%)',
+                        }}
+                      />
+                    ) : null}
+                    {backdropSpec.botFadePct > 0 ? (
+                      <div
+                        className="absolute inset-0"
+                        style={{
+                          background: `linear-gradient(to top, transparent 0%, color-mix(in srgb, var(--bg) ${backdropSpec.botFadePct}%, transparent) 100%)`,
+                        }}
+                      />
+                    ) : null}
+                    {showBackdropShadow ? (
+                      <div
+                        className="zenko-composer-edge-bottom absolute inset-x-2 top-0 h-5"
+                        data-shadow-variant={backdropSpec.shadowVariant}
+                      />
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+              <div className="relative z-10 flex w-full min-w-0 flex-col">
+                {showTodoDrawer ? (
+                  <ComposerTodoDrawer tasks={sessionTasks} chatSlot={chatSlot} />
+                ) : null}
+                <div
+                  data-slot="composer-elevation-shell"
+                  data-composer-shadow={showBackdropShadow ? backdropSpec.shadowVariant : undefined}
+                  style={{ borderRadius: `${shellRadiusPx}px` }}
+                  className={cn(
+                    'w-full min-w-0 bg-transparent',
+                    showBackdropShadow && 'zenko-composer-float-shadow',
+                  )}
+                >
+                  <ComposerFocusFrame
+                    chatSlot={chatSlot}
+                    rawComposerVariant={rawComposerVariant}
+                    previewFocused={previewFocused}
+                  >
+                    <ComposerRimLoader
+                      chatSlot={chatSlot}
+                      active={loaderActive}
+                      themeMode={themeMode}
+                      radius={shellRadiusPx}
+                    >
+                      {promptInputEl}
+                    </ComposerRimLoader>
+                  </ComposerFocusFrame>
+                </div>
+              </div>
             </div>
           )
         })()}

@@ -647,11 +647,11 @@ pub(crate) const OPT_COMPOSER_FOCUS_COLOR: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_COMPOSER_BACKDROP_STYLE: &[StudioOption] = &[
-    StudioOption { value: "none", label: "None (Clean Float)", hint: "Zero surrounding background or veil around the floating chat input (Default)" },
-    StudioOption { value: "crisp_shadow", label: "Shadow Only", hint: "Crystal-clear transparent surroundings with soft top & bottom floating shadow only" },
-    StudioOption { value: "soft_blur_shadow", label: "Soft Blur + Shadow", hint: "Pure feathered backdrop blur without dark rectangle slab + floating elevation shadow" },
-    StudioOption { value: "deep_frosted_veil", label: "Deep Frosted Blur", hint: "Stronger feathered frosted glass blur behind the composer with deeper grounding shadow" },
-    StudioOption { value: "top_bottom_vignette", label: "Top & Bottom Vignette", hint: "Gentle feathered theme-canvas vignette fade above & below composer" },
+    StudioOption { value: "soft_blur_shadow", label: "Soft Blur + Shadow", hint: "Feathered top & bottom rim blur with soft floating elevation shadow and zero surrounding box (Default)" },
+    StudioOption { value: "deep_frosted_veil", label: "Deep Frosted Blur", hint: "Stronger feathered frosted top & bottom rim blur with deeper grounding elevation shadow" },
+    StudioOption { value: "top_bottom_vignette", label: "Top & Bottom Vignette", hint: "Gentle feathered theme-canvas vignette fade strictly at top & bottom composer rims" },
+    StudioOption { value: "crisp_shadow", label: "Shadow Only", hint: "Crystal-clear transparent surroundings with crisp top & bottom floating shadow only" },
+    StudioOption { value: "none", label: "None (Clean Float)", hint: "Zero blur or elevation shadow around the floating chat input" },
 ];
 
 pub(crate) const OPT_SOURCES_STYLE_CHATCN: &[StudioOption] = &[

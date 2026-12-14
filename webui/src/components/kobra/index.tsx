@@ -531,10 +531,6 @@ export function KobraReasoningSteps({
             <ol className="relative ml-1.5 space-y-2 border-l border-[var(--border)] pl-3.5">
               {steps.map((chunk, i) => (
                 <li key={i} className="relative font-mono text-[11.5px] leading-relaxed text-[var(--muted)]">
-                  <span
-                    aria-hidden="true"
-                    className="absolute -left-[18px] top-1.5 size-2 rounded-full bg-[var(--accent)]/80"
-                  />
                   <span className="whitespace-pre-wrap">{chunk}</span>
                 </li>
               ))}

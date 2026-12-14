@@ -320,7 +320,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     composer_loader_gradient: true,
     composer_loader_glow: true,
     chatcn_sources_variant: 'chatcn_source_document',
-    composer_backdrop_style: 'none',
+    composer_backdrop_style: 'soft_blur_shadow',
     composer_backdrop_blur_px: 12,
     composer_backdrop_shadow: true,
     chat_page_max_width_px: 960,
@@ -399,8 +399,63 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
   },
 }
 
+const ACTIVE_REASONING_VARIANTS = new Set([
+  'minimal',
+  'inline',
+  'card',
+  'kokonut_reasoning',
+  'terminal_monologue',
+] as const)
+
+const ACTIVE_REASONING_STREAM_STYLES = new Set([
+  'transitions_reasoning',
+  'beui_agent_activity',
+  'aicss_thinking_reasoning',
+  'accent_rail_scroll',
+  'terminal_monologue',
+] as const)
+
+export type ActiveReasoningVariant =
+  | 'minimal'
+  | 'inline'
+  | 'card'
+  | 'kokonut_reasoning'
+  | 'terminal_monologue'
+
+export type ActiveReasoningStreamStyle =
+  | 'transitions_reasoning'
+  | 'beui_agent_activity'
+  | 'aicss_thinking_reasoning'
+  | 'accent_rail_scroll'
+  | 'terminal_monologue'
+
+export function normalizeReasoningVariant(raw?: string | null): ActiveReasoningVariant {
+  if (raw && ACTIVE_REASONING_VARIANTS.has(raw as ActiveReasoningVariant)) {
+    return raw as ActiveReasoningVariant
+  }
+  return 'minimal'
+}
+
+export function normalizeReasoningStreamStyle(raw?: string | null): ActiveReasoningStreamStyle {
+  if (raw && ACTIVE_REASONING_STREAM_STYLES.has(raw as ActiveReasoningStreamStyle)) {
+    return raw as ActiveReasoningStreamStyle
+  }
+  return 'transitions_reasoning'
+}
+
 export function normalizeUiCustomization(cfg: UiCustomization): UiCustomization {
   const c = cfg.components
+  const rawChat = c?.chat_page
+  const rawReasoningVar = rawChat?.chatcn_reasoning_variant
+  const normalizedReasoningVar = normalizeReasoningVariant(rawReasoningVar)
+  const promotedStream =
+    !rawChat?.chatcn_reasoning_stream_style &&
+    rawReasoningVar &&
+    ACTIVE_REASONING_STREAM_STYLES.has(rawReasoningVar as ActiveReasoningStreamStyle)
+      ? rawReasoningVar
+      : rawChat?.chatcn_reasoning_stream_style
+  const normalizedStreamStyle = normalizeReasoningStreamStyle(promotedStream)
+
   return {
     ...cfg,
     surface: {
@@ -447,9 +502,11 @@ export function normalizeUiCustomization(cfg: UiCustomization): UiCustomization 
       right_menubar: { ...DEFAULT_COMPONENT_SLOTS.right_menubar, ...(c?.right_menubar || {}) },
       chat_page: {
         ...DEFAULT_COMPONENT_SLOTS.chat_page,
-        ...(c?.chat_page || {}),
-        artifact_styles: { ...(c?.chat_page?.artifact_styles || {}) },
-        component_chrome: { ...(c?.chat_page?.component_chrome || {}) },
+        ...(rawChat || {}),
+        chatcn_reasoning_variant: normalizedReasoningVar,
+        chatcn_reasoning_stream_style: normalizedStreamStyle,
+        artifact_styles: { ...(rawChat?.artifact_styles || {}) },
+        component_chrome: { ...(rawChat?.component_chrome || {}) },
       },
       dashboard: { ...DEFAULT_COMPONENT_SLOTS.dashboard!, ...(c?.dashboard || {}) },
       browser: { ...DEFAULT_COMPONENT_SLOTS.browser!, ...(c?.browser || {}) },

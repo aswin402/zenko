@@ -43,7 +43,11 @@ import {
 } from 'lucide-react'
 import type { ApprovalRecord, ComponentSlots } from '@/lib/types'
 import { resolveComponentChrome } from '@/lib/chrome'
-import { formatTokenCount } from '@/lib/api'
+import {
+  formatTokenCount,
+  normalizeReasoningStreamStyle,
+  normalizeReasoningVariant,
+} from '@/lib/api'
 import { cn } from '@/lib/utils'
 import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionChain'
 import type { NormalizedToolStep } from '@/components/chat/ChatElements'
@@ -68,7 +72,6 @@ import {
   AgentActivity as BeuiAgentActivity,
   type AgentActivityItem as BeuiAgentActivityItem,
 } from '@/components/beui-kit/components/agents/agent-activity'
-import { ReasoningText as BeuiReasoningText } from '@/components/beui-kit/components/agents/loading-states/reasoning-text'
 import { ApprovalCard as BeuiApprovalCard } from '@/components/beui-kit/components/agents/approval-card'
 import {
   ToolApproval as BeuiToolApproval,
@@ -80,7 +83,6 @@ import {
 } from '@/components/beui-kit/components/agents/tool-result'
 import { StreamingResponse as BeuiStreamingResponse } from '@/components/beui-kit/components/agents/streaming-response'
 import {
-  AiElementsChainOfThought,
   AiElementsConfirmation,
   AiElementsTool,
 } from '@/components/ai-elements'
@@ -93,14 +95,11 @@ import { AiCssThinkingReasoning } from '@/components/aicss/AiCssKit'
 import { AuiApprovalCard } from '@/components/assistant-ui/elements/extended-elements'
 import { ToolCall as AuiToolCall } from '@/components/assistant-ui/elements/tool-call'
 import { PermissionGrant as AuiPermissionGrant } from '@/components/assistant-ui/elements/permission-grant'
-import { KobraReasoningSteps } from '@/components/kobra'
-import { Stretchtext } from '@/components/aimran/stretchtext'
 import { StreamingResponse as EaseStreamingResponse } from '@/components/easeui/streaming-response'
 import { ToolChip as EaseToolChip } from '@/components/easeui/tool-chip'
 import { ToolApproval as EaseToolApproval } from '@/components/easeui/tool-approval'
 import {
   BeautifulUiApprovalCard,
-  BeautifulUiThinkingState,
   BeautifulUiToolChips,
 } from '@/components/beautifului/BeautifulUiKit'
 
@@ -643,9 +642,9 @@ function mapToolsToBeuiActivityItems(tools: readonly NormalizedToolStep[]): Beui
 const THOUGHT_VARIANT_CONTAINER: Readonly<Record<string, string>> = {
   minimal: '',
   inline: 'border-l-2 border-[var(--accent)]/55 pl-2.5',
-  card: 'rounded-lg border border-[var(--border)] bg-[var(--card)]/75 px-2.5 py-1.5',
-  beui_agent_activity: '',
-  beui_reasoning: '',
+  card: 'rounded-lg border border-[var(--border)] bg-[var(--card)]/75 px-3 py-2',
+  terminal_monologue:
+    'rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)]/85 px-3 py-2 font-mono',
 }
 
 const ThoughtTreeRow = memo(function ThoughtTreeRow({
@@ -669,12 +668,8 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
 }) {
   const isStreaming = Boolean(entry.active)
   const showActiveThinkingTitle = isStreaming && !suppressActiveTitle
-  // Interleaved & phase tree rows honor the user's chosen Reasoning Stream style while live
-  // (or whenever Thinking Style is left on default `minimal`), so Transitions.dev / BeUI / AICSS
-  // Reasoning Stream selections immediately render in Interleaved mode as well as Vertical Stream!
-  const effectiveVariant =
-    isStreaming || variant === 'minimal' ? streamStyle || 'transitions_reasoning' : variant
-  const isBeuiReasoning = effectiveVariant === 'beui_reasoning'
+  const normVariant = normalizeReasoningVariant(variant)
+  const normStream = normalizeReasoningStreamStyle(streamStyle)
   const [userExpanded, setUserExpanded] = useState(false)
   const open = isStreaming || userExpanded
   const { ms } = useChatcnElapsed({
@@ -683,139 +678,154 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
     durationMs: entry.durationMs,
   })
   const durLabel = showDurations ? formatCompactDuration(ms ?? entry.durationMs) : ''
-  const variantCls = THOUGHT_VARIANT_CONTAINER[effectiveVariant] || ''
 
-  if (effectiveVariant === 'beui_agent_activity') {
-    const secs = Math.max(1, Math.round((ms ?? entry.durationMs ?? 1000) / 1000))
+  // Explicit Thinking Styles that own their full disclosure frame (`kokonut_reasoning`, `terminal_monologue`)
+  if (normVariant === 'kokonut_reasoning') {
     return (
-      <BeuiAgentActivity
-        items={splitReasoningToActivityItems(entry.text)}
-        contentType="text"
-        status={isStreaming ? 'working' : 'complete'}
-        duration={secs}
-        collapseOnComplete={true}
-        maxHeight={168}
-        className={chromeClass}
-      />
-    )
-  }
-
-  if (effectiveVariant === 'aicss_thinking_reasoning') {
-    return (
-      <AiCssThinkingReasoning
-        title={showActiveThinkingTitle ? 'Thinking' : 'Thought process'}
-        content={entry.text}
-        durationLabel={durLabel || undefined}
-        streaming={isStreaming}
-        className={chromeClass}
-      />
-    )
-  }
-
-  if (effectiveVariant === 'kobra_reasoning') {
-    return (
-      <KobraReasoningSteps
-        thinking={entry.text}
-        durationLabel={durLabel || undefined}
-        defaultOpen={isStreaming}
-        className={chromeClass}
-      />
-    )
-  }
-
-  if (effectiveVariant === 'transitions_reasoning') {
-    return (
-      <div data-slot="reasoning" data-variant="transitions_reasoning" className="min-w-0">
-        <TransitionsReasoningStream
-          text={entry.text}
-          streaming={isStreaming}
+      <div
+        data-slot="reasoning"
+        data-variant="kokonut_reasoning"
+        data-stream-style={normStream}
+        className="min-w-0"
+      >
+        <KokonutReasoning
           title={showActiveThinkingTitle ? 'Thinking' : 'Thought process'}
+          content={entry.text}
           durationLabel={durLabel || undefined}
-          defaultOpen={isStreaming}
-          height={104}
+          streaming={isStreaming}
           className={chromeClass}
         />
       </div>
     )
   }
 
-  if (effectiveVariant === 'beautifului_thinking_state') {
-    const lines = entry.text
-      .split(/\n+/)
-      .map((l) => l.trim())
-      .filter(Boolean)
+  if (normVariant === 'terminal_monologue') {
     return (
-      <BeautifulUiThinkingState
-        mode="reasoning"
-        label={showActiveThinkingTitle ? 'Thinking' : 'Thought process'}
-        durationLabel={durLabel || undefined}
-        streaming={isStreaming}
-        defaultOpen={isStreaming}
-        rows={
-          lines.length > 0
-            ? lines.slice(0, 8).map((line) => ({ primary: line }))
-            : [{ primary: 'Evaluating workspace context…' }]
-        }
-        className={chromeClass}
-      />
+      <div
+        data-slot="reasoning"
+        data-variant="terminal_monologue"
+        data-stream-style={normStream}
+        className={cn('min-w-0', THOUGHT_VARIANT_CONTAINER.terminal_monologue, chromeClass)}
+      >
+        <button
+          type="button"
+          onClick={() => {
+            if (!isStreaming) setUserExpanded((o) => !o)
+          }}
+          aria-expanded={open}
+          className={cn(
+            'flex w-full min-w-0 items-center justify-between gap-2 text-left text-[11px] uppercase tracking-wider transition-colors',
+            isStreaming
+              ? 'cursor-default text-[var(--accent)]'
+              : 'cursor-pointer text-[var(--accent)]/90 hover:text-[var(--accent)]',
+          )}
+        >
+          <span className="inline-flex min-w-0 items-center gap-2">
+            <span>{showActiveThinkingTitle ? '$ thinking' : '$ thought'}</span>
+            {durLabel ? (
+              <span className="text-[10.5px] normal-case tabular-nums text-[var(--muted)]">
+                {durLabel}
+              </span>
+            ) : null}
+          </span>
+          {!isStreaming && entry.text.trim().length > 0 ? (
+            <ChevronDown
+              aria-hidden="true"
+              className={cn(
+                'size-3.5 shrink-0 text-[var(--muted)] transition-transform duration-150',
+                open && 'rotate-180',
+              )}
+            />
+          ) : null}
+        </button>
+        {open && entry.text.trim().length > 0 ? (
+          <div className="mt-1.5 min-w-0">
+            <WorkedForThoughtsStreamBody
+              text={entry.text}
+              streamStyle="terminal_monologue"
+              maxHeightPx={isStreaming ? 104 : 180}
+            />
+          </div>
+        ) : null}
+      </div>
     )
   }
 
-  if (effectiveVariant === 'aimran_stretchtext') {
-    return (
-      <Stretchtext
-        className={chromeClass}
-        kicker="Thought process"
-        segments={[
-          { kind: 'text', text: 'Inspecting ' },
-          { kind: 'expand', id: 'trace', trigger: 'reasoning trace', detail: entry.text || 'Evaluating next step.' },
-          { kind: 'text', text: durLabel ? ` (${durLabel}).` : '.' },
-        ]}
-      />
-    )
+  // Default `minimal` Thinking Style delegates directly to the active Reasoning Stream component
+  if (normVariant === 'minimal') {
+    if (normStream === 'beui_agent_activity') {
+      const secs = Math.max(1, Math.round((ms ?? entry.durationMs ?? 1000) / 1000))
+      return (
+        <div
+          data-slot="reasoning"
+          data-variant="minimal"
+          data-stream-style="beui_agent_activity"
+          className="min-w-0"
+        >
+          <BeuiAgentActivity
+            items={splitReasoningToActivityItems(entry.text)}
+            contentType="text"
+            status={isStreaming ? 'working' : 'complete'}
+            duration={secs}
+            collapseOnComplete={true}
+            maxHeight={168}
+            className={chromeClass}
+          />
+        </div>
+      )
+    }
+
+    if (normStream === 'aicss_thinking_reasoning') {
+      return (
+        <div
+          data-slot="reasoning"
+          data-variant="minimal"
+          data-stream-style="aicss_thinking_reasoning"
+          className="min-w-0"
+        >
+          <AiCssThinkingReasoning
+            title={showActiveThinkingTitle ? 'Thinking' : 'Thought process'}
+            content={entry.text}
+            durationLabel={durLabel || undefined}
+            streaming={isStreaming}
+            scrollable={true}
+            maxHeightPx={isStreaming ? 104 : 180}
+            className={chromeClass}
+          />
+        </div>
+      )
+    }
+
+    if (normStream === 'transitions_reasoning') {
+      return (
+        <div
+          data-slot="reasoning"
+          data-variant="minimal"
+          data-stream-style="transitions_reasoning"
+          className="min-w-0"
+        >
+          <TransitionsReasoningStream
+            text={entry.text}
+            streaming={isStreaming}
+            title={showActiveThinkingTitle ? 'Thinking' : 'Thought process'}
+            durationLabel={durLabel || undefined}
+            defaultOpen={isStreaming}
+            height={104}
+            className={chromeClass}
+          />
+        </div>
+      )
+    }
   }
 
-  if (effectiveVariant === 'kokonut_reasoning') {
-    return (
-      <KokonutReasoning
-        title="Thought process"
-        content={entry.text}
-        durationLabel={durLabel || undefined}
-        streaming={isStreaming}
-        className={chromeClass}
-      />
-    )
-  }
-
-  if (effectiveVariant === 'ai_elements_cot') {
-    const lines = entry.text
-      .split(/\n+/)
-      .map((l) => l.trim())
-      .filter(Boolean)
-    return (
-      <AiElementsChainOfThought
-        title={showActiveThinkingTitle ? 'Thinking' : 'Chain of Thought'}
-        durationLabel={durLabel || undefined}
-        defaultOpen={isStreaming}
-        className={chromeClass}
-        steps={
-          lines.length > 0
-            ? lines.slice(0, 6).map((line, idx) => ({
-                id: `${entry.id}-cot-${idx}`,
-                label: line,
-                status: isStreaming && idx === lines.length - 1 ? 'active' : 'complete',
-                kind: 'thought',
-              }))
-            : [{ id: `${entry.id}-cot-0`, label: 'Reasoning…', status: isStreaming ? 'active' : 'complete' }]
-        }
-      />
-    )
-  }
+  // `inline`, `card`, or `minimal` + (`accent_rail_scroll` | `terminal_monologue`)
+  const variantCls = THOUGHT_VARIANT_CONTAINER[normVariant] || ''
 
   return (
     <div
       data-slot="reasoning"
-      data-variant={effectiveVariant}
+      data-variant={normVariant}
+      data-stream-style={normStream}
       className={cn('min-w-0', variantCls, chromeClass)}
     >
       <button
@@ -823,8 +833,9 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
         onClick={() => {
           if (!isStreaming) setUserExpanded((o) => !o)
         }}
+        aria-expanded={open}
         className={cn(
-          'group/thought flex min-w-0 items-center gap-2 text-left text-[13px] leading-5 transition-colors',
+          'group/thought flex w-full min-w-0 items-center gap-2 text-left text-[13px] leading-5 transition-colors',
           isStreaming
             ? 'cursor-default text-[var(--fg)]'
             : 'cursor-pointer text-[var(--muted)] hover:text-[var(--fg)]',
@@ -840,13 +851,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
           />
         ) : null}
         {showActiveThinkingTitle ? (
-          isBeuiReasoning ? (
-            <BeuiReasoningText
-              phrases={['Thinking…', 'Analyzing context…', 'Planning next step…']}
-            />
-          ) : (
-            <ShimmerText active={true}>Thinking</ShimmerText>
-          )
+          <ShimmerText active={true}>Thinking</ShimmerText>
         ) : (
           <span className="font-normal">Thought process</span>
         )}
@@ -857,36 +862,21 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
         ) : null}
         {!isStreaming && entry.text.trim().length > 0 ? (
           userExpanded ? (
-            <ChevronDown className="size-3 shrink-0 text-[var(--muted)]/60" />
+            <ChevronDown className="ml-auto size-3.5 shrink-0 text-[var(--muted)]/70" />
           ) : (
-            <ChevronRight className="size-3 shrink-0 text-[var(--muted)]/50 opacity-0 transition-opacity group-hover/thought:opacity-100" />
+            <ChevronRight className="ml-auto size-3.5 shrink-0 text-[var(--muted)]/60 transition-opacity group-hover/thought:opacity-100" />
           )
         ) : null}
       </button>
 
       {open && entry.text.trim().length > 0 ? (
-        effectiveVariant === 'accent_rail_scroll' ? (
-          <div
-            data-reasoning-variant="accent_rail_scroll"
-            className="zenko-chat-scroll mt-1.5 ml-1 max-h-40 overflow-y-auto border-l-2 border-[var(--accent)]/70 pl-3 text-[12.5px] leading-relaxed text-[var(--muted)] whitespace-pre-wrap"
-          >
-            {entry.text}
-          </div>
-        ) : effectiveVariant === 'terminal_monologue' ? (
-          <div
-            data-reasoning-variant="terminal_monologue"
-            className="mt-1.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)]/85 px-3 py-2 font-mono text-[11.5px] leading-relaxed text-[var(--muted)] whitespace-pre-wrap"
-          >
-            <div className="mb-1 text-[10px] uppercase tracking-wider text-[var(--accent)]">
-              $ thought
-            </div>
-            {entry.text}
-          </div>
-        ) : (
-          <div className="mt-1.5 ml-1.5 border-l border-[var(--border)] pl-3 text-[12.5px] leading-relaxed text-[var(--muted)] whitespace-pre-wrap">
-            {entry.text}
-          </div>
-        )
+        <div className="mt-1.5 min-w-0">
+          <WorkedForThoughtsStreamBody
+            text={entry.text}
+            streamStyle={normStream}
+            maxHeightPx={isStreaming ? 104 : 180}
+          />
+        </div>
       ) : null}
     </div>
   )
@@ -1546,8 +1536,8 @@ function buildFlatRailItems({
   onRetryTool?: (toolName: string, argsPreview?: string) => void
   suppressActiveThinkingTitle?: boolean
 }): FlatRailItem[] {
-  const reasoningVariant = chatSlot.chatcn_reasoning_variant || 'minimal'
-  const reasoningStreamStyle = chatSlot.chatcn_reasoning_stream_style || 'transitions_reasoning'
+  const reasoningVariant = normalizeReasoningVariant(chatSlot.chatcn_reasoning_variant)
+  const reasoningStreamStyle = normalizeReasoningStreamStyle(chatSlot.chatcn_reasoning_stream_style)
   const showIcons = chatSlot.agent_tree_show_icons !== false
   const showDurations = chatSlot.agent_tree_show_durations !== false
   const reasoningStreamChrome = resolveComponentChrome(chatSlot, 'reasoning_stream', {
@@ -1608,29 +1598,16 @@ const VERTICAL_THINKING_FRAME_CLASS: Readonly<Record<string, string>> = {
   minimal: 'w-full',
   inline: 'w-full border-l-2 border-[var(--accent)]/55 pl-3',
   card: 'w-full overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/75',
-  beui_agent_activity: 'w-full',
-  beui_reasoning: 'w-full',
-  kobra_reasoning:
-    'w-full overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/75',
   kokonut_reasoning:
-    'w-full overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/75',
-  ai_elements_cot:
-    'w-full overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/75',
-  transitions_reasoning: 'w-full',
-  aimran_stretchtext: 'w-full',
-  beautifului_thinking_state:
-    'w-full overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/75',
-  aicss_thinking_reasoning:
-    'w-full overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/75',
+    'w-full overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface)]/80',
+  terminal_monologue:
+    'w-full overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)]/85 font-mono',
 }
 
 const FRAMED_REASONING_VARIANTS = new Set([
   'card',
-  'kobra_reasoning',
   'kokonut_reasoning',
-  'ai_elements_cot',
-  'beautifului_thinking_state',
-  'aicss_thinking_reasoning',
+  'terminal_monologue',
 ])
 
 /**
@@ -1667,7 +1644,7 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
   const scrollRef = useRef<HTMLDivElement>(null)
   const pinnedRef = useRef(true)
 
-  const reasoningVariant = chatSlot.chatcn_reasoning_variant || 'minimal'
+  const reasoningVariant = normalizeReasoningVariant(chatSlot.chatcn_reasoning_variant)
   const showIcons = chatSlot.agent_tree_show_icons !== false
   const showDurations = chatSlot.agent_tree_show_durations !== false
   const isFramed = FRAMED_REASONING_VARIANTS.has(reasoningVariant)
@@ -1722,14 +1699,11 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
     )
   }
 
-  const configuredStream = chatSlot.chatcn_reasoning_stream_style || 'transitions_reasoning'
-  const verticalStyle = chatSlot.vertical_stream_style
-  const resolvedStreamStyle =
-    verticalStyle === 'aicss_scroll'
-      ? 'aicss_scroll'
-      : verticalStyle === 'beui_agent_activity' && configuredStream === 'transitions_reasoning'
-        ? 'beui_agent_activity'
-        : configuredStream
+  const resolvedStreamStyle = normalizeReasoningStreamStyle(chatSlot.chatcn_reasoning_stream_style)
+  const verticalVariantFrameCls =
+    !externalHeader && reasoningVariant !== 'minimal'
+      ? VERTICAL_THINKING_FRAME_CLASS[reasoningVariant] || ''
+      : ''
 
   if (externalHeader && !open) {
     return null
@@ -1746,7 +1720,7 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
         data-external-header={externalHeader ? 'true' : undefined}
         data-scrollable="true"
         data-visible-lines="5"
-        className="min-w-0"
+        className={cn('min-w-0', verticalVariantFrameCls)}
       >
         <TransitionsReasoningStream
           text={content}
@@ -1758,7 +1732,7 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
           defaultOpen={true}
           open={externalHeader ? open : undefined}
           hideHeader={externalHeader}
-          className={reasoningStreamChrome}
+          className={cn(verticalVariantFrameCls && 'border-0 bg-transparent', reasoningStreamChrome)}
         />
       </div>
     )
@@ -1858,7 +1832,7 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
         data-external-header={externalHeader ? 'true' : undefined}
         data-scrollable="true"
         data-visible-lines="5"
-        className="min-w-0"
+        className={cn('min-w-0', verticalVariantFrameCls)}
       >
         <AiCssThinkingReasoning
           title={headerLabel}
@@ -1871,7 +1845,7 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
           open={externalHeader ? open : undefined}
           hideHeader={externalHeader}
           headerNode={renderThinkingHeader()}
-          className={reasoningStreamChrome}
+          className={cn(verticalVariantFrameCls && 'border-0 bg-transparent', reasoningStreamChrome)}
         />
       </div>
     )
@@ -2491,8 +2465,9 @@ export function WorkedForThoughtsStreamBody({
   maxHeightPx?: number
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
+  const normStream = normalizeReasoningStreamStyle(streamStyle)
 
-  if (streamStyle === 'beui_agent_activity') {
+  if (normStream === 'beui_agent_activity') {
     const activityItems = splitReasoningToActivityItems(text)
     return (
       <div className="relative min-w-0">
@@ -2530,16 +2505,16 @@ export function WorkedForThoughtsStreamBody({
     )
   }
 
-  const isTerminal = streamStyle === 'terminal_monologue'
-  const isAccentRail = streamStyle === 'accent_rail_scroll'
-  const isAicss = streamStyle === 'aicss_thinking_reasoning'
+  const isTerminal = normStream === 'terminal_monologue'
+  const isAccentRail = normStream === 'accent_rail_scroll'
+  const isAicss = normStream === 'aicss_thinking_reasoning'
 
   return (
     <div className="relative min-w-0">
       <div
         ref={scrollRef}
         data-slot="worked-for-thoughts-scroll"
-        data-stream-style={streamStyle}
+        data-stream-style={normStream}
         data-scrollable="true"
         className={cn(
           'scrollbar-hide overflow-y-auto overflow-x-hidden break-words pr-3 py-1 whitespace-pre-wrap text-[var(--muted)]',
