@@ -4,6 +4,20 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.184] - 2026-12-15
+
+Integrated **[Forge](https://github.com/0xtlt/forge)** (`0xtlt/forge` zero-LLVM Rust backend & content-addressed shared build store) as Zenko's default Cargo driver with transparent fallback to standard `cargo`.
+
+### Added & Changed
+- **Forge-Powered Build Driver (`scripts/build.sh`, `scripts/cargo_pretty.py`, `justfile`, `onpkg.json`):**
+  - Auto-selects `forge` (discovering `PATH` and `${FORGE_HOME:-~/.forge}/bin/forge`) with automatic `cargo` fallback, controllable via `ZENKO_CARGO_DRIVER=auto|forge|cargo`.
+  - Updated `scripts/cargo_pretty.py` to spawn the active resolved driver (`ZENKO_CARGO_BIN` / auto-detected `forge`), show `forge ...` in interactive TTY status headers, and pass `--fast` straight through to Forge's parallel process-isolated runner.
+  - Added Forge-native recipes to `justfile` and `scripts/build.sh`: `just test-fast` (`forge test --fast --workspace`), `just watch`, `just timings`, `just audit`, `just bloat`, `just forge-doctor`, and `just forge-store`.
+  - Updated `prune_test_binaries()` to also prune compiled `zenko_*` test executables inside Forge/Cargo 1.100+ `target/debug/build/zenko-*/<hash>/out/` directories, and extended `just disk` to display the active driver and `~/.forge/store/` size.
+- **First-Class Forge Support Inside Zenko Runtime & Core (`crates/zenko-core/src/constants.rs`, `crates/zenko-runtime/src/quality_hooks.rs`, `crates/zenko-runtime/src/read_less/command_shapers.rs`):**
+  - Preserved `FORGE_HOME`, `FORGE_STORE`, `FORGE_BACKEND`, `FORGE_POWER`, and `ZENKO_CARGO_DRIVER` in `SAFE_SHELL_ENV_KEYS` and added read-only/verification `forge` subcommands (`forge check`, `forge test`, `forge build`, `forge doctor`, `forge du`, `forge store status`, `forge audit`, `forge unused`, `forge outdated`) to `DEFAULT_ALLOWED_SHELL_PREFIXES`.
+  - Upgraded `post_edit.stack_check` (`quality_hooks.rs`) to prefer `forge check` on Rust projects when installed (falling back cleanly to `cargo check`) and extended Read-Less `classify_tool_command` to shape `forge` compiler/test output identically to `cargo`.
+
 ## [0.1.183] - 2026-12-15
 
 Fixed the Light-Mode dark Model Picker menu readability bug with automatic theme-mode contrast adaptation in `chrome.ts`, consolidated the 4 matrix thinking loaders into one phase-adaptive matrix loader (`matrix_adaptive`) alongside phase-choreographed BeUI Agent Progress, animated Global Icon Pack, Knowns Agent Loader, and Dissolve Thinking Orb, removed the circle border on AI Elements Chain-of-Thought rail icons and added vertical timeline rail styles & animations, extended composer backdrop blur + shadow to all 4 sides, added FabricKit Minimal composer with nested More menu, expanded the docked Todo Drawer with 5 new inside styles, wired BeUI Approval Card into Questionnaire, added Left/Right placement and BeUI Message Scroller to the Chat Page Vertical Scrollbar, and added ChatCN Attachment, ChatCN Dictation Button, RunStatus Tool Headers, Assistant-UI Math Block, Breeze Blur Reveal streaming, and Tweenly Notification Feed.

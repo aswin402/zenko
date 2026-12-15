@@ -190,7 +190,7 @@ fn classify_shell_command_str(cmd: &str) -> CommandFamily {
         .unwrap_or_default();
 
     match bin.as_str() {
-        "cargo" => match sub.as_str() {
+        "cargo" | "forge" => match sub.as_str() {
             "test" | "nextest" => CommandFamily::TestRunner,
             "check" | "clippy" | "build" | "rustc" | "bench" | "doc" => {
                 CommandFamily::RustCompiler
@@ -1032,6 +1032,14 @@ mod tests {
         assert_eq!(
             classify_tool_command(TOOL_SHELL_EXEC, &json!({ "command": "RUST_LOG=info cargo check --workspace" })).0,
             CommandFamily::RustCompiler
+        );
+        assert_eq!(
+            classify_tool_command(TOOL_SHELL_EXEC, &json!({ "command": "forge check --workspace" })).0,
+            CommandFamily::RustCompiler
+        );
+        assert_eq!(
+            classify_tool_command(TOOL_SHELL_EXEC, &json!({ "command": "forge test --fast --workspace" })).0,
+            CommandFamily::TestRunner
         );
         assert_eq!(
             classify_tool_command(TOOL_SHELL_EXEC, &json!({ "command": "cd webui && npx tsc --noEmit" })).0,

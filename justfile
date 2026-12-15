@@ -1,5 +1,5 @@
-# Zenko Low-Disk Build & Maintenance Recipes
-# Wraps `./scripts/build.sh` to enforce bounded Cargo `target/` size (`cargo-sweep` +
+# Zenko Low-Disk Build & Maintenance Recipes (powered by Forge `0xtlt/forge` + `cargo` fallback)
+# Wraps `./scripts/build.sh` to enforce bounded `target/` size (`cargo-sweep` +
 # zero incremental bloat + post-test binary pruning + `/tmp/zenko_*` hygiene).
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
@@ -15,6 +15,34 @@ check *args:
 # Run full workspace test suite, prune compiled test executables, and sweep stale artifacts
 test *args:
     ./scripts/build.sh test {{args}}
+
+# Run parallel process-isolated tests via `forge test --fast --workspace`
+test-fast *args:
+    ./scripts/build.sh test-fast {{args}}
+
+# Continuous Forge watcher (re-runs `forge check` on file edits)
+watch *args:
+    ./scripts/build.sh watch {{args}}
+
+# Per-crate build timings and Forge shared store hit stats
+timings *args:
+    ./scripts/build.sh timings {{args}}
+
+# RustSec advisory and license audit (`forge audit`)
+audit *args:
+    ./scripts/build.sh audit {{args}}
+
+# Release binary size & section breakdown (`forge size --release`)
+bloat *args:
+    ./scripts/build.sh bloat {{args}}
+
+# Verify Forge backend, toolchain & shared store health (`forge doctor`)
+forge-doctor:
+    ./scripts/build.sh forge-doctor
+
+# Inspect or garbage-collect the shared Forge store (`just forge-store status|gc`)
+forge-store *args:
+    ./scripts/build.sh forge-store {{args}}
 
 # Build embedded React/Tailwind WebUI into webui/dist
 webui:
@@ -40,7 +68,7 @@ setup *args:
 verify:
     ./scripts/build.sh verify
 
-# Sweep stale old-version Cargo artifacts, incremental dirs, and /tmp/zenko_*
+# Sweep stale old-version artifacts, incremental dirs, and /tmp/zenko_*
 sweep:
     ./scripts/build.sh sweep
 
@@ -48,6 +76,6 @@ sweep:
 clean:
     ./scripts/build.sh clean
 
-# Show disk usage breakdown for target/, webui/, ~/.cargo, and free space
+# Show disk usage breakdown for target/, webui/, ~/.cargo, ~/.forge/store, and free space
 disk:
     ./scripts/build.sh disk

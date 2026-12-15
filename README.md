@@ -12,7 +12,7 @@
   </p>
 
   <p>
-    <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.1.183-ea5829?style=flat-square" alt="Version 0.1.183" /></a>
+    <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.1.184-ea5829?style=flat-square" alt="Version 0.1.184" /></a>
     <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.88%2B-141417?style=flat-square&logo=rust&logoColor=f5f5f6" alt="Rust 1.88+" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-141417?style=flat-square" alt="MIT License" /></a>
     <img src="https://img.shields.io/badge/runtime-Zero%20Node%20%7C%20Zero%20Python%20%7C%20rustls-141417?style=flat-square" alt="Zero Runtime Dependencies" />
@@ -62,7 +62,7 @@
 
 ### Prerequisites
 
-- **Rust** `1.88+` (`cargo`)
+- **Rust** `1.88+` — uses **[Forge](https://github.com/0xtlt/forge)** (`0xtlt/forge`, zero-LLVM Rust backend + shared build store) automatically when installed, with transparent fallback to `cargo` (`ZENKO_CARGO_DRIVER=auto|forge|cargo`)
 - **Bun** (or **Node.js 20+**) — build-time only for bundling `webui/dist` (zero JS runtime needed once compiled)
 
 ### Build from Source

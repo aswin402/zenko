@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Zenko low-disk build, test, and sweep driver.
+# Zenko low-disk build, test, and sweep driver powered by Forge (`0xtlt/forge`) with
+# automatic fallback to standard `cargo`.
 # Keeps `target/` compact by disabling incremental bloat, enforcing age + maxsize bounds
 # via `cargo-sweep` (relatime-safe), pruning large test binaries after runs, and cleaning
 # leftover `/tmp/zenko_*` test directories.
@@ -9,8 +10,15 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 TARGET_DIR="${CARGO_TARGET_DIR:-${ROOT_DIR}/target}"
+FORGE_HOME_DIR="${FORGE_HOME:-${HOME}/.forge}"
 
-# Tunable storage guardrails (override via env if desired)
+# Ensure `~/.forge/bin` is discoverable in non-interactive shells too
+if [[ -d "${FORGE_HOME_DIR}/bin" && ":${PATH}:" != *":${FORGE_HOME_DIR}/bin:"* ]]; then
+  export PATH="${FORGE_HOME_DIR}/bin:${PATH}"
+fi
+
+# Tunable storage & driver guardrails (override via env if desired)
+ZENKO_CARGO_DRIVER="${ZENKO_CARGO_DRIVER:-auto}" # auto (prefer forge, fallback cargo) | forge | cargo
 ZENKO_TARGET_MAX_MB="${ZENKO_TARGET_MAX_MB:-1500}"
 ZENKO_MIN_FREE_MB="${ZENKO_MIN_FREE_MB:-4096}"
 ZENKO_SWEEP_DAYS="${ZENKO_SWEEP_DAYS:-2}"
@@ -23,6 +31,49 @@ has_cmd() {
   command -v "$1" >/dev/null 2>&1
 }
 
+resolve_cargo_bin() {
+  case "${ZENKO_CARGO_DRIVER}" in
+    cargo)
+      echo "cargo"
+      ;;
+    forge)
+      if has_cmd forge; then
+        command -v forge
+      elif [[ -x "${FORGE_HOME_DIR}/bin/forge" ]]; then
+        echo "${FORGE_HOME_DIR}/bin/forge"
+      else
+        echo "[zenko-build] ERROR: ZENKO_CARGO_DRIVER=forge requested, but 'forge' was not found." >&2
+        echo "[zenko-build] Install Forge: curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/0xtlt/forge/main/install.sh | sh" >&2
+        exit 1
+      fi
+      ;;
+    auto|*)
+      if has_cmd forge; then
+        command -v forge
+      elif [[ -x "${FORGE_HOME_DIR}/bin/forge" ]]; then
+        echo "${FORGE_HOME_DIR}/bin/forge"
+      else
+        echo "cargo"
+      fi
+      ;;
+  esac
+}
+
+CARGO_BIN="$(resolve_cargo_bin)"
+export ZENKO_CARGO_BIN="${CARGO_BIN}"
+
+using_forge() {
+  [[ "$(basename "${CARGO_BIN}")" == "forge" ]]
+}
+
+require_forge() {
+  if ! using_forge; then
+    echo "[zenko-build] ERROR: This command requires Forge (https://github.com/0xtlt/forge)." >&2
+    echo "[zenko-build] Install: curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/0xtlt/forge/main/install.sh | sh" >&2
+    exit 1
+  fi
+}
+
 cargo_run() {
   local subcmd="${1:-}"
   local interactive_tty=0
@@ -33,18 +84,18 @@ cargo_run() {
   if [[ "${pretty_mode}" != "0" && "${interactive_tty}" == "1" ]]; then
     case "${subcmd}" in
       build|b|check|c|test|t)
-        if [[ "${pretty_mode}" == "external" ]] && has_cmd cargo-pretty && [[ "${subcmd}" == "build" || "${subcmd}" == "test" ]]; then
+        if [[ "${pretty_mode}" == "external" ]] && ! using_forge && has_cmd cargo-pretty && [[ "${subcmd}" == "build" || "${subcmd}" == "test" ]]; then
           cargo pretty "$@"
           return
         fi
         if has_cmd python3 && [[ -f "${SCRIPT_DIR}/cargo_pretty.py" ]]; then
-          python3 -B "${SCRIPT_DIR}/cargo_pretty.py" "$@"
+          ZENKO_CARGO_BIN="${CARGO_BIN}" python3 -B "${SCRIPT_DIR}/cargo_pretty.py" "$@"
           return
         fi
         ;;
     esac
   fi
-  cargo "$@"
+  "${CARGO_BIN}" "$@"
 }
 
 dir_size_mb() {
@@ -76,6 +127,11 @@ prune_test_binaries() {
   if [[ -d "${deps_dir}" ]]; then
     # Remove compiled Zenko test executables (keeps warm third-party .rlib/.rmeta caches intact).
     find "${deps_dir}" -maxdepth 1 -type f -executable \( -name 'zenko-*' -o -name 'zenko_*' \) -delete 2>/dev/null || true
+  fi
+  # Also prune compiled Zenko test executables inside Forge / Cargo build-dir layout (`target/debug/build/zenko-*/<hash>/out/zenko_*`)
+  local build_dir="${TARGET_DIR}/debug/build"
+  if [[ -d "${build_dir}" ]]; then
+    find "${build_dir}" -maxdepth 4 -path '*/zenko-*/*/out/zenko*' -type f -executable -delete 2>/dev/null || true
   fi
 }
 
@@ -124,6 +180,11 @@ preflight_disk_guard() {
 
 disk_report() {
   echo "=== Zenko Storage Report ==="
+  if using_forge; then
+    echo "  driver: $("${CARGO_BIN}" --forge-version 2>/dev/null | head -n 1 || echo "${CARGO_BIN}")"
+  else
+    echo "  driver: $(cargo --version 2>/dev/null || echo 'cargo')"
+  fi
   df -h "${ROOT_DIR}" /tmp | awk 'NR==1 || NR==2 || NR==3 {print}'
   echo ""
   printf "  %-24s %s\n" "target/" "$(du -sh "${TARGET_DIR}" 2>/dev/null | awk '{print $1}' || echo '0B')"
@@ -132,6 +193,9 @@ disk_report() {
   printf "  %-24s %s\n" "webui/dist/" "$(du -sh "${ROOT_DIR}/webui/dist" 2>/dev/null | awk '{print $1}' || echo '0B')"
   printf "  %-24s %s\n" "webui/node_modules/" "$(du -sh "${ROOT_DIR}/webui/node_modules" 2>/dev/null | awk '{print $1}' || echo '0B')"
   printf "  %-24s %s\n" "~/.cargo/" "$(du -sh "${HOME}/.cargo" 2>/dev/null | awk '{print $1}' || echo '0B')"
+  if [[ -d "${FORGE_HOME_DIR}/store" ]]; then
+    printf "  %-24s %s\n" "~/.forge/store/" "$(du -sh "${FORGE_HOME_DIR}/store" 2>/dev/null | awk '{print $1}' || echo '0B')"
+  fi
   local tmp_count
   tmp_count="$(find /tmp -maxdepth 1 -name 'zenko_*' 2>/dev/null | wc -l | tr -d ' ')"
   printf "  %-24s %s dir(s)\n" "/tmp/zenko_*" "${tmp_count}"
@@ -158,6 +222,56 @@ case "${cmd}" in
     cargo_run test --workspace "$@"
     prune_test_binaries
     sweep_stale_artifacts
+    ;;
+  test-fast)
+    preflight_disk_guard
+    has_pkg_flag=0
+    for arg in "$@"; do
+      if [[ "${arg}" == "-p" || "${arg}" == "--package" || "${arg}" == --package=* ]]; then
+        has_pkg_flag=1
+        break
+      fi
+    done
+    if using_forge; then
+      if [[ "${has_pkg_flag}" == "1" ]]; then
+        "${CARGO_BIN}" test --fast "$@"
+      else
+        "${CARGO_BIN}" test --fast --workspace "$@"
+      fi
+    else
+      if [[ "${has_pkg_flag}" == "1" ]]; then
+        cargo_run test "$@"
+      else
+        cargo_run test --workspace "$@"
+      fi
+    fi
+    prune_test_binaries
+    sweep_stale_artifacts
+    ;;
+  watch)
+    require_forge
+    exec "${CARGO_BIN}" watch "$@"
+    ;;
+  timings)
+    require_forge
+    preflight_disk_guard
+    "${CARGO_BIN}" timings "$@"
+    ;;
+  audit)
+    require_forge
+    "${CARGO_BIN}" audit "$@"
+    ;;
+  bloat|size)
+    require_forge
+    "${CARGO_BIN}" size --release "$@"
+    ;;
+  forge-doctor)
+    require_forge
+    "${CARGO_BIN}" doctor
+    ;;
+  forge-store)
+    require_forge
+    "${CARGO_BIN}" store "${@:-status}"
     ;;
   build)
     preflight_disk_guard
@@ -207,7 +321,7 @@ case "${cmd}" in
     disk_report
     ;;
   clean)
-    cargo clean
+    "${CARGO_BIN}" clean
     rm -f "${ROOT_DIR}/sweep.timestamp"
     clean_tmp_tests
     disk_report
@@ -217,26 +331,34 @@ case "${cmd}" in
     ;;
   help|-h|--help)
     cat <<'EOF'
-Usage: ./scripts/build.sh <command> [extra-cargo-args...]
+Usage: ./scripts/build.sh <command> [extra-cargo-or-forge-args...]
 
 Commands:
-  check      Run cargo check --workspace --tests + sweep stale artifacts
-  test       Run cargo test --workspace + prune test binaries + sweep stale artifacts
-  webui      Build embedded WebUI (webui/dist)
-  build      Build WebUI + lean dev binary + sweep stale artifacts
-  release    Build WebUI + stripped release binary + drop target/debug + sweep
-  dev        Launch Zenko web server/UI (lean dev profile)
-  setup      Launch Zenko interactive TUI setup wizard
-  verify     Full pre-ship verification (webui + check + test + sweep + disk report)
-  sweep      Enforce ZENKO_TARGET_MAX_MB cap and remove stale artifacts + /tmp/zenko_*
-  clean      Full cargo clean + remove /tmp/zenko_*
-  disk       Show storage breakdown for target/, webui/, ~/.cargo, and /tmp
+  check         Run forge/cargo check --workspace --tests + sweep stale artifacts
+  test          Run forge/cargo test --workspace + prune test binaries + sweep stale artifacts
+  test-fast     Run parallel process-isolated tests (`forge test --fast --workspace`)
+  webui         Build embedded WebUI (webui/dist)
+  build         Build WebUI + lean dev binary + sweep stale artifacts
+  release       Build WebUI + stripped release binary + drop target/debug + sweep
+  dev           Launch Zenko web server/UI (lean dev profile)
+  setup         Launch Zenko interactive TUI setup wizard
+  verify        Full pre-ship verification (webui + check + test + sweep + disk report)
+  watch         Continuous Forge file watcher (`forge watch`, default: check)
+  timings       Per-crate build timings & Forge store hit breakdown (`forge timings`)
+  audit         RustSec advisory & license audit (`forge audit`)
+  bloat         Release binary size & crate breakdown (`forge size --release`)
+  forge-doctor  Verify Forge backend, toolchain & shared store health (`forge doctor`)
+  forge-store   Inspect or GC the shared Forge store (`forge store status|gc`)
+  sweep         Enforce ZENKO_TARGET_MAX_MB cap and remove stale artifacts + /tmp/zenko_*
+  clean         Full forge/cargo clean + remove /tmp/zenko_*
+  disk          Show storage breakdown for target/, webui/, ~/.cargo, ~/.forge/store, and /tmp
 
 Environment overrides:
+  ZENKO_CARGO_DRIVER=auto    Cargo backend driver: auto (prefer forge, fallback cargo), forge, or cargo
   ZENKO_TARGET_MAX_MB=1500   Max target/ size before cargo-sweep prunes oldest files
   ZENKO_MIN_FREE_MB=4096     Minimum free disk space guard before building
-  ZENKO_KEEP_TEST_BINS=0     Set to 1 to retain compiled test executables in target/debug/deps
-  ZENKO_PRETTY=auto          Pretty Cargo renderer: auto (native), external (cargo-pretty), or 0 (raw)
+  ZENKO_KEEP_TEST_BINS=0     Set to 1 to retain compiled test executables in target/debug
+  ZENKO_PRETTY=auto          Pretty build renderer: auto (native), external (cargo-pretty), or 0 (raw)
 EOF
     ;;
   *)

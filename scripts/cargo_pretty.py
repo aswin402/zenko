@@ -70,7 +70,7 @@ RGB_ACCENT_MID: tuple[int, int, int] = (186, 68, 32)       # #ba4420 (comet shou
 RGB_ACCENT_TAIL: tuple[int, int, int] = (102, 42, 24)      # #662a18 (comet tail)
 
 PASSTHROUGH_FLAGS: frozenset[str] = frozenset({
-    "-h", "--help", "-V", "--version", "--message-format",
+    "-h", "--help", "-V", "--version", "--message-format", "--fast",
 })
 SUPPORTED_SUBCOMMANDS: frozenset[str] = frozenset({
     "build", "b", "check", "c", "test", "t",
@@ -670,6 +670,23 @@ class InlineRenderer:
 # Cargo argument builder & execution driver
 # ---------------------------------------------------------------------------
 
+def resolve_cargo_bin() -> tuple[str, str]:
+    """Resolve the active Cargo driver (prefers `forge` from 0xtlt/forge when installed)."""
+    explicit = os.environ.get("ZENKO_CARGO_BIN", "").strip()
+    if explicit:
+        return explicit, os.path.basename(explicit)
+    driver = os.environ.get("ZENKO_CARGO_DRIVER", "auto").strip().lower()
+    if driver != "cargo":
+        found = shutil.which("forge")
+        if found:
+            return found, "forge"
+        forge_home = os.environ.get("FORGE_HOME") or os.path.join(os.path.expanduser("~"), ".forge")
+        candidate = os.path.join(forge_home, "bin", "forge")
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate, "forge"
+    return "cargo", "cargo"
+
+
 def should_passthrough_raw(cargo_args: list[str]) -> bool:
     if not cargo_args or cargo_args[0] not in SUPPORTED_SUBCOMMANDS:
         return True
@@ -680,7 +697,7 @@ def should_passthrough_raw(cargo_args: list[str]) -> bool:
     )
 
 
-def inject_cargo_flags(cargo_args: list[str]) -> list[str]:
+def inject_cargo_flags(cargo_bin: str, cargo_args: list[str]) -> list[str]:
     injected = ["--message-format=json-render-diagnostics"]
     if not any(a == "--color" or a.startswith("--color=") for a in cargo_args):
         if os.environ.get("NO_COLOR") is None:
@@ -688,23 +705,24 @@ def inject_cargo_flags(cargo_args: list[str]) -> list[str]:
 
     if "--" in cargo_args:
         sep = cargo_args.index("--")
-        return ["cargo", *cargo_args[:sep], *injected, *cargo_args[sep:]]
-    return ["cargo", *cargo_args, *injected]
+        return [cargo_bin, *cargo_args[:sep], *injected, *cargo_args[sep:]]
+    return [cargo_bin, *cargo_args, *injected]
 
 
 def run_pretty_cargo(cargo_args: list[str]) -> int:
+    cargo_bin, display_bin = resolve_cargo_bin()
     if should_passthrough_raw(cargo_args) or not sys.stdout.isatty():
-        os.execvp("cargo", ["cargo", *cargo_args])
+        os.execvp(cargo_bin, [cargo_bin, *cargo_args])
 
     is_test_cmd = cargo_args[0] in TEST_SUBCOMMANDS
     theme = Theme(detect_color_mode())
     renderer = InlineRenderer(theme)
     state = BuildState(
-        command_label=f"cargo {' '.join(cargo_args)}",
+        command_label=f"{display_bin} {' '.join(cargo_args)}",
         is_test_cmd=is_test_cmd,
     )
 
-    cmd = inject_cargo_flags(cargo_args)
+    cmd = inject_cargo_flags(cargo_bin, cargo_args)
     env = os.environ.copy()
     env.setdefault("CARGO_TERM_PROGRESS_WHEN", "never")
 

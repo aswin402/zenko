@@ -574,8 +574,46 @@ pub async fn run_stop_diff_hygiene(policy: &PolicyConfig, workspace: &Path) -> O
     ))
 }
 
+/// Resolve the Rust stack-check binary: prefer `forge` (0xtlt/forge) when installed
+/// unless `ZENKO_CARGO_DRIVER=cargo`, falling back cleanly to `cargo`.
+fn resolve_stack_check_bin(default_bin: &str) -> std::path::PathBuf {
+    if default_bin != "cargo" {
+        return std::path::PathBuf::from(default_bin);
+    }
+    if std::env::var("ZENKO_CARGO_DRIVER")
+        .map(|v| v.eq_ignore_ascii_case("cargo"))
+        .unwrap_or(false)
+    {
+        return std::path::PathBuf::from(default_bin);
+    }
+    if let Ok(forge_home) = std::env::var("FORGE_HOME") {
+        let candidate = std::path::PathBuf::from(forge_home).join("bin").join("forge");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let candidate = std::path::PathBuf::from(home)
+            .join(".forge")
+            .join("bin")
+            .join("forge");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join("forge");
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    std::path::PathBuf::from(default_bin)
+}
+
 /// Built-in Hook #4 (`post_edit.stack_check`, `Strict` only, debounced):
-/// Runs a bounded fast stack check (`cargo check` / `tsc --noEmit` / `go vet` / `ruff check`)
+/// Runs a bounded fast stack check (`forge/cargo check` / `tsc --noEmit` / `go vet` / `ruff check`)
 /// when warm LSP diagnostics aren't already attached and the workspace debounce window has elapsed.
 pub async fn run_post_edit_stack_check(
     policy: &PolicyConfig,
@@ -599,8 +637,19 @@ pub async fn run_post_edit_stack_check(
             })
     })?;
 
-    let (_, label, _, argv) = *matched_spec;
-    let (bin, args) = argv.split_first()?;
+    let (_, base_label, _, argv) = *matched_spec;
+    let (default_bin, args) = argv.split_first()?;
+    let resolved_bin = resolve_stack_check_bin(default_bin);
+    let label = if *default_bin == "cargo"
+        && resolved_bin
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "forge")
+    {
+        "forge check"
+    } else {
+        base_label
+    };
 
     // Debounce per workspace so burst multi-file edits don't spawn redundant checks.
     {
@@ -617,7 +666,7 @@ pub async fn run_post_edit_stack_check(
         guard.insert(key, now);
     }
 
-    let mut cmd = Command::new(bin);
+    let mut cmd = Command::new(&resolved_bin);
     cmd.args(args)
         .current_dir(workspace)
         .env_clear()
