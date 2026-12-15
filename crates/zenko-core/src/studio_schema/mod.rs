@@ -167,11 +167,22 @@ pub(crate) const OPT_CHATCN_REASONING_STREAM_STYLE: &[StudioOption] = &[
 pub(crate) const OPT_AGENT_TREE_RAIL_STYLE: &[StudioOption] = &[
     StudioOption { value: "curved", label: "Curved Elbow", hint: "Smooth curved branch elbows connecting each thought, tool, and compaction step (Default)" },
     StudioOption { value: "hierarchy_line", label: "Hierarchy Line", hint: "Clean continuous vertical hierarchy guide matching the Studio left navigation rail" },
-    StudioOption { value: "ai_elements_cot", label: "AI Elements Chain of Thought", hint: "shadcn/ui AI Elements vertical Chain of Thought spine with circular step icon nodes" },
+    StudioOption { value: "ai_elements_cot", label: "AI Elements Chain of Thought", hint: "shadcn/ui AI Elements vertical Chain of Thought spine with clean borderless step icons" },
+    StudioOption { value: "dissolve_progress", label: "Dissolve Progress Steps", hint: "Dissolve-UI vertical progressive fill spine with luminous morphing step nodes" },
+    StudioOption { value: "lp_check_timeline", label: "Check Timeline Spine", hint: "Vertical progressive check-timeline rail with spring-popping completion badges & active ring" },
+    StudioOption { value: "lp_route_pulse", label: "Route Pulse Timeline", hint: "Vertical progressive gradient route spine with pulsing active beacon halo" },
     StudioOption { value: "straight", label: "Straight Rail", hint: "Clean crisp vertical guide line with perpendicular ticks" },
     StudioOption { value: "dotted", label: "Dotted Guide", hint: "Subtle dashed vertical guide rail along execution steps" },
-    StudioOption { value: "step_nodes", label: "Step Nodes", hint: "Vertical rail anchored with small circular node markers per step" },
+    StudioOption { value: "step_nodes", label: "Step Nodes", hint: "Vertical rail anchored with compact icon markers per step" },
     StudioOption { value: "minimal", label: "Borderless Indent", hint: "Clean indented rows without connector lines" },
+];
+
+pub(crate) const OPT_AGENT_TREE_RAIL_ANIMATION: &[StudioOption] = &[
+    StudioOption { value: "none", label: "Static Clean", hint: "Calm static tree rail connector with zero motion (Default)" },
+    StudioOption { value: "dissolve_flow", label: "Dissolve Progress Flow", hint: "Vertical dissolve-ui progressive fill sweep flowing cleanly along Curved Elbow, Hierarchy Line & CoT rails" },
+    StudioOption { value: "progressive_fill", label: "Check-Timeline Fill", hint: "Progressive top-to-bottom accent line fill & spring step settle across completed and active rows" },
+    StudioOption { value: "pulse_travel", label: "Route Pulse Beacon", hint: "Traveling vertical pulse glow & halo breathing along the active rail segment" },
+    StudioOption { value: "check_pop", label: "Kinetic Step Pop", hint: "Crisp spring-pop entrance on each step icon as thoughts and tools complete" },
 ];
 
 pub(crate) const OPT_TREE_RAIL_COLOR_TONE: &[StudioOption] = &[
@@ -302,13 +313,13 @@ pub(crate) const OPT_CHATCN_THINKING_VARIANT: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_CHATCN_THINKING_LOADER_STYLE: &[StudioOption] = &[
-    StudioOption { value: "matrix_scan", label: "Matrix Dot — Scan", hint: "Transitions.dev 4×4 Matrix Dot Loader sweeping left-to-right (Default)" },
-    StudioOption { value: "matrix_twinkle", label: "Matrix Dot — Twinkle", hint: "Transitions.dev 4×4 Matrix Dot Loader with organic randomized twinkle" },
-    StudioOption { value: "matrix_orbit", label: "Matrix Dot — Orbit", hint: "Transitions.dev 4×4 Matrix Dot Loader orbiting clockwise around a steady core" },
-    StudioOption { value: "matrix_pulse", label: "Matrix Dot — Pulse", hint: "Transitions.dev 4×4 Matrix Dot Loader pulsing radially from center out" },
-    StudioOption { value: "rareui_animated_icon", label: "RareUI Animated Phase Icon", hint: "RareUI spring-animated SVG sparkle, magnifier, telemetry bars & pen icons" },
+    StudioOption { value: "matrix_adaptive", label: "Matrix Dots (Phase Adaptive)", hint: "Unified Transitions.dev 4×4 Matrix Dot Loader switching Scan, Orbit, Twinkle & Pulse automatically per live work phase (Default)" },
+    StudioOption { value: "rareui_animated_icon", label: "RareUI Animated Phase Icon", hint: "RareUI spring-animated SVG sparkle, magnifier, telemetry bars & pen icons per work phase" },
+    StudioOption { value: "zenko_themed_icon", label: "Global Icon Pack (Animated)", hint: "RareUI-style kinetic spring animations rendered with your active Global Icon Family for each live work phase" },
+    StudioOption { value: "beui_progress", label: "BeUI Agent Progress (Adaptive)", hint: "BeUI animated 3×3 matrix with distinct phase-adaptive wave, spiral, radar & ripple choreography + live timer" },
+    StudioOption { value: "knowns_agent_loader", label: "Knowns-UI Agent Loader", hint: "Knowns-UI phase-reactive precision orbital ring & twin-satellite agent loader" },
+    StudioOption { value: "dissolve_thinking_orb", label: "Dissolve-UI Thinking Orb", hint: "Dissolve-UI soft organic dissolving aura orb adapting cadence & breathing depth per agent phase" },
     StudioOption { value: "phase_icon_pulse", label: "Contextual Phase Icon", hint: "Active icon-pack glyph softly morphing and breathing for each live phase" },
-    StudioOption { value: "beui_progress", label: "BeUI Agent Progress", hint: "BeUI animated 3×3 pulse matrix paired with live tabular elapsed seconds" },
     StudioOption { value: "easeui_pixel_loader", label: "EaseUI Pixel Grid", hint: "EaseUI crisp animated monochrome/accent pixel loader" },
     StudioOption { value: "aui_loading_dots", label: "Assistant-UI Dots", hint: "Assistant-UI rhythmic 3-dot generation loader" },
     StudioOption { value: "aui_loading_squares", label: "Assistant-UI Squares", hint: "Assistant-UI geometric square pulse loader" },
@@ -359,8 +370,11 @@ pub(crate) const OPT_CHATCN_REASONING_VARIANT: &[StudioOption] = &[
 
 pub(crate) const OPT_CHATCN_TOOL_VARIANT: &[StudioOption] = &[
     StudioOption { value: "inline", label: "Inline Row", hint: "Borderless single-line row with icon, target, duration & expandable guide (Default)" },
+    StudioOption { value: "inline_run_status", label: "Inline Row + Run Status", hint: "Zenko Inline Row paired with a trailing ChatCN RunStatus pill (Working / Done / Failed + ms)" },
     StudioOption { value: "inline_aui_merged", label: "Inline + Assistant-UI Tool Call", hint: "Merged Zenko Inline Row with Assistant-UI shimmer verb, file badge, status check & chevron" },
+    StudioOption { value: "inline_aui_run_status", label: "Inline + Assistant-UI + Run Status", hint: "Merged Inline + Assistant-UI header with live ChatCN RunStatus capsule & tabular latency at the trailing end" },
     StudioOption { value: "beui_aui_merged", label: "BeUI + Assistant-UI Tool Call", hint: "Merged BeUI tactile icon tile & hover row with Assistant-UI running/check badge & chevron" },
+    StudioOption { value: "beui_aui_run_status", label: "BeUI + Assistant-UI + Run Status", hint: "Merged BeUI + Assistant-UI card header with trailing ChatCN RunStatus telemetry badge & timing" },
     StudioOption { value: "card", label: "Card", hint: "Structured collapsible container per tool call" },
     StudioOption { value: "aui_tool_call", label: "Assistant-UI Tool Call", hint: "Assistant-UI elements/tool-call expandable request/result execution row" },
     StudioOption { value: "ai_elements_tool", label: "AI Elements Tool", hint: "shadcn/ui AI Elements collapsible tool header with status badge, Parameters & Result" },
@@ -451,6 +465,7 @@ pub(crate) const OPT_PROMPT_PERMISSION_VARIANT: &[StudioOption] = &[
 
 pub(crate) const OPT_CHATCN_MATH_VARIANT: &[StudioOption] = &[
     StudioOption { value: "clean_block", label: "Clean Block", hint: "Minimal ChatCN formula block with hover copy action (Default)" },
+    StudioOption { value: "aui_math_block", label: "Assistant-UI Math Block", hint: "Assistant-UI elements/math-block framed equation card with LaTeX/Source toggle & one-click copy" },
     StudioOption { value: "card_framed", label: "Framed Formula Card", hint: "Structured card container with subtle `LaTeX` header pill" },
     StudioOption { value: "accent_rail", label: "Accent Left Rail", hint: "Editorial formula block with 2px global-accent vertical bar" },
     StudioOption { value: "centered_paper", label: "Editorial Display", hint: "Generously padded centered mathematical showcase panel" },
@@ -599,6 +614,7 @@ pub(crate) const OPT_CHATCN_COMPOSER_VARIANT: &[StudioOption] = &[
     StudioOption { value: "easyui_prompt_input", label: "EasyUI Prompt Input", hint: "Crisp architectural command frame with subtle accent focus ring & toolbar rail" },
     StudioOption { value: "motion_brew_prompt", label: "Motion Brew Prompt", hint: "Motion Brew shimmer-edge composer with smooth focus elevation" },
     StudioOption { value: "beui_pro_input", label: "BeUI Pro Input", hint: "BeUI Pro command-deck prompt input with elevated hairline frame" },
+    StudioOption { value: "fabrickit_textarea", label: "FabricKit Minimal + More Menu", hint: "FabricKit clean message textarea showing Attach, Model, Voice & Send with Permission/ZMode/Context neatly nested inside a bottom-right three-dots menu" },
 ];
 
 pub(crate) const OPT_CHATCN_SEND_ICON: &[StudioOption] = &[
@@ -761,6 +777,7 @@ pub(crate) const OPT_SCROLL_TO_BOTTOM_POSITION: &[StudioOption] = &[
 
 pub(crate) const OPT_STREAMING_STYLE_CHATCN: &[StudioOption] = &[
     StudioOption { value: "chatcn_streaming_text", label: "ChatCN Streaming Text", hint: "Cadence-smoothed streaming text reveal (Default)" },
+    StudioOption { value: "breeze_blur_reveal", label: "Breeze Blur Reveal", hint: "@breeze/blur-reveal upward optical blur-to-sharp token glide" },
     StudioOption { value: "aicss_streaming_text", label: "AICSS Streaming Text", hint: "aicss.dev pure-CSS optical blur-fade word stream with accent pulse cursor" },
     StudioOption { value: "aui_streaming_text", label: "Assistant-UI Streaming Text", hint: "Assistant-UI elements/streaming-text smooth token cadence stream" },
     StudioOption { value: "transitions_stream", label: "Transitions.dev Streaming Text", hint: "Transitions.dev optical cross-blur word reveal condensing cleanly into focus" },
@@ -779,6 +796,11 @@ pub(crate) const OPT_TODO_STYLE_CHATCN: &[StudioOption] = &[
     StudioOption { value: "minimal_numbered", label: "Numbered Steps", hint: "Clean tabular 01/02/03 mono step numbers with spinning active ring" },
     StudioOption { value: "minimal_checklist", label: "Minimal Checklist", hint: "Crisp hairline square checkboxes with clean check marks & spinning active ring" },
     StudioOption { value: "minimal_compact_mono", label: "Compact Mono", hint: "Ultra-slim monospace drawer rows with subtle › active caret" },
+    StudioOption { value: "beui_todo", label: "BeUI Todo List", hint: "@beui/todo-list spring status dots, progress summary bar & crisp completed checkmarks inside the docked drawer" },
+    StudioOption { value: "originui_checkbox", label: "OriginUI Checkbox", hint: "Radix Checkbox + strikethrough Label rows with crisp SVG checkmark & indeterminate state inside the drawer" },
+    StudioOption { value: "aui_todo_list", label: "Assistant-UI Todo List", hint: "Assistant-UI elements/todo-list structured task rows with live status pill & counter inside the drawer" },
+    StudioOption { value: "microkit_ring_check", label: "Microkit Progress Ring Check", hint: "@microkit/progress-ring-check animated SVG ring filling smoothly into a crisp drawn checkmark per row" },
+    StudioOption { value: "kokonut_ai_todo", label: "KokonutUI AI Todo", hint: "@kokonutui/ai-todo compact animated progress strip with tactile check capsules & subtle row glide" },
 ];
 
 pub(crate) const OPT_BADGE_STYLE: &[StudioOption] = &[
@@ -886,6 +908,7 @@ pub(crate) const OPT_CHATCN_COST_VARIANT: &[StudioOption] = &[
 
 pub(crate) const OPT_CHATCN_FILE_CARD_VARIANT: &[StudioOption] = &[
     StudioOption { value: "default", label: "ChatCN Full Card", hint: "Filename, MIME metadata, size & preview/download actions" },
+    StudioOption { value: "chatcn_attachment", label: "ChatCN Attachment", hint: "ChatCN attachment tile with crisp icon/thumbnail preview, filename, byte size & hover remove" },
     StudioOption { value: "compact", label: "ChatCN Compact Pill", hint: "Dense single-row file chip for attachments" },
     StudioOption { value: "uistacks_attachment", label: "UIStacks Attachment", hint: "UIStacks tactile attachment card with icon badge, metadata & quick remove" },
     StudioOption { value: "beui_file_tree", label: "BeUI File Tree", hint: "@beui/file-tree springing collapsible file & folder browser with gliding selection" },
@@ -893,6 +916,7 @@ pub(crate) const OPT_CHATCN_FILE_CARD_VARIANT: &[StudioOption] = &[
 
 pub(crate) const OPT_COMPOSER_ATTACHMENTS_VARIANT: &[StudioOption] = &[
     StudioOption { value: "aui_composer_attachments", label: "Assistant-UI Composer Attachments", hint: "Assistant-UI elements/composer-attachments image thumbnails with click-to-zoom lightbox & file/folder tiles (Default)" },
+    StudioOption { value: "chatcn_attachment", label: "ChatCN Attachment", hint: "Official ChatCN Attachment tiles with clean preview thumbnail, type badge, byte size & quick remove" },
     StudioOption { value: "chatcn_file_cards", label: "ChatCN Compact File Cards", hint: "Compact ChatCN FileCard strip with MIME badges, byte size & quick remove" },
     StudioOption { value: "uistacks_attachments", label: "UIStacks Attachment Strip", hint: "UIStacks tactile attachment cards with icon tiles & path metadata" },
     StudioOption { value: "minimal_pills", label: "Minimal Inline Pills", hint: "Dense single-row monospace pills with mini image previews" },
@@ -915,6 +939,7 @@ pub(crate) const OPT_COMPOSER_AUTOCOMPLETE_HINT: &[StudioOption] = &[
 
 pub(crate) const OPT_PROMPT_VOICE_MIC_VARIANT: &[StudioOption] = &[
     StudioOption { value: "ghost_icon", label: "Ghost Mic Icon (Default)", hint: "Quiet toolbar microphone trigger blending into composer actions" },
+    StudioOption { value: "chatcn_dictation_button", label: "ChatCN Dictation Button", hint: "ChatCN dictation-button trigger with concentric live acoustic ring, listening pill & instant stop square" },
     StudioOption { value: "soft_pill", label: "Labeled Voice Pill", hint: "Compact pill showing Mic icon + Voice label & recording timer" },
     StudioOption { value: "accent_orb", label: "Accent Tint Orb", hint: "Circular subtle theme-accent microphone orb" },
     StudioOption { value: "waveform_pill", label: "Live Waveform Pill", hint: "Compact dictation capsule with animated 3-bar accent waveform while recording" },
@@ -1003,6 +1028,7 @@ pub(crate) const OPT_CHATCN_COMMIT_VARIANT: &[StudioOption] = &[
 
 pub(crate) const OPT_CHATCN_QUESTIONNAIRE_VARIANT: &[StudioOption] = &[
     StudioOption { value: "card", label: "ChatCN Structured Card", hint: "Full option cards with descriptions and selection state (Default)" },
+    StudioOption { value: "beui_approval_card", label: "BeUI Approval Card", hint: "@beui/approval-card structured interactive decision card with accent header, selectable choices & confirm bar" },
     StudioOption { value: "aui_option_list", label: "Assistant-UI Option List", hint: "Assistant-UI elements/option-list single/multi choice selector with confirmation" },
     StudioOption { value: "aui_question_flow", label: "Assistant-UI Question Flow", hint: "Assistant-UI elements/question-flow multi-step guided interview wizard" },
     StudioOption { value: "shadcn_questionnaire", label: "shadcn Questionnaire", hint: "Clean New-York radio selection card with descriptions & Confirm button" },
@@ -1582,6 +1608,12 @@ pub(crate) const OPT_SCROLLBAR_STYLE: &[StudioOption] = &[
     StudioOption { value: "accent_thin", label: "Slim Accent", hint: "Crisp slim vertical scrollbar tinted with active color" },
     StudioOption { value: "muted_thin", label: "Slim Neutral", hint: "Quiet neutral hairline vertical scrollbar" },
     StudioOption { value: "minimal", label: "Ultra-Thin Ghost", hint: "Subtle low-opacity scrollbar brightening smoothly on hover/scroll" },
+    StudioOption { value: "beui_message_scroller", label: "BeUI Message Scroller", hint: "@beui/message-scroller floating capsule rail track with kinetic spring thumb & hover glow" },
+];
+
+pub(crate) const OPT_CHAT_SCROLLBAR_SIDE: &[StudioOption] = &[
+    StudioOption { value: "right", label: "Right Side", hint: "Standard right-edge vertical scrollbar along the chat stream (Default)" },
+    StudioOption { value: "left", label: "Left Side", hint: "Left-edge vertical scrollbar positioned cleanly along the left chat margin" },
 ];
 
 pub(crate) const OPT_SCROLLBAR_COLOR: &[StudioOption] = &[
@@ -1666,6 +1698,7 @@ pub(crate) const OPT_COMMAND_PALETTE_STYLE: &[StudioOption] = &[
 
 pub(crate) const OPT_TOAST_STYLE: &[StudioOption] = &[
     StudioOption { value: "default", label: "Zenko Alert Card", hint: "Clean theme-aware toast card with subtle status indicator (Default)" },
+    StudioOption { value: "tweenly_notification_feed", label: "Tweenly Notification Feed", hint: "@tweenly/notification-feed structured stacked feed card with category rail, timestamp & crisp dismiss" },
     StudioOption { value: "kryptonite_toast", label: "Kryptonite Toast", hint: "Crystalline rim-lit toast card with luminous top beam & frosted surface" },
     StudioOption { value: "rareui_toast", label: "RareUI Toast", hint: "RareUI spring-pop toast card with sliding accent bar & crisp dismiss" },
     StudioOption { value: "spectrum_toast_stack", label: "SpectrumUI Toast Stack", hint: "3D layered hover-expanding SpectrumUI spring toast deck" },

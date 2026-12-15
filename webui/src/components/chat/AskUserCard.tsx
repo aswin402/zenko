@@ -5,6 +5,7 @@ import { OptionList } from '@/components/assistant-ui/elements/option-list'
 import { QuestionFlow } from '@/components/assistant-ui/elements/question-flow'
 import { RecommendationCard } from '@/components/assistant-ui/elements/recommendation-card'
 import { field as fieldSurface, inkButton, mono } from '@/components/assistant-ui/elements/surfaces'
+import { ApprovalCard as BeuiApprovalCard } from '@/components/beui-kit/components/agents/approval-card'
 import { BeuiProQuestionnaire } from '@/components/beui-pro'
 import { KobraQuestionCard } from '@/components/kobra'
 import { UiStacksClarifyingQuestion } from '@/components/uistacks'
@@ -620,6 +621,73 @@ export function AskUserCard({
   onResolve: (id: string, resolution: AskUserResolution) => void | Promise<void>
 }) {
   const kind: AskUserKind = item.kind || 'option_list'
+
+  if (questionStyle === 'beui_approval_card' && (kind === 'option_list' || kind === 'question_flow')) {
+    const questions =
+      kind === 'question_flow' && item.steps && item.steps.length > 0
+        ? item.steps.map((s) => ({
+            id: s.id,
+            title: s.question,
+            description: s.description,
+            multiple: isMultiSelection(s.selection_mode),
+            allowCustom: Boolean(item.allow_custom),
+            options: s.options.map((o) => ({
+              value: o.id,
+              label: o.label,
+              description: o.description,
+            })),
+          }))
+        : [
+            {
+              id: item.id,
+              title: item.question,
+              description: item.context,
+              multiple: isMultiSelection(item.selection_mode),
+              allowCustom: Boolean(item.allow_custom),
+              autoAdvance: false,
+              options: item.options.map((o) => ({
+                value: o.id,
+                label: o.label,
+                description: o.description,
+              })),
+            },
+          ]
+
+    return (
+      <div data-slot="ask-user-card" data-question-style="beui_approval_card" className="w-full">
+        <BeuiApprovalCard
+          title={item.title || (kind === 'question_flow' ? 'Guided Questions' : 'Choice Needed')}
+          description={item.context}
+          questions={questions}
+          submitLabel="Confirm choice"
+          className="max-w-none"
+          onSubmit={(answers) => {
+            if (kind === 'question_flow' && item.steps && item.steps.length > 0) {
+              const stepAnswers: Record<string, string[]> = {}
+              for (const [qid, ans] of Object.entries(answers)) {
+                stepAnswers[qid] = ans.custom?.trim()
+                  ? [...ans.selected, ans.custom.trim()]
+                  : ans.selected
+              }
+              void onResolve(item.id, {
+                selected_option_id: 'flow_completed',
+                step_answers: stepAnswers,
+              })
+              return
+            }
+            const first = answers[item.id] || Object.values(answers)[0]
+            const selected = first?.selected ?? []
+            const custom = first?.custom?.trim() || null
+            void onResolve(item.id, {
+              selected_option_id: selected[0] || (custom ? 'custom' : ''),
+              selected_option_ids: selected,
+              custom_answer: custom,
+            })
+          }}
+        />
+      </div>
+    )
+  }
 
   if (questionStyle === 'chatcn_questionnaire' && (kind === 'option_list' || kind === 'question_flow')) {
     return <ChatCnQuestionnaire item={item} onResolve={onResolve} />

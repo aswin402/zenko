@@ -107,6 +107,10 @@ interface ConversationContentProps extends React.ComponentProps<"div"> {
   useHeroScrollShadow?: boolean
   /** Disable the top edge fade mask while a sticky live turn header is pinned flush at `top-0`. */
   disableTopFade?: boolean
+  /** Edge placement for the chat vertical scrollbar (`right` default or `left`). */
+  scrollbarSide?: "right" | "left"
+  /** Scrollbar visual style (`accent_thin`, `muted_thin`, `minimal`, `beui_message_scroller`). */
+  scrollbarStyle?: string
 }
 
 /**
@@ -118,6 +122,8 @@ function ConversationContent({
   label = "Conversation",
   useHeroScrollShadow = false,
   disableTopFade = false,
+  scrollbarSide = "right",
+  scrollbarStyle,
   className,
   children,
   ...props
@@ -181,6 +187,8 @@ function ConversationContent({
           maxThumbPx={44}
           insetPx={10}
           chatScoped={true}
+          side={scrollbarSide}
+          scrollerStyle={scrollbarStyle}
         />
       </>
     )

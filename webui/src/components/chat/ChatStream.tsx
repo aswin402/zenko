@@ -2333,6 +2333,7 @@ export function ChatStream({
                   {pendingClarifications.map((cl) => {
                     const qVar = chatSlot.chatcn_questionnaire_variant || 'card'
                     const mappedStyle =
+                      qVar === 'beui_approval_card' ||
                       qVar === 'uistacks_clarifying_question' ||
                       qVar === 'beui_pro_questionnaire' ||
                       qVar === 'kobra_question_card' ||
@@ -2426,6 +2427,8 @@ export function ChatStream({
       <ConversationContent
         useHeroScrollShadow={useHeroScrollShadow}
         disableTopFade={isRunning}
+        scrollbarSide={chatSlot.chat_scrollbar_side === 'left' ? 'left' : 'right'}
+        scrollbarStyle={chatSlot.chat_scrollbar_style || 'accent_thin'}
         viewportClassName={cn(
           'zenko-chat-scroll px-5 sm:px-14 md:px-16',
           composerClearanceClass,

@@ -209,6 +209,77 @@ function buildChromeDeclarations(chrome: SurfaceChromeOverride): string[] {
   return decls
 }
 
+function hexNibble(code: number): number {
+  if (code >= 48 && code <= 57) return code - 48
+  if (code >= 65 && code <= 70) return code - 55
+  if (code >= 97 && code <= 102) return code - 87
+  return -1
+}
+
+function parseHexRgb(raw: string | null | undefined): [number, number, number] | null {
+  if (!raw || raw[0] !== '#') return null
+  const hex = raw.slice(1)
+  if (hex.length === 3 || hex.length === 4) {
+    const r = hexNibble(hex.charCodeAt(0))
+    const g = hexNibble(hex.charCodeAt(1))
+    const b = hexNibble(hex.charCodeAt(2))
+    if (r < 0 || g < 0 || b < 0) return null
+    return [r * 17, g * 17, b * 17]
+  }
+  if (hex.length === 6 || hex.length === 8) {
+    const r1 = hexNibble(hex.charCodeAt(0))
+    const r2 = hexNibble(hex.charCodeAt(1))
+    const g1 = hexNibble(hex.charCodeAt(2))
+    const g2 = hexNibble(hex.charCodeAt(3))
+    const b1 = hexNibble(hex.charCodeAt(4))
+    const b2 = hexNibble(hex.charCodeAt(5))
+    if (r1 < 0 || r2 < 0 || g1 < 0 || g2 < 0 || b1 < 0 || b2 < 0) return null
+    return [r1 * 16 + r2, g1 * 16 + g2, b1 * 16 + b2]
+  }
+  return null
+}
+
+function classifyNeutralTone(raw: string | null | undefined): 'dark_neutral' | 'light_neutral' | 'chromatic' | null {
+  const rgb = parseHexRgb(raw)
+  if (!rgb) return null
+  const [r, g, b] = rgb
+  const spread = Math.max(r, g, b) - Math.min(r, g, b)
+  const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
+  if (spread <= 28 && lum < 0.24) return 'dark_neutral'
+  if (spread <= 28 && lum > 0.76) return 'light_neutral'
+  return 'chromatic'
+}
+
+function buildModeAdaptiveOverrides(chrome: SurfaceChromeOverride): { light: string[]; dark: string[] } {
+  const light: string[] = []
+  const dark: string[] = []
+
+  const customBgColor = sanitizeChromeColor(chrome.bg_color)
+  const hasOpacity = typeof chrome.bg_opacity === 'number' && Number.isFinite(chrome.bg_opacity)
+  const op = hasOpacity ? Math.max(0, Math.min(100, Math.round(chrome.bg_opacity as number))) : 100
+  const bgTone = classifyNeutralTone(customBgColor)
+
+  if (bgTone === 'dark_neutral' && op > 0) {
+    const lightBg = op < 100 ? `color-mix(in srgb, var(--surface) ${op}%, transparent)` : 'var(--surface)'
+    light.push(`background-color: ${lightBg} !important`)
+    light.push('color: var(--fg) !important')
+  } else if (bgTone === 'light_neutral' && op > 0) {
+    const darkBg = op < 100 ? `color-mix(in srgb, var(--surface) ${op}%, transparent)` : 'var(--surface)'
+    dark.push(`background-color: ${darkBg} !important`)
+    dark.push('color: var(--fg) !important')
+  }
+
+  const customBorderColor = sanitizeChromeColor(chrome.border_color)
+  const borderTone = classifyNeutralTone(customBorderColor)
+  if (borderTone === 'dark_neutral') {
+    light.push('border-color: var(--border) !important')
+  } else if (borderTone === 'light_neutral') {
+    dark.push('border-color: var(--border) !important')
+  }
+
+  return { light, dark }
+}
+
 export function buildComponentChromeCss(
   map: Record<string, SurfaceChromeOverride> | undefined,
 ): string {
@@ -220,6 +291,14 @@ export function buildComponentChromeCss(
     if (decls.length === 0) continue
     const cls = `zchrome-${sanitizeChromeKey(rawKey)}`
     rules.push(`.${cls} { ${decls.join('; ')}; }`)
+    // Automatically keep dark-neutral / light-neutral custom fills legible when user toggles Light ↔ Dark mode
+    const adaptive = buildModeAdaptiveOverrides(entry)
+    if (adaptive.light.length > 0) {
+      rules.push(`:root[data-mode="light"] .${cls} { ${adaptive.light.join('; ')}; }`)
+    }
+    if (adaptive.dark.length > 0) {
+      rules.push(`:root[data-mode="dark"] .${cls} { ${adaptive.dark.join('; ')}; }`)
+    }
   }
   return rules.join('\n')
 }
@@ -253,7 +332,14 @@ export function resolveComponentChromeStyle(
   const style: CSSProperties = {}
   const borderPreset = chrome.border && chrome.border !== 'inherit' ? chrome.border : undefined
   const spec = borderPreset ? BORDER_PRESET_SPECS[borderPreset] : undefined
-  const customBorderColor = sanitizeChromeColor(chrome.border_color)
+  const isLightMode =
+    typeof document !== 'undefined' && document.documentElement.dataset.mode === 'light'
+  const rawCustomBorderColor = sanitizeChromeColor(chrome.border_color)
+  const borderTone = classifyNeutralTone(rawCustomBorderColor)
+  const customBorderColor =
+    (isLightMode && borderTone === 'dark_neutral') || (!isLightMode && borderTone === 'light_neutral')
+      ? 'var(--border)'
+      : rawCustomBorderColor
   const hasWidth = typeof chrome.border_width_px === 'number' && Number.isFinite(chrome.border_width_px)
   if (borderPreset === 'none' || (hasWidth && (chrome.border_width_px as number) <= 0)) {
     style.border = '0px none transparent'
@@ -277,7 +363,12 @@ export function resolveComponentChromeStyle(
   }
   const bgPresetKey = chrome.bg && chrome.bg !== 'inherit' ? chrome.bg : undefined
   const bgPreset = bgPresetKey ? BG_PRESET_COLORS[bgPresetKey] : undefined
-  const customBgColor = sanitizeChromeColor(chrome.bg_color)
+  const rawCustomBgColor = sanitizeChromeColor(chrome.bg_color)
+  const bgTone = classifyNeutralTone(rawCustomBgColor)
+  const customBgColor =
+    (isLightMode && bgTone === 'dark_neutral') || (!isLightMode && bgTone === 'light_neutral')
+      ? 'var(--surface)'
+      : rawCustomBgColor
   const hasOpacity = typeof chrome.bg_opacity === 'number' && Number.isFinite(chrome.bg_opacity)
   if (bgPresetKey === 'transparent' || customBgColor === 'transparent' || (hasOpacity && (chrome.bg_opacity as number) <= 0)) {
     style.backgroundColor = 'transparent'

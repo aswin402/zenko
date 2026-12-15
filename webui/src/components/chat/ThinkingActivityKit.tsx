@@ -1,6 +1,7 @@
 'use client'
 
 import { memo, type CSSProperties, type ReactNode } from 'react'
+import { motion, useReducedMotion } from 'motion/react'
 import {
   Compass,
   Cpu,
@@ -80,6 +81,50 @@ const MATRIX_STYLE_MAP: Readonly<Record<string, MatrixVariant>> = {
   matrix_twinkle: 'twinkle',
   matrix_orbit: 'orbit',
   matrix_pulse: 'pulse',
+}
+
+export const PHASE_TO_MATRIX_VARIANT: Readonly<Record<AgentLivePhase, MatrixVariant>> = {
+  thinking: 'pulse',
+  planning: 'scan',
+  searching: 'orbit',
+  reading: 'scan',
+  editing: 'twinkle',
+  running: 'twinkle',
+  analyzing: 'orbit',
+  working: 'orbit',
+  writing: 'pulse',
+}
+
+const PHASE_ICON_MOTION: Readonly<
+  Record<
+    AgentLivePhase,
+    {
+      animate: { rotate?: number[]; scale?: number[]; x?: number[]; y?: number[]; opacity?: number[] }
+      durationScale: number
+    }
+  >
+> = {
+  thinking: { animate: { scale: [0.92, 1.12, 0.92], rotate: [0, 12, -10, 0] }, durationScale: 1.3 },
+  planning: { animate: { rotate: [0, 35, -25, 0], scale: [0.95, 1.06, 0.95] }, durationScale: 1.45 },
+  searching: { animate: { x: [-1.5, 1.5, -1, 0], y: [-1, 1.2, -0.5, 0], rotate: [0, -10, 8, 0] }, durationScale: 1.2 },
+  reading: { animate: { y: [-1.5, 1.5, -1.5], opacity: [0.78, 1, 0.78] }, durationScale: 1.25 },
+  editing: { animate: { rotate: [-14, 6, -10, 4, -14], x: [-1, 1.5, -0.5, 1, -1] }, durationScale: 1.05 },
+  running: { animate: { scale: [0.92, 1.14, 0.96, 1.08, 0.92] }, durationScale: 0.9 },
+  analyzing: { animate: { rotate: [0, 90, 180, 270, 360], scale: [0.95, 1.06, 0.95] }, durationScale: 2.2 },
+  working: { animate: { rotate: [-18, 18, -18] }, durationScale: 1.1 },
+  writing: { animate: { x: [-1.5, 1.5, -1.5], y: [0.5, -1.2, 0.5] }, durationScale: 1.0 },
+}
+
+const PHASE_CADENCE_MULT: Readonly<Record<AgentLivePhase, number>> = {
+  thinking: 1.15,
+  planning: 1.1,
+  searching: 0.85,
+  reading: 1.0,
+  editing: 0.9,
+  running: 0.72,
+  analyzing: 0.95,
+  working: 0.88,
+  writing: 1.05,
 }
 
 const BEUI_LOADER_STYLE_MAP: Readonly<Record<string, BeuiLoaderVariant>> = {
@@ -309,8 +354,9 @@ export const ThinkingLoaderGlyph = memo(function ThinkingLoaderGlyph({
   forceShow?: boolean
   className?: string
 }) {
+  const reduceMotion = useReducedMotion() ?? false
   const show = forceShow || chatSlot.chatcn_thinking_show_loader !== false
-  const style = chatSlot.chatcn_thinking_loader_style || 'matrix_scan'
+  const style = chatSlot.chatcn_thinking_loader_style || 'matrix_adaptive'
   if (!show || style === 'none') return null
 
   const cycleMs = LOADER_SPEED_MS[chatSlot.chatcn_thinking_loader_speed || 'normal'] ?? 1200
@@ -320,12 +366,17 @@ export const ThinkingLoaderGlyph = memo(function ThinkingLoaderGlyph({
     padIfStyled: 'px-1.5 py-1',
   })
 
-  const matrixVariant = MATRIX_STYLE_MAP[style]
+  const matrixVariant: MatrixVariant | undefined =
+    style === 'matrix_adaptive'
+      ? PHASE_TO_MATRIX_VARIANT[phase] || 'pulse'
+      : MATRIX_STYLE_MAP[style]
   if (matrixVariant) {
     return (
       <span
         data-slot="thinking-loader"
         data-loader-style={style}
+        data-matrix-phase={phase}
+        data-matrix-pattern={matrixVariant}
         data-dot-tone={chatSlot.chatcn_thinking_loader_dot_tone || 'theme_accent'}
         className={cn('inline-flex shrink-0 items-center justify-center', loaderChrome, className)}
         style={
@@ -575,14 +626,124 @@ export const ThinkingLoaderGlyph = memo(function ThinkingLoaderGlyph({
       <span
         data-slot="thinking-loader"
         data-loader-style="beui_progress"
+        data-phase={phase}
         className={cn('inline-flex shrink-0 items-center justify-center', loaderChrome, className)}
         style={{ color: dotColors.active }}
       >
         <BeuiAgentProgress
+          phase={phase}
+          cycleMs={cycleMs}
           hideLabel
           showElapsed
           initialSeconds={1.2}
           className="gap-1.5 text-[11px] text-current"
+        />
+      </span>
+    )
+  }
+
+  if (style === 'zenko_themed_icon') {
+    const PhaseIcon = (AGENT_PHASE_META[phase] || AGENT_PHASE_META.thinking).icon
+    const motionSpec = PHASE_ICON_MOTION[phase] || PHASE_ICON_MOTION.thinking
+    const dur = Math.max(0.55, (cycleMs / 1000) * motionSpec.durationScale)
+    return (
+      <span
+        data-slot="thinking-loader"
+        data-loader-style="zenko_themed_icon"
+        data-phase={phase}
+        aria-hidden="true"
+        className={cn('relative inline-flex size-4.5 shrink-0 items-center justify-center', loaderChrome, className)}
+        style={{ color: dotColors.active }}
+      >
+        <motion.span
+          key={phase}
+          className="inline-flex items-center justify-center"
+          initial={reduceMotion ? false : { opacity: 0.5, scale: 0.8 }}
+          animate={reduceMotion ? { opacity: [0.65, 1, 0.65] } : motionSpec.animate}
+          transition={{
+            duration: dur,
+            repeat: Infinity,
+            ease: 'easeInOut',
+          }}
+        >
+          <PhaseIcon className="size-3.5" />
+        </motion.span>
+      </span>
+    )
+  }
+
+  if (style === 'knowns_agent_loader') {
+    const phaseMult = PHASE_CADENCE_MULT[phase] ?? 1
+    const orbitDur = Math.max(520, Math.round(cycleMs * phaseMult))
+    return (
+      <span
+        data-slot="thinking-loader"
+        data-loader-style="knowns_agent_loader"
+        data-phase={phase}
+        aria-hidden="true"
+        className={cn('relative inline-flex size-[18px] shrink-0 items-center justify-center', loaderChrome, className)}
+      >
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 18 18"
+          fill="none"
+          className="zenko-knowns-orbit"
+          style={{ animationDuration: `${orbitDur}ms` }}
+        >
+          <circle cx="9" cy="9" r="6.75" stroke={dotColors.base} strokeWidth="1.4" />
+          <path
+            d="M9 2.25 A6.75 6.75 0 0 1 15.75 9"
+            stroke={dotColors.active}
+            strokeWidth="1.7"
+            strokeLinecap="round"
+          />
+          <circle cx="15.75" cy="9" r="1.5" fill={dotColors.active} />
+          <circle cx="2.25" cy="9" r="1.05" fill={dotColors.active} opacity="0.55" />
+        </svg>
+        <span
+          className="zenko-knowns-core pointer-events-none absolute size-[4.5px] rounded-full"
+          style={{
+            backgroundColor: dotColors.active,
+            animationDuration: `${Math.round(orbitDur * 1.15)}ms`,
+          }}
+        />
+      </span>
+    )
+  }
+
+  if (style === 'dissolve_thinking_orb') {
+    const phaseMult = PHASE_CADENCE_MULT[phase] ?? 1
+    const pulseDur = Math.max(750, Math.round(cycleMs * 1.35 * phaseMult))
+    return (
+      <span
+        data-slot="thinking-loader"
+        data-loader-style="dissolve_thinking_orb"
+        data-phase={phase}
+        aria-hidden="true"
+        className={cn('relative inline-flex size-[18px] shrink-0 items-center justify-center', loaderChrome, className)}
+      >
+        <span
+          className="zenko-dissolve-orb-halo absolute inset-0 rounded-full"
+          style={{
+            background: `radial-gradient(circle, color-mix(in srgb, ${dotColors.active} 45%, transparent) 0%, transparent 72%)`,
+            animationDuration: `${pulseDur}ms`,
+          }}
+        />
+        <span
+          className="zenko-dissolve-orb-ring absolute inset-[2px] rounded-full"
+          style={{
+            border: `1.25px solid color-mix(in srgb, ${dotColors.active} 55%, ${dotColors.base})`,
+            animationDuration: `${Math.round(pulseDur * 0.85)}ms`,
+          }}
+        />
+        <span
+          className="zenko-dissolve-orb-core relative size-[7px] rounded-full"
+          style={{
+            background: `radial-gradient(circle at 35% 35%, color-mix(in srgb, #ffffff 42%, ${dotColors.active}), ${dotColors.active})`,
+            boxShadow: `0 0 8px color-mix(in srgb, ${dotColors.active} 55%, transparent)`,
+            animationDuration: `${pulseDur}ms`,
+          }}
         />
       </span>
     )

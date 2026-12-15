@@ -47,6 +47,7 @@ export type ComposerAttachmentKind =
 
 export type ComposerAttachmentsVariant =
   | 'aui_composer_attachments'
+  | 'chatcn_attachment'
   | 'chatcn_file_cards'
   | 'uistacks_attachments'
   | 'minimal_pills'
@@ -250,6 +251,7 @@ export function ComposerAttachmentsStrip({
   if (items.length === 0) return null
 
   const normalizedVariant: ComposerAttachmentsVariant =
+    variant === 'chatcn_attachment' ||
     variant === 'chatcn_file_cards' ||
     variant === 'uistacks_attachments' ||
     variant === 'minimal_pills'
@@ -265,6 +267,60 @@ export function ComposerAttachmentsStrip({
       item.workspace_path && item.workspace_path !== item.name
         ? item.workspace_path
         : [attachmentTagFor(item), sizeText].filter(Boolean).join(' · ')
+
+    // Variant: ChatCN Attachment (`chatcn.dev/r/attachment.json`)
+    if (normalizedVariant === 'chatcn_attachment') {
+      return (
+        <div
+          key={item.id}
+          data-slot="attachment"
+          data-attachment-variant="chatcn_attachment"
+          className={cn(
+            'group/att relative inline-flex h-12 max-w-[240px] shrink-0 items-center gap-2.5 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)]/90 px-2 py-1.5 pr-2.5 text-left transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface)]',
+            itemChromeClass,
+          )}
+        >
+          {isImage ? (
+            <button
+              type="button"
+              onClick={() => setLightbox(item)}
+              aria-label={`Preview ${item.name}`}
+              className="relative size-8 shrink-0 cursor-pointer overflow-hidden rounded-[6px] border border-[var(--border)] bg-[var(--surface)]"
+            >
+              <img
+                src={item.preview_url}
+                alt={item.name}
+                className="size-full object-cover"
+              />
+            </button>
+          ) : (
+            <span className="grid size-8 shrink-0 place-items-center rounded-[6px] border border-[var(--border)]/80 bg-[var(--surface)] text-[var(--accent)]">
+              <Icon className="size-3.5" />
+            </span>
+          )}
+          <div className="flex min-w-0 flex-1 flex-col">
+            <span className="truncate text-[12px] font-medium leading-tight text-[var(--fg)]">
+              {item.name}
+            </span>
+            <span className="truncate font-mono text-[10px] leading-tight text-[var(--muted)]">
+              {subtitle || item.mime_type}
+            </span>
+          </div>
+          {!readOnly && onRemove ? (
+            <Tooltip content={`Remove ${item.name}`}>
+              <button
+                type="button"
+                onClick={() => onRemove(item.id)}
+                aria-label={`Remove ${item.name}`}
+                className="grid size-5 shrink-0 cursor-pointer place-items-center rounded-md text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--fg)]"
+              >
+                <X className="size-3" />
+              </button>
+            </Tooltip>
+          ) : null}
+        </div>
+      )
+    }
 
     // Variant 2: ChatCN Compact File Cards
     if (normalizedVariant === 'chatcn_file_cards') {

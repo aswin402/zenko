@@ -38,6 +38,8 @@ import { Table } from '@/components/ui/chatcn/table'
 import { MathFormula } from '@/components/ui/chatcn/math'
 import { Mermaid } from '@/components/ui/chatcn/mermaid'
 import { FileCard } from '@/components/ui/chatcn/file-card'
+import { RunStatus } from '@/components/ui/chatcn/run-status'
+import { ComposerAttachmentsStrip } from '@/components/assistant-ui/elements/composer-attachments'
 import { JsonViewer } from '@/components/ui/chatcn/json-viewer'
 import { AnsiOutput } from '@/components/ui/chatcn/ansi-output'
 import { Snippet } from '@/components/ui/chatcn/snippet'
@@ -364,6 +366,29 @@ function StreamingTextPreview({ ui, replayTick = 0 }: { ui: UiCustomization; rep
   }, [replayTick, styleKey])
 
   const instanceKey = `${styleKey}-${replayTick}`
+
+  if (styleKey === 'breeze_blur_reveal') {
+    const words = full.slice(0, pos).split(' ')
+    return (
+      <ChatCnPreviewStage ui={ui}>
+        <div
+          key={instanceKey}
+          data-streaming-style="breeze_blur_reveal"
+          className={cn('text-[14px] leading-relaxed text-[var(--fg)]', chrome)}
+        >
+          {words.map((word, idx) => (
+            <span
+              key={`${idx}-${word}`}
+              className="zenko-breeze-blur-reveal-token inline-block"
+              style={{ animationDelay: `${Math.min(idx * 24, 360)}ms` }}
+            >
+              {word}&nbsp;
+            </span>
+          ))}
+        </div>
+      </ChatCnPreviewStage>
+    )
+  }
 
   if (styleKey === 'aicss_streaming_text') {
     return (
@@ -862,8 +887,9 @@ export function renderChatCnRichStudioPreview(
             data-math-variant={mVar}
             className={cn(
               'flex flex-col gap-3',
-              MATH_VARIANT_CLASS[mVar],
-              resolveComponentChrome(chatSlot, 'chatcn_math', { padIfStyled: 'p-3' }),
+              mVar !== 'aui_math_block' && MATH_VARIANT_CLASS[mVar],
+              mVar !== 'aui_math_block' &&
+                resolveComponentChrome(chatSlot, 'chatcn_math', { padIfStyled: 'p-3' }),
             )}
           >
             {mVar === 'card_framed' ? (
@@ -877,6 +903,8 @@ export function renderChatCnRichStudioPreview(
             <MathFormula
               tex={String.raw`\text{Attention}(Q, K, V) = \text{softmax}\!\left(\frac{QK^\top}{\sqrt{d_k}}\right)V`}
               display
+              variant={mVar}
+              className={mVar === 'aui_math_block' ? resolveComponentChrome(chatSlot, 'chatcn_math') : undefined}
             />
             <p className="chatcn-text-13 text-chatcn-fg-muted">
               Inline complexity <MathFormula tex={String.raw`\mathcal{O}(n \log n)`} /> scales cleanly.
@@ -917,6 +945,31 @@ export function renderChatCnRichStudioPreview(
                 <BeuiFileTreeFile value="artifacts/schema-snapshot.json" name="schema-snapshot.json (4.2 KB)" />
               </BeuiFileTreeFolder>
             </BeuiFileTree>
+          ) : rawFileVar === 'chatcn_attachment' ? (
+            <ComposerAttachmentsStrip
+              variant="chatcn_attachment"
+              showSize={true}
+              itemChromeClass={fcChrome}
+              onRemove={() => {}}
+              items={[
+                {
+                  id: 'fc-att-1',
+                  name: 'architecture-audit.md',
+                  mime_type: 'text/markdown',
+                  size_bytes: 18420,
+                  kind: 'document',
+                  source: 'picker',
+                },
+                {
+                  id: 'fc-att-2',
+                  name: 'schema-snapshot.json',
+                  mime_type: 'application/json',
+                  size_bytes: 4210,
+                  kind: 'code',
+                  source: 'workspace',
+                },
+              ]}
+            />
           ) : rawFileVar === 'uistacks_attachment' ? (
             <div className="flex flex-wrap gap-2">
               <UiStacksAttachment
@@ -1180,12 +1233,22 @@ export function renderChatCnRichStudioPreview(
     // ── Specialized Tools (Pure Tool Header Preview) ─────────────────────────
     chatcn_tool_call: () => (
       <ChatCnPreviewStage ui={ui}>
-        {rawToolVariant === 'inline_aui_merged' || rawToolVariant === 'beui_aui_merged' ? (() => {
-          const isBeui = rawToolVariant === 'beui_aui_merged'
+        {rawToolVariant === 'inline_run_status' ||
+        rawToolVariant === 'inline_aui_merged' ||
+        rawToolVariant === 'inline_aui_run_status' ||
+        rawToolVariant === 'beui_aui_merged' ||
+        rawToolVariant === 'beui_aui_run_status' ? (() => {
+          const isBeui =
+            rawToolVariant === 'beui_aui_merged' || rawToolVariant === 'beui_aui_run_status'
+          const isPureInline = rawToolVariant === 'inline_run_status'
+          const usesRunStatus =
+            rawToolVariant === 'inline_run_status' ||
+            rawToolVariant === 'inline_aui_run_status' ||
+            rawToolVariant === 'beui_aui_run_status'
           const demoRows = [
-            { id: 'm1', verb: 'Searched', target: 'src/lib/runs.ts', isFile: true, dur: '412ms', state: 'done' as const, icon: FolderSearch },
-            { id: 'm2', verb: 'Edited', target: 'src/lib/runs.ts', isFile: true, dur: '180ms', state: 'done' as const, icon: Pencil },
-            { id: 'm3', verb: 'Running', target: 'cargo test --workspace', isFile: false, dur: '1.2s', state: 'running' as const, icon: Terminal },
+            { id: 'm1', verb: 'Searched', target: 'src/lib/runs.ts', isFile: true, durMs: 412, dur: '412ms', state: 'done' as const, icon: FolderSearch },
+            { id: 'm2', verb: 'Edited', target: 'src/lib/runs.ts', isFile: true, durMs: 180, dur: '180ms', state: 'done' as const, icon: Pencil },
+            { id: 'm3', verb: 'Running', target: 'cargo test --workspace', isFile: false, durMs: 1200, dur: '1.2s', state: 'running' as const, icon: Terminal },
           ]
           return (
             <div className="flex flex-col gap-1.5">
@@ -1245,15 +1308,29 @@ export function renderChatCnRichStudioPreview(
                         <span className="truncate">{row.target}</span>
                       </span>
                       <span className="ml-auto inline-flex shrink-0 items-center gap-1.5">
-                        <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]/65">
-                          {row.dur}
-                        </span>
-                        {isRun ? (
-                          <span className="size-1.5 rounded-full bg-[var(--accent)] animate-pulse" />
+                        {usesRunStatus ? (
+                          <RunStatus
+                            status={isRun ? 'running' : 'done'}
+                            label={isRun ? 'Working' : undefined}
+                            durationMs={row.durMs}
+                            variant="badge"
+                            className="h-5 text-[11px]"
+                          />
                         ) : (
-                          <span className="font-mono text-[11px] text-[var(--accent)]">✓</span>
+                          <>
+                            <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]/65">
+                              {row.dur}
+                            </span>
+                            {isRun ? (
+                              <span className="size-1.5 rounded-full bg-[var(--accent)] animate-pulse" />
+                            ) : (
+                              <span className="font-mono text-[11px] text-[var(--accent)]">✓</span>
+                            )}
+                          </>
                         )}
-                        <span className="font-mono text-[11px] text-[var(--muted)]/60">›</span>
+                        {!isPureInline ? (
+                          <span className="font-mono text-[11px] text-[var(--muted)]/60">›</span>
+                        ) : null}
                       </span>
                     </div>
                   </div>
@@ -2294,7 +2371,28 @@ export function renderChatCnRichStudioPreview(
       const qChrome = resolveComponentChrome(chatSlot, 'chatcn_questionnaire')
       return (
         <ChatCnPreviewStage ui={ui}>
-          {qVar === 'aui_option_list' ? (
+          {qVar === 'beui_approval_card' ? (
+            <BeuiApprovalCard
+              title="Deployment Scope"
+              description="Choose how the agent should apply workspace migrations."
+              submitLabel="Confirm choice"
+              className={cn('max-w-none', qChrome)}
+              questions={[
+                {
+                  id: 'scope',
+                  title: 'Which target should be updated?',
+                  description: 'BeUI Approval Card interactive questionnaire mode.',
+                  autoAdvance: false,
+                  allowCustom: true,
+                  options: [
+                    { value: 'local', label: 'Local workspace only', description: 'Fastest iteration' },
+                    { value: 'workspace_and_ci', label: 'Workspace + CI checks', description: 'Recommended' },
+                  ],
+                },
+              ]}
+              onSubmit={() => {}}
+            />
+          ) : qVar === 'aui_option_list' ? (
             <AuiOptionList
               selectionMode="single"
               defaultValue={['workspace_and_ci']}

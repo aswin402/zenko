@@ -87,6 +87,7 @@ import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { FloatingActivityMonitor } from '@/components/ui/FloatingActivityMonitor'
 import { GlobalQuickSearch } from '@/components/ui/GlobalQuickSearch'
 import { ThemeSelector } from '@/components/ui/ThemeSelector'
+import { TweenlyNotificationFeedItem } from '@/components/ui/TweenlyNotificationFeed'
 import { ZenkoTooltipProvider } from '@/components/ui/Tooltip'
 import { Sidebar } from '@/components/chat/Sidebar'
 import { FloatingModeMenu } from '@/components/chat/FloatingModeMenu'
@@ -2967,6 +2968,21 @@ export default function App() {
                         />
                         <span className="min-w-0 flex-1">{t.message}</span>
                       </motion.div>
+                    )
+                  }
+
+                  if (toastStyle === 'tweenly_notification_feed') {
+                    return (
+                      <div key={t.id} className="pointer-events-auto w-full">
+                        <TweenlyNotificationFeedItem
+                          tone={t.kind}
+                          title={t.message}
+                          onDismiss={() =>
+                            setToasts((prev) => prev.filter((item) => item.id !== t.id))
+                          }
+                          className={resolveComponentChrome(ui.components.chat_page, 'toast')}
+                        />
+                      </div>
                     )
                   }
 

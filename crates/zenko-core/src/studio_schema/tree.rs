@@ -236,8 +236,14 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     cards_ctrl(
                         "components.chat_page.agent_tree_rail_style",
                         "Tree Rail Connector",
-                        "Curved elbows, hierarchy line, AI Elements Chain of Thought spine, straight guide, dotted line, step nodes, or borderless indent.",
+                        "Curved elbows, hierarchy line, borderless AI Elements Chain of Thought, Dissolve Progress Steps, Check Timeline, Route Pulse, straight, dotted, step nodes, or borderless indent.",
                         OPT_AGENT_TREE_RAIL_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.agent_tree_rail_animation",
+                        "Vertical Rail Animation",
+                        "Add vertical Dissolve Progress, Check-Timeline Fill, Route Pulse Beacon, or Kinetic Step Pop animation across Curved Elbow, Hierarchy Line, AI Elements CoT & timeline rails.",
+                        OPT_AGENT_TREE_RAIL_ANIMATION,
                     ),
                     cards_ctrl(
                         "components.chat_page.chatcn_trace_variant",
@@ -687,6 +693,45 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 ],
             },
             StudioSubComponent {
+                id: "chatcn_scrollbar",
+                group: "Messages & Conversation",
+                label: "Chat Page Vertical Scrollbar",
+                description: "Choose Chat Page vertical scrollbar style (including @beui/message-scroller), Left or Right edge placement, thickness, and scroll indicator.",
+                preview: "chatcn_scrollbar",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chat_scrollbar_style",
+                        "Vertical Scrollbar Style",
+                        "Slim Accent, Slim Neutral, Ultra-Thin Ghost, or BeUI Message Scroller floating capsule rail.",
+                        OPT_SCROLLBAR_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chat_scrollbar_side",
+                        "Vertical Scrollbar Side",
+                        "Position the Chat Page vertical scrollbar on the Right Side or Left Side of the conversation viewport.",
+                        OPT_CHAT_SCROLLBAR_SIDE,
+                    ),
+                    StudioControl {
+                        path: "components.chat_page.chat_scrollbar_width_px",
+                        label: "Scrollbar Width",
+                        description: "Exact pixel thickness for the Chat Page vertical scrollbar (2px ultra-thin to 12px tactile).",
+                        kind: ControlKind::Range,
+                        options: &[],
+                        min: Some(2.0),
+                        max: Some(12.0),
+                        step: Some(1.0),
+                        unit: "px",
+                    },
+                    cards_ctrl(
+                        "components.chat_page.chat_scroll_indicator",
+                        "Scroll Boundary Effect",
+                        "Optional HeroUI ScrollShadow, Skiper41 Progressive Blur, or edge progress indicators.",
+                        OPT_SCROLL_INDICATOR,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_scrollbar"),
+                ],
+            },
+            StudioSubComponent {
                 id: "chatcn_conversation_divider",
                 group: "Messages & Conversation",
                 label: "Conversation Divider",
@@ -818,13 +863,13 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     cards_ctrl(
                         "components.chat_page.chatcn_composer_variant",
                         "Composer Variant",
-                        "Default card, Floating, Minimal, Hero, BeUI Prompt Input, UIStacks Docked, Tweenly AI Input, or EasyUI Prompt Input.",
+                        "Default card, Floating, Minimal, Hero, FabricKit Minimal + More Menu, BeUI Prompt Input, UIStacks Docked, Tweenly AI Input, or EasyUI Prompt Input.",
                         OPT_CHATCN_COMPOSER_VARIANT,
                     ),
                     cards_ctrl(
                         "components.chat_page.composer_backdrop_style",
-                        "Top & Bottom Blur + Shadow",
-                        "Feathered top & bottom floating backdrop blur and elevation shadow around the sticky chat input box.",
+                        "4-Side Blur + Shadow",
+                        "Feathered top, bottom, left, and right floating backdrop blur and ambient elevation shadow around the sticky chat input box.",
                         OPT_COMPOSER_BACKDROP_STYLE,
                     ),
                     StudioControl {
@@ -2055,8 +2100,8 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.task_list_style",
-                        "Minimal Drawer Style",
-                        "Minimal Rings (Default), Accent Ring, Numbered Steps, Minimal Checklist, or Compact Mono.",
+                        "Drawer Inside Style",
+                        "Choose minimal rings/checklist styles OR @beui/todo-list, OriginUI Checkbox, Assistant-UI Todo List, @microkit/progress-ring-check, or @kokonutui/ai-todo inside the docked 4-line drawer.",
                         OPT_TODO_STYLE_CHATCN,
                     ),
                     StudioControl {

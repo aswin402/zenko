@@ -16,6 +16,10 @@ interface CompactScrollOverlayProps {
   topOffsetPx?: number
   /** Use chat-scoped scrollbar CSS variables (`--chat-scrollbar-*`) instead of global `--scrollbar-*`. */
   chatScoped?: boolean
+  /** Edge placement for vertical scrollbar (`right` default, or `left`). */
+  side?: 'right' | 'left'
+  /** Visual scrollbar presentation (`accent_thin`, `muted_thin`, `minimal`, `beui_message_scroller`). */
+  scrollerStyle?: string
   /** Strictly cap thumb height to `maxThumbPx` even when global `--scrollbar-thumb-height` is taller. */
   strictMax?: boolean
   className?: string
@@ -49,6 +53,8 @@ export function CompactScrollOverlay({
   insetPx = 8,
   topOffsetPx = 0,
   chatScoped = false,
+  side = 'right',
+  scrollerStyle,
   strictMax,
   className,
 }: CompactScrollOverlayProps) {
@@ -154,16 +160,33 @@ export function CompactScrollOverlay({
 
   if (!metrics.overflow) return null
 
-  const thumbColor = dragging
-    ? 'var(--scrollbar-thumb-hover, var(--accent))'
-    : 'var(--scrollbar-thumb, color-mix(in srgb, var(--accent) 55%, transparent))'
+  const effectiveStyle =
+    scrollerStyle ||
+    (typeof document !== 'undefined'
+      ? (chatScoped
+          ? document.documentElement.dataset.chatScrollbar
+          : document.documentElement.dataset.scrollbar) || 'accent_thin'
+      : 'accent_thin')
+  const isBeuiScroller = effectiveStyle === 'beui_message_scroller'
 
-  const thumbWidthVar = 'max(2px, var(--scrollbar-size, 4px))'
+  const thumbColor = dragging
+    ? chatScoped
+      ? 'var(--chat-scrollbar-thumb-hover, var(--scrollbar-thumb-hover, var(--accent)))'
+      : 'var(--scrollbar-thumb-hover, var(--accent))'
+    : chatScoped
+      ? 'var(--chat-scrollbar-thumb, var(--scrollbar-thumb, color-mix(in srgb, var(--accent) 55%, transparent)))'
+      : 'var(--scrollbar-thumb, color-mix(in srgb, var(--accent) 55%, transparent))'
+
+  const thumbWidthVar = chatScoped
+    ? 'max(2px, var(--chat-scrollbar-size, var(--scrollbar-size, 4px)))'
+    : 'max(2px, var(--scrollbar-size, 4px))'
 
   return (
     <div
       aria-hidden="true"
       data-slot="compact-scroll-overlay"
+      data-scrollbar-side={side}
+      data-scroller-style={effectiveStyle}
       style={{ top: topOffsetPx }}
       onPointerDown={(e) => {
         if (e.target !== e.currentTarget) return
@@ -180,10 +203,18 @@ export function CompactScrollOverlay({
         })
       }}
       className={cn(
-        'pointer-events-auto absolute bottom-0 right-1 z-20 w-3 select-none',
+        'pointer-events-auto absolute bottom-0 z-20 w-3.5 select-none',
+        side === 'left' ? 'left-1' : 'right-1',
         className,
       )}
     >
+      {isBeuiScroller ? (
+        <span
+          aria-hidden="true"
+          data-slot="beui-scroller-rail"
+          className="pointer-events-none absolute inset-y-2 left-1/2 w-[5px] -translate-x-1/2 rounded-full border border-[var(--border)]/55 bg-[var(--surface)]/70 backdrop-blur-sm"
+        />
+      ) : null}
       <div
         role="presentation"
         data-slot="compact-scroll-thumb"
@@ -230,15 +261,23 @@ export function CompactScrollOverlay({
         }}
         style={{
           height: `${metrics.thumbHeight}px`,
-          width: thumbWidthVar,
+          width: isBeuiScroller ? `max(5px, ${thumbWidthVar})` : thumbWidthVar,
           transform: `translate3d(0, ${metrics.thumbTop}px, 0)`,
-          backgroundColor: thumbColor,
+          backgroundColor: isBeuiScroller ? 'var(--accent)' : thumbColor,
+          boxShadow:
+            isBeuiScroller && (dragging || scrolling)
+              ? '0 0 10px color-mix(in srgb, var(--accent) 55%, transparent)'
+              : undefined,
         }}
         className={cn(
-          'mx-auto cursor-grab rounded-full transition-[opacity,background-color] duration-200 active:cursor-grabbing',
-          dragging || scrolling
-            ? 'opacity-95'
-            : 'opacity-45 hover:opacity-90',
+          'relative mx-auto cursor-grab rounded-full transition-[opacity,background-color,box-shadow] duration-200 active:cursor-grabbing',
+          isBeuiScroller
+            ? dragging || scrolling
+              ? 'opacity-100'
+              : 'opacity-70 hover:opacity-100'
+            : dragging || scrolling
+              ? 'opacity-95'
+              : 'opacity-45 hover:opacity-90',
         )}
       />
     </div>

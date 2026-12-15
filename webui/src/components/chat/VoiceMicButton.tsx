@@ -30,6 +30,7 @@ export {
 
 export type VoiceMicVariant =
   | 'ghost_icon'
+  | 'chatcn_dictation_button'
   | 'soft_pill'
   | 'accent_orb'
   | 'waveform_pill'
@@ -53,6 +54,14 @@ const VOICE_VARIANT_TABLE: Record<VoiceMicVariant, VoiceVariantDescriptor> = {
     idleClass: 'size-8 rounded-full text-[var(--muted)] hover:bg-chatcn-fill-hover hover:text-[var(--fg)]',
     activeClass:
       'h-8 w-auto rounded-full border border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_16%,var(--card))] px-2.5 text-[var(--accent)]',
+  },
+  chatcn_dictation_button: {
+    usesComposerDeck: false,
+    enableReview: false,
+    idleClass:
+      'size-8 rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--fg)] hover:border-[var(--accent)]/60 hover:bg-[var(--card)]',
+    activeClass:
+      'h-8 w-auto rounded-full border border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_14%,var(--surface))] px-2.5 text-[var(--accent)]',
   },
   soft_pill: {
     usesComposerDeck: false,
@@ -190,6 +199,60 @@ export function VoiceMicButton({
       : isRecording
         ? 'Stop voice recording'
         : `Voice dictation (${rec.providerLabel})`
+
+  // Variant: ChatCN Dictation Button (`chatcn.dev/r/dictation-button.json`)
+  if (normalizedVariant === 'chatcn_dictation_button') {
+    return (
+      <div
+        data-slot="prompt-voice-mic"
+        data-mic-variant="chatcn_dictation_button"
+        data-recording={isRecording ? 'true' : undefined}
+        className="inline-flex shrink-0 items-center"
+      >
+        <Tooltip content={tipLabel}>
+          <button
+            type="button"
+            disabled={disabled || isTranscribing}
+            aria-label={tipLabel}
+            aria-pressed={isRecording}
+            onClick={() => {
+              if (previewRecording) return
+              rec.toggle()
+            }}
+            className={cn(
+              'relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 outline-none transition-all disabled:cursor-not-allowed disabled:opacity-50',
+              isRecording ? spec.activeClass : spec.idleClass,
+              className,
+            )}
+          >
+            {isRecording && !reduce ? (
+              <span
+                aria-hidden="true"
+                className="zenko-dictation-ring pointer-events-none absolute inset-0 rounded-full border border-[var(--accent)]"
+              />
+            ) : null}
+            {isTranscribing ? (
+              <Loader2 className="size-3.5 animate-spin text-[var(--accent)]" />
+            ) : isRecording ? (
+              <>
+                <span className="relative flex size-4 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--primary-fg)]">
+                  <Square className="size-2 fill-current" />
+                </span>
+                <span className="text-[11.5px] font-medium text-[var(--fg)]">Listening</span>
+                <span className="font-mono text-[10.5px] tabular-nums text-[var(--muted)]">
+                  {formatVoiceClock(elapsedMs)}
+                </span>
+              </>
+            ) : isSent ? (
+              <Check className="size-3.5 text-[var(--accent)]" />
+            ) : (
+              <Mic className="size-4" />
+            )}
+          </button>
+        </Tooltip>
+      </div>
+    )
+  }
 
   // Variant: Expanding Morph Pill (`voice-input.tsx`)
   if (normalizedVariant === 'morph_voice_pill') {

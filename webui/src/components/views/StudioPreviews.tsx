@@ -49,6 +49,7 @@ import { cn } from '@/lib/utils'
 import { StreamingResponse } from '@/components/agents/streaming-response'
 import { Stretchtext } from '@/components/aimran/stretchtext'
 import { FloatingDock } from '@/components/beui/FloatingDock'
+import { TweenlyNotificationFeedItem } from '@/components/ui/TweenlyNotificationFeed'
 import { AgentAvatar, UserAvatar } from '@/components/beui/ZenkoAvatars'
 import { ZenkoFoxLogo } from '@/components/beui/ZenkoFoxLogo'
 import { ICON_GALLERY_SLOTS, ZenkoIcon } from '@/components/beui/ZenkoIcon'
@@ -983,6 +984,8 @@ const TOAST_STYLE_PREVIEW_CLASS: Record<
 > = {
   default:
     'rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 shadow-lg',
+  tweenly_notification_feed:
+    'rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 shadow-lg',
   kryptonite_toast:
     'rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 shadow-xl',
   rareui_toast:
@@ -1046,7 +1049,19 @@ function ToastPreview({ ctx }: { ctx: StudioPreviewContext }) {
 
       {/* Static live-style toast sample */}
       <div className="flex justify-center">
-        {toastStyle === 'kryptonite_toast' ? (
+        {toastStyle === 'tweenly_notification_feed' ? (
+          <div className="w-full max-w-sm">
+            <TweenlyNotificationFeedItem
+              tone="success"
+              category="Agent"
+              title="Workspace build & tests passed"
+              description="Tweenly stacked notification feed item with accent rail."
+              timestamp="just now"
+              onDismiss={() => onTestToast?.('Dismissed Tweenly feed item', 'info')}
+              className={resolveComponentChrome(ui.components.chat_page, 'toast')}
+            />
+          </div>
+        ) : toastStyle === 'kryptonite_toast' ? (
           <KryptoniteToast
             tone="success"
             title="Workspace verified cleanly"

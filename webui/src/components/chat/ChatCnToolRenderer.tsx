@@ -1341,8 +1341,11 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
   chatSlot?: ComponentSlots['chat_page']
   variant?:
     | 'inline'
+    | 'inline_run_status'
     | 'inline_aui_merged'
+    | 'inline_aui_run_status'
     | 'beui_aui_merged'
+    | 'beui_aui_run_status'
     | 'card'
     | 'aui_tool_call'
     | 'aui_tool_timeline'

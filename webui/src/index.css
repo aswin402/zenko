@@ -2733,6 +2733,8 @@ html, body, #root {
   --composer-float-shadow:
     0 -18px 34px -10px var(--composer-shadow-color-top),
     0 20px 38px -10px var(--composer-shadow-color-bot),
+    -14px 0 28px -12px var(--composer-shadow-color-top),
+    14px 0 28px -12px var(--composer-shadow-color-top),
     0 -1px 16px -4px var(--composer-rim-lift),
     0 2px 14px -4px var(--composer-rim-lift);
   box-shadow: var(--composer-float-shadow);
@@ -2741,6 +2743,8 @@ html, body, #root {
   --composer-float-shadow:
     0 -24px 44px -8px var(--composer-shadow-color-top),
     0 26px 50px -8px var(--composer-shadow-color-bot),
+    -20px 0 36px -10px var(--composer-shadow-color-top),
+    20px 0 36px -10px var(--composer-shadow-color-top),
     0 -2px 22px -4px var(--composer-rim-lift),
     0 3px 18px -4px var(--composer-rim-lift);
   box-shadow: var(--composer-float-shadow);
@@ -2749,6 +2753,8 @@ html, body, #root {
   --composer-float-shadow:
     0 -12px 24px -10px var(--composer-shadow-color-top),
     0 14px 28px -10px var(--composer-shadow-color-bot),
+    -10px 0 20px -12px var(--composer-shadow-color-top),
+    10px 0 20px -12px var(--composer-shadow-color-top),
     0 0 12px -4px var(--composer-rim-lift);
   box-shadow: var(--composer-float-shadow);
 }
@@ -2756,6 +2762,8 @@ html, body, #root {
   --composer-float-shadow:
     0 -16px 32px -10px var(--composer-shadow-color-top),
     0 18px 36px -8px var(--composer-shadow-color-bot),
+    -12px 0 24px -10px var(--composer-shadow-color-top),
+    12px 0 24px -10px var(--composer-shadow-color-top),
     0 -1px 12px -3px var(--composer-rim-lift);
   box-shadow: var(--composer-float-shadow);
 }
@@ -2773,6 +2781,22 @@ html, body, #root {
     transparent 0%,
     color-mix(in srgb, var(--bg) 58%, transparent) 60%,
     color-mix(in srgb, var(--composer-shadow-color-bot) 68%, transparent) 100%
+  );
+}
+.zenko-composer-edge-left {
+  background: linear-gradient(
+    to right,
+    transparent 0%,
+    color-mix(in srgb, var(--bg) 48%, transparent) 60%,
+    color-mix(in srgb, var(--composer-shadow-color-top) 52%, transparent) 100%
+  );
+}
+.zenko-composer-edge-right {
+  background: linear-gradient(
+    to left,
+    transparent 0%,
+    color-mix(in srgb, var(--bg) 48%, transparent) 60%,
+    color-mix(in srgb, var(--composer-shadow-color-top) 52%, transparent) 100%
   );
 }
 
@@ -3385,6 +3409,155 @@ html, body, #root {
 [data-slot="streaming-markdown-host"][data-streaming="true"][data-streaming-style="aicss_streaming_text"] [data-slot="markdown-content"] > :last-child,
 [data-slot="streaming-markdown-host"][data-streaming="true"][data-streaming-style="interior_stream"] [data-slot="markdown-content"] > :last-child {
   animation: zenko-stream-block-blur-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Breeze Blur Reveal (@breeze/blur-reveal) upward optical focus reveal */
+@keyframes zenko-breeze-blur-reveal-kf {
+  from {
+    opacity: 0;
+    filter: blur(7px);
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0px);
+    transform: translateY(0);
+  }
+}
+
+[data-slot="streaming-markdown-host"][data-streaming="true"][data-streaming-style="breeze_blur_reveal"] [data-slot="markdown-content"] > :last-child,
+.zenko-breeze-blur-reveal-token {
+  animation: zenko-breeze-blur-reveal-kf 340ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Knowns UI Agent Loader & Dissolve UI Thinking Orb keyframes */
+@keyframes zenko-knowns-orbit-kf {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes zenko-knowns-core-kf {
+  0%, 100% { transform: scale(0.75); opacity: 0.55; }
+  50% { transform: scale(1.18); opacity: 1; }
+}
+.zenko-knowns-orbit {
+  animation: zenko-knowns-orbit-kf 1200ms cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+.zenko-knowns-core {
+  animation: zenko-knowns-core-kf 1380ms ease-in-out infinite;
+}
+
+@keyframes zenko-dissolve-orb-breathe-kf {
+  0%, 100% { transform: scale(0.84); opacity: 0.48; filter: blur(1.2px); }
+  50% { transform: scale(1.12); opacity: 0.96; filter: blur(0px); }
+}
+@keyframes zenko-dissolve-ring-kf {
+  0%, 100% { transform: scale(0.88); opacity: 0.35; }
+  50% { transform: scale(1.08); opacity: 0.88; }
+}
+.zenko-dissolve-orb-halo {
+  animation: zenko-dissolve-orb-breathe-kf 1600ms ease-in-out infinite;
+}
+.zenko-dissolve-orb-ring {
+  animation: zenko-dissolve-ring-kf 1400ms ease-in-out infinite;
+}
+.zenko-dissolve-orb-core {
+  animation: zenko-dissolve-ring-kf 1600ms ease-in-out infinite;
+}
+
+/* Vertical Tree Rail Progress Animations (Dissolve / Check Timeline / Route Pulse) */
+@keyframes zenko-rail-dissolve-flow-kf {
+  0% { opacity: 0.45; }
+  50% { opacity: 1; box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 42%, transparent); }
+  100% { opacity: 0.45; }
+}
+@keyframes zenko-rail-progressive-fill-kf {
+  from { transform: scaleY(0); }
+  to { transform: scaleY(1); }
+}
+@keyframes zenko-rail-route-travel-kf {
+  0% { transform: translateY(-100%); opacity: 0; }
+  20% { opacity: 1; }
+  80% { opacity: 1; }
+  100% { transform: translateY(340%); opacity: 0; }
+}
+@keyframes zenko-rail-check-pop-kf {
+  0% { transform: scale(0.65); opacity: 0.4; }
+  70% { transform: scale(1.14); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+@keyframes zenko-lp-node-pulse-kf {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent); }
+  55% { box-shadow: 0 0 0 5px transparent; }
+}
+
+.zenko-rail-spine-dissolve_flow {
+  animation: zenko-rail-dissolve-flow-kf 2s ease-in-out infinite;
+  animation-delay: calc(var(--rail-step-idx, 0) * 180ms);
+}
+.zenko-rail-spine-progressive_fill {
+  transform-origin: top center;
+  animation: zenko-rail-progressive-fill-kf 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(var(--rail-step-idx, 0) * 90ms);
+}
+.zenko-rail-spine-pulse_travel {
+  position: absolute;
+  background-image: linear-gradient(
+    to bottom,
+    var(--rail-base, var(--border)) 0%,
+    var(--accent) 50%,
+    var(--rail-base, var(--border)) 100%
+  );
+  background-size: 100% 220%;
+  animation: zenko-rail-dissolve-flow-kf 1.8s ease-in-out infinite;
+  animation-delay: calc(var(--rail-step-idx, 0) * 160ms);
+}
+.zenko-rail-node-check_pop {
+  animation: zenko-rail-check-pop-kf 360ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  animation-delay: calc(var(--rail-step-idx, 0) * 85ms);
+}
+.zenko-dissolve-step-active,
+.zenko-lp-node-pulse {
+  animation: zenko-lp-node-pulse-kf 1.8s ease-out infinite;
+}
+.zenko-route-traveler {
+  background: linear-gradient(
+    to bottom,
+    transparent,
+    var(--accent),
+    transparent
+  );
+  animation: zenko-rail-route-travel-kf 1.85s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation-delay: calc(var(--rail-step-idx, 0) * 210ms);
+}
+
+/* ChatCN Dictation Button acoustic ring pulse */
+@keyframes zenko-dictation-ring-kf {
+  0% { transform: scale(0.92); opacity: 0.72; }
+  100% { transform: scale(1.65); opacity: 0; }
+}
+.zenko-dictation-ring {
+  animation: zenko-dictation-ring-kf 1.35s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zenko-breeze-blur-reveal-token,
+  [data-slot="streaming-markdown-host"][data-streaming="true"][data-streaming-style="breeze_blur_reveal"] [data-slot="markdown-content"] > :last-child,
+  .zenko-knowns-orbit,
+  .zenko-knowns-core,
+  .zenko-dissolve-orb-halo,
+  .zenko-dissolve-orb-ring,
+  .zenko-dissolve-orb-core,
+  .zenko-rail-spine-dissolve_flow,
+  .zenko-rail-spine-progressive_fill,
+  .zenko-rail-spine-pulse_travel,
+  .zenko-rail-node-check_pop,
+  .zenko-dissolve-step-active,
+  .zenko-lp-node-pulse,
+  .zenko-route-traveler,
+  .zenko-dictation-ring {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 
 @keyframes zenko-ghost-shimmer-sweep {

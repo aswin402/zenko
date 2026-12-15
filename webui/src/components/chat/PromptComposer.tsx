@@ -2,15 +2,20 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProper
 import {
   AtSign,
   Brain,
+  Check,
+  ChevronLeft,
+  ChevronRight,
   FileCode2,
   FilePlus,
   FileText,
   FolderOpen,
   FolderPlus,
   FolderSearch,
+  Gauge,
   GitBranch,
   ListChecks,
   Loader2,
+  MoreHorizontal,
   Network,
   Paperclip,
   Plus,
@@ -21,6 +26,7 @@ import {
   Upload,
   Wrench,
   X,
+  Zap,
   type LucideIcon,
 } from 'lucide-react'
 import { api } from '@/lib/api'
@@ -107,6 +113,8 @@ const COMPOSER_WIDTH_CLASS: Record<string, string> = {
 }
 
 const CUSTOM_COMPOSER_SHELL_CLASS: Readonly<Record<string, string>> = {
+  fabrickit_textarea:
+    'rounded-[18px] border border-[var(--border)] bg-[var(--surface)]/95 shadow-[0_6px_22px_-12px_color-mix(in_srgb,var(--fg)_18%,transparent)] transition-all',
   beui_prompt_input:
     'rounded-[24px] border-2 border-[var(--border-strong)] bg-[color-mix(in_srgb,var(--card)_84%,var(--bg))] px-1 backdrop-blur-md shadow-[0_10px_30px_-14px_color-mix(in_srgb,var(--fg)_18%,transparent)] transition-all',
   uistacks_docked:
@@ -368,6 +376,8 @@ export const PromptComposer = memo(function PromptComposer({
   const [attachOpen, setAttachOpen] = useState(false)
   const [modelOpen, setModelOpen] = useState(false)
   const [conciseOpen, setConciseOpen] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(false)
+  const [moreSubmenu, setMoreSubmenu] = useState<'root' | 'permission' | 'zmode' | 'context'>('root')
   const [contextData, setContextData] = useState<ContextBreakdown | null>(null)
   const [internalAttachments, setInternalAttachments] = useState<ComposerAttachmentItem[]>([])
   const [wsQuery, setWsQuery] = useState('')
@@ -504,6 +514,7 @@ export const PromptComposer = memo(function PromptComposer({
     contextData?.total_tokens ?? (totalTokens > 0 ? totalTokens : 0)
 
   const rawComposerVariant = chatSlot?.chatcn_composer_variant || 'default'
+  const isFabricKitMinimal = rawComposerVariant === 'fabrickit_textarea'
   const isBeuiPromptShell = rawComposerVariant === 'beui_prompt_input'
   const isUiStacksDockedShell = rawComposerVariant === 'uistacks_docked'
   const isTweenlyAiInput = rawComposerVariant === 'tweenly_ai_input'
@@ -512,7 +523,8 @@ export const PromptComposer = memo(function PromptComposer({
   const isBeuiProInput = rawComposerVariant === 'beui_pro_input'
   const composerVariant: PromptInputVariant = isBeuiPromptShell
     ? 'floating'
-    : isUiStacksDockedShell ||
+    : isFabricKitMinimal ||
+        isUiStacksDockedShell ||
         isTweenlyAiInput ||
         isEasyUiPromptInput ||
         isMotionBrewPrompt ||
@@ -1249,7 +1261,7 @@ export const PromptComposer = memo(function PromptComposer({
                   />
                 ) : null}
 
-                {showPermission ? (
+                {!isFabricKitMinimal && showPermission ? (
                   <PermissionMode
                     modes={ZENKO_PERMISSION_MODES}
                     value={permissionMode}
@@ -1262,7 +1274,7 @@ export const PromptComposer = memo(function PromptComposer({
                   />
                 ) : null}
 
-                {showZMode ? (
+                {!isFabricKitMinimal && showZMode ? (
                   <ZModeControl
                     zmodes={zmodes}
                     zmode={zmode}
@@ -1296,7 +1308,7 @@ export const PromptComposer = memo(function PromptComposer({
               </PromptInputTools>
 
               <PromptInputActions>
-                {showContextMeter ? (
+                {!isFabricKitMinimal && showContextMeter ? (
                   <ContextMeterControl
                     used={activeContextTokens}
                     limit={contextLimit}
@@ -1316,6 +1328,245 @@ export const PromptComposer = memo(function PromptComposer({
                     recorder={voiceRecorder}
                     className={voiceMicChrome}
                   />
+                ) : null}
+                {isFabricKitMinimal && (showPermission || showZMode || showContextMeter) ? (
+                  <Popover
+                    open={moreOpen}
+                    onOpenChange={(next) => {
+                      setMoreOpen(next)
+                      if (!next) setMoreSubmenu('root')
+                      if (next) {
+                        setModelOpen(false)
+                        setAttachOpen(false)
+                        setConciseOpen(false)
+                      }
+                    }}
+                  >
+                    <Tooltip content="Permission, ZMode & Context options">
+                      <PopoverTrigger asChild>
+                        <PromptInputButton
+                          aria-label="More composer controls"
+                          data-slot="fabrickit-more-trigger"
+                          className="text-[var(--muted)] hover:text-[var(--fg)]"
+                        >
+                          <MoreHorizontal className="size-4" />
+                        </PromptInputButton>
+                      </PopoverTrigger>
+                    </Tooltip>
+                    <PopoverContent
+                      side="top"
+                      align="end"
+                      sideOffset={8}
+                      data-slot="fabrickit-more-menu"
+                      data-composer-menu-anim={menuAnim}
+                      className={cn(
+                        'w-72 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1.5 text-[var(--fg)] shadow-chatcn-lg',
+                        menuPanelChrome,
+                      )}
+                    >
+                      {moreSubmenu === 'root' ? (
+                        <div className="flex flex-col gap-0.5" data-slot="fabrickit-more-root">
+                          <div className="px-2 py-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                            Composer Controls
+                          </div>
+                          {showPermission ? (() => {
+                            const activePerm =
+                              ZENKO_PERMISSION_MODES.find((m) => m.id === permissionMode) ||
+                              ZENKO_PERMISSION_MODES[0]
+                            return (
+                              <button
+                                type="button"
+                                data-slot="fabrickit-more-item-permission"
+                                onClick={() => setMoreSubmenu('permission')}
+                                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition-colors hover:bg-[var(--card)]"
+                              >
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <span className="text-[var(--accent)]">{activePerm.icon}</span>
+                                  <span className="font-medium text-[var(--fg)]">Permission Mode</span>
+                                </span>
+                                <span className="flex shrink-0 items-center gap-1 font-mono text-[11px] text-[var(--muted)]">
+                                  <span>{activePerm.label}</span>
+                                  <ChevronRight className="size-3.5" />
+                                </span>
+                              </button>
+                            )
+                          })() : null}
+
+                          {showZMode ? (() => {
+                            const activeZm = zmodes.find((z) => z.id === zmode)
+                            return (
+                              <button
+                                type="button"
+                                data-slot="fabrickit-more-item-zmode"
+                                onClick={() => setMoreSubmenu('zmode')}
+                                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition-colors hover:bg-[var(--card)]"
+                              >
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <Zap className="size-3.5 text-[var(--accent)]" />
+                                  <span className="font-medium text-[var(--fg)]">ZMode</span>
+                                </span>
+                                <span className="flex shrink-0 items-center gap-1 font-mono text-[11px] text-[var(--muted)]">
+                                  <span>{activeZm?.label || zmode}</span>
+                                  <ChevronRight className="size-3.5" />
+                                </span>
+                              </button>
+                            )
+                          })() : null}
+
+                          {showContextMeter ? (() => {
+                            const pct =
+                              contextLimit > 0
+                                ? Math.min(100, Math.round((activeContextTokens / contextLimit) * 1000) / 10)
+                                : 0
+                            return (
+                              <button
+                                type="button"
+                                data-slot="fabrickit-more-item-context"
+                                onClick={() => setMoreSubmenu('context')}
+                                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition-colors hover:bg-[var(--card)]"
+                              >
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <Gauge className="size-3.5 text-[var(--accent)]" />
+                                  <span className="font-medium text-[var(--fg)]">Context Meter</span>
+                                </span>
+                                <span className="flex shrink-0 items-center gap-1.5 font-mono text-[11px] tabular-nums text-[var(--muted)]">
+                                  <span>{pct.toFixed(1)}%</span>
+                                  <ChevronRight className="size-3.5" />
+                                </span>
+                              </button>
+                            )
+                          })() : null}
+                        </div>
+                      ) : moreSubmenu === 'permission' ? (
+                        <div className="flex flex-col gap-0.5" data-slot="fabrickit-more-sub-permission">
+                          <button
+                            type="button"
+                            onClick={() => setMoreSubmenu('root')}
+                            className="mb-1 flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
+                          >
+                            <ChevronLeft className="size-3.5" />
+                            <span>Permission Mode</span>
+                          </button>
+                          {ZENKO_PERMISSION_MODES.map((m) => {
+                            const selected = m.id === permissionMode
+                            return (
+                              <button
+                                key={m.id}
+                                type="button"
+                                onClick={() => {
+                                  onChangePermission(m.id as ZenkoPermissionMode)
+                                  setMoreOpen(false)
+                                  setMoreSubmenu('root')
+                                }}
+                                className={cn(
+                                  'flex w-full cursor-pointer items-start justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors',
+                                  selected
+                                    ? 'bg-[color-mix(in_srgb,var(--accent)_12%,var(--card))] text-[var(--fg)]'
+                                    : 'hover:bg-[var(--card)]',
+                                )}
+                              >
+                                <span className="flex min-w-0 items-start gap-2">
+                                  <span className={cn('mt-0.5 shrink-0', selected ? 'text-[var(--accent)]' : 'text-[var(--muted)]')}>
+                                    {m.icon}
+                                  </span>
+                                  <span className="min-w-0">
+                                    <span className="block text-[12px] font-medium text-[var(--fg)]">{m.label}</span>
+                                    <span className="block text-[10.5px] leading-snug text-[var(--muted)]">{m.description}</span>
+                                  </span>
+                                </span>
+                                {selected ? <Check className="mt-0.5 size-3.5 shrink-0 text-[var(--accent)]" /> : null}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      ) : moreSubmenu === 'zmode' ? (
+                        <div className="flex flex-col gap-0.5" data-slot="fabrickit-more-sub-zmode">
+                          <button
+                            type="button"
+                            onClick={() => setMoreSubmenu('root')}
+                            className="mb-1 flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
+                          >
+                            <ChevronLeft className="size-3.5" />
+                            <span>ZMode</span>
+                          </button>
+                          {(zmodes.length > 0
+                            ? zmodes
+                            : [
+                                { id: 'fast' as ZMode, label: 'Fast', tagline: 'Minimal tokens, fast replies' },
+                                { id: 'balanced' as ZMode, label: 'Balanced', tagline: 'Default quality & speed' },
+                                { id: 'deep' as ZMode, label: 'Deep', tagline: 'Extended reasoning & thorough checks' },
+                              ]
+                          ).map((zm) => {
+                            const selected = zm.id === zmode
+                            return (
+                              <button
+                                key={zm.id}
+                                type="button"
+                                onClick={() => {
+                                  onSelectZMode?.(zm.id)
+                                  setMoreOpen(false)
+                                  setMoreSubmenu('root')
+                                }}
+                                className={cn(
+                                  'flex w-full cursor-pointer items-start justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors',
+                                  selected
+                                    ? 'bg-[color-mix(in_srgb,var(--accent)_12%,var(--card))] text-[var(--fg)]'
+                                    : 'hover:bg-[var(--card)]',
+                                )}
+                              >
+                                <span className="min-w-0">
+                                  <span className="block text-[12px] font-medium text-[var(--fg)]">{zm.label}</span>
+                                  {'tagline' in zm && zm.tagline ? (
+                                    <span className="block text-[10.5px] leading-snug text-[var(--muted)]">{zm.tagline}</span>
+                                  ) : null}
+                                </span>
+                                {selected ? <Check className="mt-0.5 size-3.5 shrink-0 text-[var(--accent)]" /> : null}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      ) : (
+                        <div className="flex flex-col gap-2 p-1" data-slot="fabrickit-more-sub-context">
+                          <button
+                            type="button"
+                            onClick={() => setMoreSubmenu('root')}
+                            className="flex cursor-pointer items-center gap-1.5 rounded-lg px-1.5 py-1 text-[11px] font-medium text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
+                          >
+                            <ChevronLeft className="size-3.5" />
+                            <span>Context Window</span>
+                          </button>
+                          <div className="flex items-baseline justify-between px-1.5 font-mono text-[11px]">
+                            <span className="text-[var(--fg)]">
+                              {activeContextTokens.toLocaleString()} / {contextLimit.toLocaleString()} tok
+                            </span>
+                            <span className="font-semibold text-[var(--accent)]">
+                              {contextLimit > 0
+                                ? `${Math.min(100, Math.round((activeContextTokens / contextLimit) * 1000) / 10).toFixed(1)}%`
+                                : '0.0%'}
+                            </span>
+                          </div>
+                          <div className="mx-1.5 h-1.5 overflow-hidden rounded-full bg-[var(--border)]/65">
+                            <div
+                              className="h-full rounded-full bg-[var(--accent)] transition-all"
+                              style={{
+                                width: `${contextLimit > 0 ? Math.min(100, (activeContextTokens / contextLimit) * 100) : 0}%`,
+                              }}
+                            />
+                          </div>
+                          <div className="space-y-1 px-1.5 pt-0.5">
+                            {meterSegmentsList.map((seg) => (
+                              <div key={seg.key} className="flex items-center justify-between text-[11px]">
+                                <span className="text-[var(--muted)]">{seg.label}</span>
+                                <span className="font-mono tabular-nums text-[var(--fg)]">
+                                  {seg.tokens.toLocaleString()}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </PopoverContent>
+                  </Popover>
                 ) : null}
                 {submitButtonNode}
               </PromptInputActions>
@@ -1397,6 +1648,66 @@ export const PromptComposer = memo(function PromptComposer({
                   {showBackdropShadow ? (
                     <div
                       className="zenko-composer-edge-bottom pointer-events-none absolute inset-x-3 -bottom-5 h-6 rounded-b-[18px]"
+                      data-shadow-variant={backdropSpec.shadowVariant}
+                    />
+                  ) : null}
+
+                  {/* Left feathered backdrop-blur + ambient shadow strip */}
+                  {showBackdropVeil && backdropBlurPx > 0 ? (
+                    <div
+                      data-slot="composer-edge-blur-left"
+                      className="pointer-events-none absolute -left-8 inset-y-1 w-9 rounded-l-[20px]"
+                      style={{
+                        backdropFilter: `blur(${backdropBlurPx}px)`,
+                        WebkitBackdropFilter: `blur(${backdropBlurPx}px)`,
+                        maskImage:
+                          'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.45) 40%, #000 84%, transparent 100%)',
+                        WebkitMaskImage:
+                          'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.45) 40%, #000 84%, transparent 100%)',
+                      }}
+                    />
+                  ) : null}
+                  {showBackdropVeil && backdropSpec.topFadePct > 0 ? (
+                    <div
+                      className="pointer-events-none absolute -left-8 inset-y-0 w-9 rounded-l-[20px]"
+                      style={{
+                        background: `linear-gradient(to right, transparent 0%, color-mix(in srgb, var(--bg) ${Math.round(backdropSpec.topFadePct * 0.85)}%, transparent) 82%, transparent 100%)`,
+                      }}
+                    />
+                  ) : null}
+                  {showBackdropShadow ? (
+                    <div
+                      className="zenko-composer-edge-left pointer-events-none absolute -left-6 inset-y-2 w-7 rounded-l-[18px]"
+                      data-shadow-variant={backdropSpec.shadowVariant}
+                    />
+                  ) : null}
+
+                  {/* Right feathered backdrop-blur + ambient shadow strip */}
+                  {showBackdropVeil && backdropBlurPx > 0 ? (
+                    <div
+                      data-slot="composer-edge-blur-right"
+                      className="pointer-events-none absolute -right-8 inset-y-1 w-9 rounded-r-[20px]"
+                      style={{
+                        backdropFilter: `blur(${backdropBlurPx}px)`,
+                        WebkitBackdropFilter: `blur(${backdropBlurPx}px)`,
+                        maskImage:
+                          'linear-gradient(to left, transparent 0%, rgba(0,0,0,0.45) 40%, #000 84%, transparent 100%)',
+                        WebkitMaskImage:
+                          'linear-gradient(to left, transparent 0%, rgba(0,0,0,0.45) 40%, #000 84%, transparent 100%)',
+                      }}
+                    />
+                  ) : null}
+                  {showBackdropVeil && backdropSpec.topFadePct > 0 ? (
+                    <div
+                      className="pointer-events-none absolute -right-8 inset-y-0 w-9 rounded-r-[20px]"
+                      style={{
+                        background: `linear-gradient(to left, transparent 0%, color-mix(in srgb, var(--bg) ${Math.round(backdropSpec.topFadePct * 0.85)}%, transparent) 82%, transparent 100%)`,
+                      }}
+                    />
+                  ) : null}
+                  {showBackdropShadow ? (
+                    <div
+                      className="zenko-composer-edge-right pointer-events-none absolute -right-6 inset-y-2 w-7 rounded-r-[18px]"
                       data-shadow-variant={backdropSpec.shadowVariant}
                     />
                   ) : null}

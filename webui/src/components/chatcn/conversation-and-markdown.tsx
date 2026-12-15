@@ -510,7 +510,7 @@ export const ChatCnModelPickerPanel = memo(function ChatCnModelPickerPanel({
       data-slot="chatcn-model-picker"
       data-density={density}
       className={cn(
-        'flex w-[340px] max-w-[92vw] flex-col rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-2.5 text-[12px] shadow-[0_20px_50px_rgba(0,0,0,0.52)]',
+        'flex w-[340px] max-w-[92vw] flex-col rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-2.5 text-[12px] text-[var(--fg)] shadow-chatcn-lg',
         className,
       )}
     >

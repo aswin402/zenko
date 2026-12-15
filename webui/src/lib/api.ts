@@ -228,7 +228,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     chatcn_show_attach_button: true,
     chatcn_show_model_picker: true,
     chatcn_thinking_show_loader: true,
-    chatcn_thinking_loader_style: 'matrix_scan',
+    chatcn_thinking_loader_style: 'matrix_adaptive',
     chatcn_matrix_rounded: true,
     chatcn_thinking_loader_speed: 'normal',
     chatcn_thinking_loader_dot_tone: 'theme_accent',
@@ -291,6 +291,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     link_hover_style: 'zenko_underline',
     chat_checkbox_style: 'beui_checkbox',
     chat_scrollbar_style: 'accent_thin',
+    chat_scrollbar_side: 'right',
     chat_scrollbar_width_px: 4,
     chat_scroll_indicator: 'none',
     chat_tooltip_style: 'accent_edge',
@@ -360,6 +361,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     starter_suggestions_mode: 'smart_resume',
     prompt_attach_icon: 'paperclip',
     chatcn_send_button_icon: 'arrow_up',
+    agent_tree_rail_animation: 'none',
   },
   dashboard: {
     layout: 'bento_grid',
@@ -442,6 +444,7 @@ const REMOVED_ORB_STYLES = new Set([
 ])
 const REMOVED_WORKED_FOR_STYLES = new Set(['pill', 'bar', 'card'])
 const REMOVED_ATTACH_VARIANTS = new Set(['labeled_pill', 'dashed_chip'])
+const LEGACY_MATRIX_LOADERS = new Set(['matrix_scan', 'matrix_twinkle', 'matrix_orbit', 'matrix_pulse'])
 
 export type ActiveReasoningVariant =
   | 'minimal'
@@ -537,6 +540,12 @@ export function normalizeUiCustomization(cfg: UiCustomization): UiCustomization 
         ...(rawChat || {}),
         chatcn_reasoning_variant: normalizedReasoningVar,
         chatcn_reasoning_stream_style: normalizedStreamStyle,
+        chatcn_thinking_loader_style:
+          rawChat?.chatcn_thinking_loader_style && LEGACY_MATRIX_LOADERS.has(rawChat.chatcn_thinking_loader_style)
+            ? 'matrix_adaptive'
+            : (rawChat?.chatcn_thinking_loader_style ?? 'matrix_adaptive'),
+        agent_tree_rail_animation: rawChat?.agent_tree_rail_animation ?? 'none',
+        chat_scrollbar_side: rawChat?.chat_scrollbar_side === 'left' ? 'left' : 'right',
         user_bubble:
           rawChat?.user_bubble && REMOVED_USER_BUBBLES.has(rawChat.user_bubble)
             ? 'soft_card'
@@ -731,23 +740,35 @@ export function applyUiCustomization(cfg: UiCustomization) {
   set('--motion-ms', ms)
   set('--motion-ease', ease)
 
-  root.dataset.mode = cfg.mode
-  root.classList.toggle('dark', cfg.mode !== 'light')
+  const resolvedMode =
+    cfg.mode === 'system'
+      ? (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: light)').matches
+          ? 'light'
+          : 'dark')
+      : cfg.mode
+  root.dataset.mode = resolvedMode
+  root.classList.toggle('dark', resolvedMode !== 'light')
   root.dataset.surface = cfg.surface.card_style
   root.dataset.cardBorder = cfg.surface.card_border_style || 'inherit'
   root.dataset.cardBg = cfg.surface.card_bg_style || 'inherit'
   root.dataset.borderContrast = cfg.surface.border_contrast || 'normal'
   root.dataset.bgPattern = cfg.surface.bg_pattern
   const sb = resolveGlobalScrollbarTokens(cfg.surface)
+  const chatSbStyle = cfg.components?.chat_page?.chat_scrollbar_style || sb.styleKey
+  const chatSbWidth = Math.max(
+    2,
+    Math.min(12, Math.round(Number(cfg.components?.chat_page?.chat_scrollbar_width_px ?? sb.widthPx))),
+  )
   root.dataset.scrollbar = sb.styleKey
-  root.dataset.chatScrollbar = sb.styleKey
+  root.dataset.chatScrollbar = chatSbStyle
+  root.dataset.chatScrollbarSide = cfg.components?.chat_page?.chat_scrollbar_side === 'left' ? 'left' : 'right'
   set('--scrollbar-size', `${sb.widthPx}px`)
   set('--scrollbar-thumb-height', `${sb.thumbHeightPx}px`)
   set('--scrollbar-h-thumb-width', `${sb.horizontalThumbWidthPx}px`)
   set('--scrollbar-thumb', sb.thumb)
   set('--scrollbar-thumb-hover', sb.thumbHover)
-  // Unify entire website (including Chat Page) onto the single global scrollbar tokens
-  set('--chat-scrollbar-size', `${sb.widthPx}px`)
+  // Chat scrollbar tokens respect chat_page scrollbar width/style while sharing theme palette
+  set('--chat-scrollbar-size', `${chatSbWidth}px`)
   set('--chat-scrollbar-thumb', sb.thumb)
   set('--chat-scrollbar-thumb-hover', sb.thumbHover)
   root.dataset.menuOpenAnim = resolveGlobalMenuOpenAnimation(cfg.surface, cfg.components?.chat_page)

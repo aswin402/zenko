@@ -839,6 +839,7 @@ export interface ComponentSlots {
       | 'beui_stream'
       | 'beui_streaming'
       | 'chatcn_streaming_text'
+      | 'breeze_blur_reveal'
       | 'aicss_streaming_text'
       | 'transitions_stream'
       | 'smoothui_response'
@@ -1014,14 +1015,17 @@ export interface ComponentSlots {
       | 'minimal_numbered'
       | 'minimal_checklist'
       | 'minimal_compact_mono'
+      | 'beui_todo'
+      | 'originui_checkbox'
       | 'aui_todo_list'
+      | 'microkit_ring_check'
+      | 'kokonut_ai_todo'
       | 'chatcn_plan'
       | 'chatcn_todo_list'
       | 'smoothui_task_list'
       | 'rareui_task_list'
       | 'kokonut_todo'
       | 'ai_elements_queue'
-      | 'beui_todo'
       | 'chatcn_task'
       | 'ai_elements_task'
       | 'uistacks_plan_card'
@@ -1032,6 +1036,7 @@ export interface ComponentSlots {
       | 'kobra_plan_card'
     question_style?:
       | 'aui_question_flow'
+      | 'beui_approval_card'
       | 'chatcn_questionnaire'
       | 'uistacks_clarifying_question'
       | 'beui_pro_questionnaire'
@@ -1122,8 +1127,11 @@ export interface ComponentSlots {
       | 'terminal_monologue'
     chatcn_tool_variant?:
       | 'inline'
+      | 'inline_run_status'
       | 'inline_aui_merged'
+      | 'inline_aui_run_status'
       | 'beui_aui_merged'
+      | 'beui_aui_run_status'
       | 'card'
       | 'aui_tool_call'
       | 'aui_tool_timeline'
@@ -1193,6 +1201,7 @@ export interface ComponentSlots {
       | 'floating'
       | 'minimal'
       | 'hero'
+      | 'fabrickit_textarea'
       | 'beui_prompt_input'
       | 'uistacks_docked'
       | 'tweenly_ai_input'
@@ -1267,17 +1276,26 @@ export interface ComponentSlots {
     chatcn_enable_mermaid?: boolean
     chatcn_enable_json_viewer?: boolean
     chatcn_enable_ansi?: boolean
-    chatcn_file_card_variant?: 'default' | 'compact' | 'uistacks_attachment' | 'beui_file_tree'
+    chatcn_file_card_variant?: 'default' | 'chatcn_attachment' | 'compact' | 'uistacks_attachment' | 'beui_file_tree'
     chatcn_agent_card_variant?: 'card' | 'row' | 'ai_elements_agent'
     chatcn_rate_limit_variant?: 'inline' | 'docked' | 'beui_alert'
     agent_tree_rail_style?:
       | 'curved'
       | 'hierarchy_line'
       | 'ai_elements_cot'
+      | 'dissolve_progress'
+      | 'lp_check_timeline'
+      | 'lp_route_pulse'
       | 'straight'
       | 'dotted'
       | 'step_nodes'
       | 'minimal'
+    agent_tree_rail_animation?:
+      | 'none'
+      | 'dissolve_flow'
+      | 'progressive_fill'
+      | 'pulse_travel'
+      | 'check_pop'
     agent_tree_show_icons?: boolean
     agent_tree_show_durations?: boolean
     agent_tree_density?: 'compact' | 'balanced' | 'spacious'
@@ -1350,11 +1368,16 @@ export interface ComponentSlots {
     chatcn_show_model_picker?: boolean
     chatcn_thinking_show_loader?: boolean
     chatcn_thinking_loader_style?:
+      | 'matrix_adaptive'
       | 'matrix_scan'
       | 'matrix_twinkle'
       | 'matrix_orbit'
       | 'matrix_pulse'
+      | 'beui_progress'
+      | 'zenko_themed_icon'
       | 'rareui_animated_icon'
+      | 'knowns_agent_loader'
+      | 'dissolve_thinking_orb'
       | 'phase_icon_pulse'
       | 'aicss_orb'
       | 'libraries_thinking_orb'
@@ -1369,7 +1392,6 @@ export interface ComponentSlots {
       | 'bar_indeterminate'
       | 'bar_pulse'
       | 'bar_segmented'
-      | 'beui_progress'
       | 'beui_dot_matrix'
       | 'beui_bars'
       | 'beui_dots'
@@ -1427,6 +1449,7 @@ export interface ComponentSlots {
     chatcn_commit_variant?: 'chatcn' | 'ai_elements_commit'
     chatcn_questionnaire_variant?:
       | 'card'
+      | 'beui_approval_card'
       | 'aui_option_list'
       | 'aui_question_flow'
       | 'shadcn_questionnaire'
@@ -1573,7 +1596,8 @@ export interface ComponentSlots {
       | 'arc'
       | 'scribble'
     chat_checkbox_style?: 'beui_checkbox' | 'native_crisp' | 'rounded_pill'
-    chat_scrollbar_style?: 'accent_thin' | 'muted_thin' | 'minimal'
+    chat_scrollbar_style?: 'accent_thin' | 'muted_thin' | 'minimal' | 'beui_message_scroller'
+    chat_scrollbar_side?: 'right' | 'left'
     chat_scrollbar_width_px?: number
     chat_scroll_indicator?:
       | 'none'
@@ -1649,13 +1673,13 @@ export interface ComponentSlots {
       | 'labeled_pill'
       | 'dashed_chip'
     prompt_permission_variant?: 'chatcn_dropdown' | 'compact_pill' | 'outline_chip' | 'accent_badge'
-    chatcn_math_variant?: 'clean_block' | 'card_framed' | 'accent_rail' | 'centered_paper'
+    chatcn_math_variant?: 'clean_block' | 'aui_math_block' | 'card_framed' | 'accent_rail' | 'centered_paper'
     chatcn_mermaid_variant?: 'card_toolbar' | 'clean_canvas' | 'blueprint_grid' | 'compact_frame'
     chatcn_json_viewer_variant?: 'tree_card' | 'compact_mono' | 'accent_gutter' | 'borderless_tree'
     chatcn_ansi_output_variant?: 'terminal_card' | 'minimal_console' | 'accent_header' | 'framed_log'
     chatcn_subagent_variant?: 'card' | 'compact_row' | 'timeline_rail' | 'status_pill'
     chatcn_handoff_variant?: 'card_banner' | 'arrow_pill' | 'timeline_step' | 'minimal_inline'
-    composer_attachments_variant?: 'aui_composer_attachments' | 'chatcn_file_cards' | 'uistacks_attachments' | 'minimal_pills'
+    composer_attachments_variant?: 'aui_composer_attachments' | 'chatcn_attachment' | 'chatcn_file_cards' | 'uistacks_attachments' | 'minimal_pills'
     composer_attachments_show_size?: boolean
     composer_autocomplete_enabled?: boolean
     composer_autocomplete_style?: 'muted_ghost' | 'italic_whisper' | 'accent_tint' | 'shimmer_hint' | 'underline_draft'
@@ -1664,6 +1688,7 @@ export interface ComponentSlots {
     chatcn_show_voice_mic?: boolean
     prompt_voice_mic_variant?:
       | 'ghost_icon'
+      | 'chatcn_dictation_button'
       | 'soft_pill'
       | 'accent_orb'
       | 'waveform_pill'
@@ -1881,7 +1906,7 @@ export interface UiCustomization {
       | 'dashed'
       | 'none'
     card_bg_style?: 'inherit' | 'card' | 'surface' | 'elevated' | 'tinted' | 'transparent'
-    scrollbar_style?: 'accent_thin' | 'muted_thin' | 'minimal'
+    scrollbar_style?: 'accent_thin' | 'muted_thin' | 'minimal' | 'beui_message_scroller'
     scrollbar_width_px?: number
     scrollbar_thumb_height_px?: number
     scrollbar_horizontal_thumb_width_px?: number
@@ -1919,6 +1944,7 @@ export interface UiCustomization {
     command_palette_style?: 'default' | 'easeui_palette'
     toast_style?:
       | 'default'
+      | 'tweenly_notification_feed'
       | 'kryptonite_toast'
       | 'rareui_toast'
       | 'spectrum_toast_stack'

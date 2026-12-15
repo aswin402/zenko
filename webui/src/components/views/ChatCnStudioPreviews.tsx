@@ -3,7 +3,7 @@
  * Live Activity, plus delegation to `ChatCnRichPreviews` for all Rich Content,
  * Specialized Tools, Planning, Agents, and Notices).
  */
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   AtSign,
   Brain,
@@ -70,6 +70,7 @@ import {
   resolveComposerShellRadiusPx,
 } from '@/components/chat/ComposerFocusFrame'
 import { LiveOrchestratorPill } from '@/components/chat/ZenkoActivityBadges'
+import { CompactScrollOverlay } from '@/components/ui/CompactScrollThumb'
 import {
   AssistantUiComposerVoiceBar,
   BeuiVoiceNoteBar,
@@ -517,6 +518,7 @@ function ChatCnModeOverviewPreview({ ui, replayTick = 0 }: { ui: UiCustomization
 function ChatCnTreeRailPreview({ ui }: { ui: UiCustomization }) {
   const chatSlot = ui.components.chat_page
   const railStyle = chatSlot.agent_tree_rail_style || 'curved'
+  const railAnim = chatSlot.agent_tree_rail_animation || 'none'
   const traceVariant = chatSlot.chatcn_trace_variant || 'chatcn'
   const traceDensity = (chatSlot.chatcn_trace_density || 'default') as 'default' | 'compact'
   const railChrome = resolveComponentChrome(chatSlot, 'agent_tree_rail', { padIfStyled: 'px-3 py-2' })
@@ -537,14 +539,15 @@ function ChatCnTreeRailPreview({ ui }: { ui: UiCustomization }) {
       estimatedTokensBefore: 18200,
       estimatedTokensAfter: 10000,
     },
-    { id: 'tr-th3', kind: 'thinking', text: 'Verifying regression suite passes cleanly.', durationMs: 1400 },
+    { id: 'tr-th3', kind: 'thinking', text: 'Verifying regression suite passes cleanly.', active: true, durationMs: 1400 },
   ]
   return (
     <ChatCnPreviewStage ui={ui} maxWidth="max-w-[660px]">
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-[var(--muted)]">
           <span>
-            rail: <strong style={{ color: 'var(--accent)' }}>{railStyle}</strong> · trace:{' '}
+            rail: <strong style={{ color: 'var(--accent)' }}>{railStyle}</strong> · anim:{' '}
+            <strong className="text-[var(--fg)]">{railAnim}</strong> · trace:{' '}
             <strong className="text-[var(--fg)]">{traceVariant}</strong>
           </span>
           <span>density: {traceDensity}</span>
@@ -1984,11 +1987,18 @@ function ChatCnThinkingLoaderPreview({ ui, replayTick = 0 }: { ui: UiCustomizati
   const chatSlot = ui.components.chat_page
   const [phase, setPhase] = useState<AgentLivePhase>('thinking')
   const enabled = chatSlot.chatcn_thinking_show_loader !== false
-  const style = chatSlot.chatcn_thinking_loader_style || 'matrix_scan'
+  const style = chatSlot.chatcn_thinking_loader_style || 'matrix_adaptive'
   const speed = chatSlot.chatcn_thinking_loader_speed || 'normal'
   const tone = chatSlot.chatcn_thinking_loader_dot_tone || 'theme_accent'
   const isHidden = !enabled || style === 'none'
-  const isIconLoader = style === 'rareui_animated_icon' || style === 'phase_icon_pulse'
+  const isPhaseAdaptiveLoader =
+    style === 'matrix_adaptive' ||
+    style === 'beui_progress' ||
+    style === 'zenko_themed_icon' ||
+    style === 'rareui_animated_icon' ||
+    style === 'knowns_agent_loader' ||
+    style === 'dissolve_thinking_orb' ||
+    style === 'phase_icon_pulse'
   const previewPhases: readonly AgentLivePhase[] = ['thinking', 'planning', 'searching', 'editing', 'running', 'writing']
 
   return (
@@ -2002,7 +2012,7 @@ function ChatCnThinkingLoaderPreview({ ui, replayTick = 0 }: { ui: UiCustomizati
             tone: {tone} · speed: {speed}
           </span>
         </div>
-        {isIconLoader ? (
+        {isPhaseAdaptiveLoader ? (
           <div className="flex flex-wrap items-center gap-1.5">
             {previewPhases.map((p) => (
               <button
@@ -2034,6 +2044,107 @@ function ChatCnThinkingLoaderPreview({ ui, replayTick = 0 }: { ui: UiCustomizati
               </span>
             </>
           )}
+        </div>
+      </div>
+    </ChatCnPreviewStage>
+  )
+}
+
+function ChatCnScrollbarPreview({ ui }: { ui: UiCustomization }) {
+  const chatSlot = ui.components.chat_page
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const sbStyle = chatSlot.chat_scrollbar_style || 'accent_thin'
+  const sbSide: 'right' | 'left' = chatSlot.chat_scrollbar_side === 'left' ? 'left' : 'right'
+  const sbWidth = Math.max(2, Math.min(12, Math.round(Number(chatSlot.chat_scrollbar_width_px ?? 4))))
+  const sbInd = chatSlot.chat_scroll_indicator || 'none'
+  const sbChrome = resolveComponentChrome(chatSlot, 'chatcn_scrollbar')
+  const padClass = sbSide === 'left' ? 'pl-6 pr-4' : 'pl-4 pr-6'
+
+  return (
+    <ChatCnPreviewStage ui={ui} maxWidth="max-w-[580px]">
+      <div className="flex flex-col gap-2">
+        <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
+          <span>
+            scrollbar: <strong className="text-[var(--fg)]">{sbStyle}</strong> ·{' '}
+            <strong style={{ color: 'var(--accent)' }}>{sbSide}</strong> ·{' '}
+            <strong style={{ color: 'var(--accent)' }}>{sbWidth}px</strong>
+          </span>
+          <span>effect: {sbInd}</span>
+        </div>
+        <div
+          data-slot="chatcn-scrollbar-preview"
+          data-chat-scrollbar={sbStyle}
+          data-scrollbar-side={sbSide}
+          className={cn(
+            'relative overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]/75',
+            sbChrome,
+          )}
+          style={{ ['--chat-scrollbar-size' as string]: `${sbWidth}px` }}
+        >
+          {sbInd === 'heroui_scroll_shadow' ? (
+            <HeroScrollShadow
+              ref={scrollRef}
+              size={40}
+              className={cn(
+                'scrollbar-hide max-h-36 overflow-y-auto py-4 text-[12.5px] leading-relaxed text-[var(--fg)]/88',
+                padClass,
+              )}
+            >
+              <p className="mb-2.5">
+                <strong>HeroUI v3 ScrollShadow</strong> — dynamic top &amp; bottom CSS linear-gradient masks auto-toggle via <code>data-top-scroll</code>, <code>data-bottom-scroll</code>, and <code>data-top-bottom-scroll</code>.
+              </p>
+              <p className="mb-2.5 text-[var(--muted)]">
+                Positioned cleanly on the <strong>{sbSide}</strong> edge with {sbStyle} visual rail and {sbWidth}px handle.
+              </p>
+              <p className="mb-2.5 text-[var(--muted)]">
+                Works over any transparent or textured chat canvas without hardcoded fade overlays.
+              </p>
+              <p className="font-mono text-[11px]" style={{ color: 'var(--accent)' }}>
+                heroui ScrollShadow active · {sbSide} · {sbWidth}px thumb
+              </p>
+            </HeroScrollShadow>
+          ) : (
+            <div
+              ref={scrollRef}
+              className={cn(
+                'scrollbar-hide max-h-36 overflow-y-auto py-4 text-[12.5px] leading-relaxed text-[var(--fg)]/88',
+                padClass,
+              )}
+            >
+              <p className="mb-2.5">
+                Independent <strong>Chat Page vertical scrollbar</strong> ({sbStyle}, placed on the{' '}
+                <strong>{sbSide}</strong> edge, {sbWidth}px wide).
+              </p>
+              <p className="mb-2.5 text-[var(--muted)]">
+                Supports BeUI Message Scroller capsule rail, Accent Thin, Muted Thin, and Minimal styles on either Left or Right edge.
+              </p>
+              <p className="mb-2.5 text-[var(--muted)]">
+                Drag the thumb or scroll inside this pane to preview live rail response and placement.
+              </p>
+              <p className="font-mono text-[11px]" style={{ color: 'var(--accent)' }}>
+                {sbStyle} · {sbSide} side · {sbWidth}px
+              </p>
+            </div>
+          )}
+          <CompactScrollOverlay
+            targetRef={scrollRef}
+            minThumbPx={16}
+            maxThumbPx={32}
+            insetPx={6}
+            chatScoped={true}
+            side={sbSide}
+            scrollerStyle={sbStyle}
+          />
+          {sbInd !== 'none' &&
+          sbInd !== 'beui_smooth_scroll' &&
+          sbInd !== 'beui_scroll_reveal' &&
+          sbInd !== 'heroui_scroll_shadow' ? (
+            <ScrollEffectsOverlay
+              metrics={{ overflow: true, progress: 0.45, atTop: false, atBottom: false }}
+              scrolling={true}
+              modeOverride={sbInd}
+            />
+          ) : null}
         </div>
       </div>
     </ChatCnPreviewStage>
@@ -2447,83 +2558,7 @@ export function renderChatCnStudioPreview(
         </ChatCnPreviewStage>
       )
     },
-    chatcn_scrollbar: () => {
-      const sbStyle = chatSlot.chat_scrollbar_style || 'accent_thin'
-      const sbWidth = Math.max(2, Math.min(12, Math.round(Number(chatSlot.chat_scrollbar_width_px ?? 4))))
-      const sbInd = chatSlot.chat_scroll_indicator || 'none'
-      const sbChrome = resolveComponentChrome(chatSlot, 'chatcn_scrollbar')
-      return (
-        <ChatCnPreviewStage ui={ui} maxWidth="max-w-[580px]">
-          <div className="flex flex-col gap-2">
-            <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
-              <span>
-                chat scrollbar: <strong className="text-[var(--fg)]">{sbStyle}</strong> ·{' '}
-                <strong style={{ color: 'var(--accent)' }}>{sbWidth}px</strong>
-              </span>
-              <span>effect: {sbInd}</span>
-            </div>
-            <div
-              data-slot="chatcn-scrollbar-preview"
-              data-chat-scrollbar={sbStyle}
-              className={cn(
-                'relative overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]/75',
-                sbChrome,
-              )}
-              style={{ ['--chat-scrollbar-size' as string]: `${sbWidth}px` }}
-            >
-              {sbInd === 'heroui_scroll_shadow' ? (
-                <HeroScrollShadow
-                  size={40}
-                  className="zenko-chat-scroll max-h-36 p-4 pr-5 text-[12.5px] leading-relaxed text-[var(--fg)]/88"
-                >
-                  <p className="mb-2.5">
-                    <strong>HeroUI v3 ScrollShadow</strong> — dynamic top &amp; bottom CSS linear-gradient masks auto-toggle via <code>data-top-scroll</code>, <code>data-bottom-scroll</code>, and <code>data-top-bottom-scroll</code>.
-                  </p>
-                  <p className="mb-2.5 text-[var(--muted)]">
-                    Works over any transparent or textured chat canvas without hardcoded background-color fade overlays.
-                  </p>
-                  <p className="mb-2.5 text-[var(--muted)]">
-                    Independent {sbWidth}px Chat Page scrollbar thumb ({sbStyle} tone).
-                  </p>
-                  <p className="font-mono text-[11px]" style={{ color: 'var(--accent)' }}>
-                    heroui ScrollShadow active · {sbWidth}px thumb
-                  </p>
-                </HeroScrollShadow>
-              ) : (
-                <CompactScrollArea
-                  autoHeight
-                  smooth={ui.motion.smooth_scroll !== false}
-                  viewportClassName="zenko-chat-scroll max-h-36 p-4 pr-5 text-[12.5px] leading-relaxed text-[var(--fg)]/88"
-                >
-                  <p className="mb-2.5">
-                    Independent <strong>Chat Page scrollbar</strong> ({sbWidth}px wide, {sbStyle} tone) — separated from workspace Foundations so your chat stream has full styling freedom.
-                  </p>
-                  <p className="mb-2.5 text-[var(--muted)]">
-                    Applies directly to the main conversation stream plus Vertical Streaming scrollable thinking and tool call panes.
-                  </p>
-                  <p className="mb-2.5 text-[var(--muted)]">
-                    Adjust the width slider between 2px ultra-thin and 12px tactile drag handles.
-                  </p>
-                  <p className="font-mono text-[11px]" style={{ color: 'var(--accent)' }}>
-                    scroll viewport ready · {sbWidth}px thumb
-                  </p>
-                </CompactScrollArea>
-              )}
-              {sbInd !== 'none' &&
-              sbInd !== 'beui_smooth_scroll' &&
-              sbInd !== 'beui_scroll_reveal' &&
-              sbInd !== 'heroui_scroll_shadow' ? (
-                <ScrollEffectsOverlay
-                  metrics={{ overflow: true, progress: 0.45, atTop: false, atBottom: false }}
-                  scrolling={true}
-                  modeOverride={sbInd}
-                />
-              ) : null}
-            </div>
-          </div>
-        </ChatCnPreviewStage>
-      )
-    },
+    chatcn_scrollbar: () => <ChatCnScrollbarPreview ui={ui} />,
     composer_rim_loader: () => {
       const style = chatSlot.composer_loader_style || 'none'
       const tone = chatSlot.composer_loader_color_tone || 'theme_accent'
@@ -3261,6 +3296,7 @@ export function renderChatCnStudioPreview(
     'uistacks_mention_prompt',
     'chatcn_trace',
     'chatcn_scroll_to_bottom',
+    'chatcn_scrollbar',
     'chatcn_prompt_input',
     'composer_focus_effect',
     'chatcn_composer_cursor',

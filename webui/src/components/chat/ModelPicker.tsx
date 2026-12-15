@@ -683,7 +683,7 @@ export function ModelPicker({
     ) : (
     <div
       className={cn(
-        'rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-2.5 shadow-[0_18px_48px_rgba(0,0,0,0.45)]',
+        'rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-2.5 text-[var(--fg)] shadow-chatcn-lg',
         pickerStyle === 'split_pane' ? 'w-[470px] max-w-[90vw]' : 'w-[330px] max-w-[90vw]',
         menuPanelClassName,
       )}

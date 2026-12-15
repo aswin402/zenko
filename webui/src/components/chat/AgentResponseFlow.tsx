@@ -58,6 +58,7 @@ import {
   unwrapNormalizedTool,
 } from '@/components/chat/ChatCnToolRenderer'
 import { Markdown } from '@/components/ui/chatcn/markdown'
+import { RunStatus } from '@/components/ui/chatcn/run-status'
 import { ToolCall } from '@/components/ui/chatcn/tool-call'
 import { ShimmerText } from '@/components/ui/chatcn/shimmer-text'
 import { useChatcnElapsed } from '@/hooks/use-chatcn-elapsed'
@@ -489,11 +490,16 @@ type TreeRailStyle =
   | 'curved'
   | 'hierarchy_line'
   | 'ai_elements_cot'
+  | 'dissolve_progress'
+  | 'lp_check_timeline'
+  | 'lp_route_pulse'
   | 'straight'
   | 'dotted'
   | 'step_nodes'
   | 'minimal'
+type TreeRailAnimation = 'none' | 'dissolve_flow' | 'progressive_fill' | 'pulse_travel' | 'check_pop'
 type TreeRailDensity = 'compact' | 'balanced' | 'spacious'
+type TreeStepStatus = 'done' | 'active' | 'pending'
 
 const TREE_RAIL_COLOR_PALETTE: Readonly<Record<string, string>> = {
   theme_border: 'color-mix(in srgb, var(--border-strong) 72%, transparent)',
@@ -524,38 +530,64 @@ const TREE_DENSITY_PAD: Readonly<Record<TreeRailDensity, string>> = {
 function TreeRailRow({
   isLast,
   railStyle = 'curved',
+  railAnimation = 'none',
   density = 'balanced',
   railColor = TREE_RAIL_COLOR_PALETTE.theme_border,
   stepIcon,
+  stepStatus = 'done',
+  stepIndex = 0,
   children,
 }: {
   isLast: boolean
   railStyle?: TreeRailStyle
+  railAnimation?: TreeRailAnimation
   density?: TreeRailDensity
   railColor?: string
   stepIcon?: ReactNode
+  stepStatus?: TreeStepStatus
+  stepIndex?: number
   children: ReactNode
 }) {
   const padCls = TREE_DENSITY_PAD[density] || TREE_DENSITY_PAD.balanced
+  const isTimelineStyle =
+    railStyle === 'dissolve_progress' ||
+    railStyle === 'lp_check_timeline' ||
+    railStyle === 'lp_route_pulse'
   const indentCls =
     railStyle === 'minimal'
       ? 'pl-2'
       : railStyle === 'hierarchy_line'
         ? 'pl-3'
-        : railStyle === 'ai_elements_cot' || railStyle === 'step_nodes'
+        : railStyle === 'ai_elements_cot' || railStyle === 'step_nodes' || isTimelineStyle
           ? 'pl-7'
           : 'pl-6'
+  const spineAnimCls =
+    railAnimation !== 'none' ? `zenko-rail-spine-${railAnimation}` : ''
+  const nodeAnimCls =
+    railAnimation !== 'none' ? `zenko-rail-node-${railAnimation}` : ''
+  const stepDelayStyle = {
+    '--rail-step-idx': stepIndex,
+    '--rail-accent': 'var(--accent)',
+    '--rail-base': railColor,
+  } as React.CSSProperties
+
   return (
     <div
       data-slot="agent-tree-row"
       data-rail-style={railStyle}
+      data-rail-anim={railAnimation}
+      data-step-status={stepStatus}
       data-rail-color={railColor}
+      style={stepDelayStyle}
       className={cn('relative flex min-w-0 items-start', indentCls)}
     >
       {railStyle === 'hierarchy_line' ? (
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute left-[3px] top-0 bottom-0 w-px origin-left scale-x-[0.8]"
+          className={cn(
+            'pointer-events-none absolute left-[3px] top-0 bottom-0 w-px origin-left scale-x-[0.8]',
+            spineAnimCls,
+          )}
           style={{ backgroundColor: railColor }}
         />
       ) : null}
@@ -565,13 +597,16 @@ function TreeRailRow({
           {!isLast ? (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute left-[7px] top-0 bottom-0 w-px"
+              className={cn('pointer-events-none absolute left-[7px] top-0 bottom-0 w-px', spineAnimCls)}
               style={{ backgroundColor: railColor }}
             />
           ) : null}
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute left-[7px] top-0 h-[15px] w-3.5 rounded-bl-[8px] border-b border-l"
+            className={cn(
+              'pointer-events-none absolute left-[7px] top-0 h-[15px] w-3.5 rounded-bl-[8px] border-b border-l',
+              nodeAnimCls,
+            )}
             style={{ borderColor: railColor }}
           />
         </>
@@ -584,12 +619,13 @@ function TreeRailRow({
             className={cn(
               'pointer-events-none absolute left-[7px] top-0 w-px',
               isLast ? 'h-[14px]' : 'bottom-0',
+              spineAnimCls,
             )}
             style={{ backgroundColor: railColor }}
           />
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute left-[7px] top-[14px] h-px w-3"
+            className={cn('pointer-events-none absolute left-[7px] top-[14px] h-px w-3', nodeAnimCls)}
             style={{ backgroundColor: railColor }}
           />
         </>
@@ -601,6 +637,7 @@ function TreeRailRow({
           className={cn(
             'pointer-events-none absolute left-[7px] top-0 border-l border-dashed',
             isLast ? 'h-[15px]' : 'bottom-0',
+            spineAnimCls,
           )}
           style={{ borderColor: railColor }}
         />
@@ -611,14 +648,17 @@ function TreeRailRow({
           {!isLast ? (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute left-[8.5px] top-[21px] bottom-0 w-px"
+              className={cn('pointer-events-none absolute left-[8.5px] top-[21px] bottom-0 w-px', spineAnimCls)}
               style={{ backgroundColor: railColor }}
             />
           ) : null}
           <span
             aria-hidden="true"
             data-slot="tree-rail-node-icon"
-            className="pointer-events-none absolute left-0 top-[3.5px] flex size-[18px] items-center justify-center rounded-full border bg-[var(--bg)] text-[var(--muted)]"
+            className={cn(
+              'pointer-events-none absolute left-0 top-[3.5px] flex size-[18px] items-center justify-center rounded-full border bg-[var(--bg)] text-[var(--muted)]',
+              nodeAnimCls,
+            )}
             style={{ borderColor: railColor }}
           >
             {stepIcon ?? <Sparkles className="size-[10px]" />}
@@ -631,17 +671,142 @@ function TreeRailRow({
           {!isLast ? (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute left-[8.5px] top-[21px] bottom-0 w-px"
+              className={cn('pointer-events-none absolute left-[8.5px] top-[20px] bottom-0 w-px', spineAnimCls)}
               style={{ backgroundColor: railColor }}
             />
           ) : null}
           <span
             aria-hidden="true"
             data-slot="tree-rail-node-icon"
-            className="pointer-events-none absolute left-0 top-[3.5px] flex size-[18px] items-center justify-center rounded-full border bg-[var(--surface)] text-[var(--fg)]/80"
-            style={{ borderColor: railColor }}
+            data-borderless-icon="true"
+            className={cn(
+              'pointer-events-none absolute left-0 top-[3.5px] flex size-[18px] items-center justify-center bg-[var(--bg)] text-[var(--fg)]/80',
+              nodeAnimCls,
+            )}
           >
-            {stepIcon ?? <Sparkles className="size-[10px]" />}
+            {stepIcon ?? <Sparkles className="size-[11px]" />}
+          </span>
+        </>
+      ) : null}
+
+      {railStyle === 'dissolve_progress' ? (
+        <>
+          {!isLast ? (
+            <span
+              aria-hidden="true"
+              className={cn(
+                'pointer-events-none absolute left-[8.5px] top-[20px] bottom-0 w-[1.5px] overflow-hidden rounded-full',
+                spineAnimCls || 'zenko-rail-spine-dissolve_flow',
+              )}
+              style={{
+                background:
+                  stepStatus === 'done'
+                    ? `linear-gradient(to bottom, var(--accent), color-mix(in srgb, var(--accent) 45%, ${railColor}))`
+                    : railColor,
+              }}
+            />
+          ) : null}
+          <span
+            aria-hidden="true"
+            data-slot="tree-rail-node-icon"
+            className={cn(
+              'pointer-events-none absolute left-[1.5px] top-[5px] flex size-[15px] items-center justify-center rounded-full transition-all',
+              stepStatus === 'active'
+                ? 'zenko-dissolve-step-active bg-[color-mix(in_srgb,var(--accent)_18%,var(--bg))] text-[var(--accent)]'
+                : stepStatus === 'done'
+                  ? 'bg-[var(--accent)] text-[var(--primary-fg)]'
+                  : 'border border-[var(--border)] bg-[var(--bg)] text-[var(--muted)]',
+              nodeAnimCls,
+            )}
+          >
+            {stepStatus === 'done' ? (
+              <Check className="size-[9.5px] stroke-[2.6]" />
+            ) : stepStatus === 'active' ? (
+              <span className="size-[6px] rounded-full bg-[var(--accent)]" />
+            ) : (
+              <span className="size-[5px] rounded-full bg-[var(--muted)]/55" />
+            )}
+          </span>
+        </>
+      ) : null}
+
+      {railStyle === 'lp_check_timeline' ? (
+        <>
+          {!isLast ? (
+            <span
+              aria-hidden="true"
+              className={cn(
+                'pointer-events-none absolute left-[8.5px] top-[21px] bottom-0 w-[2px] rounded-full',
+                spineAnimCls || 'zenko-rail-spine-progressive_fill',
+              )}
+              style={{
+                backgroundColor: stepStatus === 'done' ? 'var(--accent)' : railColor,
+              }}
+            />
+          ) : null}
+          <span
+            aria-hidden="true"
+            data-slot="tree-rail-node-icon"
+            className={cn(
+              'pointer-events-none absolute left-[0.5px] top-[4px] flex size-[17px] items-center justify-center rounded-full transition-transform',
+              stepStatus === 'done'
+                ? 'bg-[var(--accent)] text-[var(--primary-fg)] shadow-[0_0_0_2px_var(--bg)]'
+                : stepStatus === 'active'
+                  ? 'zenko-lp-node-pulse border-2 border-[var(--accent)] bg-[var(--bg)] text-[var(--accent)]'
+                  : 'border border-[var(--border-strong)] bg-[var(--bg)] text-[var(--muted)]',
+              nodeAnimCls || (stepStatus === 'done' ? 'zenko-rail-node-check_pop' : ''),
+            )}
+          >
+            {stepStatus === 'done' ? (
+              <Check className="size-[10px] stroke-[2.6]" />
+            ) : stepStatus === 'active' ? (
+              <span className="size-[5px] rounded-full bg-[var(--accent)]" />
+            ) : (
+              <span className="size-[4px] rounded-full bg-[var(--muted)]/45" />
+            )}
+          </span>
+        </>
+      ) : null}
+
+      {railStyle === 'lp_route_pulse' ? (
+        <>
+          {!isLast ? (
+            <span
+              aria-hidden="true"
+              className={cn(
+                'pointer-events-none absolute left-[8.5px] top-[19px] bottom-0 w-[2px] overflow-hidden rounded-full',
+                spineAnimCls || 'zenko-rail-spine-pulse_travel',
+              )}
+              style={{
+                backgroundColor:
+                  stepStatus === 'done'
+                    ? 'color-mix(in srgb, var(--accent) 55%, var(--border))'
+                    : railColor,
+              }}
+            >
+              <span className="zenko-route-traveler block h-4 w-full rounded-full" />
+            </span>
+          ) : null}
+          <span
+            aria-hidden="true"
+            data-slot="tree-rail-node-icon"
+            className={cn(
+              'pointer-events-none absolute left-[1.5px] top-[5px] flex size-[15px] items-center justify-center rounded-full',
+              stepStatus === 'active'
+                ? 'zenko-lp-node-pulse border-2 border-[var(--accent)] bg-[var(--bg)]'
+                : stepStatus === 'done'
+                  ? 'border border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_18%,var(--bg))] text-[var(--accent)]'
+                  : 'border border-[var(--border)] bg-[var(--bg)] text-[var(--muted)]',
+              nodeAnimCls,
+            )}
+          >
+            <span
+              className="size-[5px] rounded-full"
+              style={{
+                backgroundColor:
+                  stepStatus === 'pending' ? 'var(--muted)' : 'var(--accent)',
+              }}
+            />
           </span>
         </>
       ) : null}
@@ -994,8 +1159,16 @@ const ToolTreeRow = memo(function ToolTreeRow({
     )
   }
 
-  if (rawToolVariant === 'inline_aui_merged' || rawToolVariant === 'beui_aui_merged') {
-    const isBeuiMerged = rawToolVariant === 'beui_aui_merged'
+  if (
+    rawToolVariant === 'inline_aui_merged' ||
+    rawToolVariant === 'beui_aui_merged' ||
+    rawToolVariant === 'inline_aui_run_status' ||
+    rawToolVariant === 'beui_aui_run_status'
+  ) {
+    const isBeuiMerged =
+      rawToolVariant === 'beui_aui_merged' || rawToolVariant === 'beui_aui_run_status'
+    const usesRunStatus =
+      rawToolVariant === 'inline_aui_run_status' || rawToolVariant === 'beui_aui_run_status'
     const isRun = tool.status === 'running'
     const isErr = tool.status === 'error'
     return (
@@ -1075,17 +1248,30 @@ const ToolTreeRow = memo(function ToolTreeRow({
           ) : null}
 
           <span className="ml-auto inline-flex shrink-0 items-center gap-1.5">
-            {durLabel ? (
-              <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]/65">
-                {durLabel}
-              </span>
-            ) : null}
-            {isRun ? (
-              <span className="size-1.5 rounded-full bg-[var(--accent)] animate-pulse" />
-            ) : isErr ? (
-              <CircleX aria-hidden="true" className="size-3.5 text-[var(--destructive)]" />
+            {usesRunStatus ? (
+              <RunStatus
+                status={isRun ? 'running' : isErr ? 'failed' : 'done'}
+                label={isRun ? 'Working' : undefined}
+                durationMs={tool.duration_ms}
+                showElapsed={showDurations}
+                variant="badge"
+                className="h-5 text-[11px]"
+              />
             ) : (
-              <Check aria-hidden="true" className="size-3.5 text-[var(--accent)]/85" />
+              <>
+                {durLabel ? (
+                  <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]/65">
+                    {durLabel}
+                  </span>
+                ) : null}
+                {isRun ? (
+                  <span className="size-1.5 rounded-full bg-[var(--accent)] animate-pulse" />
+                ) : isErr ? (
+                  <CircleX aria-hidden="true" className="size-3.5 text-[var(--destructive)]" />
+                ) : (
+                  <Check aria-hidden="true" className="size-3.5 text-[var(--accent)]/85" />
+                )}
+              </>
             )}
             <ChevronRight
               aria-hidden="true"
@@ -1487,7 +1673,16 @@ const ToolTreeRow = memo(function ToolTreeRow({
           )
         ) : null}
 
-        {durLabel ? (
+        {rawToolVariant === 'inline_run_status' ? (
+          <RunStatus
+            status={tool.status === 'running' ? 'running' : tool.status === 'error' ? 'failed' : 'done'}
+            label={tool.status === 'running' ? 'Working' : undefined}
+            durationMs={tool.duration_ms}
+            showElapsed={showDurations}
+            variant="badge"
+            className="ml-auto h-5 shrink-0 text-[11px]"
+          />
+        ) : durLabel ? (
           <span className="ml-auto shrink-0 font-mono text-[11.5px] tabular-nums text-[var(--muted)]/60">
             {durLabel}
           </span>
@@ -1578,6 +1773,7 @@ const CompactionTreeRow = memo(function CompactionTreeRow({
 interface FlatRailItem {
   key: string
   stepIcon?: ReactNode
+  stepStatus?: TreeStepStatus
   node: ReactNode
 }
 
@@ -1617,6 +1813,7 @@ function buildFlatRailItems({
     if (entry.kind === 'thinking') {
       items.push({
         key: entry.id,
+        stepStatus: entry.active ? 'active' : 'done',
         stepIcon: (
           <Brain
             aria-hidden="true"
@@ -1640,6 +1837,7 @@ function buildFlatRailItems({
     } else if (entry.kind === 'compaction') {
       items.push({
         key: entry.id,
+        stepStatus: 'done',
         stepIcon: <Gauge aria-hidden="true" className="size-[11px] text-[var(--accent)]" />,
         node: <CompactionTreeRow entry={entry} hideIcon={usesRailNodeIcon} />,
       })
@@ -1659,6 +1857,7 @@ function buildFlatRailItems({
           )
         items.push({
           key: t.id,
+          stepStatus: unwrapped.status === 'running' ? 'active' : 'done',
           stepIcon: railToolIcon,
           node: (
             <ToolTreeRow
@@ -2241,9 +2440,12 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
               key={item.key}
               isLast={idx === items.length - 1}
               railStyle={(chatSlot.agent_tree_rail_style || 'curved') as TreeRailStyle}
+              railAnimation={(chatSlot.agent_tree_rail_animation || 'none') as TreeRailAnimation}
               density={(chatSlot.agent_tree_density || 'balanced') as TreeRailDensity}
               railColor={resolveTreeRailColor(chatSlot)}
               stepIcon={item.stepIcon}
+              stepStatus={item.stepStatus}
+              stepIndex={idx}
             >
               {item.node}
             </TreeRailRow>
@@ -2757,9 +2959,12 @@ export function WorkedForActivityScrollBody({
               key={item.key}
               isLast={idx === items.length - 1}
               railStyle={railStyle}
+              railAnimation={(chatSlot.agent_tree_rail_animation || 'none') as TreeRailAnimation}
               density={railDensity}
               railColor={railColor}
               stepIcon={item.stepIcon}
+              stepStatus={item.stepStatus}
+              stepIndex={idx}
             >
               {item.node}
             </TreeRailRow>
@@ -3303,9 +3508,12 @@ function LiveInterleavedWorkSection({
                               key={item.key}
                               isLast={idx === items.length - 1}
                               railStyle={railStyle}
+                              railAnimation={(chatSlot.agent_tree_rail_animation || 'none') as TreeRailAnimation}
                               density={railDensity}
                               railColor={railColor}
                               stepIcon={item.stepIcon}
+                              stepStatus={item.stepStatus}
+                              stepIndex={idx}
                             >
                               {item.node}
                             </TreeRailRow>
@@ -3561,9 +3769,12 @@ function CompletedWorkedForDrawer({
                             key={item.key}
                             isLast={idx === items.length - 1}
                             railStyle={railStyle}
+                            railAnimation={(chatSlot.agent_tree_rail_animation || 'none') as TreeRailAnimation}
                             density={railDensity}
                             railColor={railColor}
                             stepIcon={item.stepIcon}
+                            stepStatus={item.stepStatus}
+                            stepIndex={idx}
                           >
                             {item.node}
                           </TreeRailRow>
@@ -4038,7 +4249,11 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
         data-slot="streaming-markdown-host"
         data-streaming-style={streamingStyle}
         data-streaming={streaming ? 'true' : undefined}
-        className={cn('min-w-0', streamingChrome)}
+        className={cn(
+          'min-w-0',
+          streaming && streamingStyle === 'breeze_blur_reveal' && 'zenko-breeze-blur-reveal',
+          streamingChrome,
+        )}
       >
         {md}
       </div>

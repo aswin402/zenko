@@ -1282,6 +1282,8 @@ pub struct ChatPageSlotConfig {
     // ─── Agent Tree Rail & Worked-For Disclosure Controls ────────────────────
     #[serde(default = "default_agent_tree_rail_style")]
     pub agent_tree_rail_style: String,
+    #[serde(default = "default_agent_tree_rail_animation")]
+    pub agent_tree_rail_animation: String,
     #[serde(default = "default_true_ui")]
     pub agent_tree_show_icons: bool,
     #[serde(default = "default_true_ui")]
@@ -1463,6 +1465,8 @@ pub struct ChatPageSlotConfig {
     pub chat_checkbox_style: String,
     #[serde(default = "default_scrollbar_style")]
     pub chat_scrollbar_style: String,
+    #[serde(default = "default_chat_scrollbar_side")]
+    pub chat_scrollbar_side: String,
     #[serde(default = "default_scrollbar_width_px")]
     pub chat_scrollbar_width_px: u8,
     #[serde(default = "default_scroll_indicator")]
@@ -1754,6 +1758,7 @@ impl Default for ChatPageSlotConfig {
             chatcn_agent_card_variant: default_chatcn_agent_card_variant(),
             chatcn_rate_limit_variant: default_chatcn_rate_limit_variant(),
             agent_tree_rail_style: default_agent_tree_rail_style(),
+            agent_tree_rail_animation: default_agent_tree_rail_animation(),
             agent_tree_show_icons: true,
             agent_tree_show_durations: true,
             agent_tree_density: default_agent_tree_density(),
@@ -1841,6 +1846,7 @@ impl Default for ChatPageSlotConfig {
             link_hover_style: default_link_hover_style(),
             chat_checkbox_style: default_checkbox_style(),
             chat_scrollbar_style: default_scrollbar_style(),
+            chat_scrollbar_side: default_chat_scrollbar_side(),
             chat_scrollbar_width_px: default_scrollbar_width_px(),
             chat_scroll_indicator: default_scroll_indicator(),
             chat_tooltip_style: default_tooltip_style(),
@@ -1976,9 +1982,11 @@ fn default_chatcn_file_card_variant() -> String { "default".into() }
 fn default_chatcn_agent_card_variant() -> String { "card".into() }
 fn default_chatcn_rate_limit_variant() -> String { "inline".into() }
 fn default_agent_tree_rail_style() -> String { "curved".into() }
+fn default_agent_tree_rail_animation() -> String { "none".into() }
+fn default_chat_scrollbar_side() -> String { "right".into() }
 fn default_agent_tree_density() -> String { "balanced".into() }
 fn default_worked_for_style() -> String { "minimal".into() }
-fn default_chatcn_thinking_loader_style() -> String { "matrix_scan".into() }
+fn default_chatcn_thinking_loader_style() -> String { "matrix_adaptive".into() }
 fn default_chatcn_thinking_loader_speed() -> String { "normal".into() }
 fn default_chatcn_thinking_loader_dot_tone() -> String { "theme_accent".into() }
 fn default_composer_menu_animation() -> String { "transitions_dropdown".into() }
