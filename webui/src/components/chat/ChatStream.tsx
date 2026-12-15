@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
   CheckCircle2,
   Compass,
@@ -1426,27 +1427,49 @@ export function ChatStream({
     [onNewChatInProject, onQuickPrompt, onSelectSession, recentSessions],
   )
 
+  const reduceMotion = useReducedMotion() === true
   const isEmpty = visibleBlocks.length === 0 && !hasLiveTurn
 
   if (isEmpty) {
     return (
       <div
         data-chat-bg={chatBgKey}
+        data-temp-transition="smooth"
         className={cn(
           'zenko-chat-bg zenko-chat-scroll relative z-10 flex min-h-0 flex-1 flex-col overflow-y-auto chatcn-scroll',
           scrollbarChrome,
         )}
       >
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={isTemporaryChat ? 'empty-incognito' : 'empty-standard'}
+            initial={
+              reduceMotion
+                ? { opacity: 0 }
+                : { opacity: 0, y: 8, scale: 0.985, filter: 'blur(4px)' }
+            }
+            animate={{ opacity: 1, y: 0, scale: 1, filter: 'blur(0px)' }}
+            exit={
+              reduceMotion
+                ? { opacity: 0 }
+                : { opacity: 0, y: -6, scale: 0.985, filter: 'blur(4px)' }
+            }
+            transition={{ duration: reduceMotion ? 0.12 : 0.28, ease: [0.22, 1, 0.36, 1] }}
+            className="flex min-h-full w-full flex-1 flex-col"
+          >
         <EmptyState
           title={
             isTemporaryChat ? (
               <span className="inline-flex flex-col items-center gap-3">
-                <span
+                <motion.span
                   aria-hidden="true"
+                  initial={reduceMotion ? undefined : { scale: 0.84, rotate: -6 }}
+                  animate={reduceMotion ? undefined : { scale: 1, rotate: 0 }}
+                  transition={{ type: 'spring', stiffness: 360, damping: 24 }}
                   className="flex size-12 items-center justify-center rounded-full border border-[color-mix(in_srgb,var(--accent)_38%,var(--border))] bg-[color-mix(in_srgb,var(--accent)_14%,var(--surface))] text-[var(--accent)] shadow-[0_10px_28px_rgba(0,0,0,0.22)]"
                 >
                   <EyeOff className="size-5" />
-                </span>
+                </motion.span>
                 <span>Incognito Chat</span>
               </span>
             ) : (
@@ -1519,6 +1542,8 @@ export function ChatStream({
             </div>
           )}
         </EmptyState>
+          </motion.div>
+        </AnimatePresence>
       </div>
     )
   }

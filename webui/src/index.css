@@ -277,7 +277,35 @@ html, body, #root {
   );
 }
 
-/* Temporary Chat (Chrome Incognito–inspired full chat page color shift, derived strictly from active theme tokens) */
+/* Smooth canvas & Temporary Chat (Chrome Incognito–inspired full chat page color shift, derived strictly from active theme tokens) */
+.zenko-chat-bg {
+  transition:
+    background-color 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 360ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 260ms ease;
+}
+
+@keyframes zenko-breeze-aura-breathe {
+  0%, 100% {
+    opacity: 0.76;
+    transform: scale(0.992);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.012);
+  }
+}
+
+.zenko-breeze-glow-aura {
+  animation: zenko-breeze-aura-breathe 4.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zenko-breeze-glow-aura {
+    animation: none;
+  }
+}
+
 [data-temp-chat="true"] {
   --zenko-incognito-canvas: color-mix(in srgb, var(--accent) 13%, color-mix(in srgb, var(--surface) 82%, var(--bg)));
   --zenko-incognito-surface: color-mix(in srgb, var(--accent) 9%, color-mix(in srgb, var(--card) 86%, var(--surface)));
@@ -292,7 +320,9 @@ html, body, #root {
   --chatcn-card: var(--zenko-incognito-card);
   --chatcn-border: var(--zenko-incognito-border);
   background-color: var(--zenko-incognito-canvas);
-  transition: background-color 260ms ease, border-color 260ms ease;
+  transition:
+    background-color 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 360ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 [data-mode="light"] [data-temp-chat="true"] {
   --zenko-incognito-canvas: color-mix(in srgb, var(--fg) 10%, color-mix(in srgb, var(--accent) 10%, var(--surface)));

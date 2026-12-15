@@ -2044,17 +2044,10 @@ fn default_signature_component_chrome() -> BTreeMap<String, SurfaceChromeOverrid
         map.insert(key.into(), borderless_inherit());
     }
 
-    map.insert(
-        "prompt_input".into(),
-        SurfaceChromeOverride {
-            border: "hairline".into(),
-            radius: "inherit".into(),
-            radius_px: Some(16),
-            bg: "glass".into(),
-            bg_opacity: Some(72),
-            ..Default::default()
-        },
-    );
+    // Note: `prompt_input` is intentionally omitted from default component chrome overrides
+    // so every Prompt Input Shell variant (`fabrickit_textarea`, `breeze_glow_prompt`,
+    // `mvpblocks_v0_chat`, `floating`, `tweenly_ai_input`, `easyui_prompt_input`, etc.)
+    // renders its native border, corners, and glass/surface styling unless explicitly customized.
     map.insert(
         "send_button".into(),
         SurfaceChromeOverride {

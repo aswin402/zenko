@@ -1915,9 +1915,35 @@ export default function App() {
             data-temp-chat={isTemporaryChat ? 'true' : undefined}
             className="zenko-chat-bg relative flex min-h-0 flex-1 flex-col overflow-hidden"
           >
-            {!isTemporaryChat ? (
-              <ChatBackgroundSkin chatSlot={ui.components.chat_page} />
-            ) : null}
+            <AnimatePresence initial={false}>
+              {!isTemporaryChat ? (
+                <motion.div
+                  key="standard-chat-skin"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
+                  className="pointer-events-none absolute inset-0 z-0"
+                >
+                  <ChatBackgroundSkin chatSlot={ui.components.chat_page} />
+                </motion.div>
+              ) : (
+                <motion.div
+                  key="incognito-chat-veil"
+                  aria-hidden="true"
+                  data-slot="temp-chat-veil"
+                  initial={{ opacity: 0, scale: 1.03 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.99 }}
+                  transition={{ duration: 0.42, ease: [0.22, 1, 0.36, 1] }}
+                  className="pointer-events-none absolute inset-0 z-0"
+                  style={{
+                    background:
+                      'radial-gradient(ellipse 92% 55% at 50% 0%, color-mix(in srgb, var(--accent) 14%, transparent) 0%, transparent 70%), radial-gradient(ellipse 80% 45% at 50% 100%, color-mix(in srgb, var(--accent) 8%, transparent) 0%, transparent 72%)',
+                  }}
+                />
+              )}
+            </AnimatePresence>
             <FloatingModeMenu
               isTemporary={isTemporaryChat}
               isSubagent={Boolean(activeSession?.parent_session_id)}

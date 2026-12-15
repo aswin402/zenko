@@ -1,4 +1,5 @@
 import { ArrowLeft, Bookmark, EyeOff, GitBranch, Play, Shield, X } from 'lucide-react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { resolveComponentChrome } from '@/lib/chrome'
 import type { ComponentSlots, PermissionMode } from '@/lib/types'
 import { cn } from '@/lib/utils'
@@ -55,8 +56,9 @@ export function FloatingModeMenu({
   onApprovePlan?: (targetMode: 'autonomous' | 'balanced') => void
   onReturnToParent?: () => void
 }) {
+  const reduce = useReducedMotion() === true
   const isPlan = permissionMode === 'plan'
-  if (!isTemporary && !isPlan && !isSubagent) return null
+  const isVisible = isTemporary || isPlan || isSubagent
 
   const backdropStyle: ModeIndicatorStyle = chatSlot.mode_indicator_style || 'subtle_tint'
   const menuStyle: ModeFloatMenuStyle = chatSlot.mode_float_menu_style || 'floating_pill'
@@ -83,11 +85,24 @@ export function FloatingModeMenu({
   const ModeIcon = modeKind === 'temp' ? EyeOff : modeKind === 'plan' ? Shield : GitBranch
 
   return (
-    <>
+    <AnimatePresence>
+      {isVisible ? (
+        <motion.div
+          key={`mode-overlay-${modeKind}`}
+          initial={reduce ? { opacity: 0 } : { opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={reduce ? { opacity: 0 } : { opacity: 0 }}
+          transition={{ duration: reduce ? 0.12 : 0.32, ease: [0.22, 1, 0.36, 1] }}
+          className="pointer-events-none contents"
+        >
       {/* Canvas Incognito / Mode Backdrop Indicator */}
       {backdropStyle === 'subtle_tint' && (
-        <div
+        <motion.div
           aria-hidden="true"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: reduce ? 0.12 : 0.38, ease: [0.22, 1, 0.36, 1] }}
           className="pointer-events-none absolute inset-0 z-10"
           style={{
             background:
@@ -102,9 +117,13 @@ export function FloatingModeMenu({
         />
       )}
       {backdropStyle === 'top_hairline' && (
-        <div
+        <motion.div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[2px]"
+          initial={reduce ? { opacity: 0 } : { opacity: 0, scaleX: 0.2 }}
+          animate={{ opacity: 1, scaleX: 1 }}
+          exit={reduce ? { opacity: 0 } : { opacity: 0, scaleX: 0.2 }}
+          transition={{ duration: reduce ? 0.12 : 0.34, ease: [0.22, 1, 0.36, 1] }}
+          className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[2px] origin-center"
           style={{
             background:
               'linear-gradient(90deg, transparent 5%, var(--accent) 50%, transparent 95%)',
@@ -112,21 +131,37 @@ export function FloatingModeMenu({
         />
       )}
       {backdropStyle === 'corner_watermark' && (
-        <div
+        <motion.div
           aria-hidden="true"
-          className="pointer-events-none absolute right-14 top-6 z-10 select-none opacity-[0.045] text-[var(--fg)]"
+          initial={{ opacity: 0, scale: 0.92 }}
+          animate={{ opacity: 0.045, scale: 1 }}
+          exit={{ opacity: 0, scale: 0.92 }}
+          transition={{ duration: reduce ? 0.12 : 0.34, ease: [0.22, 1, 0.36, 1] }}
+          className="pointer-events-none absolute right-14 top-6 z-10 select-none text-[var(--fg)]"
         >
           <ModeIcon size={88} />
-        </div>
+        </motion.div>
       )}
 
       {/* Sleek Floating Mode Control Menu */}
-      <div
+      <motion.div
         role="status"
         aria-label={`${modeLabel} controls`}
         data-mode-menu={modeKind}
+        initial={
+          reduce
+            ? { opacity: 0 }
+            : { opacity: 0, y: -10, scale: 0.95, filter: 'blur(4px)' }
+        }
+        animate={{ opacity: 1, y: 0, scale: 1, filter: 'blur(0px)' }}
+        exit={
+          reduce
+            ? { opacity: 0 }
+            : { opacity: 0, y: -8, scale: 0.95, filter: 'blur(4px)' }
+        }
+        transition={{ duration: reduce ? 0.12 : 0.28, ease: [0.22, 1, 0.36, 1] }}
         className={cn(
-          'absolute z-20 flex max-w-[calc(100%-2rem)] items-center gap-2 transition-all duration-200',
+          'pointer-events-auto absolute z-20 flex max-w-[calc(100%-2rem)] items-center gap-2',
           inlinePreview ? PREVIEW_POSITION_CLASS[menuPos] : MENU_POSITION_CLASS[menuPos],
           MENU_SHELL_CLASS[menuStyle] || MENU_SHELL_CLASS.floating_pill,
           chromeOverride,
@@ -210,7 +245,9 @@ export function FloatingModeMenu({
             {!isCompact && <span>Parent</span>}
           </button>
         )}
-      </div>
-    </>
+      </motion.div>
+        </motion.div>
+      ) : null}
+    </AnimatePresence>
   )
 }

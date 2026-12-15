@@ -31,8 +31,8 @@ import {
   setByPath,
 } from '@/lib/api'
 import {
-  applyZenkoInbuiltStyle,
-  ZENKO_INBUILT_STYLES,
+  applyZenkoFlavor,
+  ZENKO_INBUILT_FLAVORS,
 } from '@/lib/zenko-styles'
 import {
   deriveAgentFlowPillar,
@@ -316,11 +316,11 @@ interface GlobalThemeSectionMeta {
 const GLOBAL_THEME_SECTIONS: readonly GlobalThemeSectionMeta[] = [
   {
     id: 'styles',
-    label: 'Inbuilt Zenko Styles',
-    heading: 'Inbuilt Zenko Styles',
+    label: 'Inbuilt Zenko Flavors',
+    heading: 'Inbuilt Zenko Flavors',
     description:
-      'Curated full-workspace style bundles — pick a cohesive baseline aesthetic, then fine-tune any individual component freely.',
-    keywords: ['inbuilt', 'zenko styles', 'bundles', 'signature', 'editorial', 'terminal', 'atelier', 'arctic', 'monochrome'],
+      'Curated component & layout flavors — switch your entire workspace craft in one click while keeping your active theme colors intact.',
+    keywords: ['inbuilt', 'zenko flavors', 'flavors', 'bundles', 'signature', 'breeze', 'v0', 'editorial', 'terminal', 'atelier', 'kinetic', 'circuit', 'kaomoji', 'zen'],
   },
   {
     id: 'themes',
@@ -605,7 +605,7 @@ export function AppearanceStudio({
     for (const sec of GLOBAL_THEME_SECTIONS) {
       const extra =
         sec.id === 'styles'
-          ? ZENKO_INBUILT_STYLES.map((s) => `${s.label} ${s.tagline} ${s.tags.join(' ')}`).join(' ')
+          ? ZENKO_INBUILT_FLAVORS.map((s) => `${s.label} ${s.tagline} ${s.tags.join(' ')}`).join(' ')
           : sec.id === 'themes'
             ? presets.map((p) => `${p.label} ${p.id}`).join(' ')
             : sec.id === 'fonts'
@@ -893,6 +893,11 @@ export function AppearanceStudio({
   const applyCardOption = (ctrlPath: string, optValue: string, shouldReplay = false) => {
     onPatchUi((draft) => {
       setByPath(draft, ctrlPath, optValue)
+      if (ctrlPath === 'components.chat_page.chatcn_composer_variant') {
+        if (draft.components.chat_page.component_chrome?.prompt_input) {
+          delete draft.components.chat_page.component_chrome.prompt_input
+        }
+      }
       if (ctrlPath === 'components.chat_page.agent_flow_pillar') {
         const pillar = optValue as AgentFlowPillar
         const allowed = PILLAR_FLOW_MODES[pillar] || PILLAR_FLOW_MODES.chain
@@ -1881,15 +1886,15 @@ export function AppearanceStudio({
             </ZenkoTooltip>
           )}
           {selected.kind === 'global_theme' && selected.section === 'styles' && (
-            <ZenkoTooltip label="Restore Zenko Signature default style" side="bottom">
+            <ZenkoTooltip label="Restore Zenko Signature default flavor" side="bottom">
               <button
                 type="button"
                 onClick={() => {
                   const next = normalizeUiCustomization(
-                    applyZenkoInbuiltStyle(ui, 'zenko_signature', presets),
+                    applyZenkoFlavor(ui, 'zenko_signature', presets),
                   )
                   onReplaceUi?.(next)
-                  onTestToast?.('Restored Zenko Signature default style', 'info')
+                  onTestToast?.('Restored Zenko Signature default flavor', 'info')
                 }}
                 className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[var(--border)]/80 bg-[var(--surface)]/70 px-3 text-[11.5px] text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)]"
               >
@@ -1974,44 +1979,50 @@ export function AppearanceStudio({
         </div>
       </div>
 
-      {/* GLOBAL THEME — SEPARATED PAGES: Inbuilt Zenko Styles | Themes & Colors | Fonts | Icons */}
+      {/* GLOBAL THEME — SEPARATED PAGES: Inbuilt Zenko Flavors | Themes & Colors | Fonts | Icons */}
       {selected.kind === 'global_theme' && selected.section === 'styles' && (
         <div className="flex flex-col gap-6" data-global-section="styles">
           <section
-            data-slot="zenko-inbuilt-styles"
+            data-slot="zenko-inbuilt-flavors"
             className="flex flex-col gap-4 rounded-2xl border border-[var(--border)]/65 bg-[var(--surface)]/45 p-5"
           >
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <div className="flex items-center gap-2 text-[14px] font-semibold text-[var(--fg)]">
                   <Sparkles size={14} style={{ color: 'var(--accent)' }} />
-                  <span>Curated Workspace Bundles</span>
+                  <span>Curated Zenko Flavors</span>
                 </div>
                 <p className="mt-0.5 text-[12px] text-[var(--muted)]">
-                  Switch your entire aesthetic in one click — then tailor Themes, Fonts, Icons, or any Chat component freely.
+                  Switch your workspace components, composer shell, typography &amp; motion in one click — always keeping your active theme colors intact.
                 </p>
               </div>
-              <span className="font-mono text-[10.5px] text-[var(--muted)]/75">
-                {ZENKO_INBUILT_STYLES.length} inbuilt styles
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="rounded-full border border-[var(--border)]/75 bg-[var(--bg)]/60 px-2.5 py-0.5 font-mono text-[10px] text-[var(--muted)]">
+                  Keeps active theme colors
+                </span>
+                <span className="font-mono text-[10.5px] text-[var(--muted)]/75">
+                  {ZENKO_INBUILT_FLAVORS.length} flavors
+                </span>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-              {ZENKO_INBUILT_STYLES.map((style) => {
-                const isActive = (ui.zenko_style_preset || 'zenko_signature') === style.id
+              {ZENKO_INBUILT_FLAVORS.map((flavor) => {
+                const isActive = (ui.zenko_style_preset || 'zenko_signature') === flavor.id
                 return (
                   <button
-                    key={style.id}
+                    key={flavor.id}
                     type="button"
-                    data-slot="zenko-inbuilt-style-card"
-                    data-style-id={style.id}
+                    data-slot="zenko-inbuilt-flavor-card"
+                    data-flavor-id={flavor.id}
+                    data-style-id={flavor.id}
                     data-active={isActive ? 'true' : undefined}
                     onClick={() => {
                       const next = normalizeUiCustomization(
-                        applyZenkoInbuiltStyle(ui, style.id, presets),
+                        applyZenkoFlavor(ui, flavor.id, presets),
                       )
                       onReplaceUi?.(next)
-                      onTestToast?.(`Applied "${style.label}" style`, 'success')
+                      onTestToast?.(`Applied "${flavor.label}" flavor`, 'success')
                     }}
                     className={cn(
                       'group flex cursor-pointer flex-col gap-2.5 rounded-xl border p-3.5 text-left transition-all',
@@ -2027,37 +2038,37 @@ export function AppearanceStudio({
                           className="inline-flex items-center gap-1 rounded-full border border-[var(--border)]/80 bg-[var(--surface)] p-1"
                         >
                           <span
-                            className="size-2.5 rounded-full border border-white/10"
-                            style={{ backgroundColor: style.colors.background }}
+                            className="size-2.5 rounded-full border border-[var(--border)]"
+                            style={{ backgroundColor: 'var(--bg)' }}
                           />
                           <span
-                            className="size-2.5 rounded-full border border-white/10"
-                            style={{ backgroundColor: style.colors.surface }}
+                            className="size-2.5 rounded-full border border-[var(--border)]"
+                            style={{ backgroundColor: 'var(--surface)' }}
                           />
                           <span
                             className="size-2.5 rounded-full"
-                            style={{ backgroundColor: style.colors.accent }}
+                            style={{ backgroundColor: 'var(--accent)' }}
                           />
                         </span>
                         <span className="truncate text-[12.5px] font-semibold text-[var(--fg)]">
-                          {style.label}
+                          {flavor.label}
                         </span>
                       </div>
                       {isActive ? (
                         <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--accent)]/15 px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--accent)]">
                           <Check size={10} /> Active
                         </span>
-                      ) : style.badge ? (
+                      ) : flavor.badge ? (
                         <span className="shrink-0 rounded-full border border-[var(--border)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--muted)]">
-                          {style.badge}
+                          {flavor.badge}
                         </span>
                       ) : null}
                     </div>
                     <p className="line-clamp-2 text-[11.5px] leading-relaxed text-[var(--muted)]">
-                      {style.tagline}
+                      {flavor.tagline}
                     </p>
                     <div className="mt-auto flex flex-wrap gap-1 pt-0.5">
-                      {style.tags.map((tag) => (
+                      {flavor.tags.map((tag) => (
                         <span
                           key={tag}
                           className="rounded-md border border-[var(--border)]/70 bg-[var(--surface)]/75 px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--muted)]"

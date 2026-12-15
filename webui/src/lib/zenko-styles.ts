@@ -1,13 +1,12 @@
 /**
- * Curated Inbuilt Zenko Style Presets (`ZENKO_INBUILT_STYLES`).
+ * Curated Inbuilt Zenko Flavors (`ZENKO_INBUILT_FLAVORS`).
  *
- * Each preset bundles a cohesive full-workspace aesthetic — 60/30/10 theme palette,
- * typography, icon pack, prompt composer shell, agent response mode, tool headers,
- * sidebar/dock chrome, toast placement, and Knowledge Graph visual style — while
- * remaining 100% customizable component-by-component after application.
+ * Each flavor bundles a cohesive structural workspace aesthetic — typography, icon pack,
+ * prompt composer shell, agent response mode, reasoning stream, tool headers, sidebar/dock
+ * chrome, toast placement, background skin, and Knowledge Graph layout — while STRICTLY
+ * preserving the user's active theme colors and dark/light mode.
  */
 import type {
-  ColorTokens,
   ComponentSlots,
   SurfaceChromeOverride,
   ThemePresetMeta,
@@ -76,13 +75,6 @@ export const SIGNATURE_COMPONENT_CHROME: Record<string, SurfaceChromeOverride> =
   tool_call: { ...BORDERLESS_INHERIT },
   uistacks_connectors_strip: { ...BORDERLESS_INHERIT },
   worked_for_activity: { ...BORDERLESS_INHERIT },
-  prompt_input: {
-    border: 'hairline',
-    radius: 'inherit',
-    radius_px: 16,
-    bg: 'glass',
-    bg_opacity: 72,
-  },
   send_button: {
     border: 'none',
     border_width_px: 0,
@@ -145,15 +137,12 @@ export const SIGNATURE_COMPONENT_CHROME: Record<string, SurfaceChromeOverride> =
   },
 }
 
-export interface ZenkoInbuiltStyle {
+export interface ZenkoFlavor {
   id: string
   label: string
   tagline: string
   badge?: string
   tags: readonly string[]
-  mode: 'dark' | 'light'
-  preset_id: string
-  colors: ColorTokens
   buttons: UiCustomization['buttons']
   icons: Pick<UiCustomization['icons'], 'pack' | 'style' | 'stroke_width' | 'size_px'>
   typography: Pick<UiCustomization['typography'], 'ui_font' | 'mono_font' | 'base_size_px'>
@@ -166,107 +155,17 @@ export interface ZenkoInbuiltStyle {
   knowledge_graph: Partial<NonNullable<ComponentSlots['knowledge_graph']>>
 }
 
-const PURE_OLED_COLORS: ColorTokens = {
-  background: '#000000',
-  surface: '#08080a',
-  card: '#0e0e11',
-  border: '#1e1e24',
-  foreground: '#ffffff',
-  muted: '#8e8e97',
-  primary: '#ff5a26',
-  primary_foreground: '#ffffff',
-  accent: '#ff5a26',
-  destructive: '#ef4444',
-  success: '#22c55e',
-  warning: '#f59e0b',
-}
+/** @deprecated Prefer `ZenkoFlavor`. Kept as alias for smooth upgrades. */
+export type ZenkoInbuiltStyle = ZenkoFlavor
 
-const VERMILION_COLORS: ColorTokens = {
-  background: '#0a0a0b',
-  surface: '#0f0f11',
-  card: '#141417',
-  border: '#222227',
-  foreground: '#f5f5f6',
-  muted: '#8a8a93',
-  primary: '#ea5829',
-  primary_foreground: '#ffffff',
-  accent: '#ea5829',
-  destructive: '#ef4444',
-  success: '#22c55e',
-  warning: '#f59e0b',
-}
-
-const TERMINAL_COLORS: ColorTokens = {
-  background: '#050807',
-  surface: '#0a0f0d',
-  card: '#0f1613',
-  border: '#1b2923',
-  foreground: '#ecfdf5',
-  muted: '#7f9b8f',
-  primary: '#10b981',
-  primary_foreground: '#04120c',
-  accent: '#10b981',
-  destructive: '#ef4444',
-  success: '#22c55e',
-  warning: '#f59e0b',
-}
-
-const WARM_ATELIER_LIGHT_COLORS: ColorTokens = {
-  background: '#f7f5f0',
-  surface: '#ede9e0',
-  card: '#ffffff',
-  border: '#dfdad0',
-  foreground: '#1c1917',
-  muted: '#78716c',
-  primary: '#c2410c',
-  primary_foreground: '#ffffff',
-  accent: '#c2410c',
-  destructive: '#dc2626',
-  success: '#16a34a',
-  warning: '#d97706',
-}
-
-const ARCTIC_FLOW_COLORS: ColorTokens = {
-  background: '#070b12',
-  surface: '#0d1320',
-  card: '#121a2b',
-  border: '#1f2b42',
-  foreground: '#f1f5f9',
-  muted: '#8b9bb4',
-  primary: '#06b6d4',
-  primary_foreground: '#041318',
-  accent: '#06b6d4',
-  destructive: '#ef4444',
-  success: '#22c55e',
-  warning: '#f59e0b',
-}
-
-const MONOCHROME_ZEN_COLORS: ColorTokens = {
-  background: '#09090b',
-  surface: '#0e0e11',
-  card: '#141418',
-  border: '#232329',
-  foreground: '#fafafa',
-  muted: '#8e8e97',
-  primary: '#e4e4e7',
-  primary_foreground: '#09090b',
-  accent: '#e4e4e7',
-  destructive: '#ef4444',
-  success: '#22c55e',
-  warning: '#f59e0b',
-}
-
-export const ZENKO_INBUILT_STYLES: readonly ZenkoInbuiltStyle[] = [
+export const ZENKO_INBUILT_FLAVORS: readonly ZenkoFlavor[] = [
   {
     id: 'zenko_signature',
     label: 'Zenko Signature',
     badge: 'Default',
     tagline:
-      'Pure OLED black canvas with Vermilion Flame, Obel Mono, corner-dot FabricKit composer, Vertical Stream & Cosmic Universe graph.',
-    tags: ['Pure OLED', 'FabricKit', 'Vertical Stream', 'Universe Graph'],
-    mode: 'dark',
-    preset_id: 'pure_oled',
-    colors: PURE_OLED_COLORS,
+      'Obel Mono craft, FabricKit corner-dot composer, Vertical Stream activity, RareUI icon loader & Cosmic Universe graph.',
+    tags: ['FabricKit', 'Vertical Stream', 'RareUI Icon', 'Universe Graph'],
     buttons: { style: 'ghost', shape: 'soft', size: 'default', motion: 'scale_press' },
     icons: { pack: 'itshover', style: 'outline', stroke_width: 1.75, size_px: 16 },
     typography: { ui_font: 'obel_mono', mono_font: 'jetbrains', base_size_px: 14 },
@@ -314,6 +213,8 @@ export const ZENKO_INBUILT_STYLES: readonly ZenkoInbuiltStyle[] = [
       chatcn_streaming_caret_style: 'vertical_beam',
       agent_tree_rail_style: 'curved',
       worked_for_style: 'minimal',
+      background_skin: 'none',
+      empty_greeting_animation: 'none',
       component_chrome: { ...SIGNATURE_COMPONENT_CHROME },
     },
     composer: {
@@ -344,14 +245,181 @@ export const ZENKO_INBUILT_STYLES: readonly ZenkoInbuiltStyle[] = [
     },
   },
   {
-    id: 'obsidian_editorial',
-    label: 'Obsidian Editorial',
+    id: 'breeze_luminous',
+    label: 'Breeze Luminous',
+    badge: 'New',
     tagline:
-      'Classic matte obsidian surface, Plus Jakarta Sans editorial rhythm, Interleaved Trace with curved rail & balanced full toolbar composer.',
-    tags: ['Matte Obsidian', 'Balanced Toolbar', 'Interleaved', 'Obsidian Graph'],
-    mode: 'dark',
-    preset_id: 'zenko_vermilion',
-    colors: VERMILION_COLORS,
+      'Breeze Glow prompt aura, 3-row LED Dot Slider, OrbUI Context Meter ring, Breeze Silk canvas & Blur-Reveal greeting.',
+    tags: ['Breeze Glow', '3-Row LED Slider', 'OrbUI Meter', 'Silk Canvas'],
+    buttons: { style: 'glass', shape: 'pill', size: 'default', motion: 'magnetic_glow' },
+    icons: { pack: 'itshover', style: 'outline', stroke_width: 1.65, size_px: 16 },
+    typography: { ui_font: 'geist', mono_font: 'jetbrains', base_size_px: 14 },
+    motion: { preset: 'fluid_spring', orb_style: 'liquid_halo', theme_transition: 'circle-blur', smooth_scroll: true },
+    surface: {
+      card_style: 'glass',
+      radius_px: 14,
+      scrollbar_style: 'accent_thin',
+      scrollbar_width_px: 3,
+      scroll_indicator: 'skiper41_progressive_blur',
+      input_caret_style: 'glow_beam',
+      tabs_variant: 'pill',
+      toast_style: 'beui_toast_stack',
+      toast_position: 'top_right',
+      modal_style: 'center_morph',
+      menu_open_animation: 'blur_rise',
+      element_chrome: 'borderless',
+      table_style: 'borderless',
+      tooltip_style: 'minimal_glass',
+    },
+    chat_page: {
+      chatcn_mode: 'vertical_stream',
+      chatcn_composer_variant: 'breeze_glow_prompt',
+      chatcn_composer_width: 'balanced',
+      chatcn_tool_variant: 'inline_aui_merged',
+      chatcn_tool_status_style: 'reactbits_status_mark',
+      chatcn_reasoning_variant: 'inline',
+      chatcn_reasoning_stream_style: 'transitions_reasoning',
+      chatcn_thinking_loader_style: 'rareui_animated_icon',
+      chatcn_run_status_variant: 'transitions_states',
+      chatcn_context_meter_variant: 'orbui_context_meter',
+      context_meter_menu_style: 'detailed_breakdown',
+      chatcn_send_button_icon: 'sparkles',
+      prompt_voice_mic_variant: 'breeze_murmur',
+      composer_loader_style: 'libraries_border_beam',
+      composer_loader_color_tone: 'theme_accent',
+      composer_focus_style: 'glow_halo',
+      user_bubble: 'pill',
+      agent_message_layout: 'flat',
+      markdown_style: 'editorial_warm',
+      chatcn_table_variant: 'aui_data_table',
+      chatcn_snippet_variant: 'aimran_copy_command',
+      citations_style: 'uistacks_citation',
+      streaming_style: 'breeze_blur_reveal',
+      chatcn_streaming_caret_style: 'pulse_dot',
+      agent_tree_rail_style: 'curved',
+      worked_for_style: 'minimal',
+      background_skin: 'breeze_silk',
+      empty_greeting_animation: 'breeze_blur_reveal',
+      component_chrome: {},
+    },
+    composer: {
+      shell_variant: 'floating_card',
+      thinking_selector_style: 'breeze_dot_slider',
+      model_picker_show_provider: false,
+      model_picker_effort_display: 'hidden',
+    },
+    left_menubar: {
+      frame_style: 'floating_card',
+      collapsed_rail_style: 'floating_pill',
+      new_session_style: 'solid_primary',
+      session_item_style: 'soft_fill',
+    },
+    right_menubar: {
+      dock_style: 'glass_pill',
+      active_indicator: 'dot_indicator',
+    },
+    knowledge_graph: {
+      graph_style: 'universe',
+      label_mode: 'hover_connected',
+      default_layout: 'clusters',
+      hud_style: 'minimal_strip',
+      size_metric: 'centrality',
+      show_space_field: true,
+      show_glow: true,
+      show_particles: true,
+    },
+  },
+  {
+    id: 'v0_minimal_studio',
+    label: 'v0 Minimal Studio',
+    badge: 'New',
+    tagline:
+      'MVPBlocks v0 elevated composer with recessed toolbar, crisp Interleaved Trace, Typewriter greeting & architectural data tables.',
+    tags: ['v0 Composer', 'Interleaved', 'Typewriter', 'Clean Grid'],
+    buttons: { style: 'outline', shape: 'soft', size: 'default', motion: 'scale_press' },
+    icons: { pack: 'lucide', style: 'outline', stroke_width: 1.75, size_px: 15 },
+    typography: { ui_font: 'geist', mono_font: 'jetbrains', base_size_px: 14 },
+    motion: { preset: 'snappy', orb_style: 'hidden', theme_transition: 'circle-blur', smooth_scroll: true },
+    surface: {
+      card_style: 'bordered',
+      radius_px: 10,
+      scrollbar_style: 'minimal',
+      scrollbar_width_px: 3,
+      scroll_indicator: 'none',
+      input_caret_style: 'skiper106_smooth',
+      tabs_variant: 'underline',
+      toast_style: 'minimal_pill',
+      toast_position: 'bottom_right',
+      modal_style: 'scale',
+      menu_open_animation: 'transitions_dropdown',
+      element_chrome: 'minimal',
+      table_style: 'striped',
+      tooltip_style: 'minimal_glass',
+    },
+    chat_page: {
+      chatcn_mode: 'interleaved',
+      chatcn_composer_variant: 'mvpblocks_v0_chat',
+      chatcn_composer_width: 'balanced',
+      chatcn_tool_variant: 'inline_aui_merged',
+      chatcn_tool_status_style: 'duration_check',
+      chatcn_reasoning_variant: 'minimal',
+      chatcn_reasoning_stream_style: 'transitions_reasoning',
+      chatcn_thinking_loader_style: 'matrix_adaptive',
+      chatcn_run_status_variant: 'transitions_fade_scale',
+      chatcn_context_meter_variant: 'orbui_context_meter',
+      context_meter_menu_style: 'minimal_summary',
+      chatcn_send_button_icon: 'arrow_up',
+      prompt_voice_mic_variant: 'ghost_icon',
+      composer_loader_style: 'shimmer_top_bar',
+      composer_loader_color_tone: 'theme_accent',
+      composer_focus_style: 'accent_border',
+      user_bubble: 'soft_card',
+      agent_message_layout: 'flat',
+      markdown_style: 'default',
+      chatcn_table_variant: 'aui_data_table',
+      chatcn_snippet_variant: 'aimran_copy_command',
+      citations_style: 'aicss_inline_citations',
+      streaming_style: 'aui_streaming_text',
+      chatcn_streaming_caret_style: 'vertical_beam',
+      agent_tree_rail_style: 'hierarchy_line',
+      worked_for_style: 'minimal',
+      background_skin: 'none',
+      empty_greeting_animation: 'breeze_typewriter',
+      component_chrome: {},
+    },
+    composer: {
+      shell_variant: 'floating_card',
+      thinking_selector_style: 'breeze_dot_slider',
+      model_picker_show_provider: false,
+      model_picker_effort_display: 'hidden',
+    },
+    left_menubar: {
+      frame_style: 'flush_border',
+      collapsed_rail_style: 'floating_pill',
+      new_session_style: 'outline_minimal',
+      session_item_style: 'soft_fill',
+    },
+    right_menubar: {
+      dock_style: 'floating_capsule',
+      active_indicator: 'side_bar',
+    },
+    knowledge_graph: {
+      graph_style: 'flowchart',
+      label_mode: 'hover_connected',
+      default_layout: 'clusters',
+      hud_style: 'minimal_strip',
+      size_metric: 'centrality',
+      show_space_field: false,
+      show_glow: false,
+      show_particles: true,
+    },
+  },
+  {
+    id: 'obsidian_editorial',
+    label: 'Editorial Reading',
+    tagline:
+      'Plus Jakarta Sans editorial rhythm, Interleaved Trace with curved rail, balanced toolbar composer & clean Obsidian graph.',
+    tags: ['Editorial Type', 'Balanced Toolbar', 'Interleaved', 'Obsidian Graph'],
     buttons: { style: 'soft', shape: 'rounded', size: 'default', motion: 'subtle_lift' },
     icons: { pack: 'lucide', style: 'outline', stroke_width: 1.75, size_px: 16 },
     typography: { ui_font: 'jakarta', mono_font: 'jetbrains', base_size_px: 14 },
@@ -399,6 +467,8 @@ export const ZENKO_INBUILT_STYLES: readonly ZenkoInbuiltStyle[] = [
       chatcn_streaming_caret_style: 'pulse_dot',
       agent_tree_rail_style: 'curved',
       worked_for_style: 'minimal',
+      background_skin: 'none',
+      empty_greeting_animation: 'none',
       component_chrome: {},
     },
     composer: {
@@ -432,11 +502,8 @@ export const ZENKO_INBUILT_STYLES: readonly ZenkoInbuiltStyle[] = [
     id: 'tactical_terminal',
     label: 'Tactical Terminal',
     tagline:
-      'High-contrast emerald engineer cockpit with React Bits CallChip, circular StatusMark, React Bits ContextMeter & Neural Circuit graph.',
-    tags: ['Emerald OLED', 'React Bits Micro', 'Terminal Monologue', 'Neural Circuit'],
-    mode: 'dark',
-    preset_id: 'emerald_terminal',
-    colors: TERMINAL_COLORS,
+      'High-density engineer cockpit with EasyUI `>_` prompt, ASCII Send (`>_`), React Bits CallChip/StatusMark & Neural Circuit graph.',
+    tags: ['EasyUI Command', 'ASCII >_', 'Terminal Monologue', 'Neural Circuit'],
     buttons: { style: 'outline', shape: 'sharp', size: 'compact', motion: 'scale_press' },
     icons: { pack: 'tabler', style: 'outline', stroke_width: 1.75, size_px: 15 },
     typography: { ui_font: 'mono', mono_font: 'jetbrains', base_size_px: 13 },
@@ -469,7 +536,8 @@ export const ZENKO_INBUILT_STYLES: readonly ZenkoInbuiltStyle[] = [
       chatcn_run_status_variant: 'beui_reasoning_scramble',
       chatcn_context_meter_variant: 'reactbits_context_meter',
       context_meter_menu_style: 'reactbits_context_meter',
-      chatcn_send_button_icon: 'corner_return',
+      chatcn_send_button_icon: 'ascii_exec',
+      fabrickit_more_trigger_style: 'ascii_dots',
       prompt_voice_mic_variant: 'ghost_icon',
       composer_loader_style: 'conic_sweep',
       composer_loader_color_tone: 'theme_accent',
@@ -484,11 +552,13 @@ export const ZENKO_INBUILT_STYLES: readonly ZenkoInbuiltStyle[] = [
       chatcn_streaming_caret_style: 'terminal_block',
       agent_tree_rail_style: 'hierarchy_line',
       worked_for_style: 'minimal',
+      background_skin: 'none',
+      empty_greeting_animation: 'breeze_resolve',
       component_chrome: {},
     },
     composer: {
       shell_variant: 'beui_pro_input',
-      thinking_selector_style: 'transitions_magnetic_slider',
+      thinking_selector_style: 'breeze_dot_slider',
       model_picker_show_provider: true,
       model_picker_effort_display: 'hidden',
     },
@@ -515,13 +585,10 @@ export const ZENKO_INBUILT_STYLES: readonly ZenkoInbuiltStyle[] = [
   },
   {
     id: 'warm_atelier',
-    label: 'Warm Paper Atelier',
+    label: 'Paper Atelier',
     tagline:
-      'Daylight linen paper canvas with terracotta accent, KokonutUI reasoning & Bayer context gauge, warm editorial prose & clean Obsidian graph.',
-    tags: ['Warm Light', 'Editorial Prose', 'KokonutUI', 'Daylight Calm'],
-    mode: 'light',
-    preset_id: 'warm_terracotta',
-    colors: WARM_ATELIER_LIGHT_COLORS,
+      'Refined Folio serif rhythm, floating glass composer, KokonutUI reasoning & Bayer context gauge, and accent-rail editorial prose.',
+    tags: ['Folio Serif', 'Floating Glass', 'KokonutUI', 'Accent Rail'],
     buttons: { style: 'soft', shape: 'pill', size: 'default', motion: 'subtle_lift' },
     icons: { pack: 'phosphor', style: 'outline', stroke_width: 1.65, size_px: 16 },
     typography: { ui_font: 'folio', mono_font: 'jetbrains', base_size_px: 15 },
@@ -569,6 +636,8 @@ export const ZENKO_INBUILT_STYLES: readonly ZenkoInbuiltStyle[] = [
       chatcn_streaming_caret_style: 'vertical_beam',
       agent_tree_rail_style: 'curved',
       worked_for_style: 'minimal',
+      background_skin: 'none',
+      empty_greeting_animation: 'breeze_roll_reveal',
       component_chrome: {},
     },
     composer: {
@@ -600,13 +669,10 @@ export const ZENKO_INBUILT_STYLES: readonly ZenkoInbuiltStyle[] = [
   },
   {
     id: 'arctic_flow',
-    label: 'Arctic Glass Flow',
+    label: 'Frosted Flow',
     tagline:
-      'Deep arctic slate with cyan accents, frosted glass surfaces, Calm Status mode, React Bits StatusMark & Graph Flowchart knowledge view.',
-    tags: ['Arctic Slate', 'Glass Surfaces', 'Calm Status', 'Flowchart Graph'],
-    mode: 'dark',
-    preset_id: 'arctic_cyan',
-    colors: ARCTIC_FLOW_COLORS,
+      'Tweenly sculpted pillow composer, Calm Status stream, Breeze Lagoon ambient skin, progressive blur & Flowchart knowledge view.',
+    tags: ['Tweenly Pillow', 'Calm Status', 'Lagoon Skin', 'Flowchart Graph'],
     buttons: { style: 'glass', shape: 'pill', size: 'default', motion: 'magnetic_glow' },
     icons: { pack: 'hugeicons', style: 'outline', stroke_width: 1.75, size_px: 16 },
     typography: { ui_font: 'geist', mono_font: 'jetbrains', base_size_px: 14 },
@@ -639,7 +705,7 @@ export const ZENKO_INBUILT_STYLES: readonly ZenkoInbuiltStyle[] = [
       chatcn_run_status_variant: 'rareui_ai_status',
       chatcn_context_meter_variant: 'smoothui_meter',
       context_meter_menu_style: 'reactbits_context_meter',
-      chatcn_send_button_icon: 'sparkles',
+      chatcn_send_button_icon: 'rocket',
       prompt_voice_mic_variant: 'morph_voice_pill',
       composer_loader_style: 'dual_comet',
       composer_loader_color_tone: 'theme_accent',
@@ -654,6 +720,8 @@ export const ZENKO_INBUILT_STYLES: readonly ZenkoInbuiltStyle[] = [
       chatcn_streaming_caret_style: 'pulse_dot',
       agent_tree_rail_style: 'dissolve_progress',
       worked_for_style: 'minimal',
+      background_skin: 'breeze_lagoon',
+      empty_greeting_animation: 'breeze_blur_reveal',
       component_chrome: { ...SIGNATURE_COMPONENT_CHROME },
     },
     composer: {
@@ -684,14 +752,268 @@ export const ZENKO_INBUILT_STYLES: readonly ZenkoInbuiltStyle[] = [
     },
   },
   {
-    id: 'monochrome_zen',
-    label: 'Monochrome Zen',
+    id: 'kinetic_craft',
+    label: 'Kinetic Craft',
+    badge: 'New',
     tagline:
-      'Pure distraction-free architectural monochrome — zero chrome noise, FabricKit corner-dot composer, quiet inline trace & minimal graph.',
-    tags: ['Monochrome', 'FabricKit', 'Ultra-Minimal', 'Zero Clutter'],
-    mode: 'dark',
-    preset_id: 'obsidian_zinc',
-    colors: MONOCHROME_ZEN_COLORS,
+      'Motion Brew double-bezel composer, Thermal Flame effort slider, Breeze Afterglow skin & spring-animated micro-interactions.',
+    tags: ['Motion Brew', 'Thermal Flame', 'Afterglow', 'Spring Motion'],
+    buttons: { style: 'soft', shape: 'rounded', size: 'default', motion: 'magnetic_glow' },
+    icons: { pack: 'itshover', style: 'outline', stroke_width: 1.75, size_px: 16 },
+    typography: { ui_font: 'jakarta', mono_font: 'jetbrains', base_size_px: 14 },
+    motion: { preset: 'fluid_spring', orb_style: 'fox_geometric', theme_transition: 'circle-blur', smooth_scroll: true },
+    surface: {
+      card_style: 'glass',
+      radius_px: 13,
+      scrollbar_style: 'accent_thin',
+      scrollbar_width_px: 3,
+      scroll_indicator: 'skiper87_fade',
+      input_caret_style: 'skiper106_smooth',
+      tabs_variant: 'skiper96',
+      toast_style: 'beui_toast_stack',
+      toast_position: 'bottom_right',
+      modal_style: 'center_morph',
+      menu_open_animation: 'spring_pop',
+      element_chrome: 'borderless',
+      table_style: 'striped',
+      tooltip_style: 'minimal_glass',
+    },
+    chat_page: {
+      chatcn_mode: 'vertical_stream',
+      chatcn_composer_variant: 'motion_brew_prompt',
+      chatcn_composer_width: 'balanced',
+      chatcn_tool_variant: 'beui_aui_merged',
+      chatcn_tool_status_style: 'reactbits_status_mark',
+      chatcn_reasoning_variant: 'inline',
+      chatcn_reasoning_stream_style: 'beui_agent_activity',
+      chatcn_thinking_loader_style: 'rareui_animated_icon',
+      chatcn_run_status_variant: 'rareui_ai_status',
+      chatcn_context_meter_variant: 'beui_meter',
+      context_meter_menu_style: 'kokonut_dithered',
+      chatcn_send_button_icon: 'wand',
+      prompt_voice_mic_variant: 'breeze_murmur',
+      composer_loader_style: 'dual_comet',
+      composer_loader_color_tone: 'iridescent',
+      composer_focus_style: 'conic_orbit',
+      user_bubble: 'easeui_bubble',
+      agent_message_layout: 'flat',
+      markdown_style: 'editorial_warm',
+      chatcn_table_variant: 'aui_data_table',
+      chatcn_snippet_variant: 'aimran_copy_command',
+      citations_style: 'uistacks_citation',
+      streaming_style: 'beui_stream',
+      chatcn_streaming_caret_style: 'pulse_dot',
+      agent_tree_rail_style: 'curved',
+      worked_for_style: 'minimal',
+      background_skin: 'breeze_afterglow',
+      empty_greeting_animation: 'breeze_shapeshift',
+      component_chrome: {},
+    },
+    composer: {
+      shell_variant: 'floating_card',
+      thinking_selector_style: 'thermal_flame_slider',
+      model_picker_show_provider: false,
+      model_picker_effort_display: 'hidden',
+    },
+    left_menubar: {
+      frame_style: 'motion_brew_nav',
+      collapsed_rail_style: 'floating_pill',
+      new_session_style: 'solid_primary',
+      session_item_style: 'soft_fill',
+    },
+    right_menubar: {
+      dock_style: 'glass_pill',
+      active_indicator: 'vermilion_pill',
+    },
+    knowledge_graph: {
+      graph_style: 'universe',
+      label_mode: 'hover_connected',
+      default_layout: 'clusters',
+      hud_style: 'minimal_strip',
+      size_metric: 'centrality',
+      show_space_field: true,
+      show_glow: true,
+      show_particles: true,
+    },
+  },
+  {
+    id: 'cyber_circuit',
+    label: 'Cyber Circuit',
+    badge: 'New',
+    tagline:
+      'BeUI Pro accent-spine command deck, Corner Brackets focus, React Bits Dither texture, ASCII `>>` Send & Circuit graph.',
+    tags: ['BeUI Pro Spine', 'Dither Skin', 'ASCII >>', 'Corner Brackets'],
+    buttons: { style: 'outline', shape: 'sharp', size: 'compact', motion: 'scale_press' },
+    icons: { pack: 'tabler', style: 'outline', stroke_width: 1.75, size_px: 15 },
+    typography: { ui_font: 'obel_mono', mono_font: 'jetbrains', base_size_px: 13 },
+    motion: { preset: 'snappy', orb_style: 'hidden', theme_transition: 'circle-blur', smooth_scroll: true },
+    surface: {
+      card_style: 'bordered',
+      radius_px: 8,
+      scrollbar_style: 'accent_thin',
+      scrollbar_width_px: 2,
+      scroll_indicator: 'skiper87_fade',
+      input_caret_style: 'terminal_block',
+      tabs_variant: 'segment',
+      toast_style: 'accent_bar',
+      toast_position: 'top_right',
+      modal_style: 'scale',
+      menu_open_animation: 'unfold_clip',
+      element_chrome: 'minimal',
+      table_style: 'striped',
+      tooltip_style: 'accent_edge',
+    },
+    chat_page: {
+      chatcn_mode: 'interleaved',
+      chatcn_composer_variant: 'beui_pro_input',
+      chatcn_composer_width: 'wide',
+      chatcn_tool_variant: 'reactbits_call_chip',
+      chatcn_tool_status_style: 'reactbits_status_mark',
+      chatcn_reasoning_variant: 'terminal_monologue',
+      chatcn_reasoning_stream_style: 'beui_agent_activity',
+      chatcn_thinking_loader_style: 'matrix_adaptive',
+      chatcn_run_status_variant: 'beui_reasoning_scramble',
+      chatcn_context_meter_variant: 'reactbits_context_meter',
+      context_meter_menu_style: 'reactbits_context_meter',
+      chatcn_send_button_icon: 'ascii_go',
+      fabrickit_more_trigger_style: 'ascii_menu',
+      prompt_voice_mic_variant: 'ghost_icon',
+      composer_loader_style: 'conic_sweep',
+      composer_loader_color_tone: 'theme_accent',
+      composer_focus_style: 'corner_brackets',
+      user_bubble: 'beveled_corner',
+      agent_message_layout: 'accent_rail',
+      markdown_style: 'terminal_mono',
+      chatcn_table_variant: 'aui_data_table',
+      chatcn_snippet_variant: 'aimran_copy_command',
+      citations_style: 'uistacks_citation',
+      streaming_style: 'aui_streaming_text',
+      chatcn_streaming_caret_style: 'terminal_block',
+      agent_tree_rail_style: 'hierarchy_line',
+      worked_for_style: 'minimal',
+      background_skin: 'rb_dither',
+      empty_greeting_animation: 'breeze_blueprint',
+      component_chrome: {},
+    },
+    composer: {
+      shell_variant: 'beui_pro_input',
+      thinking_selector_style: 'breeze_dot_slider',
+      model_picker_show_provider: true,
+      model_picker_effort_display: 'hidden',
+    },
+    left_menubar: {
+      frame_style: 'flush_border',
+      collapsed_rail_style: 'flush_rail',
+      new_session_style: 'outline_minimal',
+      session_item_style: 'minimal_text',
+    },
+    right_menubar: {
+      dock_style: 'attached_rail',
+      active_indicator: 'side_bar',
+    },
+    knowledge_graph: {
+      graph_style: 'neural_circuit',
+      label_mode: 'hover_connected',
+      default_layout: 'clusters',
+      hud_style: 'minimal_strip',
+      size_metric: 'degree',
+      show_space_field: false,
+      show_glow: true,
+      show_particles: true,
+    },
+  },
+  {
+    id: 'kaomoji_playful',
+    label: 'Kaomoji Atelier',
+    badge: 'New',
+    tagline:
+      'Expressive FabricKit workspace with Kaomoji triggers `(•‿•)` & Send `(•̀ᴗ•́)و`, sculpted pill bubbles & soft Breeze Waves.',
+    tags: ['Kaomoji (•‿•)', 'FabricKit', 'Breeze Waves', 'Soft Pill'],
+    buttons: { style: 'soft', shape: 'pill', size: 'default', motion: 'subtle_lift' },
+    icons: { pack: 'phosphor', style: 'outline', stroke_width: 1.65, size_px: 16 },
+    typography: { ui_font: 'jakarta', mono_font: 'jetbrains', base_size_px: 14 },
+    motion: { preset: 'fluid_spring', orb_style: 'fox_line', theme_transition: 'circle-blur', smooth_scroll: true },
+    surface: {
+      card_style: 'glass',
+      radius_px: 14,
+      scrollbar_style: 'minimal',
+      scrollbar_width_px: 3,
+      scroll_indicator: 'skiper87_fade',
+      input_caret_style: 'skiper106_smooth',
+      tabs_variant: 'pill',
+      toast_style: 'beui_toast_stack',
+      toast_position: 'bottom_right',
+      modal_style: 'center_morph',
+      menu_open_animation: 'spring_pop',
+      element_chrome: 'borderless',
+      table_style: 'borderless',
+      tooltip_style: 'minimal_glass',
+    },
+    chat_page: {
+      chatcn_mode: 'vertical_stream',
+      chatcn_composer_variant: 'fabrickit_textarea',
+      chatcn_composer_width: 'compact',
+      chatcn_tool_variant: 'inline_aui_merged',
+      chatcn_tool_status_style: 'duration_check',
+      chatcn_reasoning_variant: 'inline',
+      chatcn_reasoning_stream_style: 'transitions_reasoning',
+      chatcn_thinking_loader_style: 'rareui_animated_icon',
+      chatcn_run_status_variant: 'transitions_states',
+      chatcn_context_meter_variant: 'orbui_context_meter',
+      context_meter_menu_style: 'detailed_breakdown',
+      chatcn_send_button_icon: 'kaomoji_go',
+      fabrickit_more_trigger_style: 'kaomoji_wink',
+      prompt_voice_mic_variant: 'morph_voice_pill',
+      composer_loader_style: 'libraries_border_beam',
+      composer_loader_color_tone: 'theme_accent',
+      composer_focus_style: 'glow_halo',
+      user_bubble: 'pill',
+      agent_message_layout: 'flat',
+      markdown_style: 'editorial_warm',
+      chatcn_table_variant: 'default',
+      chatcn_snippet_variant: 'aimran_copy_command',
+      citations_style: 'uistacks_citation',
+      streaming_style: 'breeze_blur_reveal',
+      chatcn_streaming_caret_style: 'pulse_dot',
+      agent_tree_rail_style: 'curved',
+      worked_for_style: 'minimal',
+      background_skin: 'breeze_waves',
+      empty_greeting_animation: 'breeze_swarm',
+      component_chrome: {},
+    },
+    composer: {
+      shell_variant: 'floating_card',
+      thinking_selector_style: 'breeze_dot_slider',
+      model_picker_show_provider: false,
+      model_picker_effort_display: 'hidden',
+    },
+    left_menubar: {
+      frame_style: 'floating_card',
+      collapsed_rail_style: 'floating_pill',
+      new_session_style: 'vermilion_soft',
+      session_item_style: 'soft_fill',
+    },
+    right_menubar: {
+      dock_style: 'glass_pill',
+      active_indicator: 'dot_indicator',
+    },
+    knowledge_graph: {
+      graph_style: 'universe',
+      label_mode: 'hover_connected',
+      default_layout: 'clusters',
+      hud_style: 'minimal_strip',
+      size_metric: 'uniform',
+      show_space_field: true,
+      show_glow: true,
+      show_particles: true,
+    },
+  },
+  {
+    id: 'monochrome_zen',
+    label: 'Ultra-Minimal Zen',
+    tagline:
+      'Pure distraction-free architectural calm — zero chrome noise, FabricKit corner-dot composer, quiet inline trace & minimal graph.',
+    tags: ['FabricKit', 'Ultra-Minimal', 'Quiet Prose', 'Zero Clutter'],
     buttons: { style: 'ghost', shape: 'soft', size: 'default', motion: 'none' },
     icons: { pack: 'lucide', style: 'outline', stroke_width: 1.5, size_px: 15 },
     typography: { ui_font: 'inter', mono_font: 'jetbrains', base_size_px: 14 },
@@ -738,14 +1060,9 @@ export const ZENKO_INBUILT_STYLES: readonly ZenkoInbuiltStyle[] = [
       chatcn_streaming_caret_style: 'vertical_beam',
       agent_tree_rail_style: 'hierarchy_line',
       worked_for_style: 'minimal',
+      background_skin: 'none',
+      empty_greeting_animation: 'none',
       component_chrome: {
-        prompt_input: {
-          border: 'hairline',
-          radius: 'inherit',
-          radius_px: 16,
-          bg: 'surface',
-          bg_opacity: 85,
-        },
         agent_work: { ...BORDERLESS_TRANSPARENT },
         sources: { ...BORDERLESS_TRANSPARENT },
       },
@@ -779,55 +1096,45 @@ export const ZENKO_INBUILT_STYLES: readonly ZenkoInbuiltStyle[] = [
   },
 ]
 
-export function applyZenkoInbuiltStyle(
+/** Alias kept for backward compatibility with existing imports. */
+export const ZENKO_INBUILT_STYLES: readonly ZenkoFlavor[] = ZENKO_INBUILT_FLAVORS
+
+/**
+ * Applies an Inbuilt Zenko Flavor's structural component kit while STRICTLY preserving
+ * the user's currently active theme colors (`colors`), theme preset (`preset_id`), and
+ * dark/light `mode`.
+ */
+export function applyZenkoFlavor(
   current: UiCustomization,
-  styleId: string,
-  themePresets?: ThemePresetMeta[],
+  flavorId: string,
+  _themePresets?: ThemePresetMeta[],
 ): UiCustomization {
-  const style = ZENKO_INBUILT_STYLES.find((s) => s.id === styleId) || ZENKO_INBUILT_STYLES[0]
-  const matchingTheme = themePresets?.find((t) => t.id === style.preset_id)
-  const paletteSwatch = matchingTheme
-    ? style.mode === 'light'
-      ? matchingTheme.light
-      : matchingTheme.dark
-    : null
-  const colors: ColorTokens = paletteSwatch
-    ? {
-        ...style.colors,
-        background: paletteSwatch.bg,
-        surface: paletteSwatch.surface,
-        card: paletteSwatch.card,
-        border: paletteSwatch.border,
-        foreground: paletteSwatch.fg,
-        muted: paletteSwatch.muted,
-        primary: paletteSwatch.primary,
-        primary_foreground: paletteSwatch.primary_fg,
-        accent: paletteSwatch.primary,
-      }
-    : { ...style.colors }
+  const flavor =
+    ZENKO_INBUILT_FLAVORS.find((f) => f.id === flavorId) || ZENKO_INBUILT_FLAVORS[0]
 
   return {
     ...current,
-    mode: style.mode,
-    preset_id: style.preset_id,
-    zenko_style_preset: style.id,
-    colors,
-    buttons: { ...current.buttons, ...style.buttons },
-    icons: { ...current.icons, ...style.icons },
-    typography: { ...current.typography, ...style.typography },
-    motion: { ...current.motion, ...style.motion },
-    surface: { ...current.surface, ...style.surface },
+    // Strictly preserve the user's active theme palette & mode
+    mode: current.mode,
+    preset_id: current.preset_id,
+    colors: current.colors ? { ...current.colors } : current.colors,
+    zenko_style_preset: flavor.id,
+    buttons: { ...current.buttons, ...flavor.buttons },
+    icons: { ...current.icons, ...flavor.icons },
+    typography: { ...current.typography, ...flavor.typography },
+    motion: { ...current.motion, ...flavor.motion },
+    surface: { ...current.surface, ...flavor.surface },
     components: {
       ...current.components,
-      composer: { ...current.components.composer, ...style.composer },
-      left_menubar: { ...current.components.left_menubar, ...style.left_menubar },
-      right_menubar: { ...current.components.right_menubar, ...style.right_menubar },
+      composer: { ...current.components.composer, ...flavor.composer },
+      left_menubar: { ...current.components.left_menubar, ...flavor.left_menubar },
+      right_menubar: { ...current.components.right_menubar, ...flavor.right_menubar },
       chat_page: {
         ...current.components.chat_page,
-        ...style.chat_page,
-        component_chrome: style.chat_page.component_chrome
-          ? { ...style.chat_page.component_chrome }
-          : current.components.chat_page.component_chrome,
+        ...flavor.chat_page,
+        component_chrome: flavor.chat_page.component_chrome
+          ? { ...flavor.chat_page.component_chrome }
+          : {},
       },
       knowledge_graph: {
         ...(current.components.knowledge_graph || {
@@ -838,8 +1145,11 @@ export function applyZenkoInbuiltStyle(
           show_arrows: true,
           show_labels: true,
         }),
-        ...style.knowledge_graph,
+        ...flavor.knowledge_graph,
       },
     },
   }
 }
+
+/** Alias kept for backward compatibility with existing imports. */
+export const applyZenkoInbuiltStyle = applyZenkoFlavor

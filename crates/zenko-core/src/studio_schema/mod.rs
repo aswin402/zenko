@@ -492,6 +492,15 @@ pub(crate) const OPT_FABRIKIT_MORE_TRIGGER_STYLE: &[StudioOption] = &[
     StudioOption { value: "soft_circle", label: "Soft Circle Dots", hint: "Circular hairline button framing three minimal horizontal dots" },
     StudioOption { value: "vertical_dots", label: "Vertical Kebab Dots", hint: "Compact vertical 3-dot kebab icon button for tight composer bars" },
     StudioOption { value: "accent_chip", label: "Accent More Chip", hint: "Subtle theme-accent tinted pill with 3 dots & More cue" },
+    StudioOption { value: "icon_sliders", label: "Icon · Sliders", hint: "Clean themed sliders icon button opening Permission Mode & ZMode controls" },
+    StudioOption { value: "icon_sparkles", label: "Icon · Sparkles", hint: "Expressive themed sparkle icon button for composer mode controls" },
+    StudioOption { value: "icon_command", label: "Icon · Command", hint: "Architectural command glyph trigger for compact developer workflows" },
+    StudioOption { value: "ascii_dots", label: "ASCII · [::]", hint: "Retro monospace ASCII bracket matrix trigger [::]" },
+    StudioOption { value: "ascii_menu", label: "ASCII · [≡]", hint: "Minimal monospace ASCII drawer bracket trigger [≡]" },
+    StudioOption { value: "ascii_caret", label: "ASCII · ^··", hint: "Compact upward-caret ASCII popover cue ^··" },
+    StudioOption { value: "kaomoji_spark", label: "Kaomoji · (･ω･)", hint: "Playful minimal Japanese kaomoji trigger (･ω･)" },
+    StudioOption { value: "kaomoji_wink", label: "Kaomoji · (•‿•)", hint: "Friendly calm kaomoji smile trigger (•‿•)" },
+    StudioOption { value: "kaomoji_fox", label: "Kaomoji · ฅ^•ﻌ•^ฅ", hint: "Signature Zenko fox kaomoji trigger ฅ^•ﻌ•^ฅ" },
 ];
 
 pub(crate) const OPT_FABRIKIT_MORE_MENU_STYLE: &[StudioOption] = &[
@@ -687,6 +696,15 @@ pub(crate) const OPT_CHATCN_SEND_ICON: &[StudioOption] = &[
     StudioOption { value: "chevron_up", label: "Chevron Up", hint: "Minimal upward chevron glyph" },
     StudioOption { value: "sparkles", label: "Sparkle Dispatch", hint: "Expressive AI sparkle submit icon" },
     StudioOption { value: "bolt", label: "Quick Bolt", hint: "High-speed lightning dispatch glyph" },
+    StudioOption { value: "rocket", label: "Icon · Launch Rocket", hint: "Themed rocket launch submit icon" },
+    StudioOption { value: "wand", label: "Icon · Magic Wand", hint: "Themed magic wand dispatch icon" },
+    StudioOption { value: "ascii_arrow", label: "ASCII · ↑", hint: "Crisp monospace ASCII upward arrow ↑" },
+    StudioOption { value: "ascii_go", label: "ASCII · >>", hint: "Fast-forward monospace ASCII chevron >>" },
+    StudioOption { value: "ascii_return", label: "ASCII · ↵", hint: "Classic monospace ASCII carriage return glyph ↵" },
+    StudioOption { value: "ascii_exec", label: "ASCII · >_", hint: "Terminal prompt dispatch glyph >_" },
+    StudioOption { value: "kaomoji_send", label: "Kaomoji · (ﾉ´ヮ`)ﾉ", hint: "Playful launch kaomoji send button (ﾉ´ヮ`)ﾉ" },
+    StudioOption { value: "kaomoji_go", label: "Kaomoji · (•̀ᴗ•́)و", hint: "Focused determined kaomoji send button (•̀ᴗ•́)و" },
+    StudioOption { value: "kaomoji_star", label: "Kaomoji · (★‿★)", hint: "Bright sparkle-eye kaomoji send button (★‿★)" },
 ];
 
 pub(crate) const OPT_CHATCN_CONTEXT_METER: &[StudioOption] = &[
@@ -1234,10 +1252,9 @@ pub(crate) const OPT_THINKING_SELECTOR_STYLE: &[StudioOption] = &[
     StudioOption { value: "magnetic_tick_slider", label: "Calibrated Tick Ruler", hint: "Precision major/minor tick ruler with glowing magnetic needle thumb & Fast / Balanced / Deep / Max stops" },
     StudioOption { value: "thermal_flame_slider", label: "Thermal Flame Capsule", hint: "Dynamic slate-to-amber-to-flame effort capsule with detent dots & glowing ember Max cap" },
     StudioOption { value: "transitions_magnetic_slider", label: "Transitions.dev Magnetic Slider", hint: "Transitions.dev magnetic spring-snapping slider with 1:1 pointer tracking" },
-    StudioOption { value: "breeze_dot_slider", label: "Breeze Dot Slider", hint: "@breeze/dot-slider tactile dotted spring track with Auto / Fast / Balanced / Deep / Max labels cleanly beneath" },
+    StudioOption { value: "breeze_dot_slider", label: "Breeze Dot Slider", hint: "@breeze/dot-slider 3-row LED dot-matrix capsule bar with clickable Auto / Fast / Balanced / Deep / Max stops below" },
     StudioOption { value: "chatcn_reasoning_effort", label: "ChatCN Reasoning Effort", hint: "Crisp segmented effort bar with active accent pill & token-depth bars" },
     StudioOption { value: "uistacks_effort_slider", label: "UIStacks Effort Slider", hint: "Tactile spring-snapping effort slider with detents & live depth readout" },
-    StudioOption { value: "uistacks_effort_heat", label: "UIStacks Effort Heat", hint: "Graduated thermal intensity cells visualizing reasoning depth & token budget" },
 ];
 
 /// Declarative curated icons available for Chat Projects / Folders (served via `/api/bootstrap`).

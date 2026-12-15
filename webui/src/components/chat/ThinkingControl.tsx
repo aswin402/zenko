@@ -4,7 +4,7 @@ import type { ComponentSlots, ReasoningEffort, ThinkingLevelDescriptor } from "@
 import { cn } from "@/lib/utils";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/motion/popover";
 import { ZenkoTooltip } from "@/components/ui/Tooltip";
-import { UiStacksEffortHeat, UiStacksEffortSlider } from "@/components/uistacks";
+import { UiStacksEffortSlider } from "@/components/uistacks";
 import { ChatCnReasoningEffort } from "@/components/chatcn";
 import {
   BreezeDotEffortSlider,
@@ -146,7 +146,11 @@ export const ThinkingDepthInlineSection = memo(function ThinkingDepthInlineSecti
     );
   }
 
-  if (selectorStyle === "breeze_dot_slider" || (selectorStyle as string) === "chatcn_effort_dial") {
+  if (
+    selectorStyle === "breeze_dot_slider" ||
+    (selectorStyle as string) === "chatcn_effort_dial" ||
+    (selectorStyle as string) === "uistacks_effort_heat"
+  ) {
     return (
       <BreezeDotEffortSlider
         levels={list}
@@ -185,18 +189,6 @@ export const ThinkingDepthInlineSection = memo(function ThinkingDepthInlineSecti
   if (selectorStyle === "uistacks_effort_slider") {
     return (
       <UiStacksEffortSlider
-        levels={list}
-        value={value}
-        onChange={onChange}
-        compact={compact}
-        innerClassName={innerClassName}
-      />
-    );
-  }
-
-  if (selectorStyle === "uistacks_effort_heat") {
-    return (
-      <UiStacksEffortHeat
         levels={list}
         value={value}
         onChange={onChange}

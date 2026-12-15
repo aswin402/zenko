@@ -670,9 +670,19 @@ export const TransitionsMagneticEffortSlider = memo(function TransitionsMagnetic
 })
 
 /**
- * Breeze UI Dot Slider (`@breeze/dot-slider`) wired cleanly for Reasoning Effort selection
- * with tactile discrete dot array, smooth spring indicator & Auto/Fast/Balanced/Deep/Max labels below.
+ * Breeze UI Dot Slider (`@breeze/dot-slider`) wired cleanly for Reasoning Effort selection:
+ * 3-row × 36-column rounded-square LED dot-matrix capsule lit in Zenko's active theme accent
+ * with subtle per-cell luminosity texture and clickable Auto/Fast/Balanced/Deep/Max stops below.
  */
+const BREEZE_MATRIX_ROWS = 3
+const BREEZE_MATRIX_COLS = 36
+
+function breezeCellLuma(row: number, col: number): number {
+  // Deterministic micro-shimmer variance (0.70..1.0) matching authentic @breeze/dot-slider LEDs
+  const hash = (row * 17 + col * 31 + row * col * 7) % 11
+  return 0.7 + (hash / 10) * 0.3
+}
+
 export const BreezeDotEffortSlider = memo(function BreezeDotEffortSlider({
   levels,
   value,
@@ -690,27 +700,29 @@ export const BreezeDotEffortSlider = memo(function BreezeDotEffortSlider({
     stops.findIndex((l) => l.id === activeId),
   )
   const [liveIdx, setLiveIdx] = useState(selectedIdx)
+  const [dragCol, setDragCol] = useState<number | null>(null)
 
   useEffect(() => {
-    if (!draggingRef.current) setLiveIdx(selectedIdx)
+    if (!draggingRef.current) {
+      setLiveIdx(selectedIdx)
+      setDragCol(null)
+    }
   }, [selectedIdx])
 
-  const idxFromPointer = useCallback(
-    (clientX: number) => {
-      const el = trackRef.current
-      if (!el) return selectedIdx
-      const rect = el.getBoundingClientRect()
-      const usable = Math.max(1, rect.width - 20)
-      const ratio = Math.max(0, Math.min(1, (clientX - rect.left - 10) / usable))
-      return Math.round(ratio * last)
-    },
-    [last, selectedIdx],
-  )
+  const ratioFromPointer = useCallback((clientX: number) => {
+    const el = trackRef.current
+    if (!el) return 0
+    const rect = el.getBoundingClientRect()
+    const pad = 12
+    const usable = Math.max(1, rect.width - pad * 2)
+    return Math.max(0, Math.min(1, (clientX - rect.left - pad) / usable))
+  }, [])
 
   const commitIdx = useCallback(
     (idx: number) => {
       const clamped = Math.max(0, Math.min(last, idx))
       setLiveIdx(clamped)
+      setDragCol(null)
       const target = stops[clamped]
       if (target) void onChange?.(target.effort)
     },
@@ -718,19 +730,24 @@ export const BreezeDotEffortSlider = memo(function BreezeDotEffortSlider({
   )
 
   const current = stops[liveIdx] ?? stops[0]
-  const totalDots = stops.length * 4 - 3
-  const fillPct = (liveIdx / last) * 100
+  // Stop 0 (Auto) lights 20%, Fast 40%, Balanced 60%, Deep 80%, Max 100% — clean visual progression
+  const stopLitCols = Math.max(
+    4,
+    Math.round(((liveIdx + 1) / Math.max(1, stops.length)) * BREEZE_MATRIX_COLS),
+  )
+  const litCols = dragCol !== null ? dragCol : stopLitCols
 
   return (
     <div
       data-slot="breeze-dot-slider"
+      data-dot-matrix={`${BREEZE_MATRIX_ROWS}x${BREEZE_MATRIX_COLS}`}
       data-effort-value={activeId}
       className={cn(
         'flex w-full min-w-0 flex-col gap-2 select-none',
         compact ? 'pt-1.5' : 'mt-2 border-t border-[var(--border)] pt-2.5',
       )}
     >
-      <div className={cn('flex flex-col gap-2 rounded-xl px-1.5 py-1.5', innerClassName)}>
+      <div className={cn('flex flex-col gap-2 rounded-xl px-1 py-1', innerClassName)}>
         <div className="flex items-center justify-between gap-2">
           <span className="text-[12.5px] font-medium text-[var(--fg)]">Effort</span>
           <span className="truncate font-mono text-[10.5px] text-[var(--muted)]">
@@ -739,12 +756,12 @@ export const BreezeDotEffortSlider = memo(function BreezeDotEffortSlider({
           </span>
         </div>
 
-        {/* Breeze tactile dot-matrix slider track */}
+        {/* Breeze 3-row × 36-column LED dot-matrix slider capsule */}
         <div
           ref={trackRef}
           role="slider"
           tabIndex={0}
-          aria-label="Reasoning effort dot slider"
+          aria-label="Reasoning effort dot matrix slider"
           aria-valuemin={1}
           aria-valuemax={stops.length}
           aria-valuenow={liveIdx + 1}
@@ -756,19 +773,31 @@ export const BreezeDotEffortSlider = memo(function BreezeDotEffortSlider({
             } catch {
               // synthetic events
             }
-            commitIdx(idxFromPointer(e.clientX))
+            const r = ratioFromPointer(e.clientX)
+            setDragCol(Math.max(2, Math.round(r * BREEZE_MATRIX_COLS)))
+            const nearest = Math.round(r * last)
+            setLiveIdx(nearest)
+            const target = stops[nearest]
+            if (target && target.effort !== value) void onChange?.(target.effort)
           }}
           onPointerMove={(e) => {
             if (!draggingRef.current) return
-            commitIdx(idxFromPointer(e.clientX))
+            const r = ratioFromPointer(e.clientX)
+            setDragCol(Math.max(2, Math.round(r * BREEZE_MATRIX_COLS)))
+            const nearest = Math.round(r * last)
+            setLiveIdx(nearest)
+            const target = stops[nearest]
+            if (target && target.effort !== value) void onChange?.(target.effort)
           }}
           onPointerUp={(e) => {
             if (!draggingRef.current) return
             draggingRef.current = false
-            commitIdx(idxFromPointer(e.clientX))
+            const nearest = Math.round(ratioFromPointer(e.clientX) * last)
+            commitIdx(nearest)
           }}
           onPointerCancel={() => {
             draggingRef.current = false
+            setDragCol(null)
           }}
           onKeyDown={(e) => {
             if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
@@ -779,43 +808,38 @@ export const BreezeDotEffortSlider = memo(function BreezeDotEffortSlider({
               commitIdx(liveIdx - 1)
             }
           }}
-          className="relative flex h-8 w-full cursor-pointer touch-none items-center rounded-full border border-[var(--border)]/75 bg-[var(--surface)]/80 px-2.5 outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/45"
+          className="relative flex w-full cursor-pointer touch-none items-center rounded-[14px] border border-[var(--border)]/80 bg-[color-mix(in_srgb,var(--surface)_92%,var(--bg))] px-3 py-2.5 shadow-[inset_0_1px_0_color-mix(in_srgb,var(--fg)_5%,transparent)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/45"
         >
-          {/* Ambient progress shimmer band */}
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute left-1.5 top-1 bottom-1 rounded-full transition-[width] duration-200 ease-out"
+          <div
+            data-slot="breeze-dot-matrix-grid"
+            className="grid w-full gap-[3px]"
             style={{
-              width: `calc(${fillPct}% * 0.92 + 20px)`,
-              background:
-                'linear-gradient(90deg, color-mix(in srgb, var(--accent) 12%, transparent), color-mix(in srgb, var(--accent) 24%, transparent))',
+              gridTemplateColumns: `repeat(${BREEZE_MATRIX_COLS}, minmax(0, 1fr))`,
             }}
-          />
-
-          {/* Discrete Breeze dot row */}
-          <div className="relative z-10 flex w-full items-center justify-between">
-            {Array.from({ length: totalDots }, (_, dotIdx) => {
-              const dotRatio = dotIdx / Math.max(1, totalDots - 1)
-              const activeRatio = liveIdx / last
-              const isMajor = dotIdx % 4 === 0
-              const passed = dotRatio <= activeRatio + 0.01
-              const isCurrent = isMajor && dotIdx / 4 === liveIdx
+          >
+            {Array.from({ length: BREEZE_MATRIX_ROWS * BREEZE_MATRIX_COLS }, (_, cellIdx) => {
+              const row = Math.floor(cellIdx / BREEZE_MATRIX_COLS)
+              const col = cellIdx % BREEZE_MATRIX_COLS
+              const lit = col < litCols
+              const isEdge = col === litCols - 1
+              const luma = breezeCellLuma(row, col)
               return (
                 <span
-                  key={dotIdx}
+                  key={cellIdx}
                   aria-hidden="true"
-                  className={cn(
-                    'rounded-full transition-all duration-150',
-                    isCurrent
-                      ? 'size-3.5 bg-[var(--accent)] ring-4 ring-[color-mix(in_srgb,var(--accent)_25%,transparent)]'
-                      : isMajor
-                        ? passed
-                          ? 'size-2 bg-[var(--accent)]/85'
-                          : 'size-1.5 bg-[var(--muted)]/55'
-                        : passed
-                          ? 'size-1 bg-[var(--accent)]/55'
-                          : 'size-1 bg-[var(--border-strong)]/60',
-                  )}
+                  data-lit={lit ? 'true' : 'false'}
+                  className="aspect-square w-full rounded-[2px] transition-[background-color,opacity,box-shadow] duration-150"
+                  style={{
+                    backgroundColor: lit
+                      ? isEdge
+                        ? 'color-mix(in srgb, var(--fg) 18%, var(--accent))'
+                        : 'var(--accent)'
+                      : 'color-mix(in srgb, var(--fg) 11%, var(--card))',
+                    opacity: lit ? luma : 0.72,
+                    boxShadow: lit && isEdge
+                      ? '0 0 6px color-mix(in srgb, var(--accent) 65%, transparent)'
+                      : undefined,
+                  }}
                 />
               )
             })}

@@ -1,20 +1,57 @@
 "use client"
 
 import * as React from "react"
-import { ArrowUp, ChevronUp, CornerDownLeft, Send, Sparkles, Zap, type LucideIcon } from "lucide-react"
+import {
+  ArrowUp,
+  ChevronUp,
+  CornerDownLeft,
+  Rocket,
+  Send,
+  Sparkles,
+  WandSparkles,
+  Zap,
+  type LucideIcon,
+} from "lucide-react"
 import { Spinner } from "@/components/ui/chatcn/spinner"
 import { cn } from "@/lib/utils"
 
 type SendButtonStatus = "idle" | "submitting" | "streaming"
-type SendButtonIconKey = "arrow_up" | "send_plane" | "corner_return" | "chevron_up" | "sparkles" | "bolt"
+type SendButtonIconKey =
+  | "arrow_up"
+  | "send_plane"
+  | "corner_return"
+  | "chevron_up"
+  | "sparkles"
+  | "bolt"
+  | "rocket"
+  | "wand"
+  | "ascii_arrow"
+  | "ascii_go"
+  | "ascii_return"
+  | "ascii_exec"
+  | "kaomoji_send"
+  | "kaomoji_go"
+  | "kaomoji_star"
 
-const SEND_ICON_MAP: Readonly<Record<SendButtonIconKey, LucideIcon>> = {
+const SEND_ICON_MAP: Readonly<Partial<Record<SendButtonIconKey, LucideIcon>>> = {
   arrow_up: ArrowUp,
   send_plane: Send,
   corner_return: CornerDownLeft,
   chevron_up: ChevronUp,
   sparkles: Sparkles,
   bolt: Zap,
+  rocket: Rocket,
+  wand: WandSparkles,
+}
+
+const SEND_TEXT_GLYPH_MAP: Readonly<Partial<Record<SendButtonIconKey, string>>> = {
+  ascii_arrow: "↑",
+  ascii_go: ">>",
+  ascii_return: "↵",
+  ascii_exec: ">_",
+  kaomoji_send: "(ﾉ´ヮ`)ﾉ",
+  kaomoji_go: "(•̀ᴗ•́)و",
+  kaomoji_star: "(★‿★)",
 }
 
 interface SendButtonProps extends Omit<React.ComponentProps<"button">, "children"> {
@@ -37,9 +74,9 @@ interface SendButtonProps extends Omit<React.ComponentProps<"button">, "children
 }
 
 const sizes = {
-  sm: { box: "size-7", icon: "size-3.5", square: "size-2" },
-  md: { box: "size-8", icon: "size-4", square: "size-2.5" },
-  lg: { box: "size-9", icon: "size-4", square: "size-2.5" },
+  sm: { box: "size-7", wideBox: "h-7 min-w-7 w-auto px-2", icon: "size-3.5", text: "text-[10.5px]", square: "size-2" },
+  md: { box: "size-8", wideBox: "h-8 min-w-8 w-auto px-2.5", icon: "size-4", text: "text-[11px]", square: "size-2.5" },
+  lg: { box: "size-9", wideBox: "h-9 min-w-9 w-auto px-3", icon: "size-4", text: "text-[11.5px]", square: "size-2.5" },
 }
 
 // Each glyph is its own layer; state changes crossfade them with a 2 px blur so the button reads
@@ -73,6 +110,8 @@ function SendButton({
   ...props
 }: SendButtonProps) {
   const s = sizes[size]
+  const textGlyph = SEND_TEXT_GLYPH_MAP[sendIcon]
+  const isWideGlyph = Boolean(textGlyph && textGlyph.length > 1)
   const IdleIcon = SEND_ICON_MAP[sendIcon] || ArrowUp
   const streaming = status === "streaming"
   const submitting = status === "submitting"
@@ -127,12 +166,21 @@ function SendButton({
         // 44 px hit area on touch without changing the visual size.
         "after:absolute after:-inset-1.5 after:content-[''] pointer-fine:after:hidden",
         "forced-colors:border forced-colors:border-[ButtonText]",
-        s.box,
+        isWideGlyph ? s.wideBox : s.box,
         shape === "round" ? "rounded-full" : "rounded-chatcn-md",
         className,
       )}
       {...props}
     >
+      {/* Invisible sizer ensures auto-width ASCII/Kaomoji send buttons never clip */}
+      {isWideGlyph ? (
+        <span
+          aria-hidden="true"
+          className={cn("invisible font-mono font-semibold leading-none whitespace-nowrap", s.text)}
+        >
+          {textGlyph}
+        </span>
+      ) : null}
       <span
         key={returns}
         aria-hidden="true"
@@ -144,7 +192,16 @@ function SendButton({
             "starting:translate-y-1 starting:scale-90 starting:opacity-0 starting:blur-[2px]",
         )}
       >
-        <IdleIcon strokeWidth={2} className={s.icon} />
+        {textGlyph ? (
+          <span
+            data-slot="send-text-glyph"
+            className={cn("font-mono font-semibold leading-none whitespace-nowrap", s.text)}
+          >
+            {textGlyph}
+          </span>
+        ) : (
+          <IdleIcon strokeWidth={2} className={s.icon} />
+        )}
       </span>
       <span
         aria-hidden="true"

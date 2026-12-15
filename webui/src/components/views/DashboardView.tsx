@@ -1319,10 +1319,11 @@ export function DashboardView({
     <CompactScrollArea
       smooth={ui.motion.smooth_scroll !== false}
       className="h-full min-h-0 w-full flex-1"
-      viewportClassName="px-5 py-6 pr-20 sm:px-8 lg:px-10"
+      viewportClassName="py-6 pl-5 pr-20 sm:pl-8 sm:pr-24 lg:pl-10 lg:pr-24"
     >
       <div
         data-fullscreen-page="dashboard"
+        data-dock-clearance="right"
         className="mx-auto flex w-full max-w-[1680px] flex-col gap-6"
       >
         {/* Header */}

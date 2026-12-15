@@ -58,6 +58,7 @@ import {
   PromptInputTools,
   type PromptInputVariant,
 } from '@/components/ui/chatcn/prompt-input'
+import type { SendButtonIconKey } from '@/components/ui/chatcn/send-button'
 import {
   COMPOSER_MAX_ATTACHMENTS,
   COMPOSER_MAX_FILE_BYTES,
@@ -101,24 +102,32 @@ const COMPOSER_WIDTH_CLASS: Record<string, string> = {
 }
 
 const CUSTOM_COMPOSER_SHELL_CLASS: Readonly<Record<string, string>> = {
+  default:
+    'rounded-[16px] border border-[var(--border)]/85 bg-[var(--card)] shadow-[0_8px_24px_-14px_rgba(0,0,0,0.42)] transition-all',
+  floating:
+    'rounded-[22px] border border-[var(--border)]/65 bg-[color-mix(in_srgb,var(--card)_56%,transparent)] backdrop-blur-2xl shadow-[0_18px_46px_-14px_rgba(0,0,0,0.52),inset_0_1px_0_color-mix(in_srgb,var(--fg)_10%,transparent)] transition-all',
+  minimal:
+    'rounded-full border border-[var(--border)] bg-[var(--card)]/92 px-2.5 py-1.5 flex-row items-center gap-1.5 shadow-[0_6px_20px_-12px_rgba(0,0,0,0.38)] transition-all',
+  hero:
+    'rounded-[22px] border border-[var(--border)]/90 bg-[var(--card)] p-1.5 shadow-[0_14px_34px_-16px_rgba(0,0,0,0.48)] transition-all',
   fabrickit_textarea:
-    'rounded-[18px] border border-[var(--border)] bg-[var(--surface)]/95 shadow-[0_6px_22px_-12px_color-mix(in_srgb,var(--fg)_18%,transparent)] transition-all',
+    'rounded-[16px] border border-[var(--border)] bg-[color-mix(in_srgb,var(--card)_72%,transparent)] backdrop-blur-md shadow-[0_6px_22px_-12px_color-mix(in_srgb,var(--fg)_18%,transparent)] transition-all',
   breeze_glow_prompt:
-    'zenko-breeze-glow-prompt relative rounded-[20px] border border-[color-mix(in_srgb,var(--accent)_34%,var(--border))] bg-[color-mix(in_srgb,var(--surface)_92%,var(--card))] shadow-[0_0_32px_-10px_color-mix(in_srgb,var(--accent)_42%,transparent),0_12px_30px_-16px_rgba(0,0,0,0.45)] backdrop-blur-md transition-all focus-within:border-[color-mix(in_srgb,var(--accent)_72%,var(--border))] focus-within:shadow-[0_0_44px_-8px_color-mix(in_srgb,var(--accent)_58%,transparent),0_16px_36px_-16px_rgba(0,0,0,0.52)]',
+    'zenko-breeze-glow-prompt relative rounded-[20px] border border-[color-mix(in_srgb,var(--accent)_46%,var(--border))] bg-[color-mix(in_srgb,var(--surface)_90%,var(--card))] shadow-[0_0_34px_-8px_color-mix(in_srgb,var(--accent)_48%,transparent),inset_0_1px_0_color-mix(in_srgb,var(--accent)_30%,transparent)] backdrop-blur-lg transition-all focus-within:border-[color-mix(in_srgb,var(--accent)_80%,var(--border))] focus-within:shadow-[0_0_48px_-6px_color-mix(in_srgb,var(--accent)_62%,transparent),inset_0_1px_0_color-mix(in_srgb,var(--accent)_45%,transparent)]',
   mvpblocks_v0_chat:
-    'zenko-mvpblocks-v0-chat relative rounded-[16px] border border-[var(--border-strong)]/80 bg-[var(--card)]/96 shadow-[0_12px_32px_-16px_rgba(0,0,0,0.48)] transition-all focus-within:border-[var(--border-strong)]',
+    'zenko-mvpblocks-v0-chat relative overflow-hidden rounded-[16px] border border-[var(--border-strong)] bg-[var(--card)] shadow-[0_14px_34px_-16px_rgba(0,0,0,0.52)] transition-all focus-within:border-[color-mix(in_srgb,var(--fg)_28%,var(--border-strong))]',
   beui_prompt_input:
-    'rounded-[24px] border-2 border-[var(--border-strong)] bg-[color-mix(in_srgb,var(--card)_84%,var(--bg))] px-1 backdrop-blur-md shadow-[0_10px_30px_-14px_color-mix(in_srgb,var(--fg)_18%,transparent)] transition-all',
+    'rounded-[24px] border-2 border-[var(--border-strong)] bg-[color-mix(in_srgb,var(--card)_88%,var(--bg))] px-1.5 py-0.5 backdrop-blur-md shadow-[0_12px_32px_-14px_color-mix(in_srgb,var(--fg)_18%,transparent)] transition-all',
   uistacks_docked:
-    'rounded-t-[14px] rounded-b-none border-x-0 border-b-0 border-t-2 border-t-[color-mix(in_srgb,var(--accent)_48%,var(--border))] bg-[var(--surface)]/96 shadow-none backdrop-blur-md',
+    'rounded-t-[14px] rounded-b-none border-x-0 border-b-0 border-t-2 border-t-[color-mix(in_srgb,var(--accent)_72%,var(--border))] bg-[var(--surface)]/96 shadow-[0_-10px_28px_-14px_color-mix(in_srgb,var(--accent)_22%,transparent)] backdrop-blur-md transition-all',
   tweenly_ai_input:
-    'rounded-[28px] border border-[color-mix(in_srgb,var(--accent)_36%,var(--border))] bg-[linear-gradient(180deg,color-mix(in_srgb,var(--card)_96%,var(--surface)),var(--surface))] shadow-[0_14px_34px_-18px_rgba(0,0,0,0.52),inset_0_1px_0_color-mix(in_srgb,var(--fg)_9%,transparent)] transition-all',
+    'rounded-[28px] border border-[color-mix(in_srgb,var(--accent)_42%,var(--border))] bg-[linear-gradient(180deg,color-mix(in_srgb,var(--card)_98%,var(--surface)),var(--surface))] px-1.5 py-0.5 ring-1 ring-inset ring-[color-mix(in_srgb,var(--accent)_18%,transparent)] shadow-[0_16px_38px_-16px_rgba(0,0,0,0.56),inset_0_1px_0_color-mix(in_srgb,var(--fg)_12%,transparent)] transition-all',
   easyui_prompt_input:
-    'rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg)] shadow-none transition-all',
+    'rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg)] shadow-[inset_0_1px_0_color-mix(in_srgb,var(--fg)_6%,transparent)] transition-all',
   motion_brew_prompt:
-    'rounded-[22px] border border-[var(--border)] bg-[color-mix(in_srgb,var(--surface)_92%,var(--card))] p-1 shadow-[0_14px_32px_-16px_rgba(0,0,0,0.52),inset_0_0_0_1px_color-mix(in_srgb,var(--fg)_4%,transparent)] transition-all',
+    'rounded-[22px] border border-[var(--border)] bg-[color-mix(in_srgb,var(--fg)_3%,var(--surface))] p-1.5 shadow-[0_16px_34px_-16px_rgba(0,0,0,0.54),inset_0_0_0_1px_color-mix(in_srgb,var(--fg)_6%,transparent)] transition-all',
   beui_pro_input:
-    'rounded-[12px] border border-[var(--border-strong)] border-l-2 border-l-[var(--accent)] bg-[var(--card)] shadow-[0_6px_22px_-12px_rgba(0,0,0,0.45)] transition-all',
+    'rounded-[10px] border border-[var(--border-strong)] border-l-[3px] border-l-[var(--accent)] bg-[var(--card)] shadow-[0_8px_24px_-12px_rgba(0,0,0,0.46)] transition-all',
 }
 
 type ComposerBackdropStyle =
@@ -720,13 +729,7 @@ export const PromptComposer = memo(function PromptComposer({
   const attachVariantCls = PROMPT_ATTACH_VARIANT_CLASS[attachVariant] || ''
   const attachIconKey = chatSlot?.prompt_attach_icon || 'paperclip'
   const AttachIcon = ATTACH_TRIGGER_ICONS[attachIconKey] || Paperclip
-  const sendButtonIcon = (chatSlot?.chatcn_send_button_icon || 'arrow_up') as
-    | 'arrow_up'
-    | 'send_plane'
-    | 'corner_return'
-    | 'chevron_up'
-    | 'sparkles'
-    | 'bolt'
+  const sendButtonIcon = (chatSlot?.chatcn_send_button_icon || 'arrow_up') as SendButtonIconKey
   const modelEffortDisplay = (composerStyle.model_picker_effort_display || 'hidden') as
     | 'hidden'
     | 'icon_only'
@@ -893,17 +896,18 @@ export const PromptComposer = memo(function PromptComposer({
         ) : null}
 
         {(() => {
+          const effectiveSendShape = isMvpBlocksV0Chat ? 'square' : sendShape
           const submitButtonNode =
             sendButtonEffect === 'libraries_metal_fx' ? (
               <LibrariesMetalFx
                 preset="chromatic"
-                variant={sendShape === 'round' ? 'circle' : 'button'}
+                variant={effectiveSendShape === 'round' ? 'circle' : 'button'}
                 strength={0.85}
               >
-                <PromptInputSubmit shape={sendShape} sendIcon={sendButtonIcon} className={sendButtonChrome} />
+                <PromptInputSubmit shape={effectiveSendShape} sendIcon={sendButtonIcon} className={sendButtonChrome} />
               </LibrariesMetalFx>
             ) : (
-              <PromptInputSubmit shape={sendShape} sendIcon={sendButtonIcon} className={sendButtonChrome} />
+              <PromptInputSubmit shape={effectiveSendShape} sendIcon={sendButtonIcon} className={sendButtonChrome} />
             )
 
           const meterSegmentsList =
@@ -1136,9 +1140,22 @@ export const PromptComposer = memo(function PromptComposer({
             />
           ) : null
 
-          const customShellClass = CUSTOM_COMPOSER_SHELL_CLASS[rawComposerVariant]
+          const customShellClass =
+            CUSTOM_COMPOSER_SHELL_CLASS[rawComposerVariant] || CUSTOM_COMPOSER_SHELL_CLASS.default
           const loaderActive = isRunning || previewActiveLoader
           const promptInputEl = (
+        <div className="relative w-full min-w-0">
+          {isBreezeGlowPrompt ? (
+            <span
+              aria-hidden="true"
+              data-slot="breeze-glow-aura"
+              className="zenko-breeze-glow-aura pointer-events-none absolute -inset-[5px] -z-10 rounded-[25px] blur-[16px]"
+              style={{
+                background:
+                  'radial-gradient(85% 95% at 50% 0%, color-mix(in srgb, var(--accent) 44%, transparent) 0%, color-mix(in srgb, var(--accent) 18%, transparent) 55%, transparent 100%)',
+              }}
+            />
+          ) : null}
         <PromptInput
           value={value}
           onValueChange={onChange}
@@ -1169,7 +1186,7 @@ export const PromptComposer = memo(function PromptComposer({
             customShellClass,
             isFabricKitMinimal && 'relative min-h-[96px]',
             isBreezeGlowPrompt && 'relative min-h-[104px]',
-            isMvpBlocksV0Chat && 'relative min-h-[108px]',
+            isMvpBlocksV0Chat && 'relative min-h-[112px]',
             loaderActive && composerLoaderStyle === 'boardui_composer_loader' && 'bg-transparent shadow-none',
             promptInputChrome,
           )}
@@ -1188,6 +1205,17 @@ export const PromptComposer = memo(function PromptComposer({
           data-composer-focus-intensity={composerFocusIntensity}
           data-preview-focused={previewFocused ? 'true' : undefined}
         >
+          {isBreezeGlowPrompt ? (
+            <span
+              aria-hidden="true"
+              data-slot="breeze-glow-rim"
+              className="pointer-events-none absolute inset-x-6 top-0 h-[1.5px] rounded-full"
+              style={{
+                background:
+                  'linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--accent) 85%, var(--fg)) 50%, transparent 100%)',
+              }}
+            />
+          ) : null}
           <input
             ref={filePickerRef}
             type="file"
@@ -1242,22 +1270,46 @@ export const PromptComposer = memo(function PromptComposer({
               chromeClassName={voiceMicChrome}
             />
           ) : (
-            <PromptInputTextarea
-              placeholder={placeholder}
-              cursorStyle={composerCursorStyle}
-              cursorSpeed={composerCursorSpeed}
-              inputAnimation={composerInputAnimation}
-              cursorWrapperClassName={cn(composerCursorChrome, isFabricKitMinimal && 'pb-1')}
-              ghostText={autocompleteEnabled ? ghostState.text : ''}
-              ghostSource={ghostState.source}
-              ghostStyle={autocompleteStyle}
-              ghostOpacity={autocompleteOpacity}
-              ghostHintBadge={autocompleteHint}
-              ghostBadgeChrome={autocompleteChrome}
-              onAcceptGhostFull={acceptGhostFull}
-              onAcceptGhostWord={acceptGhostWord}
-              onDismissGhost={dismissGhost}
-            />
+            <div
+              className={cn(
+                'relative w-full min-w-0',
+                isMotionBrewPrompt &&
+                  'rounded-[16px] border border-[var(--border)]/65 bg-[var(--bg)]/60',
+                isEasyUiPromptInput && 'flex items-start pl-3',
+              )}
+            >
+              {isEasyUiPromptInput ? (
+                <span
+                  aria-hidden="true"
+                  data-slot="easyui-prompt-cue"
+                  className="pointer-events-none select-none pt-3.5 font-mono text-[12px] font-semibold text-[var(--accent)]"
+                >
+                  &gt;_
+                </span>
+              ) : null}
+              <PromptInputTextarea
+                placeholder={placeholder}
+                cursorStyle={composerCursorStyle}
+                cursorSpeed={composerCursorSpeed}
+                inputAnimation={composerInputAnimation}
+                cursorWrapperClassName={cn(
+                  composerCursorChrome,
+                  isFabricKitMinimal && 'pb-1',
+                  isMvpBlocksV0Chat && 'min-h-[64px]',
+                  isEasyUiPromptInput && 'pl-1.5',
+                )}
+                className={cn(rawComposerVariant === 'hero' && 'text-[15.5px] leading-relaxed')}
+                ghostText={autocompleteEnabled ? ghostState.text : ''}
+                ghostSource={ghostState.source}
+                ghostStyle={autocompleteStyle}
+                ghostOpacity={autocompleteOpacity}
+                ghostHintBadge={autocompleteHint}
+                ghostBadgeChrome={autocompleteChrome}
+                onAcceptGhostFull={acceptGhostFull}
+                onAcceptGhostWord={acceptGhostWord}
+                onDismissGhost={dismissGhost}
+              />
+            </div>
           )}
 
           {composerVariant === 'minimal' ? (
@@ -1308,7 +1360,10 @@ export const PromptComposer = memo(function PromptComposer({
             <PromptInputToolbar
               className={cn(
                 isMvpBlocksV0Chat &&
-                  'rounded-b-[15px] bg-[color-mix(in_srgb,var(--surface)_65%,transparent)] px-3 py-2',
+                  'mt-1 border-t border-[var(--border)]/65 bg-[color-mix(in_srgb,var(--fg)_2.5%,var(--surface))] px-3 py-2',
+                isEasyUiPromptInput &&
+                  'border-t border-[var(--border)]/70 bg-[color-mix(in_srgb,var(--surface)_60%,transparent)] px-2.5 py-1.5',
+                isMotionBrewPrompt && 'px-1.5 pt-1.5 pb-0.5',
               )}
             >
               <PromptInputTools className="flex-wrap">
@@ -1371,6 +1426,7 @@ export const PromptComposer = memo(function PromptComposer({
             </PromptInputToolbar>
           )}
         </PromptInput>
+        </div>
           )
 
           const showTodoDrawer =

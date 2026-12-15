@@ -782,25 +782,55 @@ function ChatCnBackgroundSkinsPreview({ ui }: { ui: UiCustomization }) {
   )
 }
 
-function PromptFabricKitMorePreview({ ui }: { ui: UiCustomization }) {
+function PromptFabricKitMoreTriggerPreview({ ui }: { ui: UiCustomization }) {
   const chatSlot = ui.components.chat_page
-  const [perm, setPerm] = useState<'autonomous' | 'balanced' | 'strict' | 'plan'>('autonomous')
-  const [zm, setZm] = useState<'lite' | 'balanced' | 'high' | 'ultra'>('ultra')
   const triggerStyle = chatSlot.fabrickit_more_trigger_style || 'corner_dots'
-  const menuStyle = chatSlot.fabrickit_more_menu_style || 'clean_stack'
   const triggerChrome = resolveComponentChrome(chatSlot, 'prompt_fabrickit_more_trigger')
-  const menuChrome = resolveComponentChrome(chatSlot, 'prompt_fabrickit_more_menu')
-  const menuAnim = resolveGlobalMenuOpenAnimation(ui.surface, chatSlot)
   return (
-    <ChatCnPreviewStage ui={ui} maxWidth="max-w-[520px]">
+    <ChatCnPreviewStage ui={ui} maxWidth="max-w-[460px]">
       <div className="flex flex-col items-center gap-3">
         <div className="flex w-full items-center justify-between font-mono text-[10.5px] text-[var(--muted)]">
           <span>
             trigger: <strong style={{ color: 'var(--accent)' }}>{triggerStyle}</strong>
           </span>
+          <span>bottom-right FabricKit control</span>
+        </div>
+        <FabricKitMoreMenu
+          open={false}
+          onOpenChange={() => {}}
+          permissionMode="autonomous"
+          onChangePermission={() => {}}
+          showPermission={true}
+          zmodes={FALLBACK_ZMODES}
+          zmode="ultra"
+          onSelectZMode={() => {}}
+          showZMode={true}
+          triggerStyle={triggerStyle}
+          menuStyle={chatSlot.fabrickit_more_menu_style || 'clean_stack'}
+          triggerChrome={triggerChrome}
+          inlinePreview={true}
+          previewMode="trigger"
+        />
+      </div>
+    </ChatCnPreviewStage>
+  )
+}
+
+function PromptFabricKitMoreMenuPreview({ ui }: { ui: UiCustomization }) {
+  const chatSlot = ui.components.chat_page
+  const [perm, setPerm] = useState<'autonomous' | 'balanced' | 'strict' | 'plan'>('autonomous')
+  const [zm, setZm] = useState<'lite' | 'balanced' | 'high' | 'ultra'>('ultra')
+  const menuStyle = chatSlot.fabrickit_more_menu_style || 'clean_stack'
+  const menuChrome = resolveComponentChrome(chatSlot, 'prompt_fabrickit_more_menu')
+  const menuAnim = resolveGlobalMenuOpenAnimation(ui.surface, chatSlot)
+  return (
+    <ChatCnPreviewStage ui={ui} maxWidth="max-w-[500px]">
+      <div className="flex flex-col items-center gap-3">
+        <div className="flex w-full items-center justify-between font-mono text-[10.5px] text-[var(--muted)]">
           <span>
-            menu: <strong className="text-[var(--fg)]">{menuStyle}</strong>
+            layout: <strong style={{ color: 'var(--accent)' }}>{menuStyle}</strong>
           </span>
+          <span>Permission Mode &amp; ZMode</span>
         </div>
         <FabricKitMoreMenu
           open={true}
@@ -812,12 +842,12 @@ function PromptFabricKitMorePreview({ ui }: { ui: UiCustomization }) {
           zmode={zm}
           onSelectZMode={setZm}
           showZMode={true}
-          triggerStyle={triggerStyle}
+          triggerStyle={chatSlot.fabrickit_more_trigger_style || 'corner_dots'}
           menuStyle={menuStyle}
-          triggerChrome={triggerChrome}
           menuChrome={menuChrome}
           menuAnimation={menuAnim}
           inlinePreview={true}
+          previewMode="menu"
         />
       </div>
     </ChatCnPreviewStage>
@@ -2793,7 +2823,9 @@ export function renderChatCnStudioPreview(
     prompt_permission_menu: () => <PromptPermissionMenuPreview ui={ui} replayTick={replayTick} />,
     prompt_zmode: () => <PromptZModePreview ctx={ctx} />,
     prompt_zmode_menu: () => <PromptZModeMenuPreview ctx={ctx} replayTick={replayTick} />,
-    prompt_fabrickit_more: () => <PromptFabricKitMorePreview ui={ui} />,
+    prompt_fabrickit_more_trigger: () => <PromptFabricKitMoreTriggerPreview ui={ui} />,
+    prompt_fabrickit_more_menu: () => <PromptFabricKitMoreMenuPreview ui={ui} />,
+    prompt_fabrickit_more: () => <PromptFabricKitMoreMenuPreview ui={ui} />,
     prompt_menu_panel: () => <PromptMenuPanelPreview ui={ui} replayTick={replayTick} />,
     chatcn_send_button: () => <ChatCnSendButtonPreview ui={ui} />,
     prompt_voice_mic: () => {
@@ -3416,6 +3448,8 @@ export function renderChatCnStudioPreview(
     'prompt_permission_menu',
     'prompt_zmode',
     'prompt_zmode_menu',
+    'prompt_fabrickit_more_trigger',
+    'prompt_fabrickit_more_menu',
     'prompt_fabrickit_more',
     'prompt_menu_panel',
     'chatcn_mention_menu',

@@ -163,6 +163,8 @@ import ZoomInRaw from 'lucide-react/dist/esm/icons/zoom-in.js'
 import ZoomOutRaw from 'lucide-react/dist/esm/icons/zoom-out.js'
 import CircleDashedRaw from 'lucide-react/dist/esm/icons/circle-dashed.js'
 import CircleHelpRaw from 'lucide-react/dist/esm/icons/circle-help.js'
+import CommandRaw from 'lucide-react/dist/esm/icons/command.js'
+import WandSparklesRaw from 'lucide-react/dist/esm/icons/wand-sparkles.js'
 import CircleStopRaw from 'lucide-react/dist/esm/icons/circle-stop.js'
 import FilePlus2Raw from 'lucide-react/dist/esm/icons/file-plus-2.js'
 import GripVerticalRaw from 'lucide-react/dist/esm/icons/grip-vertical.js'
@@ -400,6 +402,9 @@ export const ZoomIn = createThemedIcon('plus', ZoomInRaw)
 export const ZoomOut = createThemedIcon('minus', ZoomOutRaw)
 export const CircleDashed = createThemedIcon('circle', CircleDashedRaw)
 export const CircleHelp = createThemedIcon('info', CircleHelpRaw)
+export const Command = createThemedIcon('terminal', CommandRaw)
+export const WandSparkles = createThemedIcon('sparkle', WandSparklesRaw)
+export const Wand2 = WandSparkles
 export const CircleStop = createThemedIcon('stop', CircleStopRaw)
 export const FilePlus2 = createThemedIcon('file', FilePlus2Raw)
 export const GripVertical = createThemedIcon('gripHorizontal', GripVerticalRaw)
