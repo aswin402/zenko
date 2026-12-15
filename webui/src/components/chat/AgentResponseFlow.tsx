@@ -51,6 +51,8 @@ import {
 import { cn } from '@/lib/utils'
 import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionChain'
 import type { NormalizedToolStep } from '@/components/chat/ChatElements'
+import { ReactBitsCallChip } from '@/components/reactbits/ReactBitsMicroKit'
+import { ToolHeaderStatusIndicator } from '@/components/chat/ToolHeaderStatus'
 import {
   ChatCnToolRenderer,
   extractBatchToolSummary,
@@ -58,7 +60,6 @@ import {
   unwrapNormalizedTool,
 } from '@/components/chat/ChatCnToolRenderer'
 import { Markdown } from '@/components/ui/chatcn/markdown'
-import { RunStatus } from '@/components/ui/chatcn/run-status'
 import { ToolCall } from '@/components/ui/chatcn/tool-call'
 import { ShimmerText } from '@/components/ui/chatcn/shimmer-text'
 import { useChatcnElapsed } from '@/hooks/use-chatcn-elapsed'
@@ -1159,6 +1160,70 @@ const ToolTreeRow = memo(function ToolTreeRow({
     )
   }
 
+  if (rawToolVariant === 'reactbits_call_chip') {
+    const rbStatus =
+      tool.status === 'running' ? 'running' : tool.status === 'error' ? 'error' : 'done'
+    return (
+      <div
+        data-slot="agent-tool-row"
+        data-variant="reactbits_call_chip"
+        className="min-w-0 overflow-hidden"
+      >
+        <ReactBitsCallChip
+          mode="row"
+          status={rbStatus}
+          label={desc.verb}
+          target={target.text || tool.name}
+          durationMs={tool.duration_ms}
+          showDuration={showDurations}
+          expanded={expanded}
+          onClick={() => setExpanded((o) => !o)}
+          onRetry={
+            onRetryTool ? () => onRetryTool(tool.name, tool.args_preview) : undefined
+          }
+          icon={showIcons ? <Icon aria-hidden="true" className="size-3.5 shrink-0" /> : undefined}
+          trailing={
+            <>
+              <ToolHeaderStatusIndicator
+                status={rbStatus}
+                durationMs={tool.duration_ms}
+                chatSlot={chatSlot}
+                rawToolVariant={rawToolVariant}
+              />
+              <ChevronRight
+                aria-hidden="true"
+                className={cn(
+                  'size-3.5 text-[var(--muted)]/65 transition-transform duration-150',
+                  expanded && 'rotate-90 text-[var(--fg)]',
+                )}
+              />
+            </>
+          }
+          className={toolChrome}
+        />
+        {expanded ? (
+          <div className="mt-1.5 ml-1.5 border-l border-[var(--border)] pl-3">
+            <ChatCnToolRenderer
+              tool={tool}
+              chatSlot={chatSlot}
+              variant="card"
+              drawerOnly={true}
+              diffStyle={chatSlot.diff_style}
+              bashVariant={chatSlot.chatcn_tool_bash_variant}
+              codeExecVariant={chatSlot.chatcn_tool_code_exec_variant}
+              webSearchVariant={chatSlot.chatcn_tool_web_search_variant}
+              fileDiffChromeClass={fileDiffChrome}
+              specialized={chatSlot.chatcn_specialized_tools !== false}
+              showCommitCards={chatSlot.chatcn_show_commit_cards !== false}
+              showSubagents={chatSlot.chatcn_show_subagents !== false}
+              onRetryTool={onRetryTool}
+            />
+          </div>
+        ) : null}
+      </div>
+    )
+  }
+
   if (
     rawToolVariant === 'inline_aui_merged' ||
     rawToolVariant === 'beui_aui_merged' ||
@@ -1167,10 +1232,9 @@ const ToolTreeRow = memo(function ToolTreeRow({
   ) {
     const isBeuiMerged =
       rawToolVariant === 'beui_aui_merged' || rawToolVariant === 'beui_aui_run_status'
-    const usesRunStatus =
-      rawToolVariant === 'inline_aui_run_status' || rawToolVariant === 'beui_aui_run_status'
     const isRun = tool.status === 'running'
     const isErr = tool.status === 'error'
+    const toolStatus = isRun ? 'running' : isErr ? 'error' : 'done'
     return (
       <div
         data-slot="agent-tool-row"
@@ -1248,31 +1312,12 @@ const ToolTreeRow = memo(function ToolTreeRow({
           ) : null}
 
           <span className="ml-auto inline-flex shrink-0 items-center gap-1.5">
-            {usesRunStatus ? (
-              <RunStatus
-                status={isRun ? 'running' : isErr ? 'failed' : 'done'}
-                label={isRun ? 'Working' : undefined}
-                durationMs={tool.duration_ms}
-                showElapsed={showDurations}
-                variant="badge"
-                className="h-5 text-[11px]"
-              />
-            ) : (
-              <>
-                {durLabel ? (
-                  <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]/65">
-                    {durLabel}
-                  </span>
-                ) : null}
-                {isRun ? (
-                  <span className="size-1.5 rounded-full bg-[var(--accent)] animate-pulse" />
-                ) : isErr ? (
-                  <CircleX aria-hidden="true" className="size-3.5 text-[var(--destructive)]" />
-                ) : (
-                  <Check aria-hidden="true" className="size-3.5 text-[var(--accent)]/85" />
-                )}
-              </>
-            )}
+            <ToolHeaderStatusIndicator
+              status={toolStatus}
+              durationMs={tool.duration_ms}
+              chatSlot={chatSlot}
+              rawToolVariant={rawToolVariant}
+            />
             <ChevronRight
               aria-hidden="true"
               className={cn(
@@ -1438,11 +1483,14 @@ const ToolTreeRow = memo(function ToolTreeRow({
               {target.text}
             </span>
           ) : null}
-          {durLabel ? (
-            <span className="ml-auto shrink-0 font-mono text-[11px] tabular-nums text-[var(--muted)]/65">
-              {durLabel}
-            </span>
-          ) : null}
+          <span className="ml-auto inline-flex shrink-0 items-center">
+            <ToolHeaderStatusIndicator
+              status={isRun ? 'running' : isErr ? 'error' : 'done'}
+              durationMs={tool.duration_ms}
+              chatSlot={chatSlot}
+              rawToolVariant={rawToolVariant}
+            />
+          </span>
         </button>
         {expanded ? (
           <div className="mt-1.5 ml-2.5 border-l border-[var(--border)] pl-3">
@@ -1490,11 +1538,14 @@ const ToolTreeRow = memo(function ToolTreeRow({
               {target.text}
             </span>
           ) : null}
-          {durLabel ? (
-            <span className="ml-auto shrink-0 font-mono text-[11px] tabular-nums text-[var(--muted)]/60">
-              {durLabel}
-            </span>
-          ) : null}
+          <span className="ml-auto inline-flex shrink-0 items-center">
+            <ToolHeaderStatusIndicator
+              status={isRun ? 'running' : isErr ? 'error' : 'done'}
+              durationMs={tool.duration_ms}
+              chatSlot={chatSlot}
+              rawToolVariant={rawToolVariant}
+            />
+          </span>
         </button>
         {expanded ? (
           <div className="mt-1.5 ml-1.5 border-l border-[var(--border)] pl-3">
@@ -1565,11 +1616,14 @@ const ToolTreeRow = memo(function ToolTreeRow({
               {target.text}
             </span>
           ) : null}
-          {durLabel ? (
-            <span className="ml-auto shrink-0 font-mono text-[11px] tabular-nums text-[var(--muted)]/60">
-              {durLabel}
-            </span>
-          ) : null}
+          <span className="ml-auto inline-flex shrink-0 items-center">
+            <ToolHeaderStatusIndicator
+              status={isRun ? 'running' : isErr ? 'error' : 'done'}
+              durationMs={tool.duration_ms}
+              chatSlot={chatSlot}
+              rawToolVariant={rawToolVariant}
+            />
+          </span>
         </button>
         {expanded ? (
           <div className="mt-1.5 ml-1.5 border-l border-[var(--border)] pl-3">
@@ -1673,20 +1727,14 @@ const ToolTreeRow = memo(function ToolTreeRow({
           )
         ) : null}
 
-        {rawToolVariant === 'inline_run_status' ? (
-          <RunStatus
-            status={tool.status === 'running' ? 'running' : tool.status === 'error' ? 'failed' : 'done'}
-            label={tool.status === 'running' ? 'Working' : undefined}
+        <span className="ml-auto inline-flex shrink-0 items-center">
+          <ToolHeaderStatusIndicator
+            status={tool.status === 'running' ? 'running' : tool.status === 'error' ? 'error' : 'done'}
             durationMs={tool.duration_ms}
-            showElapsed={showDurations}
-            variant="badge"
-            className="ml-auto h-5 shrink-0 text-[11px]"
+            chatSlot={chatSlot}
+            rawToolVariant={rawToolVariant}
           />
-        ) : durLabel ? (
-          <span className="ml-auto shrink-0 font-mono text-[11.5px] tabular-nums text-[var(--muted)]/60">
-            {durLabel}
-          </span>
-        ) : null}
+        </span>
       </button>
 
       {expanded ? (

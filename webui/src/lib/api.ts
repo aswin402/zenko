@@ -160,6 +160,8 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     chatcn_tool_web_search_variant: 'chatcn',
     chatcn_reasoning_variant: 'minimal',
     chatcn_tool_variant: 'inline',
+    chatcn_tool_status_style: 'duration_check',
+    chatcn_tool_status_show_duration: true,
     chatcn_thinking_variant: 'label',
     chatcn_run_status_variant: 'plain',
     chatcn_markdown_density: 'default',

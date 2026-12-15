@@ -1167,6 +1167,10 @@ pub struct ChatPageSlotConfig {
     pub chatcn_reasoning_variant: String,
     #[serde(default = "default_chatcn_tool_variant")]
     pub chatcn_tool_variant: String,
+    #[serde(default = "default_chatcn_tool_status_style")]
+    pub chatcn_tool_status_style: String,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_tool_status_show_duration: bool,
     #[serde(default = "default_chatcn_thinking_variant")]
     pub chatcn_thinking_variant: String,
     #[serde(default = "default_chatcn_run_status_variant")]
@@ -1702,6 +1706,8 @@ impl Default for ChatPageSlotConfig {
             chatcn_message_layout: default_chatcn_message_layout(),
             chatcn_reasoning_variant: default_chatcn_reasoning_variant(),
             chatcn_tool_variant: default_chatcn_tool_variant(),
+            chatcn_tool_status_style: default_chatcn_tool_status_style(),
+            chatcn_tool_status_show_duration: true,
             chatcn_thinking_variant: default_chatcn_thinking_variant(),
             chatcn_run_status_variant: default_chatcn_run_status_variant(),
             chatcn_markdown_density: default_chatcn_markdown_density(),
@@ -1963,6 +1969,7 @@ fn default_chatcn_handoff_variant() -> String { "card_banner".into() }
 fn default_chatcn_message_layout() -> String { "auto".into() }
 fn default_chatcn_reasoning_variant() -> String { "minimal".into() }
 fn default_chatcn_tool_variant() -> String { "inline".into() }
+fn default_chatcn_tool_status_style() -> String { "duration_check".into() }
 fn default_chatcn_thinking_variant() -> String { "label".into() }
 fn default_chatcn_run_status_variant() -> String { "plain".into() }
 fn default_chatcn_markdown_density() -> String { "default".into() }

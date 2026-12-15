@@ -381,6 +381,19 @@ pub(crate) const OPT_CHATCN_TOOL_VARIANT: &[StudioOption] = &[
     StudioOption { value: "beui_tool_result", label: "BeUI Tool Result", hint: "BeUI structured tool result disclosure header with syntax-highlighted output" },
     StudioOption { value: "beautifului_tool_chips", label: "BeautifulUI Tool Chips", hint: "beautifului.dev compact tool-call rows & inline file-diff chips" },
     StudioOption { value: "easeui_tool_chip", label: "EaseUI Tool Chip", hint: "EaseUI compact status pill badge for concise tool invocations" },
+    StudioOption { value: "reactbits_call_chip", label: "React Bits CallChip", hint: "React Bits Micro inline tool-call chip with horizontal fill-wipe, live tabular ms timer, accent completion wash & error shake" },
+];
+
+pub(crate) const OPT_CHATCN_TOOL_STATUS_STYLE: &[StudioOption] = &[
+    StudioOption { value: "duration_check", label: "Duration + Check (Default)", hint: "Clean tabular latency (`412ms`) paired with theme-accent checkmark or pulsing live dot" },
+    StudioOption { value: "reactbits_status_mark", label: "React Bits StatusMark", hint: "React Bits Micro 18px circular SVG glyph morphing in place: idle ring → spinning circular arc → drawn check or error cross" },
+    StudioOption { value: "reactbits_call_chip", label: "React Bits CallChip Pill", hint: "Compact React Bits Micro trailing pill with horizontal fill-wipe, live ms readout, clean accent wash or error shake" },
+    StudioOption { value: "chatcn_run_status", label: "ChatCN RunStatus Badge", hint: "Tinted RunStatus capsule (`Working · 1.2s`, `Done · 412ms`, `Failed`) with animated swap glyph" },
+    StudioOption { value: "chatcn_run_status_plain", label: "ChatCN RunStatus Plain", hint: "Borderless inline RunStatus glyph, state label & tabular timing" },
+    StudioOption { value: "status_pill", label: "Tinted Status Pill", hint: "Compact bordered pill combining circular status glyph and tabular latency" },
+    StudioOption { value: "dot_duration", label: "Status Dot + Latency", hint: "Minimal glowing accent/destructive status dot paired with quiet monospace latency" },
+    StudioOption { value: "duration_only", label: "Duration Only", hint: "Quiet tabular monospace execution latency (`412ms`) with no trailing icon" },
+    StudioOption { value: "hidden", label: "Hidden", hint: "Hide the trailing status & duration indicator on tool header rows" },
 ];
 
 pub(crate) const OPT_CHATCN_RUN_STATUS_VARIANT: &[StudioOption] = &[
@@ -563,6 +576,7 @@ pub(crate) const OPT_CONTEXT_METER_MENU_STYLE: &[StudioOption] = &[
     StudioOption { value: "aui_breakdown", label: "Assistant-UI Context Display", hint: "Assistant-UI elements/context-display progress header & structured tier rows" },
     StudioOption { value: "ai_elements_panel", label: "AI Elements Context Panel", hint: "shadcn/ui AI Elements compact percentage header, thin bar & token list" },
     StudioOption { value: "beui_segmented", label: "BeUI Segmented Breakdown", hint: "BeUI multi-segment progress bar with System / Memory / Tools / History / Free rows" },
+    StudioOption { value: "reactbits_context_meter", label: "React Bits ContextMeter", hint: "React Bits Micro instrument breakdown panel with graduated tick ruler, segmented occupancy rail & pressure telemetry" },
 ];
 
 pub(crate) const OPT_COMPOSER_LOADER_STYLE: &[StudioOption] = &[
@@ -637,6 +651,7 @@ pub(crate) const OPT_CHATCN_CONTEXT_METER: &[StudioOption] = &[
     StudioOption { value: "beui_meter", label: "BeUI Context Meter", hint: "BeUI animated numeric context meter with segmented token breakdown tooltip" },
     StudioOption { value: "beui_pro_context_meter", label: "BeUI Pro Context Meter", hint: "BeUI Pro compact token-pressure ring pill" },
     StudioOption { value: "uiarc_usage_meter", label: "UIArc Usage Meter", hint: "UIArc segmented arc telemetry meter with crisp tabular percentage" },
+    StudioOption { value: "reactbits_context_meter", label: "React Bits ContextMeter", hint: "React Bits Micro precision instrument pill with graduated tick-bar, circular arc & tabular occupancy readout" },
 ];
 
 pub(crate) const OPT_APPROVAL_STYLE_CHATCN: &[StudioOption] = &[

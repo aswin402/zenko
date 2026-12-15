@@ -1581,135 +1581,98 @@ export const PromptComposer = memo(function PromptComposer({
             rawComposerVariant,
             chatSlot?.component_chrome?.prompt_input,
           )
+          const haloFeatherMask =
+            'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.44) 14px, #000 34px, #000 calc(100% - 34px), rgba(0,0,0,0.44) calc(100% - 14px), transparent 100%), linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.44) 16px, #000 44px, #000 calc(100% - 22px), rgba(0,0,0,0.44) calc(100% - 8px), transparent 100%)'
+          const haloShadowMask =
+            'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.5) 12px, #000 28px, #000 calc(100% - 28px), rgba(0,0,0,0.5) calc(100% - 12px), transparent 100%), linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.5) 12px, #000 30px, #000 calc(100% - 18px), rgba(0,0,0,0.5) calc(100% - 8px), transparent 100%)'
+          const avgVeilPct = Math.round((backdropSpec.topFadePct + backdropSpec.botFadePct) / 2)
           return (
             <div className="relative flex w-full min-w-0 flex-col">
-              {/* Scoped top & bottom feathered blur + ambient shadow strips — directly sampling scrolling chat text with zero ancestor mask/isolation backdrop-roots */}
+              {/* Seamless 360° corner-to-corner feathered blur + veil + ambient shadow halo directly sampling scrolling chat text */}
               {showBackdropVeil || showBackdropShadow ? (
                 <div
                   aria-hidden="true"
                   data-slot="composer-floating-backdrop"
                   data-backdrop-style={rawBackdropStyle}
                   data-blur-px={backdropBlurPx}
+                  data-corners-covered="true"
                   className="pointer-events-none absolute inset-0 z-0"
                 >
-                  {/* Top feathered backdrop-blur strip directly over scrolling messages */}
+                  {/* Continuous 360° rounded outer backdrop-blur wrapping all 4 edges AND all 4 corners with zero seams */}
                   {showBackdropVeil && backdropBlurPx > 0 ? (
-                    <div
-                      data-slot="composer-edge-blur-top"
-                      className="pointer-events-none absolute inset-x-1 -top-11 h-12 rounded-t-[20px]"
-                      style={{
-                        backdropFilter: `blur(${backdropBlurPx}px)`,
-                        WebkitBackdropFilter: `blur(${backdropBlurPx}px)`,
-                        maskImage:
-                          'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.45) 35%, #000 84%, transparent 100%)',
-                        WebkitMaskImage:
-                          'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.45) 35%, #000 84%, transparent 100%)',
-                      }}
-                    />
+                    <>
+                      <div
+                        data-slot="composer-halo-blur"
+                        data-corners-covered="true"
+                        className="pointer-events-none absolute -top-11 -bottom-6 -left-8 -right-8"
+                        style={{
+                          borderRadius: `${shellRadiusPx + 28}px`,
+                          backdropFilter: `blur(${backdropBlurPx}px)`,
+                          WebkitBackdropFilter: `blur(${backdropBlurPx}px)`,
+                          maskImage: haloFeatherMask,
+                          WebkitMaskImage: haloFeatherMask,
+                          maskComposite: 'intersect',
+                          WebkitMaskComposite: 'source-in',
+                        }}
+                      />
+                      {/* Semantic edge-zone anchors covered by unified 360° halo (zero duplicate blur pass) */}
+                      <span data-slot="composer-edge-blur-top" data-covered-by="composer-halo-blur" className="pointer-events-none absolute inset-x-0 -top-11 h-12" />
+                      <span data-slot="composer-edge-blur-bottom" data-covered-by="composer-halo-blur" className="pointer-events-none absolute inset-x-0 -bottom-6 h-7" />
+                      <span data-slot="composer-edge-blur-left" data-covered-by="composer-halo-blur" className="pointer-events-none absolute -left-8 inset-y-0 w-9" />
+                      <span data-slot="composer-edge-blur-right" data-covered-by="composer-halo-blur" className="pointer-events-none absolute -right-8 inset-y-0 w-9" />
+                    </>
                   ) : null}
-                  {showBackdropVeil && backdropSpec.topFadePct > 0 ? (
+
+                  {/* Continuous 360° rounded theme-bg veil wrapping all 4 edges AND all 4 corners */}
+                  {showBackdropVeil && (backdropSpec.topFadePct > 0 || backdropSpec.botFadePct > 0) ? (
                     <div
-                      className="pointer-events-none absolute inset-x-0 -top-11 h-12 rounded-t-[20px]"
+                      data-slot="composer-halo-veil"
+                      data-corners-covered="true"
+                      className="pointer-events-none absolute -top-11 -bottom-6 -left-8 -right-8"
                       style={{
-                        background: `linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--bg) ${backdropSpec.topFadePct}%, transparent) 82%, transparent 100%)`,
+                        borderRadius: `${shellRadiusPx + 28}px`,
+                        background: `linear-gradient(to bottom, color-mix(in srgb, var(--bg) ${backdropSpec.topFadePct}%, transparent) 0%, color-mix(in srgb, var(--bg) ${avgVeilPct}%, transparent) 54%, color-mix(in srgb, var(--bg) ${backdropSpec.botFadePct}%, transparent) 100%)`,
+                        maskImage: haloFeatherMask,
+                        WebkitMaskImage: haloFeatherMask,
+                        maskComposite: 'intersect',
+                        WebkitMaskComposite: 'source-in',
                       }}
-                    />
-                  ) : null}
-                  {showBackdropShadow ? (
-                    <div
-                      className="zenko-composer-edge-top pointer-events-none absolute inset-x-3 -top-7 h-8 rounded-t-[18px]"
-                      data-shadow-variant={backdropSpec.shadowVariant}
                     />
                   ) : null}
 
-                  {/* Bottom feathered backdrop-blur + grounding strip */}
-                  {showBackdropVeil && backdropBlurPx > 0 ? (
-                    <div
-                      data-slot="composer-edge-blur-bottom"
-                      className="pointer-events-none absolute inset-x-1 -bottom-6 h-7 rounded-b-[20px]"
-                      style={{
-                        backdropFilter: `blur(${backdropBlurPx}px)`,
-                        WebkitBackdropFilter: `blur(${backdropBlurPx}px)`,
-                        maskImage:
-                          'linear-gradient(to top, transparent 0%, rgba(0,0,0,0.5) 35%, #000 84%, transparent 100%)',
-                        WebkitMaskImage:
-                          'linear-gradient(to top, transparent 0%, rgba(0,0,0,0.5) 35%, #000 84%, transparent 100%)',
-                      }}
-                    />
-                  ) : null}
-                  {showBackdropVeil && backdropSpec.botFadePct > 0 ? (
-                    <div
-                      className="pointer-events-none absolute inset-x-0 -bottom-6 h-7 rounded-b-[20px]"
-                      style={{
-                        background: `linear-gradient(to top, transparent 0%, color-mix(in srgb, var(--bg) ${backdropSpec.botFadePct}%, transparent) 82%, transparent 100%)`,
-                      }}
-                    />
-                  ) : null}
+                  {/* Continuous 360° rounded ambient shadow halo + corner-feathered directional reinforcement */}
                   {showBackdropShadow ? (
-                    <div
-                      className="zenko-composer-edge-bottom pointer-events-none absolute inset-x-3 -bottom-5 h-6 rounded-b-[18px]"
-                      data-shadow-variant={backdropSpec.shadowVariant}
-                    />
-                  ) : null}
-
-                  {/* Left feathered backdrop-blur + ambient shadow strip */}
-                  {showBackdropVeil && backdropBlurPx > 0 ? (
-                    <div
-                      data-slot="composer-edge-blur-left"
-                      className="pointer-events-none absolute -left-8 inset-y-1 w-9 rounded-l-[20px]"
-                      style={{
-                        backdropFilter: `blur(${backdropBlurPx}px)`,
-                        WebkitBackdropFilter: `blur(${backdropBlurPx}px)`,
-                        maskImage:
-                          'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.45) 40%, #000 84%, transparent 100%)',
-                        WebkitMaskImage:
-                          'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.45) 40%, #000 84%, transparent 100%)',
-                      }}
-                    />
-                  ) : null}
-                  {showBackdropVeil && backdropSpec.topFadePct > 0 ? (
-                    <div
-                      className="pointer-events-none absolute -left-8 inset-y-0 w-9 rounded-l-[20px]"
-                      style={{
-                        background: `linear-gradient(to right, transparent 0%, color-mix(in srgb, var(--bg) ${Math.round(backdropSpec.topFadePct * 0.85)}%, transparent) 82%, transparent 100%)`,
-                      }}
-                    />
-                  ) : null}
-                  {showBackdropShadow ? (
-                    <div
-                      className="zenko-composer-edge-left pointer-events-none absolute -left-6 inset-y-2 w-7 rounded-l-[18px]"
-                      data-shadow-variant={backdropSpec.shadowVariant}
-                    />
-                  ) : null}
-
-                  {/* Right feathered backdrop-blur + ambient shadow strip */}
-                  {showBackdropVeil && backdropBlurPx > 0 ? (
-                    <div
-                      data-slot="composer-edge-blur-right"
-                      className="pointer-events-none absolute -right-8 inset-y-1 w-9 rounded-r-[20px]"
-                      style={{
-                        backdropFilter: `blur(${backdropBlurPx}px)`,
-                        WebkitBackdropFilter: `blur(${backdropBlurPx}px)`,
-                        maskImage:
-                          'linear-gradient(to left, transparent 0%, rgba(0,0,0,0.45) 40%, #000 84%, transparent 100%)',
-                        WebkitMaskImage:
-                          'linear-gradient(to left, transparent 0%, rgba(0,0,0,0.45) 40%, #000 84%, transparent 100%)',
-                      }}
-                    />
-                  ) : null}
-                  {showBackdropVeil && backdropSpec.topFadePct > 0 ? (
-                    <div
-                      className="pointer-events-none absolute -right-8 inset-y-0 w-9 rounded-r-[20px]"
-                      style={{
-                        background: `linear-gradient(to left, transparent 0%, color-mix(in srgb, var(--bg) ${Math.round(backdropSpec.topFadePct * 0.85)}%, transparent) 82%, transparent 100%)`,
-                      }}
-                    />
-                  ) : null}
-                  {showBackdropShadow ? (
-                    <div
-                      className="zenko-composer-edge-right pointer-events-none absolute -right-6 inset-y-2 w-7 rounded-r-[18px]"
-                      data-shadow-variant={backdropSpec.shadowVariant}
-                    />
+                    <>
+                      <div
+                        data-slot="composer-halo-shadow"
+                        data-corners-covered="true"
+                        data-shadow-variant={backdropSpec.shadowVariant}
+                        className="zenko-composer-halo-shadow pointer-events-none absolute -top-8 -bottom-6 -left-7 -right-7"
+                        style={{
+                          borderRadius: `${shellRadiusPx + 24}px`,
+                          maskImage: haloShadowMask,
+                          WebkitMaskImage: haloShadowMask,
+                          maskComposite: 'intersect',
+                          WebkitMaskComposite: 'source-in',
+                        }}
+                      />
+                      <div
+                        className="zenko-composer-edge-top pointer-events-none absolute inset-x-0 -top-7 h-8"
+                        data-shadow-variant={backdropSpec.shadowVariant}
+                      />
+                      <div
+                        className="zenko-composer-edge-bottom pointer-events-none absolute inset-x-0 -bottom-5 h-6"
+                        data-shadow-variant={backdropSpec.shadowVariant}
+                      />
+                      <div
+                        className="zenko-composer-edge-left pointer-events-none absolute -left-6 inset-y-0 w-7"
+                        data-shadow-variant={backdropSpec.shadowVariant}
+                      />
+                      <div
+                        className="zenko-composer-edge-right pointer-events-none absolute -right-6 inset-y-0 w-7"
+                        data-shadow-variant={backdropSpec.shadowVariant}
+                      />
+                    </>
                   ) : null}
                 </div>
               ) : null}

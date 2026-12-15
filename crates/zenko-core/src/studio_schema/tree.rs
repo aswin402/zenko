@@ -868,14 +868,14 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     ),
                     cards_ctrl(
                         "components.chat_page.composer_backdrop_style",
-                        "4-Side Blur + Shadow",
-                        "Feathered top, bottom, left, and right floating backdrop blur and ambient elevation shadow around the sticky chat input box.",
+                        "All-Around Blur + Shadow (Edges & Corners)",
+                        "Seamless 360° feathered backdrop blur and ambient elevation shadow wrapping all 4 edges and all 4 rounded corners of the sticky chat input box.",
                         OPT_COMPOSER_BACKDROP_STYLE,
                     ),
                     StudioControl {
                         path: "components.chat_page.composer_backdrop_blur_px",
-                        label: "Top & Bottom Blur Radius",
-                        description: "Backdrop blur intensity (0–28px) feathered above & below the floating composer.",
+                        label: "All-Around Blur Radius",
+                        description: "Backdrop blur intensity (0–28px) feathered smoothly around every edge and corner of the floating composer.",
                         kind: ControlKind::Range,
                         options: &[],
                         min: Some(0.0),
@@ -885,8 +885,8 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     },
                     toggle_ctrl(
                         "components.chat_page.composer_backdrop_shadow",
-                        "Top & Bottom Elevation Shadow",
-                        "Render soft top & bottom ambient floating shadow separating the composer from scrolling chat text.",
+                        "All-Around Elevation Shadow",
+                        "Render continuous ambient elevation shadow across all 4 edges and corners separating the composer from scrolling chat text.",
                     ),
                     surface_chrome("components.chat_page.component_chrome.prompt_input"),
                 ],
@@ -1316,7 +1316,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_context_meter",
                 group: "Composer & Controls",
                 label: "Context Meter Trigger",
-                description: "Pure trigger gauge button in the composer toolbar (Pie Ring, Progress Bar, Assistant-UI, SmoothUI, KokonutUI, UIStacks, AI Elements, BeUI, BeUI Pro, or UIArc) — never overrides your Context Meter Menu.",
+                description: "Pure trigger gauge button in the composer toolbar (Pie Ring, Progress Bar, Assistant-UI, SmoothUI, KokonutUI, UIStacks, AI Elements, BeUI, BeUI Pro, UIArc, or React Bits ContextMeter) — never overrides your Context Meter Menu.",
                 preview: "chatcn_context_meter",
                 controls: &[
                     toggle_ctrl(
@@ -1337,13 +1337,13 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_context_meter_menu",
                 group: "Composer & Controls",
                 label: "Context Meter Menu",
-                description: "Independent portaled breakdown popover opened by any Context Meter Trigger — choose ChatCN, KokonutUI Bayer Dither, Assistant-UI, AI Elements, or BeUI Segmented with custom border, radius & background.",
+                description: "Independent portaled breakdown popover opened by any Context Meter Trigger — choose ChatCN, KokonutUI Bayer Dither, Assistant-UI, AI Elements, BeUI Segmented, or React Bits ContextMeter with custom border, radius & background.",
                 preview: "chatcn_context_meter_menu",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.context_meter_menu_style",
                         "Breakdown Menu Style",
-                        "Detailed Breakdown, Compact Tier Bars, Minimal Readout, KokonutUI Bayer Dither, Assistant-UI, AI Elements, or BeUI Segmented.",
+                        "Detailed Breakdown, Compact Tier Bars, Minimal Readout, KokonutUI Bayer Dither, Assistant-UI, AI Elements, BeUI Segmented, or React Bits ContextMeter.",
                         OPT_CONTEXT_METER_MENU_STYLE,
                     ),
                     cards_ctrl(
@@ -1849,18 +1849,18 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 ],
             },
 
-            // ── Group 6: Specialized Tools (Pure Tool Header + Per-Tool Drawers) ──
+            // ── Group 6: Specialized Tools (Pure Tool Header + Trailing Output Status + Per-Tool Drawers) ──
             StudioSubComponent {
                 id: "chatcn_tool_call",
                 group: "Specialized Tools",
                 label: "Tool Header",
-                description: "Pure per-tool clickable header row customization for individual tool calls (Inline, Inline + Assistant-UI merged, BeUI + Assistant-UI merged, Card, Assistant-UI, AI Elements, BeUI Result, BeautifulUI Chips, EaseUI Chip). Multi-step traces live in Agent Tree Rail & Worked For: Agent Activity Box; expandable bodies live in Drawer entries below.",
+                description: "Pure per-tool clickable header row customization for individual tool calls (Inline, Inline + Assistant-UI merged, BeUI + Assistant-UI merged, Card, Assistant-UI, AI Elements, BeUI Result, BeautifulUI Chips, EaseUI Chip, or React Bits CallChip). Trailing right-side status/latency lives in Tool Header Output & Status below; expandable bodies live in Drawer entries.",
                 preview: "chatcn_tool_call",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.chatcn_tool_variant",
                         "Tool Header Style",
-                        "Controls the clickable tool header row across all individual tools (Inline, Inline + Assistant-UI, BeUI + Assistant-UI, Card, Assistant-UI, AI Elements, BeUI Result, BeautifulUI Chips, EaseUI Chip).",
+                        "Controls the clickable tool header row across all individual tools (Inline, Inline + Assistant-UI, BeUI + Assistant-UI, Card, Assistant-UI, AI Elements, BeUI Result, BeautifulUI Chips, EaseUI Chip, or React Bits CallChip).",
                         OPT_CHATCN_TOOL_VARIANT,
                     ),
                     toggle_ctrl(
@@ -1869,6 +1869,27 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Open specialized drawer bodies for bash, diffs, files, web search, code exec, browser, and memory tools.",
                     ),
                     surface_chrome("components.chat_page.component_chrome.tool_call"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_tool_status",
+                group: "Specialized Tools",
+                label: "Tool Header Output & Status",
+                description: "Independent right-side status indicator, circular animation & execution latency rendered at the trailing end of tool header rows (Duration + Check, React Bits StatusMark circular morph, React Bits CallChip fill-wipe pill, ChatCN RunStatus, Tinted Pill, Dot + Latency, Duration Only, or Hidden).",
+                preview: "chatcn_tool_status",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_tool_status_style",
+                        "Trailing Status Style",
+                        "Choose the right-end status glyph & timing readout rendered across Tool Header rows.",
+                        OPT_CHATCN_TOOL_STATUS_STYLE,
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_tool_status_show_duration",
+                        "Show Latency Duration",
+                        "Display tabular millisecond / second execution latency alongside the status glyph.",
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.tool_status"),
                 ],
             },
             StudioSubComponent {

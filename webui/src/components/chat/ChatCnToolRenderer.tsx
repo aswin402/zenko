@@ -1359,6 +1359,7 @@ export const ChatCnToolRenderer = memo(function ChatCnToolRenderer({
     | 'chatcn_trace'
     | 'chatcn_trace_group'
     | 'shadcn_trace'
+    | 'reactbits_call_chip'
   drawerOnly?: boolean
   diffStyle?: string
   bashVariant?: string

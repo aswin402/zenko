@@ -4,6 +4,22 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.185] - 2026-12-15
+
+Fixed the chat composer corner gap in floating blur + ambient elevation shadow with a seamless 360° corner-to-corner feathered halo and diagonal corner shadows, separated **Tool Header Output & Status** (`chatcn_tool_status`) into its own independent Appearance Studio customization component, and added React Bits Micro (`CallChip`, `StatusMark`, and `ContextMeter`) across Tool Headers, Trailing Tool Status, Context Meter Trigger, and Context Meter Menu.
+
+### Fixed & Added
+- **Seamless 360° Corner + Edge Composer Blur & Shadow (`webui/src/components/chat/PromptComposer.tsx`, `webui/src/index.css`, `crates/zenko-core/src/studio_schema/tree.rs`):**
+  - Replaced the 4 disconnected edge strips (which left all 4 corner quadrants uncovered) with a single continuous 360° rounded-rect outer halo (`composer-halo-blur`, `composer-halo-veil`, `composer-halo-shadow`) masked via 2D intersected feathered gradients (`mask-composite: intersect` / `-webkit-mask-composite: source-in`) so backdrop blur, theme `--bg` veil fade, and ambient shadow flow continuously around every edge and every rounded corner with zero seams.
+  - Enhanced `.zenko-composer-float-shadow` (`soft`, `deep`, `subtle`, `crisp`) with omnidirectional ambient bloom and all 4 diagonal corner shadows (`-14px -14px`, `14px -14px`, `-14px 16px`, `14px 16px`), plus end-feathered directional edge accents.
+- **Separated Tool Header Output & Status (`webui/src/components/chat/ToolHeaderStatus.tsx`, `webui/src/components/chat/AgentResponseFlow.tsx`, `webui/src/components/views/ChatCnRichPreviews.tsx`, `crates/zenko-core/src/{ui,studio_schema/{mod,tree}}.rs`):**
+  - Split the trailing right-side status & latency readout (`412ms ✓`) into its own dedicated Appearance Studio entry (**Tool Header Output & Status** / `chatcn_tool_status`) right below **Tool Header**, with `chatcn_tool_status_style` (9 styles: `duration_check`, `reactbits_status_mark`, `reactbits_call_chip`, `chatcn_run_status`, `chatcn_run_status_plain`, `status_pill`, `dot_duration`, `duration_only`, `hidden`), `chatcn_tool_status_show_duration`, and independent Border / Corner Radius / Background chrome (`component_chrome.tool_status`).
+  - Wired `<ToolHeaderStatusIndicator>` across all Tool Header rows in `ToolTreeRow` and Studio previews so any Tool Header style combines freely with any trailing status indicator.
+- **React Bits Micro Kit (`webui/src/components/reactbits/ReactBitsMicroKit.tsx`, `webui/src/components/chat/ContextMeterControl.tsx`, `webui/src/index.css`):**
+  - Added **`ReactBitsStatusMark`** (`@react-bits/StatusMark-TS-TW`) circular morphing SVG status glyph (dashed idle ring → spinning progress arc → drawn checkmark / error cross, respecting `prefers-reduced-motion`).
+  - Added **`ReactBitsCallChip`** (`@react-bits/CallChip-TS-TW`) inline tool-call chip with live horizontal fill-wipe, tabular millisecond timer, accent completion wash, and error shake + retry cue — wired as both a Tool Header style (`reactbits_call_chip`) and a compact trailing pill status style.
+  - Added **`ReactBitsContextMeterTrigger`** & **`ReactBitsContextMeterMenu`** (`@react-bits/ContextMeter-TS-TW`) precision instrument context gauge (8-tick graduated micro-bar + tabular `%`) and portaled breakdown menu (pressure badge, 20-notch graduated ruler track, segmented occupancy rows, and headroom footer) wired independently into both **Context Meter Trigger** and **Context Meter Menu** (`reactbits_context_meter`).
+
 ## [0.1.184] - 2026-12-15
 
 Integrated **[Forge](https://github.com/0xtlt/forge)** (`0xtlt/forge` zero-LLVM Rust backend & content-addressed shared build store) as Zenko's default Cargo driver with transparent fallback to standard `cargo`.

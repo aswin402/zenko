@@ -1145,6 +1145,18 @@ export interface ComponentSlots {
       | 'chatcn_trace'
       | 'chatcn_trace_group'
       | 'shadcn_trace'
+      | 'reactbits_call_chip'
+    chatcn_tool_status_style?:
+      | 'duration_check'
+      | 'reactbits_status_mark'
+      | 'reactbits_call_chip'
+      | 'chatcn_run_status'
+      | 'chatcn_run_status_plain'
+      | 'status_pill'
+      | 'dot_duration'
+      | 'duration_only'
+      | 'hidden'
+    chatcn_tool_status_show_duration?: boolean
     chatcn_thinking_variant?:
       | 'label'
       | 'rareui_icon_shimmer'
@@ -1221,6 +1233,7 @@ export interface ComponentSlots {
       | 'beui_meter'
       | 'beui_pro_context_meter'
       | 'uiarc_usage_meter'
+      | 'reactbits_context_meter'
     chatcn_empty_state_align?: 'center' | 'top'
     chatcn_suggestions_variant?: 'chips' | 'rows' | 'cards' | 'ai_elements_suggestions'
     chatcn_show_avatars?: boolean
@@ -1494,6 +1507,7 @@ export interface ComponentSlots {
       | 'ai_elements_panel'
       | 'beui_segmented'
       | 'uiarc_arc_panel'
+      | 'reactbits_context_meter'
     composer_loader_style?:
       | 'none'
       | 'boardui_composer_loader'

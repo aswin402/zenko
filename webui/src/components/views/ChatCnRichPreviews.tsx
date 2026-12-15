@@ -38,8 +38,9 @@ import { Table } from '@/components/ui/chatcn/table'
 import { MathFormula } from '@/components/ui/chatcn/math'
 import { Mermaid } from '@/components/ui/chatcn/mermaid'
 import { FileCard } from '@/components/ui/chatcn/file-card'
-import { RunStatus } from '@/components/ui/chatcn/run-status'
 import { ComposerAttachmentsStrip } from '@/components/assistant-ui/elements/composer-attachments'
+import { ReactBitsCallChip } from '@/components/reactbits/ReactBitsMicroKit'
+import { ToolHeaderStatusIndicator } from '@/components/chat/ToolHeaderStatus'
 import { JsonViewer } from '@/components/ui/chatcn/json-viewer'
 import { AnsiOutput } from '@/components/ui/chatcn/ansi-output'
 import { Snippet } from '@/components/ui/chatcn/snippet'
@@ -1233,7 +1234,62 @@ export function renderChatCnRichStudioPreview(
     // ── Specialized Tools (Pure Tool Header Preview) ─────────────────────────
     chatcn_tool_call: () => (
       <ChatCnPreviewStage ui={ui}>
-        {rawToolVariant === 'inline_run_status' ||
+        {rawToolVariant === 'reactbits_call_chip' ? (
+          <div className="flex flex-col gap-1.5">
+            <ReactBitsCallChip
+              mode="row"
+              status="done"
+              label="Searched"
+              target="src/lib/runs.ts"
+              durationMs={412}
+              icon={<FolderSearch className="size-3.5" />}
+              trailing={
+                <ToolHeaderStatusIndicator
+                  status="done"
+                  durationMs={412}
+                  chatSlot={chatSlot}
+                  rawToolVariant={rawToolVariant}
+                />
+              }
+              className={toolChrome}
+            />
+            <ReactBitsCallChip
+              mode="row"
+              status="running"
+              label="Running"
+              target="cargo test --workspace"
+              durationMs={1240}
+              icon={<Terminal className="size-3.5" />}
+              trailing={
+                <ToolHeaderStatusIndicator
+                  status="running"
+                  durationMs={1240}
+                  chatSlot={chatSlot}
+                  rawToolVariant={rawToolVariant}
+                />
+              }
+              className={toolChrome}
+            />
+            <ReactBitsCallChip
+              mode="row"
+              status="error"
+              label="Edited"
+              target="src/auth/verify.ts"
+              durationMs={96}
+              onRetry={() => {}}
+              icon={<Pencil className="size-3.5" />}
+              trailing={
+                <ToolHeaderStatusIndicator
+                  status="error"
+                  durationMs={96}
+                  chatSlot={chatSlot}
+                  rawToolVariant={rawToolVariant}
+                />
+              }
+              className={toolChrome}
+            />
+          </div>
+        ) : rawToolVariant === 'inline_run_status' ||
         rawToolVariant === 'inline_aui_merged' ||
         rawToolVariant === 'inline_aui_run_status' ||
         rawToolVariant === 'beui_aui_merged' ||
@@ -1241,14 +1297,10 @@ export function renderChatCnRichStudioPreview(
           const isBeui =
             rawToolVariant === 'beui_aui_merged' || rawToolVariant === 'beui_aui_run_status'
           const isPureInline = rawToolVariant === 'inline_run_status'
-          const usesRunStatus =
-            rawToolVariant === 'inline_run_status' ||
-            rawToolVariant === 'inline_aui_run_status' ||
-            rawToolVariant === 'beui_aui_run_status'
           const demoRows = [
-            { id: 'm1', verb: 'Searched', target: 'src/lib/runs.ts', isFile: true, durMs: 412, dur: '412ms', state: 'done' as const, icon: FolderSearch },
-            { id: 'm2', verb: 'Edited', target: 'src/lib/runs.ts', isFile: true, durMs: 180, dur: '180ms', state: 'done' as const, icon: Pencil },
-            { id: 'm3', verb: 'Running', target: 'cargo test --workspace', isFile: false, durMs: 1200, dur: '1.2s', state: 'running' as const, icon: Terminal },
+            { id: 'm1', verb: 'Searched', target: 'src/lib/runs.ts', isFile: true, durMs: 412, state: 'done' as const, icon: FolderSearch },
+            { id: 'm2', verb: 'Edited', target: 'src/lib/runs.ts', isFile: true, durMs: 180, state: 'done' as const, icon: Pencil },
+            { id: 'm3', verb: 'Running', target: 'cargo test --workspace', isFile: false, durMs: 1200, state: 'running' as const, icon: Terminal },
           ]
           return (
             <div className="flex flex-col gap-1.5">
@@ -1308,26 +1360,12 @@ export function renderChatCnRichStudioPreview(
                         <span className="truncate">{row.target}</span>
                       </span>
                       <span className="ml-auto inline-flex shrink-0 items-center gap-1.5">
-                        {usesRunStatus ? (
-                          <RunStatus
-                            status={isRun ? 'running' : 'done'}
-                            label={isRun ? 'Working' : undefined}
-                            durationMs={row.durMs}
-                            variant="badge"
-                            className="h-5 text-[11px]"
-                          />
-                        ) : (
-                          <>
-                            <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]/65">
-                              {row.dur}
-                            </span>
-                            {isRun ? (
-                              <span className="size-1.5 rounded-full bg-[var(--accent)] animate-pulse" />
-                            ) : (
-                              <span className="font-mono text-[11px] text-[var(--accent)]">✓</span>
-                            )}
-                          </>
-                        )}
+                        <ToolHeaderStatusIndicator
+                          status={row.state}
+                          durationMs={row.durMs}
+                          chatSlot={chatSlot}
+                          rawToolVariant={rawToolVariant}
+                        />
                         {!isPureInline ? (
                           <span className="font-mono text-[11px] text-[var(--muted)]/60">›</span>
                         ) : null}
@@ -1474,6 +1512,72 @@ export function renderChatCnRichStudioPreview(
         )}
       </ChatCnPreviewStage>
     ),
+    chatcn_tool_status: () => {
+      const statusStyle = chatSlot.chatcn_tool_status_style || 'duration_check'
+      const sampleRows = [
+        {
+          id: 'st-done',
+          verb: 'Searched',
+          target: 'src/lib/runs.ts',
+          status: 'done' as const,
+          durMs: 412,
+          icon: FolderSearch,
+        },
+        {
+          id: 'st-run',
+          verb: 'Running',
+          target: 'cargo test --workspace',
+          status: 'running' as const,
+          durMs: 1240,
+          icon: Terminal,
+        },
+        {
+          id: 'st-err',
+          verb: 'Edited',
+          target: 'src/auth/verify.ts',
+          status: 'error' as const,
+          durMs: 96,
+          icon: Pencil,
+        },
+      ]
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          <div
+            data-slot="tool-status-preview"
+            data-status-style={statusStyle}
+            className="flex flex-col gap-2"
+          >
+            {sampleRows.map((row) => {
+              const RowIcon = row.icon
+              return (
+                <div
+                  key={row.id}
+                  className="flex w-full min-w-0 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--border)]/60 bg-[var(--surface)]/40 px-2.5 py-1.5 text-[12.5px] text-[var(--muted)]"
+                >
+                  <RowIcon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]/85" />
+                  <span className="shrink-0 font-medium text-[var(--fg)]/88">{row.verb}</span>
+                  <span className="min-w-0 truncate rounded-md border border-[var(--border)] bg-[var(--card)]/70 px-1.5 py-0.5 font-mono text-[11px] text-[var(--fg)]/85">
+                    {row.target}
+                  </span>
+                  <span className="ml-auto inline-flex shrink-0 items-center gap-1.5">
+                    <ToolHeaderStatusIndicator
+                      status={row.status}
+                      durationMs={row.durMs}
+                      chatSlot={chatSlot}
+                    />
+                  </span>
+                </div>
+              )
+            })}
+            {statusStyle === 'hidden' ? (
+              <div className="text-center font-mono text-[11px] text-[var(--muted)]/75">
+                Trailing tool status & latency hidden
+              </div>
+            ) : null}
+          </div>
+        </ChatCnPreviewStage>
+      )
+    },
     chatcn_approval: () => {
       const style = chatSlot.approval_style || 'chatcn_approval'
       return (
@@ -2992,6 +3096,7 @@ export function renderChatCnRichStudioPreview(
     'chatcn_sources',
     'chatcn_citations',
     'chatcn_tool_call',
+    'chatcn_tool_status',
     'chatcn_approval',
     'chatcn_tool_web_fetch',
     'chatcn_tool_web_search',

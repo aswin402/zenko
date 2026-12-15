@@ -2731,73 +2731,210 @@ html, body, #root {
 }
 .zenko-composer-float-shadow[data-composer-shadow="soft"] {
   --composer-float-shadow:
-    0 -18px 34px -10px var(--composer-shadow-color-top),
-    0 20px 38px -10px var(--composer-shadow-color-bot),
-    -14px 0 28px -12px var(--composer-shadow-color-top),
-    14px 0 28px -12px var(--composer-shadow-color-top),
+    0 0 36px 4px var(--composer-shadow-color-top),
+    0 -18px 34px -8px var(--composer-shadow-color-top),
+    0 20px 38px -8px var(--composer-shadow-color-bot),
+    -14px 0 28px -8px var(--composer-shadow-color-top),
+    14px 0 28px -8px var(--composer-shadow-color-top),
+    -14px -14px 28px -6px var(--composer-shadow-color-top),
+    14px -14px 28px -6px var(--composer-shadow-color-top),
+    -14px 16px 30px -6px var(--composer-shadow-color-bot),
+    14px 16px 30px -6px var(--composer-shadow-color-bot),
     0 -1px 16px -4px var(--composer-rim-lift),
     0 2px 14px -4px var(--composer-rim-lift);
   box-shadow: var(--composer-float-shadow);
 }
 .zenko-composer-float-shadow[data-composer-shadow="deep"] {
   --composer-float-shadow:
-    0 -24px 44px -8px var(--composer-shadow-color-top),
-    0 26px 50px -8px var(--composer-shadow-color-bot),
-    -20px 0 36px -10px var(--composer-shadow-color-top),
-    20px 0 36px -10px var(--composer-shadow-color-top),
+    0 0 46px 8px var(--composer-shadow-color-top),
+    0 -24px 44px -6px var(--composer-shadow-color-top),
+    0 26px 50px -6px var(--composer-shadow-color-bot),
+    -20px 0 36px -6px var(--composer-shadow-color-top),
+    20px 0 36px -6px var(--composer-shadow-color-top),
+    -18px -18px 36px -4px var(--composer-shadow-color-top),
+    18px -18px 36px -4px var(--composer-shadow-color-top),
+    -18px 20px 40px -4px var(--composer-shadow-color-bot),
+    18px 20px 40px -4px var(--composer-shadow-color-bot),
     0 -2px 22px -4px var(--composer-rim-lift),
     0 3px 18px -4px var(--composer-rim-lift);
   box-shadow: var(--composer-float-shadow);
 }
 .zenko-composer-float-shadow[data-composer-shadow="subtle"] {
   --composer-float-shadow:
-    0 -12px 24px -10px var(--composer-shadow-color-top),
-    0 14px 28px -10px var(--composer-shadow-color-bot),
-    -10px 0 20px -12px var(--composer-shadow-color-top),
-    10px 0 20px -12px var(--composer-shadow-color-top),
+    0 0 24px 2px var(--composer-shadow-color-top),
+    0 -12px 24px -8px var(--composer-shadow-color-top),
+    0 14px 28px -8px var(--composer-shadow-color-bot),
+    -10px 0 20px -8px var(--composer-shadow-color-top),
+    10px 0 20px -8px var(--composer-shadow-color-top),
+    -10px -10px 20px -6px var(--composer-shadow-color-top),
+    10px -10px 20px -6px var(--composer-shadow-color-top),
+    -10px 12px 22px -6px var(--composer-shadow-color-bot),
+    10px 12px 22px -6px var(--composer-shadow-color-bot),
     0 0 12px -4px var(--composer-rim-lift);
   box-shadow: var(--composer-float-shadow);
 }
 .zenko-composer-float-shadow[data-composer-shadow="crisp"] {
   --composer-float-shadow:
-    0 -16px 32px -10px var(--composer-shadow-color-top),
-    0 18px 36px -8px var(--composer-shadow-color-bot),
-    -12px 0 24px -10px var(--composer-shadow-color-top),
-    12px 0 24px -10px var(--composer-shadow-color-top),
+    0 0 30px 3px var(--composer-shadow-color-top),
+    0 -16px 32px -8px var(--composer-shadow-color-top),
+    0 18px 36px -6px var(--composer-shadow-color-bot),
+    -12px 0 24px -8px var(--composer-shadow-color-top),
+    12px 0 24px -8px var(--composer-shadow-color-top),
+    -12px -12px 24px -6px var(--composer-shadow-color-top),
+    12px -12px 24px -6px var(--composer-shadow-color-top),
+    -12px 14px 26px -6px var(--composer-shadow-color-bot),
+    12px 14px 26px -6px var(--composer-shadow-color-bot),
     0 -1px 12px -3px var(--composer-rim-lift);
   box-shadow: var(--composer-float-shadow);
+}
+.zenko-composer-halo-shadow {
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--composer-shadow-color-top) 54%, transparent) 0%,
+    color-mix(in srgb, var(--bg) 42%, transparent) 50%,
+    color-mix(in srgb, var(--composer-shadow-color-bot) 62%, transparent) 100%
+  );
+}
+.zenko-composer-halo-shadow[data-shadow-variant="deep"] {
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--composer-shadow-color-top) 68%, transparent) 0%,
+    color-mix(in srgb, var(--bg) 52%, transparent) 50%,
+    color-mix(in srgb, var(--composer-shadow-color-bot) 76%, transparent) 100%
+  );
+}
+.zenko-composer-halo-shadow[data-shadow-variant="subtle"] {
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--composer-shadow-color-top) 34%, transparent) 0%,
+    color-mix(in srgb, var(--bg) 28%, transparent) 50%,
+    color-mix(in srgb, var(--composer-shadow-color-bot) 40%, transparent) 100%
+  );
 }
 .zenko-composer-edge-top {
   background: linear-gradient(
     to bottom,
     transparent 0%,
-    color-mix(in srgb, var(--bg) 52%, transparent) 62%,
-    color-mix(in srgb, var(--composer-shadow-color-top) 62%, transparent) 100%
+    color-mix(in srgb, var(--composer-shadow-color-top) 38%, transparent) 100%
   );
+  mask-image: linear-gradient(to right, transparent 0%, #000 18%, #000 82%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 18%, #000 82%, transparent 100%);
 }
 .zenko-composer-edge-bottom {
   background: linear-gradient(
     to top,
     transparent 0%,
-    color-mix(in srgb, var(--bg) 58%, transparent) 60%,
-    color-mix(in srgb, var(--composer-shadow-color-bot) 68%, transparent) 100%
+    color-mix(in srgb, var(--composer-shadow-color-bot) 44%, transparent) 100%
   );
+  mask-image: linear-gradient(to right, transparent 0%, #000 18%, #000 82%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 18%, #000 82%, transparent 100%);
 }
 .zenko-composer-edge-left {
   background: linear-gradient(
     to right,
     transparent 0%,
-    color-mix(in srgb, var(--bg) 48%, transparent) 60%,
-    color-mix(in srgb, var(--composer-shadow-color-top) 52%, transparent) 100%
+    color-mix(in srgb, var(--composer-shadow-color-top) 34%, transparent) 100%
   );
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 22%, #000 78%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 22%, #000 78%, transparent 100%);
 }
 .zenko-composer-edge-right {
   background: linear-gradient(
     to left,
     transparent 0%,
-    color-mix(in srgb, var(--bg) 48%, transparent) 60%,
-    color-mix(in srgb, var(--composer-shadow-color-top) 52%, transparent) 100%
+    color-mix(in srgb, var(--composer-shadow-color-top) 34%, transparent) 100%
   );
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 22%, #000 78%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 22%, #000 78%, transparent 100%);
+}
+
+/* React Bits Micro Kit Animations (StatusMark circular morph + CallChip fill-wipe & shake) */
+@keyframes zenko-rb-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes zenko-rb-check-draw {
+  from {
+    stroke-dashoffset: 18;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes zenko-rb-ring-pop {
+  0% {
+    transform: scale(0.86);
+    opacity: 0.72;
+  }
+  65% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+@keyframes zenko-rb-chip-wipe {
+  0% {
+    transform: scaleX(0.14);
+    opacity: 0.55;
+  }
+  65% {
+    transform: scaleX(0.86);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scaleX(0.94);
+    opacity: 0.7;
+  }
+}
+@keyframes zenko-rb-chip-shake {
+  0%, 100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-3px);
+  }
+  45% {
+    transform: translateX(3px);
+  }
+  70% {
+    transform: translateX(-2px);
+  }
+  88% {
+    transform: translateX(1.5px);
+  }
+}
+.zenko-rb-status-arc {
+  transform-origin: center;
+  animation: zenko-rb-spin 0.9s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+.zenko-rb-status-check {
+  stroke-dasharray: 18;
+  stroke-dashoffset: 0;
+  animation: zenko-rb-check-draw 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.zenko-rb-status-ring {
+  transform-origin: center;
+  animation: zenko-rb-ring-pop 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.zenko-rb-callchip-wipe {
+  transform-origin: left center;
+  animation: zenko-rb-chip-wipe 1.8s cubic-bezier(0.25, 0.8, 0.25, 1) infinite alternate;
+}
+.zenko-rb-callchip-shake {
+  animation: zenko-rb-chip-shake 0.36s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .zenko-rb-status-arc,
+  .zenko-rb-status-check,
+  .zenko-rb-status-ring,
+  .zenko-rb-callchip-wipe,
+  .zenko-rb-callchip-shake {
+    animation: none !important;
+  }
 }
 
 /* Distinct Structural User Message Bubble Silhouettes (v0.1.182) */

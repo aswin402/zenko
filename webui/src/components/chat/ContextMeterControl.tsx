@@ -16,6 +16,10 @@ import SmoothUiContextMeter from '@/components/smoothui/ai-context-meter'
 import { KokonutContextBreakdownPanel } from '@/components/kokonutui/ai-context-meter'
 import { UiStacksContextMeter } from '@/components/uistacks'
 import { BeuiProContextMeter } from '@/components/beui-pro'
+import {
+  ReactBitsContextMeterMenu,
+  ReactBitsContextMeterTrigger,
+} from '@/components/reactbits/ReactBitsMicroKit'
 
 export interface ContextMeterSegmentItem {
   key: string
@@ -31,6 +35,7 @@ export type ContextMeterMenuStyleKey =
   | 'aui_breakdown'
   | 'ai_elements_panel'
   | 'beui_segmented'
+  | 'reactbits_context_meter'
 
 function formatCompactTok(n: number): string {
   const v = Math.max(0, n)
@@ -251,6 +256,16 @@ const CONTEXT_METER_TRIGGER_RENDERERS: Readonly<Record<string, (c: TriggerRender
       <span className="tabular-nums">{pct}%</span>
     </button>
   ),
+  reactbits_context_meter: ({ used, limit, pct, warn, critical, triggerClassName }) => (
+    <ReactBitsContextMeterTrigger
+      used={used}
+      limit={limit}
+      pct={pct}
+      warn={warn}
+      critical={critical}
+      className={triggerClassName}
+    />
+  ),
 }
 
 interface MenuRenderCtx {
@@ -416,6 +431,15 @@ const CONTEXT_METER_MENU_RENDERERS: Readonly<
       </div>
     )
   },
+  reactbits_context_meter: ({ used, limit, pct, segments, model }) => (
+    <ReactBitsContextMeterMenu
+      used={used}
+      limit={limit}
+      pct={pct}
+      segments={segments}
+      model={model}
+    />
+  ),
 }
 
 export function ContextMeterMenuContent({
