@@ -39,6 +39,7 @@ export type VoiceMicVariant =
   | 'composer_deck_recorder'
   | 'assistant_ui_composer_voice'
   | 'tweenly_ai_recorder'
+  | 'breeze_murmur'
 
 interface VoiceVariantDescriptor {
   usesComposerDeck: boolean
@@ -125,6 +126,14 @@ const VOICE_VARIANT_TABLE: Record<VoiceMicVariant, VoiceVariantDescriptor> = {
       'size-8 rounded-full border border-[var(--border)] bg-[var(--card)] text-[var(--fg)] hover:border-[var(--accent)]/60',
     activeClass:
       'size-8 rounded-full border border-[var(--accent)] bg-[var(--accent)] text-[var(--primary-fg)]',
+  },
+  breeze_murmur: {
+    usesComposerDeck: false,
+    enableReview: false,
+    idleClass:
+      'h-8 rounded-full border border-[var(--border)]/80 bg-[color-mix(in_srgb,var(--surface)_80%,transparent)] px-2.5 text-[11.5px] font-medium text-[var(--fg)] backdrop-blur-sm hover:border-[var(--accent)]/55',
+    activeClass:
+      'h-8 w-auto rounded-full border border-[var(--accent)]/70 bg-[color-mix(in_srgb,var(--accent)_14%,var(--surface))] px-2.5 text-[var(--fg)] shadow-[0_0_20px_-6px_color-mix(in_srgb,var(--accent)_65%,transparent)]',
   },
 }
 
@@ -332,6 +341,115 @@ export function VoiceMicButton({
           </motion.button>
         </Tooltip>
 
+        {isRecording && !previewRecording ? (
+          <Tooltip content="Discard recording">
+            <button
+              type="button"
+              aria-label="Discard recording"
+              onClick={rec.discard}
+              className="grid size-7 shrink-0 cursor-pointer place-items-center rounded-full text-[var(--muted)] transition-colors hover:bg-chatcn-fill-hover hover:text-[var(--fg)]"
+            >
+              <X className="size-3.5" />
+            </button>
+          </Tooltip>
+        ) : null}
+      </div>
+    )
+  }
+
+  // Breeze Murmur (`@breeze/murmur`): serene acoustic murmur pill with concentric soft halo & cosine waveform
+  if (normalizedVariant === 'breeze_murmur') {
+    const murmurBars = deterministicWaveArray(elapsedMs, 9)
+    return (
+      <div
+        className="inline-flex items-center gap-1"
+        data-slot="breeze-murmur"
+        data-recording={isRecording ? 'true' : undefined}
+      >
+        <Tooltip content={tipLabel}>
+          <motion.button
+            type="button"
+            layout={!reduce}
+            disabled={disabled || isTranscribing}
+            aria-label={tipLabel}
+            aria-pressed={isRecording}
+            data-slot="prompt-voice-mic"
+            data-mic-variant="breeze_murmur"
+            data-recording={isRecording ? 'true' : undefined}
+            onClick={() => {
+              if (previewRecording) return
+              rec.toggle()
+            }}
+            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+            className={cn(
+              'relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 overflow-hidden transition-colors outline-none disabled:cursor-not-allowed disabled:opacity-50',
+              isRecording ? spec.activeClass : spec.idleClass,
+              className,
+            )}
+          >
+            {isRecording ? (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 rounded-full opacity-35"
+                style={{
+                  background:
+                    'radial-gradient(circle at 22% 50%, color-mix(in srgb, var(--accent) 45%, transparent), transparent 65%)',
+                }}
+              />
+            ) : null}
+            {isTranscribing ? (
+              <Loader2 className="relative z-10 size-3.5 animate-spin text-[var(--accent)]" />
+            ) : isRecording ? (
+              <>
+                <span className="relative z-10 flex size-4 items-center justify-center">
+                  <span className="absolute inset-0 rounded-full bg-[var(--accent)]/30 animate-ping" />
+                  <span className="relative size-2 rounded-full bg-[var(--accent)]" />
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="relative z-10 inline-flex h-4 items-center gap-[2px]"
+                >
+                  {murmurBars.map((amp, i) => {
+                    const bell = Math.sin(((i + 0.5) / murmurBars.length) * Math.PI)
+                    const hPx = Math.max(3, Math.round((4 + amp * 11) * (0.45 + bell * 0.65)))
+                    return (
+                      <motion.span
+                        key={i}
+                        className="w-[2px] rounded-full bg-[var(--accent)]"
+                        animate={
+                          reduce
+                            ? { height: hPx }
+                            : { height: [Math.max(3, hPx * 0.55), hPx, Math.max(3, hPx * 0.65)] }
+                        }
+                        transition={{
+                          duration: 0.72 + (i % 3) * 0.14,
+                          repeat: Infinity,
+                          ease: 'easeInOut',
+                          delay: i * 0.04,
+                        }}
+                      />
+                    )
+                  })}
+                </span>
+                <span className="relative z-10 font-mono text-[10.5px] tabular-nums text-[var(--fg)]">
+                  {formatVoiceClock(elapsedMs)}
+                </span>
+                <Square className="relative z-10 size-2.5 fill-current text-[var(--accent)]" />
+              </>
+            ) : isSent ? (
+              <Check className="size-3.5 text-[var(--accent)]" />
+            ) : (
+              <>
+                <Mic className="size-3.5 text-[var(--accent)]" />
+                <span className="inline-flex h-3 items-center gap-[2px] opacity-65" aria-hidden="true">
+                  <span className="h-[38%] w-[1.8px] rounded-full bg-current" />
+                  <span className="h-[78%] w-[1.8px] rounded-full bg-current" />
+                  <span className="h-[54%] w-[1.8px] rounded-full bg-current" />
+                </span>
+              </>
+            )}
+          </motion.button>
+        </Tooltip>
         {isRecording && !previewRecording ? (
           <Tooltip content="Discard recording">
             <button

@@ -1,35 +1,22 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
-  ArrowUp,
   AtSign,
   Brain,
-  Check,
-  ChevronLeft,
-  ChevronRight,
-  Cpu,
   FileCode2,
   FilePlus,
   FileText,
   FolderOpen,
   FolderPlus,
   FolderSearch,
-  Gauge,
   GitBranch,
-  ListChecks,
   Loader2,
-  Mic,
   Network,
   Paperclip,
   Plus,
   Search,
-  ShieldAlert,
-  ShieldCheck,
-  SlidersHorizontal,
-  Square,
   Upload,
   Wrench,
   X,
-  Zap,
   type LucideIcon,
 } from 'lucide-react'
 import { api } from '@/lib/api'
@@ -79,15 +66,12 @@ import {
   formatAttachmentBytes,
   type ComposerAttachmentItem,
 } from '@/components/assistant-ui/elements/composer-attachments'
-import {
-  PermissionMode,
-  type PermissionModeOption,
-} from '@/components/ui/chatcn/permission-mode'
+import { PermissionMode } from '@/components/ui/chatcn/permission-mode'
 import {
   ContextMeterControl,
-  ContextMeterMenuContent,
   type ContextMeterMenuStyleKey,
 } from '@/components/chat/ContextMeterControl'
+import { FabricKitMoreMenu, ZENKO_PERMISSION_MODES } from '@/components/chat/FabricKitMoreMenu'
 import { BoardUiChip } from '@/components/boardui/BoardUiKit'
 import { ComposerRimLoader } from '@/components/chat/ComposerRimLoader'
 import {
@@ -119,6 +103,10 @@ const COMPOSER_WIDTH_CLASS: Record<string, string> = {
 const CUSTOM_COMPOSER_SHELL_CLASS: Readonly<Record<string, string>> = {
   fabrickit_textarea:
     'rounded-[18px] border border-[var(--border)] bg-[var(--surface)]/95 shadow-[0_6px_22px_-12px_color-mix(in_srgb,var(--fg)_18%,transparent)] transition-all',
+  breeze_glow_prompt:
+    'zenko-breeze-glow-prompt relative rounded-[20px] border border-[color-mix(in_srgb,var(--accent)_34%,var(--border))] bg-[color-mix(in_srgb,var(--surface)_92%,var(--card))] shadow-[0_0_32px_-10px_color-mix(in_srgb,var(--accent)_42%,transparent),0_12px_30px_-16px_rgba(0,0,0,0.45)] backdrop-blur-md transition-all focus-within:border-[color-mix(in_srgb,var(--accent)_72%,var(--border))] focus-within:shadow-[0_0_44px_-8px_color-mix(in_srgb,var(--accent)_58%,transparent),0_16px_36px_-16px_rgba(0,0,0,0.52)]',
+  mvpblocks_v0_chat:
+    'zenko-mvpblocks-v0-chat relative rounded-[16px] border border-[var(--border-strong)]/80 bg-[var(--card)]/96 shadow-[0_12px_32px_-16px_rgba(0,0,0,0.48)] transition-all focus-within:border-[var(--border-strong)]',
   beui_prompt_input:
     'rounded-[24px] border-2 border-[var(--border-strong)] bg-[color-mix(in_srgb,var(--card)_84%,var(--bg))] px-1 backdrop-blur-md shadow-[0_10px_30px_-14px_color-mix(in_srgb,var(--fg)_18%,transparent)] transition-all',
   uistacks_docked:
@@ -251,33 +239,6 @@ const CONTEXT_MENTION_ITEMS: ReadonlyArray<{
   },
 ]
 
-const ZENKO_PERMISSION_MODES: PermissionModeOption[] = [
-  {
-    id: 'autonomous',
-    label: 'Autonomous',
-    icon: <ShieldCheck className="size-3.5" />,
-    description: 'Full freedom · asks only on dangerous shell commands',
-  },
-  {
-    id: 'balanced',
-    label: 'Balanced',
-    icon: <SlidersHorizontal className="size-3.5" />,
-    description: 'Auto-runs file edits & safe tools · asks on shell',
-  },
-  {
-    id: 'strict',
-    label: 'Strict',
-    icon: <ShieldAlert className="size-3.5" />,
-    description: 'Asks before writes and shell commands',
-  },
-  {
-    id: 'plan',
-    label: 'Plan',
-    icon: <ListChecks className="size-3.5" />,
-    description: 'Read-only exploration and structured planning',
-  },
-]
-
 /**
  * Zenko Chat Composer built cleanly on official ChatCN primitives (`PromptInput`,
  * `PermissionMode`, `ContextMeter`, `SendButton`, `QueuedMessages`) inheriting
@@ -381,9 +342,6 @@ export const PromptComposer = memo(function PromptComposer({
   const [modelOpen, setModelOpen] = useState(false)
   const [conciseOpen, setConciseOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
-  const [moreSubmenu, setMoreSubmenu] = useState<
-    'root' | 'model' | 'attach' | 'permission' | 'zmode' | 'context'
-  >('root')
   const [contextData, setContextData] = useState<ContextBreakdown | null>(null)
   const [internalAttachments, setInternalAttachments] = useState<ComposerAttachmentItem[]>([])
   const [wsQuery, setWsQuery] = useState('')
@@ -464,7 +422,7 @@ export const PromptComposer = memo(function PromptComposer({
     [setStagedAttachments, stagedAttachments],
   )
 
-  const wsSearchActive = attachOpen || (moreOpen && moreSubmenu === 'attach')
+  const wsSearchActive = attachOpen
   useEffect(() => {
     if (!wsSearchActive) return
     let alive = true
@@ -522,6 +480,8 @@ export const PromptComposer = memo(function PromptComposer({
 
   const rawComposerVariant = chatSlot?.chatcn_composer_variant || 'default'
   const isFabricKitMinimal = rawComposerVariant === 'fabrickit_textarea'
+  const isBreezeGlowPrompt = rawComposerVariant === 'breeze_glow_prompt'
+  const isMvpBlocksV0Chat = rawComposerVariant === 'mvpblocks_v0_chat'
   const isBeuiPromptShell = rawComposerVariant === 'beui_prompt_input'
   const isUiStacksDockedShell = rawComposerVariant === 'uistacks_docked'
   const isTweenlyAiInput = rawComposerVariant === 'tweenly_ai_input'
@@ -531,6 +491,8 @@ export const PromptComposer = memo(function PromptComposer({
   const composerVariant: PromptInputVariant = isBeuiPromptShell
     ? 'floating'
     : isFabricKitMinimal ||
+        isBreezeGlowPrompt ||
+        isMvpBlocksV0Chat ||
         isUiStacksDockedShell ||
         isTweenlyAiInput ||
         isEasyUiPromptInput ||
@@ -568,6 +530,13 @@ export const PromptComposer = memo(function PromptComposer({
     composerWidthKey === 'match_stream' ? resolveChatColumnMaxWidthStyle(chatSlot) : undefined
   const sendShape = (chatSlot?.chatcn_send_button_shape || 'round') as 'round' | 'square'
   const contextMeterVariant = chatSlot?.chatcn_context_meter_variant || 'ring'
+  const fabrickitMoreTriggerStyle = chatSlot?.fabrickit_more_trigger_style || 'corner_dots'
+  const fabrickitMoreMenuStyle = chatSlot?.fabrickit_more_menu_style || 'clean_stack'
+  const fabrickitMoreTriggerChrome = resolveComponentChrome(
+    chatSlot,
+    'prompt_fabrickit_more_trigger',
+  )
+  const fabrickitMoreMenuChrome = resolveComponentChrome(chatSlot, 'prompt_fabrickit_more_menu')
   const promptInputChrome = resolveComponentChrome(chatSlot, 'prompt_input')
   const attachChrome = resolveComponentChrome(chatSlot, 'prompt_attach')
   const attachmentsChrome = resolveComponentChrome(chatSlot, 'composer_attachments')
@@ -1199,6 +1168,8 @@ export const PromptComposer = memo(function PromptComposer({
           className={cn(
             customShellClass,
             isFabricKitMinimal && 'relative min-h-[96px]',
+            isBreezeGlowPrompt && 'relative min-h-[104px]',
+            isMvpBlocksV0Chat && 'relative min-h-[108px]',
             loaderActive && composerLoaderStyle === 'boardui_composer_loader' && 'bg-transparent shadow-none',
             promptInputChrome,
           )}
@@ -1306,469 +1277,40 @@ export const PromptComposer = memo(function PromptComposer({
                 {contextMeterNode}
                 {voiceMicNode}
                 {submitButtonNode}
-                <Popover
+                <FabricKitMoreMenu
                   open={moreOpen}
                   onOpenChange={(next) => {
                     setMoreOpen(next)
-                    if (!next) setMoreSubmenu('root')
                     if (next) {
                       setModelOpen(false)
                       setAttachOpen(false)
                       setConciseOpen(false)
                     }
                   }}
-                >
-                  <Tooltip content="More controls (Permission Mode, ZMode, Context, Attach, Model)">
-                    <PopoverTrigger asChild>
-                      <button
-                        type="button"
-                        aria-label="More composer controls"
-                        data-slot="fabrickit-more-trigger"
-                        data-corner-grip="true"
-                        className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg text-[var(--muted)]/75 transition-colors hover:bg-[var(--card)]/75 hover:text-[var(--fg)] data-[state=open]:text-[var(--accent)]"
-                      >
-                        <svg
-                          width="14"
-                          height="14"
-                          viewBox="0 0 14 14"
-                          fill="currentColor"
-                          aria-hidden="true"
-                        >
-                          <circle cx="10.8" cy="4.2" r="1.45" />
-                          <circle cx="5.2" cy="10.2" r="1.45" />
-                          <circle cx="10.8" cy="10.2" r="1.45" />
-                        </svg>
-                      </button>
-                    </PopoverTrigger>
-                  </Tooltip>
-                <PopoverContent
-                  side="top"
-                  align="end"
-                  sideOffset={10}
-                  data-slot="fabrickit-more-menu"
-                  data-composer-menu-anim={menuAnim}
-                  className={cn(
-                    'w-76 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1.5 text-[var(--fg)] shadow-chatcn-lg',
-                    menuPanelChrome,
-                  )}
-                >
-                  {moreSubmenu === 'root' ? (
-                    <div className="flex flex-col gap-0.5" data-slot="fabrickit-more-root">
-                      <div className="flex items-center justify-between px-2 py-1">
-                        <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
-                          Composer Controls
-                        </span>
-                        <span className="font-mono text-[10px] text-[var(--muted)]/70">
-                          Enter to send
-                        </span>
-                      </div>
-
-                      {showModelPicker ? (
-                        <button
-                          type="button"
-                          data-slot="fabrickit-more-item-model"
-                          onClick={() => setMoreSubmenu('model')}
-                          className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition-colors hover:bg-[var(--card)]"
-                        >
-                          <span className="flex min-w-0 items-center gap-2">
-                            <Cpu className="size-3.5 shrink-0 text-[var(--accent)]" />
-                            <span className="font-medium text-[var(--fg)]">Model</span>
-                          </span>
-                          <span className="flex max-w-[140px] shrink-0 items-center gap-1 font-mono text-[11px] text-[var(--muted)]">
-                            <span className="truncate">{activeModel || 'Select model'}</span>
-                            <ChevronRight className="size-3.5 shrink-0" />
-                          </span>
-                        </button>
-                      ) : null}
-
-                      {showAttach ? (
-                        <button
-                          type="button"
-                          data-slot="fabrickit-more-item-attach"
-                          onClick={() => setMoreSubmenu('attach')}
-                          className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition-colors hover:bg-[var(--card)]"
-                        >
-                          <span className="flex min-w-0 items-center gap-2">
-                            <Paperclip className="size-3.5 shrink-0 text-[var(--accent)]" />
-                            <span className="font-medium text-[var(--fg)]">Attach & Workspace</span>
-                          </span>
-                          <span className="flex shrink-0 items-center gap-1 font-mono text-[11px] text-[var(--muted)]">
-                            <span>{stagedAttachments.length > 0 ? `${stagedAttachments.length} staged` : 'Files'}</span>
-                            <ChevronRight className="size-3.5" />
-                          </span>
-                        </button>
-                      ) : null}
-
-                      {showVoiceMic ? (
-                        <button
-                          type="button"
-                          data-slot="fabrickit-more-item-voice"
-                          onClick={() => {
-                            voiceRecorder.toggle()
-                            setMoreOpen(false)
-                          }}
-                          className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition-colors hover:bg-[var(--card)]"
-                        >
-                          <span className="flex min-w-0 items-center gap-2">
-                            <Mic
-                              className={cn(
-                                'size-3.5 shrink-0',
-                                voiceRecorder.phase === 'recording'
-                                  ? 'animate-pulse text-[var(--destructive)]'
-                                  : 'text-[var(--accent)]',
-                              )}
-                            />
-                            <span className="font-medium text-[var(--fg)]">
-                              {voiceRecorder.phase === 'recording' ? 'Stop Voice Input' : 'Voice Dictation'}
-                            </span>
-                          </span>
-                          <span className="font-mono text-[11px] text-[var(--muted)]">
-                            {voiceRecorder.phase === 'recording' ? 'Live' : 'Mic'}
-                          </span>
-                        </button>
-                      ) : null}
-
-                      {showPermission ? (() => {
-                        const activePerm =
-                          ZENKO_PERMISSION_MODES.find((m) => m.id === permissionMode) ||
-                          ZENKO_PERMISSION_MODES[0]
-                        return (
-                          <button
-                            type="button"
-                            data-slot="fabrickit-more-item-permission"
-                            onClick={() => setMoreSubmenu('permission')}
-                            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition-colors hover:bg-[var(--card)]"
-                          >
-                            <span className="flex min-w-0 items-center gap-2">
-                              <span className="text-[var(--accent)]">{activePerm.icon}</span>
-                              <span className="font-medium text-[var(--fg)]">Permission Mode</span>
-                            </span>
-                            <span className="flex shrink-0 items-center gap-1 font-mono text-[11px] text-[var(--muted)]">
-                              <span>{activePerm.label}</span>
-                              <ChevronRight className="size-3.5" />
-                            </span>
-                          </button>
-                        )
-                      })() : null}
-
-                      {showZMode ? (() => {
-                        const activeZm = zmodes.find((z) => z.id === zmode)
-                        return (
-                          <button
-                            type="button"
-                            data-slot="fabrickit-more-item-zmode"
-                            onClick={() => setMoreSubmenu('zmode')}
-                            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition-colors hover:bg-[var(--card)]"
-                          >
-                            <span className="flex min-w-0 items-center gap-2">
-                              <Zap className="size-3.5 text-[var(--accent)]" />
-                              <span className="font-medium text-[var(--fg)]">ZMode</span>
-                            </span>
-                            <span className="flex shrink-0 items-center gap-1 font-mono text-[11px] text-[var(--muted)]">
-                              <span>{activeZm?.label || zmode}</span>
-                              <ChevronRight className="size-3.5" />
-                            </span>
-                          </button>
-                        )
-                      })() : null}
-
-                      {showContextMeter ? (() => {
-                        const pct =
-                          contextLimit > 0
-                            ? Math.min(100, Math.round((activeContextTokens / contextLimit) * 1000) / 10)
-                            : 0
-                        return (
-                          <button
-                            type="button"
-                            data-slot="fabrickit-more-item-context"
-                            onClick={() => setMoreSubmenu('context')}
-                            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition-colors hover:bg-[var(--card)]"
-                          >
-                            <span className="flex min-w-0 items-center gap-2">
-                              <Gauge className="size-3.5 text-[var(--accent)]" />
-                              <span className="font-medium text-[var(--fg)]">Context Meter</span>
-                            </span>
-                            <span className="flex shrink-0 items-center gap-1.5 font-mono text-[11px] tabular-nums text-[var(--muted)]">
-                              <span>{pct.toFixed(1)}%</span>
-                              <ChevronRight className="size-3.5" />
-                            </span>
-                          </button>
-                        )
-                      })() : null}
-
-                      <div className="mt-1 border-t border-[var(--border)]/65 pt-1.5">
-                        {isRunning ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onStop()
-                              setMoreOpen(false)
-                            }}
-                            className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[var(--destructive)]/15 px-3 py-1.5 text-[12px] font-medium text-[var(--destructive)] transition-colors hover:bg-[var(--destructive)]/25"
-                          >
-                            <Square className="size-3 fill-current" />
-                            <span>Stop Run</span>
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={!value.trim() && stagedAttachments.length === 0}
-                            onClick={() => {
-                              if (value.trim() || stagedAttachments.length > 0) {
-                                onSend()
-                                setMoreOpen(false)
-                              }
-                            }}
-                            className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[12px] font-medium text-[var(--primary-fg)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-                          >
-                            <ArrowUp className="size-3.5" />
-                            <span>Send Message</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ) : moreSubmenu === 'model' ? (
-                    <div className="flex flex-col gap-1" data-slot="fabrickit-more-sub-model">
-                      <button
-                        type="button"
-                        onClick={() => setMoreSubmenu('root')}
-                        className="flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
-                      >
-                        <ChevronLeft className="size-3.5" />
-                        <span>Model & Reasoning Effort</span>
-                      </button>
-                      <div className="max-h-48 space-y-0.5 overflow-y-auto pr-0.5">
-                        {models.map((m) => {
-                          const selected = m.id === activeModel
-                          return (
-                            <button
-                              key={m.id}
-                              type="button"
-                              onClick={() => {
-                                onSelectProviderModel(m.source || activeProvider, m.id)
-                                setMoreOpen(false)
-                                setMoreSubmenu('root')
-                              }}
-                              className={cn(
-                                'flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors',
-                                selected
-                                  ? 'bg-[color-mix(in_srgb,var(--accent)_12%,var(--card))] text-[var(--fg)]'
-                                  : 'text-[var(--muted)] hover:bg-[var(--card)] hover:text-[var(--fg)]',
-                              )}
-                            >
-                              <span className="truncate font-mono text-[11.5px]">{m.name || m.id}</span>
-                              {selected ? <Check className="size-3.5 shrink-0 text-[var(--accent)]" /> : null}
-                            </button>
-                          )
-                        })}
-                      </div>
-                      {thinkingLevels.length > 0 && onSelectThinkingEffort ? (
-                        <div className="mt-1 border-t border-[var(--border)]/65 pt-1.5">
-                          <div className="mb-1 px-2 font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
-                            Reasoning Effort
-                          </div>
-                          <div className="flex flex-wrap gap-1 px-1.5">
-                            {thinkingLevels.map((lvl) => {
-                              const active = (thinkingEffort || 'auto') === lvl.id
-                              return (
-                                <button
-                                  key={lvl.id}
-                                  type="button"
-                                  onClick={() => onSelectThinkingEffort(lvl.id as ReasoningEffort)}
-                                  className={cn(
-                                    'cursor-pointer rounded-md border px-2 py-0.5 font-mono text-[10.5px] transition-colors',
-                                    active
-                                      ? 'border-[var(--accent)] bg-[var(--accent)]/14 text-[var(--accent)]'
-                                      : 'border-[var(--border)] text-[var(--muted)] hover:text-[var(--fg)]',
-                                  )}
-                                >
-                                  {lvl.label}
-                                </button>
-                              )
-                            })}
-                          </div>
-                        </div>
-                      ) : null}
-                    </div>
-                  ) : moreSubmenu === 'attach' ? (
-                    <div className="flex flex-col gap-1.5" data-slot="fabrickit-more-sub-attach">
-                      <button
-                        type="button"
-                        onClick={() => setMoreSubmenu('root')}
-                        className="flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
-                      >
-                        <ChevronLeft className="size-3.5" />
-                        <span>Attach Files & Workspace</span>
-                      </button>
-                      <div className="grid grid-cols-2 gap-1.5 px-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setMoreOpen(false)
-                            filePickerRef.current?.click()
-                          }}
-                          className="flex cursor-pointer items-center justify-center gap-1.5 rounded-chatcn-sm border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--fg)] hover:border-[var(--accent)]/50"
-                        >
-                          <Upload className="size-3.5 text-[var(--accent)]" />
-                          <span>Upload files</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setMoreOpen(false)
-                            folderPickerRef.current?.click()
-                          }}
-                          className="flex cursor-pointer items-center justify-center gap-1.5 rounded-chatcn-sm border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--fg)] hover:border-[var(--accent)]/50"
-                        >
-                          <FolderPlus className="size-3.5 text-[var(--accent)]" />
-                          <span>Upload folder</span>
-                        </button>
-                      </div>
-                      <div className="relative px-1">
-                        <Search className="pointer-events-none absolute left-3.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--muted)]" />
-                        <input
-                          type="text"
-                          value={wsQuery}
-                          onChange={(e) => setWsQuery(e.target.value)}
-                          placeholder="Search workspace files…"
-                          aria-label="Search workspace files"
-                          className="w-full rounded-chatcn-sm border border-[var(--border)] bg-[var(--bg)] py-1.5 pl-8 pr-2.5 text-[12px] text-[var(--fg)] placeholder:text-[var(--muted)] outline-none focus:border-[var(--accent)]/60"
-                        />
-                      </div>
-                      <div className="max-h-36 space-y-0.5 overflow-y-auto px-1">
-                        {wsResults.slice(0, 8).map((hit) => (
-                          <button
-                            key={hit.path}
-                            type="button"
-                            onClick={() => {
-                              handleAttachWorkspaceHit(hit)
-                              setMoreOpen(false)
-                            }}
-                            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-left font-mono text-[11px] text-[var(--muted)] hover:bg-[var(--card)] hover:text-[var(--fg)]"
-                          >
-                            {hit.is_dir ? (
-                              <FolderOpen className="size-3 shrink-0 text-[var(--accent)]" />
-                            ) : (
-                              <FileCode2 className="size-3 shrink-0 text-[var(--muted)]" />
-                            )}
-                            <span className="truncate">{hit.path}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  ) : moreSubmenu === 'permission' ? (
-                    <div className="flex flex-col gap-0.5" data-slot="fabrickit-more-sub-permission">
-                      <button
-                        type="button"
-                        onClick={() => setMoreSubmenu('root')}
-                        className="mb-1 flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
-                      >
-                        <ChevronLeft className="size-3.5" />
-                        <span>Permission Mode</span>
-                      </button>
-                      {ZENKO_PERMISSION_MODES.map((m) => {
-                        const selected = m.id === permissionMode
-                        return (
-                          <button
-                            key={m.id}
-                            type="button"
-                            onClick={() => {
-                              onChangePermission(m.id as ZenkoPermissionMode)
-                              setMoreOpen(false)
-                              setMoreSubmenu('root')
-                            }}
-                            className={cn(
-                              'flex w-full cursor-pointer items-start justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors',
-                              selected
-                                ? 'bg-[color-mix(in_srgb,var(--accent)_12%,var(--card))] text-[var(--fg)]'
-                                : 'hover:bg-[var(--card)]',
-                            )}
-                          >
-                            <span className="flex min-w-0 items-start gap-2">
-                              <span className={cn('mt-0.5 shrink-0', selected ? 'text-[var(--accent)]' : 'text-[var(--muted)]')}>
-                                {m.icon}
-                              </span>
-                              <span className="min-w-0">
-                                <span className="block text-[12px] font-medium text-[var(--fg)]">{m.label}</span>
-                                <span className="block text-[10.5px] leading-snug text-[var(--muted)]">{m.description}</span>
-                              </span>
-                            </span>
-                            {selected ? <Check className="mt-0.5 size-3.5 shrink-0 text-[var(--accent)]" /> : null}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  ) : moreSubmenu === 'zmode' ? (
-                    <div className="flex flex-col gap-0.5" data-slot="fabrickit-more-sub-zmode">
-                      <button
-                        type="button"
-                        onClick={() => setMoreSubmenu('root')}
-                        className="mb-1 flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
-                      >
-                        <ChevronLeft className="size-3.5" />
-                        <span>ZMode</span>
-                      </button>
-                      {(zmodes.length > 0
-                        ? zmodes
-                        : [
-                            { id: 'fast' as ZMode, label: 'Fast', tagline: 'Minimal tokens, fast replies' },
-                            { id: 'balanced' as ZMode, label: 'Balanced', tagline: 'Default quality & speed' },
-                            { id: 'deep' as ZMode, label: 'Deep', tagline: 'Extended reasoning & thorough checks' },
-                          ]
-                      ).map((zm) => {
-                        const selected = zm.id === zmode
-                        return (
-                          <button
-                            key={zm.id}
-                            type="button"
-                            onClick={() => {
-                              onSelectZMode?.(zm.id)
-                              setMoreOpen(false)
-                              setMoreSubmenu('root')
-                            }}
-                            className={cn(
-                              'flex w-full cursor-pointer items-start justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors',
-                              selected
-                                ? 'bg-[color-mix(in_srgb,var(--accent)_12%,var(--card))] text-[var(--fg)]'
-                                : 'hover:bg-[var(--card)]',
-                            )}
-                          >
-                            <span className="min-w-0">
-                              <span className="block text-[12px] font-medium text-[var(--fg)]">{zm.label}</span>
-                              {'tagline' in zm && zm.tagline ? (
-                                <span className="block text-[10.5px] leading-snug text-[var(--muted)]">{zm.tagline}</span>
-                              ) : null}
-                            </span>
-                            {selected ? <Check className="mt-0.5 size-3.5 shrink-0 text-[var(--accent)]" /> : null}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  ) : (
-                    <div className="flex flex-col gap-1" data-slot="fabrickit-more-sub-context">
-                      <button
-                        type="button"
-                        onClick={() => setMoreSubmenu('root')}
-                        className="flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
-                      >
-                        <ChevronLeft className="size-3.5" />
-                        <span>Context Window</span>
-                      </button>
-                      <ContextMeterMenuContent
-                        used={activeContextTokens}
-                        limit={contextLimit}
-                        segments={meterSegmentsList}
-                        model={activeModel}
-                        menuStyle={contextMeterMenuStyle}
-                      />
-                    </div>
-                  )}
-                </PopoverContent>
-              </Popover>
+                  permissionMode={permissionMode}
+                  onChangePermission={onChangePermission}
+                  showPermission={showPermission}
+                  zmodes={zmodes}
+                  zmode={zmode}
+                  onSelectZMode={onSelectZMode}
+                  showZMode={showZMode}
+                  isRunning={isRunning}
+                  onStop={onStop}
+                  triggerStyle={fabrickitMoreTriggerStyle}
+                  menuStyle={fabrickitMoreMenuStyle}
+                  triggerChrome={fabrickitMoreTriggerChrome}
+                  menuChrome={cn(menuPanelChrome, fabrickitMoreMenuChrome)}
+                  menuAnimation={menuAnim}
+                />
               </div>
             </div>
           ) : (
-            <PromptInputToolbar>
+            <PromptInputToolbar
+              className={cn(
+                isMvpBlocksV0Chat &&
+                  'rounded-b-[15px] bg-[color-mix(in_srgb,var(--surface)_65%,transparent)] px-3 py-2',
+              )}
+            >
               <PromptInputTools className="flex-wrap">
                 {attachPopoverNode}
                 {modelPickerNode}

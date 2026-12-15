@@ -1461,6 +1461,9 @@ export function ChatStream({
           subtitleVariant={
             isTemporaryChat ? 'classic' : chatSlot.empty_subtitle_variant || 'classic'
           }
+          greetingAnimation={
+            isTemporaryChat ? 'none' : chatSlot.empty_greeting_animation || 'none'
+          }
           personaBadge={isTemporaryChat ? undefined : emptyGreeting.personaBadge}
           align={emptyAlign}
           composer={centeredComposer}

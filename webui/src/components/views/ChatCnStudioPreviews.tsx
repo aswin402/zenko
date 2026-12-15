@@ -65,6 +65,7 @@ import {
   type ContextMeterMenuStyleKey,
 } from '@/components/chat/ContextMeterControl'
 import { PromptComposer } from '@/components/chat/PromptComposer'
+import { FabricKitMoreMenu } from '@/components/chat/FabricKitMoreMenu'
 import {
   ComposerFocusFrame,
   resolveComposerShellRadiusPx,
@@ -708,8 +709,7 @@ function ChatCnCanvasLayoutPreview({ ui }: { ui: UiCustomization }) {
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[var(--muted)]">
           <span>
-            skin: <strong style={{ color: 'var(--accent)' }}>{chatSlot.background_skin || 'none'}</strong> · texture:{' '}
-            {chatSlot.background || 'clean'}
+            texture: <strong style={{ color: 'var(--accent)' }}>{chatSlot.background || 'clean'}</strong>
           </span>
           <span>
             width: <strong style={{ color: 'var(--accent)' }}>{activeW.label}</strong>
@@ -738,6 +738,87 @@ function ChatCnCanvasLayoutPreview({ ui }: { ui: UiCustomization }) {
             </MessageContent>
           </Message>
         </div>
+      </div>
+    </ChatCnPreviewStage>
+  )
+}
+
+function ChatCnBackgroundSkinsPreview({ ui }: { ui: UiCustomization }) {
+  const chatSlot = ui.components.chat_page
+  const rawLayout = chatSlot.chatcn_message_layout || 'auto'
+  const layout: MessageLayout = rawLayout === 'flat' || rawLayout === 'compact' ? rawLayout : 'auto'
+  const activeSkin = chatSlot.background_skin || 'none'
+  const opacity = chatSlot.background_opacity ?? 55
+  const scrim = chatSlot.background_scrim ?? 45
+  const speed = chatSlot.background_motion_speed || 'slow'
+  return (
+    <ChatCnPreviewStage ui={ui} maxWidth="max-w-full" paintCanvas={true}>
+      <div
+        data-slot="chat-background-skins-preview"
+        data-skin={activeSkin}
+        className="flex min-h-[210px] w-full flex-col justify-between gap-4 py-1"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-[var(--muted)]">
+          <span>
+            skin: <strong style={{ color: 'var(--accent)' }}>{activeSkin}</strong>
+          </span>
+          <span>
+            intensity {opacity}% · scrim {scrim}% · pace {speed}
+          </span>
+        </div>
+        <div className="mx-auto flex w-full max-w-[540px] flex-col gap-3">
+          <Message from="user" layout={layout}>
+            <MessageContent>How does this background skin feel behind live conversation text?</MessageContent>
+          </Message>
+          <Message from="assistant" layout={layout} latest>
+            <MessageContent>
+              Every React Bits and Breeze skin inherits your active global 60/30/10 theme tokens and
+              stays softly veiled by the readability scrim so prose remains crisp.
+            </MessageContent>
+          </Message>
+        </div>
+      </div>
+    </ChatCnPreviewStage>
+  )
+}
+
+function PromptFabricKitMorePreview({ ui }: { ui: UiCustomization }) {
+  const chatSlot = ui.components.chat_page
+  const [perm, setPerm] = useState<'autonomous' | 'balanced' | 'strict' | 'plan'>('autonomous')
+  const [zm, setZm] = useState<'lite' | 'balanced' | 'high' | 'ultra'>('ultra')
+  const triggerStyle = chatSlot.fabrickit_more_trigger_style || 'corner_dots'
+  const menuStyle = chatSlot.fabrickit_more_menu_style || 'clean_stack'
+  const triggerChrome = resolveComponentChrome(chatSlot, 'prompt_fabrickit_more_trigger')
+  const menuChrome = resolveComponentChrome(chatSlot, 'prompt_fabrickit_more_menu')
+  const menuAnim = resolveGlobalMenuOpenAnimation(ui.surface, chatSlot)
+  return (
+    <ChatCnPreviewStage ui={ui} maxWidth="max-w-[520px]">
+      <div className="flex flex-col items-center gap-3">
+        <div className="flex w-full items-center justify-between font-mono text-[10.5px] text-[var(--muted)]">
+          <span>
+            trigger: <strong style={{ color: 'var(--accent)' }}>{triggerStyle}</strong>
+          </span>
+          <span>
+            menu: <strong className="text-[var(--fg)]">{menuStyle}</strong>
+          </span>
+        </div>
+        <FabricKitMoreMenu
+          open={true}
+          onOpenChange={() => {}}
+          permissionMode={perm}
+          onChangePermission={setPerm}
+          showPermission={true}
+          zmodes={FALLBACK_ZMODES}
+          zmode={zm}
+          onSelectZMode={setZm}
+          showZMode={true}
+          triggerStyle={triggerStyle}
+          menuStyle={menuStyle}
+          triggerChrome={triggerChrome}
+          menuChrome={menuChrome}
+          menuAnimation={menuAnim}
+          inlinePreview={true}
+        />
       </div>
     </ChatCnPreviewStage>
   )
@@ -2268,6 +2349,7 @@ export function renderChatCnStudioPreview(
       )
     },
     chatcn_canvas_layout: () => <ChatCnCanvasLayoutPreview ui={ui} />,
+    chatcn_background_skins: () => <ChatCnBackgroundSkinsPreview ui={ui} />,
     chatcn_surface_chrome: () => <ChatCnCanvasLayoutPreview ui={ui} />,
 
     // ── Messages & Conversation ──────────────────────────────────────────────
@@ -2501,12 +2583,15 @@ export function renderChatCnStudioPreview(
         allow_agent: chatSlot.empty_greeting_allow_agent !== false,
       }
       const resolved = resolveEmptyGreeting(chatSlot, true, new Date(), samplePersona)
+      const greetingAnim = chatSlot.empty_greeting_animation || 'none'
       return (
         <ChatCnPreviewStage ui={ui} maxWidth="max-w-[660px]">
           <EmptyState
+            key={`${greetingAnim}-${replayTick}`}
             title={resolved.title}
             description={resolved.description}
             subtitleVariant={chatSlot.empty_subtitle_variant || 'classic'}
+            greetingAnimation={greetingAnim}
             personaBadge={resolved.personaBadge}
             align={(chatSlot.chatcn_empty_state_align || 'center') as 'center' | 'top'}
             className={cn('min-h-0 py-8', esChrome)}
@@ -2708,6 +2793,7 @@ export function renderChatCnStudioPreview(
     prompt_permission_menu: () => <PromptPermissionMenuPreview ui={ui} replayTick={replayTick} />,
     prompt_zmode: () => <PromptZModePreview ctx={ctx} />,
     prompt_zmode_menu: () => <PromptZModeMenuPreview ctx={ctx} replayTick={replayTick} />,
+    prompt_fabrickit_more: () => <PromptFabricKitMorePreview ui={ui} />,
     prompt_menu_panel: () => <PromptMenuPanelPreview ui={ui} replayTick={replayTick} />,
     chatcn_send_button: () => <ChatCnSendButtonPreview ui={ui} />,
     prompt_voice_mic: () => {
@@ -3295,6 +3381,7 @@ export function renderChatCnStudioPreview(
     'chatcn_worked_for_thoughts',
     'chatcn_worked_for_activity',
     'chatcn_canvas_layout',
+    'chatcn_background_skins',
     'chatcn_surface_chrome',
     'chatcn_message',
     'chatcn_message_parts',
@@ -3329,6 +3416,7 @@ export function renderChatCnStudioPreview(
     'prompt_permission_menu',
     'prompt_zmode',
     'prompt_zmode_menu',
+    'prompt_fabrickit_more',
     'prompt_menu_panel',
     'chatcn_mention_menu',
     'chatcn_slash_menu',

@@ -288,13 +288,14 @@ export function TransitionsReasoningStream({
             }}
             data-slot="transitions-reasoning-scroll"
             data-visible-lines="5"
-            className="scrollbar-hide overflow-y-auto border-l border-[var(--accent)]/45 pl-2.5 pr-3 font-mono text-[11.5px] leading-[1.6] whitespace-pre-wrap text-[var(--muted)]"
+            className="scrollbar-hide overflow-y-auto border-l border-[var(--accent)]/45 pl-2.5 pr-3 pb-2 font-mono text-[11.5px] leading-[1.6] whitespace-pre-wrap text-[var(--muted)]"
             style={{
+              minHeight: streaming ? 68 : undefined,
               maxHeight: height,
               maskImage:
-                "linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)",
+                "linear-gradient(to bottom, transparent 0px, black 10px, black calc(100% - 6px), transparent 100%)",
               WebkitMaskImage:
-                "linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)",
+                "linear-gradient(to bottom, transparent 0px, black 10px, black calc(100% - 6px), transparent 100%)",
             }}
           >
             {text}

@@ -37,6 +37,8 @@ const VARIANT_RADIUS_PX: Readonly<Record<string, number>> = {
   minimal: 22,
   hero: 22,
   fabrickit_textarea: 18,
+  breeze_glow_prompt: 20,
+  mvpblocks_v0_chat: 16,
   beui_prompt_input: 24,
   uistacks_docked: 14,
   tweenly_ai_input: 28,

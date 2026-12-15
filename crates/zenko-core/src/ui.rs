@@ -1641,8 +1641,14 @@ pub struct ChatPageSlotConfig {
     pub background_motion_speed: String,
     #[serde(default = "default_empty_subtitle_variant")]
     pub empty_subtitle_variant: String,
+    #[serde(default = "default_empty_greeting_animation")]
+    pub empty_greeting_animation: String,
     #[serde(default = "default_true_ui")]
     pub empty_greeting_allow_agent: bool,
+    #[serde(default = "default_fabrickit_more_trigger_style")]
+    pub fabrickit_more_trigger_style: String,
+    #[serde(default = "default_fabrickit_more_menu_style")]
+    pub fabrickit_more_menu_style: String,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -1959,7 +1965,10 @@ impl Default for ChatPageSlotConfig {
             background_scrim: default_chat_background_scrim(),
             background_motion_speed: default_chat_background_motion_speed(),
             empty_subtitle_variant: default_empty_subtitle_variant(),
+            empty_greeting_animation: default_empty_greeting_animation(),
             empty_greeting_allow_agent: true,
+            fabrickit_more_trigger_style: default_fabrickit_more_trigger_style(),
+            fabrickit_more_menu_style: default_fabrickit_more_menu_style(),
         }
     }
 }
@@ -2323,6 +2332,9 @@ fn default_scroll_to_bottom_icon() -> String { "arrow_down".into() }
 fn default_scroll_to_bottom_position() -> String { "center".into() }
 fn default_empty_greeting_mode() -> String { "time_of_day".into() }
 fn default_empty_subtitle_variant() -> String { "classic".into() }
+fn default_empty_greeting_animation() -> String { "none".into() }
+fn default_fabrickit_more_trigger_style() -> String { "corner_dots".into() }
+fn default_fabrickit_more_menu_style() -> String { "clean_stack".into() }
 fn default_chat_background_skin() -> String { "none".into() }
 fn default_chat_background_opacity() -> u8 { 55 }
 fn default_chat_background_scrim() -> u8 { 45 }

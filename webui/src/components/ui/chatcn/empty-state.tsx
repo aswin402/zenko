@@ -2,6 +2,10 @@
 
 import * as React from "react"
 import { Suggestion, Suggestions } from "@/components/ui/chatcn/suggestions"
+import {
+  BreezeGreetingText,
+  type EmptyGreetingAnimationId,
+} from "@/components/breeze/GreetingTextAnimations"
 import { cn } from "@/lib/utils"
 
 const ROTATING_SUBTITLE_HINTS: readonly string[] = [
@@ -34,6 +38,8 @@ interface EmptyStateProps extends Omit<React.ComponentProps<"div">, "title"> {
   description?: React.ReactNode
   /** Visual presentation style for the subtitle beneath the greeting. */
   subtitleVariant?: EmptySubtitleVariant
+  /** Optional kinetic Breeze text animation applied when title is a text string. */
+  greetingAnimation?: EmptyGreetingAnimationId
   /** Optional small persona/agent badge label when subtitleVariant is `persona_dynamic`. */
   personaBadge?: string
   /** The composer. Rendered between the greeting and the suggestions. */
@@ -53,6 +59,7 @@ function EmptyState({
   title,
   description,
   subtitleVariant = "classic",
+  greetingAnimation = "none",
   personaBadge,
   composer,
   suggestions = [],
@@ -105,8 +112,16 @@ function EmptyState({
           "motion-reduce:starting:translate-y-0",
         )}
       >
-        <h2 className="chatcn-text-24 sm:chatcn-text-32 text-chatcn-fg font-medium text-balance">
-          {title}
+        <h2
+          data-slot="empty-state-title"
+          data-greeting-animation={greetingAnimation}
+          className="chatcn-text-24 sm:chatcn-text-32 text-chatcn-fg font-medium text-balance"
+        >
+          {typeof title === "string" ? (
+            <BreezeGreetingText text={title} animation={greetingAnimation} />
+          ) : (
+            title
+          )}
         </h2>
         {effectiveDesc ? (
           subtitleVariant === "status_pill" ? (

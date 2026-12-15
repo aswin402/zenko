@@ -6,8 +6,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/motion/pop
 import { ZenkoTooltip } from "@/components/ui/Tooltip";
 import { UiStacksEffortHeat, UiStacksEffortSlider } from "@/components/uistacks";
 import { ChatCnReasoningEffort } from "@/components/chatcn";
-import { EffortDial } from "@/components/ui/chatcn/effort-dial";
 import {
+  BreezeDotEffortSlider,
   MagneticTickEffortSlider,
   ThermalFlameEffortSlider,
   TransitionsMagneticEffortSlider,
@@ -146,25 +146,15 @@ export const ThinkingDepthInlineSection = memo(function ThinkingDepthInlineSecti
     );
   }
 
-  if (selectorStyle === "chatcn_effort_dial") {
+  if (selectorStyle === "breeze_dot_slider" || (selectorStyle as string) === "chatcn_effort_dial") {
     return (
-      <div
-        className={cn(
-          "flex flex-col gap-1.5",
-          compact ? "pt-1.5" : "mt-2 border-t border-[var(--border)] pt-2",
-        )}
-      >
-        <EffortDial
-          label="Reasoning Effort"
-          value={value ?? "auto"}
-          options={list.map((l) => ({ value: l.id, label: l.label, description: l.tagline }))}
-          onValueChange={(nextId) => {
-            const found = list.find((l) => l.id === nextId);
-            void onChange?.(found ? found.effort : null);
-          }}
-          className={cn("w-full justify-center rounded-xl px-3 py-2", innerClassName)}
-        />
-      </div>
+      <BreezeDotEffortSlider
+        levels={list}
+        value={value}
+        onChange={onChange}
+        compact={compact}
+        innerClassName={innerClassName}
+      />
     );
   }
 

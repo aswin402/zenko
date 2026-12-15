@@ -389,14 +389,46 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "chatcn_canvas_layout",
                 group: "Agent Work Flow & Canvas",
-                label: "Chat Canvas, Skins & Column",
-                description: "Odysseus-inspired minimal animated background skins, custom wallpaper image with blur/scrim controls, backdrop texture, and reading column width.",
+                label: "Chat Canvas & Column",
+                description: "Static architectural canvas texture and maximum conversation reading column width.",
                 preview: "chatcn_canvas_layout",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.background",
+                        "Canvas Surface Texture",
+                        "Subtle static architectural texture layered on the conversation canvas.",
+                        OPT_CHAT_BACKGROUND,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.content_width",
+                        "Conversation Column Width",
+                        "Maximum reading width of the Chat Page transcript (680px to Full 100% or Custom px).",
+                        OPT_CONTENT_WIDTH,
+                    ),
+                    StudioControl {
+                        path: "components.chat_page.chat_page_max_width_px",
+                        label: "Custom Chat Page Width",
+                        description: "Exact max width in pixels (640–1680px) applied when Conversation Column Width is set to Custom Max Width.",
+                        kind: ControlKind::Range,
+                        options: &[],
+                        min: Some(640.0),
+                        max: Some(1680.0),
+                        step: Some(20.0),
+                        unit: "px",
+                    },
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_background_skins",
+                group: "Agent Work Flow & Canvas",
+                label: "Chat Background Skins & Wallpaper",
+                description: "19 React Bits & Breeze animated ambient background skins plus custom local image wallpaper with intensity, blur, readability scrim, and motion pace controls.",
+                preview: "chatcn_background_skins",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.background_skin",
                         "Animated Skin & Wallpaper",
-                        "Minimal GPU-light animated skins tinted to your global theme, or a Custom Image wallpaper behind the chat stream.",
+                        "Choose from 13 React Bits generative skins, 6 Breeze atmospheric skins, or a Custom Image wallpaper behind the chat stream.",
                         OPT_CHAT_BACKGROUND_SKIN,
                     ),
                     text_ctrl(
@@ -408,7 +440,7 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     StudioControl {
                         path: "components.chat_page.background_opacity",
                         label: "Skin / Image Intensity",
-                        description: "Controls how prominently the animated skin or custom image shows through (0–100%).",
+                        description: "Controls how prominently the animated skin or custom image shows through (5–100%).",
                         kind: ControlKind::Range,
                         options: &[],
                         min: Some(5.0),
@@ -444,29 +476,6 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Animation tempo for ambient background skins (automatically respects prefers-reduced-motion).",
                         OPT_BG_MOTION_SPEED,
                     ),
-                    cards_ctrl(
-                        "components.chat_page.background",
-                        "Canvas Surface Texture",
-                        "Subtle static architectural texture layered on the conversation canvas.",
-                        OPT_CHAT_BACKGROUND,
-                    ),
-                    cards_ctrl(
-                        "components.chat_page.content_width",
-                        "Conversation Column Width",
-                        "Maximum reading width of the Chat Page transcript (680px to Full 100% or Custom px).",
-                        OPT_CONTENT_WIDTH,
-                    ),
-                    StudioControl {
-                        path: "components.chat_page.chat_page_max_width_px",
-                        label: "Custom Chat Page Width",
-                        description: "Exact max width in pixels (640–1680px) applied when Conversation Column Width is set to Custom Max Width.",
-                        kind: ControlKind::Range,
-                        options: &[],
-                        min: Some(640.0),
-                        max: Some(1680.0),
-                        step: Some(20.0),
-                        unit: "px",
-                    },
                 ],
             },
 
@@ -836,6 +845,12 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Greeting Style",
                         "Time-aware, AI Persona & User Adaptive (reads USER.md, SOUL.md & recent work), Welcome back, Minimal focus, or Custom text.",
                         OPT_EMPTY_GREETING_MODE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.empty_greeting_animation",
+                        "Greeting Text Animation",
+                        "Kinetic Breeze entrance animation for the welcome headline (Shapeshift, Swarm, Blur Reveal, Blueprint, Resolve, Roll Reveal, Typewriter, or Static).",
+                        OPT_EMPTY_GREETING_ANIMATION,
                     ),
                     cards_ctrl(
                         "components.chat_page.empty_subtitle_variant",
@@ -1304,6 +1319,29 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         OPT_COMPOSER_MENU_DENSITY,
                     ),
                     surface_chrome("components.chat_page.component_chrome.prompt_zmode_menu"),
+                ],
+            },
+            StudioSubComponent {
+                id: "prompt_fabrickit_more",
+                group: "Composer & Controls",
+                label: "FabricKit More Menu & 3-Dots",
+                description: "Customize the bottom-right 3-dots trigger button and the compact Permission Mode / ZMode popover menu inside FabricKit Minimal + More Menu.",
+                preview: "prompt_fabrickit_more",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.fabrickit_more_trigger_style",
+                        "3-Dots Trigger Style",
+                        "Corner triangle dots, horizontal pill, soft circle, vertical kebab, or subtle accent chip.",
+                        OPT_FABRIKIT_MORE_TRIGGER_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.fabrickit_more_menu_style",
+                        "More Menu Layout",
+                        "Clean Minimal Stack, Compact Action Cards, or Inline Segmented Drawer for one-click Permission Mode & ZMode switching.",
+                        OPT_FABRIKIT_MORE_MENU_STYLE,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.prompt_fabrickit_more_trigger"),
+                    surface_chrome("components.chat_page.component_chrome.prompt_fabrickit_more_menu"),
                 ],
             },
             StudioSubComponent {
@@ -3831,7 +3869,7 @@ mod tests {
                         ctrl.path
                     );
                 }
-                if sub.id != "chatcn_canvas_layout" {
+                if sub.id != "chatcn_canvas_layout" && sub.id != "chatcn_background_skins" {
                     assert!(
                         sub.controls.iter().any(|c| matches!(c.kind, ControlKind::SurfaceChrome)),
                         "component `{}` must expose independent Border/Radius/Background surface_chrome",

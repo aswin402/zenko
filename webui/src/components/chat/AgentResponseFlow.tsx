@@ -2311,6 +2311,8 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
   const isFramed = FRAMED_TOOL_VARIANTS.has(toolVariant)
   const showIcons = chatSlot.agent_tree_show_icons !== false
   const activityBoxLabel = resolveAgentActivityLabel(chatSlot)
+  const activityChrome = resolveComponentChrome(chatSlot, 'worked_for_activity')
+  const isActivityBorderless = chatSlot.component_chrome?.worked_for_activity?.border === 'none'
   const railChrome = resolveComponentChrome(chatSlot, 'agent_tree_rail', {
     padIfStyled: isFramed ? undefined : 'px-3 py-2',
   })
@@ -2333,11 +2335,14 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
         data-tool-variant={toolVariant}
         data-visible-tools="5"
         data-scrollable="true"
+        data-activity-borderless={isActivityBorderless ? 'true' : undefined}
         className={cn(
           'w-full min-w-0',
           isFramed &&
+            !isActivityBorderless &&
             'overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/70 px-3 py-2',
-          railChrome,
+          isFramed && isActivityBorderless && 'overflow-hidden rounded-[var(--radius)] bg-transparent px-1 py-1',
+          activityChrome,
         )}
       >
         <BeuiAgentActivity
@@ -2379,9 +2384,13 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
       data-tool-variant={toolVariant}
       data-visible-tools="5"
       data-scrollable="true"
+      data-activity-borderless={isActivityBorderless ? 'true' : undefined}
       className={cn(
-        'w-full min-w-0 overflow-hidden rounded-[var(--radius)] border border-[var(--border)]/70 bg-[var(--surface)]/55',
-        railChrome,
+        'w-full min-w-0 overflow-hidden rounded-[var(--radius)]',
+        isActivityBorderless
+          ? 'border-0 bg-transparent'
+          : 'border border-[var(--border)]/70 bg-[var(--surface)]/55',
+        activityChrome,
       )}
     >
       <div className="flex items-center justify-between gap-2 px-3 py-1.5">
@@ -2470,7 +2479,10 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
           data-slot="vertical-tools-scroll"
           data-visible-tools="5"
           data-rail-style={(chatSlot.agent_tree_rail_style || 'curved') as TreeRailStyle}
-          className="scrollbar-hide flex flex-col overflow-y-auto overflow-x-hidden pl-3 pr-3.5 py-1.5"
+          className={cn(
+            'scrollbar-hide flex flex-col overflow-y-auto overflow-x-hidden pl-3 pr-3.5 py-1.5',
+            railChrome,
+          )}
           style={{
             maxHeight: VERTICAL_TOOLS_VIEWPORT_PX,
             maskImage:
@@ -3098,14 +3110,35 @@ function InterleavedAutoScrollViewport({
   children: ReactNode
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
   const pinnedRef = useRef(true)
 
   useEffect(() => {
     if (!autoScroll) return
     const el = scrollRef.current
     if (!el || !pinnedRef.current) return
+    const raf = window.requestAnimationFrame(() => {
+      if (scrollRef.current && pinnedRef.current) {
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+      }
+    })
     el.scrollTop = el.scrollHeight
+    return () => window.cancelAnimationFrame(raf)
   }, [watchKey, autoScroll])
+
+  useEffect(() => {
+    if (!autoScroll || typeof ResizeObserver === 'undefined') return
+    const inner = contentRef.current
+    if (!inner) return
+    const ro = new ResizeObserver(() => {
+      const el = scrollRef.current
+      if (el && pinnedRef.current) {
+        el.scrollTop = el.scrollHeight
+      }
+    })
+    ro.observe(inner)
+    return () => ro.disconnect()
+  }, [autoScroll])
 
   return (
     <div className="relative min-w-0">
@@ -3114,20 +3147,22 @@ function InterleavedAutoScrollViewport({
         onScroll={() => {
           const el = scrollRef.current
           if (!el) return
-          pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24
+          pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 36
         }}
         data-slot="interleaved-autoscroll-viewport"
         data-scrollable="true"
-        className="scrollbar-hide flex min-w-0 flex-col gap-2 overflow-y-auto overflow-x-hidden py-1.5 pr-2.5"
+        className="scrollbar-hide flex min-w-0 flex-col overflow-y-auto overflow-x-hidden pt-1.5 pb-4 pr-2.5"
         style={{
           maxHeight: maxHeightPx,
           maskImage:
-            'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)',
+            'linear-gradient(to bottom, transparent 0px, black 12px, black calc(100% - 6px), transparent 100%)',
           WebkitMaskImage:
-            'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)',
+            'linear-gradient(to bottom, transparent 0px, black 12px, black calc(100% - 6px), transparent 100%)',
         }}
       >
-        {children}
+        <div ref={contentRef} className="flex min-w-0 flex-col gap-2">
+          {children}
+        </div>
       </div>
       <CompactScrollOverlay
         targetRef={scrollRef}
@@ -3530,8 +3565,19 @@ function LiveInterleavedWorkSection({
           >
             <div className={cn(externalHeader ? '' : 'mt-1.5')}>
               <InterleavedAutoScrollViewport
-                watchKey={`${phases.length}-${allEntries.length}`}
-                maxHeightPx={228}
+                watchKey={`${phases.length}-${allEntries.length}-${allEntries.reduce(
+                  (acc, e) =>
+                    acc +
+                    (e.kind === 'thinking'
+                      ? e.text.length + (e.active ? 7 : 0)
+                      : e.kind === 'note'
+                        ? e.text.length
+                        : e.kind === 'tools'
+                          ? e.tools.length * 17
+                          : 1),
+                  0,
+                )}`}
+                maxHeightPx={284}
                 autoScroll={open}
               >
                 {phases.map((phase) => {

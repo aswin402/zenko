@@ -668,3 +668,186 @@ export const TransitionsMagneticEffortSlider = memo(function TransitionsMagnetic
     </div>
   )
 })
+
+/**
+ * Breeze UI Dot Slider (`@breeze/dot-slider`) wired cleanly for Reasoning Effort selection
+ * with tactile discrete dot array, smooth spring indicator & Auto/Fast/Balanced/Deep/Max labels below.
+ */
+export const BreezeDotEffortSlider = memo(function BreezeDotEffortSlider({
+  levels,
+  value,
+  onChange,
+  compact = false,
+  innerClassName,
+}: EffortSliderProps) {
+  const trackRef = useRef<HTMLDivElement>(null)
+  const draggingRef = useRef(false)
+  const stops = levels.length > 0 ? levels : []
+  const last = Math.max(1, stops.length - 1)
+  const activeId = value ?? 'auto'
+  const selectedIdx = Math.max(
+    0,
+    stops.findIndex((l) => l.id === activeId),
+  )
+  const [liveIdx, setLiveIdx] = useState(selectedIdx)
+
+  useEffect(() => {
+    if (!draggingRef.current) setLiveIdx(selectedIdx)
+  }, [selectedIdx])
+
+  const idxFromPointer = useCallback(
+    (clientX: number) => {
+      const el = trackRef.current
+      if (!el) return selectedIdx
+      const rect = el.getBoundingClientRect()
+      const usable = Math.max(1, rect.width - 20)
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left - 10) / usable))
+      return Math.round(ratio * last)
+    },
+    [last, selectedIdx],
+  )
+
+  const commitIdx = useCallback(
+    (idx: number) => {
+      const clamped = Math.max(0, Math.min(last, idx))
+      setLiveIdx(clamped)
+      const target = stops[clamped]
+      if (target) void onChange?.(target.effort)
+    },
+    [last, stops, onChange],
+  )
+
+  const current = stops[liveIdx] ?? stops[0]
+  const totalDots = stops.length * 4 - 3
+  const fillPct = (liveIdx / last) * 100
+
+  return (
+    <div
+      data-slot="breeze-dot-slider"
+      data-effort-value={activeId}
+      className={cn(
+        'flex w-full min-w-0 flex-col gap-2 select-none',
+        compact ? 'pt-1.5' : 'mt-2 border-t border-[var(--border)] pt-2.5',
+      )}
+    >
+      <div className={cn('flex flex-col gap-2 rounded-xl px-1.5 py-1.5', innerClassName)}>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[12.5px] font-medium text-[var(--fg)]">Effort</span>
+          <span className="truncate font-mono text-[10.5px] text-[var(--muted)]">
+            <span className="font-medium text-[var(--accent)]">{current?.label || 'Auto'}</span>
+            {!compact && current?.tagline ? <span className="opacity-75"> · {current.tagline}</span> : null}
+          </span>
+        </div>
+
+        {/* Breeze tactile dot-matrix slider track */}
+        <div
+          ref={trackRef}
+          role="slider"
+          tabIndex={0}
+          aria-label="Reasoning effort dot slider"
+          aria-valuemin={1}
+          aria-valuemax={stops.length}
+          aria-valuenow={liveIdx + 1}
+          aria-valuetext={current?.label || 'Auto'}
+          onPointerDown={(e) => {
+            draggingRef.current = true
+            try {
+              trackRef.current?.setPointerCapture(e.pointerId)
+            } catch {
+              // synthetic events
+            }
+            commitIdx(idxFromPointer(e.clientX))
+          }}
+          onPointerMove={(e) => {
+            if (!draggingRef.current) return
+            commitIdx(idxFromPointer(e.clientX))
+          }}
+          onPointerUp={(e) => {
+            if (!draggingRef.current) return
+            draggingRef.current = false
+            commitIdx(idxFromPointer(e.clientX))
+          }}
+          onPointerCancel={() => {
+            draggingRef.current = false
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+              e.preventDefault()
+              commitIdx(liveIdx + 1)
+            } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+              e.preventDefault()
+              commitIdx(liveIdx - 1)
+            }
+          }}
+          className="relative flex h-8 w-full cursor-pointer touch-none items-center rounded-full border border-[var(--border)]/75 bg-[var(--surface)]/80 px-2.5 outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/45"
+        >
+          {/* Ambient progress shimmer band */}
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute left-1.5 top-1 bottom-1 rounded-full transition-[width] duration-200 ease-out"
+            style={{
+              width: `calc(${fillPct}% * 0.92 + 20px)`,
+              background:
+                'linear-gradient(90deg, color-mix(in srgb, var(--accent) 12%, transparent), color-mix(in srgb, var(--accent) 24%, transparent))',
+            }}
+          />
+
+          {/* Discrete Breeze dot row */}
+          <div className="relative z-10 flex w-full items-center justify-between">
+            {Array.from({ length: totalDots }, (_, dotIdx) => {
+              const dotRatio = dotIdx / Math.max(1, totalDots - 1)
+              const activeRatio = liveIdx / last
+              const isMajor = dotIdx % 4 === 0
+              const passed = dotRatio <= activeRatio + 0.01
+              const isCurrent = isMajor && dotIdx / 4 === liveIdx
+              return (
+                <span
+                  key={dotIdx}
+                  aria-hidden="true"
+                  className={cn(
+                    'rounded-full transition-all duration-150',
+                    isCurrent
+                      ? 'size-3.5 bg-[var(--accent)] ring-4 ring-[color-mix(in_srgb,var(--accent)_25%,transparent)]'
+                      : isMajor
+                        ? passed
+                          ? 'size-2 bg-[var(--accent)]/85'
+                          : 'size-1.5 bg-[var(--muted)]/55'
+                        : passed
+                          ? 'size-1 bg-[var(--accent)]/55'
+                          : 'size-1 bg-[var(--border-strong)]/60',
+                  )}
+                />
+              )
+            })}
+          </div>
+        </div>
+
+        {/* Bottom Stop Labels (Auto / Fast / Balanced / Deep / Max) */}
+        <div
+          data-slot="breeze-dot-slider-labels"
+          className="flex items-center justify-between gap-1 px-0.5 text-[11px]"
+        >
+          {stops.map((lvl, idx) => {
+            const active = idx === liveIdx
+            return (
+              <button
+                key={lvl.id}
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => commitIdx(idx)}
+                className={cn(
+                  'cursor-pointer font-mono text-[10.5px] transition-colors',
+                  active
+                    ? 'font-semibold text-[var(--accent)]'
+                    : 'text-[var(--muted)] hover:text-[var(--fg)]',
+                )}
+              >
+                {lvl.short_label || lvl.label}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+    </div>
+  )
+})

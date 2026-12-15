@@ -20,6 +20,8 @@ import {
   ReactBitsContextMeterMenu,
   ReactBitsContextMeterTrigger,
 } from '@/components/reactbits/ReactBitsMicroKit'
+import { AnimatedNumber as OrbAnimatedNumber } from '@/components/orbui/animated-number'
+import { ContextMeter as OrbContextMeter } from '@/components/orbui/context-meter'
 
 export interface ContextMeterSegmentItem {
   key: string
@@ -36,6 +38,7 @@ export type ContextMeterMenuStyleKey =
   | 'ai_elements_panel'
   | 'beui_segmented'
   | 'reactbits_context_meter'
+  | 'orbui_context_meter'
 
 function formatCompactTok(n: number): string {
   const v = Math.max(0, n)
@@ -266,6 +269,45 @@ const CONTEXT_METER_TRIGGER_RENDERERS: Readonly<Record<string, (c: TriggerRender
       className={triggerClassName}
     />
   ),
+  orbui_context_meter: ({ used, limit, pct, warn, critical, triggerClassName }) => {
+    const ratio = Math.min(1, Math.max(0, used / Math.max(1, limit)))
+    const circ = 2 * Math.PI * 16
+    const dashOffset = circ * (1 - Math.max(ratio, 0.005))
+    return (
+      <button
+        type="button"
+        data-slot="orbui-context-trigger"
+        data-variant="orbui_context_meter"
+        aria-label={`Context ${pct}% used (${formatCompactTok(used)} / ${formatCompactTok(limit)})`}
+        className={cn(
+          'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-card-line bg-card px-2 text-[11.5px] font-medium text-fg transition-colors hover:border-[var(--accent)]/55',
+          triggerClassName,
+        )}
+      >
+        <svg viewBox="0 0 40 40" className="size-4 shrink-0 -rotate-90" aria-hidden="true">
+          <circle cx="20" cy="20" r="16" fill="none" stroke="var(--meter-track)" strokeWidth="4.5" />
+          <circle
+            cx="20"
+            cy="20"
+            r="16"
+            fill="none"
+            strokeWidth="4.5"
+            strokeLinecap="round"
+            strokeDasharray={circ}
+            strokeDashoffset={dashOffset}
+            className={cn(
+              '[transition:stroke_var(--motion-duration-slow)_var(--motion-ease-out),stroke-dashoffset_240ms_ease-out]',
+              critical ? 'stroke-danger' : warn ? 'stroke-warning' : 'stroke-meter-fill',
+            )}
+          />
+        </svg>
+        <span className="inline-flex items-baseline font-mono text-[11px]">
+          <OrbAnimatedNumber value={pct} />
+          <span className="text-fg-muted">%</span>
+        </span>
+      </button>
+    )
+  },
 }
 
 interface MenuRenderCtx {
@@ -439,6 +481,32 @@ const CONTEXT_METER_MENU_RENDERERS: Readonly<
       segments={segments}
       model={model}
     />
+  ),
+  orbui_context_meter: ({ used, limit, segments, model }) => (
+    <div data-slot="orbui-context-meter-menu" className="flex flex-col gap-2.5 p-1">
+      <OrbContextMeter
+        used={used}
+        total={limit}
+        label={model ? `Context · ${model.split('/').pop()}` : 'Context'}
+        className="w-full"
+      />
+      {segments.length > 0 ? (
+        <ul className="space-y-1 px-1">
+          {segments.map((seg, i) => (
+            <li key={seg.key} className="flex items-center gap-2 text-[11.5px] text-fg">
+              <span
+                className="size-1.5 shrink-0 rounded-full"
+                style={{ backgroundColor: BEUI_SEG_TONES[i % BEUI_SEG_TONES.length] }}
+              />
+              <span className="truncate text-fg-muted">{seg.label}</span>
+              <span className="ml-auto font-mono text-[11px] tabular-nums text-fg">
+                {formatCompactTok(seg.tokens)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
   ),
 }
 

@@ -53,6 +53,9 @@
   --icon-stroke: 1.75;
   --motion-ms: 160ms;
   --motion-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --motion-duration-slow: 320ms;
+  --motion-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --meter-track: color-mix(in srgb, var(--border-strong) 72%, transparent);
   --density-pad: 16px;
   --neon: var(--accent);
   --glass-bg: color-mix(in srgb, var(--card) 72%, transparent);
@@ -82,9 +85,16 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--primary-fg);
   --color-destructive: var(--destructive);
+  --color-danger: var(--destructive);
   --color-success: var(--success);
   --color-warning: var(--warning);
   --color-neon: var(--neon);
+  --color-fg: var(--fg);
+  --color-fg-muted: var(--muted);
+  --color-card-line: var(--border);
+  --color-meter-fill: var(--accent);
+  --radius-card: var(--radius-lg);
+  --shadow-card: 0 8px 24px -14px color-mix(in srgb, var(--fg) 16%, transparent);
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);

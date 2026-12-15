@@ -475,6 +475,31 @@ pub(crate) const OPT_EMPTY_SUBTITLE_VARIANT: &[StudioOption] = &[
     StudioOption { value: "hidden", label: "Hidden", hint: "Hide the subtitle completely for an ultra-minimal empty canvas" },
 ];
 
+pub(crate) const OPT_EMPTY_GREETING_ANIMATION: &[StudioOption] = &[
+    StudioOption { value: "none", label: "Static (Default)", hint: "Clean instant entrance without kinetic text choreography" },
+    StudioOption { value: "breeze_shapeshift", label: "Breeze Shapeshift", hint: "@breeze/shapeshift geometric glyph morphing cleanly into the greeting headline" },
+    StudioOption { value: "breeze_swarm", label: "Breeze Swarm", hint: "@breeze/swarm characters converging smoothly from subtle scattered micro-offsets" },
+    StudioOption { value: "breeze_blur_reveal", label: "Breeze Blur Reveal", hint: "@breeze/blur-reveal optical focus glide from soft bokeh blur to razor clarity" },
+    StudioOption { value: "breeze_blueprint", label: "Breeze Blueprint", hint: "@breeze/blueprint architectural hairline sweep settling from draft wireframe into prose" },
+    StudioOption { value: "breeze_resolve", label: "Breeze Resolve", hint: "@breeze/resolve algorithmic character decryption resolving left-to-right" },
+    StudioOption { value: "breeze_roll_reveal", label: "Breeze Roll Reveal", hint: "@breeze/roll-reveal vertical odometer slot-reveal inside masked typography lines" },
+    StudioOption { value: "breeze_typewriter", label: "Breeze Typewriter", hint: "@breeze/typewriter rhythmic tactile typing reveal with subtle theme-accent cursor" },
+];
+
+pub(crate) const OPT_FABRIKIT_MORE_TRIGGER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "corner_dots", label: "Corner Triangle Dots (Default)", hint: "Subtle 3-dot triangular corner grip resting cleanly in the bottom-right corner" },
+    StudioOption { value: "minimal_pill", label: "Horizontal Ellipsis Pill", hint: "Quiet horizontal 3-dot pill button blending seamlessly into the composer strip" },
+    StudioOption { value: "soft_circle", label: "Soft Circle Dots", hint: "Circular hairline button framing three minimal horizontal dots" },
+    StudioOption { value: "vertical_dots", label: "Vertical Kebab Dots", hint: "Compact vertical 3-dot kebab icon button for tight composer bars" },
+    StudioOption { value: "accent_chip", label: "Accent More Chip", hint: "Subtle theme-accent tinted pill with 3 dots & More cue" },
+];
+
+pub(crate) const OPT_FABRIKIT_MORE_MENU_STYLE: &[StudioOption] = &[
+    StudioOption { value: "clean_stack", label: "Clean Minimal Stack (Default)", hint: "Airy single-column list for Permission Mode & ZMode with crisp hover rows" },
+    StudioOption { value: "compact_cards", label: "Compact Action Cards", hint: "Structured recessed mini-cards separating Permission Mode & ZMode clearly" },
+    StudioOption { value: "segmented_drawer", label: "Inline Segmented Drawer", hint: "Direct inline one-click Permission & ZMode chips right inside the popover — zero submenu clicks" },
+];
+
 pub(crate) const OPT_TRIGGER_DISPLAY_MODE: &[StudioOption] = &[
     StudioOption { value: "full", label: "Full Button", hint: "Always display icon and label inside the composer toolbar (Default)" },
     StudioOption { value: "icon_hover_expand", label: "Icon → Expand on Hover", hint: "Compact icon at rest; smoothly expands to the full button on hover so you can inspect and open its menu" },
@@ -598,6 +623,7 @@ pub(crate) const OPT_CONTEXT_METER_MENU_STYLE: &[StudioOption] = &[
     StudioOption { value: "ai_elements_panel", label: "AI Elements Context Panel", hint: "shadcn/ui AI Elements compact percentage header, thin bar & token list" },
     StudioOption { value: "beui_segmented", label: "BeUI Segmented Breakdown", hint: "BeUI multi-segment progress bar with System / Memory / Tools / History / Free rows" },
     StudioOption { value: "reactbits_context_meter", label: "React Bits ContextMeter", hint: "React Bits Micro instrument breakdown panel with graduated tick ruler, segmented occupancy rail & pressure telemetry" },
+    StudioOption { value: "orbui_context_meter", label: "OrbUI Context Meter", hint: "OrbUI spring-animated SVG ring card with rolling AnimatedNumber percentage & compact token telemetry" },
 ];
 
 pub(crate) const OPT_COMPOSER_LOADER_STYLE: &[StudioOption] = &[
@@ -649,7 +675,9 @@ pub(crate) const OPT_CHATCN_COMPOSER_VARIANT: &[StudioOption] = &[
     StudioOption { value: "easyui_prompt_input", label: "EasyUI Prompt Input", hint: "Crisp architectural command frame with subtle accent focus ring & toolbar rail" },
     StudioOption { value: "motion_brew_prompt", label: "Motion Brew Prompt", hint: "Motion Brew shimmer-edge composer with smooth focus elevation" },
     StudioOption { value: "beui_pro_input", label: "BeUI Pro Input", hint: "BeUI Pro command-deck prompt input with elevated hairline frame" },
-    StudioOption { value: "fabrickit_textarea", label: "FabricKit Minimal + More Menu", hint: "Pure minimal zero-toolbar prompt box with subtle bottom-right 3-dot corner trigger opening Model, Attach, Voice, Permission, ZMode & Context controls" },
+    StudioOption { value: "fabrickit_textarea", label: "FabricKit Minimal + More Menu", hint: "Minimal composer strip with inline Attach, Model, Context, Voice & Send beside a customizable 3-dot More Menu for Permission Mode & ZMode" },
+    StudioOption { value: "breeze_glow_prompt", label: "Breeze Glow Prompt", hint: "@breeze/glow-prompt luminous theme-accent glow halo composer with soft breathing focus aura" },
+    StudioOption { value: "mvpblocks_v0_chat", label: "MVPBlocks v0 Chat", hint: "MVPBlocks v0-style centered elevated composer with generous textarea, recessed action rail & crisp bordered submit button" },
 ];
 
 pub(crate) const OPT_CHATCN_SEND_ICON: &[StudioOption] = &[
@@ -673,6 +701,7 @@ pub(crate) const OPT_CHATCN_CONTEXT_METER: &[StudioOption] = &[
     StudioOption { value: "beui_pro_context_meter", label: "BeUI Pro Context Meter", hint: "BeUI Pro compact token-pressure ring pill" },
     StudioOption { value: "uiarc_usage_meter", label: "UIArc Usage Meter", hint: "UIArc segmented arc telemetry meter with crisp tabular percentage" },
     StudioOption { value: "reactbits_context_meter", label: "React Bits ContextMeter", hint: "React Bits Micro precision instrument pill with graduated tick-bar, circular arc & tabular occupancy readout" },
+    StudioOption { value: "orbui_context_meter", label: "OrbUI Context Meter", hint: "OrbUI spring-animated SVG context ring with rolling AnimatedNumber percentage & warning/danger thresholds" },
 ];
 
 pub(crate) const OPT_APPROVAL_STYLE_CHATCN: &[StudioOption] = &[
@@ -984,6 +1013,7 @@ pub(crate) const OPT_PROMPT_VOICE_MIC_VARIANT: &[StudioOption] = &[
     StudioOption { value: "composer_deck_recorder", label: "Full-Composer Voice Deck", hint: "Swaps the composer textarea into a centered pulsing timer + full-width 32-bar reactive waveform deck" },
     StudioOption { value: "assistant_ui_composer_voice", label: "Assistant-UI Composer Voice", hint: "Minimal inline 14-bar voice composer row with pulsing dot, live interim preview & shimmering Transcribing state" },
     StudioOption { value: "tweenly_ai_recorder", label: "Tweenly AI Recorder", hint: "Spring recorder capsule with live waveform, pause/resume, cancel & scrubbable playback review row before transcribing" },
+    StudioOption { value: "breeze_murmur", label: "Breeze Murmur", hint: "@breeze/murmur serene breathing acoustic murmur pill with soft harmonic ripple rings & live cosine waveform" },
 ];
 
 pub(crate) const OPT_CHATCN_AGENT_CARD_VARIANT: &[StudioOption] = &[
@@ -1204,8 +1234,8 @@ pub(crate) const OPT_THINKING_SELECTOR_STYLE: &[StudioOption] = &[
     StudioOption { value: "magnetic_tick_slider", label: "Calibrated Tick Ruler", hint: "Precision major/minor tick ruler with glowing magnetic needle thumb & Fast / Balanced / Deep / Max stops" },
     StudioOption { value: "thermal_flame_slider", label: "Thermal Flame Capsule", hint: "Dynamic slate-to-amber-to-flame effort capsule with detent dots & glowing ember Max cap" },
     StudioOption { value: "transitions_magnetic_slider", label: "Transitions.dev Magnetic Slider", hint: "Transitions.dev magnetic spring-snapping slider with 1:1 pointer tracking" },
+    StudioOption { value: "breeze_dot_slider", label: "Breeze Dot Slider", hint: "@breeze/dot-slider tactile dotted spring track with Auto / Fast / Balanced / Deep / Max labels cleanly beneath" },
     StudioOption { value: "chatcn_reasoning_effort", label: "ChatCN Reasoning Effort", hint: "Crisp segmented effort bar with active accent pill & token-depth bars" },
-    StudioOption { value: "chatcn_effort_dial", label: "ChatCN Effort Dial", hint: "Tactile rotary detent dial with rolling drum label & spring snap" },
     StudioOption { value: "uistacks_effort_slider", label: "UIStacks Effort Slider", hint: "Tactile spring-snapping effort slider with detents & live depth readout" },
     StudioOption { value: "uistacks_effort_heat", label: "UIStacks Effort Heat", hint: "Graduated thermal intensity cells visualizing reasoning depth & token budget" },
 ];
@@ -1290,16 +1320,27 @@ pub(crate) const OPT_CHAT_BACKGROUND: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_CHAT_BACKGROUND_SKIN: &[StudioOption] = &[
-    StudioOption { value: "none", label: "None (Texture Only)", hint: "No animated ambient skin or background photo (Default)" },
-    StudioOption { value: "odysseus_nebula", label: "Odysseus Nebula", hint: "Slow breathing dual atmospheric radial orbs & ultra-fine film grain in active theme tones" },
-    StudioOption { value: "aurora_silk", label: "Aurora Silk", hint: "Quiet drifting diagonal aurora ribbons tinted softly with your global accent" },
-    StudioOption { value: "starlight_drift", label: "Starlight Drift", hint: "Minimal parallax deep-space micro-stars ascending calmly behind the transcript" },
-    StudioOption { value: "mesh_breathe", label: "Ambient Mesh", hint: "Smooth 3-point liquid gradient mesh gently shifting across the canvas" },
-    StudioOption { value: "topo_contours", label: "Topo Contours", hint: "Minimal architectural vector contour rings breathing softly" },
-    StudioOption { value: "ember_bokeh", label: "Soft Bokeh", hint: "Out-of-focus floating ambient light motes tinted to your theme accent" },
-    StudioOption { value: "mono_grain", label: "Studio Film Grain", hint: "Tactile analog paper/film grain with serene top studio light" },
-    StudioOption { value: "horizon_wave", label: "Horizon Wave", hint: "Layered minimalist sine-wave horizon gliding gently near the bottom edge" },
-    StudioOption { value: "custom_image", label: "Custom Image", hint: "Upload a local photo/wallpaper or paste an image URL with opacity, blur & contrast scrim controls" },
+    StudioOption { value: "none", label: "None (Clean Canvas)", hint: "No animated background skin or wallpaper image (Default)" },
+    StudioOption { value: "rb_gradient_ascii", label: "React Bits · Gradient ASCII", hint: "@react-bits/GradientASCII flowing gradient density field rendered through monospace ASCII glyphs" },
+    StudioOption { value: "rb_topography", label: "React Bits · Topography", hint: "@react-bits/Topography animated vector elevation contour lines rippling gently across the canvas" },
+    StudioOption { value: "rb_light_tunnel", label: "React Bits · Light Tunnel", hint: "@react-bits/LightTunnel concentric perspective luminous warp rings gliding toward center" },
+    StudioOption { value: "rb_scanner", label: "React Bits · Scanner", hint: "@react-bits/Scanner precision optical sweep beams with soft phosphor trail and micro reticle ticks" },
+    StudioOption { value: "rb_antigravity", label: "React Bits · Antigravity", hint: "@react-bits/Antigravity weightless levitating geometric motes floating upward in calm currents" },
+    StudioOption { value: "rb_pixel_blast", label: "React Bits · Pixel Blast", hint: "@react-bits/PixelBlast quantized square pixel field pulsing with subtle radial interference waves" },
+    StudioOption { value: "rb_color_bends", label: "React Bits · Color Bends", hint: "@react-bits/ColorBends fluid sine-warped luminous ribbons bending smoothly across theme tones" },
+    StudioOption { value: "rb_particles", label: "React Bits · Particles", hint: "@react-bits/Particles depth-layered drifting constellation nodes with whisper-quiet proximity links" },
+    StudioOption { value: "rb_pixel_snow", label: "React Bits · Pixel Snow", hint: "@react-bits/PixelSnow calm drifting pixelated snow motes swaying gently through layered depth" },
+    StudioOption { value: "rb_lightning", label: "React Bits · Lightning", hint: "@react-bits/Lightning atmospheric fractal electric arcs flickering subtly with soft ambient glow" },
+    StudioOption { value: "rb_galaxy", label: "React Bits · Galaxy", hint: "@react-bits/Galaxy slow-rotating logarithmic spiral starfield glowing around a theme-accent core" },
+    StudioOption { value: "rb_dither", label: "React Bits · Dither", hint: "@react-bits/Dither ordered 4×4 Bayer matrix dither waves rolling through liquid procedural noise" },
+    StudioOption { value: "rb_letter_glitch", label: "React Bits · Letter Glitch", hint: "@react-bits/LetterGlitch quiet ambient monospace character matrix flickering in subtle accent highlights" },
+    StudioOption { value: "breeze_waves", label: "Breeze · Waves", hint: "@breeze/waves multi-layered translucent harmonic waves gliding smoothly across the horizon" },
+    StudioOption { value: "breeze_lagoon", label: "Breeze · Lagoon", hint: "@breeze/lagoon calm liquid caustic reflections and softly refracting deep-water light pools" },
+    StudioOption { value: "breeze_smoke", label: "Breeze · Smoke", hint: "@breeze/smoke ethereal drifting volumetric smoke plumes tinted softly to your global theme" },
+    StudioOption { value: "breeze_silk", label: "Breeze · Silk", hint: "@breeze/silk lustrous pleated diagonal silk fabric folds shifting with delicate specular sheen" },
+    StudioOption { value: "breeze_sky", label: "Breeze · Sky", hint: "@breeze/sky serene atmospheric horizon gradient with slow drifting layered cloud wisps" },
+    StudioOption { value: "breeze_afterglow", label: "Breeze · Afterglow", hint: "@breeze/afterglow warm twilight horizon band radiating softly upward in your active accent" },
+    StudioOption { value: "custom_image", label: "Custom Image", hint: "Upload a local photo/wallpaper or paste an image URL with opacity, blur & readability scrim" },
 ];
 
 pub(crate) const OPT_BG_MOTION_SPEED: &[StudioOption] = &[
