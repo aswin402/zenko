@@ -12,6 +12,7 @@ import {
   MenuTrigger,
 } from "@/components/ui/chatcn/menu"
 import { ChevronDownIcon, HandIcon, ListChecksIcon, PencilIcon, ZapIcon } from "@/lib/chatcn-icons"
+import { ZenkoTooltip } from "@/components/ui/Tooltip"
 import { cn } from "@/lib/utils"
 
 /* -------------------------------------------------------------------------------------------------
@@ -88,6 +89,8 @@ interface PermissionModeProps {
   confirmRisky?: (mode: PermissionModeOption) => boolean | Promise<boolean>
   /** Hide the label and show the icon only, for very narrow composers. */
   iconOnly?: boolean
+  /** Trigger presentation mode: full label, icon expanding on hover, or compact icon-only. */
+  triggerDisplay?: "full" | "icon_hover_expand" | "icon_only"
   disabled?: boolean
   side?: "top" | "bottom"
   className?: string
@@ -108,6 +111,7 @@ function PermissionMode({
   onValueChange,
   confirmRisky,
   iconOnly = false,
+  triggerDisplay,
   disabled,
   side = "top",
   className,
@@ -148,6 +152,56 @@ function PermissionMode({
 
   if (!current) return null
   const risky = current.risky === true
+  const resolvedDisplay: "full" | "icon_hover_expand" | "icon_only" =
+    triggerDisplay || (iconOnly ? "icon_only" : "full")
+  const isIconOnlyMode = resolvedDisplay === "icon_only"
+  const isHoverExpandMode = resolvedDisplay === "icon_hover_expand"
+
+  const triggerBtn = (
+    <Button
+      variant="ghost"
+      size="sm"
+      data-slot="permission-mode-trigger"
+      data-permission-mode={current.id}
+      data-trigger-display={resolvedDisplay}
+      data-state={open ? "open" : "closed"}
+      data-risky={risky ? "" : undefined}
+      aria-label={isIconOnlyMode || isHoverExpandMode ? `Permissions: ${current.label}` : undefined}
+      className={cn(
+        "zenko-hover-expand-trigger gap-1.5 ps-2 pe-1.5 pointer-coarse:h-11",
+        "data-[state=open]:bg-chatcn-fill-hover data-[state=open]:text-chatcn-fg",
+        risky &&
+          "bg-chatcn-fg text-chatcn-bg hover:bg-chatcn-gray-900 hover:text-chatcn-bg data-[state=open]:bg-chatcn-gray-900 data-[state=open]:text-chatcn-bg",
+        isIconOnlyMode && "w-7 justify-center px-0!",
+        className,
+      )}
+    >
+      <span
+        key={current.id}
+        aria-hidden="true"
+        className="grid shrink-0 place-items-center motion-safe:animate-[chatcn-swap_150ms_var(--chatcn-ease-out)]"
+      >
+        {current.icon}
+      </span>
+      {isIconOnlyMode ? null : isHoverExpandMode ? (
+        <span className="zenko-hover-expand-label">
+          <span className="truncate">{current.label}</span>
+          <ChevronDownIcon
+            aria-hidden="true"
+            className={cn("shrink-0 opacity-60", risky ? "text-chatcn-bg" : "text-chatcn-fg-subtle")}
+          />
+        </span>
+      ) : (
+        <>
+          <span className="truncate">{current.label}</span>
+          <ChevronDownIcon
+            aria-hidden="true"
+            className={cn("opacity-60", risky ? "text-chatcn-bg" : "text-chatcn-fg-subtle")}
+          />
+        </>
+      )}
+    </Button>
+  )
 
   return (
     <Menu
@@ -157,40 +211,17 @@ function PermissionMode({
         if (!next) setConfirming(undefined)
       }}
     >
-      <MenuTrigger
-        asChild
-        disabled={disabled}
-        aria-label={iconOnly ? `Permissions: ${current.label}` : undefined}
-      >
-        <Button
-          variant="ghost"
-          size="sm"
-          data-slot="permission-mode-trigger"
-          data-permission-mode={current.id}
-          data-risky={risky ? "" : undefined}
-          className={cn(
-            "gap-1.5 ps-2 pe-1.5 pointer-coarse:h-11",
-            "data-[state=open]:bg-chatcn-fill-hover data-[state=open]:text-chatcn-fg",
-            risky &&
-              "bg-chatcn-fg text-chatcn-bg hover:bg-chatcn-gray-900 hover:text-chatcn-bg data-[state=open]:bg-chatcn-gray-900 data-[state=open]:text-chatcn-bg",
-            iconOnly && "pe-1",
-            className,
-          )}
-        >
-          <span
-            key={current.id}
-            aria-hidden="true"
-            className="grid place-items-center motion-safe:animate-[chatcn-swap_150ms_var(--chatcn-ease-out)]"
-          >
-            {current.icon}
-          </span>
-          {iconOnly ? null : <span className="truncate">{current.label}</span>}
-          <ChevronDownIcon
-            aria-hidden="true"
-            className={cn("opacity-60", risky ? "text-chatcn-bg" : "text-chatcn-fg-subtle")}
-          />
-        </Button>
-      </MenuTrigger>
+      {isIconOnlyMode ? (
+        <ZenkoTooltip label={`Permissions: ${current.label}`} side="top" disabled={open}>
+          <MenuTrigger asChild disabled={disabled}>
+            {triggerBtn}
+          </MenuTrigger>
+        </ZenkoTooltip>
+      ) : (
+        <MenuTrigger asChild disabled={disabled}>
+          {triggerBtn}
+        </MenuTrigger>
+      )}
       <MenuContent
         side={side}
         data-composer-menu-anim={menuAnimation || undefined}

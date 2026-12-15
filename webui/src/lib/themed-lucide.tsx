@@ -131,6 +131,7 @@ import SearchRaw from 'lucide-react/dist/esm/icons/search.js'
 import SendRaw from 'lucide-react/dist/esm/icons/send.js'
 import SettingsRaw from 'lucide-react/dist/esm/icons/settings.js'
 import Share2Raw from 'lucide-react/dist/esm/icons/share-2.js'
+import ShapesRaw from 'lucide-react/dist/esm/icons/shapes.js'
 import ShieldAlertRaw from 'lucide-react/dist/esm/icons/shield-alert.js'
 import ShieldCheckRaw from 'lucide-react/dist/esm/icons/shield-check.js'
 import ShieldRaw from 'lucide-react/dist/esm/icons/shield.js'
@@ -313,6 +314,7 @@ export const Globe2 = createThemedIcon('globe', EarthRaw)
 export const GripHorizontal = createThemedIcon('gripHorizontal', GripHorizontalRaw)
 export const History = createThemedIcon('history', HistoryRaw)
 export const ImageIcon = createThemedIcon('image', ImageRaw)
+export const Image = ImageIcon
 export const Info = createThemedIcon('info', InfoRaw)
 export const KeyRound = createThemedIcon('keyRound', KeyRoundRaw)
 export const KeyRoundIcon = KeyRound
@@ -364,6 +366,7 @@ export const SearchIcon = Search
 export const Send = createThemedIcon('send', SendRaw)
 export const Settings = createThemedIcon('settings', SettingsRaw)
 export const Share2 = createThemedIcon('graph', Share2Raw)
+export const Shapes = createThemedIcon('grid', ShapesRaw)
 export const Shield = createThemedIcon('shield', ShieldRaw)
 export const ShieldAlert = createThemedIcon('shieldAlert', ShieldAlertRaw)
 export const ShieldCheck = createThemedIcon('shieldCheck', ShieldCheckRaw)

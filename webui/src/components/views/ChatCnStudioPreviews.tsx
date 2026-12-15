@@ -706,8 +706,11 @@ function ChatCnCanvasLayoutPreview({ ui }: { ui: UiCustomization }) {
   return (
     <ChatCnPreviewStage ui={ui} maxWidth="max-w-full" paintCanvas={true}>
       <div className="flex flex-col gap-3">
-        <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
-          <span>canvas: {chatSlot.background || 'clean'}</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[var(--muted)]">
+          <span>
+            skin: <strong style={{ color: 'var(--accent)' }}>{chatSlot.background_skin || 'none'}</strong> · texture:{' '}
+            {chatSlot.background || 'clean'}
+          </span>
           <span>
             width: <strong style={{ color: 'var(--accent)' }}>{activeW.label}</strong>
           </span>
@@ -810,6 +813,7 @@ function PromptModelPickerPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
             previewScope="trigger"
             pickerStyle={ui.components.composer.model_picker_style || 'chatcn_model_picker'}
             triggerChrome={ui.components.composer.model_trigger_chrome || 'bordered_filled'}
+            triggerDisplay={ui.components.composer.model_trigger_display || 'full'}
             showProvider={ui.components.composer.model_picker_show_provider !== false}
             showIcon={ui.components.composer.model_picker_show_icon !== false}
             effortDisplay={effortDisplay}
@@ -928,6 +932,7 @@ function PromptPermissionPreview({ ui }: { ui: UiCustomization }) {
             value={perm}
             onValueChange={(v) => setPerm(v as ZenkoPermissionMode)}
             side="bottom"
+            triggerDisplay={ui.components.composer.permission_trigger_display || 'full'}
             className={cn(permVarCls, chrome)}
             menuPanelClassName={menuPanelChrome}
             menuAnimation={menuAnim}
@@ -1042,6 +1047,7 @@ function PromptZModePreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
                   : ui.components.composer.concise_button_chrome || 'bordered_filled',
             }}
             triggerClassName={chrome}
+            triggerDisplay={ui.components.composer.zmode_trigger_display || 'full'}
             menuPanelClassName={menuPanelChrome}
             menuAnimation={menuAnim}
             menuDensity={menuDensity}
@@ -2482,12 +2488,26 @@ export function renderChatCnStudioPreview(
     },
     chatcn_empty_state: () => {
       const esChrome = resolveComponentChrome(chatSlot, 'chatcn_empty_state', { padIfStyled: 'p-4' })
-      const resolved = resolveEmptyGreeting(chatSlot, true)
+      const samplePersona = {
+        agent_name: 'Zenko',
+        persona_tagline: 'Autonomous local-first engineering partner.',
+        user_name: chatSlot.empty_greeting_name || 'Aswin',
+        recent_project: 'zenko-core',
+        recent_session_title: 'Ship v0.1.187 skins & graph polish',
+        suggested_title: `Ready when you are, ${chatSlot.empty_greeting_name || 'Aswin'}`,
+        suggested_subtitle: 'Zenko is ready — pick up zenko-core or start something new.',
+        mode: chatSlot.empty_greeting_mode || 'time_of_day',
+        subtitle_variant: chatSlot.empty_subtitle_variant || 'classic',
+        allow_agent: chatSlot.empty_greeting_allow_agent !== false,
+      }
+      const resolved = resolveEmptyGreeting(chatSlot, true, new Date(), samplePersona)
       return (
         <ChatCnPreviewStage ui={ui} maxWidth="max-w-[660px]">
           <EmptyState
             title={resolved.title}
             description={resolved.description}
+            subtitleVariant={chatSlot.empty_subtitle_variant || 'classic'}
+            personaBadge={resolved.personaBadge}
             align={(chatSlot.chatcn_empty_state_align || 'center') as 'center' | 'top'}
             className={cn('min-h-0 py-8', esChrome)}
           />

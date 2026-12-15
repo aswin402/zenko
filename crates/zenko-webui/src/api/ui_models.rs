@@ -46,7 +46,7 @@ pub async fn api_update_active_ui(
         .get_active_ui_profile()
         .unwrap_or_else(|_| UiProfile {
             id: "default".into(),
-            name: "Zenko Vermilion".into(),
+            name: "Zenko Signature".into(),
             is_active: true,
             config: cfg.clone(),
             updated_at: Utc::now(),
@@ -87,7 +87,7 @@ pub async fn api_apply_ui_preset(
         .get_active_ui_profile()
         .unwrap_or_else(|_| UiProfile {
             id: "default".into(),
-            name: "Zenko Vermilion".into(),
+            name: "Zenko Signature".into(),
             is_active: true,
             config: UiCustomization::default(),
             updated_at: Utc::now(),
@@ -169,3 +169,170 @@ pub async fn api_activate_ui_profile(
     }
 }
 
+// ─── Dynamic Persona Greeting & Custom Chat Background Image ─────────────────
+
+pub async fn api_chat_greeting(State(state): State<WebState>) -> Response {
+    let snapshot = zenko_memory::derive_persona_greeting(
+        &state.runtime.store,
+        &state.runtime.snapshots,
+    );
+    Json(snapshot).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct UploadBackgroundImageReq {
+    #[serde(default)]
+    filename: Option<String>,
+    data_base64: String,
+}
+
+fn detect_image_format(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+    if bytes.len() >= 8 && bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some(("png", "image/png"));
+    }
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return Some(("jpg", "image/jpeg"));
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some(("webp", "image/webp"));
+    }
+    if bytes.len() >= 6 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+        return Some(("gif", "image/gif"));
+    }
+    if bytes.len() >= 12
+        && &bytes[4..8] == b"ftyp"
+        && (&bytes[8..12] == b"avif" || &bytes[8..12] == b"avis")
+    {
+        return Some(("avif", "image/avif"));
+    }
+    None
+}
+
+fn is_safe_bg_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 96
+        && !name.starts_with('.')
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.')
+}
+
+pub async fn api_upload_background_image(
+    State(state): State<WebState>,
+    Json(req): Json<UploadBackgroundImageReq>,
+) -> Response {
+    use base64::Engine as _;
+
+    let raw_b64 = req
+        .data_base64
+        .split_once(',')
+        .map(|(_, payload)| payload)
+        .unwrap_or(&req.data_base64)
+        .trim();
+
+    if raw_b64.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "Empty image payload"})),
+        )
+            .into_response();
+    }
+
+    let decoded = match base64::engine::general_purpose::STANDARD.decode(raw_b64) {
+        Ok(b) => b,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": format!("Invalid base64 image payload: {e}")})),
+            )
+                .into_response();
+        }
+    };
+
+    if decoded.len() > zenko_core::UI_BG_IMAGE_MAX_BYTES {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({"error": "Background image exceeds 6 MB limit"})),
+        )
+            .into_response();
+    }
+
+    let Some((ext, mime)) = detect_image_format(&decoded) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "Unsupported image format (use PNG, JPEG, WebP, GIF, or AVIF)"})),
+        )
+            .into_response();
+    };
+
+    let bg_dir = state
+        .runtime
+        .config()
+        .resolved_data_dir()
+        .join(zenko_core::UI_BACKGROUNDS_DIR_NAME);
+    if let Err(e) = std::fs::create_dir_all(&bg_dir) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": format!("Failed to prepare background storage: {e}")})),
+        )
+            .into_response();
+    }
+
+    let stored_name = format!("bg_{}.{ext}", new_id());
+    let dest = bg_dir.join(&stored_name);
+    if let Err(e) = std::fs::write(&dest, &decoded) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": format!("Failed to store background image: {e}")})),
+        )
+            .into_response();
+    }
+
+    let url = format!("/api/ui/background-image/{stored_name}");
+    if let Ok(mut active) = state.runtime.store.get_active_ui_profile() {
+        active.config.components.chat_page.background_skin = "custom_image".into();
+        active.config.components.chat_page.background_image_url = Some(url.clone());
+        active.updated_at = Utc::now();
+        let _ = state.runtime.store.save_ui_profile(&active);
+    }
+
+    Json(json!({
+        "url": url,
+        "filename": req.filename.unwrap_or(stored_name),
+        "mime": mime,
+        "bytes": decoded.len(),
+    }))
+    .into_response()
+}
+
+pub async fn api_serve_background_image(
+    State(state): State<WebState>,
+    Path(filename): Path<String>,
+) -> Response {
+    if !is_safe_bg_filename(&filename) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let path = state
+        .runtime
+        .config()
+        .resolved_data_dir()
+        .join(zenko_core::UI_BACKGROUNDS_DIR_NAME)
+        .join(&filename);
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            let mime = detect_image_format(&bytes)
+                .map(|(_, m)| m)
+                .unwrap_or("application/octet-stream");
+            (
+                [
+                    (header::CONTENT_TYPE, mime),
+                    (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+                ],
+                bytes,
+            )
+                .into_response()
+        }
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}

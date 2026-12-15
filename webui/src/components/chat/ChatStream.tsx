@@ -33,6 +33,7 @@ import type {
   ComponentSlots,
   ExecutionPlan,
   OrchestratorStatus,
+  PersonaGreetingSnapshot,
   RewindMode,
   Session,
   SessionEvent,
@@ -845,14 +846,21 @@ export function resolveEmptyGreeting(
   chatSlot: ComponentSlots['chat_page'] | undefined,
   setupCompleted: boolean,
   now: Date = new Date(),
-): { title: string; description: string } {
+  personaGreeting?: PersonaGreetingSnapshot | null,
+): { title: string; description: string; personaBadge?: string } {
   const mode = chatSlot?.empty_greeting_mode || 'default'
+  const subtitleVariant = chatSlot?.empty_subtitle_variant || 'classic'
   const showName = Boolean(chatSlot?.empty_greeting_show_name)
-  const cleanName = (chatSlot?.empty_greeting_name || '').trim()
+  const cleanName = (
+    chatSlot?.empty_greeting_name ||
+    (mode === 'persona_adaptive' ? personaGreeting?.user_name : '') ||
+    ''
+  ).trim()
   const timeGreeting = resolveTimeOfDayGreeting(now)
   const customSub = (chatSlot?.empty_greeting_subtitle || '').trim()
+  const agentName = personaGreeting?.agent_name || 'Zenko'
   const defaultDesc = setupCompleted
-    ? 'Ask Zenko anything — code, debug, research, or orchestrate tasks.'
+    ? `Ask ${agentName} anything — code, debug, research, or orchestrate tasks.`
     : 'Configure an AI provider in Settings to start chatting with Zenko.'
 
   const interpolate = (template: string) =>
@@ -861,9 +869,22 @@ export function resolveEmptyGreeting(
       .join(timeGreeting)
       .split('{name}')
       .join(cleanName || 'there')
+      .split('{agent}')
+      .join(agentName)
 
   let title = 'What are we building?'
-  if (mode === 'time_of_day') {
+  if (mode === 'persona_adaptive') {
+    const rawCustom = (chatSlot?.empty_greeting_title || '').trim()
+    if (rawCustom) {
+      title = interpolate(rawCustom)
+    } else if (cleanName) {
+      title = `${timeGreeting}, ${cleanName}`
+    } else if (personaGreeting?.suggested_title) {
+      title = personaGreeting.suggested_title
+    } else {
+      title = timeGreeting
+    }
+  } else if (mode === 'time_of_day') {
     title = showName && cleanName ? `${timeGreeting}, ${cleanName}` : timeGreeting
   } else if (mode === 'personal_welcome') {
     title = showName && cleanName ? `Welcome back, ${cleanName}` : 'Welcome back'
@@ -876,9 +897,24 @@ export function resolveEmptyGreeting(
     title = `What are we building, ${cleanName}?`
   }
 
+  let description = defaultDesc
+  if (customSub) {
+    description = interpolate(customSub)
+  } else if (
+    setupCompleted &&
+    (mode === 'persona_adaptive' || subtitleVariant === 'persona_dynamic') &&
+    personaGreeting?.suggested_subtitle
+  ) {
+    description = personaGreeting.suggested_subtitle
+  }
+
   return {
     title,
-    description: customSub ? interpolate(customSub) : defaultDesc,
+    description,
+    personaBadge:
+      subtitleVariant === 'persona_dynamic'
+        ? personaGreeting?.recent_project || agentName
+        : undefined,
   }
 }
 
@@ -1039,6 +1075,7 @@ export function ChatStream({
   isTemporaryChat = false,
   recentSessions = [],
   projects = [],
+  personaGreeting = null,
   onSelectSession,
   onNewChatInProject,
 }: {
@@ -1085,6 +1122,7 @@ export function ChatStream({
   isTemporaryChat?: boolean
   recentSessions?: readonly Session[]
   projects?: readonly ChatProject[]
+  personaGreeting?: PersonaGreetingSnapshot | null
   onSelectSession?: (sessionId: string) => void
   onNewChatInProject?: (projectId: string) => void
 }) {
@@ -1342,14 +1380,16 @@ export function ChatStream({
   }, [trailingInFlightGroup, normalizedLiveTools])
 
   const emptyGreeting = useMemo(
-    () => resolveEmptyGreeting(chatSlot, setupCompleted),
+    () => resolveEmptyGreeting(chatSlot, setupCompleted, new Date(), personaGreeting),
     [
       chatSlot.empty_greeting_mode,
+      chatSlot.empty_subtitle_variant,
       chatSlot.empty_greeting_show_name,
       chatSlot.empty_greeting_name,
       chatSlot.empty_greeting_title,
       chatSlot.empty_greeting_subtitle,
       setupCompleted,
+      personaGreeting,
     ],
   )
 
@@ -1393,7 +1433,7 @@ export function ChatStream({
       <div
         data-chat-bg={chatBgKey}
         className={cn(
-          'zenko-chat-bg zenko-chat-scroll flex min-h-0 flex-1 flex-col overflow-y-auto chatcn-scroll',
+          'zenko-chat-bg zenko-chat-scroll relative z-10 flex min-h-0 flex-1 flex-col overflow-y-auto chatcn-scroll',
           scrollbarChrome,
         )}
       >
@@ -1418,6 +1458,10 @@ export function ChatStream({
               ? 'Private temporary session — not saved to chat history or long-term memory.'
               : emptyGreeting.description
           }
+          subtitleVariant={
+            isTemporaryChat ? 'classic' : chatSlot.empty_subtitle_variant || 'classic'
+          }
+          personaBadge={isTemporaryChat ? undefined : emptyGreeting.personaBadge}
           align={emptyAlign}
           composer={centeredComposer}
           className={emptyStateChrome}
@@ -2422,7 +2466,7 @@ export function ChatStream({
   return (
     <Conversation
       data-chat-bg={chatBgKey}
-      className="zenko-chat-bg min-h-0 flex-1"
+      className="zenko-chat-bg relative z-10 min-h-0 flex-1"
     >
       <ConversationContent
         useHeroScrollShadow={useHeroScrollShadow}

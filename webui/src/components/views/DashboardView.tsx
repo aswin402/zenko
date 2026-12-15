@@ -3,6 +3,7 @@ import type { EChartsCoreOption } from 'echarts/core'
 import { RecapCard } from 'motion-brew/recap-card'
 import {
   Activity,
+  ArrowLeft,
   Bookmark,
   Brain,
   Clock,
@@ -1072,6 +1073,7 @@ export function DashboardView({
   dailySpendLimitUsd = 5,
   subagents = [],
   onOpenCustomizeDashboard,
+  onBackToChat,
   onRefresh,
 }: {
   ui: UiCustomization
@@ -1086,6 +1088,7 @@ export function DashboardView({
   logCounts?: Record<string, number>
   logsDir?: string
   onOpenCustomizeDashboard?: () => void
+  onBackToChat?: () => void
   onKillAgent?: (agentId: string) => void
   onMergeAgent?: (agentId: string) => void
   onDiscardAgent?: (agentId: string) => void
@@ -1315,14 +1318,29 @@ export function DashboardView({
   return (
     <CompactScrollArea
       smooth={ui.motion.smooth_scroll !== false}
-      className="min-h-0 flex-1"
-      viewportClassName="px-6 py-8 pr-20 sm:px-10"
+      className="h-full min-h-0 w-full flex-1"
+      viewportClassName="px-5 py-6 pr-20 sm:px-8 lg:px-10"
     >
-      <div className="mx-auto flex w-full max-w-[1120px] flex-col gap-6">
+      <div
+        data-fullscreen-page="dashboard"
+        className="mx-auto flex w-full max-w-[1680px] flex-col gap-6"
+      >
         {/* Header */}
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              {onBackToChat && (
+                <ZenkoTooltip label="Back to Chat" side="bottom">
+                  <button
+                    type="button"
+                    onClick={onBackToChat}
+                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)]/80 px-2.5 text-[12px] font-medium text-[var(--muted)] transition-colors hover:border-[var(--accent)]/55 hover:text-[var(--fg)]"
+                  >
+                    <ArrowLeft size={13} />
+                    <span>Chat</span>
+                  </button>
+                </ZenkoTooltip>
+              )}
               <h1
                 className="text-[24px] font-semibold tracking-[-0.03em] text-[var(--fg)]"
                 style={{ fontFamily: 'var(--font-display)' }}

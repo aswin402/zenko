@@ -457,11 +457,28 @@ pub(crate) const OPT_MODEL_EFFORT_DISPLAY: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_EMPTY_GREETING_MODE: &[StudioOption] = &[
-    StudioOption { value: "default", label: "Default Greeting", hint: "Classic Zenko 'What are we building?' welcome prompt (Default)" },
+    StudioOption { value: "default", label: "Default Greeting", hint: "Classic Zenko 'What are we building?' welcome prompt" },
     StudioOption { value: "time_of_day", label: "Time-Aware Greeting", hint: "Automatically adapts: Good morning / Good afternoon / Good evening / Working late" },
+    StudioOption { value: "persona_adaptive", label: "AI Persona & User Adaptive", hint: "Dynamically greets using your USER.md profile, SOUL.md persona & active work — editable by Zenko" },
     StudioOption { value: "personal_welcome", label: "Welcome Back", hint: "Warm 'Welcome back' workspace greeting (pairs cleanly with your name)" },
     StudioOption { value: "minimal_focus", label: "Minimal Focus", hint: "Quiet understated 'Where should we start?' heading" },
     StudioOption { value: "custom", label: "Custom Text", hint: "Write your own greeting headline & subtitle (supports {name} & {time_greeting})" },
+];
+
+pub(crate) const OPT_EMPTY_SUBTITLE_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "classic", label: "Classic Muted", hint: "Clean single-line descriptive subtitle beneath the greeting (Default)" },
+    StudioOption { value: "persona_dynamic", label: "AI Persona Brief", hint: "Live subtitle shaped by Zenko's SOUL.md persona, USER.md & active session context" },
+    StudioOption { value: "minimal_mono", label: "Minimal Mono", hint: "Crisp architectural monospace subline with subtle spacing" },
+    StudioOption { value: "status_pill", label: "Status Capsule", hint: "Subtle hairline pill badge with a quiet live accent dot" },
+    StudioOption { value: "editorial_italic", label: "Editorial Whisper", hint: "Soft italicized serif/editorial tagline with generous tracking" },
+    StudioOption { value: "rotating_hints", label: "Cycling Capabilities", hint: "Calmly cycles through short contextual workflow prompts" },
+    StudioOption { value: "hidden", label: "Hidden", hint: "Hide the subtitle completely for an ultra-minimal empty canvas" },
+];
+
+pub(crate) const OPT_TRIGGER_DISPLAY_MODE: &[StudioOption] = &[
+    StudioOption { value: "full", label: "Full Button", hint: "Always display icon and label inside the composer toolbar (Default)" },
+    StudioOption { value: "icon_hover_expand", label: "Icon → Expand on Hover", hint: "Compact icon at rest; smoothly expands to the full button on hover so you can inspect and open its menu" },
+    StudioOption { value: "icon_only", label: "Minimal Icon Only", hint: "Always compact icon-only trigger with a hover tooltip hint" },
 ];
 
 pub(crate) const OPT_STARTER_SUGGESTIONS_MODE: &[StudioOption] = &[
@@ -474,6 +491,10 @@ pub(crate) const OPT_PROMPT_PERMISSION_VARIANT: &[StudioOption] = &[
     StudioOption { value: "compact_pill", label: "Hairline Pill", hint: "Bordered rounded pill with subtle surface fill" },
     StudioOption { value: "outline_chip", label: "Mono Outline Chip", hint: "Crisp architectural monospace permission badge" },
     StudioOption { value: "accent_badge", label: "Accent Status Pill", hint: "Soft accent-tinted badge highlighting active execution autonomy" },
+    StudioOption { value: "glass_chip", label: "Frosted Glass", hint: "Translucent blurred glass capsule inheriting theme tokens" },
+    StudioOption { value: "soft_pill", label: "Soft Surface Pill", hint: "Borderless soft card pill with quiet hover lift" },
+    StudioOption { value: "minimal_dot", label: "Status Dot Bare", hint: "Minimal icon + active dot with zero chrome" },
+    StudioOption { value: "icon_circle", label: "Minimal Circle Icon", hint: "Compact circular icon-first button ideal for tight composers" },
 ];
 
 pub(crate) const OPT_CHATCN_MATH_VARIANT: &[StudioOption] = &[
@@ -1143,6 +1164,10 @@ pub(crate) const OPT_MODEL_TRIGGER_CHROME: &[StudioOption] = &[
     StudioOption { value: "border_only", label: "Border Only", hint: "Crisp pill border with transparent background" },
     StudioOption { value: "background_only", label: "Background Only", hint: "Soft filled card pill with no outer border" },
     StudioOption { value: "accent_tint", label: "Accent Tint", hint: "Subtle theme accent tint & hairline border" },
+    StudioOption { value: "glass_pill", label: "Frosted Glass", hint: "Translucent blurred pill blending cleanly over animated skins" },
+    StudioOption { value: "mono_tag", label: "Mono Tag", hint: "Compact technical monospace label with subtle architectural outline" },
+    StudioOption { value: "soft_dot", label: "Minimal Dot", hint: "Borderless minimal trigger with a quiet active accent dot" },
+    StudioOption { value: "icon_circle", label: "Minimal Circle Icon", hint: "Circular icon-first button — pairs cleanly with Hover Expand or Icon Only" },
     StudioOption { value: "minimal_bare", label: "Both Hidden", hint: "Zero border and zero background — pure minimal label" },
 ];
 
@@ -1262,6 +1287,26 @@ pub(crate) const OPT_CHAT_BACKGROUND: &[StudioOption] = &[
     StudioOption { value: "bottom_glow", label: "Composer Glow", hint: "Subtle ambient glow behind the input box" },
     StudioOption { value: "vignette", label: "Soft Spotlight", hint: "Gentle elevated center fading into edges" },
     StudioOption { value: "diagonal_hatch", label: "Diagonal Weave", hint: "Ultra-fine 45° architectural weave" },
+];
+
+pub(crate) const OPT_CHAT_BACKGROUND_SKIN: &[StudioOption] = &[
+    StudioOption { value: "none", label: "None (Texture Only)", hint: "No animated ambient skin or background photo (Default)" },
+    StudioOption { value: "odysseus_nebula", label: "Odysseus Nebula", hint: "Slow breathing dual atmospheric radial orbs & ultra-fine film grain in active theme tones" },
+    StudioOption { value: "aurora_silk", label: "Aurora Silk", hint: "Quiet drifting diagonal aurora ribbons tinted softly with your global accent" },
+    StudioOption { value: "starlight_drift", label: "Starlight Drift", hint: "Minimal parallax deep-space micro-stars ascending calmly behind the transcript" },
+    StudioOption { value: "mesh_breathe", label: "Ambient Mesh", hint: "Smooth 3-point liquid gradient mesh gently shifting across the canvas" },
+    StudioOption { value: "topo_contours", label: "Topo Contours", hint: "Minimal architectural vector contour rings breathing softly" },
+    StudioOption { value: "ember_bokeh", label: "Soft Bokeh", hint: "Out-of-focus floating ambient light motes tinted to your theme accent" },
+    StudioOption { value: "mono_grain", label: "Studio Film Grain", hint: "Tactile analog paper/film grain with serene top studio light" },
+    StudioOption { value: "horizon_wave", label: "Horizon Wave", hint: "Layered minimalist sine-wave horizon gliding gently near the bottom edge" },
+    StudioOption { value: "custom_image", label: "Custom Image", hint: "Upload a local photo/wallpaper or paste an image URL with opacity, blur & contrast scrim controls" },
+];
+
+pub(crate) const OPT_BG_MOTION_SPEED: &[StudioOption] = &[
+    StudioOption { value: "calm", label: "Ultra Calm", hint: "Meditative very slow drift (28s cycle)" },
+    StudioOption { value: "slow", label: "Gentle (Default)", hint: "Aesthetic minimal ambient motion (18s cycle)" },
+    StudioOption { value: "normal", label: "Fluid", hint: "Noticeable smooth atmospheric flow (11s cycle)" },
+    StudioOption { value: "paused", label: "Static / Paused", hint: "Freeze animated skin into a still aesthetic backdrop" },
 ];
 
 pub(crate) const OPT_CHAT_LAYOUT: &[StudioOption] = &[
@@ -1941,11 +1986,14 @@ pub(crate) const OPT_SURFACE_CARD: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_CONCISE_BUTTON_STYLE: &[StudioOption] = &[
-    StudioOption { value: "split_pill", label: "Split Cycle + Menu", hint: "Dual-segment control: 1-click ZMode cycle + separate profile selector (Default)" },
+    StudioOption { value: "split_pill", label: "Split Cycle + Menu", hint: "Dual-segment control: 1-click ZMode cycle + separate profile selector" },
     StudioOption { value: "accent_solid", label: "Accent Solid", hint: "High-contrast filled accent control for Balanced / High / Ultra ZMode" },
     StudioOption { value: "soft_tint", label: "Soft Accent Tint", hint: "Subtle translucent accent wash and hairline border while active" },
     StudioOption { value: "outline_mono", label: "Mono Terminal", hint: "Crisp monospace badge with glowing status dot and precision outline" },
-    StudioOption { value: "minimal_ghost", label: "Minimal Ghost", hint: "Ultra-quiet borderless toolbar control highlighting only active state" },
+    StudioOption { value: "minimal_ghost", label: "Minimal Ghost", hint: "Ultra-quiet borderless toolbar control highlighting only active state (Default)" },
+    StudioOption { value: "glass_pill", label: "Frosted Glass", hint: "Translucent blurred glass pill blending smoothly over chat skins" },
+    StudioOption { value: "icon_capsule", label: "Minimal Icon Capsule", hint: "Sleek compact icon-forward pill — ideal with Hover Expand or Icon Only" },
+    StudioOption { value: "dot_badge", label: "Status Dot Bare", hint: "Quiet accent indicator dot + compact level label with zero outer chrome" },
     StudioOption { value: "segmented_bar", label: "Inline Mode Bar", hint: "ZMode label plus inline Lite / Balanced / High / Ultra pills directly in chat input" },
 ];
 

@@ -747,6 +747,12 @@ pub struct ComposerSlotConfig {
     pub model_picker_style: String,
     #[serde(default = "default_model_trigger_chrome")]
     pub model_trigger_chrome: String,
+    #[serde(default = "default_trigger_display_mode")]
+    pub model_trigger_display: String,
+    #[serde(default = "default_trigger_display_mode")]
+    pub permission_trigger_display: String,
+    #[serde(default = "default_trigger_display_mode")]
+    pub zmode_trigger_display: String,
     #[serde(default = "default_true_ui")]
     pub model_picker_show_provider: bool,
     #[serde(default = "default_true_ui")]
@@ -811,6 +817,9 @@ impl Default for ComposerSlotConfig {
             shell_variant: default_composer_shell(),
             model_picker_style: default_model_picker_style(),
             model_trigger_chrome: default_model_trigger_chrome(),
+            model_trigger_display: default_trigger_display_mode(),
+            permission_trigger_display: default_trigger_display_mode(),
+            zmode_trigger_display: default_trigger_display_mode(),
             model_picker_show_provider: false,
             model_picker_show_icon: true,
             model_picker_effort_display: default_model_picker_effort_display(),
@@ -848,6 +857,7 @@ fn default_inherit_str() -> String { "inherit".into() }
 fn default_composer_shell() -> String { "beui_pro_input".into() }
 fn default_model_picker_style() -> String { "drilldown".into() }
 fn default_model_trigger_chrome() -> String { "bordered_filled".into() }
+fn default_trigger_display_mode() -> String { "full".into() }
 fn default_model_picker_effort_display() -> String { "hidden".into() }
 fn default_send_shape() -> String { "rounded_square".into() }
 fn default_send_icon() -> String { "arrow_up".into() }
@@ -1616,6 +1626,23 @@ pub struct ChatPageSlotConfig {
     pub prompt_attach_icon: String,
     #[serde(default = "default_chatcn_send_button_icon")]
     pub chatcn_send_button_icon: String,
+    // ─── v0.1.187 Animated Chat Background Skins, Custom Image & Persona Subtitles ──
+    #[serde(default = "default_chat_background_skin")]
+    pub background_skin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_image_url: Option<String>,
+    #[serde(default = "default_chat_background_opacity")]
+    pub background_opacity: u8,
+    #[serde(default)]
+    pub background_blur_px: u8,
+    #[serde(default = "default_chat_background_scrim")]
+    pub background_scrim: u8,
+    #[serde(default = "default_chat_background_motion_speed")]
+    pub background_motion_speed: String,
+    #[serde(default = "default_empty_subtitle_variant")]
+    pub empty_subtitle_variant: String,
+    #[serde(default = "default_true_ui")]
+    pub empty_greeting_allow_agent: bool,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -1925,6 +1952,14 @@ impl Default for ChatPageSlotConfig {
             starter_suggestions_mode: default_starter_suggestions_mode(),
             prompt_attach_icon: default_prompt_attach_icon(),
             chatcn_send_button_icon: default_chatcn_send_button_icon(),
+            background_skin: default_chat_background_skin(),
+            background_image_url: None,
+            background_opacity: default_chat_background_opacity(),
+            background_blur_px: 0,
+            background_scrim: default_chat_background_scrim(),
+            background_motion_speed: default_chat_background_motion_speed(),
+            empty_subtitle_variant: default_empty_subtitle_variant(),
+            empty_greeting_allow_agent: true,
         }
     }
 }
@@ -2287,6 +2322,11 @@ fn default_scroll_to_bottom_style() -> String { "floating_circle".into() }
 fn default_scroll_to_bottom_icon() -> String { "arrow_down".into() }
 fn default_scroll_to_bottom_position() -> String { "center".into() }
 fn default_empty_greeting_mode() -> String { "time_of_day".into() }
+fn default_empty_subtitle_variant() -> String { "classic".into() }
+fn default_chat_background_skin() -> String { "none".into() }
+fn default_chat_background_opacity() -> u8 { 55 }
+fn default_chat_background_scrim() -> u8 { 45 }
+fn default_chat_background_motion_speed() -> String { "slow".into() }
 fn default_starter_suggestions_mode() -> String { "smart_resume".into() }
 fn default_prompt_attach_icon() -> String { "paperclip".into() }
 fn default_chatcn_send_button_icon() -> String { "corner_return".into() }

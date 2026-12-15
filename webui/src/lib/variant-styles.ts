@@ -31,6 +31,14 @@ export const PROMPT_PERMISSION_VARIANT_CLASS: Readonly<Record<string, string>> =
     'rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-transparent px-2 py-0.5 font-mono text-[11.5px]',
   accent_badge:
     'rounded-full border border-[color-mix(in_srgb,var(--accent)_40%,var(--border))] bg-[color-mix(in_srgb,var(--accent)_11%,var(--surface))] px-2.5 py-1 text-[var(--accent)]',
+  glass_chip:
+    'rounded-full border border-[var(--border)]/65 bg-[var(--surface)]/55 px-2.5 py-1 text-[12px] backdrop-blur-md hover:border-[var(--accent)]/45',
+  soft_pill:
+    'rounded-full border border-transparent bg-[var(--card)]/90 px-2.5 py-1 text-[12px] hover:bg-[var(--card)]',
+  minimal_dot:
+    'rounded-full border border-transparent bg-transparent px-2 py-0.5 text-[12px] hover:bg-[var(--card)]/55',
+  icon_circle:
+    'h-7 min-w-7 rounded-full border border-[var(--border)]/80 bg-[var(--surface)]/80 px-2 hover:border-[var(--accent)]/55',
 }
 
 export const MATH_VARIANT_CLASS: Readonly<Record<string, string>> = {

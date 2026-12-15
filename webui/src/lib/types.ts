@@ -627,7 +627,14 @@ export interface ComponentSlots {
       | 'border_only'
       | 'background_only'
       | 'accent_tint'
+      | 'glass_pill'
+      | 'mono_tag'
+      | 'soft_dot'
+      | 'icon_circle'
       | 'minimal_bare'
+    model_trigger_display?: 'full' | 'icon_hover_expand' | 'icon_only'
+    permission_trigger_display?: 'full' | 'icon_hover_expand' | 'icon_only'
+    zmode_trigger_display?: 'full' | 'icon_hover_expand' | 'icon_only'
     model_picker_show_provider?: boolean
     model_picker_show_icon?: boolean
     model_picker_effort_display?: 'hidden' | 'icon_only' | 'icon_and_label'
@@ -692,6 +699,9 @@ export interface ComponentSlots {
       | 'soft_tint'
       | 'outline_mono'
       | 'minimal_ghost'
+      | 'glass_pill'
+      | 'icon_capsule'
+      | 'dot_badge'
       | 'segmented_bar'
     concise_button_shape?: 'pill' | 'rounded' | 'square'
     concise_button_chrome?: 'bordered_filled' | 'border_only' | 'background_only' | 'minimal_bare'
@@ -1353,11 +1363,42 @@ export interface ComponentSlots {
       | 'corner_down'
       | 'move_down'
     scroll_to_bottom_position?: 'center' | 'left' | 'right'
-    empty_greeting_mode?: 'default' | 'time_of_day' | 'personal_welcome' | 'minimal_focus' | 'custom'
+    empty_greeting_mode?:
+      | 'default'
+      | 'time_of_day'
+      | 'persona_adaptive'
+      | 'personal_welcome'
+      | 'minimal_focus'
+      | 'custom'
+    empty_subtitle_variant?:
+      | 'classic'
+      | 'persona_dynamic'
+      | 'minimal_mono'
+      | 'status_pill'
+      | 'editorial_italic'
+      | 'rotating_hints'
+      | 'hidden'
+    empty_greeting_allow_agent?: boolean
     empty_greeting_show_name?: boolean
     empty_greeting_name?: string
     empty_greeting_title?: string
     empty_greeting_subtitle?: string
+    background_skin?:
+      | 'none'
+      | 'odysseus_nebula'
+      | 'aurora_silk'
+      | 'starlight_drift'
+      | 'mesh_breathe'
+      | 'topo_contours'
+      | 'ember_bokeh'
+      | 'mono_grain'
+      | 'horizon_wave'
+      | 'custom_image'
+    background_image_url?: string
+    background_opacity?: number
+    background_blur_px?: number
+    background_scrim?: number
+    background_motion_speed?: 'calm' | 'slow' | 'normal' | 'paused'
     starter_suggestions_mode?: 'smart_resume' | 'workspace_defaults'
     prompt_attach_icon?: 'paperclip' | 'plus' | 'folder_plus' | 'upload' | 'at_sign' | 'file_plus'
     chatcn_send_button_icon?: 'arrow_up' | 'send_plane' | 'corner_return' | 'chevron_up' | 'sparkles' | 'bolt'
@@ -1686,7 +1727,15 @@ export interface ComponentSlots {
       | 'outline_circle'
       | 'labeled_pill'
       | 'dashed_chip'
-    prompt_permission_variant?: 'chatcn_dropdown' | 'compact_pill' | 'outline_chip' | 'accent_badge'
+    prompt_permission_variant?:
+      | 'chatcn_dropdown'
+      | 'compact_pill'
+      | 'outline_chip'
+      | 'accent_badge'
+      | 'glass_chip'
+      | 'soft_pill'
+      | 'minimal_dot'
+      | 'icon_circle'
     chatcn_math_variant?: 'clean_block' | 'aui_math_block' | 'card_framed' | 'accent_rail' | 'centered_paper'
     chatcn_mermaid_variant?: 'card_toolbar' | 'clean_canvas' | 'blueprint_grid' | 'compact_frame'
     chatcn_json_viewer_variant?: 'tree_card' | 'compact_mono' | 'accent_gutter' | 'borderless_tree'
@@ -3797,6 +3846,21 @@ export interface KnowledgeGraphPathResult {
   hops: number
   node_ids: string[]
   edges: KnowledgeGraphEdge[]
+}
+
+export interface PersonaGreetingSnapshot {
+  agent_name: string
+  persona_tagline?: string | null
+  user_name?: string | null
+  recent_project?: string | null
+  recent_session_title?: string | null
+  suggested_title: string
+  suggested_subtitle: string
+  mode: string
+  subtitle_variant: string
+  custom_title?: string | null
+  custom_subtitle?: string | null
+  allow_agent: boolean
 }
 
 export type ActiveView =

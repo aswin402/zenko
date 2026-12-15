@@ -45,7 +45,13 @@ type ModelTriggerChrome =
   | 'border_only'
   | 'background_only'
   | 'accent_tint'
+  | 'glass_pill'
+  | 'mono_tag'
+  | 'soft_dot'
+  | 'icon_circle'
   | 'minimal_bare'
+
+type TriggerDisplayMode = 'full' | 'icon_hover_expand' | 'icon_only'
 
 const MODEL_TRIGGER_CHROME_CLASS: Record<ModelTriggerChrome, string> = {
   bordered_filled:
@@ -56,6 +62,14 @@ const MODEL_TRIGGER_CHROME_CLASS: Record<ModelTriggerChrome, string> = {
     'border border-transparent bg-[var(--card)] text-[var(--fg)]/90 hover:bg-[var(--card)]/80',
   accent_tint:
     'border border-[var(--accent)]/38 bg-[color-mix(in_srgb,var(--accent)_11%,transparent)] text-[var(--fg)] hover:border-[var(--accent)]/65',
+  glass_pill:
+    'border border-[var(--border)]/65 bg-[var(--surface)]/55 text-[var(--fg)]/92 backdrop-blur-md hover:border-[var(--accent)]/45 hover:bg-[var(--surface)]/75',
+  mono_tag:
+    'rounded-[var(--radius-sm)]! border border-[var(--border-strong)]/85 bg-[var(--bg)]/70 font-mono text-[11.5px] text-[var(--fg)]/92 hover:border-[var(--accent)]/55',
+  soft_dot:
+    'border border-transparent bg-transparent text-[var(--fg)]/90 hover:bg-[var(--card)]/55',
+  icon_circle:
+    'min-w-7 border border-[var(--border)]/80 bg-[var(--surface)]/80 text-[var(--fg)]/90 hover:border-[var(--accent)]/55 hover:bg-[var(--card)]',
   minimal_bare:
     'border border-transparent bg-transparent text-[var(--fg)]/88 hover:bg-[var(--card)]/55 hover:text-[var(--fg)]',
 }
@@ -76,6 +90,7 @@ interface ModelPickerProps {
     | 'compact_inline'
     | 'rareui_picker'
   triggerChrome?: ModelTriggerChrome
+  triggerDisplay?: TriggerDisplayMode
   showProvider?: boolean
   showIcon?: boolean
   effortDisplay?: 'hidden' | 'icon_only' | 'icon_and_label'
@@ -110,6 +125,7 @@ export function ModelPicker({
   activeModels,
   pickerStyle,
   triggerChrome = 'bordered_filled',
+  triggerDisplay = 'full',
   showProvider = true,
   showIcon = true,
   effortDisplay = 'hidden',
@@ -745,19 +761,13 @@ export function ModelPicker({
     </div>
   )
 
-  const triggerPillButton = (
-    <button
-      type="button"
-      data-slot="model-picker-trigger"
-      data-trigger-chrome={triggerChrome}
-      data-show-provider={showProvider ? 'true' : 'false'}
-      data-show-icon={showIcon ? 'true' : 'false'}
-      className={cn(
-        'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[12px] transition-colors',
-        effectiveTriggerClass,
-      )}
-    >
-      {showIcon ? <Cpu size={12.5} style={{ color: 'var(--accent)' }} /> : null}
+  const isIconOnly = triggerDisplay === 'icon_only'
+  const isHoverExpand = triggerDisplay === 'icon_hover_expand'
+  const renderIcon = showIcon || isIconOnly || isHoverExpand || triggerChrome === 'icon_circle'
+  const showDotGlyph = triggerChrome === 'soft_dot'
+
+  const expandableBody = (
+    <>
       {showProvider && activeDesc ? (
         <span className="hidden text-[11px] text-[var(--muted)] sm:inline">
           {activeDesc.label}
@@ -796,14 +806,59 @@ export function ModelPicker({
       )}
       <ChevronDown
         size={12}
-        className={cn('text-[var(--muted)] transition-transform', open && 'rotate-180')}
+        className={cn('shrink-0 text-[var(--muted)] transition-transform', open && 'rotate-180')}
       />
+    </>
+  )
+
+  const triggerPillButton = (
+    <button
+      type="button"
+      data-slot="model-picker-trigger"
+      data-trigger-chrome={triggerChrome}
+      data-trigger-display={triggerDisplay}
+      data-state={open ? 'open' : 'closed'}
+      data-show-provider={showProvider ? 'true' : 'false'}
+      data-show-icon={renderIcon ? 'true' : 'false'}
+      aria-label={`Model: ${activeDesc ? `${activeDesc.label} / ` : ''}${shortModel}`}
+      className={cn(
+        'zenko-hover-expand-trigger inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full text-[12px] transition-colors',
+        isIconOnly ? 'w-7 justify-center px-0' : 'px-2.5',
+        effectiveTriggerClass,
+      )}
+    >
+      {showDotGlyph ? (
+        <span
+          aria-hidden="true"
+          className="size-1.5 shrink-0 rounded-full bg-[var(--accent)]"
+        />
+      ) : null}
+      {renderIcon ? (
+        <Cpu size={13} className="shrink-0" style={{ color: 'var(--accent)' }} />
+      ) : null}
+      {isIconOnly ? null : isHoverExpand ? (
+        <span className="zenko-hover-expand-label">{expandableBody}</span>
+      ) : (
+        expandableBody
+      )}
     </button>
+  )
+
+  const triggerWithOptionalTip = isIconOnly ? (
+    <ZenkoTooltip
+      label={`Model: ${activeDesc ? `${activeDesc.label} / ` : ''}${shortModel}`}
+      side="top"
+      disabled={open}
+    >
+      {triggerPillButton}
+    </ZenkoTooltip>
+  ) : (
+    triggerPillButton
   )
 
   if (inlinePreview) {
     if (previewScope === 'trigger') {
-      return <div className="inline-flex items-center">{triggerPillButton}</div>
+      return <div className="inline-flex items-center">{triggerWithOptionalTip}</div>
     }
     if (previewScope === 'menu') {
       return (
@@ -814,7 +869,7 @@ export function ModelPicker({
     }
     return (
       <div className="inline-flex flex-col items-start gap-2.5">
-        {triggerPillButton}
+        {triggerWithOptionalTip}
         <div data-composer-menu-anim={menuAnimation || undefined}>{popoverBody}</div>
       </div>
     )
@@ -822,7 +877,17 @@ export function ModelPicker({
 
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverTrigger asChild>{triggerPillButton}</PopoverTrigger>
+      {isIconOnly ? (
+        <ZenkoTooltip
+          label={`Model: ${activeDesc ? `${activeDesc.label} / ` : ''}${shortModel}`}
+          side="top"
+          disabled={open}
+        >
+          <PopoverTrigger asChild>{triggerPillButton}</PopoverTrigger>
+        </ZenkoTooltip>
+      ) : (
+        <PopoverTrigger asChild>{triggerPillButton}</PopoverTrigger>
+      )}
       <PopoverContent
         side="top"
         align="start"

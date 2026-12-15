@@ -9,6 +9,7 @@ import { createContext, useEffect, useState, type ReactNode } from 'react'
 import { Brain, FileText, FolderSearch, Globe, Pencil, Plug, Terminal, Wrench } from 'lucide-react'
 import type { SessionTask, UiCustomization } from '@/lib/types'
 import { ComposerTodoDrawer } from '@/components/chat/ComposerTodoDrawer'
+import { ChatBackgroundSkin } from '@/components/chat/ChatBackgroundSkin'
 import { resolveComponentChrome } from '@/lib/chrome'
 import {
   ANSI_OUTPUT_VARIANT_CLASS,
@@ -214,9 +215,11 @@ export function ChatCnPreviewStage({
     return (
       <div
         data-chat-bg={chatSlot.background || 'clean'}
-        className={`zenko-chat-bg w-full ${maxWidth} rounded-xl border border-[var(--border)]/50 bg-[var(--bg)] p-5`}
+        data-chat-skin={chatSlot.background_skin || 'none'}
+        className={`zenko-chat-bg relative w-full ${maxWidth} overflow-hidden rounded-xl border border-[var(--border)]/50 bg-[var(--bg)] p-5`}
       >
-        {children}
+        <ChatBackgroundSkin chatSlot={chatSlot} />
+        <div className="relative z-10">{children}</div>
       </div>
     )
   }

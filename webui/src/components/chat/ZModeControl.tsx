@@ -301,6 +301,48 @@ const ZMODE_STYLE_RECIPES: Record<Exclude<ZModeButtonStyle, 'segmented_bar'>, St
         ? 'font-mono text-[10.5px] font-semibold text-[var(--zmode-accent)]'
         : 'font-mono text-[10.5px] text-[var(--muted)]',
   },
+  glass_pill: {
+    containerClass: 'backdrop-blur-md transition-colors hover:border-[var(--accent)]/45',
+    activeStyle: () => ({
+      borderColor: 'color-mix(in srgb, var(--border) 72%, transparent)',
+      backgroundColor: 'color-mix(in srgb, var(--surface) 58%, transparent)',
+    }),
+    activeTextClass: 'text-[var(--fg)]',
+    inactiveTextClass: 'text-[var(--muted)] hover:text-[var(--fg)]',
+    dividerClass: 'bg-[var(--border)]/65',
+    modeBadgeClass: (emphasized) =>
+      emphasized
+        ? 'font-mono text-[10.5px] font-semibold text-[var(--zmode-accent)]'
+        : 'font-mono text-[10.5px] text-[var(--muted)]',
+  },
+  icon_capsule: {
+    containerClass: 'rounded-full! transition-colors hover:border-[var(--accent)]/55',
+    activeStyle: () => ({
+      borderColor: 'color-mix(in srgb, var(--border) 82%, transparent)',
+      backgroundColor: 'color-mix(in srgb, var(--surface) 82%, transparent)',
+    }),
+    activeTextClass: 'text-[var(--fg)]',
+    inactiveTextClass: 'text-[var(--muted)] hover:text-[var(--fg)]',
+    dividerClass: 'bg-[var(--border)]/55',
+    modeBadgeClass: (emphasized) =>
+      emphasized
+        ? 'font-mono text-[10.5px] font-semibold text-[var(--zmode-accent)]'
+        : 'font-mono text-[10.5px] text-[var(--muted)]',
+  },
+  dot_badge: {
+    containerClass: 'transition-colors hover:bg-[var(--card)]/55',
+    activeStyle: () => ({
+      borderColor: 'transparent',
+      backgroundColor: 'transparent',
+    }),
+    activeTextClass: 'text-[var(--fg)]',
+    inactiveTextClass: 'text-[var(--muted)] hover:text-[var(--fg)]',
+    dividerClass: 'bg-transparent',
+    modeBadgeClass: (emphasized) =>
+      emphasized
+        ? 'font-mono text-[10.5px] font-semibold text-[var(--zmode-accent)]'
+        : 'font-mono text-[10.5px] text-[var(--muted)]',
+  },
 }
 
 /**
@@ -319,6 +361,7 @@ export const ZModeControl = memo(function ZModeControl({
   menuPanelClassName,
   menuAnimation,
   menuDensity = 'compact',
+  triggerDisplay,
   open = false,
   onOpenChange,
 }: {
@@ -332,6 +375,7 @@ export const ZModeControl = memo(function ZModeControl({
   menuPanelClassName?: string
   menuAnimation?: string
   menuDensity?: 'compact' | 'comfortable'
+  triggerDisplay?: 'full' | 'icon_hover_expand' | 'icon_only'
   open?: boolean
   onOpenChange?: (next: boolean) => void
 }) {
@@ -456,9 +500,145 @@ export const ZModeControl = memo(function ZModeControl({
   const nextIdx = (ZMODE_CYCLE_ORDER.indexOf(zmode) + 1) % ZMODE_CYCLE_ORDER.length
   const nextLabel = modes.find((m) => m.id === ZMODE_CYCLE_ORDER[nextIdx])?.label || 'Balanced'
   const zmodeScrollRef = useRef<HTMLDivElement>(null)
+  const resolvedTriggerDisplay =
+    triggerDisplay || composerStyle.zmode_trigger_display || 'full'
+  const isCompactSingleTrigger =
+    resolvedTriggerDisplay === 'icon_only' || resolvedTriggerDisplay === 'icon_hover_expand'
+  const ActiveLevelIcon = ZMODE_LEVEL_ICON[zmode] || Gauge
+
+  if (isCompactSingleTrigger) {
+    const isIconOnly = resolvedTriggerDisplay === 'icon_only'
+    const compactBtn = (
+      <button
+        type="button"
+        data-slot="zmode-trigger"
+        data-trigger-display={resolvedTriggerDisplay}
+        data-state={open ? 'open' : 'closed'}
+        aria-label={`ZMode: ${activeDesc.label}`}
+        style={activeContainerStyle}
+        className={cn(
+          'zenko-hover-expand-trigger inline-flex h-7 cursor-pointer items-center text-[11.5px] font-medium',
+          isIconOnly ? 'w-7 justify-center px-0' : 'px-2.5',
+          chromeBaseClass,
+          shapeClass,
+          recipe.containerClass,
+          isEmphasized ? recipe.activeTextClass : recipe.inactiveTextClass,
+          triggerClassName,
+        )}
+      >
+        {styleKey === 'dot_badge' ? (
+          <span
+            aria-hidden="true"
+            className="size-1.5 shrink-0 rounded-full"
+            style={{ backgroundColor: isEmphasized ? 'var(--zmode-accent)' : 'var(--muted)' }}
+          />
+        ) : (
+          <ActiveLevelIcon
+            size={12.5}
+            className="shrink-0"
+            style={{
+              color: isEmphasized
+                ? isSolidActive
+                  ? 'var(--primary-fg)'
+                  : 'var(--zmode-accent)'
+                : 'var(--muted)',
+            }}
+          />
+        )}
+        {isIconOnly ? null : (
+          <span className="zenko-hover-expand-label">
+            <span>ZMode</span>
+            <span className={recipe.modeBadgeClass(isEmphasized)}>
+              {activeDesc.label}
+              {zmodeCustomized ? '*' : ''}
+            </span>
+            <ChevronDown
+              size={11}
+              className={cn('shrink-0 transition-transform duration-150', open && 'rotate-180')}
+              style={{ opacity: 0.72 }}
+            />
+          </span>
+        )}
+      </button>
+    )
+
+    return (
+      <Popover open={open} onOpenChange={onOpenChange}>
+        {isIconOnly ? (
+          <ZenkoTooltip
+            label={`ZMode: ${activeDesc.label}${zmodeCustomized ? ' (custom)' : ''} — ${activeDesc.tagline}`}
+            side="top"
+            disabled={open}
+          >
+            <PopoverTrigger asChild>{compactBtn}</PopoverTrigger>
+          </ZenkoTooltip>
+        ) : (
+          <PopoverTrigger asChild>{compactBtn}</PopoverTrigger>
+        )}
+        <PopoverContent
+          side="top"
+          align="start"
+          sideOffset={8}
+          collisionPadding={12}
+          avoidCollisions={true}
+          data-slot="zmode-popover"
+          data-composer-menu-anim={menuAnimation || 'transitions_dropdown'}
+          className={cn(
+            'w-76 overflow-hidden rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-0 shadow-2xl',
+            menuPanelClassName,
+          )}
+        >
+          <div className="relative">
+            <div
+              ref={zmodeScrollRef}
+              className="scrollbar-hide max-h-[min(420px,calc(var(--radix-popover-content-available-height)-8px))] overflow-y-auto overscroll-contain p-1.5"
+            >
+              <div className="flex items-center justify-between px-2 py-1 text-[10px] font-mono uppercase tracking-wider text-[var(--muted)]">
+                <span>ZMode Efficiency</span>
+                <span>{activeDesc.label}</span>
+              </div>
+              {modes.map((m) => {
+                const selected = zmode === m.id
+                const Icon = ZMODE_LEVEL_ICON[m.id] || Gauge
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => handleSelectMode(m.id)}
+                    className={cn(
+                      'flex w-full cursor-pointer items-start gap-2.5 rounded-xl px-2.5 text-left transition-colors',
+                      menuDensity === 'comfortable' ? 'py-2' : 'py-1.5',
+                      selected
+                        ? 'bg-[color-mix(in_srgb,var(--accent)_11%,var(--card))] text-[var(--fg)]'
+                        : 'text-[var(--fg)]/85 hover:bg-[var(--card)]/75',
+                    )}
+                  >
+                    <Icon
+                      size={13.5}
+                      className="mt-0.5 shrink-0"
+                      style={{ color: selected ? 'var(--accent)' : 'var(--muted)' }}
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[12px] font-medium">{m.label}</span>
+                      <span className="block text-[10.5px] leading-snug text-[var(--muted)]">
+                        {m.tagline}
+                      </span>
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+            <CompactScrollOverlay targetRef={zmodeScrollRef} minThumbPx={10} maxThumbPx={18} insetPx={8} chatScoped={false} />
+          </div>
+        </PopoverContent>
+      </Popover>
+    )
+  }
 
   return (
     <div
+      data-slot="zmode-trigger"
+      data-trigger-display={resolvedTriggerDisplay}
       style={activeContainerStyle}
       className={cn(
         'inline-flex h-7 items-center text-[11.5px] font-medium',

@@ -8,15 +8,18 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
+  ImageIcon,
   Moon,
   Palette,
   PanelLeftOpen,
   Plus,
   RotateCcw,
   Search,
+  Shapes,
   Sliders,
   Sparkles,
   Sun,
+  Type as TypeIcon,
   Upload,
   X,
 } from 'lucide-react'
@@ -250,6 +253,18 @@ function isSubVisibleForUi(sub: StudioSubComponent, ui: UiCustomization): boolea
 const CONTROL_VISIBILITY_RULES: Readonly<Record<string, (ui: UiCustomization) => boolean>> = {
   'components.chat_page.chatcn_context_meter_variant': (ui) =>
     ui.components.chat_page.chatcn_show_context_meter !== false,
+  'components.chat_page.background_image_url': (ui) =>
+    (ui.components.chat_page.background_skin || 'none') === 'custom_image',
+  'components.chat_page.background_blur_px': (ui) =>
+    (ui.components.chat_page.background_skin || 'none') === 'custom_image',
+  'components.chat_page.background_opacity': (ui) =>
+    (ui.components.chat_page.background_skin || 'none') !== 'none',
+  'components.chat_page.background_scrim': (ui) =>
+    (ui.components.chat_page.background_skin || 'none') !== 'none',
+  'components.chat_page.background_motion_speed': (ui) => {
+    const skin = ui.components.chat_page.background_skin || 'none'
+    return skin !== 'none' && skin !== 'custom_image'
+  },
   'components.browser.beam_strength': (ui) =>
     (ui.components.browser?.beam_style || 'md') !== 'none',
   'components.browser.cursor_size_px': (ui) =>
@@ -288,8 +303,53 @@ function filterControlOptionsForUi(ctrl: StudioControl, ui: UiCustomization) {
   return ctrl.options
 }
 
+type GlobalThemeSection = 'styles' | 'themes' | 'fonts' | 'icons'
+
+interface GlobalThemeSectionMeta {
+  id: GlobalThemeSection
+  label: string
+  heading: string
+  description: string
+  keywords: string[]
+}
+
+const GLOBAL_THEME_SECTIONS: readonly GlobalThemeSectionMeta[] = [
+  {
+    id: 'styles',
+    label: 'Inbuilt Zenko Styles',
+    heading: 'Inbuilt Zenko Styles',
+    description:
+      'Curated full-workspace style bundles — pick a cohesive baseline aesthetic, then fine-tune any individual component freely.',
+    keywords: ['inbuilt', 'zenko styles', 'bundles', 'signature', 'editorial', 'terminal', 'atelier', 'arctic', 'monochrome'],
+  },
+  {
+    id: 'themes',
+    label: 'Themes & Colors',
+    heading: 'Themes & Colors',
+    description:
+      'Global 60/30/10 color palette, Dark/Light mode, and custom accent/surface tokens inherited cleanly by every component.',
+    keywords: ['theme', 'color', 'palette', 'dark mode', 'light mode', 'accent', 'oled', 'vermilion', 'preset'],
+  },
+  {
+    id: 'fonts',
+    label: 'Fonts',
+    heading: 'Global Fonts & Typography',
+    description:
+      'Interface typeface, code/monospace font, custom uploaded fonts, and base size scale shared across Zenko.',
+    keywords: ['font', 'typography', 'typeface', 'mono', 'code font', 'custom font', 'scale', 'size'],
+  },
+  {
+    id: 'icons',
+    label: 'Icons',
+    heading: 'Global Icons',
+    description:
+      'Icon pack family, stroke weight, outline/solid/duotone style, and slot overrides shared globally.',
+    keywords: ['icon', 'icons', 'pack', 'stroke', 'lucide', 'itshover', 'phosphor', 'glyph'],
+  },
+]
+
 type NavNode =
-  | { kind: 'global_theme' }
+  | { kind: 'global_theme'; section: GlobalThemeSection }
   | { kind: 'component'; categoryId: string; subId: string }
 
 type GroupedSubEntry =
@@ -333,7 +393,7 @@ function resolveTargetNode(
   if (exactCat && exactCat.sub_components[0]) {
     return { kind: 'component', categoryId: exactCat.id, subId: exactCat.sub_components[0].id }
   }
-  return { kind: 'global_theme' }
+  return { kind: 'global_theme', section: 'styles' }
 }
 
 function isControlModified(ui: UiCustomization, ctrl: StudioControl): boolean {
@@ -407,7 +467,9 @@ export function AppearanceStudio({
 }) {
   const reduce = useReducedMotion() ?? false
   const [selected, setSelected] = useState<NavNode>(() =>
-    initialTarget ? resolveTargetNode(studioSchema, initialTarget) : { kind: 'global_theme' },
+    initialTarget
+      ? resolveTargetNode(studioSchema, initialTarget)
+      : { kind: 'global_theme', section: 'styles' },
   )
   const [openAccordionId, setOpenAccordionId] = useState<string | null>(() => {
     if (initialTarget) {
@@ -473,8 +535,10 @@ export function AppearanceStudio({
   const [profilesOpen, setProfilesOpen] = useState(false)
   const [newProfileName, setNewProfileName] = useState('')
   const [savingProfile, setSavingProfile] = useState(false)
+  const [uploadingBgImage, setUploadingBgImage] = useState(false)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const importFileRef = useRef<HTMLInputElement>(null)
+  const bgImageInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     setReplayTick((t) => t + 1)
@@ -538,37 +602,32 @@ export function AppearanceStudio({
 
     const hits: StudioSearchHit[] = []
 
-    const globalKeywords = [
-      'color themes',
-      'global theme',
-      'preset',
-      'dark mode',
-      'light mode',
-      'custom palette studio',
-      'accent color',
-      'font',
-      'typography',
-      'typeface',
-      'mono',
-      'icon',
-      'icons',
-      'stroke',
-      ...presets.map((p) => `${p.label} ${p.id}`),
-      ...globalThemeSchema.flatMap((s) => [s.label, s.description, ...s.controls.map((c) => c.label)]),
-    ]
-      .join(' ')
-      .toLowerCase()
-
-    if (matchesAll(globalKeywords)) {
-      const matchedPreset = presets.find((p) => p.label.toLowerCase().includes(q))
-      hits.push({
-        key: 'global_theme',
-        node: { kind: 'global_theme' },
-        title: 'Global Theme (Colors, Fonts & Icons)',
-        breadcrumb: 'Global Theme',
-        matchedHint: matchedPreset ? `Preset: ${matchedPreset.label}` : 'Palette, Fonts & Icon Pack',
-        score: 100,
-      })
+    for (const sec of GLOBAL_THEME_SECTIONS) {
+      const extra =
+        sec.id === 'styles'
+          ? ZENKO_INBUILT_STYLES.map((s) => `${s.label} ${s.tagline} ${s.tags.join(' ')}`).join(' ')
+          : sec.id === 'themes'
+            ? presets.map((p) => `${p.label} ${p.id}`).join(' ')
+            : sec.id === 'fonts'
+              ? globalThemeSchema
+                  .filter((s) => s.id === 'ui_typeface' || s.id === 'mono_typeface')
+                  .flatMap((s) => [s.label, s.description, ...s.controls.map((c) => c.label)])
+                  .join(' ')
+              : globalThemeSchema
+                  .filter((s) => s.id === 'icon_families' || s.id.includes('icon'))
+                  .flatMap((s) => [s.label, s.description, ...s.controls.map((c) => c.label)])
+                  .join(' ')
+      const hay = `${sec.label} ${sec.heading} ${sec.description} ${sec.keywords.join(' ')} ${extra}`.toLowerCase()
+      if (matchesAll(hay)) {
+        hits.push({
+          key: `global_theme::${sec.id}`,
+          node: { kind: 'global_theme', section: sec.id },
+          title: sec.label,
+          breadcrumb: `Global Theme / ${sec.label}`,
+          matchedHint: sec.description,
+          score: sec.label.toLowerCase().includes(q) ? 102 : 98,
+        })
+      }
     }
 
     for (const p of chatUiPresets) {
@@ -640,7 +699,10 @@ export function AppearanceStudio({
   const themeTransition = ui.motion.theme_transition || 'circle-blur'
 
   const flatPages = useMemo<NavNode[]>(() => {
-    const pages: NavNode[] = [{ kind: 'global_theme' }]
+    const pages: NavNode[] = GLOBAL_THEME_SECTIONS.map((sec) => ({
+      kind: 'global_theme' as const,
+      section: sec.id,
+    }))
     for (const cat of studioSchema) {
       for (const sub of cat.sub_components) {
         if (!isSubVisibleForUi(sub, ui)) continue
@@ -652,10 +714,13 @@ export function AppearanceStudio({
 
   const currentIdx = flatPages.findIndex((p) => {
     if (p.kind !== selected.kind) return false
+    if (p.kind === 'global_theme' && selected.kind === 'global_theme') {
+      return p.section === selected.section
+    }
     if (p.kind === 'component' && selected.kind === 'component') {
       return p.categoryId === selected.categoryId && p.subId === selected.subId
     }
-    return true
+    return false
   })
 
   const selectSubComponent = (catId: string, sub: StudioSubComponent) => {
@@ -1355,6 +1420,142 @@ export function AppearanceStudio({
       )
     }
 
+    if (ctrl.kind === 'text' && ctrl.path === 'components.chat_page.background_image_url') {
+      const imgUrl = String(currentVal ?? '')
+      const handleUploadFile = async (file: File) => {
+        if (file.size > 6 * 1024 * 1024) {
+          onTestToast?.('Image exceeds 6 MB limit', 'error')
+          return
+        }
+        setUploadingBgImage(true)
+        try {
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader()
+            reader.onload = () => resolve(String(reader.result || ''))
+            reader.onerror = () => reject(new Error('Failed to read image file'))
+            reader.readAsDataURL(file)
+          })
+          const res = await api<{ url: string }>('/api/ui/background-image', {
+            method: 'POST',
+            body: JSON.stringify({ filename: file.name, data_base64: dataUrl }),
+          })
+          if (res?.url) {
+            onPatchUi((draft) => {
+              draft.components.chat_page.background_skin = 'custom_image'
+              draft.components.chat_page.background_image_url = res.url
+            })
+            onTestToast?.('Uploaded chat background image', 'success')
+          }
+        } catch (e: any) {
+          onTestToast?.(e?.message || 'Failed to upload background image', 'error')
+        } finally {
+          setUploadingBgImage(false)
+        }
+      }
+      return (
+        <div
+          key={ctrl.path}
+          data-studio-control={ctrl.path}
+          data-slot="chat-bg-image-uploader"
+          className={cn(
+            'flex flex-col gap-3 px-4 py-3.5',
+            isHighlighted && 'bg-[color-mix(in_srgb,var(--accent)_7%,transparent)]',
+          )}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="text-[13px] font-medium text-[var(--fg)]">{ctrl.label}</div>
+              <p className="mt-0.5 text-[11.5px] leading-snug text-[var(--muted)]">
+                {ctrl.description}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <input
+                ref={bgImageInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0]
+                  if (file) void handleUploadFile(file)
+                  e.target.value = ''
+                }}
+              />
+              <button
+                type="button"
+                disabled={uploadingBgImage}
+                onClick={() => bgImageInputRef.current?.click()}
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--accent)]/45 bg-[color-mix(in_srgb,var(--accent)_10%,var(--surface))] px-3 text-[11.5px] font-medium text-[var(--fg)] transition-colors hover:border-[var(--accent)] disabled:opacity-50"
+              >
+                <Upload className="size-3.5 text-[var(--accent)]" />
+                <span>{uploadingBgImage ? 'Uploading…' : 'Upload Image'}</span>
+              </button>
+              {imgUrl ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onPatchUi((draft) => {
+                      draft.components.chat_page.background_image_url = ''
+                    })
+                  }
+                  className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-2.5 text-[11.5px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
+                >
+                  <X className="size-3" />
+                  <span>Clear</span>
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            {imgUrl ? (
+              <div className="h-9 w-14 shrink-0 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--bg)]">
+                <img
+                  src={imgUrl}
+                  alt="Chat background preview"
+                  className="h-full w-full object-cover"
+                />
+              </div>
+            ) : (
+              <div className="grid h-9 w-14 shrink-0 place-items-center rounded-lg border border-dashed border-[var(--border)] bg-[var(--bg)] text-[var(--muted)]/70">
+                <ImageIcon className="size-4" />
+              </div>
+            )}
+            <div className="relative flex min-w-0 flex-1 items-center">
+              <input
+                type="text"
+                aria-label="Custom background image URL"
+                value={imgUrl}
+                placeholder="Upload from device or paste https://… image URL"
+                onChange={(e) => {
+                  const next = e.target.value
+                  onPatchUi((draft) => {
+                    draft.components.chat_page.background_image_url = next
+                    if (next.trim()) draft.components.chat_page.background_skin = 'custom_image'
+                  })
+                }}
+                className="w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 pr-7 font-mono text-[11.5px] text-[var(--fg)] placeholder:text-[var(--muted)]/60 transition-colors outline-none focus:border-[var(--accent)]"
+              />
+              {imgUrl.length > 0 ? (
+                <button
+                  type="button"
+                  aria-label="Clear image URL"
+                  onClick={() =>
+                    onPatchUi((draft) => {
+                      draft.components.chat_page.background_image_url = ''
+                    })
+                  }
+                  className="absolute right-1.5 inline-flex size-5 cursor-pointer items-center justify-center rounded text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
+                >
+                  <X className="size-3" />
+                </button>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      )
+    }
+
     if (ctrl.kind === 'text') {
       const textVal = String(currentVal ?? '')
       return (
@@ -1616,11 +1817,36 @@ export function AppearanceStudio({
     return active ? `${active.tagline} — ${active.description}` : ''
   }, [chatUiPresets, ui.components.chat_page.chat_style_preset])
 
+  const activeGlobalMeta =
+    selected.kind === 'global_theme'
+      ? GLOBAL_THEME_SECTIONS.find((s) => s.id === selected.section) || GLOBAL_THEME_SECTIONS[0]
+      : null
+
+  const fontGlobalSchema = useMemo(
+    () =>
+      globalThemeSchema.filter(
+        (s) => s.id === 'ui_typeface' || s.id === 'mono_typeface' || s.id.includes('font'),
+      ),
+    [globalThemeSchema],
+  )
+  const iconGlobalSchema = useMemo(
+    () =>
+      globalThemeSchema.filter(
+        (s) => s.id === 'icon_families' || s.id.includes('icon'),
+      ),
+    [globalThemeSchema],
+  )
+
   const stageBody = (
     <div className="mx-auto flex w-full max-w-[780px] flex-col gap-7">
       {/* Quiet Minimal Page Header (matches clean editorial showcase rhythm) */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
+          {selected.kind === 'global_theme' && activeGlobalMeta && (
+            <div className="mb-1.5 font-mono text-[10.5px] text-[var(--muted)]/75">
+              Global Theme / {activeGlobalMeta.label}
+            </div>
+          )}
           {selected.kind === 'component' && activeCategory && activeSub && (
             <div className="mb-1.5 font-mono text-[10.5px] text-[var(--muted)]/75">
               {activeCategory.label}
@@ -1632,12 +1858,12 @@ export function AppearanceStudio({
             style={{ fontFamily: 'var(--font-display)' }}
           >
             {selected.kind === 'global_theme'
-              ? 'Global Theme'
+              ? activeGlobalMeta?.heading || 'Global Theme'
               : activeSub?.label || activeCategory?.label || 'Component'}
           </h1>
           <p className="mt-1 max-w-xl text-[13.5px] leading-relaxed text-[var(--muted)]">
             {selected.kind === 'global_theme'
-              ? 'Global 60/30/10 color palette, interface & mono fonts, and icon family inherited cleanly by every component across Zenko.'
+              ? activeGlobalMeta?.description
               : activeSub?.description || activeCategory?.description}
           </p>
         </div>
@@ -1654,11 +1880,71 @@ export function AppearanceStudio({
               </button>
             </ZenkoTooltip>
           )}
-          {selected.kind === 'global_theme' && (
-            <ZenkoTooltip label="Reset global theme to Zenko Vermilion" side="bottom">
+          {selected.kind === 'global_theme' && selected.section === 'styles' && (
+            <ZenkoTooltip label="Restore Zenko Signature default style" side="bottom">
               <button
                 type="button"
-                onClick={() => onSelectPreset('zenko_vermilion', 'dark')}
+                onClick={() => {
+                  const next = normalizeUiCustomization(
+                    applyZenkoInbuiltStyle(ui, 'zenko_signature', presets),
+                  )
+                  onReplaceUi?.(next)
+                  onTestToast?.('Restored Zenko Signature default style', 'info')
+                }}
+                className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[var(--border)]/80 bg-[var(--surface)]/70 px-3 text-[11.5px] text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)]"
+              >
+                <RotateCcw size={11.5} /> Reset
+              </button>
+            </ZenkoTooltip>
+          )}
+          {selected.kind === 'global_theme' && selected.section === 'themes' && (
+            <ZenkoTooltip label="Reset global theme to Pure OLED" side="bottom">
+              <button
+                type="button"
+                onClick={() => onSelectPreset('pure_oled', 'dark')}
+                className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[var(--border)]/80 bg-[var(--surface)]/70 px-3 text-[11.5px] text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)]"
+              >
+                <RotateCcw size={11.5} /> Reset
+              </button>
+            </ZenkoTooltip>
+          )}
+          {selected.kind === 'global_theme' && selected.section === 'fonts' && (
+            <ZenkoTooltip label="Reset fonts to Zenko default" side="bottom">
+              <button
+                type="button"
+                onClick={() =>
+                  onPatchUi((draft) => {
+                    draft.typography = {
+                      ...draft.typography,
+                      ui_font: 'obel_mono',
+                      mono_font: 'jetbrains',
+                      base_size_px: 14,
+                      custom_ui_font: '',
+                      custom_mono_font: '',
+                    }
+                  })
+                }
+                className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[var(--border)]/80 bg-[var(--surface)]/70 px-3 text-[11.5px] text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)]"
+              >
+                <RotateCcw size={11.5} /> Reset
+              </button>
+            </ZenkoTooltip>
+          )}
+          {selected.kind === 'global_theme' && selected.section === 'icons' && (
+            <ZenkoTooltip label="Reset icons to Zenko default" side="bottom">
+              <button
+                type="button"
+                onClick={() =>
+                  onPatchUi((draft) => {
+                    draft.icons = {
+                      pack: 'itshover',
+                      style: 'outline',
+                      stroke_width: 1.75,
+                      size_px: 16,
+                      overrides: {},
+                    }
+                  })
+                }
                 className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[var(--border)]/80 bg-[var(--surface)]/70 px-3 text-[11.5px] text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)]"
               >
                 <RotateCcw size={11.5} /> Reset
@@ -1688,52 +1974,25 @@ export function AppearanceStudio({
         </div>
       </div>
 
-      {/* GLOBAL THEME PAGE */}
-      {selected.kind === 'global_theme' && (
-        <div className="flex flex-col gap-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-[12px] text-[var(--muted)]">
-              <ThemeToggle
-                mode={activeMode}
-                variant={themeTransition}
-                start="top-left"
-                onToggle={toggleMode}
-                className="h-8 w-8 rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--fg)] hover:border-[var(--accent)]/50"
-                iconClassName="size-3.5"
-              />
-              <span>{activeMode === 'dark' ? 'Dark Mode' : 'Light Mode'}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                const cat = studioSchema.find((c) => c.id === 'chat_page')
-                const sub = cat?.sub_components.find((s) => s.id === 'chatcn_mode')
-                if (cat && sub) selectSubComponent(cat.id, sub)
-              }}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)]/75 px-3 py-1 text-[11.5px] text-[var(--muted)] transition-colors hover:border-[var(--accent)]/50 hover:text-[var(--fg)]"
-            >
-              <Sparkles size={11.5} className="text-[var(--accent)]" />
-              <span>Chat Page Modes</span>
-            </button>
-          </div>
-
-          {/* Inbuilt Zenko Styles — Cohesive Full-Workspace Style Bundles (100% Customizable Afterwards) */}
+      {/* GLOBAL THEME — SEPARATED PAGES: Inbuilt Zenko Styles | Themes & Colors | Fonts | Icons */}
+      {selected.kind === 'global_theme' && selected.section === 'styles' && (
+        <div className="flex flex-col gap-6" data-global-section="styles">
           <section
             data-slot="zenko-inbuilt-styles"
-            className="flex flex-col gap-3 rounded-2xl border border-[var(--border)]/65 bg-[var(--surface)]/45 p-5"
+            className="flex flex-col gap-4 rounded-2xl border border-[var(--border)]/65 bg-[var(--surface)]/45 p-5"
           >
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <div className="flex items-center gap-2 text-[14px] font-semibold text-[var(--fg)]">
                   <Sparkles size={14} style={{ color: 'var(--accent)' }} />
-                  <span>Inbuilt Zenko Styles</span>
+                  <span>Curated Workspace Bundles</span>
                 </div>
                 <p className="mt-0.5 text-[12px] text-[var(--muted)]">
-                  Curated full-workspace style combinations — pick a base aesthetic, then fine-tune any individual component freely.
+                  Switch your entire aesthetic in one click — then tailor Themes, Fonts, Icons, or any Chat component freely.
                 </p>
               </div>
               <span className="font-mono text-[10.5px] text-[var(--muted)]/75">
-                {ZENKO_INBUILT_STYLES.length} curated styles
+                {ZENKO_INBUILT_STYLES.length} inbuilt styles
               </span>
             </div>
 
@@ -1762,7 +2021,7 @@ export function AppearanceStudio({
                     )}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex min-w-0 items-center gap-2">
                         <span
                           aria-hidden="true"
                           className="inline-flex items-center gap-1 rounded-full border border-[var(--border)]/80 bg-[var(--surface)] p-1"
@@ -1812,6 +2071,36 @@ export function AppearanceStudio({
               })}
             </div>
           </section>
+        </div>
+      )}
+
+      {selected.kind === 'global_theme' && selected.section === 'themes' && (
+        <div className="flex flex-col gap-6" data-global-section="themes">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-[12px] text-[var(--muted)]">
+              <ThemeToggle
+                mode={activeMode}
+                variant={themeTransition}
+                start="top-left"
+                onToggle={toggleMode}
+                className="h-8 w-8 rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--fg)] hover:border-[var(--accent)]/50"
+                iconClassName="size-3.5"
+              />
+              <span>{activeMode === 'dark' ? 'Dark Mode' : 'Light Mode'}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const cat = studioSchema.find((c) => c.id === 'chat_page')
+                const sub = cat?.sub_components.find((s) => s.id === 'chatcn_mode')
+                if (cat && sub) selectSubComponent(cat.id, sub)
+              }}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)]/75 px-3 py-1 text-[11.5px] text-[var(--muted)] transition-colors hover:border-[var(--accent)]/50 hover:text-[var(--fg)]"
+            >
+              <Sparkles size={11.5} className="text-[var(--accent)]" />
+              <span>Chat Page Modes</span>
+            </button>
+          </div>
 
           <ThemeSelector
             themes={presets}
@@ -1901,9 +2190,12 @@ export function AppearanceStudio({
               ))}
             </div>
           </div>
+        </div>
+      )}
 
-          {/* GLOBAL TYPOGRAPHY & GLOBAL ICON FAMILY SECTIONS (SHARED BY ALL COMPONENTS) */}
-          {globalThemeSchema.map((sub) => (
+      {selected.kind === 'global_theme' && selected.section === 'fonts' && (
+        <div className="flex flex-col gap-6" data-global-section="fonts">
+          {fontGlobalSchema.map((sub) => (
             <section
               key={sub.id}
               className="flex flex-col gap-4 rounded-2xl border border-[var(--border)]/65 bg-[var(--surface)]/45 p-5"
@@ -1928,6 +2220,28 @@ export function AppearanceStudio({
                   }
                 />
               )}
+            </section>
+          ))}
+        </div>
+      )}
+
+      {selected.kind === 'global_theme' && selected.section === 'icons' && (
+        <div className="flex flex-col gap-6" data-global-section="icons">
+          {iconGlobalSchema.map((sub) => (
+            <section
+              key={sub.id}
+              className="flex flex-col gap-4 rounded-2xl border border-[var(--border)]/65 bg-[var(--surface)]/45 p-5"
+            >
+              <div>
+                <div className="text-[14px] font-semibold text-[var(--fg)]">{sub.label}</div>
+                <p className="mt-0.5 text-[12px] text-[var(--muted)]">{sub.description}</p>
+              </div>
+              <div className="flex w-full items-center justify-center overflow-hidden rounded-xl border border-[var(--border)]/50 bg-[var(--bg)]/70 p-4">
+                {renderStudioPreview(sub.preview, previewContext)}
+              </div>
+              <div className="divide-y divide-[var(--border)]/50 overflow-hidden rounded-xl border border-[var(--border)]/60 bg-[var(--bg)]/50">
+                {sub.controls.map((ctrl) => renderCustomizeRow(ctrl))}
+              </div>
             </section>
           ))}
         </div>
@@ -2079,7 +2393,7 @@ export function AppearanceStudio({
                   const first = searchResults[0]
                   const targetNode = first.node
                   if (targetNode.kind === 'global_theme') {
-                    setSelected({ kind: 'global_theme' })
+                    setSelected({ kind: 'global_theme', section: targetNode.section })
                   } else {
                     const cat = studioSchema.find((c) => c.id === targetNode.categoryId)
                     const sub = cat?.sub_components.find((s) => s.id === targetNode.subId)
@@ -2131,7 +2445,7 @@ export function AppearanceStudio({
                       onClick={() => {
                         const targetNode = hit.node
                         if (targetNode.kind === 'global_theme') {
-                          setSelected({ kind: 'global_theme' })
+                          setSelected({ kind: 'global_theme', section: targetNode.section })
                         } else {
                           const cat = studioSchema.find((c) => c.id === targetNode.categoryId)
                           const sub = cat?.sub_components.find((s) => s.id === targetNode.subId)
@@ -2149,28 +2463,55 @@ export function AppearanceStudio({
               </div>
             ) : (
               <>
-                <div className="mb-4">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelected({ kind: 'global_theme' })
-                      setMobileNavOpen(false)
-                    }}
-                    className={cn(
-                      'flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors',
-                      selected.kind === 'global_theme'
-                        ? 'bg-[var(--surface)] font-medium text-[var(--fg)]'
-                        : 'text-[var(--muted)] hover:bg-[var(--surface)]/60 hover:text-[var(--fg)]',
-                    )}
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      <Palette size={13.5} style={{ color: 'var(--accent)' }} />
-                      Global Theme
-                    </span>
-                    <span className="font-mono text-[10px] uppercase text-[var(--muted)]">
-                      {ui.mode}
-                    </span>
-                  </button>
+                <div className="mb-4" data-slot="studio-global-nav">
+                  <div className="mb-1 px-2.5 text-[10.5px] font-medium text-[var(--muted)]/75">
+                    Global Theme
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    {GLOBAL_THEME_SECTIONS.map((sec) => {
+                      const isActive =
+                        selected.kind === 'global_theme' && selected.section === sec.id
+                      const SecIcon =
+                        sec.id === 'styles'
+                          ? Sparkles
+                          : sec.id === 'themes'
+                            ? Palette
+                            : sec.id === 'fonts'
+                              ? TypeIcon
+                              : Shapes
+                      return (
+                        <button
+                          key={sec.id}
+                          type="button"
+                          data-slot={`studio-global-nav-${sec.id}`}
+                          onClick={() => {
+                            setSelected({ kind: 'global_theme', section: sec.id })
+                            setMobileNavOpen(false)
+                          }}
+                          className={cn(
+                            'flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors',
+                            isActive
+                              ? 'bg-[var(--surface)] font-medium text-[var(--fg)]'
+                              : 'text-[var(--muted)] hover:bg-[var(--surface)]/60 hover:text-[var(--fg)]',
+                          )}
+                        >
+                          <span className="inline-flex min-w-0 items-center gap-2">
+                            <SecIcon
+                              size={13}
+                              style={{ color: isActive ? 'var(--accent)' : undefined }}
+                              className={cn('shrink-0', !isActive && 'text-[var(--muted)]')}
+                            />
+                            <span className="truncate">{sec.label}</span>
+                          </span>
+                          {sec.id === 'themes' ? (
+                            <span className="font-mono text-[9.5px] uppercase text-[var(--muted)]">
+                              {ui.mode}
+                            </span>
+                          ) : null}
+                        </button>
+                      )
+                    })}
+                  </div>
                 </div>
 
                 <div>

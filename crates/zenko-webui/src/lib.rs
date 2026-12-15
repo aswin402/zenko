@@ -315,6 +315,15 @@ pub fn build_router(state: WebState) -> Router {
             "/api/ui/profiles/{id}/activate",
             post(api::api_activate_ui_profile),
         )
+        .route(
+            "/api/ui/background-image",
+            post(api::api_upload_background_image),
+        )
+        .route(
+            "/api/ui/background-image/{filename}",
+            get(api::api_serve_background_image),
+        )
+        .route("/api/chat/greeting", get(api::api_chat_greeting))
         // Setup & Gateways
         .route("/api/setup", post(api::api_save_setup))
         .route("/api/setup/streaming", patch(api::api_update_streaming))

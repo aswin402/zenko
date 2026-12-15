@@ -10,6 +10,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  ArrowLeft,
   Compass,
   Copy,
   Download,
@@ -157,12 +158,15 @@ export function KnowledgeGraphView({
   themeKey,
   graphSlot,
   toast,
+  onBackToChat,
 }: {
   themeKey: string
   graphSlot?: ComponentSlots['knowledge_graph']
   toast: (msg: string, kind?: 'info' | 'success' | 'error') => void
+  onBackToChat?: () => void
 }) {
   const canvasRef = useRef<GraphCanvasHandle>(null)
+  const [legendOpen, setLegendOpen] = useState(false)
 
   const [snapshot, setSnapshot] = useState<KnowledgeGraphSnapshot | null>(null)
   const [reportMd, setReportMd] = useState<string>('')
@@ -588,7 +592,8 @@ export function KnowledgeGraphView({
   return (
     <div
       data-graph-hud={hudStyle}
-      className="relative h-full min-h-0 flex-1 overflow-hidden bg-[var(--bg)] text-[var(--fg)]"
+      data-fullscreen-page="knowledge_graph"
+      className="relative h-full min-h-0 w-full flex-1 overflow-hidden bg-[var(--bg)] text-[var(--fg)]"
     >
       {/* Full-Bleed Cosmic 60 FPS Canvas Viewport */}
       <GraphCanvas
@@ -613,21 +618,30 @@ export function KnowledgeGraphView({
         onDoubleClickNode={enterLocalGraph}
       />
 
-      {/* Top-Left Minimal Floating Glass Pill Cluster */}
+      {/* Top-Left Ultra-Minimal Navigation, Expanding Search & Display Trigger */}
       <div
-        className={cn(
-          'pointer-events-none absolute z-20 flex max-w-[calc(100%-22rem)] flex-wrap items-center gap-2',
-          hudStyle === 'bordered_panel'
-            ? 'left-0 top-0 max-w-full border-b border-[var(--border)] bg-[var(--surface)]/95 px-3 py-2'
-            : hudStyle === 'minimal_strip' || hudStyle === 'compact_strip'
-              ? 'left-2.5 top-2.5 gap-1.5'
-              : 'left-3.5 top-3.5',
-        )}
+        data-slot="graph-hud-top-left"
+        className="pointer-events-none absolute left-4 top-4 z-20 flex items-center gap-1.5"
       >
-        {/* Search Pill */}
+        {onBackToChat && (
+          <button
+            type="button"
+            onClick={onBackToChat}
+            title="Back to Chat"
+            aria-label="Back to Chat"
+            className={cn(
+              'pointer-events-auto flex h-8 w-8 cursor-pointer items-center justify-center border text-[var(--muted)] transition-colors hover:border-[var(--accent)]/55 hover:text-[var(--fg)]',
+              hudPillClass,
+            )}
+          >
+            <ArrowLeft size={13.5} />
+          </button>
+        )}
+
+        {/* Expanding Search Pill */}
         <div className="pointer-events-auto relative">
           <Search
-            size={13}
+            size={12.5}
             className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted)]"
           />
           <input
@@ -639,9 +653,10 @@ export function KnowledgeGraphView({
               setSearchQuery(e.target.value)
               setSearchOpen(true)
             }}
-            placeholder="Search knowledge graph..."
+            placeholder="Search graph…"
+            aria-label="Search knowledge graph"
             className={cn(
-              'h-8.5 w-48 border pl-8 pr-7 text-[12px] text-[var(--fg)] placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:outline-none sm:w-56',
+              'h-8 w-40 border pl-8 pr-6 text-[12px] text-[var(--fg)] placeholder:text-[var(--muted)]/80 transition-[width,border-color] duration-200 focus:w-60 focus:border-[var(--accent)] focus:outline-none',
               hudPillClass,
             )}
           />
@@ -652,9 +667,10 @@ export function KnowledgeGraphView({
                 setSearchQuery('')
                 setSearchOpen(false)
               }}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-[var(--muted)] hover:text-[var(--fg)]"
+              aria-label="Clear search"
+              className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer text-[var(--muted)] hover:text-[var(--fg)]"
             >
-              <X size={12} />
+              <X size={11.5} />
             </button>
           )}
           {searchOpen && searchResults.length > 0 && (
@@ -694,151 +710,97 @@ export function KnowledgeGraphView({
           )}
         </div>
 
-        {/* Scope Pill (Global / Local + Hops) */}
-        <div className="pointer-events-auto flex items-center rounded-full border border-[var(--border)]/80 bg-[var(--surface)]/82 p-0.5 text-[11px] shadow-sm backdrop-blur-md">
-          <button
-            type="button"
-            onClick={() => {
-              setScopeMode('global')
-              window.setTimeout(() => canvasRef.current?.fitView(), 120)
-            }}
-            className={cn(
-              'cursor-pointer rounded-full px-2.5 py-1 transition-colors',
-              scopeMode === 'global'
-                ? 'bg-[var(--accent)] font-medium text-[var(--primary-fg)]'
-                : 'text-[var(--muted)] hover:text-[var(--fg)]',
-            )}
-          >
-            Global
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              const center =
-                selectedNodeId || snapshot?.god_nodes[0] || snapshot?.nodes[0]?.id || null
-              if (center) {
-                setLocalCenterId(center)
-                setSelectedNodeId(center)
-                setScopeMode('local')
-                window.setTimeout(() => canvasRef.current?.fitView(), 120)
-              }
-            }}
-            className={cn(
-              'cursor-pointer rounded-full px-2.5 py-1 transition-colors',
-              scopeMode === 'local'
-                ? 'bg-[var(--accent)] font-medium text-[var(--primary-fg)]'
-                : 'text-[var(--muted)] hover:text-[var(--fg)]',
-            )}
-          >
-            Local
-          </button>
-          {scopeMode === 'local' && (
-            <div className="ml-1 flex items-center gap-0.5 border-l border-[var(--border)] pl-1 pr-1">
-              {([1, 2, 3] as const).map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  onClick={() => setLocalDepth(d)}
-                  className={cn(
-                    'cursor-pointer rounded-full px-1.5 py-0.5 font-mono text-[10px]',
-                    localDepth === d
-                      ? 'bg-[var(--card)] font-semibold text-[var(--accent)]'
-                      : 'text-[var(--muted)] hover:text-[var(--fg)]',
-                  )}
-                  title={`Local depth: ${d} hop(s)`}
-                >
-                  {d}h
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Graph Style Pill (Universe / Flowchart / Obsidian / Circuit) */}
-        <div
-          data-slot="graph-style-switcher"
-          className="pointer-events-auto hidden items-center rounded-full border border-[var(--border)]/80 bg-[var(--surface)]/82 p-0.5 text-[11px] shadow-sm backdrop-blur-md xl:flex"
-        >
-          {(
-            [
-              ['universe', 'Universe'],
-              ['flowchart', 'Flowchart'],
-              ['obsidian', 'Obsidian'],
-              ['neural_circuit', 'Circuit'],
-            ] as const
-          ).map(([styleId, label]) => (
-            <button
-              key={styleId}
-              type="button"
-              onClick={() => {
-                setDisplay((d) => ({ ...d, graphStyle: styleId }))
-                window.setTimeout(() => canvasRef.current?.fitView(), 180)
-              }}
-              className={cn(
-                'cursor-pointer rounded-full px-2.5 py-1 transition-colors',
-                display.graphStyle === styleId
-                  ? 'bg-[var(--accent)] font-medium text-[var(--primary-fg)]'
-                  : 'text-[var(--muted)] hover:text-[var(--fg)]',
-              )}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        {/* Layout Pill */}
-        <div className="pointer-events-auto hidden items-center rounded-full border border-[var(--border)]/80 bg-[var(--surface)]/82 p-0.5 text-[11px] shadow-sm backdrop-blur-md lg:flex">
-          {(
-            [
-              ['force', 'Force'],
-              ['clusters', 'Clusters'],
-              ['radial', 'Radial'],
-            ] as const
-          ).map(([m, label]) => (
-            <button
-              key={m}
-              type="button"
-              onClick={() => setLayoutMode(m)}
-              className={cn(
-                'cursor-pointer rounded-full px-2.5 py-1 transition-colors',
-                layoutMode === m
-                  ? 'bg-[var(--card)] font-medium text-[var(--fg)]'
-                  : 'text-[var(--muted)] hover:text-[var(--fg)]',
-              )}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        {/* Floating Controls & Insights Popover Trigger */}
+        {/* Display, Scope & Filters Popover Trigger */}
         <button
           type="button"
           onClick={() => setLeftOpen((v) => !v)}
           className={cn(
-            'pointer-events-auto flex h-8.5 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[11.5px] font-medium shadow-sm backdrop-blur-md transition-colors',
+            'pointer-events-auto flex h-8 cursor-pointer items-center gap-1.5 border px-2.5 text-[11.5px] font-medium transition-colors',
+            hudPillClass,
             leftOpen
               ? 'border-[var(--accent)]/60 bg-[var(--accent)]/14 text-[var(--accent)]'
-              : 'border-[var(--border)]/80 bg-[var(--surface)]/82 text-[var(--muted)] hover:text-[var(--fg)]',
+              : 'text-[var(--muted)] hover:text-[var(--fg)]',
           )}
-          title="Display, Filters, Physics & Insights"
+          title="Display, Scope, Layout, Filters & Insights"
         >
-          <SlidersHorizontal size={13} />
+          <SlidersHorizontal size={12.5} />
           <span className="hidden sm:inline">Display</span>
         </button>
+
+        {/* Active Local-Scope Chip (only appears when focused on local neighborhood) */}
+        {scopeMode === 'local' && (
+          <div className="pointer-events-auto flex h-8 items-center gap-1 rounded-full border border-[var(--accent)]/50 bg-[color-mix(in_srgb,var(--accent)_12%,var(--surface))] px-2.5 font-mono text-[10.5px] text-[var(--accent)] backdrop-blur-md">
+            <span>Local · {localDepth}h</span>
+            <button
+              type="button"
+              onClick={() => {
+                setScopeMode('global')
+                window.setTimeout(() => canvasRef.current?.fitView(), 120)
+              }}
+              aria-label="Return to global graph"
+              className="ml-0.5 cursor-pointer opacity-75 hover:opacity-100"
+            >
+              <X size={11} />
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* Top-Right Minimal Floating Stats + Actions Pill Cluster (clear of Right Dock) */}
-      <div className="pointer-events-none absolute right-20 top-3.5 z-20 flex items-center gap-2">
+      {/* Top-Center Minimal Graph Visual Style Switcher (Zero Overlap) */}
+      <div
+        data-slot="graph-style-switcher"
+        className={cn(
+          'pointer-events-auto absolute left-1/2 top-4 z-20 hidden -translate-x-1/2 items-center border p-0.5 text-[11px] lg:flex',
+          hudPillClass,
+        )}
+      >
+        {(
+          [
+            ['universe', 'Universe'],
+            ['flowchart', 'Flowchart'],
+            ['obsidian', 'Obsidian'],
+            ['neural_circuit', 'Circuit'],
+          ] as const
+        ).map(([styleId, label]) => (
+          <button
+            key={styleId}
+            type="button"
+            onClick={() => {
+              setDisplay((d) => ({ ...d, graphStyle: styleId }))
+              window.setTimeout(() => canvasRef.current?.fitView(), 180)
+            }}
+            className={cn(
+              'cursor-pointer rounded-full px-2.5 py-1 transition-colors',
+              display.graphStyle === styleId
+                ? 'bg-[var(--accent)] font-medium text-[var(--primary-fg)]'
+                : 'text-[var(--muted)] hover:text-[var(--fg)]',
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* Top-Right Compact Stats + Add Concept (Clear of Right Dock) */}
+      <div
+        data-slot="graph-hud-top-right"
+        className="pointer-events-none absolute right-20 top-4 z-20 flex items-center gap-1.5"
+      >
         {snapshot && (
-          <div className="pointer-events-auto hidden items-center gap-2 rounded-full border border-[var(--border)]/80 bg-[var(--surface)]/80 px-3 py-1.5 font-mono text-[10.5px] text-[var(--muted)] shadow-sm backdrop-blur-md tabular-nums md:flex">
-            <span>{visibleNodes.length} nodes</span>
-            <span className="opacity-40">·</span>
-            <span>{visibleEdges.length} edges</span>
+          <div
+            title={`${visibleNodes.length} nodes · ${visibleEdges.length} edges · ${snapshot.god_nodes.length} hubs`}
+            className={cn(
+              'pointer-events-auto hidden h-8 items-center gap-1.5 border px-2.5 font-mono text-[10.5px] text-[var(--muted)] tabular-nums md:flex',
+              hudPillClass,
+            )}
+          >
+            <span>{visibleNodes.length}</span>
+            <span className="opacity-35">/</span>
+            <span>{visibleEdges.length}</span>
             {snapshot.god_nodes.length > 0 && (
               <>
-                <span className="opacity-40">·</span>
-                <span className="text-[var(--accent)]">{snapshot.god_nodes.length} hubs</span>
+                <span className="opacity-35">·</span>
+                <span className="text-[var(--accent)]">{snapshot.god_nodes.length}h</span>
               </>
             )}
           </div>
@@ -847,74 +809,28 @@ export function KnowledgeGraphView({
         <button
           type="button"
           onClick={() => setConceptModalOpen(true)}
-          className="pointer-events-auto flex h-8.5 cursor-pointer items-center gap-1 rounded-full border border-[var(--accent)]/55 bg-[var(--surface)]/84 px-3 text-[11.5px] font-medium text-[var(--accent)] shadow-sm backdrop-blur-md transition-colors hover:bg-[var(--accent)] hover:text-[var(--primary-fg)]"
+          className={cn(
+            'pointer-events-auto flex h-8 cursor-pointer items-center gap-1 border border-[var(--accent)]/45 px-2.5 text-[11.5px] font-medium text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--primary-fg)]',
+            hudPillClass,
+          )}
         >
-          <Plus size={13} />
-          <span>Concept</span>
+          <Plus size={12.5} />
+          <span className="hidden sm:inline">Concept</span>
         </button>
 
-        {/* Compact Viewport & Export Utility Strip */}
-        <div className="pointer-events-auto flex items-center gap-0.5 rounded-full border border-[var(--border)]/80 bg-[var(--surface)]/82 p-1 shadow-sm backdrop-blur-md">
-          <button
-            type="button"
-            onClick={() => canvasRef.current?.zoomBy(0.84)}
-            className="flex h-6.5 w-6.5 cursor-pointer items-center justify-center rounded-full text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
-            title="Zoom out"
-          >
-            <ZoomOut size={13} />
-          </button>
-          <button
-            type="button"
-            onClick={() => canvasRef.current?.fitView()}
-            className="flex h-6.5 w-6.5 cursor-pointer items-center justify-center rounded-full text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
-            title="Fit graph to screen"
-          >
-            <Maximize2 size={12.5} />
-          </button>
-          <button
-            type="button"
-            onClick={() => canvasRef.current?.zoomBy(1.18)}
-            className="flex h-6.5 w-6.5 cursor-pointer items-center justify-center rounded-full text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
-            title="Zoom in"
-          >
-            <ZoomIn size={13} />
-          </button>
-          <div className="mx-0.5 h-3.5 w-px bg-[var(--border)]" />
-          <button
-            type="button"
-            onClick={() => canvasRef.current?.reheat()}
-            className="flex h-6.5 w-6.5 cursor-pointer items-center justify-center rounded-full text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--accent)]"
-            title="Re-settle layout"
-          >
-            <Compass size={13} />
-          </button>
-          <button
-            type="button"
-            onClick={downloadGraphReport}
-            disabled={!reportMd}
-            className="flex h-6.5 w-6.5 cursor-pointer items-center justify-center rounded-full text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)] disabled:opacity-40"
-            title="Download GRAPH_REPORT.md"
-          >
-            <FileText size={12.5} />
-          </button>
-          <button
-            type="button"
-            onClick={() => canvasRef.current?.exportPng()}
-            className="flex h-6.5 w-6.5 cursor-pointer items-center justify-center rounded-full text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
-            title="Export PNG snapshot"
-          >
-            <Download size={12.5} />
-          </button>
-          <button
-            type="button"
-            onClick={() => void fetchGraph()}
-            disabled={loading}
-            className="flex h-6.5 w-6.5 cursor-pointer items-center justify-center rounded-full text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
-            title="Refresh unified graph"
-          >
-            <RefreshCw size={12.5} className={loading ? 'animate-spin' : ''} />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => void fetchGraph()}
+          disabled={loading}
+          title="Refresh unified graph"
+          aria-label="Refresh unified graph"
+          className={cn(
+            'pointer-events-auto flex h-8 w-8 cursor-pointer items-center justify-center border text-[var(--muted)] transition-colors hover:text-[var(--fg)] disabled:opacity-40',
+            hudPillClass,
+          )}
+        >
+          <RefreshCw size={12.5} className={loading ? 'animate-spin' : ''} />
+        </button>
       </div>
 
       {/* Active Shortest Path Floating Banner */}
@@ -983,6 +899,96 @@ export function KnowledgeGraphView({
           <div className="flex-1 space-y-4 overflow-y-auto p-3.5 text-[11.5px]">
             {leftTab === 'controls' ? (
               <>
+                {/* Scope & Layout inside Display Popover */}
+                <section className="space-y-1.5 border-b border-[var(--border)]/65 pb-3">
+                  <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                    Scope &amp; Layout
+                  </span>
+                  <div className="grid grid-cols-2 gap-1 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setScopeMode('global')
+                        window.setTimeout(() => canvasRef.current?.fitView(), 120)
+                      }}
+                      className={cn(
+                        'cursor-pointer rounded-lg border px-2 py-1 text-[11px] transition-colors',
+                        scopeMode === 'global'
+                          ? 'border-[var(--accent)] bg-[var(--accent)]/14 font-medium text-[var(--accent)]'
+                          : 'border-[var(--border)]/70 text-[var(--muted)] hover:text-[var(--fg)]',
+                      )}
+                    >
+                      Global Graph
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const center =
+                          selectedNodeId || snapshot?.god_nodes[0] || snapshot?.nodes[0]?.id || null
+                        if (center) {
+                          setLocalCenterId(center)
+                          setSelectedNodeId(center)
+                          setScopeMode('local')
+                          window.setTimeout(() => canvasRef.current?.fitView(), 120)
+                        }
+                      }}
+                      className={cn(
+                        'cursor-pointer rounded-lg border px-2 py-1 text-[11px] transition-colors',
+                        scopeMode === 'local'
+                          ? 'border-[var(--accent)] bg-[var(--accent)]/14 font-medium text-[var(--accent)]'
+                          : 'border-[var(--border)]/70 text-[var(--muted)] hover:text-[var(--fg)]',
+                      )}
+                    >
+                      Local ({localDepth}h)
+                    </button>
+                  </div>
+                  {scopeMode === 'local' && (
+                    <div className="flex items-center justify-between pt-0.5">
+                      <span className="text-[11px] text-[var(--muted)]">Local Hop Depth</span>
+                      <div className="flex items-center gap-1">
+                        {([1, 2, 3] as const).map((d) => (
+                          <button
+                            key={d}
+                            type="button"
+                            onClick={() => setLocalDepth(d)}
+                            className={cn(
+                              'cursor-pointer rounded-md border px-2 py-0.5 font-mono text-[10px]',
+                              localDepth === d
+                                ? 'border-[var(--accent)] bg-[var(--accent)]/14 text-[var(--accent)]'
+                                : 'border-[var(--border)] text-[var(--muted)] hover:text-[var(--fg)]',
+                            )}
+                          >
+                            {d}h
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  <div className="grid grid-cols-3 gap-1 pt-1">
+                    {(
+                      [
+                        ['force', 'Force'],
+                        ['clusters', 'Clusters'],
+                        ['radial', 'Radial'],
+                      ] as const
+                    ).map(([m, label]) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setLayoutMode(m)}
+                        className={cn(
+                          'cursor-pointer rounded-lg border px-2 py-1 text-[11px] transition-colors',
+                          layoutMode === m
+                            ? 'border-[var(--accent)] bg-[var(--accent)]/14 font-medium text-[var(--accent)]'
+                            : 'border-[var(--border)]/70 text-[var(--muted)] hover:text-[var(--fg)]',
+                        )}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+
                 {/* Cosmic Visual Style Toggles */}
                 <section className="space-y-1.5">
                   <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
@@ -1489,46 +1495,136 @@ export function KnowledgeGraphView({
         </div>
       ) : null}
 
-      {/* Bottom-Center Subtle Interaction Hint */}
-      <div className="pointer-events-none absolute bottom-3.5 left-1/2 z-10 hidden -translate-x-1/2 rounded-full bg-[var(--surface)]/55 px-3 py-1 font-mono text-[10px] text-[var(--muted)]/75 backdrop-blur-xs xl:block">
-        Drag to pan · scroll to zoom · click node · double-click local
-      </div>
-
-      {/* Bottom-Right Compact Interactive Domain Legend (clear of Right Dock) */}
-      {(snapshot?.domains ?? []).length > 0 && !inspectorOpen && (
-        <div className="absolute bottom-4 right-20 z-20 flex max-w-md flex-wrap items-center justify-end gap-1 rounded-2xl border border-[var(--border)]/75 bg-[var(--surface)]/80 px-2.5 py-1.5 shadow-md backdrop-blur-md">
-          {(snapshot?.domains ?? [])
-            .filter((d) => d.count > 0)
-            .map((dom) => {
-              const active = enabledDomains.has(dom.id)
-              const hex = resolveDomainHex(dom.id, isLightTheme)
-              return (
-                <button
-                  key={dom.id}
-                  type="button"
-                  onClick={() => toggleDomain(dom.id)}
-                  className={cn(
-                    'flex cursor-pointer items-center gap-1.5 rounded-full px-2 py-0.5 text-[10.5px] transition-all',
-                    active
-                      ? 'text-[var(--fg)] hover:bg-[var(--card)]'
-                      : 'text-[var(--muted)] opacity-40 hover:opacity-80',
-                  )}
-                  title={`${active ? 'Hide' : 'Show'} ${dom.label} (${dom.count})`}
-                >
+      {/* Bottom-Left: Quick Selected Card, Hovered Edge, or Minimal Collapsible Domains Legend */}
+      {!selectedNode && !hoveredEdge && (snapshot?.domains ?? []).length > 0 && (
+        <div
+          data-slot="graph-legend-dock"
+          className="absolute bottom-4 left-4 z-20 flex flex-col items-start gap-2"
+        >
+          {legendOpen && (
+            <div className="flex max-w-xs flex-wrap items-center gap-1 rounded-2xl border border-[var(--border)]/80 bg-[var(--surface)]/92 p-2 shadow-xl backdrop-blur-md">
+              {(snapshot?.domains ?? [])
+                .filter((d) => d.count > 0)
+                .map((dom) => {
+                  const active = enabledDomains.has(dom.id)
+                  const hex = resolveDomainHex(dom.id, isLightTheme)
+                  return (
+                    <button
+                      key={dom.id}
+                      type="button"
+                      onClick={() => toggleDomain(dom.id)}
+                      className={cn(
+                        'flex cursor-pointer items-center gap-1.5 rounded-full px-2 py-0.5 text-[10.5px] transition-all',
+                        active
+                          ? 'text-[var(--fg)] hover:bg-[var(--card)]'
+                          : 'text-[var(--muted)] opacity-40 hover:opacity-80',
+                      )}
+                      title={`${active ? 'Hide' : 'Show'} ${dom.label} (${dom.count})`}
+                    >
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{
+                          backgroundColor: hex,
+                          boxShadow: active && display.showGlow ? `0 0 6px ${hex}` : undefined,
+                        }}
+                      />
+                      <span>{dom.label}</span>
+                      <span className="font-mono text-[9.5px] text-[var(--muted)] tabular-nums">
+                        {dom.count}
+                      </span>
+                    </button>
+                  )
+                })}
+            </div>
+          )}
+          <button
+            type="button"
+            data-slot="graph-legend-toggle"
+            onClick={() => setLegendOpen((v) => !v)}
+            className={cn(
+              'flex h-8 cursor-pointer items-center gap-2 border px-2.5 text-[11px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]',
+              hudPillClass,
+              legendOpen && 'border-[var(--accent)]/55 text-[var(--fg)]',
+            )}
+          >
+            <span className="flex items-center -space-x-1">
+              {(snapshot?.domains ?? [])
+                .filter((d) => d.count > 0 && enabledDomains.has(d.id))
+                .slice(0, 5)
+                .map((dom) => (
                   <span
-                    className="h-2 w-2 rounded-full"
-                    style={{
-                      backgroundColor: hex,
-                      boxShadow: active && display.showGlow ? `0 0 6px ${hex}` : undefined,
-                    }}
+                    key={dom.id}
+                    className="h-2 w-2 rounded-full ring-1 ring-[var(--bg)]"
+                    style={{ backgroundColor: resolveDomainHex(dom.id, isLightTheme) }}
                   />
-                  <span>{dom.label}</span>
-                  <span className="font-mono text-[9.5px] text-[var(--muted)] tabular-nums">
-                    {dom.count}
-                  </span>
-                </button>
-              )
-            })}
+                ))}
+            </span>
+            <span className="font-mono text-[10.5px]">
+              Domains · {(snapshot?.domains ?? []).filter((d) => d.count > 0).length}
+            </span>
+          </button>
+        </div>
+      )}
+
+      {/* Bottom-Right Minimal Canvas Zoom & Export Controls (Clear of Right Dock) */}
+      {!inspectorOpen && (
+        <div
+          data-slot="graph-zoom-dock"
+          className={cn(
+            'pointer-events-auto absolute bottom-4 right-20 z-20 flex items-center gap-0.5 border p-1',
+            hudPillClass,
+          )}
+        >
+          <button
+            type="button"
+            onClick={() => canvasRef.current?.zoomBy(0.84)}
+            className="flex h-6.5 w-6.5 cursor-pointer items-center justify-center rounded-full text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
+            title="Zoom out"
+          >
+            <ZoomOut size={12.5} />
+          </button>
+          <button
+            type="button"
+            onClick={() => canvasRef.current?.fitView()}
+            className="flex h-6.5 w-6.5 cursor-pointer items-center justify-center rounded-full text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
+            title="Fit graph to screen"
+          >
+            <Maximize2 size={12} />
+          </button>
+          <button
+            type="button"
+            onClick={() => canvasRef.current?.zoomBy(1.18)}
+            className="flex h-6.5 w-6.5 cursor-pointer items-center justify-center rounded-full text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
+            title="Zoom in"
+          >
+            <ZoomIn size={12.5} />
+          </button>
+          <div className="mx-0.5 h-3.5 w-px bg-[var(--border)]/75" />
+          <button
+            type="button"
+            onClick={() => canvasRef.current?.reheat()}
+            className="flex h-6.5 w-6.5 cursor-pointer items-center justify-center rounded-full text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--accent)]"
+            title="Re-settle layout"
+          >
+            <Compass size={12.5} />
+          </button>
+          <button
+            type="button"
+            onClick={downloadGraphReport}
+            disabled={!reportMd}
+            className="flex h-6.5 w-6.5 cursor-pointer items-center justify-center rounded-full text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)] disabled:opacity-40"
+            title="Download GRAPH_REPORT.md"
+          >
+            <FileText size={12} />
+          </button>
+          <button
+            type="button"
+            onClick={() => canvasRef.current?.exportPng()}
+            className="flex h-6.5 w-6.5 cursor-pointer items-center justify-center rounded-full text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
+            title="Export PNG snapshot"
+          >
+            <Download size={12} />
+          </button>
         </div>
       )}
 

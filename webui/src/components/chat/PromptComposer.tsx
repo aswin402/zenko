@@ -942,6 +942,231 @@ export const PromptComposer = memo(function PromptComposer({
               ? contextSegments
               : [{ key: 'context', label: 'Active context', tokens: activeContextTokens }]
 
+          const attachPopoverNode = showAttach ? (
+            <Popover open={attachOpen} onOpenChange={setAttachOpen}>
+              <Tooltip content="Attach files, search folders, or paste (Ctrl+V)">
+                <PopoverTrigger asChild>
+                  <PromptInputButton
+                    aria-label="Attach files or search workspace folders"
+                    data-attach-variant={attachVariant}
+                    data-attach-icon={attachIconKey}
+                    className={cn(attachVariantCls, attachChrome)}
+                  >
+                    <AttachIcon className="size-4" />
+                  </PromptInputButton>
+                </PopoverTrigger>
+              </Tooltip>
+              <PopoverContent
+                side="top"
+                align="start"
+                data-composer-menu-anim={menuAnim}
+                className={cn('w-80 p-2', menuPanelChrome)}
+              >
+                {/* Row 1: OS File & Folder Upload Triggers */}
+                <div className="grid grid-cols-2 gap-1.5 pb-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAttachOpen(false)
+                      filePickerRef.current?.click()
+                    }}
+                    className="flex cursor-pointer items-center justify-center gap-1.5 rounded-chatcn-sm border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--fg)] transition-colors hover:border-[var(--accent)]/50 hover:bg-[var(--card)]"
+                  >
+                    <Upload className="size-3.5 text-[var(--accent)]" />
+                    <span>Upload files</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAttachOpen(false)
+                      folderPickerRef.current?.click()
+                    }}
+                    className="flex cursor-pointer items-center justify-center gap-1.5 rounded-chatcn-sm border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--fg)] transition-colors hover:border-[var(--accent)]/50 hover:bg-[var(--card)]"
+                  >
+                    <FolderPlus className="size-3.5 text-[var(--accent)]" />
+                    <span>Upload folder</span>
+                  </button>
+                </div>
+
+                {/* Row 2: Live Workspace Files & Folders Search */}
+                <div className="border-t border-[var(--border)]/70 pt-2 pb-1.5">
+                  <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5">
+                    <span className="inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                      <FolderSearch className="size-3 text-[var(--accent)]" />
+                      <span>Search workspace</span>
+                    </span>
+                    <div className="flex items-center gap-0.5">
+                      {(['all', 'files', 'dirs'] as const).map((k) => (
+                        <button
+                          key={k}
+                          type="button"
+                          onClick={() => setWsKind(k)}
+                          className={cn(
+                            'cursor-pointer rounded px-1.5 py-0.5 font-mono text-[10px] transition-colors',
+                            wsKind === k
+                              ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
+                              : 'text-[var(--muted)] hover:text-[var(--fg)]',
+                          )}
+                        >
+                          {k === 'all' ? 'All' : k === 'files' ? 'Files' : 'Folders'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="relative mb-1.5">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--muted)]" />
+                    <input
+                      type="text"
+                      value={wsQuery}
+                      onChange={(e) => setWsQuery(e.target.value)}
+                      placeholder="Filter files or folders…"
+                      aria-label="Search workspace files and folders"
+                      className="w-full rounded-chatcn-sm border border-[var(--border)] bg-[var(--bg)] py-1.5 pl-8 pr-2.5 text-[12px] text-[var(--fg)] placeholder:text-[var(--muted)] outline-none focus:border-[var(--accent)]/60"
+                    />
+                  </div>
+                  <div className="max-h-40 space-y-0.5 overflow-y-auto pr-0.5">
+                    {wsLoading ? (
+                      <div className="flex items-center justify-center gap-1.5 py-3 text-[11.5px] text-[var(--muted)]">
+                        <Loader2 className="size-3.5 animate-spin text-[var(--accent)]" />
+                        <span>Scanning workspace…</span>
+                      </div>
+                    ) : wsResults.length === 0 ? (
+                      <div className="py-2.5 text-center text-[11.5px] text-[var(--muted)]">
+                        No matching files or folders
+                      </div>
+                    ) : (
+                      wsResults.map((hit) => {
+                        const already = stagedAttachments.some(
+                          (a) => a.workspace_path === hit.path,
+                        )
+                        return (
+                          <button
+                            key={hit.path}
+                            type="button"
+                            onClick={() => handleAttachWorkspaceHit(hit)}
+                            className={cn(
+                              'flex w-full cursor-pointer items-center gap-2 rounded-chatcn-sm px-2 text-left transition-colors hover:bg-chatcn-fill-hover',
+                              menuDensity === 'comfortable' ? 'py-1.5' : 'py-1',
+                              already && 'opacity-55',
+                            )}
+                          >
+                            {hit.is_dir ? (
+                              <FolderOpen className="size-3.5 shrink-0 text-[var(--accent)]" />
+                            ) : hit.ext ? (
+                              <FileCode2 className="size-3.5 shrink-0 text-[var(--muted)]" />
+                            ) : (
+                              <FileText className="size-3.5 shrink-0 text-[var(--muted)]" />
+                            )}
+                            <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-[var(--fg)]">
+                              {hit.path}
+                              {hit.is_dir ? '/' : ''}
+                            </span>
+                            {!hit.is_dir && hit.size_bytes > 0 ? (
+                              <span className="shrink-0 font-mono text-[10px] text-[var(--muted)]">
+                                {formatAttachmentBytes(hit.size_bytes)}
+                              </span>
+                            ) : null}
+                          </button>
+                        )
+                      })
+                    )}
+                  </div>
+                </div>
+
+                {/* Row 3: Quick @context Mentions */}
+                <div className="border-t border-[var(--border)]/70 pt-1.5">
+                  <div className="mb-1 flex items-center justify-between px-0.5 font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                    <span>Context references</span>
+                    <span>Ctrl+V to paste</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {CONTEXT_MENTION_ITEMS.map((item) => {
+                      const Icon = item.icon
+                      return (
+                        <Tooltip key={item.id} content={item.hint}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onChange(
+                                value && !value.endsWith(' ')
+                                  ? `${value} ${item.insert}`
+                                  : `${value}${item.insert}`,
+                              )
+                              setAttachOpen(false)
+                            }}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--fg)] transition-colors hover:border-[var(--accent)]/50 hover:text-[var(--accent)]"
+                          >
+                            <Icon className="size-3 text-[var(--muted)]" />
+                            <span>{item.label}</span>
+                          </button>
+                        </Tooltip>
+                      )
+                    })}
+                  </div>
+                </div>
+              </PopoverContent>
+            </Popover>
+          ) : null
+
+          const modelPickerNode = showModelPicker ? (
+            <ModelPicker
+              activeProvider={activeProvider}
+              activeModel={activeModel}
+              providers={providers}
+              configuredProviders={configuredProviders}
+              activeModels={models}
+              onSelectProviderModel={onSelectProviderModel}
+              open={modelOpen}
+              onOpenChange={(next) => {
+                setModelOpen(next)
+                if (next) {
+                  setAttachOpen(false)
+                  setConciseOpen(false)
+                  setMoreOpen(false)
+                }
+              }}
+              pickerStyle={modelPickerStyle}
+              triggerChrome={composerStyle.model_trigger_chrome || 'bordered_filled'}
+              triggerDisplay={composerStyle.model_trigger_display || 'full'}
+              showProvider={composerStyle.model_picker_show_provider !== false}
+              showIcon={composerStyle.model_picker_show_icon !== false}
+              effortDisplay={modelEffortDisplay}
+              pillClass={modelPickerChrome}
+              showThinkingControl={true}
+              thinkingSelectorStyle={thinkingSelectorStyle}
+              reasoningEffortChrome={reasoningEffortChrome}
+              menuPanelClassName={effectiveModelMenuChrome}
+              menuAnimation={menuAnim}
+              menuDensity={menuDensity}
+              thinkingLevels={thinkingLevels}
+              thinkingEffort={thinkingEffort}
+              onSelectThinkingEffort={onSelectThinkingEffort}
+            />
+          ) : null
+
+          const contextMeterNode = showContextMeter ? (
+            <ContextMeterControl
+              used={activeContextTokens}
+              limit={contextLimit}
+              segments={meterSegmentsList}
+              model={activeModel}
+              triggerVariant={contextMeterVariant}
+              menuStyle={contextMeterMenuStyle}
+              menuAnimation={menuAnim}
+              side="top"
+              triggerClassName={contextMeterChrome}
+              menuClassName={contextMeterMenuChrome}
+            />
+          ) : null
+
+          const voiceMicNode = showVoiceMic ? (
+            <VoiceMicButton
+              variant={voiceMicVariant}
+              recorder={voiceRecorder}
+              className={voiceMicChrome}
+            />
+          ) : null
+
           const customShellClass = CUSTOM_COMPOSER_SHELL_CLASS[rawComposerVariant]
           const loaderActive = isRunning || previewActiveLoader
           const promptInputEl = (
@@ -1051,7 +1276,7 @@ export const PromptComposer = memo(function PromptComposer({
               cursorStyle={composerCursorStyle}
               cursorSpeed={composerCursorSpeed}
               inputAnimation={composerInputAnimation}
-              cursorWrapperClassName={cn(composerCursorChrome, isFabricKitMinimal && 'pr-9 pb-7')}
+              cursorWrapperClassName={cn(composerCursorChrome, isFabricKitMinimal && 'pb-1')}
               ghostText={autocompleteEnabled ? ghostState.text : ''}
               ghostSource={ghostState.source}
               ghostStyle={autocompleteStyle}
@@ -1069,55 +1294,53 @@ export const PromptComposer = memo(function PromptComposer({
           ) : isFabricKitMinimal ? (
             <div
               data-slot="fabrickit-corner-dock"
-              className="absolute right-2.5 bottom-2 z-20 flex items-center gap-1"
+              className="flex items-center justify-between gap-2 px-2.5 pb-2 pt-0.5"
             >
-              {isRunning ? (
-                <Tooltip content="Stop generating">
-                  <button
-                    type="button"
-                    aria-label="Stop generating"
-                    onClick={onStop}
-                    className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full border border-[var(--border)] bg-[var(--card)]/90 text-[var(--accent)] transition-colors hover:border-[var(--accent)]/60 hover:bg-[var(--card)]"
-                  >
-                    <Square className="size-2.5 fill-current" />
-                  </button>
-                </Tooltip>
-              ) : null}
-              <Popover
-                open={moreOpen}
-                onOpenChange={(next) => {
-                  setMoreOpen(next)
-                  if (!next) setMoreSubmenu('root')
-                  if (next) {
-                    setModelOpen(false)
-                    setAttachOpen(false)
-                    setConciseOpen(false)
-                  }
-                }}
-              >
-                <Tooltip content="Composer controls (Model, Attach, Voice, Permission, ZMode, Context)">
-                  <PopoverTrigger asChild>
-                    <button
-                      type="button"
-                      aria-label="More composer controls"
-                      data-slot="fabrickit-more-trigger"
-                      data-corner-grip="true"
-                      className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--muted)]/65 transition-colors hover:bg-[var(--card)]/70 hover:text-[var(--fg)] data-[state=open]:text-[var(--accent)]"
-                    >
-                      <svg
-                        width="14"
-                        height="14"
-                        viewBox="0 0 14 14"
-                        fill="currentColor"
-                        aria-hidden="true"
+              <div className="flex min-w-0 flex-wrap items-center gap-1">
+                {attachPopoverNode}
+                {modelPickerNode}
+                {extraTools}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1">
+                {contextMeterNode}
+                {voiceMicNode}
+                {submitButtonNode}
+                <Popover
+                  open={moreOpen}
+                  onOpenChange={(next) => {
+                    setMoreOpen(next)
+                    if (!next) setMoreSubmenu('root')
+                    if (next) {
+                      setModelOpen(false)
+                      setAttachOpen(false)
+                      setConciseOpen(false)
+                    }
+                  }}
+                >
+                  <Tooltip content="More controls (Permission Mode, ZMode, Context, Attach, Model)">
+                    <PopoverTrigger asChild>
+                      <button
+                        type="button"
+                        aria-label="More composer controls"
+                        data-slot="fabrickit-more-trigger"
+                        data-corner-grip="true"
+                        className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg text-[var(--muted)]/75 transition-colors hover:bg-[var(--card)]/75 hover:text-[var(--fg)] data-[state=open]:text-[var(--accent)]"
                       >
-                        <circle cx="10.8" cy="4.2" r="1.45" />
-                        <circle cx="5.2" cy="10.2" r="1.45" />
-                        <circle cx="10.8" cy="10.2" r="1.45" />
-                      </svg>
-                    </button>
-                  </PopoverTrigger>
-                </Tooltip>
+                        <svg
+                          width="14"
+                          height="14"
+                          viewBox="0 0 14 14"
+                          fill="currentColor"
+                          aria-hidden="true"
+                        >
+                          <circle cx="10.8" cy="4.2" r="1.45" />
+                          <circle cx="5.2" cy="10.2" r="1.45" />
+                          <circle cx="10.8" cy="10.2" r="1.45" />
+                        </svg>
+                      </button>
+                    </PopoverTrigger>
+                  </Tooltip>
                 <PopoverContent
                   side="top"
                   align="end"
@@ -1542,216 +1765,21 @@ export const PromptComposer = memo(function PromptComposer({
                   )}
                 </PopoverContent>
               </Popover>
+              </div>
             </div>
           ) : (
             <PromptInputToolbar>
               <PromptInputTools className="flex-wrap">
-                {showAttach ? (
-                  <Popover open={attachOpen} onOpenChange={setAttachOpen}>
-                    <Tooltip content="Attach files, search folders, or paste (Ctrl+V)">
-                      <PopoverTrigger asChild>
-                        <PromptInputButton
-                          aria-label="Attach files or search workspace folders"
-                          data-attach-variant={attachVariant}
-                          data-attach-icon={attachIconKey}
-                          className={cn(attachVariantCls, attachChrome)}
-                        >
-                          <AttachIcon className="size-4" />
-                        </PromptInputButton>
-                      </PopoverTrigger>
-                    </Tooltip>
-                    <PopoverContent
-                      side="top"
-                      align="start"
-                      data-composer-menu-anim={menuAnim}
-                      className={cn('w-80 p-2', menuPanelChrome)}
-                    >
-                      {/* Row 1: OS File & Folder Upload Triggers */}
-                      <div className="grid grid-cols-2 gap-1.5 pb-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAttachOpen(false)
-                            filePickerRef.current?.click()
-                          }}
-                          className="flex cursor-pointer items-center justify-center gap-1.5 rounded-chatcn-sm border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--fg)] transition-colors hover:border-[var(--accent)]/50 hover:bg-[var(--card)]"
-                        >
-                          <Upload className="size-3.5 text-[var(--accent)]" />
-                          <span>Upload files</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAttachOpen(false)
-                            folderPickerRef.current?.click()
-                          }}
-                          className="flex cursor-pointer items-center justify-center gap-1.5 rounded-chatcn-sm border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--fg)] transition-colors hover:border-[var(--accent)]/50 hover:bg-[var(--card)]"
-                        >
-                          <FolderPlus className="size-3.5 text-[var(--accent)]" />
-                          <span>Upload folder</span>
-                        </button>
-                      </div>
+                {attachPopoverNode}
+                {modelPickerNode}
 
-                      {/* Row 2: Live Workspace Files & Folders Search */}
-                      <div className="border-t border-[var(--border)]/70 pt-2 pb-1.5">
-                        <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5">
-                          <span className="inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
-                            <FolderSearch className="size-3 text-[var(--accent)]" />
-                            <span>Search workspace</span>
-                          </span>
-                          <div className="flex items-center gap-0.5">
-                            {(['all', 'files', 'dirs'] as const).map((k) => (
-                              <button
-                                key={k}
-                                type="button"
-                                onClick={() => setWsKind(k)}
-                                className={cn(
-                                  'cursor-pointer rounded px-1.5 py-0.5 font-mono text-[10px] transition-colors',
-                                  wsKind === k
-                                    ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
-                                    : 'text-[var(--muted)] hover:text-[var(--fg)]',
-                                )}
-                              >
-                                {k === 'all' ? 'All' : k === 'files' ? 'Files' : 'Folders'}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                        <div className="relative mb-1.5">
-                          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--muted)]" />
-                          <input
-                            type="text"
-                            value={wsQuery}
-                            onChange={(e) => setWsQuery(e.target.value)}
-                            placeholder="Filter files or folders…"
-                            aria-label="Search workspace files and folders"
-                            className="w-full rounded-chatcn-sm border border-[var(--border)] bg-[var(--bg)] py-1.5 pl-8 pr-2.5 text-[12px] text-[var(--fg)] placeholder:text-[var(--muted)] outline-none focus:border-[var(--accent)]/60"
-                          />
-                        </div>
-                        <div className="max-h-40 space-y-0.5 overflow-y-auto pr-0.5">
-                          {wsLoading ? (
-                            <div className="flex items-center justify-center gap-1.5 py-3 text-[11.5px] text-[var(--muted)]">
-                              <Loader2 className="size-3.5 animate-spin text-[var(--accent)]" />
-                              <span>Scanning workspace…</span>
-                            </div>
-                          ) : wsResults.length === 0 ? (
-                            <div className="py-2.5 text-center text-[11.5px] text-[var(--muted)]">
-                              No matching files or folders
-                            </div>
-                          ) : (
-                            wsResults.map((hit) => {
-                              const already = stagedAttachments.some(
-                                (a) => a.workspace_path === hit.path,
-                              )
-                              return (
-                                <button
-                                  key={hit.path}
-                                  type="button"
-                                  onClick={() => handleAttachWorkspaceHit(hit)}
-                                  className={cn(
-                                    'flex w-full cursor-pointer items-center gap-2 rounded-chatcn-sm px-2 text-left transition-colors hover:bg-chatcn-fill-hover',
-                                    menuDensity === 'comfortable' ? 'py-1.5' : 'py-1',
-                                    already && 'opacity-55',
-                                  )}
-                                >
-                                  {hit.is_dir ? (
-                                    <FolderOpen className="size-3.5 shrink-0 text-[var(--accent)]" />
-                                  ) : hit.ext ? (
-                                    <FileCode2 className="size-3.5 shrink-0 text-[var(--muted)]" />
-                                  ) : (
-                                    <FileText className="size-3.5 shrink-0 text-[var(--muted)]" />
-                                  )}
-                                  <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-[var(--fg)]">
-                                    {hit.path}
-                                    {hit.is_dir ? '/' : ''}
-                                  </span>
-                                  {!hit.is_dir && hit.size_bytes > 0 ? (
-                                    <span className="shrink-0 font-mono text-[10px] text-[var(--muted)]">
-                                      {formatAttachmentBytes(hit.size_bytes)}
-                                    </span>
-                                  ) : null}
-                                </button>
-                              )
-                            })
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Row 3: Quick @context Mentions */}
-                      <div className="border-t border-[var(--border)]/70 pt-1.5">
-                        <div className="mb-1 flex items-center justify-between px-0.5 font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
-                          <span>Context references</span>
-                          <span>Ctrl+V to paste</span>
-                        </div>
-                        <div className="flex flex-wrap gap-1">
-                          {CONTEXT_MENTION_ITEMS.map((item) => {
-                            const Icon = item.icon
-                            return (
-                              <Tooltip key={item.id} content={item.hint}>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    onChange(
-                                      value && !value.endsWith(' ')
-                                        ? `${value} ${item.insert}`
-                                        : `${value}${item.insert}`,
-                                    )
-                                    setAttachOpen(false)
-                                  }}
-                                  className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--fg)] transition-colors hover:border-[var(--accent)]/50 hover:text-[var(--accent)]"
-                                >
-                                  <Icon className="size-3 text-[var(--muted)]" />
-                                  <span>{item.label}</span>
-                                </button>
-                              </Tooltip>
-                            )
-                          })}
-                        </div>
-                      </div>
-                    </PopoverContent>
-                  </Popover>
-                ) : null}
-
-                {showModelPicker ? (
-                  <ModelPicker
-                    activeProvider={activeProvider}
-                    activeModel={activeModel}
-                    providers={providers}
-                    configuredProviders={configuredProviders}
-                    activeModels={models}
-                    onSelectProviderModel={onSelectProviderModel}
-                    open={modelOpen}
-                    onOpenChange={(next) => {
-                      setModelOpen(next)
-                      if (next) {
-                        setAttachOpen(false)
-                        setConciseOpen(false)
-                      }
-                    }}
-                    pickerStyle={modelPickerStyle}
-                    triggerChrome={composerStyle.model_trigger_chrome || 'bordered_filled'}
-                    showProvider={composerStyle.model_picker_show_provider !== false}
-                    showIcon={composerStyle.model_picker_show_icon !== false}
-                    effortDisplay={modelEffortDisplay}
-                    pillClass={modelPickerChrome}
-                    showThinkingControl={true}
-                    thinkingSelectorStyle={thinkingSelectorStyle}
-                    reasoningEffortChrome={reasoningEffortChrome}
-                    menuPanelClassName={effectiveModelMenuChrome}
-                    menuAnimation={menuAnim}
-                    menuDensity={menuDensity}
-                    thinkingLevels={thinkingLevels}
-                    thinkingEffort={thinkingEffort}
-                    onSelectThinkingEffort={onSelectThinkingEffort}
-                  />
-                ) : null}
-
-                {!isFabricKitMinimal && showPermission ? (
+                {showPermission ? (
                   <PermissionMode
                     modes={ZENKO_PERMISSION_MODES}
                     value={permissionMode}
                     onValueChange={(next) => onChangePermission(next as ZenkoPermissionMode)}
                     side="top"
+                    triggerDisplay={composerStyle.permission_trigger_display || 'full'}
                     className={cn(permissionVariantCls, permissionChrome)}
                     menuPanelClassName={effectivePermissionMenuChrome}
                     menuAnimation={menuAnim}
@@ -1759,7 +1787,7 @@ export const PromptComposer = memo(function PromptComposer({
                   />
                 ) : null}
 
-                {!isFabricKitMinimal && showZMode ? (
+                {showZMode ? (
                   <ZModeControl
                     zmodes={zmodes}
                     zmode={zmode}
@@ -1774,6 +1802,7 @@ export const PromptComposer = memo(function PromptComposer({
                           : composerStyle.concise_button_chrome || 'bordered_filled',
                     }}
                     popoverStyle={popoverStyle}
+                    triggerDisplay={composerStyle.zmode_trigger_display || 'full'}
                     triggerClassName={zmodeChrome}
                     menuPanelClassName={effectiveZmodeMenuChrome}
                     menuAnimation={menuAnim}
@@ -1793,27 +1822,8 @@ export const PromptComposer = memo(function PromptComposer({
               </PromptInputTools>
 
               <PromptInputActions>
-                {!isFabricKitMinimal && showContextMeter ? (
-                  <ContextMeterControl
-                    used={activeContextTokens}
-                    limit={contextLimit}
-                    segments={meterSegmentsList}
-                    model={activeModel}
-                    triggerVariant={contextMeterVariant}
-                    menuStyle={contextMeterMenuStyle}
-                    menuAnimation={menuAnim}
-                    side="top"
-                    triggerClassName={contextMeterChrome}
-                    menuClassName={contextMeterMenuChrome}
-                  />
-                ) : null}
-                {showVoiceMic ? (
-                  <VoiceMicButton
-                    variant={voiceMicVariant}
-                    recorder={voiceRecorder}
-                    className={voiceMicChrome}
-                  />
-                ) : null}
+                {contextMeterNode}
+                {voiceMicNode}
                 {submitButtonNode}
               </PromptInputActions>
             </PromptInputToolbar>

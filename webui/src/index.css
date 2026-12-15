@@ -3718,7 +3718,129 @@ html, body, #root {
   animation: zenko-ghost-shimmer-sweep 2.4s linear infinite;
 }
 
+/* ─── Hover-Expand Composer Trigger Buttons (Model / Permission / ZMode) ─── */
+.zenko-hover-expand-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition:
+    padding 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease;
+}
+
+.zenko-hover-expand-trigger[data-trigger-display="icon_hover_expand"] {
+  gap: 0 !important;
+  padding-inline: 0.45rem !important;
+}
+
+.zenko-hover-expand-trigger[data-trigger-display="icon_hover_expand"]:hover,
+.zenko-hover-expand-trigger[data-trigger-display="icon_hover_expand"]:focus-visible,
+.zenko-hover-expand-trigger[data-trigger-display="icon_hover_expand"][data-state="open"] {
+  padding-inline: 0.625rem !important;
+}
+
+.zenko-hover-expand-trigger[data-trigger-display="icon_hover_expand"] .zenko-hover-expand-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.325rem;
+  max-width: 0;
+  opacity: 0;
+  margin-left: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  transition:
+    max-width 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease,
+    margin-left 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.zenko-hover-expand-trigger[data-trigger-display="icon_hover_expand"]:hover .zenko-hover-expand-label,
+.zenko-hover-expand-trigger[data-trigger-display="icon_hover_expand"]:focus-visible .zenko-hover-expand-label,
+.zenko-hover-expand-trigger[data-trigger-display="icon_hover_expand"][data-state="open"] .zenko-hover-expand-label {
+  max-width: 240px;
+  opacity: 1;
+  margin-left: 0.35rem;
+}
+
+/* ─── Odysseus-Inspired Minimal Animated Chat Background Skins ───────────── */
+@keyframes zenko-skin-drift-a {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(4%, 6%, 0) scale(1.08); }
+}
+@keyframes zenko-skin-drift-b {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(-5%, -5%, 0) scale(1.07); }
+}
+@keyframes zenko-skin-aurora-sweep {
+  0%, 100% { transform: translate3d(-4%, 0, 0) rotate(-11deg) scale(1); }
+  50% { transform: translate3d(4%, 3%, 0) rotate(-8deg) scale(1.06); }
+}
+@keyframes zenko-skin-aurora-rev {
+  0%, 100% { transform: translate3d(3%, 0, 0) rotate(8deg) scale(1); }
+  50% { transform: translate3d(-4%, -3%, 0) rotate(10deg) scale(1.05); }
+}
+@keyframes zenko-skin-twinkle {
+  0%, 100% { opacity: 0.28; }
+  50% { opacity: 0.92; }
+}
+@keyframes zenko-skin-stars-rise {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50% { transform: translate3d(0, -1.6%, 0); }
+}
+@keyframes zenko-skin-topo-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.035); }
+}
+@keyframes zenko-skin-wave-glide {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50% { transform: translate3d(4.5%, 2%, 0); }
+}
+
+.zenko-skin-float-a {
+  animation: zenko-skin-drift-a var(--zenko-skin-dur, 18s) ease-in-out infinite;
+}
+.zenko-skin-float-b {
+  animation: zenko-skin-drift-b calc(var(--zenko-skin-dur, 18s) * 1.18) ease-in-out infinite;
+}
+.zenko-skin-aurora {
+  animation: zenko-skin-aurora-sweep var(--zenko-skin-dur, 18s) ease-in-out infinite;
+}
+.zenko-skin-aurora-rev {
+  animation: zenko-skin-aurora-rev calc(var(--zenko-skin-dur, 18s) * 1.25) ease-in-out infinite;
+}
+.zenko-skin-stars {
+  animation: zenko-skin-stars-rise var(--zenko-skin-dur, 18s) ease-in-out infinite;
+}
+.zenko-skin-twinkle {
+  animation: zenko-skin-twinkle calc(var(--zenko-skin-dur, 18s) * 0.35) ease-in-out infinite;
+}
+.zenko-skin-mesh {
+  animation: zenko-skin-drift-a var(--zenko-skin-dur, 18s) ease-in-out infinite;
+}
+.zenko-skin-topo {
+  transform-origin: center;
+  animation: zenko-skin-topo-breathe var(--zenko-skin-dur, 18s) ease-in-out infinite;
+}
+.zenko-skin-wave {
+  animation: zenko-skin-wave-glide var(--zenko-skin-dur, 18s) ease-in-out infinite;
+}
+.zenko-skin-grain {
+  background-image: radial-gradient(color-mix(in srgb, var(--fg) 55%, transparent) 0.55px, transparent 0.55px);
+  background-size: 3px 3px;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .zenko-skin-float-a,
+  .zenko-skin-float-b,
+  .zenko-skin-aurora,
+  .zenko-skin-aurora-rev,
+  .zenko-skin-stars,
+  .zenko-skin-twinkle,
+  .zenko-skin-mesh,
+  .zenko-skin-topo,
+  .zenko-skin-wave,
   [data-composer-menu-anim],
   .zenko-focus-layer-breathe,
   .zenko-focus-layer-sweep,

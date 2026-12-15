@@ -41,6 +41,7 @@ pub mod skill_eval_tool;
 pub mod social_fastpath;
 pub mod struct_code;
 pub mod trigram;
+pub mod ui_greeting_tool;
 pub mod web;
 pub mod web_search;
 pub mod workflow_tool;
@@ -108,6 +109,10 @@ impl ToolRegistry {
             snapshots.clone(),
         )));
         reg.register(Arc::new(knowledge_graph_tool::KnowledgeGraphTool::new(
+            store.clone(),
+            snapshots.clone(),
+        )));
+        reg.register(Arc::new(ui_greeting_tool::ChatGreetingTool::new(
             store.clone(),
             snapshots.clone(),
         )));

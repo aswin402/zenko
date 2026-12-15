@@ -404,6 +404,7 @@ export const GraphCanvas = forwardRef<
     node: KnowledgeGraphNode
     x: number
     y: number
+    r: number
   } | null>(null)
 
   const propsRef = useRef({
@@ -1479,7 +1480,11 @@ export const GraphCanvas = forwardRef<
         hoverEdgeIdRef.current = null
         onHoverEdgeChange?.(null)
       }
-      setHoveredTip({ node: n.data, x: sx, y: sy })
+      const cam = cameraRef.current
+      const nodeSx = n.x * cam.k + cam.x
+      const nodeSy = n.y * cam.k + cam.y
+      const nodeSr = Math.max(8, n.radius * cam.k)
+      setHoveredTip({ node: n.data, x: nodeSx, y: nodeSy, r: nodeSr })
       return
     }
 
@@ -1545,45 +1550,58 @@ export const GraphCanvas = forwardRef<
         className="block h-full w-full cursor-grab active:cursor-grabbing"
       />
 
-      {hoveredTip && (
-        <div
-          className="pointer-events-none absolute z-20 max-w-[270px] rounded-xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--card)_94%,transparent)] px-3 py-2 shadow-[0_12px_32px_rgba(0,0,0,0.42)] backdrop-blur-md"
-          style={{
-            left: Math.min(hoveredTip.x + 14, Math.max(12, sizeRef.current.w - 284)),
-            top: Math.min(hoveredTip.y + 14, Math.max(12, sizeRef.current.h - 110)),
-          }}
-        >
-          <div className="flex items-center gap-1.5">
-            <span
-              className="h-2 w-2 shrink-0 rounded-full"
-              style={{ backgroundColor: resolveDomainHex(hoveredTip.node.domain, isLightMode) }}
-            />
-            <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--fg)]/80">
-              {hoveredTip.node.domain.replace('_', ' ')}
-            </span>
-            <span className="text-[10px] text-[var(--muted)]">·</span>
-            <span className="font-mono text-[10px] text-[var(--muted)]">
-              C#{hoveredTip.node.community_id}
-            </span>
-            {hoveredTip.node.is_god_node && (
-              <span className="rounded bg-[var(--accent)]/15 px-1 py-0.5 font-mono text-[9px] text-[var(--accent)]">
-                HUB
-              </span>
+      {hoveredTip && (() => {
+        const w = sizeRef.current.w || 960
+        const cardHalfW = 132
+        const placeAbove = hoveredTip.y - hoveredTip.r >= 134
+        const clampedLeft = Math.max(cardHalfW + 12, Math.min(hoveredTip.x, w - cardHalfW - 12))
+        // Above clears the node halo; below clears both the node AND its pill badge (~38px below center)
+        const cardTop = placeAbove
+          ? hoveredTip.y - hoveredTip.r - 14
+          : hoveredTip.y + hoveredTip.r + 40
+        return (
+          <div
+            data-slot="graph-hover-card"
+            data-placement={placeAbove ? 'above' : 'below-badge'}
+            className="pointer-events-none absolute z-20 w-[264px] rounded-xl border border-[var(--border)]/80 bg-[color-mix(in_srgb,var(--surface)_92%,transparent)] px-3 py-2 shadow-[0_10px_28px_rgba(0,0,0,0.34)] backdrop-blur-md"
+            style={{
+              left: clampedLeft,
+              top: cardTop,
+              transform: placeAbove ? 'translate(-50%, -100%)' : 'translate(-50%, 0)',
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: resolveDomainHex(hoveredTip.node.domain, isLightMode) }}
+                />
+                <span className="truncate font-mono text-[9.5px] uppercase tracking-wider text-[var(--muted)]">
+                  {hoveredTip.node.domain.replace('_', ' ')}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1 font-mono text-[9.5px] text-[var(--muted)]/85">
+                <span>C#{hoveredTip.node.community_id}</span>
+                {hoveredTip.node.is_god_node && (
+                  <span className="rounded bg-[var(--accent)]/15 px-1 py-0.25 text-[8.5px] font-semibold text-[var(--accent)]">
+                    HUB
+                  </span>
+                )}
+              </div>
+            </div>
+            {hoveredTip.node.summary_l0 && (
+              <div className="mt-1 line-clamp-2 text-[11px] leading-snug text-[var(--fg)]/85">
+                {hoveredTip.node.summary_l0}
+              </div>
             )}
+            <div className="mt-1.5 flex items-center gap-2 font-mono text-[9.5px] text-[var(--muted)] tabular-nums">
+              <span>{hoveredTip.node.degree} links</span>
+              <span className="opacity-40">·</span>
+              <span>{hoveredTip.node.utility_score.toFixed(2)}x util</span>
+            </div>
           </div>
-          <div className="mt-0.5 truncate text-[12.5px] font-semibold text-[var(--fg)]">
-            {hoveredTip.node.label}
-          </div>
-          <div className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-[var(--muted)]">
-            {hoveredTip.node.summary_l0}
-          </div>
-          <div className="mt-1.5 flex items-center gap-2 font-mono text-[10px] text-[var(--muted)]">
-            <span>{hoveredTip.node.degree} links</span>
-            <span>·</span>
-            <span>{hoveredTip.node.utility_score.toFixed(2)}x util</span>
-          </div>
-        </div>
-      )}
+        )
+      })()}
     </div>
   )
 })

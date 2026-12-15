@@ -55,6 +55,8 @@ pub const CHAT_PROJECT_DEFAULT_ICON: &str = "folder";
 
 pub const DEFAULT_THEME_PRESET: &str = "pure_oled";
 pub const DEFAULT_ZENKO_STYLE_PRESET: &str = "zenko_signature";
+pub const UI_BACKGROUNDS_DIR_NAME: &str = "ui_backgrounds";
+pub const UI_BG_IMAGE_MAX_BYTES: usize = 6 * 1024 * 1024;
 pub const DEFAULT_THEME_DARK_MODE: &str = "dark";
 pub const DEFAULT_THEME_LIGHT_MODE: &str = "light";
 
@@ -1959,6 +1961,7 @@ pub const TOOL_SKILL_COMPILE: &str = "skill_compile";
 pub const TOOL_SKILL_EVAL: &str = "skill_eval";
 pub const TOOL_ARCH_MAP: &str = "arch_map";
 pub const TOOL_KNOWLEDGE_GRAPH: &str = "knowledge_graph";
+pub const TOOL_CHAT_GREETING: &str = "chat_greeting";
 pub const TOOL_GOAL_LOOP: &str = "goal_loop";
 pub const TOOL_WORKFLOW: &str = "workflow_tool";
 pub const WORKFLOWS_DIR_NAME: &str = "workflows";

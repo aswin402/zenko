@@ -16,6 +16,7 @@ import { AnimatedToastStack as BeuiAnimatedToastStack } from '@/components/beui-
 import { KnownsAlert, SpectrumToastStack } from '@/components/ui/extra-registry-variants'
 import { KryptoniteAlert, KryptoniteToast } from '@/components/kryptonite/KryptoniteKit'
 import { RareUiToast } from '@/components/rareui/task-list-and-toast'
+import { ChatBackgroundSkin } from '@/components/chat/ChatBackgroundSkin'
 import { appendBoundedTerminal } from '@/lib/terminal'
 import type {
   ActiveView,
@@ -36,6 +37,7 @@ import type {
   ModelInfo,
   OrchestratorStatus,
   PermissionMode,
+  PersonaGreetingSnapshot,
   ProviderDescriptor,
   ConciseMode,
   ConciseModeDescriptor,
@@ -250,6 +252,7 @@ export default function App() {
     reason: string
   } | null>(null)
   const [toasts, setToasts] = useState<ToastItem[]>([])
+  const [personaGreeting, setPersonaGreeting] = useState<PersonaGreetingSnapshot | null>(null)
 
   const activeSidRef = useRef<string | null>(null)
   activeSidRef.current = activeSessionId
@@ -946,6 +949,42 @@ export default function App() {
     }
   }, [authorized, loaded, loadSession, toast])
 
+  // Refresh live AI Persona / USER.md greeting whenever returning to an empty chat or after a turn settles
+  useEffect(() => {
+    if (!authorized || !loaded) return
+    if (isRunning) return
+    let alive = true
+    api<PersonaGreetingSnapshot>('/api/chat/greeting')
+      .then((snap) => {
+        if (!alive || !snap) return
+        setPersonaGreeting(snap)
+        const curUi = uiRef.current
+        if (curUi && snap.allow_agent) {
+          const curChat = curUi.components.chat_page
+          const nextTitle = snap.custom_title ?? ''
+          const nextSub = snap.custom_subtitle ?? ''
+          if (
+            (curChat.empty_greeting_title || '') !== nextTitle ||
+            (curChat.empty_greeting_subtitle || '') !== nextSub ||
+            curChat.empty_greeting_mode !== snap.mode ||
+            (curChat.empty_subtitle_variant || 'classic') !== snap.subtitle_variant
+          ) {
+            const synced: UiCustomization = structuredClone(curUi)
+            synced.components.chat_page.empty_greeting_title = nextTitle
+            synced.components.chat_page.empty_greeting_subtitle = nextSub
+            synced.components.chat_page.empty_greeting_mode = snap.mode as any
+            synced.components.chat_page.empty_subtitle_variant = snap.subtitle_variant as any
+            uiRef.current = synced
+            setUi(synced)
+          }
+        }
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [authorized, loaded, activeView, activeSessionId, isRunning])
+
   // Live UI Customization patcher (pure state update + synchronous DOM apply + debounced SQLite persist)
   const patchUi = useCallback((mutator: (draft: UiCustomization) => void) => {
     const prev = uiRef.current
@@ -1618,8 +1657,11 @@ export default function App() {
       override={{ chromeClass: resolveComponentChrome(ui.components.chat_page, 'hover_hints') }}
     >
     <div className="zenko-canvas flex h-full w-full overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
-      {/* Left Minimal Session Sidebar — hides automatically in full-screen Studios */}
-      {activeView !== 'appearance' && activeView !== 'setup' && (
+      {/* Left Minimal Session Sidebar — hides automatically in full-screen Studios & canvases */}
+      {activeView !== 'appearance' &&
+        activeView !== 'setup' &&
+        activeView !== 'graph' &&
+        activeView !== 'telemetry' && (
         <Sidebar
           open={sidebarOpen}
           onToggle={() => setSidebarOpen((o) => !o)}
@@ -1869,9 +1911,13 @@ export default function App() {
           return (
           <div
             data-chat-bg={ui.components.chat_page.background}
+            data-chat-skin={ui.components.chat_page.background_skin || 'none'}
             data-temp-chat={isTemporaryChat ? 'true' : undefined}
             className="zenko-chat-bg relative flex min-h-0 flex-1 flex-col overflow-hidden"
           >
+            {!isTemporaryChat ? (
+              <ChatBackgroundSkin chatSlot={ui.components.chat_page} />
+            ) : null}
             <FloatingModeMenu
               isTemporary={isTemporaryChat}
               isSubagent={Boolean(activeSession?.parent_session_id)}
@@ -1941,6 +1987,7 @@ export default function App() {
               isTemporaryChat={isTemporaryChat}
               recentSessions={sessions}
               projects={projects}
+              personaGreeting={personaGreeting}
               onSelectSession={(id) => {
                 setIsTemporaryChat(false)
                 void loadSession(id)
@@ -2138,6 +2185,7 @@ export default function App() {
             themeKey={`${ui.preset_id}-${ui.mode}-${ui.colors.primary}-${ui.colors.background}`}
             graphSlot={ui.components.knowledge_graph}
             toast={toast}
+            onBackToChat={() => setActiveView('chat')}
           />
         )}
         {activeView === 'automation' && (
@@ -2173,6 +2221,7 @@ export default function App() {
               setStudioJumpTarget({ categoryId: 'workspace_views', subId: 'dashboard_charts' })
               setActiveView('appearance')
             }}
+            onBackToChat={() => setActiveView('chat')}
             onKillAgent={async (agentId) => {
               try {
                 await api(`/api/agents/${encodeURIComponent(agentId)}`, { method: 'DELETE' })
