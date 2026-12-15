@@ -718,12 +718,17 @@ function ArtifactPreviewStage({
 function KnowledgeGraphPreview({ ui, replayTick = 0 }: { ui: UiCustomization; replayTick?: number }) {
   const isLight = ui.mode === 'light'
   const [hoverTick, setHoverTick] = useState(0)
-  const triggerKey = `${ui.components.knowledge_graph?.default_layout || 'force'}-${replayTick}-${hoverTick}`
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null)
+  const graphStyle = ui.components.knowledge_graph?.graph_style || 'universe'
+  const labelMode = ui.components.knowledge_graph?.label_mode || 'hover_connected'
+  const triggerKey = `${graphStyle}-${ui.components.knowledge_graph?.default_layout || 'clusters'}-${replayTick}-${hoverTick}`
   const burst = usePlayOnceBurst(triggerKey, 2800)
   const g = {
-    default_layout: ui.components.knowledge_graph?.default_layout || 'force',
-    size_metric: ui.components.knowledge_graph?.size_metric || 'degree',
-    hud_style: ui.components.knowledge_graph?.hud_style || 'floating_minimal',
+    graph_style: graphStyle,
+    label_mode: labelMode,
+    default_layout: ui.components.knowledge_graph?.default_layout || 'clusters',
+    size_metric: ui.components.knowledge_graph?.size_metric || 'uniform',
+    hud_style: ui.components.knowledge_graph?.hud_style || 'minimal_strip',
     show_community_hulls: ui.components.knowledge_graph?.show_community_hulls ?? true,
     show_arrows: ui.components.knowledge_graph?.show_arrows ?? true,
     show_labels: ui.components.knowledge_graph?.show_labels ?? true,
@@ -732,10 +737,21 @@ function KnowledgeGraphPreview({ ui, replayTick = 0 }: { ui: UiCustomization; re
     curved_links: ui.components.knowledge_graph?.curved_links ?? false,
     show_space_field: ui.components.knowledge_graph?.show_space_field ?? true,
   }
-  const animatePulses = g.show_particles && burst.active
+  const animatePulses = g.show_particles && (burst.active || hoveredIdx !== null)
+  const isUniverse = g.graph_style === 'universe'
+  const isFlowchart = g.graph_style === 'flowchart'
+  const isObsidian = g.graph_style === 'obsidian'
+  const isCircuit = g.graph_style === 'neural_circuit'
 
-  const nodes =
-    g.default_layout === 'radial'
+  const nodes = isFlowchart
+    ? [
+        { id: 'core', x: 74, y: 98, r: 10, label: 'zenko-core', domain: 'brain' as const, hub: true },
+        { id: 'mem', x: 204, y: 54, r: 8, label: 'memory', domain: 'memory' as const, hub: false },
+        { id: 'ui', x: 204, y: 142, r: 9, label: 'skills', domain: 'skill' as const, hub: false },
+        { id: 'tools', x: 342, y: 58, r: 7.5, label: 'concepts', domain: 'concept' as const, hub: false },
+        { id: 'graph', x: 342, y: 140, r: 8.5, label: 'research', domain: 'research' as const, hub: false },
+      ]
+    : g.default_layout === 'radial'
       ? [
           { id: 'core', x: 210, y: 102, r: 12, label: 'zenko-core', domain: 'code_subsystem' as const, hub: true },
           { id: 'mem', x: 112, y: 54, r: 8, label: 'memory', domain: 'memory' as const, hub: false },
@@ -743,7 +759,7 @@ function KnowledgeGraphPreview({ ui, replayTick = 0 }: { ui: UiCustomization; re
           { id: 'tools', x: 112, y: 148, r: 7.5, label: 'concepts', domain: 'concept' as const, hub: false },
           { id: 'graph', x: 308, y: 148, r: 8.5, label: 'research', domain: 'research' as const, hub: false },
         ]
-      : g.default_layout === 'cluster'
+      : g.default_layout === 'cluster' || g.default_layout === 'clusters'
         ? [
             { id: 'core', x: 122, y: 88, r: 11.5, label: 'zenko-core', domain: 'code_subsystem' as const, hub: true },
             { id: 'mem', x: 82, y: 138, r: 8, label: 'memory', domain: 'memory' as const, hub: false },
@@ -759,13 +775,30 @@ function KnowledgeGraphPreview({ ui, replayTick = 0 }: { ui: UiCustomization; re
             { id: 'graph', x: 284, y: 148, r: 8.5, label: 'research', domain: 'research' as const, hub: false },
           ]
 
-  const edges: Array<[number, number]> = [
-    [0, 1],
-    [0, 2],
-    [0, 3],
-    [0, 4],
-    [2, 4],
-  ]
+  const edges: Array<[number, number]> = isFlowchart
+    ? [
+        [0, 1],
+        [0, 2],
+        [1, 3],
+        [2, 4],
+        [1, 4],
+      ]
+    : [
+        [0, 1],
+        [0, 2],
+        [0, 3],
+        [0, 4],
+        [2, 4],
+      ]
+
+  const connectedSet = new Set<number>()
+  if (hoveredIdx !== null) {
+    connectedSet.add(hoveredIdx)
+    for (const [a, b] of edges) {
+      if (a === hoveredIdx) connectedSet.add(b)
+      if (b === hoveredIdx) connectedSet.add(a)
+    }
+  }
 
   const stars = [
     [28, 34, 0.9], [66, 120, 1.1], [148, 30, 0.8], [244, 28, 1.2],
@@ -775,24 +808,31 @@ function KnowledgeGraphPreview({ ui, replayTick = 0 }: { ui: UiCustomization; re
 
   return (
     <div
+      data-slot="knowledge-graph-preview"
+      data-graph-style={g.graph_style}
+      data-label-mode={g.label_mode}
       onMouseEnter={() => setHoverTick((t) => t + 1)}
+      onMouseLeave={() => setHoveredIdx(null)}
       className="relative flex h-[244px] w-full max-w-[640px] flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--bg)]"
     >
       {/* Minimal Floating Glass HUD Preview */}
       <div
         className={cn(
           'z-10 flex items-center justify-between gap-2 px-3 py-1.5 font-mono text-[10px] text-[var(--muted)]',
-          g.hud_style === 'docked_toolbar'
+          g.hud_style === 'docked_toolbar' || g.hud_style === 'bordered_panel'
             ? 'border-b border-[var(--border)] bg-[var(--surface)]'
-            : g.hud_style === 'compact_strip'
+            : g.hud_style === 'compact_strip' || g.hud_style === 'minimal_strip'
               ? 'mx-auto mt-2.5 rounded-full border border-[var(--border)]/80 bg-[var(--surface)]/85 px-3.5 py-1 backdrop-blur-md'
               : 'mx-3 mt-2.5 rounded-full border border-[var(--border)]/75 bg-[color-mix(in_srgb,var(--surface)_78%,transparent)] backdrop-blur-md',
         )}
       >
-        <span className="text-[var(--fg)]">Knowledge Graph · {g.default_layout}</span>
+        <span className="text-[var(--fg)]">
+          Graph · {g.graph_style.replace('_', ' ')}
+        </span>
         <span>
-          {g.show_glow ? 'glow' : 'flat'} · {g.show_particles ? 'pulses' : 'static'} ·{' '}
-          {g.curved_links ? 'curved' : 'straight'}
+          {g.label_mode === 'hover_connected'
+            ? 'hover node to reveal links'
+            : g.label_mode.replace('_', ' ')}
         </span>
       </div>
 
@@ -801,6 +841,12 @@ function KnowledgeGraphPreview({ ui, replayTick = 0 }: { ui: UiCustomization; re
           <marker id="kg-arrow" viewBox="0 0 10 10" refX="14" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
             <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted)" opacity="0.6" />
           </marker>
+          <pattern id="kg-dot-grid" width="18" height="18" patternUnits="userSpaceOnUse">
+            <circle cx="2" cy="2" r="0.85" fill="var(--border)" opacity="0.7" />
+          </pattern>
+          <pattern id="kg-circuit-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+            <path d="M 24 0 L 0 0 0 24" fill="none" stroke="var(--border)" strokeWidth="0.6" opacity="0.45" />
+          </pattern>
           <radialGradient id="kg-nebula-1" cx="50%" cy="50%" r="50%">
             <stop offset="0%" stopColor={resolveDomainHex('code_subsystem', isLight)} stopOpacity={isLight ? 0.14 : 0.16} />
             <stop offset="100%" stopColor={resolveDomainHex('code_subsystem', isLight)} stopOpacity="0" />
@@ -825,8 +871,18 @@ function KnowledgeGraphPreview({ ui, replayTick = 0 }: { ui: UiCustomization; re
           ))}
         </defs>
 
-        {/* Subtle Cosmic Starfield */}
-        {g.show_space_field &&
+        {isFlowchart && <rect width="420" height="194" fill="url(#kg-dot-grid)" />}
+        {isCircuit && <rect width="420" height="194" fill="url(#kg-circuit-grid)" />}
+
+        {/* Cosmic Universe Orbital Rings + Starfield */}
+        {isUniverse && (
+          <g opacity="0.22">
+            <circle cx="210" cy="100" r="56" fill="none" stroke="var(--accent)" strokeDasharray="3 5" strokeWidth="0.8" />
+            <circle cx="210" cy="100" r="102" fill="none" stroke="var(--accent)" strokeDasharray="3 6" strokeWidth="0.7" />
+          </g>
+        )}
+        {isUniverse &&
+          g.show_space_field &&
           stars.map(([sx, sy, sr], idx) => (
             <circle
               key={idx}
@@ -839,14 +895,14 @@ function KnowledgeGraphPreview({ ui, replayTick = 0 }: { ui: UiCustomization; re
           ))}
 
         {/* Radial Constellation Nebula Washes */}
-        {g.show_community_hulls && (
+        {isUniverse && g.show_community_hulls && (
           <>
             <ellipse cx="145" cy="108" rx="92" ry="66" fill="url(#kg-nebula-1)" />
             <ellipse cx="304" cy="108" rx="82" ry="62" fill="url(#kg-nebula-2)" />
           </>
         )}
 
-        {/* Source-to-Target Gradient Connections + Flowing Pulse Particles */}
+        {/* Style-Aware Connections + Flowing Pulse Particles */}
         {edges.map(([a, b], idx) => {
           const na = nodes[a]
           const nb = nodes[b]
@@ -857,25 +913,29 @@ function KnowledgeGraphPreview({ ui, replayTick = 0 }: { ui: UiCustomization; re
           const len = Math.hypot(dx, dy) || 1
           const cx = mx - (dy / len) * 20
           const cy = my + (dx / len) * 20
-          const pathD = g.curved_links
-            ? `M ${na.x} ${na.y} Q ${cx} ${cy} ${nb.x} ${nb.y}`
-            : `M ${na.x} ${na.y} L ${nb.x} ${nb.y}`
+          const pathD = isFlowchart
+            ? `M ${na.x + 22} ${na.y} C ${mx} ${na.y}, ${mx} ${nb.y}, ${nb.x - 22} ${nb.y}`
+            : isCircuit
+              ? `M ${na.x} ${na.y} L ${mx} ${na.y} L ${mx} ${nb.y} L ${nb.x} ${nb.y}`
+              : g.curved_links
+                ? `M ${na.x} ${na.y} Q ${cx} ${cy} ${nb.x} ${nb.y}`
+                : `M ${na.x} ${na.y} L ${nb.x} ${nb.y}`
           const pulseColor = resolveDomainHex(na.domain, isLight)
+          const edgeActive = hoveredIdx === null || a === hoveredIdx || b === hoveredIdx
           return (
-            <g key={idx}>
+            <g key={idx} opacity={edgeActive ? 1 : 0.14}>
               <path
                 d={pathD}
                 fill="none"
                 stroke={`url(#kg-edge-${idx})`}
-                strokeWidth="1.4"
+                strokeWidth={hoveredIdx !== null && edgeActive ? '1.9' : '1.3'}
                 markerEnd={g.show_arrows ? 'url(#kg-arrow)' : undefined}
               />
-              {animatePulses && (
-                <circle key={`${triggerKey}-${idx}`} r="2.2" fill={pulseColor} opacity="0.9">
+              {animatePulses && edgeActive && (
+                <circle key={`${triggerKey}-${idx}`} r="2.2" fill={pulseColor} opacity="0.95">
                   <animateMotion
-                    dur={`${1.6 + idx * 0.22}s`}
-                    repeatCount="1"
-                    fill="remove"
+                    dur={`${1.5 + idx * 0.2}s`}
+                    repeatCount="indefinite"
                     path={pathD}
                   />
                 </circle>
@@ -884,32 +944,77 @@ function KnowledgeGraphPreview({ ui, replayTick = 0 }: { ui: UiCustomization; re
           )
         })}
 
-        {/* Luminous Domain-Colored Nodes + Stellar Cores */}
-        {nodes.map((n) => {
+        {/* Style-Aware Nodes + Hover-Connected Labels */}
+        {nodes.map((n, idx) => {
           const r = g.size_metric === 'uniform' ? 7.5 : g.size_metric === 'pagerank' ? (n.hub ? 13 : 7.5) : n.r
           const color = resolveDomainHex(n.domain, isLight)
+          const isHov = hoveredIdx === idx
+          const isConn = hoveredIdx !== null && connectedSet.has(idx)
+          const dimmed = hoveredIdx !== null && !isConn
+          const showLabel =
+            g.show_labels &&
+            (g.label_mode === 'always' ||
+              (g.label_mode === 'hubs_only' && (n.hub || isConn)) ||
+              (g.label_mode === 'hover_connected' && isConn))
+
           return (
-            <g key={n.id}>
-              {g.show_glow && (
-                <circle cx={n.x} cy={n.y} r={r * 2.15} fill={color} opacity={n.hub ? 0.18 : 0.11} />
+            <g
+              key={n.id}
+              opacity={dimmed ? 0.18 : 1}
+              className="cursor-pointer"
+              onMouseEnter={() => setHoveredIdx(idx)}
+            >
+              {isFlowchart ? (
+                <>
+                  <rect
+                    x={n.x - 24}
+                    y={n.y - 12}
+                    width="48"
+                    height="24"
+                    rx="6"
+                    fill="var(--card)"
+                    stroke={isConn ? color : 'var(--border-strong)'}
+                    strokeWidth={isHov ? '1.8' : '1.1'}
+                  />
+                  <rect x={n.x - 22} y={n.y - 9} width="3" height="18" rx="1.5" fill={color} />
+                  <circle cx={n.x + 2} cy={n.y} r="3.4" fill={color} />
+                </>
+              ) : (
+                <>
+                  {!isObsidian && g.show_glow && (
+                    <circle cx={n.x} cy={n.y} r={r * (isConn ? 2.5 : 2.0)} fill={color} opacity={isConn ? 0.26 : n.hub ? 0.16 : 0.1} />
+                  )}
+                  {isConn && (
+                    <circle
+                      cx={n.x}
+                      cy={n.y}
+                      r={r + 4.5}
+                      fill="none"
+                      stroke={color}
+                      strokeWidth="1.2"
+                      opacity="0.82"
+                    />
+                  )}
+                  <circle
+                    cx={n.x}
+                    cy={n.y}
+                    r={isHov ? r + 1.4 : r}
+                    fill={isCircuit ? 'var(--card)' : color}
+                    fillOpacity={isCircuit ? 1 : n.hub ? 0.92 : 0.82}
+                    stroke={isCircuit ? color : isLight ? 'rgba(255,255,255,0.85)' : 'rgba(255,255,255,0.22)'}
+                    strokeWidth={isCircuit ? '1.6' : '1.2'}
+                  />
+                  {isUniverse && n.hub && <circle cx={n.x} cy={n.y} r={r * 0.34} fill="#ffffff" opacity="0.92" />}
+                  {isCircuit && <circle cx={n.x} cy={n.y} r={r * 0.42} fill={color} />}
+                </>
               )}
-              <circle
-                cx={n.x}
-                cy={n.y}
-                r={r}
-                fill={color}
-                fillOpacity={n.hub ? 0.92 : 0.8}
-                stroke={isLight ? 'rgba(255,255,255,0.85)' : 'rgba(255,255,255,0.22)'}
-                strokeWidth="1.2"
-              />
-              {n.hub && <circle cx={n.x} cy={n.y} r={r * 0.34} fill="#ffffff" opacity="0.92" />}
-              {g.show_labels && (
+              {showLabel && (
                 <text
                   x={n.x}
-                  y={n.y + r + 13}
+                  y={n.y + (isFlowchart ? 22 : r + 13)}
                   textAnchor="middle"
                   fill="var(--fg)"
-                  opacity="0.86"
+                  opacity="0.92"
                   fontSize="9.5"
                   fontFamily="var(--font-mono)"
                 >

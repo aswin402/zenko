@@ -554,8 +554,8 @@ function PromptInputToolbar({ className, ...props }: React.ComponentProps<"div">
     <div
       data-slot="prompt-input-toolbar"
       className={cn(
-        "border-chatcn-border/50 flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-t",
-        variant === "hero" ? "px-4 pb-3 pt-2.5" : "px-3 pb-2.5 pt-2",
+        "flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5",
+        variant === "hero" ? "px-4 pb-3 pt-2" : "px-3 pb-2.5 pt-1",
         className,
       )}
       {...props}

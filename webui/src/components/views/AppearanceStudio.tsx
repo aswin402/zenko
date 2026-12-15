@@ -28,6 +28,10 @@ import {
   setByPath,
 } from '@/lib/api'
 import {
+  applyZenkoInbuiltStyle,
+  ZENKO_INBUILT_STYLES,
+} from '@/lib/zenko-styles'
+import {
   deriveAgentFlowPillar,
   derivePillarFromFlowMode,
   getComponentChrome,
@@ -171,41 +175,41 @@ const CUSTOM_COLOR_SLOTS: ReadonlyArray<CustomColorSlot> = [
 ]
 
 const DEFAULT_UI_BASELINE: Record<string, any> = {
-  buttons: { style: 'solid', shape: 'rounded', size: 'default', motion: 'subtle_lift' },
-  icons: { pack: 'lucide', stroke_width: 1.75, style: 'outline', size_px: 16, overrides: {} },
+  buttons: { style: 'ghost', shape: 'soft', size: 'default', motion: 'scale_press' },
+  icons: { pack: 'itshover', stroke_width: 1.75, style: 'outline', size_px: 16, overrides: {} },
   surface: {
-    card_style: 'minimal_top',
+    card_style: 'ghost_hairline',
     card_border_style: 'inherit',
     card_bg_style: 'inherit',
     bg_pattern: 'clean',
-    radius_px: 10,
+    radius_px: 9,
     border_contrast: 'normal',
-    scrollbar_style: 'accent_thin',
-    scrollbar_width_px: 4,
+    scrollbar_style: 'minimal',
+    scrollbar_width_px: 2,
     scrollbar_thumb_height_px: 20,
     scrollbar_horizontal_thumb_width_px: 36,
     scrollbar_color: 'theme_accent',
     scrollbar_custom_color: '',
-    scroll_indicator: 'none',
-    input_caret_style: 'skiper106_smooth',
-    tabs_variant: 'pill',
+    scroll_indicator: 'skiper87_fade',
+    input_caret_style: 'glow_beam',
+    tabs_variant: 'underline',
     accordion_style: 'bouncy',
     alert_style: 'beui_alert',
     command_palette_style: 'default',
-    toast_style: 'default',
-    toast_position: 'top_center',
+    toast_style: 'beui_toast_stack',
+    toast_position: 'bottom_right',
     link_hover_style: 'zenko_underline',
-    modal_style: 'center_morph',
+    modal_style: 'scale',
     popover_style: 'gooey',
-    menu_open_animation: 'transitions_dropdown',
-    element_chrome: 'minimal',
-    table_style: 'borderless',
-    tooltip_style: 'accent_edge',
+    menu_open_animation: 'blur_rise',
+    element_chrome: 'borderless',
+    table_style: 'striped',
+    tooltip_style: 'minimal_glass',
     tooltip_shape: 'pill',
     tooltip_motion: 'spring',
     show_hover_hints: true,
   },
-  typography: { ui_font: 'plus_jakarta', mono_font: 'jetbrains_mono', base_size_px: 14 },
+  typography: { ui_font: 'obel_mono', mono_font: 'jetbrains', base_size_px: 14 },
   layout: {
     density: 'balanced',
     sidebar_mode: 'fixed',
@@ -214,7 +218,7 @@ const DEFAULT_UI_BASELINE: Record<string, any> = {
   },
   motion: {
     preset: 'snappy',
-    orb_style: 'liquid_halo',
+    orb_style: 'hidden',
     theme_transition: 'circle-blur',
     theme_toggle_icon: 'default',
     smooth_scroll: true,
@@ -222,7 +226,7 @@ const DEFAULT_UI_BASELINE: Record<string, any> = {
   widgets: {
     show_thinking: true,
     show_cost_badges: true,
-    show_timestamps: false,
+    show_timestamps: true,
     show_line_numbers: true,
     show_shortcut_hints: true,
   },
@@ -1713,6 +1717,102 @@ export function AppearanceStudio({
             </button>
           </div>
 
+          {/* Inbuilt Zenko Styles — Cohesive Full-Workspace Style Bundles (100% Customizable Afterwards) */}
+          <section
+            data-slot="zenko-inbuilt-styles"
+            className="flex flex-col gap-3 rounded-2xl border border-[var(--border)]/65 bg-[var(--surface)]/45 p-5"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-2 text-[14px] font-semibold text-[var(--fg)]">
+                  <Sparkles size={14} style={{ color: 'var(--accent)' }} />
+                  <span>Inbuilt Zenko Styles</span>
+                </div>
+                <p className="mt-0.5 text-[12px] text-[var(--muted)]">
+                  Curated full-workspace style combinations — pick a base aesthetic, then fine-tune any individual component freely.
+                </p>
+              </div>
+              <span className="font-mono text-[10.5px] text-[var(--muted)]/75">
+                {ZENKO_INBUILT_STYLES.length} curated styles
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              {ZENKO_INBUILT_STYLES.map((style) => {
+                const isActive = (ui.zenko_style_preset || 'zenko_signature') === style.id
+                return (
+                  <button
+                    key={style.id}
+                    type="button"
+                    data-slot="zenko-inbuilt-style-card"
+                    data-style-id={style.id}
+                    data-active={isActive ? 'true' : undefined}
+                    onClick={() => {
+                      const next = normalizeUiCustomization(
+                        applyZenkoInbuiltStyle(ui, style.id, presets),
+                      )
+                      onReplaceUi?.(next)
+                      onTestToast?.(`Applied "${style.label}" style`, 'success')
+                    }}
+                    className={cn(
+                      'group flex cursor-pointer flex-col gap-2.5 rounded-xl border p-3.5 text-left transition-all',
+                      isActive
+                        ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_10%,var(--card))] shadow-sm'
+                        : 'border-[var(--border)]/80 bg-[var(--bg)]/60 hover:border-[var(--border-strong)] hover:bg-[var(--card)]/70',
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          aria-hidden="true"
+                          className="inline-flex items-center gap-1 rounded-full border border-[var(--border)]/80 bg-[var(--surface)] p-1"
+                        >
+                          <span
+                            className="size-2.5 rounded-full border border-white/10"
+                            style={{ backgroundColor: style.colors.background }}
+                          />
+                          <span
+                            className="size-2.5 rounded-full border border-white/10"
+                            style={{ backgroundColor: style.colors.surface }}
+                          />
+                          <span
+                            className="size-2.5 rounded-full"
+                            style={{ backgroundColor: style.colors.accent }}
+                          />
+                        </span>
+                        <span className="truncate text-[12.5px] font-semibold text-[var(--fg)]">
+                          {style.label}
+                        </span>
+                      </div>
+                      {isActive ? (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--accent)]/15 px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--accent)]">
+                          <Check size={10} /> Active
+                        </span>
+                      ) : style.badge ? (
+                        <span className="shrink-0 rounded-full border border-[var(--border)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--muted)]">
+                          {style.badge}
+                        </span>
+                      ) : null}
+                    </div>
+                    <p className="line-clamp-2 text-[11.5px] leading-relaxed text-[var(--muted)]">
+                      {style.tagline}
+                    </p>
+                    <div className="mt-auto flex flex-wrap gap-1 pt-0.5">
+                      {style.tags.map((tag) => (
+                        <span
+                          key={tag}
+                          className="rounded-md border border-[var(--border)]/70 bg-[var(--surface)]/75 px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--muted)]"
+                        >
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          </section>
+
           <ThemeSelector
             themes={presets}
             value={ui.preset_id}
@@ -1733,7 +1833,7 @@ export function AppearanceStudio({
               </div>
               <button
                 type="button"
-                onClick={() => onSelectPreset(ui.preset_id || 'zenko_vermilion', activeMode)}
+                onClick={() => onSelectPreset(ui.preset_id || 'pure_oled', activeMode)}
                 className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-[11px] text-[var(--muted)] hover:text-[var(--fg)]"
               >
                 <RotateCcw size={11} /> Restore

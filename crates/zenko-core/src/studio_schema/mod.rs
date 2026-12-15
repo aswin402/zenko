@@ -628,7 +628,7 @@ pub(crate) const OPT_CHATCN_COMPOSER_VARIANT: &[StudioOption] = &[
     StudioOption { value: "easyui_prompt_input", label: "EasyUI Prompt Input", hint: "Crisp architectural command frame with subtle accent focus ring & toolbar rail" },
     StudioOption { value: "motion_brew_prompt", label: "Motion Brew Prompt", hint: "Motion Brew shimmer-edge composer with smooth focus elevation" },
     StudioOption { value: "beui_pro_input", label: "BeUI Pro Input", hint: "BeUI Pro command-deck prompt input with elevated hairline frame" },
-    StudioOption { value: "fabrickit_textarea", label: "FabricKit Minimal + More Menu", hint: "FabricKit clean message textarea showing Attach, Model, Voice & Send with Permission/ZMode/Context neatly nested inside a bottom-right three-dots menu" },
+    StudioOption { value: "fabrickit_textarea", label: "FabricKit Minimal + More Menu", hint: "Pure minimal zero-toolbar prompt box with subtle bottom-right 3-dot corner trigger opening Model, Attach, Voice, Permission, ZMode & Context controls" },
 ];
 
 pub(crate) const OPT_CHATCN_SEND_ICON: &[StudioOption] = &[
@@ -2306,6 +2306,20 @@ pub(crate) const OPT_DOCK_BG_STYLE: &[StudioOption] = &[
     StudioOption { value: "card", label: "Solid Card", hint: "Elevated card dock surface" },
     StudioOption { value: "glass", label: "Frosted Glass", hint: "Translucent glass dock backdrop" },
     StudioOption { value: "transparent", label: "Transparent", hint: "Floating borderless icons with zero backdrop" },
+];
+
+pub(crate) const OPT_GRAPH_STYLE: &[StudioOption] = &[
+    StudioOption { value: "universe", label: "Cosmic Universe (Default)", hint: "Deep-field starlight dust, concentric orbital rings, luminous nebula hubs & constellation pulses on hover" },
+    StudioOption { value: "flowchart", label: "Graph Flowchart", hint: "Structured left-to-right directed flowchart cards with domain accents, dot-grid canvas & smooth elbow connectors" },
+    StudioOption { value: "obsidian", label: "Obsidian Minimal", hint: "Clean flat Obsidian circle graph with crisp hairline edges and zero visual clutter" },
+    StudioOption { value: "neural_circuit", label: "Neural Circuit", hint: "Precision blueprint grid, octagonal IC nodes, 90° routed PCB traces & live signal packets on hover" },
+];
+
+pub(crate) const OPT_GRAPH_LABEL_MODE: &[StudioOption] = &[
+    StudioOption { value: "hover_connected", label: "Hover & Connected Only (Default)", hint: "Clean uncluttered canvas at rest — hovering any node animates its neighborhood and reveals ONLY connected node names" },
+    StudioOption { value: "hubs_only", label: "Top Hubs + Hover", hint: "Keep God Node hub titles visible and reveal neighbor names smoothly on hover" },
+    StudioOption { value: "always", label: "All Visible Labels", hint: "Show labels across nodes dynamically based on camera zoom depth" },
+    StudioOption { value: "none", label: "Hidden", hint: "Pure geometry mode with zero floating text labels" },
 ];
 
 pub(crate) const OPT_GRAPH_LAYOUT: &[StudioOption] = &[

@@ -40,10 +40,10 @@ pub struct ColorTokens {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ButtonStyle {
-    #[default]
     Solid,
     Soft,
     Outline,
+    #[default]
     Ghost,
     Glass,
     Glow,
@@ -74,8 +74,8 @@ impl ButtonStyle {
 #[serde(rename_all = "snake_case")]
 pub enum ButtonShape {
     Sharp,
-    #[default]
     Rounded,
+    #[default]
     Soft,
     Pill,
 }
@@ -146,11 +146,11 @@ pub struct ButtonCustomization {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum IconPack {
-    #[default]
     Lucide,
     Pulsoicon,
     Iconsax,
     Hugeicons,
+    #[default]
     Itshover,
     Tabler,
     Aicanvas,
@@ -218,7 +218,7 @@ pub struct IconCustomization {
 impl Default for IconCustomization {
     fn default() -> Self {
         Self {
-            pack: IconPack::Lucide,
+            pack: IconPack::Itshover,
             stroke_width: default_icon_stroke(),
             style: IconStyle::Outline,
             size_px: default_icon_size(),
@@ -237,10 +237,10 @@ fn default_icon_size() -> u16 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SurfaceStyle {
-    #[default]
     MinimalTop,
     MinimalBottom,
     Borderless,
+    #[default]
     GhostHairline,
     Flat,
     Bordered,
@@ -357,7 +357,7 @@ pub struct SurfaceCustomization {
 impl Default for SurfaceCustomization {
     fn default() -> Self {
         Self {
-            card_style: SurfaceStyle::MinimalTop,
+            card_style: SurfaceStyle::GhostHairline,
             bg_pattern: BgPattern::Clean,
             radius_px: default_radius_px(),
             border_contrast: default_border_contrast(),
@@ -394,7 +394,7 @@ impl Default for SurfaceCustomization {
 }
 
 fn default_radius_px() -> u16 {
-    10
+    9
 }
 fn default_border_contrast() -> String {
     "normal".to_string()
@@ -406,10 +406,10 @@ fn default_card_bg_style() -> String {
     "inherit".to_string()
 }
 fn default_scrollbar_style() -> String {
-    "accent_thin".to_string()
+    "minimal".to_string()
 }
 fn default_scrollbar_width_px() -> u8 {
-    4
+    2
 }
 fn default_scrollbar_thumb_height_px() -> u8 {
     20
@@ -418,19 +418,19 @@ fn default_scrollbar_horizontal_thumb_width_px() -> u8 {
     36
 }
 fn default_menu_open_animation() -> String {
-    "transitions_dropdown".to_string()
+    "blur_rise".to_string()
 }
 fn default_scrollbar_color() -> String {
     "theme_accent".to_string()
 }
 fn default_scroll_indicator() -> String {
-    "none".to_string()
+    "skiper87_fade".to_string()
 }
 fn default_input_caret_style() -> String {
-    "skiper106_smooth".to_string()
+    "glow_beam".to_string()
 }
 fn default_tabs_variant() -> String {
-    "pill".to_string()
+    "underline".to_string()
 }
 fn default_accordion_style() -> String {
     "bouncy".to_string()
@@ -442,25 +442,25 @@ fn default_command_palette_style() -> String {
     "default".to_string()
 }
 fn default_toast_style() -> String {
-    "default".to_string()
+    "beui_toast_stack".to_string()
 }
 fn default_toast_position() -> String {
-    "top_center".to_string()
+    "bottom_right".to_string()
 }
 fn default_link_hover_style() -> String {
     "zenko_underline".to_string()
 }
 fn default_modal_style() -> String {
-    "center_morph".to_string()
+    "scale".to_string()
 }
 fn default_popover_style() -> String {
     "gooey".to_string()
 }
 fn default_element_chrome() -> String {
-    "minimal".to_string()
+    "borderless".to_string()
 }
 fn default_table_style() -> String {
-    "borderless".to_string()
+    "striped".to_string()
 }
 fn default_badge_style() -> String {
     "beui_animated_badge".to_string()
@@ -469,7 +469,7 @@ fn default_checkbox_style() -> String {
     "beui_checkbox".to_string()
 }
 fn default_tooltip_style() -> String {
-    "accent_edge".to_string()
+    "minimal_glass".to_string()
 }
 fn default_tooltip_shape() -> String {
     "pill".to_string()
@@ -505,7 +505,7 @@ impl Default for TypographyConfig {
 }
 
 fn default_ui_font() -> String {
-    "inter".to_string()
+    "obel_mono".to_string()
 }
 fn default_mono_font() -> String {
     "jetbrains".to_string()
@@ -611,7 +611,6 @@ impl MotionPreset {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum OrbStyle {
-    #[default]
     LiquidHalo,
     FoxGeometric,
     FoxLine,
@@ -639,6 +638,7 @@ pub enum OrbStyle {
     PulseRing,
     MatrixDot,
     MinimalDot,
+    #[default]
     Hidden,
 }
 
@@ -811,7 +811,7 @@ impl Default for ComposerSlotConfig {
             shell_variant: default_composer_shell(),
             model_picker_style: default_model_picker_style(),
             model_trigger_chrome: default_model_trigger_chrome(),
-            model_picker_show_provider: true,
+            model_picker_show_provider: false,
             model_picker_show_icon: true,
             model_picker_effort_display: default_model_picker_effort_display(),
             send_button_shape: default_send_shape(),
@@ -825,11 +825,11 @@ impl Default for ComposerSlotConfig {
             beam_strength: default_beam_strength(),
             show_attach: true,
             show_policy: true,
-            show_streaming_toggle: false,
+            show_streaming_toggle: true,
             show_thinking_control: true,
             thinking_selector_style: default_thinking_selector_style(),
             connectors_strip_style: default_connectors_strip_style(),
-            show_chat_mode_toggle: false,
+            show_chat_mode_toggle: true,
             chat_mode_toggle_style: default_chat_mode_toggle_style(),
             show_concise_toggle: true,
             concise_button_style: default_concise_button_style(),
@@ -845,25 +845,25 @@ impl Default for ComposerSlotConfig {
 
 fn default_inherit_str() -> String { "inherit".into() }
 
-fn default_composer_shell() -> String { "floating_card".into() }
+fn default_composer_shell() -> String { "beui_pro_input".into() }
 fn default_model_picker_style() -> String { "drilldown".into() }
 fn default_model_trigger_chrome() -> String { "bordered_filled".into() }
 fn default_model_picker_effort_display() -> String { "hidden".into() }
 fn default_send_shape() -> String { "rounded_square".into() }
 fn default_send_icon() -> String { "arrow_up".into() }
-fn default_context_meter() -> String { "progress_ring".into() }
-fn default_context_meter_chrome() -> String { "bordered_filled".into() }
-fn default_action_pills() -> String { "soft_tint".into() }
-fn default_border_animation() -> String { "border_beam_md".into() }
+fn default_context_meter() -> String { "kokonut_meter".into() }
+fn default_context_meter_chrome() -> String { "minimal_bare".into() }
+fn default_action_pills() -> String { "solid_chip".into() }
+fn default_border_animation() -> String { "accent_orbit".into() }
 fn default_animation_trigger() -> String { "while_working".into() }
-fn default_beam_color_variant() -> String { "theme_accent".into() }
+fn default_beam_color_variant() -> String { "colorful".into() }
 fn default_beam_strength() -> f32 { 0.7 }
-fn default_concise_button_style() -> String { "split_pill".into() }
-fn default_concise_button_shape() -> String { "pill".into() }
-fn default_concise_button_chrome() -> String { "bordered_filled".into() }
-fn default_thinking_selector_style() -> String { "grid_pills".into() }
-fn default_connectors_strip_style() -> String { "hidden".into() }
-fn default_chat_mode_toggle_style() -> String { "hidden".into() }
+fn default_concise_button_style() -> String { "minimal_ghost".into() }
+fn default_concise_button_shape() -> String { "square".into() }
+fn default_concise_button_chrome() -> String { "border_only".into() }
+fn default_thinking_selector_style() -> String { "transitions_magnetic_slider".into() }
+fn default_connectors_strip_style() -> String { "uistacks_strip".into() }
+fn default_chat_mode_toggle_style() -> String { "uistacks_toggle".into() }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LeftMenubarSlotConfig {
@@ -912,9 +912,9 @@ impl Default for LeftMenubarSlotConfig {
     }
 }
 
-fn default_sidebar_frame() -> String { "flush_border".into() }
-fn default_new_session_style() -> String { "vermilion_soft".into() }
-fn default_session_item_style() -> String { "soft_fill".into() }
+fn default_sidebar_frame() -> String { "motion_brew_nav".into() }
+fn default_new_session_style() -> String { "solid_primary".into() }
+fn default_session_item_style() -> String { "minimal_text".into() }
 fn default_collapsed_rail_style() -> String { "floating_pill".into() }
 fn default_profile_menu_style() -> String { "motion_brew_profile".into() }
 
@@ -991,8 +991,8 @@ impl Default for RightMenubarSlotConfig {
     }
 }
 
-fn default_dock_style() -> String { "floating_capsule".into() }
-fn default_dock_indicator() -> String { "vermilion_pill".into() }
+fn default_dock_style() -> String { "glass_pill".into() }
+fn default_dock_indicator() -> String { "side_bar".into() }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatPageSlotConfig {
@@ -1680,12 +1680,12 @@ impl Default for ChatPageSlotConfig {
             chat_header_bg: default_chat_header_bg(),
             turn_spacing: default_turn_spacing(),
             prose_density: default_prose_density(),
-            show_user_label: false,
-            assistant_surface_border: default_inherit_str(),
-            assistant_surface_bg: default_inherit_str(),
+            show_user_label: true,
+            assistant_surface_border: "none".into(),
+            assistant_surface_bg: "transparent".into(),
             assistant_surface_radius: default_inherit_str(),
             user_bubble_border: default_inherit_str(),
-            user_bubble_bg: default_inherit_str(),
+            user_bubble_bg: "surface".into(),
             chain_radius_style: default_inherit_str(),
             chain_padding_style: default_turn_spacing(),
             chain_collapse_on_complete: true,
@@ -1701,7 +1701,7 @@ impl Default for ChatPageSlotConfig {
             memory_badge_placement: default_inherit_str(),
             timestamp_format: default_timestamp_format(),
             artifact_styles: BTreeMap::new(),
-            component_chrome: BTreeMap::new(),
+            component_chrome: default_signature_component_chrome(),
             chatcn_mode: default_chatcn_mode(),
             chatcn_message_layout: default_chatcn_message_layout(),
             chatcn_reasoning_variant: default_chatcn_reasoning_variant(),
@@ -1719,9 +1719,9 @@ impl Default for ChatPageSlotConfig {
             chatcn_context_meter_variant: default_chatcn_context_meter_variant(),
             chatcn_empty_state_align: default_chatcn_empty_state_align(),
             chatcn_suggestions_variant: default_chatcn_suggestions_variant(),
-            chatcn_show_avatars: false,
-            chatcn_show_meta: false,
-            chatcn_code_line_numbers: false,
+            chatcn_show_avatars: true,
+            chatcn_show_meta: true,
+            chatcn_code_line_numbers: true,
             chatcn_code_wrap: false,
             chatcn_show_permission_mode: true,
             chatcn_show_zmode: true,
@@ -1731,11 +1731,11 @@ impl Default for ChatPageSlotConfig {
             chatcn_surface_bg: default_chatcn_surface_bg(),
             chatcn_composer_border: default_inherit_str(),
             chatcn_composer_corners: default_inherit_str(),
-            chatcn_composer_bg: default_inherit_str(),
+            chatcn_composer_bg: "transparent".into(),
             chatcn_specialized_tools: true,
             chatcn_trace_grouping: false,
             chatcn_trace_density: default_chatcn_trace_density(),
-            chatcn_show_feedback: false,
+            chatcn_show_feedback: true,
             chatcn_feedback_mode: default_chatcn_feedback_mode(),
             chatcn_show_read_aloud: true,
             chatcn_show_cost_display: false,
@@ -1770,7 +1770,7 @@ impl Default for ChatPageSlotConfig {
             agent_tree_density: default_agent_tree_density(),
             worked_for_style: default_worked_for_style(),
             worked_for_show_duration: true,
-            worked_for_show_summary: true,
+            worked_for_show_summary: false,
             worked_for_default_open: false,
             chatcn_show_attach_button: true,
             chatcn_show_model_picker: true,
@@ -1783,7 +1783,7 @@ impl Default for ChatPageSlotConfig {
             chatcn_thinking_loader_base_color: None,
             chatcn_run_status_show_icon: true,
             chatcn_run_status_show_timer: true,
-            chatcn_run_status_show_loader: false,
+            chatcn_run_status_show_loader: true,
             composer_menu_animation: default_composer_menu_animation(),
             composer_menu_density: default_composer_menu_density(),
             chatcn_mode_switcher_variant: default_chatcn_mode_switcher_variant(),
@@ -1811,12 +1811,12 @@ impl Default for ChatPageSlotConfig {
             show_header_timestamp: false,
             turn_meta_model_position: default_turn_meta_model_position(),
             turn_meta_show_tokens: true,
-            turn_meta_show_cached: true,
-            turn_meta_show_cost: true,
-            turn_meta_show_duration: true,
+            turn_meta_show_cached: false,
+            turn_meta_show_cost: false,
+            turn_meta_show_duration: false,
             turn_meta_show_timestamp: true,
             show_agent_avatar: true,
-            show_user_avatar: false,
+            show_user_avatar: true,
             chatcn_trace_variant: default_chatcn_trace_variant(),
             uistacks_connectors_variant: default_uistacks_connectors_variant(),
             chatcn_show_connectors_strip: false,
@@ -1898,7 +1898,7 @@ impl Default for ChatPageSlotConfig {
             chatcn_tool_search_code_variant: default_chatcn_tool_search_code_variant(),
             chatcn_tool_browser_variant: default_chatcn_tool_browser_variant(),
             chatcn_tool_fallback_variant: default_chatcn_tool_fallback_variant(),
-            worked_for_thoughts_style: default_worked_for_group_style(),
+            worked_for_thoughts_style: "minimal".into(),
             worked_for_activity_style: default_worked_for_group_style(),
             composer_attachments_variant: default_composer_attachments_variant(),
             composer_attachments_show_size: true,
@@ -1929,9 +1929,186 @@ impl Default for ChatPageSlotConfig {
     }
 }
 
-fn default_chatcn_mode() -> String { "interleaved".into() }
+fn default_signature_component_chrome() -> BTreeMap<String, SurfaceChromeOverride> {
+    let mut map = BTreeMap::new();
+    let borderless_glass = || SurfaceChromeOverride {
+        border: "none".into(),
+        border_width_px: Some(0.0),
+        radius: "inherit".into(),
+        bg: "glass".into(),
+        bg_opacity: Some(72),
+        ..Default::default()
+    };
+    let borderless_transparent = || SurfaceChromeOverride {
+        border: "none".into(),
+        border_width_px: Some(0.0),
+        radius: "inherit".into(),
+        bg: "transparent".into(),
+        bg_opacity: Some(0),
+        ..Default::default()
+    };
+    let borderless_inherit = || SurfaceChromeOverride {
+        border: "none".into(),
+        border_width_px: Some(0.0),
+        radius: "inherit".into(),
+        bg: "inherit".into(),
+        ..Default::default()
+    };
+
+    for key in [
+        "ai_elements_file_tree",
+        "approval",
+        "chatcn_background_run",
+        "chatcn_changed_files",
+        "chatcn_commit_card",
+        "chatcn_file_card",
+        "chatcn_json_viewer",
+        "chatcn_memory_chip",
+        "chatcn_mermaid",
+        "chatcn_plan",
+        "chatcn_questionnaire",
+        "chatcn_snippet",
+        "chatcn_stack_trace",
+        "chatcn_test_results",
+        "chatcn_tool_web_search",
+        "citations",
+        "file_diff",
+        "prompt_model_picker",
+        "todo_list",
+        "tool_status",
+    ] {
+        map.insert(key.into(), borderless_glass());
+    }
+    for key in ["agent_work", "context_meter", "prompt_voice_mic", "reasoning_stream", "sources"] {
+        map.insert(key.into(), borderless_transparent());
+    }
+    for key in [
+        "ai_elements_artifact",
+        "chatcn_ansi_output",
+        "chatcn_confirmation_card",
+        "chatcn_rate_limit_banner",
+        "chatcn_read_aloud",
+        "code_block",
+        "inline_chip",
+        "reasoning",
+        "scroller",
+        "sidebar_frame",
+        "tool_call",
+        "uistacks_connectors_strip",
+        "worked_for_activity",
+    ] {
+        map.insert(key.into(), borderless_inherit());
+    }
+
+    map.insert(
+        "prompt_input".into(),
+        SurfaceChromeOverride {
+            border: "hairline".into(),
+            radius: "inherit".into(),
+            radius_px: Some(16),
+            bg: "glass".into(),
+            bg_opacity: Some(72),
+            ..Default::default()
+        },
+    );
+    map.insert(
+        "send_button".into(),
+        SurfaceChromeOverride {
+            border: "none".into(),
+            border_width_px: Some(0.0),
+            radius: "inherit".into(),
+            radius_px: Some(8),
+            bg: "glass".into(),
+            bg_opacity: Some(72),
+            ..Default::default()
+        },
+    );
+    map.insert(
+        "prompt_zmode".into(),
+        SurfaceChromeOverride {
+            border: "none".into(),
+            border_width_px: Some(0.0),
+            radius: "inherit".into(),
+            radius_px: Some(16),
+            bg: "glass".into(),
+            bg_opacity: Some(72),
+            ..Default::default()
+        },
+    );
+    map.insert(
+        "prompt_model_menu".into(),
+        SurfaceChromeOverride {
+            border: "none".into(),
+            border_width_px: Some(0.0),
+            radius: "inherit".into(),
+            bg: "card".into(),
+            bg_color: Some("var(--bg)".into()),
+            bg_opacity: Some(100),
+            ..Default::default()
+        },
+    );
+    map.insert(
+        "context_meter_menu".into(),
+        SurfaceChromeOverride {
+            border: "none".into(),
+            border_width_px: Some(0.0),
+            radius: "inherit".into(),
+            bg: "card".into(),
+            bg_color: Some("var(--bg)".into()),
+            bg_opacity: Some(100),
+            ..Default::default()
+        },
+    );
+    map.insert(
+        "prompt_permission_menu".into(),
+        SurfaceChromeOverride {
+            border: "none".into(),
+            border_width_px: Some(0.0),
+            radius: "inherit".into(),
+            bg: "card".into(),
+            bg_color: Some("var(--bg)".into()),
+            ..Default::default()
+        },
+    );
+    map.insert(
+        "prompt_zmode_menu".into(),
+        SurfaceChromeOverride {
+            border: "none".into(),
+            border_width_px: Some(0.0),
+            radius: "inherit".into(),
+            bg: "glass".into(),
+            bg_color: Some("var(--bg)".into()),
+            bg_opacity: Some(72),
+            ..Default::default()
+        },
+    );
+    map.insert(
+        "chatcn_table".into(),
+        SurfaceChromeOverride {
+            border: "none".into(),
+            border_width_px: Some(0.0),
+            radius: "inherit".into(),
+            bg: "surface".into(),
+            bg_opacity: Some(100),
+            ..Default::default()
+        },
+    );
+    map.insert(
+        "dock_shell".into(),
+        SurfaceChromeOverride {
+            border: "inherit".into(),
+            radius: "inherit".into(),
+            bg: "glass".into(),
+            bg_opacity: Some(72),
+            ..Default::default()
+        },
+    );
+    map
+}
+
+fn default_chatcn_mode() -> String { "vertical_stream".into() }
 fn default_vertical_stream_style() -> String { "transitions_reasoning".into() }
-fn default_chatcn_reasoning_stream_style() -> String { "transitions_reasoning".into() }
+fn default_chatcn_reasoning_stream_style() -> String { "beui_agent_activity".into() }
 fn default_chatcn_tool_code_exec_variant() -> String { "chatcn".into() }
 fn default_chatcn_tool_file_read_variant() -> String { "code_gutter".into() }
 fn default_chatcn_tool_search_code_variant() -> String { "grouped_matches".into() }
@@ -1941,14 +2118,14 @@ fn default_worked_for_group_style() -> String { "card".into() }
 fn default_activity_badges_position() -> String { "under_header".into() }
 fn default_chatcn_trace_group_variant() -> String { "chatcn".into() }
 fn default_chatcn_system_notice_variant() -> String { "chatcn".into() }
-fn default_chatcn_safety_notice_variant() -> String { "chatcn".into() }
-fn default_chatcn_agent_notification_variant() -> String { "chatcn".into() }
+fn default_chatcn_safety_notice_variant() -> String { "beui_alert".into() }
+fn default_chatcn_agent_notification_variant() -> String { "beui_animated_toast_stack".into() }
 fn default_composer_cursor_style() -> String { "skiper106_smooth".into() }
 fn default_composer_cursor_speed() -> String { "smooth".into() }
 fn default_composer_input_animation() -> String { "skiper106_focus".into() }
 fn default_composer_focus_style() -> String { "accent_border".into() }
 fn default_composer_focus_color() -> String { "theme_accent".into() }
-fn default_composer_focus_width_px() -> f32 { 1.5 }
+fn default_composer_focus_width_px() -> f32 { 1.0 }
 fn default_composer_focus_intensity() -> String { "balanced".into() }
 fn default_chatcn_sources_variant() -> String { "chatcn_source_document".into() }
 fn default_composer_backdrop_style() -> String { "soft_blur_shadow".into() }
@@ -1956,30 +2133,30 @@ fn default_composer_backdrop_blur_px() -> u8 { 12 }
 fn default_agent_phase_vocabulary() -> String { "zenko_default".into() }
 fn default_todo_drawer_max_rows() -> u8 { 4 }
 fn default_chat_page_max_width_px() -> u16 { 960 }
-fn default_chatcn_streaming_caret_style() -> String { "pulse_dot".into() }
+fn default_chatcn_streaming_caret_style() -> String { "vertical_beam".into() }
 fn default_chatcn_read_aloud_variant() -> String { "icon_button".into() }
 fn default_prompt_attach_variant() -> String { "ghost_icon".into() }
 fn default_prompt_permission_variant() -> String { "chatcn_dropdown".into() }
 fn default_chatcn_math_variant() -> String { "clean_block".into() }
 fn default_chatcn_mermaid_variant() -> String { "card_toolbar".into() }
-fn default_chatcn_json_viewer_variant() -> String { "tree_card".into() }
+fn default_chatcn_json_viewer_variant() -> String { "borderless_tree".into() }
 fn default_chatcn_ansi_output_variant() -> String { "terminal_card".into() }
 fn default_chatcn_subagent_variant() -> String { "card".into() }
 fn default_chatcn_handoff_variant() -> String { "card_banner".into() }
 fn default_chatcn_message_layout() -> String { "auto".into() }
-fn default_chatcn_reasoning_variant() -> String { "minimal".into() }
-fn default_chatcn_tool_variant() -> String { "inline".into() }
+fn default_chatcn_reasoning_variant() -> String { "inline".into() }
+fn default_chatcn_tool_variant() -> String { "inline_aui_merged".into() }
 fn default_chatcn_tool_status_style() -> String { "duration_check".into() }
 fn default_chatcn_thinking_variant() -> String { "label".into() }
-fn default_chatcn_run_status_variant() -> String { "plain".into() }
+fn default_chatcn_run_status_variant() -> String { "beui_reasoning_cascade".into() }
 fn default_chatcn_markdown_density() -> String { "default".into() }
-fn default_chatcn_composer_variant() -> String { "default".into() }
-fn default_chatcn_composer_width() -> String { "balanced".into() }
+fn default_chatcn_composer_variant() -> String { "fabrickit_textarea".into() }
+fn default_chatcn_composer_width() -> String { "compact".into() }
 fn default_chatcn_send_button_shape() -> String { "round".into() }
-fn default_chatcn_context_meter_variant() -> String { "ring".into() }
+fn default_chatcn_context_meter_variant() -> String { "beui_meter".into() }
 fn default_chatcn_empty_state_align() -> String { "center".into() }
 fn default_chatcn_suggestions_variant() -> String { "chips".into() }
-fn default_chatcn_border_style() -> String { "default".into() }
+fn default_chatcn_border_style() -> String { "none".into() }
 fn default_chatcn_corner_style() -> String { "inherit".into() }
 fn default_chatcn_surface_bg() -> String { "default".into() }
 fn default_chatcn_trace_density() -> String { "default".into() }
@@ -1987,132 +2164,132 @@ fn default_chatcn_feedback_mode() -> String { "chips".into() }
 fn default_chatcn_cost_variant() -> String { "message".into() }
 fn default_chatcn_file_card_variant() -> String { "default".into() }
 fn default_chatcn_agent_card_variant() -> String { "card".into() }
-fn default_chatcn_rate_limit_variant() -> String { "inline".into() }
+fn default_chatcn_rate_limit_variant() -> String { "beui_alert".into() }
 fn default_agent_tree_rail_style() -> String { "curved".into() }
 fn default_agent_tree_rail_animation() -> String { "none".into() }
 fn default_chat_scrollbar_side() -> String { "right".into() }
 fn default_agent_tree_density() -> String { "balanced".into() }
 fn default_worked_for_style() -> String { "minimal".into() }
-fn default_chatcn_thinking_loader_style() -> String { "matrix_adaptive".into() }
+fn default_chatcn_thinking_loader_style() -> String { "rareui_animated_icon".into() }
 fn default_chatcn_thinking_loader_speed() -> String { "normal".into() }
 fn default_chatcn_thinking_loader_dot_tone() -> String { "theme_accent".into() }
-fn default_composer_menu_animation() -> String { "transitions_dropdown".into() }
+fn default_composer_menu_animation() -> String { "blur_rise".into() }
 fn default_composer_menu_density() -> String { "compact".into() }
 fn default_chatcn_mode_switcher_variant() -> String { "menu_chips".into() }
-fn default_chatcn_inline_code_variant() -> String { "pill".into() }
-fn default_chatcn_table_variant() -> String { "default".into() }
-fn default_chatcn_snippet_variant() -> String { "chatcn".into() }
-fn default_chatcn_changed_files_variant() -> String { "card".into() }
+fn default_chatcn_inline_code_variant() -> String { "accent".into() }
+fn default_chatcn_table_variant() -> String { "aui_data_table".into() }
+fn default_chatcn_snippet_variant() -> String { "aimran_copy_command".into() }
+fn default_chatcn_changed_files_variant() -> String { "aui_file_tree".into() }
 fn default_chatcn_test_results_variant() -> String { "chatcn".into() }
 fn default_chatcn_stack_trace_variant() -> String { "card".into() }
-fn default_chatcn_plan_variant() -> String { "chatcn".into() }
-fn default_chatcn_task_variant() -> String { "chatcn".into() }
-fn default_chatcn_checkpoint_variant() -> String { "chatcn".into() }
+fn default_chatcn_plan_variant() -> String { "ai_elements_plan".into() }
+fn default_chatcn_task_variant() -> String { "ai_elements_task".into() }
+fn default_chatcn_checkpoint_variant() -> String { "ai_elements_checkpoint".into() }
 fn default_chatcn_commit_variant() -> String { "chatcn".into() }
-fn default_chatcn_questionnaire_variant() -> String { "card".into() }
-fn default_chatcn_research_variant() -> String { "card".into() }
+fn default_chatcn_questionnaire_variant() -> String { "compact".into() }
+fn default_chatcn_research_variant() -> String { "ai_elements_cot".into() }
 fn default_chatcn_retrieved_chunks_variant() -> String { "score".into() }
 fn default_chatcn_follow_ups_variant() -> String { "list".into() }
-fn default_chatcn_confirmation_variant() -> String { "chatcn".into() }
+fn default_chatcn_confirmation_variant() -> String { "ai_elements_confirmation".into() }
 fn default_chatcn_background_run_variant() -> String { "card".into() }
 fn default_chatcn_generation_stats_variant() -> String { "panel".into() }
 fn default_ai_elements_artifact_variant() -> String { "card".into() }
-fn default_ai_elements_file_tree_variant() -> String { "expanded".into() }
+fn default_ai_elements_file_tree_variant() -> String { "beui_file_tree".into() }
 fn default_ai_elements_inspector_variant() -> String { "schema".into() }
 fn default_turn_meta_model_position() -> String { "top".into() }
 fn default_chatcn_trace_variant() -> String { "chatcn".into() }
 fn default_uistacks_connectors_variant() -> String { "uistacks_strip".into() }
 fn default_uistacks_review_stack_variant() -> String { "stacked".into() }
-fn default_uistacks_redacted_mode() -> String { "blur".into() }
+fn default_uistacks_redacted_mode() -> String { "pill".into() }
 fn default_uistacks_chat_search_variant() -> String { "floating".into() }
 fn default_uistacks_prompt_attachments_style() -> String { "strip".into() }
 fn default_uistacks_mention_prompt_style() -> String { "pills".into() }
 fn default_agent_message_layout() -> String { "flat".into() }
-fn default_context_meter_menu_style() -> String { "detailed_breakdown".into() }
-fn default_composer_loader_style() -> String { "none".into() }
+fn default_context_meter_menu_style() -> String { "kokonut_dithered".into() }
+fn default_composer_loader_style() -> String { "libraries_border_beam".into() }
 fn default_thinking_orb_state() -> String { "working".into() }
 fn default_send_button_effect() -> String { "default".into() }
 fn default_inline_chip_style() -> String { "chatcn".into() }
 fn default_agent_tree_rail_color_tone() -> String { "theme_border".into() }
 fn default_chatcn_tool_bash_variant() -> String { "chatcn".into() }
 fn default_chatcn_tool_web_search_variant() -> String { "chatcn".into() }
-fn default_chatcn_memory_chip_variant() -> String { "chatcn".into() }
+fn default_chatcn_memory_chip_variant() -> String { "minimal_outline".into() }
 fn default_chatcn_error_state_variant() -> String { "aui_error_state".into() }
-fn default_composer_loader_color_tone() -> String { "theme_accent".into() }
+fn default_composer_loader_color_tone() -> String { "iridescent".into() }
 fn default_composer_loader_speed() -> String { "normal".into() }
 fn default_composer_loader_strength() -> f32 { 0.75 }
 
-fn default_chat_style_preset() -> String { "zenko_minimal".into() }
-fn default_welcome_layout() -> String { "centered_composer".into() }
-fn default_welcome_starter_style() -> String { "minimal_chips".into() }
+fn default_chat_style_preset() -> String { "split_workbench".into() }
+fn default_welcome_layout() -> String { "top_hero".into() }
+fn default_welcome_starter_style() -> String { "hairline_cards".into() }
 fn default_chat_header_style() -> String { "hidden".into() }
 fn default_chat_header_border() -> String { "hairline".into() }
 fn default_chat_header_bg() -> String { "transparent".into() }
 fn default_turn_spacing() -> String { "balanced".into() }
 fn default_prose_density() -> String { "comfortable".into() }
 fn default_split_cards_layout() -> String { "stacked".into() }
-fn default_agent_flow_pillar() -> String { "chain".into() }
-fn default_mode_indicator_style() -> String { "subtle_tint".into() }
-fn default_mode_float_menu_style() -> String { "floating_pill".into() }
+fn default_agent_flow_pillar() -> String { "parallel_cards".into() }
+fn default_mode_indicator_style() -> String { "top_hairline".into() }
+fn default_mode_float_menu_style() -> String { "minimal_chip".into() }
 fn default_mode_float_menu_position() -> String { "top_center".into() }
 fn default_timestamp_format() -> String { "time_12h".into() }
 
 fn default_chat_background() -> String { "clean".into() }
-fn default_content_width() -> String { "balanced".into() }
-fn default_user_bubble() -> String { "soft_card".into() }
-fn default_model_badge_style() -> String { "bordered_chip".into() }
-fn default_citations_style() -> String { "beui_citations".into() }
+fn default_content_width() -> String { "narrow".into() }
+fn default_user_bubble() -> String { "easeui_bubble".into() }
+fn default_model_badge_style() -> String { "minimal_text".into() }
+fn default_citations_style() -> String { "uistacks_citation".into() }
 fn default_thinking_style() -> String { "collapsible_steps".into() }
-fn default_tool_card_style() -> String { "aui_smart".into() }
-fn default_scroller_style() -> String { "beui_rail".into() }
-fn default_streaming_style() -> String { "beui_stream".into() }
+fn default_tool_card_style() -> String { "aui_tool_call_icon".into() }
+fn default_scroller_style() -> String { "chatcn_scroll".into() }
+fn default_streaming_style() -> String { "aui_streaming_text".into() }
 fn default_emphasis_style() -> String { "accent".into() }
-fn default_heading_style() -> String { "accent".into() }
+fn default_heading_style() -> String { "accent_underline".into() }
 fn default_approval_style() -> String { "aui_permission_grant".into() }
 fn default_activity_style() -> String { "aui_tool_call_icon".into() }
 fn default_loader_variant() -> String { "dot-matrix".into() }
 fn default_loading_style() -> String { "beui_loader".into() }
-fn default_message_actions_style() -> String { "aui_message_actions".into() }
-fn default_diff_style() -> String { "aui_code_diff".into() }
+fn default_message_actions_style() -> String { "beui_inline".into() }
+fn default_diff_style() -> String { "chatcn_diff".into() }
 fn default_shell_style() -> String { "aui_terminal_block".into() }
-fn default_code_block_style() -> String { "aui_code_runner".into() }
+fn default_code_block_style() -> String { "chatcn_code_block".into() }
 fn default_error_state_style() -> String { "aui_error_card".into() }
 fn default_stopped_run_style() -> String { "aui_stopped_run".into() }
-fn default_file_tree_style() -> String { "aui_file_tree".into() }
-fn default_web_search_style() -> String { "aui_web_search".into() }
-fn default_token_format() -> String { "compact_whole".into() }
-fn default_skill_badge_style() -> String { "aui_memory_chips".into() }
+fn default_file_tree_style() -> String { "minimal_flat".into() }
+fn default_web_search_style() -> String { "minimal_links".into() }
+fn default_token_format() -> String { "compact_decimal".into() }
+fn default_skill_badge_style() -> String { "segmented_tag".into() }
 fn default_skill_badge_placement() -> String { "header_inline".into() }
 fn default_task_list_style() -> String { "minimal_rings".into() }
 fn default_question_style() -> String { "aui_question_flow".into() }
 fn default_restore_points_style() -> String { "uistacks_restore_points".into() }
-fn default_agent_avatar_frame() -> String { "squircle".into() }
-fn default_user_avatar() -> String { "icon_user".into() }
-fn default_user_avatar_frame() -> String { "circle".into() }
-fn default_execution_flow_mode() -> String { "interleaved_chain".into() }
-fn default_chain_card_style() -> String { "subtle_surface".into() }
+fn default_agent_avatar_frame() -> String { "bare".into() }
+fn default_user_avatar() -> String { "hidden".into() }
+fn default_user_avatar_frame() -> String { "bare".into() }
+fn default_execution_flow_mode() -> String { "split_two_cards".into() }
+fn default_chain_card_style() -> String { "glass_surface".into() }
 fn default_chain_border_style() -> String { "hairline".into() }
-fn default_chain_bg_fill() -> String { "surface_tint".into() }
-fn default_chain_connector_style() -> String { "solid_rail".into() }
+fn default_chain_bg_fill() -> String { "card_solid".into() }
+fn default_chain_connector_style() -> String { "step_nodes".into() }
 fn default_divider_style() -> String { "classic_line".into() }
-fn default_markdown_style() -> String { "default".into() }
+fn default_markdown_style() -> String { "editorial_warm".into() }
 fn default_notice_banner_style() -> String { "chatcn_banners".into() }
 fn default_selection_toolbar_style() -> String { "chatcn_floating".into() }
-fn default_rich_blocks_style() -> String { "chatcn_rich".into() }
+fn default_rich_blocks_style() -> String { "compact_cards".into() }
 fn default_composer_attachments_variant() -> String { "aui_composer_attachments".into() }
 fn default_composer_autocomplete_style() -> String { "muted_ghost".into() }
 fn default_composer_autocomplete_opacity() -> u8 { 48 }
 fn default_composer_autocomplete_hint() -> String { "tab_pill".into() }
-fn default_prompt_voice_mic_variant() -> String { "ghost_icon".into() }
+fn default_prompt_voice_mic_variant() -> String { "morph_voice_pill".into() }
 fn default_worked_for_label_preset() -> String { "worked_for".into() }
 fn default_agent_activity_label_preset() -> String { "agent_activity".into() }
 fn default_scroll_to_bottom_style() -> String { "floating_circle".into() }
 fn default_scroll_to_bottom_icon() -> String { "arrow_down".into() }
 fn default_scroll_to_bottom_position() -> String { "center".into() }
-fn default_empty_greeting_mode() -> String { "default".into() }
+fn default_empty_greeting_mode() -> String { "time_of_day".into() }
 fn default_starter_suggestions_mode() -> String { "smart_resume".into() }
 fn default_prompt_attach_icon() -> String { "paperclip".into() }
-fn default_chatcn_send_button_icon() -> String { "arrow_up".into() }
+fn default_chatcn_send_button_icon() -> String { "corner_return".into() }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DashboardSlotConfig {
@@ -2169,8 +2346,8 @@ impl Default for DashboardSlotConfig {
             show_usage_meter: true,
             show_token_trends: true,
             show_tools_table: true,
-            show_subagents_jobs: false,
-            show_logs: false,
+            show_subagents_jobs: true,
+            show_logs: true,
             show_faq: false,
         }
     }
@@ -2180,7 +2357,7 @@ fn default_dashboard_layout() -> String { "bento_grid".into() }
 fn default_dashboard_widget_kit() -> String { "echarts".into() }
 fn default_dashboard_recap_style() -> String { "motion_brew_recap".into() }
 fn default_dashboard_chart_theme() -> String { "monochrome_accent".into() }
-fn default_dashboard_heatmap_shape() -> String { "rounded".into() }
+fn default_dashboard_heatmap_shape() -> String { "square".into() }
 fn default_dashboard_heatmap_range() -> String { "year".into() }
 
 /// Zenko Browser appearance, Border Beam / Aura, Bibata AI Cursor, and Floating Menu customization
@@ -2317,9 +2494,13 @@ fn default_model_fallback_style() -> String { "uistacks_model_fallback".into() }
 fn default_mcp_servers_style() -> String { "uistacks_mcp_servers".into() }
 fn default_agent_builder_style() -> String { "uistacks_agent_builder".into() }
 
-/// Unified Knowledge Graph Workbench appearance customization (layout, HUD, node sizing & overlays).
+/// Unified Knowledge Graph Workbench appearance customization (visual style, hover labels, layout, HUD, node sizing & overlays).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KnowledgeGraphSlotConfig {
+    #[serde(default = "default_graph_style")]
+    pub graph_style: String,
+    #[serde(default = "default_graph_label_mode")]
+    pub label_mode: String,
     #[serde(default = "default_graph_layout")]
     pub default_layout: String,
     #[serde(default = "default_graph_size_metric")]
@@ -2345,6 +2526,8 @@ pub struct KnowledgeGraphSlotConfig {
 impl Default for KnowledgeGraphSlotConfig {
     fn default() -> Self {
         Self {
+            graph_style: default_graph_style(),
+            label_mode: default_graph_label_mode(),
             default_layout: default_graph_layout(),
             size_metric: default_graph_size_metric(),
             hud_style: default_graph_hud_style(),
@@ -2359,9 +2542,11 @@ impl Default for KnowledgeGraphSlotConfig {
     }
 }
 
-fn default_graph_layout() -> String { "force".into() }
-fn default_graph_size_metric() -> String { "centrality".into() }
-fn default_graph_hud_style() -> String { "floating_cards".into() }
+fn default_graph_style() -> String { "universe".into() }
+fn default_graph_label_mode() -> String { "hover_connected".into() }
+fn default_graph_layout() -> String { "clusters".into() }
+fn default_graph_size_metric() -> String { "uniform".into() }
+fn default_graph_hud_style() -> String { "minimal_strip".into() }
 
 /// Per-component structural customization (colors & fonts strictly inherit global theme).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -2390,6 +2575,8 @@ pub struct UiCustomization {
     pub mode: ThemeMode,
     #[serde(default = "default_preset_id")]
     pub preset_id: String,
+    #[serde(default = "default_zenko_style_preset")]
+    pub zenko_style_preset: String,
     pub colors: ColorTokens,
     #[serde(default)]
     pub buttons: ButtonCustomization,
@@ -2410,12 +2597,16 @@ pub struct UiCustomization {
 }
 
 fn default_preset_id() -> String {
-    "zenko_vermilion".to_string()
+    crate::constants::DEFAULT_THEME_PRESET.to_string()
+}
+
+fn default_zenko_style_preset() -> String {
+    crate::constants::DEFAULT_ZENKO_STYLE_PRESET.to_string()
 }
 
 impl Default for UiCustomization {
     fn default() -> Self {
-        Self::preset("zenko_vermilion")
+        Self::preset(crate::constants::DEFAULT_THEME_PRESET)
     }
 }
 
@@ -2705,6 +2896,7 @@ impl UiCustomization {
         Self {
             mode,
             preset_id: family.id.to_string(),
+            zenko_style_preset: default_zenko_style_preset(),
             colors: swatch.to_color_tokens(mode),
             buttons: ButtonCustomization::default(),
             icons: IconCustomization::default(),
@@ -2846,87 +3038,86 @@ mod tests {
         });
 
         let parsed: UiCustomization = serde_json::from_value(legacy_json).expect("legacy profile");
-        assert_eq!(parsed.components.chat_page.scroller_style, "beui_rail");
-        assert_eq!(parsed.components.chat_page.streaming_style, "beui_stream");
+        assert_eq!(parsed.zenko_style_preset, "zenko_signature");
+        assert_eq!(parsed.components.chat_page.scroller_style, "chatcn_scroll");
+        assert_eq!(parsed.components.chat_page.streaming_style, "aui_streaming_text");
         assert_eq!(parsed.components.chat_page.emphasis_style, "accent");
-        assert_eq!(parsed.components.chat_page.heading_style, "accent");
-        assert_eq!(parsed.surface.input_caret_style, "skiper106_smooth");
-        assert_eq!(parsed.surface.scroll_indicator, "none");
+        assert_eq!(parsed.components.chat_page.heading_style, "accent_underline");
+        assert_eq!(parsed.surface.input_caret_style, "glow_beam");
+        assert_eq!(parsed.surface.scroll_indicator, "skiper87_fade");
         assert_eq!(parsed.motion.theme_toggle_icon, "default");
-        assert_eq!(parsed.components.composer.border_animation, "border_beam_md");
+        assert_eq!(parsed.components.composer.border_animation, "accent_orbit");
         assert_eq!(parsed.components.composer.animation_trigger, "while_working");
-        assert_eq!(parsed.components.composer.beam_color_variant, "theme_accent");
+        assert_eq!(parsed.components.composer.beam_color_variant, "colorful");
         assert!(parsed.components.composer.show_concise_toggle);
         assert!(parsed.components.composer.show_thinking_control);
-        assert!(!parsed.components.composer.show_streaming_toggle);
         assert!(!parsed.components.right_menubar.show_streaming_toggle);
         assert!(!parsed.components.right_menubar.show_zmode_control);
         assert!(!parsed.components.right_menubar.show_policy_control);
-        assert!(!parsed.components.dashboard.show_subagents_jobs);
-        assert!(!parsed.components.dashboard.show_logs);
-        assert_eq!(parsed.components.composer.concise_button_style, "split_pill");
-        assert_eq!(parsed.components.composer.concise_button_shape, "pill");
-        assert_eq!(parsed.components.composer.concise_button_chrome, "bordered_filled");
+        assert_eq!(parsed.components.composer.concise_button_style, "minimal_ghost");
+        assert_eq!(parsed.components.composer.concise_button_shape, "square");
+        assert_eq!(parsed.components.composer.concise_button_chrome, "border_only");
         assert_eq!(parsed.components.composer.concise_button_accent, "");
         assert_eq!(parsed.components.chat_page.task_list_style, "minimal_rings");
         assert_eq!(parsed.components.chat_page.question_style, "aui_question_flow");
         assert_eq!(parsed.components.chat_page.error_state_style, "aui_error_card");
         assert_eq!(parsed.components.chat_page.stopped_run_style, "aui_stopped_run");
-        assert_eq!(parsed.components.chat_page.file_tree_style, "aui_file_tree");
-        assert_eq!(parsed.components.chat_page.web_search_style, "aui_web_search");
+        assert_eq!(parsed.components.chat_page.file_tree_style, "minimal_flat");
+        assert_eq!(parsed.components.chat_page.web_search_style, "minimal_links");
         assert_eq!(parsed.components.chat_page.approval_style, "aui_permission_grant");
         assert_eq!(parsed.components.chat_page.activity_style, "aui_tool_call_icon");
         assert_eq!(parsed.components.chat_page.loader_variant, "dot-matrix");
         assert_eq!(parsed.components.dashboard.layout, "bento_grid");
-        assert_eq!(parsed.components.dashboard.heatmap_shape, "rounded");
+        assert_eq!(parsed.components.dashboard.heatmap_shape, "square");
         assert!(parsed.components.dashboard.show_heatmap);
         assert!(parsed.components.dashboard.show_api_keys);
         assert!(parsed.components.dashboard.show_usage_meter);
-        assert_eq!(parsed.surface.tooltip_style, "accent_edge");
+        assert_eq!(parsed.surface.tooltip_style, "minimal_glass");
         assert_eq!(parsed.surface.tooltip_shape, "pill");
         assert_eq!(parsed.surface.tooltip_motion, "spring");
         assert!(parsed.surface.show_hover_hints);
         assert_eq!(parsed.components.chat_page.loading_style, "beui_loader");
-        assert_eq!(parsed.components.chat_page.message_actions_style, "aui_message_actions");
-        assert_eq!(parsed.components.chat_page.diff_style, "aui_code_diff");
+        assert_eq!(parsed.components.chat_page.message_actions_style, "beui_inline");
+        assert_eq!(parsed.components.chat_page.diff_style, "chatcn_diff");
         assert_eq!(parsed.components.chat_page.shell_style, "aui_terminal_block");
-        assert_eq!(parsed.components.chat_page.code_block_style, "aui_code_runner");
-        assert_eq!(parsed.components.chat_page.token_format, "compact_whole");
-        assert_eq!(parsed.components.chat_page.skill_badge_style, "aui_memory_chips");
+        assert_eq!(parsed.components.chat_page.code_block_style, "chatcn_code_block");
+        assert_eq!(parsed.components.chat_page.token_format, "compact_decimal");
+        assert_eq!(parsed.components.chat_page.skill_badge_style, "segmented_tag");
         assert_eq!(parsed.components.chat_page.skill_badge_placement, "header_inline");
-        assert_eq!(parsed.components.chat_page.agent_avatar_frame, "squircle");
+        assert_eq!(parsed.components.chat_page.agent_avatar_frame, "bare");
         assert_eq!(parsed.components.chat_page.agent_avatar_color, "");
-        assert_eq!(parsed.components.chat_page.user_avatar, "icon_user");
-        assert_eq!(parsed.components.chat_page.user_avatar_frame, "circle");
+        assert_eq!(parsed.components.chat_page.user_avatar, "hidden");
+        assert_eq!(parsed.components.chat_page.user_avatar_frame, "bare");
         assert_eq!(parsed.components.chat_page.user_avatar_color, "");
         assert!(parsed.components.chat_page.show_day_separators);
         assert!(parsed.components.chat_page.show_citations);
         assert_eq!(parsed.motion.theme_transition, "circle-blur");
         assert!(parsed.motion.smooth_scroll);
-        assert_eq!(parsed.surface.scrollbar_style, "accent_thin");
-        assert_eq!(parsed.surface.tabs_variant, "pill");
+        assert_eq!(parsed.surface.scrollbar_style, "minimal");
+        assert_eq!(parsed.surface.tabs_variant, "underline");
         assert_eq!(parsed.surface.accordion_style, "bouncy");
-        assert_eq!(parsed.surface.modal_style, "center_morph");
+        assert_eq!(parsed.surface.modal_style, "scale");
         assert_eq!(parsed.surface.popover_style, "gooey");
-        assert_eq!(parsed.surface.element_chrome, "minimal");
-        assert_eq!(parsed.surface.table_style, "borderless");
+        assert_eq!(parsed.surface.element_chrome, "borderless");
+        assert_eq!(parsed.surface.table_style, "striped");
+        assert_eq!(parsed.surface.toast_style, "beui_toast_stack");
+        assert_eq!(parsed.surface.toast_position, "bottom_right");
         assert_eq!(parsed.surface.card_border_style, "inherit");
         assert_eq!(parsed.surface.card_bg_style, "inherit");
-        assert_eq!(parsed.components.chat_page.execution_flow_mode, "interleaved_chain");
-        assert_eq!(parsed.components.chat_page.chain_card_style, "subtle_surface");
+        assert_eq!(parsed.components.chat_page.execution_flow_mode, "split_two_cards");
+        assert_eq!(parsed.components.chat_page.chain_card_style, "glass_surface");
         assert_eq!(parsed.components.chat_page.chain_border_style, "hairline");
-        assert_eq!(parsed.components.chat_page.chain_bg_fill, "surface_tint");
-        assert_eq!(parsed.components.chat_page.chain_connector_style, "solid_rail");
+        assert_eq!(parsed.components.chat_page.chain_bg_fill, "card_solid");
+        assert_eq!(parsed.components.chat_page.chain_connector_style, "step_nodes");
         assert!(parsed.components.chat_page.show_intermediate_notes);
         assert!(parsed.components.chat_page.chain_auto_expand_live);
         assert!(!parsed.components.chat_page.chain_default_open);
-        assert_eq!(parsed.components.composer.thinking_selector_style, "grid_pills");
-        assert_eq!(parsed.components.composer.connectors_strip_style, "hidden");
+        assert_eq!(parsed.components.composer.thinking_selector_style, "transitions_magnetic_slider");
+        assert_eq!(parsed.components.composer.connectors_strip_style, "uistacks_strip");
         assert!(parsed.components.left_menubar.show_search);
         assert!(parsed.components.left_menubar.show_projects);
         assert!(parsed.components.right_menubar.show_search_button);
-        assert!(!parsed.components.composer.show_chat_mode_toggle);
-        assert_eq!(parsed.components.composer.chat_mode_toggle_style, "hidden");
+        assert_eq!(parsed.components.composer.chat_mode_toggle_style, "uistacks_toggle");
         assert_eq!(parsed.components.chat_page.restore_points_style, "uistacks_restore_points");
         assert_eq!(parsed.components.workspace_views.cron_card_style, "uistacks_scheduled_task");
         assert_eq!(parsed.components.workspace_views.agent_roster_style, "uistacks_agent_roster");
@@ -2934,18 +3125,18 @@ mod tests {
         assert_eq!(parsed.components.workspace_views.mcp_servers_style, "uistacks_mcp_servers");
         assert_eq!(parsed.components.workspace_views.agent_builder_style, "uistacks_agent_builder");
         assert_eq!(parsed.components.chat_page.divider_style, "classic_line");
-        assert_eq!(parsed.components.chat_page.markdown_style, "default");
+        assert_eq!(parsed.components.chat_page.markdown_style, "editorial_warm");
         assert_eq!(parsed.components.chat_page.notice_banner_style, "chatcn_banners");
         assert_eq!(parsed.components.chat_page.selection_toolbar_style, "chatcn_floating");
-        assert_eq!(parsed.components.chat_page.rich_blocks_style, "chatcn_rich");
-        assert_eq!(parsed.components.chat_page.chat_style_preset, "zenko_minimal");
-        assert_eq!(parsed.components.chat_page.welcome_layout, "centered_composer");
-        assert_eq!(parsed.components.chat_page.welcome_starter_style, "minimal_chips");
+        assert_eq!(parsed.components.chat_page.rich_blocks_style, "compact_cards");
+        assert_eq!(parsed.components.chat_page.chat_style_preset, "split_workbench");
+        assert_eq!(parsed.components.chat_page.welcome_layout, "top_hero");
+        assert_eq!(parsed.components.chat_page.welcome_starter_style, "hairline_cards");
         assert!(parsed.components.chat_page.welcome_show_glow);
         assert_eq!(parsed.components.chat_page.chat_header_style, "hidden");
-        assert_eq!(parsed.components.chat_page.agent_flow_pillar, "chain");
-        assert_eq!(parsed.components.chat_page.mode_indicator_style, "subtle_tint");
-        assert_eq!(parsed.components.chat_page.mode_float_menu_style, "floating_pill");
+        assert_eq!(parsed.components.chat_page.agent_flow_pillar, "parallel_cards");
+        assert_eq!(parsed.components.chat_page.mode_indicator_style, "top_hairline");
+        assert_eq!(parsed.components.chat_page.mode_float_menu_style, "minimal_chip");
         assert_eq!(parsed.components.chat_page.mode_float_menu_position, "top_center");
         assert!(parsed.components.right_menubar.show_mode_toggle);
         assert!(parsed.components.chat_page.component_chrome.is_empty());
@@ -2953,7 +3144,6 @@ mod tests {
         assert_eq!(parsed.components.chat_page.chat_header_bg, "transparent");
         assert_eq!(parsed.components.chat_page.turn_spacing, "balanced");
         assert_eq!(parsed.components.chat_page.prose_density, "comfortable");
-        assert!(!parsed.components.chat_page.show_user_label);
         assert_eq!(parsed.components.chat_page.assistant_surface_border, "inherit");
         assert_eq!(parsed.components.chat_page.assistant_surface_bg, "inherit");
         assert_eq!(parsed.components.chat_page.assistant_surface_radius, "inherit");
@@ -2975,20 +3165,28 @@ mod tests {
         assert!(!parsed.components.left_menubar.show_chat_timestamps);
         assert_eq!(parsed.components.right_menubar.dock_border_style, "inherit");
         assert_eq!(parsed.components.right_menubar.dock_bg_style, "inherit");
-        assert_eq!(parsed.components.knowledge_graph.default_layout, "force");
-        assert_eq!(parsed.components.knowledge_graph.size_metric, "centrality");
-        assert_eq!(parsed.components.knowledge_graph.hud_style, "floating_cards");
+        assert_eq!(parsed.components.knowledge_graph.graph_style, "universe");
+        assert_eq!(parsed.components.knowledge_graph.label_mode, "hover_connected");
+        assert_eq!(parsed.components.knowledge_graph.default_layout, "clusters");
+        assert_eq!(parsed.components.knowledge_graph.size_metric, "uniform");
+        assert_eq!(parsed.components.knowledge_graph.hud_style, "minimal_strip");
         assert!(parsed.components.knowledge_graph.show_community_hulls);
         assert!(parsed.components.knowledge_graph.show_arrows);
         assert!(parsed.components.knowledge_graph.show_labels);
-        assert_eq!(parsed.components.chat_page.chatcn_mode, "interleaved");
+        assert_eq!(parsed.components.chat_page.chatcn_mode, "vertical_stream");
         assert_eq!(parsed.components.chat_page.chatcn_message_layout, "auto");
-        assert_eq!(parsed.components.chat_page.chatcn_reasoning_variant, "minimal");
-        assert_eq!(parsed.components.chat_page.chatcn_tool_variant, "inline");
+        assert_eq!(parsed.components.chat_page.chatcn_reasoning_variant, "inline");
+        assert_eq!(parsed.components.chat_page.chatcn_tool_variant, "inline_aui_merged");
         assert_eq!(parsed.components.chat_page.chatcn_thinking_variant, "label");
-        assert_eq!(parsed.components.chat_page.chatcn_run_status_variant, "plain");
-        assert_eq!(parsed.components.chat_page.chatcn_composer_variant, "default");
+        assert_eq!(parsed.components.chat_page.chatcn_run_status_variant, "beui_reasoning_cascade");
+        assert_eq!(parsed.components.chat_page.chatcn_composer_variant, "fabrickit_textarea");
         assert!(parsed.components.chat_page.chatcn_streaming_cadence);
         assert!(parsed.components.chat_page.chatcn_streaming_caret);
+
+        let default_ui = UiCustomization::default();
+        assert_eq!(default_ui.preset_id, "pure_oled");
+        assert_eq!(default_ui.typography.ui_font, "obel_mono");
+        assert_eq!(default_ui.icons.pack, IconPack::Itshover);
+        assert!(!default_ui.components.chat_page.component_chrome.is_empty());
     }
 }

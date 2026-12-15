@@ -26,12 +26,12 @@ export type ToastPosition =
   | "bottom_left";
 
 const TOAST_POSITION_CLASS: Record<ToastPosition, string> = {
-  top_center: "top-4 left-1/2 -translate-x-1/2",
-  top_right: "top-4 right-4",
-  top_left: "top-4 left-4",
-  bottom_center: "bottom-4 left-1/2 -translate-x-1/2",
-  bottom_right: "bottom-4 right-4",
-  bottom_left: "bottom-4 left-4",
+  top_center: "top-5 left-1/2 -translate-x-1/2",
+  top_right: "top-5 right-5",
+  top_left: "top-5 left-5",
+  bottom_center: "bottom-5 left-1/2 -translate-x-1/2",
+  bottom_right: "bottom-5 right-5",
+  bottom_left: "bottom-5 left-5",
 };
 
 export interface ToastAction {
@@ -275,7 +275,7 @@ function ToastCard({
   let transform = `translateY(${dir * lift + (drag?.y ?? 0)}px) scale(${scale})`;
   let opacity = hidden ? 0 : 1;
   if (!mounted) {
-    transform = isTop ? "translateY(-100%)" : "translateY(100%)";
+    transform = isTop ? "translateY(-16px)" : "translateY(16px)";
     opacity = 0;
   } else if (item.closing) {
     transform = item.swiped
@@ -407,9 +407,14 @@ export function Toaster({
         onPointerDown={(event) => {
           if (event.pointerType !== "mouse") setExpanded(true);
         }}
-        style={{ height: expanded ? spreadHeight : frontHeight }}
+        style={{
+          height: expanded ? spreadHeight : frontHeight,
+          minHeight: toasts.length > 0 ? Math.max(frontHeight, 48) : 0,
+        }}
+        data-slot="easeui-toast-viewport"
+        data-toast-position={position}
         className={cn(
-          "fixed z-[400] w-[min(22rem,calc(100vw-2rem))]",
+          "fixed z-[550] w-[min(22rem,calc(100vw-2.5rem))]",
           posClass,
           toasts.length === 0 && "pointer-events-none",
           className,

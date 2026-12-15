@@ -32,6 +32,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { EASE_OUT, SPRING_GLIDE, SPRING_LAYOUT, SPRING_PRESS } from "@/lib/ease";
 import { useDismiss } from "@/lib/hooks/use-dismiss";
 import { useMessages } from "@/lib/i18n";
@@ -1192,27 +1193,61 @@ export function ColorPickerContent({
   const { id, t, open, setOpen, triggerRef } = usePickerContext("ColorPickerContent");
   const reduce = useReducedMotion() ?? false;
   const panelRef = useRef<HTMLDivElement>(null);
+  const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
 
-  // Keep the panel cleanly inside viewport bounds both horizontally and vertically
-  // before paint so the color chip morphs directly into the visible panel.
-  useLayoutEffect(() => {
+  // Compute viewport-clamped fixed coordinates from the trigger so the picker
+  // portals cleanly above overflow-hidden Studio cards and never clips off-screen.
+  const updatePosition = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger || typeof window === "undefined") return;
+    const tRect = trigger.getBoundingClientRect();
     const panel = panelRef.current;
-    if (!open || !panel) return;
-    panel.style.marginLeft = "";
-    panel.style.marginTop = "";
-    const rect = panel.getBoundingClientRect();
-    const maxX = document.documentElement.clientWidth - VIEWPORT_GUTTER;
-    const maxY = document.documentElement.clientHeight - VIEWPORT_GUTTER;
-    let shiftX = 0;
-    if (rect.right > maxX) shiftX = maxX - rect.right;
-    if (rect.left + shiftX < VIEWPORT_GUTTER) shiftX = VIEWPORT_GUTTER - rect.left;
-    if (shiftX !== 0) panel.style.marginLeft = `${Math.round(shiftX)}px`;
+    const panelW = panel?.offsetWidth || 288;
+    const panelH = panel?.offsetHeight || 340;
+    const vw = document.documentElement.clientWidth || window.innerWidth;
+    const vh = document.documentElement.clientHeight || window.innerHeight;
+    const gutter = Math.max(VIEWPORT_GUTTER, 12);
+    const gap = 8;
 
-    let shiftY = 0;
-    if (rect.bottom > maxY) shiftY = maxY - rect.bottom;
-    if (rect.top + shiftY < VIEWPORT_GUTTER) shiftY = VIEWPORT_GUTTER - rect.top;
-    if (shiftY !== 0) panel.style.marginTop = `${Math.round(shiftY)}px`;
-  }, [open, side, align]);
+    let rawLeft: number;
+    let rawTop: number;
+    if (side === "right-up") {
+      rawLeft = tRect.right + gap;
+      if (rawLeft + panelW > vw - gutter) {
+        rawLeft = tRect.left - panelW - gap;
+      }
+      rawTop = tRect.bottom - panelH;
+    } else {
+      rawLeft = align === "end" ? tRect.right - panelW : tRect.left;
+      if (side === "top") {
+        rawTop = tRect.top - panelH - gap;
+        if (rawTop < gutter) rawTop = tRect.bottom + gap;
+      } else {
+        rawTop = tRect.bottom + gap;
+        if (rawTop + panelH > vh - gutter && tRect.top - panelH - gap >= gutter) {
+          rawTop = tRect.top - panelH - gap;
+        }
+      }
+    }
+
+    const left = Math.round(clamp(rawLeft, gutter, Math.max(gutter, vw - panelW - gutter)));
+    const top = Math.round(clamp(rawTop, gutter, Math.max(gutter, vh - panelH - gutter)));
+    setCoords((prev) => (prev && prev.top === top && prev.left === left ? prev : { top, left }));
+  }, [align, side, triggerRef]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updatePosition();
+    const raf = window.requestAnimationFrame(updatePosition);
+    const onReflow = () => updatePosition();
+    window.addEventListener("resize", onReflow, { passive: true });
+    window.addEventListener("scroll", onReflow, true);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener("resize", onReflow);
+      window.removeEventListener("scroll", onReflow, true);
+    };
+  }, [open, updatePosition]);
   // Stable callbacks: the panel re-renders on every drag frame, and useDismiss
   // re-binds its listeners whenever either identity changes.
   const setOpenRef = useRef(setOpen);
@@ -1246,7 +1281,7 @@ export function ColorPickerContent({
     }
   }, [open, triggerRef]);
 
-  return (
+  const content = (
     <AnimatePresence>
       {open && (
         <PresenceGate>
@@ -1257,22 +1292,31 @@ export function ColorPickerContent({
             <motion.div
               {...(props as React.ComponentProps<typeof motion.div>)}
               {...gate}
-              style={{ ...props.style, ...gate.style }}
+              style={{
+                ...props.style,
+                ...gate.style,
+                position: "fixed",
+                top: coords?.top ?? 12,
+                left: coords?.left ?? 12,
+                maxWidth: "calc(100vw - 24px)",
+                maxHeight: "calc(100vh - 24px)",
+                overflowY: "auto",
+              }}
               ref={panelRef}
               id={`${id}-content`}
+              data-slot="color-picker-portal-content"
+              data-portaled="true"
               role="dialog"
               aria-label={props["aria-label"] ?? t("dialog")}
               className={cn(
-                "absolute z-50 flex w-72 flex-col gap-3 p-3",
-                CONTENT_SIDE_CLASS[side],
-                side !== "right-up" && (align === "end" ? "right-0" : "left-0"),
+                "fixed z-[600] flex w-72 flex-col gap-3 p-3",
                 className,
               )}
             >
               {/* The surface fades on its own layer so the morphing area is never faded with it. */}
               <motion.div
                 aria-hidden="true"
-                className="absolute inset-0 -z-10 rounded-2xl border border-border bg-background shadow-[0_12px_32px_-8px_rgb(0_0_0/0.25)]"
+                className="absolute inset-0 -z-10 rounded-2xl border border-border bg-background shadow-[0_12px_32px_-8px_rgb(0_0_0/0.35)]"
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
@@ -1303,4 +1347,7 @@ export function ColorPickerContent({
       )}
     </AnimatePresence>
   );
+
+  if (typeof document === "undefined") return content;
+  return createPortal(content, document.body);
 }

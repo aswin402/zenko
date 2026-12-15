@@ -52,8 +52,10 @@ import {
   type GraphCanvasHandle,
   type GraphDisplayConfig,
   type GraphForceConfig,
+  type GraphLabelMode,
   type GraphLayoutMode,
   type GraphSizeMetric,
+  type GraphVisualStyle,
 } from '@/components/graph/GraphCanvas'
 
 const DEFAULT_FORCES: GraphForceConfig = {
@@ -66,6 +68,8 @@ const DEFAULT_FORCES: GraphForceConfig = {
 }
 
 const DEFAULT_DISPLAY: GraphDisplayConfig = {
+  graphStyle: 'universe',
+  labelMode: 'hover_connected',
   showArrows: true,
   showLabels: true,
   showCommunityHulls: true,
@@ -182,6 +186,8 @@ export function KnowledgeGraphView({
   const [forces, setForces] = useState<GraphForceConfig>(DEFAULT_FORCES)
   const [display, setDisplay] = useState<GraphDisplayConfig>(() => ({
     ...DEFAULT_DISPLAY,
+    graphStyle: (graphSlot?.graph_style as GraphVisualStyle) || DEFAULT_DISPLAY.graphStyle,
+    labelMode: (graphSlot?.label_mode as GraphLabelMode) || DEFAULT_DISPLAY.labelMode,
     showCommunityHulls: graphSlot?.show_community_hulls ?? DEFAULT_DISPLAY.showCommunityHulls,
     showArrows: graphSlot?.show_arrows ?? DEFAULT_DISPLAY.showArrows,
     showLabels: graphSlot?.show_labels ?? DEFAULT_DISPLAY.showLabels,
@@ -199,6 +205,8 @@ export function KnowledgeGraphView({
     setLayoutMode(SLOT_TO_GRAPH_LAYOUT[graphSlot.default_layout] || 'force')
     setDisplay((prev) => ({
       ...prev,
+      graphStyle: (graphSlot.graph_style as GraphVisualStyle) || prev.graphStyle,
+      labelMode: (graphSlot.label_mode as GraphLabelMode) || prev.labelMode,
       showCommunityHulls: graphSlot.show_community_hulls,
       showArrows: graphSlot.show_arrows,
       showLabels: graphSlot.show_labels,
@@ -209,6 +217,8 @@ export function KnowledgeGraphView({
       sizeMetric: SLOT_TO_SIZE_METRIC[graphSlot.size_metric] || prev.sizeMetric,
     }))
   }, [
+    graphSlot?.graph_style,
+    graphSlot?.label_mode,
     graphSlot?.default_layout,
     graphSlot?.size_metric,
     graphSlot?.show_community_hulls,
@@ -744,6 +754,38 @@ export function KnowledgeGraphView({
           )}
         </div>
 
+        {/* Graph Style Pill (Universe / Flowchart / Obsidian / Circuit) */}
+        <div
+          data-slot="graph-style-switcher"
+          className="pointer-events-auto hidden items-center rounded-full border border-[var(--border)]/80 bg-[var(--surface)]/82 p-0.5 text-[11px] shadow-sm backdrop-blur-md xl:flex"
+        >
+          {(
+            [
+              ['universe', 'Universe'],
+              ['flowchart', 'Flowchart'],
+              ['obsidian', 'Obsidian'],
+              ['neural_circuit', 'Circuit'],
+            ] as const
+          ).map(([styleId, label]) => (
+            <button
+              key={styleId}
+              type="button"
+              onClick={() => {
+                setDisplay((d) => ({ ...d, graphStyle: styleId }))
+                window.setTimeout(() => canvasRef.current?.fitView(), 180)
+              }}
+              className={cn(
+                'cursor-pointer rounded-full px-2.5 py-1 transition-colors',
+                display.graphStyle === styleId
+                  ? 'bg-[var(--accent)] font-medium text-[var(--primary-fg)]'
+                  : 'text-[var(--muted)] hover:text-[var(--fg)]',
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
         {/* Layout Pill */}
         <div className="pointer-events-auto hidden items-center rounded-full border border-[var(--border)]/80 bg-[var(--surface)]/82 p-0.5 text-[11px] shadow-sm backdrop-blur-md lg:flex">
           {(
@@ -943,6 +985,64 @@ export function KnowledgeGraphView({
               <>
                 {/* Cosmic Visual Style Toggles */}
                 <section className="space-y-1.5">
+                  <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                    Graph Style &amp; Name Visibility
+                  </span>
+                  <div className="grid grid-cols-2 gap-1 pt-0.5 pb-1.5">
+                    {(
+                      [
+                        ['universe', 'Universe'],
+                        ['flowchart', 'Flowchart'],
+                        ['obsidian', 'Obsidian'],
+                        ['neural_circuit', 'Circuit'],
+                      ] as const
+                    ).map(([styleId, label]) => (
+                      <button
+                        key={styleId}
+                        type="button"
+                        onClick={() => setDisplay((d) => ({ ...d, graphStyle: styleId }))}
+                        className={cn(
+                          'cursor-pointer rounded-lg border px-2 py-1 text-[11px] transition-colors',
+                          display.graphStyle === styleId
+                            ? 'border-[var(--accent)] bg-[var(--accent)]/14 font-medium text-[var(--accent)]'
+                            : 'border-[var(--border)]/70 text-[var(--muted)] hover:text-[var(--fg)]',
+                        )}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1 pb-2">
+                    {(
+                      [
+                        ['hover_connected', 'Hover Names'],
+                        ['hubs_only', 'Hubs + Hover'],
+                        ['always', 'All Names'],
+                        ['none', 'No Names'],
+                      ] as const
+                    ).map(([lm, label]) => (
+                      <button
+                        key={lm}
+                        type="button"
+                        onClick={() =>
+                          setDisplay((d) => ({
+                            ...d,
+                            labelMode: lm,
+                            showLabels: lm !== 'none',
+                          }))
+                        }
+                        className={cn(
+                          'cursor-pointer rounded-lg border px-2 py-1 text-[11px] transition-colors',
+                          display.labelMode === lm
+                            ? 'border-[var(--accent)] bg-[var(--accent)]/14 font-medium text-[var(--accent)]'
+                            : 'border-[var(--border)]/70 text-[var(--muted)] hover:text-[var(--fg)]',
+                        )}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
                   <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
                     Visual Atmosphere
                   </span>

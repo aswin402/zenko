@@ -1752,6 +1752,8 @@ export interface ComponentSlots {
     agent_builder_style: 'uistacks_agent_builder' | 'compact_form'
   }
   knowledge_graph?: {
+    graph_style?: 'universe' | 'flowchart' | 'obsidian' | 'neural_circuit'
+    label_mode?: 'hover_connected' | 'hubs_only' | 'always' | 'none'
     default_layout: 'force' | 'radial' | 'cluster' | 'clusters'
     size_metric: 'degree' | 'pagerank' | 'centrality' | 'uniform'
     hud_style:
@@ -1859,6 +1861,7 @@ export interface SettingsGroupSchema {
 export interface UiCustomization {
   mode: 'dark' | 'light' | 'system'
   preset_id: string
+  zenko_style_preset?: string
   colors: ColorTokens
   buttons: {
     style:

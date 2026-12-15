@@ -22,6 +22,23 @@ import type {
 
 export type GraphLayoutMode = 'force' | 'clusters' | 'radial'
 export type GraphSizeMetric = 'centrality' | 'utility' | 'degree'
+export type GraphVisualStyle = 'universe' | 'flowchart' | 'obsidian' | 'neural_circuit'
+export type GraphLabelMode = 'hover_connected' | 'hubs_only' | 'always' | 'none'
+
+const FLOWCHART_DOMAIN_TIER: Record<string, number> = {
+  brain: 0,
+  wiki: 0,
+  workflow: 1,
+  skill: 1,
+  concept: 2,
+  knowledge: 2,
+  memory: 3,
+  research: 3,
+  code_subsystem: 4,
+  resource: 4,
+  session: 5,
+  host: 5,
+}
 
 export interface GraphForceConfig {
   centerForce: number
@@ -33,6 +50,8 @@ export interface GraphForceConfig {
 }
 
 export interface GraphDisplayConfig {
+  graphStyle: GraphVisualStyle
+  labelMode: GraphLabelMode
   showArrows: boolean
   showLabels: boolean
   showCommunityHulls: boolean
@@ -235,6 +254,24 @@ function distanceToSegment(
   return Math.hypot(px - (ax + t * dx), py - (ay + t * dy))
 }
 
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+) {
+  const rr = Math.min(r, w * 0.5, h * 0.5)
+  ctx.beginPath()
+  ctx.moveTo(x + rr, y)
+  ctx.arcTo(x + w, y, x + w, y + h, rr)
+  ctx.arcTo(x + w, y + h, x, y + h, rr)
+  ctx.arcTo(x, y + h, x, y, rr)
+  ctx.arcTo(x, y, x + w, y, rr)
+  ctx.closePath()
+}
+
 function drawPolygon(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -351,6 +388,10 @@ export const GraphCanvas = forwardRef<
   const paletteRef = useRef<LivePalette>(readLivePalette())
   const hoverNodeIdRef = useRef<string | null>(null)
   const hoverEdgeIdRef = useRef<string | null>(null)
+  const hoverAnimRef = useRef<{ focusId: string | null; progress: number }>({
+    focusId: null,
+    progress: 0,
+  })
   const dragRef = useRef<{
     mode: 'none' | 'pan' | 'node'
     nodeIdx: number
@@ -452,7 +493,7 @@ export const GraphCanvas = forwardRef<
     simEdgesRef.current = simEdges
     adjacencyRef.current = adj
     alphaRef.current = 1.0
-  }, [nodes, edges, communities, layoutMode, display.sizeMetric])
+  }, [nodes, edges, communities, layoutMode, display.sizeMetric, display.graphStyle])
 
   useEffect(() => {
     alphaRef.current = Math.max(alphaRef.current, 0.55)
@@ -640,9 +681,15 @@ export const GraphCanvas = forwardRef<
       const centerK = f.centerForce * 0.045 * alpha
       const clusterK =
         (mode === 'clusters' ? Math.max(f.clusterForce, 0.22) : f.clusterForce) * 0.06 * alpha
+      const isFlowchart = propsRef.current.display.graphStyle === 'flowchart'
       for (const node of sn) {
         if (node.pinned) continue
-        if (mode === 'radial') {
+        if (isFlowchart) {
+          const tier = FLOWCHART_DOMAIN_TIER[node.data.domain] ?? 2
+          const targetX = (tier - 2.5) * 195
+          node.vx += (targetX - node.x) * 0.095 * alpha
+          node.vy -= node.y * (centerK * 0.65)
+        } else if (mode === 'radial') {
           const targetR = node.data.is_god_node ? 85 : node.data.degree >= 2 ? 220 : 350
           const dist = Math.sqrt(node.x * node.x + node.y * node.y) || 1
           const delta = (targetR - dist) * 0.08 * alpha
@@ -690,7 +737,25 @@ export const GraphCanvas = forwardRef<
       const hasPath = pNodes.size > 0
       const hasSpotlight = spotIds.size > 0
       const now = performance.now()
-      const particlesOn = disp.showParticles && !prefersReducedMotion()
+      const reducedMotion = prefersReducedMotion()
+      const particlesOn = disp.showParticles && !reducedMotion
+      const graphStyle: GraphVisualStyle = disp.graphStyle || 'universe'
+      const labelMode: GraphLabelMode =
+        !disp.showLabels ? 'none' : disp.labelMode || 'hover_connected'
+      const isUniverse = graphStyle === 'universe'
+      const isFlowchart = graphStyle === 'flowchart'
+      const isObsidian = graphStyle === 'obsidian'
+      const isCircuit = graphStyle === 'neural_circuit'
+
+      // Smooth 60 FPS hover-reveal progress (0 -> 1) driving animated neighbor pulses & pill labels
+      const ha = hoverAnimRef.current
+      if (focusId !== ha.focusId) {
+        ha.focusId = focusId
+        ha.progress = focusId ? (reducedMotion ? 1 : 0.15) : 0
+      } else if (focusId && ha.progress < 1) {
+        ha.progress = Math.min(1, ha.progress + 0.14)
+      }
+      const hoverEase = 1 - Math.pow(1 - ha.progress, 3)
 
       let activeNeighborSet: Set<string> | null = null
       if (focusId) {
@@ -701,43 +766,97 @@ export const GraphCanvas = forwardRef<
       ctx.save()
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
-      // 1. Deep Cosmic Theme-Harmonized Backdrop
-      const deepBase = isLight ? p.bg : mixHex(p.bg, '#05060b', 0.45)
-      const coreNebula = isLight
-        ? mixHex(p.card, p.accent, 0.03)
-        : mixHex(p.bg, p.accent, 0.065)
-      const outerVoid = isLight ? mixHex(p.bg, p.surface, 0.65) : mixHex(p.bg, '#030306', 0.5)
-      const bgGrad = ctx.createRadialGradient(
-        w * 0.5,
-        h * 0.46,
-        16,
-        w * 0.5,
-        h * 0.46,
-        Math.max(w, h) * 0.88,
-      )
-      bgGrad.addColorStop(0, coreNebula)
-      bgGrad.addColorStop(0.55, deepBase)
-      bgGrad.addColorStop(1, outerVoid)
-      ctx.fillStyle = bgGrad
-      ctx.fillRect(0, 0, w, h)
+      // 1. Style-Specific Backdrop Canvas
+      if (isObsidian) {
+        ctx.fillStyle = p.bg
+        ctx.fillRect(0, 0, w, h)
+      } else if (isFlowchart) {
+        ctx.fillStyle = p.bg
+        ctx.fillRect(0, 0, w, h)
+        // Architectural dot-grid canvas
+        const dotStep = Math.max(16, 28 * Math.min(Math.max(cam.k, 0.55), 1.6))
+        const ox = ((cam.x % dotStep) + dotStep) % dotStep
+        const oy = ((cam.y % dotStep) + dotStep) % dotStep
+        ctx.fillStyle = colorAlpha(p.border, isLight ? 0.85 : 0.72)
+        for (let gx = ox; gx < w; gx += dotStep) {
+          for (let gy = oy; gy < h; gy += dotStep) {
+            ctx.fillRect(gx, gy, 1.35, 1.35)
+          }
+        }
+      } else if (isCircuit) {
+        ctx.fillStyle = isLight ? p.bg : mixHex(p.bg, '#030709', 0.35)
+        ctx.fillRect(0, 0, w, h)
+        // Precision engineering blueprint coordinate grid
+        const gridStep = Math.max(20, 36 * Math.min(Math.max(cam.k, 0.55), 1.5))
+        const ox = ((cam.x % gridStep) + gridStep) % gridStep
+        const oy = ((cam.y % gridStep) + gridStep) % gridStep
+        ctx.strokeStyle = colorAlpha(p.border, isLight ? 0.45 : 0.36)
+        ctx.lineWidth = 0.75
+        ctx.beginPath()
+        for (let gx = ox; gx < w; gx += gridStep) {
+          ctx.moveTo(gx, 0)
+          ctx.lineTo(gx, h)
+        }
+        for (let gy = oy; gy < h; gy += gridStep) {
+          ctx.moveTo(0, gy)
+          ctx.lineTo(w, gy)
+        }
+        ctx.stroke()
+      } else {
+        // Cosmic Universe Deep-Field Nebula Backdrop
+        const deepBase = isLight ? p.bg : mixHex(p.bg, '#05060b', 0.45)
+        const coreNebula = isLight
+          ? mixHex(p.card, p.accent, 0.04)
+          : mixHex(p.bg, p.accent, 0.08)
+        const outerVoid = isLight ? mixHex(p.bg, p.surface, 0.65) : mixHex(p.bg, '#020205', 0.55)
+        const bgGrad = ctx.createRadialGradient(
+          w * 0.5,
+          h * 0.46,
+          16,
+          w * 0.5,
+          h * 0.46,
+          Math.max(w, h) * 0.88,
+        )
+        bgGrad.addColorStop(0, coreNebula)
+        bgGrad.addColorStop(0.55, deepBase)
+        bgGrad.addColorStop(1, outerVoid)
+        ctx.fillStyle = bgGrad
+        ctx.fillRect(0, 0, w, h)
+      }
 
-      // 2. Ambient Parallax Depth Starfield
-      if (disp.showSpaceField) {
+      // 2. Ambient Twinkling Parallax Depth Starfield (Cosmic Universe)
+      if (isUniverse && disp.showSpaceField) {
         const starColor = isLight ? p.muted : '#cbd5e1'
-        const starMult = isLight ? 0.4 : 1.0
-        for (const star of SPACE_STARS) {
+        const starMult = isLight ? 0.42 : 1.0
+        for (let si = 0; si < SPACE_STARS.length; si += 1) {
+          const star = SPACE_STARS[si]
           const parallax = star.depth * 0.035
           const sx = (((star.x * w + cam.x * parallax) % w) + w) % w
           const sy = (((star.y * h + cam.y * parallax) % h) + h) % h
+          const twinkle = reducedMotion ? 1 : 0.68 + 0.32 * Math.sin(now * 0.0018 + si * 1.7)
           ctx.beginPath()
           ctx.arc(sx, sy, star.radius, 0, Math.PI * 2)
-          ctx.fillStyle = colorAlpha(starColor, star.alpha * starMult)
+          ctx.fillStyle = colorAlpha(starColor, star.alpha * starMult * twinkle)
           ctx.fill()
         }
       }
 
       ctx.translate(cam.x, cam.y)
       ctx.scale(cam.k, cam.k)
+
+      // 2b. Concentric Galactic Orbital Rings (Cosmic Universe)
+      if (isUniverse) {
+        ctx.save()
+        ctx.setLineDash([4 / Math.max(cam.k, 0.4), 7 / Math.max(cam.k, 0.4)])
+        ctx.lineWidth = 0.8 / Math.max(cam.k, 0.45)
+        for (const ringR of [115, 225, 345, 475]) {
+          ctx.beginPath()
+          ctx.arc(0, 0, ringR, 0, Math.PI * 2)
+          ctx.strokeStyle = colorAlpha(p.accent, isLight ? 0.1 : 0.085)
+          ctx.stroke()
+        }
+        ctx.restore()
+      }
 
       // 3. Soft Constellation Nebula Washes behind Leiden/Louvain Communities
       if (disp.showCommunityHulls && comms.length > 0 && sn.length > 0) {
@@ -787,7 +906,7 @@ export const GraphCanvas = forwardRef<
           ctx.fillStyle = halo
           ctx.fill()
 
-          if (cam.k < 0.82) {
+          if (labelMode === 'always' && cam.k < 0.82) {
             const label = commLabelMap.get(cid) ?? `Cluster #${cid}`
             ctx.font = `600 ${Math.max(9.5, 10.5 / Math.sqrt(cam.k))}px ${p.fontMono}`
             ctx.fillStyle = colorAlpha(commHex, 0.72)
@@ -866,21 +985,44 @@ export const GraphCanvas = forwardRef<
         } else if (edge.data.confidence === 'ambiguous') {
           ctx.setLineDash([2 / cam.k, 3.5 / cam.k])
         }
-        if (onPath) {
-          ctx.setLineDash([8 / cam.k, 4 / cam.k])
-          ctx.lineDashOffset = -(frameTick * 0.7) / cam.k
+        if (onPath || (onFocus && !reducedMotion)) {
+          ctx.setLineDash([7 / cam.k, 4 / cam.k])
+          ctx.lineDashOffset = -(frameTick * (onPath ? 0.8 : 0.55)) / cam.k
         }
 
         ctx.strokeStyle = strokeStyle
         ctx.lineWidth =
-          (onPath ? 2.4 : edgeIsHovered ? 2.0 : connected ? 1.45 : dimmed ? 0.5 : 0.88) /
+          (onPath ? 2.4 : edgeIsHovered ? 2.1 : connected ? 1.65 : dimmed ? 0.5 : isObsidian ? 0.75 : 0.92) /
           Math.max(cam.k, 0.45)
 
         ctx.beginPath()
         ctx.moveTo(a.x, a.y)
-        if (disp.curvedLinks) ctx.quadraticCurveTo(midX, midY, b.x, b.y)
-        else ctx.lineTo(b.x, b.y)
+        if (isFlowchart) {
+          const ctrlOffset = Math.max(36, Math.abs(dx) * 0.48)
+          ctx.bezierCurveTo(a.x + ctrlOffset, a.y, b.x - ctrlOffset, b.y, b.x, b.y)
+        } else if (isCircuit) {
+          const elbowX = (a.x + b.x) * 0.5
+          ctx.lineTo(elbowX, a.y)
+          ctx.lineTo(elbowX, b.y)
+          ctx.lineTo(b.x, b.y)
+        } else if (disp.curvedLinks) {
+          ctx.quadraticCurveTo(midX, midY, b.x, b.y)
+        } else {
+          ctx.lineTo(b.x, b.y)
+        }
         ctx.stroke()
+
+        // Solder-pad via dots on Neural Circuit corners
+        if (isCircuit && !dimmed && (connected || cam.k > 0.72)) {
+          const elbowX = (a.x + b.x) * 0.5
+          ctx.setLineDash([])
+          ctx.fillStyle = connected ? p.accent : colorAlpha(srcHex, 0.55)
+          const viaR = (connected ? 2.1 : 1.4) / Math.max(Math.sqrt(cam.k), 0.7)
+          ctx.beginPath()
+          ctx.arc(elbowX, a.y, viaR, 0, Math.PI * 2)
+          ctx.arc(elbowX, b.y, viaR, 0, Math.PI * 2)
+          ctx.fill()
+        }
 
         // Directional arrowhead on focused/hovered/path links (or all when showArrows enabled & zoomed)
         if (disp.showArrows && !dimmed && (connected || cam.k > 0.72)) {
@@ -924,40 +1066,80 @@ export const GraphCanvas = forwardRef<
           ctx.fillText(edge.data.kind, midX, midY - 4 / cam.k)
         }
 
-        // Flowing Relation Pulse Particles gliding along connections
+        // Flowing Relation Pulse Particles gliding along connections (accelerated when hovering a node!)
         if (
           particlesOn &&
           !dimmed &&
           edgeIndex < 220 &&
-          (connected || isSurprisingAccent || (!focusId && edgeIndex % 2 === 0))
+          (connected || isSurprisingAccent || (!focusId && !isObsidian && edgeIndex % 2 === 0))
         ) {
-          const speedMs = onPath ? 1500 : 2800
+          const speedMs = onPath ? 1300 : connected ? 1550 : 2800
           const pulse = (now / speedMs + (stableHash(`${a.data.id}:${b.data.id}`) % 1000) / 1000) % 1
           let px = a.x + dx * pulse
           let py = a.y + dy * pulse
-          if (disp.curvedLinks) {
+          if (isFlowchart) {
+            const cOff = Math.max(36, Math.abs(dx) * 0.48)
+            const inv = 1 - pulse
+            px =
+              inv * inv * inv * a.x +
+              3 * inv * inv * pulse * (a.x + cOff) +
+              3 * inv * pulse * pulse * (b.x - cOff) +
+              pulse * pulse * pulse * b.x
+            py =
+              inv * inv * inv * a.y +
+              3 * inv * inv * pulse * a.y +
+              3 * inv * pulse * pulse * b.y +
+              pulse * pulse * pulse * b.y
+          } else if (isCircuit) {
+            const elbowX = (a.x + b.x) * 0.5
+            if (pulse < 0.33) {
+              const t = pulse / 0.33
+              px = a.x + (elbowX - a.x) * t
+              py = a.y
+            } else if (pulse < 0.67) {
+              const t = (pulse - 0.33) / 0.34
+              px = elbowX
+              py = a.y + (b.y - a.y) * t
+            } else {
+              const t = (pulse - 0.67) / 0.33
+              px = elbowX + (b.x - elbowX) * t
+              py = b.y
+            }
+          } else if (disp.curvedLinks) {
             const inv = 1 - pulse
             px = inv * inv * a.x + 2 * inv * pulse * midX + pulse * pulse * b.x
             py = inv * inv * a.y + 2 * inv * pulse * midY + pulse * pulse * b.y
           }
           ctx.setLineDash([])
           ctx.beginPath()
-          ctx.arc(px, py, (connected || onPath ? 1.85 : 1.1) / Math.max(Math.sqrt(cam.k), 0.7), 0, Math.PI * 2)
+          ctx.arc(px, py, (connected || onPath ? 2.15 : 1.1) / Math.max(Math.sqrt(cam.k), 0.7), 0, Math.PI * 2)
           ctx.fillStyle = onPath || isSurprisingAccent ? p.accent : connected ? dstHex : srcHex
-          ctx.globalAlpha = connected || onPath ? 0.94 : 0.45
+          ctx.globalAlpha = connected || onPath ? 0.96 : 0.45
           ctx.fill()
         }
 
         ctx.restore()
       }
 
-      // 5. Luminous Celestial Nodes with Zenko's Geometric Domain Shapes
-      for (const node of sn) {
+      // 5. Style-Aware Nodes (Universe / Flowchart / Obsidian / Neural Circuit) + Animated Connected Hover Labels
+      const pendingLabels: Array<{
+        node: SimNode
+        r: number
+        nodeHex: string
+        emphasized: boolean
+        isNeighbor: boolean
+        dimmed: boolean
+        yOffset: number
+      }> = []
+
+      for (let nodeIdx = 0; nodeIdx < sn.length; nodeIdx += 1) {
+        const node = sn[nodeIdx]
         const isSelected = node.data.id === selId
         const isHovered = node.data.id === hoverId
         const isOnPath = hasPath && pNodes.has(node.data.id)
         const isSpotlight = hasSpotlight && spotIds.has(node.data.id)
         const isNeighbor = activeNeighborSet !== null && activeNeighborSet.has(node.data.id)
+        const isConnectedPeer = Boolean(focusId && isNeighbor && !isHovered && !isSelected)
         const dimmed =
           (hasPath && !isOnPath) ||
           (!hasPath && hasSpotlight && !isSpotlight) ||
@@ -965,19 +1147,31 @@ export const GraphCanvas = forwardRef<
 
         const nodeHex = resolveDomainHex(node.data.domain, isLight)
         const emphasized = isSelected || isHovered || isOnPath || isSpotlight
-        const r = node.radius + (emphasized ? 1.15 : 0)
+        const pulseWave =
+          !reducedMotion && (emphasized || isConnectedPeer)
+            ? Math.sin(now * 0.006 + nodeIdx * 0.9) * 1.15 * hoverEase
+            : 0
+        const r =
+          node.radius +
+          (emphasized ? 1.65 * hoverEase : isConnectedPeer ? 1.1 * hoverEase : 0) +
+          Math.max(0, pulseWave * 0.45)
 
         ctx.save()
-        ctx.globalAlpha = dimmed ? 0.13 : 0.94
+        ctx.globalAlpha = dimmed ? 0.13 : 0.95
 
-        // 5a. Celestial Corona Halo
-        if (disp.showGlow && !dimmed && (emphasized || node.data.is_god_node || (focusId && isNeighbor))) {
-          const mult = isSelected || isOnPath ? 4.2 : isHovered ? 3.5 : node.data.is_god_node ? 2.7 : 2.1
-          const glowR = r * mult
+        // 5a. Corona Glow Halo (Universe, Circuit, or active Flowchart/Obsidian hover)
+        if (
+          disp.showGlow &&
+          !dimmed &&
+          ((!isObsidian && (emphasized || node.data.is_god_node || isConnectedPeer)) ||
+            (isObsidian && (emphasized || isConnectedPeer)))
+        ) {
+          const mult = isSelected || isOnPath ? 4.3 : isHovered ? 3.8 : isConnectedPeer ? 2.9 : node.data.is_god_node ? 2.8 : 2.1
+          const glowR = r * mult + Math.max(0, pulseWave * 2)
           const glow = ctx.createRadialGradient(node.x, node.y, r * 0.2, node.x, node.y, glowR)
           const haloColor = isOnPath ? p.accent : nodeHex
-          glow.addColorStop(0, colorAlpha(haloColor, emphasized ? 0.54 : 0.3))
-          glow.addColorStop(0.45, colorAlpha(haloColor, 0.11))
+          glow.addColorStop(0, colorAlpha(haloColor, emphasized ? 0.58 : isConnectedPeer ? 0.44 : 0.3))
+          glow.addColorStop(0.48, colorAlpha(haloColor, 0.12))
           glow.addColorStop(1, colorAlpha(haloColor, 0))
           ctx.fillStyle = glow
           ctx.beginPath()
@@ -985,58 +1179,166 @@ export const GraphCanvas = forwardRef<
           ctx.fill()
         }
 
-        // 5b. Active / God-Node Orbit Ring
-        if (emphasized || (node.data.is_god_node && !dimmed)) {
-          ctx.beginPath()
-          ctx.arc(node.x, node.y, r + 4.2, 0, Math.PI * 2)
-          ctx.strokeStyle = colorAlpha(
-            isOnPath ? p.accent : nodeHex,
-            emphasized ? 0.85 : 0.34,
-          )
-          ctx.lineWidth = (emphasized ? 1.45 : 0.95) / Math.max(cam.k, 0.5)
+        let labelOffsetY = r + 6 / cam.k
+
+        if (isFlowchart) {
+          // Sleek Flowchart Card Node (compact domain pill at rest, illuminated card on hover/connected!)
+          const cardW = emphasized || isConnectedPeer ? 28 : 22
+          const cardH = emphasized || isConnectedPeer ? 18 : 15
+          const left = node.x - cardW * 0.5
+          const top = node.y - cardH * 0.5
+          labelOffsetY = cardH * 0.5 + 6 / cam.k
+
+          if (emphasized || isConnectedPeer) {
+            drawRoundedRectPath(ctx, left - 3 - pulseWave * 0.5, top - 3 - pulseWave * 0.5, cardW + 6 + pulseWave, cardH + 6 + pulseWave, 7)
+            ctx.strokeStyle = colorAlpha(isOnPath ? p.accent : nodeHex, emphasized ? 0.72 : 0.48)
+            ctx.lineWidth = 1.2 / Math.max(cam.k, 0.5)
+            ctx.stroke()
+          }
+
+          drawRoundedRectPath(ctx, left, top, cardW, cardH, 5)
+          ctx.fillStyle = p.card
+          ctx.fill()
+          ctx.strokeStyle = emphasized || isConnectedPeer ? (isOnPath ? p.accent : nodeHex) : colorAlpha(nodeHex, 0.55)
+          ctx.lineWidth = (emphasized ? 1.6 : 1.05) / Math.max(cam.k, 0.5)
           ctx.stroke()
+
+          // Domain accent rail on left edge of flowchart card
+          drawRoundedRectPath(ctx, left + 1.5, top + 2.5, 3, cardH - 5, 1.5)
+          ctx.fillStyle = isOnPath ? p.accent : nodeHex
+          ctx.fill()
+
+          // Mini domain glyph dot inside card
+          ctx.beginPath()
+          ctx.arc(node.x + 2, node.y, emphasized ? 3.2 : 2.6, 0, Math.PI * 2)
+          ctx.fillStyle = isOnPath ? p.accent : nodeHex
+          ctx.fill()
+        } else if (isCircuit) {
+          // Neural Circuit Octagonal IC Node with pulsing pin ring
+          if (emphasized || isConnectedPeer) {
+            drawPolygon(ctx, node.x, node.y, r + 4.5 + pulseWave * 0.8, 8, Math.PI / 8)
+            ctx.strokeStyle = colorAlpha(isOnPath ? p.accent : nodeHex, emphasized ? 0.88 : 0.56)
+            ctx.lineWidth = (emphasized ? 1.45 : 1.05) / Math.max(cam.k, 0.5)
+            ctx.stroke()
+          }
+          drawPolygon(ctx, node.x, node.y, r + 0.8, 8, Math.PI / 8)
+          ctx.fillStyle = p.card
+          ctx.fill()
+          ctx.strokeStyle = isOnPath ? p.accent : nodeHex
+          ctx.lineWidth = (emphasized ? 1.8 : 1.2) / Math.max(cam.k, 0.5)
+          ctx.stroke()
+          ctx.beginPath()
+          ctx.arc(node.x, node.y, Math.max(2.2, r * 0.42), 0, Math.PI * 2)
+          ctx.fillStyle = isOnPath ? p.accent : nodeHex
+          ctx.fill()
+        } else {
+          // Cosmic Universe OR Obsidian Minimal Node
+          if (emphasized || isConnectedPeer || (isUniverse && node.data.is_god_node && !dimmed)) {
+            const ringR = r + (emphasized ? 4.8 : isConnectedPeer ? 3.8 : 4.0) + pulseWave * 0.9
+            ctx.beginPath()
+            ctx.arc(node.x, node.y, ringR, 0, Math.PI * 2)
+            ctx.strokeStyle = colorAlpha(
+              isOnPath ? p.accent : nodeHex,
+              emphasized ? 0.9 : isConnectedPeer ? 0.65 * hoverEase : 0.34,
+            )
+            ctx.lineWidth = (emphasized ? 1.55 : isConnectedPeer ? 1.15 : 0.95) / Math.max(cam.k, 0.5)
+            ctx.stroke()
+          }
+
+          if (isObsidian) {
+            ctx.beginPath()
+            ctx.arc(node.x, node.y, r, 0, Math.PI * 2)
+            ctx.closePath()
+          } else {
+            drawNodeGlyph(ctx, node.data.shape, node.x, node.y, r)
+          }
+          ctx.fillStyle = isOnPath ? p.accent : nodeHex
+          ctx.fill()
+          ctx.lineWidth = (emphasized ? 1.55 : 0.85) / Math.max(cam.k, 0.5)
+          ctx.strokeStyle = emphasized ? p.fg : colorAlpha(p.bg, 0.85)
+          ctx.stroke()
+
+          // Bright Stellar Core on Universe hubs & hovered/connected nodes
+          if (isUniverse && (node.data.is_god_node || emphasized || isConnectedPeer)) {
+            ctx.beginPath()
+            ctx.arc(node.x, node.y, Math.max(1.4, r * 0.34), 0, Math.PI * 2)
+            ctx.fillStyle = isLight ? '#fffbeb' : '#ffffff'
+            ctx.globalAlpha = (dimmed ? 0.13 : 1) * (emphasized ? 0.94 : 0.72)
+            ctx.fill()
+          }
         }
 
-        // 5c. Crisp Luminous Geometric Glyph
-        drawNodeGlyph(ctx, node.data.shape, node.x, node.y, r)
-        ctx.fillStyle = isOnPath ? p.accent : nodeHex
+        // Determine if this node's name should be revealed according to `labelMode`
+        const shouldShowLabel =
+          labelMode === 'none'
+            ? false
+            : labelMode === 'hover_connected'
+              ? emphasized || isConnectedPeer
+              : labelMode === 'hubs_only'
+                ? emphasized || isConnectedPeer || node.data.is_god_node
+                : emphasized ||
+                  isConnectedPeer ||
+                  node.data.is_god_node ||
+                  cam.k >= disp.labelZoomThreshold
+
+        if (shouldShowLabel && !dimmed) {
+          pendingLabels.push({
+            node,
+            r,
+            nodeHex,
+            emphasized,
+            isNeighbor: isConnectedPeer,
+            dimmed,
+            yOffset: labelOffsetY,
+          })
+        }
+
+        ctx.restore()
+      }
+
+      // 5e. Crisp Floating Pill Nameplates drawn ABOVE all nodes so connected names are always legible
+      for (const item of pendingLabels) {
+        const { node, nodeHex, emphasized, isNeighbor: isPeer, yOffset } = item
+        const text =
+          node.data.label.length > 30
+            ? `${node.data.label.slice(0, 28)}…`
+            : node.data.label
+        const fontSize = Math.max(
+          9.5,
+          Math.min(13, (emphasized ? 11.5 : 10.4) / Math.sqrt(Math.max(cam.k, 0.45))),
+        )
+        const revealAlpha =
+          labelMode === 'hover_connected' ? Math.max(0.2, hoverEase) : 1
+
+        ctx.save()
+        ctx.font = `${emphasized ? 600 : 500} ${fontSize}px ${p.fontSans}`
+        const metrics = ctx.measureText(text)
+        const padX = 6 / Math.sqrt(Math.max(cam.k, 0.5))
+        const padY = 3 / Math.sqrt(Math.max(cam.k, 0.5))
+        const dotGap = 5 / Math.sqrt(Math.max(cam.k, 0.5))
+        const pillW = metrics.width + padX * 2 + dotGap + 3
+        const pillH = fontSize + padY * 2
+        const px = node.x - pillW * 0.5
+        const py = node.y + yOffset - (1 - revealAlpha) * 3
+
+        ctx.globalAlpha = (emphasized ? 0.98 : isPeer ? 0.92 : 0.86) * revealAlpha
+        drawRoundedRectPath(ctx, px, py, pillW, pillH, pillH * 0.48)
+        ctx.fillStyle = colorAlpha(p.card, isLight ? 0.94 : 0.92)
         ctx.fill()
-        ctx.lineWidth = (emphasized ? 1.55 : 0.85) / Math.max(cam.k, 0.5)
-        ctx.strokeStyle = emphasized ? p.fg : colorAlpha(p.bg, 0.8)
+        ctx.strokeStyle = colorAlpha(emphasized ? nodeHex : p.border, emphasized ? 0.78 : 0.85)
+        ctx.lineWidth = (emphasized ? 1.1 : 0.8) / Math.max(cam.k, 0.5)
         ctx.stroke()
 
-        // 5d. Bright Stellar Core on God Nodes & Active Hubs
-        if (node.data.is_god_node || emphasized) {
-          ctx.beginPath()
-          ctx.arc(node.x, node.y, Math.max(1.4, r * 0.34), 0, Math.PI * 2)
-          ctx.fillStyle = isLight ? '#fffbeb' : '#ffffff'
-          ctx.globalAlpha = (dimmed ? 0.13 : 1) * (emphasized ? 0.92 : 0.68)
-          ctx.fill()
-        }
+        // Tiny domain indicator dot inside nameplate
+        ctx.beginPath()
+        ctx.arc(px + padX + 1.5, py + pillH * 0.5, Math.max(2, 2.3 / Math.sqrt(Math.max(cam.k, 0.6))), 0, Math.PI * 2)
+        ctx.fillStyle = nodeHex
+        ctx.fill()
 
-        // 5e. Clean Floating Label with Halo Backdrop
-        const showLabel =
-          disp.showLabels &&
-          (emphasized ||
-            node.data.is_god_node ||
-            isNeighbor ||
-            cam.k >= disp.labelZoomThreshold)
-        if (showLabel) {
-          const text =
-            node.data.label.length > 28
-              ? `${node.data.label.slice(0, 26)}…`
-              : node.data.label
-          const fontSize = Math.max(9.5, Math.min(12.5, (emphasized ? 11.2 : 10) / Math.sqrt(Math.max(cam.k, 0.45))))
-          ctx.globalAlpha = dimmed ? 0.12 : emphasized || node.data.is_god_node ? 0.98 : 0.84
-          ctx.font = `${emphasized || node.data.is_god_node ? 600 : 500} ${fontSize}px ${p.fontSans}`
-          ctx.textAlign = 'center'
-          ctx.textBaseline = 'top'
-          ctx.shadowColor = colorAlpha(p.bg, 0.96)
-          ctx.shadowBlur = 5
-          ctx.fillStyle = emphasized || node.data.is_god_node ? p.fg : mixHex(p.fg, p.muted, 0.32)
-          ctx.fillText(text, node.x, node.y + r + 5 / cam.k)
-        }
-
+        ctx.fillStyle = emphasized ? p.fg : mixHex(p.fg, p.muted, 0.15)
+        ctx.textAlign = 'left'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(text, px + padX + dotGap + 2.5, py + pillH * 0.5 + 0.3)
         ctx.restore()
       }
 
@@ -1074,8 +1376,14 @@ export const GraphCanvas = forwardRef<
 
   const hitTestNode = (wx: number, wy: number): number => {
     const sn = simNodesRef.current
+    const isFlow = propsRef.current.display.graphStyle === 'flowchart'
     for (let i = sn.length - 1; i >= 0; i -= 1) {
       const n = sn[i]
+      if (isFlow) {
+        const pad = 6 / cameraRef.current.k
+        if (Math.abs(wx - n.x) <= 15 + pad && Math.abs(wy - n.y) <= 10 + pad) return i
+        continue
+      }
       const hitR = n.radius + 6 / cameraRef.current.k
       const dx = wx - n.x
       const dy = wy - n.y

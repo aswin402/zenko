@@ -4,6 +4,25 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.186] - 2026-12-15
+
+Promoted the user's active **Pure OLED** Signature theme and component configuration as Zenko's canonical default, introduced 6 one-click **Inbuilt Zenko Styles** in Appearance Studio, fixed clipped custom Color Pickers with viewport-clamped portals, unified Toast placement and top-edge visibility across every toast renderer, removed the horizontal center line inside the chat composer, redesigned **FabricKit Minimal + More Menu** into a pure minimal rounded textarea with a bottom-right 3-dot corner trigger, and upgraded the **Knowledge Graph** to hover-only animated connected labels with 4 selectable visual styles.
+
+### Added, Changed & Fixed
+- **Canonical Zenko Signature Defaults & Inbuilt Zenko Styles (`crates/zenko-core/src/{constants,ui}.rs`, `webui/src/lib/{types,api,zenko-styles}.ts`, `webui/src/components/views/AppearanceStudio.tsx`):**
+  - Promoted the user's live `pure_oled` (`#ff5a26`, `obel_mono` + `jetbrains`, `itshover`, `vertical_stream`, `fabrickit_textarea`, `inline_aui_merged`, `rareui_animated_icon`, `beui_reasoning_cascade`, `beui_agent_activity`, `beui_meter`, `kokonut_dithered`, `libraries_border_beam`, `easeui_bubble`, `editorial_warm`, `aui_data_table`, `aimran_copy_command`, `uistacks_citation`, `motion_brew_nav`, `glass_pill`, `beui_toast_stack` + `SIGNATURE_COMPONENT_CHROME`) as Zenko's default configuration across Rust core, CLI setup, and WebUI.
+  - Added 6 curated full-workspace **Inbuilt Zenko Styles** (`zenko_signature`, `obsidian_editorial`, `tactical_terminal`, `warm_atelier`, `arctic_flow`, `monochrome_zen`) selectable in one click at the top of Appearance Studio while keeping every component 100% customizable afterwards.
+- **Unclipped Portaled Color Picker (`webui/src/components/motion/color-picker.tsx`):**
+  - Portaled `ColorPickerContent` into `document.body` (`z-[600]`) with live viewport-clamped `position: fixed` placement, automatic top/bottom flipping, and scroll/resize reflow so custom color panels are never clipped by `overflow-hidden` Studio cards.
+- **Unified Toast Placement & Top-Edge Visibility (`webui/src/App.tsx`, `webui/src/components/beui-kit/components/motion/animated-toast-stack.tsx`, `webui/src/components/easeui/toast.tsx`, `webui/src/components/views/BeuiFoundationPreviews.tsx`):**
+  - Wired all toast stacks (`beui_toast_stack`, `spectrum_toast_stack`, `easeui_toast`, default/custom) to strictly honor `ui.surface.toast_position` at `z-[550]` with safe viewport insets (`top-5`/`bottom-5`/`left-5`/`right-5`, `max-w-[calc(100vw-2.5rem)]`) and fixed `BeuiAnimatedToastStack` props (`fixed`, `position`, `status`) so top-center/top-left/top-right toasts render fully unclipped.
+- **Borderless Chatbox Center + FabricKit Minimal Corner-Dot Redesign (`webui/src/components/ui/chatcn/prompt-input.tsx`, `webui/src/components/chat/PromptComposer.tsx`):**
+  - Removed the `border-t` horizontal center divider from `PromptInputToolbar` across composer variants.
+  - Redesigned `fabrickit_textarea` to remove the bottom toolbar entirely and place only a subtle 3-dot triangular corner trigger (`fabrickit-corner-dock`) at the bottom-right corner of the minimal rounded textarea, opening a themed More Menu popover with Model & Effort, Attach & Live Workspace Search, Voice Dictation, Permission Mode, ZMode, Context Meter, and Send/Stop controls.
+- **Knowledge Graph Hover-Connected Labels & 4 Visual Styles (`webui/src/components/graph/GraphCanvas.tsx`, `webui/src/components/views/{KnowledgeGraphView,StudioPreviews}.tsx`, `crates/zenko-core/src/{ui,studio_schema/{mod,tree}}.rs`):**
+  - Defaulted `label_mode` to `hover_connected` so resting graph nodes stay clutter-free and hovering/selecting any node smoothly animates connected neighbor halos, energized edges, and crisp pill nameplates for only the hovered node and its direct connections.
+  - Added 4 Knowledge Graph visual styles (`universe` Cosmic Universe, `flowchart` Graph Flowchart, `obsidian` Obsidian Minimal, and `neural_circuit` Neural Circuit) selectable both live in the Knowledge Graph HUD and inside Appearance Studio.
+
 ## [0.1.185] - 2026-12-15
 
 Fixed the chat composer corner gap in floating blur + ambient elevation shadow with a seamless 360° corner-to-corner feathered halo and diagonal corner shadows, separated **Tool Header Output & Status** (`chatcn_tool_status`) into its own independent Appearance Studio customization component, and added React Bits Micro (`CallChip`, `StatusMark`, and `ContextMeter`) across Tool Headers, Trailing Tool Status, Context Meter Trigger, and Context Meter Menu.

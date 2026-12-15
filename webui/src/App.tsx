@@ -138,12 +138,24 @@ const TOAST_POSITION_STACK_CLASS: Record<
   NonNullable<UiCustomization['surface']['toast_position']>,
   string
 > = {
-  top_center: 'top-4 left-1/2 -translate-x-1/2 items-center',
-  top_right: 'top-4 right-5 items-end',
-  top_left: 'top-4 left-5 items-start',
+  top_center: 'top-5 left-1/2 -translate-x-1/2 items-center',
+  top_right: 'top-5 right-5 items-end',
+  top_left: 'top-5 left-5 items-start',
   bottom_center: 'bottom-5 left-1/2 -translate-x-1/2 items-center',
   bottom_right: 'bottom-5 right-5 items-end',
   bottom_left: 'bottom-5 left-5 items-start',
+}
+
+const TOAST_POSITION_TO_BEUI: Record<
+  NonNullable<UiCustomization['surface']['toast_position']>,
+  'top-left' | 'top-center' | 'top-right' | 'bottom-left' | 'bottom-center' | 'bottom-right'
+> = {
+  top_left: 'top-left',
+  top_center: 'top-center',
+  top_right: 'top-right',
+  bottom_left: 'bottom-left',
+  bottom_center: 'bottom-center',
+  bottom_right: 'bottom-right',
 }
 
 export default function App() {
@@ -2802,56 +2814,76 @@ export default function App() {
       </CenterMorphModal>
 
       {/* Toast Stack powered by SpectrumUI, BeUI AnimatedToastStack, EaseUI Swipe Toaster, or customizable Zenko Toasts */}
-      {ui.surface.toast_style === 'spectrum_toast_stack' ? (
-        toasts.length > 0 ? (
-          <div className="pointer-events-none fixed right-4 top-4 z-[400] w-80 max-w-[92vw]">
-            <div className="pointer-events-auto">
-              <SpectrumToastStack
-                toasts={toasts.map((t) => ({
-                  id: String(t.id),
-                  title: t.message,
-                  kind: t.kind,
-                }))}
-                onDismiss={(id) =>
-                  setToasts((prev) => prev.filter((item) => String(item.id) !== id))
-                }
-                className={resolveComponentChrome(ui.components.chat_page, 'toast')}
-              />
-            </div>
-          </div>
-        ) : null
-      ) : ui.surface.toast_style === 'beui_toast_stack' ? (
-        <BeuiAnimatedToastStack
-          toasts={toasts.map((t) => ({
-            id: String(t.id),
-            title: t.message,
-            variant: t.kind === 'error' ? 'error' : t.kind === 'success' ? 'success' : 'info',
-          }))}
-          onDismiss={(id) => setToasts((prev) => prev.filter((item) => String(item.id) !== id))}
-          className={resolveComponentChrome(ui.components.chat_page, 'toast')}
-        />
-      ) : ui.surface.toast_style === 'easeui_toast' ? (
-        <EaseToaster position={ui.surface.toast_position || 'top_center'} />
-      ) : (
-        (() => {
-          const toastPos = ui.surface.toast_position || 'top_center'
-          const toastStyle = ui.surface.toast_style || 'default'
-          const isTop = toastPos.startsWith('top_')
-          const posClass = TOAST_POSITION_STACK_CLASS[toastPos] || TOAST_POSITION_STACK_CLASS.top_center
-          const alignClass = toastPos.endsWith('_center')
-            ? 'items-center'
-            : toastPos.endsWith('_right')
-              ? 'items-end'
-              : 'items-start'
-          const yOffset = isTop ? -10 : 10
-          return (
+      {(() => {
+        const toastPos = ui.surface.toast_position || 'bottom_right'
+        const toastStyle = ui.surface.toast_style || 'beui_toast_stack'
+        const toastChrome = resolveComponentChrome(ui.components.chat_page, 'toast')
+        const posClass =
+          TOAST_POSITION_STACK_CLASS[toastPos] || TOAST_POSITION_STACK_CLASS.bottom_right
+        const beuiPos = TOAST_POSITION_TO_BEUI[toastPos] || 'bottom-right'
+
+        if (toastStyle === 'spectrum_toast_stack') {
+          return toasts.length > 0 ? (
             <div
+              data-slot="zenko-toast-viewport"
+              data-toast-style="spectrum_toast_stack"
+              data-toast-position={toastPos}
               className={cn(
-                'pointer-events-none fixed z-[400] flex w-80 max-w-[92vw] flex-col gap-2',
-                alignClass,
+                'pointer-events-none fixed z-[550] flex w-[min(22rem,calc(100vw-2.5rem))] flex-col',
                 posClass,
               )}
             >
+              <div className="pointer-events-auto w-full">
+                <SpectrumToastStack
+                  toasts={toasts.map((t) => ({
+                    id: String(t.id),
+                    title: t.message,
+                    kind: t.kind,
+                  }))}
+                  onDismiss={(id) =>
+                    setToasts((prev) => prev.filter((item) => String(item.id) !== id))
+                  }
+                  className={toastChrome}
+                />
+              </div>
+            </div>
+          ) : null
+        }
+
+        if (toastStyle === 'beui_toast_stack') {
+          return (
+            <BeuiAnimatedToastStack
+              fixed
+              position={beuiPos}
+              toasts={toasts.map((t) => ({
+                id: String(t.id),
+                title: t.message,
+                status: t.kind === 'error' ? 'error' : t.kind === 'success' ? 'success' : 'info',
+              }))}
+              onDismiss={(id) =>
+                setToasts((prev) => prev.filter((item) => String(item.id) !== id))
+              }
+              classNames={toastChrome ? { surface: toastChrome } : undefined}
+            />
+          )
+        }
+
+        if (toastStyle === 'easeui_toast') {
+          return <EaseToaster position={toastPos} />
+        }
+
+        const isTop = toastPos.startsWith('top_')
+        const yOffset = isTop ? -10 : 10
+        return (
+          <div
+            data-slot="zenko-toast-viewport"
+            data-toast-style={toastStyle}
+            data-toast-position={toastPos}
+            className={cn(
+              'pointer-events-none fixed z-[550] flex w-[min(23rem,calc(100vw-2.5rem))] flex-col gap-2',
+              posClass,
+            )}
+          >
               <AnimatePresence>
                 {toasts.map((t) => {
                   const accentColor =
@@ -3148,8 +3180,7 @@ export default function App() {
               </AnimatePresence>
             </div>
           )
-        })()
-      )}
+      })()}
     </div>
     </ZenkoTooltipProvider>
     </ZenkoIconProvider>

@@ -92,7 +92,7 @@ const DOT = 40;
 const RADIUS = 20;
 // The card and the open list share one width, so swapping between them only
 // moves the height.
-const CARD = "w-[22rem] max-w-[calc(100vw-2rem)]";
+const CARD = "w-[22rem] max-w-[calc(100vw-2.5rem)]";
 // Closing waits a beat, so a shell resizing under the pointer never flaps.
 const COLLAPSE_DELAY = 120;
 // The island's size spring. Less bounce than SPRING_MORPH: a toast resizes
@@ -115,12 +115,12 @@ const SWIPE_DISTANCE = 72;
 const SWIPE_SPEED = 520;
 
 const POSITION_CLASS: Record<ToastPosition, string> = {
-  "top-left": "left-4 top-4 justify-start",
-  "top-center": "left-1/2 top-4 -translate-x-1/2 justify-center",
-  "top-right": "right-4 top-4 justify-end",
-  "bottom-left": "bottom-6 left-4 justify-start",
-  "bottom-center": "bottom-6 left-1/2 -translate-x-1/2 justify-center",
-  "bottom-right": "bottom-6 right-4 justify-end",
+  "top-left": "left-5 top-5 justify-start",
+  "top-center": "left-1/2 top-5 -translate-x-1/2 justify-center",
+  "top-right": "right-5 top-5 justify-end",
+  "bottom-left": "bottom-5 left-5 justify-start",
+  "bottom-center": "bottom-5 left-1/2 -translate-x-1/2 justify-center",
+  "bottom-right": "bottom-5 right-5 justify-end",
 };
 
 // Content pins to the corner the island grows from: it holds still while the
@@ -197,11 +197,12 @@ export function AnimatedToastStack({
 
   const layer = (
     <div
+      data-slot="beui-toast-stack"
+      data-toast-position={position}
       className={cn(
         "pointer-events-none flex",
-        // Above dialogs and menus (z-[100]), so a toast fired from one shows;
-        // below tooltips and popovers (z-[9999]).
-        resolvedPlacement === "fixed" && "fixed z-[200]",
+        // Above headers, floating docks, dialogs and menus so toasts are never clipped.
+        resolvedPlacement === "fixed" && "fixed z-[550]",
         resolvedPlacement === "absolute" && "absolute z-20",
         resolvedPlacement !== "static" && cn(CARD, POSITION_CLASS[position]),
         classNames?.root,
@@ -330,7 +331,7 @@ function Island({
       aria-label={labels.region}
       // Reachable from the keyboard even as a pill with nothing to press.
       tabIndex={0}
-      initial={reduce ? { opacity: 0 } : { opacity: 0, width: DOT, height: DOT, y: 16 * edge, filter: "blur(6px)" }}
+      initial={reduce ? { opacity: 0 } : { opacity: 0, width: DOT, height: DOT, y: 12 * edge, filter: "blur(6px)" }}
       animate={{
         opacity: 1,
         x: 0,
@@ -387,7 +388,7 @@ function Island({
       className={cn(
         // A ring, not a border: the shell's box stays exactly the content's
         // size, so leaving content is pinned where it was drawn.
-        "pointer-events-auto relative flex touch-pan-y overflow-hidden bg-card text-foreground shadow-[0_8px_24px_-8px_rgb(0_0_0/0.16)] ring-1 ring-border outline-none",
+        "pointer-events-auto relative flex max-w-[calc(100vw-2.5rem)] touch-pan-y overflow-hidden bg-card text-foreground shadow-[0_8px_24px_-8px_rgb(0_0_0/0.16)] ring-1 ring-border outline-none",
         "focus-visible:ring-2 focus-visible:ring-ring",
         PIN_CLASS[position],
         classNames?.surface,
@@ -395,7 +396,7 @@ function Island({
     >
       {/* w-max keeps this at the natural size of what is shown; the shell
           springs its real width and height toward it. */}
-      <div ref={sizer} className="w-max shrink-0">
+      <div ref={sizer} className="w-max max-w-[calc(100vw-2.5rem)] shrink-0">
         <AnimatePresence mode="popLayout" initial={false} anchorX={anchorX} anchorY={anchorY}>
           {open || !compact ? (
             // The card and the open list are one stack: the newest toast's row

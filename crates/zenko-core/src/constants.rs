@@ -53,7 +53,8 @@ pub const CHAT_PROJECT_MAX_NAME_CHARS: usize = 64;
 pub const CHAT_PROJECT_MAX_DESC_CHARS: usize = 240;
 pub const CHAT_PROJECT_DEFAULT_ICON: &str = "folder";
 
-pub const DEFAULT_THEME_PRESET: &str = "zenko_vermilion";
+pub const DEFAULT_THEME_PRESET: &str = "pure_oled";
+pub const DEFAULT_ZENKO_STYLE_PRESET: &str = "zenko_signature";
 pub const DEFAULT_THEME_DARK_MODE: &str = "dark";
 pub const DEFAULT_THEME_LIGHT_MODE: &str = "light";
 

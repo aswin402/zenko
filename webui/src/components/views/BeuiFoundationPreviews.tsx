@@ -387,20 +387,20 @@ export function BeuiToastStackPreview({ ui }: { ui: UiCustomization }) {
       id: 't1',
       title: 'Session restored',
       description: 'Returned cleanly to your previous conversation.',
-      variant: 'success' as const,
+      status: 'success' as const,
     },
     {
       id: 't2',
       title: 'Knowledge Graph updated',
       description: 'Indexed 14 new links across skills & memories.',
-      variant: 'info' as const,
+      status: 'info' as const,
     },
   ])
 
   return (
     <div className="flex w-full max-w-[540px] flex-col items-center gap-3">
       <div className="flex w-full items-center justify-between font-mono text-[11px] text-[var(--muted)]">
-        <span>BeUI Animated Toast Stack · placement: {ui.surface.toast_position || 'top_center'}</span>
+        <span>BeUI Animated Toast Stack · placement: {ui.surface.toast_position || 'bottom_right'}</span>
         <button
           type="button"
           onClick={() =>
@@ -410,7 +410,7 @@ export function BeuiToastStackPreview({ ui }: { ui: UiCustomization }) {
                 id: `t-${Date.now()}`,
                 title: 'Notification pushed',
                 description: 'Hover stack to expand or swipe to dismiss.',
-                variant: 'info' as const,
+                status: 'info' as const,
               },
             ])
           }
