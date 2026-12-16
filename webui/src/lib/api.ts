@@ -285,7 +285,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     uistacks_prompt_attachments_style: 'strip',
     uistacks_mention_prompt_style: 'pills',
     chatcn_memory_chip_variant: 'minimal_outline',
-    chatcn_error_state_variant: 'aui_error_state',
+    chatcn_error_state_variant: 'beui_alert',
     composer_loader_color_tone: 'iridescent',
     composer_loader_speed: 'normal',
     composer_loader_strength: 0.75,

@@ -10,10 +10,14 @@ import { cn } from "@/lib/utils"
 interface MessageEditProps extends Omit<React.ComponentProps<"form">, "onSubmit" | "defaultValue"> {
   /** The message text to start from. */
   defaultValue: string
-  /** Called with the new text. Saving unchanged text cancels instead. */
+  /** Called with the submitted text. */
   onSave: (text: string) => void
   onCancel: () => void
-  /** Replies after this message that saving will replace. Shows a warning when above 0. */
+  /** Primary submit button label. Defaults to "Send". */
+  submitLabel?: string
+  /** Whether submitting unchanged text still invokes `onSave`. Defaults to true. */
+  allowUnchanged?: boolean
+  /** Replies after this message that sending will replace. Shows a warning when above 0. */
   replies?: number
   /** Grow up to this height before scrolling, in px. Defaults to 40% of the viewport. */
   maxHeight?: number
@@ -36,6 +40,8 @@ function MessageEdit({
   defaultValue,
   onSave,
   onCancel,
+  submitLabel = "Send",
+  allowUnchanged = true,
   replies = 0,
   maxHeight,
   label = "Edit message",
@@ -84,7 +90,7 @@ function MessageEdit({
   const trimmed = value.trim()
   const save = () => {
     if (!trimmed) return
-    if (trimmed === defaultValue.trim()) onCancel()
+    if (!allowUnchanged && trimmed === defaultValue.trim()) onCancel()
     else onSave(trimmed)
   }
 
@@ -141,7 +147,7 @@ function MessageEdit({
             className="chatcn-text-12 text-chatcn-fg-subtle me-auto flex items-center gap-1.5 [&_svg]:size-3.5 [&_svg]:shrink-0"
           >
             <CircleAlertIcon aria-hidden="true" />
-            Saving replaces {replies} {replies === 1 ? "reply" : "replies"}
+            Sending replaces {replies} {replies === 1 ? "reply" : "replies"}
           </p>
         ) : (
           <p className="chatcn-text-12 text-chatcn-fg-subtle me-auto hidden items-center gap-1 sm:flex">
@@ -152,7 +158,7 @@ function MessageEdit({
           Cancel
         </Button>
         <Button type="submit" size="sm" variant="solid" disabled={!trimmed}>
-          Save
+          {submitLabel}
         </Button>
       </div>
     </form>

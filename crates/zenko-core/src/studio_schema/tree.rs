@@ -2459,14 +2459,14 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "chatcn_error_state",
                 group: "Notices, Memory & Telemetry",
-                label: "Error State & Stopped Run",
-                description: "Structured provider failure, tool error, and interrupted-generation banner with Retry / Resume actions.",
+                label: "Error State, Rate Limits & Stopped Run",
+                description: "Unified provider failure, 429 rate-limit interruption, and stopped-run banner with Retry & model-switch actions.",
                 preview: "chatcn_error_state",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.chatcn_error_state_variant",
-                        "Error State Style",
-                        "Assistant-UI ErrorState, Assistant-UI StoppedRun, EaseUI Alert, BeUI Alert, or compact inline strip.",
+                        "Error & Rate-Limit Style",
+                        "BeUI Alert, Assistant-UI ErrorState, ChatCN Inline/Docked Rate-Limit Banner, EaseUI Alert, Compact Strip, or Stopped Run.",
                         OPT_CHATCN_ERROR_STATE_VARIANT,
                     ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_error_state"),
@@ -2512,21 +2512,6 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Display inline SystemNotice banners for session & compaction events.",
                     ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_system_notice"),
-                ],
-            },
-            StudioSubComponent {
-                id: "chatcn_rate_limit_banner",
-                group: "Notices, Memory & Telemetry",
-                label: "Rate Limit Banner",
-                description: "Provider quota & 429 cooldown banner with live reset countdown and quick model-switch action.",
-                preview: "chatcn_rate_limit_banner",
-                controls: &[cards_ctrl(
-                    "components.chat_page.chatcn_rate_limit_variant",
-                    "Banner Placement",
-                    "Inline banner in the message stream or docked bar above the prompt composer.",
-                    OPT_CHATCN_RATE_LIMIT_VARIANT,
-                ),
-                    surface_chrome("components.chat_page.component_chrome.chatcn_rate_limit_banner"),
                 ],
             },
             StudioSubComponent {

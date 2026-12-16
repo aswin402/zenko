@@ -132,7 +132,6 @@ import {
   UiStacksPlanCard,
 } from '@/components/uistacks'
 import { SystemNotice } from '@/components/ui/chatcn/system-notice'
-import { RateLimitBanner } from '@/components/ui/chatcn/rate-limit-banner'
 import { SafetyNotice } from '@/components/ui/chatcn/safety-notice'
 import { AgentNotifications } from '@/components/ui/chatcn/agent-notification'
 import { Plan } from '@/components/ui/chatcn/plan'
@@ -1028,7 +1027,13 @@ const ZENKO_TASK_STATUS_MAP: Readonly<Record<string, 'pending' | 'in-progress' |
 
 function classifyTurnErrorKind(err: { title: string; detail: string }): 'rate_limit' | 'safety' | 'generic' {
   const hay = `${err.title} ${err.detail}`.toLowerCase()
-  if (hay.includes('429') || hay.includes('rate limit') || hay.includes('quota')) {
+  if (
+    hay.includes('429') ||
+    hay.includes('rate limit') ||
+    hay.includes('rate_limit') ||
+    hay.includes('too many requests') ||
+    hay.includes('quota')
+  ) {
     return 'rate_limit'
   }
   if (hay.includes('safety') || hay.includes('policy') || hay.includes('shield') || hay.includes('blocked')) {
@@ -1182,7 +1187,6 @@ export function ChatStream({
   const activityBadgesPos = chatSlot.activity_badges_position || 'under_header'
   const systemNoticeVariant = chatSlot.chatcn_system_notice_variant || 'chatcn'
   const safetyNoticeVariant = chatSlot.chatcn_safety_notice_variant || 'chatcn'
-  const rawRateLimitVariant = chatSlot.chatcn_rate_limit_variant || 'inline'
   const scrollToBottomStyle = (chatSlot.scroll_to_bottom_style || 'floating_circle') as ScrollToBottomStyle
   const scrollToBottomIcon = (chatSlot.scroll_to_bottom_icon || 'arrow_down') as ScrollToBottomIconKey
   const scrollToBottomPosition = (chatSlot.scroll_to_bottom_position || 'center') as ScrollToBottomPosition
@@ -1212,7 +1216,6 @@ export function ChatStream({
     padIfStyled: 'px-2.5 py-1.5',
   })
   const systemNoticeChrome = resolveComponentChrome(chatSlot, 'chatcn_system_notice')
-  const rateLimitChrome = resolveComponentChrome(chatSlot, 'chatcn_rate_limit_banner')
   const safetyNoticeChrome = resolveComponentChrome(chatSlot, 'chatcn_safety_notice')
   const userBubbleClass =
     USER_BUBBLE_STYLE_CLASS[chatSlot.user_bubble || 'soft_card'] ||
@@ -1237,8 +1240,6 @@ export function ChatStream({
   const actionsChrome = resolveComponentChrome(chatSlot, 'chatcn_message_actions', {
     padIfStyled: 'px-2 py-1',
   })
-  const rateLimitVariant: 'inline' | 'docked' =
-    chatSlot.chatcn_rate_limit_variant === 'docked' ? 'docked' : 'inline'
   const emptyAlign = (chatSlot.chatcn_empty_state_align || 'center') as 'center' | 'top'
   const rawSuggestionsVariant = chatSlot.chatcn_suggestions_variant || 'chips'
   const suggestionsVariant = (
@@ -1670,9 +1671,11 @@ export function ChatStream({
                   {isEditing ? (
                     <MessageEdit
                       defaultValue={text}
+                      submitLabel="Send"
+                      allowUnchanged
                       onSave={(next) => {
                         setEditingEventId(null)
-                        if (next.trim() && next.trim() !== text.trim()) {
+                        if (next.trim()) {
                           onEditBranch(ev.parent_id ?? null, next.trim())
                         }
                       }}
@@ -2442,25 +2445,7 @@ export function ChatStream({
 
               {liveTurnError ? (
                 <div className="mt-3">
-                  {classifyTurnErrorKind(liveTurnError) === 'rate_limit' ? (
-                    rawRateLimitVariant === 'beui_alert' ? (
-                      <BeuiNoticeCard
-                        tone="warning"
-                        title={liveTurnError.title || 'Rate limit reached'}
-                        description={liveTurnError.detail || `${activeModel} hit a provider rate limit.`}
-                        className={rateLimitChrome}
-                      />
-                    ) : (
-                      <RateLimitBanner
-                        state="reached"
-                        variant={rateLimitVariant}
-                        model={activeModel}
-                        title={liveTurnError.title}
-                        onSwitchModel={onOpenSetup}
-                        className={rateLimitChrome}
-                      />
-                    )
-                  ) : showSafetyNotices && classifyTurnErrorKind(liveTurnError) === 'safety' ? (
+                  {showSafetyNotices && classifyTurnErrorKind(liveTurnError) === 'safety' ? (
                     safetyNoticeVariant === 'beui_alert' ? (
                       <BeuiNoticeCard
                         tone="warning"
@@ -2478,7 +2463,10 @@ export function ChatStream({
                       title={liveTurnError.title}
                       detail={liveTurnError.detail}
                       retrying={liveTurnError.retrying}
+                      isRateLimit={classifyTurnErrorKind(liveTurnError) === 'rate_limit'}
+                      activeModel={activeModel}
                       onRetry={onRetryTurn}
+                      onSwitchModel={onOpenSetup}
                       chatSlot={chatSlot}
                     />
                   )}

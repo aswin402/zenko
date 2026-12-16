@@ -1678,11 +1678,13 @@ export interface ComponentSlots {
       | 'minimal_outline'
       | 'segmented_tag'
     chatcn_error_state_variant?:
-      | 'aui_error_state'
-      | 'aui_stopped_run'
-      | 'easeui_alert'
       | 'beui_alert'
+      | 'aui_error_state'
+      | 'rate_limit_inline'
+      | 'rate_limit_docked'
+      | 'easeui_alert'
       | 'compact_bar'
+      | 'aui_stopped_run'
     show_skill_badges?: boolean
     show_graph_badges?: boolean
     show_vault_badges?: boolean

@@ -677,8 +677,6 @@ export function renderChatCnRichStudioPreview(
   const fileVariant: 'default' | 'compact' =
     chatSlot.chatcn_file_card_variant === 'compact' ? 'compact' : 'default'
   const costVariant = (chatSlot.chatcn_cost_variant || 'message') as 'message' | 'run'
-  const rateLimitVariant: 'inline' | 'docked' =
-    chatSlot.chatcn_rate_limit_variant === 'docked' ? 'docked' : 'inline'
   const codeBlockChrome = resolveComponentChrome(chatSlot, 'code_block')
   const sourcesChrome = resolveComponentChrome(chatSlot, 'sources')
   const toolChrome = resolveComponentChrome(chatSlot, 'tool_call')
@@ -2874,7 +2872,7 @@ export function renderChatCnRichStudioPreview(
       )
     },
     chatcn_error_state: () => {
-      const errVar = chatSlot.chatcn_error_state_variant || 'aui_error_state'
+      const errVar = chatSlot.chatcn_error_state_variant || 'beui_alert'
       const errChrome = resolveComponentChrome(chatSlot, 'chatcn_error_state', { padIfStyled: 'px-3 py-2' })
       return (
         <ChatCnPreviewStage ui={ui}>
@@ -2886,21 +2884,54 @@ export function renderChatCnRichStudioPreview(
               onDiscard={() => {}}
               className={errChrome}
             />
+          ) : errVar === 'rate_limit_inline' || errVar === 'rate_limit_docked' ? (
+            <RateLimitBanner
+              state="reached"
+              variant={errVar === 'rate_limit_docked' ? 'docked' : 'inline'}
+              model="claude-sonnet-4-6"
+              fallbackModel="MiniMax-M3.1-Flash"
+              title="Agent turn interrupted"
+              resetsAt={Date.now() + 45_000}
+              onSwitchModel={() => {}}
+              action={
+                <button
+                  type="button"
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--fg)] hover:border-[var(--accent)]"
+                >
+                  Retry
+                </button>
+              }
+              className={errChrome}
+            />
           ) : errVar === 'easeui_alert' ? (
             <EaseAlert variant="destructive" className={errChrome}>
-              <EaseAlertTitle>Provider stream interrupted</EaseAlertTitle>
+              <EaseAlertTitle>Agent turn interrupted</EaseAlertTitle>
               <EaseAlertDescription>
                 Upstream connection reset after 18s. Click Retry to resume cleanly from the last checkpoint.
               </EaseAlertDescription>
             </EaseAlert>
           ) : errVar === 'beui_alert' ? (
-            <BeuiMotionAlert variant="destructive" className={errChrome}>
+            <BeuiMotionAlert variant="warning" className={errChrome}>
               <BeuiMotionAlertIcon />
               <BeuiMotionAlertContent>
-                <BeuiMotionAlertTitle>Provider stream interrupted</BeuiMotionAlertTitle>
+                <BeuiMotionAlertTitle>Agent turn interrupted</BeuiMotionAlertTitle>
                 <BeuiMotionAlertDescription>
-                  Upstream connection reset after 18s. Retry cleanly without losing partial context.
+                  Provider rate limit (429 Too Many Requests). Retry cleanly or switch models without losing context.
                 </BeuiMotionAlertDescription>
+                <div className="flex flex-wrap items-center gap-2 pt-2">
+                  <button
+                    type="button"
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--fg)] hover:border-[var(--accent)]"
+                  >
+                    Retry
+                  </button>
+                  <button
+                    type="button"
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border)] bg-transparent px-2.5 py-1 text-[11.5px] font-medium text-[var(--muted)] hover:border-[var(--accent)] hover:text-[var(--fg)]"
+                  >
+                    Switch model
+                  </button>
+                </div>
               </BeuiMotionAlertContent>
             </BeuiMotionAlert>
           ) : errVar === 'compact_bar' ? (
@@ -2911,7 +2942,7 @@ export function renderChatCnRichStudioPreview(
               )}
             >
               <span className="truncate text-[var(--fg)]">
-                Provider stream interrupted — upstream reset after 18s.
+                Agent turn interrupted — upstream reset after 18s.
               </span>
               <button
                 type="button"
@@ -2922,7 +2953,7 @@ export function renderChatCnRichStudioPreview(
             </div>
           ) : (
             <AuiErrorState
-              title="Provider stream interrupted"
+              title="Agent turn interrupted"
               detail="Upstream connection reset after 18s. Retry cleanly without losing partial context."
               retrying={false}
               onRetry={() => {}}
@@ -2983,34 +3014,6 @@ export function renderChatCnRichStudioPreview(
             <SystemNotice time="Just now" className={snChrome}>
               Compacted 18 older messages into a summary — freed 42,600 context tokens.
             </SystemNotice>
-          )}
-        </ChatCnPreviewStage>
-      )
-    },
-    chatcn_rate_limit_banner: () => {
-      const rlChrome = resolveComponentChrome(chatSlot, 'chatcn_rate_limit_banner')
-      return (
-        <ChatCnPreviewStage ui={ui}>
-          {chatSlot.chatcn_rate_limit_variant === 'beui_alert' ? (
-            <BeuiMotionAlert variant="warning" className={rlChrome}>
-              <BeuiMotionAlertIcon />
-              <BeuiMotionAlertContent>
-                <BeuiMotionAlertTitle>Rate limit reached · claude-sonnet-4-6</BeuiMotionAlertTitle>
-                <BeuiMotionAlertDescription>
-                  Resets in 45s — switch cleanly to MiniMax-M3.1-Flash to continue uninterrupted.
-                </BeuiMotionAlertDescription>
-              </BeuiMotionAlertContent>
-            </BeuiMotionAlert>
-          ) : (
-            <RateLimitBanner
-              state="reached"
-              variant={rateLimitVariant}
-              model="claude-sonnet-4-6"
-              fallbackModel="MiniMax-M3.1-Flash"
-              resetsAt={Date.now() + 45_000}
-              onSwitchModel={() => {}}
-              className={rlChrome}
-            />
           )}
         </ChatCnPreviewStage>
       )
@@ -3133,7 +3136,6 @@ export function renderChatCnRichStudioPreview(
     'chatcn_error_state',
     'chatcn_cost_display',
     'chatcn_system_notice',
-    'chatcn_rate_limit_banner',
     'chatcn_safety_notice',
     'chatcn_agent_notification',
   ])

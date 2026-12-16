@@ -101,7 +101,6 @@ import { describeToolActivityToast } from '@/lib/elements'
 import { UiStacksMemoryToast, type UiStacksConnectorItem } from '@/components/uistacks'
 import {
   ChatCnAgentNotification,
-  ChatCnRateLimitBanner,
   ChatCnSystemNotice,
 } from '@/components/chatcn'
 import { LoginGate } from '@/components/views/LoginGate'
@@ -2057,14 +2056,19 @@ export default function App() {
               }}
               onQuickPrompt={(p) => sendMessage(p)}
               onRetryTurn={() => {
+                const lastUserEv = [...events]
+                  .reverse()
+                  .find((e) => e.role === 'user' && e.content_json?.text)
                 const retryText =
                   lastPromptRef.current ||
-                  [...events]
-                    .reverse()
-                    .find((e) => e.role === 'user' && e.content_json?.text)?.content_json?.text ||
+                  lastUserEv?.content_json?.text ||
                   'Please retry the previous step.'
+                const retryParent =
+                  events.length > 0 && events[events.length - 1]?.role === 'user'
+                    ? (lastUserEv?.parent_id ?? null)
+                    : undefined
                 setLiveTurnError((prev) => (prev ? { ...prev, retrying: true } : null))
-                sendMessage(String(retryText))
+                void sendMessage(String(retryText), retryParent)
               }}
               onContinueStopped={() => {
                 setStoppedRun(null)
@@ -2082,8 +2086,7 @@ export default function App() {
                 setComposerText((cur) => (cur.trim() ? `${cur}\n${snippet}` : snippet))
               }
               onEditBranch={(parentId, text) => {
-                setBranchParent(parentId)
-                setComposerText(text)
+                void sendMessage(text, parentId)
               }}
               onSwitchBranch={async (eventId) => {
                 if (!activeSessionId) return
@@ -2120,26 +2123,6 @@ export default function App() {
                 }
               }}
             />
-
-            {liveTurnError &&
-              `${liveTurnError.title} ${liveTurnError.detail}`
-                .toLowerCase()
-                .match(/429|rate limit|quota|too many requests/) && (
-                <div className="mx-auto w-full max-w-[780px] px-5 pb-2">
-                  <ChatCnRateLimitBanner
-                    title={liveTurnError.title}
-                    detail={liveTurnError.detail}
-                    variant={ui.components.chat_page.notice_banner_style || 'chatcn_banners'}
-                    onRetry={() => {
-                      const retryText = lastPromptRef.current || 'Please retry the previous step.'
-                      setLiveTurnError((prev) => (prev ? { ...prev, retrying: true } : null))
-                      sendMessage(String(retryText))
-                    }}
-                    onSwitchModel={() => setActiveView('setup')}
-                    onDismiss={() => setLiveTurnError(null)}
-                  />
-                </div>
-              )}
 
             {!useCenteredEmptyComposer ? (
               <div

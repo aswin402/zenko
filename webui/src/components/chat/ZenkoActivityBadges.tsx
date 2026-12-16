@@ -46,12 +46,14 @@ import {
 } from '@/components/easeui/alert'
 import {
   Alert as BeuiMotionAlert,
+  AlertAction as BeuiMotionAlertAction,
   AlertContent as BeuiMotionAlertContent,
   AlertDescription as BeuiMotionAlertDescription,
   AlertIcon as BeuiMotionAlertIcon,
   AlertTitle as BeuiMotionAlertTitle,
 } from '@/components/beui-kit/components/motion/alert'
 import { MessageError } from '@/components/ui/chatcn/message-error'
+import { RateLimitBanner } from '@/components/ui/chatcn/rate-limit-banner'
 import { MessageStatus } from '@/components/ui/chatcn/message'
 
 export type ActivityBadgeCategory = 'skill' | 'workflow' | 'memory' | 'graph' | 'vault' | 'subagent'
@@ -661,11 +663,13 @@ export const BeuiNoticeCard = memo(function BeuiNoticeCard({
   tone = 'info',
   title,
   description,
+  action,
   className,
 }: {
   tone?: 'info' | 'warning' | 'destructive' | 'success'
   title: string
   description?: string
+  action?: React.ReactNode
   className?: string
 }) {
   return (
@@ -674,6 +678,7 @@ export const BeuiNoticeCard = memo(function BeuiNoticeCard({
       <BeuiMotionAlertContent>
         <BeuiMotionAlertTitle>{title}</BeuiMotionAlertTitle>
         {description ? <BeuiMotionAlertDescription>{description}</BeuiMotionAlertDescription> : null}
+        {action ? <BeuiMotionAlertAction>{action}</BeuiMotionAlertAction> : null}
       </BeuiMotionAlertContent>
     </BeuiMotionAlert>
   )
@@ -685,19 +690,87 @@ export const TurnErrorRenderer = memo(function TurnErrorRenderer({
   title,
   detail,
   retrying,
+  isRateLimit = false,
+  activeModel,
   onRetry,
+  onSwitchModel,
   chatSlot,
 }: {
   title: string
   detail: string
   retrying?: boolean
+  isRateLimit?: boolean
+  activeModel?: string
   onRetry?: () => void
+  onSwitchModel?: () => void
   chatSlot: ComponentSlots['chat_page']
 }) {
-  const variant = chatSlot.chatcn_error_state_variant || 'aui_error_state'
+  const variant = chatSlot.chatcn_error_state_variant || 'beui_alert'
   const chrome = resolveComponentChrome(chatSlot, 'chatcn_error_state', {
     padIfStyled: 'px-3 py-2',
   })
+  const retryButton = onRetry ? (
+    <button
+      type="button"
+      disabled={Boolean(retrying)}
+      onClick={() => {
+        if (!retrying) onRetry()
+      }}
+      className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--fg)] transition-colors hover:border-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-60"
+    >
+      <RotateCcw className={cn('size-3', retrying && 'animate-spin')} />
+      <span>{retrying ? 'Retrying…' : 'Retry'}</span>
+    </button>
+  ) : null
+  const switchModelButton =
+    isRateLimit && onSwitchModel ? (
+      <button
+        type="button"
+        onClick={onSwitchModel}
+        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--border)] bg-transparent px-2.5 py-1 text-[11.5px] font-medium text-[var(--muted)] transition-colors hover:border-[var(--accent)] hover:text-[var(--fg)]"
+      >
+        <span>Switch model</span>
+      </button>
+    ) : null
+
+  if (variant === 'beui_alert') {
+    return (
+      <BeuiNoticeCard
+        tone={isRateLimit ? 'warning' : 'destructive'}
+        title={title}
+        description={detail}
+        action={
+          retryButton || switchModelButton ? (
+            <>
+              {retryButton}
+              {switchModelButton}
+            </>
+          ) : undefined
+        }
+        className={chrome}
+      />
+    )
+  }
+
+  if (variant === 'rate_limit_inline' || variant === 'rate_limit_docked') {
+    return (
+      <RateLimitBanner
+        state="reached"
+        variant={variant === 'rate_limit_docked' ? 'docked' : 'inline'}
+        model={activeModel}
+        title={title}
+        action={
+          retryButton || switchModelButton ? (
+            <>
+              {switchModelButton}
+              {retryButton}
+            </>
+          ) : undefined
+        }
+        className={chrome}
+      />
+    )
+  }
 
   if (variant === 'aui_error_state') {
     return (
@@ -720,39 +793,8 @@ export const TurnErrorRenderer = memo(function TurnErrorRenderer({
           <EaseAlertTitle>{title}</EaseAlertTitle>
           <EaseAlertDescription>{detail}</EaseAlertDescription>
         </div>
-        {onRetry && !retrying ? (
-          <button
-            type="button"
-            onClick={onRetry}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--fg)] hover:border-[var(--accent)]"
-          >
-            <RotateCcw className="size-3" />
-            Retry
-          </button>
-        ) : null}
+        {retryButton}
       </EaseAlert>
-    )
-  }
-
-  if (variant === 'beui_alert') {
-    return (
-      <BeuiMotionAlert variant="destructive" className={chrome}>
-        <BeuiMotionAlertIcon />
-        <BeuiMotionAlertContent>
-          <BeuiMotionAlertTitle>{title}</BeuiMotionAlertTitle>
-          <BeuiMotionAlertDescription>{detail}</BeuiMotionAlertDescription>
-        </BeuiMotionAlertContent>
-        {onRetry && !retrying ? (
-          <button
-            type="button"
-            onClick={onRetry}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--fg)] hover:border-[var(--accent)]"
-          >
-            <RotateCcw className="size-3" />
-            Retry
-          </button>
-        ) : null}
-      </BeuiMotionAlert>
     )
   }
 
@@ -768,13 +810,16 @@ export const TurnErrorRenderer = memo(function TurnErrorRenderer({
         <span className="truncate text-[var(--fg)]">
           {title} — {detail}
         </span>
-        {onRetry && !retrying ? (
+        {onRetry ? (
           <button
             type="button"
-            onClick={onRetry}
-            className="shrink-0 cursor-pointer font-mono text-[11px] font-medium text-[var(--accent)] hover:underline"
+            disabled={Boolean(retrying)}
+            onClick={() => {
+              if (!retrying) onRetry()
+            }}
+            className="shrink-0 cursor-pointer font-mono text-[11px] font-medium text-[var(--accent)] hover:underline disabled:opacity-60"
           >
-            Retry
+            {retrying ? 'Retrying…' : 'Retry'}
           </button>
         ) : null}
       </div>

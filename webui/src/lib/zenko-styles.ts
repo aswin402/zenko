@@ -66,7 +66,7 @@ export const SIGNATURE_COMPONENT_CHROME: Record<string, SurfaceChromeOverride> =
   ai_elements_artifact: { ...BORDERLESS_INHERIT },
   chatcn_ansi_output: { ...BORDERLESS_INHERIT },
   chatcn_confirmation_card: { ...BORDERLESS_INHERIT },
-  chatcn_rate_limit_banner: { ...BORDERLESS_INHERIT },
+  chatcn_error_state: { ...BORDERLESS_INHERIT },
   chatcn_read_aloud: { ...BORDERLESS_INHERIT },
   chatcn_reasoning_effort: { ...BORDERLESS_INHERIT },
   code_block: { ...BORDERLESS_INHERIT },

@@ -2034,7 +2034,7 @@ fn default_signature_component_chrome() -> BTreeMap<String, SurfaceChromeOverrid
         "ai_elements_artifact",
         "chatcn_ansi_output",
         "chatcn_confirmation_card",
-        "chatcn_rate_limit_banner",
+        "chatcn_error_state",
         "chatcn_read_aloud",
         "chatcn_reasoning_effort",
         "code_block",
@@ -2263,7 +2263,7 @@ fn default_agent_tree_rail_color_tone() -> String { "theme_border".into() }
 fn default_chatcn_tool_bash_variant() -> String { "chatcn".into() }
 fn default_chatcn_tool_web_search_variant() -> String { "chatcn".into() }
 fn default_chatcn_memory_chip_variant() -> String { "minimal_outline".into() }
-fn default_chatcn_error_state_variant() -> String { "aui_error_state".into() }
+fn default_chatcn_error_state_variant() -> String { "beui_alert".into() }
 fn default_composer_loader_color_tone() -> String { "iridescent".into() }
 fn default_composer_loader_speed() -> String { "normal".into() }
 fn default_composer_loader_strength() -> f32 { 0.75 }

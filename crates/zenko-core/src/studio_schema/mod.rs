@@ -1147,12 +1147,6 @@ pub(crate) const OPT_AI_ELEMENTS_INSPECTOR_VARIANT: &[StudioOption] = &[
     StudioOption { value: "package", label: "Package Info", hint: "shadcn/ui AI Elements dependency version upgrade card" },
 ];
 
-pub(crate) const OPT_CHATCN_RATE_LIMIT_VARIANT: &[StudioOption] = &[
-    StudioOption { value: "inline", label: "Inline Banner", hint: "Clean inline alert inside the conversation stream" },
-    StudioOption { value: "docked", label: "Docked Bar", hint: "Compact banner anchored neatly right above the composer" },
-    StudioOption { value: "beui_alert", label: "BeUI Alert", hint: "@beui/alert spring-entering semantic rate-limit alert card" },
-];
-
 pub(crate) const OPT_CHATCN_SYSTEM_NOTICE_VARIANT: &[StudioOption] = &[
     StudioOption { value: "chatcn", label: "ChatCN Notice", hint: "Subtle inline notice strip for session & compaction events (Default)" },
     StudioOption { value: "beui_alert", label: "BeUI Alert", hint: "@beui/alert spring-entering semantic status alert card" },
@@ -1186,11 +1180,13 @@ pub(crate) const OPT_CHATCN_MEMORY_CHIP_VARIANT: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_CHATCN_ERROR_STATE_VARIANT: &[StudioOption] = &[
-    StudioOption { value: "aui_error_state", label: "Assistant-UI Error State", hint: "Assistant-UI elements/error-state structured error card with Retry action (Default)" },
-    StudioOption { value: "aui_stopped_run", label: "Assistant-UI Stopped Run", hint: "Assistant-UI interrupted-generation notice banner with Resume option" },
-    StudioOption { value: "easeui_alert", label: "EaseUI Error Alert", hint: "EaseUI accent-striped high-contrast error callout" },
-    StudioOption { value: "beui_alert", label: "BeUI Error Alert", hint: "BeUI spring-entering semantic error card with dismiss" },
-    StudioOption { value: "compact_bar", label: "Compact Inline Strip", hint: "Single-line muted error notice with inline Retry trigger" },
+    StudioOption { value: "beui_alert", label: "BeUI Alert", hint: "@beui/alert spring-entering semantic error & rate-limit card with Retry (Default)" },
+    StudioOption { value: "aui_error_state", label: "Assistant-UI Error State", hint: "Assistant-UI elements/error-state structured error card with Retry action" },
+    StudioOption { value: "rate_limit_inline", label: "ChatCN Inline Banner", hint: "Clean inline interruption & 429 rate-limit banner with Retry & model switch" },
+    StudioOption { value: "rate_limit_docked", label: "ChatCN Docked Bar", hint: "Compact docked-style interruption & 429 banner with Retry & model switch" },
+    StudioOption { value: "easeui_alert", label: "EaseUI Error Alert", hint: "EaseUI accent-striped high-contrast callout with Retry action" },
+    StudioOption { value: "compact_bar", label: "Compact Inline Strip", hint: "Single-line muted error & rate-limit notice with inline Retry trigger" },
+    StudioOption { value: "aui_stopped_run", label: "Assistant-UI Stopped Run", hint: "Assistant-UI interrupted-generation notice banner with Resume / Retry option" },
 ];
 
 pub(crate) const OPT_COMPOSER_SHELL: &[StudioOption] = &[

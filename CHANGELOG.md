@@ -4,6 +4,18 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.193] - 2026-12-16
+
+Fixed the duplicate rate-limit banner overlapping behind the floating chat composer on 429/interrupted turns, merged **Rate Limit Banner** into **Error State, Rate Limits & Stopped Run** in Appearance Studio with a **`Retry`** action on every style, and changed the user message bubble inline editor's **`Save`** button to **`Send`** (dispatching edited branches immediately).
+
+### Changed & Fixed
+- **Eliminated Duplicate Rate-Limit Banner Behind Composer & Merged Appearance Studio Component (`webui/src/App.tsx`, `webui/src/components/chat/{ChatStream,ZenkoActivityBadges}.tsx`, `webui/src/components/views/ChatCnRichPreviews.tsx`, `webui/src/lib/{api,types,zenko-styles}.ts`, `crates/zenko-core/src/{ui,studio_schema/{mod,tree}}.rs`):**
+  - Removed the duplicate bottom `<ChatCnRateLimitBanner>` rendered in normal flow behind `floating-composer-dock` in `App.tsx`, keeping the clean inline `Agent turn interrupted` card inside `<ChatStream />`.
+  - Removed the duplicated `Rate Limit Banner` (`chatcn_rate_limit_banner`) entry from Appearance Studio and merged its inline/docked styles (`rate_limit_inline`, `rate_limit_docked`) into the unified **`Error State, Rate Limits & Stopped Run`** (`chatcn_error_state`) component defaulting to `beui_alert`.
+  - Added a theme-consistent **`Retry`** action (with `Retrying…` spinner state, plus **`Switch model`** on 429 rate limits) across all 7 merged `Agent turn interrupted` styles, and updated `onRetryTurn` to retry from the failed user turn's parent event without stacking duplicate user bubbles.
+- **Inline Message Bubble Editor — `Send` Button (`webui/src/components/ui/chatcn/message-edit.tsx`, `webui/src/components/chat/ChatStream.tsx`, `webui/src/App.tsx`):**
+  - Replaced the inline user message editor's `Save` button with a **`Send`** button (`submitLabel = "Send"`, allowing re-send of unchanged text as well) and wired `onEditBranch` directly to `sendMessage(text, parentId)` so editing and clicking **Send** (or pressing `Enter`) dispatches immediately.
+
 ## [0.1.192] - 2026-12-16
 
 Aligned default permission mode to **`autonomous`** across SQLite session schemas, example configs, and MCP schemas, and delivered a comprehensive **P0 Security & Correctness Hardening** release across WebUI, SSRF/DNS-pinning, ExecPolicy, subagents, Landlock sandboxing, SQLite/Memory/Knowledge Graph, and `zenko-webkit` FFI safety.
