@@ -1127,15 +1127,18 @@ export function ChatStream({
   onSelectSession?: (sessionId: string) => void
   onNewChatInProject?: (projectId: string) => void
 }) {
+  const chatSlot = ui.components.chat_page
+  const thoughtsLiveVisibility = chatSlot.chatcn_reasoning_live_visibility || 'auto_collapse'
   const [editingEventId, setEditingEventId] = useState<string | null>(null)
   const [liveInterleavedOpen, setLiveInterleavedOpen] = useState(true)
-  const [liveVerticalThoughtsOpen, setLiveVerticalThoughtsOpen] = useState(true)
+  const [liveVerticalThoughtsOpen, setLiveVerticalThoughtsOpen] = useState(
+    thoughtsLiveVisibility !== 'always_hide',
+  )
   useEffect(() => {
     setLiveInterleavedOpen(true)
-    setLiveVerticalThoughtsOpen(true)
-  }, [turnStartedAt])
+    setLiveVerticalThoughtsOpen(thoughtsLiveVisibility !== 'always_hide')
+  }, [turnStartedAt, thoughtsLiveVisibility])
   const blocks = useMemo(() => groupEvents(events), [events])
-  const chatSlot = ui.components.chat_page
   const chatBgKey = chatSlot.background || 'clean'
   const columnWidthClass = CHAT_WIDTH_CLASS[chatSlot.content_width] || CHAT_WIDTH_CLASS.balanced
   const columnMaxWidthStyle = resolveChatColumnMaxWidthStyle(chatSlot)
@@ -2352,6 +2355,17 @@ export function ChatStream({
                           chatSlot={chatSlot}
                           open={liveVerticalThoughtsOpen}
                           onToggle={() => setLiveVerticalThoughtsOpen((o) => !o)}
+                        />
+                      ) : null}
+                      {isRunning && (pinInterleavedWorkingHeader || pinVerticalThinkingHeader) ? (
+                        <div
+                          aria-hidden="true"
+                          data-slot="live-interleaved-header-shadow"
+                          className="pointer-events-none absolute inset-x-0 top-full h-6"
+                          style={{
+                            background:
+                              'linear-gradient(to bottom, var(--bg) 0%, color-mix(in srgb, var(--bg) 55%, transparent) 45%, transparent 100%)',
+                          }}
                         />
                       ) : null}
                     </div>

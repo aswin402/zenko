@@ -314,13 +314,32 @@ pub async fn synthesize_speech(
             let key = secret_str(&keys.sarvam).ok_or_else(|| {
                 ZenkoError::Provider("SARVAM_API_KEY not configured in Settings -> Voice".into())
             })?;
-            synthesize_sarvam_tts(&clean, key, is_tamil, rate).await
+            let voice = req
+                .voice_override
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(cfg.tts_voice_en.as_str());
+            synthesize_sarvam_tts(&clean, key, is_tamil, rate, &cfg.tts_model, voice).await
         }
         "deepgram" => {
             let key = secret_str(&keys.deepgram).ok_or_else(|| {
                 ZenkoError::Provider("DEEPGRAM_API_KEY not configured in Settings -> Voice".into())
             })?;
-            synthesize_deepgram_tts(&clean, key, req.voice_override.as_deref()).await
+            let chosen = req
+                .voice_override
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| s.starts_with("aura-"))
+                .or_else(|| {
+                    let v = cfg.tts_voice_en.trim();
+                    v.starts_with("aura-").then_some(v)
+                })
+                .or_else(|| {
+                    let m = cfg.tts_model.trim();
+                    m.starts_with("aura-").then_some(m)
+                });
+            synthesize_deepgram_tts(&clean, key, chosen).await
         }
         "local_server" => {
             let url = match cfg.tts_local_url.trim().is_empty() {
@@ -355,16 +374,30 @@ pub async fn synthesize_speech(
         "openai" => {
             let key = secret_str(&keys.openai)
                 .ok_or_else(|| ZenkoError::Provider("OPENAI_API_KEY not configured".into()))?;
-            let model = match cfg.tts_model.trim().is_empty() || cfg.tts_model == "kokoro" {
-                true => "gpt-4o-mini-tts",
-                false => cfg.tts_model.trim(),
+            let model = match cfg.tts_model.trim() {
+                "gpt-4o-mini-tts" | "tts-1" | "tts-1-hd" => cfg.tts_model.trim(),
+                _ => "gpt-4o-mini-tts",
             };
+            const OPENAI_VOICES: &[&str] = &[
+                "alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx", "sage",
+                "shimmer", "verse",
+            ];
+            let voice = req
+                .voice_override
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| OPENAI_VOICES.contains(v))
+                .or_else(|| {
+                    let v = cfg.tts_voice_en.trim();
+                    OPENAI_VOICES.contains(&v).then_some(v)
+                })
+                .unwrap_or("alloy");
             synthesize_openai_compat_tts(
                 VOICE_OPENAI_TTS_URL,
                 Some(key),
                 model,
                 &clean,
-                req.voice_override.as_deref().unwrap_or("alloy"),
+                voice,
                 rate,
                 "mp3",
                 "openai",
@@ -482,15 +515,24 @@ async fn synthesize_sarvam_tts(
     api_key: &str,
     is_tamil: bool,
     rate: f32,
+    configured_model: &str,
+    configured_speaker: &str,
 ) -> Result<TtsAudio> {
     let client = build_voice_http_client()?;
     let target_lang = match is_tamil {
         true => "ta-IN",
         false => "en-IN",
     };
-    let speaker = match is_tamil {
-        true => "anushka",
+    const SARVAM_SPEAKERS: &[&str] = &[
+        "anushka", "abhilash", "manisha", "vidya", "arya", "karun", "hitesh",
+    ];
+    let speaker = match SARVAM_SPEAKERS.contains(&configured_speaker.trim()) {
+        true => configured_speaker.trim(),
         false => "anushka",
+    };
+    let model = match configured_model.trim() {
+        m if m.starts_with("bulbul:") => m,
+        _ => "bulbul:v2",
     };
     let clipped: String = text.chars().take(500).collect();
     let resp = client
@@ -501,7 +543,7 @@ async fn synthesize_sarvam_tts(
             "target_language_code": target_lang,
             "speaker": speaker,
             "pace": rate.clamp(0.5, 2.0),
-            "model": "bulbul:v2",
+            "model": model,
             "enable_preprocessing": true,
         }))
         .send()
@@ -713,9 +755,14 @@ pub async fn transcribe_audio(
             let key = secret_str(&keys.groq).ok_or_else(|| {
                 ZenkoError::Provider("GROQ_API_KEY not configured in Settings -> Voice".into())
             })?;
-            let model = match cfg.stt_model.trim().is_empty() {
-                true => "whisper-large-v3-turbo",
-                false => cfg.stt_model.trim(),
+            const GROQ_MODELS: &[&str] = &[
+                "whisper-large-v3-turbo",
+                "whisper-large-v3",
+                "distil-whisper-large-v3-en",
+            ];
+            let model = match GROQ_MODELS.contains(&cfg.stt_model.trim()) {
+                true => cfg.stt_model.trim(),
+                false => "whisper-large-v3-turbo",
             };
             transcribe_openai_multipart(
                 VOICE_GROQ_STT_URL,
@@ -739,13 +786,29 @@ pub async fn transcribe_audio(
                 "en" | "en-US" | "en-IN" => "en-IN",
                 _ => "unknown",
             };
-            transcribe_sarvam_stt(key, lang_code, &req.audio_bytes, &req.filename, &req.mime_type).await
+            let model = match cfg.stt_model.trim() {
+                m if m.starts_with("saarika:") || m.starts_with("saaras:") => m,
+                _ => "saarika:v2.5",
+            };
+            transcribe_sarvam_stt(
+                key,
+                model,
+                lang_code,
+                &req.audio_bytes,
+                &req.filename,
+                &req.mime_type,
+            )
+            .await
         }
         "deepgram" => {
             let key = secret_str(&keys.deepgram).ok_or_else(|| {
                 ZenkoError::Provider("DEEPGRAM_API_KEY not configured in Settings -> Voice".into())
             })?;
-            transcribe_deepgram_stt(key, lang, &req.audio_bytes, &req.mime_type).await
+            let model = match cfg.stt_model.trim() {
+                m if m.starts_with("nova-") || m == "enhanced" || m == "base" => m,
+                _ => "nova-3",
+            };
+            transcribe_deepgram_stt(key, model, lang, &req.audio_bytes, &req.mime_type).await
         }
         "local_server" => {
             let url = match cfg.stt_local_url.trim().is_empty() {
@@ -772,11 +835,17 @@ pub async fn transcribe_audio(
         "openai" => {
             let key = secret_str(&keys.openai)
                 .ok_or_else(|| ZenkoError::Provider("OPENAI_API_KEY not configured".into()))?;
+            const OPENAI_STT_MODELS: &[&str] =
+                &["whisper-1", "gpt-4o-transcribe", "gpt-4o-mini-transcribe"];
+            let model = match OPENAI_STT_MODELS.contains(&cfg.stt_model.trim()) {
+                true => cfg.stt_model.trim(),
+                false => "whisper-1",
+            };
             transcribe_openai_multipart(
                 VOICE_OPENAI_STT_URL,
                 Some(key),
                 None,
-                "whisper-1",
+                model,
                 lang,
                 &req.audio_bytes,
                 &req.filename,
@@ -866,6 +935,7 @@ async fn transcribe_openai_multipart(
 
 async fn transcribe_sarvam_stt(
     api_key: &str,
+    model: &str,
     lang_code: &str,
     audio_bytes: &[u8],
     filename: &str,
@@ -873,7 +943,7 @@ async fn transcribe_sarvam_stt(
 ) -> Result<SttResult> {
     let client = build_voice_http_client()?;
     let boundary = format!("----ZenkoSarvam{}", new_id());
-    let fields = vec![("model", "saarika:v2.5"), ("language_code", lang_code)];
+    let fields = vec![("model", model), ("language_code", lang_code)];
     let body = build_multipart_audio_body(&boundary, &fields, "file", filename, mime_type, audio_bytes);
 
     let resp = client
@@ -916,15 +986,16 @@ async fn transcribe_sarvam_stt(
 
 async fn transcribe_deepgram_stt(
     api_key: &str,
+    model: &str,
     lang: &str,
     audio_bytes: &[u8],
     mime_type: &str,
 ) -> Result<SttResult> {
     let client = build_voice_http_client()?;
     let query = match lang {
-        "ta" | "ta-IN" => "model=nova-3&smart_format=true&language=ta",
-        "en" | "en-US" | "en-IN" => "model=nova-3&smart_format=true&language=en",
-        _ => "model=nova-3&smart_format=true&detect_language=true",
+        "ta" | "ta-IN" => format!("model={model}&smart_format=true&language=ta"),
+        "en" | "en-US" | "en-IN" => format!("model={model}&smart_format=true&language=en"),
+        _ => format!("model={model}&smart_format=true&detect_language=true"),
     };
     let url = format!("{VOICE_DEEPGRAM_STT_URL}?{query}");
     let resp = client

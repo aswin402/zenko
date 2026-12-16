@@ -1662,9 +1662,15 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "chatcn_reasoning",
                 group: "Live Activity & Reasoning",
                 label: "Thinking Style",
-                description: "Collapsible thought disclosure style used inside Worked For, tree rails, and message parts — separated from live Reasoning Stream.",
+                description: "Collapsible thought disclosure style and live thinking visibility (Show While Thinking → Auto-Hide, Always Hide, or Always Show).",
                 preview: "chatcn_reasoning",
                 controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_reasoning_live_visibility",
+                        "Thoughts While Thinking",
+                        "Control whether Thought process auto-opens while thinking and folds when done, stays Always Hidden, or stays Always Shown.",
+                        OPT_REASONING_LIVE_VISIBILITY,
+                    ),
                     cards_ctrl(
                         "components.chat_page.chatcn_reasoning_variant",
                         "Thinking Disclosure Style",

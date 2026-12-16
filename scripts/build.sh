@@ -19,6 +19,7 @@ fi
 
 # Tunable storage & driver guardrails (override via env if desired)
 ZENKO_CARGO_DRIVER="${ZENKO_CARGO_DRIVER:-auto}" # auto (prefer forge, fallback cargo) | forge | cargo
+ZENKO_BUILD_LLVM="${ZENKO_BUILD_LLVM:-1}"         # 1 = use --llvm on runnable builds for SIMD ML speed (Candle Whisper/Kokoro) while keeping Forge shared store; 0 = Forge zero-LLVM backend
 ZENKO_TARGET_MAX_MB="${ZENKO_TARGET_MAX_MB:-1500}"
 ZENKO_MIN_FREE_MB="${ZENKO_MIN_FREE_MB:-4096}"
 ZENKO_SWEEP_DAYS="${ZENKO_SWEEP_DAYS:-2}"
@@ -276,13 +277,21 @@ case "${cmd}" in
   build)
     preflight_disk_guard
     build_webui
-    cargo_run build -p zenko-cli -p zenko-webkit "$@"
+    if using_forge && [[ "${ZENKO_BUILD_LLVM}" == "1" ]]; then
+      cargo_run build --llvm -p zenko-cli -p zenko-webkit "$@"
+    else
+      cargo_run build -p zenko-cli -p zenko-webkit "$@"
+    fi
     sweep_stale_artifacts
     ;;
   --release|release)
     preflight_disk_guard
     build_webui
-    cargo_run build --release -p zenko-cli -p zenko-webkit "$@"
+    if using_forge; then
+      cargo_run build --llvm --release -p zenko-cli -p zenko-webkit "$@"
+    else
+      cargo_run build --release -p zenko-cli -p zenko-webkit "$@"
+    fi
     # Reclaim debug artifacts after producing a release build to keep storage minimal.
     rm -rf "${TARGET_DIR}/debug" 2>/dev/null || true
     sweep_stale_artifacts
@@ -298,7 +307,11 @@ case "${cmd}" in
     if [[ ! -f "${ROOT_DIR}/webui/dist/index.html" ]]; then
       build_webui
     fi
-    cargo_run build -p zenko-cli -p zenko-webkit
+    if using_forge && [[ "${ZENKO_BUILD_LLVM}" == "1" ]]; then
+      cargo_run build --llvm -p zenko-cli -p zenko-webkit
+    else
+      cargo_run build -p zenko-cli -p zenko-webkit
+    fi
     exec "${TARGET_DIR}/debug/zenko" web "$@"
     ;;
   setup)

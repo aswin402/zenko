@@ -134,6 +134,7 @@ pub struct VoiceConfigPatch {
     pub groq_api_key: Option<String>,
     pub sarvam_api_key: Option<String>,
     pub deepgram_api_key: Option<String>,
+    pub openai_api_key: Option<String>,
     pub custom_api_key: Option<String>,
 }
 
@@ -145,6 +146,7 @@ pub async fn api_update_voice_config(
         (VAULT_KEY_GROQ_VOICE, patch.groq_api_key.as_deref()),
         (VAULT_KEY_SARVAM_VOICE, patch.sarvam_api_key.as_deref()),
         (VAULT_KEY_DEEPGRAM_VOICE, patch.deepgram_api_key.as_deref()),
+        (VAULT_KEY_OPENAI, patch.openai_api_key.as_deref()),
         (VAULT_KEY_VOICE_CUSTOM, patch.custom_api_key.as_deref()),
     ] {
         if let Some(raw) = val {

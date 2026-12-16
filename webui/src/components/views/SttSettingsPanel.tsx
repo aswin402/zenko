@@ -1,17 +1,23 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   Check,
+  Cpu,
   Download,
   ExternalLink,
+  Globe,
   KeyRound,
   Loader2,
   Mic,
+  RefreshCw,
   Square,
   Trash2,
 } from 'lucide-react'
 import { api } from '@/lib/api'
 import {
+  DEFAULT_LOCAL_VOICE_MODELS,
+  DEFAULT_STT_PROVIDERS,
   DEFAULT_VOICE_CONFIG,
+  ONLINE_STT_MODELS,
   VOICE_RAM_POLICY_OPTIONS,
   formatVoiceBytes,
   publishVoiceConfig,
@@ -24,12 +30,31 @@ import {
 } from '@/lib/voice'
 import { cn } from '@/lib/utils'
 
-const CLOUD_KEY_META: Record<string, { field: 'groq_api_key' | 'sarvam_api_key' | 'deepgram_api_key' | 'custom_api_key'; savedKey: 'groq' | 'sarvam' | 'deepgram' | 'custom'; label: string; placeholder: string }> = {
+type SttCloudKeyField =
+  | 'groq_api_key'
+  | 'openai_api_key'
+  | 'sarvam_api_key'
+  | 'deepgram_api_key'
+  | 'custom_api_key'
+type SttSavedKeySlot = 'groq' | 'openai' | 'sarvam' | 'deepgram' | 'custom'
+
+const CLOUD_KEY_META: Readonly<
+  Record<
+    string,
+    { field: SttCloudKeyField; savedKey: SttSavedKeySlot; label: string; placeholder: string }
+  >
+> = {
   groq: {
     field: 'groq_api_key',
     savedKey: 'groq',
     label: 'Groq API Key',
     placeholder: 'gsk_...',
+  },
+  openai: {
+    field: 'openai_api_key',
+    savedKey: 'openai',
+    label: 'OpenAI API Key',
+    placeholder: 'sk-...',
   },
   sarvam: {
     field: 'sarvam_api_key',
@@ -57,10 +82,13 @@ export function SttSettingsPanel({
   toast: (msg: string, kind?: 'info' | 'success' | 'error') => void
 }) {
   const [cfg, setCfg] = useState<VoiceConfigState>(DEFAULT_VOICE_CONFIG)
-  const [providers, setProviders] = useState<VoiceProviderInfo[]>([])
-  const [models, setModels] = useState<VoiceLocalModelInfo[]>([])
+  const [providers, setProviders] = useState<VoiceProviderInfo[]>(DEFAULT_STT_PROVIDERS)
+  const [models, setModels] = useState<VoiceLocalModelInfo[]>(() =>
+    DEFAULT_LOCAL_VOICE_MODELS.filter((m) => m.kind === 'stt'),
+  )
   const [nativeStatus, setNativeStatus] = useState<VoiceNativeStatus | null>(null)
   const [keys, setKeys] = useState({ groq: false, sarvam: false, deepgram: false, openai: false, custom: false })
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [apiKeyDraft, setApiKeyDraft] = useState('')
   const [saving, setSaving] = useState(false)
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
@@ -74,16 +102,21 @@ export function SttSettingsPanel({
   const refresh = async () => {
     try {
       const res = await api<VoiceBootstrapPayload>('/api/voice/config')
+      setLoadError(null)
       if (res.config) {
         setCfg(res.config)
         publishVoiceConfig(res.config)
       }
-      if (Array.isArray(res.stt_providers)) setProviders(res.stt_providers)
-      if (Array.isArray(res.local_models)) setModels(res.local_models.filter((m) => m.kind === 'stt'))
+      if (Array.isArray(res.stt_providers) && res.stt_providers.length > 0) {
+        setProviders(res.stt_providers)
+      }
+      if (Array.isArray(res.local_models) && res.local_models.length > 0) {
+        setModels(res.local_models.filter((m) => m.kind === 'stt'))
+      }
       if (res.native_status) setNativeStatus(res.native_status)
       if (res.keys) setKeys(res.keys)
-    } catch {
-      // ignore initial load hiccup
+    } catch (e: any) {
+      setLoadError(e?.message || 'Unable to sync live voice state from Zenko daemon')
     }
   }
 
@@ -99,6 +132,7 @@ export function SttSettingsPanel({
   const patch = async (
     body: Partial<VoiceConfigState> & {
       groq_api_key?: string
+      openai_api_key?: string
       sarvam_api_key?: string
       deepgram_api_key?: string
       custom_api_key?: string
@@ -229,10 +263,73 @@ export function SttSettingsPanel({
   }
 
   const isNative = cfg.stt_provider === 'native_rust'
+  const onlineModels = ONLINE_STT_MODELS[cfg.stt_provider] || []
+  const selectedOnlineModel = onlineModels.some((m) => m.id === cfg.stt_model)
+    ? cfg.stt_model
+    : onlineModels[0]?.id || cfg.stt_model
   const cloudKeyMeta = CLOUD_KEY_META[cfg.stt_provider]
+  const activeProviderMeta = providers.find((p) => p.id === cfg.stt_provider)
+  const localProviders = providers.filter((p) => !p.needs_api_key && p.id !== 'local_server')
+  const onlineProviders = providers.filter((p) => p.needs_api_key || p.id === 'local_server')
+
+  const selectProvider = (providerId: string) => {
+    const nextPatch: Partial<VoiceConfigState> = { stt_provider: providerId }
+    const nextOnlineModels = ONLINE_STT_MODELS[providerId]
+    if (nextOnlineModels && !nextOnlineModels.some((m) => m.id === cfg.stt_model)) {
+      nextPatch.stt_model = nextOnlineModels[0].id
+    }
+    void patch(nextPatch)
+  }
+
+  const renderProviderButton = (p: VoiceProviderInfo) => {
+    const active = cfg.stt_provider === p.id
+    const keyMeta = CLOUD_KEY_META[p.id]
+    const hasKey = keyMeta ? keys[keyMeta.savedKey] : false
+    return (
+      <button
+        key={p.id}
+        type="button"
+        data-stt-provider={p.id}
+        disabled={saving}
+        onClick={() => selectProvider(p.id)}
+        className={cn(
+          'flex cursor-pointer flex-col items-start gap-1 rounded-xl border px-3 py-2.5 text-left transition-all',
+          active
+            ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_9%,var(--card))]'
+            : 'border-[var(--border)] bg-[var(--surface)]/55 hover:border-[var(--border-strong)]',
+        )}
+      >
+        <div className="flex w-full items-center justify-between gap-1.5">
+          <span className="truncate text-[12px] font-semibold text-[var(--fg)]">{p.label}</span>
+          {active ? (
+            <Check className="size-3 shrink-0 text-[var(--accent)]" />
+          ) : p.needs_api_key && hasKey ? (
+            <KeyRound className="size-3 shrink-0 text-[var(--accent)]/80" />
+          ) : null}
+        </div>
+        <span className="font-mono text-[10px] text-[var(--muted)]">{p.badge}</span>
+      </button>
+    )
+  }
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-4" data-slot="stt-settings-panel">
+      {loadError ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent)]/40 bg-[var(--surface)] px-3.5 py-2.5 text-[12px]">
+          <span className="text-[var(--muted)]">
+            Showing built-in provider catalog · {loadError}
+          </span>
+          <button
+            type="button"
+            onClick={() => void refresh()}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-[11px] font-medium text-[var(--fg)] hover:border-[var(--accent)]"
+          >
+            <RefreshCw className="size-3 text-[var(--accent)]" />
+            <span>Retry Sync</span>
+          </button>
+        </div>
+      ) : null}
+
       {/* Header + Engine Selector */}
       <div className="z-surface-card flex flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -292,34 +389,55 @@ export function SttSettingsPanel({
           </div>
         ) : null}
 
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
-          {providers.map((p) => {
-            const active = cfg.stt_provider === p.id
-            return (
-              <button
-                key={p.id}
-                type="button"
-                disabled={saving}
-                onClick={() => void patch({ stt_provider: p.id })}
-                className={cn(
-                  'flex cursor-pointer flex-col items-start gap-1 rounded-xl border px-3 py-2.5 text-left transition-all',
-                  active
-                    ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_9%,var(--card))]'
-                    : 'border-[var(--border)] bg-[var(--surface)]/55 hover:border-[var(--border-strong)]',
-                )}
-              >
-                <div className="flex w-full items-center justify-between gap-1.5">
-                  <span className="truncate text-[12px] font-semibold text-[var(--fg)]">{p.label}</span>
-                  {active ? <Check className="size-3 shrink-0 text-[var(--accent)]" /> : null}
-                </div>
-                <span className="font-mono text-[10px] text-[var(--muted)]">{p.badge}</span>
-              </button>
-            )
-          })}
+        {/* Built-in & Free Engines */}
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center gap-1.5 font-mono text-[10.5px] uppercase tracking-wider text-[var(--muted)]">
+            <Cpu className="size-3 text-[var(--accent)]" />
+            <span>Local &amp; Free Engines</span>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            {localProviders.map(renderProviderButton)}
+          </div>
         </div>
 
-        {/* Language + Auto-send row */}
+        {/* Online Cloud API Providers & Custom Endpoint */}
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center gap-1.5 font-mono text-[10.5px] uppercase tracking-wider text-[var(--muted)]">
+            <Globe className="size-3 text-[var(--accent)]" />
+            <span>Online Cloud API Providers &amp; Custom Endpoint</span>
+          </div>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+            {onlineProviders.map(renderProviderButton)}
+          </div>
+        </div>
+
+        {activeProviderMeta ? (
+          <p className="text-[11.5px] text-[var(--muted)]">
+            {activeProviderMeta.description}
+            {activeProviderMeta.free_tier_note ? ` · ${activeProviderMeta.free_tier_note}` : ''}
+          </p>
+        ) : null}
+
+        {/* Online Model + Language + Auto-send row */}
         <div className="grid grid-cols-1 items-center gap-3 border-t border-[var(--border)]/60 pt-3 sm:grid-cols-2">
+          {onlineModels.length > 0 ? (
+            <div className="flex flex-col gap-1 sm:col-span-2">
+              <label className="text-[11.5px] font-medium text-[var(--fg)]">Online Model</label>
+              <select
+                data-slot="stt-online-model-select"
+                value={selectedOnlineModel}
+                onChange={(e) => void patch({ stt_model: e.target.value })}
+                className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--fg)] outline-none focus:border-[var(--accent)]"
+              >
+                {onlineModels.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label} — {m.hint}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+
           <div className="flex flex-col gap-1">
             <label className="text-[11.5px] font-medium text-[var(--fg)]">Language</label>
             <select
@@ -368,7 +486,7 @@ export function SttSettingsPanel({
             <label className="flex items-center gap-2 text-[11.5px] text-[var(--muted)]">
               <span>RAM Unload</span>
               <select
-                value={cfg.stt_idle_unload_secs ?? 30}
+                value={cfg.stt_idle_unload_secs ?? 300}
                 onChange={(e) => void patch({ stt_idle_unload_secs: Number(e.target.value) })}
                 className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-[11.5px] text-[var(--fg)] outline-none focus:border-[var(--accent)]"
               >

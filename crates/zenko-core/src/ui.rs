@@ -1175,6 +1175,8 @@ pub struct ChatPageSlotConfig {
     pub chatcn_message_layout: String,
     #[serde(default = "default_chatcn_reasoning_variant")]
     pub chatcn_reasoning_variant: String,
+    #[serde(default = "default_chatcn_reasoning_live_visibility")]
+    pub chatcn_reasoning_live_visibility: String,
     #[serde(default = "default_chatcn_tool_variant")]
     pub chatcn_tool_variant: String,
     #[serde(default = "default_chatcn_tool_status_style")]
@@ -1477,15 +1479,15 @@ pub struct ChatPageSlotConfig {
     pub link_hover_style: String,
     #[serde(default = "default_checkbox_style")]
     pub chat_checkbox_style: String,
-    #[serde(default = "default_scrollbar_style")]
+    #[serde(default = "default_chat_scrollbar_style")]
     pub chat_scrollbar_style: String,
     #[serde(default = "default_chat_scrollbar_side")]
     pub chat_scrollbar_side: String,
-    #[serde(default = "default_scrollbar_width_px")]
+    #[serde(default = "default_chat_scrollbar_width_px")]
     pub chat_scrollbar_width_px: u8,
-    #[serde(default = "default_scroll_indicator")]
+    #[serde(default = "default_chat_scroll_indicator")]
     pub chat_scroll_indicator: String,
-    #[serde(default = "default_tooltip_style")]
+    #[serde(default = "default_chat_tooltip_style")]
     pub chat_tooltip_style: String,
     #[serde(default = "default_tooltip_shape")]
     pub chat_tooltip_shape: String,
@@ -1519,7 +1521,7 @@ pub struct ChatPageSlotConfig {
     pub composer_focus_style: String,
     #[serde(default = "default_composer_focus_color")]
     pub composer_focus_color: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "default_composer_focus_custom_color", skip_serializing_if = "Option::is_none")]
     pub composer_focus_custom_color: Option<String>,
     #[serde(default = "default_composer_focus_width_px")]
     pub composer_focus_width_px: f32,
@@ -1738,6 +1740,7 @@ impl Default for ChatPageSlotConfig {
             chatcn_mode: default_chatcn_mode(),
             chatcn_message_layout: default_chatcn_message_layout(),
             chatcn_reasoning_variant: default_chatcn_reasoning_variant(),
+            chatcn_reasoning_live_visibility: default_chatcn_reasoning_live_visibility(),
             chatcn_tool_variant: default_chatcn_tool_variant(),
             chatcn_tool_status_style: default_chatcn_tool_status_style(),
             chatcn_tool_status_show_duration: true,
@@ -1884,11 +1887,11 @@ impl Default for ChatPageSlotConfig {
             chatcn_show_orchestrator_strip: false,
             link_hover_style: default_link_hover_style(),
             chat_checkbox_style: default_checkbox_style(),
-            chat_scrollbar_style: default_scrollbar_style(),
+            chat_scrollbar_style: default_chat_scrollbar_style(),
             chat_scrollbar_side: default_chat_scrollbar_side(),
-            chat_scrollbar_width_px: default_scrollbar_width_px(),
-            chat_scroll_indicator: default_scroll_indicator(),
-            chat_tooltip_style: default_tooltip_style(),
+            chat_scrollbar_width_px: default_chat_scrollbar_width_px(),
+            chat_scroll_indicator: default_chat_scroll_indicator(),
+            chat_tooltip_style: default_chat_tooltip_style(),
             chat_tooltip_shape: default_tooltip_shape(),
             chat_tooltip_motion: default_tooltip_motion(),
             chat_show_hover_hints: true,
@@ -1905,7 +1908,7 @@ impl Default for ChatPageSlotConfig {
             composer_input_animation: default_composer_input_animation(),
             composer_focus_style: default_composer_focus_style(),
             composer_focus_color: default_composer_focus_color(),
-            composer_focus_custom_color: None,
+            composer_focus_custom_color: default_composer_focus_custom_color(),
             composer_focus_width_px: default_composer_focus_width_px(),
             composer_focus_intensity: default_composer_focus_intensity(),
             composer_loader_gradient: true,
@@ -2017,6 +2020,7 @@ fn default_signature_component_chrome() -> BTreeMap<String, SurfaceChromeOverrid
         "chatcn_tool_web_search",
         "citations",
         "file_diff",
+        "prompt_fabrickit_more_menu",
         "prompt_model_picker",
         "todo_list",
         "tool_status",
@@ -2032,8 +2036,10 @@ fn default_signature_component_chrome() -> BTreeMap<String, SurfaceChromeOverrid
         "chatcn_confirmation_card",
         "chatcn_rate_limit_banner",
         "chatcn_read_aloud",
+        "chatcn_reasoning_effort",
         "code_block",
         "inline_chip",
+        "prompt_fabrickit_more_trigger",
         "reasoning",
         "scroller",
         "sidebar_frame",
@@ -2143,7 +2149,11 @@ fn default_signature_component_chrome() -> BTreeMap<String, SurfaceChromeOverrid
     map
 }
 
-fn default_chatcn_mode() -> String { "vertical_stream".into() }
+fn default_chatcn_mode() -> String { "interleaved".into() }
+fn default_chat_scrollbar_style() -> String { "accent_thin".into() }
+fn default_chat_scrollbar_width_px() -> u8 { 3 }
+fn default_chat_scroll_indicator() -> String { "heroui_scroll_shadow".into() }
+fn default_chat_tooltip_style() -> String { "accent_edge".into() }
 fn default_vertical_stream_style() -> String { "transitions_reasoning".into() }
 fn default_chatcn_reasoning_stream_style() -> String { "beui_agent_activity".into() }
 fn default_chatcn_tool_code_exec_variant() -> String { "chatcn".into() }
@@ -2161,7 +2171,8 @@ fn default_composer_cursor_style() -> String { "skiper106_smooth".into() }
 fn default_composer_cursor_speed() -> String { "smooth".into() }
 fn default_composer_input_animation() -> String { "skiper106_focus".into() }
 fn default_composer_focus_style() -> String { "accent_border".into() }
-fn default_composer_focus_color() -> String { "theme_accent".into() }
+fn default_composer_focus_color() -> String { "custom".into() }
+fn default_composer_focus_custom_color() -> Option<String> { Some("#ea5829".into()) }
 fn default_composer_focus_width_px() -> f32 { 1.0 }
 fn default_composer_focus_intensity() -> String { "balanced".into() }
 fn default_chatcn_sources_variant() -> String { "chatcn_source_document".into() }
@@ -2182,6 +2193,7 @@ fn default_chatcn_subagent_variant() -> String { "card".into() }
 fn default_chatcn_handoff_variant() -> String { "card_banner".into() }
 fn default_chatcn_message_layout() -> String { "auto".into() }
 fn default_chatcn_reasoning_variant() -> String { "inline".into() }
+fn default_chatcn_reasoning_live_visibility() -> String { "auto_collapse".into() }
 fn default_chatcn_tool_variant() -> String { "inline_aui_merged".into() }
 fn default_chatcn_tool_status_style() -> String { "duration_check".into() }
 fn default_chatcn_thinking_variant() -> String { "label".into() }
@@ -2321,7 +2333,7 @@ fn default_prompt_voice_mic_variant() -> String { "morph_voice_pill".into() }
 fn default_worked_for_label_preset() -> String { "worked_for".into() }
 fn default_agent_activity_label_preset() -> String { "agent_activity".into() }
 fn default_scroll_to_bottom_style() -> String { "floating_circle".into() }
-fn default_scroll_to_bottom_icon() -> String { "arrow_down".into() }
+fn default_scroll_to_bottom_icon() -> String { "chevron_down".into() }
 fn default_scroll_to_bottom_position() -> String { "center".into() }
 fn default_empty_greeting_mode() -> String { "time_of_day".into() }
 fn default_empty_subtitle_variant() -> String { "classic".into() }
@@ -2334,7 +2346,7 @@ fn default_chat_background_scrim() -> u8 { 45 }
 fn default_chat_background_motion_speed() -> String { "slow".into() }
 fn default_starter_suggestions_mode() -> String { "smart_resume".into() }
 fn default_prompt_attach_icon() -> String { "paperclip".into() }
-fn default_chatcn_send_button_icon() -> String { "corner_return".into() }
+fn default_chatcn_send_button_icon() -> String { "arrow_up".into() }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DashboardSlotConfig {
@@ -3218,9 +3230,14 @@ mod tests {
         assert!(parsed.components.knowledge_graph.show_community_hulls);
         assert!(parsed.components.knowledge_graph.show_arrows);
         assert!(parsed.components.knowledge_graph.show_labels);
-        assert_eq!(parsed.components.chat_page.chatcn_mode, "vertical_stream");
+        assert_eq!(parsed.components.chat_page.chatcn_mode, "interleaved");
         assert_eq!(parsed.components.chat_page.chatcn_message_layout, "auto");
         assert_eq!(parsed.components.chat_page.chatcn_reasoning_variant, "inline");
+        assert_eq!(parsed.components.chat_page.chatcn_reasoning_live_visibility, "auto_collapse");
+        assert_eq!(parsed.components.chat_page.chatcn_send_button_icon, "arrow_up");
+        assert_eq!(parsed.components.chat_page.composer_focus_color, "custom");
+        assert_eq!(parsed.components.chat_page.composer_focus_custom_color.as_deref(), Some("#ea5829"));
+        assert_eq!(parsed.components.chat_page.chat_scroll_indicator, "heroui_scroll_shadow");
         assert_eq!(parsed.components.chat_page.chatcn_tool_variant, "inline_aui_merged");
         assert_eq!(parsed.components.chat_page.chatcn_thinking_variant, "label");
         assert_eq!(parsed.components.chat_page.chatcn_run_status_variant, "beui_reasoning_cascade");

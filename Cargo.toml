@@ -15,7 +15,7 @@ members = [
 default-members = ["crates/zenko-cli"]
 
 [workspace.package]
-version = "0.1.189"
+version = "0.1.190"
 edition = "2024"
 license = "MIT"
 authors = ["Aswin <aswin402>"]
@@ -128,7 +128,7 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.misaki-rs]
 opt-level = 3
-[profile.dev.package.rustfft]
+[profile.dev.package.zenko-providers]
 opt-level = 3
 
 [profile.dev.build-override]
@@ -159,7 +159,7 @@ opt-level = 3
 opt-level = 3
 [profile.test.package.misaki-rs]
 opt-level = 3
-[profile.test.package.rustfft]
+[profile.test.package.zenko-providers]
 opt-level = 3
 
 [profile.test.build-override]
@@ -192,5 +192,5 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.misaki-rs]
 opt-level = 3
-[profile.release.package.rustfft]
+[profile.release.package.zenko-providers]
 opt-level = 3

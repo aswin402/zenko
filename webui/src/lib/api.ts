@@ -151,7 +151,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     rich_blocks_style: 'compact_cards',
     artifact_styles: {},
     component_chrome: { ...SIGNATURE_COMPONENT_CHROME },
-    chatcn_mode: 'vertical_stream',
+    chatcn_mode: 'interleaved',
     chatcn_message_layout: 'auto',
     agent_message_layout: 'flat',
     context_meter_menu_style: 'kokonut_dithered',
@@ -163,6 +163,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     chatcn_tool_bash_variant: 'chatcn',
     chatcn_tool_web_search_variant: 'chatcn',
     chatcn_reasoning_variant: 'inline',
+    chatcn_reasoning_live_visibility: 'auto_collapse',
     chatcn_tool_variant: 'inline_aui_merged',
     chatcn_tool_status_style: 'duration_check',
     chatcn_tool_status_show_duration: true,
@@ -299,7 +300,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     chat_scrollbar_style: 'accent_thin',
     chat_scrollbar_side: 'right',
     chat_scrollbar_width_px: 3,
-    chat_scroll_indicator: 'none',
+    chat_scroll_indicator: 'heroui_scroll_shadow',
     chat_tooltip_style: 'accent_edge',
     chat_tooltip_shape: 'pill',
     chat_tooltip_motion: 'spring',
@@ -322,7 +323,8 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     composer_cursor_speed: 'smooth',
     composer_input_animation: 'skiper106_focus',
     composer_focus_style: 'accent_border',
-    composer_focus_color: 'theme_accent',
+    composer_focus_color: 'custom',
+    composer_focus_custom_color: '#ea5829',
     composer_focus_width_px: 1.0,
     composer_focus_intensity: 'balanced',
     composer_loader_gradient: true,
@@ -357,7 +359,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     agent_activity_label_preset: 'agent_activity',
     agent_activity_custom_label: '',
     scroll_to_bottom_style: 'floating_circle',
-    scroll_to_bottom_icon: 'arrow_down',
+    scroll_to_bottom_icon: 'chevron_down',
     scroll_to_bottom_position: 'center',
     empty_greeting_mode: 'time_of_day',
     empty_subtitle_variant: 'classic',
@@ -377,7 +379,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     background_motion_speed: 'slow',
     starter_suggestions_mode: 'smart_resume',
     prompt_attach_icon: 'paperclip',
-    chatcn_send_button_icon: 'corner_return',
+    chatcn_send_button_icon: 'arrow_up',
     agent_tree_rail_animation: 'none',
   },
   dashboard: {
@@ -496,14 +498,16 @@ export function normalizeReasoningStreamStyle(raw?: string | null): ActiveReason
 export function normalizeUiCustomization(cfg: UiCustomization): UiCustomization {
   const c = cfg.components
   const rawChat = c?.chat_page
-  const rawReasoningVar = rawChat?.chatcn_reasoning_variant
+  const rawReasoningVar =
+    rawChat?.chatcn_reasoning_variant ?? DEFAULT_COMPONENT_SLOTS.chat_page.chatcn_reasoning_variant
   const normalizedReasoningVar = normalizeReasoningVariant(rawReasoningVar)
   const promotedStream =
     !rawChat?.chatcn_reasoning_stream_style &&
-    rawReasoningVar &&
-    ACTIVE_REASONING_STREAM_STYLES.has(rawReasoningVar as ActiveReasoningStreamStyle)
-      ? rawReasoningVar
-      : rawChat?.chatcn_reasoning_stream_style
+    rawChat?.chatcn_reasoning_variant &&
+    ACTIVE_REASONING_STREAM_STYLES.has(rawChat.chatcn_reasoning_variant as ActiveReasoningStreamStyle)
+      ? rawChat.chatcn_reasoning_variant
+      : (rawChat?.chatcn_reasoning_stream_style ??
+          DEFAULT_COMPONENT_SLOTS.chat_page.chatcn_reasoning_stream_style)
   const normalizedStreamStyle = normalizeReasoningStreamStyle(promotedStream)
 
   return {

@@ -99,6 +99,7 @@ export interface AiCssThinkingReasoningProps {
   durationLabel?: string
   streaming?: boolean
   defaultOpen?: boolean
+  autoOpenOnStream?: boolean
   open?: boolean
   hideHeader?: boolean
   flush?: boolean
@@ -117,6 +118,7 @@ export function AiCssThinkingReasoning({
   durationLabel,
   streaming = false,
   defaultOpen = false,
+  autoOpenOnStream = true,
   open: controlledOpen,
   hideHeader = false,
   flush = false,
@@ -126,15 +128,16 @@ export function AiCssThinkingReasoning({
   headerNode,
   className,
 }: AiCssThinkingReasoningProps) {
-  const [localOpen, setLocalOpen] = useState(defaultOpen || streaming)
+  const [localOpen, setLocalOpen] = useState(defaultOpen || (autoOpenOnStream && streaming))
   const open = controlledOpen !== undefined ? controlledOpen : localOpen
   const scrollRef = useRef<HTMLDivElement>(null)
   const pinnedRef = useRef(true)
 
   useEffect(() => {
     if (controlledOpen !== undefined) return
-    if (streaming) setLocalOpen(true)
-  }, [streaming, controlledOpen])
+    if (streaming && autoOpenOnStream) setLocalOpen(true)
+    else if (!streaming && !defaultOpen) setLocalOpen(false)
+  }, [streaming, autoOpenOnStream, defaultOpen, controlledOpen])
 
   const useScrollViewport = scrollable || streaming
 

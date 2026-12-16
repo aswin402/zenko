@@ -8,12 +8,13 @@
 
 use candle_core::{DType, Device, IndexOp, Tensor};
 use candle_nn::{VarBuilder, ops::softmax};
-use candle_transformers::models::whisper::{self as whisper_mod, Config as WhisperConfig, audio};
+use candle_transformers::models::whisper::{self as whisper_mod, Config as WhisperConfig};
 use candle_transformers::quantized_var_builder;
 use misaki_rs::{G2P, Language};
 use omp_voice_kokoro::{KModel, ModelConfig as KokoroConfig};
 use serde::Serialize;
 use std::collections::HashMap;
+use std::f32::consts::TAU;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -27,6 +28,13 @@ use crate::voice::{SttResult, TtsAudio};
 
 const DEFAULT_KOKORO_VOICE: &str = "af_heart";
 const KOKORO_MAX_CHUNK_TOKENS: usize = 260;
+const WHISPER_HOP_LENGTH: usize = 160;
+const WHISPER_SILENCE_RMS_THRESHOLD: f32 = 0.008;
+const WHISPER_SILENCE_LEAD_FRAMES: usize = 20;
+const WHISPER_SILENCE_TRAIL_FRAMES: usize = 30;
+const WHISPER_COMPACT_TAIL_FRAMES: usize = 128;
+const WHISPER_MIN_CTX_FRAMES: usize = 448;
+const WHISPER_NO_SPEECH_EARLY_EXIT: f64 = 0.88;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct NativeVoiceStatus {
@@ -103,6 +111,7 @@ struct CachedSttEngine {
     backend: WhisperBackend,
     tokenizer: Tokenizer,
     mel_filters: Vec<f32>,
+    mel_filter_spans: Vec<(usize, usize)>,
     suppress_tokens: Tensor,
     sot_token: u32,
     transcribe_token: u32,
@@ -112,28 +121,60 @@ struct CachedSttEngine {
     last_used: Instant,
 }
 
-#[derive(Default)]
-struct NativeVoiceCache {
-    tts: Option<CachedTtsEngine>,
-    stt: Option<CachedSttEngine>,
+#[derive(Default, Clone)]
+struct VoiceRuntimeSnapshot {
+    tts_loaded: bool,
+    stt_loaded: bool,
+    tts_model: Option<String>,
+    stt_model: Option<String>,
 }
 
-fn cache_cell() -> &'static Mutex<NativeVoiceCache> {
-    static CELL: OnceLock<Mutex<NativeVoiceCache>> = OnceLock::new();
-    CELL.get_or_init(|| Mutex::new(NativeVoiceCache::default()))
+/// Separate TTS, STT, and lightweight status locks so `GET /api/voice/config` NEVER blocks
+/// waiting for in-flight Whisper or Kokoro inference.
+fn tts_cache_cell() -> &'static Mutex<Option<CachedTtsEngine>> {
+    static CELL: OnceLock<Mutex<Option<CachedTtsEngine>>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(None))
 }
 
-fn evict_stale_locked(cache: &mut NativeVoiceCache, tts_idle_secs: u64, stt_idle_secs: u64) {
-    let now = Instant::now();
-    if let Some(tts) = &cache.tts
-        && (tts_idle_secs == 0 || now.duration_since(tts.last_used) >= Duration::from_secs(tts_idle_secs))
-    {
-        cache.tts = None;
+fn stt_cache_cell() -> &'static Mutex<Option<CachedSttEngine>> {
+    static CELL: OnceLock<Mutex<Option<CachedSttEngine>>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(None))
+}
+
+fn status_snapshot_cell() -> &'static Mutex<VoiceRuntimeSnapshot> {
+    static CELL: OnceLock<Mutex<VoiceRuntimeSnapshot>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(VoiceRuntimeSnapshot::default()))
+}
+
+fn set_tts_snapshot(model_id: Option<String>) {
+    if let Ok(mut snap) = status_snapshot_cell().lock() {
+        snap.tts_loaded = model_id.is_some();
+        snap.tts_model = model_id;
     }
-    if let Some(stt) = &cache.stt
-        && (stt_idle_secs == 0 || now.duration_since(stt.last_used) >= Duration::from_secs(stt_idle_secs))
+}
+
+fn set_stt_snapshot(model_id: Option<String>) {
+    if let Ok(mut snap) = status_snapshot_cell().lock() {
+        snap.stt_loaded = model_id.is_some();
+        snap.stt_model = model_id;
+    }
+}
+
+fn evict_stale_tts(slot: &mut Option<CachedTtsEngine>, idle_secs: u64) {
+    if let Some(tts) = slot.as_ref()
+        && (idle_secs == 0 || Instant::now().duration_since(tts.last_used) >= Duration::from_secs(idle_secs))
     {
-        cache.stt = None;
+        *slot = None;
+        set_tts_snapshot(None);
+    }
+}
+
+fn evict_stale_stt(slot: &mut Option<CachedSttEngine>, idle_secs: u64) {
+    if let Some(stt) = slot.as_ref()
+        && (idle_secs == 0 || Instant::now().duration_since(stt.last_used) >= Duration::from_secs(idle_secs))
+    {
+        *slot = None;
+        set_stt_snapshot(None);
     }
 }
 
@@ -144,14 +185,18 @@ fn schedule_idle_reap(is_tts: bool, delay_secs: u64, used_at: Instant) {
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         handle.spawn(async move {
             tokio::time::sleep(Duration::from_secs(delay_secs)).await;
-            if let Ok(mut guard) = cache_cell().lock() {
-                if is_tts {
-                    if guard.tts.as_ref().is_some_and(|t| t.last_used <= used_at) {
-                        guard.tts = None;
-                    }
-                } else if guard.stt.as_ref().is_some_and(|s| s.last_used <= used_at) {
-                    guard.stt = None;
+            if is_tts {
+                if let Ok(mut guard) = tts_cache_cell().try_lock()
+                    && guard.as_ref().is_some_and(|t| t.last_used <= used_at)
+                {
+                    *guard = None;
+                    set_tts_snapshot(None);
                 }
+            } else if let Ok(mut guard) = stt_cache_cell().try_lock()
+                && guard.as_ref().is_some_and(|s| s.last_used <= used_at)
+            {
+                *guard = None;
+                set_stt_snapshot(None);
             }
         });
     }
@@ -197,27 +242,16 @@ pub fn is_local_voice_model_installed(models_root: &Path, model_id: &str) -> boo
 }
 
 /// Returns live in-process status of Zenko's native Rust Candle TTS & STT engines.
+/// Strictly non-blocking — reads the lightweight snapshot without waiting on active inference.
 pub fn native_voice_status(
     models_root: &Path,
     active_tts_model: &str,
     active_stt_model: &str,
 ) -> NativeVoiceStatus {
-    let (tts_loaded, stt_loaded, tts_model, stt_model) = match cache_cell().lock() {
-        Ok(mut guard) => {
-            evict_stale_locked(
-                &mut guard,
-                VOICE_NATIVE_IDLE_UNLOAD_SECS,
-                VOICE_NATIVE_IDLE_UNLOAD_SECS,
-            );
-            (
-                guard.tts.is_some(),
-                guard.stt.is_some(),
-                guard.tts.as_ref().map(|t| t.model_id.clone()),
-                guard.stt.as_ref().map(|s| s.model_id.clone()),
-            )
-        }
-        Err(_) => (false, false, None, None),
-    };
+    let snap = status_snapshot_cell()
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
     let tts_id = match active_tts_model.trim().is_empty() {
         true => "kokoro-82m-candle",
         false => active_tts_model.trim(),
@@ -227,10 +261,10 @@ pub fn native_voice_status(
         false => active_stt_model.trim(),
     };
     NativeVoiceStatus {
-        tts_loaded,
-        stt_loaded,
-        tts_model,
-        stt_model,
+        tts_loaded: snap.tts_loaded,
+        stt_loaded: snap.stt_loaded,
+        tts_model: snap.tts_model,
+        stt_model: snap.stt_model,
         tts_installed: is_local_voice_model_installed(models_root, tts_id),
         stt_installed: is_local_voice_model_installed(models_root, stt_id),
         idle_unload_secs: VOICE_NATIVE_IDLE_UNLOAD_SECS,
@@ -238,16 +272,20 @@ pub fn native_voice_status(
     }
 }
 
-/// Immediately drops any loaded in-process Candle TTS/STT weights from memory.
+/// Immediately drops any idle in-process Candle TTS/STT weights from memory.
 pub fn unload_native_voice_models() -> Vec<String> {
     let mut unloaded = Vec::new();
-    if let Ok(mut guard) = cache_cell().lock() {
-        if let Some(tts) = guard.tts.take() {
-            unloaded.push(format!("tts:{}", tts.model_id));
-        }
-        if let Some(stt) = guard.stt.take() {
-            unloaded.push(format!("stt:{}", stt.model_id));
-        }
+    if let Ok(mut guard) = tts_cache_cell().try_lock()
+        && let Some(tts) = guard.take()
+    {
+        set_tts_snapshot(None);
+        unloaded.push(format!("tts:{}", tts.model_id));
+    }
+    if let Ok(mut guard) = stt_cache_cell().try_lock()
+        && let Some(stt) = guard.take()
+    {
+        set_stt_snapshot(None);
+        unloaded.push(format!("stt:{}", stt.model_id));
     }
     unloaded
 }
@@ -727,6 +765,7 @@ fn load_whisper_engine(models_root: &Path, model_id: &str) -> Result<CachedSttEn
 
     let device = Device::Cpu;
     let mel_filters = build_whisper_mel_filters(config.num_mel_bins);
+    let mel_filter_spans = build_mel_filter_spans(&mel_filters, config.num_mel_bins);
 
     let suppress_vec: Vec<f32> = (0..config.vocab_size as u32)
         .map(|i| match config.suppress_tokens.contains(&i) {
@@ -774,6 +813,7 @@ fn load_whisper_engine(models_root: &Path, model_id: &str) -> Result<CachedSttEn
         backend,
         tokenizer,
         mel_filters,
+        mel_filter_spans,
         suppress_tokens,
         sot_token,
         transcribe_token,
@@ -784,7 +824,297 @@ fn load_whisper_engine(models_root: &Path, model_id: &str) -> Result<CachedSttEn
     })
 }
 
-fn run_whisper_segment(stt: &mut CachedSttEngine, mel_seg: &Tensor) -> Result<String> {
+/// Precomputed zero-allocation 400-point (16 × 25 Cooley-Tukey) real FFT & Hann window tables.
+struct WhisperFftTables {
+    hann: [f32; VOICE_WHISPER_N_FFT],
+    dft25_cos: [[f32; 25]; 13],
+    dft25_sin: [[f32; 25]; 13],
+    tw400_re: [[f32; 25]; 16],
+    tw400_im: [[f32; 25]; 16],
+    tw16_re: [f32; 8],
+    tw16_im: [f32; 8],
+}
+
+fn whisper_fft_tables() -> &'static WhisperFftTables {
+    static TABLES: OnceLock<WhisperFftTables> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        let mut hann = [0.0_f32; VOICE_WHISPER_N_FFT];
+        for (i, slot) in hann.iter_mut().enumerate() {
+            *slot = 0.5 * (1.0 - (TAU * (i as f32) / (VOICE_WHISPER_N_FFT as f32)).cos());
+        }
+        let mut dft25_cos = [[0.0_f32; 25]; 13];
+        let mut dft25_sin = [[0.0_f32; 25]; 13];
+        for k2 in 0..13 {
+            for n2 in 0..25 {
+                let ang = TAU * ((k2 * n2) as f32) / 25.0;
+                dft25_cos[k2][n2] = ang.cos();
+                dft25_sin[k2][n2] = -ang.sin();
+            }
+        }
+        let mut tw400_re = [[0.0_f32; 25]; 16];
+        let mut tw400_im = [[0.0_f32; 25]; 16];
+        for n1 in 0..16 {
+            for k2 in 0..25 {
+                let ang = TAU * ((n1 * k2) as f32) / 400.0;
+                tw400_re[n1][k2] = ang.cos();
+                tw400_im[n1][k2] = -ang.sin();
+            }
+        }
+        let mut tw16_re = [0.0_f32; 8];
+        let mut tw16_im = [0.0_f32; 8];
+        for k in 0..8 {
+            let ang = TAU * (k as f32) / 16.0;
+            tw16_re[k] = ang.cos();
+            tw16_im[k] = -ang.sin();
+        }
+        WhisperFftTables {
+            hann,
+            dft25_cos,
+            dft25_sin,
+            tw400_re,
+            tw400_im,
+            tw16_re,
+            tw16_im,
+        }
+    })
+}
+
+fn build_mel_filter_spans(filters: &[f32], num_mel_bins: usize) -> Vec<(usize, usize)> {
+    let n_freqs = VOICE_WHISPER_N_FFT / 2 + 1;
+    let mut spans = Vec::with_capacity(num_mel_bins);
+    for j in 0..num_mel_bins {
+        let row = &filters[j * n_freqs..(j + 1) * n_freqs];
+        let start = row.iter().position(|&v| v > 0.0).unwrap_or(0);
+        let end = row
+            .iter()
+            .rposition(|&v| v > 0.0)
+            .map(|p| p + 1)
+            .unwrap_or(start);
+        spans.push((start, end));
+    }
+    spans
+}
+
+#[inline]
+fn fft16_inplace(re: &mut [f32; 16], im: &mut [f32; 16], tw_re: &[f32; 8], tw_im: &[f32; 8]) {
+    const BITREV: [usize; 16] = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15];
+    let mut r = [0.0_f32; 16];
+    let mut m = [0.0_f32; 16];
+    for (dst, &src) in BITREV.iter().enumerate() {
+        r[dst] = re[src];
+        m[dst] = im[src];
+    }
+    for (half, step) in [(1usize, 8usize), (2, 4), (4, 2), (8, 1)] {
+        let len = half * 2;
+        let mut base = 0usize;
+        while base < 16 {
+            for j in 0..half {
+                let wr = tw_re[j * step];
+                let wi = tw_im[j * step];
+                let i0 = base + j;
+                let i1 = i0 + half;
+                let tr = wr * r[i1] - wi * m[i1];
+                let ti = wr * m[i1] + wi * r[i1];
+                r[i1] = r[i0] - tr;
+                m[i1] = m[i0] - ti;
+                r[i0] += tr;
+                m[i0] += ti;
+            }
+            base += len;
+        }
+    }
+    *re = r;
+    *im = m;
+}
+
+/// Computes Whisper-compatible 201-bin power spectrum (`power[0]=|X[0]|^2`, `power[1..200]=2|X[k]|^2`,
+/// `power[200]=|X[200]|^2`) for one 400-sample windowed real frame with zero heap allocations.
+fn whisper_frame_power_spectrum(frame: &[f32; VOICE_WHISPER_N_FFT], power_out: &mut [f32; 201]) {
+    let t = whisper_fft_tables();
+    let mut mid_re = [[0.0_f32; 25]; 16];
+    let mut mid_im = [[0.0_f32; 25]; 16];
+
+    for n1 in 0..16 {
+        let mut col = [0.0_f32; 25];
+        for n2 in 0..25 {
+            col[n2] = frame[16 * n2 + n1];
+        }
+        // k2 = 0 (purely real)
+        let mut sum0 = 0.0_f32;
+        for &v in &col {
+            sum0 += v;
+        }
+        mid_re[n1][0] = sum0;
+        mid_im[n1][0] = 0.0;
+
+        // Conjugate symmetry of real 25-point DFT: compute k2 = 1..=12, mirror to 25 - k2.
+        for k2 in 1..13 {
+            let cos_row = &t.dft25_cos[k2];
+            let sin_row = &t.dft25_sin[k2];
+            let mut sr = 0.0_f32;
+            let mut si = 0.0_f32;
+            for n2 in 0..25 {
+                let x = col[n2];
+                sr += x * cos_row[n2];
+                si += x * sin_row[n2];
+            }
+            let mirror = 25 - k2;
+            let wr = t.tw400_re[n1][k2];
+            let wi = t.tw400_im[n1][k2];
+            mid_re[n1][k2] = sr * wr - si * wi;
+            mid_im[n1][k2] = sr * wi + si * wr;
+
+            let mwr = t.tw400_re[n1][mirror];
+            let mwi = t.tw400_im[n1][mirror];
+            mid_re[n1][mirror] = sr * mwr + si * mwi;
+            mid_im[n1][mirror] = sr * mwi - si * mwr;
+        }
+    }
+
+    for k2 in 0..25 {
+        let mut col_re = [0.0_f32; 16];
+        let mut col_im = [0.0_f32; 16];
+        for n1 in 0..16 {
+            col_re[n1] = mid_re[n1][k2];
+            col_im[n1] = mid_im[n1][k2];
+        }
+        fft16_inplace(&mut col_re, &mut col_im, &t.tw16_re, &t.tw16_im);
+        for k1 in 0..16 {
+            let k = 25 * k1 + k2;
+            if k <= 200 {
+                let mag2 = col_re[k1] * col_re[k1] + col_im[k1] * col_im[k1];
+                power_out[k] = match k == 0 || k == 200 {
+                    true => mag2,
+                    false => 2.0 * mag2,
+                };
+            }
+        }
+    }
+}
+
+/// Trims leading & trailing silence from 16 kHz mono PCM while preserving natural speech margins.
+/// Returns an empty slice when the entire recording is pure ambient silence.
+pub fn trim_pcm_silence(pcm: &[f32]) -> &[f32] {
+    if pcm.len() < WHISPER_HOP_LENGTH {
+        return &[];
+    }
+    let total_frames = pcm.len() / WHISPER_HOP_LENGTH;
+    let thresh_sq = WHISPER_SILENCE_RMS_THRESHOLD * WHISPER_SILENCE_RMS_THRESHOLD;
+
+    let frame_active = |frame_idx: usize| -> bool {
+        let start = frame_idx * WHISPER_HOP_LENGTH;
+        let end = (start + WHISPER_HOP_LENGTH).min(pcm.len());
+        let slice = &pcm[start..end];
+        let mut sum_sq = 0.0_f32;
+        for &s in slice {
+            sum_sq += s * s;
+        }
+        (sum_sq / (slice.len().max(1) as f32)) >= thresh_sq
+    };
+
+    let Some(first_active) = (0..total_frames).find(|&i| frame_active(i)) else {
+        return &[];
+    };
+    let last_active = (0..total_frames)
+        .rev()
+        .find(|&i| frame_active(i))
+        .unwrap_or(first_active);
+
+    let start_sample = first_active.saturating_sub(WHISPER_SILENCE_LEAD_FRAMES) * WHISPER_HOP_LENGTH;
+    let end_sample = ((last_active + 1 + WHISPER_SILENCE_TRAIL_FRAMES) * WHISPER_HOP_LENGTH).min(pcm.len());
+    &pcm[start_sample..end_sample]
+}
+
+/// Computes compact audio context frame count (even multiple of 64, <= 3000) for fast CPU encoding
+/// on short clips while using full 3000-frame windows for long clips.
+pub fn compact_whisper_mel_frames(pcm_samples: usize) -> usize {
+    let raw_frames = pcm_samples / WHISPER_HOP_LENGTH + 1;
+    if raw_frames >= whisper_mod::N_FRAMES {
+        return raw_frames.div_ceil(2) * 2;
+    }
+    let padded = (raw_frames + WHISPER_COMPACT_TAIL_FRAMES).max(WHISPER_MIN_CTX_FRAMES);
+    padded.div_ceil(64).saturating_mul(64).min(whisper_mod::N_FRAMES)
+}
+
+/// Fast, zero-allocation-per-frame Whisper log-mel spectrogram extractor matching OpenAI Whisper
+/// and `candle_transformers::models::whisper::audio::pcm_to_mel`, computing STFT only on active
+/// speech frames and filling silence padding directly with the silent log-mel floor.
+pub fn compute_whisper_mel_fast(
+    samples: &[f32],
+    filters: &[f32],
+    spans: &[(usize, usize)],
+    num_mel_bins: usize,
+    target_frames: usize,
+) -> Vec<f32> {
+    let t = whisper_fft_tables();
+    let n_freqs = VOICE_WHISPER_N_FFT / 2 + 1;
+    let silent_log10 = 1e-10_f32.log10();
+    let mut mel = vec![silent_log10; num_mel_bins * target_frames];
+    let active_frames = (samples.len() / WHISPER_HOP_LENGTH + 1).min(target_frames);
+
+    let mut frame_buf = [0.0_f32; VOICE_WHISPER_N_FFT];
+    let mut power_buf = [0.0_f32; 201];
+    let mut global_max = silent_log10;
+
+    for frame_idx in 0..active_frames {
+        let offset = frame_idx * WHISPER_HOP_LENGTH;
+        let avail = samples.len().saturating_sub(offset).min(VOICE_WHISPER_N_FFT);
+        for j in 0..avail {
+            frame_buf[j] = t.hann[j] * samples[offset + j];
+        }
+        if avail < VOICE_WHISPER_N_FFT {
+            frame_buf[avail..].fill(0.0);
+        }
+
+        whisper_frame_power_spectrum(&frame_buf, &mut power_buf);
+
+        for j in 0..num_mel_bins {
+            let (k_start, k_end) = spans.get(j).copied().unwrap_or((0, n_freqs));
+            let row_base = j * n_freqs;
+            let mut sum = 0.0_f32;
+            for k in k_start..k_end {
+                sum += power_buf[k] * filters[row_base + k];
+            }
+            let log_v = sum.max(1e-10_f32).log10();
+            if log_v > global_max {
+                global_max = log_v;
+            }
+            mel[j * target_frames + frame_idx] = log_v;
+        }
+    }
+
+    let floor = global_max - 8.0_f32;
+    for v in &mut mel {
+        *v = v.max(floor) * 0.25_f32 + 1.0_f32;
+    }
+    mel
+}
+
+/// Detects trailing 1-token or multi-token (2..=12) repetition hallucination loops and returns
+/// the redundant suffix length to trim.
+pub fn detect_ngram_repeat_trim(generated: &[u32]) -> Option<usize> {
+    let len = generated.len();
+    if len >= 4 {
+        let last = generated[len - 1];
+        if generated[len - 4..].iter().all(|&tok| tok == last) {
+            return Some(3);
+        }
+    }
+    for period in 2..=12 {
+        let needed = period * 3;
+        if len >= needed {
+            let a = &generated[len - period..len];
+            let b = &generated[len - 2 * period..len - period];
+            let c = &generated[len - 3 * period..len - 2 * period];
+            if a == b && b == c {
+                return Some(period * 2);
+            }
+        }
+    }
+    None
+}
+
+fn run_whisper_segment(stt: &mut CachedSttEngine, mel_seg: &Tensor, speech_secs: f32) -> Result<String> {
     stt.backend.reset_kv_cache();
     let audio_features = stt
         .backend
@@ -792,13 +1122,12 @@ fn run_whisper_segment(stt: &mut CachedSttEngine, mel_seg: &Tensor) -> Result<St
         .map_err(|e| ZenkoError::Provider(format!("Whisper encoder failed: {e}")))?;
 
     let max_positions = stt.backend.config().max_target_positions;
-    let sample_len = (max_positions / 2).min(VOICE_WHISPER_MAX_DECODE_TOKENS);
+    let duration_budget = ((speech_secs * 10.0).ceil() as usize).clamp(32, VOICE_WHISPER_MAX_DECODE_TOKENS);
+    let sample_len = (max_positions / 2).min(duration_budget);
     let mut tokens: Vec<u32> = vec![stt.sot_token, stt.transcribe_token, stt.no_timestamps_token];
     let prompt_len = tokens.len();
 
     let mut no_speech_prob = 0.0_f64;
-    let mut repeat_run = 0usize;
-    let mut prev_tok: Option<u32> = None;
 
     for step in 0..sample_len {
         let tokens_t = Tensor::new(tokens.as_slice(), mel_seg.device())
@@ -813,7 +1142,7 @@ fn run_whisper_segment(stt: &mut CachedSttEngine, mel_seg: &Tensor) -> Result<St
             let first_logits = stt
                 .backend
                 .decoder_final_linear(
-                    &ys.i(..1)
+                    &ys.i((..1, 0..1))
                         .map_err(|e| ZenkoError::Provider(format!("slice failed: {e}")))?,
                 )
                 .and_then(|t| t.i(0))
@@ -825,6 +1154,9 @@ fn run_whisper_segment(stt: &mut CachedSttEngine, mel_seg: &Tensor) -> Result<St
                     .and_then(|v| v.to_scalar::<f32>())
             {
                 no_speech_prob = p as f64;
+                if no_speech_prob > WHISPER_NO_SPEECH_EARLY_EXIT {
+                    return Ok(String::new());
+                }
             }
         }
 
@@ -855,16 +1187,12 @@ fn run_whisper_segment(stt: &mut CachedSttEngine, mel_seg: &Tensor) -> Result<St
         if next_token == stt.eot_token || tokens.len() >= max_positions {
             break;
         }
-        if prev_tok == Some(next_token) {
-            repeat_run += 1;
-            if repeat_run >= 6 {
-                break;
-            }
-        } else {
-            prev_tok = Some(next_token);
-            repeat_run = 0;
-        }
         tokens.push(next_token);
+        if let Some(trim_len) = detect_ngram_repeat_trim(&tokens[prompt_len..]) {
+            let keep = tokens.len().saturating_sub(trim_len).max(prompt_len);
+            tokens.truncate(keep);
+            break;
+        }
     }
 
     if no_speech_prob > 0.85 && tokens.len() <= prompt_len + 2 {
@@ -899,22 +1227,24 @@ pub async fn synthesize_native_tts(
     let speed = rate.clamp(0.5, 2.0);
 
     let (result, used_at) = tokio::task::spawn_blocking(move || -> Result<(TtsAudio, Instant)> {
-        let mut guard = cache_cell()
+        let mut guard = tts_cache_cell()
             .lock()
-            .map_err(|_| ZenkoError::Provider("native voice cache lock poisoned".into()))?;
-        evict_stale_locked(&mut guard, idle_unload_secs, VOICE_NATIVE_IDLE_UNLOAD_SECS);
+            .map_err(|_| ZenkoError::Provider("native TTS cache lock poisoned".into()))?;
+        evict_stale_tts(&mut guard, idle_unload_secs);
 
-        let needs_load = match &guard.tts {
+        let needs_load = match guard.as_ref() {
             Some(existing) => existing.model_id != model_id_clean,
             None => true,
         };
         if needs_load {
-            guard.tts = None;
-            guard.tts = Some(load_kokoro_engine(&models_root, &model_id_clean)?);
+            *guard = None;
+            set_tts_snapshot(None);
+            let loaded = load_kokoro_engine(&models_root, &model_id_clean)?;
+            set_tts_snapshot(Some(loaded.model_id.clone()));
+            *guard = Some(loaded);
         }
 
         let engine = guard
-            .tts
             .as_mut()
             .ok_or_else(|| ZenkoError::Provider("native TTS engine failed to initialize".into()))?;
         let now = Instant::now();
@@ -963,7 +1293,8 @@ pub async fn synthesize_native_tts(
         }
 
         if idle_unload_secs == 0 {
-            guard.tts = None;
+            *guard = None;
+            set_tts_snapshot(None);
         }
 
         let wav_bytes = encode_pcm16_mono_wav(&pcm_out, sample_rate);
@@ -998,34 +1329,54 @@ pub async fn transcribe_native_stt(
 
     let (result, used_at) = tokio::task::spawn_blocking(move || -> Result<(SttResult, Instant)> {
         let pcm_16k = decode_wav_pcm_16k_mono(&audio_bytes)?;
+        let trimmed = trim_pcm_silence(&pcm_16k);
+        if trimmed.is_empty() {
+            return Ok((
+                SttResult {
+                    text: String::new(),
+                    provider: "native_rust".into(),
+                    language: "en".into(),
+                },
+                Instant::now(),
+            ));
+        }
 
-        let mut guard = cache_cell()
+        let mut guard = stt_cache_cell()
             .lock()
-            .map_err(|_| ZenkoError::Provider("native voice cache lock poisoned".into()))?;
-        evict_stale_locked(&mut guard, VOICE_NATIVE_IDLE_UNLOAD_SECS, idle_unload_secs);
+            .map_err(|_| ZenkoError::Provider("native STT cache lock poisoned".into()))?;
+        evict_stale_stt(&mut guard, idle_unload_secs);
 
-        let needs_load = match &guard.stt {
+        let needs_load = match guard.as_ref() {
             Some(existing) => existing.model_id != model_id_clean,
             None => true,
         };
         if needs_load {
-            guard.stt = None;
-            guard.stt = Some(load_whisper_engine(&models_root, &model_id_clean)?);
+            *guard = None;
+            set_stt_snapshot(None);
+            let loaded = load_whisper_engine(&models_root, &model_id_clean)?;
+            set_stt_snapshot(Some(loaded.model_id.clone()));
+            *guard = Some(loaded);
         }
 
         let stt = guard
-            .stt
             .as_mut()
             .ok_or_else(|| ZenkoError::Provider("native STT engine failed to initialize".into()))?;
         let now = Instant::now();
         stt.last_used = now;
 
         let num_mel_bins = stt.backend.config().num_mel_bins;
-        let mel_vec = audio::pcm_to_mel(stt.backend.config(), &pcm_16k, &stt.mel_filters);
-        let mel_frames = mel_vec.len() / num_mel_bins;
+        let mel_frames = compact_whisper_mel_frames(trimmed.len());
+        let mel_vec = compute_whisper_mel_fast(
+            trimmed,
+            &stt.mel_filters,
+            &stt.mel_filter_spans,
+            num_mel_bins,
+            mel_frames,
+        );
         if mel_frames == 0 {
             if idle_unload_secs == 0 {
-                guard.stt = None;
+                *guard = None;
+                set_stt_snapshot(None);
             }
             return Ok((
                 SttResult {
@@ -1040,6 +1391,7 @@ pub async fn transcribe_native_stt(
         let mel = Tensor::from_vec(mel_vec, (1, num_mel_bins, mel_frames), &Device::Cpu)
             .map_err(|e| ZenkoError::Provider(format!("Whisper mel tensor failed: {e}")))?;
 
+        let total_speech_secs = (trimmed.len() as f32) / (VOICE_WHISPER_SAMPLE_RATE as f32);
         let mut seek = 0usize;
         let mut parts: Vec<String> = Vec::new();
         while seek < mel_frames {
@@ -1050,7 +1402,8 @@ pub async fn transcribe_native_stt(
             let mel_seg = mel
                 .narrow(2, seek, seg_len)
                 .map_err(|e| ZenkoError::Provider(format!("Whisper mel narrow failed: {e}")))?;
-            let chunk_text = run_whisper_segment(stt, &mel_seg)?;
+            let seg_secs = ((seg_len as f32) / 100.0).min(total_speech_secs.max(1.0));
+            let chunk_text = run_whisper_segment(stt, &mel_seg, seg_secs)?;
             if !chunk_text.is_empty() {
                 parts.push(chunk_text);
             }
@@ -1058,7 +1411,8 @@ pub async fn transcribe_native_stt(
         }
 
         if idle_unload_secs == 0 {
-            guard.stt = None;
+            *guard = None;
+            set_stt_snapshot(None);
         }
 
         Ok((
@@ -1080,6 +1434,75 @@ pub async fn transcribe_native_stt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_whisper_mel_parity_silence_trim_ngram_guard_and_nonblocking_status() {
+        // 1. Silence trimming
+        let pure_silence = vec![0.0_f32; 16_000];
+        assert!(trim_pcm_silence(&pure_silence).is_empty());
+
+        let mut padded_tone = vec![0.0_f32; 32_000];
+        for i in 12_000..20_000 {
+            padded_tone[i] = ((i as f32 / 16_000.0) * 440.0 * TAU).sin() * 0.4;
+        }
+        let trimmed = trim_pcm_silence(&padded_tone);
+        assert!(trimmed.len() < padded_tone.len());
+        assert!(trimmed.len() >= 8_000, "speech body must remain intact");
+
+        // 2. Compact audio_ctx sizing
+        assert_eq!(compact_whisper_mel_frames(48_000), 448); // 3s -> 448 frames vs 3000!
+        assert!(compact_whisper_mel_frames(80_000) <= 704);
+        assert_eq!(compact_whisper_mel_frames(480_000), 3002);
+
+        // 3. Exact mathematical parity with Candle's pcm_to_mel on active frames
+        let filters = build_whisper_mel_filters(80);
+        let spans = build_mel_filter_spans(&filters, 80);
+        let clip: Vec<f32> = (0..16_000)
+            .map(|i| {
+                let t = i as f32 / 16_000.0;
+                (t * 320.0 * TAU).sin() * 0.35 + (t * 880.0 * TAU).sin() * 0.2
+            })
+            .collect();
+        let ref_mel = candle_transformers::models::whisper::audio::log_mel_spectrogram_(
+            &clip,
+            &filters,
+            VOICE_WHISPER_N_FFT,
+            WHISPER_HOP_LENGTH,
+            80,
+            false,
+        );
+        let ref_frames = ref_mel.len() / 80;
+        let fast_mel = compute_whisper_mel_fast(&clip, &filters, &spans, 80, ref_frames);
+        assert_eq!(fast_mel.len(), ref_mel.len());
+        let mut max_diff = 0.0_f32;
+        for (&a, &b) in fast_mel.iter().zip(ref_mel.iter()) {
+            let d = (a - b).abs();
+            if d > max_diff {
+                max_diff = d;
+            }
+        }
+        assert!(
+            max_diff < 1e-3,
+            "fast 16x25 FFT mel diverged from Candle reference: max_diff={max_diff}"
+        );
+
+        // 4. Multi-token hallucination loop detector
+        assert_eq!(detect_ngram_repeat_trim(&[10, 20, 30, 40]), None);
+        assert_eq!(detect_ngram_repeat_trim(&[10, 42, 42, 42, 42]), Some(3));
+        assert_eq!(
+            detect_ngram_repeat_trim(&[1, 2, 7, 8, 9, 7, 8, 9, 7, 8, 9]),
+            Some(6)
+        );
+
+        // 5. Non-blocking native_voice_status even when STT mutex is held!
+        let _stt_lock = stt_cache_cell().lock().expect("acquire stt lock");
+        let t0 = Instant::now();
+        let _status = native_voice_status(Path::new("/tmp"), "kokoro-82m-candle", "whisper-tiny-en-q8");
+        assert!(
+            t0.elapsed() < Duration::from_millis(200),
+            "native_voice_status must never block on STT inference mutex"
+        );
+    }
 
     #[test]
     fn whisper_mel_filters_and_wav_roundtrip_work_deterministically() {

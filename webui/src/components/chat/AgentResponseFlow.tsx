@@ -867,6 +867,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
   startedAt,
   variant = 'minimal',
   streamStyle = 'transitions_reasoning',
+  liveVisibility = 'auto_collapse',
   showIcons = true,
   showDurations = true,
   chromeClass,
@@ -877,6 +878,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
   startedAt?: number
   variant?: string
   streamStyle?: string
+  liveVisibility?: 'auto_collapse' | 'always_hide' | 'always_show'
   showIcons?: boolean
   showDurations?: boolean
   chromeClass?: string
@@ -887,8 +889,33 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
   const showActiveThinkingTitle = isStreaming && !suppressActiveTitle
   const normVariant = normalizeReasoningVariant(variant)
   const normStream = normalizeReasoningStreamStyle(streamStyle)
-  const [userExpanded, setUserExpanded] = useState(false)
-  const open = isStreaming || userExpanded
+  const autoOpenOnStream = liveVisibility !== 'always_hide'
+  const defaultOpen =
+    liveVisibility === 'always_hide'
+      ? false
+      : liveVisibility === 'always_show'
+        ? true
+        : isStreaming
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null)
+  const prevStreamingRef = useRef(isStreaming)
+
+  useEffect(() => {
+    setManualOpen(null)
+  }, [liveVisibility])
+
+  useEffect(() => {
+    if (prevStreamingRef.current && !isStreaming && liveVisibility === 'auto_collapse') {
+      setManualOpen(null)
+    }
+    prevStreamingRef.current = isStreaming
+  }, [isStreaming, liveVisibility])
+
+  const open = manualOpen ?? defaultOpen
+  const hasText = entry.text.trim().length > 0
+  const toggleManual = () => {
+    if (!hasText) return
+    setManualOpen((prev) => !(prev ?? defaultOpen))
+  }
   const { ms } = useChatcnElapsed({
     running: isStreaming,
     startedAt: isStreaming ? startedAt : undefined,
@@ -903,6 +930,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
         data-slot="reasoning"
         data-variant="kokonut_reasoning"
         data-stream-style={normStream}
+        data-live-visibility={liveVisibility}
         className="min-w-0"
       >
         <KokonutReasoning
@@ -910,6 +938,8 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
           content={entry.text}
           durationLabel={durLabel || undefined}
           streaming={isStreaming}
+          defaultOpen={defaultOpen}
+          autoOpenOnStream={autoOpenOnStream}
           className={chromeClass}
         />
       </div>
@@ -922,19 +952,19 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
         data-slot="reasoning"
         data-variant="terminal_monologue"
         data-stream-style={normStream}
+        data-live-visibility={liveVisibility}
         className={cn('min-w-0', THOUGHT_VARIANT_CONTAINER.terminal_monologue, chromeClass)}
       >
         <button
           type="button"
-          onClick={() => {
-            if (!isStreaming) setUserExpanded((o) => !o)
-          }}
+          onClick={toggleManual}
           aria-expanded={open}
           className={cn(
             'flex w-full min-w-0 items-center justify-between gap-2 text-left text-[11px] uppercase tracking-wider transition-colors',
+            hasText ? 'cursor-pointer' : 'cursor-default',
             isStreaming
-              ? 'cursor-default text-[var(--accent)]'
-              : 'cursor-pointer text-[var(--accent)]/90 hover:text-[var(--accent)]',
+              ? 'text-[var(--accent)]'
+              : 'text-[var(--accent)]/90 hover:text-[var(--accent)]',
           )}
         >
           <span className="inline-flex min-w-0 items-center gap-2">
@@ -945,7 +975,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
               </span>
             ) : null}
           </span>
-          {!isStreaming && entry.text.trim().length > 0 ? (
+          {hasText ? (
             <ChevronDown
               aria-hidden="true"
               className={cn(
@@ -955,7 +985,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
             />
           ) : null}
         </button>
-        {open && entry.text.trim().length > 0 ? (
+        {open && hasText ? (
           <div className="mt-1.5 min-w-0">
             <WorkedForThoughtsStreamBody
               text={entry.text}
@@ -977,6 +1007,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
           data-slot="reasoning"
           data-variant="minimal"
           data-stream-style="beui_agent_activity"
+          data-live-visibility={liveVisibility}
           className="min-w-0"
         >
           <BeuiAgentActivity
@@ -984,7 +1015,8 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
             contentType="text"
             status={isStreaming ? 'working' : 'complete'}
             duration={secs}
-            collapseOnComplete={true}
+            defaultOpen={defaultOpen}
+            collapseOnComplete={liveVisibility === 'auto_collapse'}
             maxHeight={168}
             className={chromeClass}
           />
@@ -998,6 +1030,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
           data-slot="reasoning"
           data-variant="minimal"
           data-stream-style="aicss_thinking_reasoning"
+          data-live-visibility={liveVisibility}
           className="min-w-0"
         >
           <AiCssThinkingReasoning
@@ -1005,6 +1038,8 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
             content={entry.text}
             durationLabel={durLabel || undefined}
             streaming={isStreaming}
+            defaultOpen={defaultOpen}
+            autoOpenOnStream={autoOpenOnStream}
             scrollable={true}
             flush={flushInRail}
             hideIcon={!showIcons}
@@ -1021,6 +1056,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
           data-slot="reasoning"
           data-variant="minimal"
           data-stream-style="transitions_reasoning"
+          data-live-visibility={liveVisibility}
           className="min-w-0"
         >
           <TransitionsReasoningStream
@@ -1028,7 +1064,8 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
             streaming={isStreaming}
             title={showActiveThinkingTitle ? 'Thinking' : 'Thought process'}
             durationLabel={durLabel || undefined}
-            defaultOpen={isStreaming}
+            defaultOpen={defaultOpen}
+            autoOpenOnStream={autoOpenOnStream}
             flush={flushInRail}
             hideIcon={!showIcons}
             height={104}
@@ -1047,19 +1084,19 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
       data-slot="reasoning"
       data-variant={normVariant}
       data-stream-style={normStream}
+      data-live-visibility={liveVisibility}
       className={cn('min-w-0', variantCls, chromeClass)}
     >
       <button
         type="button"
-        onClick={() => {
-          if (!isStreaming) setUserExpanded((o) => !o)
-        }}
+        onClick={toggleManual}
         aria-expanded={open}
         className={cn(
           'group/thought flex w-full min-w-0 items-center gap-2 text-left text-[13px] leading-5 transition-colors',
+          hasText ? 'cursor-pointer' : 'cursor-default',
           isStreaming
-            ? 'cursor-default text-[var(--fg)]'
-            : 'cursor-pointer text-[var(--muted)] hover:text-[var(--fg)]',
+            ? 'text-[var(--fg)]'
+            : 'text-[var(--muted)] hover:text-[var(--fg)]',
         )}
       >
         {showIcons ? (
@@ -1081,8 +1118,8 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
             {durLabel}
           </span>
         ) : null}
-        {!isStreaming && entry.text.trim().length > 0 ? (
-          userExpanded ? (
+        {hasText ? (
+          open ? (
             <ChevronDown className="ml-auto size-3.5 shrink-0 text-[var(--muted)]/70" />
           ) : (
             <ChevronRight className="ml-auto size-3.5 shrink-0 text-[var(--muted)]/60 transition-opacity group-hover/thought:opacity-100" />
@@ -1090,7 +1127,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
         ) : null}
       </button>
 
-      {open && entry.text.trim().length > 0 ? (
+      {open && hasText ? (
         <div className="mt-1.5 min-w-0">
           <WorkedForThoughtsStreamBody
             text={entry.text}
@@ -1874,6 +1911,7 @@ function buildFlatRailItems({
             startedAt={startedAt}
             variant={reasoningVariant}
             streamStyle={reasoningStreamStyle}
+            liveVisibility={chatSlot.chatcn_reasoning_live_visibility || 'auto_collapse'}
             showIcons={showIcons && !usesRailNodeIcon}
             showDurations={showDurations}
             chromeClass={combinedReasoningChrome}
@@ -1970,8 +2008,10 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
   externalHeader?: boolean
   controlledOpen?: boolean
 }) {
-  const [localOpen, setLocalOpen] = useState(true)
-  const open = externalHeader ? (controlledOpen ?? true) : localOpen
+  const liveVisibility = chatSlot.chatcn_reasoning_live_visibility || 'auto_collapse'
+  const autoOpenOnStream = liveVisibility !== 'always_hide'
+  const [localOpen, setLocalOpen] = useState(liveVisibility !== 'always_hide')
+  const open = externalHeader ? (controlledOpen ?? (liveVisibility !== 'always_hide')) : localOpen
   const scrollRef = useRef<HTMLDivElement>(null)
   const pinnedRef = useRef(true)
 
@@ -1989,8 +2029,19 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
   const railColor = resolveTreeRailColor(chatSlot)
 
   useEffect(() => {
-    if (!externalHeader && thinkingActive) setLocalOpen(true)
-  }, [thinkingActive, externalHeader])
+    if (!externalHeader) {
+      setLocalOpen(liveVisibility !== 'always_hide')
+    }
+  }, [liveVisibility, externalHeader])
+
+  useEffect(() => {
+    if (externalHeader) return
+    if (thinkingActive) {
+      setLocalOpen(liveVisibility !== 'always_hide')
+    } else if (liveVisibility === 'auto_collapse') {
+      setLocalOpen(false)
+    }
+  }, [thinkingActive, externalHeader, liveVisibility])
 
   useEffect(() => {
     if (!open) return
@@ -2060,7 +2111,8 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
           durationLabel={showDurations ? durationLabel : undefined}
           headerNode={renderThinkingHeader()}
           height={VERTICAL_THOUGHT_VIEWPORT_PX}
-          defaultOpen={true}
+          defaultOpen={autoOpenOnStream}
+          autoOpenOnStream={autoOpenOnStream}
           open={externalHeader ? open : undefined}
           hideHeader={externalHeader}
           className={cn(verticalVariantFrameCls && 'border-0 bg-transparent', reasoningStreamChrome)}
@@ -2141,8 +2193,8 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
           duration={
             durationLabel ? Math.max(1, Number.parseInt(durationLabel, 10) || 1) : 1
           }
-          defaultOpen={true}
-          collapseOnComplete={false}
+          defaultOpen={autoOpenOnStream}
+          collapseOnComplete={liveVisibility === 'auto_collapse'}
           maxHeight={VERTICAL_THOUGHT_VIEWPORT_PX}
           renderWorkingStatus={() => renderThinkingHeader()}
           renderCompletedStatus={() => renderThinkingHeader()}
@@ -2172,7 +2224,8 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
           streaming={thinkingActive}
           scrollable={true}
           maxHeightPx={VERTICAL_THOUGHT_VIEWPORT_PX}
-          defaultOpen={true}
+          defaultOpen={autoOpenOnStream}
+          autoOpenOnStream={autoOpenOnStream}
           open={externalHeader ? open : undefined}
           hideHeader={externalHeader}
           headerNode={renderThinkingHeader()}
@@ -3112,17 +3165,32 @@ function InterleavedAutoScrollViewport({
   const scrollRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const pinnedRef = useRef(true)
+  const [hasTopOverflow, setHasTopOverflow] = useState(false)
+
+  const syncTopOverflow = () => {
+    const el = scrollRef.current
+    if (!el) return
+    setHasTopOverflow(el.scrollTop > 2)
+  }
 
   useEffect(() => {
-    if (!autoScroll) return
+    if (!autoScroll) {
+      syncTopOverflow()
+      return
+    }
     const el = scrollRef.current
-    if (!el || !pinnedRef.current) return
+    if (!el || !pinnedRef.current) {
+      syncTopOverflow()
+      return
+    }
     const raf = window.requestAnimationFrame(() => {
       if (scrollRef.current && pinnedRef.current) {
         scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+        setHasTopOverflow(scrollRef.current.scrollTop > 2)
       }
     })
     el.scrollTop = el.scrollHeight
+    setHasTopOverflow(el.scrollTop > 2)
     return () => window.cancelAnimationFrame(raf)
   }, [watchKey, autoScroll])
 
@@ -3134,6 +3202,7 @@ function InterleavedAutoScrollViewport({
       const el = scrollRef.current
       if (el && pinnedRef.current) {
         el.scrollTop = el.scrollHeight
+        setHasTopOverflow(el.scrollTop > 2)
       }
     })
     ro.observe(inner)
@@ -3143,21 +3212,35 @@ function InterleavedAutoScrollViewport({
   return (
     <div className="relative min-w-0">
       <div
+        aria-hidden="true"
+        data-slot="interleaved-top-scroll-shadow"
+        data-active={hasTopOverflow ? 'true' : 'false'}
+        className="pointer-events-none absolute inset-x-0 top-0 z-10 h-9 transition-opacity duration-200"
+        style={{
+          opacity: hasTopOverflow ? 1 : 0,
+          background:
+            'linear-gradient(to bottom, var(--bg) 0%, color-mix(in srgb, var(--bg) 78%, transparent) 42%, transparent 100%)',
+        }}
+      />
+      <div
         ref={scrollRef}
         onScroll={() => {
           const el = scrollRef.current
           if (!el) return
           pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 36
+          setHasTopOverflow(el.scrollTop > 2)
         }}
         data-slot="interleaved-autoscroll-viewport"
         data-scrollable="true"
-        className="scrollbar-hide flex min-w-0 flex-col overflow-y-auto overflow-x-hidden pt-1.5 pb-4 pr-2.5"
+        className="scrollbar-hide flex min-w-0 flex-col overflow-y-auto overflow-x-hidden pt-2 pb-4 pr-2.5"
         style={{
           maxHeight: maxHeightPx,
-          maskImage:
-            'linear-gradient(to bottom, transparent 0px, black 12px, black calc(100% - 6px), transparent 100%)',
-          WebkitMaskImage:
-            'linear-gradient(to bottom, transparent 0px, black 12px, black calc(100% - 6px), transparent 100%)',
+          maskImage: hasTopOverflow
+            ? 'linear-gradient(to bottom, transparent 0px, black 22px, black calc(100% - 8px), transparent 100%)'
+            : 'linear-gradient(to bottom, black 0px, black calc(100% - 8px), transparent 100%)',
+          WebkitMaskImage: hasTopOverflow
+            ? 'linear-gradient(to bottom, transparent 0px, black 22px, black calc(100% - 8px), transparent 100%)'
+            : 'linear-gradient(to bottom, black 0px, black calc(100% - 8px), transparent 100%)',
         }}
       >
         <div ref={contentRef} className="flex min-w-0 flex-col gap-2">

@@ -174,6 +174,7 @@ export function TransitionsReasoningStream({
   durationLabel,
   headerNode,
   defaultOpen,
+  autoOpenOnStream = true,
   open: controlledOpen,
   hideHeader = false,
   flush = false,
@@ -187,6 +188,7 @@ export function TransitionsReasoningStream({
   durationLabel?: string;
   headerNode?: React.ReactNode;
   defaultOpen?: boolean;
+  autoOpenOnStream?: boolean;
   open?: boolean;
   hideHeader?: boolean;
   flush?: boolean;
@@ -196,14 +198,16 @@ export function TransitionsReasoningStream({
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
-  const [localOpen, setLocalOpen] = useState<boolean>(defaultOpen ?? streaming);
+  const [localOpen, setLocalOpen] = useState<boolean>(
+    defaultOpen !== undefined ? defaultOpen : autoOpenOnStream && streaming,
+  );
   const open = controlledOpen !== undefined ? controlledOpen : localOpen;
 
   useEffect(() => {
     if (controlledOpen !== undefined) return;
-    if (streaming) setLocalOpen(true);
-    else if (defaultOpen === undefined) setLocalOpen(false);
-  }, [streaming, defaultOpen, controlledOpen]);
+    if (streaming && autoOpenOnStream) setLocalOpen(true);
+    else if (!streaming && defaultOpen === undefined) setLocalOpen(false);
+  }, [streaming, defaultOpen, autoOpenOnStream, controlledOpen]);
 
   useEffect(() => {
     if (!open || !streaming) return;

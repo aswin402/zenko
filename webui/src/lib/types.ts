@@ -1134,6 +1134,7 @@ export interface ComponentSlots {
       | 'aimran_stretchtext'
       | 'accent_rail_scroll'
       | 'terminal_monologue'
+    chatcn_reasoning_live_visibility?: 'auto_collapse' | 'always_hide' | 'always_show'
     chatcn_tool_variant?:
       | 'inline'
       | 'inline_run_status'

@@ -3229,38 +3229,54 @@ export function renderChatCnStudioPreview(
     },
     chatcn_reasoning: () => {
       const rawVar = normalizeReasoningVariant(chatSlot.chatcn_reasoning_variant)
+      const liveVis = chatSlot.chatcn_reasoning_live_visibility || 'auto_collapse'
+      const previewOpen = liveVis !== 'always_hide'
       const chrome = resolveComponentChrome(chatSlot, 'reasoning', { padIfStyled: 'px-3 py-2' })
+      const liveVisLabel =
+        liveVis === 'always_hide'
+          ? 'Always Hide (Collapsed while thinking)'
+          : liveVis === 'always_show'
+            ? 'Always Show (Stays expanded)'
+            : 'Show while thinking → Auto-hide'
       return (
-        <ChatCnPreviewStage ui={ui} key={`r-${rawVar}-${replayTick}`}>
+        <ChatCnPreviewStage ui={ui} key={`r-${rawVar}-${liveVis}-${replayTick}`}>
+          <div className="mb-2 flex items-center justify-between gap-2 font-mono text-[10.5px] text-[var(--muted)]">
+            <span>
+              style: <strong style={{ color: 'var(--accent)' }}>{rawVar}</strong>
+            </span>
+            <span data-slot="reasoning-visibility-badge">{liveVisLabel}</span>
+          </div>
           {rawVar === 'terminal_monologue' ? (
             <div
               data-reasoning-variant="terminal_monologue"
+              data-live-visibility={liveVis}
               className={cn(
                 'rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)]/85 px-3 py-2 font-mono text-[11.5px] leading-relaxed text-[var(--muted)]',
                 chrome,
               )}
             >
-              <div className="mb-1 flex items-center justify-between text-[10px] uppercase tracking-wider">
+              <div className="flex items-center justify-between text-[10px] uppercase tracking-wider">
                 <span className="text-[var(--accent)]">$ thought</span>
                 <span>2.0s</span>
               </div>
-              <div className="whitespace-pre-wrap">{SAMPLE_THOUGHT}</div>
+              {previewOpen ? <div className="mt-1 whitespace-pre-wrap">{SAMPLE_THOUGHT}</div> : null}
             </div>
           ) : rawVar === 'kokonut_reasoning' ? (
             <KokonutReasoning
               title="Thought process"
               content={SAMPLE_THOUGHT}
               durationLabel="2.0s"
-              defaultOpen
+              defaultOpen={previewOpen}
+              autoOpenOnStream={liveVis !== 'always_hide'}
               className={chrome}
             />
           ) : (
             <Reasoning
               text={SAMPLE_THOUGHT}
-              state="done"
+              state={liveVis === 'auto_collapse' ? 'streaming' : 'done'}
               durationMs={2000}
               variant={rawVar === 'inline' || rawVar === 'card' ? rawVar : 'minimal'}
-              defaultOpen={rawVar !== 'minimal'}
+              defaultOpen={previewOpen}
               className={chrome}
             />
           )}

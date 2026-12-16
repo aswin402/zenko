@@ -164,6 +164,12 @@ pub(crate) const OPT_CHATCN_REASONING_STREAM_STYLE: &[StudioOption] = &[
     StudioOption { value: "terminal_monologue", label: "Terminal Monologue Stream", hint: "Monospace `$ thought stream` 5-line scrollable developer trace container" },
 ];
 
+pub(crate) const OPT_REASONING_LIVE_VISIBILITY: &[StudioOption] = &[
+    StudioOption { value: "auto_collapse", label: "Show While Thinking → Auto-Hide", hint: "Opens live reasoning text while actively thinking, then automatically folds once thinking finishes (Default)" },
+    StudioOption { value: "always_hide", label: "Always Hide (Collapsed)", hint: "Keeps Thought process collapsed even while thinking — click the row anytime to peek manually" },
+    StudioOption { value: "always_show", label: "Always Show (Expanded)", hint: "Keeps Thought process expanded both while thinking and after completion unless manually folded" },
+];
+
 pub(crate) const OPT_AGENT_TREE_RAIL_STYLE: &[StudioOption] = &[
     StudioOption { value: "curved", label: "Curved Elbow", hint: "Smooth curved branch elbows connecting each thought, tool, and compaction step (Default)" },
     StudioOption { value: "hierarchy_line", label: "Hierarchy Line", hint: "Clean continuous vertical hierarchy guide matching the Studio left navigation rail" },

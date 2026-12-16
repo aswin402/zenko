@@ -211,6 +211,8 @@ const DEFAULT_UI_BASELINE: Record<string, any> = {
     tooltip_shape: 'pill',
     tooltip_motion: 'spring',
     show_hover_hints: true,
+    badge_style: 'beui_animated_badge',
+    checkbox_style: 'beui_checkbox',
   },
   typography: { ui_font: 'obel_mono', mono_font: 'jetbrains', base_size_px: 14 },
   layout: {
