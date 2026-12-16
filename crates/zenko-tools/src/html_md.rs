@@ -235,14 +235,32 @@ fn extract_attr(attrs: &str, target: &str) -> Option<String> {
     None
 }
 
+fn has_explicit_non_http_scheme(lower: &str) -> bool {
+    let Some(colon) = lower.find(':') else {
+        return false;
+    };
+    if colon == 0 {
+        return false;
+    }
+    let before = &lower[..colon];
+    if before.contains(['/', '?', '#']) {
+        return false;
+    }
+    let bytes = before.as_bytes();
+    let is_valid_scheme = bytes[0].is_ascii_alphabetic()
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
+    is_valid_scheme && !matches!(before, "http" | "https")
+}
+
 pub(crate) fn resolve_href(base_origin: Option<&str>, base_dir: Option<&str>, href: &str) -> Option<String> {
     let trimmed = href.trim();
     if trimmed.is_empty() || trimmed.starts_with('#') {
         return None;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("javascript:") || lower.starts_with("data:") || lower.starts_with("mailto:")
-    {
+    if has_explicit_non_http_scheme(&lower) {
         return None;
     }
     if lower.starts_with("http://") || lower.starts_with("https://") {
@@ -1243,6 +1261,19 @@ mod tests {
         );
         assert!(!md.contains("window.evil"), "script must be stripped");
         assert!(!md.contains("color: red"), "style must be stripped");
+        assert_eq!(
+            resolve_href(Some("https://industmt.com"), Some("/"), "tel:+919242777777"),
+            None,
+            "tel: links must never be prefixed with base origin"
+        );
+        assert_eq!(
+            resolve_href(Some("https://industmt.com"), Some("/"), "sms:+919242777777"),
+            None
+        );
+        assert_eq!(
+            resolve_href(Some("https://industmt.com"), Some("/"), "/quotes"),
+            Some("https://industmt.com/quotes".into())
+        );
     }
 
     #[test]

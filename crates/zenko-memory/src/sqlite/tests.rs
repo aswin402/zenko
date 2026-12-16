@@ -642,6 +642,29 @@
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].url, "https://example.org/fts5");
 
+        // 1b. Relaxed OR recall must NOT match unrelated `.com` pages via TLD + single common word
+        store
+            .upsert_web_research_page(
+                "https://unrelated-finance.com/soros",
+                "https://unrelated-finance.com/soros",
+                "George Soros Finance",
+                "general",
+                &[zenko_core::WebResearchChunkInput {
+                    heading_path: "History".into(),
+                    chunk_index: 0,
+                    content: "European Coal and Steel Community financial arbitrage overview.".into(),
+                }],
+                3600,
+            )
+            .expect("upsert unrelated page");
+        let noise_hits = store
+            .recall_web_research("industmt.com Indus TMT steel", None, None, 5)
+            .expect("recall noise check");
+        assert!(
+            noise_hits.is_empty(),
+            "unrelated `.com` page matching only `steel` must not leak into domain recall, got: {noise_hits:?}"
+        );
+
         // 2. Memory category & owner_scope survive get_memory, list_memories, search_memory_hybrid, and update
         let saved = store
             .add_memory(

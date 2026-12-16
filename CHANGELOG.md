@@ -4,6 +4,23 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.194] - 2026-12-16
+
+Hardened `zsearch` anti-bot decoy filtering & SafeSearch forwarding, fixed the ephemeral SQLite web-cache relaxed-OR tier-index shift leak, salvaged misplaced top-level arguments in `invoke_tool`, rejected non-HTTP URI schemes (`tel:`, `sms:`, etc.) during HTML-to-Markdown link resolution, and surfaced sanitized HTTP timing & headers in `web_fetch`.
+
+### Fixed & Improved
+- **Hardened `zsearch` Anti-Bot Decoy Guard, Domain-Stem Matching & Bing SafeSearch (`crates/zenko-core/src/constants.rs`, `crates/zenko-tools/src/zsearch/{fusion,connectors,mod}.rs`):**
+  - Added centralized URL-boilerplate (`ZSEARCH_URL_BOILERPLATE_TOKENS`), adult anti-bot decoy domain/title/intent tables, and poisoned-SERP batch thresholds (`>= 80%` decoy rejection on batches of `>= 3` items) in `zenko-core`, while preserving technical terms (`http`, `https`, `html`, `php`) for topic extraction (`similar_to_url`).
+  - Stripped `http(s)://` prefixes on query terms, excluded URL boilerplate tokens (`.com`, `www`, etc.) from result URL haystacks so TLD overlaps never bypass the decoy filter, enforced explicit domain-stem matching (including hyphenated hosts like `rust-lang.org` and multi-part TLDs like `bbc.co.uk`), and blocked unintended adult anti-bot decoy SERPs when SafeSearch is active.
+  - Forwarded `adlt=off|moderate|strict` and `Cookie: SRCHHPGUSR=ADLT=...` (defaulting to strict) in `BingWebConnector::search` and passed `req.safesearch != Some(0)` into `fuse_ranked_results_with_safesearch`.
+- **Fixed Ephemeral Web-Cache Recall Overlap & Tier-Index Shift (`crates/zenko-memory/src/sqlite/{web_research,tests}.rs`):**
+  - Replaced `.flatten().enumerate()` tier indexing with explicit `(is_relaxed_or, tier_mult, fts_q)` tuples so relaxed-OR queries always execute the lexical overlap gate even when `plan.split_and` is `None`.
+  - Excluded `ZSEARCH_URL_BOILERPLATE_TOKENS` from result URL tokens, stripped `http(s)://` on query terms, and scaled recency bonuses by `tier_mult` to prevent unrelated `.com` cached pages from leaking into domain research recalls.
+- **Tool Reliability & HTTP Performance Telemetry (`crates/zenko-tools/src/{batch,html_md,web}.rs`):**
+  - Salvaged misplaced non-reserved top-level sibling keys into `target_args` inside `InvokeToolTool::execute` when not already set in `args`.
+  - Added deterministic RFC 3986 `has_explicit_non_http_scheme` filtering in `resolve_href` so `tel:`, `sms:`, `mailto:`, `javascript:`, `data:`, and other non-HTTP schemes return `None` instead of being concatenated with `base_origin`.
+  - Captured and surfaced sanitized `FetchHttpMeta` (`ttfb_ms`, decoded `raw_bytes`, `content_encoding`, `cache_control`, `hsts`) inline on `web_fetch` response headers.
+
 ## [0.1.193] - 2026-12-16
 
 Fixed the duplicate rate-limit banner overlapping behind the floating chat composer on 429/interrupted turns, merged **Rate Limit Banner** into **Error State, Rate Limits & Stopped Run** in Appearance Studio with a **`Retry`** action on every style, and changed the user message bubble inline editor's **`Save`** button to **`Send`** (dispatching edited branches immediately).

@@ -122,6 +122,55 @@ pub(crate) async fn read_bounded_response_bytes(
     Ok(buf)
 }
 
+fn sanitize_header_value(raw: &str, max_chars: usize) -> Option<String> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '<' | '>'))
+        .take(max_chars)
+        .collect();
+    let trimmed = cleaned.trim();
+    match trimmed.is_empty() {
+        true => None,
+        false => Some(trimmed.to_string()),
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct FetchHttpMeta {
+    ttfb_ms: Option<u64>,
+    raw_bytes: Option<usize>,
+    content_encoding: Option<String>,
+    cache_control: Option<String>,
+    hsts: bool,
+}
+
+impl FetchHttpMeta {
+    fn format_inline(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(ms) = self.ttfb_ms {
+            parts.push(format!("{ms}ms"));
+        }
+        if let Some(bytes) = self.raw_bytes {
+            let kb = (bytes as f64) / 1024.0;
+            parts.push(format!("{kb:.1} KB"));
+        }
+        if let Some(ref enc) = self.content_encoding {
+            parts.push(format!("encoding={enc}"));
+        }
+        if self.hsts {
+            parts.push("hsts=yes".to_string());
+        }
+        if let Some(ref cc) = self.cache_control {
+            parts.push(format!("cache-control={cc}"));
+        }
+        match parts.is_empty() {
+            true => String::new(),
+            false => format!(" · {}", parts.join(" · ")),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct CachedFetchEntry {
     request_url: String,
@@ -131,6 +180,7 @@ struct CachedFetchEntry {
     body: String,
     byte_capped: bool,
     fast_path_label: Option<&'static str>,
+    http_meta: FetchHttpMeta,
     fetched_at: Instant,
 }
 
@@ -573,6 +623,7 @@ impl Tool for WebFetchTool {
                             body: doc.body,
                             byte_capped: false,
                             fast_path_label: Some("llms.txt fast-path"),
+                            http_meta: FetchHttpMeta::default(),
                             fetched_at: Instant::now(),
                         }),
                         None => None,
@@ -596,7 +647,7 @@ impl Tool for WebFetchTool {
                     }
                     None => {
                         let fetch_fut = self.fetch_with_verified_redirects(initial_url, cancel.clone());
-                        let (final_url, status, content_type, raw_bytes, byte_capped) = tokio::select! {
+                        let (final_url, status, content_type, raw_bytes, byte_capped, http_meta) = tokio::select! {
                             _ = cancel.cancelled() => return Err(ZenkoError::Cancelled),
                             res = tokio::time::timeout(Duration::from_secs(DEFAULT_WEB_FETCH_TIMEOUT_SECS), fetch_fut) => {
                                 match res {
@@ -615,6 +666,7 @@ impl Tool for WebFetchTool {
                             body,
                             byte_capped,
                             fast_path_label: None,
+                            http_meta,
                             fetched_at: Instant::now(),
                         };
                         if status.is_success() && !is_soft_block {
@@ -698,8 +750,9 @@ impl Tool for WebFetchTool {
             true => " [blocked/challenge page]",
             false => "",
         };
+        let meta_note = entry.http_meta.format_inline();
         let rendered = format!(
-            "HTTP {} — {} ({}){cache_note}{fast_note}{detailed_note}{cap_note}{spa_note}{block_note}\n\n{final_text}",
+            "HTTP {} — {} ({}){meta_note}{cache_note}{fast_note}{detailed_note}{cap_note}{spa_note}{block_note}\n\n{final_text}",
             entry.status_code,
             entry.final_url,
             format.as_str()
@@ -777,6 +830,7 @@ impl WebFetchTool {
             body: doc.markdown,
             byte_capped: false,
             fast_path_label: Some(doc.label),
+            http_meta: FetchHttpMeta::default(),
             fetched_at: Instant::now(),
         })
     }
@@ -793,7 +847,7 @@ impl WebFetchTool {
             }
             let raw_url = format!("{ZSEARCH_GITHUB_RAW_BASE}/{owner}/{repo}/{candidate}");
             let fetch_fut = self.fetch_with_verified_redirects(&raw_url, cancel.clone());
-            let Ok(Ok((final_url, status, _ct, raw_bytes, byte_capped))) =
+            let Ok(Ok((final_url, status, _ct, raw_bytes, byte_capped, http_meta))) =
                 tokio::time::timeout(Duration::from_secs(6), fetch_fut).await
             else {
                 continue;
@@ -809,6 +863,7 @@ impl WebFetchTool {
                         body,
                         byte_capped,
                         fast_path_label: Some("github raw README"),
+                        http_meta,
                         fetched_at: Instant::now(),
                     });
                 }
@@ -821,7 +876,7 @@ impl WebFetchTool {
         &self,
         start_url: &str,
         cancel: CancellationToken,
-    ) -> Result<(String, reqwest::StatusCode, Option<String>, Vec<u8>, bool)> {
+    ) -> Result<(String, reqwest::StatusCode, Option<String>, Vec<u8>, bool, FetchHttpMeta)> {
         let client = self.client.as_ref().ok_or_else(|| {
             ZenkoError::Tool("SSRF-safe HTTP client failed to initialize".into())
         })?;
@@ -830,12 +885,14 @@ impl WebFetchTool {
         for _hop in 0..=DEFAULT_WEB_FETCH_MAX_REDIRECTS {
             let parsed = verify_url_safe(&current_url).await?;
             current_url = parsed.normalized.clone();
+            let hop_started = Instant::now();
             let resp = tokio::select! {
                 _ = cancel.cancelled() => return Err(ZenkoError::Cancelled),
                 res = client.get(&parsed.normalized).header("User-Agent", DEFAULT_WEB_FETCH_USER_AGENT).send() => {
                     res.map_err(|e| ZenkoError::Tool(format!("fetch failed: {e}")))?
                 }
             };
+            let ttfb_ms = hop_started.elapsed().as_millis() as u64;
 
             let status = resp.status();
             if status.is_redirection() {
@@ -846,11 +903,20 @@ impl WebFetchTool {
                 continue;
             }
 
-            let content_type = resp
-                .headers()
+            let headers = resp.headers();
+            let content_type = headers
                 .get(reqwest::header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
                 .map(String::from);
+            let content_encoding = headers
+                .get(reqwest::header::CONTENT_ENCODING)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| sanitize_header_value(s, 32));
+            let cache_control = headers
+                .get(reqwest::header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| sanitize_header_value(s, 80));
+            let hsts = headers.contains_key(reqwest::header::STRICT_TRANSPORT_SECURITY);
 
             let mut resp = resp;
             let mut buf = Vec::with_capacity(DEFAULT_WEB_FETCH_MAX_BYTES.min(32_768));
@@ -870,7 +936,14 @@ impl WebFetchTool {
                     }
                 }
             }
-            return Ok((current_url, status, content_type, buf, capped));
+            let http_meta = FetchHttpMeta {
+                ttfb_ms: Some(ttfb_ms),
+                raw_bytes: Some(buf.len()),
+                content_encoding,
+                cache_control,
+                hsts,
+            };
+            return Ok((current_url, status, content_type, buf, capped, http_meta));
         }
 
         Err(ZenkoError::Tool(format!(
@@ -1145,6 +1218,7 @@ mod tests {
             body: "hello".into(),
             byte_capped: false,
             fast_path_label: None,
+            http_meta: FetchHttpMeta::default(),
             fetched_at: Instant::now(),
         });
         assert_eq!(
@@ -1256,6 +1330,25 @@ mod tests {
         assert!(is_blocked_ip("2001:0::1".parse().expect("teredo")));
         assert!(is_blocked_hostname("metadata.goog"));
         assert!(is_blocked_hostname("instance-data.ec2.internal"));
+    }
+
+    #[test]
+    fn fetch_http_meta_formats_inline_and_sanitizes_headers() {
+        assert_eq!(FetchHttpMeta::default().format_inline(), "");
+
+        let meta = FetchHttpMeta {
+            ttfb_ms: Some(142),
+            raw_bytes: Some(25_600),
+            content_encoding: sanitize_header_value(" br \r\n", 32),
+            cache_control: sanitize_header_value("public, max-age=3600<script>", 80),
+            hsts: true,
+        };
+        let rendered = meta.format_inline();
+        assert_eq!(
+            rendered,
+            " · 142ms · 25.0 KB · encoding=br · hsts=yes · cache-control=public, max-age=3600script"
+        );
+        assert_eq!(sanitize_header_value(" \r\n<> ", 32), None);
     }
 
     #[tokio::test]

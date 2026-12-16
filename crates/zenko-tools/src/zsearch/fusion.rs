@@ -4,14 +4,17 @@
 use crate::web::parse_http_url;
 use std::collections::HashMap;
 use zenko_core::{
-    WebSearchResultItem, ZSEARCH_CONSENSUS_BONUS, ZSEARCH_DECOY_GUARD_STOPWORDS,
-    ZSEARCH_DEFAULT_SNIPPET_CHARS, ZSEARCH_PRIMARY_AUTHORITY_HOST_PREFIXES,
-    ZSEARCH_PRIMARY_AUTHORITY_TLD_SUFFIXES, ZSEARCH_PRIMARY_DOCS_DOMAINS,
-    ZSEARCH_PRIMARY_DOCS_MULTIPLIER, ZSEARCH_PRIMARY_LOW_STAR_GITHUB_PENALTY,
-    ZSEARCH_PRIMARY_LOW_STAR_THRESHOLD, ZSEARCH_PRIMARY_REPO_MULTIPLIER,
-    ZSEARCH_PRIMARY_REPO_REGISTRY_DOMAINS, ZSEARCH_RRF_K, ZSEARCH_SECONDARY_BLOG_FARM_DOMAINS,
-    ZSEARCH_SECONDARY_BLOG_FARM_MULTIPLIER, ZSEARCH_TRACKING_QUERY_PARAMS,
-    sanitize_untrusted_markup, scrub_secrets,
+    WebSearchResultItem, ZSEARCH_ADULT_DECOY_DOMAINS, ZSEARCH_ADULT_DECOY_TITLE_MARKERS,
+    ZSEARCH_ADULT_QUERY_TERMS, ZSEARCH_CONSENSUS_BONUS, ZSEARCH_DECOY_GUARD_STOPWORDS,
+    ZSEARCH_DEFAULT_SNIPPET_CHARS, ZSEARCH_POISONED_BATCH_DECOY_DEN,
+    ZSEARCH_POISONED_BATCH_DECOY_NUM, ZSEARCH_POISONED_BATCH_MIN_ITEMS,
+    ZSEARCH_PRIMARY_AUTHORITY_HOST_PREFIXES, ZSEARCH_PRIMARY_AUTHORITY_TLD_SUFFIXES,
+    ZSEARCH_PRIMARY_DOCS_DOMAINS, ZSEARCH_PRIMARY_DOCS_MULTIPLIER,
+    ZSEARCH_PRIMARY_LOW_STAR_GITHUB_PENALTY, ZSEARCH_PRIMARY_LOW_STAR_THRESHOLD,
+    ZSEARCH_PRIMARY_REPO_MULTIPLIER, ZSEARCH_PRIMARY_REPO_REGISTRY_DOMAINS, ZSEARCH_RRF_K,
+    ZSEARCH_SECONDARY_BLOG_FARM_DOMAINS, ZSEARCH_SECONDARY_BLOG_FARM_MULTIPLIER,
+    ZSEARCH_TRACKING_QUERY_PARAMS, ZSEARCH_URL_BOILERPLATE_TOKENS, sanitize_untrusted_markup,
+    scrub_secrets,
 };
 
 /// One engine's ranked result batch feeding into Weighted RRF.
@@ -129,10 +132,16 @@ struct FusedEntry {
 fn extract_decoy_guard_terms(query: &str) -> Vec<String> {
     let mut all: Vec<String> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for raw in query.split(|c: char| !c.is_ascii_alphanumeric()) {
-        let lower = raw.to_ascii_lowercase();
-        if lower.len() >= 3 && seen.insert(lower.clone()) {
-            all.push(lower);
+    for word in query.split_whitespace() {
+        let lower_word = word.to_ascii_lowercase();
+        let stripped = lower_word
+            .strip_prefix("https://")
+            .or_else(|| lower_word.strip_prefix("http://"))
+            .unwrap_or(lower_word.as_str());
+        for raw in stripped.split(|c: char| !c.is_ascii_alphanumeric()) {
+            if raw.len() >= 3 && seen.insert(raw.to_string()) {
+                all.push(raw.to_string());
+            }
         }
     }
     let meaningful: Vec<String> = all
@@ -178,41 +187,154 @@ fn is_predominantly_non_ascii(title: &str) -> bool {
     non_ascii * 10 >= total * 4
 }
 
-fn count_matched_guard_terms(guard_terms: &[String], item: &WebSearchResultItem) -> usize {
+/// Extracts explicit domain stems (e.g. `industmt.com` or `https://industmt.com/blog` -> `industmt`)
+/// so general-web anti-bot decoys cannot match merely on `.com` or generic filler terms.
+fn extract_query_domain_stems(query: &str) -> Vec<String> {
+    let mut stems = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw in query.split_whitespace() {
+        let trimmed = raw.trim_matches(|c: char| {
+            matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | ',' | ';' | '`' | '<' | '>')
+        });
+        let no_prefix = trimmed
+            .strip_prefix("site:")
+            .or_else(|| trimmed.strip_prefix("SITE:"))
+            .unwrap_or(trimmed);
+        let no_scheme = no_prefix
+            .split_once("://")
+            .map(|(_, rest)| rest)
+            .unwrap_or(no_prefix);
+        let host_part = no_scheme
+            .split(['/', '?', '#', ':'])
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('.');
+        let lower_host = host_part.to_ascii_lowercase();
+        let parts: Vec<&str> = lower_host.split('.').filter(|s| !s.is_empty()).collect();
+        if parts.len() < 2 {
+            continue;
+        }
+        let Some(&tld) = parts.last() else {
+            continue;
+        };
+        if !ZSEARCH_URL_BOILERPLATE_TOKENS.contains(&tld) {
+            continue;
+        }
+        let candidate = parts[parts.len() - 2];
+        let stem = match ZSEARCH_URL_BOILERPLATE_TOKENS.contains(&candidate) && parts.len() >= 3 {
+            true => parts[parts.len() - 3],
+            false => candidate,
+        };
+        if stem.len() >= 3
+            && stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && !ZSEARCH_URL_BOILERPLATE_TOKENS.contains(&stem)
+            && !ZSEARCH_DECOY_GUARD_STOPWORDS.contains(&stem)
+            && seen.insert(stem.to_string())
+        {
+            stems.push(stem.to_string());
+        }
+    }
+    stems
+}
+
+fn query_has_adult_intent(query: &str) -> bool {
+    extract_word_tokens(query)
+        .iter()
+        .any(|tok| ZSEARCH_ADULT_QUERY_TERMS.contains(&tok.as_str()))
+}
+
+fn is_adult_decoy_item(item: &WebSearchResultItem) -> bool {
+    if let Some(host) = extract_normalized_host(&item.url)
+        && ZSEARCH_ADULT_DECOY_DOMAINS
+            .iter()
+            .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+    {
+        return true;
+    }
+    let title_lo = item.title.to_ascii_lowercase();
+    ZSEARCH_ADULT_DECOY_TITLE_MARKERS
+        .iter()
+        .any(|m| title_lo.contains(m))
+}
+
+fn build_item_hay_tokens(item: &WebSearchResultItem) -> std::collections::HashSet<String> {
+    let mut hay_tokens = extract_word_tokens(&item.title);
+    hay_tokens.extend(
+        extract_word_tokens(&item.url)
+            .into_iter()
+            .filter(|t| !ZSEARCH_URL_BOILERPLATE_TOKENS.contains(&t.as_str())),
+    );
+    hay_tokens.extend(extract_word_tokens(&item.snippet));
+    hay_tokens
+}
+
+fn token_matches_hay(hay_tokens: &std::collections::HashSet<String>, tok: &str) -> bool {
+    hay_tokens.contains(tok)
+        || (tok.len() >= 5
+            && hay_tokens
+                .iter()
+                .any(|ht| ht.starts_with(tok) && ht.len() <= tok.len() + 3))
+}
+
+fn domain_stem_matches_item(
+    item: &WebSearchResultItem,
+    hay_tokens: &std::collections::HashSet<String>,
+    stem: &str,
+) -> bool {
+    if !stem.contains('-') {
+        return token_matches_hay(hay_tokens, stem);
+    }
+    if extract_normalized_host(&item.url).is_some_and(|h| h.contains(stem)) {
+        return true;
+    }
+    let parts: Vec<&str> = stem.split('-').filter(|p| p.len() >= 2).collect();
+    !parts.is_empty() && parts.iter().all(|part| token_matches_hay(hay_tokens, part))
+}
+
+fn count_matched_guard_terms_with_hay(
+    guard_terms: &[String],
+    hay_tokens: &std::collections::HashSet<String>,
+) -> usize {
     if guard_terms.is_empty() {
         return 0;
     }
-    let mut hay_tokens = extract_word_tokens(&item.title);
-    hay_tokens.extend(extract_word_tokens(&item.url));
-    hay_tokens.extend(extract_word_tokens(&item.snippet));
     guard_terms
         .iter()
-        .filter(|tok| {
-            hay_tokens.contains(tok.as_str())
-                || (tok.len() >= 5
-                    && hay_tokens
-                        .iter()
-                        .any(|ht| ht.starts_with(tok.as_str()) && ht.len() <= tok.len() + 3))
-        })
+        .filter(|tok| token_matches_hay(hay_tokens, tok.as_str()))
         .count()
 }
 
-/// Rejects zero-overlap anti-bot decoy & fuzzy-mismatched results (e.g. Zhihu/WhatsApp spam on
-/// `bing_web` where `"net"` substring-matched `"Internet"`, or `yahoo_finance` fuzzy mismatches
+/// Rejects zero-overlap anti-bot decoy & fuzzy-mismatched results (e.g. Zhihu/WhatsApp/adult spam on
+/// `bing_web` where `"net"` or `".com"` matched boilerplate, or `yahoo_finance` fuzzy mismatches
 /// like `"Warrior Met Coal"` for `"Warren Buffett"`) using exact word-boundary token matching.
+#[allow(clippy::too_many_arguments)]
 fn is_off_topic_decoy(
     engine_id: &str,
     query_is_ascii: bool,
+    query_is_adult: bool,
+    safesearch_enabled: bool,
     guard_terms: &[String],
+    domain_stems: &[String],
     item: &WebSearchResultItem,
+    hay_tokens: &std::collections::HashSet<String>,
     matched_terms: usize,
 ) -> bool {
-    if guard_terms.is_empty() {
+    if guard_terms.is_empty() && domain_stems.is_empty() {
         return false;
     }
     match engine_id {
         "bing_web" | "duckduckgo" => {
+            if safesearch_enabled && !query_is_adult && is_adult_decoy_item(item) {
+                return true;
+            }
             if matched_terms == 0 {
+                return true;
+            }
+            if !domain_stems.is_empty()
+                && !domain_stems
+                    .iter()
+                    .any(|stem| domain_stem_matches_item(item, hay_tokens, stem.as_str()))
+            {
                 return true;
             }
             if query_is_ascii && is_predominantly_non_ascii(&item.title) && matched_terms < 2 {
@@ -360,25 +482,73 @@ pub fn fuse_ranked_results_with_tier(
     secrets: &[String],
     primary_only: bool,
 ) -> Vec<WebSearchResultItem> {
+    fuse_ranked_results_with_safesearch(
+        query,
+        batches,
+        allowed_domains,
+        blocked_domains,
+        limit,
+        secrets,
+        primary_only,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn fuse_ranked_results_with_safesearch(
+    query: &str,
+    batches: Vec<EngineBatch>,
+    allowed_domains: &[String],
+    blocked_domains: &[String],
+    limit: usize,
+    secrets: &[String],
+    primary_only: bool,
+    safesearch_enabled: bool,
+) -> Vec<WebSearchResultItem> {
     let mut merged: HashMap<String, FusedEntry> = HashMap::new();
     let guard_terms = extract_decoy_guard_terms(query);
+    let domain_stems = extract_query_domain_stems(query);
     let query_is_ascii = is_ascii_query(query);
+    let query_is_adult = query_has_adult_intent(query);
 
     for batch in batches {
         let mut seen_in_engine: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut effective_rank = 0usize;
 
+        let batch_total = batch.items.len();
+        let mut accepted: Vec<(WebSearchResultItem, usize)> = Vec::with_capacity(batch_total);
+        let mut decoy_count = 0usize;
         for raw_item in batch.items {
-            let matched_terms = count_matched_guard_terms(&guard_terms, &raw_item);
+            let hay_tokens = build_item_hay_tokens(&raw_item);
+            let matched_terms = count_matched_guard_terms_with_hay(&guard_terms, &hay_tokens);
             if is_off_topic_decoy(
                 batch.engine_id,
                 query_is_ascii,
+                query_is_adult,
+                safesearch_enabled,
                 &guard_terms,
+                &domain_stems,
                 &raw_item,
+                &hay_tokens,
                 matched_terms,
             ) {
+                decoy_count += 1;
                 continue;
             }
+            accepted.push((raw_item, matched_terms));
+        }
+
+        // Poisoned SERP trap guard: if >= 80% of a Bing/DDG batch (>= 3 items) are decoys,
+        // discard the entire poisoned SERP batch instead of letting one lucky coincidence leak.
+        if matches!(batch.engine_id, "bing_web" | "duckduckgo")
+            && batch_total >= ZSEARCH_POISONED_BATCH_MIN_ITEMS
+            && decoy_count.saturating_mul(ZSEARCH_POISONED_BATCH_DECOY_DEN)
+                >= batch_total.saturating_mul(ZSEARCH_POISONED_BATCH_DECOY_NUM)
+        {
+            continue;
+        }
+
+        for (raw_item, matched_terms) in accepted {
             if !allowed_domains.is_empty()
                 && !allowed_domains
                     .iter()
@@ -638,5 +808,116 @@ mod tests {
         );
         assert_eq!(fused.len(), 2);
         assert!(fused[0].url.contains("docs.rs/tokio/latest/tokio/sync/mpsc"));
+    }
+
+    #[test]
+    fn decoy_guard_blocks_dot_com_adult_and_support_spam_for_domain_queries() {
+        // Reproduces session 01M9ZNB9GGTDWEYAEYMKKPR2H9: Bing anti-bot decoy returned `.com`
+        // adult links for `industmt.com` and `support.google.com` porn threads for
+        // `industmt.com SEO analysis` — TLD `.com` must NEVER pass the decoy guard!
+        let adult_batch = vec![EngineBatch {
+            engine_id: "bing_web",
+            weight: 1.0,
+            items: vec![
+                WebSearchResultItem::basic(
+                    "Free Porn Videos - HD & VR Sex Videos - PORN.COM Porn Tube",
+                    "https://www.porn.com/",
+                    "Free porn videos",
+                    Some("bing_web".into()),
+                ),
+                WebSearchResultItem::basic(
+                    "Pornhub - Free HD Porn Videos",
+                    "https://en-pornhub.com/",
+                    "Online sex movies",
+                    Some("bing_web".into()),
+                ),
+                WebSearchResultItem::basic(
+                    "Tube8: Free Porn Videos",
+                    "https://www.tube8.com/",
+                    "HD porno tube",
+                    Some("bing_web".into()),
+                ),
+            ],
+        }];
+        let res1 = fuse_ranked_results("industmt.com", adult_batch, &[], &[], 8, &[]);
+        assert!(
+            res1.is_empty(),
+            "adult .com decoys must be completely rejected for domain query, got: {res1:?}"
+        );
+
+        let support_batch = vec![EngineBatch {
+            engine_id: "bing_web",
+            weight: 1.0,
+            items: vec![
+                WebSearchResultItem::basic(
+                    "Thumbnails policy - YouTube Help",
+                    "https://support.google.com/youtube/answer/9229980?hl=en",
+                    "Analysis of thumbnail policy violations",
+                    Some("bing_web".into()),
+                ),
+                WebSearchResultItem::basic(
+                    "Why is google not allowing me to search for porn",
+                    "https://support.google.com/websearch/thread/8784960",
+                    "Google Search Community thread",
+                    Some("bing_web".into()),
+                ),
+            ],
+        }];
+        let res2 = fuse_ranked_results("industmt.com SEO analysis", support_batch, &[], &[], 8, &[]);
+        assert!(
+            res2.is_empty(),
+            "support.google.com decoys missing domain stem `industmt` must be rejected, got: {res2:?}"
+        );
+
+        let genuine_batch = vec![EngineBatch {
+            engine_id: "bing_web",
+            weight: 1.0,
+            items: vec![WebSearchResultItem::basic(
+                "Indus TMT — Best Steel Company in India",
+                "https://industmt.com/",
+                "Fe 550D TMT steel bars manufacturer",
+                Some("bing_web".into()),
+            )],
+        }];
+        let res3 = fuse_ranked_results("industmt.com", genuine_batch, &[], &[], 8, &[]);
+        assert_eq!(res3.len(), 1);
+        assert_eq!(res3[0].url, "https://industmt.com/");
+
+        // Hyphenated domains (`rust-lang.org`) and multi-part TLDs (`bbc.co.uk`) must still pass.
+        let hyphen_batch = vec![EngineBatch {
+            engine_id: "bing_web",
+            weight: 1.0,
+            items: vec![WebSearchResultItem::basic(
+                "Rust Programming Language",
+                "https://www.rust-lang.org/",
+                "A language empowering everyone to build reliable software.",
+                Some("bing_web".into()),
+            )],
+        }];
+        let res4 = fuse_ranked_results("rust-lang.org", hyphen_batch, &[], &[], 8, &[]);
+        assert_eq!(res4.len(), 1);
+        assert_eq!(res4[0].url, "https://www.rust-lang.org/");
+
+        let cctld_batch = vec![EngineBatch {
+            engine_id: "bing_web",
+            weight: 1.0,
+            items: vec![
+                WebSearchResultItem::basic(
+                    "BBC News Home",
+                    "https://www.bbc.co.uk/news",
+                    "Breaking news and analysis",
+                    Some("bing_web".into()),
+                ),
+                WebSearchResultItem::basic(
+                    "Random UK news portal",
+                    "https://example.co.uk/news",
+                    "Unrelated news summary",
+                    Some("bing_web".into()),
+                ),
+            ],
+        }];
+        let res5 = fuse_ranked_results("bbc.co.uk news", cctld_batch, &[], &[], 8, &[]);
+        assert_eq!(res5.len(), 1);
+        assert_eq!(res5[0].url, "https://www.bbc.co.uk/news");
     }
 }

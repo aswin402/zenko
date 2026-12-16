@@ -574,11 +574,22 @@ impl Tool for InvokeToolProxy {
                 "Recursive `{target}` inside `{TOOL_INVOKE_TOOL}` is forbidden."
             )));
         }
-        let target_args = args
+        let mut target_args = args
             .get("args")
             .or_else(|| args.get("arguments"))
             .cloned()
             .unwrap_or_else(|| json!({}));
+        // Salvage stray top-level sibling parameters (e.g. `{"tool":"web_fetch","args":{...},"url":"..."}`)
+        // placed beside `args` by weaker tool-calling models instead of failing with missing required param.
+        if let (Some(outer_obj), Some(inner_obj)) = (args.as_object(), target_args.as_object_mut()) {
+            for (k, v) in outer_obj {
+                if !matches!(k.as_str(), "tool" | "name" | "args" | "arguments")
+                    && !inner_obj.contains_key(k)
+                {
+                    inner_obj.insert(k.clone(), v.clone());
+                }
+            }
+        }
         self.bridge
             .invoke_single(ctx, target.to_string(), target_args, cancel)
             .await
@@ -743,5 +754,25 @@ mod tests {
             .expect("proxy_ok");
         assert!(!proxy_ok.is_error);
         assert!(proxy_ok.content.contains("status"));
+
+        // Stray sibling parameters placed beside `args` (e.g. top-level `url`) are salvaged cleanly.
+        let proxy_salvage = proxy
+            .execute(
+                &dummy_ctx(),
+                json!({
+                    "tool": "web_fetch",
+                    "args": { "format": "markdown" },
+                    "url": "https://industmt.com/blog/fe-550d"
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("proxy_salvage");
+        assert!(!proxy_salvage.is_error);
+        assert!(
+            proxy_salvage.content.contains("https://industmt.com/blog/fe-550d"),
+            "expected salvaged url inside forwarded args, got: {}",
+            proxy_salvage.content
+        );
     }
 }

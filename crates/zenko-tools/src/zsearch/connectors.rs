@@ -287,9 +287,15 @@ impl SearchConnector for BingWebConnector {
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
             .unwrap_or("en");
+        let (adlt_param, adlt_cookie) = match ctx.safesearch {
+            Some(0) => ("off", None),
+            Some(1) => ("moderate", Some("SRCHHPGUSR=ADLT=DEMOTE")),
+            _ => ("strict", Some("SRCHHPGUSR=ADLT=STRICT")),
+        };
         let mut params: Vec<(&str, &str)> = vec![
             ("q", ctx.domain_scoped_query.as_str()),
             ("setlang", lang),
+            ("adlt", adlt_param),
         ];
         if lang.eq_ignore_ascii_case("en") {
             params.push(("cc", "US"));
@@ -305,7 +311,7 @@ impl SearchConnector for BingWebConnector {
         } {
             params.push(("filters", filter));
         }
-        let resp = client
+        let mut req_builder = client
             .get(ZSEARCH_BING_WEB_URL)
             .header("User-Agent", ZSEARCH_WEB_HTML_USER_AGENT)
             .header(
@@ -313,7 +319,11 @@ impl SearchConnector for BingWebConnector {
                 "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             )
             .header("Accept-Language", "en-US,en;q=0.9")
-            .query(&params)
+            .query(&params);
+        if let Some(cookie) = adlt_cookie {
+            req_builder = req_builder.header("Cookie", cookie);
+        }
+        let resp = req_builder
             .send()
             .await
             .map_err(|e| ZenkoError::Tool(format!("bing_web failed: {e}")))?;

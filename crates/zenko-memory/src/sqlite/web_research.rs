@@ -221,10 +221,10 @@ impl SqliteStore {
         }
 
         let plan = build_fts5_query_plan(trimmed);
-        let tier_queries: Vec<&str> = [
-            plan.exact_and.as_deref(),
-            plan.split_and.as_deref(),
-            plan.relaxed_or.as_deref(),
+        let tier_queries: Vec<(bool, f64, &str)> = [
+            plan.exact_and.as_deref().map(|q| (false, 1.0, q)),
+            plan.split_and.as_deref().map(|q| (false, 0.85, q)),
+            plan.relaxed_or.as_deref().map(|q| (true, 0.65, q)),
         ]
         .into_iter()
         .flatten()
@@ -233,10 +233,16 @@ impl SqliteStore {
         let query_terms: Vec<String> = {
             let mut seen_t = std::collections::HashSet::new();
             let mut all = Vec::new();
-            for raw in trimmed.split(|c: char| !c.is_ascii_alphanumeric()) {
-                let lw = raw.to_ascii_lowercase();
-                if lw.len() >= 3 && seen_t.insert(lw.clone()) {
-                    all.push(lw);
+            for word in trimmed.split_whitespace() {
+                let lower_word = word.to_ascii_lowercase();
+                let stripped = lower_word
+                    .strip_prefix("https://")
+                    .or_else(|| lower_word.strip_prefix("http://"))
+                    .unwrap_or(lower_word.as_str());
+                for raw in stripped.split(|c: char| !c.is_ascii_alphanumeric()) {
+                    if raw.len() >= 3 && seen_t.insert(raw.to_string()) {
+                        all.push(raw.to_string());
+                    }
                 }
             }
             let meaningful: Vec<String> = all
@@ -252,12 +258,7 @@ impl SqliteStore {
         let mut hits: Vec<WebResearchHit> = Vec::new();
         let mut seen: std::collections::HashSet<(String, usize)> = std::collections::HashSet::new();
 
-        for (tier_idx, fts_q) in tier_queries.iter().enumerate() {
-            let tier_mult = match tier_idx {
-                0 => 1.0,
-                1 => 0.85,
-                _ => 0.65,
-            };
+        for (is_relaxed_or, tier_mult, fts_q) in tier_queries {
             let rows = self.with_conn(|conn| {
                 let mut stmt = conn.prepare(
                     "SELECT f.url, f.chunk_index, p.title, p.category, c.heading_path, c.content,
@@ -311,13 +312,19 @@ impl SqliteStore {
                     continue;
                 }
                 // Lexical overlap gate on relaxed OR tier: prevent single-word incidental chunks
-                // (e.g. a sidebar or unrelated "CEO" article) from leaking into multi-term recalls.
-                if tier_idx >= 2 && query_terms.len() >= 2 {
+                // or TLD-only URL matches (e.g. `.com` + `"steel"` matching unrelated finance pages)
+                // from leaking into multi-term recalls.
+                if is_relaxed_or && query_terms.len() >= 2 {
                     let hay_tokens: std::collections::HashSet<String> = title
                         .split(|c: char| !c.is_ascii_alphanumeric())
                         .chain(heading_path.split(|c: char| !c.is_ascii_alphanumeric()))
                         .chain(content.split(|c: char| !c.is_ascii_alphanumeric()))
-                        .chain(url.split(|c: char| !c.is_ascii_alphanumeric()))
+                        .chain(
+                            url.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| {
+                                !zenko_core::ZSEARCH_URL_BOILERPLATE_TOKENS
+                                    .contains(&w.to_ascii_lowercase().as_str())
+                            }),
+                        )
                         .filter(|w| w.len() >= 2)
                         .map(|w| w.to_ascii_lowercase())
                         .collect();
@@ -332,7 +339,8 @@ impl SqliteStore {
                 let bm25_pos = (-bm25_raw).max(0.01);
                 let age_hours = (now - fetched_at).num_hours().max(0) as f64;
                 let recency = 1.0 / (1.0 + age_hours / 48.0);
-                let score = (bm25_pos / (1.0 + bm25_pos)) * 0.80 * tier_mult + recency * 0.20;
+                let score =
+                    (bm25_pos / (1.0 + bm25_pos)) * 0.80 * tier_mult + recency * 0.20 * tier_mult;
                 hits.push(WebResearchHit {
                     url,
                     title,

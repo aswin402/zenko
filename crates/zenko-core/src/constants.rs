@@ -1107,8 +1107,53 @@ pub const ZSEARCH_DECOY_GUARD_STOPWORDS: &[&str] = &[
     "list", "guide", "review", "reviews", "benchmark", "benchmarks", "alternative", "alternatives",
     "how", "what", "why", "where", "when", "which", "the", "and", "for", "with", "from", "about",
     "into", "that", "this", "self", "hosted", "instance", "instances", "latest", "new", "2024",
-    "2025", "2026", "2027",
+    "2025", "2026", "2027", "www", "com", "org", "net", "edu", "gov", "mil",
+    "int", "biz", "info", "xyz", "htm", "aspx", "url", "link",
 ];
+/// URL scheme & TLD boilerplate tokens ignored when checking lexical overlap against result URLs
+/// and used to detect explicit domain stems (e.g. `industmt.com` -> `industmt`) without regex.
+pub const ZSEARCH_URL_BOILERPLATE_TOKENS: &[&str] = &[
+    "http", "https", "www", "com", "org", "net", "edu", "gov", "mil", "int", "biz", "info", "xyz",
+    "dev", "app", "io", "ai", "co", "in", "uk", "de", "fr", "jp", "cn", "ru", "br", "au", "ca",
+    "me", "tv", "gg", "sh", "html", "htm", "php", "aspx",
+];
+/// Known adult-tube anti-bot decoy hosts filtered when SafeSearch is active on non-adult queries.
+pub const ZSEARCH_ADULT_DECOY_DOMAINS: &[&str] = &[
+    "porn.com",
+    "pornhub.com",
+    "en-pornhub.com",
+    "youporn.com",
+    "you-porn.com",
+    "xvideos.com",
+    "xnxx.com",
+    "xhamster.com",
+    "tube8.com",
+    "redtube.com",
+    "spankbang.com",
+    "brazzers.com",
+    "onlyfans.com",
+    "chaturbate.com",
+    "stripchat.com",
+];
+/// Title markers emitted by adult-tube anti-bot decoy SERPs on non-adult queries.
+pub const ZSEARCH_ADULT_DECOY_TITLE_MARKERS: &[&str] = &[
+    "porn tube",
+    "porno tube",
+    "free porn videos",
+    "xxx sex",
+    "hd porn videos",
+    "sex videos",
+];
+/// Query tokens indicating explicit user intent so SafeSearch adult-decoy blocking only triggers
+/// on unintended anti-bot spam.
+pub const ZSEARCH_ADULT_QUERY_TERMS: &[&str] = &[
+    "porn", "porno", "xxx", "nsfw", "hentai", "erotica", "adult",
+];
+/// Poisoned SERP batch rejection threshold: if >= 4/5 (80%) of a Bing/DDG batch (>= 3 items)
+/// are off-topic decoys, reject the entire poisoned SERP batch.
+pub const ZSEARCH_POISONED_BATCH_MIN_ITEMS: usize = 3;
+pub const ZSEARCH_POISONED_BATCH_DECOY_NUM: usize = 4;
+pub const ZSEARCH_POISONED_BATCH_DECOY_DEN: usize = 5;
 /// Declarative cues indicating a multi-entity comparison/alternative query for GitHub `OR` query expansion.
 pub const ZSEARCH_COMPARISON_CUES: &[&str] = &[
     "comparison", "compare", "vs", "versus", "alternative", "alternatives", "best", "top", "list",

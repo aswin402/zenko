@@ -23,7 +23,8 @@ use crate::zsearch::circuit::{CircuitBreakerTable, EngineHealthSummary};
 use crate::zsearch::connectors::{ConnectorOutput, SearchQueryCtx, resolve_connector};
 use crate::zsearch::extract::{read_and_pack_top_pages, read_capped_bytes};
 use crate::zsearch::fusion::{
-    EngineBatch, count_unique_domains, extract_normalized_host, fuse_ranked_results_with_tier,
+    EngineBatch, count_unique_domains, extract_normalized_host,
+    fuse_ranked_results_with_safesearch,
 };
 #[cfg(test)]
 use crate::zsearch::fusion::fuse_ranked_results;
@@ -477,7 +478,7 @@ impl ZSearchEngine {
             }
 
             let secrets = self.vault.all_values();
-            let mut fused = fuse_ranked_results_with_tier(
+            let mut fused = fuse_ranked_results_with_safesearch(
                 &effective_query,
                 batches,
                 &req.allowed_domains,
@@ -485,6 +486,7 @@ impl ZSearchEngine {
                 limit,
                 &secrets,
                 primary_only,
+                req.safesearch != Some(0),
             );
             if let Some(threshold) = min_score
                 && let Some(top_score) = fused.first().map(|r| r.score).filter(|s| *s > 0.0)
