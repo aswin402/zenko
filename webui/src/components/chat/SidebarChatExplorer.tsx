@@ -8,6 +8,7 @@ import {
   Check,
   ChevronRight,
   Code,
+  Copy,
   Database,
   FlaskConical,
   Folder,
@@ -88,11 +89,39 @@ export interface ChatActionHandlers {
   onNewChatInProject?: (projectId: string) => void
   onPinChat?: (id: string, pinned: boolean) => void
   onRenameChat?: (id: string, title: string) => void
+  onCopySessionId?: (id: string) => void
   onMoveChatToProject?: (id: string, projectId: string | null) => void
   onDeleteChat?: (id: string) => void
   onCreateProject?: (name: string, icon: string) => Promise<ChatProject | null> | void
   onUpdateProject?: (id: string, patch: { name?: string; icon?: string }) => void
   onDeleteProject?: (id: string) => void
+}
+
+async function copySessionIdToClipboard(sessionId: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(sessionId)
+      return true
+    } catch {
+      // Fall through to legacy selection copy for non-secure HTTP origins.
+    }
+  }
+  if (typeof document === 'undefined') return false
+  try {
+    const el = document.createElement('textarea')
+    el.value = sessionId
+    el.setAttribute('readonly', '')
+    el.style.position = 'fixed'
+    el.style.opacity = '0'
+    el.style.pointerEvents = 'none'
+    document.body.appendChild(el)
+    el.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(el)
+    return ok
+  } catch {
+    return false
+  }
 }
 
 interface SearchHitPayload {
@@ -270,7 +299,7 @@ export function SidebarChatExplorer({
         setProjectMenu(null)
         return
       }
-      if (!chatMenu) return
+      if (!chatMenu || e.metaKey || e.ctrlKey || e.altKey) return
       const key = e.key.toLowerCase()
       const s = chatMenu.session
       if (key === 'p') {
@@ -281,6 +310,12 @@ export function SidebarChatExplorer({
         e.preventDefault()
         setRenamingChatId(s.id)
         setRenameDraft(s.title)
+        setChatMenu(null)
+      } else if (key === 'i') {
+        e.preventDefault()
+        void copySessionIdToClipboard(s.id).then(() => {
+          handlers.onCopySessionId?.(s.id)
+        })
         setChatMenu(null)
       }
     }
@@ -351,7 +386,7 @@ export function SidebarChatExplorer({
   const openChatActionMenu = (e: React.MouseEvent<HTMLButtonElement>, session: Session) => {
     e.stopPropagation()
     const rect = e.currentTarget.getBoundingClientRect()
-    const menuHeight = 196
+    const menuHeight = 236
     const spaceBelow = window.innerHeight - rect.bottom
     const y = spaceBelow < menuHeight ? Math.max(12, rect.top - menuHeight + 28) : rect.bottom + 6
     const x = Math.min(window.innerWidth - 230, Math.max(12, rect.left - 12))
@@ -722,7 +757,7 @@ export function SidebarChatExplorer({
         )}
       </div>
 
-      {/* Per-Chat Floating Menu (Pin, Rename, Move to project, Delete) */}
+      {/* Per-Chat Floating Menu (Pin, Rename, Copy Session ID, Move to project, Delete) */}
       {chatMenu &&
         typeof document !== 'undefined' &&
         createPortal(
@@ -731,7 +766,7 @@ export function SidebarChatExplorer({
             role="menu"
             data-chat-action-menu=""
             style={{ top: chatMenu.y, left: chatMenu.x }}
-            className="fixed z-50 w-[212px] rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-1.5 text-[13px] text-[var(--fg)] shadow-[0_18px_46px_rgba(0,0,0,0.52)]"
+            className="fixed z-50 w-[216px] rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-1.5 text-[13px] text-[var(--fg)] shadow-[0_18px_46px_rgba(0,0,0,0.52)]"
           >
             <button
               type="button"
@@ -768,6 +803,26 @@ export function SidebarChatExplorer({
                 <span>Rename</span>
               </span>
               <span className="font-mono text-[11px] text-[var(--muted)]">R</span>
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              data-action="copy-session-id"
+              onClick={() => {
+                const sid = chatMenu.session.id
+                setChatMenu(null)
+                void copySessionIdToClipboard(sid).then(() => {
+                  handlers.onCopySessionId?.(sid)
+                })
+              }}
+              className="flex w-full cursor-pointer items-center justify-between rounded-[9px] px-2.5 py-2 text-left transition-colors hover:bg-[var(--card)]"
+            >
+              <span className="inline-flex items-center gap-2.5">
+                <Copy size={14} className="text-[var(--muted)]" />
+                <span>Copy Session ID</span>
+              </span>
+              <span className="font-mono text-[11px] text-[var(--muted)]">I</span>
             </button>
 
             <div className="relative">

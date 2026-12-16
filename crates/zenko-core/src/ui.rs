@@ -2712,6 +2712,7 @@ impl ThemeSwatch {
 pub struct ThemePresetMeta {
     pub id: &'static str,
     pub label: &'static str,
+    pub author: &'static str,
     pub dark: ThemeSwatch,
     pub light: ThemeSwatch,
 }
@@ -2722,6 +2723,7 @@ pub const THEME_FAMILIES: &[ThemePresetMeta] = &[
     ThemePresetMeta {
         id: "zenko_vermilion",
         label: "Zenko Vermilion",
+        author: "",
         dark: ThemeSwatch {
             bg: "#0a0a0b",
             surface: "#0f0f11",
@@ -2746,6 +2748,7 @@ pub const THEME_FAMILIES: &[ThemePresetMeta] = &[
     ThemePresetMeta {
         id: "pure_oled",
         label: "Pure OLED Flame",
+        author: "",
         dark: ThemeSwatch {
             bg: "#000000",
             surface: "#08080a",
@@ -2770,6 +2773,7 @@ pub const THEME_FAMILIES: &[ThemePresetMeta] = &[
     ThemePresetMeta {
         id: "obsidian_zinc",
         label: "Obsidian Mono",
+        author: "",
         dark: ThemeSwatch {
             bg: "#09090b",
             surface: "#0e0e11",
@@ -2794,6 +2798,7 @@ pub const THEME_FAMILIES: &[ThemePresetMeta] = &[
     ThemePresetMeta {
         id: "warm_terracotta",
         label: "Warm Terracotta",
+        author: "",
         dark: ThemeSwatch {
             bg: "#0e0c0a",
             surface: "#15120f",
@@ -2818,6 +2823,7 @@ pub const THEME_FAMILIES: &[ThemePresetMeta] = &[
     ThemePresetMeta {
         id: "amber_forge",
         label: "Amber Forge",
+        author: "",
         dark: ThemeSwatch {
             bg: "#0d0b08",
             surface: "#13100b",
@@ -2842,6 +2848,7 @@ pub const THEME_FAMILIES: &[ThemePresetMeta] = &[
     ThemePresetMeta {
         id: "crimson_noir",
         label: "Crimson Noir",
+        author: "",
         dark: ThemeSwatch {
             bg: "#0b090a",
             surface: "#120e10",
@@ -2866,6 +2873,7 @@ pub const THEME_FAMILIES: &[ThemePresetMeta] = &[
     ThemePresetMeta {
         id: "emerald_terminal",
         label: "Emerald Term",
+        author: "",
         dark: ThemeSwatch {
             bg: "#070c0a",
             surface: "#0b120f",
@@ -2890,6 +2898,7 @@ pub const THEME_FAMILIES: &[ThemePresetMeta] = &[
     ThemePresetMeta {
         id: "midnight_indigo",
         label: "Midnight Slate",
+        author: "",
         dark: ThemeSwatch {
             bg: "#0a0c14",
             surface: "#0f121d",
@@ -2908,6 +2917,281 @@ pub const THEME_FAMILIES: &[ThemePresetMeta] = &[
             fg: "#0f1426",
             muted: "#646d8a",
             primary: "#4f46e5",
+            primary_fg: "#ffffff",
+        },
+    },
+    ThemePresetMeta {
+        id: "tokyo_night",
+        label: "Tokyo Night",
+        author: "enkia",
+        dark: ThemeSwatch {
+            bg: "#1a1b26",
+            surface: "#16161e",
+            card: "#24283b",
+            border: "#2f3549",
+            fg: "#c0caf5",
+            muted: "#7f85a3",
+            primary: "#7aa2f7",
+            primary_fg: "#15161e",
+        },
+        light: ThemeSwatch {
+            bg: "#e6e7ed",
+            surface: "#d9dbe3",
+            card: "#f2f3f7",
+            border: "#c4c7d4",
+            fg: "#343b58",
+            muted: "#5c6380",
+            primary: "#2e7de9",
+            primary_fg: "#ffffff",
+        },
+    },
+    ThemePresetMeta {
+        id: "aura_theme",
+        label: "Aura Theme",
+        author: "Dalton Menezes",
+        dark: ThemeSwatch {
+            bg: "#15141b",
+            surface: "#110f18",
+            card: "#1c1b22",
+            border: "#29263c",
+            fg: "#edecee",
+            muted: "#8b86a3",
+            primary: "#a277ff",
+            primary_fg: "#15141b",
+        },
+        light: ThemeSwatch {
+            bg: "#f7f5fc",
+            surface: "#eeebf7",
+            card: "#ffffff",
+            border: "#ddd6ee",
+            fg: "#1c1829",
+            muted: "#645c7d",
+            primary: "#7b4dff",
+            primary_fg: "#ffffff",
+        },
+    },
+    ThemePresetMeta {
+        id: "dobri_next",
+        label: "Dobri Next",
+        author: "sldobri",
+        dark: ThemeSwatch {
+            bg: "#090b10",
+            surface: "#0f1219",
+            card: "#151923",
+            border: "#252c3d",
+            fg: "#ced5e5",
+            muted: "#8490ab",
+            primary: "#6e9eff",
+            primary_fg: "#090b10",
+        },
+        light: ThemeSwatch {
+            bg: "#f4f6fa",
+            surface: "#e9edf5",
+            card: "#ffffff",
+            border: "#d3dbe8",
+            fg: "#131926",
+            muted: "#58657d",
+            primary: "#3b6fd8",
+            primary_fg: "#ffffff",
+        },
+    },
+    ThemePresetMeta {
+        id: "deepdark_material",
+        label: "Deepdark Material",
+        author: "Nimda",
+        dark: ThemeSwatch {
+            bg: "#111111",
+            surface: "#171717",
+            card: "#1d1d1d",
+            border: "#2b2b2b",
+            fg: "#eeffff",
+            muted: "#8c9699",
+            primary: "#80cbc4",
+            primary_fg: "#0f1918",
+        },
+        light: ThemeSwatch {
+            bg: "#f5f8f8",
+            surface: "#e9f0f0",
+            card: "#ffffff",
+            border: "#d3e0e0",
+            fg: "#172021",
+            muted: "#586b6d",
+            primary: "#00897b",
+            primary_fg: "#ffffff",
+        },
+    },
+    ThemePresetMeta {
+        id: "lunar_pink",
+        label: "Lunar Pink",
+        author: "Nícolas D. Schmidt",
+        dark: ThemeSwatch {
+            bg: "#110d18",
+            surface: "#171122",
+            card: "#1f172d",
+            border: "#322547",
+            fg: "#f7eef5",
+            muted: "#9e8cb0",
+            primary: "#ff66b3",
+            primary_fg: "#160a14",
+        },
+        light: ThemeSwatch {
+            bg: "#fcf6fa",
+            surface: "#f5eaf1",
+            card: "#ffffff",
+            border: "#e8d3e1",
+            fg: "#231424",
+            muted: "#765d78",
+            primary: "#d6297f",
+            primary_fg: "#ffffff",
+        },
+    },
+    ThemePresetMeta {
+        id: "light_pink",
+        label: "Light Pink",
+        author: "mgwg",
+        dark: ThemeSwatch {
+            bg: "#161013",
+            surface: "#1e161a",
+            card: "#271d22",
+            border: "#3d2d35",
+            fg: "#fcf2f5",
+            muted: "#ad8e9b",
+            primary: "#ff8ab5",
+            primary_fg: "#1d0f15",
+        },
+        light: ThemeSwatch {
+            bg: "#fff6f8",
+            surface: "#fcebf0",
+            card: "#ffffff",
+            border: "#f1d3dd",
+            fg: "#2d1a22",
+            muted: "#7f5b69",
+            primary: "#e05288",
+            primary_fg: "#ffffff",
+        },
+    },
+    ThemePresetMeta {
+        id: "spirited_away",
+        label: "Spirited Away",
+        author: "Maxfield Walker",
+        dark: ThemeSwatch {
+            bg: "#161b24",
+            surface: "#1c222e",
+            card: "#232a38",
+            border: "#323c4f",
+            fg: "#f0e8dc",
+            muted: "#959dad",
+            primary: "#e57a73",
+            primary_fg: "#161b24",
+        },
+        light: ThemeSwatch {
+            bg: "#f8f4ee",
+            surface: "#efe9df",
+            card: "#ffffff",
+            border: "#ddd4c7",
+            fg: "#1f2430",
+            muted: "#656d7d",
+            primary: "#c94c4c",
+            primary_fg: "#ffffff",
+        },
+    },
+    ThemePresetMeta {
+        id: "celestial",
+        label: "Celestial",
+        author: "Varun A P",
+        dark: ThemeSwatch {
+            bg: "#0b0c0f",
+            surface: "#111319",
+            card: "#171a22",
+            border: "#262b38",
+            fg: "#ebeef5",
+            muted: "#878fa3",
+            primary: "#f06586",
+            primary_fg: "#0b0c0f",
+        },
+        light: ThemeSwatch {
+            bg: "#f7f7fb",
+            surface: "#ededf5",
+            card: "#ffffff",
+            border: "#dcdce8",
+            fg: "#131520",
+            muted: "#5f6478",
+            primary: "#d63b64",
+            primary_fg: "#ffffff",
+        },
+    },
+    ThemePresetMeta {
+        id: "vesper",
+        label: "Vesper",
+        author: "Rauno Freiberg",
+        dark: ThemeSwatch {
+            bg: "#101010",
+            surface: "#161616",
+            card: "#1c1c1c",
+            border: "#282828",
+            fg: "#ffffff",
+            muted: "#a0a0a0",
+            primary: "#ffc799",
+            primary_fg: "#101010",
+        },
+        light: ThemeSwatch {
+            bg: "#faf8f6",
+            surface: "#f1ede8",
+            card: "#ffffff",
+            border: "#e2dcd5",
+            fg: "#121212",
+            muted: "#6e6a65",
+            primary: "#c46220",
+            primary_fg: "#ffffff",
+        },
+    },
+    ThemePresetMeta {
+        id: "houston",
+        label: "Houston",
+        author: "Astro",
+        dark: ThemeSwatch {
+            bg: "#17191e",
+            surface: "#1d2027",
+            card: "#232730",
+            border: "#313644",
+            fg: "#eef0f9",
+            muted: "#858b98",
+            primary: "#4bf3c8",
+            primary_fg: "#111317",
+        },
+        light: ThemeSwatch {
+            bg: "#f5f9f8",
+            surface: "#e9f2f0",
+            card: "#ffffff",
+            border: "#d2e2de",
+            fg: "#14181e",
+            muted: "#586370",
+            primary: "#0d8a72",
+            primary_fg: "#ffffff",
+        },
+    },
+    ThemePresetMeta {
+        id: "ubuntu_vscode",
+        label: "Ubuntu",
+        author: "Thiago Lúcio Bittencourt",
+        dark: ThemeSwatch {
+            bg: "#2c001e",
+            surface: "#350927",
+            card: "#401031",
+            border: "#5c214a",
+            fg: "#ffffff",
+            muted: "#c6b2bf",
+            primary: "#e95420",
+            primary_fg: "#ffffff",
+        },
+        light: ThemeSwatch {
+            bg: "#faf8f7",
+            surface: "#f1ecea",
+            card: "#ffffff",
+            border: "#dfd6d2",
+            fg: "#2c001e",
+            muted: "#74636d",
+            primary: "#e95420",
             primary_fg: "#ffffff",
         },
     },
@@ -3250,5 +3534,58 @@ mod tests {
         assert_eq!(default_ui.typography.ui_font, "obel_mono");
         assert_eq!(default_ui.icons.pack, IconPack::Itshover);
         assert!(!default_ui.components.chat_page.component_chrome.is_empty());
+    }
+
+    #[test]
+    fn all_theme_families_define_distinct_dark_and_light_swatches() {
+        let is_hex = |s: &str| {
+            s.len() == 7
+                && s.starts_with('#')
+                && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
+        };
+        let mut seen = std::collections::HashSet::new();
+        assert_eq!(THEME_FAMILIES.len(), 19);
+
+        for family in THEME_FAMILIES {
+            assert!(seen.insert(family.id), "duplicate theme id: {}", family.id);
+            assert!(!family.label.is_empty());
+            for swatch in [family.dark, family.light] {
+                for color in [
+                    swatch.bg,
+                    swatch.surface,
+                    swatch.card,
+                    swatch.border,
+                    swatch.fg,
+                    swatch.muted,
+                    swatch.primary,
+                    swatch.primary_fg,
+                ] {
+                    assert!(is_hex(color), "invalid hex {color} in {}", family.id);
+                }
+            }
+            assert_ne!(family.dark.bg, family.light.bg, "dark/light bg match in {}", family.id);
+            let dark_ui = UiCustomization::preset_with_mode(family.id, Some(ThemeMode::Dark));
+            let light_ui = UiCustomization::preset_with_mode(family.id, Some(ThemeMode::Light));
+            assert_eq!(dark_ui.preset_id, family.id);
+            assert_eq!(light_ui.preset_id, family.id);
+            assert_eq!(dark_ui.colors.background, family.dark.bg);
+            assert_eq!(light_ui.colors.background, family.light.bg);
+        }
+
+        for expected in [
+            "tokyo_night",
+            "aura_theme",
+            "dobri_next",
+            "deepdark_material",
+            "lunar_pink",
+            "light_pink",
+            "spirited_away",
+            "celestial",
+            "vesper",
+            "houston",
+            "ubuntu_vscode",
+        ] {
+            assert!(seen.contains(expected), "missing theme family: {expected}");
+        }
     }
 }

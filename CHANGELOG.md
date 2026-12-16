@@ -4,6 +4,19 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.191] - 2026-12-16
+
+Added **Copy Session ID** (`I` shortcut + clipboard fallback + toast confirmation) to the left sidebar per-chat `...` menu, and expanded **Themes & Colors** with **11 iconic editor themes** — **Tokyo Night** (enkia), **Aura Theme** (Dalton Menezes), **Dobri Next** (sldobri), **Deepdark Material** (Nimda), **Lunar Pink** (Nícolas D. Schmidt), **Light Pink** (mgwg), **Spirited Away** (Maxfield Walker), **Celestial** (Varun A P), **Vesper** (Rauno Freiberg), **Houston** (Astro), and **Ubuntu** (Thiago Lúcio Bittencourt) — each crafted with **both Dark and Light 60/30/10 palettes**, subtle creator attribution, and one-click Dark/Light switches directly on every theme card.
+
+### Added & Improved
+- **Left Sidebar Per-Chat Menu — Copy Session ID (`webui/src/components/chat/{SidebarChatExplorer,Sidebar}.tsx`, `webui/src/App.tsx`):**
+  - Added a `Copy Session ID` item (`data-action="copy-session-id"`, `Copy` icon, `I` keyboard shortcut) to the portaled per-chat three-dots (`...`) action menu across all sidebar frame styles (`flush_border`, `responsive_sidebar`, `motion_brew_nav`).
+  - Copies the full session UUID via `navigator.clipboard.writeText` with an automatic non-secure HTTP `textarea` fallback, clamps floating menu height cleanly near the viewport bottom, and displays a toast confirmation (`Copied session ID (...)`).
+- **11 Editor Themes with Full Dark & Light Mode Palettes (`crates/zenko-core/src/ui.rs`, `webui/src/lib/types.ts`, `webui/src/components/ui/ThemeSelector.tsx`, `webui/src/components/views/AppearanceStudio.tsx`):**
+  - Expanded `THEME_FAMILIES` from 8 to 19 declarative theme families, adding `tokyo_night`, `aura_theme`, `dobri_next`, `deepdark_material`, `lunar_pink`, `light_pink`, `spirited_away`, `celestial`, `vesper`, `houston`, and `ubuntu_vscode`, with authentic Dark palettes and matching Light counterparts (and a dedicated Dark companion for Light Pink) adhering strictly to Zenko's 60/30/10 contrast system.
+  - Added creator attribution (`author`) on `ThemePresetMeta`, subtle `by <author>` subtitles and monochrome per-card Dark (`Moon`) / Light (`Sun`) quick-apply controls on `ThemeSelector`, plus a segmented `Dark | Light` mode switch in Appearance Studio's Themes & Colors header.
+  - Added Rust unit test `all_theme_families_define_distinct_dark_and_light_swatches` verifying hex validity, unique IDs, distinct Dark/Light backgrounds, and `preset_with_mode` roundtrips across all 19 theme families.
+
 ## [0.1.190] - 2026-12-16
 
 Added **Thoughts Live Visibility** controls (`Show While Thinking → Auto-Hide`, `Always Hide (Collapsed)`, `Always Show (Expanded)`) inside Appearance Studio's **Thinking Style**; added the smooth downward fade shadow directly underneath the pinned **Interleaved Trace** `Thinking ...` live state header & auto-scroll viewport (matching Appearance Studio's `Search...` scroll fade); fixed the blank **Text-to-Speech (TTS)** and **Speech-to-Text (STT)** Settings pages caused by `/api/voice/config` blocking on the shared native inference mutex and expanded both panels with complete **Local / Free** + **Online Cloud API** provider, model, voice, and encrypted **OpenAI / Groq / Deepgram / Sarvam** Vault key configurations; dramatically sped up **Built-in Pure-Rust Candle Whisper STT** (**4,685 ms → 742 ms cold / ~350 ms warm** with zero accuracy loss and zero runaway hallucination loops); and promoted the user's current live theme & component styles into Zenko's canonical defaults.

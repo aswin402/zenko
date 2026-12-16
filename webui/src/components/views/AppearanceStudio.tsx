@@ -2099,7 +2099,28 @@ export function AppearanceStudio({
                 className="h-8 w-8 rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--fg)] hover:border-[var(--accent)]/50"
                 iconClassName="size-3.5"
               />
-              <span>{activeMode === 'dark' ? 'Dark Mode' : 'Light Mode'}</span>
+              <div
+                role="group"
+                aria-label="Preview and apply color mode"
+                className="inline-flex items-center rounded-full border border-[var(--border)] bg-[var(--surface)] p-0.5 text-[11px]"
+              >
+                {(['dark', 'light'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    aria-pressed={activeMode === m}
+                    onClick={() => onSelectPreset(ui.preset_id || 'zenko_vermilion', m)}
+                    className={cn(
+                      'cursor-pointer rounded-full px-2.5 py-0.5 capitalize transition-colors',
+                      activeMode === m
+                        ? 'bg-[var(--card)] font-medium text-[var(--fg)]'
+                        : 'text-[var(--muted)] hover:text-[var(--fg)]',
+                    )}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
             </div>
             <button
               type="button"

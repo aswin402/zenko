@@ -1739,6 +1739,12 @@ export default function App() {
           onRenameChat={(id, title) =>
             void patchChatOrganization(id, { title }, 'Chat renamed')
           }
+          onCopySessionId={(id) =>
+            toast(
+              `Copied session ID (${id.length > 14 ? `${id.slice(0, 14)}…` : id})`,
+              'success',
+            )
+          }
           onMoveChatToProject={(id, projectId) =>
             void patchChatOrganization(
               id,

@@ -1,5 +1,5 @@
 import { useId } from 'react'
-import { Check } from 'lucide-react'
+import { Check, Moon, Sun } from 'lucide-react'
 import { LayoutGroup, motion, useReducedMotion } from 'motion/react'
 import { SPRING_LAYOUT, SPRING_PRESS } from '@/lib/ease'
 import type { ThemePresetMeta } from '@/lib/types'
@@ -150,19 +150,69 @@ export function ThemeSelector({
                 )}
               </motion.button>
 
-              {/* Theme Name */}
+              {/* Theme Name, Creator Attribution & Quick Dark/Light Mode Switch */}
               {labels && (
-                <div className="flex items-center justify-between gap-2 px-0.5">
+                <div className="flex items-start justify-between gap-1.5 px-0.5">
                   <button
                     type="button"
                     onClick={() => onChange(t.id, mode)}
-                    className={cn(
-                      'cursor-pointer truncate text-[12.5px] font-medium transition-colors',
-                      selected ? 'text-[var(--fg)]' : 'text-[var(--muted)] group-hover:text-[var(--fg)]',
-                    )}
+                    className="flex min-w-0 flex-1 cursor-pointer flex-col text-left"
                   >
-                    {t.label}
+                    <span
+                      className={cn(
+                        'truncate text-[12.5px] font-medium leading-tight transition-colors',
+                        selected ? 'text-[var(--fg)]' : 'text-[var(--muted)] group-hover:text-[var(--fg)]',
+                      )}
+                    >
+                      {t.label}
+                    </span>
+                    {t.author && (
+                      <span className="truncate text-[10px] leading-tight text-[var(--muted)]/75">
+                        {`by ${t.author}`}
+                      </span>
+                    )}
                   </button>
+                  <div
+                    className="flex shrink-0 items-center gap-0.5 pt-0.5"
+                    aria-label={`${t.label} color modes`}
+                  >
+                    <button
+                      type="button"
+                      data-theme-mode-btn="dark"
+                      aria-label={`Apply ${t.label} Dark`}
+                      aria-pressed={selected && mode === 'dark'}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onChange(t.id, 'dark')
+                      }}
+                      className={cn(
+                        'flex h-5 w-5 cursor-pointer items-center justify-center rounded-md transition-colors',
+                        selected && mode === 'dark'
+                          ? 'bg-[var(--card)] text-[var(--accent)]'
+                          : 'text-[var(--muted)]/60 hover:bg-[var(--card)] hover:text-[var(--fg)]',
+                      )}
+                    >
+                      <Moon size={11} />
+                    </button>
+                    <button
+                      type="button"
+                      data-theme-mode-btn="light"
+                      aria-label={`Apply ${t.label} Light`}
+                      aria-pressed={selected && mode === 'light'}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onChange(t.id, 'light')
+                      }}
+                      className={cn(
+                        'flex h-5 w-5 cursor-pointer items-center justify-center rounded-md transition-colors',
+                        selected && mode === 'light'
+                          ? 'bg-[var(--card)] text-[var(--accent)]'
+                          : 'text-[var(--muted)]/60 hover:bg-[var(--card)] hover:text-[var(--fg)]',
+                      )}
+                    >
+                      <Sun size={11} />
+                    </button>
+                  </div>
                 </div>
               )}
             </div>

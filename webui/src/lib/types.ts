@@ -2212,6 +2212,7 @@ export interface ThemeSwatch {
 export interface ThemePresetMeta {
   id: string
   label: string
+  author?: string
   dark: ThemeSwatch
   light: ThemeSwatch
 }

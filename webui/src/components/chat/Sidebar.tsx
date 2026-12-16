@@ -530,6 +530,7 @@ export const Sidebar = memo(function Sidebar({
   onDeleteSession,
   onPinChat,
   onRenameChat,
+  onCopySessionId,
   onMoveChatToProject,
   onCreateProject,
   onUpdateProject,
@@ -552,6 +553,7 @@ export const Sidebar = memo(function Sidebar({
   onDeleteSession: (id: string) => void
   onPinChat?: (id: string, pinned: boolean) => void
   onRenameChat?: (id: string, title: string) => void
+  onCopySessionId?: (id: string) => void
   onMoveChatToProject?: (id: string, projectId: string | null) => void
   onCreateProject?: (name: string, icon: string) => Promise<ChatProject | null> | void
   onUpdateProject?: (id: string, patch: { name?: string; icon?: string }) => void
@@ -606,6 +608,7 @@ export const Sidebar = memo(function Sidebar({
       onNewChatInProject,
       onPinChat,
       onRenameChat,
+      onCopySessionId,
       onMoveChatToProject,
       onDeleteChat: onDeleteSession,
       onCreateProject,
@@ -617,6 +620,7 @@ export const Sidebar = memo(function Sidebar({
       onNewChatInProject,
       onPinChat,
       onRenameChat,
+      onCopySessionId,
       onMoveChatToProject,
       onDeleteSession,
       onCreateProject,
