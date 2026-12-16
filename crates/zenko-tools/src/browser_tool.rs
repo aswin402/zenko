@@ -2,7 +2,7 @@
 //! Rust CDP browser controller with Dehydrated Semantic Trees, differential `ui_diff`,
 //! Prune4Web filtering, batch `fill_form`, network/console ring buffers, and Set-of-Mark screenshots.
 
-use crate::web::{build_ssrf_safe_http_client, verify_url_safe};
+use crate::web::{build_ssrf_safe_http_client, read_bounded_response_bytes, verify_url_safe};
 use async_trait::async_trait;
 use chrono::Utc;
 use serde_json::{Value, json};
@@ -1703,10 +1703,12 @@ impl ZBrowserTool {
                             .map_err(|e| ZenkoError::Tool(format!("flow replay failed: {e}")))?;
                         let status = resp.status().as_u16();
                         let elapsed_ms = t0.elapsed().as_millis() as u64;
-                        let bytes = resp
-                            .bytes()
-                            .await
-                            .map_err(|e| ZenkoError::Tool(format!("flow replay read failed: {e}")))?;
+                        let bytes = read_bounded_response_bytes(
+                            resp,
+                            zenko_core::DEFAULT_WEB_FETCH_MAX_BYTES,
+                        )
+                        .await
+                        .map_err(|e| ZenkoError::Tool(format!("flow replay read failed: {e}")))?;
                         let raw_text = String::from_utf8_lossy(&bytes);
                         let cleaned =
                             self.manager.scrub_text(&sanitize_untrusted_markup(&raw_text));

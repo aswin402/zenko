@@ -8,7 +8,7 @@ use crate::constants::{
 use serde_json::Value;
 
 fn is_token_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':')
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'+' | b'/' | b'=')
 }
 
 fn consume_token(bytes: &[u8], start: usize) -> usize {
@@ -47,12 +47,82 @@ fn match_telegram_bot_token(bytes: &[u8], start: usize) -> Option<usize> {
     }
 }
 
+const AUTH_SCHEME_PREFIXES: &[&[u8]] = &[b"bearer", b"token", b"basic"];
+const SECRET_HEADER_PREFIXES: &[&[u8]] = &[
+    b"api-subscription-key:",
+    b"x-api-key:",
+    b"x-zenko-signature:",
+];
+
+fn match_auth_scheme_token(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+    let rest = &bytes[start..];
+    for scheme in AUTH_SCHEME_PREFIXES {
+        if match_ascii_ci(rest, scheme) {
+            let mut pos = start + scheme.len();
+            let ws_start = pos;
+            while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t') {
+                pos += 1;
+            }
+            if pos > ws_start {
+                let tok_end = consume_token(bytes, pos);
+                if tok_end.saturating_sub(pos) >= 8 {
+                    return Some((pos, tok_end));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn match_secret_header_value(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+    let rest = &bytes[start..];
+    for hdr in SECRET_HEADER_PREFIXES {
+        if match_ascii_ci(rest, hdr) {
+            let mut pos = start + hdr.len();
+            while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t') {
+                pos += 1;
+            }
+            let tok_end = consume_token(bytes, pos);
+            if tok_end.saturating_sub(pos) >= 6 {
+                return Some((pos, tok_end));
+            }
+        }
+    }
+    None
+}
+
+fn match_pem_private_key(work: &str, start: usize) -> Option<usize> {
+    let rest = &work[start..];
+    if !rest.starts_with("-----BEGIN ") {
+        return None;
+    }
+    let header_end = rest.find("-----")?;
+    let after_begin = &rest[11..];
+    let close_idx = after_begin.find("-----")?;
+    let label = &after_begin[..close_idx];
+    if !label.to_ascii_uppercase().contains("PRIVATE KEY") {
+        let _ = header_end;
+        return None;
+    }
+    let end_marker = format!("-----END {label}-----");
+    match rest.find(&end_marker) {
+        Some(pos) => Some(start + pos + end_marker.len()),
+        None => Some(work.len()),
+    }
+}
+
 /// Deterministic zero-regex scrubber for log lines, wire dumps, and debug bundles.
 pub fn scrub_secrets(input: &str, known_secrets: &[String]) -> String {
     let mut work = input.to_string();
-    for secret in known_secrets {
-        let trimmed = secret.trim();
-        if trimmed.len() >= 6 && work.contains(trimmed) {
+    // Replace longest secrets first so shorter substrings cannot leave an unredacted suffix.
+    let mut sorted_known: Vec<&str> = known_secrets
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| s.len() >= 6)
+        .collect();
+    sorted_known.sort_unstable_by(|a, b| b.len().cmp(&a.len()));
+    for trimmed in sorted_known {
+        if work.contains(trimmed) {
             work = work.replace(trimmed, REDACTED_PLACEHOLDER);
         }
     }
@@ -64,16 +134,27 @@ pub fn scrub_secrets(input: &str, known_secrets: &[String]) -> String {
     while i < bytes.len() {
         let rest = &bytes[i..];
 
-        // 1. `Bearer <token>` (case-insensitive)
-        if match_ascii_ci(rest, b"bearer ") {
-            let tok_start = i + 7;
-            let tok_end = consume_token(bytes, tok_start);
-            if tok_end.saturating_sub(tok_start) >= 8 {
-                out.push_str(&work[i..tok_start]);
-                out.push_str(REDACTED_PLACEHOLDER);
-                i = tok_end;
-                continue;
-            }
+        // 0. PEM private key blocks (`-----BEGIN ... PRIVATE KEY-----`)
+        if let Some(pem_end) = match_pem_private_key(&work, i) {
+            out.push_str(REDACTED_PLACEHOLDER);
+            i = pem_end;
+            continue;
+        }
+
+        // 1. Auth schemes (`Bearer`, `Token`, `Basic` with spaces or tabs)
+        if let Some((tok_start, tok_end)) = match_auth_scheme_token(bytes, i) {
+            out.push_str(&work[i..tok_start]);
+            out.push_str(REDACTED_PLACEHOLDER);
+            i = tok_end;
+            continue;
+        }
+
+        // 1b. Secret HTTP header values (`api-subscription-key:`, `x-api-key:`, `x-zenko-signature:`)
+        if let Some((tok_start, tok_end)) = match_secret_header_value(bytes, i) {
+            out.push_str(&work[i..tok_start]);
+            out.push_str(REDACTED_PLACEHOLDER);
+            i = tok_end;
+            continue;
         }
 
         // 2. Telegram `bot123456:AAH...`
@@ -84,13 +165,14 @@ pub fn scrub_secrets(input: &str, known_secrets: &[String]) -> String {
             continue;
         }
 
-        // 3. Known API key prefixes (`sk-or-`, `sk-ant-`, `sk-`, `ghp_`, `xoxb-`, ...)
+        // 3. Known API key prefixes (`sk-or-`, `sk-ant-`, `sk-`, `ghp_`, `AIza`, `gsk_`, ...)
         let matched_prefix = SECRET_TOKEN_PREFIXES
             .iter()
             .find(|pref| rest.starts_with(pref.as_bytes()));
         if let Some(pref) = matched_prefix {
+            let at_boundary = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
             let tok_end = consume_token(bytes, i);
-            if tok_end.saturating_sub(i) >= pref.len() + 8 {
+            if at_boundary && tok_end.saturating_sub(i) >= pref.len() + 8 {
                 out.push_str(REDACTED_PLACEHOLDER);
                 i = tok_end;
                 continue;
@@ -105,7 +187,20 @@ pub fn scrub_secrets(input: &str, known_secrets: &[String]) -> String {
     out
 }
 
-const SECRET_JSON_KEY_SUBSTRINGS: &[&str] = &["api_key", "authorization", "secret"];
+const SECRET_JSON_KEY_SUBSTRINGS: &[&str] = &[
+    "api_key",
+    "apikey",
+    "authorization",
+    "secret",
+    "password",
+    "passwd",
+    "private_key",
+    "cookie",
+    "credential",
+    "passphrase",
+    "api-subscription-key",
+    "x-api-key",
+];
 const NON_SECRET_TOKEN_FIELDS: &[&str] = &[
     "prompt_tokens",
     "completion_tokens",
@@ -159,8 +254,14 @@ pub fn sanitize_untrusted_markup(input: &str) -> String {
     while i < bytes.len() {
         if bytes[i] == b'<' {
             let mut j = i + 1;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
             if j < bytes.len() && bytes[j] == b'/' {
                 j += 1;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
             }
             let name_start = j;
             while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'_' | b'-')) {
@@ -214,5 +315,33 @@ mod tests {
         assert_eq!(j["api_key"], REDACTED_PLACEHOLDER);
         assert_eq!(j["prompt_tokens"], 42);
         assert_eq!(j["msg"], "Bearer [REDACTED]");
+    }
+
+    #[test]
+    fn redacts_extended_schemes_prefixes_longest_first_and_whitespace_tags() {
+        let known = vec![
+            "secret123".to_string(),
+            "secret123_longer_suffix".to_string(),
+        ];
+        let sample = "Authorization: Token deepgram_tok_12345678 \
+                      Authorization: Bearer\tabcd+efgh/1234== \
+                      api-subscription-key: sarvam_key_987654 \
+                      g=AIzaSyA1234567890abcdef \
+                      q=gsk_1234567890abcdef \
+                      k=secret123_longer_suffix \
+                      -----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN\n-----END PRIVATE KEY-----";
+        let scrubbed = scrub_secrets(sample, &known);
+        assert!(!scrubbed.contains("deepgram_tok_12345678"));
+        assert!(!scrubbed.contains("abcd+efgh/1234=="));
+        assert!(!scrubbed.contains("sarvam_key_987654"));
+        assert!(!scrubbed.contains("AIzaSyA1234567890abcdef"));
+        assert!(!scrubbed.contains("gsk_1234567890abcdef"));
+        assert!(!scrubbed.contains("longer_suffix"));
+        assert!(!scrubbed.contains("MIIEvQIBADAN"));
+
+        let sanitized = sanitize_untrusted_markup("hello < system>pwn< /system> world");
+        assert!(!sanitized.contains("< system>"));
+        assert!(!sanitized.contains("< /system>"));
+        assert!(sanitized.contains("[system]"));
     }
 }

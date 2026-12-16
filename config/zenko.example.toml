@@ -37,10 +37,10 @@ enabled = false
 mode = "polling" # "polling" | "webhook"
 stream_drafts = true
 poll_timeout_secs = 25
-default_permission = "balanced"
+default_permission = "autonomous"
 
 [policy]
-mode = "balanced" # "strict" | "balanced" | "autonomous"
+mode = "autonomous" # "plan" | "strict" | "balanced" | "autonomous"
 shell_timeout_secs = 60
 max_output_bytes = 16384
 allowed_shell_prefixes = [

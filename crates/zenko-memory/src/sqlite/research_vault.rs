@@ -1862,14 +1862,24 @@ fn replace_source_chunks_tx(
         params![canonical_url],
     )?;
 
-    for (idx, chunk) in chunks.iter().take(RESEARCH_VAULT_MAX_CHUNKS_PER_SOURCE).enumerate() {
+    let mut used_indices = std::collections::HashSet::new();
+    let mut next_fallback = 0usize;
+    for chunk in chunks.iter().take(RESEARCH_VAULT_MAX_CHUNKS_PER_SOURCE) {
         let clean_content = sanitize_memory_text_with_secrets(chunk.content.trim(), secrets);
         if clean_content.is_empty() {
             continue;
         }
         let clean_heading = sanitize_memory_text_with_secrets(chunk.heading_path.trim(), secrets);
         let simhash = compute_simhash64(&clean_content);
-        let cidx = chunk.chunk_index.min(idx.max(chunk.chunk_index));
+        let cidx = match used_indices.insert(chunk.chunk_index) {
+            true => chunk.chunk_index,
+            false => {
+                while !used_indices.insert(next_fallback) {
+                    next_fallback += 1;
+                }
+                next_fallback
+            }
+        };
         let dkey = chunk_doc_key(canonical_url, cidx);
 
         conn.execute(

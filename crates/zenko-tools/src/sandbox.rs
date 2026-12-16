@@ -42,22 +42,8 @@ impl ShellSandboxPolicy {
         {
             push_dir(PathBuf::from(tmp));
         }
-        match std::env::var("CARGO_HOME")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-        {
-            Some(cargo_home) => push_dir(PathBuf::from(cargo_home)),
-            None => {
-                if let Ok(home) = std::env::var("HOME")
-                    && !home.trim().is_empty()
-                {
-                    let default_cargo = PathBuf::from(home).join(".cargo");
-                    if default_cargo.is_dir() {
-                        push_dir(default_cargo);
-                    }
-                }
-            }
-        }
+        // Never grant write access to `$CARGO_HOME` / `~/.cargo`: sandboxed commands could write
+        // `~/.cargo/config.toml` (`build.rustc-wrapper`) for unsandboxed host RCE persistence.
 
         let mut writable_files: Vec<PathBuf> = Vec::with_capacity(4 + extra_writable_files.len());
         let mut push_file = |p: PathBuf| {
@@ -140,10 +126,14 @@ mod linux_landlock {
     }
 
     /// Pure raw-syscall Landlock installation safe to execute inside `pre_exec` after `fork()`.
-    /// Performs zero heap allocations and degrades cleanly if the host kernel lacks Landlock.
-    pub fn apply_signal_safe(writable_dirs: &[CString], writable_files: &[CString]) {
+    /// Performs zero heap allocations, skips gracefully only when the host kernel lacks Landlock,
+    /// and fails closed (`Err`) if Landlock setup fails on a Landlock-capable kernel.
+    pub fn apply_signal_safe(
+        writable_dirs: &[CString],
+        writable_files: &[CString],
+    ) -> std::io::Result<()> {
         let Some(abi) = probe_abi_version() else {
-            return;
+            return Ok(());
         };
 
         let mut handled_dir_rights = ABI_V1_WRITE_RIGHTS;
@@ -168,7 +158,7 @@ mod linux_landlock {
             )
         } as libc::c_int;
         if ruleset_fd < 0 {
-            return;
+            return Err(std::io::Error::last_os_error());
         }
 
         for dir in writable_dirs {
@@ -216,12 +206,19 @@ mod linux_landlock {
             }
         }
 
-        unsafe {
-            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 {
-                let _ = libc::syscall(libc::SYS_landlock_restrict_self, ruleset_fd, 0u32);
+        let res = unsafe {
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                Err(std::io::Error::last_os_error())
+            } else if libc::syscall(libc::SYS_landlock_restrict_self, ruleset_fd, 0u32) != 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
             }
+        };
+        unsafe {
             libc::close(ruleset_fd);
         }
+        res
     }
 
     pub fn prepare_cstrings(paths: &[std::path::PathBuf]) -> Vec<CString> {
@@ -238,10 +235,7 @@ mod linux_landlock {
         let dirs = prepare_cstrings(&policy.writable_dirs);
         let files = prepare_cstrings(&policy.writable_files);
         unsafe {
-            cmd.pre_exec(move || {
-                apply_signal_safe(&dirs, &files);
-                Ok(())
-            });
+            cmd.pre_exec(move || apply_signal_safe(&dirs, &files));
         }
     }
 }
@@ -300,8 +294,8 @@ pub(crate) fn prepare_landlock_cstrings(
 pub(crate) fn apply_prepared_landlock_signal_safe(
     dirs: &[std::ffi::CString],
     files: &[std::ffi::CString],
-) {
-    linux_landlock::apply_signal_safe(dirs, files);
+) -> std::io::Result<()> {
+    linux_landlock::apply_signal_safe(dirs, files)
 }
 
 #[cfg(test)]

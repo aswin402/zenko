@@ -34,7 +34,8 @@ impl LogBuffer {
         }
     }
 
-    pub fn push(&self, entry: LogEntry) {
+    pub fn push(&self, mut entry: LogEntry) {
+        entry.message = zenko_core::scrub_secrets(&entry.message, &[]);
         if let Ok(guard) = self.sink.read()
             && let Some(ref sink) = *guard {
                 sink.enqueue(entry.clone());

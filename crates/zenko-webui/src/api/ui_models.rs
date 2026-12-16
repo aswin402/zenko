@@ -186,7 +186,7 @@ pub struct UploadBackgroundImageReq {
     data_base64: String,
 }
 
-fn detect_image_format(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+pub(super) fn detect_image_format(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
     if bytes.len() >= 8 && bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
         return Some(("png", "image/png"));
     }
@@ -319,7 +319,7 @@ pub async fn api_serve_background_image(
         .resolved_data_dir()
         .join(zenko_core::UI_BACKGROUNDS_DIR_NAME)
         .join(&filename);
-    match std::fs::read(&path) {
+    match tokio::fs::read(&path).await {
         Ok(bytes) => {
             let mime = detect_image_format(&bytes)
                 .map(|(_, m)| m)
@@ -328,6 +328,8 @@ pub async fn api_serve_background_image(
                 [
                     (header::CONTENT_TYPE, mime),
                     (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                    (header::CONTENT_SECURITY_POLICY, "default-src 'none'"),
                 ],
                 bytes,
             )

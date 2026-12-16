@@ -384,9 +384,24 @@ pub fn build_unified_knowledge_graph(
 
             if let Ok(full) = read_brain_page_scoped(&ws, &hub, scope, &p.id) {
                 for raw_link in extract_context_links(&full.compiled_truth, 14) {
-                    let target = match raw_link.starts_with(CONTEXT_URI_SCHEME) {
-                        true => raw_link,
-                        false => format!("{CONTEXT_URI_SCHEME}{root_seg}/{}", raw_link.trim()),
+                    let trimmed_link = raw_link.trim();
+                    let unwrapped = trimmed_link
+                        .strip_prefix("[[")
+                        .and_then(|s| s.strip_suffix("]]"))
+                        .unwrap_or(trimmed_link)
+                        .split('|')
+                        .next()
+                        .unwrap_or("")
+                        .split('#')
+                        .next()
+                        .unwrap_or("")
+                        .trim();
+                    if unwrapped.is_empty() {
+                        continue;
+                    }
+                    let target = match unwrapped.starts_with(CONTEXT_URI_SCHEME) {
+                        true => unwrapped.to_string(),
+                        false => format!("{CONTEXT_URI_SCHEME}{root_seg}/{unwrapped}"),
                     };
                     if target != uri {
                         raw_edges.push(KnowledgeGraphEdge {
@@ -1572,6 +1587,68 @@ mod tests {
 
         let report = render_graph_report_markdown(&snap);
         assert!(report.contains("Modularity Communities"));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn knowledge_graph_resolves_brain_wikilinks_without_brackets() {
+        let root = std::env::temp_dir().join(format!("zenko_kg_wiki_{}", new_id()));
+        let ws = root.join("ws");
+        let data = root.join("data");
+        std::fs::create_dir_all(&ws).expect("ws");
+        std::fs::create_dir_all(&data).expect("data");
+
+        let store = SqliteStore::open(data.join("zenko.db")).expect("open");
+        let snapshots = SnapshotManager::new(data.clone(), ws.clone());
+
+        let _ = crate::brain::create_brain_page(
+            &ws,
+            "page-b",
+            "Target Page B",
+            BrainPageCategory::Concept,
+            BrainPageStatus::Active,
+            &[],
+            "Target concept content.",
+            "init",
+            "test",
+            &[],
+            &[],
+        )
+        .expect("page b");
+        let _ = crate::brain::create_brain_page(
+            &ws,
+            "page-a",
+            "Source Page A",
+            BrainPageCategory::Concept,
+            BrainPageStatus::Active,
+            &[],
+            "See [[page-b|Page B]] for full details.",
+            "init",
+            "test",
+            &[],
+            &[],
+        )
+        .expect("page a");
+
+        let snap = build_unified_knowledge_graph(
+            &store,
+            &snapshots,
+            &SkillsConfig::default(),
+            KnowledgeGraphBuildOptions {
+                domains: Some(BTreeSet::from([KnowledgeNodeDomain::Brain])),
+                ..KnowledgeGraphBuildOptions::default()
+            },
+        )
+        .expect("graph");
+
+        assert!(
+            snap.edges
+                .iter()
+                .any(|e| e.from == "zenko://brain/page-a" && e.to == "zenko://brain/page-b"),
+            "expected resolved wikilink edge zenko://brain/page-a -> zenko://brain/page-b, got: {:?}",
+            snap.edges
+        );
 
         let _ = std::fs::remove_dir_all(root);
     }

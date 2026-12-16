@@ -422,11 +422,12 @@ pub struct SkillCompileTool {
 
 impl SkillCompileTool {
     pub fn new(
-        client: Client,
+        fallback_client: Client,
         snapshots: Arc<SnapshotManager>,
         vault: Arc<SecretVault>,
         skills_cfg: Arc<RwLock<SkillsConfig>>,
     ) -> Self {
+        let client = crate::web::build_ssrf_safe_http_client().unwrap_or(fallback_client);
         Self {
             client,
             snapshots,
@@ -533,7 +534,7 @@ impl Tool for SkillCompileTool {
                     .await
             }
             SkillCompileAction::Sync => {
-                self.execute_sync(&snapshots, &cfg, &args, &cancel).await
+                self.execute_sync(ctx, &snapshots, &cfg, &args, &cancel).await
             }
             SkillCompileAction::Split => {
                 self.execute_split(&snapshots, &cfg, &args, &secrets, dry_run)
@@ -843,6 +844,7 @@ impl SkillCompileTool {
 
     async fn execute_sync(
         &self,
+        ctx: &ToolContext,
         snapshots: &SnapshotManager,
         cfg: &SkillsConfig,
         args: &Value,
@@ -875,11 +877,41 @@ impl SkillCompileTool {
                         src.git_head.is_some() && live.is_some() && src.git_head != live
                     }
                     SkillSourceKind::LocalDocument => {
-                        if let (Some(prev), Ok(bytes)) =
-                            (&src.content_sha256, std::fs::read(&src.locator))
-                        {
+                        let jailed = crate::jail::resolve_readable_path(
+                            &ctx.workspace_dir,
+                            &ctx.hub_dir,
+                            &ctx.data_dir,
+                            &src.locator,
+                            true,
+                        )
+                        .ok()
+                        .and_then(|abs| {
+                            let artifacts_root =
+                                ctx.data_dir.join(zenko_core::ARTIFACTS_DIR_NAME);
+                            let root = if abs.starts_with(
+                                std::fs::canonicalize(&artifacts_root)
+                                    .unwrap_or_else(|_| artifacts_root.clone()),
+                            ) {
+                                artifacts_root
+                            } else if abs.starts_with(
+                                std::fs::canonicalize(&ctx.hub_dir)
+                                    .unwrap_or_else(|_| ctx.hub_dir.clone()),
+                            ) {
+                                ctx.hub_dir.clone()
+                            } else {
+                                ctx.workspace_dir.clone()
+                            };
+                            crate::jail::read_jailed_string_bounded(
+                                &root,
+                                &abs,
+                                zenko_core::FS_MAX_EDIT_FILE_BYTES,
+                                &src.locator,
+                            )
+                            .ok()
+                        });
+                        if let (Some(prev), Some(text)) = (&src.content_sha256, jailed) {
                             let mut h = Sha256::new();
-                            h.update(&bytes);
+                            h.update(text.as_bytes());
                             hex::encode(h.finalize()) != *prev
                         } else {
                             true
@@ -1201,9 +1233,9 @@ async fn fetch_clean_markdown_page(
     url: &str,
     cancel: &CancellationToken,
 ) -> Result<(String, Option<String>, Option<String>)> {
-    verify_url_safe(url).await?;
+    let parsed = verify_url_safe(url).await?;
     let req = client
-        .get(url)
+        .get(&parsed.normalized)
         .header(reqwest::header::USER_AGENT, DEFAULT_WEB_FETCH_USER_AGENT)
         .timeout(Duration::from_secs(ZSEARCH_PAGE_TIMEOUT_SECS));
     let resp = tokio::select! {
@@ -1250,11 +1282,11 @@ async fn check_remote_source_changed(
     src: &SkillSourceEntry,
     cancel: &CancellationToken,
 ) -> bool {
-    if verify_url_safe(&src.locator).await.is_err() {
+    let Ok(parsed) = verify_url_safe(&src.locator).await else {
         return false;
-    }
+    };
     let mut req = client
-        .head(&src.locator)
+        .head(&parsed.normalized)
         .header(reqwest::header::USER_AGENT, DEFAULT_WEB_FETCH_USER_AGENT)
         .timeout(Duration::from_secs(6));
     if let Some(ref etag) = src.etag {

@@ -28,9 +28,14 @@ fn is_reserved_system_vault_key(key: &str) -> bool {
         VAULT_KEY_WEBUI_ADMIN
             | VAULT_KEY_TELEGRAM
             | VAULT_KEY_OPENROUTER
+            | VAULT_KEY_OPENAI
             | VAULT_KEY_BRAVE_SEARCH
             | VAULT_KEY_TAVILY_SEARCH
             | VAULT_KEY_WEBHOOK_SECRET
+            | VAULT_KEY_GROQ_VOICE
+            | VAULT_KEY_SARVAM_VOICE
+            | VAULT_KEY_DEEPGRAM_VOICE
+            | VAULT_KEY_VOICE_CUSTOM
     ) || PROVIDER_REGISTRY
         .iter()
         .any(|p| !p.vault_secret_key.is_empty() && p.vault_secret_key == key)

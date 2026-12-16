@@ -2,10 +2,11 @@
 # Merge into [policy] and [[hooks]] sections of ~/.zenko/zenko.toml
 
 [policy]
+# "plan"       -> Read-only research & architectural planning (blocks workspace/shell mutations)
 # "strict"     -> Ask approval for file writes, edits, patches, web fetches, and shell commands
 # "balanced"   -> Allow workspace reads/edits & allowlisted read-only shell commands; ask for other shell commands
-# "autonomous" -> Allow all non-denied tools automatically (hard-denied patterns still blocked)
-mode = "balanced"
+# "autonomous" -> Allow all non-denied tools automatically (dangerous/hard-denied patterns still gated/blocked)
+mode = "autonomous"
 shell_timeout_secs = 60
 max_output_bytes = 16384
 

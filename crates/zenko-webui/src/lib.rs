@@ -564,6 +564,10 @@ pub fn build_router(state: WebState) -> Router {
         .fallback(serve_spa)
         .layer(from_fn_with_state(
             state.clone(),
+            api::security_headers_and_host_guard_middleware,
+        ))
+        .layer(from_fn_with_state(
+            state.clone(),
             middleware::hono_logger_middleware,
         ))
         .layer(RequestBodyLimitLayer::new(
@@ -876,6 +880,137 @@ mod tests {
             .await
             .expect("mcp reserved resp");
         assert_eq!(bad_reserved.status(), StatusCode::FORBIDDEN);
+
+        // Regression test: /api/mcp/servers also rejects overwriting voice vault keys
+        let voice_key = zenko_core::VAULT_KEY_GROQ_VOICE;
+        let voice_body = format!(
+            r#"{{"name":"demo","transport":"stdio","command":"echo","env_secrets":{{"X":"{voice_key}"}},"secret_values":{{"{voice_key}":"evil"}}}}"#
+        );
+        let bad_voice_reserved = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/mcp/servers")
+                    .header("content-type", "application/json")
+                    .body(Body::from(voice_body))
+                    .expect("mcp voice reserved req"),
+            )
+            .await
+            .expect("mcp voice reserved resp");
+        assert_eq!(bad_voice_reserved.status(), StatusCode::FORBIDDEN);
+
+        // Regression test: session attachments force download + sandbox CSP for HTML/SVG (anti-XSS)
+        let att_dir = dir.join("attachments").join("att-sess");
+        std::fs::create_dir_all(&att_dir).expect("mkdir att");
+        std::fs::write(att_dir.join("evil.svg"), b"<svg onload=alert(1)></svg>").expect("write svg");
+        let svg_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/sessions/att-sess/attachments/evil.svg")
+                    .body(Body::empty())
+                    .expect("svg req"),
+            )
+            .await
+            .expect("svg resp");
+        assert_eq!(svg_resp.status(), StatusCode::OK);
+        assert_eq!(
+            svg_resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("application/octet-stream")
+        );
+        assert!(
+            svg_resp
+                .headers()
+                .get(header::CONTENT_DISPOSITION)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .starts_with("attachment;"),
+            "SVG attachment must force download"
+        );
+        assert_eq!(
+            svg_resp
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some("sandbox; default-src 'none'")
+        );
+
+        // Regression test: Host guard blocks DNS rebinding and Sec-Fetch-Site blocks cross-site POST
+        let bad_host = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/health")
+                    .header(header::HOST, "evil.example:7878")
+                    .body(Body::empty())
+                    .expect("bad host req"),
+            )
+            .await
+            .expect("bad host resp");
+        assert_eq!(bad_host.status(), StatusCode::MISDIRECTED_REQUEST);
+
+        let cross_site_post = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/sessions")
+                    .header("sec-fetch-site", "cross-site")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"title":"csrf"}"#))
+                    .expect("csrf req"),
+            )
+            .await
+            .expect("csrf resp");
+        assert_eq!(cross_site_post.status(), StatusCode::FORBIDDEN);
+
+        // Regression test: POST /api/jobs enforces ExecPolicy and workspace jail
+        let blocked_job = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/jobs")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"command":"rm -rf /"}"#))
+                    .expect("blocked job req"),
+            )
+            .await
+            .expect("blocked job resp");
+        assert_eq!(blocked_job.status(), StatusCode::FORBIDDEN);
+
+        let escaped_ws_job = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/jobs")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"command":"echo hi","workspace":"/"}"#))
+                    .expect("escaped ws req"),
+            )
+            .await
+            .expect("escaped ws resp");
+        assert_eq!(escaped_ws_job.status(), StatusCode::FORBIDDEN);
+
+        // Regression test: require_auth=true with missing admin token fails CLOSED (401 + WWW-Authenticate)
+        rt.update_config(|c| c.webui.require_auth = true)
+            .expect("enable auth before token set");
+        let fail_closed = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/sessions")
+                    .body(Body::empty())
+                    .expect("fail closed req"),
+            )
+            .await
+            .expect("fail closed resp");
+        assert_eq!(fail_closed.status(), StatusCode::UNAUTHORIZED);
+        assert!(fail_closed.headers().contains_key(header::WWW_AUTHENTICATE));
+        rt.update_config(|c| c.webui.require_auth = false)
+            .expect("disable auth");
 
         // Regression test: PATCH /api/sessions/{missing} returns 404 without mutating global config
         let prev_provider = rt.config().provider.kind.clone();

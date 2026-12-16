@@ -2,7 +2,7 @@
 //! `sitemap.xml` / `sitemap_index.xml` seeder for `zcrawl` (`searchxyz` parity).
 
 use crate::html_md::decode_html_entities;
-use crate::web::verify_url_safe;
+use crate::web::{read_bounded_response_bytes, verify_url_safe};
 use flate2::read::GzDecoder;
 use reqwest::Client;
 use std::collections::HashSet;
@@ -298,7 +298,7 @@ pub async fn discover_sitemap_urls(
                 _ => continue,
             }
         };
-        let Ok(bytes) = resp.bytes().await else {
+        let Ok(bytes) = read_bounded_response_bytes(resp, ZCRAWL_MAX_SITEMAP_BYTES).await else {
             continue;
         };
         let xml = decode_sitemap_bytes(&bytes);
@@ -353,11 +353,8 @@ pub async fn load_robots_rules(
     };
 
     let body = match resp.status().is_success() {
-        true => match resp.bytes().await {
-            Ok(b) => {
-                let cap = b.len().min(ZCRAWL_MAX_ROBOTS_BYTES);
-                String::from_utf8_lossy(&b[..cap]).into_owned()
-            }
+        true => match read_bounded_response_bytes(resp, ZCRAWL_MAX_ROBOTS_BYTES).await {
+            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
             Err(_) => String::new(),
         },
         false => String::new(),

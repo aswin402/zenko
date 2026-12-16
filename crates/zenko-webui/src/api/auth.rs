@@ -7,11 +7,11 @@ pub fn is_authorized(state: &WebState, headers: &HeaderMap) -> bool {
     if !cfg.webui.require_auth {
         return true;
     }
-    // Fail-closed on vault read/decryption errors; only allow open access if no token exists yet.
+    // Fail-closed whenever `require_auth` is enabled: a missing/empty admin token or vault
+    // read error must NEVER fall open to unauthenticated access.
     let expected = match state.runtime.vault.get(VAULT_KEY_WEBUI_ADMIN) {
         Ok(Some(tok)) if !tok.trim().is_empty() => tok,
-        Ok(_) => return true,
-        Err(_) => return false,
+        Ok(_) | Err(_) => return false,
     };
 
     if let Some(auth) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
@@ -44,6 +44,7 @@ pub async fn require_api_auth_middleware(
     } else {
         (
             StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer realm=\"zenko\"")],
             Json(json!({"error": "unauthorized"})),
         )
             .into_response()
@@ -102,29 +103,139 @@ fn is_safe_cookie_token(tok: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
 }
 
-pub async fn api_login(State(state): State<WebState>, Json(req): Json<LoginReq>) -> Response {
+fn extract_host_without_port(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or(trimmed);
+    }
+    trimmed.split(':').next().unwrap_or(trimmed)
+}
+
+fn is_allowed_request_host(bind: &str, raw_host: &str) -> bool {
+    let host = extract_host_without_port(raw_host).to_ascii_lowercase();
+    if host.is_empty() {
+        return false;
+    }
+    let bind_norm = bind.trim().trim_matches(['[', ']']).to_ascii_lowercase();
+    // Wildcard binds intentionally listen on all hostnames/interfaces.
+    if matches!(bind_norm.as_str(), "0.0.0.0" | "::" | "*") {
+        return true;
+    }
+    if matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1") {
+        return true;
+    }
+    !bind_norm.is_empty() && host == bind_norm
+}
+
+/// Defense-in-depth HTTP security middleware:
+/// 1. Validates `Host` header against configured bind address to defeat localhost DNS rebinding.
+/// 2. Rejects cross-site (`Sec-Fetch-Site: cross-site`) state-changing requests to cookie-authed `/api/*`.
+/// 3. Attaches baseline browser security headers (`nosniff`, `X-Frame-Options`, `Referrer-Policy`, COOP/CORP).
+pub async fn security_headers_and_host_guard_middleware(
+    State(state): State<WebState>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let cfg = state.runtime.config();
+    if let Some(host_val) = req.headers().get(header::HOST).and_then(|v| v.to_str().ok())
+        && !is_allowed_request_host(&cfg.webui.bind, host_val)
+    {
+        return (
+            StatusCode::MISDIRECTED_REQUEST,
+            Json(json!({"error": "invalid Host header"})),
+        )
+            .into_response();
+    }
+
+    let path = req.uri().path();
+    let is_state_changing = matches!(
+        *req.method(),
+        axum::http::Method::POST
+            | axum::http::Method::PUT
+            | axum::http::Method::PATCH
+            | axum::http::Method::DELETE
+    );
+    let is_exempt = path.starts_with("/api/webhooks/")
+        || req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("Bearer "));
+    if is_state_changing
+        && !is_exempt
+        && path.starts_with("/api/")
+        && req
+            .headers()
+            .get("sec-fetch-site")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.eq_ignore_ascii_case("cross-site"))
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "cross-site state-changing request rejected"})),
+        )
+            .into_response();
+    }
+
+    let mut resp = next.run(req).await;
+    let headers = resp.headers_mut();
+    headers
+        .entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert_with(|| axum::http::HeaderValue::from_static("nosniff"));
+    headers
+        .entry(header::X_FRAME_OPTIONS)
+        .or_insert_with(|| axum::http::HeaderValue::from_static("DENY"));
+    headers
+        .entry(header::REFERRER_POLICY)
+        .or_insert_with(|| axum::http::HeaderValue::from_static("no-referrer"));
+    headers
+        .entry(header::HeaderName::from_static("cross-origin-opener-policy"))
+        .or_insert_with(|| axum::http::HeaderValue::from_static("same-origin"));
+    headers
+        .entry(header::HeaderName::from_static("cross-origin-resource-policy"))
+        .or_insert_with(|| axum::http::HeaderValue::from_static("same-origin"));
+    resp
+}
+
+pub async fn api_login(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Json(req): Json<LoginReq>,
+) -> Response {
+    let cfg = state.runtime.config();
+    if !cfg.webui.require_auth {
+        return Json(json!({"ok": true})).into_response();
+    }
     let provided = req.token.trim();
-    // Fail-closed on vault read/decryption errors, mirroring `is_authorized`.
+    let is_https = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("https"));
+    // Fail-closed on missing admin token or vault errors, mirroring `is_authorized`.
     match state.runtime.vault.get(VAULT_KEY_WEBUI_ADMIN) {
         Ok(Some(exp)) if !exp.trim().is_empty() => {
             if is_safe_cookie_token(provided)
                 && SecretVault::verify_secret_eq(provided, exp.as_str())
             {
+                let secure_attr = if is_https { "; Secure" } else { "" };
                 let cookie = format!(
-                    "{SESSION_COOKIE}={provided}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000"
+                    "{SESSION_COOKIE}={provided}; Path=/; HttpOnly; SameSite=Strict{secure_attr}; Max-Age=2592000"
                 );
                 return ([(header::SET_COOKIE, cookie)], Json(json!({"ok": true}))).into_response();
             }
             (
                 StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, "Bearer realm=\"zenko\"")],
                 Json(json!({"error": "Invalid admin token"})),
             )
                 .into_response()
         }
-        Ok(_) => {
-            // No admin token configured in vault yet: do not set an untrusted cookie header.
-            Json(json!({"ok": true})).into_response()
-        }
+        Ok(_) => (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer realm=\"zenko\"")],
+            Json(json!({"error": "WebUI admin token is not configured in vault"})),
+        )
+            .into_response(),
         Err(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error": "Vault unavailable; authentication failed closed"})),

@@ -2570,12 +2570,10 @@ impl BrowserManager {
                     "session_storage": storage.get("session_storage").cloned().unwrap_or_else(|| json!({})),
                 });
                 let file_path = self.states_dir.join(format!("{slug}.json"));
-                std::fs::write(&file_path, serde_json::to_string_pretty(&payload)?)?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(&file_path, std::fs::Permissions::from_mode(0o600));
-                }
+                zenko_core::write_owner_only_atomic(
+                    &file_path,
+                    serde_json::to_string_pretty(&payload)?.as_bytes(),
+                )?;
                 if let Some(id) = tid {
                     Self::record_tab_activity(active, &id, workspace, &format!("state:save {slug}"));
                 }

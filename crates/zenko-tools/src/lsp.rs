@@ -77,10 +77,23 @@ impl LspClientSession {
         let mut cmd = Command::new(&resolved_bin);
         cmd.args(&spec.args)
             .current_dir(&root)
+            .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        for key in zenko_core::SAFE_SHELL_ENV_KEYS {
+            if let Some(val) = std::env::var_os(key) {
+                cmd.env(key, val);
+            }
+        }
+        for key in ["CARGO_HOME", "RUSTUP_HOME", "GOPATH", "VIRTUAL_ENV", "NVM_DIR"] {
+            if let Some(val) = std::env::var_os(key) {
+                cmd.env(key, val);
+            }
+        }
+        #[cfg(unix)]
+        cmd.process_group(0);
         let mut child = cmd.spawn().map_err(|e| {
             ZenkoError::Tool(format!(
                 "LSP server `{}` (`{}`) is unavailable on PATH ({e}). Install `{}` or configure `[[lsp.servers]]` in zenko.toml.",
@@ -1480,8 +1493,8 @@ fn apply_lsp_edits_to_text(
     original: &str,
     edits: &[LspTextEditSpan],
 ) -> Result<String> {
-    let mut resolved: Vec<(usize, usize, &str)> = Vec::with_capacity(edits.len());
-    for e in edits {
+    let mut resolved: Vec<(usize, usize, usize, &str)> = Vec::with_capacity(edits.len());
+    for (idx, e) in edits.iter().enumerate() {
         let start = lsp_position_to_byte_offset(original, e.start_line, e.start_utf16);
         let end = lsp_position_to_byte_offset(original, e.end_line, e.end_utf16);
         if start > end || end > original.len() {
@@ -1489,12 +1502,18 @@ fn apply_lsp_edits_to_text(
                 "LSP returned out-of-order range in `{rel_display}` ({start}..{end})"
             )));
         }
-        resolved.push((start, end, e.new_text.as_str()));
+        resolved.push((start, end, idx, e.new_text.as_str()));
     }
-    resolved.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    // Sort descending by (start, end, original_idx) so multiple zero-length insertions at the same
+    // offset apply back-to-front in reverse original order, preserving LSP 3.17 array order (`"AB"`).
+    resolved.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| b.2.cmp(&a.2))
+    });
     for win in resolved.windows(2) {
-        let (later_start, _, _) = win[0];
-        let (_, earlier_end, _) = win[1];
+        let (later_start, _, _, _) = win[0];
+        let (_, earlier_end, _, _) = win[1];
         if earlier_end > later_start {
             return Err(ZenkoError::Tool(format!(
                 "LSP returned overlapping text edits in `{rel_display}`"
@@ -1502,7 +1521,7 @@ fn apply_lsp_edits_to_text(
         }
     }
     let mut out = original.to_string();
-    for (start, end, replacement) in resolved {
+    for (start, end, _, replacement) in resolved {
         out.replace_range(start..end, replacement);
     }
     Ok(out)
@@ -1693,14 +1712,14 @@ async fn apply_lsp_workspace_edit(
             } => {
                 if old_path.is_file() && (!new_path.exists() || overwrite) {
                     let old_label = old_path.display().to_string();
+                    // Never fall back to `""` on read failure (would silently destroy binary/oversized files).
                     let body = read_jailed_string_async(
                         ctx,
                         &old_path,
                         zenko_core::FS_MAX_EDIT_FILE_BYTES,
                         &old_label,
                     )
-                    .await
-                    .unwrap_or_default();
+                    .await?;
                     atomic_write_in_ctx(ctx, &new_path, &body).await?;
                     remove_jailed_in_ctx(ctx, &old_path).await?;
                     forget_fresh_file_state(ctx, &old_path);
@@ -2196,5 +2215,27 @@ while True:
         assert_eq!(pool.list_status().await.len(), 1);
         assert_eq!(pool.stop_all().await, 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn lsp_same_offset_insertions_preserve_array_order() {
+        let edits = vec![
+            LspTextEditSpan {
+                start_line: 0,
+                start_utf16: 0,
+                end_line: 0,
+                end_utf16: 0,
+                new_text: "A".into(),
+            },
+            LspTextEditSpan {
+                start_line: 0,
+                start_utf16: 0,
+                end_line: 0,
+                end_utf16: 0,
+                new_text: "B".into(),
+            },
+        ];
+        let out = apply_lsp_edits_to_text("sample.rs", "rest", &edits).expect("edits apply");
+        assert_eq!(out, "ABrest");
     }
 }

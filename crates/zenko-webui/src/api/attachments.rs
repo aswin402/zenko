@@ -362,15 +362,51 @@ pub async fn api_get_session_attachment(
         )
             .into_response();
     };
-    let mime = mime_guess::from_path(&path)
-        .first_or_octet_stream()
-        .essence_str()
-        .to_string();
-    axum::response::Response::builder()
+    let safe_download_name: String = trimmed
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut builder = axum::response::Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, mime)
         .header(header::CACHE_CONTROL, "private, max-age=3600")
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CONTENT_SECURITY_POLICY, "sandbox; default-src 'none'");
+
+    // Only magic-byte-verified raster images may render inline; all other uploads (including
+    // HTML, SVG, XML, JS) are forced to download so same-origin stored XSS cannot execute.
+    if let Some((_, raster_mime)) = super::ui_models::detect_image_format(&bytes) {
+        builder = builder.header(header::CONTENT_TYPE, raster_mime);
+    } else {
+        let guessed = mime_guess::from_path(&path)
+            .first_or_octet_stream()
+            .essence_str()
+            .to_string();
+        let lower = guessed.to_ascii_lowercase();
+        let effective_mime = if lower.contains("html")
+            || lower.contains("svg")
+            || lower.contains("xml")
+            || lower.contains("javascript")
+            || lower.contains("ecmascript")
+        {
+            "application/octet-stream"
+        } else {
+            guessed.as_str()
+        };
+        builder = builder
+            .header(header::CONTENT_TYPE, effective_mime)
+            .header(
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{safe_download_name}\""),
+            );
+    }
+
+    builder
         .body(axum::body::Body::from(bytes))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }

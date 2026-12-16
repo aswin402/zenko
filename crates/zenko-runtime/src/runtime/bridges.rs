@@ -167,6 +167,7 @@ impl ToolBatchBridge for RuntimeBatchBridge {
         let rt = self.upgrade()?;
         let cfg = rt.config();
         let scope = rt.effective_session_scope(&ctx.session_id);
+        let tool = zenko_core::resolve_tool_name_alias(&tool).to_string();
         let coerced_args = rt.coerce_tool_call_args(&tool, args);
         if let Err(denied) = scope.permits_invocation(&tool, &coerced_args) {
             return Ok(ToolOutput::err(denied));
@@ -229,20 +230,21 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                     });
                     continue;
                 }
+                let tool_name = zenko_core::resolve_tool_name_alias(&item.tool).to_string();
                 let interpolated =
                     zenko_tools::batch::interpolate_args_templates(item.args, &bound_vars);
-                let coerced_args = rt.coerce_tool_call_args(&item.tool, interpolated);
-                let shell_command = match item.tool.as_str() == TOOL_SHELL_EXEC {
+                let coerced_args = rt.coerce_tool_call_args(&tool_name, interpolated);
+                let shell_command = match tool_name.as_str() == TOOL_SHELL_EXEC {
                     true => coerced_args
                         .get("command")
                         .and_then(Value::as_str)
                         .map(String::from),
                     false => None,
                 };
-                if let Err(denied) = scope.permits_invocation(&item.tool, &coerced_args) {
+                if let Err(denied) = scope.permits_invocation(&tool_name, &coerced_args) {
                     outcomes.push(BatchToolStepOutcome {
                         index: idx,
-                        tool: item.tool,
+                        tool: tool_name,
                         is_error: true,
                         skipped: false,
                         quiet: false,
@@ -271,7 +273,7 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                         ctx.headless_no_wait,
                         ToolCall {
                             id: format!("batch_{}_{}", idx, new_id()),
-                            name: item.tool,
+                            name: tool_name,
                             arguments: coerced_args,
                         },
                         &cancel,
@@ -362,10 +364,11 @@ impl ToolBatchBridge for RuntimeBatchBridge {
         let mut allowed: Vec<(usize, ToolCall, Option<String>, bool)> = Vec::with_capacity(total);
         let mut slots: Vec<Option<BatchToolStepOutcome>> = vec![None; total];
         for (idx, item) in req.calls.into_iter().enumerate() {
-            let coerced_args = rt.coerce_tool_call_args(&item.tool, item.args);
+            let tool_name = zenko_core::resolve_tool_name_alias(&item.tool).to_string();
+            let coerced_args = rt.coerce_tool_call_args(&tool_name, item.args);
             let tc = ToolCall {
                 id: format!("batch_{}_{}", idx, new_id()),
-                name: item.tool,
+                name: tool_name,
                 arguments: coerced_args,
             };
             if let Err(denied) = scope.permits_invocation(&tc.name, &tc.arguments) {

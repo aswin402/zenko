@@ -24,7 +24,7 @@ use zenko_core::{
     ZCRAWL_DEFAULT_FIT_THRESHOLD, ZSEARCH_GITHUB_RAW_BASE, ZenkoError, sanitize_untrusted_markup,
 };
 
-struct SsrfSafeResolver;
+pub(crate) struct SsrfSafeResolver;
 
 impl reqwest::dns::Resolve for SsrfSafeResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
@@ -35,6 +35,17 @@ impl reqwest::dns::Resolve for SsrfSafeResolver {
                     std::io::ErrorKind::PermissionDenied,
                     format!("blocked local/internal host `{host}` (SSRF protection)"),
                 )) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
+                if is_blocked_ip(ip) {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!("blocked private/loopback IP `{ip}` (SSRF protection)"),
+                    )) as Box<dyn std::error::Error + Send + Sync>);
+                }
+                let addrs: reqwest::dns::Addrs =
+                    Box::new(std::iter::once(std::net::SocketAddr::new(ip, 0)));
+                return Ok(addrs);
             }
             let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
                 .await
@@ -71,6 +82,44 @@ pub(crate) fn build_ssrf_safe_http_client() -> Result<Client> {
         .connect_timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| ZenkoError::Tool(format!("failed to build SSRF-safe HTTP client: {e}")))
+}
+
+pub(crate) fn build_ssrf_safe_search_client() -> Result<Client> {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(std::sync::Arc::new(SsrfSafeResolver))
+        .pool_max_idle_per_host(4)
+        .connect_timeout(Duration::from_secs(6))
+        .build()
+        .map_err(|e| ZenkoError::Tool(format!("failed to build SSRF-safe search client: {e}")))
+}
+
+/// Streams a `reqwest::Response` body up to `max_bytes`, preventing unbounded OOM allocation.
+pub(crate) async fn read_bounded_response_bytes(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>> {
+    let cap = resp
+        .content_length()
+        .map(|n| (n as usize).min(max_bytes))
+        .unwrap_or_else(|| max_bytes.min(16 * 1024));
+    let mut buf = Vec::with_capacity(cap);
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| ZenkoError::Tool(format!("HTTP body read failed: {e}")))?
+    {
+        let remaining = max_bytes.saturating_sub(buf.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = chunk.len().min(remaining);
+        buf.extend_from_slice(&chunk[..take]);
+        if take < chunk.len() {
+            break;
+        }
+    }
+    Ok(buf)
 }
 
 #[derive(Debug, Clone)]
@@ -134,78 +183,72 @@ pub(crate) struct ParsedHttpUrl {
     pub(crate) port: u16,
     pub(crate) origin: String,
     pub(crate) base_dir: String,
+    pub(crate) normalized: String,
 }
 
 pub(crate) fn parse_http_url(raw: &str) -> Result<ParsedHttpUrl> {
     let trimmed = raw.trim();
-    let (scheme, default_port, rest) = match trimmed.split_once("://") {
-        Some((s, r)) if s.eq_ignore_ascii_case("https") => ("https", 443u16, r),
-        Some((s, r)) if s.eq_ignore_ascii_case("http") => ("http", 80u16, r),
-        _ => return Err(ZenkoError::PolicyDenied("only http:// and https:// URLs are supported".into())),
+    let Some((raw_scheme, rest)) = trimmed.split_once("://") else {
+        return Err(ZenkoError::PolicyDenied(
+            "only http:// and https:// URLs are supported".into(),
+        ));
     };
+    if !raw_scheme.eq_ignore_ascii_case("http") && !raw_scheme.eq_ignore_ascii_case("https") {
+        return Err(ZenkoError::PolicyDenied(
+            "only http:// and https:// URLs are supported".into(),
+        ));
+    }
+    // Reject backslash before path/query/fragment to defeat WHATWG backslash authority-confusion SSRF
+    // (e.g. `http://169.254.169.254\@public.example/`).
+    let pre_path_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    if rest[..pre_path_end].contains('\\') {
+        return Err(ZenkoError::PolicyDenied(
+            "backslash in URL authority is forbidden (SSRF protection)".into(),
+        ));
+    }
 
-    let authority_end = rest
-        .find(['/', '?', '#'])
-        .unwrap_or(rest.len());
-    let authority = &rest[..authority_end];
-    let path_and_query = &rest[authority_end..];
-    let path_only = path_and_query
-        .split(['?', '#'])
-        .next()
-        .unwrap_or("/");
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|e| ZenkoError::Tool(format!("invalid HTTP URL: {e}")))?;
+    let scheme = parsed.scheme();
+    if scheme != "http" && scheme != "https" {
+        return Err(ZenkoError::PolicyDenied(
+            "only http:// and https:// URLs are supported".into(),
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ZenkoError::PolicyDenied(
+            "URLs with embedded userinfo credentials are blocked (SSRF protection)".into(),
+        ));
+    }
+    let port = parsed
+        .port_or_known_default()
+        .ok_or_else(|| ZenkoError::Tool("missing port in URL".into()))?;
+    let host = match parsed.host() {
+        Some(url::Host::Domain(d)) if !d.is_empty() => d.to_string(),
+        Some(url::Host::Ipv4(v4)) => v4.to_string(),
+        Some(url::Host::Ipv6(v6)) => v6.to_string(),
+        _ => return Err(ZenkoError::Tool("missing hostname in URL".into())),
+    };
+    let origin = parsed.origin().ascii_serialization();
+    let path_only = parsed.path();
     let base_dir = match path_only.rfind('/') {
         Some(idx) => path_only[..=idx].to_string(),
         None => "/".to_string(),
     };
-    let host_port = authority
-        .rsplit_once('@')
-        .map(|(_, hp)| hp)
-        .unwrap_or(authority);
-
-    let (host, port) = match host_port.starts_with('[') {
-        true => {
-            let close = host_port
-                .find(']')
-                .ok_or_else(|| ZenkoError::Tool("malformed IPv6 host in URL".into()))?;
-            let h = &host_port[1..close];
-            let suffix = &host_port[close + 1..];
-            let p = match suffix {
-                "" => default_port,
-                s => match s.strip_prefix(':') {
-                    Some(port_str) => port_str
-                        .parse::<u16>()
-                        .map_err(|_| ZenkoError::Tool("invalid port in URL".into()))?,
-                    None => return Err(ZenkoError::Tool("malformed trailing characters after IPv6 host".into())),
-                },
-            };
-            (h.to_string(), p)
-        }
-        false => match host_port.rsplit_once(':') {
-            Some((h, port_str)) => {
-                let p = port_str
-                    .parse::<u16>()
-                    .map_err(|_| ZenkoError::Tool("invalid port in URL".into()))?;
-                (h.to_string(), p)
-            }
-            None => (host_port.to_string(), default_port),
-        },
-    };
-
-    match host.is_empty() {
-        true => Err(ZenkoError::Tool("missing hostname in URL".into())),
-        false => Ok(ParsedHttpUrl {
-            scheme: scheme.to_string(),
-            host,
-            port,
-            origin: format!("{scheme}://{host_port}"),
-            base_dir,
-        }),
-    }
+    Ok(ParsedHttpUrl {
+        scheme: scheme.to_string(),
+        host,
+        port,
+        origin,
+        base_dir,
+        normalized: parsed.as_str().to_string(),
+    })
 }
 
-/// Bitwise/structural RFC IP classifier blocking loopback, RFC1918 private,
-/// link-local / cloud metadata (`169.254.0.0/16`), CGNAT (`100.64.0.0/10`),
-/// multicast, unspecified, ULA (`fc00::/7`), and IPv4-mapped IPv6 bypasses.
+/// Bitwise/structural RFC 6890 / 8190 / 6052 / 4291 IP classifier blocking loopback,
+/// RFC1918 private, link-local / cloud metadata (`169.254.0.0/16`, `fd00:ec2::254`),
+/// CGNAT (`100.64.0.0/10`), multicast, unspecified, ULA (`fc00::/7`), NAT64, 6to4, Teredo,
+/// and IPv4-mapped / IPv4-compatible IPv6 bypasses.
 pub fn is_blocked_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_blocked_ipv4(v4),
@@ -214,7 +257,7 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
 }
 
 fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
-    let [a, b, _, _] = ip.octets();
+    let [a, b, c, _] = ip.octets();
     ip.is_loopback()
         || ip.is_private()
         || ip.is_link_local()
@@ -223,7 +266,9 @@ fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
         || ip.is_multicast()
         || ip.is_documentation()
         || a == 0
-        || (a == 100 && (b & 0b1100_0000) == 64) // 100.64.0.0/10 CGNAT
+        || (a == 100 && (b & 0b1100_0000) == 64) // 100.64.0.0/10 CGNAT & Alibaba IMDS
+        || (a == 192 && b == 0 && c == 0) // 192.0.0.0/24 IETF protocol assignments
+        || (a == 192 && b == 88 && c == 99) // 192.88.99.0/24 6to4 relay anycast
         || (a == 198 && (b & 0b1111_1110) == 18) // 198.18.0.0/15 benchmark
         || a >= 240 // 240.0.0.0/4 reserved
 }
@@ -233,11 +278,54 @@ fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
         return is_blocked_ipv4(mapped_v4);
     }
     let segs = ip.segments();
+    // IPv4-compatible `::/96` (RFC 4291) & SIIT `::ffff:0:0:0/96` (RFC 2765)
+    if segs[0..6] == [0, 0, 0, 0, 0, 0] || segs[0..6] == [0, 0, 0, 0, 0xffff, 0] {
+        let embedded = Ipv4Addr::new(
+            (segs[6] >> 8) as u8,
+            (segs[6] & 0xff) as u8,
+            (segs[7] >> 8) as u8,
+            (segs[7] & 0xff) as u8,
+        );
+        if is_blocked_ipv4(embedded) {
+            return true;
+        }
+    }
+    // NAT64 well-known `64:ff9b::/96` (RFC 6052) -> check embedded IPv4
+    if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0, 0, 0, 0] {
+        let embedded = Ipv4Addr::new(
+            (segs[6] >> 8) as u8,
+            (segs[6] & 0xff) as u8,
+            (segs[7] >> 8) as u8,
+            (segs[7] & 0xff) as u8,
+        );
+        return is_blocked_ipv4(embedded);
+    }
+    // NAT64 local-use `64:ff9b:1::/48` (RFC 8215)
+    if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001 {
+        return true;
+    }
+    // 6to4 `2002::/16` (RFC 3056) -> check embedded IPv4
+    if segs[0] == 0x2002 {
+        let embedded = Ipv4Addr::new(
+            (segs[1] >> 8) as u8,
+            (segs[1] & 0xff) as u8,
+            (segs[2] >> 8) as u8,
+            (segs[2] & 0xff) as u8,
+        );
+        if is_blocked_ipv4(embedded) {
+            return true;
+        }
+    }
     ip.is_loopback()
         || ip.is_unspecified()
         || ip.is_multicast()
-        || (segs[0] & 0xfe00) == 0xfc00 // fc00::/7 Unique Local
+        || (segs[0] & 0xfe00) == 0xfc00 // fc00::/7 Unique Local (incl. AWS IMDSv2 fd00:ec2::254)
         || (segs[0] & 0xffc0) == 0xfe80 // fe80::/10 Link-Local
+        || (segs[0] & 0xffc0) == 0xfec0 // fec0::/10 Deprecated Site-Local
+        || (segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0) // 100::/64 Discard
+        || (segs[0] == 0x2001 && segs[1] == 0x0db8) // 2001:db8::/32 Documentation
+        || (segs[0] == 0x2001 && (segs[1] & 0xfe00) == 0x0000) // 2001::/23 IETF Protocol / Teredo
+        || (segs[0] == 0x3fff && (segs[1] & 0xf000) == 0x0000) // 3fff::/20 Documentation (RFC 9637)
 }
 
 fn is_blocked_hostname(host: &str) -> bool {
@@ -246,7 +334,14 @@ fn is_blocked_hostname(host: &str) -> bool {
         || lower.ends_with(".localhost")
         || lower.ends_with(".local")
         || lower.ends_with(".internal")
-        || lower == "metadata.google.internal"
+        || matches!(
+            lower.as_str(),
+            "metadata.google.internal"
+                | "metadata.goog"
+                | "metadata"
+                | "instance-data"
+                | "instance-data.ec2.internal"
+        )
 }
 
 pub(crate) async fn verify_url_safe(raw: &str) -> Result<ParsedHttpUrl> {
@@ -308,14 +403,17 @@ fn has_explicit_scheme(loc: &str) -> bool {
 
 pub(crate) fn resolve_redirect_url(base: &ParsedHttpUrl, location: &str) -> String {
     let loc = location.trim();
-    match (
-        has_explicit_scheme(loc),
-        loc.starts_with("//"),
-        loc.starts_with('/'),
-    ) {
-        (true, _, _) => loc.to_string(),
-        (_, true, _) => format!("{}:{loc}", base.scheme),
-        (_, _, true) => format!("{}{loc}", base.origin),
+    if has_explicit_scheme(loc) {
+        return loc.to_string();
+    }
+    if let Ok(base_url) = url::Url::parse(&base.normalized)
+        && let Ok(joined) = base_url.join(loc)
+    {
+        return joined.as_str().to_string();
+    }
+    match (loc.starts_with("//"), loc.starts_with('/')) {
+        (true, _) => format!("{}:{loc}", base.scheme),
+        (_, true) => format!("{}{loc}", base.origin),
         _ => format!("{}{}{loc}", base.origin, base.base_dir),
     }
 }
@@ -731,9 +829,10 @@ impl WebFetchTool {
 
         for _hop in 0..=DEFAULT_WEB_FETCH_MAX_REDIRECTS {
             let parsed = verify_url_safe(&current_url).await?;
+            current_url = parsed.normalized.clone();
             let resp = tokio::select! {
                 _ = cancel.cancelled() => return Err(ZenkoError::Cancelled),
-                res = client.get(&current_url).header("User-Agent", DEFAULT_WEB_FETCH_USER_AGENT).send() => {
+                res = client.get(&parsed.normalized).header("User-Agent", DEFAULT_WEB_FETCH_USER_AGENT).send() => {
                     res.map_err(|e| ZenkoError::Tool(format!("fetch failed: {e}")))?
                 }
             };
@@ -1137,5 +1236,46 @@ mod tests {
         assert!(looks_like_soft_block_page(cf));
         let normal = "# Warren Buffett\nWarren Edward Buffett was an American investor and philanthropist.";
         assert!(!looks_like_soft_block_page(normal));
+    }
+
+    #[test]
+    fn ssrf_parser_blocks_backslash_confusion_userinfo_octal_hex_and_ipv6_ranges() {
+        assert!(parse_http_url("http://169.254.169.254\\@public.example/latest/meta-data/").is_err());
+        assert!(parse_http_url("https://user:pass@example.com/path").is_err());
+        assert!(parse_http_url("http://127.0.0.1@example.com/").is_err());
+
+        // WHATWG URL canonicalizes hex/octal IPv4 into typed `127.0.0.1` -> blocked by is_blocked_ip!
+        let hex_ip = parse_http_url("http://0x7f000001/").expect("canonicalized hex IP");
+        assert_eq!(hex_ip.host, "127.0.0.1");
+        assert!(is_blocked_ip(hex_ip.host.parse().expect("ip")));
+
+        assert!(is_blocked_ip("64:ff9b::169.254.169.254".parse().expect("nat64")));
+        assert!(is_blocked_ip("64:ff9b:1::1".parse().expect("nat64 local")));
+        assert!(is_blocked_ip("fd00:ec2::254".parse().expect("imds v6")));
+        assert!(is_blocked_ip("2002:7f00:0001::1".parse().expect("6to4 loopback")));
+        assert!(is_blocked_ip("2001:0::1".parse().expect("teredo")));
+        assert!(is_blocked_hostname("metadata.goog"));
+        assert!(is_blocked_hostname("instance-data.ec2.internal"));
+    }
+
+    #[tokio::test]
+    async fn ssrf_dns_pinning_resolver_blocks_localhost_and_internal_hosts_at_dial_time() {
+        let client = build_ssrf_safe_http_client().expect("build ssrf client");
+        for blocked_url in [
+            "http://localhost:1/",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "http://instance-data/",
+        ] {
+            let err = client
+                .get(blocked_url)
+                .send()
+                .await
+                .expect_err("SSRF DNS-pinning resolver must reject blocked host at dial time");
+            let msg = format!("{err:?}");
+            assert!(
+                msg.contains("SSRF protection") || err.is_connect(),
+                "expected SSRF connect rejection for `{blocked_url}`, got: {msg}"
+            );
+        }
     }
 }

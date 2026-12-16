@@ -179,6 +179,7 @@ impl ProxyClientPool {
             if let Ok(proxy) = reqwest::Proxy::all(trimmed)
                 && let Ok(cli) = Client::builder()
                     .proxy(proxy)
+                    .dns_resolver(std::sync::Arc::new(crate::web::SsrfSafeResolver))
                     .user_agent(DEFAULT_WEB_FETCH_USER_AGENT)
                     .redirect(reqwest::redirect::Policy::none())
                     .build()

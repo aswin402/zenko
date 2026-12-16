@@ -4385,7 +4385,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-browser"
-version = "0.1.191"
+version = "0.1.192"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4400,12 +4400,13 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-util",
  "tracing",
+ "url",
  "zenko-core",
 ]
 
 [[package]]
 name = "zenko-cli"
-version = "0.1.191"
+version = "0.1.192"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4432,7 +4433,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-core"
-version = "0.1.191"
+version = "0.1.192"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4456,7 +4457,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-gateways"
-version = "0.1.191"
+version = "0.1.192"
 dependencies = [
  "chrono",
  "hex",
@@ -4476,7 +4477,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-memory"
-version = "0.1.191"
+version = "0.1.192"
 dependencies = [
  "chrono",
  "hex",
@@ -4491,7 +4492,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-providers"
-version = "0.1.191"
+version = "0.1.192"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4518,7 +4519,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-runtime"
-version = "0.1.191"
+version = "0.1.192"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4547,7 +4548,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-tools"
-version = "0.1.191"
+version = "0.1.192"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4565,6 +4566,7 @@ dependencies = [
  "similar",
  "tokio",
  "tokio-util",
+ "url",
  "zenko-browser",
  "zenko-core",
  "zenko-memory",
@@ -4572,7 +4574,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-webkit"
-version = "0.1.191"
+version = "0.1.192"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -4584,7 +4586,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-webui"
-version = "0.1.191"
+version = "0.1.192"
 dependencies = [
  "axum",
  "base64 0.22.1",

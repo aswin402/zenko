@@ -592,3 +592,118 @@
 
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn sessions_table_sql_default_permission_mode_is_autonomous() {
+        let dir = std::env::temp_dir().join(format!("zenko_perm_def_{}", new_id()));
+        let store = SqliteStore::open(dir.join("zenko.db")).expect("open");
+        let sid = new_id();
+        let now = Utc::now().to_rfc3339();
+        store
+            .with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO sessions (id, title, channel, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![sid, "SQL Default", "webui", now, now],
+                )?;
+                Ok(())
+            })
+            .expect("insert");
+        let loaded = store.get_session(&sid).expect("get").expect("session");
+        assert_eq!(loaded.permission_mode, PermissionMode::Autonomous);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn web_research_bm25_memory_category_hydration_and_cycle_guard() {
+        let dir = std::env::temp_dir().join(format!("zenko_p0_mem_{}", new_id()));
+        let store = SqliteStore::open(dir.join("zenko.db")).expect("open");
+
+        // 1. web_research_fts bm25() column weights (5 cols: 2 UNINDEXED + 3 indexed)
+        let chunks = vec![zenko_core::WebResearchChunkInput {
+            heading_path: "Overview".into(),
+            chunk_index: 0,
+            content: "Rust SQLite FTS5 bm25 ranking guide for local search engines.".into(),
+        }];
+        let inserted = store
+            .upsert_web_research_page(
+                "https://example.org/fts5",
+                "https://example.org/fts5",
+                "SQLite FTS5 Ranking",
+                "docs",
+                &chunks,
+                3600,
+            )
+            .expect("upsert web research");
+        assert_eq!(inserted, 1);
+        let hits = store
+            .recall_web_research("SQLite FTS5 ranking", None, None, 5)
+            .expect("bm25 recall must succeed");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].url, "https://example.org/fts5");
+
+        // 2. Memory category & owner_scope survive get_memory, list_memories, search_memory_hybrid, and update
+        let saved = store
+            .add_memory(
+                "global",
+                "preference",
+                "Preferred Rust build driver",
+                "User prefers using forge build driver with cargo fallback.",
+                1.5,
+            )
+            .expect("add memory");
+        let got = store.get_memory(&saved.id).expect("get").expect("exists");
+        assert!(got.category.is_some(), "get_memory must hydrate category");
+        assert!(got.owner_scope.is_some(), "get_memory must hydrate owner_scope");
+
+        let listed = store.list_memories(10).expect("list");
+        assert_eq!(listed[0].category, got.category);
+        assert_eq!(listed[0].owner_scope, got.owner_scope);
+
+        let hybrid = store
+            .search_memory_hybrid("forge build driver", None, true, None, 5)
+            .expect("hybrid search");
+        assert!(!hybrid.is_empty());
+        assert_eq!(hybrid[0].entry.category, got.category);
+        assert_eq!(hybrid[0].entry.owner_scope, got.owner_scope);
+
+        // 3. find_latest_leaf terminates cleanly even on a corrupted parent cycle
+        let sess = store
+            .create_session("Cycle Guard", "webui", None, None, PermissionMode::Autonomous)
+            .expect("sess");
+        let ev1 = store
+            .append_event(
+                &sess.id,
+                None,
+                EventRole::User,
+                EventKind::Message,
+                serde_json::json!({"text":"a"}),
+                &UsageStats::default(),
+            )
+            .expect("ev1");
+        let ev2 = store
+            .append_event(
+                &sess.id,
+                Some(&ev1.id),
+                EventRole::Assistant,
+                EventKind::Message,
+                serde_json::json!({"text":"b"}),
+                &UsageStats::default(),
+            )
+            .expect("ev2");
+        store
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE session_events SET parent_id = ?1 WHERE id = ?2",
+                    params![ev2.id, ev1.id],
+                )?;
+                Ok(())
+            })
+            .expect("inject cycle");
+        let leaf = store
+            .find_latest_leaf(&sess.id, &ev1.id)
+            .expect("cycle-safe leaf lookup");
+        assert_eq!(leaf, ev2.id);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }

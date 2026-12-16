@@ -154,7 +154,7 @@ mod unix_pty {
                     }
                     #[cfg(target_os = "linux")]
                     if let Some((ref dirs, ref files)) = prepared_ll {
-                        crate::sandbox::apply_prepared_landlock_signal_safe(dirs, files);
+                        crate::sandbox::apply_prepared_landlock_signal_safe(dirs, files)?;
                     }
                     Ok(())
                 });

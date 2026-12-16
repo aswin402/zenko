@@ -788,12 +788,66 @@ pub async fn api_start_job(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("webui");
-    let ws = req
-        .workspace
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| state.runtime.config().resolved_workspace_dir());
+    let cfg = state.runtime.config();
+    let default_ws = cfg.resolved_workspace_dir();
+    let ws = match req.workspace.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => default_ws,
+        Some(raw) => {
+            let candidate = std::path::PathBuf::from(raw);
+            let Ok(canon) = std::fs::canonicalize(&candidate) else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": "workspace path does not exist"})),
+                )
+                    .into_response();
+            };
+            let allowed_ws = std::fs::canonicalize(&default_ws).unwrap_or_else(|_| default_ws.clone());
+            let hub_dir = cfg.resolved_hub_dir();
+            let allowed_hub = std::fs::canonicalize(&hub_dir).unwrap_or(hub_dir);
+            if !canon.starts_with(&allowed_ws) && !canon.starts_with(&allowed_hub) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({"error": "workspace path escapes configured workspace/hub roots"})),
+                )
+                    .into_response();
+            }
+            canon
+        }
+    };
+
+    // Enforce ExecPolicy on direct HTTP shell job spawns so API callers cannot bypass policy.
+    let shell_spec = zenko_core::ToolSpec {
+        name: zenko_core::TOOL_SHELL_EXEC.to_string(),
+        description: String::new(),
+        parameters: json!({}),
+        risk: zenko_core::RiskLevel::Dangerous,
+    };
+    let shell_args = json!({ "command": req.command });
+    let empty_allow = std::collections::HashSet::new();
+    match zenko_runtime::policy::evaluate_policy(
+        cfg.policy.mode,
+        &cfg.policy,
+        &shell_spec,
+        &shell_args,
+        &empty_allow,
+    ) {
+        zenko_runtime::policy::PolicyVerdict::Allow => {}
+        zenko_runtime::policy::PolicyVerdict::Deny(reason) => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({"error": format!("command denied by policy: {reason}")})),
+            )
+                .into_response();
+        }
+        zenko_runtime::policy::PolicyVerdict::AskUser => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({"error": "command requires interactive approval under active policy"})),
+            )
+                .into_response();
+        }
+    }
+
     match state
         .runtime
         .jobs

@@ -267,12 +267,22 @@ async fn exec_structural_git_diff(
                 }
             }
             false => {
-                let p = ws.join(rel);
-                let len = tokio::fs::metadata(&p).await.map(|m| m.len()).unwrap_or(0);
-                match len <= FS_MAX_EDIT_FILE_BYTES {
-                    true => tokio::fs::read_to_string(&p).await.unwrap_or_default(),
-                    false => String::new(),
-                }
+                let ws_owned = ws.to_path_buf();
+                let rel_owned = rel.clone();
+                tokio::task::spawn_blocking(move || {
+                    let abs = crate::jail::resolve_jailed_path(&ws_owned, &rel_owned, true).ok()?;
+                    crate::jail::read_jailed_string_bounded(
+                        &ws_owned,
+                        &abs,
+                        FS_MAX_EDIT_FILE_BYTES,
+                        &rel_owned,
+                    )
+                    .ok()
+                })
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default()
             }
         };
 

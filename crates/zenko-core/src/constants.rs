@@ -1504,8 +1504,17 @@ pub const ZBROWSER_DEVTOOLS_ACTIVE_PORT_DIRS: &[&str] = &[
 /// Declarative security denylist for the raw `zbrowser(action="cdp")` escape hatch
 /// (prevents bypassing Zenko's workspace/hub upload & download jails or raw host filesystem reads).
 pub const ZBROWSER_DENIED_CDP_METHODS: &[&str] = &[
-    "browser.setdownloadbehavior",
+    "browser.",
+    "page.navigate",
+    "page.setdocumentcontent",
+    "page.addscripttoevaluateonnewdocument",
     "page.setdownloadbehavior",
+    "target.createtarget",
+    "network.getallcookies",
+    "network.getcookies",
+    "storage.getcookies",
+    "fetch.",
+    "runtime.evaluate",
     "dom.setfileinputfiles",
     "io.read",
     "io.resolveblob",
@@ -3230,8 +3239,18 @@ pub const SECRET_TOKEN_PREFIXES: &[&str] = &[
     "sk-",
     "ghp_",
     "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
     "xoxb-",
     "xoxp-",
+    "AIza",
+    "gsk_",
+    "tvly-",
+    "hf_",
+    "AKIA",
+    "ASIA",
 ];
 
 pub const SYSTEMD_UNIT_NAME: &str = "zenko.service";

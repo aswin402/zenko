@@ -305,12 +305,13 @@ impl SubagentSupervisor {
         );
 
         // Hermes monotonic permission ceiling: child can NEVER exceed parent privilege!
-        // Dynamic read-only requests strictly clamp permissions downward (never escalate).
+        // Both built-in read-only roles (`explorer`, `architect`) and dynamic `read_only: true`
+        // subagents strictly clamp to rank-0 `PermissionMode::Plan` so dual-mode tools (`git`,
+        // `lsp`, `memory`, `zbrowser`) cannot mutate state.
         let effective_read_only = role.read_only || req.read_only.unwrap_or(false);
-        let role_perm = match (role.id == SUBAGENT_ROLE_CUSTOM, effective_read_only) {
-            (true, true) => PermissionMode::Plan,
-            (false, true) => PermissionMode::Balanced,
-            (_, false) => parent_perm,
+        let role_perm = match effective_read_only {
+            true => PermissionMode::Plan,
+            false => parent_perm,
         };
         let child_perm = PermissionMode::strictest(parent_perm, role_perm);
 
@@ -784,11 +785,21 @@ impl SubagentSupervisor {
             .get_session(&rec.parent_session_id)?
             .map(|p| p.permission_mode)
             .unwrap_or(cfg.policy.mode);
+        let persisted_child_perm = rt
+            .store
+            .get_session(&rec.id)?
+            .map(|s| s.permission_mode)
+            .unwrap_or(parent_perm);
         let role_perm = match role.read_only {
-            true => PermissionMode::Balanced,
+            true => PermissionMode::Plan,
             false => parent_perm,
         };
-        let child_perm = PermissionMode::strictest(parent_perm, role_perm);
+        let child_perm = PermissionMode::strictest(
+            PermissionMode::strictest(parent_perm, role_perm),
+            persisted_child_perm,
+        );
+        let resumed_custom_read_only = (role.id == SUBAGENT_ROLE_CUSTOM && child_perm.is_read_only_plan())
+            .then_some(true);
 
         let wt_handle = self
             .resolve_worktree_handle(rt, &rec.id)?
@@ -830,7 +841,7 @@ impl SubagentSupervisor {
             max_duration_secs,
             max_cost_usd,
             None,
-            None,
+            resumed_custom_read_only,
             Vec::new(),
         );
         Ok(())

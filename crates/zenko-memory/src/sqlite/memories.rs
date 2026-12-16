@@ -390,7 +390,10 @@ impl SqliteStore {
             cur.content = sanitize_memory_text_with_secrets(c, known_secrets);
         }
         if let Some(k) = kind.map(str::trim).filter(|s| !s.is_empty()) {
+            let policy = zenko_core::memory_category_policy(k);
             cur.kind = MemoryKind::from_str_loose(k).as_str().to_string();
+            cur.category = Some(policy.category.as_str().to_string());
+            cur.owner_scope = Some(policy.default_owner_scope.to_string());
         }
         if let Some(s) = salience {
             cur.salience = s.clamp(0.1, 3.0);
@@ -412,8 +415,8 @@ impl SqliteStore {
             )?;
             tx.execute(
                 "UPDATE memory_entries
-                 SET scope = ?1, kind = ?2, title = ?3, content = ?4, salience = ?5, updated_at = ?6, content_simhash = ?7
-                 WHERE id = ?8",
+                 SET scope = ?1, kind = ?2, title = ?3, content = ?4, salience = ?5, updated_at = ?6, content_simhash = ?7, category = ?8, owner_scope = ?9
+                 WHERE id = ?10",
                 params![
                     cur.scope,
                     cur.kind,
@@ -422,6 +425,8 @@ impl SqliteStore {
                     cur.salience,
                     now.to_rfc3339(),
                     cur.content_simhash as i64,
+                    cur.category,
+                    cur.owner_scope,
                     cur.id,
                 ],
             )?;
@@ -453,7 +458,7 @@ impl SqliteStore {
     pub fn get_memory(&self, id: &str) -> Result<Option<MemoryEntry>> {
         self.with_conn(|conn| {
             conn.query_row(
-                "SELECT id, scope, kind, title, content, salience, access_count, last_accessed_at, updated_at, content_simhash, source_session_id, source_event_id, archived, created_at
+                "SELECT id, scope, kind, title, content, salience, access_count, last_accessed_at, updated_at, content_simhash, source_session_id, source_event_id, archived, created_at, category, owner_scope
                  FROM memory_entries WHERE id = ?1",
                 params![id],
                 row_to_memory,
@@ -559,7 +564,8 @@ impl SqliteStore {
                         let mut stmt = conn.prepare(
                             "SELECT m.id, m.scope, m.kind, m.title, m.content, m.salience, m.access_count,
                                     m.last_accessed_at, m.updated_at, m.content_simhash,
-                                    m.source_session_id, m.source_event_id, m.archived, m.created_at
+                                    m.source_session_id, m.source_event_id, m.archived, m.created_at,
+                                    m.category, m.owner_scope
                              FROM memory_fts f
                              JOIN memory_entries m ON m.id = f.entry_id
                              WHERE memory_fts MATCH ?1 AND m.archived = 0
@@ -578,7 +584,8 @@ impl SqliteStore {
                         let mut stmt = conn.prepare(
                             "SELECT m.id, m.scope, m.kind, m.title, m.content, m.salience, m.access_count,
                                     m.last_accessed_at, m.updated_at, m.content_simhash,
-                                    m.source_session_id, m.source_event_id, m.archived, m.created_at
+                                    m.source_session_id, m.source_event_id, m.archived, m.created_at,
+                                    m.category, m.owner_scope
                              FROM memory_fts f
                              JOIN memory_entries m ON m.id = f.entry_id
                              WHERE memory_fts MATCH ?1 AND m.archived = 0
@@ -594,7 +601,8 @@ impl SqliteStore {
                         let mut stmt = conn.prepare(
                             "SELECT m.id, m.scope, m.kind, m.title, m.content, m.salience, m.access_count,
                                     m.last_accessed_at, m.updated_at, m.content_simhash,
-                                    m.source_session_id, m.source_event_id, m.archived, m.created_at
+                                    m.source_session_id, m.source_event_id, m.archived, m.created_at,
+                                    m.category, m.owner_scope
                              FROM memory_fts f
                              JOIN memory_entries m ON m.id = f.entry_id
                              WHERE memory_fts MATCH ?1 AND m.archived = 0
@@ -609,7 +617,8 @@ impl SqliteStore {
                         let mut stmt = conn.prepare(
                             "SELECT m.id, m.scope, m.kind, m.title, m.content, m.salience, m.access_count,
                                     m.last_accessed_at, m.updated_at, m.content_simhash,
-                                    m.source_session_id, m.source_event_id, m.archived, m.created_at
+                                    m.source_session_id, m.source_event_id, m.archived, m.created_at,
+                                    m.category, m.owner_scope
                              FROM memory_fts f
                              JOIN memory_entries m ON m.id = f.entry_id
                              WHERE memory_fts MATCH ?1 AND m.archived = 0
@@ -672,7 +681,7 @@ impl SqliteStore {
                     "SELECT m.id, m.scope, m.kind, m.title, m.content, m.salience, m.access_count,
                             m.last_accessed_at, m.updated_at, m.content_simhash,
                             m.source_session_id, m.source_event_id, m.archived, m.created_at,
-                            v.vec_blob
+                            m.category, m.owner_scope, v.vec_blob
                      FROM memory_entries m
                      LEFT JOIN memory_vectors v ON v.entry_id = m.id
                      WHERE m.archived = 0",
@@ -700,7 +709,7 @@ impl SqliteStore {
                 let mut stmt = conn.prepare(&sql)?;
                 let rows = stmt.query_map(rusqlite::params_from_iter(bind_vals), |r| {
                     let entry = row_to_memory(r)?;
-                    let blob: Option<Vec<u8>> = r.get(14)?;
+                    let blob: Option<Vec<u8>> = r.get(16)?;
                     Ok((entry, blob))
                 })?;
                 Ok(rows.flatten().collect())
@@ -854,7 +863,7 @@ impl SqliteStore {
     ) -> Result<Vec<MemoryEntry>> {
         self.with_conn(|conn| {
             let mut sql = String::from(
-                "SELECT id, scope, kind, title, content, salience, access_count, last_accessed_at, updated_at, content_simhash, source_session_id, source_event_id, archived, created_at
+                "SELECT id, scope, kind, title, content, salience, access_count, last_accessed_at, updated_at, content_simhash, source_session_id, source_event_id, archived, created_at, category, owner_scope
                  FROM memory_entries WHERE 1=1",
             );
             let mut bind_vals: Vec<rusqlite::types::Value> = Vec::new();
@@ -920,7 +929,7 @@ impl SqliteStore {
         // Pass 2: Active scan (up to 500 entries) for stale-path demotion + SimHash/Jaccard dedup
         let entries: Vec<MemoryEntry> = self.with_conn(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, scope, kind, title, content, salience, access_count, last_accessed_at, updated_at, content_simhash, source_session_id, source_event_id, archived, created_at
+                "SELECT id, scope, kind, title, content, salience, access_count, last_accessed_at, updated_at, content_simhash, source_session_id, source_event_id, archived, created_at, category, owner_scope
                  FROM memory_entries
                  WHERE archived = 0
                  ORDER BY created_at DESC LIMIT 500",

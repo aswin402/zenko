@@ -113,33 +113,36 @@ impl SqliteStore {
         let max_pages = ZSEARCH_MAX_CACHED_PAGES as i64;
 
         self.with_conn(|conn| {
-            conn.execute_batch("BEGIN IMMEDIATE")?;
-            let res: rusqlite::Result<usize> = (|| {
-                conn.execute("DELETE FROM web_research_fts WHERE url = ?1", params![url])?;
-                conn.execute(
-                    "DELETE FROM web_research_chunks WHERE url = ?1",
-                    params![url],
-                )?;
-                conn.execute(
-                    "INSERT OR REPLACE INTO web_research_pages
-                     (url, canonical_url, title, category, char_count, fetched_at, expires_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![
-                        url,
-                        canonical_url,
-                        title,
-                        category,
-                        char_count,
-                        now_str,
-                        exp_str
-                    ],
-                )?;
+            let tx = rusqlite::Transaction::new_unchecked(
+                conn,
+                rusqlite::TransactionBehavior::Immediate,
+            )?;
+            tx.execute("DELETE FROM web_research_fts WHERE url = ?1", params![url])?;
+            tx.execute(
+                "DELETE FROM web_research_chunks WHERE url = ?1",
+                params![url],
+            )?;
+            tx.execute(
+                "INSERT OR REPLACE INTO web_research_pages
+                 (url, canonical_url, title, category, char_count, fetched_at, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    url,
+                    canonical_url,
+                    title,
+                    category,
+                    char_count,
+                    now_str,
+                    exp_str
+                ],
+            )?;
 
-                let mut chunk_stmt = conn.prepare(
+            {
+                let mut chunk_stmt = tx.prepare(
                     "INSERT INTO web_research_chunks (url, heading_path, chunk_index, content)
                      VALUES (?1, ?2, ?3, ?4)",
                 )?;
-                let mut fts_stmt = conn.prepare(
+                let mut fts_stmt = tx.prepare(
                     "INSERT INTO web_research_fts (url, chunk_index, title, heading_path, content)
                      VALUES (?1, ?2, ?3, ?4, ?5)",
                 )?;
@@ -158,41 +161,33 @@ impl SqliteStore {
                         chunk.content
                     ])?;
                 }
+            }
 
-                // Evict oldest pages beyond bounded cache capacity (keeps disk + WAL compact).
-                let mut stale_stmt = conn.prepare(
+            // Evict oldest pages beyond bounded cache capacity (keeps disk + WAL compact).
+            let stale_urls: Vec<String> = {
+                let mut stale_stmt = tx.prepare(
                     "SELECT url FROM web_research_pages
                      ORDER BY fetched_at DESC
                      LIMIT -1 OFFSET ?1",
                 )?;
-                let stale_urls: Vec<String> = stale_stmt
+                stale_stmt
                     .query_map(params![max_pages], |r| r.get::<_, String>(0))?
                     .filter_map(std::result::Result::ok)
-                    .collect();
-                for stale in stale_urls {
-                    conn.execute(
-                        "DELETE FROM web_research_fts WHERE url = ?1",
-                        params![stale],
-                    )?;
-                    conn.execute(
-                        "DELETE FROM web_research_pages WHERE url = ?1",
-                        params![stale],
-                    )?;
-                }
-
-                Ok(chunks.len())
-            })();
-
-            match res {
-                Ok(n) => {
-                    conn.execute_batch("COMMIT")?;
-                    Ok(n)
-                }
-                Err(e) => {
-                    let _ = conn.execute_batch("ROLLBACK");
-                    Err(e)
-                }
+                    .collect()
+            };
+            for stale in stale_urls {
+                tx.execute(
+                    "DELETE FROM web_research_fts WHERE url = ?1",
+                    params![stale],
+                )?;
+                tx.execute(
+                    "DELETE FROM web_research_pages WHERE url = ?1",
+                    params![stale],
+                )?;
             }
+
+            tx.commit()?;
+            Ok(chunks.len())
         })
     }
 
@@ -266,7 +261,7 @@ impl SqliteStore {
             let rows = self.with_conn(|conn| {
                 let mut stmt = conn.prepare(
                     "SELECT f.url, f.chunk_index, p.title, p.category, c.heading_path, c.content,
-                            p.fetched_at, bm25(web_research_fts, 3.0, 2.0, 1.0) AS rank_score
+                            p.fetched_at, bm25(web_research_fts, 0.0, 0.0, 3.0, 2.0, 1.0) AS rank_score
                      FROM web_research_fts f
                      JOIN web_research_pages p ON p.url = f.url
                      JOIN web_research_chunks c ON c.url = f.url AND c.chunk_index = f.chunk_index

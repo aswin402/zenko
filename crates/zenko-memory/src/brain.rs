@@ -481,7 +481,8 @@ pub fn serialize_brain_page(page: &BrainPage) -> String {
     out.push('\n');
     out.push_str(BRAIN_TIMELINE_HEADING);
     out.push('\n');
-    for entry in page.timeline.iter().take(BRAIN_MAX_TIMELINE_ENTRIES) {
+    let timeline_start = page.timeline.len().saturating_sub(BRAIN_MAX_TIMELINE_ENTRIES);
+    for entry in &page.timeline[timeline_start..] {
         out.push_str(&format!("- time: {}\n", escape_yaml_inline(&entry.time)));
         out.push_str(&format!("  kind: {}\n", entry.kind.as_str()));
         out.push_str(&format!("  summary: {}\n", escape_yaml_inline(&entry.summary)));
@@ -1096,6 +1097,10 @@ pub fn append_brain_timeline_scoped(
         source: clean_source,
         affects: sanitize_slug_list(affects, BRAIN_MAX_AFFECTS),
     });
+    if page.timeline.len() > BRAIN_MAX_TIMELINE_ENTRIES {
+        let drop_n = page.timeline.len() - BRAIN_MAX_TIMELINE_ENTRIES;
+        page.timeline.drain(..drop_n);
+    }
     let rendered = serialize_brain_page(&page);
     if rendered.len() > BRAIN_MAX_PAGE_BYTES {
         return Err(ZenkoError::Tool(format!(
@@ -1168,6 +1173,10 @@ pub fn archive_brain_page_scoped(
         source: sanitize_memory_text_with_secrets(source.trim(), known_secrets),
         affects: sanitize_slug_list(affects, BRAIN_MAX_AFFECTS),
     });
+    if page.timeline.len() > BRAIN_MAX_TIMELINE_ENTRIES {
+        let drop_n = page.timeline.len() - BRAIN_MAX_TIMELINE_ENTRIES;
+        page.timeline.drain(..drop_n);
+    }
     let rendered = serialize_brain_page(&page);
     let root = resolve_scoped_brain_root(workspace_dir, hub_dir, scope);
     let path = root.join(BRAIN_PAGES_DIR_NAME).join(format!("{}.md", page.id));
@@ -1988,5 +1997,38 @@ mod tests {
         assert!(log_md.contains("create_page | context-engineering"));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn brain_timeline_retains_newest_entries_past_cap() {
+        let mut page = parse_brain_page(
+            "timeline-cap",
+            "---\nid: timeline-cap\ntitle: Timeline Cap\ncategory: concept\nstatus: active\n---\n<!-- compiled-truth -->\nTruth body\n",
+        );
+        page.timeline = (0..(BRAIN_MAX_TIMELINE_ENTRIES + 5))
+            .map(|i| BrainTimelineEntry {
+                time: format!("2026-01-01T00:{:02}:00Z", i % 60),
+                kind: BrainTimelineKind::Update,
+                summary: format!("entry-{i}"),
+                source: String::new(),
+                affects: vec![],
+            })
+            .collect();
+        let rendered = serialize_brain_page(&page);
+        assert!(
+            !rendered.contains("entry-0\n") && !rendered.contains("summary: entry-0\n"),
+            "oldest timeline entry must be evicted"
+        );
+        let newest = format!("entry-{}", BRAIN_MAX_TIMELINE_ENTRIES + 4);
+        assert!(
+            rendered.contains(&newest),
+            "newest timeline entry `{newest}` must be retained"
+        );
+        let parsed = parse_brain_page("timeline-cap", &rendered);
+        assert_eq!(parsed.timeline.len(), BRAIN_MAX_TIMELINE_ENTRIES);
+        assert_eq!(
+            parsed.timeline.last().map(|e| e.summary.as_str()),
+            Some(newest.as_str())
+        );
     }
 }

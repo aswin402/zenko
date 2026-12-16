@@ -17,10 +17,13 @@ use zenko_core::{
 pub type GBoolean = c_int;
 pub type GType = usize;
 pub type GSourceFunc = extern "C" fn(*mut c_void) -> GBoolean;
+pub type GDestroyNotify = extern "C" fn(*mut c_void);
 pub type GAsyncReadyCallback = extern "C" fn(*mut c_void, *mut c_void, *mut c_void);
 pub type CairoWriteFunc = extern "C" fn(*mut c_void, *const u8, c_uint) -> c_int;
 
 pub const G_SOURCE_REMOVE: GBoolean = 0;
+pub const G_SOURCE_CONTINUE: GBoolean = 1;
+pub const G_PRIORITY_DEFAULT: c_int = 0;
 pub const GTK_WINDOW_TOPLEVEL: c_int = 0;
 pub const GTK_ORIENTATION_HORIZONTAL: c_int = 0;
 pub const GTK_STYLE_PROVIDER_PRIORITY_USER: c_uint = 800;
@@ -118,7 +121,10 @@ pub struct GdkEventKey {
     pub string: *mut c_char,
     pub hardware_keycode: u16,
     pub group: u8,
-    pub is_modifier: u32,
+    // C `<gdk/gdkevents.h>` declares `guint is_modifier : 1;` immediately after `guint8 group`.
+    // On SysV x86_64/AArch64 ABI, that bitfield resides in byte 51 (before 4-byte struct tail pad),
+    // NOT a 4-byte-aligned `u32` at offset 52.
+    pub is_modifier: u8,
 }
 
 #[repr(C)]
@@ -157,7 +163,13 @@ pub struct WebKitApi {
     pub g_free: unsafe extern "C" fn(*mut c_void),
     pub g_error_free: unsafe extern "C" fn(*mut GError),
     pub g_idle_add: unsafe extern "C" fn(GSourceFunc, *mut c_void) -> c_uint,
-    pub g_timeout_add: unsafe extern "C" fn(c_uint, GSourceFunc, *mut c_void) -> c_uint,
+    pub g_timeout_add_full: unsafe extern "C" fn(
+        c_int,
+        c_uint,
+        GSourceFunc,
+        *mut c_void,
+        Option<GDestroyNotify>,
+    ) -> c_uint,
     pub g_source_remove: unsafe extern "C" fn(c_uint) -> GBoolean,
     pub g_set_prgname: Option<unsafe extern "C" fn(*const c_char)>,
     pub g_set_application_name: Option<unsafe extern "C" fn(*const c_char)>,
@@ -170,17 +182,9 @@ pub struct WebKitApi {
     pub g_object_ref: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
     pub g_object_ref_sink: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     pub g_object_unref: unsafe extern "C" fn(*mut c_void),
-    pub g_object_set_int: Option<unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *const c_char)>,
-    pub g_object_new_3props: unsafe extern "C" fn(
-        GType,
-        *const c_char,
-        *mut c_void,
-        *const c_char,
-        *mut c_void,
-        *const c_char,
-        *mut c_void,
-        *const c_void,
-    ) -> *mut c_void,
+    // True C-variadic function pointer signatures to obey SysV x86_64 (`%al`) & AArch64 varargs ABI.
+    pub g_object_set: Option<unsafe extern "C" fn(*mut c_void, *const c_char, ...)>,
+    pub g_object_new: unsafe extern "C" fn(GType, *const c_char, ...) -> *mut c_void,
     pub g_signal_connect_data: unsafe extern "C" fn(
         *mut c_void,
         *const c_char,
@@ -311,14 +315,9 @@ pub struct WebKitApi {
     pub jsc_value_to_json: unsafe extern "C" fn(*mut c_void, c_uint) -> *mut c_char,
     pub jsc_value_to_string: unsafe extern "C" fn(*mut c_void) -> *mut c_char,
 
-    // WebKit2GTK 4.1
-    pub webkit_website_data_manager_new_2props: unsafe extern "C" fn(
-        *const c_char,
-        *const c_char,
-        *const c_char,
-        *const c_char,
-        *const c_void,
-    ) -> *mut c_void,
+    // WebKit2GTK 4.1 (true C-variadic signature for `webkit_website_data_manager_new`)
+    pub webkit_website_data_manager_new:
+        unsafe extern "C" fn(*const c_char, ...) -> *mut c_void,
     pub webkit_website_data_manager_new_ephemeral: Option<unsafe extern "C" fn() -> *mut c_void>,
     pub webkit_website_data_manager_clear: Option<
         unsafe extern "C" fn(
@@ -592,7 +591,7 @@ impl WebKitApi {
                 g_free: load_sym(glib, "g_free")?,
                 g_error_free: load_sym(glib, "g_error_free")?,
                 g_idle_add: load_sym(glib, "g_idle_add")?,
-                g_timeout_add: load_sym(glib, "g_timeout_add")?,
+                g_timeout_add_full: load_sym(glib, "g_timeout_add_full")?,
                 g_source_remove: load_sym(glib, "g_source_remove")?,
                 g_set_prgname: load_opt_sym(glib, "g_set_prgname"),
                 g_set_application_name: load_opt_sym(glib, "g_set_application_name"),
@@ -604,8 +603,8 @@ impl WebKitApi {
                 g_object_ref: load_opt_sym(gobj, "g_object_ref"),
                 g_object_ref_sink: load_sym(gobj, "g_object_ref_sink")?,
                 g_object_unref: load_sym(gobj, "g_object_unref")?,
-                g_object_set_int: load_opt_sym(gobj, "g_object_set"),
-                g_object_new_3props: load_sym(gobj, "g_object_new")?,
+                g_object_set: load_opt_sym(gobj, "g_object_set"),
+                g_object_new: load_sym(gobj, "g_object_new")?,
                 g_signal_connect_data: load_sym(gobj, "g_signal_connect_data")?,
                 g_signal_handler_disconnect: load_sym(gobj, "g_signal_handler_disconnect")?,
 
@@ -746,7 +745,7 @@ impl WebKitApi {
                 jsc_value_to_json: load_sym(jsc, "jsc_value_to_json")?,
                 jsc_value_to_string: load_sym(jsc, "jsc_value_to_string")?,
 
-                webkit_website_data_manager_new_2props: load_sym(
+                webkit_website_data_manager_new: load_sym(
                     wk,
                     "webkit_website_data_manager_new",
                 )?,
@@ -1055,5 +1054,28 @@ impl WebKitApi {
             let clean: String = s.chars().filter(|&c| c != '\0').collect();
             CString::new(clean).unwrap_or_else(|_| CString::default())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gdk_event_key_matches_gtk3_c_abi_layout() {
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert_eq!(std::mem::size_of::<GdkEventKey>(), 56);
+            assert_eq!(std::mem::offset_of!(GdkEventKey, window), 8);
+            assert_eq!(std::mem::offset_of!(GdkEventKey, send_event), 16);
+            assert_eq!(std::mem::offset_of!(GdkEventKey, time), 20);
+            assert_eq!(std::mem::offset_of!(GdkEventKey, state), 24);
+            assert_eq!(std::mem::offset_of!(GdkEventKey, keyval), 28);
+            assert_eq!(std::mem::offset_of!(GdkEventKey, length), 32);
+            assert_eq!(std::mem::offset_of!(GdkEventKey, string), 40);
+            assert_eq!(std::mem::offset_of!(GdkEventKey, hardware_keycode), 48);
+            assert_eq!(std::mem::offset_of!(GdkEventKey, group), 50);
+            assert_eq!(std::mem::offset_of!(GdkEventKey, is_modifier), 51);
+        }
     }
 }

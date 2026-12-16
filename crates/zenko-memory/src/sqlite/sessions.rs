@@ -668,21 +668,30 @@ impl SqliteStore {
         })
     }
 
-    /// Finds the deepest leaf descending from `event_id` (latest branch tip).
+    /// Finds the deepest leaf descending from `event_id` (latest branch tip), guarded against cycles.
     pub fn find_latest_leaf(&self, session_id: &str, event_id: &str) -> Result<String> {
         let events = self.list_all_session_events(session_id)?;
         let mut cur = event_id.to_string();
-        loop {
+        let mut visited = std::collections::HashSet::with_capacity(events.len().min(64) + 1);
+        visited.insert(cur.clone());
+        let max_hops = events.len();
+        for _ in 0..max_hops {
             let next = events
                 .iter()
-                .filter(|e| e.parent_id.as_deref() == Some(cur.as_str()))
+                .filter(|e| {
+                    e.parent_id.as_deref() == Some(cur.as_str()) && !visited.contains(&e.id)
+                })
                 .max_by_key(|e| e.created_at)
                 .map(|e| e.id.clone());
             match next {
-                Some(n) => cur = n,
-                None => return Ok(cur),
+                Some(n) => {
+                    visited.insert(n.clone());
+                    cur = n;
+                }
+                None => break,
             }
         }
+        Ok(cur)
     }
 
     // ─── Compaction-Surviving Session Scratchpad (`session_vars`, Prime Agent pattern) ──

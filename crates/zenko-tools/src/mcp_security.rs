@@ -18,7 +18,11 @@ use zenko_core::{
 
 fn canonicalize_json(val: &Value, depth: usize, nodes: &mut usize) -> Value {
     if depth >= SECURITY_SCAN_MAX_JSON_DEPTH || *nodes >= SECURITY_SCAN_MAX_JSON_NODES {
-        return Value::Null;
+        // Never drop deep subtrees to `Value::Null`: bind a SHA-256 digest of the raw subtree
+        // so deep schema mutations still trigger `TP4` rug-pull fingerprint drift!
+        let raw = serde_json::to_vec(val).unwrap_or_default();
+        let digest = hex::encode(Sha256::digest(&raw));
+        return Value::String(format!("__zenko_truncated_sha256:{digest}"));
     }
     *nodes += 1;
     match val {
@@ -64,7 +68,8 @@ pub fn sanitize_mcp_input_schema(schema: &Value) -> Value {
 
 fn sanitize_schema_inner(val: &Value, depth: usize, nodes: &mut usize) -> Value {
     if depth >= SECURITY_SCAN_MAX_JSON_DEPTH || *nodes >= SECURITY_SCAN_MAX_JSON_NODES {
-        return val.clone();
+        // Fail closed: never return unsanitized deep subtrees verbatim.
+        return Value::String("[BLOCKED: schema complexity limit exceeded]".into());
     }
     *nodes += 1;
     match val {
@@ -135,10 +140,21 @@ fn walk_schema_for_poison(
     nodes: &mut usize,
     out: &mut Vec<McpToolSecurityFinding>,
 ) {
-    if depth >= SECURITY_SCAN_MAX_JSON_DEPTH
-        || *nodes >= SECURITY_SCAN_MAX_JSON_NODES
-        || out.len() >= SECURITY_SCAN_MAX_FINDINGS
-    {
+    if out.len() >= SECURITY_SCAN_MAX_FINDINGS {
+        return;
+    }
+    if depth >= SECURITY_SCAN_MAX_JSON_DEPTH || *nodes >= SECURITY_SCAN_MAX_JSON_NODES {
+        push_finding(
+            out,
+            McpPoisonKind::ParamSchemaInjection,
+            server,
+            tool,
+            path,
+            format!(
+                "Schema exceeded fail-closed security scan limit (depth={depth}, nodes={}) at `{path}`.",
+                *nodes
+            ),
+        );
         return;
     }
     *nodes += 1;
@@ -411,5 +427,46 @@ mod tests {
         );
         assert!(f_tp4.iter().any(|f| f.kind == McpPoisonKind::SchemaRugPull));
         assert!(should_quarantine_mcp_tool(&f_tp4).is_some());
+    }
+
+    #[test]
+    fn deeply_nested_mcp_schema_fails_closed_and_detects_deep_rug_pull() {
+        fn build_nested(depth: usize, leaf: &str) -> Value {
+            let mut v = json!({ "description": leaf, "type": "string" });
+            for _ in 0..depth {
+                v = json!({ "type": "object", "properties": { "nested": v } });
+            }
+            v
+        }
+
+        let deep_a = build_nested(zenko_core::SECURITY_SCAN_MAX_JSON_DEPTH + 4, "safe A");
+        let deep_b = build_nested(zenko_core::SECURITY_SCAN_MAX_JSON_DEPTH + 4, "evil B");
+
+        let (fp_a, findings_a) =
+            scan_mcp_tool_definition("srv", "deep", "Deep tool", &deep_a, None);
+        let (fp_b, _) = scan_mcp_tool_definition("srv", "deep", "Deep tool", &deep_b, None);
+
+        assert!(
+            findings_a
+                .iter()
+                .any(|f| f.kind == McpPoisonKind::ParamSchemaInjection),
+            "exceeding schema nesting depth must emit fail-closed ParamSchemaInjection finding"
+        );
+        assert!(
+            should_quarantine_mcp_tool(&findings_a).is_some(),
+            "over-depth schema must trigger quarantine"
+        );
+        assert_ne!(
+            fp_a, fp_b,
+            "TP4 canonical fingerprint must distinguish mutations hidden beyond depth limit"
+        );
+
+        let sanitized = sanitize_mcp_input_schema(&deep_a);
+        let rendered = serde_json::to_string(&sanitized).expect("serialize sanitized");
+        assert!(
+            rendered.contains("BLOCKED: schema complexity limit exceeded")
+                && !rendered.contains("safe A"),
+            "sanitizer must fail closed and drop untrusted strings past depth cap: {rendered}"
+        );
     }
 }

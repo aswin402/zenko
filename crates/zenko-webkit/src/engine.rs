@@ -22,7 +22,8 @@ use crate::content_filter::{
     tracker_filter_spec,
 };
 use crate::ffi::{
-    CAIRO_FORMAT_ARGB32, CAIRO_STATUS_SUCCESS, G_SOURCE_REMOVE, GBoolean, GError,
+    CAIRO_FORMAT_ARGB32, CAIRO_STATUS_SUCCESS, G_PRIORITY_DEFAULT, G_SOURCE_CONTINUE,
+    G_SOURCE_REMOVE, GBoolean, GError,
     GTK_WINDOW_TOPLEVEL, GdkRGBA, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER,
     WEBKIT_CACHE_MODEL_WEB_BROWSER, WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE, WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS,
     WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER, WEBKIT_HARDWARE_ACCELERATION_POLICY_ON_DEMAND,
@@ -1254,7 +1255,7 @@ impl EngineState {
 
         let view = unsafe {
             let vtype = (self.api.webkit_web_view_get_type)();
-            (self.api.g_object_new_3props)(
+            (self.api.g_object_new)(
                 vtype,
                 p_ctx.as_ptr(),
                 ctx_for_view,
@@ -1262,7 +1263,7 @@ impl EngineState {
                 ucm_for_view,
                 p_set.as_ptr(),
                 self.settings,
-                ptr::null(),
+                ptr::null::<c_void>(),
             )
         };
         let lbl_c = WebKitApi::cstring("New Tab");
@@ -1411,6 +1412,7 @@ struct NavWaiter {
     api: WebKitApi,
     req_id: u64,
     view: *mut c_void,
+    holds_view_ref: bool,
     tab_id: Option<String>,
     tab_index: Option<usize>,
     isolated: bool,
@@ -1422,6 +1424,16 @@ struct NavWaiter {
     failed_hid: c_ulong,
     timeout_sid: c_uint,
     done: bool,
+}
+
+impl Drop for NavWaiter {
+    fn drop(&mut self) {
+        if self.holds_view_ref && !self.view.is_null() {
+            unsafe { (self.api.g_object_unref)(self.view) };
+            self.holds_view_ref = false;
+            self.view = ptr::null_mut();
+        }
+    }
 }
 
 impl NavWaiter {
@@ -1436,6 +1448,7 @@ impl NavWaiter {
                 self.failed_hid = 0;
             }
             if self.timeout_sid != 0 {
+                // `g_timeout_add_full` invokes `destroy_waiter_rc` automatically on cancel!
                 (self.api.g_source_remove)(self.timeout_sid);
                 self.timeout_sid = 0;
             }
@@ -1454,10 +1467,12 @@ impl NavWaiter {
         let api = waiter_rc.borrow().api;
         let boxed = Box::new(waiter_rc);
         unsafe {
-            (api.g_timeout_add)(
+            (api.g_timeout_add_full)(
+                G_PRIORITY_DEFAULT,
                 ZBROWSER_WEBKIT_NAV_SETTLE_MS,
                 on_nav_settle_done,
                 Box::into_raw(boxed) as *mut c_void,
+                Some(destroy_waiter_rc),
             );
         }
     }
@@ -1477,7 +1492,8 @@ impl NavWaiter {
 }
 
 extern "C" fn on_nav_settle_done(user_data: *mut c_void) -> GBoolean {
-    let waiter_rc = unsafe { *Box::from_raw(user_data as *mut Rc<RefCell<NavWaiter>>) };
+    // Borrow only; GLib invokes `destroy_waiter_rc` when `G_SOURCE_REMOVE` completes.
+    let waiter_rc = unsafe { &*(user_data as *const Rc<RefCell<NavWaiter>>) }.clone();
     let (api, req_id, view, tab_id, tab_index, isolated, timeout_secs, redirect_retries) = {
         let w = waiter_rc.borrow();
         (
@@ -1491,6 +1507,16 @@ extern "C" fn on_nav_settle_done(user_data: *mut c_void) -> GBoolean {
             w.redirect_retries,
         )
     };
+    let tab_alive = ENGINE.with(|cell| {
+        cell.try_borrow()
+            .ok()
+            .and_then(|b| b.as_ref().map(|st| st.tabs.iter().any(|t| t.view == view)))
+            .unwrap_or(false)
+    });
+    if !tab_alive {
+        send_response(RpcResponse::err(req_id, "tab closed during navigation"));
+        return G_SOURCE_REMOVE;
+    }
     let still_loading = unsafe { (api.webkit_web_view_is_loading)(view) != 0 };
     if still_loading && redirect_retries < ZBROWSER_WEBKIT_NAV_MAX_REDIRECT_RETRIES {
         attach_load_waiter_inner(
@@ -1580,7 +1606,8 @@ extern "C" fn on_load_failed(
 }
 
 extern "C" fn on_nav_timeout(user_data: *mut c_void) -> GBoolean {
-    let waiter_rc = unsafe { *Box::from_raw(user_data as *mut Rc<RefCell<NavWaiter>>) };
+    // Borrow only; GLib invokes `destroy_waiter_rc` when `G_SOURCE_REMOVE` completes.
+    let waiter_rc = unsafe { &*(user_data as *const Rc<RefCell<NavWaiter>>) }.clone();
     {
         let mut w = waiter_rc.borrow_mut();
         w.timeout_sid = 0;
@@ -1625,10 +1652,19 @@ fn attach_load_waiter_inner(
     require_started: bool,
     redirect_retries: u8,
 ) {
+    let holds_view_ref = if let Some(g_ref) = api.g_object_ref {
+        unsafe {
+            let _ = g_ref(view);
+        }
+        true
+    } else {
+        false
+    };
     let waiter = Rc::new(RefCell::new(NavWaiter {
         api,
         req_id,
         view,
+        holds_view_ref,
         tab_id,
         tab_index,
         isolated,
@@ -1666,7 +1702,13 @@ fn attach_load_waiter_inner(
             0,
         );
         let timeout_ms = (timeout_secs.clamp(2, 45) * 1000) as c_uint;
-        let timeout_sid = (api.g_timeout_add)(timeout_ms, on_nav_timeout, timeout_ptr);
+        let timeout_sid = (api.g_timeout_add_full)(
+            G_PRIORITY_DEFAULT,
+            timeout_ms,
+            on_nav_timeout,
+            timeout_ptr,
+            Some(destroy_waiter_rc),
+        );
         let mut w = waiter.borrow_mut();
         w.changed_hid = changed_hid;
         w.failed_hid = failed_hid;
@@ -1675,6 +1717,12 @@ fn attach_load_waiter_inner(
 }
 
 extern "C" fn drop_waiter_rc(data: *mut c_void, _closure: *mut c_void) {
+    if !data.is_null() {
+        let _ = unsafe { Box::from_raw(data as *mut Rc<RefCell<NavWaiter>>) };
+    }
+}
+
+extern "C" fn destroy_waiter_rc(data: *mut c_void) {
     if !data.is_null() {
         let _ = unsafe { Box::from_raw(data as *mut Rc<RefCell<NavWaiter>>) };
     }
@@ -1945,20 +1993,28 @@ enum IncomingEvent {
 }
 
 extern "C" fn on_idle_dispatch(user_data: *mut c_void) -> GBoolean {
-    let event = unsafe { *Box::from_raw(user_data as *mut IncomingEvent) };
-    ENGINE.with(|cell| {
-        let mut borrow = cell.borrow_mut();
-        let Some(state) = borrow.as_mut() else {
-            return;
-        };
-        match event {
-            IncomingEvent::Eof => {
-                unsafe { (state.api.gtk_main_quit)() };
+    let event_ptr = user_data as *mut IncomingEvent;
+    let deferred = ENGINE.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut borrow) => {
+            let event = unsafe { *Box::from_raw(event_ptr) };
+            if let Some(state) = borrow.as_mut() {
+                match event {
+                    IncomingEvent::Eof => {
+                        unsafe { (state.api.gtk_main_quit)() };
+                    }
+                    IncomingEvent::Rpc(req) => handle_rpc(state, req),
+                }
             }
-            IncomingEvent::Rpc(req) => handle_rpc(state, req),
+            false
         }
+        // Re-entered via nested `gtk_main_iteration_do` while `ENGINE` is already borrowed;
+        // leave the idle source scheduled so GLib re-dispatches once the outer borrow drops.
+        Err(_) => true,
     });
-    G_SOURCE_REMOVE
+    match deferred {
+        true => G_SOURCE_CONTINUE,
+        false => G_SOURCE_REMOVE,
+    }
 }
 
 fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
@@ -2201,10 +2257,19 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
             if loading {
                 attach_load_waiter(state.api, id, view, timeout, None, None, false, false);
             } else {
+                let holds_view_ref = if let Some(g_ref) = state.api.g_object_ref {
+                    unsafe {
+                        let _ = g_ref(view);
+                    }
+                    true
+                } else {
+                    false
+                };
                 let waiter = Rc::new(RefCell::new(NavWaiter {
                     api: state.api,
                     req_id: id,
                     view,
+                    holds_view_ref,
                     tab_id: None,
                     tab_index: None,
                     isolated: false,
@@ -2428,11 +2493,40 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                         api: WebKitApi,
                         req_id: u64,
                         view: *mut c_void,
+                        holds_view_ref: bool,
                         prev_url: String,
                         modifiers: u8,
                     }
+                    impl Drop for EnterFallbackCtx {
+                        fn drop(&mut self) {
+                            if self.holds_view_ref && !self.view.is_null() {
+                                unsafe { (self.api.g_object_unref)(self.view) };
+                                self.holds_view_ref = false;
+                                self.view = ptr::null_mut();
+                            }
+                        }
+                    }
+                    extern "C" fn destroy_enter_fallback_ctx(data: *mut c_void) {
+                        if !data.is_null() {
+                            let _ = unsafe { Box::from_raw(data as *mut EnterFallbackCtx) };
+                        }
+                    }
                     extern "C" fn on_enter_check(user_data: *mut c_void) -> GBoolean {
-                        let ctx = unsafe { *Box::from_raw(user_data as *mut EnterFallbackCtx) };
+                        // Borrow only; GLib invokes `destroy_enter_fallback_ctx` on removal.
+                        let ctx = unsafe { &*(user_data as *const EnterFallbackCtx) };
+                        let tab_alive = ENGINE.with(|cell| {
+                            cell.try_borrow()
+                                .ok()
+                                .and_then(|b| {
+                                    b.as_ref()
+                                        .map(|st| st.tabs.iter().any(|t| t.view == ctx.view))
+                                })
+                                .unwrap_or(false)
+                        });
+                        if !tab_alive {
+                            send_response(RpcResponse::err(ctx.req_id, "tab closed"));
+                            return G_SOURCE_REMOVE;
+                        }
                         let loading =
                             unsafe { (ctx.api.webkit_web_view_is_loading)(ctx.view) != 0 };
                         let cur_url = unsafe {
@@ -2449,18 +2543,29 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                         }
                         G_SOURCE_REMOVE
                     }
+                    let holds_view_ref = if let Some(g_ref) = state.api.g_object_ref {
+                        unsafe {
+                            let _ = g_ref(view);
+                        }
+                        true
+                    } else {
+                        false
+                    };
                     let ctx = Box::new(EnterFallbackCtx {
                         api: state.api,
                         req_id: id,
                         view,
+                        holds_view_ref,
                         prev_url,
                         modifiers,
                     });
                     unsafe {
-                        (state.api.g_timeout_add)(
+                        (state.api.g_timeout_add_full)(
+                            G_PRIORITY_DEFAULT,
                             50,
                             on_enter_check,
                             Box::into_raw(ctx) as *mut c_void,
+                            Some(destroy_enter_fallback_ctx),
                         );
                     }
                 } else {
@@ -2801,8 +2906,13 @@ fn lock_deterministic_screen_dpi(api: &WebKitApi, gui: bool) {
                         c_long::from(pango_dpi),
                         origin.as_ptr(),
                     );
-                } else if let Some(set_int) = api.g_object_set_int {
-                    set_int(gtk_settings, prop.as_ptr(), pango_dpi, ptr::null());
+                } else if let Some(set_prop) = api.g_object_set {
+                    set_prop(
+                        gtk_settings,
+                        prop.as_ptr(),
+                        pango_dpi,
+                        ptr::null::<c_char>(),
+                    );
                 }
             }
         }
@@ -2859,12 +2969,12 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         chrome,
     ) = unsafe {
         apply_webkit_memory_pressure_diet(&api, cfg.gui);
-        let wdm = (api.webkit_website_data_manager_new_2props)(
+        let wdm = (api.webkit_website_data_manager_new)(
             k_data.as_ptr(),
             v_data.as_ptr(),
             k_cache.as_ptr(),
             v_cache.as_ptr(),
-            ptr::null(),
+            ptr::null::<c_void>(),
         );
         let cm = (api.webkit_website_data_manager_get_cookie_manager)(wdm);
         if !cm.is_null() {

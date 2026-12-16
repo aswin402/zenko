@@ -1056,6 +1056,35 @@ impl SnapshotManager {
         }
         let canon_root = std::fs::canonicalize(&skill_dir)?;
         let target = skill_dir.join(rel_path);
+        // Walk every relative component BEFORE creating any directory so a pre-existing
+        // symlink inside the skill directory can never be traversed to mkdir or write outside.
+        let mut cur = canon_root.clone();
+        for comp in std::path::Path::new(rel_path).components() {
+            match comp {
+                std::path::Component::Normal(seg) => {
+                    cur.push(seg);
+                    if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+                        if meta.file_type().is_symlink() {
+                            return Err(ZenkoError::PolicyDenied(format!(
+                                "subfile path `{rel_path}` traverses symlink inside skill `{safe_slug}`"
+                            )));
+                        }
+                        let canon_cur = std::fs::canonicalize(&cur)?;
+                        if !canon_cur.starts_with(&canon_root) {
+                            return Err(ZenkoError::PolicyDenied(format!(
+                                "subfile path `{rel_path}` escapes skill `{safe_slug}` directory"
+                            )));
+                        }
+                    }
+                }
+                std::path::Component::CurDir => {}
+                _ => {
+                    return Err(ZenkoError::PolicyDenied(format!(
+                        "subfile path `{rel_path}` contains invalid path component"
+                    )));
+                }
+            }
+        }
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
             let canon_parent = std::fs::canonicalize(parent)?;
@@ -1065,8 +1094,20 @@ impl SnapshotManager {
                 )));
             }
         }
+        let prev_subfile = std::fs::read(&target).ok();
         write_file_atomic_owner_only(&target, sanitized.as_bytes())?;
         let main_content = std::fs::read_to_string(&dir_skill)?;
+        if let Err(err) = self.enforce_skill_security_gate(&safe_slug, &main_content, &dir_skill) {
+            match prev_subfile {
+                Some(prev) => {
+                    let _ = write_file_atomic_owner_only(&target, &prev);
+                }
+                None => {
+                    let _ = std::fs::remove_file(&target);
+                }
+            }
+            return Err(err);
+        }
         Ok(load_skill_doc_from_file(&safe_slug, &dir_skill, &main_content))
     }
 
@@ -1137,6 +1178,9 @@ impl SnapshotManager {
         if target.is_file() {
             let cur = std::fs::read_to_string(&target)?;
             let updated = set_skill_frontmatter_flags(&cur, Some(enabled), None);
+            if enabled {
+                self.enforce_skill_security_gate(&safe_slug, &updated, &target)?;
+            }
             let snap = self.snapshot_skill_before_edit(&safe_slug, "toggle", max_history)?;
             write_file_atomic_owner_only(&target, updated.as_bytes())?;
             return Ok((load_skill_doc_from_file(&safe_slug, &target, &updated), snap));
@@ -1262,6 +1306,7 @@ impl SnapshotManager {
                     set_skill_frontmatter_flags(&restored, Some(false), Some(SkillStatus::Draft));
             }
         }
+        self.enforce_skill_security_gate(&meta.slug, &restored, &target)?;
         let current = current_opt.unwrap_or_default();
         let _ = self.snapshot_skill_before_edit(&meta.slug, "pre_rollback", max_history);
         write_file_atomic_owner_only(&target, restored.as_bytes())?;

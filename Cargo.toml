@@ -15,7 +15,7 @@ members = [
 default-members = ["crates/zenko-cli"]
 
 [workspace.package]
-version = "0.1.191"
+version = "0.1.192"
 edition = "2024"
 license = "MIT"
 authors = ["Aswin <aswin402>"]
@@ -49,6 +49,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
 rust-embed = "8.7"
 mime_guess = "2.0"
+url = "2.5"
 
 # Storage & Search
 rusqlite = { version = "0.34", features = ["bundled"] }

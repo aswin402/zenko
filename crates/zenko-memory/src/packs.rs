@@ -407,6 +407,7 @@ where
             });
             continue;
         }
+        let effective_history = skills_cfg.max_history_snapshots.max(1);
         match snapshots.create_skill_structured(
             &sk.slug,
             Some(&sk.name),
@@ -419,28 +420,61 @@ where
             &sk.allowed_tools,
             "pack_import",
             known_secrets,
-            skills_cfg.max_history_snapshots,
+            effective_history,
         ) {
-            Ok((mut saved, _)) => {
-                // Restore Level-2 subfiles (`references/`, `scripts/`, `evals.json`, `sources.json`)
-                // BEFORE compound security scanning so every subfile is verified fail-closed.
+            Ok((mut saved, prev_snap)) => {
+                // Capture pre-existing subfile contents before mutating so a failed import
+                // restores pre-existing user skills instead of deleting them.
+                let mut written_subfiles: Vec<(String, Option<String>)> = Vec::new();
                 let mut subfile_err: Option<String> = None;
                 for sub in &sk.subfiles {
+                    let prev_sub = snapshots
+                        .read_skill(&saved.slug, Some(&sub.path))
+                        .ok()
+                        .and_then(|(_, body)| body);
                     match snapshots.write_skill_subfile_with_secrets(
                         &saved.slug,
                         &sub.path,
                         &sub.content,
                         known_secrets,
                     ) {
-                        Ok(updated) => saved = updated,
+                        Ok(updated) => {
+                            written_subfiles.push((sub.path.clone(), prev_sub));
+                            saved = updated;
+                        }
                         Err(e) => {
                             subfile_err = Some(format!("subfile `{}` rejected: {e}", sub.path));
                             break;
                         }
                     }
                 }
+                let rollback_imported_skill = |slug: &str| {
+                    for (sub_path, prev_body) in written_subfiles.iter().rev() {
+                        match prev_body {
+                            Some(old) => {
+                                let _ = snapshots.write_skill_subfile_with_secrets(
+                                    slug,
+                                    sub_path,
+                                    old,
+                                    known_secrets,
+                                );
+                            }
+                            None => {
+                                let _ = snapshots.remove_skill_subfile(slug, sub_path);
+                            }
+                        }
+                    }
+                    match prev_snap.as_ref() {
+                        Some(snap) => {
+                            let _ = snapshots.rollback_skill(&snap.id, effective_history);
+                        }
+                        None => {
+                            let _ = snapshots.delete_skill(slug);
+                        }
+                    }
+                };
                 if let Some(reason) = subfile_err {
-                    let _ = snapshots.delete_skill(&saved.slug);
+                    rollback_imported_skill(&saved.slug);
                     report.rejected.push(CapabilityPackRejectedItem {
                         kind: "skill".into(),
                         slug: saved.slug,
@@ -456,7 +490,7 @@ where
                     saved.source_dir.as_deref().map(Path::new),
                 );
                 if has_lint_err || sec_rep.verdict.is_blocked() {
-                    let _ = snapshots.delete_skill(&saved.slug);
+                    rollback_imported_skill(&saved.slug);
                     let reason = match sec_rep.verdict.is_blocked() {
                         true => {
                             let ids: Vec<&str> = sec_rep

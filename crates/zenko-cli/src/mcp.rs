@@ -459,7 +459,7 @@ const MCP_TOOLS: &[McpToolSpec] = &[
                 "type": "object",
                 "properties": {
                     "session_id": { "type": "string" },
-                    "mode": { "type": "string", "enum": ["balanced", "autonomous", "strict"] }
+                    "mode": { "type": "string", "enum": ["autonomous", "balanced", "strict"] }
                 },
                 "required": ["session_id"]
             })

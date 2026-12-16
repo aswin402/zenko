@@ -29,11 +29,11 @@ pub async fn verify_bot_token(client: &Client, token: &str) -> Result<TelegramBo
         .get(&url)
         .send()
         .await
-        .map_err(|e| ZenkoError::Gateway(format!("telegram getMe failed: {e}")))?;
+        .map_err(|e| ZenkoError::Gateway(format!("telegram getMe failed: {}", e.without_url())))?;
     let body: Value = resp
         .json()
         .await
-        .map_err(|e| ZenkoError::Gateway(format!("invalid telegram json: {e}")))?;
+        .map_err(|e| ZenkoError::Gateway(format!("invalid telegram json: {}", e.without_url())))?;
     if !body.get("ok").and_then(Value::as_bool).unwrap_or(false) {
         let desc = body
             .get("description")
@@ -203,7 +203,7 @@ impl TelegramGateway {
             let resp = match resp {
                 Ok(r) => r,
                 Err(e) => {
-                    warn!(error = %e, "telegram getUpdates network error");
+                    warn!(error = %e.without_url(), "telegram getUpdates network error");
                     tokio::time::sleep(Duration::from_secs(3)).await;
                     continue;
                 }
@@ -1117,11 +1117,11 @@ impl TelegramGateway {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| ZenkoError::Gateway(e.to_string()))?;
+            .map_err(|e| ZenkoError::Gateway(e.without_url().to_string()))?;
         let val: Value = resp
             .json()
             .await
-            .map_err(|e| ZenkoError::Gateway(e.to_string()))?;
+            .map_err(|e| ZenkoError::Gateway(e.without_url().to_string()))?;
         if val.get("ok").and_then(Value::as_bool).unwrap_or(false) {
             Ok(())
         } else {
@@ -1158,12 +1158,12 @@ impl TelegramGateway {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| ZenkoError::Gateway(e.to_string()))?;
+            .map_err(|e| ZenkoError::Gateway(e.without_url().to_string()))?;
         let status = resp.status();
         let val: Value = resp
             .json()
             .await
-            .map_err(|e| ZenkoError::Gateway(e.to_string()))?;
+            .map_err(|e| ZenkoError::Gateway(e.without_url().to_string()))?;
         if !status.is_success() || !val.get("ok").and_then(Value::as_bool).unwrap_or(false) {
             let desc = val
                 .get("description")
@@ -1208,12 +1208,12 @@ impl TelegramGateway {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| ZenkoError::Gateway(e.to_string()))?;
+            .map_err(|e| ZenkoError::Gateway(e.without_url().to_string()))?;
         let status = resp.status();
         let val: Value = resp
             .json()
             .await
-            .map_err(|e| ZenkoError::Gateway(e.to_string()))?;
+            .map_err(|e| ZenkoError::Gateway(e.without_url().to_string()))?;
         if status.is_success() && val.get("ok").and_then(Value::as_bool).unwrap_or(false) {
             return Ok(());
         }

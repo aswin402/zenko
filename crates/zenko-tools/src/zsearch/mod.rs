@@ -16,7 +16,9 @@ pub mod pdf;
 pub mod xml_fsm;
 
 use crate::html_md::html_to_readable_markdown;
-use crate::web::{build_ssrf_safe_http_client, parse_http_url, verify_url_safe};
+use crate::web::{
+    build_ssrf_safe_http_client, build_ssrf_safe_search_client, parse_http_url, verify_url_safe,
+};
 use crate::zsearch::circuit::{CircuitBreakerTable, EngineHealthSummary};
 use crate::zsearch::connectors::{ConnectorOutput, SearchQueryCtx, resolve_connector};
 use crate::zsearch::extract::{read_and_pack_top_pages, read_capped_bytes};
@@ -101,12 +103,8 @@ impl ZSearchEngine {
         vault: Arc<SecretVault>,
         store: Option<SqliteStore>,
     ) -> Self {
-        let search_client = Client::builder()
-            .redirect(reqwest::redirect::Policy::limited(4))
-            .pool_max_idle_per_host(4)
-            .connect_timeout(Duration::from_secs(6))
-            .build()
-            .unwrap_or_else(|_| fallback_client.clone());
+        let search_client =
+            build_ssrf_safe_search_client().unwrap_or_else(|_| fallback_client.clone());
         let fetch_client = build_ssrf_safe_http_client().unwrap_or(fallback_client);
         Self {
             search_client,

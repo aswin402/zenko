@@ -1951,6 +1951,14 @@ impl AgentRuntime {
             let mut saw_phase_gate_redirect = false;
 
             for (idx, mut tc) in tool_calls.into_iter().enumerate() {
+                // Canonicalize tool-name aliases FIRST (defeats CWE-180: validate-before-canonicalize)
+                // so coercion, session scope, phase gating, checkpointing, and wave scheduling all
+                // evaluate the exact canonical tool name.
+                let canonical = zenko_core::resolve_tool_name_alias(&tc.name);
+                if canonical != tc.name {
+                    tc.name = canonical.to_string();
+                }
+
                 // Schema-guided argument coercion & `_raw` JSON repair runs BEFORE role/policy
                 // inspection and wave lock classification so every downstream check sees clean args.
                 let (coerced_args, was_coerced) =

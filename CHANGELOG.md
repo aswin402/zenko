@@ -4,6 +4,39 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.192] - 2026-12-16
+
+Aligned default permission mode to **`autonomous`** across SQLite session schemas, example configs, and MCP schemas, and delivered a comprehensive **P0 Security & Correctness Hardening** release across WebUI, SSRF/DNS-pinning, ExecPolicy, subagents, Landlock sandboxing, SQLite/Memory/Knowledge Graph, and `zenko-webkit` FFI safety.
+
+### Changed
+- **Autonomous Permission Default Alignment (`crates/zenko-memory/src/sqlite/mod.rs`, `crates/zenko-cli/src/mcp.rs`, `config/{zenko,execpolicy}.example.toml`):**
+  - Updated the SQLite `sessions.permission_mode` column default, example configuration files, and `zenko_plan_approve` MCP schema enum ordering so `autonomous` is consistently the default permission mode everywhere.
+
+### Security & Guardrails
+- **WebUI Attachment Anti-XSS, Fail-Closed Auth, DNS-Rebinding & CSRF Defenses (`crates/zenko-webui/src/{lib.rs,api/{attachments,auth,mcp_lsp,mod,sessions,ui_models}.rs}`):**
+  - Verified uploaded raster images via magic bytes (`detect_image_format`), forced `Content-Disposition: attachment` + `application/octet-stream` for active web types (`.svg`, `.html`, `.xml`, `.js`), enforced `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`, and switched background-image serving to async `tokio::fs::read`.
+  - Made `require_auth = true` fail closed (`401` + `WWW-Authenticate: Bearer realm="zenko"`) when `WEBUI_ADMIN_TOKEN` is missing or empty, set `; Secure` cookies behind `X-Forwarded-Proto: https`, blocked foreign `Host` headers on non-wildcard binds (`421`), rejected cross-site (`Sec-Fetch-Site: cross-site`) cookie-authenticated state-changing `/api/*` requests (`403`), and added `X-Frame-Options: DENY`, `Referrer-Policy`, COOP, and CORP security headers.
+  - Added voice/OpenAI vault keys (`OPENAI_API_KEY`, `GROQ_API_KEY`, `SARVAM_API_KEY`, `DEEPGRAM_API_KEY`, `VOICE_CUSTOM_API_KEY`) to the MCP reserved vault denylist, and jailed + ExecPolicy-gated `POST /api/jobs` commands and workspaces.
+- **Unified WHATWG URL Parsing, DNS-Pinning SSRF Resolver & CDP Hardening (`crates/zenko-core/src/{constants,redact}.rs`, `crates/zenko-tools/src/{web,web_search,browser_tool,git,skill_compile/mod,zcrawl/{mod,robots,resilience},zsearch/mod}.rs`, `crates/zenko-browser/src/{ssrf,lib}.rs`, `crates/zenko-gateways/src/telegram.rs`, `crates/zenko-runtime/src/telemetry.rs`):**
+  - Standardized URL parsing on `url = "2.5"` to reject backslash authority confusion, userinfo spoofing, octal/hex/short IPs, AWS IMDSv6 (`fd00:ec2::254`), NAT64/SIIT/6to4/Teredo/IPv4-compat ranges, and cloud metadata hostnames (`metadata.goog`, `instance-data`), while enforcing atomic dial-time IP validation via `SsrfSafeResolver` across `WebFetchTool`, `zcrawl`, `ProxyClientPool`, `zsearch`, `web_search`, `browser_tool`, and `SkillCompileTool`.
+  - Bounded HTTP response body reads (`read_bounded_response_bytes`), jailed local reads in `git` and `skill_compile`, switched browser storage writes to `write_owner_only_atomic`, expanded CDP denied methods and secret redaction coverage (longest-first secrets, PEM blocks, extended prefixes/headers, SSE telemetry scrubbing, and `.without_url()` on Telegram `reqwest::Error` logs).
+- **ExecPolicy, Tool Alias Canonicalization, Subagent Clamping, LSP, MCP & Landlock Hardening (`crates/zenko-runtime/src/{policy,agents,host_launch,runtime/{turn,bridges}}.rs`, `crates/zenko-tools/src/{lsp,mcp_security,sandbox,pty}.rs`):**
+  - Canonicalized tool name aliases before argument coercion, permission/phase checks, and batch execution.
+  - Extended ExecPolicy to inspect `pty_action` input writes, enforce dangerous-command checks under `Strict` + `always_allowed`, split `(` `)` `{` `}` segments, strip shell control keywords, inspect `env -S`/`eval`/`source`/`.`, fail closed past recursion depth 4, and flag `$'...'`, `$IFS`, `<(...)`, and `>(...)` evasion syntax.
+  - Clamped all read-only subagent roles (including built-in `explorer`/`architect`) to `PermissionMode::Plan` and preserved persisted permissions across `resume_subagent`.
+  - Sanitized child environments and reaped detached GUI children in `host_launch`, sanitized LSP environments + fixed same-offset insertion order and `Rename` error propagation, removed `$CARGO_HOME`/`~/.cargo` from default Landlock writable roots with fail-closed enforcement, and made MCP schema scanning/sanitization/TP4 fingerprinting fail closed past nesting/node caps.
+
+### Fixed
+- **SQLite, Memory, Knowledge Graph & Skill Security Gates (`crates/zenko-memory/src/{brain,knowledge_graph,packs,snapshot,sqlite/{memories,research_vault,sessions,web_research}}.rs`):**
+  - Fixed 5-column `bm25(web_research_fts, 0.0, 0.0, 3.0, 2.0, 1.0)` argument count and replaced raw transaction batches with RAII `rusqlite::Transaction`.
+  - Hydrated `category` and `owner_scope` across all `memory_entries` queries, resolved the col-14 `vec_blob` collision (shifted to col 16), and kept `category`/`owner_scope` synced on `kind` updates.
+  - Stripped `[[...]]` brackets/aliases/anchors when resolving Brain wikilink edges in the Knowledge Graph, retained newest timeline entries past `BRAIN_MAX_TIMELINE_ENTRIES`, deduplicated `research_vault` chunk indices, and added a cycle guard to `find_latest_leaf`.
+  - Validated skill subfile path components against symlinks prior to `create_dir_all`, enforced `enforce_skill_security_gate` across subfile writes, `toggle_skill(enabled=true)`, and `rollback_skill_guarded`, and restored pre-existing user skills instead of deleting them on failed capability pack imports.
+- **`zenko-webkit` FFI ABI, Re-Entrancy & Lifetime Safety (`crates/zenko-webkit/src/{ffi,engine}.rs`):**
+  - Fixed C-variadic FFI ABI signatures (`g_object_set`, `g_object_new`, `webkit_website_data_manager_new`) and `GdkEventKey.is_modifier` bitfield layout (`u8` at offset 51, `size_of == 56`).
+  - Made `on_idle_dispatch` re-entrancy-safe via `try_borrow_mut()` returning `G_SOURCE_CONTINUE` during nested `gtk_main_iteration_do(0)`.
+  - Upgraded `NavWaiter` and `EnterFallbackCtx` timers to `g_timeout_add_full` with `GDestroyNotify` and balanced `g_object_ref`/`g_object_unref` + live-tab guards to eliminate per-navigation leaks and closed-tab UAFs.
+
 ## [0.1.191] - 2026-12-16
 
 Added **Copy Session ID** (`I` shortcut + clipboard fallback + toast confirmation) to the left sidebar per-chat `...` menu, and expanded **Themes & Colors** with **11 iconic editor themes** — **Tokyo Night** (enkia), **Aura Theme** (Dalton Menezes), **Dobri Next** (sldobri), **Deepdark Material** (Nimda), **Lunar Pink** (Nícolas D. Schmidt), **Light Pink** (mgwg), **Spirited Away** (Maxfield Walker), **Celestial** (Varun A P), **Vesper** (Rauno Freiberg), **Houston** (Astro), and **Ubuntu** (Thiago Lúcio Bittencourt) — each crafted with **both Dark and Light 60/30/10 palettes**, subtle creator attribution, and one-click Dark/Light switches directly on every theme card.

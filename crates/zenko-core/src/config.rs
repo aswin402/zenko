@@ -2154,4 +2154,18 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn permission_mode_defaults_and_example_config_are_autonomous() {
+        assert_eq!(super::PermissionMode::default(), super::PermissionMode::Autonomous);
+        let cfg = super::ZenkoConfig::default();
+        assert_eq!(cfg.policy.mode, super::PermissionMode::Autonomous);
+        assert_eq!(cfg.telegram.default_permission, super::PermissionMode::Autonomous);
+
+        let example: super::ZenkoConfig =
+            toml::from_str(include_str!("../../../config/zenko.example.toml"))
+                .expect("zenko.example.toml should parse cleanly");
+        assert_eq!(example.policy.mode, super::PermissionMode::Autonomous);
+        assert_eq!(example.telegram.default_permission, super::PermissionMode::Autonomous);
+    }
 }

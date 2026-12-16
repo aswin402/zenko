@@ -160,7 +160,7 @@ impl SqliteStore {
                     external_chat_id TEXT,
                     external_thread_id TEXT,
                     model_override TEXT,
-                    permission_mode TEXT NOT NULL DEFAULT 'balanced',
+                    permission_mode TEXT NOT NULL DEFAULT 'autonomous',
                     status TEXT NOT NULL DEFAULT 'idle',
                     head_event_id TEXT,
                     frozen_system_hash TEXT,

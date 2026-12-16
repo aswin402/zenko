@@ -5,7 +5,7 @@
 //! - `brave` (REST API, Vault key `BRAVE_API_KEY`)
 //! - `duckduckgo` (zero-key HTML endpoint parsed via a deterministic finite-state machine)
 
-use crate::web::{parse_http_url, verify_url_safe};
+use crate::web::{build_ssrf_safe_http_client, parse_http_url, verify_url_safe};
 use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{Value, json};
@@ -35,12 +35,7 @@ impl WebSearchTool {
         config: Arc<RwLock<WebSearchConfig>>,
         vault: Arc<SecretVault>,
     ) -> Self {
-        let client = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .pool_max_idle_per_host(4)
-            .connect_timeout(Duration::from_secs(10))
-            .build()
-            .unwrap_or(fallback_client);
+        let client = build_ssrf_safe_http_client().unwrap_or(fallback_client);
         Self {
             client,
             config,

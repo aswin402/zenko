@@ -26,6 +26,26 @@ const DESKTOP_OPEN_BLOCKED_BINS: &[&str] = &[
     "cmd.exe",
     "powershell",
     "pwsh",
+    "python",
+    "python3",
+    "node",
+    "bun",
+    "deno",
+    "perl",
+    "ruby",
+    "awk",
+    "gawk",
+    "env",
+    "xargs",
+    "curl",
+    "wget",
+    "ssh",
+    "scp",
+    "rsync",
+    "nc",
+    "netcat",
+    "socat",
+    "flatpak",
     "sudo",
     "su",
     "pkexec",
@@ -331,7 +351,13 @@ pub async fn execute_desktop_open(
         if spawn_argv.len() > 1 {
             cmd.args(&spawn_argv[1..]);
         }
-        // Preserve display/audio/D-Bus env explicitly from current host process
+        // Sanitize inherited environment before preserving explicit safe + GUI display/audio/D-Bus vars.
+        cmd.env_clear();
+        for key in zenko_core::SAFE_SHELL_ENV_KEYS {
+            if let Some(val) = std::env::var_os(key) {
+                cmd.env(key, val);
+            }
+        }
         for key in HOST_GUI_PRESERVED_ENV_VARS {
             if let Some(val) = std::env::var_os(key) {
                 cmd.env(key, val);
@@ -345,8 +371,15 @@ pub async fn execute_desktop_open(
                 use std::os::unix::process::CommandExt;
                 cmd.process_group(0);
             }
-            let child = cmd.spawn().map_err(|e| format!("failed to launch `{}`: {e}", spawn_argv[0]))?;
-            Ok(Some(child.id()))
+            let mut child = cmd.spawn().map_err(|e| format!("failed to launch `{}`: {e}", spawn_argv[0]))?;
+            let pid = child.id();
+            // Reap detached GUI child asynchronously so it never lingers as a `<defunct>` zombie.
+            let _ = std::thread::Builder::new()
+                .name("zenko-desktop-reap".into())
+                .spawn(move || {
+                    let _ = child.wait();
+                });
+            Ok(Some(pid))
         } else {
             let status = cmd
                 .stdout(Stdio::null())

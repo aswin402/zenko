@@ -22,7 +22,7 @@ use crate::glob::CompiledGlob;
 use crate::html_md::{
     html_to_readable_markdown, markdown_with_citations, prune_to_fit_markdown, should_parse_as_html,
 };
-use crate::web::{parse_http_url, resolve_redirect_url, verify_url_safe};
+use crate::web::{build_ssrf_safe_http_client, parse_http_url, resolve_redirect_url, verify_url_safe};
 use crate::zcrawl::adaptive::{
     ElementFingerprint, find_similar_elements, load_fingerprint, relocate_all_matching,
     save_fingerprint,
@@ -90,12 +90,13 @@ pub struct ZCrawlTool {
 
 impl ZCrawlTool {
     pub fn new(
-        client: Client,
+        fallback_client: Client,
         store: SqliteStore,
         browser: Arc<BrowserManager>,
         vault: Arc<SecretVault>,
         web_search_cfg: Arc<RwLock<WebSearchConfig>>,
     ) -> Self {
+        let client = build_ssrf_safe_http_client().unwrap_or(fallback_client);
         Self {
             client,
             store,
@@ -2065,12 +2066,12 @@ async fn fetch_with_session(
         let mut current = initial_url.to_string();
         let mut redirects = 0usize;
         let outcome = loop {
-            verify_url_safe(&current).await?;
-            let parsed = parse_http_url(&current)?;
+            let parsed = verify_url_safe(&current).await?;
+            current = parsed.normalized.clone();
             let cookie_hdr = sessions.lock().await.cookie_header(&parsed.host);
 
             let mut req = client
-                .get(&current)
+                .get(&parsed.normalized)
                 .header(reqwest::header::USER_AGENT, DEFAULT_WEB_FETCH_USER_AGENT)
                 .header(
                     reqwest::header::ACCEPT,
