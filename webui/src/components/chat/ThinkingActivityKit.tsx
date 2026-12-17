@@ -331,6 +331,36 @@ const PHASE_TO_ORB_STATE: Readonly<Record<AgentLivePhase, ThinkingOrbState>> = {
   writing: 'composing',
 }
 
+const EXPLICIT_THINKING_ORB_STATES: ReadonlySet<ThinkingOrbState> = new Set([
+  'working',
+  'searching',
+  'solving',
+  'listening',
+  'connecting',
+  'weaving',
+  'composing',
+  'breathing',
+  'shaping',
+])
+
+/**
+ * Resolves the LibrariesThinkingOrb animation state: explicit user overrides take precedence
+ * over live-phase auto mapping; `'auto'` (or unset) dynamically tracks the active agent phase.
+ */
+export function resolveThinkingOrbState(
+  phase: AgentLivePhase,
+  configured?: string,
+): ThinkingOrbState {
+  if (
+    configured &&
+    configured !== 'auto' &&
+    EXPLICIT_THINKING_ORB_STATES.has(configured as ThinkingOrbState)
+  ) {
+    return configured as ThinkingOrbState
+  }
+  return PHASE_TO_ORB_STATE[phase] || 'working'
+}
+
 export const PHASE_TO_RAREUI_STATE: Readonly<Record<AgentLivePhase, RareUiStatusState>> = {
   thinking: 'thinking',
   planning: 'thinking',
@@ -475,11 +505,12 @@ export const ThinkingLoaderGlyph = memo(function ThinkingLoaderGlyph({
         : 1
 
   if (style === 'libraries_thinking_orb') {
-    const orbState = (chatSlot.thinking_orb_state || 'working') as ThinkingOrbState
+    const orbState = resolveThinkingOrbState(phase, chatSlot.thinking_orb_state)
     return (
       <span
         data-slot="thinking-loader"
         data-loader-style={style}
+        data-phase={phase}
         className={cn('inline-flex shrink-0 items-center justify-center', loaderChrome, className)}
       >
         <LibrariesThinkingOrb
@@ -800,6 +831,18 @@ export const ThinkingLoaderGlyph = memo(function ThinkingLoaderGlyph({
   return null
 })
 
+export function stripTrailingEllipsis(text: string): string {
+  const trimmed = text.trim()
+  if (trimmed.endsWith('...')) return trimmed.slice(0, -3).trimEnd()
+  if (trimmed.endsWith('…')) return trimmed.slice(0, -1).trimEnd()
+  return trimmed
+}
+
+export function ensureEllipsis(text: string): string {
+  const base = stripTrailingEllipsis(text)
+  return base ? `${base}…` : ''
+}
+
 export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
   label,
   phase = 'thinking',
@@ -816,6 +859,7 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
   className?: string
 }) {
   const resolvedLabel = label ?? resolvePhaseWord(phase, chatSlot)
+  const ellipsizedLabel = ensureEllipsis(resolvedLabel)
   const rawVariant = chatSlot.chatcn_thinking_variant || 'label'
   const thinkingChrome = resolveComponentChrome(chatSlot, 'thinking_indicator', {
     padIfStyled: 'px-2.5 py-1',
@@ -873,7 +917,7 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
           )}
         >
           <AiCssOrb size={15} color={dotColors.active} />
-          <span className="aicss-shimmer-label font-medium">{resolvedLabel}…</span>
+          <span className="aicss-shimmer-label font-medium">{ellipsizedLabel}</span>
         </div>
       )
     },
@@ -903,19 +947,19 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
         data-variant="easeui_pixel_loader"
         className={cn('inline-flex items-center gap-2', thinkingChrome, className)}
       >
-        <EaseUiPixelLoader label={resolvedLabel} showElapsed />
+        <EaseUiPixelLoader label={resolvedLabel} showElapsed={startedAt !== undefined} />
       </div>
     ),
     beui_pro_thinking: () => (
       <BeuiProThinkingLoader
-        label={`${resolvedLabel}…`}
+        label={ellipsizedLabel}
         active
         className={cn(thinkingChrome, className)}
       />
     ),
     kokonut_loading: () => (
       <KokonutAILoading
-        label={`${resolvedLabel}…`}
+        label={ellipsizedLabel}
         active
         className={cn(thinkingChrome, className)}
       />
@@ -926,7 +970,7 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
         label={resolvedLabel}
         streaming={true}
         defaultOpen={false}
-        rows={[{ primary: 'Analyzing workspace context…', done: false }]}
+        rows={[{ primary: ellipsizedLabel, done: false }]}
         className={cn(thinkingChrome, className)}
       />
     ),
@@ -934,16 +978,13 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
       <div
         data-slot="thinking-indicator"
         data-variant="transitions_thinking_states"
+        data-phase={phase}
         className={cn('inline-flex items-center gap-2.5 text-[13.5px]', thinkingChrome, className)}
       >
         {loaderNode}
         <TransitionsThinkingStates
           label={resolvedLabel}
-          states={
-            states && states.length > 1
-              ? states
-              : resolveAgentCycleWords(chatSlot, ['thinking', 'planning', 'analyzing'])
-          }
+          states={states && states.length > 1 ? states : undefined}
           showBuiltInLoader={false}
         />
       </div>
@@ -972,11 +1013,12 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
       )
     },
     libraries_thinking_orb: () => {
-      const orbState = (chatSlot.thinking_orb_state || 'working') as ThinkingOrbState
+      const orbState = resolveThinkingOrbState(phase, chatSlot.thinking_orb_state)
       return (
         <div
           data-slot="thinking-indicator"
           data-variant="libraries_thinking_orb"
+          data-phase={phase}
           className={cn('inline-flex items-center gap-2.5 text-[13.5px]', thinkingChrome, className)}
         >
           <LibrariesThinkingOrb
@@ -993,9 +1035,15 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
       <div
         data-slot="thinking-indicator"
         data-variant="rareui_ai_status"
+        data-phase={phase}
         className={cn('inline-flex items-center gap-2', thinkingChrome, className)}
       >
-        <RareUiAiStatus state={rareState} label={resolvedLabel} timer={true} shimmer={true} />
+        <RareUiAiStatus
+          state={rareState}
+          label={stripTrailingEllipsis(resolvedLabel)}
+          timer={startedAt !== undefined}
+          shimmer={true}
+        />
       </div>
     ),
     ai_elements_shimmer: () => (
@@ -1041,7 +1089,7 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
         )}
       >
         {loaderNode}
-        <span>{resolvedLabel}…</span>
+        <span>{ellipsizedLabel}</span>
       </div>
     ),
     typewriter_reveal: () => (
@@ -1052,7 +1100,7 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
       >
         {loaderNode}
         <span className="zenko-think-typewriter inline-flex items-center overflow-hidden whitespace-nowrap font-mono text-[13px]">
-          {resolvedLabel}…
+          {ellipsizedLabel}
         </span>
       </div>
     ),
@@ -1063,8 +1111,8 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
         className={cn('inline-flex items-center gap-2 text-[13.5px] font-medium text-[var(--fg)]/90', thinkingChrome, className)}
       >
         {loaderNode}
-        <span className="inline-flex items-baseline" aria-label={`${resolvedLabel}…`}>
-          {`${resolvedLabel}…`.split('').map((ch, idx) => (
+        <span className="inline-flex items-baseline" aria-label={ellipsizedLabel}>
+          {ellipsizedLabel.split('').map((ch, idx) => (
             <span
               key={idx}
               aria-hidden="true"
@@ -1084,7 +1132,7 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
         className={cn('inline-flex items-center gap-2 text-[13.5px] font-medium text-[var(--fg)]', thinkingChrome, className)}
       >
         {loaderNode}
-        <span className="zenko-think-blur-focus">{resolvedLabel}…</span>
+        <span className="zenko-think-blur-focus">{ellipsizedLabel}</span>
       </div>
     ),
     gradient_accent: () => (
@@ -1094,7 +1142,7 @@ export const ThinkingAnimationRow = memo(function ThinkingAnimationRow({
         className={cn('inline-flex items-center gap-2 text-[13.5px] font-semibold', thinkingChrome, className)}
       >
         {loaderNode}
-        <span className="zenko-think-gradient-flow">{resolvedLabel}…</span>
+        <span className="zenko-think-gradient-flow">{ellipsizedLabel}</span>
       </div>
     ),
   }
@@ -1175,7 +1223,8 @@ export const LiveStateStatusRow = memo(function LiveStateStatusRow({
 
   const { ms } = useChatcnElapsed({ running: isRunning, startedAt, durationMs })
   const meta = AGENT_PHASE_META[phase] || AGENT_PHASE_META.thinking
-  const phaseLabel = resolvePhaseWord(phase, chatSlot)
+  const phaseLabel = stripTrailingEllipsis(resolvePhaseWord(phase, chatSlot))
+  const ellipsizedPhaseLabel = ensureEllipsis(phaseLabel)
   const Icon = meta.icon
   const rareState: RareUiStatusState = !isRunning
     ? 'done'
@@ -1184,8 +1233,6 @@ export const LiveStateStatusRow = memo(function LiveStateStatusRow({
     showTimer && ms !== undefined && ms >= 1000
       ? formatChatcnDuration(ms, { precise: false }).replace(/\u00a0/g, '')
       : undefined
-  const activeCycleWords =
-    cycleStates && cycleStates.length > 1 ? [...cycleStates] : resolveAgentCycleWords(chatSlot)
 
   if (!isRunning && variant !== 'badge') return null
 
@@ -1212,7 +1259,7 @@ export const LiveStateStatusRow = memo(function LiveStateStatusRow({
           <Icon aria-hidden="true" className="text-chatcn-fg-subtle size-3.5 shrink-0" />
         ) : null}
         <TransitionsThinkingStates
-          label={`${phaseLabel}…`}
+          label={ellipsizedPhaseLabel}
           states={cycleStates && cycleStates.length > 1 ? cycleStates : undefined}
           elapsedLabel={secondsLabel}
           transitionStyle={swapStyle}
@@ -1224,16 +1271,9 @@ export const LiveStateStatusRow = memo(function LiveStateStatusRow({
 
   const beuiReasoningMode = BEUI_REASONING_MODE_MAP[variant]
   if (beuiReasoningMode) {
+    // Only animate real phase changes (never fabricate random read/write/search cycling in live runs).
     const phrases =
-      cycleStates && cycleStates.length > 1
-        ? [...cycleStates]
-        : [
-            phaseLabel,
-            ...activeCycleWords
-              .map((w) => w.replace(/…$/, ''))
-              .filter((w) => w.toLowerCase() !== phaseLabel.toLowerCase())
-              .slice(0, 4),
-          ]
+      cycleStates && cycleStates.length > 1 ? [...cycleStates] : [phaseLabel]
     return (
       <div
         role="status"
@@ -1316,7 +1356,7 @@ export const LiveStateStatusRow = memo(function LiveStateStatusRow({
       {effectiveShowIcon ? (
         <Icon aria-hidden="true" className="text-chatcn-fg-subtle size-3.5 shrink-0" />
       ) : null}
-      <ShimmerText active={isRunning}>{`${phaseLabel}…`}</ShimmerText>
+      <ShimmerText active={isRunning}>{ellipsizedPhaseLabel}</ShimmerText>
       {secondsLabel ? (
         <span className="chatcn-text-13 text-chatcn-fg-subtle tabular-nums">{secondsLabel}</span>
       ) : null}

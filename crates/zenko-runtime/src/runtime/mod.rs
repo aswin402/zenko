@@ -1247,10 +1247,76 @@ impl AgentRuntime {
     }
 
     /// Lazily resolves model metadata from the in-memory or SQLite-persisted compact `models.dev`
+    /// Resolves `(target_provider, bare_model)` for either a plain model ID or an explicit
+    /// `provider::model` cross-provider route, honoring an explicit serving `provider_override`.
+    pub(crate) fn resolve_route_target<'a>(
+        &self,
+        raw_model: &'a str,
+        provider_override: Option<&'a str>,
+    ) -> (&'static zenko_core::ProviderDescriptor, &'a str) {
+        let active_desc = find_provider(&self.config().provider.kind);
+        match provider_override {
+            Some(pid) => {
+                let desc = find_provider(pid);
+                let bare = zenko_core::parse_fallback_route(raw_model, desc.id)
+                    .map(|(_, m)| m)
+                    .unwrap_or_else(|| raw_model.trim());
+                (desc, bare)
+            }
+            None => zenko_core::parse_fallback_route(raw_model, active_desc.id)
+                .unwrap_or_else(|| (active_desc, raw_model.trim())),
+        }
+    }
+
+    /// Looks up a single model in the cached model list for `desc` (in-memory for the active
+    /// configured provider, or SQLite `kv_state` for cold-start & cross-provider routes without
+    /// polluting the active provider's in-memory cache).
+    fn resolve_cached_provider_model(
+        &self,
+        desc: &'static zenko_core::ProviderDescriptor,
+        bare_model: &str,
+    ) -> Option<ModelInfo> {
+        let is_active_provider = desc.id.eq_ignore_ascii_case(&self.config().provider.kind);
+        if is_active_provider {
+            let from_mem = self.cached_models.lock().ok().and_then(|guard| {
+                guard.as_ref().and_then(|(_, list)| {
+                    list.iter()
+                        .find(|m| m.id.eq_ignore_ascii_case(bare_model))
+                        .cloned()
+                })
+            });
+            if from_mem.is_some() {
+                return from_mem;
+            }
+        }
+        let kv_key = format!("{MODEL_KV_PROVIDER_PREFIX}{}", desc.id);
+        let cached_json = self.store.get_kv(&kv_key).ok()??;
+        let list = serde_json::from_str::<Vec<ModelInfo>>(&cached_json).ok()?;
+        if list.is_empty() {
+            return None;
+        }
+        let found = list
+            .iter()
+            .find(|m| m.id.eq_ignore_ascii_case(bare_model))
+            .cloned();
+        if is_active_provider
+            && let Ok(mut guard) = self.cached_models.lock()
+            && guard.is_none()
+        {
+            *guard = Some((Instant::now(), list));
+        }
+        found
+    }
+
+    /// Looks up external metadata for `bare_model` against `desc`'s compact models.dev
     /// registry (`models_dev_compact_v2`) so models omitted by a provider's `/models` endpoint
-    /// (e.g. `MiniMax-M2.7`) still get their exact context window, max output, and reasoning flag.
-    fn resolve_compact_model_meta(&self, model_id: &str) -> Option<zenko_providers::ExternalModelMeta> {
-        let desc = find_provider(&self.config().provider.kind);
+    /// (e.g. `MiniMax-M2.7`) or routed cross-provider still get their exact context window,
+    /// max output, pricing, and reasoning flag.
+    fn resolve_compact_model_meta_for(
+        &self,
+        desc: &'static zenko_core::ProviderDescriptor,
+        bare_model: &str,
+    ) -> Option<zenko_providers::ExternalModelMeta> {
         let reg = match self.provider.cached_metadata_registry() {
             Some(existing) => existing,
             None => {
@@ -1260,44 +1326,28 @@ impl AgentRuntime {
                 parsed
             }
         };
-        reg.lookup_model(desc.metadata_keys, model_id).cloned()
+        reg.lookup_model(desc.metadata_keys, bare_model).cloned()
     }
 
-    fn resolve_context_window(&self, model_id: &str) -> u64 {
-        let from_mem = self.cached_models.lock().ok().and_then(|guard| {
-            guard.as_ref().and_then(|(_, list)| {
-                list.iter()
-                    .find(|m| m.id == model_id)
-                    .and_then(|m| m.context_length)
-            })
-        });
-        if let Some(len) = from_mem.filter(|&n| n >= 4_096) {
+    pub(crate) fn resolve_context_window(&self, model_id: &str) -> u64 {
+        self.resolve_context_window_for(None, model_id)
+    }
+
+    pub(crate) fn resolve_context_window_for(
+        &self,
+        provider_override: Option<&str>,
+        model_id: &str,
+    ) -> u64 {
+        let (desc, bare_model) = self.resolve_route_target(model_id, provider_override);
+        if let Some(len) = self
+            .resolve_cached_provider_model(desc, bare_model)
+            .and_then(|m| m.context_length)
+            .filter(|&n| n >= 4_096)
+        {
             return len;
         }
-        // Cold-start SQLite kv_state hydration so CLI / Telegram / subagent turns immediately know
-        // the exact model context window even before `/api/models` is fetched.
-        let desc = find_provider(&self.config().provider.kind);
-        let kv_key = format!("{MODEL_KV_PROVIDER_PREFIX}{}", desc.id);
-        if let Ok(Some(cached_json)) = self.store.get_kv(&kv_key)
-            && let Ok(list) = serde_json::from_str::<Vec<ModelInfo>>(&cached_json)
-            && !list.is_empty()
-        {
-            let found = list
-                .iter()
-                .find(|m| m.id == model_id)
-                .and_then(|m| m.context_length)
-                .filter(|&n| n >= 4_096);
-            if let Ok(mut guard) = self.cached_models.lock()
-                && guard.is_none()
-            {
-                *guard = Some((Instant::now(), list));
-            }
-            if let Some(len) = found {
-                return len;
-            }
-        }
         if let Some(len) = self
-            .resolve_compact_model_meta(model_id)
+            .resolve_compact_model_meta_for(desc, bare_model)
             .and_then(|m| m.context_length)
             .filter(|&n| n >= 4_096)
         {
@@ -1308,70 +1358,77 @@ impl AgentRuntime {
 
     /// Returns `Some(true|false)` when `model_id` is hydrated in `cached_models` or compact metadata registry.
     fn resolve_supports_reasoning(&self, model_id: &str) -> Option<bool> {
-        self.cached_models
-            .lock()
-            .ok()
-            .and_then(|guard| {
-                guard.as_ref().and_then(|(_, list)| {
-                    list.iter()
-                        .find(|m| m.id == model_id)
-                        .map(|m| m.supports_reasoning)
-                })
-            })
+        self.resolve_supports_reasoning_for(None, model_id)
+    }
+
+    fn resolve_supports_reasoning_for(
+        &self,
+        provider_override: Option<&str>,
+        model_id: &str,
+    ) -> Option<bool> {
+        let (desc, bare_model) = self.resolve_route_target(model_id, provider_override);
+        self.resolve_cached_provider_model(desc, bare_model)
+            .map(|m| m.supports_reasoning)
             .or_else(|| {
-                self.resolve_compact_model_meta(model_id)
+                self.resolve_compact_model_meta_for(desc, bare_model)
                     .map(|m| m.supports_reasoning)
             })
     }
 
     fn resolve_max_output_tokens(&self, model_id: &str) -> Option<u32> {
-        self.cached_models
-            .lock()
-            .ok()
-            .and_then(|guard| {
-                guard.as_ref().and_then(|(_, list)| {
-                    list.iter()
-                        .find(|m| m.id == model_id)
-                        .and_then(|m| m.max_output_tokens)
-                        .and_then(|v| u32::try_from(v).ok())
-                })
-            })
+        self.resolve_max_output_tokens_for(None, model_id)
+    }
+
+    pub(crate) fn resolve_max_output_tokens_for(
+        &self,
+        provider_override: Option<&str>,
+        model_id: &str,
+    ) -> Option<u32> {
+        let (desc, bare_model) = self.resolve_route_target(model_id, provider_override);
+        self.resolve_cached_provider_model(desc, bare_model)
+            .and_then(|m| m.max_output_tokens)
+            .and_then(|v| u32::try_from(v).ok())
             .or_else(|| {
-                self.resolve_compact_model_meta(model_id)
+                self.resolve_compact_model_meta_for(desc, bare_model)
                     .and_then(|m| m.max_output_tokens)
                     .and_then(|v| u32::try_from(v).ok())
             })
     }
 
     /// Resolves live `(prompt_price_per_m, completion_price_per_m)` from cached provider models
-    /// or SQLite `models_dev_compact_v2` (zero hardcoded model prices).
-    fn resolve_model_pricing(&self, model_id: &str) -> Option<(f64, f64)> {
-        let from_mem = self.cached_models.lock().ok().and_then(|guard| {
-            guard.as_ref().and_then(|(_, list)| {
-                list.iter()
-                    .find(|m| m.id.eq_ignore_ascii_case(model_id))
-                    .and_then(|m| Some((m.prompt_price_per_m?, m.completion_price_per_m?)))
+    /// or SQLite `models_dev_compact_v2` for the resolved target provider (zero hardcoded prices).
+    fn resolve_model_pricing_for(
+        &self,
+        desc: &'static zenko_core::ProviderDescriptor,
+        bare_model: &str,
+    ) -> Option<(f64, f64)> {
+        self.resolve_cached_provider_model(desc, bare_model)
+            .and_then(|m| Some((m.prompt_price_per_m?, m.completion_price_per_m?)))
+            .or_else(|| {
+                let meta = self.resolve_compact_model_meta_for(desc, bare_model)?;
+                Some((meta.prompt_price_per_m?, meta.completion_price_per_m?))
             })
-        });
-        from_mem.or_else(|| {
-            let meta = self.resolve_compact_model_meta(model_id)?;
-            Some((meta.prompt_price_per_m?, meta.completion_price_per_m?))
-        })
     }
 
-    /// Hydrates `usage.cost_usd` from live model pricing when the upstream provider omits
-    /// `usage.cost` (MiniMax, OpenAI, DeepSeek, Gemini), preserving exact provider-billed cost
-    /// whenever already populated (e.g. OpenRouter). Subscription OAuth & local-free providers
-    /// always record `$0.00` API spend so plan usage never trips pay-per-token spend limits.
-    fn hydrate_usage_cost(&self, model_id: &str, usage: &mut UsageStats) {
+    /// Hydrates `usage.cost_usd` from live model pricing on the actual serving provider when the
+    /// upstream omits `usage.cost` (MiniMax, OpenAI, DeepSeek, Gemini), preserving exact
+    /// provider-billed cost whenever already populated (e.g. OpenRouter). Subscription OAuth &
+    /// local-free serving providers always record `$0.00` API spend so plan usage never trips
+    /// pay-per-token spend limits.
+    pub(crate) fn hydrate_usage_cost_for(
+        &self,
+        provider_override: Option<&str>,
+        model_id: &str,
+        usage: &mut UsageStats,
+    ) {
         if usage.cost_usd > 0.0 || (usage.prompt_tokens == 0 && usage.completion_tokens == 0) {
             return;
         }
-        let desc = find_provider(&self.config().provider.kind);
+        let (desc, bare_model) = self.resolve_route_target(model_id, provider_override);
         if desc.uses_oauth || desc.is_local_free {
             return;
         }
-        let Some((prompt_pm, completion_pm)) = self.resolve_model_pricing(model_id) else {
+        let Some((prompt_pm, completion_pm)) = self.resolve_model_pricing_for(desc, bare_model) else {
             return;
         };
         let computed = compute_fallback_usage_cost(usage, prompt_pm, completion_pm);
@@ -1393,8 +1450,9 @@ impl AgentRuntime {
         orchestrated: bool,
         effort: Option<ReasoningEffort>,
     ) -> u32 {
-        let needs_reasoning_headroom =
-            orchestrated || effort.is_some() || self.resolve_supports_reasoning(model_id) != Some(false);
+        let needs_reasoning_headroom = orchestrated
+            || effort.is_some()
+            || self.resolve_supports_reasoning_for(None, model_id) != Some(false);
         let base = match needs_reasoning_headroom {
             true => configured.max(ORCH_REASONING_MIN_MAX_TOKENS),
             false => configured,
@@ -2326,21 +2384,34 @@ impl AgentRuntime {
         let repo_scope = project_scope_for_workspace(&workspace_dir);
         let snapshot = self.frozen_snapshot_for_session(session_id, &workspace_dir, &cfg)?;
 
-        let active_model = session
+        let (active_provider, active_model) = match session
             .model_override
             .clone()
             .filter(|m| !m.trim().is_empty())
-            .or_else(|| {
-                branch.iter().rev().find_map(|ev| {
-                    ev.content_json
+        {
+            Some(ov) => (None, ov),
+            None => branch
+                .iter()
+                .rev()
+                .find_map(|ev| {
+                    let model = ev
+                        .content_json
                         .get("model")
                         .and_then(Value::as_str)
-                        .filter(|m| !m.trim().is_empty())
-                        .map(String::from)
+                        .filter(|m| !m.trim().is_empty())?
+                        .to_string();
+                    let provider = ev
+                        .content_json
+                        .get("provider")
+                        .and_then(Value::as_str)
+                        .filter(|p| !p.trim().is_empty())
+                        .map(String::from);
+                    Some((provider, model))
                 })
-            })
-            .unwrap_or_else(|| cfg.provider.lead_model.clone());
-        let context_window = self.resolve_context_window(&active_model);
+                .unwrap_or_else(|| (None, cfg.provider.lead_model.clone())),
+        };
+        let context_window =
+            self.resolve_context_window_for(active_provider.as_deref(), &active_model);
 
         let scope = self.effective_session_scope(session_id);
         let economy_pruned_tools = match cfg.economy.enabled && cfg.economy.auto_tool_prune {
@@ -3590,11 +3661,15 @@ impl AgentRuntime {
 
         match llm_attempt {
             Ok(Ok((summary, mut usage))) if !summary.trim().is_empty() => {
-                self.hydrate_usage_cost(&comp_model, &mut usage);
+                let (comp_desc, comp_bare_model) = self.resolve_route_target(&comp_model, None);
+                self.hydrate_usage_cost_for(Some(comp_desc.id), comp_bare_model, &mut usage);
                 if usage.prompt_tokens > 0 || usage.completion_tokens > 0 || usage.cost_usd > 0.0 {
-                    let _ = self
-                        .store
-                        .record_usage(session_id, &cfg.provider.kind, &comp_model, &usage);
+                    let _ = self.store.record_usage(
+                        session_id,
+                        comp_desc.id,
+                        comp_bare_model,
+                        &usage,
+                    );
                 }
                 let clean = summary.trim().to_string();
                 let after =

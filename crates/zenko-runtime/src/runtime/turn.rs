@@ -10,10 +10,17 @@ fn is_failover_eligible_error(err: &ZenkoError) -> bool {
         .any(|tok| lower.contains(tok))
 }
 
+struct RoutedChatStream {
+    stream: zenko_core::DeltaStream,
+    provider_id: String,
+    model_id: String,
+}
+
 impl AgentRuntime {
     /// Streams a completion using the primary provider, automatically walking configured
     /// `cfg.provider.fallbacks` (both same-provider models and cross-provider `provider::model`
     /// routes) when a rate-limit, billing, capacity, or transient upstream error occurs.
+    /// Returns the live stream together with the exact `(provider_id, model_id)` that served it.
     async fn stream_chat_with_fallbacks(
         &self,
         cfg: &ZenkoConfig,
@@ -21,7 +28,7 @@ impl AgentRuntime {
         cancel: CancellationToken,
         session_id: &str,
         tier: zenko_core::ExecutionTier,
-    ) -> Result<zenko_core::DeltaStream> {
+    ) -> Result<RoutedChatStream> {
         let active_provider_id = cfg.provider.kind.as_str();
         let (primary_provider_id, primary_model, primary_res) =
             match zenko_core::parse_fallback_route(&req.model, active_provider_id) {
@@ -56,7 +63,13 @@ impl AgentRuntime {
                 }
             };
         let primary_err = match primary_res {
-            Ok(stream) => return Ok(stream),
+            Ok(stream) => {
+                return Ok(RoutedChatStream {
+                    stream,
+                    provider_id: primary_provider_id.to_string(),
+                    model_id: primary_model,
+                });
+            }
             Err(err) => err,
         };
 
@@ -125,7 +138,11 @@ impl AgentRuntime {
                         ),
                         model: Some(target_model.to_string()),
                     });
-                    return Ok(stream);
+                    return Ok(RoutedChatStream {
+                        stream,
+                        provider_id: target_desc.id.to_string(),
+                        model_id: target_model.to_string(),
+                    });
                 }
                 Err(ZenkoError::Cancelled) => return Err(ZenkoError::Cancelled),
                 Err(_) => continue,
@@ -596,7 +613,11 @@ impl AgentRuntime {
             });
         }
 
-        let mut context_window = self.resolve_context_window(&model);
+        let (initial_provider_desc, initial_bare_model) = self.resolve_route_target(&model, None);
+        let mut last_served_provider = initial_provider_desc.id.to_string();
+        let mut last_served_model = initial_bare_model.to_string();
+        let mut context_window =
+            self.resolve_context_window_for(Some(initial_provider_desc.id), initial_bare_model);
         let mut active_max_tokens = self.effective_output_budget_for_effort(
             cfg.provider.max_tokens,
             &model,
@@ -691,8 +712,8 @@ impl AgentRuntime {
         let task_kind = orch.triage.tier.as_str().to_string();
         let mut booster_profile = crate::adaptive_loop::evaluate_model_booster_profile(
             &self.store,
-            &cfg.provider.kind,
-            &model,
+            &last_served_provider,
+            &last_served_model,
             &task_kind,
             context_window,
         );
@@ -1611,7 +1632,7 @@ impl AgentRuntime {
             let mut overflow_attempt = 0usize;
             let mut attempt_bpt = live_bpt;
 
-            let (mut stream, wire_req_meta, sent_raw_bytes) = loop {
+            let (routed_stream, wire_req_meta, sent_raw_bytes) = loop {
                 let prefix_eval = self.prefix_cache.evaluate_and_record(
                     &session_id,
                     &effective_system_prompt,
@@ -1738,6 +1759,14 @@ impl AgentRuntime {
                 }
             };
 
+            let RoutedChatStream {
+                mut stream,
+                provider_id: served_provider,
+                model_id: served_model,
+            } = routed_stream;
+            last_served_provider = served_provider.clone();
+            last_served_model = served_model.clone();
+
             let mut thinking_buf = String::new();
             let mut reasoning_items: Vec<Value> = Vec::new();
             let mut text_buf = String::new();
@@ -1785,8 +1814,8 @@ impl AgentRuntime {
                 self.log_sink.record_wire_exchange(
                     &session_id,
                     &turn_id,
-                    &cfg.provider.kind,
-                    &model,
+                    &served_provider,
+                    &served_model,
                     req_meta,
                     json!({
                         "thinking": &thinking_buf,
@@ -1797,7 +1826,7 @@ impl AgentRuntime {
                 );
             }
 
-            self.hydrate_usage_cost(&model, &mut usage);
+            self.hydrate_usage_cost_for(Some(&served_provider), &served_model, &mut usage);
             total_usage.prompt_tokens += usage.prompt_tokens;
             total_usage.completion_tokens += usage.completion_tokens;
             total_usage.cache_read_tokens += usage.cache_read_tokens;
@@ -1812,9 +1841,12 @@ impl AgentRuntime {
             }
 
             if usage.prompt_tokens > 0 || usage.completion_tokens > 0 || usage.cost_usd > 0.0 {
-                let _ = self
-                    .store
-                    .record_usage(&session_id, &cfg.provider.kind, &model, &usage);
+                let _ = self.store.record_usage(
+                    &session_id,
+                    &served_provider,
+                    &served_model,
+                    &usage,
+                );
             }
 
             // Live mid-turn spend-limit guard (checks BOTH global daily cap and per-subagent cost ceiling)
@@ -1852,7 +1884,7 @@ impl AgentRuntime {
             {
                 truncation_retries += 1;
                 let cap = self
-                    .resolve_max_output_tokens(&model)
+                    .resolve_max_output_tokens_for(Some(&served_provider), &served_model)
                     .unwrap_or(ORCH_REASONING_MAX_OUTPUT_CAP)
                     .min(ORCH_REASONING_MAX_OUTPUT_CAP);
                 active_max_tokens = active_max_tokens
@@ -1892,7 +1924,8 @@ impl AgentRuntime {
                 "text": sanitized_text,
                 "thinking": thinking_buf,
                 "tool_calls": tool_calls,
-                "model": model,
+                "model": served_model,
+                "provider": served_provider,
                 "duration_ms": iter_duration_ms,
                 "thinking_ms": thinking_ms,
                 "orchestrator_tier": orch.triage.tier,
@@ -2705,11 +2738,13 @@ impl AgentRuntime {
                                             true,
                                             reasoning_effort,
                                         );
+                                        let (esc_provider, esc_bare_model) =
+                                            self.resolve_route_target(&model, None);
                                         booster_profile =
                                             crate::adaptive_loop::evaluate_model_booster_profile(
                                                 &self.store,
-                                                &cfg.provider.kind,
-                                                &model,
+                                                esc_provider.id,
+                                                esc_bare_model,
                                                 &task_kind,
                                                 context_window,
                                             );
@@ -3460,7 +3495,14 @@ impl AgentRuntime {
                     Err(err) => break Err(err),
                 }
             };
-            if let Ok(mut stream) = synth_stream {
+            if let Ok(RoutedChatStream {
+                mut stream,
+                provider_id: synth_provider,
+                model_id: synth_model,
+            }) = synth_stream
+            {
+                last_served_provider = synth_provider.clone();
+                last_served_model = synth_model.clone();
                 let synth_turn_id = new_id();
                 let synth_started = std::time::Instant::now();
                 let mut synth_think_start: Option<std::time::Instant> = None;
@@ -3502,7 +3544,11 @@ impl AgentRuntime {
                         }
                     }
                 }
-                self.hydrate_usage_cost(&model, &mut synth_usage);
+                self.hydrate_usage_cost_for(
+                    Some(&synth_provider),
+                    &synth_model,
+                    &mut synth_usage,
+                );
                 total_usage.prompt_tokens += synth_usage.prompt_tokens;
                 total_usage.completion_tokens += synth_usage.completion_tokens;
                 total_usage.cache_read_tokens += synth_usage.cache_read_tokens;
@@ -3513,8 +3559,8 @@ impl AgentRuntime {
                 {
                     let _ = self.store.record_usage(
                         &session_id,
-                        &cfg.provider.kind,
-                        &model,
+                        &synth_provider,
+                        &synth_model,
                         &synth_usage,
                     );
                 }
@@ -3545,7 +3591,8 @@ impl AgentRuntime {
                             "text": clean_synth_text,
                             "thinking": synth_thinking,
                             "tool_calls": [],
-                            "model": model,
+                            "model": synth_model,
+                            "provider": synth_provider,
                             "duration_ms": synth_duration_ms,
                             "thinking_ms": synth_thinking_ms,
                             "orchestrator_tier": orch.triage.tier,
@@ -3624,8 +3671,8 @@ impl AgentRuntime {
             let _ = self
                 .store
                 .record_model_turn_reliability(&ModelTurnObservation {
-                    provider_kind: cfg.provider.kind.clone(),
-                    model_id: model.clone(),
+                    provider_kind: last_served_provider.clone(),
+                    model_id: last_served_model.clone(),
                     task_kind: task_kind.clone(),
                     passed: ended_with_final_text,
                     tool_calls: tool_calls_count as u64,

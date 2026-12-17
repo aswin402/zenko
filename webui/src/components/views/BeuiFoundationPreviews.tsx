@@ -27,7 +27,10 @@ import {
   TransitionsMatrixLoader,
   type MatrixVariant,
 } from '@/components/transitions/TransitionsPack'
-import { resolveThinkingLoaderColors } from '@/components/chat/ThinkingActivityKit'
+import {
+  resolveThinkingLoaderColors,
+  resolveThinkingOrbState,
+} from '@/components/chat/ThinkingActivityKit'
 import { BoardUiChip } from '@/components/boardui/BoardUiKit'
 import { HalaskaOrb } from '@/components/halaska/halaska-kit'
 import {
@@ -235,7 +238,7 @@ function LoaderPreview({ ui }: { ui: UiCustomization }) {
     padIfStyled: 'px-4 py-3',
   })
 
-  const orbState = (ui.components.chat_page.thinking_orb_state || 'working') as ThinkingOrbState
+  const orbState = resolveThinkingOrbState('thinking', ui.components.chat_page.thinking_orb_state)
 
   return (
     <div className="flex w-full max-w-[540px] flex-col items-center gap-4">

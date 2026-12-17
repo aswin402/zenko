@@ -95,10 +95,16 @@ import {
   LiveStateStatusRow,
   ThinkingAnimationRow,
   ThinkingLoaderGlyph,
-  resolveAgentCycleWords,
   resolvePhaseWord,
   type AgentLivePhase,
 } from '@/components/chat/ThinkingActivityKit'
+import {
+  PromptAttachMenuContent,
+  resolveAttachMenuStyle,
+  resolveAttachMenuWidthClass,
+  type WorkspaceAttachHit,
+  type WorkspaceAttachKind,
+} from '@/components/chat/PromptAttachMenu'
 import { PromptInputButton } from '@/components/ui/chatcn/prompt-input'
 import { PermissionMode } from '@/components/ui/chatcn/permission-mode'
 import { Markdown } from '@/components/ui/chatcn/markdown'
@@ -892,6 +898,76 @@ function PromptAttachPreview({ ui }: { ui: UiCustomization }) {
             <AttachIcon className="size-4" />
           </PromptInputButton>
         ) : null}
+      </div>
+    </ChatCnPreviewStage>
+  )
+}
+
+const SAMPLE_ATTACH_WORKSPACE_HITS: readonly WorkspaceAttachHit[] = [
+  { path: 'docs', name: 'docs', is_dir: true, size_bytes: 0, ext: null },
+  { path: 'webui', name: 'webui', is_dir: true, size_bytes: 0, ext: null },
+  { path: 'crates/zenko-runtime/src/runtime/turn.rs', name: 'turn.rs', is_dir: false, size_bytes: 142_800, ext: 'rs' },
+  { path: 'Cargo.toml', name: 'Cargo.toml', is_dir: false, size_bytes: 2_840, ext: 'toml' },
+  { path: 'README.md', name: 'README.md', is_dir: false, size_bytes: 18_420, ext: 'md' },
+]
+
+function PromptAttachMenuPreview({ ui }: { ui: UiCustomization }) {
+  const chatSlot = ui.components.chat_page
+  const menuStyle = resolveAttachMenuStyle(chatSlot.prompt_attach_menu_style)
+  const menuChrome =
+    resolveComponentChrome(chatSlot, 'prompt_attach_menu') ||
+    resolveComponentChrome(chatSlot, 'prompt_menu_panel')
+  const menuDensity = (chatSlot.composer_menu_density || 'compact') as 'compact' | 'comfortable'
+  const [wsQuery, setWsQuery] = useState('')
+  const [wsKind, setWsKind] = useState<WorkspaceAttachKind>('all')
+  const [lastPicked, setLastPicked] = useState<string>('')
+
+  const filtered = SAMPLE_ATTACH_WORKSPACE_HITS.filter((hit) => {
+    if (wsKind === 'files' && hit.is_dir) return false
+    if (wsKind === 'dirs' && !hit.is_dir) return false
+    if (wsQuery.trim() && !hit.path.toLowerCase().includes(wsQuery.trim().toLowerCase())) {
+      return false
+    }
+    return true
+  })
+
+  return (
+    <ChatCnPreviewStage ui={ui}>
+      <div className="flex flex-col items-center gap-3">
+        <div className="flex w-full items-center justify-between font-mono text-[11px] text-[var(--muted)]">
+          <span>
+            style: <strong style={{ color: 'var(--accent)' }}>{menuStyle}</strong>
+          </span>
+          {lastPicked ? <span className="truncate">selected: {lastPicked}</span> : null}
+        </div>
+        <div
+          data-slot="popover-content"
+          data-attach-menu-style={menuStyle}
+          className={cn(
+            'rounded-chatcn-lg border border-chatcn-border bg-chatcn-popover text-chatcn-popover-fg shadow-chatcn-md',
+            resolveAttachMenuWidthClass(menuStyle),
+            menuChrome,
+          )}
+        >
+          <PromptAttachMenuContent
+            menuStyle={menuStyle}
+            menuDensity={menuDensity}
+            showUploads={chatSlot.prompt_attach_menu_show_uploads !== false}
+            showWorkspace={chatSlot.prompt_attach_menu_show_workspace !== false}
+            showContext={chatSlot.prompt_attach_menu_show_context !== false}
+            wsQuery={wsQuery}
+            onWsQueryChange={setWsQuery}
+            wsKind={wsKind}
+            onWsKindChange={setWsKind}
+            wsResults={filtered}
+            wsLoading={false}
+            stagedPaths={new Set()}
+            onPickFiles={() => setLastPicked('Upload files')}
+            onPickFolder={() => setLastPicked('Upload folder')}
+            onSelectWorkspaceHit={(hit) => setLastPicked(hit.path)}
+            onInsertContextMention={(item) => setLastPicked(item.label)}
+          />
+        </div>
       </div>
     </ChatCnPreviewStage>
   )
@@ -2285,7 +2361,6 @@ function ChatCnRunStatusPreview({ ui, replayTick = 0 }: { ui: UiCustomization; r
   const chatSlot = ui.components.chat_page
   const [phase, setPhase] = useState<AgentLivePhase>('thinking')
   const startedAt = Date.now() - 3000
-  const cycleWords = resolveAgentCycleWords(chatSlot)
 
   return (
     <ChatCnPreviewStage ui={ui} key={`rs-${replayTick}`}>
@@ -2310,7 +2385,6 @@ function ChatCnRunStatusPreview({ ui, replayTick = 0 }: { ui: UiCustomization; r
         <LiveStateStatusRow
           isRunning={true}
           phase={phase}
-          cycleStates={cycleWords}
           startedAt={startedAt}
           chatSlot={chatSlot}
         />
@@ -2829,6 +2903,7 @@ export function renderChatCnStudioPreview(
     chatcn_composer_cursor: () => <ChatCnComposerCursorPreview ui={ui} />,
     composer_autocomplete: () => <ComposerAutocompletePreview ui={ui} />,
     prompt_attach_btn: () => <PromptAttachPreview ui={ui} />,
+    prompt_attach_menu: () => <PromptAttachMenuPreview ui={ui} />,
     composer_attachments: () => <ComposerAttachmentsPreview ui={ui} />,
     prompt_model_picker: () => <PromptModelPickerPreview ctx={ctx} />,
     prompt_model_menu: () => <PromptModelMenuPreview ctx={ctx} replayTick={replayTick} />,
@@ -3470,6 +3545,7 @@ export function renderChatCnStudioPreview(
     'chatcn_composer_cursor',
     'composer_autocomplete',
     'prompt_attach_btn',
+    'prompt_attach_menu',
     'composer_attachments',
     'prompt_model_picker',
     'prompt_model_menu',

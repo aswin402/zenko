@@ -1177,6 +1177,37 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 ],
             },
             StudioSubComponent {
+                id: "prompt_attach_menu",
+                group: "Composer & Controls",
+                label: "Attachment Menu",
+                description: "Popover menu opened from the composer attach button — pick Minimal + Icons, Workspace Workbench, Compact Icon Rail, Command Palette Sheet, or Tactile Action Cards, toggle sections, and style its surface.",
+                preview: "prompt_attach_menu",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.prompt_attach_menu_style",
+                        "Attachment Menu Style",
+                        "Choose Minimal + Icons, Workspace Workbench, Compact Icon Rail, Command Palette Sheet, or Tactile Action Cards.",
+                        OPT_PROMPT_ATTACH_MENU_STYLE,
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.prompt_attach_menu_show_uploads",
+                        "Show Upload Actions",
+                        "Display Upload files and Upload folder actions inside the attachment menu.",
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.prompt_attach_menu_show_workspace",
+                        "Show Workspace Browser",
+                        "Display live workspace file & folder search inside the attachment menu.",
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.prompt_attach_menu_show_context",
+                        "Show @Context Mentions",
+                        "Display quick @workspace, @git-diff, @memories, @skills & @graph reference chips.",
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.prompt_attach_menu"),
+                ],
+            },
+            StudioSubComponent {
                 id: "composer_attachments",
                 group: "Composer & Controls",
                 label: "Composer Attachments",
@@ -1590,6 +1621,12 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Loader Style",
                         "Pick Transitions.dev Matrix Dots, RareUI Animated Phase Icons, Contextual Phase Icon, BeUI Agent Progress, EaseUI Pixel Grid, Assistant-UI loaders, or None.",
                         OPT_CHATCN_THINKING_LOADER_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.thinking_orb_state",
+                        "Thinking Orb Mode",
+                        "Use Auto to follow live agent phases automatically, or pin a specific Libraries Thinking Orb animation.",
+                        OPT_THINKING_ORB_STATE,
                     ),
                     toggle_ctrl(
                         "components.chat_page.chatcn_matrix_rounded",
@@ -3940,6 +3977,29 @@ mod tests {
                 .iter()
                 .any(|c| c.path == "components.chat_page.composer_backdrop_shadow_density"),
             "chatcn_prompt_input must expose composer_backdrop_shadow_density"
+        );
+        let attach_menu_sub = chat_cat
+            .sub_components
+            .iter()
+            .find(|s| s.id == "prompt_attach_menu")
+            .expect("prompt_attach_menu sub-component");
+        assert!(
+            attach_menu_sub
+                .controls
+                .iter()
+                .any(|c| c.path == "components.chat_page.prompt_attach_menu_style"),
+            "prompt_attach_menu must expose prompt_attach_menu_style"
+        );
+        assert!(
+            OPT_PROMPT_ATTACH_MENU_STYLE
+                .iter()
+                .any(|o| o.value == "minimal_icons"),
+            "OPT_PROMPT_ATTACH_MENU_STYLE must include minimal_icons"
+        );
+        assert_eq!(
+            OPT_THINKING_ORB_STATE.first().map(|o| o.value),
+            Some("auto"),
+            "OPT_THINKING_ORB_STATE must expose `auto` first"
         );
     }
 }

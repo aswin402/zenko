@@ -69,7 +69,9 @@ import {
   LiveStateStatusRow,
   ThinkingAnimationRow,
   ThinkingLoaderGlyph,
+  ensureEllipsis,
   resolvePhaseWord,
+  stripTrailingEllipsis,
   type AgentLivePhase,
 } from '@/components/chat/ThinkingActivityKit'
 import {
@@ -2077,6 +2079,7 @@ const VERTICAL_TOOLS_VIEWPORT_PX = 146
 const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkingStream({
   content,
   thinkingActive,
+  phase = 'thinking',
   keepOpenWhileWorking = false,
   activeToolLabel,
   startedAt,
@@ -2087,6 +2090,7 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
 }: {
   content: string
   thinkingActive: boolean
+  phase?: AgentLivePhase
   keepOpenWhileWorking?: boolean
   activeToolLabel?: string
   startedAt?: number
@@ -2143,9 +2147,9 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
   }, [content, open])
 
   const headerLabel = thinkingActive
-    ? 'Thinking'
+    ? resolvePhaseWord('thinking', chatSlot)
     : activeToolLabel
-      ? `Thoughts · ${activeToolLabel}…`
+      ? `Thoughts · ${ensureEllipsis(activeToolLabel)}`
       : 'Thoughts'
 
   const renderThinkingHeader = () => {
@@ -2153,6 +2157,7 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
       return (
         <ThinkingAnimationRow
           label={headerLabel}
+          phase={phase}
           startedAt={startedAt}
           chatSlot={chatSlot}
         />
@@ -3417,36 +3422,41 @@ function deriveLivePhaseLabel(
   aggregatedTools?: readonly NormalizedToolStep[],
   finalText?: string,
   chatSlot?: ComponentSlots['chat_page'],
-): { label: string; phase: AgentLivePhase } {
+): { label: string; phase: AgentLivePhase; activeToolVerb?: string } {
   const runningTool = resolveRunningToolFromState(entries, aggregatedTools)
+  const hasActiveThinking = hasActiveThinkingEntry(entries)
+  const phase = deriveAgentLivePhase({
+    isRunning: true,
+    liveText: finalText ?? '',
+    hasActiveThinking,
+    runningTool,
+  })
   if (runningTool) {
-    const toolName = unwrapNormalizedTool(runningTool).name
-    const phase = deriveCalmPhase({
-      isRunning: true,
-      liveText: '',
-      liveThinking: '',
-      activeToolName: toolName,
-    })
+    const { toolName } = inspectRunningToolAction(runningTool)
+    const desc = getToolDescriptor(toolName)
     const vocabKey = chatSlot?.agent_phase_vocabulary || 'zenko_default'
     if (vocabKey !== 'zenko_default') {
-      const customWord = resolvePhaseWord(phase, chatSlot)
+      const customWord = stripTrailingEllipsis(resolvePhaseWord(phase, chatSlot))
       return {
-        label: customWord.endsWith('…') ? customWord : `${customWord}…`,
+        label: ensureEllipsis(customWord),
         phase,
+        activeToolVerb: customWord,
       }
     }
-    const desc = getToolDescriptor(toolName)
-    const progressive = LIVE_VERB_PROGRESSIVE[desc.verb] || `${desc.verb}…`
+    const progressive = stripTrailingEllipsis(
+      LIVE_VERB_PROGRESSIVE[desc.verb] || resolvePhaseWord(phase, chatSlot),
+    )
     return {
-      label: progressive.endsWith('…') ? progressive : `${progressive}…`,
+      label: ensureEllipsis(progressive),
       phase,
+      activeToolVerb: progressive,
     }
   }
-  if (finalText && finalText.trim().length > 0) {
+  if (phase === 'writing') {
     const word = resolvePhaseWord('writing', chatSlot)
-    return { label: word.endsWith('…') ? word : `${word}…`, phase: 'writing' }
+    return { label: ensureEllipsis(word), phase: 'writing' }
   }
-  return { label: resolvePhaseWord('thinking', chatSlot), phase: 'thinking' }
+  return { label: resolvePhaseWord(phase, chatSlot), phase }
 }
 
 /**
@@ -3555,11 +3565,62 @@ export function LiveInterleavedHeaderRow({
 }
 
 /**
+ * Unified pinned live header row for Calm Live Status mode.
+ * Sticks directly inside `live-agent-header` beneath `Zenko <model>` and tracks the exact
+ * live agent activity (`thinking` / `planning` / `searching` / `reading` / `editing` /
+ * `running` / `analyzing` / `writing`) without random phase cycling.
+ */
+export function LiveCalmStatusHeaderRow({
+  entries,
+  aggregatedTools,
+  finalText,
+  isRunning,
+  startedAt,
+  durationMs,
+  chatSlot,
+}: {
+  entries: readonly ExecutionTimelineEntry[]
+  aggregatedTools?: readonly NormalizedToolStep[]
+  finalText: string
+  isRunning: boolean
+  startedAt?: number
+  durationMs?: number
+  chatSlot: ComponentSlots['chat_page']
+}) {
+  const workChrome = resolveComponentChrome(chatSlot, 'agent_work', {
+    padIfStyled: 'px-3 py-1.5',
+  })
+  const runningTool = resolveRunningToolFromState(entries, aggregatedTools)
+  const phase = deriveAgentLivePhase({
+    isRunning,
+    liveText: finalText,
+    hasActiveThinking: hasActiveThinkingEntry(entries),
+    runningTool,
+  })
+  return (
+    <div
+      data-slot="live-calm-status-header"
+      data-live-phase={phase}
+      className={cn('min-w-0', workChrome)}
+    >
+      <LiveStateStatusRow
+        isRunning={isRunning}
+        phase={phase}
+        startedAt={startedAt}
+        durationMs={durationMs}
+        chatSlot={chatSlot}
+      />
+    </div>
+  )
+}
+
+/**
  * Unified pinned live header row for Vertical Stream mode.
  * Pins the live ThinkingLoaderGlyph + Thinking / Thoughts · <Tool>… + collapse chevron
  * directly inside `live-agent-header` (matching Interleaved Trace Mode cleanly).
  */
 export function LiveVerticalThinkingHeaderRow({
+  entries = [],
   hasThoughts,
   thinkingActive,
   aggregatedTools,
@@ -3570,6 +3631,7 @@ export function LiveVerticalThinkingHeaderRow({
   open,
   onToggle,
 }: {
+  entries?: readonly ExecutionTimelineEntry[]
   hasThoughts: boolean
   thinkingActive: boolean
   aggregatedTools: readonly NormalizedToolStep[]
@@ -3584,28 +3646,30 @@ export function LiveVerticalThinkingHeaderRow({
     running: isRunning,
     startedAt,
   })
-  const runningTool = aggregatedTools.find((t) => t.status === 'running')
-  const activeToolLabel = runningTool
-    ? getToolDescriptor(unwrapNormalizedTool(runningTool).name).verb
-    : undefined
+  const liveActivity = useMemo(
+    () => deriveLivePhaseLabel(entries, aggregatedTools, finalText, chatSlot),
+    [entries, aggregatedTools, finalText, chatSlot],
+  )
   const showDurations = chatSlot.agent_tree_show_durations !== false
   const durLabel = showDurations ? formatCompactDuration(elapsedMs) : ''
-  const liveLabel = thinkingActive
-    ? 'Thinking'
-    : activeToolLabel
+  const isThinkingPhase = liveActivity.phase === 'thinking' || (thinkingActive && !liveActivity.activeToolVerb)
+  const liveLabel = isThinkingPhase
+    ? resolvePhaseWord('thinking', chatSlot)
+    : liveActivity.activeToolVerb
       ? hasThoughts
-        ? `Thoughts · ${LIVE_VERB_PROGRESSIVE[activeToolLabel] || activeToolLabel}…`
-        : `${LIVE_VERB_PROGRESSIVE[activeToolLabel] || activeToolLabel}…`
-      : finalText.trim().length > 0
+        ? `Thoughts · ${ensureEllipsis(liveActivity.activeToolVerb)}`
+        : ensureEllipsis(liveActivity.activeToolVerb)
+      : liveActivity.phase === 'writing'
         ? hasThoughts
-          ? 'Thoughts · Writing…'
-          : 'Writing…'
+          ? `Thoughts · ${ensureEllipsis(resolvePhaseWord('writing', chatSlot))}`
+          : ensureEllipsis(resolvePhaseWord('writing', chatSlot))
         : 'Thoughts'
 
   return (
     <button
       type="button"
       data-slot="live-vertical-thinking-header"
+      data-live-phase={liveActivity.phase}
       data-open={open ? 'true' : 'false'}
       onClick={hasThoughts ? onToggle : undefined}
       aria-expanded={hasThoughts ? open : undefined}
@@ -3615,26 +3679,18 @@ export function LiveVerticalThinkingHeaderRow({
       )}
     >
       <span className="inline-flex min-w-0 items-center gap-2">
-        {thinkingActive ? (
+        {isRunning ? (
           <ThinkingAnimationRow
             label={liveLabel}
+            phase={liveActivity.phase}
             startedAt={undefined}
             chatSlot={chatSlot}
+            className="min-w-0"
           />
         ) : (
           <span className="inline-flex min-w-0 items-center gap-2 text-[13px] leading-5 text-[var(--muted)]">
-            {isRunning ? (
-              <ThinkingLoaderGlyph chatSlot={chatSlot} />
-            ) : (
-              <Brain aria-hidden="true" className="size-3.5 shrink-0 text-[var(--accent)]/85" />
-            )}
-            {isRunning ? (
-              <ShimmerText active={true} className="truncate font-normal">
-                {liveLabel}
-              </ShimmerText>
-            ) : (
-              <span className="truncate font-normal text-[var(--fg)]/88">{liveLabel}</span>
-            )}
+            <Brain aria-hidden="true" className="size-3.5 shrink-0 text-[var(--accent)]/85" />
+            <span className="truncate font-normal text-[var(--fg)]/88">{liveLabel}</span>
           </span>
         )}
         {durLabel ? (
@@ -4071,30 +4127,279 @@ function CompletedWorkedForDrawer({
 }
 
 /* ============================================================================
- * Live Phase Derivation (Mode 2 Calm Live State)
+ * Unified Declarative Live Phase Derivation (Shared Across All 3 Working Modes)
  * ========================================================================== */
+
+const TOOL_EXACT_PHASE: Readonly<Record<string, AgentLivePhase>> = {
+  // Planning & orchestration
+  plan_update: 'planning',
+  record_brainstorm: 'planning',
+  session_task: 'planning',
+  orchestrate_control: 'planning',
+  // Searching & web discovery
+  code_search: 'searching',
+  glob_find: 'searching',
+  glob: 'searching',
+  find_files: 'searching',
+  search_files: 'searching',
+  search_code: 'searching',
+  grep_search: 'searching',
+  grep: 'searching',
+  ripgrep: 'searching',
+  web_search: 'searching',
+  zsearch: 'searching',
+  zsearch_recall: 'searching',
+  zcrawl: 'searching',
+  zbrowser: 'searching',
+  web_fetch: 'searching',
+  fetch_url: 'searching',
+  tool_search: 'searching',
+  session_search: 'searching',
+  // Reading & inspection
+  read_file: 'reading',
+  file_read: 'reading',
+  view_file: 'reading',
+  list_dir: 'reading',
+  skill_view: 'reading',
+  desktop_open: 'reading',
+  job_list: 'reading',
+  job_read: 'reading',
+  agent_list: 'reading',
+  // Editing & authoring
+  edit_file: 'editing',
+  file_edit: 'editing',
+  hash_edit: 'editing',
+  patch_file: 'editing',
+  apply_patch: 'editing',
+  write_file: 'editing',
+  file_write: 'editing',
+  create_file: 'editing',
+  skill_manage: 'editing',
+  // Running commands & subagents
+  shell_exec: 'running',
+  shell: 'running',
+  bash: 'running',
+  run_command: 'running',
+  pty_exec: 'running',
+  code_exec: 'running',
+  python_exec: 'running',
+  script_block: 'running',
+  job_wait: 'running',
+  job_input: 'running',
+  job_stop: 'running',
+  goal_loop: 'running',
+  spawn_agent: 'running',
+  agent_wait: 'running',
+  agent_kill: 'running',
+  agent_worktree: 'running',
+  agent_message: 'running',
+  delegate_codex: 'running',
+  delegate_gemini: 'running',
+  // Analysis & auditing
+  code_minimalism: 'analyzing',
+  debt_scan: 'analyzing',
+  arch_map: 'analyzing',
+  knowledge_graph: 'analyzing',
+  context_inspect: 'analyzing',
+  skill_eval: 'analyzing',
+}
+
+const GIT_ACTION_PHASE: Readonly<Record<string, AgentLivePhase>> = {
+  status: 'reading',
+  diff: 'analyzing',
+  log: 'reading',
+  blame: 'reading',
+  show: 'reading',
+  tag: 'reading',
+  tags: 'reading',
+  branch: 'reading',
+  stage: 'editing',
+  add: 'editing',
+  unstage: 'editing',
+  commit: 'editing',
+}
+
+const SCOPED_TOOL_ACTION_PHASE: Readonly<
+  Record<string, Readonly<Record<string, AgentLivePhase>>>
+> = {
+  git_tool: GIT_ACTION_PHASE,
+  git: GIT_ACTION_PHASE,
+  zpowers: {
+    write_spec: 'planning',
+    write_plan: 'planning',
+    fast_track: 'planning',
+    status: 'reading',
+    log_debug: 'analyzing',
+    run_review: 'analyzing',
+    record_review: 'analyzing',
+    write_walkthrough: 'writing',
+  },
+  research_vault: {
+    recall: 'searching',
+    search: 'searching',
+    list: 'reading',
+    read: 'reading',
+    get: 'reading',
+    refresh: 'searching',
+    upsert: 'editing',
+  },
+  project_brain: {
+    search: 'searching',
+    query: 'searching',
+    list_pages: 'reading',
+    list: 'reading',
+    status: 'reading',
+    overview: 'reading',
+    read_page: 'reading',
+    read_root: 'reading',
+    read: 'reading',
+    impact: 'analyzing',
+    lint: 'analyzing',
+    init: 'editing',
+    create_page: 'editing',
+    update_truth: 'editing',
+    update_root: 'editing',
+    append_timeline: 'editing',
+    archive_page: 'editing',
+    ingest_raw: 'editing',
+  },
+  knowledge_catalog: {
+    search: 'searching',
+    list: 'reading',
+    read: 'reading',
+    upsert: 'editing',
+  },
+  memory_tool: {
+    search: 'searching',
+    retrieve: 'searching',
+    browse: 'reading',
+    manifest: 'reading',
+    read: 'reading',
+    get_var: 'reading',
+    list_vars: 'reading',
+    outcomes: 'analyzing',
+    relations: 'analyzing',
+    write: 'editing',
+    save: 'editing',
+    set_var: 'editing',
+    compress_doc: 'analyzing',
+  },
+  lsp: {
+    status: 'reading',
+    diagnostics: 'analyzing',
+    definition: 'searching',
+    type_definition: 'searching',
+    implementation: 'searching',
+    references: 'searching',
+    hover: 'reading',
+    document_symbols: 'reading',
+    workspace_symbols: 'searching',
+    incoming_calls: 'analyzing',
+    outgoing_calls: 'analyzing',
+    rename: 'editing',
+  },
+  code_refactor: {
+    preview: 'analyzing',
+    apply: 'editing',
+  },
+}
 
 const PHASE_TOOL_RULES: readonly { patterns: readonly string[]; phase: AgentLivePhase }[] = [
   { patterns: ['plan', 'todo', 'task', 'brainstorm', 'roadmap'], phase: 'planning' },
-  { patterns: ['search', 'fetch', 'browse', 'grep', 'glob', 'find', 'web'], phase: 'searching' },
-  { patterns: ['read', 'view', 'cat', 'ls', 'inspect', 'recall', 'memory_get'], phase: 'reading' },
+  { patterns: ['search', 'fetch', 'browse', 'crawl', 'grep', 'glob', 'find', 'web'], phase: 'searching' },
+  { patterns: ['read', 'view', 'cat', 'list', 'ls', 'inspect', 'recall'], phase: 'reading' },
   { patterns: ['edit', 'write', 'patch', 'replace', 'create', 'save', 'delete'], phase: 'editing' },
   { patterns: ['shell', 'bash', 'exec', 'pty', 'run', 'test', 'cargo', 'npm'], phase: 'running' },
-  { patterns: ['analyz', 'audit', 'review', 'diff', 'graph', 'trace'], phase: 'analyzing' },
+  { patterns: ['analyz', 'audit', 'review', 'diff', 'graph', 'trace', 'eval'], phase: 'analyzing' },
 ]
 
-function deriveCalmPhase(opts: {
+function hasActiveThinkingEntry(entries?: readonly ExecutionTimelineEntry[]): boolean {
+  if (!entries || entries.length === 0) return false
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]
+    if (entry?.kind === 'thinking' && entry.active) return true
+    if (entry?.kind === 'tools' || entry?.kind === 'note') break
+  }
+  return false
+}
+
+function inspectRunningToolAction(tool: NormalizedToolStep): {
+  toolName: string
+  action?: string
+} {
+  const unwrapped = unwrapNormalizedTool(tool)
+  let name = unwrapped.name.trim().toLowerCase()
+  let argsObj = parseArgsObject(unwrapped.raw_args, unwrapped.args_preview)
+
+  if (name === 'batch_tools' && Array.isArray(argsObj.calls) && argsObj.calls.length > 0) {
+    const first = argsObj.calls[0]
+    if (first && typeof first === 'object' && !Array.isArray(first)) {
+      const rec = first as Record<string, unknown>
+      const rawInnerName =
+        (typeof rec.tool === 'string' && rec.tool.trim()) ||
+        (typeof rec.name === 'string' && rec.name.trim()) ||
+        ''
+      let innerArgs = parseArgsObject(rec.args ?? rec.arguments)
+      let innerName = rawInnerName.toLowerCase()
+      if (innerName === 'invoke_tool') {
+        const proxyTarget =
+          (typeof innerArgs.tool === 'string' && innerArgs.tool.trim()) ||
+          (typeof innerArgs.name === 'string' && innerArgs.name.trim()) ||
+          ''
+        if (proxyTarget) {
+          innerName = proxyTarget.toLowerCase()
+          innerArgs = parseArgsObject(innerArgs.args ?? innerArgs.arguments)
+        }
+      }
+      if (innerName) {
+        name = innerName
+        argsObj = innerArgs
+      }
+    }
+  }
+
+  const rawAction =
+    (typeof argsObj.action === 'string' && argsObj.action.trim()) ||
+    (typeof argsObj.command === 'string' && argsObj.command.trim()) ||
+    (typeof argsObj.op === 'string' && argsObj.op.trim()) ||
+    undefined
+  return {
+    toolName: name,
+    action: rawAction ? rawAction.toLowerCase() : undefined,
+  }
+}
+
+function classifyToolPhase(toolName: string, action?: string): AgentLivePhase {
+  const low = toolName.trim().toLowerCase()
+  const scoped = SCOPED_TOOL_ACTION_PHASE[low]
+  if (scoped && action && scoped[action]) {
+    return scoped[action]
+  }
+  const exact = TOOL_EXACT_PHASE[low]
+  if (exact) return exact
+  const hit = PHASE_TOOL_RULES.find((rule) => rule.patterns.some((p) => low.includes(p)))
+  return hit ? hit.phase : 'working'
+}
+
+function deriveAgentLivePhase(opts: {
   isRunning: boolean
   liveText: string
-  liveThinking: string
+  hasActiveThinking?: boolean
+  runningTool?: NormalizedToolStep
   activeToolName?: string
 }): AgentLivePhase {
-  if (opts.liveText.trim().length > 0) return 'writing'
-  if (opts.activeToolName) {
-    const n = opts.activeToolName.toLowerCase()
-    const hit = PHASE_TOOL_RULES.find((rule) => rule.patterns.some((p) => n.includes(p)))
-    return hit ? hit.phase : 'working'
+  // 1. Active tool ALWAYS takes priority over any earlier interim text.
+  if (opts.runningTool) {
+    const { toolName, action } = inspectRunningToolAction(opts.runningTool)
+    return classifyToolPhase(toolName, action)
   }
+  if (opts.activeToolName) {
+    return classifyToolPhase(opts.activeToolName)
+  }
+  // 2. Active thinking stream takes priority while the model is reasoning.
+  if (opts.hasActiveThinking) return 'thinking'
+  // 3. Streaming answer prose.
+  if (opts.liveText.trim().length > 0) return 'writing'
   return 'thinking'
 }
 
@@ -4121,6 +4426,8 @@ export interface AgentResponseFlowProps {
   externalInterleavedHeader?: boolean
   /** Controlled open state when `externalInterleavedHeader` is true. */
   interleavedOpen?: boolean
+  /** When true, the caller renders `LiveCalmStatusHeaderRow` inside the sticky turn header. */
+  externalCalmHeader?: boolean
   /** When true, the caller renders `LiveVerticalThinkingHeaderRow` inside the sticky turn header. */
   externalVerticalHeader?: boolean
   /** Controlled open state for vertical thinking stream when `externalVerticalHeader` is true. */
@@ -4144,6 +4451,7 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
   onRetryTool,
   externalInterleavedHeader = false,
   interleavedOpen,
+  externalCalmHeader = false,
   externalVerticalHeader = false,
   verticalThoughtsOpen,
 }: AgentResponseFlowProps) {
@@ -4211,12 +4519,12 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
     ],
   )
 
-  const runningTool = aggregatedTools.find((t) => t.status === 'running')
-  const calmPhase = deriveCalmPhase({
+  const runningTool = resolveRunningToolFromState(timeline, aggregatedTools)
+  const calmPhase = deriveAgentLivePhase({
     isRunning,
     liveText: finalText,
-    liveThinking: aggregatedThinking,
-    activeToolName: runningTool ? unwrapNormalizedTool(runningTool).name : undefined,
+    hasActiveThinking: hasActiveThinkingEntry(timeline),
+    runningTool,
   })
 
   const matchedApprovalIds = new Set<string>()
@@ -4562,23 +4870,27 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
       />
     ),
 
-    calm_status: () => (
-      <div className={cn('min-w-0', workChrome)}>
-        <LiveStateStatusRow
-          isRunning={isRunning}
-          phase={calmPhase}
-          startedAt={startedAt}
-          durationMs={thoughtDurationMs}
-          chatSlot={chatSlot}
-        />
-      </div>
-    ),
+    calm_status: () =>
+      externalCalmHeader ? null : (
+        <div className={cn('min-w-0', workChrome)}>
+          <LiveStateStatusRow
+            isRunning={isRunning}
+            phase={calmPhase}
+            startedAt={startedAt}
+            durationMs={thoughtDurationMs}
+            chatSlot={chatSlot}
+          />
+        </div>
+      ),
 
     vertical_stream: () => {
-      const thinkingActive =
-        isLive && isRunning && finalText.trim().length === 0 && !runningTool
+      const thinkingActive = isLive && isRunning && calmPhase === 'thinking'
       const activeToolLabel = runningTool
-        ? getToolDescriptor(unwrapNormalizedTool(runningTool).name).verb
+        ? (() => {
+            const { toolName } = inspectRunningToolAction(runningTool)
+            const desc = getToolDescriptor(toolName)
+            return LIVE_VERB_PROGRESSIVE[desc.verb] || resolvePhaseWord(calmPhase, chatSlot)
+          })()
         : undefined
       const compactionEntries = timeline.filter((e) => e.kind === 'compaction')
       const toolAndCompactionEntries: ExecutionTimelineEntry[] = [
@@ -4612,6 +4924,7 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
             <VerticalScrollableThinkingStream
               content={aggregatedThinking}
               thinkingActive={thinkingActive}
+              phase={calmPhase}
               keepOpenWhileWorking={isLive && isRunning && !hasLiveFinalText}
               activeToolLabel={activeToolLabel}
               startedAt={startedAt}
@@ -4668,7 +4981,7 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
   const hasFinalAnswer = finalText.trim().length > 0
   const unmatchedApprovalsNode = renderUnmatchedApprovals()
   const hasVisibleLiveWorkSpacing =
-    mode === 'calm_status' ||
+    (mode === 'calm_status' && !externalCalmHeader) ||
     (mode === 'interleaved' && !externalInterleavedHeader) ||
     (mode === 'vertical_stream' && !externalVerticalHeader)
 

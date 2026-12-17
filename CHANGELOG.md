@@ -4,6 +4,27 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.198] - 2026-12-17
+
+Fixed cross-provider failover usage accounting and route-aware context/output budgeting, pinned Calm Live Status inside the sticky turn header, eliminated fake random phrase cycling across all three Agent Working Modes, restored explicit Thinking Orb override precedence, scoped Prompt Input Shell bottom occlusion tightly to the composer shell, and added customizable Attachment Menu variants including Minimal + Icons.
+
+### Fixed & Improved
+- **Serving-Provider Usage Accounting & Cross-Provider Route Budgeting (`crates/zenko-runtime/src/runtime/{mod,turn,tests}.rs`):**
+  - Returned `RoutedChatStream { stream, provider_id, model_id }` from `stream_chat_with_fallbacks` so wire logs, cost hydration (`hydrate_usage_cost_for`), SQLite usage records, truncation caps, persisted assistant metadata (`model` + `provider`), and turn reliability telemetry always attribute usage and spend limits to the actual provider and model that served the response.
+  - Resolved `provider::model` routes via `resolve_route_target` before context-window, reasoning-capability, max-output-token, and adaptive booster lookups, querying the target provider's cached models and compact metadata registry without polluting the active provider's in-memory cache.
+- **Sticky Calm Live Status & Truthful Live Phase Animations Across All 3 Agent Working Modes (`webui/src/components/chat/{ChatStream,AgentResponseFlow,ThinkingActivityKit}.tsx`, `webui/src/components/views/ChatCnStudioPreviews.tsx`):**
+  - Exported `LiveCalmStatusHeaderRow` and pinned it inside the sticky `Zenko` turn header (`data-slot="live-agent-header"`) with bottom fade shadow when in Calm Live Status mode (eliminating the detached unpinned row).
+  - Removed fake interval phrase cycling in `LiveStateStatusRow` (`beui_reasoning_*`, `transitions_*`) and `ThinkingAnimationRow` (`transitions_thinking_states`, `beautifului_thinking_state`) so every animation transitions strictly on genuine live agent phase changes, deduplicated ellipsis formatting, and suppressed duplicate timers when `startedAt` is omitted.
+  - Unified declarative live phase derivation (`deriveAgentLivePhase`, `TOOL_EXACT_PHASE`, `SCOPED_TOOL_ACTION_PHASE`, `inspectRunningToolAction` unwrapping `invoke_tool` + `batch_tools`) across `calm_status`, `interleaved`, and `vertical_stream` modes with strict priority: running tool → active thinking → streaming prose (`writing`) → `thinking`.
+- **Thinking Orb State Override Precedence (`crates/zenko-core/src/{ui,studio_schema/{mod,tree}}.rs`, `webui/src/lib/{types,api}.ts`, `webui/src/components/{chat/ThinkingActivityKit,views/BeuiFoundationPreviews}.tsx`):**
+  - Added `auto` (`Auto (Match Live Phase)`) as the default option for `thinking_orb_state`, exposed it in Appearance Studio under `Thinking Loader & Progress Bar`, and introduced `resolveThinkingOrbState` so explicit user overrides always take precedence over automatic live-phase mapping.
+- **Prompt Input Shell Bottom Occlusion Scoping (`webui/src/components/chat/PromptComposer.tsx`):**
+  - Moved `composer-bottom-occlusion` (extra bottom blur, opaque theme-`--bg` veil, and bottom elevation shadow cushion) inside the Prompt Input Shell's `composer-floating-backdrop` with horizontally feathered side edges, eliminating the full-chat-page-width horizontal strip while keeping scrolled text occluded directly beneath the composer.
+
+### Added
+- **Customizable Prompt Input Shell Attachment Menu (`crates/zenko-core/src/{ui,studio_schema/{mod,tree}}.rs`, `webui/src/lib/{types,api,zenko-styles}.ts`, `webui/src/components/chat/{PromptAttachMenu,PromptComposer}.tsx`, `webui/src/components/views/ChatCnStudioPreviews.tsx`):**
+  - Added dedicated reusable `PromptAttachMenuContent` with 5 declarative styles (`minimal_icons` Minimal + Icons, `workbench` Workspace Workbench, `compact_rail` Compact Icon Rail, `command_sheet` Command Palette Sheet, `floating_cards` Tactile Action Cards), independent section toggles (`prompt_attach_menu_show_uploads`, `prompt_attach_menu_show_workspace`, `prompt_attach_menu_show_context`), independent `component_chrome.prompt_attach_menu` surface styling, and an interactive Appearance Studio preview.
+
 ## [0.1.197] - 2026-12-17
 
 Hardened live autonomous agent execution across real-world coding, Git, and web-research tasks — fixing cross-provider pivot crashes, mid-turn KV prefix cache drift, premature Stage-B compaction, Turn-1 skill storms, `git_tool` / `batch_tools` friction, and CLI standalone logging — alongside redesigned compact Dashboard telemetry cards and full-bleed Prompt Input Shell bottom occlusion.

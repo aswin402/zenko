@@ -3558,3 +3558,114 @@ fn web_fetch_json_and_brain_status_and_git_aliases_parse_cleanly() {
     assert!(!zenko_core::is_git_tool_args_mutating(&json!({"command": "tag"})));
     assert!(zenko_core::is_git_tool_args_mutating(&json!({"command": "commit", "message": "x"})));
 }
+
+#[test]
+fn cross_provider_route_resolves_target_context_window_and_output_budget() {
+    let dir = std::env::temp_dir().join(format!("zenko_rt_xroute_{}", new_id()));
+    let mut cfg = ZenkoConfig::default();
+    cfg.general.data_dir = dir.display().to_string();
+    cfg.general.hub_dir = dir.join("hub").display().to_string();
+    cfg.general.workspace_dir = dir.display().to_string();
+    cfg.provider.kind = "minimax".into();
+    cfg.provider.lead_model = "MiniMax-M2.5".into();
+    let (rt, _logs) = AgentRuntime::build(dir.join("zenko.toml"), cfg).expect("build runtime");
+
+    let groq_models = vec![ModelInfo {
+        id: "llama-3.3-70b-versatile".into(),
+        name: "Llama 3.3 70B".into(),
+        context_length: Some(131_072),
+        max_output_tokens: Some(32_768),
+        supports_tools: true,
+        supports_reasoning: false,
+        prompt_price_per_m: Some(0.59),
+        completion_price_per_m: Some(0.79),
+        is_free: false,
+        source: "live".into(),
+    }];
+    let kv_key = format!("{MODEL_KV_PROVIDER_PREFIX}groq");
+    rt.store
+        .set_kv(&kv_key, &serde_json::to_string(&groq_models).expect("json"))
+        .expect("seed groq models");
+
+    // Explicit `provider::model` route MUST resolve target provider's metadata (not 64k fallback).
+    assert_eq!(
+        rt.resolve_context_window("groq::llama-3.3-70b-versatile"),
+        131_072
+    );
+    assert_eq!(
+        rt.resolve_max_output_tokens("groq::llama-3.3-70b-versatile"),
+        Some(32_768)
+    );
+    // Active provider's in-memory model cache must remain untouched by cross-provider lookups.
+    assert!(rt.cached_models.lock().expect("lock").is_none());
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn serving_provider_controls_usage_cost_hydration_on_failover_and_oauth() {
+    let dir = std::env::temp_dir().join(format!("zenko_rt_cost_{}", new_id()));
+    let mut cfg = ZenkoConfig::default();
+    cfg.general.data_dir = dir.display().to_string();
+    cfg.general.hub_dir = dir.join("hub").display().to_string();
+    cfg.general.workspace_dir = dir.display().to_string();
+    // Primary configured provider is subscription OAuth (`openai-codex` -> $0.00 API spend).
+    cfg.provider.kind = "openai-codex".into();
+    cfg.provider.lead_model = "gpt-5.3-codex".into();
+    let (rt, _logs) = AgentRuntime::build(dir.join("zenko.toml"), cfg).expect("build runtime");
+
+    let openai_models = vec![ModelInfo {
+        id: "gpt-4o".into(),
+        name: "GPT-4o".into(),
+        context_length: Some(128_000),
+        max_output_tokens: Some(16_384),
+        supports_tools: true,
+        supports_reasoning: false,
+        prompt_price_per_m: Some(2.50),
+        completion_price_per_m: Some(10.00),
+        is_free: false,
+        source: "live".into(),
+    }];
+    rt.store
+        .set_kv(
+            &format!("{MODEL_KV_PROVIDER_PREFIX}openai"),
+            &serde_json::to_string(&openai_models).expect("json"),
+        )
+        .expect("seed openai models");
+
+    // 1. Served by OAuth provider -> stays $0.00.
+    let mut oauth_usage = UsageStats {
+        prompt_tokens: 1_000_000,
+        completion_tokens: 100_000,
+        cache_read_tokens: 0,
+        cost_usd: 0.0,
+    };
+    rt.hydrate_usage_cost_for(Some("openai-codex"), "gpt-5.3-codex", &mut oauth_usage);
+    assert_eq!(oauth_usage.cost_usd, 0.0);
+
+    // 2. Failover served by paid OpenAI -> MUST hydrate OpenAI pricing ($2.50 + $1.00 = $3.50).
+    let mut failover_usage = UsageStats {
+        prompt_tokens: 1_000_000,
+        completion_tokens: 100_000,
+        cache_read_tokens: 0,
+        cost_usd: 0.0,
+    };
+    rt.hydrate_usage_cost_for(Some("openai"), "gpt-4o", &mut failover_usage);
+    assert!(
+        (failover_usage.cost_usd - 3.50).abs() < 1e-9,
+        "expected $3.50 for paid failover, got {}",
+        failover_usage.cost_usd
+    );
+
+    // 3. Failover served by local-free Ollama -> stays $0.00 even if model ID matches a paid model.
+    let mut local_usage = UsageStats {
+        prompt_tokens: 500_000,
+        completion_tokens: 50_000,
+        cache_read_tokens: 0,
+        cost_usd: 0.0,
+    };
+    rt.hydrate_usage_cost_for(Some("ollama"), "gpt-4o", &mut local_usage);
+    assert_eq!(local_usage.cost_usd, 0.0);
+
+    let _ = std::fs::remove_dir_all(dir);
+}

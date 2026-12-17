@@ -54,6 +54,7 @@ export const SIGNATURE_COMPONENT_CHROME: Record<string, SurfaceChromeOverride> =
   chatcn_tool_web_search: { ...BORDERLESS_GLASS },
   citations: { ...BORDERLESS_GLASS },
   file_diff: { ...BORDERLESS_GLASS },
+  prompt_attach_menu: { ...BORDERLESS_GLASS },
   prompt_fabrickit_more_menu: { ...BORDERLESS_GLASS },
   prompt_model_picker: { ...BORDERLESS_GLASS },
   todo_list: { ...BORDERLESS_GLASS },

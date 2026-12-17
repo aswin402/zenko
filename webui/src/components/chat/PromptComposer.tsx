@@ -1,21 +1,11 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   AtSign,
-  Brain,
-  FileCode2,
   FilePlus,
-  FileText,
-  FolderOpen,
   FolderPlus,
-  FolderSearch,
-  GitBranch,
-  Loader2,
-  Network,
   Paperclip,
   Plus,
-  Search,
   Upload,
-  Wrench,
   X,
   type LucideIcon,
 } from 'lucide-react'
@@ -46,7 +36,7 @@ import {
 } from '@/components/chat/VoiceMicButton'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/chatcn/popover'
 import { Tooltip } from '@/components/ui/chatcn/tooltip'
-import { InlineChip, type InlineChipKind } from '@/components/ui/chatcn/inline-chip'
+import { InlineChip } from '@/components/ui/chatcn/inline-chip'
 import {
   PromptInput,
   PromptInputActions,
@@ -64,9 +54,15 @@ import {
   COMPOSER_MAX_FILE_BYTES,
   ComposerAttachmentsStrip,
   filesToComposerAttachments,
-  formatAttachmentBytes,
   type ComposerAttachmentItem,
 } from '@/components/assistant-ui/elements/composer-attachments'
+import {
+  CONTEXT_MENTION_ITEMS,
+  PromptAttachMenuContent,
+  resolveAttachMenuStyle,
+  resolveAttachMenuWidthClass,
+  type WorkspaceAttachHit,
+} from '@/components/chat/PromptAttachMenu'
 import { PermissionMode } from '@/components/ui/chatcn/permission-mode'
 import {
   ContextMeterControl,
@@ -290,56 +286,6 @@ const ATTACH_TRIGGER_ICONS: Readonly<Record<string, LucideIcon>> = {
   file_plus: FilePlus,
 }
 
-const CONTEXT_MENTION_ITEMS: ReadonlyArray<{
-  id: string
-  label: string
-  hint: string
-  insert: string
-  chipKind: InlineChipKind
-  icon: LucideIcon
-}> = [
-  {
-    id: 'workspace',
-    label: '@workspace',
-    hint: 'Inspect current repository structure & files',
-    insert: '@workspace ',
-    chipKind: 'folder',
-    icon: FolderOpen,
-  },
-  {
-    id: 'git_diff',
-    label: '@git-diff',
-    hint: 'Reference uncommitted working tree changes',
-    insert: '@git-diff ',
-    chipKind: 'file',
-    icon: GitBranch,
-  },
-  {
-    id: 'memories',
-    label: '@memories',
-    hint: 'Recall persisted project memories & decisions',
-    insert: '@memories ',
-    chipKind: 'symbol',
-    icon: Brain,
-  },
-  {
-    id: 'skills',
-    label: '@skills',
-    hint: 'Match and apply relevant workspace playbooks',
-    insert: '@skills ',
-    chipKind: 'command',
-    icon: Wrench,
-  },
-  {
-    id: 'graph',
-    label: '@graph',
-    hint: 'Query Knowledge Graph entities & relationships',
-    insert: '@graph ',
-    chipKind: 'url',
-    icon: Network,
-  },
-]
-
 /**
  * Zenko Chat Composer built cleanly on official ChatCN primitives (`PromptInput`,
  * `PermissionMode`, `ContextMeter`, `SendButton`, `QueuedMessages`) inheriting
@@ -494,7 +440,7 @@ export const PromptComposer = memo(function PromptComposer({
   )
 
   const handleAttachWorkspaceHit = useCallback(
-    (hit: { path: string; name: string; is_dir: boolean; size_bytes: number; ext: string }) => {
+    (hit: WorkspaceAttachHit) => {
       if (stagedAttachments.some((a) => a.workspace_path === hit.path)) {
         onNotify?.(`Already attached: ${hit.path}`, 'info')
         return
@@ -525,7 +471,12 @@ export const PromptComposer = memo(function PromptComposer({
     [setStagedAttachments, stagedAttachments],
   )
 
-  const wsSearchActive = attachOpen
+  const attachMenuStyle = resolveAttachMenuStyle(chatSlot?.prompt_attach_menu_style)
+  const attachMenuShowUploads = chatSlot?.prompt_attach_menu_show_uploads !== false
+  const attachMenuShowWorkspace = chatSlot?.prompt_attach_menu_show_workspace !== false
+  const attachMenuShowContext = chatSlot?.prompt_attach_menu_show_context !== false
+
+  const wsSearchActive = attachOpen && attachMenuShowWorkspace
   useEffect(() => {
     if (!wsSearchActive) return
     let alive = true
@@ -642,6 +593,7 @@ export const PromptComposer = memo(function PromptComposer({
   const fabrickitMoreMenuChrome = resolveComponentChrome(chatSlot, 'prompt_fabrickit_more_menu')
   const promptInputChrome = resolveComponentChrome(chatSlot, 'prompt_input')
   const attachChrome = resolveComponentChrome(chatSlot, 'prompt_attach')
+  const attachMenuChrome = resolveComponentChrome(chatSlot, 'prompt_attach_menu')
   const attachmentsChrome = resolveComponentChrome(chatSlot, 'composer_attachments')
   const attachmentsVariant = chatSlot?.composer_attachments_variant || 'aui_composer_attachments'
   const attachmentsShowSize = chatSlot?.composer_attachments_show_size !== false
@@ -656,6 +608,7 @@ export const PromptComposer = memo(function PromptComposer({
   const sendButtonChrome = resolveComponentChrome(chatSlot, 'send_button')
   const inlineChipChrome = resolveComponentChrome(chatSlot, 'inline_chip')
   const menuPanelChrome = resolveComponentChrome(chatSlot, 'prompt_menu_panel')
+  const effectiveAttachMenuChrome = attachMenuChrome || menuPanelChrome
   const effectiveModelMenuChrome = modelMenuChrome || menuPanelChrome
   const effectivePermissionMenuChrome = permissionMenuChrome || menuPanelChrome
   const effectiveZmodeMenuChrome = zmodeMenuChrome || menuPanelChrome
@@ -918,6 +871,16 @@ export const PromptComposer = memo(function PromptComposer({
     (!compactWrapper || previewBackdrop) && rawBackdropStyle !== 'none'
   const bottomOcclusionBlurPx = Math.min(40, Math.max(14, backdropBlurPx + 8))
 
+  const stagedWorkspacePaths = useMemo(
+    () =>
+      new Set(
+        stagedAttachments
+          .map((a) => a.workspace_path)
+          .filter((p): p is string => typeof p === 'string' && p.length > 0),
+      ),
+    [stagedAttachments],
+  )
+
   return (
     <div
       data-slot="composer-dock-shell"
@@ -932,40 +895,6 @@ export const PromptComposer = memo(function PromptComposer({
           : 'px-5 pb-4 pt-2 sm:px-14 md:px-16',
       )}
     >
-      {/* Full-bleed bottom occlusion veil + extra bottom blur & shadow so scrolled chat text never leaks below the composer */}
-      {showBottomOcclusion ? (
-        <div
-          aria-hidden="true"
-          data-slot="composer-bottom-occlusion"
-          data-backdrop-shadow-density={showBackdropShadow ? shadowDensityPct : 0}
-          className="pointer-events-none absolute inset-x-0 bottom-0 z-0 overflow-hidden"
-          style={{ height: compactWrapper ? '78%' : '82%', minHeight: '96px' }}
-        >
-          <div
-            data-slot="composer-bottom-blur"
-            className="absolute inset-0"
-            style={{
-              backdropFilter: `blur(${bottomOcclusionBlurPx}px)`,
-              WebkitBackdropFilter: `blur(${bottomOcclusionBlurPx}px)`,
-              maskImage:
-                'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.48) 26%, #000 54%, #000 100%)',
-              WebkitMaskImage:
-                'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.48) 26%, #000 54%, #000 100%)',
-            }}
-          />
-          <div
-            data-slot="composer-bottom-veil"
-            className="zenko-composer-bottom-curtain absolute inset-0"
-          />
-          {showBackdropShadow ? (
-            <div
-              data-slot="composer-bottom-shadow-cushion"
-              className="zenko-composer-bottom-shadow absolute inset-x-0 bottom-0 h-14"
-              data-shadow-variant={backdropSpec.shadowVariant}
-            />
-          ) : null}
-        </div>
-      ) : null}
       <div
         style={composerCustomMaxWidthStyle}
         className={cn(
@@ -1076,150 +1005,43 @@ export const PromptComposer = memo(function PromptComposer({
                 side="top"
                 align="start"
                 data-composer-menu-anim={menuAnim}
-                className={cn('w-80 p-2', menuPanelChrome)}
+                data-attach-menu-style={attachMenuStyle}
+                className={cn(
+                  resolveAttachMenuWidthClass(attachMenuStyle),
+                  effectiveAttachMenuChrome,
+                )}
               >
-                {/* Row 1: OS File & Folder Upload Triggers */}
-                <div className="grid grid-cols-2 gap-1.5 pb-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAttachOpen(false)
-                      filePickerRef.current?.click()
-                    }}
-                    className="flex cursor-pointer items-center justify-center gap-1.5 rounded-chatcn-sm border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--fg)] transition-colors hover:border-[var(--accent)]/50 hover:bg-[var(--card)]"
-                  >
-                    <Upload className="size-3.5 text-[var(--accent)]" />
-                    <span>Upload files</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAttachOpen(false)
-                      folderPickerRef.current?.click()
-                    }}
-                    className="flex cursor-pointer items-center justify-center gap-1.5 rounded-chatcn-sm border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--fg)] transition-colors hover:border-[var(--accent)]/50 hover:bg-[var(--card)]"
-                  >
-                    <FolderPlus className="size-3.5 text-[var(--accent)]" />
-                    <span>Upload folder</span>
-                  </button>
-                </div>
-
-                {/* Row 2: Live Workspace Files & Folders Search */}
-                <div className="border-t border-[var(--border)]/70 pt-2 pb-1.5">
-                  <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5">
-                    <span className="inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
-                      <FolderSearch className="size-3 text-[var(--accent)]" />
-                      <span>Search workspace</span>
-                    </span>
-                    <div className="flex items-center gap-0.5">
-                      {(['all', 'files', 'dirs'] as const).map((k) => (
-                        <button
-                          key={k}
-                          type="button"
-                          onClick={() => setWsKind(k)}
-                          className={cn(
-                            'cursor-pointer rounded px-1.5 py-0.5 font-mono text-[10px] transition-colors',
-                            wsKind === k
-                              ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
-                              : 'text-[var(--muted)] hover:text-[var(--fg)]',
-                          )}
-                        >
-                          {k === 'all' ? 'All' : k === 'files' ? 'Files' : 'Folders'}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="relative mb-1.5">
-                    <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--muted)]" />
-                    <input
-                      type="text"
-                      value={wsQuery}
-                      onChange={(e) => setWsQuery(e.target.value)}
-                      placeholder="Filter files or folders…"
-                      aria-label="Search workspace files and folders"
-                      className="w-full rounded-chatcn-sm border border-[var(--border)] bg-[var(--bg)] py-1.5 pl-8 pr-2.5 text-[12px] text-[var(--fg)] placeholder:text-[var(--muted)] outline-none focus:border-[var(--accent)]/60"
-                    />
-                  </div>
-                  <div className="max-h-40 space-y-0.5 overflow-y-auto pr-0.5">
-                    {wsLoading ? (
-                      <div className="flex items-center justify-center gap-1.5 py-3 text-[11.5px] text-[var(--muted)]">
-                        <Loader2 className="size-3.5 animate-spin text-[var(--accent)]" />
-                        <span>Scanning workspace…</span>
-                      </div>
-                    ) : wsResults.length === 0 ? (
-                      <div className="py-2.5 text-center text-[11.5px] text-[var(--muted)]">
-                        No matching files or folders
-                      </div>
-                    ) : (
-                      wsResults.map((hit) => {
-                        const already = stagedAttachments.some(
-                          (a) => a.workspace_path === hit.path,
-                        )
-                        return (
-                          <button
-                            key={hit.path}
-                            type="button"
-                            onClick={() => handleAttachWorkspaceHit(hit)}
-                            className={cn(
-                              'flex w-full cursor-pointer items-center gap-2 rounded-chatcn-sm px-2 text-left transition-colors hover:bg-chatcn-fill-hover',
-                              menuDensity === 'comfortable' ? 'py-1.5' : 'py-1',
-                              already && 'opacity-55',
-                            )}
-                          >
-                            {hit.is_dir ? (
-                              <FolderOpen className="size-3.5 shrink-0 text-[var(--accent)]" />
-                            ) : hit.ext ? (
-                              <FileCode2 className="size-3.5 shrink-0 text-[var(--muted)]" />
-                            ) : (
-                              <FileText className="size-3.5 shrink-0 text-[var(--muted)]" />
-                            )}
-                            <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-[var(--fg)]">
-                              {hit.path}
-                              {hit.is_dir ? '/' : ''}
-                            </span>
-                            {!hit.is_dir && hit.size_bytes > 0 ? (
-                              <span className="shrink-0 font-mono text-[10px] text-[var(--muted)]">
-                                {formatAttachmentBytes(hit.size_bytes)}
-                              </span>
-                            ) : null}
-                          </button>
-                        )
-                      })
-                    )}
-                  </div>
-                </div>
-
-                {/* Row 3: Quick @context Mentions */}
-                <div className="border-t border-[var(--border)]/70 pt-1.5">
-                  <div className="mb-1 flex items-center justify-between px-0.5 font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
-                    <span>Context references</span>
-                    <span>Ctrl+V to paste</span>
-                  </div>
-                  <div className="flex flex-wrap gap-1">
-                    {CONTEXT_MENTION_ITEMS.map((item) => {
-                      const Icon = item.icon
-                      return (
-                        <Tooltip key={item.id} content={item.hint}>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onChange(
-                                value && !value.endsWith(' ')
-                                  ? `${value} ${item.insert}`
-                                  : `${value}${item.insert}`,
-                              )
-                              setAttachOpen(false)
-                            }}
-                            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--fg)] transition-colors hover:border-[var(--accent)]/50 hover:text-[var(--accent)]"
-                          >
-                            <Icon className="size-3 text-[var(--muted)]" />
-                            <span>{item.label}</span>
-                          </button>
-                        </Tooltip>
-                      )
-                    })}
-                  </div>
-                </div>
+                <PromptAttachMenuContent
+                  menuStyle={attachMenuStyle}
+                  menuDensity={menuDensity}
+                  showUploads={attachMenuShowUploads}
+                  showWorkspace={attachMenuShowWorkspace}
+                  showContext={attachMenuShowContext}
+                  wsQuery={wsQuery}
+                  onWsQueryChange={setWsQuery}
+                  wsKind={wsKind}
+                  onWsKindChange={setWsKind}
+                  wsResults={wsResults}
+                  wsLoading={wsLoading}
+                  stagedPaths={stagedWorkspacePaths}
+                  onPickFiles={() => {
+                    setAttachOpen(false)
+                    filePickerRef.current?.click()
+                  }}
+                  onPickFolder={() => {
+                    setAttachOpen(false)
+                    folderPickerRef.current?.click()
+                  }}
+                  onSelectWorkspaceHit={handleAttachWorkspaceHit}
+                  onInsertContextMention={(item) => {
+                    onChange(
+                      value && !value.endsWith(' ')
+                        ? `${value} ${item.insert}`
+                        : `${value}${item.insert}`,
+                    )
+                    setAttachOpen(false)
+                  }}
+                />
               </PopoverContent>
             </Popover>
           ) : null
@@ -1584,6 +1406,8 @@ export const PromptComposer = memo(function PromptComposer({
             'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.44) 14px, #000 34px, #000 calc(100% - 34px), rgba(0,0,0,0.44) calc(100% - 14px), transparent 100%), linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.44) 16px, #000 44px, #000 100%)'
           const haloShadowMask =
             'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.5) 12px, #000 28px, #000 calc(100% - 28px), rgba(0,0,0,0.5) calc(100% - 12px), transparent 100%), linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.5) 12px, #000 30px, #000 100%)'
+          const bottomOcclusionMask =
+            'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.46) 14px, #000 32px, #000 calc(100% - 32px), rgba(0,0,0,0.46) calc(100% - 14px), transparent 100%), linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.5) 26%, #000 54%, #000 100%)'
           const avgVeilPct = Math.round((backdropSpec.topFadePct + backdropSpec.botFadePct) / 2)
           return (
             <div
@@ -1591,8 +1415,8 @@ export const PromptComposer = memo(function PromptComposer({
               style={composerShadowVars}
               className="relative flex w-full min-w-0 flex-col"
             >
-              {/* Seamless 360° corner-to-corner feathered blur + veil + ambient shadow halo directly sampling scrolling chat text */}
-              {showBackdropVeil || showBackdropShadow ? (
+              {/* Seamless 360° corner-to-corner feathered blur + veil + ambient shadow halo directly scoped to the Prompt Input Shell */}
+              {showBackdropVeil || showBackdropShadow || showBottomOcclusion ? (
                 <div
                   aria-hidden="true"
                   data-slot="composer-floating-backdrop"
@@ -1601,6 +1425,43 @@ export const PromptComposer = memo(function PromptComposer({
                   data-corners-covered="true"
                   className="pointer-events-none absolute inset-0 z-0"
                 >
+                  {/* Prompt-Input-Shell-scoped bottom occlusion blur + theme veil + shadow (zero full-page horizontal bar) */}
+                  {showBottomOcclusion ? (
+                    <div
+                      data-slot="composer-bottom-occlusion"
+                      data-backdrop-shadow-density={showBackdropShadow ? shadowDensityPct : 0}
+                      className="pointer-events-none absolute -left-7 -right-7 -bottom-6 overflow-hidden"
+                      style={{
+                        height: compactWrapper ? 'calc(64% + 26px)' : 'calc(62% + 26px)',
+                        borderBottomLeftRadius: `${shellRadiusPx + 22}px`,
+                        borderBottomRightRadius: `${shellRadiusPx + 22}px`,
+                        maskImage: bottomOcclusionMask,
+                        WebkitMaskImage: bottomOcclusionMask,
+                        maskComposite: 'intersect',
+                        WebkitMaskComposite: 'source-in',
+                      }}
+                    >
+                      <div
+                        data-slot="composer-bottom-blur"
+                        className="absolute inset-0"
+                        style={{
+                          backdropFilter: `blur(${bottomOcclusionBlurPx}px)`,
+                          WebkitBackdropFilter: `blur(${bottomOcclusionBlurPx}px)`,
+                        }}
+                      />
+                      <div
+                        data-slot="composer-bottom-veil"
+                        className="zenko-composer-bottom-curtain absolute inset-0"
+                      />
+                      {showBackdropShadow ? (
+                        <div
+                          data-slot="composer-bottom-shadow-cushion"
+                          className="zenko-composer-bottom-shadow absolute inset-x-0 bottom-0 h-14"
+                          data-shadow-variant={backdropSpec.shadowVariant}
+                        />
+                      ) : null}
+                    </div>
+                  ) : null}
                   {/* Continuous 360° rounded outer backdrop-blur wrapping all 4 edges AND all 4 corners with zero seams */}
                   {showBackdropVeil && backdropBlurPx > 0 ? (
                     <>

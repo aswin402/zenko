@@ -338,7 +338,8 @@ pub(crate) const OPT_CHATCN_THINKING_LOADER_STYLE: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_THINKING_ORB_STATE: &[StudioOption] = &[
-    StudioOption { value: "working", label: "Working", hint: "Orbital sweeping arc with pulsing core (Default)" },
+    StudioOption { value: "auto", label: "Auto (Match Live Phase)", hint: "Automatically adapts orb geometry to the active live agent phase (Default)" },
+    StudioOption { value: "working", label: "Working", hint: "Orbital sweeping arc with pulsing core" },
     StudioOption { value: "searching", label: "Searching", hint: "Radar sweep scanning across concentric rings" },
     StudioOption { value: "solving", label: "Solving", hint: "Interlocking hexagonal & triangular solver nodes" },
     StudioOption { value: "listening", label: "Listening", hint: "Responsive 5-bar acoustic waveform" },
@@ -454,6 +455,14 @@ pub(crate) const OPT_PROMPT_ATTACH_ICON: &[StudioOption] = &[
     StudioOption { value: "upload", label: "Upload Arrow", hint: "Direct upload arrow icon for images and documents" },
     StudioOption { value: "at_sign", label: "@ Context", hint: "Direct @ mention glyph for skills, memories & files" },
     StudioOption { value: "file_plus", label: "File Plus", hint: "Document + add icon for staging files & screenshots" },
+];
+
+pub(crate) const OPT_PROMPT_ATTACH_MENU_STYLE: &[StudioOption] = &[
+    StudioOption { value: "minimal_icons", label: "Minimal + Icons", hint: "Ultra-clean single-line vertical menu with crisp icons, quiet inline search & icon @context row" },
+    StudioOption { value: "workbench", label: "Workspace Workbench", hint: "Structured 2-column upload buttons, All/Files/Folders browser & @context chip footer (Default)" },
+    StudioOption { value: "compact_rail", label: "Compact Icon Rail", hint: "Slim horizontal icon action bar with dense single-line workspace rows & compact @context strip" },
+    StudioOption { value: "command_sheet", label: "Command Palette Sheet", hint: "Search-first command sheet filtering workspace files, upload triggers & @context mentions cleanly" },
+    StudioOption { value: "floating_cards", label: "Tactile Action Cards", hint: "Paired icon action cards with subtitles, recessed workspace list & segmented @context pills" },
 ];
 
 pub(crate) const OPT_MODEL_EFFORT_DISPLAY: &[StudioOption] = &[

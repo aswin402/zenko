@@ -1413,6 +1413,15 @@ export interface ComponentSlots {
       | 'kaomoji_wink'
       | 'kaomoji_fox'
     fabrickit_more_menu_style?: 'clean_stack' | 'compact_cards' | 'segmented_drawer'
+    prompt_attach_menu_style?:
+      | 'minimal_icons'
+      | 'workbench'
+      | 'compact_rail'
+      | 'command_sheet'
+      | 'floating_cards'
+    prompt_attach_menu_show_uploads?: boolean
+    prompt_attach_menu_show_workspace?: boolean
+    prompt_attach_menu_show_context?: boolean
     empty_greeting_show_name?: boolean
     empty_greeting_name?: string
     empty_greeting_title?: string
@@ -1638,6 +1647,7 @@ export interface ComponentSlots {
     composer_loader_speed?: 'fast' | 'normal' | 'calm'
     composer_loader_strength?: number
     thinking_orb_state?:
+      | 'auto'
       | 'working'
       | 'searching'
       | 'solving'

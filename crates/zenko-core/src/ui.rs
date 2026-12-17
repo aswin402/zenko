@@ -1661,6 +1661,14 @@ pub struct ChatPageSlotConfig {
     pub fabrickit_more_trigger_style: String,
     #[serde(default = "default_fabrickit_more_menu_style")]
     pub fabrickit_more_menu_style: String,
+    #[serde(default = "default_prompt_attach_menu_style")]
+    pub prompt_attach_menu_style: String,
+    #[serde(default = "default_true_ui")]
+    pub prompt_attach_menu_show_uploads: bool,
+    #[serde(default = "default_true_ui")]
+    pub prompt_attach_menu_show_workspace: bool,
+    #[serde(default = "default_true_ui")]
+    pub prompt_attach_menu_show_context: bool,
 }
 
 impl Default for ChatPageSlotConfig {
@@ -1987,6 +1995,10 @@ impl Default for ChatPageSlotConfig {
             empty_greeting_allow_agent: true,
             fabrickit_more_trigger_style: default_fabrickit_more_trigger_style(),
             fabrickit_more_menu_style: default_fabrickit_more_menu_style(),
+            prompt_attach_menu_style: default_prompt_attach_menu_style(),
+            prompt_attach_menu_show_uploads: true,
+            prompt_attach_menu_show_workspace: true,
+            prompt_attach_menu_show_context: true,
         }
     }
 }
@@ -2035,6 +2047,7 @@ fn default_signature_component_chrome() -> BTreeMap<String, SurfaceChromeOverrid
         "chatcn_tool_web_search",
         "citations",
         "file_diff",
+        "prompt_attach_menu",
         "prompt_fabrickit_more_menu",
         "prompt_model_picker",
         "todo_list",
@@ -2273,7 +2286,7 @@ fn default_uistacks_mention_prompt_style() -> String { "pills".into() }
 fn default_agent_message_layout() -> String { "flat".into() }
 fn default_context_meter_menu_style() -> String { "kokonut_dithered".into() }
 fn default_composer_loader_style() -> String { "libraries_border_beam".into() }
-fn default_thinking_orb_state() -> String { "working".into() }
+fn default_thinking_orb_state() -> String { "auto".into() }
 fn default_send_button_effect() -> String { "default".into() }
 fn default_inline_chip_style() -> String { "chatcn".into() }
 fn default_agent_tree_rail_color_tone() -> String { "theme_border".into() }
@@ -2357,6 +2370,7 @@ fn default_empty_subtitle_variant() -> String { "classic".into() }
 fn default_empty_greeting_animation() -> String { "none".into() }
 fn default_fabrickit_more_trigger_style() -> String { "corner_dots".into() }
 fn default_fabrickit_more_menu_style() -> String { "clean_stack".into() }
+fn default_prompt_attach_menu_style() -> String { "workbench".into() }
 fn default_chat_background_skin() -> String { "none".into() }
 fn default_chat_background_opacity() -> u8 { 55 }
 fn default_chat_background_scrim() -> u8 { 45 }

@@ -52,6 +52,7 @@ import {
 import { AgentAvatar, UserAvatar } from '@/components/beui/ZenkoAvatars'
 import {
   AgentResponseFlow,
+  LiveCalmStatusHeaderRow,
   LiveInterleavedHeaderRow,
   LiveVerticalThinkingHeaderRow,
   type AgentResponseFlowProps,
@@ -2514,19 +2515,31 @@ export function ChatStream({
                 )
                 const pinInterleavedWorkingHeader =
                   isRunning && chatcnMode === 'interleaved'
+                const pinCalmStatusHeader =
+                  isRunning && chatcnMode === 'calm_status'
                 const pinVerticalThinkingHeader =
                   isRunning && chatcnMode === 'vertical_stream'
-                const hasRunningLiveTool = effectiveLiveTools.some((t) => t.status === 'running')
+                const hasRunningLiveTool =
+                  effectiveLiveTools.some((t) => t.status === 'running') ||
+                  effectiveLiveTimeline.some(
+                    (e) => e.kind === 'tools' && e.tools.some((t) => t.status === 'running'),
+                  )
+                const hasActiveLiveThought = effectiveLiveTimeline.some(
+                  (e) => e.kind === 'thinking' && e.active,
+                )
                 const verticalThinkingActive =
-                  isRunning && liveText.trim().length === 0 && !hasRunningLiveTool
+                  isRunning &&
+                  !hasRunningLiveTool &&
+                  (hasActiveLiveThought || liveText.trim().length === 0)
                 const hasPinnedStatusRow =
-                  pinInterleavedWorkingHeader || pinVerticalThinkingHeader
+                  pinInterleavedWorkingHeader || pinCalmStatusHeader || pinVerticalThinkingHeader
                 return (
                   <>
                     <div
                       data-slot="live-agent-header"
                       data-sticky={isRunning ? 'true' : 'false'}
                       data-pinned-working={pinInterleavedWorkingHeader ? 'true' : undefined}
+                      data-pinned-calm-status={pinCalmStatusHeader ? 'true' : undefined}
                       data-pinned-vertical-thinking={pinVerticalThinkingHeader ? 'true' : undefined}
                       className={cn(
                         'flex flex-col gap-1.5',
@@ -2579,8 +2592,19 @@ export function ChatStream({
                           }}
                         />
                       ) : null}
+                      {pinCalmStatusHeader ? (
+                        <LiveCalmStatusHeaderRow
+                          entries={effectiveLiveTimeline}
+                          aggregatedTools={effectiveLiveTools}
+                          finalText={liveText}
+                          isRunning={isRunning}
+                          startedAt={turnStartedAt ?? undefined}
+                          chatSlot={chatSlot}
+                        />
+                      ) : null}
                       {pinVerticalThinkingHeader ? (
                         <LiveVerticalThinkingHeaderRow
+                          entries={effectiveLiveTimeline}
                           hasThoughts={effectiveLiveThinking.trim().length > 0}
                           thinkingActive={verticalThinkingActive}
                           aggregatedTools={effectiveLiveTools}
@@ -2595,7 +2619,7 @@ export function ChatStream({
                           }}
                         />
                       ) : null}
-                      {isRunning && (pinInterleavedWorkingHeader || pinVerticalThinkingHeader) ? (
+                      {isRunning && hasPinnedStatusRow ? (
                         <div
                           aria-hidden="true"
                           data-slot="live-interleaved-header-shadow"
@@ -2623,6 +2647,7 @@ export function ChatStream({
                         onRetryTool={onRetryTool}
                         externalInterleavedHeader={pinInterleavedWorkingHeader}
                         interleavedOpen={liveInterleavedOpen}
+                        externalCalmHeader={pinCalmStatusHeader}
                         externalVerticalHeader={pinVerticalThinkingHeader}
                         verticalThoughtsOpen={liveVerticalThoughtsOpen}
                       />
