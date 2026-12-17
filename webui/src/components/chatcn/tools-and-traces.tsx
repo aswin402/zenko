@@ -795,7 +795,7 @@ export const ChatCnQuestionnaire = memo(function ChatCnQuestionnaire({
     <div
       data-slot="chatcn-questionnaire"
       className={cn(
-        'flex flex-col gap-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3.5',
+        'flex flex-col gap-3 py-1',
         className,
       )}
     >

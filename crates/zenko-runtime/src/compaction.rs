@@ -233,6 +233,7 @@ pub fn sanitize_message_tool_pairs(messages: Vec<ChatMessage>) -> Vec<ChatMessag
                         "[recovered missing `{tool_name}` tool result after branch/compaction boundary]"
                     ),
                     reasoning_content: None,
+                    reasoning_items: Vec::new(),
                     tool_calls: Vec::new(),
                     tool_call_id: Some(call_id),
                     name: Some(tool_name),
@@ -741,9 +742,17 @@ fn apply_microcompact_to_units(
                             stats.tokens_saved += arg_saved;
                         }
                     }
+                    let mut stripped_any_reasoning = false;
                     if let Some(reasoning) = msg.reasoning_content.take() {
-                        stats.stripped_reasoning_blocks += 1;
+                        stripped_any_reasoning = true;
                         stats.tokens_saved += bytes_to_tokens(reasoning.len(), bytes_per_tok);
+                    }
+                    if !msg.reasoning_items.is_empty() {
+                        stripped_any_reasoning = true;
+                        msg.reasoning_items.clear();
+                    }
+                    if stripped_any_reasoning {
+                        stats.stripped_reasoning_blocks += 1;
                     }
                 }
                 EventRole::Tool => {
@@ -1220,6 +1229,7 @@ pub fn prepend_checkpoint_to_messages(
                     role: EventRole::User,
                     content: block,
                     reasoning_content: None,
+                    reasoning_items: Vec::new(),
                     tool_calls: Vec::new(),
                     tool_call_id: None,
                     name: None,
@@ -1875,6 +1885,7 @@ pub fn compact_messages_to_budget_calibrated(
                 role: EventRole::User,
                 content: summary,
                 reasoning_content: None,
+                reasoning_items: Vec::new(),
                 tool_calls: Vec::new(),
                 tool_call_id: None,
                 name: None,
@@ -1956,6 +1967,7 @@ mod tests {
             role: EventRole::User,
             content: text.into(),
             reasoning_content: None,
+            reasoning_items: Vec::new(),
             tool_calls: Vec::new(),
             tool_call_id: None,
             name: None,
@@ -1989,6 +2001,7 @@ mod tests {
                 role: EventRole::Assistant,
                 content: String::new(),
                 reasoning_content: None,
+                reasoning_items: Vec::new(),
                 tool_calls: vec![ToolCall {
                     id: format!("call_{i}"),
                     name: "read_file".into(),
@@ -2002,6 +2015,7 @@ mod tests {
                 role: EventRole::Tool,
                 content: format!("file content {i} {}", "y".repeat(400)),
                 reasoning_content: None,
+                reasoning_items: Vec::new(),
                 tool_calls: Vec::new(),
                 tool_call_id: Some(format!("call_{i}")),
                 name: Some("read_file".into()),
@@ -2037,6 +2051,7 @@ mod tests {
             role: EventRole::Assistant,
             content: String::new(),
             reasoning_content: Some("stale thought ".repeat(80)),
+            reasoning_items: Vec::new(),
             tool_calls: vec![ToolCall {
                 id: "c_inv_web".into(),
                 name: TOOL_INVOKE_TOOL.into(),
@@ -2050,6 +2065,7 @@ mod tests {
             role: EventRole::Tool,
             content: "web body line\n".repeat(250),
             reasoning_content: None,
+            reasoning_items: Vec::new(),
             tool_calls: Vec::new(),
             tool_call_id: Some("c_inv_web".into()),
             name: Some(TOOL_INVOKE_TOOL.into()),
@@ -2060,6 +2076,7 @@ mod tests {
             role: EventRole::Assistant,
             content: String::new(),
             reasoning_content: None,
+            reasoning_items: Vec::new(),
             tool_calls: vec![ToolCall {
                 id: "c_inv_plan".into(),
                 name: TOOL_INVOKE_TOOL.into(),
@@ -2074,6 +2091,7 @@ mod tests {
             role: EventRole::Tool,
             content: plan_body.clone(),
             reasoning_content: None,
+            reasoning_items: Vec::new(),
             tool_calls: Vec::new(),
             tool_call_id: Some("c_inv_plan".into()),
             name: Some(TOOL_INVOKE_TOOL.into()),
@@ -2084,6 +2102,7 @@ mod tests {
             role: EventRole::Assistant,
             content: String::new(),
             reasoning_content: None,
+            reasoning_items: Vec::new(),
             tool_calls: vec![ToolCall {
                 id: "c_batch".into(),
                 name: TOOL_BATCH_TOOLS.into(),
@@ -2097,6 +2116,7 @@ mod tests {
             role: EventRole::Tool,
             content: "batch output line\n".repeat(250),
             reasoning_content: None,
+            reasoning_items: Vec::new(),
             tool_calls: Vec::new(),
             tool_call_id: Some("c_batch".into()),
             name: Some(TOOL_BATCH_TOOLS.into()),
@@ -2107,6 +2127,7 @@ mod tests {
             role: EventRole::Assistant,
             content: String::new(),
             reasoning_content: None,
+            reasoning_items: Vec::new(),
             tool_calls: vec![ToolCall {
                 id: "c_boundary".into(),
                 name: TOOL_READ_FILE.into(),
@@ -2121,6 +2142,7 @@ mod tests {
             role: EventRole::Tool,
             content: boundary_body.clone(),
             reasoning_content: None,
+            reasoning_items: Vec::new(),
             tool_calls: Vec::new(),
             tool_call_id: Some("c_boundary".into()),
             name: Some(TOOL_READ_FILE.into()),
@@ -2170,6 +2192,7 @@ mod tests {
             role: EventRole::Assistant,
             content: String::new(),
             reasoning_content: None,
+            reasoning_items: Vec::new(),
             tool_calls: vec![ToolCall {
                 id: "c_scoped".into(),
                 name: "read_file".into(),
@@ -2185,6 +2208,7 @@ mod tests {
             role: EventRole::Tool,
             content: bulky_body,
             reasoning_content: None,
+            reasoning_items: Vec::new(),
             tool_calls: Vec::new(),
             tool_call_id: Some("c_scoped".into()),
             name: Some("read_file".into()),
@@ -2297,6 +2321,7 @@ mod tests {
                 role: EventRole::Assistant,
                 content: String::new(),
                 reasoning_content: None,
+                reasoning_items: Vec::new(),
                 tool_calls: vec![ToolCall {
                     id: "c_big".into(),
                     name: "shell_exec".into(),
@@ -2310,6 +2335,7 @@ mod tests {
                 role: EventRole::Tool,
                 content: "huge log line\n".repeat(4_000),
                 reasoning_content: None,
+                reasoning_items: Vec::new(),
                 tool_calls: Vec::new(),
                 tool_call_id: Some("c_big".into()),
                 name: Some("shell_exec".into()),
@@ -2330,6 +2356,7 @@ mod tests {
                 role: EventRole::Tool,
                 content: "orphan".into(),
                 reasoning_content: None,
+                reasoning_items: Vec::new(),
                 tool_calls: Vec::new(),
                 tool_call_id: Some("ghost".into()),
                 name: Some("read_file".into()),
@@ -2340,6 +2367,7 @@ mod tests {
             role: EventRole::Assistant,
             content: String::new(),
             reasoning_content: None,
+            reasoning_items: Vec::new(),
             tool_calls: vec![ToolCall {
                 id: "missing_reply".into(),
                 name: "read_file".into(),
@@ -2409,6 +2437,7 @@ mod tests {
             role: EventRole::Assistant,
             content: String::new(),
             reasoning_content: None,
+            reasoning_items: Vec::new(),
             tool_calls: vec![ToolCall {
                 id: "w1".into(),
                 name: TOOL_WRITE_FILE.into(),
@@ -2425,6 +2454,7 @@ mod tests {
             role: EventRole::Tool,
             content: "Wrote 20400 bytes to index.html".into(),
             reasoning_content: None,
+            reasoning_items: Vec::new(),
             tool_calls: Vec::new(),
             tool_call_id: Some("w1".into()),
             name: Some(TOOL_WRITE_FILE.into()),
@@ -2437,6 +2467,7 @@ mod tests {
                 role: EventRole::Assistant,
                 content: String::new(),
                 reasoning_content: None,
+                reasoning_items: Vec::new(),
                 tool_calls: vec![ToolCall {
                     id: cid.clone(),
                     name: TOOL_READ_FILE.into(),
@@ -2450,6 +2481,7 @@ mod tests {
                 role: EventRole::Tool,
                 content: format!("const x{i} = {i};\n").repeat(80),
                 reasoning_content: None,
+                reasoning_items: Vec::new(),
                 tool_calls: Vec::new(),
                 tool_call_id: Some(cid),
                 name: Some(TOOL_READ_FILE.into()),

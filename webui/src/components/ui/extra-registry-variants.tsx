@@ -215,6 +215,8 @@ export function SpectrumToastStack({
 
 export function EasyUiModelPickerPanel({
   activeProvider,
+  browsingProvider,
+  onBrowseProvider,
   activeModel,
   providers,
   models,
@@ -223,6 +225,8 @@ export function EasyUiModelPickerPanel({
   className,
 }: {
   activeProvider: string
+  browsingProvider?: string
+  onBrowseProvider?: (providerId: string) => void
   activeModel: string
   providers: readonly ProviderDescriptor[]
   models: readonly ModelInfo[]
@@ -231,7 +235,10 @@ export function EasyUiModelPickerPanel({
   className?: string
 }) {
   const [query, setQuery] = useState('')
-  const [selectedProvider, setSelectedProvider] = useState(activeProvider || providers[0]?.id || 'anthropic')
+  const [localProvider, setLocalProvider] = useState(
+    browsingProvider || activeProvider || providers[0]?.id || 'anthropic',
+  )
+  const selectedProvider = browsingProvider || localProvider
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -270,13 +277,16 @@ export function EasyUiModelPickerPanel({
 
       {providers.length > 0 ? (
         <div className="flex items-center gap-1 overflow-x-auto border-b border-[var(--border)]/70 px-2.5 py-1.5">
-          {providers.slice(0, 5).map((p) => {
+          {providers.map((p) => {
             const active = selectedProvider === p.id
             return (
               <button
                 key={p.id}
                 type="button"
-                onClick={() => setSelectedProvider(p.id)}
+                onClick={() => {
+                  setLocalProvider(p.id)
+                  onBrowseProvider?.(p.id)
+                }}
                 className={cn(
                   'shrink-0 cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors',
                   active
@@ -299,7 +309,7 @@ export function EasyUiModelPickerPanel({
         viewportClassName="max-h-56 p-1.5 pr-3"
       >
         <div className="flex flex-col gap-0.5">
-        {filtered.slice(0, 12).map((m) => {
+        {filtered.slice(0, 60).map((m) => {
           const isSelected = m.id === activeModel
           return (
             <button

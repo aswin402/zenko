@@ -1791,6 +1791,13 @@ pub const SUGGEST_AI_MAX_TOKENS: u32 = 32;
 pub const SUGGEST_AI_TIMEOUT_SECS: u64 = 4;
 /// Voice (TTS & STT) endpoints, bounds, and Edge Neural TTS constants.
 pub const VOICE_GROQ_STT_URL: &str = "https://api.groq.com/openai/v1/audio/transcriptions";
+pub const VOICE_GROQ_TTS_URL: &str = "https://api.groq.com/openai/v1/audio/speech";
+pub const VOICE_GROQ_TTS_MAX_CHARS: usize = 198;
+pub const VOICE_GEMINI_TTS_BASE_URL: &str =
+    "https://generativelanguage.googleapis.com/v1beta/models";
+pub const VOICE_CARTESIA_TTS_URL: &str = "https://api.cartesia.ai/tts/bytes";
+pub const VOICE_CARTESIA_API_VERSION: &str = "2026-08-14";
+pub const VOICE_ELEVENLABS_TTS_BASE_URL: &str = "https://api.elevenlabs.io/v1/text-to-speech";
 pub const VOICE_SARVAM_STT_URL: &str = "https://api.sarvam.ai/speech-to-text";
 pub const VOICE_SARVAM_TTS_URL: &str = "https://api.sarvam.ai/text-to-speech";
 pub const VOICE_DEEPGRAM_STT_URL: &str = "https://api.deepgram.com/v1/listen";
@@ -2415,7 +2422,46 @@ pub const TOOL_AGENT_MESSAGE: &str = "agent_message";
 pub const TOOL_AGENT_WAIT: &str = "agent_wait";
 pub const TOOL_AGENT_KILL: &str = "agent_kill";
 pub const TOOL_AGENT_WORKTREE: &str = "agent_worktree";
+pub const TOOL_DELEGATE_CODEX: &str = "delegate_codex";
+pub const TOOL_DELEGATE_GEMINI: &str = "delegate_gemini";
 pub const TOOL_BATCH_TOOLS: &str = "batch_tools";
+
+// Official local CLI agent bridge constants (Codex CLI & Gemini CLI — zero OAuth spoofing)
+pub const CLI_AGENT_ID_CODEX: &str = "codex";
+pub const CLI_AGENT_ID_GEMINI: &str = "gemini";
+pub const CLI_AGENT_BIN_CODEX: &str = "codex";
+pub const CLI_AGENT_BIN_GEMINI: &str = "gemini";
+pub const CLI_AGENT_DEFAULT_TIMEOUT_SECS: u64 = 180;
+pub const CLI_AGENT_MIN_TIMEOUT_SECS: u64 = 15;
+pub const CLI_AGENT_MAX_TIMEOUT_SECS: u64 = 600;
+pub const CLI_AGENT_MAX_STDOUT_BYTES: usize = 2 * 1024 * 1024;
+pub const CLI_AGENT_MAX_STDERR_BYTES: usize = 64 * 1024;
+pub const CLI_AGENT_MAX_EVENTS_SUMMARY: usize = 24;
+pub const CLI_AGENT_EXTRA_ENV_KEYS: &[&str] = &[
+    "CODEX_HOME",
+    "GEMINI_CLI_HOME",
+    "XDG_CACHE_HOME",
+    "NO_COLOR",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "SSL_CERT_FILE",
+    "NODE_EXTRA_CA_CERTS",
+    "DBUS_SESSION_BUS_ADDRESS",
+];
+pub const CLI_AGENT_AUTH_ERROR_TOKENS: &[&str] = &[
+    "unauthorized",
+    "not logged in",
+    "login required",
+    "sign in",
+    "authenticate",
+    "authentication",
+    "auth method",
+    "401",
+    "invalid_grant",
+    "re-login",
+    "codex login",
+];
 pub const TOOL_INVOKE_TOOL: &str = "invoke_tool";
 pub const TOOL_SCRIPT_BLOCK: &str = "script_block";
 
@@ -2837,6 +2883,33 @@ pub const ORCH_STAGE_TRIGGER: &str = "trigger";
 pub const ORCH_STAGE_CONCISE: &str = "concise";
 pub const ORCH_STAGE_READ_LESS: &str = "read_less";
 pub const ORCH_STAGE_ZMODE: &str = "zmode";
+pub const ORCH_STAGE_FALLBACK_ROUTED: &str = "fallback_routed";
+pub const PROVIDER_FALLBACK_SEP: &str = "::";
+pub const PROVIDER_FAILOVER_TOKENS: &[&str] = &[
+    "429",
+    "402",
+    "404",
+    "408",
+    "500",
+    "502",
+    "503",
+    "504",
+    "529",
+    "rate_limit",
+    "rate limit",
+    "too many requests",
+    "insufficient",
+    "quota",
+    "overloaded",
+    "unavailable",
+    "no serving capacity",
+    "payment_required",
+    "payment method",
+    "connection failed",
+    "http request failed",
+    "timed out",
+    "timeout",
+];
 pub const NOTE_KIND_ZMODE: &str = "zmode";
 pub const ZMODES: &[&str] = &["lite", "balanced", "high", "ultra"];
 
@@ -3006,6 +3079,8 @@ pub const PLAN_MODE_SCOPED_TOOLS: &[&str] = &[
     TOOL_KNOWLEDGE_CATALOG,
     TOOL_RESEARCH_VAULT,
     TOOL_SPAWN_AGENT,
+    TOOL_DELEGATE_CODEX,
+    TOOL_DELEGATE_GEMINI,
     TOOL_AGENT_WORKTREE,
     TOOL_GIT,
     TOOL_LSP,
@@ -3073,6 +3148,8 @@ pub const COMPACTION_PROTECTED_TOOLS: &[&str] = &[
     TOOL_CONTEXT_INSPECT,
     TOOL_SESSION_SEARCH,
     TOOL_SPAWN_AGENT,
+    TOOL_DELEGATE_CODEX,
+    TOOL_DELEGATE_GEMINI,
     TOOL_AGENT_LIST,
     TOOL_AGENT_MESSAGE,
     TOOL_AGENT_WAIT,
@@ -3318,9 +3395,24 @@ pub const DEFAULT_SSE_KEEPALIVE_SECS: u64 = 15;
 // Vault key registry
 pub const VAULT_KEY_OPENROUTER: &str = "OPENROUTER_API_KEY";
 pub const VAULT_KEY_MINIMAX: &str = "MINIMAX_API_KEY";
+pub const VAULT_KEY_GROQ: &str = "GROQ_API_KEY";
+pub const VAULT_KEY_OPENCODE_ZEN: &str = "OPENCODE_API_KEY";
+pub const VAULT_KEY_MISTRAL: &str = "MISTRAL_API_KEY";
+pub const VAULT_KEY_SAMBANOVA: &str = "SAMBANOVA_API_KEY";
+pub const VAULT_KEY_CEREBRAS: &str = "CEREBRAS_API_KEY";
+pub const VAULT_KEY_NVIDIA: &str = "NVIDIA_API_KEY";
+pub const VAULT_KEY_COHERE: &str = "COHERE_API_KEY";
+pub const VAULT_KEY_CLOUDFLARE: &str = "CLOUDFLARE_API_TOKEN";
+pub const VAULT_KEY_SCALEWAY: &str = "SCALEWAY_API_KEY";
+pub const VAULT_KEY_HUGGINGFACE: &str = "HF_TOKEN";
 pub const VAULT_KEY_OPENAI: &str = "OPENAI_API_KEY";
+pub const VAULT_KEY_OPENAI_CODEX_OAUTH: &str = "OPENAI_CODEX_OAUTH_JSON";
 pub const VAULT_KEY_DEEPSEEK: &str = "DEEPSEEK_API_KEY";
 pub const VAULT_KEY_GEMINI: &str = "GEMINI_API_KEY";
+pub const VAULT_KEY_XAI: &str = "XAI_API_KEY";
+pub const VAULT_KEY_FIREWORKS: &str = "FIREWORKS_API_KEY";
+pub const VAULT_KEY_TOGETHER: &str = "TOGETHER_API_KEY";
+pub const VAULT_KEY_ZAI: &str = "ZAI_API_KEY";
 pub const VAULT_KEY_OLLAMA: &str = "OLLAMA_API_KEY";
 pub const VAULT_KEY_CUSTOM_PROVIDER: &str = "CUSTOM_PROVIDER_API_KEY";
 pub const VAULT_KEY_TELEGRAM: &str = "TELEGRAM_BOT_TOKEN";
@@ -3329,7 +3421,10 @@ pub const VAULT_KEY_WEBHOOK_SECRET: &str = "WEBHOOK_HMAC_SECRET";
 pub const VAULT_KEY_BRAVE_SEARCH: &str = "BRAVE_API_KEY";
 pub const VAULT_KEY_TAVILY_SEARCH: &str = "TAVILY_API_KEY";
 pub const VAULT_KEY_GITHUB_TOKEN: &str = "GITHUB_TOKEN";
-pub const VAULT_KEY_GROQ_VOICE: &str = "GROQ_API_KEY";
+pub const VAULT_KEY_GROQ_VOICE: &str = VAULT_KEY_GROQ;
+pub const VAULT_KEY_GEMINI_VOICE: &str = VAULT_KEY_GEMINI;
+pub const VAULT_KEY_CARTESIA_VOICE: &str = "CARTESIA_API_KEY";
+pub const VAULT_KEY_ELEVENLABS_VOICE: &str = "ELEVENLABS_API_KEY";
 pub const VAULT_KEY_SARVAM_VOICE: &str = "SARVAM_API_KEY";
 pub const VAULT_KEY_DEEPGRAM_VOICE: &str = "DEEPGRAM_API_KEY";
 pub const VAULT_KEY_VOICE_CUSTOM: &str = "VOICE_CUSTOM_API_KEY";
@@ -3346,9 +3441,27 @@ pub const ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS: &[&str] = &[
 ];
 
 // Provider protocol constants
+pub const PROVIDER_ID_OPENAI_CODEX: &str = "openai_codex";
 pub const PROVIDER_HTTP_REFERER: &str = "https://github.com/aswin402/zenko";
 pub const PROVIDER_X_TITLE: &str = "Zenko Autonomous Agent";
 pub const MINIMAX_TEMP_MIN: f32 = 0.01;
+
+// Official OpenAI "Sign in with ChatGPT" Open-Source Local Agent OAuth (PKCE + Responses API)
+pub const OPENAI_OAUTH_AUTHORIZE_URL: &str = "https://auth.openai.com/api/accounts/authorize";
+pub const OPENAI_OAUTH_TOKEN_URL: &str = "https://auth.openai.com/api/accounts/oauth/token";
+pub const OPENAI_OAUTH_RESOURCE: &str = "https://api.openai.com/v1";
+pub const OPENAI_OAUTH_DYNAMIC_CLIENT_ID: &str = "dynamic_agent_client";
+pub const OPENAI_OAUTH_AGENT_NAME_HINT: &str = "Zenko";
+pub const OPENAI_OAUTH_SCOPES: &str =
+    "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
+pub const OPENAI_OAUTH_CALLBACK_PATH: &str = "/auth/callback";
+pub const OPENAI_OAUTH_REFRESH_LEEWAY_SECS: i64 = 120;
+pub const OPENAI_OAUTH_FLOW_TIMEOUT_SECS: u64 = 300;
+pub const OPENAI_RESPONSES_DEFAULT_INSTRUCTIONS: &str =
+    "You are Zenko, a helpful autonomous AI assistant.";
+pub const OPENAI_RESPONSES_INCLUDE_ENCRYPTED_REASONING: &str = "reasoning.encrypted_content";
+pub const OPENAI_RESPONSES_COMMENTARY_HINT: &str =
+    "When calling tools, emit a brief one-sentence commentary update stating what you are checking or doing next; keep final answers concise.";
 pub const MINIMAX_TEMP_MAX: f32 = 1.0;
 
 pub const DEFAULT_ALLOWED_SHELL_PREFIXES: &[&str] = &[

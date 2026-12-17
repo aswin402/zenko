@@ -1,6 +1,112 @@
 use super::*;
 
+fn is_failover_eligible_error(err: &ZenkoError) -> bool {
+    if matches!(err, ZenkoError::Cancelled) || is_provider_context_overflow_error(err) {
+        return false;
+    }
+    let lower = err.to_string().to_ascii_lowercase();
+    zenko_core::PROVIDER_FAILOVER_TOKENS
+        .iter()
+        .any(|tok| lower.contains(tok))
+}
+
 impl AgentRuntime {
+    /// Streams a completion using the primary provider, automatically walking configured
+    /// `cfg.provider.fallbacks` (both same-provider models and cross-provider `provider::model`
+    /// routes) when a rate-limit, billing, capacity, or transient upstream error occurs.
+    async fn stream_chat_with_fallbacks(
+        &self,
+        cfg: &ZenkoConfig,
+        req: ChatRequest,
+        cancel: CancellationToken,
+        session_id: &str,
+        tier: zenko_core::ExecutionTier,
+    ) -> Result<zenko_core::DeltaStream> {
+        let primary_err = match self.provider.stream_chat(req.clone(), cancel.clone()).await {
+            Ok(stream) => return Ok(stream),
+            Err(err) => err,
+        };
+
+        if cfg.provider.fallbacks.is_empty() || !is_failover_eligible_error(&primary_err) {
+            return Err(primary_err);
+        }
+
+        let active_provider_id = cfg.provider.kind.as_str();
+        let mut tried = 0usize;
+
+        for raw_entry in &cfg.provider.fallbacks {
+            if cancel.is_cancelled() {
+                return Err(ZenkoError::Cancelled);
+            }
+            let Some((target_desc, target_model)) =
+                zenko_core::parse_fallback_route(raw_entry, active_provider_id)
+            else {
+                continue;
+            };
+            let same_provider = target_desc.id.eq_ignore_ascii_case(active_provider_id);
+            if same_provider && target_model.eq_ignore_ascii_case(&req.model) {
+                continue;
+            }
+
+            let target_key = match self.vault.get(target_desc.vault_secret_key) {
+                Ok(k) => k,
+                Err(_) => None,
+            };
+            let key_missing = target_key
+                .as_deref()
+                .map(|k| k.trim().is_empty())
+                .unwrap_or(true);
+            if target_desc.requires_api_key && key_missing {
+                continue;
+            }
+
+            let target_base = match same_provider && !cfg.provider.base_url.trim().is_empty() {
+                true => Some(cfg.provider.base_url.as_str()),
+                false => None,
+            };
+            let mut fb_req = req.clone();
+            fb_req.model = target_model.to_string();
+            fb_req.fallbacks.clear();
+            tried += 1;
+
+            match self
+                .provider
+                .stream_chat_for_provider(
+                    target_desc.id,
+                    target_base,
+                    target_key,
+                    fb_req,
+                    cancel.clone(),
+                )
+                .await
+            {
+                Ok(stream) => {
+                    self.emit(AgentEvent::OrchestratorUpdated {
+                        session_id: session_id.to_string(),
+                        stage: zenko_core::ORCH_STAGE_FALLBACK_ROUTED.into(),
+                        tier,
+                        detail: format!(
+                            "Failover routed to {} · {} after primary error",
+                            target_desc.label, target_model
+                        ),
+                        model: Some(target_model.to_string()),
+                    });
+                    return Ok(stream);
+                }
+                Err(ZenkoError::Cancelled) => return Err(ZenkoError::Cancelled),
+                Err(_) => continue,
+            }
+        }
+
+        match tried {
+            0 => Err(primary_err),
+            n => Err(ZenkoError::Provider(format!(
+                "{primary_err} (also failed {n} fallback route{})",
+                if n == 1 { "" } else { "s" }
+            ))),
+        }
+    }
+
     pub async fn run_turn(
         self: &Arc<Self>,
         session_id: &str,
@@ -1518,7 +1624,10 @@ impl AgentRuntime {
                     false => None,
                 };
 
-                match self.provider.stream_chat(chat_req, cancel.clone()).await {
+                match self
+                    .stream_chat_with_fallbacks(&cfg, chat_req, cancel.clone(), &session_id, orch.triage.tier)
+                    .await
+                {
                     Ok(s) => break (s, wire_req_meta, sent_raw_bytes),
                     Err(err)
                         if is_provider_context_overflow_error(&err)
@@ -1573,6 +1682,7 @@ impl AgentRuntime {
             };
 
             let mut thinking_buf = String::new();
+            let mut reasoning_items: Vec<Value> = Vec::new();
             let mut text_buf = String::new();
             let mut tool_calls: Vec<ToolCall> = Vec::new();
             let mut usage = UsageStats::default();
@@ -1590,6 +1700,9 @@ impl AgentRuntime {
                             turn_id: turn_id.clone(),
                             text: t,
                         });
+                    }
+                    LlmDelta::ReasoningItem(ri) => {
+                        reasoning_items.push(ri);
                     }
                     LlmDelta::Text(t) => {
                         text_buf.push_str(&t);
@@ -1718,6 +1831,21 @@ impl AgentRuntime {
                 false => text_buf.clone(),
             };
 
+            let mut assistant_payload = json!({
+                "text": sanitized_text,
+                "thinking": thinking_buf,
+                "tool_calls": tool_calls,
+                "model": model,
+                "duration_ms": iter_duration_ms,
+                "thinking_ms": thinking_ms,
+                "orchestrator_tier": orch.triage.tier,
+                "orchestrator_stage": last_orch_stage,
+            });
+            if !reasoning_items.is_empty()
+                && let Some(obj) = assistant_payload.as_object_mut()
+            {
+                obj.insert("reasoning_items".into(), Value::Array(reasoning_items));
+            }
             let assistant_ev = self.store.append_event(
                 &session_id,
                 head_id.as_deref(),
@@ -1726,16 +1854,7 @@ impl AgentRuntime {
                     true => EventKind::Message,
                     false => EventKind::ToolCall,
                 },
-                json!({
-                    "text": sanitized_text,
-                    "thinking": thinking_buf,
-                    "tool_calls": tool_calls,
-                    "model": model,
-                    "duration_ms": iter_duration_ms,
-                    "thinking_ms": thinking_ms,
-                    "orchestrator_tier": orch.triage.tier,
-                    "orchestrator_stage": last_orch_stage,
-                }),
+                assistant_payload,
                 &usage,
             )?;
             head_id = Some(assistant_ev.id.clone());
@@ -3229,7 +3348,10 @@ impl AgentRuntime {
                     reasoning_effort: effective_effort,
                     prompt_cache_key: last_prompt_cache_key.clone(),
                 };
-                match self.provider.stream_chat(synth_req, cancel.clone()).await {
+                match self
+                    .stream_chat_with_fallbacks(&cfg, synth_req, cancel.clone(), &session_id, orch.triage.tier)
+                    .await
+                {
                     Ok(s) => break Ok(s),
                     Err(err)
                         if is_provider_context_overflow_error(&err)
@@ -3300,7 +3422,9 @@ impl AgentRuntime {
                                 });
                             }
                             LlmDelta::Usage(u) => synth_usage = u,
-                            LlmDelta::ToolCallComplete(_) | LlmDelta::Done { .. } => {}
+                            LlmDelta::ReasoningItem(_)
+                            | LlmDelta::ToolCallComplete(_)
+                            | LlmDelta::Done { .. } => {}
                         },
                         Err(err) => {
                             synth_stream_err = Some(err.to_string());

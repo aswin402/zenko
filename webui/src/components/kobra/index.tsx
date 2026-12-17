@@ -394,7 +394,7 @@ export function KobraQuestionCard({
   return (
     <div
       className={cn(
-        "flex w-full flex-col gap-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--card)]/90 p-4",
+        "flex w-full flex-col gap-3 py-1",
         className,
       )}
     >

@@ -3,8 +3,10 @@
 //! from each provider's `/models` API and hydrated via the live metadata registry.
 
 use crate::{
+    CLI_AGENT_BIN_CODEX, CLI_AGENT_BIN_GEMINI, CLI_AGENT_ID_CODEX, CLI_AGENT_ID_GEMINI,
     CodeMinimalismMode, ConciseMode, MINIMALISM_BLOAT_HINT_NET_LOC_FULL,
-    VAULT_KEY_DEEPGRAM_VOICE, VAULT_KEY_GROQ_VOICE, VAULT_KEY_SARVAM_VOICE,
+    VAULT_KEY_CARTESIA_VOICE, VAULT_KEY_DEEPGRAM_VOICE, VAULT_KEY_ELEVENLABS_VOICE,
+    VAULT_KEY_GEMINI_VOICE, VAULT_KEY_GROQ_VOICE, VAULT_KEY_SARVAM_VOICE,
     VAULT_KEY_VOICE_CUSTOM,
     MINIMALISM_BLOAT_HINT_NET_LOC_LITE, MINIMALISM_BLOAT_HINT_NET_LOC_ULTRA,
     MINIMALISM_BLOAT_HINT_NEW_FILES_FULL, MINIMALISM_BLOAT_HINT_NEW_FILES_LITE,
@@ -23,12 +25,16 @@ use crate::{
     TOOL_SESSION_SEARCH, TOOL_SESSION_TASK, TOOL_SHELL_EXEC, TOOL_SKILL_COMPILE, TOOL_SKILL_EVAL,
     TOOL_ARCH_MAP, TOOL_KNOWLEDGE_GRAPH,
     TOOL_SKILL_MANAGE, TOOL_SKILL_VIEW,
-    TOOL_SPAWN_AGENT, TOOL_TOKEN_ECONOMY, TOOL_TOOL_SEARCH, TOOL_WEB_FETCH, TOOL_WEB_SEARCH,
+    TOOL_DELEGATE_CODEX, TOOL_DELEGATE_GEMINI, TOOL_SPAWN_AGENT, TOOL_TOKEN_ECONOMY, TOOL_TOOL_SEARCH, TOOL_WEB_FETCH, TOOL_WEB_SEARCH,
     TOOL_WRITE_FILE, TOOL_ZBROWSER, TOOL_ZCRAWL, TOOL_ZPOWERS, TOOL_ZSEARCH, TOOL_ZSEARCH_RECALL,
-    ResearchVolatility, ToolSet,
-    VAULT_KEY_BRAVE_SEARCH, VAULT_KEY_CUSTOM_PROVIDER,
-    VAULT_KEY_DEEPSEEK, VAULT_KEY_GEMINI, VAULT_KEY_MINIMAX, VAULT_KEY_OLLAMA, VAULT_KEY_OPENAI,
-    VAULT_KEY_OPENROUTER, VAULT_KEY_TAVILY_SEARCH, VAULT_KEY_TELEGRAM, VAULT_KEY_WEBHOOK_SECRET,
+    PROVIDER_ID_OPENAI_CODEX, ResearchVolatility, ToolSet,
+    VAULT_KEY_BRAVE_SEARCH, VAULT_KEY_CEREBRAS, VAULT_KEY_CLOUDFLARE, VAULT_KEY_COHERE,
+    VAULT_KEY_CUSTOM_PROVIDER, VAULT_KEY_DEEPSEEK, VAULT_KEY_FIREWORKS, VAULT_KEY_GEMINI,
+    VAULT_KEY_GROQ, VAULT_KEY_HUGGINGFACE, VAULT_KEY_MINIMAX, VAULT_KEY_MISTRAL, VAULT_KEY_NVIDIA,
+    VAULT_KEY_OLLAMA, VAULT_KEY_OPENAI, VAULT_KEY_OPENAI_CODEX_OAUTH, VAULT_KEY_OPENCODE_ZEN,
+    VAULT_KEY_OPENROUTER,
+    VAULT_KEY_SAMBANOVA, VAULT_KEY_SCALEWAY, VAULT_KEY_TAVILY_SEARCH, VAULT_KEY_TELEGRAM,
+    VAULT_KEY_TOGETHER, VAULT_KEY_WEBHOOK_SECRET, VAULT_KEY_XAI, VAULT_KEY_ZAI,
     WEB_SEARCH_BRAVE_URL, WEB_SEARCH_DDG_URL, WEB_SEARCH_TAVILY_URL,
     ZMODE_BALANCED_COMPACTION_RATIO, ZMODE_BALANCED_COMPACTION_WINDOW_CAP,
     ZMODE_BALANCED_MICROCOMPACT_RATIO, ZMODE_BALANCED_P90_MULTIPLIER,
@@ -61,6 +67,18 @@ pub enum ProviderDialect {
     OpenRouter,
     MiniMax,
     OpenAiCompat,
+    OpenAiResponses,
+}
+
+/// Access/pricing tier classification shared across CLI, WebUI, and discovery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderTier {
+    FreeTier,
+    TrialCredits,
+    LocalFree,
+    Paid,
+    Custom,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -73,10 +91,18 @@ pub struct ProviderDescriptor {
     /// context limits, output limits, pricing, tool-calling, and reasoning flags.
     pub metadata_keys: &'static [&'static str],
     pub requires_api_key: bool,
+    pub uses_oauth: bool,
     pub is_local_free: bool,
     pub vault_secret_key: &'static str,
     pub supports_prompt_caching: bool,
     pub supports_sticky_routing: bool,
+    pub supports_stream_options: bool,
+    pub supports_reasoning_effort: bool,
+    pub tier: ProviderTier,
+    /// Concise, verified note on recurring free allowances or starter credits (empty when paid-only).
+    pub free_quota: &'static str,
+    /// Official provider console / API key page (empty for custom endpoints).
+    pub signup_url: &'static str,
     pub dialect: ProviderDialect,
 }
 
@@ -284,7 +310,12 @@ impl SubagentRoleDescriptor {
         if self.denied_tools.contains(&tool_name) {
             return false;
         }
-        if !self.can_spawn_children && tool_name == TOOL_SPAWN_AGENT {
+        if !self.can_spawn_children
+            && matches!(
+                tool_name,
+                TOOL_SPAWN_AGENT | TOOL_DELEGATE_CODEX | TOOL_DELEGATE_GEMINI
+            )
+        {
             return false;
         }
         match self.allowed_tools.is_empty() {
@@ -654,92 +685,419 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
     ProviderDescriptor {
         id: "openrouter",
         label: "OpenRouter",
-        description: "Unified router (live free & frontier models, fallbacks, sticky KV caching)",
+        description: "Multi-provider gateway with rotating :free models, fallbacks, and sticky KV caching.",
         default_base_url: "https://openrouter.ai/api/v1",
         metadata_keys: &["openrouter"],
         requires_api_key: true,
+        uses_oauth: false,
         is_local_free: false,
         vault_secret_key: VAULT_KEY_OPENROUTER,
         supports_prompt_caching: true,
         supports_sticky_routing: true,
+        supports_stream_options: true,
+        supports_reasoning_effort: true,
+        tier: ProviderTier::FreeTier,
+        free_quota: "20 RPM · 50 req/day on :free (1,000/day after $10 credit)",
+        signup_url: "https://openrouter.ai/keys",
         dialect: ProviderDialect::OpenRouter,
+    },
+    ProviderDescriptor {
+        id: PROVIDER_ID_OPENAI_CODEX,
+        label: "OpenAI Codex",
+        description: "Sign in with ChatGPT (Plus/Pro/Codex plan) via official OpenAI OAuth PKCE & Responses API.",
+        default_base_url: crate::constants::OPENAI_OAUTH_RESOURCE,
+        metadata_keys: &["openai"],
+        requires_api_key: true,
+        uses_oauth: true,
+        is_local_free: false,
+        vault_secret_key: VAULT_KEY_OPENAI_CODEX_OAUTH,
+        supports_prompt_caching: true,
+        supports_sticky_routing: false,
+        supports_stream_options: false,
+        supports_reasoning_effort: true,
+        tier: ProviderTier::Paid,
+        free_quota: "Included with your ChatGPT Plus / Pro / Codex plan",
+        signup_url: "https://chatgpt.com",
+        dialect: ProviderDialect::OpenAiResponses,
     },
     ProviderDescriptor {
         id: "minimax",
         label: "MiniMax",
-        description: "MiniMax OpenAI-compatible API with interleaved thinking & tool use",
+        description: "OpenAI-compatible MiniMax endpoint with interleaved reasoning and tool calling.",
         default_base_url: "https://api.minimax.io/v1",
         metadata_keys: &["minimax", "minimax-cn"],
         requires_api_key: true,
+        uses_oauth: false,
         is_local_free: false,
         vault_secret_key: VAULT_KEY_MINIMAX,
         supports_prompt_caching: true,
         supports_sticky_routing: false,
+        supports_stream_options: true,
+        supports_reasoning_effort: false,
+        tier: ProviderTier::Paid,
+        free_quota: "",
+        signup_url: "https://platform.minimax.io",
         dialect: ProviderDialect::MiniMax,
     },
     ProviderDescriptor {
-        id: "openai",
-        label: "OpenAI",
-        description: "Direct OpenAI Chat Completions API",
-        default_base_url: "https://api.openai.com/v1",
-        metadata_keys: &["openai"],
+        id: "groq",
+        label: "Groq",
+        description: "Low-latency LPU inference for open-weight models. Shares GROQ_API_KEY with Whisper STT.",
+        default_base_url: "https://api.groq.com/openai/v1",
+        metadata_keys: &["groq"],
         requires_api_key: true,
+        uses_oauth: false,
         is_local_free: false,
-        vault_secret_key: VAULT_KEY_OPENAI,
-        supports_prompt_caching: true,
+        vault_secret_key: VAULT_KEY_GROQ,
+        supports_prompt_caching: false,
         supports_sticky_routing: false,
+        supports_stream_options: true,
+        supports_reasoning_effort: true,
+        tier: ProviderTier::FreeTier,
+        free_quota: "~30 RPM · 1,000 req/day · model-dependent TPD (no card)",
+        signup_url: "https://console.groq.com/keys",
         dialect: ProviderDialect::OpenAiCompat,
     },
     ProviderDescriptor {
-        id: "deepseek",
-        label: "DeepSeek",
-        description: "DeepSeek OpenAI-compatible reasoning & chat API",
-        default_base_url: "https://api.deepseek.com/v1",
-        metadata_keys: &["deepseek"],
+        id: "opencode_zen",
+        label: "OpenCode Zen",
+        description: "Curated coding-agent gateway with rotating -free models and pay-as-you-go frontier access.",
+        default_base_url: "https://opencode.ai/zen/v1",
+        metadata_keys: &["opencode"],
         requires_api_key: true,
+        uses_oauth: false,
         is_local_free: false,
-        vault_secret_key: VAULT_KEY_DEEPSEEK,
-        supports_prompt_caching: true,
+        vault_secret_key: VAULT_KEY_OPENCODE_ZEN,
+        supports_prompt_caching: false,
         supports_sticky_routing: false,
+        supports_stream_options: true,
+        supports_reasoning_effort: true,
+        tier: ProviderTier::FreeTier,
+        free_quota: "Rotating -free coding models (fair-use rate limits)",
+        signup_url: "https://opencode.ai/zen",
         dialect: ProviderDialect::OpenAiCompat,
     },
     ProviderDescriptor {
         id: "gemini",
         label: "Google Gemini",
-        description: "Google AI Studio OpenAI-compatible endpoint",
+        description: "Google AI Studio OpenAI-compatible API with long-context Flash and Gemma models.",
         default_base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
         metadata_keys: &["google"],
         requires_api_key: true,
+        uses_oauth: false,
         is_local_free: false,
         vault_secret_key: VAULT_KEY_GEMINI,
         supports_prompt_caching: true,
         supports_sticky_routing: false,
+        supports_stream_options: true,
+        supports_reasoning_effort: true,
+        tier: ProviderTier::FreeTier,
+        free_quota: "Free daily RPM/RPD on Flash & Gemma via AI Studio (no card)",
+        signup_url: "https://aistudio.google.com/apikey",
+        dialect: ProviderDialect::OpenAiCompat,
+    },
+    ProviderDescriptor {
+        id: "sambanova",
+        label: "SambaNova Cloud",
+        description: "High-throughput RDU inference hosting open-weight Llama, Qwen, and DeepSeek models.",
+        default_base_url: "https://api.sambanova.ai/v1",
+        metadata_keys: &["sambanova"],
+        requires_api_key: true,
+        uses_oauth: false,
+        is_local_free: false,
+        vault_secret_key: VAULT_KEY_SAMBANOVA,
+        supports_prompt_caching: false,
+        supports_sticky_routing: false,
+        supports_stream_options: true,
+        supports_reasoning_effort: false,
+        tier: ProviderTier::FreeTier,
+        free_quota: "20 RPM · 20 req/day · 200k tokens/day free tier (no card)",
+        signup_url: "https://cloud.sambanova.ai/apis",
+        dialect: ProviderDialect::OpenAiCompat,
+    },
+    ProviderDescriptor {
+        id: "nvidia",
+        label: "NVIDIA NIM",
+        description: "NVIDIA API Catalog hosting accelerated open-weight and Nemotron models for prototyping.",
+        default_base_url: "https://integrate.api.nvidia.com/v1",
+        metadata_keys: &["nvidia"],
+        requires_api_key: true,
+        uses_oauth: false,
+        is_local_free: false,
+        vault_secret_key: VAULT_KEY_NVIDIA,
+        supports_prompt_caching: false,
+        supports_sticky_routing: false,
+        supports_stream_options: true,
+        supports_reasoning_effort: false,
+        tier: ProviderTier::FreeTier,
+        free_quota: "Free developer prototyping credits (~40 RPM, no card)",
+        signup_url: "https://build.nvidia.com",
+        dialect: ProviderDialect::OpenAiCompat,
+    },
+    ProviderDescriptor {
+        id: "cohere",
+        label: "Cohere",
+        description: "Cohere Compatibility API for Command models with structured tool use.",
+        default_base_url: "https://api.cohere.ai/compatibility/v1",
+        metadata_keys: &["cohere"],
+        requires_api_key: true,
+        uses_oauth: false,
+        is_local_free: false,
+        vault_secret_key: VAULT_KEY_COHERE,
+        supports_prompt_caching: false,
+        supports_sticky_routing: false,
+        supports_stream_options: false,
+        supports_reasoning_effort: false,
+        tier: ProviderTier::FreeTier,
+        free_quota: "Free Trial key: ~20 RPM · 1,000 req/month (non-commercial)",
+        signup_url: "https://dashboard.cohere.com/api-keys",
+        dialect: ProviderDialect::OpenAiCompat,
+    },
+    ProviderDescriptor {
+        id: "cloudflare",
+        label: "Cloudflare Workers AI",
+        description: "Edge open-weight inference. Replace YOUR_ACCOUNT_ID in the Base URL with your Cloudflare Account ID.",
+        default_base_url: "https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT_ID/ai/v1",
+        metadata_keys: &["cloudflare-workers-ai"],
+        requires_api_key: true,
+        uses_oauth: false,
+        is_local_free: false,
+        vault_secret_key: VAULT_KEY_CLOUDFLARE,
+        supports_prompt_caching: false,
+        supports_sticky_routing: false,
+        supports_stream_options: true,
+        supports_reasoning_effort: false,
+        tier: ProviderTier::FreeTier,
+        free_quota: "10,000 free Neurons/day resetting at 00:00 UTC",
+        signup_url: "https://dash.cloudflare.com/?to=/:account/ai/workers-ai",
+        dialect: ProviderDialect::OpenAiCompat,
+    },
+    ProviderDescriptor {
+        id: "mistral",
+        label: "Mistral AI",
+        description: "Mistral La Plateforme and Codestral models with strict schema validation handled automatically.",
+        default_base_url: "https://api.mistral.ai/v1",
+        metadata_keys: &["mistral"],
+        requires_api_key: true,
+        uses_oauth: false,
+        is_local_free: false,
+        vault_secret_key: VAULT_KEY_MISTRAL,
+        supports_prompt_caching: false,
+        supports_sticky_routing: false,
+        supports_stream_options: false,
+        supports_reasoning_effort: false,
+        tier: ProviderTier::TrialCredits,
+        free_quota: "Experiment / Codestral dev access (verification or billing required)",
+        signup_url: "https://console.mistral.ai/api-keys",
+        dialect: ProviderDialect::OpenAiCompat,
+    },
+    ProviderDescriptor {
+        id: "cerebras",
+        label: "Cerebras",
+        description: "Wafer-scale inference delivering 1,500–3,000+ tok/s on open-weight models.",
+        default_base_url: "https://api.cerebras.ai/v1",
+        metadata_keys: &["cerebras"],
+        requires_api_key: true,
+        uses_oauth: false,
+        is_local_free: false,
+        vault_secret_key: VAULT_KEY_CEREBRAS,
+        supports_prompt_caching: false,
+        supports_sticky_routing: false,
+        supports_stream_options: true,
+        supports_reasoning_effort: true,
+        tier: ProviderTier::TrialCredits,
+        free_quota: "Trial credits / daily developer quotas on open models",
+        signup_url: "https://cloud.cerebras.ai",
+        dialect: ProviderDialect::OpenAiCompat,
+    },
+    ProviderDescriptor {
+        id: "scaleway",
+        label: "Scaleway Generative APIs",
+        description: "European sovereign GDPR-compliant serverless inference for open-weight models.",
+        default_base_url: "https://api.scaleway.ai/v1",
+        metadata_keys: &["scaleway"],
+        requires_api_key: true,
+        uses_oauth: false,
+        is_local_free: false,
+        vault_secret_key: VAULT_KEY_SCALEWAY,
+        supports_prompt_caching: false,
+        supports_sticky_routing: false,
+        supports_stream_options: true,
+        supports_reasoning_effort: false,
+        tier: ProviderTier::TrialCredits,
+        free_quota: "1,000,000 free starter tokens for new accounts",
+        signup_url: "https://console.scaleway.com/generative-api/models",
+        dialect: ProviderDialect::OpenAiCompat,
+    },
+    ProviderDescriptor {
+        id: "huggingface",
+        label: "Hugging Face Router",
+        description: "Unified OpenAI-compatible router across Hugging Face Inference Providers.",
+        default_base_url: "https://router.huggingface.co/v1",
+        metadata_keys: &["huggingface"],
+        requires_api_key: true,
+        uses_oauth: false,
+        is_local_free: false,
+        vault_secret_key: VAULT_KEY_HUGGINGFACE,
+        supports_prompt_caching: false,
+        supports_sticky_routing: false,
+        supports_stream_options: true,
+        supports_reasoning_effort: false,
+        tier: ProviderTier::TrialCredits,
+        free_quota: "$2/month included credits on PRO & Team accounts",
+        signup_url: "https://huggingface.co/settings/tokens",
+        dialect: ProviderDialect::OpenAiCompat,
+    },
+    ProviderDescriptor {
+        id: "fireworks",
+        label: "Fireworks AI",
+        description: "Fast serverless inference for open-weight Llama, Qwen, and DeepSeek models.",
+        default_base_url: "https://api.fireworks.ai/inference/v1",
+        metadata_keys: &["fireworks-ai"],
+        requires_api_key: true,
+        uses_oauth: false,
+        is_local_free: false,
+        vault_secret_key: VAULT_KEY_FIREWORKS,
+        supports_prompt_caching: false,
+        supports_sticky_routing: false,
+        supports_stream_options: true,
+        supports_reasoning_effort: false,
+        tier: ProviderTier::TrialCredits,
+        free_quota: "Starter trial credits for serverless open models",
+        signup_url: "https://fireworks.ai/account/api-keys",
+        dialect: ProviderDialect::OpenAiCompat,
+    },
+    ProviderDescriptor {
+        id: "together",
+        label: "Together AI",
+        description: "Broad catalog of serverless open-weight chat, code, and reasoning models.",
+        default_base_url: "https://api.together.xyz/v1",
+        metadata_keys: &["togetherai"],
+        requires_api_key: true,
+        uses_oauth: false,
+        is_local_free: false,
+        vault_secret_key: VAULT_KEY_TOGETHER,
+        supports_prompt_caching: false,
+        supports_sticky_routing: false,
+        supports_stream_options: true,
+        supports_reasoning_effort: false,
+        tier: ProviderTier::TrialCredits,
+        free_quota: "Starter credits + low-cost serverless open weights",
+        signup_url: "https://api.together.xyz/settings/api-keys",
+        dialect: ProviderDialect::OpenAiCompat,
+    },
+    ProviderDescriptor {
+        id: "openai",
+        label: "OpenAI",
+        description: "Direct OpenAI Chat Completions API with prompt caching and reasoning effort.",
+        default_base_url: "https://api.openai.com/v1",
+        metadata_keys: &["openai"],
+        requires_api_key: true,
+        uses_oauth: false,
+        is_local_free: false,
+        vault_secret_key: VAULT_KEY_OPENAI,
+        supports_prompt_caching: true,
+        supports_sticky_routing: false,
+        supports_stream_options: true,
+        supports_reasoning_effort: true,
+        tier: ProviderTier::Paid,
+        free_quota: "",
+        signup_url: "https://platform.openai.com/api-keys",
+        dialect: ProviderDialect::OpenAiCompat,
+    },
+    ProviderDescriptor {
+        id: "deepseek",
+        label: "DeepSeek",
+        description: "Direct DeepSeek reasoning and chat API with automatic prefix caching.",
+        default_base_url: "https://api.deepseek.com/v1",
+        metadata_keys: &["deepseek"],
+        requires_api_key: true,
+        uses_oauth: false,
+        is_local_free: false,
+        vault_secret_key: VAULT_KEY_DEEPSEEK,
+        supports_prompt_caching: true,
+        supports_sticky_routing: false,
+        supports_stream_options: true,
+        supports_reasoning_effort: true,
+        tier: ProviderTier::Paid,
+        free_quota: "",
+        signup_url: "https://platform.deepseek.com/api_keys",
+        dialect: ProviderDialect::OpenAiCompat,
+    },
+    ProviderDescriptor {
+        id: "xai",
+        label: "xAI (Grok)",
+        description: "Direct xAI API for Grok reasoning and long-context models.",
+        default_base_url: "https://api.x.ai/v1",
+        metadata_keys: &["xai"],
+        requires_api_key: true,
+        uses_oauth: false,
+        is_local_free: false,
+        vault_secret_key: VAULT_KEY_XAI,
+        supports_prompt_caching: true,
+        supports_sticky_routing: false,
+        supports_stream_options: true,
+        supports_reasoning_effort: true,
+        tier: ProviderTier::Paid,
+        free_quota: "",
+        signup_url: "https://console.x.ai",
+        dialect: ProviderDialect::OpenAiCompat,
+    },
+    ProviderDescriptor {
+        id: "zai",
+        label: "Z.AI (GLM)",
+        description: "Official Z.AI OpenAI-compatible endpoint for GLM coding and reasoning models.",
+        default_base_url: "https://api.z.ai/api/paas/v4",
+        metadata_keys: &["zai", "zhipuai"],
+        requires_api_key: true,
+        uses_oauth: false,
+        is_local_free: false,
+        vault_secret_key: VAULT_KEY_ZAI,
+        supports_prompt_caching: false,
+        supports_sticky_routing: false,
+        supports_stream_options: true,
+        supports_reasoning_effort: false,
+        tier: ProviderTier::Paid,
+        free_quota: "",
+        signup_url: "https://z.ai/manage-apikey/apikey-list",
         dialect: ProviderDialect::OpenAiCompat,
     },
     ProviderDescriptor {
         id: "ollama",
         label: "Ollama (Local)",
-        description: "Local offline inference — 100% free, zero API key required",
+        description: "Offline local inference on your machine with no API key required.",
         default_base_url: "http://127.0.0.1:11434/v1",
         metadata_keys: &[],
         requires_api_key: false,
+        uses_oauth: false,
         is_local_free: true,
         vault_secret_key: VAULT_KEY_OLLAMA,
         supports_prompt_caching: false,
         supports_sticky_routing: false,
+        supports_stream_options: true,
+        supports_reasoning_effort: true,
+        tier: ProviderTier::LocalFree,
+        free_quota: "Unlimited offline local inference · no API key",
+        signup_url: "https://ollama.com",
         dialect: ProviderDialect::OpenAiCompat,
     },
     ProviderDescriptor {
         id: "custom",
         label: "Custom OpenAI-Compatible",
-        description: "vLLM, llama.cpp, LiteLLM, or private proxy endpoint",
+        description: "Connect vLLM, llama.cpp, SGLang, LiteLLM, or any private OpenAI-compatible server.",
         default_base_url: "http://127.0.0.1:8000/v1",
         metadata_keys: &[],
         requires_api_key: false,
+        uses_oauth: false,
         is_local_free: false,
         vault_secret_key: VAULT_KEY_CUSTOM_PROVIDER,
-        supports_prompt_caching: false,
+        supports_prompt_caching: true,
         supports_sticky_routing: false,
+        supports_stream_options: true,
+        supports_reasoning_effort: true,
+        tier: ProviderTier::Custom,
+        free_quota: "",
+        signup_url: "",
         dialect: ProviderDialect::OpenAiCompat,
     },
 ];
@@ -1342,17 +1700,185 @@ pub fn find_lsp_server_by_id(id: &str) -> Option<&'static LspServerDescriptor> {
         .find(|s| s.id.eq_ignore_ascii_case(id.trim()))
 }
 
-pub fn find_provider(id: &str) -> &'static ProviderDescriptor {
+pub fn try_find_provider(id: &str) -> Option<&'static ProviderDescriptor> {
+    let trimmed = id.trim();
     PROVIDER_REGISTRY
         .iter()
-        .find(|p| p.id.eq_ignore_ascii_case(id))
-        .unwrap_or(&PROVIDER_REGISTRY[0])
+        .find(|p| p.id.eq_ignore_ascii_case(trimmed))
+}
+
+pub fn find_provider(id: &str) -> &'static ProviderDescriptor {
+    try_find_provider(id).unwrap_or(&PROVIDER_REGISTRY[0])
+}
+
+/// Parses a fallback route entry as either `provider_id::model_id` (cross-provider failover)
+/// or a plain `model_id` on `active_provider_id`.
+pub fn parse_fallback_route<'a>(
+    entry: &'a str,
+    active_provider_id: &'a str,
+) -> Option<(&'static ProviderDescriptor, &'a str)> {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some((raw_pid, raw_model)) = trimmed.split_once(crate::constants::PROVIDER_FALLBACK_SEP)
+        && let Some(desc) = try_find_provider(raw_pid)
+    {
+        let model = raw_model.trim();
+        return (!model.is_empty()).then_some((desc, model));
+    }
+    Some((find_provider(active_provider_id), trimmed))
 }
 
 pub fn find_gateway(id: &str) -> Option<&'static GatewayDescriptor> {
     GATEWAY_REGISTRY
         .iter()
         .find(|g| g.id.eq_ignore_ascii_case(id))
+}
+
+/// Official local CLI coding/reasoning agent backend kind (zero OAuth spoofing; delegates to
+/// OpenAI's official `codex` CLI and Google's official `gemini` CLI on the user's PATH).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CliAgentKind {
+    Codex,
+    Gemini,
+}
+
+/// Declarative descriptor for an official local CLI agent bridge shared across Tools, Policy,
+/// Runtime, and WebUI Settings.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct CliAgentDescriptor {
+    pub kind: CliAgentKind,
+    pub id: &'static str,
+    pub tool_name: &'static str,
+    pub label: &'static str,
+    pub provider_logo_id: &'static str,
+    pub binary: &'static str,
+    pub plan_label: &'static str,
+    pub login_command: &'static str,
+    pub install_hint: &'static str,
+    pub description: &'static str,
+}
+
+pub const CLI_AGENT_REGISTRY: &[CliAgentDescriptor] = &[
+    CliAgentDescriptor {
+        kind: CliAgentKind::Codex,
+        id: CLI_AGENT_ID_CODEX,
+        tool_name: TOOL_DELEGATE_CODEX,
+        label: "OpenAI Codex CLI",
+        provider_logo_id: "openai",
+        binary: CLI_AGENT_BIN_CODEX,
+        plan_label: "ChatGPT / Codex plan",
+        login_command: "codex login",
+        install_hint: "npm i -g @openai/codex",
+        description: "Delegate coding, debugging, refactoring, and code review tasks to your locally authenticated OpenAI Codex CLI (`codex exec --json`).",
+    },
+    CliAgentDescriptor {
+        kind: CliAgentKind::Gemini,
+        id: CLI_AGENT_ID_GEMINI,
+        tool_name: TOOL_DELEGATE_GEMINI,
+        label: "Google Gemini CLI",
+        provider_logo_id: "gemini",
+        binary: CLI_AGENT_BIN_GEMINI,
+        plan_label: "Google AI Ultra / Pro",
+        login_command: "gemini",
+        install_hint: "npm i -g @google/gemini-cli",
+        description: "Delegate deep analysis, coding, and large-context reasoning tasks to your locally authenticated Google Gemini CLI (`gemini -o stream-json`).",
+    },
+];
+
+pub fn find_cli_agent(id: &str) -> Option<&'static CliAgentDescriptor> {
+    let trimmed = id.trim();
+    CLI_AGENT_REGISTRY
+        .iter()
+        .find(|d| d.id.eq_ignore_ascii_case(trimmed))
+}
+
+pub fn find_cli_agent_by_tool(tool_name: &str) -> Option<&'static CliAgentDescriptor> {
+    let trimmed = tool_name.trim();
+    CLI_AGENT_REGISTRY
+        .iter()
+        .find(|d| d.tool_name.eq_ignore_ascii_case(trimmed))
+}
+
+/// Pure, fast PATH binary resolver (zero subprocesses, zero credential file inspection).
+pub fn resolve_cli_binary(binary: &str) -> Option<std::path::PathBuf> {
+    let trimmed = binary.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(trimmed);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+        #[cfg(windows)]
+        {
+            for ext in ["exe", "cmd", "bat"] {
+                let win_candidate = dir.join(format!("{trimmed}.{ext}"));
+                if win_candidate.is_file() {
+                    return Some(win_candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_executable_file(path: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Runtime-discovered CLI agent availability snapshot exposed in `/api/bootstrap` for WebUI Settings.
+#[derive(Debug, Clone, Serialize)]
+pub struct CliAgentStatus {
+    pub id: &'static str,
+    pub tool_name: &'static str,
+    pub label: &'static str,
+    pub provider_logo_id: &'static str,
+    pub binary: &'static str,
+    pub plan_label: &'static str,
+    pub login_command: &'static str,
+    pub install_hint: &'static str,
+    pub installed: bool,
+    pub binary_path: Option<String>,
+}
+
+pub fn discover_cli_agents() -> Vec<CliAgentStatus> {
+    CLI_AGENT_REGISTRY
+        .iter()
+        .map(|d| {
+            let resolved = resolve_cli_binary(d.binary);
+            CliAgentStatus {
+                id: d.id,
+                tool_name: d.tool_name,
+                label: d.label,
+                provider_logo_id: d.provider_logo_id,
+                binary: d.binary,
+                plan_label: d.plan_label,
+                login_command: d.login_command,
+                install_hint: d.install_hint,
+                installed: resolved.is_some(),
+                binary_path: resolved.map(|p| p.display().to_string()),
+            }
+        })
+        .collect()
 }
 
 /// Declarative English conciseness profile descriptor (shared by prompt builder, runtime, CLI, and WebUI).
@@ -3622,15 +4148,48 @@ pub const VOICE_TTS_PROVIDER_REGISTRY: &[VoiceProviderDescriptor] = &[
         free_tier_note: "Free neural voices, zero API key",
     },
     VoiceProviderDescriptor {
-        id: "browser",
-        label: "Browser OS",
-        badge: "Instant · Offline",
-        description: "Uses the browser/OS speech synthesizer with zero network or model overhead.",
-        needs_api_key: false,
-        vault_slot: "",
+        id: "gemini",
+        label: "Google Gemini TTS",
+        badge: "Free · AI Studio",
+        description: "Expressive neural TTS (`gemini-2.5-flash-preview-tts`) reusing your Gemini AI Studio vault key.",
+        needs_api_key: true,
+        vault_slot: VAULT_KEY_GEMINI_VOICE,
         supports_english: true,
         supports_tamil: true,
-        free_tier_note: "Built-in OS speech",
+        free_tier_note: "Free AI Studio tier · Shared Gemini key",
+    },
+    VoiceProviderDescriptor {
+        id: "groq",
+        label: "Groq Orpheus",
+        badge: "Free Daily Tier",
+        description: "Ultra-fast LPU Canopy Labs Orpheus TTS (`canopylabs/orpheus-v1-english`) reusing your Groq vault key.",
+        needs_api_key: true,
+        vault_slot: VAULT_KEY_GROQ_VOICE,
+        supports_english: true,
+        supports_tamil: false,
+        free_tier_note: "Free daily tier · Shared Groq key",
+    },
+    VoiceProviderDescriptor {
+        id: "cartesia",
+        label: "Cartesia Sonic",
+        badge: "20k Credits/mo",
+        description: "Sub-100ms Sonic-3 multilingual neural voices with 20,000 free monthly credits that roll over.",
+        needs_api_key: true,
+        vault_slot: VAULT_KEY_CARTESIA_VOICE,
+        supports_english: true,
+        supports_tamil: true,
+        free_tier_note: "20,000 free credits/mo",
+    },
+    VoiceProviderDescriptor {
+        id: "elevenlabs",
+        label: "ElevenLabs",
+        badge: "10k Credits/mo",
+        description: "Studio-grade Flash v2.5 (~75ms, 0.5 credit/char = 20k chars/mo) and Multilingual v2 voices.",
+        needs_api_key: true,
+        vault_slot: VAULT_KEY_ELEVENLABS_VOICE,
+        supports_english: true,
+        supports_tamil: true,
+        free_tier_note: "10,000 free credits/mo",
     },
     VoiceProviderDescriptor {
         id: "sarvam",
@@ -3948,6 +4507,31 @@ mod tests {
         assert!(mm.metadata_keys.contains(&"minimax"));
         assert!(!find_provider("ollama").requires_api_key);
         assert_eq!(find_provider("unknown").id, "openrouter");
+
+        // Verify newly added free-tier & OpenAI-compatible providers have unique IDs,
+        // clean protocol guards (Mistral/Cohere omit stream_options), and shared Groq key.
+        let mut ids = std::collections::HashSet::new();
+        for p in PROVIDER_REGISTRY {
+            assert!(ids.insert(p.id), "duplicate provider id: {}", p.id);
+            assert!(!p.default_base_url.is_empty(), "empty base url for {}", p.id);
+            assert!(!p.vault_secret_key.is_empty(), "empty vault key for {}", p.id);
+        }
+        let groq = find_provider("groq");
+        assert_eq!(groq.vault_secret_key, VAULT_KEY_GROQ_VOICE);
+        assert_eq!(groq.tier, ProviderTier::FreeTier);
+
+        let mistral = find_provider("mistral");
+        assert!(!mistral.supports_stream_options);
+        assert!(!mistral.supports_reasoning_effort);
+
+        let cohere = find_provider("cohere");
+        assert!(!cohere.supports_stream_options);
+        assert_eq!(cohere.tier, ProviderTier::FreeTier);
+
+        let zen = find_provider("opencode_zen");
+        assert_eq!(zen.default_base_url, "https://opencode.ai/zen/v1");
+        assert_eq!(zen.tier, ProviderTier::FreeTier);
+        assert!(zen.metadata_keys.contains(&"opencode"));
     }
 
     #[test]
@@ -4258,5 +4842,22 @@ mod tests {
         assert!(v_unpinned > v_failing);
         assert!(!crate::is_research_vault_args_mutating(&serde_json::json!({ "action": "recall" })));
         assert!(crate::is_research_vault_args_mutating(&serde_json::json!({ "action": "upsert" })));
+    }
+
+    #[test]
+    fn cli_agent_registry_has_codex_and_gemini() {
+        let mut ids = std::collections::BTreeSet::new();
+        let mut tools = std::collections::BTreeSet::new();
+        for d in CLI_AGENT_REGISTRY {
+            assert!(ids.insert(d.id), "duplicate cli agent id `{}`", d.id);
+            assert!(tools.insert(d.tool_name), "duplicate tool `{}`", d.tool_name);
+            assert!(!d.binary.is_empty());
+            assert!(!d.login_command.is_empty());
+        }
+        assert!(find_cli_agent(CLI_AGENT_ID_CODEX).is_some());
+        assert!(find_cli_agent(CLI_AGENT_ID_GEMINI).is_some());
+        assert!(find_cli_agent_by_tool(TOOL_DELEGATE_CODEX).is_some());
+        assert!(find_cli_agent_by_tool(TOOL_DELEGATE_GEMINI).is_some());
+        assert_eq!(discover_cli_agents().len(), CLI_AGENT_REGISTRY.len());
     }
 }

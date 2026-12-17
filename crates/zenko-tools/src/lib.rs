@@ -6,6 +6,7 @@ pub mod batch;
 pub mod blocks;
 pub mod brain_tool;
 pub mod browser_tool;
+pub mod cli_agents;
 pub mod code_stats;
 pub mod codex_patch;
 pub mod coerce;
@@ -54,7 +55,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, RwLock};
 use tokio::sync::Notify;
 use zenko_core::{
-    ContextBridge, EconomyBridge, GoalLoopBridge, HostEnvBridge, JobSupervisor,
+    CLI_AGENT_REGISTRY, ContextBridge, EconomyBridge, GoalLoopBridge, HostEnvBridge, JobSupervisor,
     OrchestratorBridge, SecretVault,
     SkillsConfig, SubagentBridge, TOOL_BM25_B, TOOL_BM25_EXACT_NAME_BOOST, TOOL_BM25_K1,
     TOOL_BM25_PREFIX_TF_WEIGHT, TOOL_BM25_SUBSTR_NAME_BOOST, TOOL_INVOKE_TOOL, TOOL_TOOL_SEARCH,
@@ -121,6 +122,9 @@ impl ToolRegistry {
         reg.register(Arc::new(memory_cron::SessionSearchTool::new(store.clone())));
         reg.register(Arc::new(memory_cron::CronTool::new(store, cron_notify)));
         reg.register(Arc::new(context_tools::SkillViewTool::new(snapshots)));
+        for desc in CLI_AGENT_REGISTRY {
+            reg.register(Arc::new(cli_agents::CliAgentTool::new(desc)));
+        }
         if let Some(sup) = jobs {
             reg.register(Arc::new(jobs::JobListTool::new(sup.clone())));
             reg.register(Arc::new(jobs::JobReadTool::new(sup.clone())));

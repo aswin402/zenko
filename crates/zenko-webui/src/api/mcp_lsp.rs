@@ -33,6 +33,9 @@ fn is_reserved_system_vault_key(key: &str) -> bool {
             | VAULT_KEY_TAVILY_SEARCH
             | VAULT_KEY_WEBHOOK_SECRET
             | VAULT_KEY_GROQ_VOICE
+            | VAULT_KEY_GEMINI_VOICE
+            | VAULT_KEY_CARTESIA_VOICE
+            | VAULT_KEY_ELEVENLABS_VOICE
             | VAULT_KEY_SARVAM_VOICE
             | VAULT_KEY_DEEPGRAM_VOICE
             | VAULT_KEY_VOICE_CUSTOM

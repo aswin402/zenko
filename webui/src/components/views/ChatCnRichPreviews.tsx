@@ -7,7 +7,7 @@
  */
 import { createContext, useEffect, useState, type ReactNode } from 'react'
 import { Brain, FileText, FolderSearch, Globe, Pencil, Plug, Terminal, Wrench } from 'lucide-react'
-import type { SessionTask, UiCustomization } from '@/lib/types'
+import type { ClarificationRecord, SessionTask, UiCustomization } from '@/lib/types'
 import { ComposerTodoDrawer } from '@/components/chat/ComposerTodoDrawer'
 import { ChatBackgroundSkin } from '@/components/chat/ChatBackgroundSkin'
 import { resolveComponentChrome } from '@/lib/chrome'
@@ -43,6 +43,8 @@ import { ComposerAttachmentsStrip } from '@/components/assistant-ui/elements/com
 import { ReactBitsCallChip } from '@/components/reactbits/ReactBitsMicroKit'
 import { ToolHeaderStatusIndicator } from '@/components/chat/ToolHeaderStatus'
 import { JsonViewer } from '@/components/ui/chatcn/json-viewer'
+import { AskUserCard } from '@/components/chat/AskUserCard'
+import { isMinimalAskUserVariant } from '@/components/chat/AskUserMinimalVariants'
 import { AnsiOutput } from '@/components/ui/chatcn/ansi-output'
 import { Snippet } from '@/components/ui/chatcn/snippet'
 import { Sources } from '@/components/ui/chatcn/sources'
@@ -2472,140 +2474,9 @@ export function renderChatCnRichStudioPreview(
       )
     },
     chatcn_questionnaire: () => {
-      const qVar = chatSlot.chatcn_questionnaire_variant || 'card'
+      const qVar = chatSlot.chatcn_questionnaire_variant || 'minimal_hairline'
       const qChrome = resolveComponentChrome(chatSlot, 'chatcn_questionnaire')
-      return (
-        <ChatCnPreviewStage ui={ui}>
-          {qVar === 'beui_approval_card' ? (
-            <BeuiApprovalCard
-              title="Deployment Scope"
-              description="Choose how the agent should apply workspace migrations."
-              submitLabel="Confirm choice"
-              className={cn('max-w-none', qChrome)}
-              questions={[
-                {
-                  id: 'scope',
-                  title: 'Which target should be updated?',
-                  description: 'BeUI Approval Card interactive questionnaire mode.',
-                  autoAdvance: false,
-                  allowCustom: true,
-                  options: [
-                    { value: 'local', label: 'Local workspace only', description: 'Fastest iteration' },
-                    { value: 'workspace_and_ci', label: 'Workspace + CI checks', description: 'Recommended' },
-                  ],
-                },
-              ]}
-              onSubmit={() => {}}
-            />
-          ) : qVar === 'aui_option_list' ? (
-            <AuiOptionList
-              selectionMode="single"
-              defaultValue={['workspace_and_ci']}
-              confirmLabel="Apply choice"
-              onConfirm={() => {}}
-              className={qChrome}
-              options={[
-                { id: 'local', label: 'Local workspace only', description: 'Fastest iteration' },
-                { id: 'workspace_and_ci', label: 'Workspace + CI checks', description: 'Recommended', recommended: true },
-              ]}
-            />
-          ) : qVar === 'aui_question_flow' ? (
-            <AuiQuestionFlow
-              completeLabel="Continue"
-              onComplete={() => {}}
-              className={qChrome}
-              steps={[
-                {
-                  id: 's1',
-                  question: 'Which target should be updated?',
-                  description: 'Step 1 of 2 — choose deployment scope',
-                  options: [
-                    { id: 'local', label: 'Local workspace only', description: 'Fastest iteration' },
-                    { id: 'workspace_and_ci', label: 'Workspace + CI checks', description: 'Recommended', recommended: true },
-                  ],
-                },
-                {
-                  id: 's2',
-                  question: 'Run full verification before tagging?',
-                  options: [
-                    { id: 'yes', label: 'Yes — run just verify', recommended: true },
-                    { id: 'quick', label: 'Quick typecheck only' },
-                  ],
-                },
-              ]}
-            />
-          ) : qVar === 'beui_pro_questionnaire' ? (
-            <BeuiProQuestionnaire
-              title="Deployment Scope"
-              question="Which target should be updated?"
-              context="Select where migrations should run."
-              className={qChrome}
-              options={[
-                { id: 'local', label: 'Local workspace only', description: 'Fastest iteration' },
-                { id: 'workspace_and_ci', label: 'Workspace + CI checks', description: 'Recommended' },
-              ]}
-              onSubmit={() => {}}
-            />
-          ) : qVar === 'kobra_question_card' ? (
-            <KobraQuestionCard
-              title="Deployment Scope"
-              question="Which target should be updated?"
-              context="Select where migrations should run."
-              className={qChrome}
-              options={[
-                { id: 'local', label: 'Local workspace only', description: 'Fastest iteration' },
-                { id: 'workspace_and_ci', label: 'Workspace + CI checks', description: 'Recommended', recommended: true },
-              ]}
-              onSubmit={() => {}}
-            />
-          ) : qVar === 'shadcn_questionnaire' ? (
-            <ShadcnQuestionnaire
-              title="Before applying the migration"
-              prompt="Which target should be updated?"
-              className={qChrome}
-              options={[
-                { id: 'local', label: 'Local workspace only', description: 'Fastest iteration' },
-                { id: 'workspace_and_ci', label: 'Workspace + CI checks', description: 'Recommended' },
-              ]}
-            />
-          ) : qVar === 'uistacks_clarifying_question' ? (
-            <UiStacksClarifyingQuestion
-              question="Which target should be updated?"
-              context="Choose deployment scope before running database migrations."
-              className={qChrome}
-              options={[
-                { id: 'local', label: 'Local workspace only', description: 'Fastest iteration' },
-                { id: 'workspace_and_ci', label: 'Workspace + CI checks', description: 'Recommended' },
-              ]}
-              onSubmit={() => {}}
-            />
-          ) : (
-            <Questionnaire
-              title="Before applying the migration"
-              className={cn(qVar === 'compact' && 'p-2.5 text-xs', qChrome)}
-              questions={[
-                {
-                  id: 'scope',
-                  type: 'single',
-                  title: 'Which target should be updated?',
-                  options: [
-                    {
-                      id: 'local',
-                      label: 'Local workspace only',
-                      description: qVar === 'compact' ? undefined : 'Fastest iteration',
-                    },
-                    {
-                      id: 'workspace_and_ci',
-                      label: 'Workspace + CI checks',
-                      description: qVar === 'compact' ? undefined : 'Recommended',
-                    },
-                  ],
-                },
-              ]}
-            />
-          )}
-        </ChatCnPreviewStage>
-      )
+      return <QuestionnaireLivePreview ui={ui} qVar={qVar} qChrome={qChrome} />
     },
     chatcn_commit_card: () => {
       const cmVar = chatSlot.chatcn_commit_variant || 'chatcn'
@@ -3147,5 +3018,212 @@ export function renderChatCnRichStudioPreview(
     <PreviewChromeKeyContext.Provider value={previewKey}>
       {fn()}
     </PreviewChromeKeyContext.Provider>
+  )
+}
+
+const PREVIEW_CHOICE_ITEM: ClarificationRecord = {
+  id: 'preview-choice',
+  session_id: 'preview',
+  kind: 'option_list',
+  title: 'Deployment Scope',
+  question: 'Which target should be updated?',
+  context: 'Choose how Zenko applies the migration.',
+  selection_mode: 'single',
+  allow_custom: true,
+  recommended_option_id: 'workspace_and_ci',
+  options: [
+    { id: 'local', label: 'Local workspace only', description: 'Fastest iteration without CI changes.', recommended: false },
+    {
+      id: 'workspace_and_ci',
+      label: 'Workspace + CI checks',
+      description: 'Update workspace and verify CI pipeline.',
+      recommended: true,
+    },
+    { id: 'dry_run', label: 'Dry run preview', description: 'Show planned diff before writing.', recommended: false },
+  ],
+  status: 'pending',
+  created_at: '',
+}
+
+const PREVIEW_FORM_ITEM: ClarificationRecord = {
+  id: 'preview-form',
+  session_id: 'preview',
+  kind: 'data_input',
+  title: 'Project Details',
+  question: 'Enter details for the new workspace.',
+  context: '',
+  recommended_option_id: '',
+  fields: [
+    { id: 'name', label: 'Project name', placeholder: 'e.g. Weekend Planner', required: true },
+    { id: 'notes', label: 'Notes (optional)', placeholder: 'Short context…', required: false, multiline: true },
+  ],
+  options: [],
+  status: 'pending',
+  created_at: '',
+}
+
+function QuestionnaireLivePreview({
+  ui,
+  qVar,
+  qChrome,
+}: {
+  ui: UiCustomization
+  qVar: string
+  qChrome: string
+}) {
+  const [sampleKind, setSampleKind] = useState<'choices' | 'form'>('choices')
+  const isMinimal = isMinimalAskUserVariant(qVar)
+
+  return (
+    <ChatCnPreviewStage ui={ui}>
+      <div className="flex w-full flex-col gap-2.5">
+        <div className="flex items-center justify-end gap-1">
+          {(['choices', 'form'] as const).map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => setSampleKind(tab)}
+              className={cn(
+                'cursor-pointer rounded-[var(--radius-sm)] border px-2 py-0.5 font-mono text-[10.5px] transition-colors',
+                sampleKind === tab
+                  ? 'border-[var(--accent)]/60 bg-[color-mix(in_srgb,var(--accent)_11%,var(--surface))] text-[var(--fg)]'
+                  : 'border-[var(--border)] bg-transparent text-[var(--muted)] hover:text-[var(--fg)]',
+              )}
+            >
+              {tab === 'choices' ? 'Choices' : 'Text Form'}
+            </button>
+          ))}
+        </div>
+
+        <div className={cn('w-full', qChrome)}>
+          {isMinimal ? (
+            <AskUserCard
+              item={sampleKind === 'form' ? PREVIEW_FORM_ITEM : PREVIEW_CHOICE_ITEM}
+              questionStyle={qVar}
+              onResolve={() => {}}
+            />
+          ) : sampleKind === 'form' ? (
+            <AskUserCard
+              item={PREVIEW_FORM_ITEM}
+              questionStyle="aui_question_flow"
+              onResolve={() => {}}
+            />
+          ) : qVar === 'beui_approval_card' ? (
+            <BeuiApprovalCard
+              title="Deployment Scope"
+              description="Choose how the agent should apply workspace migrations."
+              submitLabel="Confirm choice"
+              className="max-w-none"
+              questions={[
+                {
+                  id: 'scope',
+                  title: 'Which target should be updated?',
+                  description: 'BeUI Approval Card interactive questionnaire mode.',
+                  autoAdvance: false,
+                  allowCustom: true,
+                  options: [
+                    { value: 'local', label: 'Local workspace only', description: 'Fastest iteration' },
+                    { value: 'workspace_and_ci', label: 'Workspace + CI checks', description: 'Recommended' },
+                  ],
+                },
+              ]}
+              onSubmit={() => {}}
+            />
+          ) : qVar === 'aui_option_list' ? (
+            <AuiOptionList
+              selectionMode="single"
+              defaultValue={['workspace_and_ci']}
+              confirmLabel="Apply choice"
+              onConfirm={() => {}}
+              options={[
+                { id: 'local', label: 'Local workspace only', description: 'Fastest iteration' },
+                { id: 'workspace_and_ci', label: 'Workspace + CI checks', description: 'Recommended', recommended: true },
+              ]}
+            />
+          ) : qVar === 'aui_question_flow' ? (
+            <AuiQuestionFlow
+              completeLabel="Continue"
+              onComplete={() => {}}
+              steps={[
+                {
+                  id: 's1',
+                  question: 'Which target should be updated?',
+                  description: 'Step 1 of 2 · choose deployment scope',
+                  options: [
+                    { id: 'local', label: 'Local workspace only', description: 'Fastest iteration' },
+                    { id: 'workspace_and_ci', label: 'Workspace + CI checks', description: 'Recommended', recommended: true },
+                  ],
+                },
+              ]}
+            />
+          ) : qVar === 'beui_pro_questionnaire' ? (
+            <BeuiProQuestionnaire
+              title="Deployment Scope"
+              question="Which target should be updated?"
+              context="Select where migrations should run."
+              options={[
+                { id: 'local', label: 'Local workspace only', description: 'Fastest iteration' },
+                { id: 'workspace_and_ci', label: 'Workspace + CI checks', description: 'Recommended' },
+              ]}
+              onSubmit={() => {}}
+            />
+          ) : qVar === 'kobra_question_card' ? (
+            <KobraQuestionCard
+              title="Deployment Scope"
+              question="Which target should be updated?"
+              context="Select where migrations should run."
+              options={[
+                { id: 'local', label: 'Local workspace only', description: 'Fastest iteration' },
+                { id: 'workspace_and_ci', label: 'Workspace + CI checks', description: 'Recommended', recommended: true },
+              ]}
+              onSubmit={() => {}}
+            />
+          ) : qVar === 'shadcn_questionnaire' ? (
+            <ShadcnQuestionnaire
+              title="Before applying the migration"
+              prompt="Which target should be updated?"
+              options={[
+                { id: 'local', label: 'Local workspace only', description: 'Fastest iteration' },
+                { id: 'workspace_and_ci', label: 'Workspace + CI checks', description: 'Recommended' },
+              ]}
+            />
+          ) : qVar === 'uistacks_clarifying_question' ? (
+            <UiStacksClarifyingQuestion
+              question="Which target should be updated?"
+              context="Choose deployment scope before running database migrations."
+              options={[
+                { id: 'local', label: 'Local workspace only', description: 'Fastest iteration' },
+                { id: 'workspace_and_ci', label: 'Workspace + CI checks', description: 'Recommended' },
+              ]}
+              onSubmit={() => {}}
+            />
+          ) : (
+            <Questionnaire
+              title="Before applying the migration"
+              className={cn(qVar === 'compact' && 'p-2.5 text-xs')}
+              questions={[
+                {
+                  id: 'scope',
+                  type: 'single',
+                  title: 'Which target should be updated?',
+                  options: [
+                    {
+                      id: 'local',
+                      label: 'Local workspace only',
+                      description: qVar === 'compact' ? undefined : 'Fastest iteration',
+                    },
+                    {
+                      id: 'workspace_and_ci',
+                      label: 'Workspace + CI checks',
+                      description: qVar === 'compact' ? undefined : 'Recommended',
+                    },
+                  ],
+                },
+              ]}
+            />
+          )}
+        </div>
+      </div>
+    </ChatCnPreviewStage>
   )
 }

@@ -1117,7 +1117,13 @@ pub(crate) const OPT_CHATCN_COMMIT_VARIANT: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_CHATCN_QUESTIONNAIRE_VARIANT: &[StudioOption] = &[
-    StudioOption { value: "card", label: "ChatCN Structured Card", hint: "Full option cards with descriptions and selection state (Default)" },
+    StudioOption { value: "minimal_hairline", label: "Minimal Hairline", hint: "Borderless hairline-divided choices & streamlined forms with crisp keycaps" },
+    StudioOption { value: "minimal_rail", label: "Minimal Accent Rail", hint: "Quiet left accent rail with zero outer card chrome for inline chat flow" },
+    StudioOption { value: "minimal_sheet", label: "Minimal Swiss Sheet", hint: "Flat 1px framed sheet with clean row dividers and docked footer bar" },
+    StudioOption { value: "minimal_pills", label: "Minimal Chip Select", hint: "Ultra-compact wrapping choice chips and streamlined form rows" },
+    StudioOption { value: "minimal_terminal", label: "Minimal Monospace", hint: "Developer-native CLI prompt with monospace markers and hairline inputs" },
+    StudioOption { value: "compact", label: "Compact Choices", hint: "Tighter inline decision list for quick confirmations" },
+    StudioOption { value: "card", label: "ChatCN Structured Card", hint: "Full option cards with descriptions and selection state" },
     StudioOption { value: "beui_approval_card", label: "BeUI Approval Card", hint: "@beui/approval-card structured interactive decision card with accent header, selectable choices & confirm bar" },
     StudioOption { value: "aui_option_list", label: "Assistant-UI Option List", hint: "Assistant-UI elements/option-list single/multi choice selector with confirmation" },
     StudioOption { value: "aui_question_flow", label: "Assistant-UI Question Flow", hint: "Assistant-UI elements/question-flow multi-step guided interview wizard" },
@@ -1125,7 +1131,6 @@ pub(crate) const OPT_CHATCN_QUESTIONNAIRE_VARIANT: &[StudioOption] = &[
     StudioOption { value: "uistacks_clarifying_question", label: "UIStacks Clarifying Question", hint: "UIStacks tactile numbered decision cards with keyboard shortcuts & custom input" },
     StudioOption { value: "beui_pro_questionnaire", label: "BeUI Pro Questionnaire", hint: "BeUI Pro elevated prompt decision deck with crisp selection indicators" },
     StudioOption { value: "kobra_question_card", label: "Kobra Question Card", hint: "Kobra minimalist architectural choice card with custom answer box" },
-    StudioOption { value: "compact", label: "Compact Choices", hint: "Tighter inline decision list for quick confirmations" },
 ];
 
 pub(crate) const OPT_CHATCN_RETRIEVED_CHUNKS_VARIANT: &[StudioOption] = &[
@@ -1616,6 +1621,11 @@ pub(crate) const OPT_TASK_LIST_STYLE: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_QUESTION_STYLE: &[StudioOption] = &[
+    StudioOption { value: "minimal_hairline", label: "Minimal Hairline", hint: "Borderless hairline-divided choices & streamlined forms" },
+    StudioOption { value: "minimal_rail", label: "Minimal Accent Rail", hint: "Quiet left accent rail with zero outer card chrome" },
+    StudioOption { value: "minimal_sheet", label: "Minimal Swiss Sheet", hint: "Flat 1px framed sheet with clean row dividers and docked footer" },
+    StudioOption { value: "minimal_pills", label: "Minimal Chip Select", hint: "Ultra-compact wrapping choice chips and streamlined form rows" },
+    StudioOption { value: "minimal_terminal", label: "Minimal Monospace", hint: "Developer-native CLI prompt with monospace markers" },
     StudioOption { value: "aui_question_flow", label: "Assistant-UI Prompt", hint: "Clean inline option list, recommendation & guided flow (Default)" },
     StudioOption { value: "chatcn_questionnaire", label: "ChatCN Questionnaire", hint: "Structured ChatCN multi-step questionnaire with crisp option cards & progress" },
     StudioOption { value: "uistacks_clarifying_question", label: "UIStacks Clarifying Question", hint: "Tactile numbered option cards with keyboard selection, custom reply & spring settle" },
@@ -2603,26 +2613,33 @@ pub const SETTINGS_STUDIO_SCHEMA: &[SettingsGroupSchema] = &[
     SettingsGroupSchema {
         id: "core",
         label: "Core & Models",
-        description: "Providers, live model routing, workspace scope, budget, and safety policy.",
+        description: "Providers, model routing, workspace scope, budget, and policy.",
         pages: &[
             SettingsPageSchema {
                 id: "providers",
                 label: "Providers & Models",
-                subtitle: "Configure LLM providers, encrypted API keys, base URLs, live model discovery, fallback chains, and live response streaming.",
+                subtitle: "Choose a provider, store your API key in vault.enc, and pick lead and fast models.",
                 icon: "cpu",
-                keywords: &["provider", "model", "api", "key", "openrouter", "openai", "anthropic", "ollama", "gemini", "fallback", "verify", "streaming", "sse"],
+                keywords: &[
+                    "provider", "model", "api", "key", "free", "openrouter", "groq", "mistral",
+                    "opencode", "zen", "gemini", "sambanova", "cerebras", "nvidia", "cohere",
+                    "cloudflare", "scaleway", "huggingface", "openai", "codex", "chatgpt",
+                    "oauth", "deepseek", "xai",
+                    "fireworks", "together", "zai", "glm", "ollama", "fallback", "verify",
+                    "streaming", "sse",
+                ],
             },
             SettingsPageSchema {
                 id: "workspace",
                 label: "Workspace & Policy",
-                subtitle: "Control workspace root directory, daily USD spend ceiling, tool execution policy, and live response streaming.",
+                subtitle: "Set the workspace root, daily spend limit, and tool approval rules.",
                 icon: "shield",
                 keywords: &["workspace", "directory", "path", "budget", "usd", "cap", "policy", "autonomous", "balanced", "strict", "plan", "streaming"],
             },
             SettingsPageSchema {
                 id: "notifications",
-                label: "Toast Notifications",
-                subtitle: "Choose exactly which live agent, task, memory, skill, approval, and system toast notifications appear in the WebUI.",
+                label: "Notifications",
+                subtitle: "Choose which agent, task, approval, and error toasts appear.",
                 icon: "bell",
                 keywords: &["toast", "toasts", "notification", "notifications", "alert", "alerts", "popup", "turn", "task", "thinking", "mute", "silence"],
             },
@@ -2631,40 +2648,40 @@ pub const SETTINGS_STUDIO_SCHEMA: &[SettingsGroupSchema] = &[
     SettingsGroupSchema {
         id: "intelligence",
         label: "Intelligence & Economy",
-        description: "Adaptive ZMode context engineering and the autonomous Token Economy engine.",
+        description: "Context density, token savings, autocomplete, and voice.",
         pages: &[
             SettingsPageSchema {
                 id: "zmode",
-                label: "ZMode Engine",
-                subtitle: "Tune token density, reasoning verbosity, prose compaction, auto-clarity, and Read-Less tool efficiency.",
+                label: "ZMode",
+                subtitle: "Balance response length, context compaction, and tool output trimming.",
                 icon: "zap",
                 keywords: &["zmode", "lite", "balanced", "high", "ultra", "concise", "prose", "clarity", "read-less", "context", "tokens"],
             },
             SettingsPageSchema {
                 id: "economy",
                 label: "Token Economy",
-                subtitle: "Manage Micro-Skills, soft tool pruning, P90 loop guardrails, minimalism audits, and net ROI savings.",
+                subtitle: "Track token savings and control micro-skills, tool pruning, and minimalism checks.",
                 icon: "gauge",
                 keywords: &["economy", "micro-skills", "pruning", "roi", "loop", "guard", "minimalism", "filters", "savings", "audit"],
             },
             SettingsPageSchema {
                 id: "autocomplete",
-                label: "ZenkoSuggest Autocomplete",
-                subtitle: "Configure instant offline ghost-text completion (History Trie, Kneser-Ney Phrase Graph, Workspace Slots) and optional Tier-2 Fast AI fallback.",
+                label: "Autocomplete",
+                subtitle: "Inline Tab suggestions from local history, workspace files, or a fast model.",
                 icon: "sparkles",
                 keywords: &["autocomplete", "ghost", "suggest", "zenkosuggest", "tab", "history", "phrase", "ngram", "hybrid", "prompt"],
             },
             SettingsPageSchema {
                 id: "tts",
-                label: "Text-to-Speech (TTS)",
-                subtitle: "Configure Read Aloud voice synthesis — Built-in Pure-Rust Candle (Kokoro-82M), free Edge Neural, Browser OS, or cloud APIs.",
+                label: "Text-to-Speech",
+                subtitle: "Choose a local or cloud voice engine for reading replies aloud.",
                 icon: "volume",
                 keywords: &["tts", "speech", "voice", "read aloud", "kokoro", "candle", "edge", "sarvam", "deepgram", "audio", "speak"],
             },
             SettingsPageSchema {
                 id: "stt",
-                label: "Speech-to-Text (STT)",
-                subtitle: "Configure chat microphone dictation — Built-in Pure-Rust Candle Whisper (24–42 MB), Browser Live, Groq Whisper, or cloud APIs.",
+                label: "Speech-to-Text",
+                subtitle: "Configure microphone dictation using local Whisper, browser speech, or cloud APIs.",
                 icon: "mic",
                 keywords: &["stt", "mic", "microphone", "dictation", "whisper", "candle", "groq", "sarvam", "deepgram", "transcribe", "voice"],
             },
@@ -2672,27 +2689,27 @@ pub const SETTINGS_STUDIO_SCHEMA: &[SettingsGroupSchema] = &[
     },
     SettingsGroupSchema {
         id: "integrations",
-        label: "Channels & Extensions",
-        description: "24/7 messaging gateways, web search backends, external MCP servers, and pooled LSP.",
+        label: "Channels & Tools",
+        description: "Telegram bot, web search backends, MCP servers, and LSP pool.",
         pages: &[
             SettingsPageSchema {
                 id: "telegram",
-                label: "Telegram Gateway",
-                subtitle: "Connect a 24/7 Telegram bot with encrypted token storage and one-click connection verification.",
+                label: "Telegram",
+                subtitle: "Connect a Telegram bot to message Zenko from your phone.",
                 icon: "message",
                 keywords: &["telegram", "bot", "token", "gateway", "24/7", "chat", "verify"],
             },
             SettingsPageSchema {
                 id: "zsearch",
-                label: "ZSearch Web Search",
-                subtitle: "Configure zero-API-key web search cascade, self-hosted SearXNG endpoint, Tavily, and Brave API keys.",
+                label: "Web Search",
+                subtitle: "Configure built-in metasearch, a local SearXNG URL, or optional Tavily and Brave keys.",
                 icon: "globe",
                 keywords: &["search", "zsearch", "searxng", "tavily", "brave", "duckduckgo", "cascade", "web", "ssrf"],
             },
             SettingsPageSchema {
                 id: "mcp_lsp",
-                label: "MCP Servers & LSP Pool",
-                subtitle: "Attach external stdio/HTTP MCP tool servers and inspect Zenko's idle-reaped LSP language server pool.",
+                label: "MCP & LSP",
+                subtitle: "Connect external MCP tool servers and inspect active language servers.",
                 icon: "plug",
                 keywords: &["mcp", "stdio", "http", "tools", "lsp", "language", "server", "rust-analyzer", "pyright", "pool"],
             },
@@ -2700,20 +2717,20 @@ pub const SETTINGS_STUDIO_SCHEMA: &[SettingsGroupSchema] = &[
     },
     SettingsGroupSchema {
         id: "browser",
-        label: "Agent Browser",
-        description: "Native ZBrowser engine controls, CDP priority order, RAM management, and visual overlays.",
+        label: "Browser",
+        description: "Browser engine priority, memory limits, and visual overlay.",
         pages: &[
             SettingsPageSchema {
                 id: "zbrowser_engine",
-                label: "ZBrowser Engine",
-                subtitle: "Manage native WebKit/Chromium browser lifecycle, live tabs, memory trimming, priority order, and domain guards.",
+                label: "Browser Engine",
+                subtitle: "Control browser backend order, memory limits, tabs, and allowed domains.",
                 icon: "compass",
                 keywords: &["browser", "zbrowser", "chromium", "chrome", "webkit", "cdp", "headless", "gui", "tabs", "ram", "proxy", "viewport", "domains"],
             },
             SettingsPageSchema {
                 id: "zbrowser_overlay",
-                label: "Overlay & Cursor HUD",
-                subtitle: "Configure live Border Beam / Aura animations, Bibata AI Cursor, Floating Control Menu, and Page-Agent HUD.",
+                label: "Overlay & Cursor",
+                subtitle: "Style the browser border indicator, cursor, and page overlay.",
                 icon: "sparkles",
                 keywords: &["overlay", "beam", "aura", "cursor", "bibata", "floating", "hud", "chrome"],
             },

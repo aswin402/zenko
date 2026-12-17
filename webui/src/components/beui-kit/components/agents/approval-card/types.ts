@@ -87,6 +87,8 @@ export interface ApprovalCardProps {
   result?: ReactNode;
   /** Override any built-in string. */
   labels?: Partial<ApprovalCardMessages>;
+  /** Render inline without external card box, border, or background fill. */
+  borderless?: boolean;
   /** Classes merged onto the root element. */
   className?: string;
 }

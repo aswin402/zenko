@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
   CheckCircle2,
@@ -66,7 +66,7 @@ import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionChain'
 import { CheckpointMenuButton } from '@/components/chat/Phase6Bar'
 import { SkillCrudMenuButton } from '@/components/chat/SkillCrudMenuButton'
-import { AskUserCard, AskUserReceipt } from '@/components/chat/AskUserCard'
+import { AskUserCard } from '@/components/chat/AskUserCard'
 import {
   Conversation,
   ConversationContent,
@@ -485,9 +485,103 @@ const attachBrainstormNote = (grp: AssistantGroup, ev: SessionEvent) => {
   if (spec) grp.brainstorms.push(spec as BrainstormSpec)
 }
 
+const formatClarificationDecisionContent = (d: ClarificationDecisionNote): string => {
+  const lines: string[] = []
+  if (d.question?.trim()) {
+    lines.push(`Question: ${d.question.trim()}`)
+  }
+  if (d.field_values && Object.keys(d.field_values).length > 0) {
+    for (const [k, v] of Object.entries(d.field_values)) {
+      lines.push(`${k}: ${v}`)
+    }
+  } else if (d.step_answers && Object.keys(d.step_answers).length > 0) {
+    for (const [stepId, vals] of Object.entries(d.step_answers)) {
+      const stepLabel = d.steps?.find((s) => s.id === stepId)?.question || stepId
+      lines.push(`${stepLabel}: ${vals.join(', ')}`)
+    }
+  } else {
+    const isInternalSlug = (id?: string) =>
+      !id || id === 'data_submitted' || id === 'flow_completed' || id === 'custom'
+    const rawIds =
+      d.selected_option_ids && d.selected_option_ids.length > 0
+        ? d.selected_option_ids.filter((id) => !isInternalSlug(id))
+        : !isInternalSlug(d.selected_option_id) && d.selected_option_id
+          ? [d.selected_option_id]
+          : []
+    const labels = rawIds.map(
+      (id) => d.options?.find((o) => o.id === id)?.label || id,
+    )
+    if (labels.length > 0) {
+      lines.push(`Selected: ${labels.join(', ')}`)
+    }
+  }
+  if (d.custom_answer?.trim()) {
+    lines.push(`Answer: ${d.custom_answer.trim()}`)
+  }
+  if (d.rating?.trim()) {
+    lines.push(`Feedback: ${d.rating.trim()}`)
+  }
+  return lines.join('\n') || 'Answered by user'
+}
+
 const attachDecisionNote = (grp: AssistantGroup, ev: SessionEvent) => {
-  if (ev.content_json?.decision) {
-    grp.decisions.push(ev.content_json.decision as ClarificationDecisionNote)
+  if (!ev.content_json?.decision) return
+  const decision = ev.content_json.decision as ClarificationDecisionNote
+  grp.decisions.push(decision)
+  const formatted = formatClarificationDecisionContent(decision)
+  const questionLabel = (decision.question || decision.title || 'User input').trim()
+
+  // Prefer enriching the matching `ask_user` tool step already in the trace (zero duplication).
+  for (let i = grp.timeline.length - 1; i >= 0; i--) {
+    const entry = grp.timeline[i]
+    if (entry.kind !== 'tools') continue
+    for (let j = entry.tools.length - 1; j >= 0; j--) {
+      const unwrapped = unwrapNormalizedTool(entry.tools[j])
+      if (unwrapped.name.toLowerCase() === 'ask_user') {
+        entry.tools[j] = {
+          ...entry.tools[j],
+          args_preview: entry.tools[j].args_preview || questionLabel,
+          raw_args: entry.tools[j].raw_args ?? { question: questionLabel, title: decision.title },
+          content: formatted,
+          status: 'ok',
+        }
+        return
+      }
+    }
+  }
+
+  // Otherwise insert a clean tool-like `ask_user` step directly into the Agent Trace.
+  const syntheticId = `${ev.id}-ask-user`
+  const toolRecord = {
+    call_id: syntheticId,
+    name: 'ask_user',
+    args_preview: questionLabel,
+    raw_args: { question: questionLabel, title: decision.title },
+    is_error: false,
+    duration_ms: 0,
+    diff: null,
+    content: formatted,
+  }
+  grp.tools.push(toolRecord)
+  const normalized = unwrapNormalizedTool({
+    id: syntheticId,
+    name: 'ask_user',
+    args_preview: questionLabel,
+    raw_args: toolRecord.raw_args,
+    status: 'ok',
+    duration_ms: 0,
+    diff: null,
+    content: formatted,
+  })
+  const lastEntry = grp.timeline[grp.timeline.length - 1]
+  if (lastEntry && lastEntry.kind === 'tools') {
+    lastEntry.tools.push(normalized)
+  } else {
+    grp.timeline.push({
+      id: `${syntheticId}-tools`,
+      kind: 'tools',
+      tools: [normalized],
+    })
   }
 }
 
@@ -507,12 +601,16 @@ const SYSTEM_NOTE_ATTACHERS: Readonly<
   skill_crud: attachSkillCrudNote,
 }
 
-function groupEvents(events: SessionEvent[]): RenderBlock[] {
+function groupEvents(events: SessionEvent[], isRunning = false): RenderBlock[] {
   const blocks: RenderBlock[] = []
   let current: AssistantGroup | null = null
   let pendingFinal: { id: string; text: string } | null = null
   const toolArgsById = new Map<string, string>()
   const toolRawArgsById = new Map<string, unknown>()
+  const pendingToolCalls = new Map<
+    string,
+    { id: string; name: string; args_preview?: string; raw_args?: unknown }
+  >()
 
   const promotePendingToNote = (grp: AssistantGroup) => {
     if (!pendingFinal) return
@@ -526,8 +624,44 @@ function groupEvents(events: SessionEvent[]): RenderBlock[] {
     pendingFinal = null
   }
 
-  const flush = () => {
+  const flush = (markUnmatchedInterrupted: boolean) => {
     if (current) {
+      if (markUnmatchedInterrupted && pendingToolCalls.size > 0) {
+        for (const unmatched of pendingToolCalls.values()) {
+          const toolRecord = {
+            call_id: unmatched.id,
+            name: unmatched.name,
+            args_preview: unmatched.args_preview,
+            raw_args: unmatched.raw_args,
+            is_error: true,
+            duration_ms: 0,
+            diff: null,
+            content: 'Interrupted before tool output returned.',
+          }
+          current.tools.push(toolRecord)
+          const normalizedTool: NormalizedToolStep = unwrapNormalizedTool({
+            id: unmatched.id,
+            name: toolRecord.name,
+            args_preview: toolRecord.args_preview,
+            raw_args: toolRecord.raw_args,
+            status: 'error',
+            duration_ms: 0,
+            diff: null,
+            content: toolRecord.content,
+          })
+          const lastEntry = current.timeline[current.timeline.length - 1]
+          if (lastEntry && lastEntry.kind === 'tools') {
+            lastEntry.tools.push(normalizedTool)
+          } else {
+            current.timeline.push({
+              id: `${unmatched.id}-interrupted-tools`,
+              kind: 'tools',
+              tools: [normalizedTool],
+            })
+          }
+        }
+      }
+      pendingToolCalls.clear()
       if (pendingFinal) {
         current.finalText = pendingFinal.text
         pendingFinal = null
@@ -542,7 +676,19 @@ function groupEvents(events: SessionEvent[]): RenderBlock[] {
           }
         }
       }
-      blocks.push({ kind: 'assistant', group: current })
+      const hasVisibleContent =
+        current.finalText.trim().length > 0 ||
+        current.text.trim().length > 0 ||
+        current.thinking.trim().length > 0 ||
+        current.tools.length > 0 ||
+        current.timeline.length > 0 ||
+        Boolean(current.plan && current.plan.steps.length > 0) ||
+        current.brainstorms.length > 0 ||
+        current.decisions.length > 0 ||
+        current.skillCruds.length > 0
+      if (hasVisibleContent) {
+        blocks.push({ kind: 'assistant', group: current })
+      }
       current = null
     }
   }
@@ -619,7 +765,7 @@ function groupEvents(events: SessionEvent[]): RenderBlock[] {
       continue
     }
     if (ev.role === 'user') {
-      flush()
+      flush(true)
       blocks.push({ kind: 'user', event: ev })
     } else if (ev.role === 'assistant') {
       const model = ev.content_json?.model || 'zenko'
@@ -632,8 +778,15 @@ function groupEvents(events: SessionEvent[]): RenderBlock[] {
         : []
       for (const tc of rawCalls) {
         if (tc && typeof tc.id === 'string') {
-          toolArgsById.set(tc.id, compactArgsPreview(tc.arguments))
+          const preview = compactArgsPreview(tc.arguments)
+          toolArgsById.set(tc.id, preview)
           toolRawArgsById.set(tc.id, tc.arguments)
+          pendingToolCalls.set(tc.id, {
+            id: tc.id,
+            name: typeof tc.name === 'string' && tc.name.trim() ? tc.name : 'tool',
+            args_preview: preview,
+            raw_args: tc.arguments,
+          })
         }
       }
       const grp = ensureCurrent(ev, model)
@@ -681,6 +834,9 @@ function groupEvents(events: SessionEvent[]): RenderBlock[] {
         typeof ev.content_json?.tool_call_id === 'string'
           ? ev.content_json.tool_call_id
           : undefined
+      if (callId) {
+        pendingToolCalls.delete(callId)
+      }
       const toolIdx = grp.tools.length
       const toolRecord = {
         call_id: callId,
@@ -692,7 +848,6 @@ function groupEvents(events: SessionEvent[]): RenderBlock[] {
         diff: ev.content_json?.diff || null,
         content: String(ev.content_json?.content || ''),
       }
-      grp.tools.push(toolRecord)
       const normalizedTool: NormalizedToolStep = unwrapNormalizedTool({
         id: callId || `${grp.key}-tool-${toolIdx}`,
         name: toolRecord.name,
@@ -703,20 +858,56 @@ function groupEvents(events: SessionEvent[]): RenderBlock[] {
         diff: toolRecord.diff,
         content: toolRecord.content,
       })
-      const lastEntry = grp.timeline[grp.timeline.length - 1]
-      if (lastEntry && lastEntry.kind === 'tools') {
-        lastEntry.tools.push(normalizedTool)
-      } else {
-        grp.timeline.push({
-          id: `${ev.id}-tools`,
-          kind: 'tools',
-          tools: [normalizedTool],
-        })
+
+      // If `clarification_decision` arrived right before this `ask_user` tool result, merge into it
+      // so the Agent Trace displays one single clean `Asked` step with real duration & clean answer.
+      let mergedSyntheticAskUser = false
+      if (normalizedTool.name.toLowerCase() === 'ask_user') {
+        for (let i = grp.timeline.length - 1; i >= 0; i--) {
+          const entry = grp.timeline[i]
+          if (entry.kind !== 'tools') continue
+          const synthIdx = entry.tools.findIndex(
+            (t) => t.id.endsWith('-ask-user') && t.name.toLowerCase() === 'ask_user',
+          )
+          if (synthIdx >= 0) {
+            const synth = entry.tools[synthIdx]
+            entry.tools[synthIdx] = {
+              ...normalizedTool,
+              args_preview: synth.args_preview || normalizedTool.args_preview,
+              raw_args: normalizedTool.raw_args ?? synth.raw_args,
+              content: synth.content || normalizedTool.content,
+            }
+            const grpSynthIdx = grp.tools.findIndex((t) => t.call_id === synth.id)
+            if (grpSynthIdx >= 0) {
+              grp.tools[grpSynthIdx] = {
+                ...toolRecord,
+                args_preview: synth.args_preview || toolRecord.args_preview,
+                content: synth.content || toolRecord.content,
+              }
+            }
+            mergedSyntheticAskUser = true
+            break
+          }
+        }
+      }
+
+      if (!mergedSyntheticAskUser) {
+        grp.tools.push(toolRecord)
+        const lastEntry = grp.timeline[grp.timeline.length - 1]
+        if (lastEntry && lastEntry.kind === 'tools') {
+          lastEntry.tools.push(normalizedTool)
+        } else {
+          grp.timeline.push({
+            id: `${ev.id}-tools`,
+            kind: 'tools',
+            tools: [normalizedTool],
+          })
+        }
       }
       grp.timestamp = ev.created_at
     }
   }
-  flush()
+  flush(!isRunning)
   return blocks
 }
 
@@ -1136,14 +1327,48 @@ export function ChatStream({
   const thoughtsLiveVisibility = chatSlot.chatcn_reasoning_live_visibility || 'auto_collapse'
   const [editingEventId, setEditingEventId] = useState<string | null>(null)
   const [liveInterleavedOpen, setLiveInterleavedOpen] = useState(true)
+  const liveInterleavedUserToggledRef = useRef(false)
   const [liveVerticalThoughtsOpen, setLiveVerticalThoughtsOpen] = useState(
     thoughtsLiveVisibility !== 'always_hide',
   )
+  const liveVerticalUserToggledRef = useRef(false)
   useEffect(() => {
+    liveInterleavedUserToggledRef.current = false
     setLiveInterleavedOpen(true)
+    liveVerticalUserToggledRef.current = false
     setLiveVerticalThoughtsOpen(thoughtsLiveVisibility !== 'always_hide')
   }, [turnStartedAt, thoughtsLiveVisibility])
-  const blocks = useMemo(() => groupEvents(events), [events])
+  const hasLiveText = liveText.trim().length > 0
+  const hasRunningRawTool = liveTools.some((t) => t.status === 'running')
+  useEffect(() => {
+    if (!isRunning || chatSlot.chatcn_mode === 'calm_status') return
+    if (chatSlot.chatcn_mode === 'vertical_stream') {
+      if (thoughtsLiveVisibility !== 'auto_collapse' || liveVerticalUserToggledRef.current) return
+      if (!hasLiveText || hasRunningRawTool) return
+      const timer = window.setTimeout(() => {
+        if (!liveVerticalUserToggledRef.current) {
+          setLiveVerticalThoughtsOpen(false)
+        }
+      }, 380)
+      return () => window.clearTimeout(timer)
+    }
+    // Interleaved mode: smoothly glide the live work drawer closed once the final markdown
+    // begins streaming (and no tool is active), so the header already matches "Worked for Xs"
+    // height before turn completion (zero abrupt collapse or vertical jump).
+    if (liveInterleavedUserToggledRef.current) return
+    if (hasRunningRawTool) {
+      setLiveInterleavedOpen(true)
+      return
+    }
+    if (!hasLiveText) return
+    const timer = window.setTimeout(() => {
+      if (!liveInterleavedUserToggledRef.current) {
+        setLiveInterleavedOpen(false)
+      }
+    }, 380)
+    return () => window.clearTimeout(timer)
+  }, [isRunning, chatSlot.chatcn_mode, thoughtsLiveVisibility, hasLiveText, hasRunningRawTool])
+  const blocks = useMemo(() => groupEvents(events, isRunning), [events, isRunning])
   const chatBgKey = chatSlot.background || 'clean'
   const columnWidthClass = CHAT_WIDTH_CLASS[chatSlot.content_width] || CHAT_WIDTH_CLASS.balanced
   const columnMaxWidthStyle = resolveChatColumnMaxWidthStyle(chatSlot)
@@ -1326,9 +1551,12 @@ export function ChatStream({
     if (liveTimeline.length > 0) {
       if (baseEntries.length === 0) return liveTimeline
       const existingToolIds = new Set<string>()
+      const existingThinkingTexts = new Set<string>()
       for (const e of baseEntries) {
         if (e.kind === 'tools') {
           for (const t of e.tools) existingToolIds.add(t.id)
+        } else if (e.kind === 'thinking' && e.text.trim()) {
+          existingThinkingTexts.add(e.text.trim())
         }
       }
       const dedupedLive = liveTimeline
@@ -1337,7 +1565,13 @@ export function ChatStream({
             ? { ...e, tools: e.tools.filter((t) => !existingToolIds.has(t.id)) }
             : e,
         )
-        .filter((e) => e.kind !== 'tools' || e.tools.length > 0)
+        .filter((e) => {
+          if (e.kind === 'tools') return e.tools.length > 0
+          if (e.kind === 'thinking' && !e.active && existingThinkingTexts.has(e.text.trim())) {
+            return false
+          }
+          return true
+        })
       return [...baseEntries, ...dedupedLive]
     }
     const fallback: ExecutionTimelineEntry[] = [...baseEntries]
@@ -2182,13 +2416,6 @@ export function ChatStream({
                     )}
                   </div>
                 ) : null}
-                {grp.decisions.length > 0 ? (
-                  <div className="mt-3 flex flex-col gap-1.5">
-                    {grp.decisions.map((d, idx) => (
-                      <AskUserReceipt key={`${grp.key}-dec-${idx}`} decision={d} />
-                    ))}
-                  </div>
-                ) : null}
                 {activityBadgesPos === 'above_footer' ? (
                   <ZenkoActivityBadgesBar items={activityBadges} chatSlot={chatSlot} />
                 ) : null}
@@ -2344,7 +2571,10 @@ export function ChatStream({
                           startedAt={turnStartedAt ?? undefined}
                           chatSlot={chatSlot}
                           open={liveInterleavedOpen}
-                          onToggle={() => setLiveInterleavedOpen((o) => !o)}
+                          onToggle={() => {
+                            liveInterleavedUserToggledRef.current = true
+                            setLiveInterleavedOpen((o) => !o)
+                          }}
                         />
                       ) : null}
                       {pinVerticalThinkingHeader ? (
@@ -2357,7 +2587,10 @@ export function ChatStream({
                           startedAt={turnStartedAt ?? undefined}
                           chatSlot={chatSlot}
                           open={liveVerticalThoughtsOpen}
-                          onToggle={() => setLiveVerticalThoughtsOpen((o) => !o)}
+                          onToggle={() => {
+                            liveVerticalUserToggledRef.current = true
+                            setLiveVerticalThoughtsOpen((o) => !o)
+                          }}
                         />
                       ) : null}
                       {isRunning && (pinInterleavedWorkingHeader || pinVerticalThinkingHeader) ? (
@@ -2372,7 +2605,7 @@ export function ChatStream({
                         />
                       ) : null}
                     </div>
-                    <div className={hasPinnedStatusRow ? 'mt-0.5' : 'mt-1.5'}>
+                    <div className={hasPinnedStatusRow ? 'mt-1' : 'mt-1.5'}>
                       <AgentResponseFlow
                         mode={chatcnMode}
                         timeline={effectiveLiveTimeline}
@@ -2420,17 +2653,26 @@ export function ChatStream({
               {pendingClarifications.length > 0 && onResolveClarification ? (
                 <div className={cn('mt-3 flex flex-col gap-2', resolveComponentChrome(chatSlot, 'chatcn_questionnaire'))}>
                   {pendingClarifications.map((cl) => {
-                    const qVar = chatSlot.chatcn_questionnaire_variant || 'card'
-                    const mappedStyle =
-                      qVar === 'beui_approval_card' ||
-                      qVar === 'uistacks_clarifying_question' ||
-                      qVar === 'beui_pro_questionnaire' ||
-                      qVar === 'kobra_question_card' ||
-                      qVar === 'aui_question_flow'
-                        ? qVar
-                        : qVar === 'aui_option_list'
-                          ? 'aui_question_flow'
-                          : 'chatcn_questionnaire'
+                    const qVar = chatSlot.chatcn_questionnaire_variant || 'minimal_hairline'
+                    const QUESTION_STYLE_MAP: Readonly<
+                      Record<string, ComponentSlots['chat_page']['question_style']>
+                    > = {
+                      minimal_hairline: 'minimal_hairline',
+                      minimal_rail: 'minimal_rail',
+                      minimal_sheet: 'minimal_sheet',
+                      minimal_pills: 'minimal_pills',
+                      minimal_terminal: 'minimal_terminal',
+                      compact: 'minimal_hairline',
+                      beui_approval_card: 'beui_approval_card',
+                      uistacks_clarifying_question: 'uistacks_clarifying_question',
+                      beui_pro_questionnaire: 'beui_pro_questionnaire',
+                      kobra_question_card: 'kobra_question_card',
+                      aui_question_flow: 'aui_question_flow',
+                      aui_option_list: 'aui_question_flow',
+                      card: 'chatcn_questionnaire',
+                      shadcn_questionnaire: 'chatcn_questionnaire',
+                    }
+                    const mappedStyle = QUESTION_STYLE_MAP[qVar] || 'minimal_hairline'
                     return (
                       <AskUserCard
                         key={cl.id}

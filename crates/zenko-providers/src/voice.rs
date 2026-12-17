@@ -26,16 +26,20 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use zeroize::Zeroizing;
 use zenko_core::{
-    Result, VOICE_DEEPGRAM_STT_URL, VOICE_DEEPGRAM_TTS_URL, VOICE_EDGE_SEC_MS_GEC_VERSION,
-    VOICE_EDGE_TRUSTED_CLIENT_TOKEN, VOICE_EDGE_TTS_WS_URL, VOICE_GROQ_STT_URL,
-    VOICE_HTTP_TIMEOUT_SECS, VOICE_MAX_STT_AUDIO_BYTES, VOICE_MAX_TTS_CHARS, VOICE_OPENAI_STT_URL,
-    VOICE_OPENAI_TTS_URL, VOICE_SARVAM_STT_URL, VOICE_SARVAM_TTS_URL, VoiceConfig, ZenkoError,
-    new_id,
+    Result, VOICE_CARTESIA_API_VERSION, VOICE_CARTESIA_TTS_URL, VOICE_DEEPGRAM_STT_URL,
+    VOICE_DEEPGRAM_TTS_URL, VOICE_EDGE_SEC_MS_GEC_VERSION, VOICE_EDGE_TRUSTED_CLIENT_TOKEN,
+    VOICE_EDGE_TTS_WS_URL, VOICE_ELEVENLABS_TTS_BASE_URL, VOICE_GEMINI_TTS_BASE_URL,
+    VOICE_GROQ_STT_URL, VOICE_GROQ_TTS_MAX_CHARS, VOICE_GROQ_TTS_URL, VOICE_HTTP_TIMEOUT_SECS,
+    VOICE_MAX_STT_AUDIO_BYTES, VOICE_MAX_TTS_CHARS, VOICE_OPENAI_STT_URL, VOICE_OPENAI_TTS_URL,
+    VOICE_SARVAM_STT_URL, VOICE_SARVAM_TTS_URL, VoiceConfig, ZenkoError, new_id,
 };
 
 #[derive(Default, Clone)]
 pub struct VoiceApiKeys {
     pub groq: Option<Zeroizing<String>>,
+    pub gemini: Option<Zeroizing<String>>,
+    pub cartesia: Option<Zeroizing<String>>,
+    pub elevenlabs: Option<Zeroizing<String>>,
     pub sarvam: Option<Zeroizing<String>>,
     pub deepgram: Option<Zeroizing<String>>,
     pub openai: Option<Zeroizing<String>>,
@@ -267,12 +271,16 @@ pub async fn synthesize_speech(
     if clean.is_empty() {
         return Err(ZenkoError::Provider("nothing speakable in message text".into()));
     }
-    let provider = req
+    let provider = match req
         .provider_override
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(&cfg.tts_provider);
+        .unwrap_or(&cfg.tts_provider)
+    {
+        "browser" => "edge_tts",
+        other => other,
+    };
     let is_tamil = cfg.tts_auto_detect_tamil && detect_tamil_script(&clean);
     let rate = req.rate_override.unwrap_or(cfg.tts_rate).clamp(0.5, 2.0);
 
@@ -309,6 +317,117 @@ pub async fn synthesize_speech(
                     false => cfg.tts_voice_en.as_str(),
                 });
             synthesize_edge_tts(&clean, voice, rate).await
+        }
+        "gemini" => {
+            let key = secret_str(&keys.gemini).ok_or_else(|| {
+                ZenkoError::Provider(
+                    "GEMINI_API_KEY not configured in Settings -> Providers or Voice".into(),
+                )
+            })?;
+            const GEMINI_TTS_MODELS: &[&str] = &[
+                "gemini-2.5-flash-preview-tts",
+                "gemini-2.5-pro-preview-tts",
+            ];
+            let model = match GEMINI_TTS_MODELS.contains(&cfg.tts_model.trim()) {
+                true => cfg.tts_model.trim(),
+                false => "gemini-2.5-flash-preview-tts",
+            };
+            const GEMINI_VOICES: &[&str] = &[
+                "Kore", "Puck", "Charon", "Fenrir", "Aoede", "Leda", "Zephyr", "Orus",
+            ];
+            let voice = req
+                .voice_override
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| GEMINI_VOICES.contains(v))
+                .or_else(|| {
+                    let v = cfg.tts_voice_en.trim();
+                    GEMINI_VOICES.contains(&v).then_some(v)
+                })
+                .unwrap_or("Kore");
+            synthesize_gemini_tts(&clean, key, model, voice).await
+        }
+        "groq" => {
+            let key = secret_str(&keys.groq).ok_or_else(|| {
+                ZenkoError::Provider(
+                    "GROQ_API_KEY not configured in Settings -> Providers or Voice".into(),
+                )
+            })?;
+            const GROQ_TTS_MODELS: &[&str] = &[
+                "canopylabs/orpheus-v1-english",
+                "canopylabs/orpheus-arabic-saudi",
+            ];
+            let model = match GROQ_TTS_MODELS.contains(&cfg.tts_model.trim()) {
+                true => cfg.tts_model.trim(),
+                false => "canopylabs/orpheus-v1-english",
+            };
+            const GROQ_VOICES: &[&str] = &[
+                "troy", "hannah", "autumn", "diana", "daniel", "austin", "fahad", "sultan",
+                "lulwa", "noura",
+            ];
+            let voice = req
+                .voice_override
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| GROQ_VOICES.contains(v))
+                .or_else(|| {
+                    let v = cfg.tts_voice_en.trim();
+                    GROQ_VOICES.contains(&v).then_some(v)
+                })
+                .unwrap_or("troy");
+            synthesize_groq_tts(&clean, key, model, voice).await
+        }
+        "cartesia" => {
+            let key = secret_str(&keys.cartesia).ok_or_else(|| {
+                ZenkoError::Provider("CARTESIA_API_KEY not configured in Settings -> Voice".into())
+            })?;
+            const CARTESIA_MODELS: &[&str] = &["sonic-3", "sonic-3.6", "sonic-turbo"];
+            let model = match CARTESIA_MODELS.contains(&cfg.tts_model.trim()) {
+                true => cfg.tts_model.trim(),
+                false => "sonic-3",
+            };
+            let voice_id = req
+                .voice_override
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| is_uuid_like(v))
+                .or_else(|| {
+                    let v = cfg.tts_voice_en.trim();
+                    is_uuid_like(v).then_some(v)
+                })
+                .unwrap_or("f786b574-daa5-4673-aa0c-cbe3e8534c02");
+            let lang = match is_tamil {
+                true => "ta",
+                false => "en",
+            };
+            synthesize_cartesia_tts(&clean, key, model, voice_id, lang).await
+        }
+        "elevenlabs" => {
+            let key = secret_str(&keys.elevenlabs).ok_or_else(|| {
+                ZenkoError::Provider(
+                    "ELEVENLABS_API_KEY not configured in Settings -> Voice".into(),
+                )
+            })?;
+            const ELEVENLABS_MODELS: &[&str] = &[
+                "eleven_flash_v2_5",
+                "eleven_multilingual_v2",
+                "eleven_turbo_v2_5",
+            ];
+            let model = match ELEVENLABS_MODELS.contains(&cfg.tts_model.trim()) {
+                true => cfg.tts_model.trim(),
+                false => "eleven_flash_v2_5",
+            };
+            let voice_id = req
+                .voice_override
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| is_elevenlabs_voice_id(v))
+                .or_else(|| {
+                    let v = cfg.tts_voice_en.trim();
+                    is_elevenlabs_voice_id(v).then_some(v)
+                })
+                .unwrap_or("21m00Tcm4TlvDq8ikWAM");
+            synthesize_elevenlabs_tts(&clean, key, model, voice_id).await
         }
         "sarvam" => {
             let key = secret_str(&keys.sarvam).ok_or_else(|| {
@@ -507,6 +626,289 @@ async fn synthesize_edge_tts(text: &str, voice: &str, rate: f32) -> Result<TtsAu
         mime_type: "audio/mpeg".into(),
         provider: "edge_tts".into(),
         voice: voice.to_string(),
+    })
+}
+
+fn is_uuid_like(s: &str) -> bool {
+    s.len() == 36
+        && s.as_bytes()
+            .iter()
+            .enumerate()
+            .all(|(i, &b)| match i {
+                8 | 13 | 18 | 23 => b == b'-',
+                _ => b.is_ascii_hexdigit(),
+            })
+}
+
+fn is_elevenlabs_voice_id(s: &str) -> bool {
+    (16..=32).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+fn clip_at_word_boundary(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut clipped: String = text.chars().take(max_chars).collect();
+    if let Some(last_ws) = clipped.rfind(char::is_whitespace)
+        && last_ws >= max_chars / 2
+    {
+        clipped.truncate(last_ws);
+    }
+    clipped.trim_end().to_string()
+}
+
+fn parse_pcm_sample_rate(mime: &str) -> u32 {
+    for part in mime.split(';') {
+        let trimmed = part.trim();
+        if let Some(raw) = trimmed.strip_prefix("rate=")
+            && let Ok(rate) = raw.trim().parse::<u32>()
+            && (8_000..=96_000).contains(&rate)
+        {
+            return rate;
+        }
+    }
+    24_000
+}
+
+/// Prepends a standard 44-byte RIFF/WAVE header for 16-bit little-endian mono PCM audio.
+pub fn wrap_pcm16_mono_wav(pcm: &[u8], sample_rate: u32) -> Vec<u8> {
+    let data_len = u32::try_from(pcm.len()).unwrap_or(u32::MAX - 36);
+    let riff_size = data_len.saturating_add(36);
+    let byte_rate = sample_rate.saturating_mul(2);
+    let mut wav = Vec::with_capacity(44 + pcm.len());
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&riff_size.to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // Mono
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&byte_rate.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes()); // Block align
+    wav.extend_from_slice(&16u16.to_le_bytes()); // Bits per sample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.extend_from_slice(pcm);
+    wav
+}
+
+async fn synthesize_gemini_tts(
+    text: &str,
+    api_key: &str,
+    model: &str,
+    voice: &str,
+) -> Result<TtsAudio> {
+    let client = build_voice_http_client()?;
+    let url = format!("{VOICE_GEMINI_TTS_BASE_URL}/{model}:generateContent");
+    let resp = client
+        .post(&url)
+        .header("x-goog-api-key", api_key)
+        .json(&json!({
+            "contents": [{ "role": "user", "parts": [{ "text": text }] }],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "speechConfig": {
+                    "voiceConfig": {
+                        "prebuiltVoiceConfig": {
+                            "voiceName": voice
+                        }
+                    }
+                }
+            }
+        }))
+        .send()
+        .await
+        .map_err(|e| ZenkoError::Provider(format!("Gemini TTS request failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(ZenkoError::Provider(format!(
+            "Gemini TTS HTTP {code}: {}",
+            body.chars().take(240).collect::<String>()
+        )));
+    }
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| ZenkoError::Provider(format!("Gemini TTS JSON parse failed: {e}")))?;
+    let inline = val
+        .pointer("/candidates/0/content/parts/0/inlineData")
+        .ok_or_else(|| {
+            ZenkoError::Provider("Gemini TTS response missing audio inlineData".into())
+        })?;
+    let b64 = inline
+        .get("data")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ZenkoError::Provider("Gemini TTS response missing base64 data".into()))?;
+    let raw_mime = inline
+        .get("mimeType")
+        .and_then(Value::as_str)
+        .unwrap_or("audio/L16;codec=pcm;rate=24000");
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|e| ZenkoError::Provider(format!("Gemini TTS base64 decode failed: {e}")))?;
+
+    let (bytes, mime_type) = match raw_mime.to_ascii_lowercase().starts_with("audio/wav")
+        || raw_mime.to_ascii_lowercase().starts_with("audio/mpeg")
+    {
+        true => (decoded, raw_mime.to_string()),
+        false => {
+            let sr = parse_pcm_sample_rate(raw_mime);
+            (wrap_pcm16_mono_wav(&decoded, sr), "audio/wav".to_string())
+        }
+    };
+
+    Ok(TtsAudio {
+        bytes,
+        mime_type,
+        provider: "gemini".into(),
+        voice: voice.to_string(),
+    })
+}
+
+async fn synthesize_groq_tts(
+    text: &str,
+    api_key: &str,
+    model: &str,
+    voice: &str,
+) -> Result<TtsAudio> {
+    let client = build_voice_http_client()?;
+    let clipped = clip_at_word_boundary(text, VOICE_GROQ_TTS_MAX_CHARS);
+    let resp = client
+        .post(VOICE_GROQ_TTS_URL)
+        .bearer_auth(api_key)
+        .json(&json!({
+            "model": model,
+            "input": clipped,
+            "voice": voice,
+            "response_format": "wav",
+        }))
+        .send()
+        .await
+        .map_err(|e| ZenkoError::Provider(format!("Groq Orpheus TTS request failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(ZenkoError::Provider(format!(
+            "Groq Orpheus TTS HTTP {code}: {}",
+            body.chars().take(240).collect::<String>()
+        )));
+    }
+    let mime = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("audio/wav")
+        .to_string();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| ZenkoError::Provider(format!("Groq Orpheus TTS body read failed: {e}")))?
+        .to_vec();
+    Ok(TtsAudio {
+        bytes,
+        mime_type: mime,
+        provider: "groq".into(),
+        voice: voice.to_string(),
+    })
+}
+
+async fn synthesize_cartesia_tts(
+    text: &str,
+    api_key: &str,
+    model: &str,
+    voice_id: &str,
+    language: &str,
+) -> Result<TtsAudio> {
+    let client = build_voice_http_client()?;
+    let resp = client
+        .post(VOICE_CARTESIA_TTS_URL)
+        .bearer_auth(api_key)
+        .header("Cartesia-Version", VOICE_CARTESIA_API_VERSION)
+        .json(&json!({
+            "model_id": model,
+            "transcript": text,
+            "voice": {
+                "mode": "id",
+                "id": voice_id,
+            },
+            "output_format": {
+                "container": "wav",
+                "encoding": "pcm_s16le",
+                "sample_rate": 44100,
+            },
+            "language": language,
+        }))
+        .send()
+        .await
+        .map_err(|e| ZenkoError::Provider(format!("Cartesia TTS request failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(ZenkoError::Provider(format!(
+            "Cartesia TTS HTTP {code}: {}",
+            body.chars().take(240).collect::<String>()
+        )));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| ZenkoError::Provider(format!("Cartesia TTS body read failed: {e}")))?
+        .to_vec();
+    Ok(TtsAudio {
+        bytes,
+        mime_type: "audio/wav".into(),
+        provider: "cartesia".into(),
+        voice: voice_id.to_string(),
+    })
+}
+
+async fn synthesize_elevenlabs_tts(
+    text: &str,
+    api_key: &str,
+    model: &str,
+    voice_id: &str,
+) -> Result<TtsAudio> {
+    let client = build_voice_http_client()?;
+    let url = format!("{VOICE_ELEVENLABS_TTS_BASE_URL}/{voice_id}");
+    let resp = client
+        .post(&url)
+        .header("xi-api-key", api_key)
+        .header(reqwest::header::ACCEPT, "audio/mpeg")
+        .json(&json!({
+            "text": text,
+            "model_id": model,
+            "voice_settings": {
+                "stability": 0.5,
+                "similarity_boost": 0.75,
+            },
+        }))
+        .send()
+        .await
+        .map_err(|e| ZenkoError::Provider(format!("ElevenLabs TTS request failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(ZenkoError::Provider(format!(
+            "ElevenLabs TTS HTTP {code}: {}",
+            body.chars().take(240).collect::<String>()
+        )));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| ZenkoError::Provider(format!("ElevenLabs TTS body read failed: {e}")))?
+        .to_vec();
+    Ok(TtsAudio {
+        bytes,
+        mime_type: "audio/mpeg".into(),
+        provider: "elevenlabs".into(),
+        voice: voice_id.to_string(),
     })
 }
 
@@ -1070,5 +1472,31 @@ mod tests {
         assert!(s.contains("name=\"model\""));
         assert!(s.contains("filename=\"clip.webm\""));
         assert!(s.contains("RIFFdata"));
+    }
+
+    #[test]
+    fn gemini_wav_header_and_free_tts_helpers() {
+        let pcm = [0u8, 1u8, 2u8, 3u8, 4u8, 5u8];
+        let wav = wrap_pcm16_mono_wav(&pcm, 24_000);
+        assert_eq!(wav.len(), 44 + pcm.len());
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(&wav[36..40], b"data");
+        assert_eq!(u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]), 24_000);
+        assert_eq!(u32::from_le_bytes([wav[40], wav[41], wav[42], wav[43]]), 6);
+        assert_eq!(&wav[44..], &pcm);
+
+        assert_eq!(parse_pcm_sample_rate("audio/L16;codec=pcm;rate=24000"), 24_000);
+        assert_eq!(parse_pcm_sample_rate("audio/L16;rate=16000"), 16_000);
+        assert_eq!(parse_pcm_sample_rate("audio/pcm"), 24_000);
+
+        assert!(is_uuid_like("f786b574-daa5-4673-aa0c-cbe3e8534c02"));
+        assert!(!is_uuid_like("en-US-AriaNeural"));
+        assert!(is_elevenlabs_voice_id("21m00Tcm4TlvDq8ikWAM"));
+        assert!(!is_elevenlabs_voice_id("en-US-AriaNeural"));
+
+        let clipped = clip_at_word_boundary("one two three four five", 12);
+        assert!(clipped.len() <= 12);
+        assert_eq!(clipped, "one two");
     }
 }

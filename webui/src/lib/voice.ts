@@ -57,15 +57,48 @@ export const DEFAULT_TTS_PROVIDERS: VoiceProviderInfo[] = [
     free_tier_note: 'Free neural voices, zero API key',
   },
   {
-    id: 'browser',
-    label: 'Browser OS',
-    badge: 'Instant · Offline',
-    description: 'Uses the browser/OS speech synthesizer with zero network or model overhead.',
-    needs_api_key: false,
-    vault_slot: '',
+    id: 'gemini',
+    label: 'Google Gemini TTS',
+    badge: 'Free · AI Studio',
+    description: 'Expressive neural TTS (gemini-2.5-flash-preview-tts) reusing your Gemini AI Studio vault key.',
+    needs_api_key: true,
+    vault_slot: 'GEMINI_API_KEY',
     supports_english: true,
     supports_tamil: true,
-    free_tier_note: 'Built-in OS speech',
+    free_tier_note: 'Free AI Studio tier · Shared Gemini key',
+  },
+  {
+    id: 'groq',
+    label: 'Groq Orpheus',
+    badge: 'Free Daily Tier',
+    description: 'Ultra-fast LPU Canopy Labs Orpheus TTS (canopylabs/orpheus-v1-english) reusing your Groq vault key.',
+    needs_api_key: true,
+    vault_slot: 'GROQ_API_KEY',
+    supports_english: true,
+    supports_tamil: false,
+    free_tier_note: 'Free daily tier · Shared Groq key',
+  },
+  {
+    id: 'cartesia',
+    label: 'Cartesia Sonic',
+    badge: '20k Credits/mo',
+    description: 'Sub-100ms Sonic-3 multilingual neural voices with 20,000 free monthly credits that roll over.',
+    needs_api_key: true,
+    vault_slot: 'CARTESIA_API_KEY',
+    supports_english: true,
+    supports_tamil: true,
+    free_tier_note: '20,000 free credits/mo',
+  },
+  {
+    id: 'elevenlabs',
+    label: 'ElevenLabs',
+    badge: '10k Credits/mo',
+    description: 'Studio-grade Flash v2.5 (~75ms, 0.5 credit/char = 20k chars/mo) and Multilingual v2 voices.',
+    needs_api_key: true,
+    vault_slot: 'ELEVENLABS_API_KEY',
+    supports_english: true,
+    supports_tamil: true,
+    free_tier_note: '10,000 free credits/mo',
   },
   {
     id: 'openai',
@@ -215,6 +248,24 @@ export const DEFAULT_KOKORO_VOICES: VoiceEdgeVoiceInfo[] = [
 ]
 
 export const ONLINE_TTS_MODELS: Readonly<Record<string, ReadonlyArray<OnlineVoiceModelOption>>> = {
+  gemini: [
+    { id: 'gemini-2.5-flash-preview-tts', label: 'gemini-2.5-flash-preview-tts', hint: 'Fast expressive multilingual (Recommended)' },
+    { id: 'gemini-2.5-pro-preview-tts', label: 'gemini-2.5-pro-preview-tts', hint: 'Highest fidelity Gemini narration' },
+  ],
+  groq: [
+    { id: 'canopylabs/orpheus-v1-english', label: 'canopylabs/orpheus-v1-english', hint: 'Fast LPU expressive English (Recommended)' },
+    { id: 'canopylabs/orpheus-arabic-saudi', label: 'canopylabs/orpheus-arabic-saudi', hint: 'Arabic Saudi dialect synthesis' },
+  ],
+  cartesia: [
+    { id: 'sonic-3', label: 'sonic-3', hint: 'Ultra-low-latency multilingual (Recommended)' },
+    { id: 'sonic-3.6', label: 'sonic-3.6', hint: 'Latest Sonic 3.6 neural voice model' },
+    { id: 'sonic-turbo', label: 'sonic-turbo', hint: 'Fastest streaming response' },
+  ],
+  elevenlabs: [
+    { id: 'eleven_flash_v2_5', label: 'eleven_flash_v2_5', hint: '~75ms · 0.5 credit/char (20k chars/mo free)' },
+    { id: 'eleven_multilingual_v2', label: 'eleven_multilingual_v2', hint: 'Rich studio multilingual narration' },
+    { id: 'eleven_turbo_v2_5', label: 'eleven_turbo_v2_5', hint: 'Balanced speed & natural prosody' },
+  ],
   openai: [
     { id: 'gpt-4o-mini-tts', label: 'gpt-4o-mini-tts', hint: 'Expressive & fast (Recommended)' },
     { id: 'tts-1', label: 'tts-1', hint: 'Low-latency standard' },
@@ -235,6 +286,38 @@ export const ONLINE_TTS_MODELS: Readonly<Record<string, ReadonlyArray<OnlineVoic
 }
 
 export const ONLINE_TTS_VOICES: Readonly<Record<string, ReadonlyArray<VoiceEdgeVoiceInfo>>> = {
+  gemini: [
+    { id: 'Kore', label: 'Kore (Firm)', lang: 'en', gender: 'Female' },
+    { id: 'Puck', label: 'Puck (Upbeat)', lang: 'en', gender: 'Male' },
+    { id: 'Charon', label: 'Charon (Informative)', lang: 'en', gender: 'Male' },
+    { id: 'Fenrir', label: 'Fenrir (Excitable)', lang: 'en', gender: 'Male' },
+    { id: 'Aoede', label: 'Aoede (Breezy)', lang: 'en', gender: 'Female' },
+    { id: 'Leda', label: 'Leda (Youthful)', lang: 'en', gender: 'Female' },
+    { id: 'Zephyr', label: 'Zephyr (Bright)', lang: 'en', gender: 'Female' },
+    { id: 'Orus', label: 'Orus (Warm)', lang: 'en', gender: 'Male' },
+  ],
+  groq: [
+    { id: 'troy', label: 'Troy (Orpheus EN)', lang: 'en', gender: 'Male' },
+    { id: 'hannah', label: 'Hannah (Orpheus EN)', lang: 'en', gender: 'Female' },
+    { id: 'autumn', label: 'Autumn (Orpheus EN)', lang: 'en', gender: 'Female' },
+    { id: 'diana', label: 'Diana (Orpheus EN)', lang: 'en', gender: 'Female' },
+    { id: 'daniel', label: 'Daniel (Orpheus EN)', lang: 'en', gender: 'Male' },
+    { id: 'austin', label: 'Austin (Orpheus EN)', lang: 'en', gender: 'Male' },
+  ],
+  cartesia: [
+    { id: 'f786b574-daa5-4673-aa0c-cbe3e8534c02', label: 'Katie (Sonic)', lang: 'en', gender: 'Female' },
+    { id: 'db6b0ed5-d5d3-463d-ae85-518a07d3c2b4', label: 'Skylar (Sonic)', lang: 'en', gender: 'Female' },
+    { id: '15a9cd88-84b0-4a8b-95f2-5d583b54c72e', label: 'Reading Lady (Sonic)', lang: 'en', gender: 'Female' },
+    { id: 'd46abd1d-2d02-43e8-819f-51fb652c1c61', label: 'Newsman (Sonic)', lang: 'en', gender: 'Male' },
+  ],
+  elevenlabs: [
+    { id: '21m00Tcm4TlvDq8ikWAM', label: 'Rachel (Calm)', lang: 'en', gender: 'Female' },
+    { id: '9BWtsMINqrJLrRacOk9x', label: 'Aria (Expressive)', lang: 'en', gender: 'Female' },
+    { id: 'EXAVITQu4vr4xnSDxMaL', label: 'Sarah (Soft)', lang: 'en', gender: 'Female' },
+    { id: 'CwhRBWXzGAHq8TQ4Fs17', label: 'Roger (Confident)', lang: 'en', gender: 'Male' },
+    { id: 'IKne3meq5aSn9XLyUdCD', label: 'Charlie (Natural)', lang: 'en', gender: 'Male' },
+    { id: 'JBFqnCBsd6RMkjVDRZzb', label: 'George (Warm)', lang: 'en', gender: 'Male' },
+  ],
   openai: [
     { id: 'alloy', label: 'Alloy', lang: 'en', gender: 'Neutral' },
     { id: 'ash', label: 'Ash', lang: 'en', gender: 'Male' },
@@ -421,11 +504,20 @@ export interface VoiceBootstrapPayload {
   models_dir: string
   keys: {
     groq: boolean
+    gemini: boolean
+    cartesia: boolean
+    elevenlabs: boolean
     sarvam: boolean
     deepgram: boolean
     openai: boolean
     custom: boolean
   }
+  key_previews?: Partial<
+    Record<
+      'groq' | 'gemini' | 'cartesia' | 'elevenlabs' | 'sarvam' | 'deepgram' | 'openai' | 'custom',
+      string
+    >
+  >
 }
 
 export const DEFAULT_VOICE_CONFIG: VoiceConfigState = {

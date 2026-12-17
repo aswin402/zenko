@@ -31,6 +31,7 @@ pub struct WebState {
     pub runtime: Arc<AgentRuntime>,
     pub telegram_reload: Arc<Notify>,
     pub shutdown: CancellationToken,
+    pub oauth: api::OpenAiOAuthFlowManager,
 }
 
 fn asset_etag(hash: [u8; 32]) -> String {
@@ -134,6 +135,22 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/logs", get(api::api_logs))
         .route("/api/models", get(api::api_models))
         .route("/api/models/reliability", get(api::api_model_reliability))
+        .route(
+            "/api/oauth/openai-codex/start",
+            post(api::api_oauth_openai_codex_start),
+        )
+        .route(
+            "/api/oauth/openai-codex/cancel",
+            post(api::api_oauth_openai_codex_cancel),
+        )
+        .route(
+            "/api/oauth/openai-codex/status",
+            get(api::api_oauth_openai_codex_status),
+        )
+        .route(
+            "/api/oauth/openai-codex",
+            delete(api::api_oauth_openai_codex_logout),
+        )
         .route("/api/eval/run", get(api::api_eval_run).post(api::api_eval_run))
         .route("/api/audit", get(api::api_audit_run).post(api::api_audit_run))
         .route("/api/packs/export", post(api::api_export_pack))
@@ -326,6 +343,7 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/chat/greeting", get(api::api_chat_greeting))
         // Setup & Gateways
         .route("/api/setup", post(api::api_save_setup))
+        .route("/api/setup/fallbacks", patch(api::api_update_fallbacks))
         .route("/api/setup/streaming", patch(api::api_update_streaming))
         .route(
             "/api/vault/keys",
@@ -592,6 +610,7 @@ pub async fn serve(
         runtime,
         telegram_reload,
         shutdown: cancel.clone(),
+        oauth: api::OpenAiOAuthFlowManager::default(),
     };
     let app = build_router(state);
 
@@ -648,6 +667,7 @@ mod tests {
             runtime: rt.clone(),
             telegram_reload: Arc::new(Notify::new()),
             shutdown: shutdown.clone(),
+            oauth: api::OpenAiOAuthFlowManager::default(),
         });
 
         // Verify zero-copy static asset ETag & 304 Not Modified roundtrip

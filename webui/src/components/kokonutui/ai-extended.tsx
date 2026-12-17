@@ -38,6 +38,8 @@ export function KokonutReasoning({
   streaming = false,
   defaultOpen = false,
   autoOpenOnStream = true,
+  open: controlledOpen,
+  onOpenChange,
   className,
 }: {
   title?: string
@@ -46,11 +48,16 @@ export function KokonutReasoning({
   streaming?: boolean
   defaultOpen?: boolean
   autoOpenOnStream?: boolean
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
   className?: string
 }) {
   const reduce = useReducedMotion() ?? false
-  const [open, setOpen] = useState(defaultOpen || (autoOpenOnStream && streaming))
-  const isOpen = (autoOpenOnStream && streaming) || open
+  const [localOpen, setLocalOpen] = useState(defaultOpen || (autoOpenOnStream && streaming))
+  const isOpen =
+    controlledOpen !== undefined
+      ? controlledOpen
+      : (autoOpenOnStream && streaming) || localOpen
 
   return (
     <div
@@ -63,7 +70,11 @@ export function KokonutReasoning({
       <button
         type="button"
         onClick={() => {
-          if (!streaming || !autoOpenOnStream) setOpen((v) => !v)
+          const next = !isOpen
+          if (controlledOpen === undefined) {
+            if (!streaming || !autoOpenOnStream) setLocalOpen(next)
+          }
+          onOpenChange?.(next)
         }}
         aria-expanded={isOpen}
         className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-[12.5px] transition-colors hover:bg-[var(--card)]/70"

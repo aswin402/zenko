@@ -297,6 +297,23 @@ pub async fn api_bootstrap(State(state): State<WebState>, headers: HeaderMap) ->
             (p.id, has)
         })
         .collect();
+    let provider_key_previews: HashMap<&'static str, String> = PROVIDER_REGISTRY
+        .iter()
+        .filter_map(|p| {
+            if !p.requires_api_key {
+                return None;
+            }
+            if p.uses_oauth {
+                return zenko_providers::load_session_from_vault(&state.runtime.vault)
+                    .map(|s| (p.id, s.display_preview()));
+            }
+            state
+                .runtime
+                .vault
+                .masked_preview(p.vault_secret_key)
+                .map(|masked| (p.id, masked))
+        })
+        .collect();
     let active_provider = find_provider(&cfg.provider.kind);
     let has_provider_key = !active_provider.requires_api_key
         || state
@@ -347,6 +364,7 @@ pub async fn api_bootstrap(State(state): State<WebState>, headers: HeaderMap) ->
         "thinking_levels": THINKING_LEVEL_REGISTRY,
         "zmode_customized": cfg.is_zmode_customized(),
         "configured_providers": configured_providers,
+        "provider_key_previews": provider_key_previews,
         "pending_approvals": pending_approvals,
         "pending_clarifications": pending_clarifications,
         "has_provider_key": has_provider_key,
@@ -378,6 +396,11 @@ pub async fn api_bootstrap(State(state): State<WebState>, headers: HeaderMap) ->
         obj.insert("execution_policy_options".into(), json!(EXECUTION_POLICY_OPTIONS));
         obj.insert("browser_engine_options".into(), json!(BROWSER_ENGINE_OPTIONS));
         obj.insert("browser_launch_mode_options".into(), json!(BROWSER_LAUNCH_MODE_OPTIONS));
+        obj.insert("cli_agents".into(), json!(zenko_core::discover_cli_agents()));
+        obj.insert(
+            "openai_codex_oauth".into(),
+            json!(state.oauth.status(&state.runtime.vault)),
+        );
     }
     Json(payload).into_response()
 }

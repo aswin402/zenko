@@ -34,7 +34,8 @@ import { EasyUiModelPickerPanel } from '@/components/ui/extra-registry-variants'
 import { KokonutModelSelector } from '@/components/kokonutui/ai-extended'
 import { BeuiProModelPicker } from '@/components/beui-pro'
 
-function formatModelPrice(m: ModelInfo): string {
+function formatModelPrice(m: ModelInfo, isOAuth?: boolean): string {
+  if (isOAuth) return 'PLAN'
   if (m.is_free) return 'FREE'
   if (m.prompt_price_per_m == null) return ''
   return `$${m.prompt_price_per_m.toFixed(m.prompt_price_per_m < 1 ? 2 : 1)}/M`
@@ -288,9 +289,13 @@ export function ModelPicker({
                 <div className="truncate text-[10.5px] text-[var(--muted)]">
                   {!p.requires_api_key
                     ? 'Local · Free'
-                    : isReady
-                      ? 'Key configured'
-                      : 'Configure key in Settings'}
+                    : p.uses_oauth
+                      ? isReady
+                        ? 'Signed in · ChatGPT'
+                        : 'Sign in with ChatGPT'
+                      : isReady
+                        ? 'Key configured'
+                        : 'Configure key in Settings'}
                 </div>
               )}
             </div>
@@ -305,6 +310,7 @@ export function ModelPicker({
   )
 
   const renderModelsPane = (showBack: boolean) => {
+    const isOAuthBrowsing = Boolean(currentDesc?.uses_oauth)
     const needsKey = currentDesc?.requires_api_key && !configuredProviders[browsingProvider]
     return (
       <div className="flex min-w-0 flex-1 flex-col">
@@ -370,23 +376,29 @@ export function ModelPicker({
             >
               All ({browsingModels.length})
             </button>
-            <button
-              type="button"
-              onClick={() => setFreeOnly(true)}
-              className={cn(
-                'cursor-pointer rounded-md px-2 py-0.5 font-mono text-[10.5px] transition-colors',
-                freeOnly
-                  ? 'font-medium text-[var(--accent)]'
-                  : 'text-[var(--muted)] hover:text-[var(--fg)]',
-              )}
-              style={
-                freeOnly
-                  ? { backgroundColor: 'color-mix(in srgb, var(--accent) 13%, transparent)' }
-                  : undefined
-              }
-            >
-              Free ({freeCount})
-            </button>
+            {!isOAuthBrowsing ? (
+              <button
+                type="button"
+                onClick={() => setFreeOnly(true)}
+                className={cn(
+                  'cursor-pointer rounded-md px-2 py-0.5 font-mono text-[10.5px] transition-colors',
+                  freeOnly
+                    ? 'font-medium text-[var(--accent)]'
+                    : 'text-[var(--muted)] hover:text-[var(--fg)]',
+                )}
+                style={
+                  freeOnly
+                    ? { backgroundColor: 'color-mix(in srgb, var(--accent) 13%, transparent)' }
+                    : undefined
+                }
+              >
+                Free ({freeCount})
+              </button>
+            ) : (
+              <span className="px-1.5 font-mono text-[10px] text-[var(--muted)]">
+                Included in ChatGPT plan
+              </span>
+            )}
           </div>
           {needsKey && onOpenSettings && (
             <button
@@ -397,7 +409,7 @@ export function ModelPicker({
               }}
               className="inline-flex cursor-pointer items-center gap-1 font-mono text-[10px] text-[var(--accent)] hover:underline"
             >
-              <KeyRound size={10} /> Add Key
+              <KeyRound size={10} /> {isOAuthBrowsing ? 'Sign in' : 'Add Key'}
             </button>
           )}
         </div>
@@ -417,11 +429,14 @@ export function ModelPicker({
             <div className="py-5 text-center font-mono text-[11px] text-[var(--muted)]">
               {query.trim()
                 ? 'Press Enter to use this custom model ID'
-                : 'No live models available — click Refresh or add API key'}
+                : isOAuthBrowsing
+                  ? 'No live models available. Sign in with ChatGPT or click Refresh.'
+                  : 'No live models available. Click Refresh or add API key.'}
             </div>
           ) : (
             filteredModels.slice(0, 60).map((m) => {
               const selected = browsingProvider === activeProvider && m.id === activeModel
+              const badgeLabel = isOAuthBrowsing ? 'PLAN' : m.is_free ? 'FREE' : ''
               return (
                 <button
                   key={m.id}
@@ -442,7 +457,7 @@ export function ModelPicker({
                       <span className="truncate text-[12px] font-medium text-[var(--fg)]">
                         {m.name}
                       </span>
-                      {m.is_free && (
+                      {badgeLabel && (
                         <span
                           className="shrink-0 rounded px-1 font-mono text-[9.5px] font-semibold"
                           style={{
@@ -450,7 +465,7 @@ export function ModelPicker({
                             backgroundColor: 'color-mix(in srgb, var(--accent) 14%, transparent)',
                           }}
                         >
-                          FREE
+                          {badgeLabel}
                         </span>
                       )}
                     </div>
@@ -460,7 +475,7 @@ export function ModelPicker({
                     <span>
                       {m.context_length != null ? formatCompactTokens(m.context_length) : '—'}
                     </span>
-                    {!m.is_free && m.prompt_price_per_m != null && (
+                    {!isOAuthBrowsing && !m.is_free && m.prompt_price_per_m != null && (
                       <span className="text-[9.5px] opacity-75">{formatModelPrice(m)}</span>
                     )}
                   </div>
@@ -475,10 +490,11 @@ export function ModelPicker({
 
   const rareModels = useMemo<PickerModel[]>(() => {
     const providerLabel = currentDesc?.label || browsingProvider || activeDesc?.label || activeProvider
+    const isOAuth = Boolean(currentDesc?.uses_oauth)
     const sourceModels = browsingModels.length > 0 ? browsingModels : activeModels
     const list = sourceModels.slice(0, 60).map((m) => {
       const ctxLabel = m.context_length != null ? formatCompactTokens(m.context_length) : 'live'
-      const priceLabel = formatModelPrice(m)
+      const priceLabel = formatModelPrice(m, isOAuth)
       return {
         id: m.id,
         name: m.name || m.id,
@@ -595,7 +611,7 @@ export function ModelPicker({
         activeModel={activeModel}
         providers={providers}
         configuredProviders={configuredProviders}
-        models={cache[browsingProvider] || activeModels}
+        models={browsingModels}
         browsingProvider={browsingProvider}
         onBrowseProvider={enterProvider}
         onSelect={pickModel}
@@ -624,7 +640,7 @@ export function ModelPicker({
           providerLabel: providers.find((p) => p.id === browsingProvider)?.label || browsingProvider,
           label: m.name || m.id,
           contextLabel: m.context_length ? formatCompactTokens(m.context_length) : undefined,
-          badge: formatModelPrice(m) || undefined,
+          badge: formatModelPrice(m, Boolean(currentDesc?.uses_oauth)) || undefined,
         }))}
         onSelect={(pid, mid) => pickModel(pid, mid)}
         footer={
@@ -671,7 +687,7 @@ export function ModelPicker({
             label: m.name || m.id,
             provider: providers.find((p) => p.id === browsingProvider)?.label || browsingProvider,
             contextWindow: m.context_length ? formatCompactTokens(m.context_length) : undefined,
-            badge: formatModelPrice(m) || undefined,
+            badge: formatModelPrice(m, Boolean(currentDesc?.uses_oauth)) || undefined,
           }))}
         />
         {showThinkingControl ? (
@@ -689,6 +705,8 @@ export function ModelPicker({
     ) : pickerStyle === 'easyui_model_picker' ? (
       <EasyUiModelPickerPanel
         activeProvider={activeProvider}
+        browsingProvider={browsingProvider}
+        onBrowseProvider={enterProvider}
         activeModel={activeModel}
         providers={providers}
         models={filteredModels}
@@ -777,7 +795,7 @@ export function ModelPicker({
         <span className="hidden text-[var(--border)] sm:inline">/</span>
       ) : null}
       <span className="max-w-[155px] truncate font-medium text-[var(--fg)]">{shortModel}</span>
-      {activeMeta?.is_free && (
+      {activeMeta?.is_free && !activeDesc?.uses_oauth && (
         <span
           className="rounded px-1 font-mono text-[9.5px] font-semibold"
           style={{

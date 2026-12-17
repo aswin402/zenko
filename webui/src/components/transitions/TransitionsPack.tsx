@@ -2,9 +2,10 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Brain, ChevronDown } from "lucide-react";
-import { useReducedMotion } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { CompactScrollOverlay } from "@/components/ui/CompactScrollThumb";
 import { cn } from "@/lib/utils";
+import { renderThoughtInline } from "@/lib/thought-format";
 
 /**
  * Transitions.dev React wrappers backed by verbatim `.t-*` CSS motion tokens in `index.css`:
@@ -176,6 +177,7 @@ export function TransitionsReasoningStream({
   defaultOpen,
   autoOpenOnStream = true,
   open: controlledOpen,
+  onOpenChange,
   hideHeader = false,
   flush = false,
   hideIcon = false,
@@ -190,18 +192,25 @@ export function TransitionsReasoningStream({
   defaultOpen?: boolean;
   autoOpenOnStream?: boolean;
   open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   hideHeader?: boolean;
   flush?: boolean;
   hideIcon?: boolean;
   height?: number;
   className?: string;
 }) {
+  const reduce = useReducedMotion() ?? false;
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
   const [localOpen, setLocalOpen] = useState<boolean>(
     defaultOpen !== undefined ? defaultOpen : autoOpenOnStream && streaming,
   );
   const open = controlledOpen !== undefined ? controlledOpen : localOpen;
+  const toggleOpen = () => {
+    const next = !open;
+    if (controlledOpen === undefined) setLocalOpen(next);
+    onOpenChange?.(next);
+  };
 
   useEffect(() => {
     if (controlledOpen !== undefined) return;
@@ -217,8 +226,9 @@ export function TransitionsReasoningStream({
   }, [text, open, streaming]);
 
   const heading = title ?? (streaming ? "Thinking" : "Thought process");
+  const hasBody = text.trim().length > 0;
 
-  if (hideHeader && (!open || text.trim().length === 0)) {
+  if (hideHeader && !hasBody) {
     return null;
   }
 
@@ -239,7 +249,7 @@ export function TransitionsReasoningStream({
       {!hideHeader ? (
         <button
           type="button"
-          onClick={() => setLocalOpen((o) => !o)}
+          onClick={toggleOpen}
           aria-expanded={open}
           className={cn(
             "flex w-full cursor-pointer items-center justify-between gap-2 text-left transition-colors",
@@ -281,38 +291,52 @@ export function TransitionsReasoningStream({
         </button>
       ) : null}
 
-      {open && text.trim().length > 0 ? (
-        <div className={cn("relative", hideHeader || flush ? "py-1 pl-1" : "px-3 pb-2 pt-0.5")}>
-          <div
-            ref={scrollRef}
-            onScroll={() => {
-              const el = scrollRef.current;
-              if (!el) return;
-              pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+      <AnimatePresence initial={false}>
+        {open && hasBody ? (
+          <motion.div
+            key="transitions-reasoning-body"
+            initial={reduce ? false : { opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto" }}
+            exit={reduce ? { opacity: 0 } : { opacity: 0, height: 0 }}
+            transition={{
+              height: { duration: reduce ? 0 : 0.24, ease: [0.22, 1, 0.36, 1] },
+              opacity: { duration: reduce ? 0 : 0.18, ease: [0.22, 1, 0.36, 1] },
             }}
-            data-slot="transitions-reasoning-scroll"
-            data-visible-lines="5"
-            className="scrollbar-hide overflow-y-auto border-l border-[var(--accent)]/45 pl-2.5 pr-3 pb-2 font-mono text-[11.5px] leading-[1.6] whitespace-pre-wrap text-[var(--muted)]"
-            style={{
-              minHeight: streaming ? 68 : undefined,
-              maxHeight: height,
-              maskImage:
-                "linear-gradient(to bottom, transparent 0px, black 10px, black calc(100% - 6px), transparent 100%)",
-              WebkitMaskImage:
-                "linear-gradient(to bottom, transparent 0px, black 10px, black calc(100% - 6px), transparent 100%)",
-            }}
+            className="overflow-hidden will-change-[height,opacity]"
           >
-            {text}
-          </div>
-          <CompactScrollOverlay
-            targetRef={scrollRef}
-            minThumbPx={10}
-            maxThumbPx={18}
-            insetPx={6}
-            chatScoped={true}
-          />
-        </div>
-      ) : null}
+            <div className={cn("relative", hideHeader || flush ? "py-1 pl-1" : "px-3 pb-2 pt-0.5")}>
+              <div
+                ref={scrollRef}
+                onScroll={() => {
+                  const el = scrollRef.current;
+                  if (!el) return;
+                  pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+                }}
+                data-slot="transitions-reasoning-scroll"
+                data-visible-lines="5"
+                className="scrollbar-hide overflow-y-auto border-l border-[var(--accent)]/45 pl-2.5 pr-3 pb-2 font-mono text-[11.5px] leading-[1.6] whitespace-pre-wrap text-[var(--muted)]"
+                style={{
+                  minHeight: streaming ? 68 : undefined,
+                  maxHeight: height,
+                  maskImage:
+                    "linear-gradient(to bottom, transparent 0px, black 10px, black calc(100% - 6px), transparent 100%)",
+                  WebkitMaskImage:
+                    "linear-gradient(to bottom, transparent 0px, black 10px, black calc(100% - 6px), transparent 100%)",
+                }}
+              >
+                {renderThoughtInline(text)}
+              </div>
+              <CompactScrollOverlay
+                targetRef={scrollRef}
+                minThumbPx={10}
+                maxThumbPx={18}
+                insetPx={6}
+                chatScoped={true}
+              />
+            </div>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
     </div>
   );
 }

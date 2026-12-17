@@ -142,7 +142,8 @@ use zenko_core::{
     TOOL_AGENT_WORKTREE, TOOL_ASK_CLARIFICATION, TOOL_ASK_USER, TOOL_BATCH_TOOLS,
     TOOL_CODE_MINIMALISM, TOOL_GIT,
     TOOL_INVOKE_TOOL, TOOL_LSP, TOOL_MEMORY, TOOL_ORCHESTRATE_CONTROL, TOOL_PLAN_UPDATE,
-    TOOL_RECORD_BRAINSTORM, TOOL_SESSION_TASK, TOOL_SHELL_EXEC, TOOL_SPAWN_AGENT,
+    TOOL_RECORD_BRAINSTORM, TOOL_SESSION_TASK, TOOL_SHELL_EXEC, TOOL_DELEGATE_CODEX,
+    TOOL_DELEGATE_GEMINI, TOOL_SPAWN_AGENT,
     TOOL_TOKEN_ECONOMY, TOOL_TOOL_SEARCH, TaskKind, ToolAvailabilityContext, ToolBatchBridge,
     ToolCall, ToolConcurrency, ToolContext, ToolOutput, ToolSet, ToolSetSummary, ToolSpec,
     TriageReport, TriggerRateLimiter, TriggerStatusEntry, TurnPosture, UsageStats, WebSearchConfig,
@@ -534,7 +535,8 @@ impl AgentRuntime {
             config.provider.kind.clone(),
             config.provider.base_url.clone(),
             api_key,
-        );
+        )
+        .with_vault(Arc::clone(&vault));
 
         let (events, _) = broadcast::channel(DEFAULT_EVENT_BROADCAST_CAPACITY);
         let logs = LogBuffer::new(DEFAULT_LOG_BUFFER_CAPACITY, events.clone());
@@ -805,6 +807,22 @@ impl AgentRuntime {
             .read()
             .map(|g| g.clone())
             .unwrap_or_default()
+    }
+
+    /// Re-syncs the active provider's vault credentials and clears cached model listings
+    /// after out-of-band credential updates (such as OAuth sign-in / sign-out).
+    pub fn refresh_active_provider_credentials(&self) {
+        let cfg = self.config();
+        let desc = find_provider(&cfg.provider.kind);
+        let key = self.vault.get(desc.vault_secret_key).ok().flatten();
+        self.provider.update_provider(
+            Some(cfg.provider.kind),
+            Some(cfg.provider.base_url),
+            key,
+        );
+        if let Ok(mut guard) = self.cached_models.lock() {
+            *guard = None;
+        }
     }
 
     pub fn update_config(&self, mutate: impl FnOnce(&mut ZenkoConfig)) -> Result<ZenkoConfig> {
@@ -1343,9 +1361,14 @@ impl AgentRuntime {
 
     /// Hydrates `usage.cost_usd` from live model pricing when the upstream provider omits
     /// `usage.cost` (MiniMax, OpenAI, DeepSeek, Gemini), preserving exact provider-billed cost
-    /// whenever already populated (e.g. OpenRouter).
+    /// whenever already populated (e.g. OpenRouter). Subscription OAuth & local-free providers
+    /// always record `$0.00` API spend so plan usage never trips pay-per-token spend limits.
     fn hydrate_usage_cost(&self, model_id: &str, usage: &mut UsageStats) {
         if usage.cost_usd > 0.0 || (usage.prompt_tokens == 0 && usage.completion_tokens == 0) {
+            return;
+        }
+        let desc = find_provider(&self.config().provider.kind);
+        if desc.uses_oauth || desc.is_local_free {
             return;
         }
         let Some((prompt_pm, completion_pm)) = self.resolve_model_pricing(model_id) else {
@@ -3231,6 +3254,7 @@ impl AgentRuntime {
                     compact_preview(last_error_output, 600)
                 ),
                 reasoning_content: None,
+                reasoning_items: Vec::new(),
                 tool_calls: Vec::new(),
                 tool_call_id: None,
                 name: None,
@@ -3415,6 +3439,7 @@ impl AgentRuntime {
                 role: EventRole::User,
                 content: tail,
                 reasoning_content: None,
+                reasoning_items: Vec::new(),
                 tool_calls: Vec::new(),
                 tool_call_id: None,
                 name: None,
@@ -3527,6 +3552,7 @@ impl AgentRuntime {
                 role: EventRole::User,
                 content: user_body,
                 reasoning_content: None,
+                reasoning_items: Vec::new(),
                 tool_calls: Vec::new(),
                 tool_call_id: None,
                 name: None,
@@ -3552,7 +3578,10 @@ impl AgentRuntime {
                 match item? {
                     LlmDelta::Text(t) => summary.push_str(&t),
                     LlmDelta::Usage(u) => usage = u,
-                    LlmDelta::Thinking(_) | LlmDelta::ToolCallComplete(_) | LlmDelta::Done { .. } => {}
+                    LlmDelta::Thinking(_)
+                    | LlmDelta::ReasoningItem(_)
+                    | LlmDelta::ToolCallComplete(_)
+                    | LlmDelta::Done { .. } => {}
                 }
             }
             Ok::<(String, UsageStats), ZenkoError>((summary, usage))
@@ -4830,6 +4859,12 @@ fn is_workspace_mutating_call(tc: &ToolCall) -> Option<&str> {
                 _ => None,
             }
         }
+        TOOL_DELEGATE_CODEX | TOOL_DELEGATE_GEMINI => {
+            match tc.arguments.get("read_only").and_then(Value::as_bool) {
+                Some(true) => None,
+                _ => Some(name),
+            }
+        }
         TOOL_SPAWN_AGENT => {
             let role = tc
                 .arguments
@@ -4904,6 +4939,7 @@ fn append_cache_safe_reminder(messages: &mut Vec<ChatMessage>, reminder: String)
                 role: EventRole::User,
                 content: wrapped,
                 reasoning_content: None,
+                reasoning_items: Vec::new(),
                 tool_calls: Vec::new(),
                 tool_call_id: None,
                 name: None,
@@ -4977,6 +5013,7 @@ fn events_to_chat_messages_refs(events: &[&SessionEvent], active_model: &str) ->
                 role: EventRole::User,
                 content: "Attached browser screenshot(s) from the previous tool call for visual inspection.".into(),
                 reasoning_content: None,
+                reasoning_items: Vec::new(),
                 tool_calls: Vec::new(),
                 tool_call_id: None,
                 name: None,
@@ -5054,6 +5091,7 @@ fn events_to_chat_messages_refs(events: &[&SessionEvent], active_model: &str) ->
                     role: EventRole::User,
                     content: text,
                     reasoning_content: None,
+                    reasoning_items: Vec::new(),
                     tool_calls: Vec::new(),
                     tool_call_id: None,
                     name: None,
@@ -5081,6 +5119,15 @@ fn events_to_chat_messages_refs(events: &[&SessionEvent], active_model: &str) ->
                         .map(String::from),
                     false => None,
                 };
+                let reasoning_items: Vec<Value> = match same_model {
+                    true => ev
+                        .content_json
+                        .get("reasoning_items")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default(),
+                    false => Vec::new(),
+                };
                 let tool_calls: Vec<ToolCall> = ev
                     .content_json
                     .get("tool_calls")
@@ -5090,6 +5137,7 @@ fn events_to_chat_messages_refs(events: &[&SessionEvent], active_model: &str) ->
                     role: EventRole::Assistant,
                     content: text,
                     reasoning_content,
+                    reasoning_items,
                     tool_calls,
                     tool_call_id: None,
                     name: None,
@@ -5117,6 +5165,7 @@ fn events_to_chat_messages_refs(events: &[&SessionEvent], active_model: &str) ->
                     role: EventRole::Tool,
                     content,
                     reasoning_content: None,
+                    reasoning_items: Vec::new(),
                     tool_calls: Vec::new(),
                     tool_call_id: call_id,
                     name,
@@ -5143,6 +5192,7 @@ fn events_to_chat_messages_refs(events: &[&SessionEvent], active_model: &str) ->
             role: EventRole::User,
             content: "Attached browser screenshot(s) from the previous tool call for visual inspection.".into(),
             reasoning_content: None,
+            reasoning_items: Vec::new(),
             tool_calls: Vec::new(),
             tool_call_id: None,
             name: None,

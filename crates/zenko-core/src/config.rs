@@ -269,7 +269,8 @@ impl ProviderConfig {
             self.advisor_model.clear();
             self.compaction_model.clear();
             self.dream_model.clear();
-            self.fallbacks.clear();
+            self.fallbacks
+                .retain(|f| f.contains(crate::constants::PROVIDER_FALLBACK_SEP));
             if lead_model_override.map(str::trim).unwrap_or("").is_empty() {
                 self.lead_model.clear();
                 self.fast_model.clear();
@@ -2096,6 +2097,10 @@ mod tests {
             kind: "openrouter".into(),
             lead_model: "anthropic/claude-sonnet-4".into(),
             fast_model: "openai/gpt-4o-mini".into(),
+            fallbacks: vec![
+                "openrouter-local-only".into(),
+                "groq::openai/gpt-oss-120b".into(),
+            ],
             ..Default::default()
         };
 
@@ -2103,6 +2108,7 @@ mod tests {
         assert_eq!(p.kind, "minimax");
         assert_eq!(p.lead_model, "MiniMax-M3.1-Flash");
         assert_eq!(p.fast_model, "MiniMax-M3.1-Flash");
+        assert_eq!(p.fallbacks, vec!["groq::openai/gpt-oss-120b"]);
         assert!(p.base_url.contains("minimax"));
     }
 

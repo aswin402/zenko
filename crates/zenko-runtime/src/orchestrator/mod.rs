@@ -103,14 +103,21 @@ pub fn prepare_turn(
         triage.recommended_model_role,
         None,
     );
+    let provider_uses_oauth = zenko_core::find_provider(&cfg.provider.kind).uses_oauth;
     let reasoning_effort = match cfg.provider.reasoning_effort {
         Some(pinned) => Some(pinned),
         None => match cfg.orchestrator.enabled
             && cfg.orchestrator.adaptive_effort
             && !short_trivial_turn
         {
-            true => Some(triage.recommended_effort),
-            false => None,
+            true => Some(match (provider_uses_oauth, triage.recommended_effort) {
+                (true, ReasoningEffort::Low) => ReasoningEffort::Medium,
+                (_, effort) => effort,
+            }),
+            false => match provider_uses_oauth && !short_trivial_turn {
+                true => Some(ReasoningEffort::Medium),
+                false => None,
+            },
         },
     };
 

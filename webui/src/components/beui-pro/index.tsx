@@ -346,7 +346,7 @@ export function BeuiProQuestionnaire({
   return (
     <div
       className={cn(
-        "flex w-full flex-col gap-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]/92 p-4 shadow-sm",
+        "flex w-full flex-col gap-3 py-1",
         className,
       )}
     >

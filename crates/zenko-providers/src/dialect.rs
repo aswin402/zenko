@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use zenko_core::{
     ChatRequest, EventRole, MINIMAX_TEMP_MAX, MINIMAX_TEMP_MIN, PROVIDER_HTTP_REFERER,
-    PROVIDER_X_TITLE, ProviderDialect, ToolSpec, find_provider,
+    PROVIDER_X_TITLE, ProviderDescriptor, ProviderDialect, ToolSpec, find_provider,
 };
 
 /// Recursively canonicalizes JSON object keys in deterministic lexicographical order
@@ -46,8 +46,36 @@ pub fn resolve_dialect(provider_id: &str, base_url: &str) -> ProviderDialect {
     }
 }
 
-/// Builds the JSON payload for `/chat/completions` according to the active provider dialect.
+/// Builds the JSON payload for `/chat/completions` according to the active provider dialect
+/// using permissive capability flags (for backward-compatible callers and tests).
 pub fn build_request_body(dialect: ProviderDialect, req: &ChatRequest) -> Value {
+    build_request_body_with_caps(dialect, true, true, true, req)
+}
+
+/// Builds the JSON payload for `/chat/completions` honoring a provider's declared protocol
+/// capabilities (e.g. omitting `stream_options`, `prompt_cache_key`, and `reasoning_effort` on
+/// strict validators like Mistral AI and Cohere to prevent HTTP 422 errors).
+pub fn build_request_body_for_descriptor(
+    dialect: ProviderDialect,
+    desc: &ProviderDescriptor,
+    req: &ChatRequest,
+) -> Value {
+    build_request_body_with_caps(
+        dialect,
+        desc.supports_stream_options,
+        desc.supports_prompt_caching,
+        desc.supports_reasoning_effort,
+        req,
+    )
+}
+
+fn build_request_body_with_caps(
+    dialect: ProviderDialect,
+    supports_stream_options: bool,
+    supports_prompt_caching: bool,
+    supports_reasoning_effort: bool,
+    req: &ChatRequest,
+) -> Value {
     let mut messages = Vec::with_capacity(req.messages.len() + 1);
 
     if !req.system_prompt.trim().is_empty() {
@@ -162,7 +190,7 @@ pub fn build_request_body(dialect: ProviderDialect, req: &ChatRequest) -> Value 
     });
 
     if let Some(obj) = body.as_object_mut() {
-        if req.enable_streaming {
+        if req.enable_streaming && supports_stream_options {
             obj.insert("stream_options".into(), json!({ "include_usage": true }));
         }
 
@@ -249,11 +277,16 @@ pub fn build_request_body(dialect: ProviderDialect, req: &ChatRequest) -> Value 
                     let mut models = Vec::with_capacity(req.fallbacks.len() + 1);
                     models.push(Value::String(req.model.clone()));
                     for fb in &req.fallbacks {
-                        if fb != &req.model {
-                            models.push(Value::String(fb.clone()));
+                        if let Some((desc, model_id)) = zenko_core::parse_fallback_route(fb, "openrouter")
+                            && desc.id == "openrouter"
+                            && model_id != req.model
+                        {
+                            models.push(Value::String(model_id.to_string()));
                         }
                     }
-                    obj.insert("models".into(), Value::Array(models));
+                    if models.len() > 1 {
+                        obj.insert("models".into(), Value::Array(models));
+                    }
                 }
                 if !req.provider_sort.is_empty() {
                     obj.insert(
@@ -275,15 +308,16 @@ pub fn build_request_body(dialect: ProviderDialect, req: &ChatRequest) -> Value 
                 // Separate thinking into dedicated reasoning_content / reasoning_details fields.
                 obj.insert("reasoning_split".into(), Value::Bool(true));
             }
-            ProviderDialect::OpenAiCompat => {
+            ProviderDialect::OpenAiCompat | ProviderDialect::OpenAiResponses => {
                 // LMCache / vLLM / SGLang / OpenAI sticky prefix-routing key anchored on (SystemBase, ToolCatalog).
                 if req.enable_prompt_caching
+                    && supports_prompt_caching
                     && let Some(ref key) = req.prompt_cache_key
                     && !key.trim().is_empty()
                 {
                     obj.insert("prompt_cache_key".into(), Value::String(key.clone()));
                 }
-                if let Some(effort) = req.reasoning_effort {
+                if supports_reasoning_effort && let Some(effort) = req.reasoning_effort {
                     obj.insert(
                         "reasoning_effort".into(),
                         Value::String(effort.openai_effort_str().into()),
@@ -312,7 +346,9 @@ pub fn apply_chat_headers(
             }
             b
         }
-        ProviderDialect::MiniMax | ProviderDialect::OpenAiCompat => req_builder,
+        ProviderDialect::MiniMax
+        | ProviderDialect::OpenAiCompat
+        | ProviderDialect::OpenAiResponses => req_builder,
     }
 }
 
@@ -320,7 +356,9 @@ pub fn apply_chat_headers(
 pub fn verify_endpoint(dialect: ProviderDialect, base_url: &str) -> String {
     match dialect {
         ProviderDialect::OpenRouter => format!("{base_url}/key"),
-        ProviderDialect::MiniMax | ProviderDialect::OpenAiCompat => format!("{base_url}/models"),
+        ProviderDialect::MiniMax
+        | ProviderDialect::OpenAiCompat
+        | ProviderDialect::OpenAiResponses => format!("{base_url}/models"),
     }
 }
 
@@ -340,6 +378,7 @@ mod tests {
                     role: EventRole::User,
                     content: "check files".into(),
                     reasoning_content: None,
+                    reasoning_items: vec![],
                     tool_calls: vec![],
                     tool_call_id: None,
                     name: None,
@@ -349,6 +388,7 @@ mod tests {
                     role: EventRole::Assistant,
                     content: String::new(),
                     reasoning_content: Some("Need to read README first".into()),
+                    reasoning_items: vec![],
                     tool_calls: vec![ToolCall {
                         id: "call_1".into(),
                         name: "read_file".into(),
@@ -418,6 +458,7 @@ mod tests {
             role: EventRole::Tool,
             content: "README contents".into(),
             reasoning_content: None,
+            reasoning_items: Vec::new(),
             tool_calls: vec![],
             tool_call_id: Some("call_1".into()),
             name: Some("read_file".into()),
@@ -427,6 +468,7 @@ mod tests {
             role: EventRole::User,
             content: "next step".into(),
             reasoning_content: None,
+            reasoning_items: Vec::new(),
             tool_calls: vec![],
             tool_call_id: None,
             name: None,
@@ -449,6 +491,25 @@ mod tests {
         assert_eq!(body["provider"]["sort"], Value::String("price".into()));
         assert_eq!(body["reasoning"]["effort"], Value::String("high".into()));
         assert!(body.get("reasoning_split").is_none());
+    }
+
+    #[test]
+    fn openrouter_dialect_filters_cross_provider_fallbacks_for_runtime_failover() {
+        let mut req = sample_request(0.2);
+        req.fallbacks = vec![
+            "groq::openai/gpt-oss-120b".into(),
+            "openrouter::qwen/qwen3-coder:free".into(),
+            "gemini::gemini-2.5-flash".into(),
+        ];
+        let body = build_request_body(ProviderDialect::OpenRouter, &req);
+        let models = body["models"].as_array().expect("models array");
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[1], Value::String("qwen/qwen3-coder:free".into()));
+
+        // Only cross-provider fallbacks -> omit OpenRouter `models` array entirely.
+        req.fallbacks = vec!["groq::openai/gpt-oss-120b".into()];
+        let body_cross_only = build_request_body(ProviderDialect::OpenRouter, &req);
+        assert!(body_cross_only.get("models").is_none());
     }
 
     #[test]
@@ -591,5 +652,40 @@ mod tests {
         let mm_body = build_request_body(ProviderDialect::MiniMax, &req);
         assert_eq!(mm_body["reasoning_split"], Value::Bool(true));
         assert!(mm_body.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn descriptor_caps_strip_unsupported_fields_for_mistral_and_cohere() {
+        let mut req = sample_request(0.2);
+        req.prompt_cache_key = Some("zk-pfx-abcdef".into());
+        req.enable_streaming = true;
+        req.enable_prompt_caching = true;
+        req.reasoning_effort = Some(zenko_core::ReasoningEffort::High);
+
+        for provider_id in ["mistral", "cohere"] {
+            let desc = find_provider(provider_id);
+            let body = build_request_body_for_descriptor(desc.dialect, desc, &req);
+            assert!(
+                body.get("stream_options").is_none(),
+                "{provider_id} must omit stream_options to prevent HTTP 422"
+            );
+            assert!(
+                body.get("prompt_cache_key").is_none(),
+                "{provider_id} must omit prompt_cache_key"
+            );
+            assert!(
+                body.get("reasoning_effort").is_none(),
+                "{provider_id} must omit reasoning_effort"
+            );
+        }
+
+        let groq = find_provider("groq");
+        let groq_body = build_request_body_for_descriptor(groq.dialect, groq, &req);
+        assert!(groq_body.get("stream_options").is_some());
+        assert!(groq_body.get("prompt_cache_key").is_none());
+        assert_eq!(
+            groq_body["reasoning_effort"],
+            Value::String("high".into())
+        );
     }
 }

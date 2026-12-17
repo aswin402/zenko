@@ -934,7 +934,7 @@ export function UiStacksClarifyingQuestion({
       animate={{ opacity: 1, y: 0 }}
       transition={UISTACKS_SPRING}
       className={cn(
-        'w-full max-w-[560px] rounded-[16px] border border-[var(--border)] bg-[var(--surface)] p-4 shadow-[0_8px_24px_rgba(0,0,0,0.14)]',
+        'w-full max-w-[560px] py-1',
         className,
       )}
     >

@@ -1,7 +1,15 @@
 import { useEffect, useState } from 'react'
-import { Check, Cpu, RefreshCw, Sparkles, Zap } from 'lucide-react'
+import { RefreshCw } from 'lucide-react'
 import { api } from '@/lib/api'
-import { cn } from '@/lib/utils'
+import {
+  SettingsField,
+  SettingsGroup,
+  SettingsKpiStrip,
+  SettingsPanel,
+  SettingsRow,
+  SettingsSegmented,
+  SettingsToggleRow,
+} from './settingsPrimitives'
 
 interface AutocompleteConfigPayload {
   enabled: boolean
@@ -24,39 +32,11 @@ interface AutocompleteStatsPayload {
   enabled: boolean
 }
 
-const MODE_OPTIONS: ReadonlyArray<{
-  id: AutocompleteConfigPayload['mode']
-  label: string
-  badge: string
-  description: string
-}> = [
-  {
-    id: 'local_only',
-    label: 'ZenkoSuggest Local',
-    badge: 'Recommended · <3ms',
-    description:
-      '100% offline Rust History Trie + Interpolated Kneser-Ney Phrase Graph + live Workspace/Knowledge Graph Slots. Zero RAM bloat, zero API cost.',
-  },
-  {
-    id: 'hybrid',
-    label: '2-Tier Hybrid',
-    badge: 'Local + Fast AI Pause',
-    description:
-      'Instant Tier-1 ZenkoSuggest on every keystroke; falls back to your fast LLM only after a typing pause when local confidence is low.',
-  },
-  {
-    id: 'ai_only',
-    label: 'Fast AI Only',
-    badge: 'Pause-Triggered LLM',
-    description:
-      'Uses only the configured fast model after a typing pause for novel prose completions.',
-  },
-  {
-    id: 'off',
-    label: 'Off',
-    badge: 'Disabled',
-    description: 'Disable inline ghost-text prompt suggestions.',
-  },
+const MODE_OPTIONS: readonly { value: AutocompleteConfigPayload['mode']; label: string }[] = [
+  { value: 'local_only', label: 'Local' },
+  { value: 'hybrid', label: 'Hybrid' },
+  { value: 'ai_only', label: 'Fast AI' },
+  { value: 'off', label: 'Off' },
 ]
 
 export function AutocompleteSettingsPanel({
@@ -92,7 +72,7 @@ export function AutocompleteSettingsPanel({
       if (res.config) setCfg(res.config)
       if (res.stats) setStats(res.stats)
     } catch {
-      // ignore initial load hiccup
+      /* ignore initial load hiccup */
     }
   }
 
@@ -115,9 +95,9 @@ export function AutocompleteSettingsPanel({
       })
       if (res.config) setCfg(res.config)
       if (res.stats) setStats(res.stats)
-      if (!quiet) toast('ZenkoSuggest settings saved', 'success')
+      if (!quiet) toast('Saved', 'success')
     } catch (e: any) {
-      toast(e?.message || 'Failed to save autocomplete config', 'error')
+      toast(e?.message || 'Save failed', 'error')
     } finally {
       setSaving(false)
     }
@@ -148,222 +128,131 @@ export function AutocompleteSettingsPanel({
   }, [testInput, cfg.mode])
 
   return (
-    <div className="flex flex-col gap-5">
-      {/* Telemetry Overview */}
-      <div className="z-surface-card flex flex-col gap-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-[14.5px] font-semibold text-[var(--fg)]">
-              ZenkoSuggest Engine Status
-            </h2>
-            <p className="mt-0.5 text-[12px] text-[var(--muted)]">
-              Indexes your past chat prompts, contiguous phrase transitions, active workspace files,
-              and Knowledge Graph titles for instant inline Tab completion.
-            </p>
-          </div>
+    <div className="flex flex-col gap-6">
+      <SettingsKpiStrip
+        items={[
+          {
+            label: 'Indexed',
+            value: (stats?.indexed_prompts ?? 0).toLocaleString(),
+            sub: `${(stats?.unique_prompts ?? 0).toLocaleString()} unique`,
+          },
+          {
+            label: 'Phrases',
+            value: (stats?.phrase_edges ?? 0).toLocaleString(),
+          },
+          {
+            label: 'Templates',
+            value: (stats?.template_count ?? 0).toLocaleString(),
+          },
+          {
+            label: 'Workspace',
+            value: (stats?.workspace_entries ?? 0).toLocaleString(),
+          },
+        ]}
+      />
+
+      <SettingsGroup
+        title="Engine"
+        action={
           <button
             type="button"
             onClick={() => void refresh()}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[11.5px] text-[var(--fg)] hover:border-[var(--accent)]/60"
+            className="z-btn z-btn-ghost z-btn-sm"
           >
-            <RefreshCw className="size-3.5" />
-            <span>Refresh Index</span>
+            <RefreshCw size={11.5} /> Refresh
           </button>
-        </div>
-
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
-          {[
-            { label: 'Prompts Indexed', value: stats?.indexed_prompts ?? 0 },
-            { label: 'Unique Prompts', value: stats?.unique_prompts ?? 0 },
-            { label: 'Phrase Edges', value: stats?.phrase_edges ?? 0 },
-            { label: 'Slot Templates', value: stats?.template_count ?? 0 },
-            { label: 'Workspace Targets', value: stats?.workspace_entries ?? 0 },
-          ].map((m) => (
-            <div
-              key={m.label}
-              className="rounded-xl border border-[var(--border)] bg-[var(--surface)]/75 px-3 py-2.5"
-            >
-              <div className="font-mono text-[16px] font-semibold tabular-nums text-[var(--fg)]">
-                {m.value.toLocaleString()}
-              </div>
-              <div className="mt-0.5 text-[11px] text-[var(--muted)]">{m.label}</div>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Mode Selection */}
-      <div className="z-surface-card flex flex-col gap-3">
-        <div>
-          <h2 className="text-[14.5px] font-semibold text-[var(--fg)]">Suggestion Engine Mode</h2>
-          <p className="mt-0.5 text-[12px] text-[var(--muted)]">
-            Press <kbd className="rounded border border-[var(--border)] px-1 font-mono text-[10.5px]">Tab</kbd>{' '}
-            to accept the full ghost suggestion, <kbd className="rounded border border-[var(--border)] px-1 font-mono text-[10.5px]">→</kbd>{' '}
-            or <kbd className="rounded border border-[var(--border)] px-1 font-mono text-[10.5px]">Alt+→</kbd> word-by-word,
-            and <kbd className="rounded border border-[var(--border)] px-1 font-mono text-[10.5px]">Esc</kbd> to dismiss.
-          </p>
-        </div>
-
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-          {MODE_OPTIONS.map((opt) => {
-            const active = cfg.mode === opt.id
-            return (
-              <button
-                key={opt.id}
-                type="button"
+        }
+      >
+        <SettingsPanel>
+          <SettingsRow
+            title="Mode"
+            hint="Tab accepts · Esc dismisses"
+            control={
+              <SettingsSegmented<AutocompleteConfigPayload['mode']>
+                value={cfg.mode}
                 disabled={saving}
-                onClick={() =>
+                onChange={(mode) =>
                   void patchConfig({
-                    mode: opt.id,
-                    enabled: opt.id !== 'off',
+                    mode,
+                    enabled: mode !== 'off',
                   })
                 }
-                className={cn(
-                  'flex cursor-pointer flex-col items-start gap-1.5 rounded-xl border p-3.5 text-left transition-all',
-                  active
-                    ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_9%,var(--card))]'
-                    : 'border-[var(--border)] bg-[var(--surface)]/65 hover:border-[var(--border-strong)]',
-                )}
-              >
-                <div className="flex w-full items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--fg)]">
-                    {opt.id === 'local_only' ? (
-                      <Zap className="size-3.5 text-[var(--accent)]" />
-                    ) : opt.id === 'hybrid' ? (
-                      <Sparkles className="size-3.5 text-[var(--accent)]" />
-                    ) : (
-                      <Cpu className="size-3.5 text-[var(--muted)]" />
-                    )}
-                    {opt.label}
-                  </span>
-                  <span
-                    className={cn(
-                      'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px]',
-                      active
-                        ? 'border-[var(--accent)]/45 bg-[var(--accent)]/15 text-[var(--accent)]'
-                        : 'border-[var(--border)] text-[var(--muted)]',
-                    )}
-                  >
-                    {active ? <Check className="size-2.5" /> : null}
-                    {opt.badge}
-                  </span>
-                </div>
-                <p className="text-[11.5px] leading-relaxed text-[var(--muted)]">
-                  {opt.description}
-                </p>
-              </button>
-            )
-          })}
-        </div>
-      </div>
-
-      {/* Tier-1 & Tier-2 Tuning */}
-      <div className="z-surface-card flex flex-col gap-4">
-        <h2 className="text-[14.5px] font-semibold text-[var(--fg)]">Engine Layers &amp; Tuning</h2>
-
-        <label className="flex cursor-pointer items-center justify-between gap-4 rounded-xl border border-[var(--border)] bg-[var(--surface)]/60 px-3.5 py-2.5">
-          <div>
-            <div className="text-[13px] font-medium text-[var(--fg)]">
-              Interpolated Kneser-Ney Phrase Graph
-            </div>
-            <div className="text-[11.5px] text-[var(--muted)]">
-              Learns contiguous 2–4 word transitions across your prompt history for natural mid-sentence completions.
-            </div>
-          </div>
-          <input
-            type="checkbox"
+                options={MODE_OPTIONS}
+              />
+            }
+          />
+          <SettingsToggleRow
+            title="Phrase graph"
             checked={cfg.use_phrase_graph}
-            onChange={(e) => void patchConfig({ use_phrase_graph: e.target.checked })}
-            className="size-4 accent-[var(--accent)]"
+            disabled={saving}
+            onToggle={() => void patchConfig({ use_phrase_graph: !cfg.use_phrase_graph })}
           />
-        </label>
-
-        <label className="flex cursor-pointer items-center justify-between gap-4 rounded-xl border border-[var(--border)] bg-[var(--surface)]/60 px-3.5 py-2.5">
-          <div>
-            <div className="text-[13px] font-medium text-[var(--fg)]">
-              Workspace Files &amp; Knowledge Graph Slots
-            </div>
-            <div className="text-[11.5px] text-[var(--muted)]">
-              Generalizes file paths in past prompts into live &lt;file&gt; slots filled from your active repository and memories.
-            </div>
-          </div>
-          <input
-            type="checkbox"
+          <SettingsToggleRow
+            title="Workspace slots"
             checked={cfg.use_workspace_slots}
-            onChange={(e) => void patchConfig({ use_workspace_slots: e.target.checked })}
-            className="size-4 accent-[var(--accent)]"
+            disabled={saving}
+            onToggle={() => void patchConfig({ use_workspace_slots: !cfg.use_workspace_slots })}
           />
-        </label>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="flex flex-col gap-1.5">
-            <div className="flex items-center justify-between text-[12px]">
-              <span className="font-medium text-[var(--fg)]">History Depth</span>
-              <span className="font-mono text-[11px] text-[var(--accent)]">
-                {cfg.max_history_prompts} prompts
-              </span>
+          <div className="grid grid-cols-1 gap-3.5 border-t border-[var(--border)] p-4 sm:grid-cols-2">
+            <div className="flex flex-col gap-2">
+              <div className="flex items-baseline justify-between text-[12px]">
+                <span className="font-medium text-[var(--fg)]">History depth</span>
+                <span className="font-mono text-[11.5px] tabular-nums text-[var(--muted)]">
+                  {cfg.max_history_prompts}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={50}
+                max={2000}
+                step={50}
+                value={cfg.max_history_prompts}
+                onChange={(e) => setCfg((c) => ({ ...c, max_history_prompts: Number(e.target.value) }))}
+                onMouseUp={(e) =>
+                  void patchConfig({ max_history_prompts: Number((e.target as HTMLInputElement).value) })
+                }
+                className="mt-1 w-full accent-[var(--accent)]"
+              />
             </div>
-            <input
-              type="range"
-              min={50}
-              max={2000}
-              step={50}
-              value={cfg.max_history_prompts}
-              onChange={(e) => setCfg((c) => ({ ...c, max_history_prompts: Number(e.target.value) }))}
-              onMouseUp={(e) =>
-                void patchConfig({ max_history_prompts: Number((e.target as HTMLInputElement).value) })
-              }
-              className="w-full accent-[var(--accent)]"
-            />
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <label className="text-[12px] font-medium text-[var(--fg)]">
-              Tier-2 Fast AI Model Override (optional)
-            </label>
-            <input
-              type="text"
+            <SettingsField
+              label="Fast AI model"
+              hint="Optional"
               value={cfg.ai_model}
-              onChange={(e) => setCfg((c) => ({ ...c, ai_model: e.target.value }))}
+              onChange={(v) => setCfg((c) => ({ ...c, ai_model: v }))}
               onBlur={() => void patchConfig({ ai_model: cfg.ai_model }, true)}
-              placeholder="Defaults to provider fast_model"
-              className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 font-mono text-[12px] text-[var(--fg)] placeholder:text-[var(--muted)] outline-none focus:border-[var(--accent)]"
+              placeholder="Provider fast model"
+              mono
             />
           </div>
-        </div>
-      </div>
+        </SettingsPanel>
+      </SettingsGroup>
 
-      {/* Live Test Playground */}
-      <div className="z-surface-card flex flex-col gap-3">
-        <div>
-          <h2 className="text-[14.5px] font-semibold text-[var(--fg)]">Live ZenkoSuggest Tester</h2>
-          <p className="mt-0.5 text-[12px] text-[var(--muted)]">
-            Type any partial prompt or filename to inspect real-time completions, source layer, and latency.
-          </p>
-        </div>
-        <input
-          type="text"
-          value={testInput}
-          onChange={(e) => setTestInput(e.target.value)}
-          placeholder="Try typing a recurring prompt or a file name like PromptCom..."
-          className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2.5 text-[13px] text-[var(--fg)] placeholder:text-[var(--muted)] outline-none focus:border-[var(--accent)]"
-        />
-        {testResult ? (
-          <div className="flex flex-col gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)]/75 px-3.5 py-2.5">
-            <div className="font-mono text-[12.5px] text-[var(--fg)]">
-              <span>{testInput}</span>
-              <span className="text-[var(--accent)] opacity-75">
-                {testResult.completion || ' (no match yet)'}
-              </span>
+      <SettingsGroup title="Test">
+        <SettingsPanel padded className="flex flex-col gap-3">
+          <input
+            type="text"
+            value={testInput}
+            onChange={(e) => setTestInput(e.target.value)}
+            placeholder="Type a prompt prefix…"
+            className="h-8.5 w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-2.5 text-[12.5px] text-[var(--fg)] placeholder:text-[var(--muted)]/65 focus:border-[var(--accent)] focus:outline-none"
+          />
+          {testResult ? (
+            <div className="flex flex-col gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-3 py-2">
+              <div className="font-mono text-[12px] text-[var(--fg)]">
+                <span>{testInput}</span>
+                <span style={{ color: 'var(--accent)' }}>
+                  {testResult.completion || ' (no match)'}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] tabular-nums text-[var(--muted)]">
+                <span>{testResult.source}</span>
+                <span>{Math.round(testResult.confidence * 100)}%</span>
+                <span>{testResult.latency_ms} ms</span>
+              </div>
             </div>
-            <div className="flex flex-wrap items-center gap-3 font-mono text-[10.5px] text-[var(--muted)]">
-              <span>source: {testResult.source}</span>
-              <span>confidence: {Math.round(testResult.confidence * 100)}%</span>
-              <span>latency: {testResult.latency_ms} ms</span>
-            </div>
-          </div>
-        ) : null}
-      </div>
+          ) : null}
+        </SettingsPanel>
+      </SettingsGroup>
     </div>
   )
 }

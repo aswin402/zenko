@@ -261,6 +261,10 @@ pub struct ChatMessage {
     pub content: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_content: Option<String>,
+    /// Opaque provider-native reasoning output items (e.g. OpenAI Responses `reasoning` items
+    /// with `encrypted_content`) replayed verbatim across stateless multi-turn tool loops.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_items: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<ToolCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -858,12 +862,23 @@ impl ReasoningEffort {
         }
     }
 
-    /// Wire value sent to OpenAI-compatible reasoning models (`low` | `medium` | `high`).
+    /// Wire value sent to OpenAI-compatible Chat Completions reasoning models (`low` | `medium` | `high`).
     pub fn openai_effort_str(self) -> &'static str {
         match self {
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High | Self::Max => "high",
+        }
+    }
+
+    /// Wire value sent to OpenAI Responses API (`/v1/responses`) Codex / GPT-5 / GPT-6 models
+    /// (`low` | `medium` | `high` | `xhigh`).
+    pub fn openai_responses_effort_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Max => "xhigh",
         }
     }
 
@@ -941,6 +956,9 @@ pub enum LlmDelta {
     Thinking(String),
     Text(String),
     ToolCallComplete(ToolCall),
+    /// Provider-native reasoning state item (e.g. OpenAI Responses `reasoning` item with
+    /// `encrypted_content`) captured for stateless multi-turn replay.
+    ReasoningItem(serde_json::Value),
     Usage(UsageStats),
     Done { finish_reason: Option<String> },
 }

@@ -317,8 +317,16 @@ pub fn parse_provider_models_json(val: &Value, now: DateTime<Utc>) -> Vec<RawPro
 }
 
 fn parse_single_provider_model(m: &Value, now: DateTime<Utc>) -> Option<RawProviderModel> {
+    // OpenAI ChatGPT OAuth `/v1/models` exposes `visibility` ("list" vs hidden internal slugs).
+    if let Some(vis) = m.get("visibility").and_then(Value::as_str)
+        && !vis.eq_ignore_ascii_case("list")
+    {
+        return None;
+    }
+
     let id = m
         .get("id")
+        .or_else(|| m.get("slug"))
         .or_else(|| m.get("name"))
         .and_then(Value::as_str)?
         .trim()
@@ -328,7 +336,8 @@ fn parse_single_provider_model(m: &Value, now: DateTime<Utc>) -> Option<RawProvi
     }
 
     let name = m
-        .get("name")
+        .get("display_name")
+        .or_else(|| m.get("name"))
         .or_else(|| m.get("displayName"))
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
@@ -338,6 +347,7 @@ fn parse_single_provider_model(m: &Value, now: DateTime<Utc>) -> Option<RawProvi
     let context_length = m
         .get("context_length")
         .and_then(value_as_nonzero_u64)
+        .or_else(|| m.get("context_window").and_then(value_as_nonzero_u64))
         .or_else(|| top.and_then(|t| t.get("context_length")).and_then(value_as_nonzero_u64))
         .or_else(|| m.get("input_token_limit").and_then(value_as_nonzero_u64))
         .or_else(|| m.get("inputTokenLimit").and_then(value_as_nonzero_u64))
@@ -375,16 +385,38 @@ fn parse_single_provider_model(m: &Value, now: DateTime<Utc>) -> Option<RawProvi
         .map(|v| v * 1_000_000.0);
 
     let params = m.get("supported_parameters").and_then(Value::as_array);
-    let supports_tools = params.map(|arr| {
-        arr.iter()
-            .filter_map(Value::as_str)
-            .any(|p| p == "tools" || p == "tool_choice")
-    });
-    let supports_reasoning = params.map(|arr| {
-        arr.iter()
-            .filter_map(Value::as_str)
-            .any(|p| p == "reasoning" || p == "include_reasoning")
-    });
+    let supports_tools = params
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .any(|p| p == "tools" || p == "tool_choice")
+        })
+        .or_else(|| {
+            m.get("supports_parallel_tool_calls")
+                .and_then(Value::as_bool)
+        })
+        .or_else(|| m.get("supports_tools").and_then(Value::as_bool))
+        .or_else(|| m.get("tool_call").and_then(Value::as_bool));
+    let supports_reasoning = params
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .any(|p| p == "reasoning" || p == "include_reasoning")
+        })
+        .or_else(|| {
+            let has_levels = m
+                .get("supported_reasoning_levels")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| !arr.is_empty());
+            let has_summaries = m
+                .get("supports_reasoning_summaries")
+                .and_then(Value::as_bool);
+            match (has_levels, has_summaries) {
+                (true, _) => Some(true),
+                (false, Some(b)) => Some(b),
+                (false, None) => None,
+            }
+        });
 
     let status_lower = m
         .get("status")
@@ -578,7 +610,10 @@ fn find_external<'a>(
     id: &str,
 ) -> Option<&'a ExternalModelMeta> {
     let lower = id.to_ascii_lowercase();
-    let base_without_tier = lower.strip_suffix(":free").unwrap_or(&lower);
+    let base_without_tier = lower
+        .strip_suffix(":free")
+        .or_else(|| lower.strip_suffix("-free"))
+        .unwrap_or(&lower);
     let short_slug = base_without_tier
         .rsplit_once('/')
         .map(|(_, s)| s)
@@ -600,6 +635,7 @@ pub fn merge_and_rank_models(
 ) -> Vec<ModelInfo> {
     let ext_index = build_external_lookup(&external);
     let is_local_free = desc.is_local_free;
+    let is_plan_included = desc.uses_oauth;
 
     let mut resolved: Vec<ModelInfo> = match (live.is_empty(), external.is_empty()) {
         // Provider returned live `/models`: treat as authoritative working inventory and hydrate missing metadata.
@@ -617,16 +653,21 @@ pub fn merge_and_rank_models(
                     return None;
                 }
 
-                let prompt_price = raw
-                    .prompt_price_per_m
-                    .or_else(|| ext.and_then(|e| e.prompt_price_per_m));
-                let completion_price = raw
-                    .completion_price_per_m
-                    .or_else(|| ext.and_then(|e| e.completion_price_per_m));
+                // OAuth subscription providers (e.g., Sign in with ChatGPT) bill against the user's
+                // plan quota rather than pay-per-token API rates; never hydrate API USD/1M pricing.
+                let (prompt_price, completion_price) = match is_plan_included {
+                    true => (Some(0.0), Some(0.0)),
+                    false => (
+                        raw.prompt_price_per_m
+                            .or_else(|| ext.and_then(|e| e.prompt_price_per_m)),
+                        raw.completion_price_per_m
+                            .or_else(|| ext.and_then(|e| e.completion_price_per_m)),
+                    ),
+                };
 
                 let is_free = is_verified_free(
                     &raw.id,
-                    is_local_free,
+                    is_local_free || is_plan_included,
                     prompt_price,
                     completion_price,
                     raw.request_price,
@@ -674,11 +715,15 @@ pub fn merge_and_rank_models(
             .into_iter()
             .filter(|e| !e.is_deprecated && e.outputs_text && !is_non_chat_id(&e.id))
             .map(|e| {
+                let (prompt_price, completion_price) = match is_plan_included {
+                    true => (Some(0.0), Some(0.0)),
+                    false => (e.prompt_price_per_m, e.completion_price_per_m),
+                };
                 let is_free = is_verified_free(
                     &e.id,
-                    is_local_free,
-                    e.prompt_price_per_m,
-                    e.completion_price_per_m,
+                    is_local_free || is_plan_included,
+                    prompt_price,
+                    completion_price,
                     0.0,
                 );
                 ModelInfo {
@@ -686,8 +731,8 @@ pub fn merge_and_rank_models(
                     name: e.name,
                     context_length: e.context_length,
                     max_output_tokens: e.max_output_tokens,
-                    prompt_price_per_m: e.prompt_price_per_m,
-                    completion_price_per_m: e.completion_price_per_m,
+                    prompt_price_per_m: prompt_price,
+                    completion_price_per_m: completion_price,
                     is_free,
                     supports_tools: e.supports_tools,
                     supports_reasoning: e.supports_reasoning,
@@ -715,7 +760,8 @@ fn is_verified_free(
         (prompt_price, completion_price),
         (Some(p), Some(c)) if p == 0.0 && c == 0.0 && request_price <= 0.0
     );
-    is_local_free || id.to_ascii_lowercase().ends_with(":free") || explicit_zero
+    let lower = id.to_ascii_lowercase();
+    is_local_free || lower.ends_with(":free") || lower.ends_with("-free") || explicit_zero
 }
 
 /// Deterministic multi-key ranking:
@@ -1011,5 +1057,83 @@ mod tests {
             .expect("fallback suffix match");
         assert_eq!(ci_and_prefixed.context_length, Some(204_800));
         assert!(compact.lookup_model(&["minimax"], "").is_none());
+    }
+
+    #[test]
+    fn recognizes_opencode_zen_dash_free_models_and_ranks_them_first() {
+        let now = Utc::now();
+        let payload = json!({
+            "data": [
+                { "id": "opencode/paid-model", "name": "Paid Model" },
+                { "id": "opencode/deepseek-v4.1-flash-free", "name": "DeepSeek Flash Free" }
+            ]
+        });
+        let raw = parse_provider_models_json(&payload, now);
+        let ranked = merge_and_rank_models(raw, Vec::new(), find_provider("opencode_zen"));
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].id, "opencode/deepseek-v4.1-flash-free");
+        assert!(ranked[0].is_free);
+        assert!(!ranked[1].is_free);
+    }
+
+    #[test]
+    fn parses_openai_codex_models_with_context_window_capabilities_and_zero_plan_cost() {
+        let now = Utc::now();
+        let payload = json!({
+            "models": [
+                {
+                    "slug": "gpt-6.3-astra",
+                    "display_name": "GPT-6.3-Astra",
+                    "visibility": "list",
+                    "context_window": 272000,
+                    "supports_parallel_tool_calls": true,
+                    "supports_reasoning_summaries": true,
+                    "supported_reasoning_levels": [{"effort": "low"}, {"effort": "xhigh"}]
+                },
+                {
+                    "slug": "gpt-6.2-sol",
+                    "display_name": "GPT-6.2-Sol",
+                    "visibility": "list",
+                    "context_window": 500000,
+                    "supports_parallel_tool_calls": true,
+                    "supports_reasoning_summaries": true,
+                    "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}]
+                },
+                { "slug": "internal-hidden-exp", "display_name": "Hidden", "visibility": "hide" }
+            ]
+        });
+        let raw = parse_provider_models_json(&payload, now);
+        assert_eq!(raw.len(), 2);
+        assert_eq!(raw[0].id, "gpt-6.3-astra");
+        assert_eq!(raw[0].context_length, Some(272_000));
+        assert_eq!(raw[0].supports_tools, Some(true));
+        assert_eq!(raw[0].supports_reasoning, Some(true));
+
+        let ext = vec![ExternalModelMeta {
+            id: "gpt-6.2-sol".into(),
+            name: "GPT-6.2-Sol".into(),
+            context_length: Some(1_050_000),
+            max_output_tokens: Some(128_000),
+            prompt_price_per_m: Some(2.0),
+            completion_price_per_m: Some(10.0),
+            supports_tools: true,
+            supports_reasoning: true,
+            is_deprecated: false,
+            outputs_text: true,
+        }];
+        let merged = merge_and_rank_models(raw, ext, find_provider("openai_codex"));
+        assert_eq!(merged.len(), 2);
+        // Live `context_window` (500k) wins over stale models.dev (1.05M), and OAuth plan cost stays $0.
+        let sol = merged.iter().find(|m| m.id == "gpt-6.2-sol").expect("sol");
+        assert_eq!(sol.context_length, Some(500_000));
+        assert_eq!(sol.prompt_price_per_m, Some(0.0));
+        assert_eq!(sol.completion_price_per_m, Some(0.0));
+        assert!(sol.is_free);
+        // Brand-new model absent from models.dev keeps full tools + reasoning + 272k context!
+        let astra = merged.iter().find(|m| m.id == "gpt-6.3-astra").expect("astra");
+        assert_eq!(astra.context_length, Some(272_000));
+        assert!(astra.supports_tools);
+        assert!(astra.supports_reasoning);
+        assert_eq!(astra.prompt_price_per_m, Some(0.0));
     }
 }

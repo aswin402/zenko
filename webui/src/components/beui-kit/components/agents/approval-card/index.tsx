@@ -225,6 +225,7 @@ export function ApprovalCard({
   submitLabel,
   result,
   labels,
+  borderless = false,
   className,
 }: ApprovalCardProps) {
   const t = useMessages("approvalCard", approvalCardMessages, labels);
@@ -345,8 +346,9 @@ export function ApprovalCard({
     <ClipResizeFrame
       data-state={status}
       aria-busy={busy}
+      borderless={borderless}
       className={cn("w-full text-sm", className)}
-      contentClassName="p-4"
+      contentClassName={borderless ? "px-0 py-1" : "p-4"}
     >
       <div className="flex items-start gap-3">
         <span

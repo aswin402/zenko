@@ -96,15 +96,114 @@ function countLeadingChar(line: string, target: string): number {
   return count
 }
 
+function isAsciiPunctuation(ch: string | undefined): boolean {
+  if (!ch) return false
+  const c = ch.charCodeAt(0)
+  return (
+    (c >= 33 && c <= 47) ||
+    (c >= 58 && c <= 64) ||
+    (c >= 91 && c <= 96) ||
+    (c >= 123 && c <= 126)
+  )
+}
+
+/**
+ * Escapes CommonMark backslash-punctuation sequences and emphasis delimiters inside a
+ * protected LaTeX math span so `remark-parse` delivers the exact original TeX string to
+ * `remarkZenkoMath` without stripping `\\`, `\{`, `\}`, `\,` or turning `_` / `*` into `<em>`.
+ */
+function protectInnerLatexForCommonMark(inner: string): string {
+  let out = ''
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i]
+    const next = inner[i + 1]
+    if (ch === '\\' && next === '\\') {
+      // Quadruple so CommonMark unescapes `\\\\` unambiguously back to LaTeX `\\`.
+      out += '\\\\\\\\'
+      i += 1
+      continue
+    }
+    if (ch === '\\' && isAsciiPunctuation(next)) {
+      // Double the backslash so CommonMark unescapes `\\<punct>` back to `\<punct>`.
+      out += '\\\\'
+      out += next
+      i += 1
+      continue
+    }
+    if (ch === '_' || ch === '*' || ch === '~' || ch === '[' || ch === ']') {
+      out += '\\'
+      out += ch
+      continue
+    }
+    out += ch
+  }
+  return out
+}
+
+/**
+ * Protects inline LaTeX delimiters (`\( ... \)` and `\[ ... \]`) outside inline backtick spans
+ * from CommonMark backslash-escape stripping before `remark-parse` runs.
+ */
+function protectInlineLatexDelimiters(line: string): string {
+  if (!line.includes('\\(') && !line.includes('\\[')) {
+    return line
+  }
+  let out = ''
+  let i = 0
+  let activeCodeTicks = 0
+
+  while (i < line.length) {
+    const ch = line[i]
+
+    // Track CommonMark inline code spans (`...`, ``...``, etc.)
+    if (ch === '`') {
+      let run = 1
+      while (i + run < line.length && line[i + run] === '`') run += 1
+      if (activeCodeTicks === 0) {
+        activeCodeTicks = run
+      } else if (activeCodeTicks === run) {
+        activeCodeTicks = 0
+      }
+      out += line.slice(i, i + run)
+      i += run
+      continue
+    }
+
+    if (activeCodeTicks === 0 && ch === '\\') {
+      const next = line[i + 1]
+      if (next === '(' || next === '[') {
+        const closeToken = next === '(' ? '\\)' : '\\]'
+        const closeIdx = line.indexOf(closeToken, i + 2)
+        if (closeIdx > i + 2) {
+          const inner = line.slice(i + 2, closeIdx)
+          if (inner.trim().length > 0) {
+            out += next === '(' ? '\\\\(' : '\\\\['
+            out += protectInnerLatexForCommonMark(inner)
+            out += next === '(' ? '\\\\)' : '\\\\]'
+            i = closeIdx + 2
+            continue
+          }
+        }
+      }
+    }
+
+    out += ch
+    i += 1
+  }
+
+  return out
+}
+
 /**
  * Pre-pass that lifts standalone display math blocks (`$$ ... $$` and `\[ ... \]`)
- * outside fenced code blocks into ```math fences so multi-line equations (including blank lines
- * or aligned environments) parse reliably as block math without colliding with Markdown list/quote rules.
+ * outside fenced code blocks into ```math fences and protects inline LaTeX delimiters
+ * (`\( ... \)` and inline `\[ ... \]`) from CommonMark backslash-escape stripping.
  */
 export function normalizeBlockMathFences(markdown: string): string {
   if (
     !markdown.includes('$$') &&
-    !markdown.includes('\\[')
+    !markdown.includes('\\[') &&
+    !markdown.includes('\\(')
   ) {
     return markdown
   }
@@ -209,7 +308,7 @@ export function normalizeBlockMathFences(markdown: string): string {
       continue
     }
 
-    out.push(line)
+    out.push(protectInlineLatexDelimiters(line))
   }
 
   // Unclosed streaming math block: emit as math fence so MathFormula renders gracefully

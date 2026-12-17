@@ -27,6 +27,7 @@ import type {
   ChatProject,
   ChatUiStylePreset,
   ClarificationRecord,
+  CliAgentStatus,
   DaemonTelemetry,
   HubCategoryMeta,
   LogCategoryMeta,
@@ -35,6 +36,7 @@ import type {
   LspServerRuntimeStatus,
   McpServerStatus,
   ModelInfo,
+  OpenAiOAuthStatus,
   OrchestratorStatus,
   PermissionMode,
   PersonaGreetingSnapshot,
@@ -216,11 +218,14 @@ export default function App() {
   const [browserEngineOptions, setBrowserEngineOptions] = useState<StudioOption[]>([])
   const [browserLaunchModeOptions, setBrowserLaunchModeOptions] = useState<StudioOption[]>([])
   const [providers, setProviders] = useState<ProviderDescriptor[]>([])
+  const [cliAgents, setCliAgents] = useState<CliAgentStatus[]>([])
+  const [openaiCodexOAuth, setOpenaiCodexOAuth] = useState<OpenAiOAuthStatus | null>(null)
   const [conciseModes, setConciseModes] = useState<ConciseModeDescriptor[]>([])
   const [zmodes, setZModes] = useState<ZModeDescriptor[]>([])
   const [thinkingLevels, setThinkingLevels] = useState<ThinkingLevelDescriptor[]>([])
   const [zmodeCustomized, setZModeCustomized] = useState(false)
   const [configuredProviders, setConfiguredProviders] = useState<Record<string, boolean>>({})
+  const [providerKeyPreviews, setProviderKeyPreviews] = useState<Record<string, string>>({})
   const [hasProviderKey, setHasProviderKey] = useState(false)
   const [hasTelegram, setHasTelegram] = useState(false)
   const [hasBraveSearchKey, setHasBraveSearchKey] = useState(false)
@@ -265,6 +270,8 @@ export default function App() {
   }
   const loadSessionSeqRef = useRef<number>(0)
   const loadSessionAbortRef = useRef<AbortController | null>(null)
+  const isRunningRef = useRef<boolean>(false)
+  isRunningRef.current = isRunning
   const lastPromptRef = useRef<string>('')
   const liveTextRef = useRef<string>('')
   liveTextRef.current = liveText
@@ -328,6 +335,7 @@ export default function App() {
       setQueuedPrompts(data.queued_prompts || [])
       setSessionTasks(data.tasks || [])
       setSessionCheckpoints(data.checkpoints || [])
+      isRunningRef.current = running
       setIsRunning(running)
       if (!running) {
         setTurnStartedAt(null)
@@ -383,11 +391,14 @@ export default function App() {
       setProjects(data.projects || [])
       setProjectIcons(data.project_icons || [])
       setProviders(data.providers || [])
+      setCliAgents(data.cli_agents || [])
+      setOpenaiCodexOAuth(data.openai_codex_oauth || null)
       setConciseModes(data.concise_modes || [])
       setZModes(data.zmodes || [])
       setThinkingLevels(data.thinking_levels || [])
       setZModeCustomized(Boolean(data.zmode_customized))
       setConfiguredProviders(data.configured_providers || {})
+      setProviderKeyPreviews(data.provider_key_previews || {})
       setPendingApprovals(data.pending_approvals || [])
       setPendingClarifications(data.pending_clarifications || [])
       setHasProviderKey(Boolean(data.has_provider_key ?? data.has_openrouter_key))
@@ -459,6 +470,8 @@ export default function App() {
 
     let pendingThinking = ''
     let pendingText = ''
+    let hasLiveThinkingInTurn = false
+    let needsThinkingSep = false
     let pendingJobChunks: Record<string, { chunk: string; bytes?: number }> = {}
     let pendingLogs: LogEntry[] = []
     let flushRafId: number | null = null
@@ -468,12 +481,15 @@ export default function App() {
       if (pendingThinking) {
         const delta = pendingThinking
         pendingThinking = ''
+        const sep = needsThinkingSep && hasLiveThinkingInTurn && !delta.startsWith('\n') ? '\n\n' : ''
+        needsThinkingSep = false
+        hasLiveThinkingInTurn = true
         const bufferedNote = liveTextRef.current.trim()
         if (bufferedNote) {
           liveTextRef.current = ''
           setLiveText('')
         }
-        setLiveThinking((t) => t + delta)
+        setLiveThinking((t) => (t ? `${t}${sep}${delta}` : delta))
         setLiveTimeline((prev) => {
           const next = [...prev]
           if (bufferedNote) {
@@ -555,6 +571,8 @@ export default function App() {
     const discardLiveTextBuffers = () => {
       pendingThinking = ''
       pendingText = ''
+      hasLiveThinkingInTurn = false
+      needsThinkingSep = false
     }
 
     const inFlightToolMeta = new Map<string, { name: string; args_preview?: string }>()
@@ -590,13 +608,26 @@ export default function App() {
         )
         if (sid && ev.session_id === sid) {
           const running = ev.status === 'running' || ev.status === 'waiting_approval'
-          setIsRunning(running)
+          const wasRunning = isRunningRef.current
           if (running) {
+            isRunningRef.current = true
+            setIsRunning(true)
             setTurnStartedAt((prev) => prev ?? Date.now())
           } else {
+            // Flush any queued rAF text/thinking deltas so nothing blanks during the fetch,
+            // and let loadSession(sid) atomically commit final events + setIsRunning(false)
+            // + live buffer clear in a single batched React render (zero close-eye blink).
+            if (flushRafId !== null) {
+              window.cancelAnimationFrame(flushRafId)
+              flushRafId = null
+            }
+            flushStreamBuffers()
             discardLiveTextBuffers()
-            setTurnStartedAt(null)
-            loadSession(sid)
+            isRunningRef.current = false
+            void loadSession(sid)
+            if (wasRunning && ev.status === 'idle' && Date.now() - lastTaskCompletedToastAt > 3000) {
+              emitDedupedToast(`turn_done:${sid}`, 'Agent turn completed', 'success', 'turn_completed')
+            }
           }
         }
       },
@@ -626,6 +657,9 @@ export default function App() {
           })
         }
         flushStreamBuffers()
+        if (hasLiveThinkingInTurn) {
+          needsThinkingSep = true
+        }
         const bufferedNote = liveTextRef.current.trim()
         if (bufferedNote) {
           liveTextRef.current = ''
@@ -738,17 +772,20 @@ export default function App() {
       },
       turn_completed: (ev, sid) => {
         if (!sid || ev.session_id !== sid) return
-        discardLiveTextBuffers()
         setLiveTurnError(null)
-        loadSession(sid)
         api<DaemonTelemetry>('/api/telemetry').then(setTelemetry).catch(() => {})
-        if (Date.now() - lastTaskCompletedToastAt > 3000) {
-          emitDedupedToast(`turn_done:${sid}`, 'Agent turn completed', 'success', 'turn_completed')
+        // Backend emits turn_completed after every intermediate LLM iteration AND right before
+        // session_updated(idle). Reloading mid-run wipes liveTimeline/liveText and causes a
+        // full unmount/remount blink; session_updated(idle) handles the atomic final commit.
+        if (!isRunningRef.current) {
+          discardLiveTextBuffers()
+          void loadSession(sid)
         }
       },
       turn_error: (ev, sid) => {
         if (!sid || ev.session_id !== sid) return
         flushStreamBuffers()
+        isRunningRef.current = false
         setIsRunning(false)
         setLiveTurnError({
           title: 'Agent turn interrupted',
@@ -2379,7 +2416,10 @@ export default function App() {
             browserLaunchModeOptions={browserLaunchModeOptions}
             config={config}
             providers={providers}
+            cliAgents={cliAgents}
+            openaiCodexOAuth={openaiCodexOAuth}
             configuredProviders={configuredProviders}
+            providerKeyPreviews={providerKeyPreviews}
             zmodes={zmodes}
             zmode={activeZMode}
             zmodeCustomized={zmodeCustomized}

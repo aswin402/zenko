@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import {
+  Activity,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -165,6 +166,8 @@ export interface FabricKitMoreMenuProps {
   zmode?: ZMode
   onSelectZMode?: (next: ZMode) => void
   showZMode?: boolean
+  streamingEnabled?: boolean
+  onToggleStreaming?: () => void
   isRunning?: boolean
   onStop?: () => void
   triggerStyle?: FabricKitMoreTriggerStyle
@@ -186,6 +189,8 @@ export function FabricKitMoreMenu({
   zmode = 'balanced',
   onSelectZMode,
   showZMode = true,
+  streamingEnabled = true,
+  onToggleStreaming,
   isRunning = false,
   onStop,
   triggerStyle = 'corner_dots',
@@ -304,6 +309,43 @@ export function FabricKitMoreMenu({
             </div>
           ) : null}
 
+          {onToggleStreaming ? (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)]/70 bg-[var(--card)]/55 px-2.5 py-1.5">
+              <span className="flex min-w-0 items-center gap-1.5 text-[11.5px] font-medium text-[var(--fg)]">
+                <Activity
+                  className={cn(
+                    'size-3.5 shrink-0',
+                    streamingEnabled ? 'text-[var(--accent)]' : 'text-[var(--muted)]',
+                  )}
+                />
+                <span className="truncate">Streaming</span>
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={streamingEnabled}
+                aria-label="Toggle live streaming"
+                data-slot="fabrickit-more-streaming-toggle"
+                onClick={() => onToggleStreaming()}
+                className={cn(
+                  'relative inline-flex h-4.5 w-8 shrink-0 cursor-pointer items-center rounded-full border transition-colors',
+                  streamingEnabled
+                    ? 'border-[var(--accent)] bg-[var(--accent)]'
+                    : 'border-[var(--border-strong)] bg-[var(--surface)]',
+                )}
+              >
+                <span
+                  className={cn(
+                    'block size-3 rounded-full transition-transform',
+                    streamingEnabled
+                      ? 'translate-x-4 bg-[var(--accent-fg)]'
+                      : 'translate-x-0.5 bg-[var(--muted)]',
+                  )}
+                />
+              </button>
+            </div>
+          ) : null}
+
           {isRunning && onStop ? (
             <button
               type="button"
@@ -385,6 +427,67 @@ export function FabricKitMoreMenu({
               <span className="flex shrink-0 items-center gap-1 font-mono text-[11px] text-[var(--muted)]">
                 <span>{activeZm?.label || zmode}</span>
                 <ChevronRight className="size-3.5" />
+              </span>
+            </button>
+          ) : null}
+
+          {onToggleStreaming ? (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={streamingEnabled}
+              data-slot="fabrickit-more-item-streaming"
+              onClick={() => onToggleStreaming()}
+              className={cn(
+                'flex w-full cursor-pointer items-center justify-between gap-2 text-left text-[12.5px] transition-colors',
+                menuStyle === 'compact_cards'
+                  ? 'rounded-xl border border-[var(--border)]/75 bg-[var(--card)]/75 px-3 py-2.5 hover:border-[var(--accent)]/45'
+                  : 'rounded-lg px-2.5 py-2 hover:bg-[var(--card)]',
+              )}
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <Activity
+                  className={cn(
+                    'size-3.5 shrink-0',
+                    streamingEnabled ? 'text-[var(--accent)]' : 'text-[var(--muted)]',
+                  )}
+                />
+                <span className="min-w-0">
+                  <span className="block font-medium text-[var(--fg)]">Streaming</span>
+                  {menuStyle === 'compact_cards' ? (
+                    <span className="block truncate text-[10.5px] text-[var(--muted)]">
+                      {streamingEnabled ? 'Live token streaming on' : 'Wait for full response'}
+                    </span>
+                  ) : null}
+                </span>
+              </span>
+              <span className="flex shrink-0 items-center gap-2">
+                <span
+                  className={cn(
+                    'font-mono text-[10.5px] uppercase tracking-wider',
+                    streamingEnabled ? 'text-[var(--accent)]' : 'text-[var(--muted)]',
+                  )}
+                >
+                  {streamingEnabled ? 'On' : 'Off'}
+                </span>
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'relative inline-flex h-4 w-7 items-center rounded-full border transition-colors',
+                    streamingEnabled
+                      ? 'border-[var(--accent)] bg-[var(--accent)]'
+                      : 'border-[var(--border-strong)] bg-[var(--surface)]',
+                  )}
+                >
+                  <span
+                    className={cn(
+                      'block size-2.5 rounded-full transition-transform',
+                      streamingEnabled
+                        ? 'translate-x-3.5 bg-[var(--accent-fg)]'
+                        : 'translate-x-0.5 bg-[var(--muted)]',
+                    )}
+                  />
+                </span>
               </span>
             </button>
           ) : null}

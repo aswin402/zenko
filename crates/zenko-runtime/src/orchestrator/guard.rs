@@ -21,7 +21,7 @@ use zenko_core::{
     TOOL_AGENT_WORKTREE, TOOL_BATCH_TOOLS, TOOL_CODE_REFACTOR, TOOL_CRON, TOOL_GIT,
     TOOL_GOAL_LOOP, TOOL_INVOKE_TOOL, TOOL_JOB_WAIT, TOOL_LSP, TOOL_MEMORY, TOOL_PLAN_UPDATE,
     TOOL_PROJECT_BRAIN, TOOL_RECORD_BRAINSTORM, TOOL_SCRIPT_BLOCK, TOOL_SESSION_TASK,
-    TOOL_SHELL_EXEC, TOOL_SKILL_MANAGE, TOOL_SPAWN_AGENT, TOOL_TOKEN_ECONOMY, TOOL_ZPOWERS,
+    TOOL_SHELL_EXEC, TOOL_SKILL_MANAGE, TOOL_DELEGATE_CODEX, TOOL_DELEGATE_GEMINI, TOOL_SPAWN_AGENT, TOOL_TOKEN_ECONOMY, TOOL_ZPOWERS,
     VERIFICATION_CMD_PREFIXES, VERIFICATION_SHELL_TOOLS, VERIFICATION_SPOOF_FLAGS_CI,
     VERIFICATION_SPOOF_FLAGS_EXACT, WorktreeAction, ZPOWERS_DEFAULT_DEBUG_STRIKE_LIMIT,
     ZPOWERS_GUIDED_MAX_GATE_REDIRECTS, ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS,
@@ -111,6 +111,9 @@ fn is_mutating_scoped_tool_call(tool_name: &str, arguments: &Value) -> bool {
             .and_then(Value::as_str)
             .map(|a| !a.eq_ignore_ascii_case("list"))
             .unwrap_or(true),
+        TOOL_DELEGATE_CODEX | TOOL_DELEGATE_GEMINI => {
+            arguments.get("read_only").and_then(Value::as_bool) != Some(true)
+        }
         TOOL_SPAWN_AGENT => {
             let role_id = arguments.get("role").and_then(Value::as_str).unwrap_or("");
             !find_subagent_role(role_id).is_some_and(|r| r.read_only)

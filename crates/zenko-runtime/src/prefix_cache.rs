@@ -180,6 +180,10 @@ fn serialize_message_canonical(msg: &ChatMessage) -> Vec<u8> {
     if let Some(ref rc) = msg.reasoning_content {
         buf.extend_from_slice(rc.as_bytes());
     }
+    for ri in &msg.reasoning_items {
+        buf.push(0x1D);
+        buf.extend_from_slice(canonicalize_json(ri).to_string().as_bytes());
+    }
     for tc in &msg.tool_calls {
         buf.push(0x1F);
         buf.extend_from_slice(tc.id.as_bytes());
@@ -568,6 +572,7 @@ mod tests {
             tool_call_id: None,
             name: None,
             reasoning_content: None,
+            reasoning_items: Vec::new(),
             images: Vec::new(),
         }
     }

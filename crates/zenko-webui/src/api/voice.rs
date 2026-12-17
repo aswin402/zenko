@@ -4,7 +4,8 @@ use futures_util::StreamExt as _;
 use std::path::{Path as FsPath, PathBuf};
 use tokio::io::AsyncWriteExt as _;
 use zenko_core::{
-    VAULT_KEY_DEEPGRAM_VOICE, VAULT_KEY_GROQ_VOICE, VAULT_KEY_OPENAI, VAULT_KEY_SARVAM_VOICE,
+    VAULT_KEY_CARTESIA_VOICE, VAULT_KEY_DEEPGRAM_VOICE, VAULT_KEY_ELEVENLABS_VOICE,
+    VAULT_KEY_GEMINI_VOICE, VAULT_KEY_GROQ_VOICE, VAULT_KEY_OPENAI, VAULT_KEY_SARVAM_VOICE,
     VAULT_KEY_VOICE_CUSTOM, VOICE_EDGE_VOICES, VOICE_KOKORO_VOICES, VOICE_LOCAL_MODEL_CATALOG,
     VOICE_MAX_MODEL_DOWNLOAD_BYTES, VOICE_STT_PROVIDER_REGISTRY, VOICE_TTS_PROVIDER_REGISTRY,
     find_voice_local_model,
@@ -21,6 +22,9 @@ fn voice_models_root(cfg: &zenko_core::ZenkoConfig) -> PathBuf {
 fn load_voice_keys(state: &WebState) -> VoiceApiKeys {
     VoiceApiKeys {
         groq: state.runtime.vault.get(VAULT_KEY_GROQ_VOICE).ok().flatten(),
+        gemini: state.runtime.vault.get(VAULT_KEY_GEMINI_VOICE).ok().flatten(),
+        cartesia: state.runtime.vault.get(VAULT_KEY_CARTESIA_VOICE).ok().flatten(),
+        elevenlabs: state.runtime.vault.get(VAULT_KEY_ELEVENLABS_VOICE).ok().flatten(),
         sarvam: state.runtime.vault.get(VAULT_KEY_SARVAM_VOICE).ok().flatten(),
         deepgram: state.runtime.vault.get(VAULT_KEY_DEEPGRAM_VOICE).ok().flatten(),
         openai: state.runtime.vault.get(VAULT_KEY_OPENAI).ok().flatten(),
@@ -91,8 +95,40 @@ fn current_native_status(cfg: &zenko_core::ZenkoConfig) -> Value {
     json!(status)
 }
 
+fn voice_keys_snapshot(state: &WebState) -> (Value, Value) {
+    let slots = [
+        ("groq", VAULT_KEY_GROQ_VOICE),
+        ("gemini", VAULT_KEY_GEMINI_VOICE),
+        ("cartesia", VAULT_KEY_CARTESIA_VOICE),
+        ("elevenlabs", VAULT_KEY_ELEVENLABS_VOICE),
+        ("sarvam", VAULT_KEY_SARVAM_VOICE),
+        ("deepgram", VAULT_KEY_DEEPGRAM_VOICE),
+        ("openai", VAULT_KEY_OPENAI),
+        ("custom", VAULT_KEY_VOICE_CUSTOM),
+    ];
+    let mut has_map = serde_json::Map::new();
+    let mut preview_map = serde_json::Map::new();
+    for (name, slot) in slots {
+        let has = state.runtime.vault.has(slot).unwrap_or(false);
+        has_map.insert(name.into(), Value::Bool(has));
+        if has && let Some(preview) = state.runtime.vault.masked_preview(slot) {
+            preview_map.insert(name.into(), Value::String(preview));
+        }
+    }
+    (Value::Object(has_map), Value::Object(preview_map))
+}
+
+fn normalize_tts_provider_id(raw: &str) -> String {
+    match raw.trim() {
+        "" | "browser" => "edge_tts".into(),
+        other => other.into(),
+    }
+}
+
 pub async fn api_get_voice_config(State(state): State<WebState>) -> Response {
-    let cfg = state.runtime.config();
+    let mut cfg = state.runtime.config();
+    cfg.voice.tts_provider = normalize_tts_provider_id(&cfg.voice.tts_provider);
+    let (keys, key_previews) = voice_keys_snapshot(&state);
     Json(json!({
         "config": cfg.voice,
         "tts_providers": VOICE_TTS_PROVIDER_REGISTRY,
@@ -102,13 +138,8 @@ pub async fn api_get_voice_config(State(state): State<WebState>) -> Response {
         "local_models": build_local_models_status(&cfg),
         "native_status": current_native_status(&cfg),
         "models_dir": voice_models_root(&cfg).display().to_string(),
-        "keys": {
-            "groq": state.runtime.vault.has(VAULT_KEY_GROQ_VOICE).unwrap_or(false),
-            "sarvam": state.runtime.vault.has(VAULT_KEY_SARVAM_VOICE).unwrap_or(false),
-            "deepgram": state.runtime.vault.has(VAULT_KEY_DEEPGRAM_VOICE).unwrap_or(false),
-            "openai": state.runtime.vault.has(VAULT_KEY_OPENAI).unwrap_or(false),
-            "custom": state.runtime.vault.has(VAULT_KEY_VOICE_CUSTOM).unwrap_or(false),
-        },
+        "keys": keys,
+        "key_previews": key_previews,
     }))
     .into_response()
 }
@@ -132,18 +163,48 @@ pub struct VoiceConfigPatch {
     pub tts_idle_unload_secs: Option<u64>,
     pub stt_idle_unload_secs: Option<u64>,
     pub groq_api_key: Option<String>,
+    pub gemini_api_key: Option<String>,
+    pub cartesia_api_key: Option<String>,
+    pub elevenlabs_api_key: Option<String>,
     pub sarvam_api_key: Option<String>,
     pub deepgram_api_key: Option<String>,
     pub openai_api_key: Option<String>,
     pub custom_api_key: Option<String>,
+    pub clear_key_slot: Option<String>,
 }
 
 pub async fn api_update_voice_config(
     State(state): State<WebState>,
     Json(patch): Json<VoiceConfigPatch>,
 ) -> Response {
+    if let Some(clear_name) = patch.clear_key_slot.as_deref().map(str::trim) {
+        let clear_slot = match clear_name {
+            "groq" => Some(VAULT_KEY_GROQ_VOICE),
+            "gemini" => Some(VAULT_KEY_GEMINI_VOICE),
+            "cartesia" => Some(VAULT_KEY_CARTESIA_VOICE),
+            "elevenlabs" => Some(VAULT_KEY_ELEVENLABS_VOICE),
+            "sarvam" => Some(VAULT_KEY_SARVAM_VOICE),
+            "deepgram" => Some(VAULT_KEY_DEEPGRAM_VOICE),
+            "openai" => Some(VAULT_KEY_OPENAI),
+            "custom" => Some(VAULT_KEY_VOICE_CUSTOM),
+            _ => None,
+        };
+        if let Some(slot) = clear_slot
+            && let Err(e) = state.runtime.vault.remove(slot)
+        {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("vault remove failed for {slot}: {e}") })),
+            )
+                .into_response();
+        }
+    }
+
     for (slot, val) in [
         (VAULT_KEY_GROQ_VOICE, patch.groq_api_key.as_deref()),
+        (VAULT_KEY_GEMINI_VOICE, patch.gemini_api_key.as_deref()),
+        (VAULT_KEY_CARTESIA_VOICE, patch.cartesia_api_key.as_deref()),
+        (VAULT_KEY_ELEVENLABS_VOICE, patch.elevenlabs_api_key.as_deref()),
         (VAULT_KEY_SARVAM_VOICE, patch.sarvam_api_key.as_deref()),
         (VAULT_KEY_DEEPGRAM_VOICE, patch.deepgram_api_key.as_deref()),
         (VAULT_KEY_OPENAI, patch.openai_api_key.as_deref()),
@@ -165,7 +226,7 @@ pub async fn api_update_voice_config(
 
     let updated = state.runtime.update_config(|cfg| {
         if let Some(v) = patch.tts_provider.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            cfg.voice.tts_provider = v.to_string();
+            cfg.voice.tts_provider = normalize_tts_provider_id(v);
         }
         if let Some(v) = patch.tts_voice_en.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             cfg.voice.tts_voice_en = v.to_string();
@@ -224,18 +285,14 @@ pub async fn api_update_voice_config(
         }
     });
 
+    let (keys, key_previews) = voice_keys_snapshot(&state);
     match updated {
         Ok(cfg) => Json(json!({
             "ok": true,
             "config": cfg.voice,
             "native_status": current_native_status(&cfg),
-            "keys": {
-                "groq": state.runtime.vault.has(VAULT_KEY_GROQ_VOICE).unwrap_or(false),
-                "sarvam": state.runtime.vault.has(VAULT_KEY_SARVAM_VOICE).unwrap_or(false),
-                "deepgram": state.runtime.vault.has(VAULT_KEY_DEEPGRAM_VOICE).unwrap_or(false),
-                "openai": state.runtime.vault.has(VAULT_KEY_OPENAI).unwrap_or(false),
-                "custom": state.runtime.vault.has(VAULT_KEY_VOICE_CUSTOM).unwrap_or(false),
-            },
+            "keys": keys,
+            "key_previews": key_previews,
         }))
         .into_response(),
         Err(e) => (

@@ -828,6 +828,16 @@ fn parse_ask_fields(raw: Option<&Value>) -> Vec<AskUserField> {
                         .filter(|s| !s.is_empty())
                         .map(String::from)
                         .unwrap_or_else(|| format!("field_{}", idx + 1));
+                    let placeholder = v
+                        .get("placeholder")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let label_lower = label.to_ascii_lowercase();
+                    let looks_optional = label_lower.contains("(optional)")
+                        || label_lower.ends_with("optional")
+                        || placeholder.to_ascii_lowercase().starts_with("optional");
                     Some(AskUserField {
                         id,
                         label,
@@ -837,19 +847,17 @@ fn parse_ask_fields(raw: Option<&Value>) -> Vec<AskUserField> {
                             .unwrap_or("")
                             .trim()
                             .to_string(),
-                        placeholder: v
-                            .get("placeholder")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .trim()
-                            .to_string(),
+                        placeholder,
                         default_value: v
                             .get("default_value")
                             .and_then(Value::as_str)
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .map(String::from),
-                        required: v.get("required").and_then(Value::as_bool).unwrap_or(true),
+                        required: v
+                            .get("required")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(!looks_optional),
                         secret: v.get("secret").and_then(Value::as_bool).unwrap_or(false),
                         multiline: v.get("multiline").and_then(Value::as_bool).unwrap_or(false),
                     })

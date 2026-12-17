@@ -47,7 +47,8 @@ pub async fn api_save_setup(
         .api_key
         .as_deref()
         .or(req.openrouter_api_key.as_deref());
-    if let Some(key) = submitted_key
+    if !provider_desc.uses_oauth
+        && let Some(key) = submitted_key
         && !key.trim().is_empty()
             && let Err(e) = state
                 .runtime
@@ -124,6 +125,40 @@ pub async fn api_save_setup(
 }
 
 #[derive(Deserialize)]
+pub struct FallbacksUpdateReq {
+    fallbacks: Vec<String>,
+}
+
+pub async fn api_update_fallbacks(
+    State(state): State<WebState>,
+    Json(req): Json<FallbacksUpdateReq>,
+) -> Response {
+    let mut cleaned = Vec::with_capacity(req.fallbacks.len());
+    for raw in req.fallbacks {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !cleaned.iter().any(|existing: &String| existing == trimmed) {
+            cleaned.push(trimmed.to_string());
+        }
+    }
+    let res = state.runtime.update_config(|c| {
+        c.provider.fallbacks = cleaned.clone();
+    });
+    match res {
+        Ok(cfg) => Json(json!({
+            "ok": true,
+            "fallbacks": cfg.provider.fallbacks,
+            "config": cfg,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
 pub struct VerifyProviderReq {
     #[serde(default)]
     provider_kind: Option<String>,
@@ -150,7 +185,8 @@ pub async fn api_verify_provider(
         .base_url
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| desc.default_base_url.to_string());
-    let probe = UnifiedLlmProvider::for_provider(state.runtime.http.clone(), desc.id, base, key);
+    let probe = UnifiedLlmProvider::for_provider(state.runtime.http.clone(), desc.id, base, key)
+        .with_vault(std::sync::Arc::clone(&state.runtime.vault));
     if let Err(e) = probe.verify_key().await {
         return (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))).into_response();
     }
@@ -420,9 +456,11 @@ fn build_vault_key_inventory(state: &WebState) -> Vec<Value> {
             continue;
         }
         let configured = state.runtime.vault.has(&slot).unwrap_or(false);
-        let masked = match configured {
-            true => state.runtime.vault.masked_preview(&slot),
-            false => None,
+        let masked = match (configured, p.uses_oauth) {
+            (true, true) => zenko_providers::load_session_from_vault(&state.runtime.vault)
+                .map(|s| s.display_preview()),
+            (true, false) => state.runtime.vault.masked_preview(&slot),
+            (false, _) => None,
         };
         rows.push(json!({
             "slot": slot,

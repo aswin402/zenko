@@ -497,6 +497,22 @@ export const ChatCnModelPickerPanel = memo(function ChatCnModelPickerPanel({
   density?: 'compact' | 'comfortable'
 }) {
   const [search, setSearch] = useState('')
+  const browsingDesc = useMemo(
+    () => providers.find((p) => p.id === browsingProvider),
+    [providers, browsingProvider],
+  )
+  const orderedProviders = useMemo(() => {
+    const ready: ProviderDescriptor[] = []
+    const rest: ProviderDescriptor[] = []
+    for (const p of providers) {
+      if (p.id === activeProvider || !p.requires_api_key || Boolean(configuredProviders[p.id])) {
+        ready.push(p)
+      } else {
+        rest.push(p)
+      }
+    }
+    return [...ready, ...rest]
+  }, [providers, activeProvider, configuredProviders])
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     if (!q) return models.slice(0, 60)
@@ -530,7 +546,7 @@ export const ChatCnModelPickerPanel = memo(function ChatCnModelPickerPanel({
       </div>
 
       <div className="mb-2 flex items-center gap-1 overflow-x-auto pb-1">
-        {providers.slice(0, 8).map((p) => {
+        {orderedProviders.map((p) => {
           const active = browsingProvider === p.id
           const configured = Boolean(configuredProviders[p.id])
           return (
@@ -603,7 +619,7 @@ export const ChatCnModelPickerPanel = memo(function ChatCnModelPickerPanel({
                       {formatCompactTokens(m.context_length)}
                     </span>
                   ) : null}
-                  {m.is_free && (
+                  {(browsingDesc?.uses_oauth || m.is_free) && (
                     <span
                       className="rounded px-1 py-px font-mono text-[9px] font-semibold"
                       style={{
@@ -611,7 +627,7 @@ export const ChatCnModelPickerPanel = memo(function ChatCnModelPickerPanel({
                         color: 'var(--accent)',
                       }}
                     >
-                      FREE
+                      {browsingDesc?.uses_oauth ? 'PLAN' : 'FREE'}
                     </span>
                   )}
                   {selected && <Check size={12} style={{ color: 'var(--accent)' }} />}

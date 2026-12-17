@@ -103,31 +103,31 @@ const COMPOSER_WIDTH_CLASS: Record<string, string> = {
 
 const CUSTOM_COMPOSER_SHELL_CLASS: Readonly<Record<string, string>> = {
   default:
-    'rounded-[16px] border border-[var(--border)]/85 bg-[var(--card)] shadow-[0_8px_24px_-14px_rgba(0,0,0,0.42)] transition-all',
+    'rounded-[16px] border border-[var(--border)]/85 bg-[var(--card)] shadow-[var(--composer-shell-shadow)] transition-all',
   floating:
-    'rounded-[22px] border border-[var(--border)]/65 bg-[color-mix(in_srgb,var(--card)_56%,transparent)] backdrop-blur-2xl shadow-[0_18px_46px_-14px_rgba(0,0,0,0.52),inset_0_1px_0_color-mix(in_srgb,var(--fg)_10%,transparent)] transition-all',
+    'rounded-[22px] border border-[var(--border)]/65 bg-[color-mix(in_srgb,var(--card)_56%,transparent)] backdrop-blur-2xl shadow-[var(--composer-shell-shadow),inset_0_1px_0_color-mix(in_srgb,var(--fg)_10%,transparent)] transition-all',
   minimal:
-    'rounded-full border border-[var(--border)] bg-[var(--card)]/92 px-2.5 py-1.5 flex-row items-center gap-1.5 shadow-[0_6px_20px_-12px_rgba(0,0,0,0.38)] transition-all',
+    'rounded-full border border-[var(--border)] bg-[var(--card)]/92 px-2.5 py-1.5 flex-row items-center gap-1.5 shadow-[var(--composer-shell-shadow)] transition-all',
   hero:
-    'rounded-[22px] border border-[var(--border)]/90 bg-[var(--card)] p-1.5 shadow-[0_14px_34px_-16px_rgba(0,0,0,0.48)] transition-all',
+    'rounded-[22px] border border-[var(--border)]/90 bg-[var(--card)] p-1.5 shadow-[var(--composer-shell-shadow)] transition-all',
   fabrickit_textarea:
-    'rounded-[16px] border border-[var(--border)] bg-[color-mix(in_srgb,var(--card)_72%,transparent)] backdrop-blur-md shadow-[0_6px_22px_-12px_color-mix(in_srgb,var(--fg)_18%,transparent)] transition-all',
+    'rounded-[16px] border border-[var(--border)] bg-[color-mix(in_srgb,var(--card)_72%,transparent)] backdrop-blur-md shadow-[var(--composer-shell-shadow)] transition-all',
   breeze_glow_prompt:
     'zenko-breeze-glow-prompt relative rounded-[20px] border border-[color-mix(in_srgb,var(--accent)_46%,var(--border))] bg-[color-mix(in_srgb,var(--surface)_90%,var(--card))] shadow-[0_0_34px_-8px_color-mix(in_srgb,var(--accent)_48%,transparent),inset_0_1px_0_color-mix(in_srgb,var(--accent)_30%,transparent)] backdrop-blur-lg transition-all focus-within:border-[color-mix(in_srgb,var(--accent)_80%,var(--border))] focus-within:shadow-[0_0_48px_-6px_color-mix(in_srgb,var(--accent)_62%,transparent),inset_0_1px_0_color-mix(in_srgb,var(--accent)_45%,transparent)]',
   mvpblocks_v0_chat:
-    'zenko-mvpblocks-v0-chat relative overflow-hidden rounded-[16px] border border-[var(--border-strong)] bg-[var(--card)] shadow-[0_14px_34px_-16px_rgba(0,0,0,0.52)] transition-all focus-within:border-[color-mix(in_srgb,var(--fg)_28%,var(--border-strong))]',
+    'zenko-mvpblocks-v0-chat relative overflow-hidden rounded-[16px] border border-[var(--border-strong)] bg-[var(--card)] shadow-[var(--composer-shell-shadow)] transition-all focus-within:border-[color-mix(in_srgb,var(--fg)_28%,var(--border-strong))]',
   beui_prompt_input:
-    'rounded-[24px] border-2 border-[var(--border-strong)] bg-[color-mix(in_srgb,var(--card)_88%,var(--bg))] px-1.5 py-0.5 backdrop-blur-md shadow-[0_12px_32px_-14px_color-mix(in_srgb,var(--fg)_18%,transparent)] transition-all',
+    'rounded-[24px] border-2 border-[var(--border-strong)] bg-[color-mix(in_srgb,var(--card)_88%,var(--bg))] px-1.5 py-0.5 backdrop-blur-md shadow-[var(--composer-shell-shadow)] transition-all',
   uistacks_docked:
     'rounded-t-[14px] rounded-b-none border-x-0 border-b-0 border-t-2 border-t-[color-mix(in_srgb,var(--accent)_72%,var(--border))] bg-[var(--surface)]/96 shadow-[0_-10px_28px_-14px_color-mix(in_srgb,var(--accent)_22%,transparent)] backdrop-blur-md transition-all',
   tweenly_ai_input:
-    'rounded-[28px] border border-[color-mix(in_srgb,var(--accent)_42%,var(--border))] bg-[linear-gradient(180deg,color-mix(in_srgb,var(--card)_98%,var(--surface)),var(--surface))] px-1.5 py-0.5 ring-1 ring-inset ring-[color-mix(in_srgb,var(--accent)_18%,transparent)] shadow-[0_16px_38px_-16px_rgba(0,0,0,0.56),inset_0_1px_0_color-mix(in_srgb,var(--fg)_12%,transparent)] transition-all',
+    'rounded-[28px] border border-[color-mix(in_srgb,var(--accent)_42%,var(--border))] bg-[linear-gradient(180deg,color-mix(in_srgb,var(--card)_98%,var(--surface)),var(--surface))] px-1.5 py-0.5 ring-1 ring-inset ring-[color-mix(in_srgb,var(--accent)_18%,transparent)] shadow-[var(--composer-shell-shadow),inset_0_1px_0_color-mix(in_srgb,var(--fg)_12%,transparent)] transition-all',
   easyui_prompt_input:
     'rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg)] shadow-[inset_0_1px_0_color-mix(in_srgb,var(--fg)_6%,transparent)] transition-all',
   motion_brew_prompt:
-    'rounded-[22px] border border-[var(--border)] bg-[color-mix(in_srgb,var(--fg)_3%,var(--surface))] p-1.5 shadow-[0_16px_34px_-16px_rgba(0,0,0,0.54),inset_0_0_0_1px_color-mix(in_srgb,var(--fg)_6%,transparent)] transition-all',
+    'rounded-[22px] border border-[var(--border)] bg-[color-mix(in_srgb,var(--fg)_3%,var(--surface))] p-1.5 shadow-[var(--composer-shell-shadow),inset_0_0_0_1px_color-mix(in_srgb,var(--fg)_6%,transparent)] transition-all',
   beui_pro_input:
-    'rounded-[10px] border border-[var(--border-strong)] border-l-[3px] border-l-[var(--accent)] bg-[var(--card)] shadow-[0_8px_24px_-12px_rgba(0,0,0,0.46)] transition-all',
+    'rounded-[10px] border border-[var(--border-strong)] border-l-[3px] border-l-[var(--accent)] bg-[var(--card)] shadow-[var(--composer-shell-shadow)] transition-all',
 }
 
 type ComposerBackdropStyle =
@@ -278,6 +278,8 @@ export const PromptComposer = memo(function PromptComposer({
   onSelectProviderModel,
   permissionMode,
   onChangePermission,
+  streamingEnabled = true,
+  onToggleStreaming,
   activeSessionId,
   totalTokens,
   branchEditBanner,
@@ -476,7 +478,7 @@ export const PromptComposer = memo(function PromptComposer({
     return () => {
       alive = false
     }
-  }, [activeSessionId, isRunning, totalTokens])
+  }, [activeSessionId, activeProvider, activeModel, isRunning, totalTokens])
 
   const activeModelMeta = useMemo(
     () => models.find((m) => m.id === activeModel),
@@ -1346,6 +1348,8 @@ export const PromptComposer = memo(function PromptComposer({
                   zmode={zmode}
                   onSelectZMode={onSelectZMode}
                   showZMode={showZMode}
+                  streamingEnabled={streamingEnabled}
+                  onToggleStreaming={onToggleStreaming}
                   isRunning={isRunning}
                   onStop={onStop}
                   triggerStyle={fabrickitMoreTriggerStyle}

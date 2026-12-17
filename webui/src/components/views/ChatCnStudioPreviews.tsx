@@ -820,6 +820,7 @@ function PromptFabricKitMoreMenuPreview({ ui }: { ui: UiCustomization }) {
   const chatSlot = ui.components.chat_page
   const [perm, setPerm] = useState<'autonomous' | 'balanced' | 'strict' | 'plan'>('autonomous')
   const [zm, setZm] = useState<'lite' | 'balanced' | 'high' | 'ultra'>('ultra')
+  const [streaming, setStreaming] = useState(true)
   const menuStyle = chatSlot.fabrickit_more_menu_style || 'clean_stack'
   const menuChrome = resolveComponentChrome(chatSlot, 'prompt_fabrickit_more_menu')
   const menuAnim = resolveGlobalMenuOpenAnimation(ui.surface, chatSlot)
@@ -830,7 +831,7 @@ function PromptFabricKitMoreMenuPreview({ ui }: { ui: UiCustomization }) {
           <span>
             layout: <strong style={{ color: 'var(--accent)' }}>{menuStyle}</strong>
           </span>
-          <span>Permission Mode &amp; ZMode</span>
+          <span>Permission · ZMode · Streaming</span>
         </div>
         <FabricKitMoreMenu
           open={true}
@@ -842,6 +843,8 @@ function PromptFabricKitMoreMenuPreview({ ui }: { ui: UiCustomization }) {
           zmode={zm}
           onSelectZMode={setZm}
           showZMode={true}
+          streamingEnabled={streaming}
+          onToggleStreaming={() => setStreaming((s) => !s)}
           triggerStyle={chatSlot.fabrickit_more_trigger_style || 'corner_dots'}
           menuStyle={menuStyle}
           menuChrome={menuChrome}

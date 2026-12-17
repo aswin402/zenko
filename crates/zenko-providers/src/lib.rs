@@ -2,11 +2,18 @@ pub mod client;
 pub mod dialect;
 pub mod discovery;
 pub mod native_voice;
+pub mod oauth;
+pub mod responses;
 pub mod sse;
 pub mod voice;
 
 pub use client::UnifiedLlmProvider;
 pub use discovery::{CompactModelRegistry, ExternalModelMeta};
+pub use oauth::{
+    OpenAiOAuthPublicStatus, OpenAiOAuthSession, OpenAiPkceFlow, build_pkce_flow,
+    exchange_authorization_code, load_session_from_vault, parse_session_json,
+    resolve_fresh_access_token, save_session_to_vault, status_from_vault,
+};
 pub use native_voice::{
     NativeVoiceStatus, is_local_voice_model_installed, native_voice_status,
     synthesize_native_tts, transcribe_native_stt, unload_native_voice_models,

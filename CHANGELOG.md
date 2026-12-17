@@ -4,6 +4,34 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.195] - 2026-12-17
+
+Expanded Zenko with free-tier LLM providers, OpenAI Codex OAuth + Responses API live reasoning, 4 free/monthly-credit cloud TTS providers, zero-blink Agent Activity Trace transitions across all 3 modes, flicker-free incremental code-block streaming, borderless minimal Questionnaire variants, and redesigned Settings panels.
+
+### Added
+- **Free-Tier LLM Providers, Failover Chain & OpenAI Codex OAuth / Responses API (`crates/zenko-core/src/{constants,registry,config,types}.rs`, `crates/zenko-providers/src/{client,dialect,discovery,oauth,responses}.rs`, `crates/zenko-runtime/src/{runtime/{mod,turn},orchestrator/mod,compaction,dream,prefix_cache}.rs`, `crates/zenko-tools/src/cli_agents.rs`, `crates/zenko-webui/src/api/{oauth,sessions,setup_gateways}.rs`):**
+  - Added built-in support for `groq`, `mistral`, `opencode_zen`, `cerebras`, `sambanova`, `nvidia`, `cohere`, `huggingface`, `zai`, `cloudflare`, and `openai_codex` (ChatGPT Plus/Pro OAuth PKCE) plus cross-provider failover routing.
+  - Implemented pure-Rust OpenAI Responses API streaming with live reasoning summaries, `commentary` phase thought routing, and encrypted multi-turn reasoning replay (`reasoning_items`, automatically stripped from browser `/api/sessions` responses).
+  - Added CLI agent delegation tools (`delegate_codex`, `delegate_gemini`) with live status discovery.
+- **4 Free / Monthly-Credits Cloud TTS Providers (`crates/zenko-core/src/{constants,registry}.rs`, `crates/zenko-providers/src/voice.rs`, `crates/zenko-webui/src/api/{voice,mcp_lsp,mod}.rs`, `webui/src/lib/voice.ts`, `webui/src/components/views/{TtsSettingsPanel,SttSettingsPanel,VoiceSettingsShared,ProviderLogo}.tsx`):**
+  - Added pure-Rust (`rustls`) TTS backends for **Google Gemini TTS** (AI Studio free tier, reuses `GEMINI_API_KEY` with deterministic 44-byte RIFF/WAVE PCM header wrapping), **Groq Orpheus** (free daily tier, reuses `GROQ_API_KEY` with word-boundary `<= 198`-char clipping), **Cartesia Sonic** (`sonic-3`/`sonic-3.6`/`sonic-turbo`, 20,000 free monthly credits), and **ElevenLabs** (`eleven_flash_v2_5`/`eleven_multilingual_v2`, 10,000 free monthly credits).
+  - Removed `browser` (`Browser OS`) from TTS, surfaced masked vault `key_previews` and `clear_key_slot` in `/api/voice/config`, and replaced raw `<select>` controls with themed `ZenkoSelect` menus.
+- **Minimal Questionnaire Variants & Composer Streaming Toggle (`crates/zenko-core/src/studio_schema/mod.rs`, `crates/zenko-tools/src/orchestrator_tools.rs`, `webui/src/components/chat/{AskUserMinimalVariants,AskUserCard,FabricKitMoreMenu,PromptComposer}.tsx`):**
+  - Added 5 minimal Questionnaire styles (`minimal_hairline`, `minimal_rail`, `minimal_sheet`, `minimal_pills`, `minimal_terminal`), fixed `(optional)` field requirement inference in `ask_user`, and added a live Streaming On/Off switch to the composer three-dots menu.
+- **Redesigned Settings Panels & Monochrome Provider Marks (`webui/src/components/views/{ProvidersSettingsPanel,ToastSettingsPanel,ZModeSettingsPanel,TokenEconomyPanel,ProviderLogo,settingsPrimitives,SetupView}.tsx`):**
+  - Redesigned **Providers & Models** (showing masked configured keys and fallback configuration), **Notifications**, **ZMode**, and **Token Economy** with crisp offline monochrome SVG provider marks and strict 60/30/10 theme tokens.
+
+### Fixed & Improved
+- **Zero-Blink Agent Activity Trace & Smooth Transitions Across All 3 Modes (`webui/src/App.tsx`, `webui/src/components/chat/{ChatStream,AgentResponseFlow}.tsx`, `webui/src/components/{transitions/TransitionsPack,aicss/AiCssKit,kokonutui/ai-extended}.tsx`):**
+  - Eliminated the mid-turn and end-of-turn "close-eye & open" trace blink by keeping `turn_completed` from wiping live SSE state mid-run and having `session_updated` (`idle`) atomically commit final events, `isRunning = false`, and live-buffer cleanup via `loadSession`.
+  - Removed the 160 ms `<AnimatePresence mode="wait">` blank transition between live and completed work drawers, auto-folded open live drawers cleanly when final markdown streams, auto-collapsed completed `Thought process` blocks in interleaved mode, moved resolved clarifications into Agent Trace as `Asked` steps, and upgraded all trace/thought/tool disclosures to smooth GPU-friendly height+opacity animations.
+- **Flicker-Free Code Block & Incremental Markdown Streaming (`webui/src/components/ui/chatcn/{markdown,code-block}.tsx`, `webui/src/hooks/use-chatcn-cadence.ts`):**
+  - Added deterministic zero-regex streaming block splitting (`splitStreamingMarkdownBlocks` + memoized `CompletedMarkdownBlock`) so finished blocks never re-parse, re-highlight, or show blinking carets while subsequent blocks stream.
+  - Added `InsidePreContext` for language-less fences, fence-aware cadence boundary snapping (`snapPastMarkdownFence`), partial opening/closing fence normalization, `!streaming` shell-snippet guarding, a streaming header indicator dot, and recent-stream collapse retention so freshly streamed >24-line blocks do not snap shut on completion.
+- **Borderless Questionnaires & Theme-Adaptive Prompt Shell (`webui/src/lib/zenko-styles.ts`, `webui/src/index.css`, `webui/src/components/beui-kit/components/agents/{clip-resize-frame,approval-card/{index,types}}.tsx`, `webui/src/components/{uistacks/chat-primitives,beui-pro/index,kobra/index,chatcn/tools-and-traces}.tsx`):**
+  - Removed external card boxes, outer borders, filled outer backgrounds, and shadows from all Questionnaire components and switched `chatcn_questionnaire` default chrome to `BORDERLESS_TRANSPARENT`.
+  - Replaced hardcoded black shadow/blur values on the Prompt Input Shell with theme-adaptive `color-mix` tokens so light and custom themes render cleanly.
+
 ## [0.1.194] - 2026-12-16
 
 Hardened `zsearch` anti-bot decoy filtering & SafeSearch forwarding, fixed the ephemeral SQLite web-cache relaxed-OR tier-index shift leak, salvaged misplaced top-level arguments in `invoke_tool`, rejected non-HTTP URI schemes (`tel:`, `sms:`, etc.) during HTML-to-Markdown link resolution, and surfaced sanitized HTTP timing & headers in `web_fetch`.

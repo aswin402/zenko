@@ -28,11 +28,41 @@ function prefersReducedMotion() {
   )
 }
 
+function snapPastMarkdownFence(target: string, pos: number): number {
+  if (pos <= 0 || pos >= target.length) return pos
+  // Locate start of the line containing `pos`
+  const lineStart = target.lastIndexOf("\n", pos - 1) + 1
+  let i = lineStart
+  let spaces = 0
+  while (i < target.length && target.charCodeAt(i) === 32 && spaces < 3) {
+    i++
+    spaces++
+  }
+  if (i >= target.length) return pos
+  const ch = target.charCodeAt(i)
+  // Backtick (96) or tilde (126) line prefix: never slice mid-fence or mid-language-tag
+  if (ch !== 96 && ch !== 126) return pos
+  let runEnd = i
+  while (runEnd < target.length && target.charCodeAt(runEnd) === ch) runEnd++
+  // If we're slicing inside a 1-2+ fence marker run, advance past the full run (and its header line if <= 36 chars)
+  if (pos <= runEnd) {
+    const nl = target.indexOf("\n", runEnd)
+    if (nl !== -1 && nl - lineStart <= 40) return nl + 1
+    return runEnd
+  }
+  // If this line has >= 3 fence chars and we're slicing mid-info-string (e.g. ```type|script), finish the header line
+  if (runEnd - i >= 3) {
+    const nl = target.indexOf("\n", runEnd)
+    if (nl !== -1 && pos <= nl && nl - lineStart <= 48) return nl + 1
+  }
+  return pos
+}
+
 /**
  * Smooth streaming. Network chunks arrive in bursts; this releases them at a steady pace so text
  * flows instead of jumping, without ever falling far behind: the speed scales with the backlog,
  * so lag stays under `maxLagMs`. It reveals whole words where it can, never animates a character,
- * and returns history (text that was complete at mount) immediately.
+ * avoids slicing mid-code-fence, and returns history (text that was complete at mount) immediately.
  */
 export function useChatcnCadence(
   source: string,
@@ -79,6 +109,7 @@ export function useChatcnCadence(
       // Finish the current word rather than cutting it, when the word end is close.
       const space = target.slice(next, next + 12).search(/\s/)
       if (space > 0) next += space
+      next = snapPastMarkdownFence(target, next)
       shownRef.current = Math.min(next, target.length)
       setShown(shownRef.current)
       frame = requestAnimationFrame(tick)

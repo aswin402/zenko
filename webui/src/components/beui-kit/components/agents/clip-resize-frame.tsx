@@ -34,6 +34,8 @@ export interface ClipResizeFrameProps extends Omit<HTMLMotionProps<"div">, "chil
   edge?: "top" | "bottom";
   /** Outer corner radius in px. The surface inside uses one less. */
   radius?: number;
+  /** Strip the outer 1px border frame and filled background while keeping clip-resize motion. */
+  borderless?: boolean;
   /** Classes for the content box (padding goes here). */
   contentClassName?: string;
   children: ReactNode;
@@ -50,6 +52,7 @@ export function ClipResizeFrame({
   axis = "y",
   edge = "bottom",
   radius = 16,
+  borderless = false,
   className,
   contentClassName,
   style,
@@ -132,18 +135,18 @@ export function ClipResizeFrame({
   return (
     <motion.div
       {...props}
-      style={{ ...style, borderRadius: radius, clipPath: frameClip }}
-      className={cn("bg-border p-px", horizontal && "w-fit", className)}
+      style={{ ...style, borderRadius: borderless ? 0 : radius, clipPath: frameClip }}
+      className={cn(borderless ? "bg-transparent p-0" : "bg-border p-px", horizontal && "w-fit", className)}
     >
       <motion.div
         ref={surfaceRef}
-        style={{ borderRadius: radius - 1, clipPath: surfaceClip }}
+        style={{ borderRadius: borderless ? 0 : radius - 1, clipPath: surfaceClip }}
         // Held wider than its content while shrinking, the surface keeps the
         // content centred, so the two ends close in on it evenly.
         // Held taller than its content, a top-edge surface keeps the content
         // against its anchored bottom.
         className={cn(
-          "overflow-hidden bg-background",
+          borderless ? "overflow-hidden bg-transparent" : "overflow-hidden bg-background",
           horizontal && "flex justify-center",
           fromTop && "flex flex-col justify-end",
         )}

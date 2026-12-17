@@ -13,9 +13,10 @@
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { ArrowUpRight, Brain, ChevronDown, Sparkles } from 'lucide-react'
-import { motion, useReducedMotion } from 'motion/react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import type { ReasoningEffort, ThinkingLevelDescriptor } from '@/lib/types'
 import { cn } from '@/lib/utils'
+import { renderThoughtInline } from '@/lib/thought-format'
 import { SiteFavicon } from '@/components/ui/SiteFavicon'
 
 /* ── 1. AICSS Orb (`aicss.dev/r/orbs.json`) ──────────────────────────────── */
@@ -101,6 +102,7 @@ export interface AiCssThinkingReasoningProps {
   defaultOpen?: boolean
   autoOpenOnStream?: boolean
   open?: boolean
+  onOpenChange?: (open: boolean) => void
   hideHeader?: boolean
   flush?: boolean
   hideIcon?: boolean
@@ -120,6 +122,7 @@ export function AiCssThinkingReasoning({
   defaultOpen = false,
   autoOpenOnStream = true,
   open: controlledOpen,
+  onOpenChange,
   hideHeader = false,
   flush = false,
   hideIcon = false,
@@ -128,8 +131,14 @@ export function AiCssThinkingReasoning({
   headerNode,
   className,
 }: AiCssThinkingReasoningProps) {
+  const reduce = useReducedMotion() ?? false
   const [localOpen, setLocalOpen] = useState(defaultOpen || (autoOpenOnStream && streaming))
   const open = controlledOpen !== undefined ? controlledOpen : localOpen
+  const toggleOpen = () => {
+    const next = !open
+    if (controlledOpen === undefined) setLocalOpen(next)
+    onOpenChange?.(next)
+  }
   const scrollRef = useRef<HTMLDivElement>(null)
   const pinnedRef = useRef(true)
 
@@ -155,7 +164,8 @@ export function AiCssThinkingReasoning({
     pinnedRef.current = distFromBottom <= 24
   }
 
-  if (hideHeader && (!open || content.trim().length === 0)) {
+  const hasContent = content.trim().length > 0
+  if (hideHeader && !hasContent) {
     return null
   }
 
@@ -176,7 +186,7 @@ export function AiCssThinkingReasoning({
       {!hideHeader ? (
         <button
           type="button"
-          onClick={() => setLocalOpen((o) => !o)}
+          onClick={toggleOpen}
           aria-expanded={open}
           className={cn(
             'flex w-full cursor-pointer items-center justify-between gap-2.5 text-left transition-colors',
@@ -224,32 +234,46 @@ export function AiCssThinkingReasoning({
         </button>
       ) : null}
 
-      {open ? (
-        <div className={hideHeader ? 'py-0.5 pl-1' : 'px-3 pb-2 pt-0.5'}>
-          <div
-            ref={scrollRef}
-            onScroll={handleScroll}
-            data-slot="aicss-thinking-scroll"
-            className={cn(
-              'zenko-chat-scroll border-l border-[var(--accent)]/45 pl-2.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--muted)]',
-              useScrollViewport && 'overflow-y-auto pr-1.5 py-1.5',
-            )}
-            style={
-              useScrollViewport
-                ? {
-                    maxHeight: `${maxHeightPx}px`,
-                    maskImage:
-                      'linear-gradient(to bottom, transparent 0px, black 16px, black calc(100% - 12px), transparent 100%)',
-                    WebkitMaskImage:
-                      'linear-gradient(to bottom, transparent 0px, black 16px, black calc(100% - 12px), transparent 100%)',
-                  }
-                : undefined
-            }
+      <AnimatePresence initial={false}>
+        {open && hasContent ? (
+          <motion.div
+            key="aicss-reasoning-body"
+            initial={reduce ? false : { opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={reduce ? { opacity: 0 } : { opacity: 0, height: 0 }}
+            transition={{
+              height: { duration: reduce ? 0 : 0.24, ease: [0.22, 1, 0.36, 1] },
+              opacity: { duration: reduce ? 0 : 0.18, ease: [0.22, 1, 0.36, 1] },
+            }}
+            className="overflow-hidden will-change-[height,opacity]"
           >
-            {content}
-          </div>
-        </div>
-      ) : null}
+            <div className={hideHeader ? 'py-0.5 pl-1' : 'px-3 pb-2 pt-0.5'}>
+              <div
+                ref={scrollRef}
+                onScroll={handleScroll}
+                data-slot="aicss-thinking-scroll"
+                className={cn(
+                  'zenko-chat-scroll border-l border-[var(--accent)]/45 pl-2.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--muted)]',
+                  useScrollViewport && 'overflow-y-auto pr-1.5 py-1.5',
+                )}
+                style={
+                  useScrollViewport
+                    ? {
+                        maxHeight: `${maxHeightPx}px`,
+                        maskImage:
+                          'linear-gradient(to bottom, transparent 0px, black 16px, black calc(100% - 12px), transparent 100%)',
+                        WebkitMaskImage:
+                          'linear-gradient(to bottom, transparent 0px, black 16px, black calc(100% - 12px), transparent 100%)',
+                      }
+                    : undefined
+                }
+              >
+                {renderThoughtInline(content)}
+              </div>
+            </div>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
     </div>
   )
 }

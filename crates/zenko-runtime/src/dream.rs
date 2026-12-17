@@ -910,6 +910,7 @@ async fn execute_dream_stages(
             role: EventRole::User,
             content: user_prompt,
             reasoning_content: None,
+            reasoning_items: Vec::new(),
             tool_calls: Vec::new(),
             tool_call_id: None,
             name: None,
@@ -935,7 +936,10 @@ async fn execute_dream_stages(
             match item? {
                 LlmDelta::Text(t) => text.push_str(&t),
                 LlmDelta::Usage(u) => usage = u,
-                LlmDelta::Thinking(_) | LlmDelta::ToolCallComplete(_) | LlmDelta::Done { .. } => {}
+                LlmDelta::Thinking(_)
+                | LlmDelta::ReasoningItem(_)
+                | LlmDelta::ToolCallComplete(_)
+                | LlmDelta::Done { .. } => {}
             }
         }
         Ok::<(String, UsageStats), zenko_core::ZenkoError>((text, usage))

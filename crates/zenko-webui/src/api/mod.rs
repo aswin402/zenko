@@ -29,7 +29,8 @@ use zenko_core::{
     SUBAGENT_LIST_DEFAULT_LIMIT, SUBAGENT_ROLE_REGISTRY, SecretVault, SendMode,
     SessionSearchFilter, SessionTask, SessionTaskPatch, SessionTaskStatus, StorageSlice,
     SubagentSpawnRequest, SubagentWorkspaceMode, TASK_KINDS, THINKING_LEVEL_REGISTRY, TaskKind,
-    UiCustomization, UiProfile, VAULT_KEY_BRAVE_SEARCH, VAULT_KEY_DEEPGRAM_VOICE,
+    UiCustomization, UiProfile, VAULT_KEY_BRAVE_SEARCH, VAULT_KEY_CARTESIA_VOICE,
+    VAULT_KEY_DEEPGRAM_VOICE, VAULT_KEY_ELEVENLABS_VOICE, VAULT_KEY_GEMINI_VOICE,
     VAULT_KEY_GROQ_VOICE, VAULT_KEY_OPENAI, VAULT_KEY_OPENROUTER, VAULT_KEY_SARVAM_VOICE,
     VAULT_KEY_TAVILY_SEARCH, VAULT_KEY_TELEGRAM, VAULT_KEY_VOICE_CUSTOM, VAULT_KEY_WEBHOOK_SECRET,
     VAULT_KEY_WEBUI_ADMIN,
@@ -54,6 +55,7 @@ mod economy;
 mod knowledge_graph;
 mod mcp_lsp;
 mod memory_skills_automation;
+mod oauth;
 mod openai_webhooks;
 mod research_vault;
 mod sessions;
@@ -70,6 +72,7 @@ pub use economy::*;
 pub use knowledge_graph::*;
 pub use mcp_lsp::*;
 pub use memory_skills_automation::*;
+pub use oauth::*;
 pub use openai_webhooks::*;
 pub use research_vault::*;
 pub use sessions::*;

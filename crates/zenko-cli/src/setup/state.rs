@@ -770,9 +770,13 @@ mod tests {
         assert_eq!(m.breadcrumbs(), vec!["Setup"]);
         assert!(m.draft.has_secret("OPENROUTER_API_KEY"));
 
-        // Switch provider to MiniMax (second entry in PROVIDER_REGISTRY)
+        // Switch provider to MiniMax by resolving its current position in PROVIDER_REGISTRY
         assert_eq!(m.confirm(), MachineOutcome::Continue); // Providers
-        m.move_cursor(1); // MiniMax
+        let minimax_idx = PROVIDER_REGISTRY
+            .iter()
+            .position(|p| p.id == "minimax")
+            .expect("minimax provider present in registry") as isize;
+        m.move_cursor(minimax_idx); // MiniMax
         assert_eq!(m.confirm(), MachineOutcome::Continue); // BaseUrl
         assert_eq!(m.confirm(), MachineOutcome::Continue); // ApiKey
         m.paste_text("mm-test-secret");

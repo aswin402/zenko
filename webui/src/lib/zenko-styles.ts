@@ -47,7 +47,7 @@ export const SIGNATURE_COMPONENT_CHROME: Record<string, SurfaceChromeOverride> =
   chatcn_memory_chip: { ...BORDERLESS_GLASS },
   chatcn_mermaid: { ...BORDERLESS_GLASS },
   chatcn_plan: { ...BORDERLESS_GLASS },
-  chatcn_questionnaire: { ...BORDERLESS_GLASS },
+  chatcn_questionnaire: { ...BORDERLESS_TRANSPARENT },
   chatcn_snippet: { ...BORDERLESS_GLASS },
   chatcn_stack_trace: { ...BORDERLESS_GLASS },
   chatcn_test_results: { ...BORDERLESS_GLASS },

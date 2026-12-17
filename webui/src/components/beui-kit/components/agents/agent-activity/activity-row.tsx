@@ -3,6 +3,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { IconSwap } from "@/components/beui-kit/components/agents/icon-swap";
 import { EASE_OUT, SPRING_LAYOUT } from "@/components/beui-kit/lib/ease";
 import { cn } from "@/lib/utils";
+import { renderThoughtInline } from "@/lib/thought-format";
 import type { AgentActivityTranslate } from "./messages";
 import type {
   AgentActivityItem,
@@ -62,7 +63,7 @@ function StepRow({ item }: { item: AgentActivityStep }) {
 function TextRow({ item }: { item: AgentActivityText }) {
   return (
     <div className="rounded-md px-1.5 py-1 leading-5 text-muted-foreground">
-      {item.content}
+      {renderThoughtInline(item.content)}
     </div>
   );
 }

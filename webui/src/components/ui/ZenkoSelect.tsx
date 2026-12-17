@@ -183,7 +183,7 @@ export function ZenkoSelect({
 
       <PopoverContent
         className={cn(
-          'max-w-[min(92vw,24rem)] rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1 shadow-2xl',
+          'max-w-[min(92vw,24rem)] rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1 shadow-[0_14px_32px_-12px_color-mix(in_srgb,var(--fg)_16%,transparent)]',
           contentClassName,
         )}
       >

@@ -19,7 +19,7 @@
  * and per-component border, corner radius, and background overrides.
  */
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { AnimatePresence, motion } from 'motion/react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
   Activity,
   Brain,
@@ -34,6 +34,7 @@ import {
   Globe,
   Layers,
   Loader2,
+  MessageSquare,
   Pencil,
   Plug,
   Search,
@@ -49,6 +50,7 @@ import {
   normalizeReasoningVariant,
 } from '@/lib/api'
 import { cn } from '@/lib/utils'
+import { renderThoughtInline } from '@/lib/thought-format'
 import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionChain'
 import type { NormalizedToolStep } from '@/components/chat/ChatElements'
 import { ReactBitsCallChip } from '@/components/reactbits/ReactBitsMicroKit'
@@ -152,6 +154,7 @@ const TOOL_DESCRIPTOR_TABLE: Readonly<Record<string, ToolDescriptor>> = {
   agent_worktree: { verb: 'Worktree', bucket: 'other', icon: Sparkles },
   agent_message: { verb: 'Handoff', bucket: 'other', icon: Sparkles },
   orchestrate_control: { verb: 'Orchestrate', bucket: 'other', icon: Sparkles },
+  ask_user: { verb: 'Asked', bucket: 'other', icon: MessageSquare },
   zsearch_recall: { verb: 'Recall', bucket: 'search', icon: Search },
   knowledge_catalog: { verb: 'Catalog', bucket: 'search', icon: Search },
   session_search: { verb: 'History', bucket: 'search', icon: Search },
@@ -219,6 +222,7 @@ const TARGET_KEYS = [
   'command',
   'cmd',
   'query',
+  'question',
   'pattern',
   'url',
   'topic',
@@ -528,6 +532,43 @@ const TREE_DENSITY_PAD: Readonly<Record<TreeRailDensity, string>> = {
   spacious: 'py-[6px]',
 }
 
+const TRACE_MOTION_EASE = [0.22, 1, 0.36, 1] as const
+
+function SmoothDisclosure({
+  open,
+  children,
+  className,
+  duration = 0.24,
+}: {
+  open: boolean
+  children: ReactNode
+  className?: string
+  duration?: number
+}) {
+  const reduce = useReducedMotion() ?? false
+  return (
+    <AnimatePresence initial={false}>
+      {open ? (
+        <motion.div
+          initial={reduce ? false : { opacity: 0, height: 0 }}
+          animate={{ opacity: 1, height: 'auto' }}
+          exit={reduce ? { opacity: 0 } : { opacity: 0, height: 0 }}
+          transition={{
+            height: { duration: reduce ? 0 : duration, ease: TRACE_MOTION_EASE },
+            opacity: {
+              duration: reduce ? 0 : Math.min(duration * 0.78, 0.18),
+              ease: TRACE_MOTION_EASE,
+            },
+          }}
+          className={cn('overflow-hidden will-change-[height,opacity]', className)}
+        >
+          {children}
+        </motion.div>
+      ) : null}
+    </AnimatePresence>
+  )
+}
+
 function TreeRailRow({
   isLast,
   railStyle = 'curved',
@@ -537,6 +578,7 @@ function TreeRailRow({
   stepIcon,
   stepStatus = 'done',
   stepIndex = 0,
+  animateEnter = false,
   children,
 }: {
   isLast: boolean
@@ -547,8 +589,10 @@ function TreeRailRow({
   stepIcon?: ReactNode
   stepStatus?: TreeStepStatus
   stepIndex?: number
+  animateEnter?: boolean
   children: ReactNode
 }) {
+  const reduce = useReducedMotion() ?? false
   const padCls = TREE_DENSITY_PAD[density] || TREE_DENSITY_PAD.balanced
   const isTimelineStyle =
     railStyle === 'dissolve_progress' ||
@@ -572,8 +616,19 @@ function TreeRailRow({
     '--rail-base': railColor,
   } as React.CSSProperties
 
+  const RowEl = animateEnter && !reduce ? motion.div : 'div'
+  const enterProps =
+    animateEnter && !reduce
+      ? {
+          initial: { opacity: 0, y: 4 },
+          animate: { opacity: 1, y: 0 },
+          transition: { duration: 0.2, ease: TRACE_MOTION_EASE },
+        }
+      : {}
+
   return (
-    <div
+    <RowEl
+      {...enterProps}
       data-slot="agent-tree-row"
       data-rail-style={railStyle}
       data-rail-anim={railAnimation}
@@ -813,7 +868,7 @@ function TreeRailRow({
       ) : null}
 
       <div className={cn('min-w-0 flex-1 overflow-x-hidden', padCls)}>{children}</div>
-    </div>
+    </RowEl>
   )
 }
 
@@ -862,6 +917,8 @@ const THOUGHT_VARIANT_CONTAINER: Readonly<Record<string, string>> = {
     'rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)]/85 px-3 py-2 font-mono',
 }
 
+const THOUGHT_AUTO_COLLAPSE_SETTLE_MS = 600
+
 const ThoughtTreeRow = memo(function ThoughtTreeRow({
   entry,
   startedAt,
@@ -873,6 +930,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
   chromeClass,
   suppressActiveTitle = false,
   flushInRail = false,
+  keepOpenWhileWorking = false,
 }: {
   entry: Extract<ExecutionTimelineEntry, { kind: 'thinking' }>
   startedAt?: number
@@ -884,37 +942,50 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
   chromeClass?: string
   suppressActiveTitle?: boolean
   flushInRail?: boolean
+  keepOpenWhileWorking?: boolean
 }) {
   const isStreaming = Boolean(entry.active)
+  const wantOpen = isStreaming || keepOpenWhileWorking
   const showActiveThinkingTitle = isStreaming && !suppressActiveTitle
   const normVariant = normalizeReasoningVariant(variant)
   const normStream = normalizeReasoningStreamStyle(streamStyle)
   const autoOpenOnStream = liveVisibility !== 'always_hide'
-  const defaultOpen =
+  const resolveAutoOpen = (wanted: boolean) =>
     liveVisibility === 'always_hide'
       ? false
       : liveVisibility === 'always_show'
         ? true
-        : isStreaming
+        : wanted
+  const [autoOpen, setAutoOpen] = useState<boolean>(() => resolveAutoOpen(wantOpen))
   const [manualOpen, setManualOpen] = useState<boolean | null>(null)
-  const prevStreamingRef = useRef(isStreaming)
+  const prevWantOpenRef = useRef(wantOpen)
 
   useEffect(() => {
     setManualOpen(null)
+    setAutoOpen(resolveAutoOpen(wantOpen))
   }, [liveVisibility])
 
   useEffect(() => {
-    if (prevStreamingRef.current && !isStreaming && liveVisibility === 'auto_collapse') {
-      setManualOpen(null)
+    const wasWanted = prevWantOpenRef.current
+    prevWantOpenRef.current = wantOpen
+    if (liveVisibility !== 'auto_collapse') return
+    if (wantOpen) {
+      setAutoOpen(true)
+      return
     }
-    prevStreamingRef.current = isStreaming
-  }, [isStreaming, liveVisibility])
+    if (!wasWanted) return
+    const timer = window.setTimeout(() => {
+      setManualOpen(null)
+      setAutoOpen(false)
+    }, THOUGHT_AUTO_COLLAPSE_SETTLE_MS)
+    return () => window.clearTimeout(timer)
+  }, [wantOpen, liveVisibility])
 
-  const open = manualOpen ?? defaultOpen
+  const open = manualOpen ?? autoOpen
   const hasText = entry.text.trim().length > 0
   const toggleManual = () => {
     if (!hasText) return
-    setManualOpen((prev) => !(prev ?? defaultOpen))
+    setManualOpen((prev) => !(prev ?? autoOpen))
   }
   const { ms } = useChatcnElapsed({
     running: isStreaming,
@@ -938,7 +1009,9 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
           content={entry.text}
           durationLabel={durLabel || undefined}
           streaming={isStreaming}
-          defaultOpen={defaultOpen}
+          open={open}
+          onOpenChange={(next) => setManualOpen(next)}
+          defaultOpen={open}
           autoOpenOnStream={autoOpenOnStream}
           className={chromeClass}
         />
@@ -985,7 +1058,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
             />
           ) : null}
         </button>
-        {open && hasText ? (
+        <SmoothDisclosure open={open && hasText} duration={0.22}>
           <div className="mt-1.5 min-w-0">
             <WorkedForThoughtsStreamBody
               text={entry.text}
@@ -993,7 +1066,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
               maxHeightPx={isStreaming ? 104 : 180}
             />
           </div>
-        ) : null}
+        </SmoothDisclosure>
       </div>
     )
   }
@@ -1015,8 +1088,10 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
             contentType="text"
             status={isStreaming ? 'working' : 'complete'}
             duration={secs}
-            defaultOpen={defaultOpen}
-            collapseOnComplete={liveVisibility === 'auto_collapse'}
+            open={open}
+            onOpenChange={(next) => setManualOpen(next)}
+            defaultOpen={open}
+            collapseOnComplete={liveVisibility === 'auto_collapse' && !keepOpenWhileWorking}
             maxHeight={168}
             className={chromeClass}
           />
@@ -1038,7 +1113,9 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
             content={entry.text}
             durationLabel={durLabel || undefined}
             streaming={isStreaming}
-            defaultOpen={defaultOpen}
+            open={open}
+            onOpenChange={(next) => setManualOpen(next)}
+            defaultOpen={open}
             autoOpenOnStream={autoOpenOnStream}
             scrollable={true}
             flush={flushInRail}
@@ -1064,7 +1141,9 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
             streaming={isStreaming}
             title={showActiveThinkingTitle ? 'Thinking' : 'Thought process'}
             durationLabel={durLabel || undefined}
-            defaultOpen={defaultOpen}
+            open={open}
+            onOpenChange={(next) => setManualOpen(next)}
+            defaultOpen={open}
             autoOpenOnStream={autoOpenOnStream}
             flush={flushInRail}
             hideIcon={!showIcons}
@@ -1119,23 +1198,26 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
           </span>
         ) : null}
         {hasText ? (
-          open ? (
-            <ChevronDown className="ml-auto size-3.5 shrink-0 text-[var(--muted)]/70" />
-          ) : (
-            <ChevronRight className="ml-auto size-3.5 shrink-0 text-[var(--muted)]/60 transition-opacity group-hover/thought:opacity-100" />
-          )
+          <ChevronRight
+            aria-hidden="true"
+            className={cn(
+              'ml-auto size-3.5 shrink-0 text-[var(--muted)]/65 transition-transform duration-200',
+              open && 'rotate-90 text-[var(--muted)]',
+            )}
+          />
         ) : null}
       </button>
 
-      {open && hasText ? (
+      <SmoothDisclosure open={open && hasText} duration={0.22}>
         <div className="mt-1.5 min-w-0">
           <WorkedForThoughtsStreamBody
             text={entry.text}
             streamStyle={normStream}
             maxHeightPx={isStreaming ? 104 : 180}
+            hideLeftRail={normVariant === 'inline'}
           />
         </div>
-      ) : null}
+      </SmoothDisclosure>
     </div>
   )
 })
@@ -1238,7 +1320,7 @@ const ToolTreeRow = memo(function ToolTreeRow({
           }
           className={toolChrome}
         />
-        {expanded ? (
+        <SmoothDisclosure open={expanded} duration={0.22}>
           <div className="mt-1.5 ml-1.5 border-l border-[var(--border)] pl-3">
             <ChatCnToolRenderer
               tool={tool}
@@ -1256,7 +1338,7 @@ const ToolTreeRow = memo(function ToolTreeRow({
               onRetryTool={onRetryTool}
             />
           </div>
-        ) : null}
+        </SmoothDisclosure>
       </div>
     )
   }
@@ -1365,7 +1447,7 @@ const ToolTreeRow = memo(function ToolTreeRow({
           </span>
         </button>
 
-        {expanded ? (
+        <SmoothDisclosure open={expanded} duration={0.22}>
           <div
             className={cn(
               'min-w-0',
@@ -1390,7 +1472,7 @@ const ToolTreeRow = memo(function ToolTreeRow({
               onRetryTool={onRetryTool}
             />
           </div>
-        ) : null}
+        </SmoothDisclosure>
       </div>
     )
   }
@@ -1426,7 +1508,7 @@ const ToolTreeRow = memo(function ToolTreeRow({
             className={cn('max-w-full truncate', toolChrome)}
           />
         </button>
-        {expanded ? (
+        <SmoothDisclosure open={expanded} duration={0.22}>
           <div className="mt-1.5 ml-1.5 border-l border-[var(--border)] pl-3">
             <ChatCnToolRenderer
               tool={tool}
@@ -1444,7 +1526,7 @@ const ToolTreeRow = memo(function ToolTreeRow({
               onRetryTool={onRetryTool}
             />
           </div>
-        ) : null}
+        </SmoothDisclosure>
       </div>
     )
   }
@@ -1469,7 +1551,7 @@ const ToolTreeRow = memo(function ToolTreeRow({
             },
           ]}
         />
-        {expanded ? (
+        <SmoothDisclosure open={expanded} duration={0.22}>
           <div className="mt-1.5 ml-1.5 border-l border-[var(--border)] pl-3">
             <ChatCnToolRenderer
               tool={tool}
@@ -1487,7 +1569,7 @@ const ToolTreeRow = memo(function ToolTreeRow({
               onRetryTool={onRetryTool}
             />
           </div>
-        ) : null}
+        </SmoothDisclosure>
       </div>
     )
   }
@@ -1529,7 +1611,7 @@ const ToolTreeRow = memo(function ToolTreeRow({
             />
           </span>
         </button>
-        {expanded ? (
+        <SmoothDisclosure open={expanded} duration={0.22}>
           <div className="mt-1.5 ml-2.5 border-l border-[var(--border)] pl-3">
             <ChatCnToolRenderer
               tool={tool}
@@ -1547,7 +1629,7 @@ const ToolTreeRow = memo(function ToolTreeRow({
               onRetryTool={onRetryTool}
             />
           </div>
-        ) : null}
+        </SmoothDisclosure>
       </div>
     )
   }
@@ -1584,7 +1666,7 @@ const ToolTreeRow = memo(function ToolTreeRow({
             />
           </span>
         </button>
-        {expanded ? (
+        <SmoothDisclosure open={expanded} duration={0.22}>
           <div className="mt-1.5 ml-1.5 border-l border-[var(--border)] pl-3">
             <ChatCnToolRenderer
               tool={tool}
@@ -1602,7 +1684,7 @@ const ToolTreeRow = memo(function ToolTreeRow({
               onRetryTool={onRetryTool}
             />
           </div>
-        ) : null}
+        </SmoothDisclosure>
       </div>
     )
   }
@@ -1662,7 +1744,7 @@ const ToolTreeRow = memo(function ToolTreeRow({
             />
           </span>
         </button>
-        {expanded ? (
+        <SmoothDisclosure open={expanded} duration={0.22}>
           <div className="mt-1.5 ml-1.5 border-l border-[var(--border)] pl-3">
             <ChatCnToolRenderer
               tool={tool}
@@ -1680,7 +1762,7 @@ const ToolTreeRow = memo(function ToolTreeRow({
               onRetryTool={onRetryTool}
             />
           </div>
-        ) : null}
+        </SmoothDisclosure>
       </div>
     )
   }
@@ -1842,11 +1924,11 @@ const CompactionTreeRow = memo(function CompactionTreeRow({
           </span>
         ) : null}
       </button>
-      {open && detailText ? (
+      <SmoothDisclosure open={open && Boolean(detailText)} duration={0.22}>
         <div className="mt-1.5 ml-1.5 border-l border-[var(--border)] pl-3 text-[12px] leading-relaxed text-[var(--muted)] whitespace-pre-wrap">
           {detailText}
         </div>
-      ) : null}
+      </SmoothDisclosure>
     </div>
   )
 })
@@ -1870,6 +1952,7 @@ function buildFlatRailItems({
   onResolveApproval,
   onRetryTool,
   suppressActiveThinkingTitle = false,
+  keepThoughtsOpenWhileWorking = false,
 }: {
   entries: readonly ExecutionTimelineEntry[]
   startedAt?: number
@@ -1878,6 +1961,7 @@ function buildFlatRailItems({
   onResolveApproval?: (id: string, decision: 'approve' | 'deny' | 'always_allow') => void
   onRetryTool?: (toolName: string, argsPreview?: string) => void
   suppressActiveThinkingTitle?: boolean
+  keepThoughtsOpenWhileWorking?: boolean
 }): FlatRailItem[] {
   const reasoningVariant = normalizeReasoningVariant(chatSlot.chatcn_reasoning_variant)
   const reasoningStreamStyle = normalizeReasoningStreamStyle(chatSlot.chatcn_reasoning_stream_style)
@@ -1917,6 +2001,7 @@ function buildFlatRailItems({
             chromeClass={combinedReasoningChrome}
             suppressActiveTitle={suppressActiveThinkingTitle}
             flushInRail={true}
+            keepOpenWhileWorking={keepThoughtsOpenWhileWorking}
           />
         ),
       })
@@ -1992,6 +2077,7 @@ const VERTICAL_TOOLS_VIEWPORT_PX = 146
 const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkingStream({
   content,
   thinkingActive,
+  keepOpenWhileWorking = false,
   activeToolLabel,
   startedAt,
   durationLabel,
@@ -2001,6 +2087,7 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
 }: {
   content: string
   thinkingActive: boolean
+  keepOpenWhileWorking?: boolean
   activeToolLabel?: string
   startedAt?: number
   durationLabel?: string
@@ -2010,6 +2097,7 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
 }) {
   const liveVisibility = chatSlot.chatcn_reasoning_live_visibility || 'auto_collapse'
   const autoOpenOnStream = liveVisibility !== 'always_hide'
+  const wantOpen = thinkingActive || keepOpenWhileWorking
   const [localOpen, setLocalOpen] = useState(liveVisibility !== 'always_hide')
   const open = externalHeader ? (controlledOpen ?? (liveVisibility !== 'always_hide')) : localOpen
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -2036,12 +2124,16 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
 
   useEffect(() => {
     if (externalHeader) return
-    if (thinkingActive) {
+    if (wantOpen) {
       setLocalOpen(liveVisibility !== 'always_hide')
-    } else if (liveVisibility === 'auto_collapse') {
-      setLocalOpen(false)
+      return
     }
-  }, [thinkingActive, externalHeader, liveVisibility])
+    if (liveVisibility !== 'auto_collapse') return
+    const timer = window.setTimeout(() => {
+      setLocalOpen(false)
+    }, THOUGHT_AUTO_COLLAPSE_SETTLE_MS)
+    return () => window.clearTimeout(timer)
+  }, [wantOpen, externalHeader, liveVisibility])
 
   useEffect(() => {
     if (!open) return
@@ -2087,10 +2179,6 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
       ? VERTICAL_THINKING_FRAME_CLASS[reasoningVariant] || ''
       : ''
 
-  if (externalHeader && !open) {
-    return null
-  }
-
   if (resolvedStreamStyle === 'transitions_reasoning') {
     return (
       <div
@@ -2127,52 +2215,57 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
     if (externalHeader) {
       const activityItems = splitReasoningToActivityItems(content)
       return (
-        <div
-          data-slot="vertical-thinking-stream"
-          data-stream-style="beui_agent_activity"
-          data-reasoning-variant={reasoningVariant}
-          data-thinking-variant={chatSlot.chatcn_thinking_variant || 'label'}
-          data-streaming={thinkingActive ? 'true' : undefined}
-          data-external-header="true"
-          data-scrollable="true"
-          data-visible-lines="5"
-          className={cn('relative min-w-0', beuiFrameCls, isFramed && 'px-3 py-2', reasoningStreamChrome)}
-        >
+        <SmoothDisclosure open={open} duration={0.24}>
           <div
-            ref={scrollRef}
-            onScroll={() => {
-              const el = scrollRef.current
-              if (!el) return
-              pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24
-            }}
-            data-slot="beui-thinking-scroll"
+            data-slot="vertical-thinking-stream"
+            data-stream-style="beui_agent_activity"
+            data-reasoning-variant={reasoningVariant}
+            data-thinking-variant={chatSlot.chatcn_thinking_variant || 'label'}
+            data-streaming={thinkingActive ? 'true' : undefined}
+            data-external-header="true"
+            data-scrollable="true"
             data-visible-lines="5"
-            className="scrollbar-hide flex flex-col gap-1 overflow-y-auto border-l border-[var(--accent)]/45 pl-3 pr-3 py-1 text-[12px] leading-[1.6] text-[var(--muted)]"
-            style={{
-              maxHeight: VERTICAL_THOUGHT_VIEWPORT_PX,
-              maskImage:
-                'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)',
-              WebkitMaskImage:
-                'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)',
-            }}
+            className={cn('relative min-w-0', beuiFrameCls, isFramed && 'px-3 py-2', reasoningStreamChrome)}
           >
-            {activityItems.map((it) =>
-              it.type === 'text' ? (
-                <div key={it.id} className="min-w-0 whitespace-pre-wrap">
-                  {it.content}
-                </div>
-              ) : null,
-            )}
+            <div
+              ref={scrollRef}
+              onScroll={() => {
+                const el = scrollRef.current
+                if (!el) return
+                pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24
+              }}
+              data-slot="beui-thinking-scroll"
+              data-visible-lines="5"
+              className={cn(
+                'scrollbar-hide flex flex-col gap-1 overflow-y-auto pr-3 py-1 text-[12px] leading-[1.6] text-[var(--muted)]',
+                reasoningVariant !== 'inline' && 'border-l border-[var(--accent)]/45 pl-3',
+              )}
+              style={{
+                maxHeight: VERTICAL_THOUGHT_VIEWPORT_PX,
+                maskImage:
+                  'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)',
+                WebkitMaskImage:
+                  'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)',
+              }}
+            >
+              {activityItems.map((it) =>
+                it.type === 'text' ? (
+                  <div key={it.id} className="min-w-0 whitespace-pre-wrap">
+                    {renderThoughtInline(it.content)}
+                  </div>
+                ) : null,
+              )}
+            </div>
+            <CompactScrollOverlay
+              targetRef={scrollRef}
+              minThumbPx={8}
+              maxThumbPx={14}
+              insetPx={5}
+              chatScoped={true}
+              strictMax={true}
+            />
           </div>
-          <CompactScrollOverlay
-            targetRef={scrollRef}
-            minThumbPx={8}
-            maxThumbPx={14}
-            insetPx={5}
-            chatScoped={true}
-            strictMax={true}
-          />
-        </div>
+        </SmoothDisclosure>
       )
     }
     return (
@@ -2193,8 +2286,10 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
           duration={
             durationLabel ? Math.max(1, Number.parseInt(durationLabel, 10) || 1) : 1
           }
+          open={open}
+          onOpenChange={setLocalOpen}
           defaultOpen={autoOpenOnStream}
-          collapseOnComplete={liveVisibility === 'auto_collapse'}
+          collapseOnComplete={liveVisibility === 'auto_collapse' && !keepOpenWhileWorking}
           maxHeight={VERTICAL_THOUGHT_VIEWPORT_PX}
           renderWorkingStatus={() => renderThinkingHeader()}
           renderCompletedStatus={() => renderThinkingHeader()}
@@ -2278,7 +2373,7 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
         </button>
       ) : null}
 
-      {open ? (
+      <SmoothDisclosure open={open} duration={0.24}>
         <div
           className={cn(
             'relative',
@@ -2313,7 +2408,7 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
                 'linear-gradient(to bottom, transparent 0px, black 14px, black calc(100% - 10px), transparent 100%)',
             }}
           >
-            {content}
+            {renderThoughtInline(content)}
           </div>
           <CompactScrollOverlay
             targetRef={scrollRef}
@@ -2324,7 +2419,7 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
             strictMax={true}
           />
         </div>
-      ) : null}
+      </SmoothDisclosure>
     </div>
   )
 })
@@ -2559,6 +2654,7 @@ const VerticalScrollableToolsFeed = memo(function VerticalScrollableToolsFeed({
               stepIcon={item.stepIcon}
               stepStatus={item.stepStatus}
               stepIndex={idx}
+              animateEnter={true}
             >
               {item.node}
             </TreeRailRow>
@@ -2928,10 +3024,12 @@ export function WorkedForThoughtsStreamBody({
   text,
   streamStyle = 'transitions_reasoning',
   maxHeightPx = 168,
+  hideLeftRail = false,
 }: {
   text: string
   streamStyle?: string
   maxHeightPx?: number
+  hideLeftRail?: boolean
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const normStream = normalizeReasoningStreamStyle(streamStyle)
@@ -2957,7 +3055,7 @@ export function WorkedForThoughtsStreamBody({
           {activityItems.map((item) =>
             item.type === 'text' ? (
               <div key={item.id} className="min-w-0 whitespace-pre-wrap">
-                {item.content}
+                {renderThoughtInline(item.content)}
               </div>
             ) : null,
           )}
@@ -2989,11 +3087,15 @@ export function WorkedForThoughtsStreamBody({
           'scrollbar-hide overflow-y-auto overflow-x-hidden break-words pr-3 py-1 whitespace-pre-wrap text-[var(--muted)]',
           isTerminal
             ? 'rounded-[var(--radius-sm)] bg-[var(--bg)]/70 px-2.5 pr-3 py-1.5 font-mono text-[11.5px] leading-[1.6]'
-            : isAccentRail
-              ? 'border-l-2 border-[var(--accent)]/70 pl-3 text-[12px] leading-[1.6]'
-              : isAicss
-                ? 'border-l border-[var(--accent)]/50 pl-3 text-[12px] leading-[1.6]'
-                : 'border-l border-[var(--accent)]/45 pl-2.5 font-mono text-[11.5px] leading-[1.6]',
+            : hideLeftRail
+              ? isAccentRail || isAicss
+                ? 'text-[12px] leading-[1.6]'
+                : 'font-mono text-[11.5px] leading-[1.6]'
+              : isAccentRail
+                ? 'border-l-2 border-[var(--accent)]/70 pl-3 text-[12px] leading-[1.6]'
+                : isAicss
+                  ? 'border-l border-[var(--accent)]/50 pl-3 text-[12px] leading-[1.6]'
+                  : 'border-l border-[var(--accent)]/45 pl-2.5 font-mono text-[11.5px] leading-[1.6]',
         )}
         style={{
           maxHeight: maxHeightPx,
@@ -3008,7 +3110,7 @@ export function WorkedForThoughtsStreamBody({
             $ thought stream
           </div>
         ) : null}
-        {text}
+        {renderThoughtInline(text)}
       </div>
       <CompactScrollOverlay
         targetRef={scrollRef}
@@ -3636,83 +3738,75 @@ function LiveInterleavedWorkSection({
         />
       ) : null}
 
-      <AnimatePresence initial={false}>
-        {open ? (
-          <motion.div
-            key="live-interleaved-body"
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-            className="overflow-hidden"
+      <SmoothDisclosure open={open} duration={0.26}>
+        <div className={cn(externalHeader ? 'pb-2.5' : 'mt-1.5')}>
+          <InterleavedAutoScrollViewport
+            watchKey={`${phases.length}-${allEntries.length}-${allEntries.reduce(
+              (acc, e) =>
+                acc +
+                (e.kind === 'thinking'
+                  ? e.text.length + (e.active ? 7 : 0)
+                  : e.kind === 'note'
+                    ? e.text.length
+                    : e.kind === 'tools'
+                      ? e.tools.length * 17
+                      : 1),
+              0,
+            )}`}
+            maxHeightPx={284}
+            autoScroll={open}
           >
-            <div className={cn(externalHeader ? '' : 'mt-1.5')}>
-              <InterleavedAutoScrollViewport
-                watchKey={`${phases.length}-${allEntries.length}-${allEntries.reduce(
-                  (acc, e) =>
-                    acc +
-                    (e.kind === 'thinking'
-                      ? e.text.length + (e.active ? 7 : 0)
-                      : e.kind === 'note'
-                        ? e.text.length
-                        : e.kind === 'tools'
-                          ? e.tools.length * 17
-                          : 1),
-                  0,
-                )}`}
-                maxHeightPx={284}
-                autoScroll={open}
-              >
-                {phases.map((phase) => {
-                  const items = buildFlatRailItems({
-                    entries: phase.workEntries,
-                    startedAt,
-                    chatSlot,
-                    findApprovalForTool,
-                    onResolveApproval,
-                    onRetryTool,
-                    suppressActiveThinkingTitle: isRunning,
-                  })
-                  return (
-                    <div key={phase.id} className="flex flex-col gap-2">
-                      {items.length > 0 ? (
-                        <div
-                          data-slot="agent-tree-rail"
-                          className={cn('flex flex-col', treeRailChrome)}
-                        >
-                          {items.map((item, idx) => (
-                            <TreeRailRow
-                              key={item.key}
-                              isLast={idx === items.length - 1}
-                              railStyle={railStyle}
-                              railAnimation={(chatSlot.agent_tree_rail_animation || 'none') as TreeRailAnimation}
-                              density={railDensity}
-                              railColor={railColor}
-                              stepIcon={item.stepIcon}
-                              stepStatus={item.stepStatus}
-                              stepIndex={idx}
-                            >
-                              {item.node}
-                            </TreeRailRow>
-                          ))}
-                        </div>
-                      ) : null}
-                      {phase.interimNote?.text.trim() ? (
-                        <div className="py-0.5 pl-6 text-[13.5px] text-[var(--fg)]/85">
-                          {renderMarkdown(
-                            phase.interimNote.text,
-                            Boolean(phase.interimNote.active && isLive && isRunning),
-                          )}
-                        </div>
-                      ) : null}
+            {phases.map((phase) => {
+              const items = buildFlatRailItems({
+                entries: phase.workEntries,
+                startedAt,
+                chatSlot,
+                findApprovalForTool,
+                onResolveApproval,
+                onRetryTool,
+                suppressActiveThinkingTitle: isRunning,
+              })
+              return (
+                <div key={phase.id} className="flex flex-col gap-2">
+                  {items.length > 0 ? (
+                    <div
+                      data-slot="agent-tree-rail"
+                      className={cn('flex flex-col', treeRailChrome)}
+                    >
+                      <AnimatePresence initial={false}>
+                        {items.map((item, idx) => (
+                          <TreeRailRow
+                            key={item.key}
+                            isLast={idx === items.length - 1}
+                            railStyle={railStyle}
+                            railAnimation={(chatSlot.agent_tree_rail_animation || 'none') as TreeRailAnimation}
+                            density={railDensity}
+                            railColor={railColor}
+                            stepIcon={item.stepIcon}
+                            stepStatus={item.stepStatus}
+                            stepIndex={idx}
+                            animateEnter={true}
+                          >
+                            {item.node}
+                          </TreeRailRow>
+                        ))}
+                      </AnimatePresence>
                     </div>
-                  )
-                })}
-              </InterleavedAutoScrollViewport>
-            </div>
-          </motion.div>
-        ) : null}
-      </AnimatePresence>
+                  ) : null}
+                  {phase.interimNote?.text.trim() ? (
+                    <div className="py-0.5 pl-6 text-[13.5px] text-[var(--fg)]/85">
+                      {renderMarkdown(
+                        phase.interimNote.text,
+                        Boolean(phase.interimNote.active && isLive && isRunning),
+                      )}
+                    </div>
+                  ) : null}
+                </div>
+              )
+            })}
+          </InterleavedAutoScrollViewport>
+        </div>
+      </SmoothDisclosure>
     </div>
   )
 }
@@ -4504,18 +4598,21 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
       const hasLiveFinalText = finalText.trim().length > 0
       const thinkDurLabel = thoughtDurationMs ? formatCompactDuration(thoughtDurationMs) : undefined
       const hasThoughtBody = aggregatedThinking.trim().length > 0
-      const showThoughtSection = hasThoughtBody && (!externalVerticalHeader || verticalThoughtsOpen !== false)
+      const showToolsFeed =
+        flatToolItems.length > 0 &&
+        !(hasLiveFinalText && !runningTool && externalVerticalHeader && verticalThoughtsOpen === false)
 
-      if (externalVerticalHeader && !showThoughtSection && flatToolItems.length === 0) {
+      if (externalVerticalHeader && !hasThoughtBody && flatToolItems.length === 0) {
         return null
       }
 
       return (
-        <div className={cn('flex min-w-0 flex-col gap-2.5', workChrome)}>
+        <div className={cn('flex min-w-0 flex-col', workChrome)}>
           {hasThoughtBody ? (
             <VerticalScrollableThinkingStream
               content={aggregatedThinking}
               thinkingActive={thinkingActive}
+              keepOpenWhileWorking={isLive && isRunning && !hasLiveFinalText}
               activeToolLabel={activeToolLabel}
               startedAt={startedAt}
               durationLabel={thinkDurLabel}
@@ -4533,12 +4630,16 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
             )
           ) : null}
 
-          <VerticalScrollableToolsFeed
-            items={flatToolItems}
-            tools={aggregatedTools}
-            chatSlot={chatSlot}
-            activeToolLabel={activeToolLabel}
-          />
+          <SmoothDisclosure open={showToolsFeed} duration={0.26}>
+            <div className={cn(hasThoughtBody && verticalThoughtsOpen !== false ? 'pt-2.5' : 'pt-0.5', 'pb-2.5')}>
+              <VerticalScrollableToolsFeed
+                items={flatToolItems}
+                tools={aggregatedTools}
+                chatSlot={chatSlot}
+                activeToolLabel={activeToolLabel}
+              />
+            </div>
+          </SmoothDisclosure>
         </div>
       )
     },
@@ -4564,53 +4665,55 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
         ? 'chatcn-flow-vertical'
         : 'chatcn-flow-interleaved'
 
+  const hasFinalAnswer = finalText.trim().length > 0
+  const unmatchedApprovalsNode = renderUnmatchedApprovals()
+  const hasVisibleLiveWorkSpacing =
+    mode === 'calm_status' ||
+    (mode === 'interleaved' && !externalInterleavedHeader) ||
+    (mode === 'vertical_stream' && !externalVerticalHeader)
+
   return (
     <div
       data-slot={flowSlotName}
       data-turn-complete={isTurnComplete ? 'true' : undefined}
-      className="flex w-full min-w-0 flex-col gap-3"
+      className="flex w-full min-w-0 flex-col"
     >
-      <AnimatePresence mode="wait" initial={false}>
-        {isTurnComplete ? (
-          hasWorkSteps ? (
-            <motion.div
-              key="work-completed"
-              initial={{ opacity: 0.72 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-              className="min-w-0"
-            >
-              <CompletedWorkedForDrawer
-                mode={mode}
-                phases={phases}
-                allEntries={timeline}
-                totalDurationMs={effectiveDurationMs}
-                chatSlot={chatSlot}
-                renderMarkdown={renderMarkdown}
-                findApprovalForTool={findApprovalForTool}
-                onResolveApproval={onResolveApproval}
-                onRetryTool={onRetryTool}
-              />
-            </motion.div>
-          ) : null
-        ) : (
-          <motion.div
-            key={`work-live-${mode}`}
-            initial={false}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-            className="flex min-w-0 flex-col gap-3"
+      {isTurnComplete ? (
+        hasWorkSteps ? (
+          <div
+            data-slot="work-completed-region"
+            className={cn('min-w-0', (hasFinalAnswer || unmatchedApprovalsNode) && 'mb-3')}
           >
-            {LIVE_WORK_RENDERERS[mode]()}
-          </motion.div>
-        )}
-      </AnimatePresence>
+            <CompletedWorkedForDrawer
+              mode={mode}
+              phases={phases}
+              allEntries={timeline}
+              totalDurationMs={effectiveDurationMs}
+              chatSlot={chatSlot}
+              renderMarkdown={renderMarkdown}
+              findApprovalForTool={findApprovalForTool}
+              onResolveApproval={onResolveApproval}
+              onRetryTool={onRetryTool}
+            />
+          </div>
+        ) : null
+      ) : (
+        <div
+          data-slot="work-live-region"
+          className={cn(
+            'flex min-w-0 flex-col',
+            hasVisibleLiveWorkSpacing && (hasFinalAnswer || unmatchedApprovalsNode) && 'mb-3',
+          )}
+        >
+          {LIVE_WORK_RENDERERS[mode]()}
+        </div>
+      )}
 
-      {renderUnmatchedApprovals()}
+      {unmatchedApprovalsNode ? (
+        <div className={cn('min-w-0', hasFinalAnswer && 'mb-3')}>{unmatchedApprovalsNode}</div>
+      ) : null}
 
-      {finalText.trim().length > 0 ? (
+      {hasFinalAnswer ? (
         <div key="zenko-final-answer" className="min-w-0">
           {renderMarkdown(finalText, !isTurnComplete && isLive && isRunning)}
         </div>

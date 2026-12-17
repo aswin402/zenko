@@ -124,6 +124,7 @@ export type AskUserSelectionMode = 'single' | 'multi' | 'multiple'
 export interface AskUserField {
   id: string
   label: string
+  description?: string
   placeholder?: string
   default_value?: string | null
   required?: boolean
@@ -1044,6 +1045,11 @@ export interface ComponentSlots {
       | 'kobra_task_list'
       | 'kobra_plan_card'
     question_style?:
+      | 'minimal_hairline'
+      | 'minimal_rail'
+      | 'minimal_sheet'
+      | 'minimal_pills'
+      | 'minimal_terminal'
       | 'aui_question_flow'
       | 'beui_approval_card'
       | 'chatcn_questionnaire'
@@ -1556,6 +1562,11 @@ export interface ComponentSlots {
     chatcn_checkpoint_variant?: 'chatcn' | 'uistacks_restore_points' | 'ai_elements_checkpoint' | 'compact_button'
     chatcn_commit_variant?: 'chatcn' | 'ai_elements_commit'
     chatcn_questionnaire_variant?:
+      | 'minimal_hairline'
+      | 'minimal_rail'
+      | 'minimal_sheet'
+      | 'minimal_pills'
+      | 'minimal_terminal'
       | 'card'
       | 'beui_approval_card'
       | 'aui_option_list'
@@ -3087,6 +3098,8 @@ export interface LogEntry {
   payload?: Record<string, any> | null
 }
 
+export type ProviderTier = 'free_tier' | 'trial_credits' | 'local_free' | 'paid' | 'custom'
+
 export interface ProviderDescriptor {
   id: string
   label: string
@@ -3094,10 +3107,17 @@ export interface ProviderDescriptor {
   default_base_url: string
   metadata_keys: string[]
   requires_api_key: boolean
+  uses_oauth?: boolean
+  is_local_free?: boolean
   vault_secret_key: string
   supports_prompt_caching: boolean
   supports_sticky_routing: boolean
-  dialect: 'open_router' | 'mini_max' | 'open_ai_compat'
+  supports_stream_options?: boolean
+  supports_reasoning_effort?: boolean
+  tier?: ProviderTier
+  free_quota?: string
+  signup_url?: string
+  dialect: 'open_router' | 'mini_max' | 'open_ai_compat' | 'open_ai_responses'
 }
 
 export interface WebSearchProviderDescriptor {
@@ -3180,11 +3200,14 @@ export interface BootstrapResponse {
   browser_engine_options?: StudioOption[]
   browser_launch_mode_options?: StudioOption[]
   providers?: ProviderDescriptor[]
+  cli_agents?: CliAgentStatus[]
+  openai_codex_oauth?: OpenAiOAuthStatus
   concise_modes?: ConciseModeDescriptor[]
   zmodes?: ZModeDescriptor[]
   thinking_levels?: ThinkingLevelDescriptor[]
   zmode_customized?: boolean
   configured_providers?: Record<string, boolean>
+  provider_key_previews?: Record<string, string>
   pending_approvals?: ApprovalRecord[]
   pending_clarifications?: ClarificationRecord[]
   has_provider_key?: boolean
@@ -3208,6 +3231,31 @@ export interface BootstrapResponse {
   jobs?: BackgroundJob[]
   subagent_roles?: SubagentRoleDescriptor[]
   subagents?: SubagentRecord[]
+}
+
+export interface OpenAiOAuthStatus {
+  connected: boolean
+  account_email?: string | null
+  account_name?: string | null
+  preview?: string | null
+  client_id_preview?: string | null
+  expires_at?: number | null
+  has_refresh_token: boolean
+  pending_flow: boolean
+  last_error?: string | null
+}
+
+export interface CliAgentStatus {
+  id: string
+  tool_name: string
+  label: string
+  provider_logo_id: string
+  binary: string
+  plan_label: string
+  login_command: string
+  install_hint: string
+  installed: boolean
+  binary_path?: string | null
 }
 
 export type ZPowersMode = 'off' | 'advisory' | 'guided' | 'strict'

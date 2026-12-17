@@ -1,8 +1,15 @@
 //! Unified multi-provider HTTP client supporting OpenRouter, MiniMax, OpenAI, DeepSeek,
 //! Gemini, Ollama, and custom OpenAI-compatible endpoints with live model discovery.
 
-use crate::dialect::{apply_chat_headers, build_request_body, resolve_dialect, verify_endpoint};
+use crate::dialect::{
+    apply_chat_headers, build_request_body_for_descriptor, resolve_dialect, verify_endpoint,
+};
 use crate::discovery::{CompactModelRegistry, discover_provider_models, fetch_metadata_registry};
+use crate::oauth::{parse_session_json, resolve_fresh_access_token};
+use crate::responses::{
+    ResponsesSseAccumulator, build_responses_request_body_with_reasoning,
+    process_responses_sse_line,
+};
 use crate::sse::{
     SseAccumulator, SseByteLineDecoder, check_provider_error, emit_non_streaming_response,
     process_sse_line,
@@ -13,13 +20,14 @@ use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc;
+use tokio::sync::{Mutex, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 use zenko_core::{
     ChatRequest, DEFAULT_PROVIDER_ID, DeltaStream, LlmDelta, LlmProvider, MINIMAX_TEMP_MAX,
-    MODEL_CACHE_TTL_SECS, ModelInfo, ProviderDialect, Result, ZenkoError, find_provider,
+    MODEL_CACHE_TTL_SECS, ModelInfo, PROVIDER_ID_OPENAI_CODEX, ProviderDescriptor, ProviderDialect,
+    Result, SecretVault, ZenkoError, find_provider,
 };
 
 #[derive(Clone)]
@@ -36,6 +44,8 @@ pub struct UnifiedLlmProvider {
     client: Client,
     state: Arc<RwLock<ProviderState>>,
     metadata_cache: MetadataCache,
+    vault: Option<Arc<SecretVault>>,
+    oauth_refresh_lock: Arc<Mutex<()>>,
 }
 
 impl UnifiedLlmProvider {
@@ -53,7 +63,14 @@ impl UnifiedLlmProvider {
                 api_key,
             })),
             metadata_cache: Arc::new(RwLock::new(None)),
+            vault: None,
+            oauth_refresh_lock: Arc::new(Mutex::new(())),
         }
+    }
+
+    pub fn with_vault(mut self, vault: Arc<SecretVault>) -> Self {
+        self.vault = Some(vault);
+        self
     }
 
     pub fn new(
@@ -65,9 +82,32 @@ impl UnifiedLlmProvider {
         let inferred_id = match resolve_dialect("custom", &url_str) {
             ProviderDialect::MiniMax => "minimax",
             ProviderDialect::OpenRouter => "openrouter",
+            ProviderDialect::OpenAiResponses => PROVIDER_ID_OPENAI_CODEX,
             ProviderDialect::OpenAiCompat => "custom",
         };
         Self::for_provider(client, inferred_id, url_str, api_key)
+    }
+
+    async fn resolve_bearer_token(
+        &self,
+        desc: &ProviderDescriptor,
+        provided_key: Option<Zeroizing<String>>,
+    ) -> Result<Option<Zeroizing<String>>> {
+        if !desc.uses_oauth {
+            return Ok(provided_key);
+        }
+        if let Some(ref vault) = self.vault {
+            return resolve_fresh_access_token(&self.client, vault, &self.oauth_refresh_lock)
+                .await
+                .map(Some);
+        }
+        if let Some(raw) = provided_key {
+            if let Some(sess) = parse_session_json(raw.as_str()) {
+                return Ok(Some(Zeroizing::new(sess.access_token)));
+            }
+            return Ok(Some(raw));
+        }
+        Ok(None)
     }
 
     pub fn seed_compact_registry(&self, reg: Arc<CompactModelRegistry>) {
@@ -171,11 +211,32 @@ impl UnifiedLlmProvider {
             .map(str::trim)
             .filter(|u| !u.is_empty())
             .unwrap_or(desc.default_base_url);
+        let resolved_oauth_key = match desc.uses_oauth {
+            true => {
+                let provided = api_key
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| Zeroizing::new(s.to_string()));
+                self.resolve_bearer_token(desc, provided).await.ok().flatten()
+            }
+            false => None,
+        };
+        let effective_key = match desc.uses_oauth {
+            true => resolved_oauth_key.as_deref().map(String::as_str),
+            false => api_key,
+        };
         let registry = match desc.metadata_keys.is_empty() {
             true => None,
             false => self.load_metadata_registry(force_refresh).await,
         };
-        discover_provider_models(&self.client, desc, resolved_url, api_key, registry.as_deref()).await
+        discover_provider_models(
+            &self.client,
+            desc,
+            resolved_url,
+            effective_key,
+            registry.as_deref(),
+        )
+        .await
     }
 
     /// MiniMax fallback verification when `/models` returns 404/405: discovers a real live
@@ -221,6 +282,265 @@ impl UnifiedLlmProvider {
         check_provider_error(&val)?;
         Ok(())
     }
+
+    /// Streams a completion against any registered provider without mutating active provider state.
+    /// Used for cross-provider failover routing (`provider_id::model_id`).
+    pub async fn stream_chat_for_provider(
+        &self,
+        provider_id: &str,
+        base_url: Option<&str>,
+        api_key: Option<Zeroizing<String>>,
+        req: ChatRequest,
+        cancel: CancellationToken,
+    ) -> Result<DeltaStream> {
+        let desc = find_provider(provider_id);
+        let resolved_base = base_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(desc.default_base_url)
+            .trim_end_matches('/');
+        let dialect = resolve_dialect(desc.id, resolved_base);
+        self.stream_chat_with_target(desc.id, resolved_base, dialect, api_key, req, cancel)
+            .await
+    }
+
+    async fn stream_chat_with_target(
+        &self,
+        kind: &str,
+        base: &str,
+        dialect: ProviderDialect,
+        key: Option<Zeroizing<String>>,
+        req: ChatRequest,
+        cancel: CancellationToken,
+    ) -> Result<DeltaStream> {
+        let desc = find_provider(kind);
+        let key = self.resolve_bearer_token(desc, key).await?;
+
+        let key_missing = key.as_deref().map(|k| k.trim().is_empty()).unwrap_or(true);
+        if desc.requires_api_key && key_missing {
+            let hint = match desc.uses_oauth {
+                true => format!(
+                    "{} is not signed in. Click \"Sign in with ChatGPT\" in Settings → Providers & Models.",
+                    desc.label
+                ),
+                false => format!(
+                    "{} API key not configured. Run `zenko setup` or open Settings in WebUI.",
+                    desc.label
+                ),
+            };
+            return Err(ZenkoError::Provider(hint));
+        }
+
+        let is_responses_api = dialect == ProviderDialect::OpenAiResponses;
+        let endpoint = match is_responses_api {
+            true => format!("{base}/responses"),
+            false => format!("{base}/chat/completions"),
+        };
+        let has_images = req.messages.iter().any(|m| !m.images.is_empty());
+        let is_streaming = is_responses_api || req.enable_streaming;
+        let accept = match is_streaming {
+            true => "text/event-stream",
+            false => "application/json",
+        };
+
+        let send_once = |payload_req: &ChatRequest, include_reasoning: bool| {
+            let body = match is_responses_api {
+                true => build_responses_request_body_with_reasoning(payload_req, include_reasoning),
+                false => build_request_body_for_descriptor(dialect, desc, payload_req),
+            };
+            let mut http_req = self
+                .client
+                .post(&endpoint)
+                .header("Content-Type", "application/json")
+                .header("Accept", accept);
+            if let Some(ref k) = key
+                && !k.trim().is_empty()
+            {
+                http_req = http_req.bearer_auth(k.as_str());
+            }
+            http_req = apply_chat_headers(dialect, http_req, payload_req);
+            http_req.json(&body).send()
+        };
+
+        let mut resp = tokio::select! {
+            _ = cancel.cancelled() => return Err(ZenkoError::Cancelled),
+            res = send_once(&req, true) => {
+                res.map_err(|e| ZenkoError::Provider(format!("HTTP request failed: {e}")))?
+            }
+        };
+
+        // Graceful 1-shot fallback when a text-only upstream rejects multimodal `image_url` blocks.
+        if has_images
+            && matches!(
+                resp.status(),
+                StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+            )
+        {
+            let mut text_only_req = req.clone();
+            for m in &mut text_only_req.messages {
+                m.images.clear();
+            }
+            resp = tokio::select! {
+                _ = cancel.cancelled() => return Err(ZenkoError::Cancelled),
+                res = send_once(&text_only_req, true) => {
+                    res.map_err(|e| ZenkoError::Provider(format!("HTTP request failed: {e}")))?
+                }
+            };
+        }
+
+        // Graceful 1-shot fallback when a non-reasoning Responses model rejects `reasoning.summary`.
+        if is_responses_api
+            && matches!(
+                resp.status(),
+                StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+            )
+        {
+            let status = resp.status();
+            let err_body = read_bounded_error_text(resp, Some(&cancel)).await;
+            if cancel.is_cancelled() {
+                return Err(ZenkoError::Cancelled);
+            }
+            let lower = err_body.to_ascii_lowercase();
+            if lower.contains("reasoning")
+                || lower.contains("summary")
+                || lower.contains("encrypted_content")
+                || lower.contains("include")
+            {
+                resp = tokio::select! {
+                    _ = cancel.cancelled() => return Err(ZenkoError::Cancelled),
+                    res = send_once(&req, false) => {
+                        res.map_err(|e| ZenkoError::Provider(format!("HTTP request failed: {e}")))?
+                    }
+                };
+            } else {
+                return Err(ZenkoError::Provider(format!(
+                    "LLM API error ({status}): {}",
+                    truncate(&err_body, 400)
+                )));
+            }
+        }
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let err_body = read_bounded_error_text(resp, Some(&cancel)).await;
+            if cancel.is_cancelled() {
+                return Err(ZenkoError::Cancelled);
+            }
+            return Err(ZenkoError::Provider(format!(
+                "LLM API error ({status}): {}",
+                truncate(&err_body, 400)
+            )));
+        }
+
+        let (tx, rx) = mpsc::channel::<Result<LlmDelta>>(64);
+
+        tokio::spawn(async move {
+            if !is_streaming {
+                let parsed = tokio::select! {
+                    _ = cancel.cancelled() => {
+                        let _ = tx.send(Err(ZenkoError::Cancelled)).await;
+                        return;
+                    }
+                    res = resp.json::<Value>() => res,
+                };
+                match parsed {
+                    Ok(val) => {
+                        if let Err(e) = emit_non_streaming_response(&val, &tx).await {
+                            let _ = tx.send(Err(e)).await;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx
+                            .send(Err(ZenkoError::Provider(format!(
+                                "invalid completion json: {e}"
+                            ))))
+                            .await;
+                    }
+                }
+                return;
+            }
+
+            let mut byte_stream = resp.bytes_stream();
+            let mut decoder = SseByteLineDecoder::with_capacity(1024);
+            let mut acc = SseAccumulator::default();
+            let mut resp_acc = ResponsesSseAccumulator::default();
+
+            loop {
+                let next_chunk = tokio::select! {
+                    _ = cancel.cancelled() => {
+                        let _ = tx.send(Err(ZenkoError::Cancelled)).await;
+                        return;
+                    }
+                    item = byte_stream.next() => item,
+                };
+
+                match next_chunk {
+                    Some(Ok(bytes)) => {
+                        let lines = match decoder.push(&bytes) {
+                            Ok(l) => l,
+                            Err(e) => {
+                                let _ = tx.send(Err(e)).await;
+                                return;
+                            }
+                        };
+                        for line in lines {
+                            let step = match is_responses_api {
+                                true => process_responses_sse_line(&line, &mut resp_acc, &tx).await,
+                                false => process_sse_line(&line, &mut acc, &tx).await,
+                            };
+                            match step {
+                                Ok(true) => {
+                                    let finish_reason = match is_responses_api {
+                                        true => resp_acc.finish_reason.take(),
+                                        false => acc.finish_reason.take(),
+                                    };
+                                    let _ = tx.send(Ok(LlmDelta::Done { finish_reason })).await;
+                                    return;
+                                }
+                                Ok(false) => {}
+                                Err(e) => {
+                                    let _ = tx.send(Err(e)).await;
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    Some(Err(e)) => {
+                        let _ = tx
+                            .send(Err(ZenkoError::Provider(format!("stream read error: {e}"))))
+                            .await;
+                        return;
+                    }
+                    None => {
+                        if let Some(tail) = decoder.finish() {
+                            let tail_res = match is_responses_api {
+                                true => process_responses_sse_line(&tail, &mut resp_acc, &tx).await,
+                                false => process_sse_line(&tail, &mut acc, &tx).await,
+                            };
+                            if let Err(e) = tail_res {
+                                let _ = tx.send(Err(e)).await;
+                                return;
+                            }
+                        }
+                        let finish_reason = match is_responses_api {
+                            true => {
+                                resp_acc.flush_all(&tx).await;
+                                resp_acc.finish_reason.take()
+                            }
+                            false => {
+                                acc.flush_all(&tx).await;
+                                acc.finish_reason.take()
+                            }
+                        };
+                        let _ = tx.send(Ok(LlmDelta::Done { finish_reason })).await;
+                        return;
+                    }
+                }
+            }
+        });
+
+        Ok(Box::pin(ReceiverStream::new(rx)))
+    }
 }
 
 #[async_trait]
@@ -230,15 +550,22 @@ impl LlmProvider for UnifiedLlmProvider {
     }
 
     async fn verify_key(&self) -> Result<()> {
-        let (kind, base, dialect, key) = self.snapshot_state();
+        let (kind, base, dialect, raw_key) = self.snapshot_state();
         let desc = find_provider(&kind);
+        let key = self.resolve_bearer_token(desc, raw_key).await?;
 
         let key_missing = key.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true);
         if desc.requires_api_key && key_missing {
-            return Err(ZenkoError::Provider(format!(
-                "{} API key is not configured",
-                desc.label
-            )));
+            return Err(ZenkoError::Provider(match desc.uses_oauth {
+                true => format!("{} is not signed in with ChatGPT", desc.label),
+                false => format!("{} API key is not configured", desc.label),
+            }));
+        }
+
+        if desc.id == "cloudflare" && base.contains("YOUR_ACCOUNT_ID") {
+            return Err(ZenkoError::Provider(
+                "Replace YOUR_ACCOUNT_ID in the Cloudflare Workers AI Base URL with your Cloudflare Account ID".into(),
+            ));
         }
 
         let endpoint = verify_endpoint(dialect, &base);
@@ -287,171 +614,8 @@ impl LlmProvider for UnifiedLlmProvider {
 
     async fn stream_chat(&self, req: ChatRequest, cancel: CancellationToken) -> Result<DeltaStream> {
         let (kind, base, dialect, key) = self.snapshot_state();
-        let desc = find_provider(&kind);
-
-        let key_missing = key.as_deref().map(|k| k.trim().is_empty()).unwrap_or(true);
-        if desc.requires_api_key && key_missing {
-            return Err(ZenkoError::Provider(format!(
-                "{} API key not configured. Run `zenko setup` or open Settings in WebUI.",
-                desc.label
-            )));
-        }
-
-        let endpoint = format!("{base}/chat/completions");
-        let has_images = req.messages.iter().any(|m| !m.images.is_empty());
-        let accept = match req.enable_streaming {
-            true => "text/event-stream",
-            false => "application/json",
-        };
-
-        let send_once = |payload_req: &ChatRequest| {
-            let body = build_request_body(dialect, payload_req);
-            let mut http_req = self
-                .client
-                .post(&endpoint)
-                .header("Content-Type", "application/json")
-                .header("Accept", accept);
-            if let Some(ref k) = key
-                && !k.trim().is_empty()
-            {
-                http_req = http_req.bearer_auth(k.as_str());
-            }
-            http_req = apply_chat_headers(dialect, http_req, payload_req);
-            http_req.json(&body).send()
-        };
-
-        let mut resp = tokio::select! {
-            _ = cancel.cancelled() => return Err(ZenkoError::Cancelled),
-            res = send_once(&req) => {
-                res.map_err(|e| ZenkoError::Provider(format!("HTTP request failed: {e}")))?
-            }
-        };
-
-        // Graceful 1-shot fallback when a text-only upstream rejects multimodal `image_url` blocks.
-        if has_images
-            && matches!(
-                resp.status(),
-                StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
-            )
-        {
-            let mut text_only_req = req.clone();
-            for m in &mut text_only_req.messages {
-                m.images.clear();
-            }
-            resp = tokio::select! {
-                _ = cancel.cancelled() => return Err(ZenkoError::Cancelled),
-                res = send_once(&text_only_req) => {
-                    res.map_err(|e| ZenkoError::Provider(format!("HTTP request failed: {e}")))?
-                }
-            };
-        }
-
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let err_body = read_bounded_error_text(resp, Some(&cancel)).await;
-            if cancel.is_cancelled() {
-                return Err(ZenkoError::Cancelled);
-            }
-            return Err(ZenkoError::Provider(format!(
-                "LLM API error ({status}): {}",
-                truncate(&err_body, 400)
-            )));
-        }
-
-        let (tx, rx) = mpsc::channel::<Result<LlmDelta>>(64);
-        let is_streaming = req.enable_streaming;
-
-        tokio::spawn(async move {
-            if !is_streaming {
-                let parsed = tokio::select! {
-                    _ = cancel.cancelled() => {
-                        let _ = tx.send(Err(ZenkoError::Cancelled)).await;
-                        return;
-                    }
-                    res = resp.json::<Value>() => res,
-                };
-                match parsed {
-                    Ok(val) => {
-                        if let Err(e) = emit_non_streaming_response(&val, &tx).await {
-                            let _ = tx.send(Err(e)).await;
-                        }
-                    }
-                    Err(e) => {
-                        let _ = tx
-                            .send(Err(ZenkoError::Provider(format!(
-                                "invalid completion json: {e}"
-                            ))))
-                            .await;
-                    }
-                }
-                return;
-            }
-
-            let mut byte_stream = resp.bytes_stream();
-            let mut decoder = SseByteLineDecoder::with_capacity(1024);
-            let mut acc = SseAccumulator::default();
-
-            loop {
-                let next_chunk = tokio::select! {
-                    _ = cancel.cancelled() => {
-                        let _ = tx.send(Err(ZenkoError::Cancelled)).await;
-                        return;
-                    }
-                    item = byte_stream.next() => item,
-                };
-
-                match next_chunk {
-                    Some(Ok(bytes)) => {
-                        let lines = match decoder.push(&bytes) {
-                            Ok(l) => l,
-                            Err(e) => {
-                                let _ = tx.send(Err(e)).await;
-                                return;
-                            }
-                        };
-                        for line in lines {
-                            match process_sse_line(&line, &mut acc, &tx).await {
-                                Ok(true) => {
-                                    let _ = tx
-                                        .send(Ok(LlmDelta::Done {
-                                            finish_reason: acc.finish_reason.take(),
-                                        }))
-                                        .await;
-                                    return;
-                                }
-                                Ok(false) => {}
-                                Err(e) => {
-                                    let _ = tx.send(Err(e)).await;
-                                    return;
-                                }
-                            }
-                        }
-                    }
-                    Some(Err(e)) => {
-                        let _ = tx
-                            .send(Err(ZenkoError::Provider(format!("stream read error: {e}"))))
-                            .await;
-                        return;
-                    }
-                    None => {
-                        if let Some(tail) = decoder.finish()
-                            && let Err(e) = process_sse_line(&tail, &mut acc, &tx).await {
-                                let _ = tx.send(Err(e)).await;
-                                return;
-                            }
-                        acc.flush_all(&tx).await;
-                        let _ = tx
-                            .send(Ok(LlmDelta::Done {
-                                finish_reason: acc.finish_reason.take(),
-                            }))
-                            .await;
-                        return;
-                    }
-                }
-            }
-        });
-
-        Ok(Box::pin(ReceiverStream::new(rx)))
+        self.stream_chat_with_target(&kind, &base, dialect, key, req, cancel)
+            .await
     }
 }
 

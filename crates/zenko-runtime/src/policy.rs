@@ -16,7 +16,7 @@ use zenko_core::{
     TOOL_BATCH_TOOLS, TOOL_GIT, TOOL_GOAL_LOOP, TOOL_INVOKE_TOOL, TOOL_KNOWLEDGE_CATALOG, TOOL_LSP,
     TOOL_WORKFLOW,
     TOOL_MEMORY, TOOL_PROJECT_BRAIN, TOOL_SCRIPT_BLOCK, TOOL_SHELL_EXEC, TOOL_SKILL_MANAGE,
-    TOOL_SPAWN_AGENT, TOOL_TOKEN_ECONOMY, TOOL_ZPOWERS, ToolSpec, VERIFY_SHELL_INTERPRETERS,
+    TOOL_DELEGATE_CODEX, TOOL_DELEGATE_GEMINI, TOOL_SPAWN_AGENT, TOOL_TOKEN_ECONOMY, TOOL_ZPOWERS, ToolSpec, VERIFY_SHELL_INTERPRETERS,
     WorktreeAction, find_subagent_role, is_brain_tool_args_mutating, is_economy_args_mutating,
     is_git_tool_args_mutating, is_goal_loop_args_mutating, is_lsp_tool_args_mutating,
     is_memory_mutating_action, is_okf_tool_args_mutating, is_skill_manage_args_mutating,
@@ -986,6 +986,15 @@ fn evaluate_plan_mode_policy(spec: &ToolSpec, args: &Value) -> PolicyVerdict {
                 ),
             }
         }
+        TOOL_DELEGATE_CODEX | TOOL_DELEGATE_GEMINI => {
+            match args.get("read_only").and_then(Value::as_bool) {
+                Some(true) => PolicyVerdict::Allow,
+                _ => PolicyVerdict::Deny(
+                    "Read-only Plan Mode only permits `delegate_codex` / `delegate_gemini` with `read_only: true`. Approve the plan before running workspace-write CLI delegations."
+                        .into(),
+                ),
+            }
+        }
         TOOL_SPAWN_AGENT => {
             let role_id = args.get("role").and_then(Value::as_str).unwrap_or("");
             let custom_ro = role_id.eq_ignore_ascii_case(SUBAGENT_ROLE_CUSTOM)
@@ -1899,5 +1908,39 @@ mod tests {
             PolicyVerdict::AskUser,
             "Strict + always_allowed(shell_exec) must still AskUser for dangerous commands"
         );
+    }
+
+    #[test]
+    fn plan_mode_allows_only_read_only_cli_delegations() {
+        let policy = PolicyConfig::default();
+        let always = HashSet::new();
+        for tool_name in [TOOL_DELEGATE_CODEX, TOOL_DELEGATE_GEMINI] {
+            let spec = ToolSpec {
+                name: tool_name.into(),
+                description: String::new(),
+                parameters: json!({}),
+                risk: RiskLevel::Moderate,
+            };
+            assert_eq!(
+                evaluate_policy(
+                    PermissionMode::Plan,
+                    &policy,
+                    &spec,
+                    &json!({"prompt": "review", "read_only": true}),
+                    &always,
+                ),
+                PolicyVerdict::Allow
+            );
+            assert!(matches!(
+                evaluate_policy(
+                    PermissionMode::Plan,
+                    &policy,
+                    &spec,
+                    &json!({"prompt": "edit", "read_only": false}),
+                    &always,
+                ),
+                PolicyVerdict::Deny(_)
+            ));
+        }
     }
 }

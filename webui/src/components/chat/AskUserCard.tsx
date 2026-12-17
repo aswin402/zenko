@@ -10,6 +10,11 @@ import { BeuiProQuestionnaire } from '@/components/beui-pro'
 import { KobraQuestionCard } from '@/components/kobra'
 import { UiStacksClarifyingQuestion } from '@/components/uistacks'
 import { ChatCnQuestionnaire } from '@/components/chatcn'
+import {
+  MinimalAskUserCard,
+  isMinimalAskUserVariant,
+  resolveFieldRequirement,
+} from '@/components/chat/AskUserMinimalVariants'
 import { cn } from '@/lib/utils'
 import type {
   AskUserKind,
@@ -339,9 +344,10 @@ function DataInputPrompt({
   const header = KIND_HEADER.data_input
   const HeaderIcon = header.icon
 
-  const missingRequired = fields.some(
-    (f) => f.required !== false && !(values[f.id] || '').trim(),
-  )
+  const missingRequired = fields.some((f) => {
+    const { required } = resolveFieldRequirement(f)
+    return required && !(values[f.id] || '').trim()
+  })
   const canSubmit = fields.length > 0 ? !missingRequired : Boolean(freeform.trim())
 
   const handleSubmit = async () => {
@@ -367,14 +373,13 @@ function DataInputPrompt({
     <div
       data-slot="ask-user-card"
       data-kind="data_input"
-      className="flex w-full flex-col gap-2.5 border-l border-[var(--accent)]/55 pl-3.5 py-0.5"
+      className="flex w-full flex-col gap-3 py-1"
     >
-      <div className="flex items-center gap-1.5 font-mono text-[10.5px] uppercase tracking-wider text-[var(--muted)]">
-        <HeaderIcon className="size-3.5 text-[var(--accent)]" />
-        <span>{item.title || header.label}</span>
-      </div>
-
       <div className="flex flex-col gap-1">
+        <div className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--muted)]">
+          <HeaderIcon className="size-3 text-[var(--accent)]" />
+          <span>{item.title || header.label}</span>
+        </div>
         <p className="text-[13.5px] font-medium leading-snug text-[var(--fg)]">{item.question}</p>
         {item.context ? (
           <p className="text-[12px] leading-relaxed text-[var(--muted)]">{item.context}</p>
@@ -383,73 +388,75 @@ function DataInputPrompt({
 
       {fields.length > 0 ? (
         <div className="flex flex-col gap-2.5">
-          {fields.map((f) => (
-            <label key={f.id} className="flex flex-col gap-1">
-              <span className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--fg)]/90">
-                <span>{f.label}</span>
-                {f.required !== false ? (
-                  <span className={cn(mono, 'text-[var(--accent)]')}>required</span>
+          {fields.map((f) => {
+            const { badge } = resolveFieldRequirement(f)
+            return (
+              <label key={f.id} className="flex flex-col gap-1">
+                <span className="flex items-baseline justify-between gap-2 text-[12px]">
+                  <span className="font-medium text-[var(--fg)]/90">{f.label}</span>
+                  {badge === 'required' ? (
+                    <span className="font-mono text-[10px] text-[var(--accent)]">required</span>
+                  ) : badge === 'optional' ? (
+                    <span className="font-mono text-[10px] text-[var(--muted)]/75">optional</span>
+                  ) : null}
+                </span>
+                {f.description ? (
+                  <span className="text-[11px] text-[var(--muted)]">{f.description}</span>
+                ) : null}
+                {f.multiline ? (
+                  <textarea
+                    rows={3}
+                    value={values[f.id] || ''}
+                    placeholder={f.placeholder || ''}
+                    onChange={(e) =>
+                      setValues((prev) => ({ ...prev, [f.id]: e.target.value }))
+                    }
+                    className="resize-y rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-2.5 py-2 text-[12.5px] text-[var(--fg)] placeholder:text-[var(--muted)]/75 outline-none transition-colors focus:border-[var(--accent)]"
+                  />
                 ) : (
-                  <span className={cn(mono, 'text-[var(--muted)]')}>optional</span>
+                  <input
+                    type={f.secret ? 'password' : 'text'}
+                    value={values[f.id] || ''}
+                    placeholder={f.placeholder || ''}
+                    onChange={(e) =>
+                      setValues((prev) => ({ ...prev, [f.id]: e.target.value }))
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && canSubmit) void handleSubmit()
+                    }}
+                    className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-[12.5px] text-[var(--fg)] placeholder:text-[var(--muted)]/75 outline-none transition-colors focus:border-[var(--accent)]"
+                  />
                 )}
-              </span>
-              {f.multiline ? (
-                <textarea
-                  rows={3}
-                  value={values[f.id] || ''}
-                  placeholder={f.placeholder || ''}
-                  onChange={(e) =>
-                    setValues((prev) => ({ ...prev, [f.id]: e.target.value }))
-                  }
-                  className={cn(
-                    fieldSurface,
-                    'resize-y rounded-xl px-3 py-2 text-xs text-[var(--fg)] placeholder:text-[var(--muted)] outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent)]/45',
-                  )}
-                />
-              ) : (
-                <input
-                  type={f.secret ? 'password' : 'text'}
-                  value={values[f.id] || ''}
-                  placeholder={f.placeholder || ''}
-                  onChange={(e) =>
-                    setValues((prev) => ({ ...prev, [f.id]: e.target.value }))
-                  }
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && canSubmit) void handleSubmit()
-                  }}
-                  className={cn(
-                    fieldSurface,
-                    'rounded-xl px-3 py-2 text-xs text-[var(--fg)] placeholder:text-[var(--muted)] outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent)]/45',
-                  )}
-                />
-              )}
-            </label>
-          ))}
+              </label>
+            )
+          })}
         </div>
       ) : (
         <textarea
           rows={3}
           value={freeform}
           onChange={(e) => setFreeform(e.target.value)}
-          placeholder="Type the requested information..."
-          className={cn(
-            fieldSurface,
-            'resize-y rounded-xl px-3 py-2 text-xs text-[var(--fg)] placeholder:text-[var(--muted)] outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent)]/45',
-          )}
+          placeholder="Type the requested information…"
+          className="resize-y rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-2.5 py-2 text-[12.5px] text-[var(--fg)] placeholder:text-[var(--muted)]/75 outline-none transition-colors focus:border-[var(--accent)]"
         />
       )}
 
-      <div className="flex items-center justify-end gap-2">
+      <div className="flex items-center justify-between gap-2 border-t border-[var(--border)]/70 pt-2.5">
+        <span className="font-mono text-[10.5px] text-[var(--muted)]/75">
+          {missingRequired ? 'Fill required fields' : 'Ready to submit'}
+        </span>
         <button
           type="button"
           disabled={!canSubmit || submitting}
           onClick={() => void handleSubmit()}
           className={cn(
-            inkButton,
-            'flex h-8 cursor-pointer items-center rounded-full px-4 text-xs font-medium disabled:cursor-default disabled:opacity-40',
+            'inline-flex h-7.5 items-center rounded-[var(--radius-sm)] px-3.5 text-[12px] font-medium transition-colors',
+            canSubmit && !submitting
+              ? 'cursor-pointer bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90'
+              : 'cursor-not-allowed border border-[var(--border)] bg-[var(--card)] text-[var(--muted)]/70',
           )}
         >
-          {submitting ? 'Submitting...' : 'Submit'}
+          {submitting ? 'Submitting…' : 'Submit'}
         </button>
       </div>
     </div>
@@ -613,13 +620,17 @@ function StyledQuestionFlowPrompt({
  */
 export function AskUserCard({
   item,
-  questionStyle = 'aui_question_flow',
+  questionStyle = 'minimal_hairline',
   onResolve,
 }: {
   item: ClarificationRecord
   questionStyle?: ComponentSlots['chat_page']['question_style']
   onResolve: (id: string, resolution: AskUserResolution) => void | Promise<void>
 }) {
+  if (isMinimalAskUserVariant(questionStyle)) {
+    return <MinimalAskUserCard variant={questionStyle} item={item} onResolve={onResolve} />
+  }
+
   const kind: AskUserKind = item.kind || 'option_list'
 
   if (questionStyle === 'beui_approval_card' && (kind === 'option_list' || kind === 'question_flow')) {
@@ -660,6 +671,7 @@ export function AskUserCard({
           description={item.context}
           questions={questions}
           submitLabel="Confirm choice"
+          borderless={true}
           className="max-w-none"
           onSubmit={(answers) => {
             if (kind === 'question_flow' && item.steps && item.steps.length > 0) {
@@ -832,24 +844,32 @@ export function AskUserReceipt({ decision }: { decision: ClarificationDecisionNo
   }
 
   const fieldEntries = Object.entries(decision.field_values || {})
+  const cleanSelectedId =
+    decision.selected_option_id &&
+    decision.selected_option_id !== 'data_submitted' &&
+    decision.selected_option_id !== 'flow_completed' &&
+    decision.selected_option_id !== 'custom'
+      ? decision.selected_option_id
+      : ''
   return (
     <div className="flex flex-col gap-1 text-[12px]">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-[var(--fg)]/90">
           <Check size={13} style={{ color: 'var(--accent)' }} />
           <span className="font-medium">{decision.title || decision.question}</span>
-          {decision.selected_option_id ? (
+          {cleanSelectedId ? (
             <span className={cn(mono, 'text-[var(--accent)]')}>
               {decision.selected_option_ids && decision.selected_option_ids.length > 1
                 ? decision.selected_option_ids.join(', ')
-                : decision.selected_option_id}
+                : cleanSelectedId}
             </span>
           ) : null}
         </div>
-        <span className="font-mono text-[10.5px] text-[var(--muted)]">
-          {decision.resolved_by}
-          {decision.custom_answer ? ` · ${decision.custom_answer}` : ''}
-        </span>
+        {decision.custom_answer ? (
+          <span className="font-mono text-[10.5px] text-[var(--muted)]">
+            {decision.custom_answer}
+          </span>
+        ) : null}
       </div>
       {fieldEntries.length > 0 ? (
         <div className="flex flex-wrap gap-x-3 gap-y-0.5 pl-4 font-mono text-[10.5px] text-[var(--muted)]">

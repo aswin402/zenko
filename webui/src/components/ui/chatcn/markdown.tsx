@@ -248,6 +248,7 @@ const SPECIALIZED_FENCE_RENDERERS: Readonly<Record<string, FenceRenderer>> = {
     ) : null
   },
   snippet: (code, s) => {
+    if (s.streaming) return null
     const trimmed = code.trim()
     // Multi-line command sequences belong in the full multi-line CodeBlock, never a single-line pill
     if (trimmed.includes("\n")) return null
@@ -334,14 +335,17 @@ const INLINE_CODE_VARIANT_CLASS: Readonly<Record<string, string>> = {
   plain: "rounded-none border-0 bg-transparent px-0.5 py-0 text-[var(--fg)] shadow-none",
 }
 
+const InsidePreContext = React.createContext(false)
+
 function MarkdownCode({
   className,
   children,
 }: React.ComponentProps<"code"> & { node?: unknown }) {
   const settings = React.useContext(SettingsContext)
+  const insidePre = React.useContext(InsidePreContext)
   const raw = textOf(children) ?? String(children ?? "")
   const langMatch = /language-([^\s]+)/.exec(className ?? "")
-  const isBlock = Boolean(langMatch) || raw.includes("\n")
+  const isBlock = insidePre || Boolean(langMatch) || raw.includes("\n")
 
   if (!isBlock) {
     const icVar = settings.inlineCodeVariant || "pill"
@@ -376,7 +380,11 @@ function MarkdownCode({
     )
   }
 
-  if (settings.codeBlock.style === "aimran_copy_command" && isShellSnippetFence(language, code)) {
+  if (
+    !settings.streaming &&
+    settings.codeBlock.style === "aimran_copy_command" &&
+    isShellSnippetFence(language, code)
+  ) {
     return (
       <div className="my-4">
         <CopyCommand
@@ -432,7 +440,11 @@ function MarkdownCode({
     )
   }
 
-  if (settings.codeBlock.style === "halaska_copy_input" && isShellSnippetFence(language, code)) {
+  if (
+    !settings.streaming &&
+    settings.codeBlock.style === "halaska_copy_input" &&
+    isShellSnippetFence(language, code)
+  ) {
     return (
       <div className="my-4">
         <HalaskaCopyInput
@@ -443,7 +455,11 @@ function MarkdownCode({
     )
   }
 
-  if (settings.codeBlock.style === "chatcn_snippet" && isShellSnippetFence(language, code)) {
+  if (
+    !settings.streaming &&
+    settings.codeBlock.style === "chatcn_snippet" &&
+    isShellSnippetFence(language, code)
+  ) {
     return renderConfiguredSnippet(code, settings, settings.codeBlock.chromeClass)
   }
 
@@ -810,7 +826,9 @@ const baseComponents: Components = {
     </blockquote>
   ),
   hr: () => <hr className="border-chatcn-border my-8 border-0 border-t" />,
-  pre: ({ children }) => <>{children}</>,
+  pre: ({ children }) => (
+    <InsidePreContext.Provider value={true}>{children}</InsidePreContext.Provider>
+  ),
   code: MarkdownCode,
   span: MarkdownSpan,
   input: MarkdownInput,
@@ -821,7 +839,10 @@ const caretRoot = "[data-slot=markdown][data-caret] > [data-slot=markdown-conten
 const caretCss = `
 ${caretRoot} > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
 ${caretRoot} > :is(ul, ol):last-child > li:last-child::after,
-${caretRoot} > blockquote:last-child > p:last-child::after {
+${caretRoot} > blockquote:last-child > p:last-child::after,
+${caretRoot} > [data-slot=markdown-active-tail]:last-child > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+${caretRoot} > [data-slot=markdown-active-tail]:last-child > :is(ul, ol):last-child > li:last-child::after,
+${caretRoot} > [data-slot=markdown-active-tail]:last-child > blockquote:last-child > p:last-child::after {
   content: "";
   display: inline-block;
   inline-size: 0.52em;
@@ -833,13 +854,206 @@ ${caretRoot} > blockquote:last-child > p:last-child::after {
   translate: 0 -0.04em;
 }
 [data-slot=markdown][data-caret=waiting] > [data-slot=markdown-content] > :last-child::after,
-[data-slot=markdown][data-caret=waiting] > [data-slot=markdown-content] > :last-child > :last-child::after {
+[data-slot=markdown][data-caret=waiting] > [data-slot=markdown-content] > :last-child > :last-child::after,
+[data-slot=markdown][data-caret=waiting] > [data-slot=markdown-content] > [data-slot=markdown-active-tail]:last-child > :last-child::after,
+[data-slot=markdown][data-caret=waiting] > [data-slot=markdown-content] > [data-slot=markdown-active-tail]:last-child > :last-child > :last-child::after {
   animation: chatcn-caret-blink 1.2s steps(1, end) infinite;
 }
 @media (prefers-reduced-motion: reduce) {
   [data-slot=markdown] [data-slot=markdown-content] *::after { animation: none; }
 }
 `
+
+function parseFenceOpener(line: string): { ch: string; len: number } | null {
+  let i = 0
+  let spaces = 0
+  while (i < line.length && line.charCodeAt(i) === 32 && spaces < 3) {
+    i++
+    spaces++
+  }
+  if (i >= line.length) return null
+  const ch = line[i]
+  if (ch !== "`" && ch !== "~") return null
+  let end = i
+  while (end < line.length && line[end] === ch) end++
+  const len = end - i
+  if (len < 3) return null
+  // CommonMark: backtick fence info string cannot contain another backtick
+  if (ch === "`" && line.indexOf("`", end) !== -1) return null
+  return { ch, len }
+}
+
+function isFenceCloser(line: string, ch: string, minLen: number): boolean {
+  let i = 0
+  let spaces = 0
+  while (i < line.length && line.charCodeAt(i) === 32 && spaces < 3) {
+    i++
+    spaces++
+  }
+  let end = i
+  while (end < line.length && line[end] === ch) end++
+  if (end - i < minLen) return false
+  for (let k = end; k < line.length; k++) {
+    const c = line.charCodeAt(k)
+    if (c !== 32 && c !== 9 && c !== 13) return false
+  }
+  return true
+}
+
+function isPartialFenceMarker(line: string, expectedChar?: string): boolean {
+  let i = 0
+  let spaces = 0
+  while (i < line.length && line.charCodeAt(i) === 32 && spaces < 3) {
+    i++
+    spaces++
+  }
+  if (i >= line.length) return false
+  const ch = line[i]
+  if (expectedChar ? ch !== expectedChar : ch !== "`" && ch !== "~") return false
+  let end = i
+  while (end < line.length && line[end] === ch) end++
+  const len = end - i
+  if (len === 0 || len >= 3) return false
+  for (let k = end; k < line.length; k++) {
+    const c = line.charCodeAt(k)
+    if (c !== 32 && c !== 9 && c !== 13) return false
+  }
+  return true
+}
+
+/**
+ * Deterministic zero-regex streaming splitter: separates completed top-level markdown blocks
+ * from the active streaming tail so completed paragraphs, tables, and code blocks stay
+ * memoized (zero re-parse, zero re-highlight, zero spurious carets on finished blocks).
+ */
+function splitStreamingMarkdownBlocks(source: string): {
+  stableBlocks: string[]
+  activeTail: string
+} {
+  const stableBlocks: string[] = []
+  let blockStart = 0
+  let pos = 0
+  let fenceCh = ""
+  let fenceLen = 0
+  let inMath = false
+  const total = source.length
+
+  while (pos < total) {
+    const nl = source.indexOf("\n", pos)
+    if (nl === -1) break
+    const line = source.slice(pos, nl)
+    const nextPos = nl + 1
+
+    if (fenceCh) {
+      if (isFenceCloser(line, fenceCh, fenceLen)) {
+        fenceCh = ""
+        fenceLen = 0
+        const chunk = source.slice(blockStart, nextPos)
+        if (chunk.trim().length > 0) stableBlocks.push(chunk)
+        blockStart = nextPos
+      }
+    } else if (inMath) {
+      if (line.trim() === "$$") {
+        inMath = false
+        const chunk = source.slice(blockStart, nextPos)
+        if (chunk.trim().length > 0) stableBlocks.push(chunk)
+        blockStart = nextPos
+      }
+    } else {
+      const opener = parseFenceOpener(line)
+      if (opener) {
+        if (pos > blockStart) {
+          const prev = source.slice(blockStart, pos)
+          if (prev.trim().length > 0) stableBlocks.push(prev)
+          blockStart = pos
+        }
+        fenceCh = opener.ch
+        fenceLen = opener.len
+      } else if (line.trim() === "$$") {
+        inMath = true
+      } else if (line.trim().length === 0) {
+        // Only split across a blank line if the next line is not an indented list continuation
+        const nextChar = nextPos < total ? source.charCodeAt(nextPos) : -1
+        const nextIsIndented =
+          nextChar === 9 ||
+          (nextChar === 32 && nextPos + 1 < total && source.charCodeAt(nextPos + 1) === 32)
+        if (!nextIsIndented && nextPos < total) {
+          const chunk = source.slice(blockStart, nextPos)
+          if (chunk.trim().length > 0) stableBlocks.push(chunk)
+          blockStart = nextPos
+        }
+      }
+    }
+    pos = nextPos
+  }
+
+  let activeTail = source.slice(blockStart)
+  // Normalize partial fence lines in the streaming tail so raw `` / ```lang never flash as text
+  if (activeTail.length > 0) {
+    let tailFenceCh = ""
+    let tailFenceLen = 0
+    let cursor = 0
+    while (cursor < activeTail.length) {
+      const nl = activeTail.indexOf("\n", cursor)
+      if (nl === -1) break
+      const line = activeTail.slice(cursor, nl)
+      if (tailFenceCh) {
+        if (isFenceCloser(line, tailFenceCh, tailFenceLen)) {
+          tailFenceCh = ""
+          tailFenceLen = 0
+        }
+      } else {
+        const opener = parseFenceOpener(line)
+        if (opener) {
+          tailFenceCh = opener.ch
+          tailFenceLen = opener.len
+        }
+      }
+      cursor = nl + 1
+    }
+    const lastLine = activeTail.slice(cursor)
+    if (lastLine.length > 0) {
+      if (tailFenceCh) {
+        // Hide 1-2 char partial closing fence (e.g. "``") until the 3rd delimiter closes it
+        if (isPartialFenceMarker(lastLine, tailFenceCh)) {
+          activeTail = activeTail.slice(0, cursor)
+        }
+      } else {
+        // Hide 1-2 char partial opening fence (e.g. "`" or "``")
+        if (isPartialFenceMarker(lastLine)) {
+          activeTail = activeTail.slice(0, cursor)
+        } else if (parseFenceOpener(lastLine)) {
+          // Immediately promote "```rust" into an open code block frame without raw backtick flash
+          activeTail = `${activeTail}\n`
+        }
+      }
+    }
+  }
+
+  return { stableBlocks, activeTail }
+}
+
+const CompletedMarkdownBlock = React.memo(function CompletedMarkdownBlock({
+  markdown,
+  settings,
+  remarkPlugins,
+  components,
+}: {
+  markdown: string
+  settings: MarkdownSettings
+  remarkPlugins: Parameters<typeof ReactMarkdown>[0]["remarkPlugins"]
+  components: Components
+}) {
+  return (
+    <SettingsContext.Provider value={settings}>
+      <div data-slot="markdown-stable-block" className="contents">
+        <ReactMarkdown remarkPlugins={remarkPlugins} components={components}>
+          {markdown}
+        </ReactMarkdown>
+      </div>
+    </SettingsContext.Provider>
+  )
+})
 
 interface MarkdownProps extends Omit<React.ComponentProps<"div">, "children"> {
   children: string
@@ -953,6 +1167,13 @@ function Markdown({
       live,
     ],
   )
+  const completedSettings = React.useMemo<MarkdownSettings>(
+    () => ({
+      ...settings,
+      streaming: false,
+    }),
+    [settings],
+  )
   const merged = React.useMemo(
     () => (overrides ? { ...baseComponents, ...overrides } : baseComponents),
     [overrides],
@@ -963,6 +1184,10 @@ function Markdown({
         ? shown.text
         : normalizeBlockMathFences(shown.text),
     [shown.text, richBlocks?.enableMath],
+  )
+  const streamingSplit = React.useMemo(
+    () => (live ? splitStreamingMarkdownBlocks(preparedMarkdown) : null),
+    [live, preparedMarkdown],
   )
   const remarkPlugins = React.useMemo(
     () => (richBlocks?.enableMath === false ? [remarkGfm] : [remarkGfm, remarkZenkoMath]),
@@ -1011,9 +1236,30 @@ function Markdown({
             data-slot="markdown-content"
             className="space-y-0 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
           >
-            <ReactMarkdown remarkPlugins={remarkPlugins} components={merged}>
-              {preparedMarkdown}
-            </ReactMarkdown>
+            {streamingSplit ? (
+              <>
+                {streamingSplit.stableBlocks.map((block, idx) => (
+                  <CompletedMarkdownBlock
+                    key={idx}
+                    markdown={block}
+                    settings={completedSettings}
+                    remarkPlugins={remarkPlugins}
+                    components={merged}
+                  />
+                ))}
+                {streamingSplit.activeTail.length > 0 ? (
+                  <div data-slot="markdown-active-tail" className="contents">
+                    <ReactMarkdown remarkPlugins={remarkPlugins} components={merged}>
+                      {streamingSplit.activeTail}
+                    </ReactMarkdown>
+                  </div>
+                ) : null}
+              </>
+            ) : (
+              <ReactMarkdown remarkPlugins={remarkPlugins} components={merged}>
+                {preparedMarkdown}
+              </ReactMarkdown>
+            )}
           </div>
         )}
         <span aria-live="polite" aria-atomic="true" className="sr-only">

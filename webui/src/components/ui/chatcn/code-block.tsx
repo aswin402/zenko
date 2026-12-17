@@ -263,6 +263,24 @@ interface CodeBlockBodyProps extends CodeBlockOptions {
   label: string
 }
 
+const RECENTLY_STREAMED_CODE_PREFIXES = new Set<string>()
+const MAX_RECENT_STREAMED_CODE = 64
+
+function codeStreamFingerprint(language: string | undefined, source: string): string | null {
+  if (source.length < 24) return null
+  return `${(language || "").toLowerCase()}:${source.slice(0, 96)}`
+}
+
+function rememberStreamedCode(language: string | undefined, source: string) {
+  const fp = codeStreamFingerprint(language, source)
+  if (!fp) return
+  if (RECENTLY_STREAMED_CODE_PREFIXES.size >= MAX_RECENT_STREAMED_CODE) {
+    const oldest = RECENTLY_STREAMED_CODE_PREFIXES.values().next().value
+    if (oldest) RECENTLY_STREAMED_CODE_PREFIXES.delete(oldest)
+  }
+  RECENTLY_STREAMED_CODE_PREFIXES.add(fp)
+}
+
 function CodeBlockBody({
   code,
   language,
@@ -279,8 +297,19 @@ function CodeBlockBody({
   const { lines } = useChatcnHighlight(source, language, { streaming })
   const marked = React.useMemo(() => parseLineRanges(highlightLines), [highlightLines])
 
-  // Decide once, at mount: a block that arrived streaming stays open when it finishes.
-  const [streamedIn] = React.useState(streaming)
+  React.useEffect(() => {
+    if (streaming) {
+      rememberStreamedCode(language, source)
+    }
+  }, [streaming, language, source])
+
+  // Decide once, at mount: a block that arrived streaming (or just finished streaming before
+  // live->completed handoff) stays open so the reader never loses their place.
+  const [streamedIn] = React.useState(() => {
+    if (streaming) return true
+    const fp = codeStreamFingerprint(language, source)
+    return fp !== null && RECENTLY_STREAMED_CODE_PREFIXES.has(fp)
+  })
   const limit = collapseAfter === false ? Number.POSITIVE_INFINITY : collapseAfter
   const collapsible = !streamedIn && !streaming && lines.length > limit + 3
   const [expanded, setExpanded] = React.useState(false)
@@ -426,13 +455,19 @@ function CodeBlock({
         <CodeBlockHeader>
           <figcaption
             className={cn(
-              "min-w-0 flex-1 truncate",
+              "inline-flex min-w-0 flex-1 items-center gap-2 truncate",
               filename
                 ? "chatcn-text-12 text-chatcn-fg-muted font-mono"
                 : "chatcn-text-12 text-chatcn-fg-subtle",
             )}
           >
-            {filename ?? label}
+            {streaming ? (
+              <span
+                aria-hidden="true"
+                className="size-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent)]"
+              />
+            ) : null}
+            <span className="truncate">{filename ?? label}</span>
           </figcaption>
           <div className="flex shrink-0 items-center gap-0.5">
             {actions}

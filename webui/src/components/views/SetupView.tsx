@@ -29,7 +29,7 @@ import {
   Zap,
   type LucideIcon,
 } from 'lucide-react'
-import { api, formatCompactTokens } from '@/lib/api'
+import { api } from '@/lib/api'
 import { EASE_OUT } from '@/lib/ease'
 import type {
   BrowserBeamColorDescriptor,
@@ -39,12 +39,13 @@ import type {
   BrowserMenuPositionDescriptor,
   BrowserOverlayConfig,
   BrowserStatusPayload,
+  CliAgentStatus,
   ConciseMode,
   ConciseModeDescriptor,
   LspServerDescriptor,
   LspServerRuntimeStatus,
   McpServerStatus,
-  ModelInfo,
+  OpenAiOAuthStatus,
   ProviderDescriptor,
   SettingsGroupSchema,
   SettingsPageSchema,
@@ -63,7 +64,6 @@ import { SttSettingsPanel } from '@/components/views/SttSettingsPanel'
 import {
   FALLBACK_CONCISE_MODES,
   FALLBACK_ZMODES,
-  formatZModeSpecChips,
   type ConciseUpdatePatch,
 } from '@/components/chat/ZModeControl'
 import { ThemeToggle } from '@/components/motion/theme-toggle'
@@ -72,9 +72,19 @@ import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import { ZenkoSelect } from '@/components/ui/ZenkoSelect'
 import { TokenEconomyPanel } from './TokenEconomyPanel'
+import { ProvidersSettingsPanel } from './ProvidersSettingsPanel'
+import { ZModeSettingsPanel } from './ZModeSettingsPanel'
 import { BrowserBeamFrame, BrowserOverlayStudio } from './BrowserOverlayStudio'
-import { InputField, splitShellArgs, type SecondaryTabsVariant } from './shared'
-import { UiStacksMcpServers, UiStacksModelFallback } from '@/components/uistacks'
+import { splitShellArgs, type SecondaryTabsVariant } from './shared'
+import { UiStacksMcpServers } from '@/components/uistacks'
+import {
+  SettingsBadge,
+  SettingsField,
+  SettingsGroup,
+  SettingsPanel,
+  SettingsSwitch,
+  SettingsToggleRow,
+} from './settingsPrimitives'
 
 const PAGE_ICON_MAP: Record<string, LucideIcon> = {
   cpu: Cpu,
@@ -91,72 +101,79 @@ const PAGE_ICON_MAP: Record<string, LucideIcon> = {
   mic: Mic,
 }
 
+const PAGE_STYLE_BADGE: Readonly<Record<string, string>> = {
+  providers: 'Style 1 · Icon Cards',
+  notifications: 'Style 2 · Hairline List',
+  zmode: 'Style 3 · Tactile Bento',
+  economy: 'Style 4 · Swiss Ledger',
+}
+
 const DEFAULT_SETTINGS_GROUPS: readonly SettingsGroupSchema[] = [
   {
     id: 'core',
-    label: 'Core & Models',
-    description: 'Providers, models, workspace, budget, and policy.',
+    label: 'Core',
+    description: '',
     pages: [
       {
         id: 'providers',
         label: 'Providers & Models',
-        subtitle: 'Configure LLM providers, encrypted API keys, base URLs, and live model discovery.',
+        subtitle: '',
         icon: 'cpu',
-        keywords: ['provider', 'model', 'api', 'key'],
+        keywords: ['provider', 'model', 'api', 'key', 'free', 'groq', 'mistral', 'opencode'],
       },
       {
         id: 'workspace',
         label: 'Workspace & Policy',
-        subtitle: 'Control workspace directory, daily USD spend ceiling, policy, and streaming.',
+        subtitle: '',
         icon: 'shield',
         keywords: ['workspace', 'budget', 'policy', 'streaming'],
       },
       {
         id: 'notifications',
-        label: 'Toast Notifications',
-        subtitle: 'Choose which live agent, task, memory, skill, approval, and system toasts appear.',
+        label: 'Notifications',
+        subtitle: '',
         icon: 'bell',
-        keywords: ['toast', 'notifications', 'alerts', 'mute', 'thinking'],
+        keywords: ['toast', 'notifications', 'alerts', 'mute'],
       },
     ],
   },
   {
     id: 'intelligence',
-    label: 'Intelligence & Economy',
-    description: 'Adaptive ZMode context engineering and Token Economy.',
+    label: 'Intelligence',
+    description: '',
     pages: [
       {
         id: 'zmode',
-        label: 'ZMode Engine',
-        subtitle: 'Tune token density, reasoning verbosity, prose compaction, and Read-Less efficiency.',
+        label: 'ZMode',
+        subtitle: '',
         icon: 'zap',
         keywords: ['zmode', 'concise', 'context'],
       },
       {
         id: 'economy',
         label: 'Token Economy',
-        subtitle: 'Manage Micro-Skills, soft tool pruning, P90 loop guardrails, and ROI savings.',
+        subtitle: '',
         icon: 'gauge',
         keywords: ['economy', 'pruning', 'roi'],
       },
       {
         id: 'autocomplete',
-        label: 'ZenkoSuggest Autocomplete',
-        subtitle: 'Offline ghost-text completion and optional Tier-2 Fast AI fallback.',
+        label: 'Autocomplete',
+        subtitle: '',
         icon: 'sparkles',
         keywords: ['autocomplete', 'ghost', 'suggest'],
       },
       {
         id: 'tts',
-        label: 'Text-to-Speech (TTS)',
-        subtitle: 'Read Aloud speech synthesis (Built-in Rust Candle, Edge Neural, Browser, Cloud).',
+        label: 'Text-to-Speech',
+        subtitle: '',
         icon: 'volume',
         keywords: ['tts', 'voice', 'speech', 'kokoro'],
       },
       {
         id: 'stt',
-        label: 'Speech-to-Text (STT)',
-        subtitle: 'Chat mic dictation (Built-in Rust Candle Whisper, Browser Live, Cloud).',
+        label: 'Speech-to-Text',
+        subtitle: '',
         icon: 'mic',
         keywords: ['stt', 'mic', 'whisper', 'dictation'],
       },
@@ -164,27 +181,27 @@ const DEFAULT_SETTINGS_GROUPS: readonly SettingsGroupSchema[] = [
   },
   {
     id: 'integrations',
-    label: 'Channels & Extensions',
-    description: 'Telegram gateway, ZSearch metasearch, external MCP, and pooled LSP.',
+    label: 'Integrations',
+    description: '',
     pages: [
       {
         id: 'telegram',
-        label: 'Telegram Gateway',
-        subtitle: 'Connect a 24/7 Telegram bot with encrypted token storage and verification.',
+        label: 'Telegram',
+        subtitle: '',
         icon: 'message',
         keywords: ['telegram', 'bot', 'gateway'],
       },
       {
         id: 'zsearch',
-        label: 'ZSearch Web Search',
-        subtitle: 'Configure zero-API-key metasearch cascade, SearXNG, Tavily, and Brave keys.',
+        label: 'Web Search',
+        subtitle: '',
         icon: 'globe',
         keywords: ['search', 'searxng', 'tavily', 'brave'],
       },
       {
         id: 'mcp_lsp',
-        label: 'MCP Servers & LSP Pool',
-        subtitle: 'Attach external stdio/HTTP MCP servers and inspect the pooled LSP daemon.',
+        label: 'MCP & LSP',
+        subtitle: '',
         icon: 'plug',
         keywords: ['mcp', 'lsp', 'tools'],
       },
@@ -192,20 +209,20 @@ const DEFAULT_SETTINGS_GROUPS: readonly SettingsGroupSchema[] = [
   },
   {
     id: 'browser',
-    label: 'Agent Browser',
-    description: 'Native ZBrowser engine controls, priority order, and visual HUD.',
+    label: 'Browser',
+    description: '',
     pages: [
       {
         id: 'zbrowser_engine',
-        label: 'ZBrowser Engine',
-        subtitle: 'Manage native WebKit/Chromium browser lifecycle, tabs, RAM, and domain guards.',
+        label: 'Browser Engine',
+        subtitle: '',
         icon: 'compass',
         keywords: ['browser', 'cdp', 'ram', 'tabs'],
       },
       {
         id: 'zbrowser_overlay',
-        label: 'Overlay & Cursor HUD',
-        subtitle: 'Configure live Border Beam / Aura, Bibata AI Cursor, and Page-Agent HUD.',
+        label: 'Overlay & Cursor',
+        subtitle: '',
         icon: 'sparkles',
         keywords: ['overlay', 'beam', 'cursor', 'hud'],
       },
@@ -213,78 +230,6 @@ const DEFAULT_SETTINGS_GROUPS: readonly SettingsGroupSchema[] = [
   },
 ]
 
-function SettingSwitchRow({
-  title,
-  description,
-  checked,
-  disabled = false,
-  onToggle,
-}: {
-  title: string
-  description: ReactNode
-  checked: boolean
-  disabled?: boolean
-  onToggle: () => void
-}) {
-  return (
-    <div className="z-card-item flex min-w-0 items-center justify-between gap-4 px-3.5 py-3">
-      <div className="min-w-0">
-        <div className="text-[12.5px] font-medium text-[var(--fg)]">{title}</div>
-        <div className="mt-0.5 text-[11.5px] leading-snug text-[var(--muted)]">{description}</div>
-      </div>
-      <button
-        type="button"
-        role="switch"
-        aria-label={title}
-        aria-checked={checked}
-        disabled={disabled}
-        onClick={onToggle}
-        className="relative inline-flex h-5.5 w-10 shrink-0 cursor-pointer items-center rounded-full border transition-colors disabled:opacity-60"
-        style={{
-          backgroundColor: checked ? 'var(--accent)' : 'var(--bg)',
-          borderColor: checked ? 'var(--accent)' : 'var(--border)',
-        }}
-      >
-        <span
-          className={cn(
-            'inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform',
-            checked ? 'translate-x-5' : 'translate-x-1',
-          )}
-        />
-      </button>
-    </div>
-  )
-}
-
-function StatusPill({ label, accent = false }: { label: string; accent?: boolean }) {
-  return (
-    <span
-      className="shrink-0 rounded-full border px-2 py-0.5 font-mono text-[10.5px]"
-      style={
-        accent
-          ? {
-              color: 'var(--accent)',
-              borderColor: 'color-mix(in srgb, var(--accent) 40%, transparent)',
-              backgroundColor: 'color-mix(in srgb, var(--accent) 10%, transparent)',
-            }
-          : {
-              color: 'var(--muted)',
-              borderColor: 'var(--border)',
-              backgroundColor: 'var(--surface)',
-            }
-      }
-    >
-      {label}
-    </span>
-  )
-}
-
-/**
- * Full-Screen Hierarchical Settings Studio (mirroring AppearanceStudio's 2-pane Studio shell).
- * - Driven declaratively from Rust `SETTINGS_STUDIO_SCHEMA` via `/api/bootstrap` (zero hardcoded menus).
- * - Preserves 100% of provider, workspace, ZMode, Token Economy, Telegram, ZSearch, MCP/LSP, and ZBrowser controls.
- * - Strictly respects 60/30/10 CSS tokens + user card/border/background customizations + zero horizontal overflow.
- */
 export function SetupView({
   ui,
   settingsSchema = [],
@@ -293,7 +238,10 @@ export function SetupView({
   browserLaunchModeOptions = [],
   config,
   providers,
+  cliAgents = [],
+  openaiCodexOAuth = null,
   configuredProviders,
+  providerKeyPreviews = {},
   zmodes = [],
   zmode = 'balanced',
   zmodeCustomized = false,
@@ -333,7 +281,10 @@ export function SetupView({
   browserLaunchModeOptions?: StudioOption[]
   config: any
   providers: ProviderDescriptor[]
+  cliAgents?: CliAgentStatus[]
+  openaiCodexOAuth?: OpenAiOAuthStatus | null
   configuredProviders: Record<string, boolean>
+  providerKeyPreviews?: Record<string, string>
   zmodes?: ZModeDescriptor[]
   zmode?: ZMode
   zmodeCustomized?: boolean
@@ -370,27 +321,21 @@ export function SetupView({
   const reduce = useReducedMotion() ?? false
   const groups = settingsSchema.length > 0 ? settingsSchema : DEFAULT_SETTINGS_GROUPS
   const flatPages = useMemo(
-    () =>
-      groups.flatMap((grp) =>
-        grp.pages.map((page) => ({ group: grp, page })),
-      ),
+    () => groups.flatMap((grp) => grp.pages.map((page) => ({ group: grp, page }))),
     [groups],
   )
 
-  const [activePageId, setActivePageId] = useState<string>(
-    () =>
-      initialPageId && flatPages.some((p) => p.page.id === initialPageId)
-        ? initialPageId
-        : flatPages[0]?.page.id || 'providers',
+  const [activePageId, setActivePageId] = useState<string>(() =>
+    initialPageId && flatPages.some((p) => p.page.id === initialPageId)
+      ? initialPageId
+      : flatPages[0]?.page.id || 'providers',
   )
   useEffect(() => {
     if (initialPageId && flatPages.some((p) => p.page.id === initialPageId)) {
       setActivePageId(initialPageId)
     }
   }, [initialPageId, flatPages])
-  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(() =>
-    Object.fromEntries(groups.map((g) => [g.id, true])),
-  )
+
   const [searchQuery, setSearchQuery] = useState('')
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const searchInputRef = useRef<HTMLInputElement>(null)
@@ -414,21 +359,10 @@ export function SetupView({
 
   const activeEntry =
     flatPages.find((item) => item.page.id === activePageId) || flatPages[0]
-  const activeIndex = flatPages.findIndex((item) => item.page.id === activeEntry?.page.id)
 
   const selectPage = (pageId: string) => {
     setActivePageId(pageId)
     setMobileNavOpen(false)
-    const found = flatPages.find((item) => item.page.id === pageId)
-    if (found) {
-      setExpandedGroups((prev) => ({ ...prev, [found.group.id]: true }))
-    }
-  }
-
-  const goStep = (delta: -1 | 1) => {
-    if (flatPages.length === 0) return
-    const nextIdx = (activeIndex + delta + flatPages.length) % flatPages.length
-    selectPage(flatPages[nextIdx].page.id)
   }
 
   const searchHits = useMemo(() => {
@@ -440,11 +374,10 @@ export function SetupView({
     })
   }, [flatPages, searchQuery])
 
-  // ─── Core Provider, Workspace, Telegram & Policy State ──────────────────────
+  // Core Provider, Workspace, Telegram & Policy State
   const initialKind = config?.provider?.kind || providers[0]?.id || 'openrouter'
   const [providerKind, setProviderKind] = useState(initialKind)
-  const activeDesc =
-    providers.find((p) => p.id === providerKind) || providers[0] || null
+  const activeDesc = providers.find((p) => p.id === providerKind) || providers[0] || null
 
   const [apiKey, setApiKey] = useState('')
   const [baseUrl, setBaseUrl] = useState(
@@ -452,11 +385,14 @@ export function SetupView({
   )
   const [leadModel, setLeadModel] = useState(config?.provider?.lead_model || '')
   const [fastModel, setFastModel] = useState(config?.provider?.fast_model || '')
-  const [fallbacks, setFallbacks] = useState((config?.provider?.fallbacks || []).join(', '))
-  const [discoveredModels, setDiscoveredModels] = useState<ModelInfo[]>([])
-  const [modelFilter, setModelFilter] = useState('')
-  const [loadingModels, setLoadingModels] = useState(false)
-  const fetchSeq = useRef(0)
+  const [fallbacksList, setFallbacksList] = useState<string[]>(() =>
+    Array.isArray(config?.provider?.fallbacks) ? config.provider.fallbacks : [],
+  )
+  useEffect(() => {
+    if (Array.isArray(config?.provider?.fallbacks)) {
+      setFallbacksList(config.provider.fallbacks)
+    }
+  }, [config?.provider?.fallbacks])
 
   const [tgToken, setTgToken] = useState('')
   const [tgEnabled, setTgEnabled] = useState(Boolean(config?.telegram?.enabled))
@@ -471,11 +407,8 @@ export function SetupView({
   const [tgStatus, setTgStatus] = useState('')
   const [saving, setSaving] = useState(false)
   const [savingConcise, setSavingConcise] = useState(false)
-  const [fineTuneOpen, setFineTuneOpen] = useState(false)
 
   const effectiveZModes = zmodes.length > 0 ? zmodes : FALLBACK_ZMODES
-  const activeZModeDesc =
-    effectiveZModes.find((m) => m.id === zmode) ?? effectiveZModes[1] ?? effectiveZModes[0]
   const effectiveConciseModes =
     conciseModes.length > 0 ? conciseModes : FALLBACK_CONCISE_MODES
 
@@ -483,10 +416,10 @@ export function SetupView({
     executionPolicyOptions.length > 0
       ? executionPolicyOptions
       : [
-          { value: 'autonomous', label: 'Autonomous', hint: 'Full self-directed execution + dangerous-command guard' },
-          { value: 'balanced', label: 'Balanced', hint: 'Ask approval before destructive shell commands' },
-          { value: 'strict', label: 'Strict', hint: 'Ask approval before writes & shell execution' },
-          { value: 'plan', label: 'Plan Only', hint: 'Read-only inspection and architectural planning' },
+          { value: 'autonomous', label: 'Autonomous', hint: 'Run tools directly' },
+          { value: 'balanced', label: 'Balanced', hint: 'Confirm destructive commands' },
+          { value: 'strict', label: 'Strict', hint: 'Confirm writes & shell' },
+          { value: 'plan', label: 'Plan only', hint: 'Read-only mode' },
         ]
 
   const applyZModeSelection = async (nextMode: ZMode) => {
@@ -509,7 +442,7 @@ export function SetupView({
     }
   }
 
-  // ─── ZSearch, MCP/LSP & ZBrowser State ──────────────────────────────────────
+  // ZSearch, MCP/LSP & ZBrowser State
   const [searchEnabled, setSearchEnabled] = useState(config?.web_search?.enabled ?? true)
   const [searchProvider, setSearchProvider] = useState(config?.web_search?.provider || 'auto')
   const [searxngUrl, setSearxngUrl] = useState(config?.web_search?.searxng_url || '')
@@ -701,29 +634,6 @@ export function SetupView({
   const hasSelectedKey = Boolean(configuredProviders[providerKind])
   const needsKey = activeDesc ? activeDesc.requires_api_key : true
 
-  const loadLiveModels = async (kind: string, url: string, refresh = false) => {
-    const seq = ++fetchSeq.current
-    setLoadingModels(true)
-    try {
-      const qs = new URLSearchParams({ provider: kind })
-      if (url.trim()) qs.set('base_url', url.trim())
-      if (refresh) qs.set('refresh', 'true')
-      const list = await api<ModelInfo[]>(`/api/models?${qs.toString()}`)
-      if (seq !== fetchSeq.current) return
-      setDiscoveredModels(list)
-      setLeadModel((prev: string) => prev.trim() || list[0]?.id || '')
-      setFastModel((prev: string) => prev.trim() || list[0]?.id || '')
-    } catch {
-      if (seq === fetchSeq.current) setDiscoveredModels([])
-    } finally {
-      if (seq === fetchSeq.current) setLoadingModels(false)
-    }
-  }
-
-  useEffect(() => {
-    loadLiveModels(providerKind, baseUrl)
-  }, [providerKind])
-
   const selectProvider = (nextKind: string) => {
     setProviderKind(nextKind)
     setApiKey('')
@@ -740,10 +650,18 @@ export function SetupView({
     }
   }
 
+  const handleStreamingToggle = () => {
+    if (onToggleStreaming) {
+      onToggleStreaming()
+    } else {
+      setLocalStreaming((v: boolean) => !v)
+    }
+  }
+
   const saveCoreSetup = async (exitAfter = false) => {
     setSaving(true)
     try {
-      const resolvedLead = leadModel.trim() || discoveredModels[0]?.id || ''
+      const resolvedLead = leadModel.trim()
       const resolvedFast = fastModel.trim() || resolvedLead
       await api('/api/setup', {
         method: 'POST',
@@ -753,10 +671,7 @@ export function SetupView({
           base_url: baseUrl.trim(),
           lead_model: resolvedLead,
           fast_model: resolvedFast,
-          fallbacks: fallbacks
-            .split(',')
-            .map((s: string) => s.trim())
-            .filter(Boolean),
+          fallbacks: fallbacksList,
           telegram_bot_token: tgToken.trim() || null,
           telegram_enabled: tgEnabled,
           workspace_dir: workspaceDir.trim(),
@@ -768,7 +683,7 @@ export function SetupView({
           enable_streaming: effectiveStreaming,
         }),
       })
-      toast(`Saved ${activeDesc?.label || providerKind} to ~/.zenko/zenko.toml & vault.enc`, 'success')
+      toast(`Saved ${activeDesc?.label || providerKind}`, 'success')
       if (exitAfter) {
         onSaved()
       } else {
@@ -818,7 +733,7 @@ export function SetupView({
         }),
       })
       await refreshBrowserStatus()
-      toast('Saved ZBrowser configuration', 'success')
+      toast('Saved browser settings', 'success')
       onRefreshBootstrap?.()
     } catch (e: any) {
       toast(e.message, 'error')
@@ -849,291 +764,71 @@ export function SetupView({
     setBrowserAddEngine('')
   }
 
-  const filteredModels = useMemo(() => {
-    const q = modelFilter.trim().toLowerCase()
-    const source = q
-      ? discoveredModels.filter(
-          (m) => m.id.toLowerCase().includes(q) || (m.name || '').toLowerCase().includes(q),
-        )
-      : discoveredModels
-    return source.slice(0, 32)
-  }, [discoveredModels, modelFilter])
-
-  // Compact sidebar badges driven purely by live state (60/30/10 monochrome + accent)
-  const PAGE_STATUS_BADGE: Record<string, string | undefined> = {
-    providers: !needsKey ? 'local' : hasSelectedKey ? 'ready' : 'setup',
-    workspace: policyMode,
-    zmode: activeZModeDesc?.label,
-    telegram: tgEnabled ? 'on' : 'off',
-    zsearch: searchEnabled ? 'on' : 'off',
-    mcp_lsp: `${mcpServers.length} MCP`,
-    zbrowser_engine: browserStatus?.running ? 'live' : 'idle',
+  const PAGE_STATUS_HINT: Record<string, { label: string; accent?: boolean } | undefined> = {
+    providers: needsKey && !hasSelectedKey ? { label: 'Setup', accent: true } : undefined,
+    mcp_lsp: mcpServers.length > 0 ? { label: `${mcpServers.length}` } : undefined,
+    zbrowser_engine: browserStatus?.running ? { label: 'Live', accent: true } : undefined,
   }
 
   const activeMode: 'dark' | 'light' = ui?.mode === 'light' ? 'light' : 'dark'
   const themeTransition = ui?.motion?.theme_transition || 'circle-blur'
 
-  // ─── Declarative Page Renderers (zero if/else chains!) ─────────────────────
   const PAGE_RENDERERS: Record<string, () => ReactNode> = {
     providers: () => (
-      <div className="flex flex-col gap-5">
-        <div className="z-surface-card flex flex-col gap-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-[14.5px] font-semibold text-[var(--fg)]">
-                Active Provider &amp; Credentials
-              </h2>
-              <p className="mt-0.5 text-[12px] text-[var(--muted)]">
-                Secrets encrypt at rest via ChaCha20-Poly1305 in <code className="font-mono">vault.enc</code> and never enter shell or LLM context.
-              </p>
-            </div>
-            <StatusPill
-              label={!needsKey ? 'No Key Needed' : hasSelectedKey ? 'Vault Key Set' : 'Key Required'}
-              accent={needsKey && !hasSelectedKey}
-            />
-          </div>
-
-          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-            <div className="flex flex-col gap-1 text-[11.5px] text-[var(--muted)]">
-              <span>LLM Provider</span>
-              <ZenkoSelect
-                ariaLabel="LLM Provider"
-                value={providerKind}
-                onChange={selectProvider}
-                options={providers.map((p) => ({
-                  value: p.id,
-                  label: `${p.label}${configuredProviders[p.id] && p.requires_api_key ? ' · Key Set' : ''}`,
-                }))}
-              />
-            </div>
-            <InputField
-              label={needsKey ? 'API Key (blank keeps saved key)' : 'API Key (optional)'}
-              type="password"
-              value={apiKey}
-              onChange={setApiKey}
-              placeholder={activeDesc?.vault_secret_key || 'Paste API key...'}
-              mono
-            />
-          </div>
-
-          {activeDesc && (
-            <p className="-mt-1 text-[12px] text-[var(--muted)]">{activeDesc.description}</p>
-          )}
-
-          <InputField label="API Base URL" value={baseUrl} onChange={setBaseUrl} mono />
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              className="z-btn z-btn-secondary z-btn-sm"
-              onClick={async () => {
-                setProviderStatus('Verifying...')
-                try {
-                  const res = await api('/api/setup/verify-provider', {
-                    method: 'POST',
-                    body: JSON.stringify({
-                      provider_kind: providerKind,
-                      api_key: apiKey.trim() || null,
-                      base_url: baseUrl.trim(),
-                    }),
-                  })
-                  setProviderStatus(`Connected · ${res.model_count || 0} models`)
-                  loadLiveModels(providerKind, baseUrl, true)
-                } catch (e: any) {
-                  setProviderStatus(e.message)
-                }
-              }}
-            >
-              Verify Connection
-            </button>
-            {providerStatus && (
-              <span className="font-mono text-[11.5px] text-[var(--muted)]">{providerStatus}</span>
-            )}
-          </div>
-
-          <SettingSwitchRow
-            title="Live Response Streaming"
-            description="Stream model thinking and response tokens live over SSE as they arrive. Applies immediately across all chats."
-            checked={effectiveStreaming}
-            onToggle={() => {
-              if (onToggleStreaming) {
-                onToggleStreaming()
-              } else {
-                setLocalStreaming((v: boolean) => !v)
-              }
-            }}
-          />
-        </div>
-
-        <div className="z-surface-card flex flex-col gap-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-[14.5px] font-semibold text-[var(--fg)]">Model Routing</h2>
-              <p className="mt-0.5 text-[12px] text-[var(--muted)]">
-                Pick a lead reasoning model and an optional fast model for subagents and summaries.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => loadLiveModels(providerKind, baseUrl, true)}
-              className="z-btn z-btn-secondary z-btn-sm"
-            >
-              <RefreshCw size={12} className={loadingModels ? 'animate-spin' : ''} />
-              <span>Refresh Live Models</span>
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-            <InputField
-              label="Lead Model (auto-discovered if blank)"
-              value={leadModel}
-              onChange={setLeadModel}
-              placeholder="Pick from live list below or paste ID..."
-              mono
-            />
-            <InputField
-              label="Fast / Subagent Model"
-              value={fastModel}
-              onChange={setFastModel}
-              placeholder="Optional faster model ID..."
-              mono
-            />
-          </div>
-
-          {providerKind === 'openrouter' &&
-            ((ui?.components.workspace_views?.model_fallback_style || 'uistacks_model_fallback') ===
-            'uistacks_model_fallback' ? (
-              <UiStacksModelFallback
-                primaryModel={leadModel}
-                fallbacks={fallbacks
-                  .split(',')
-                  .map((s: string) => s.trim())
-                  .filter(Boolean)}
-                onChange={(nextList) => setFallbacks(nextList.join(', '))}
-              />
-            ) : (
-              <InputField
-                label="OpenRouter Fallback Models (comma-separated)"
-                value={fallbacks}
-                onChange={setFallbacks}
-                placeholder="anthropic/claude-sonnet-4, google/gemini-2.5-flash"
-                mono
-              />
-            ))}
-
-          <div className="flex flex-col gap-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-mono text-[11px] text-[var(--muted)]">
-                Live Working Models ({discoveredModels.length}) · Free First
-              </span>
-              <div className="relative w-full sm:w-56">
-                <Search
-                  size={12}
-                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--muted)]"
-                />
-                <input
-                  type="text"
-                  value={modelFilter}
-                  onChange={(e) => setModelFilter(e.target.value)}
-                  placeholder="Filter models..."
-                  className="w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] py-1 pl-7 pr-2.5 font-mono text-[11px] text-[var(--fg)] placeholder:text-[var(--muted)]/65 focus:border-[var(--accent)] focus:outline-none"
-                />
-              </div>
-            </div>
-            <CompactScrollArea
-              autoHeight
-              className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)]"
-              viewportClassName="max-h-48 p-2.5 pr-3"
-            >
-              <div className="flex flex-wrap gap-1.5">
-                {loadingModels ? (
-                  <span className="font-mono text-[11px] text-[var(--muted)]">
-                    Fetching live models &amp; context windows...
-                  </span>
-                ) : filteredModels.length === 0 ? (
-                  <span className="font-mono text-[11px] text-[var(--muted)]">
-                    No matching models — verify your API key or click Refresh.
-                  </span>
-                ) : (
-                  filteredModels.map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => setLeadModel(m.id)}
-                      className={
-                        leadModel === m.id
-                          ? 'z-btn z-btn-vermilion-soft z-btn-sm font-mono text-[10.5px]'
-                          : 'z-btn z-btn-ghost z-btn-sm font-mono text-[10.5px]'
-                      }
-                    >
-                      <span className="truncate">{m.id}</span>
-                      {m.is_free && (
-                        <span className="ml-1 font-semibold" style={{ color: 'var(--accent)' }}>
-                          FREE
-                        </span>
-                      )}
-                      {m.context_length != null && (
-                        <span className="ml-1 text-[var(--muted)]">
-                          {formatCompactTokens(m.context_length)}
-                        </span>
-                      )}
-                    </button>
-                  ))
-                )}
-              </div>
-            </CompactScrollArea>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border)] pt-3">
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => saveCoreSetup(false)}
-              className="z-btn z-btn-primary z-btn-sm"
-            >
-              <Check size={13} /> {saving ? 'Saving...' : 'Save Provider Settings'}
-            </button>
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => saveCoreSetup(true)}
-              className="z-btn z-btn-secondary z-btn-sm"
-            >
-              Save &amp; Return to Chat
-            </button>
-          </div>
-        </div>
-      </div>
+      <ProvidersSettingsPanel
+        providers={providers}
+        cliAgents={cliAgents}
+        openaiCodexOAuth={openaiCodexOAuth}
+        configuredProviders={configuredProviders}
+        providerKeyPreviews={providerKeyPreviews}
+        activeProviderKind={config?.provider?.kind || providerKind}
+        activeLeadModel={config?.provider?.lead_model || ''}
+        providerKind={providerKind}
+        activeDesc={activeDesc}
+        apiKey={apiKey}
+        setApiKey={setApiKey}
+        baseUrl={baseUrl}
+        setBaseUrl={setBaseUrl}
+        fallbacks={fallbacksList}
+        onFallbacksUpdated={setFallbacksList}
+        providerStatus={providerStatus}
+        setProviderStatus={setProviderStatus}
+        effectiveStreaming={effectiveStreaming}
+        onToggleStreaming={handleStreamingToggle}
+        saving={saving}
+        onSelectProvider={selectProvider}
+        onSave={saveCoreSetup}
+        onVaultChanged={onRefreshBootstrap}
+        toast={toast}
+      />
     ),
 
     workspace: () => (
-      <div className="flex flex-col gap-5">
-        <div className="z-surface-card flex flex-col gap-4">
-          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-            <InputField
-              label="Workspace Root Directory"
-              value={workspaceDir}
-              onChange={setWorkspaceDir}
-              placeholder="."
-              mono
-            />
-            <InputField
-              label="Daily Spend Ceiling (USD)"
-              value={budget}
-              onChange={setBudget}
-              placeholder="5"
-              mono
-            />
-          </div>
-
-          <div className="flex flex-col gap-2">
-            <div>
-              <div className="text-[12.5px] font-semibold text-[var(--fg)]">Execution Policy</div>
-              <div className="text-[11.5px] text-[var(--muted)]">
-                Controls which actions Zenko executes autonomously vs. requesting human-in-the-loop approval.
-              </div>
+      <div className="flex flex-col gap-6">
+        <SettingsGroup title="Workspace">
+          <SettingsPanel padded>
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+              <SettingsField
+                label="Root directory"
+                value={workspaceDir}
+                onChange={setWorkspaceDir}
+                placeholder="."
+                mono
+              />
+              <SettingsField
+                label="Daily limit (USD)"
+                value={budget}
+                onChange={setBudget}
+                placeholder="5"
+                mono
+              />
             </div>
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          </SettingsPanel>
+        </SettingsGroup>
+
+        <SettingsGroup title="Execution policy">
+          <SettingsPanel>
+            <div className="divide-y divide-[var(--border)]">
               {effectivePolicyOptions.map((opt) => {
                 const selected = policyMode === opt.value
                 return (
@@ -1142,228 +837,81 @@ export function SetupView({
                     type="button"
                     onClick={() => setPolicyMode(opt.value)}
                     className={cn(
-                      'flex cursor-pointer flex-col gap-1 rounded-[var(--radius)] p-3 text-left transition-all',
+                      'flex w-full cursor-pointer items-center justify-between gap-4 px-4 py-3 text-left transition-colors',
                       selected
-                        ? 'border border-[var(--accent)] bg-[var(--accent)]/10 text-[var(--fg)]'
-                        : 'z-card-item text-[var(--fg)]/85 hover:text-[var(--fg)]',
+                        ? 'bg-[color-mix(in_srgb,var(--accent)_7%,var(--card))]'
+                        : 'hover:bg-[var(--card)]/70',
                     )}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[12.5px] font-semibold">{opt.label}</span>
-                      {selected && (
-                        <span
-                          className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[var(--primary-fg)]"
-                          style={{ backgroundColor: 'var(--accent)' }}
-                        >
-                          <Check size={10} strokeWidth={2.8} />
-                        </span>
-                      )}
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-medium text-[var(--fg)]">{opt.label}</div>
+                      {opt.hint ? (
+                        <div className="mt-0.5 text-[11.5px] text-[var(--muted)]">{opt.hint}</div>
+                      ) : null}
                     </div>
-                    <span className="text-[11px] leading-snug text-[var(--muted)]">{opt.hint}</span>
+                    <span
+                      className={cn(
+                        'flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors',
+                        selected
+                          ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--primary-fg)]'
+                          : 'border-[var(--border-strong)] bg-[var(--bg)]',
+                      )}
+                    >
+                      {selected ? <Check size={10} strokeWidth={3} /> : null}
+                    </span>
                   </button>
                 )
               })}
             </div>
-          </div>
+          </SettingsPanel>
+        </SettingsGroup>
 
-          <SettingSwitchRow
-            title="Live Response Streaming"
-            description="Stream model thinking and response tokens live over SSE as they arrive (synced with Providers & Models)."
-            checked={effectiveStreaming}
-            onToggle={() => {
-              if (onToggleStreaming) {
-                onToggleStreaming()
-              } else {
-                setLocalStreaming((v: boolean) => !v)
-              }
-            }}
-          />
-
-          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border)] pt-3">
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => saveCoreSetup(false)}
-              className="z-btn z-btn-primary z-btn-sm"
-            >
-              <Check size={13} /> {saving ? 'Saving...' : 'Save Workspace & Policy'}
-            </button>
-          </div>
-        </div>
+        <SettingsGroup title="Streaming">
+          <SettingsPanel>
+            <SettingsToggleRow
+              title="Stream responses"
+              checked={effectiveStreaming}
+              onToggle={handleStreamingToggle}
+            />
+            <div className="flex justify-end border-t border-[var(--border)] px-4 py-3">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => saveCoreSetup(false)}
+                className="z-btn z-btn-primary z-btn-sm"
+              >
+                <Check size={13} /> {saving ? 'Saving…' : 'Save'}
+              </button>
+            </div>
+          </SettingsPanel>
+        </SettingsGroup>
       </div>
     ),
 
     zmode: () => (
-      <div className="flex flex-col gap-5">
-        <div className="z-surface-card flex flex-col gap-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <Zap size={15} style={{ color: 'var(--accent)' }} />
-              <h2 className="text-[14.5px] font-semibold text-[var(--fg)]">
-                Adaptive ZMode Profile
-              </h2>
-              <StatusPill
-                label={zmodeCustomized ? `${activeZModeDesc?.label || zmode} · Custom` : activeZModeDesc?.label || zmode}
-                accent
-              />
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {zmodeCustomized && onSelectZMode && (
-                <button
-                  type="button"
-                  disabled={savingConcise}
-                  onClick={() => applyZModeSelection(zmode)}
-                  className="z-btn z-btn-secondary z-btn-sm"
-                >
-                  <RotateCcw size={12} /> Reset to Preset
-                </button>
-              )}
-              {onCustomizeConciseButton && (
-                <button
-                  type="button"
-                  onClick={onCustomizeConciseButton}
-                  className="z-btn z-btn-secondary z-btn-sm"
-                >
-                  <Palette size={12.5} /> Customize Chat Button
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-            {effectiveZModes.map((m) => {
-              const selected = zmode === m.id
-              const chips = formatZModeSpecChips(m)
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  disabled={savingConcise}
-                  onClick={() => applyZModeSelection(m.id)}
-                  className={cn(
-                    'flex cursor-pointer flex-col gap-2 rounded-[var(--radius)] p-3.5 text-left transition-all disabled:opacity-60',
-                    selected
-                      ? 'border border-[var(--accent)] bg-[var(--accent)]/10 text-[var(--fg)]'
-                      : 'z-card-item text-[var(--fg)]/85 hover:text-[var(--fg)]',
-                  )}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[13px] font-semibold">{m.label}</span>
-                    {selected && (
-                      <span
-                        className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[var(--primary-fg)]"
-                        style={{ backgroundColor: 'var(--accent)' }}
-                      >
-                        <Check size={10} strokeWidth={2.8} />
-                      </span>
-                    )}
-                  </div>
-                  <span className="text-[11.5px] font-medium text-[var(--fg)]/85">{m.tagline}</span>
-                  <span className="text-[11px] leading-snug text-[var(--muted)]">{m.description}</span>
-                  {chips.length > 0 && (
-                    <div className="mt-auto flex flex-wrap gap-1 pt-1">
-                      {chips.map((chip) => (
-                        <span
-                          key={chip}
-                          className="rounded border border-[var(--border)] bg-[var(--bg)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--muted)]"
-                        >
-                          {chip}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </button>
-              )
-            })}
-          </div>
-
-          {/* Fine-Tune Overrides */}
-          <div className="border-t border-[var(--border)] pt-3">
-            <button
-              type="button"
-              onClick={() => setFineTuneOpen((v) => !v)}
-              className="flex w-full cursor-pointer items-center justify-between text-left text-[12.5px] font-medium text-[var(--fg)]"
-            >
-              <span className="inline-flex items-center gap-2">
-                <Sliders size={13.5} style={{ color: 'var(--accent)' }} />
-                <span>Fine-Tune Context Overrides</span>
-              </span>
-              <ChevronDown
-                size={14}
-                className={cn('text-[var(--muted)] transition-transform', fineTuneOpen && 'rotate-180')}
-              />
-            </button>
-
-            {fineTuneOpen && (
-              <div className="mt-3.5 flex flex-col gap-3.5">
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                  {effectiveConciseModes.map((m) => {
-                    const selected = conciseMode === m.id
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        disabled={savingConcise}
-                        onClick={() => applyConcisePatch({ concise_mode: m.id })}
-                        className={cn(
-                          'flex cursor-pointer flex-col gap-0.5 rounded-[var(--radius-sm)] p-2.5 text-left transition-all disabled:opacity-60',
-                          selected
-                            ? 'border border-[var(--accent)] bg-[var(--accent)]/10 text-[var(--fg)]'
-                            : 'z-card-item text-[var(--fg)]/85',
-                        )}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[12px] font-semibold">Prose · {m.label}</span>
-                          <span className="font-mono text-[10px] text-[var(--muted)]">
-                            {m.target_reduction_pct > 0 ? `-${m.target_reduction_pct}%` : 'Full'}
-                          </span>
-                        </div>
-                        <span className="text-[10.5px] leading-snug text-[var(--muted)]">
-                          {m.description}
-                        </span>
-                      </button>
-                    )
-                  })}
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <SettingSwitchRow
-                    title="Auto-Clarity Safety Hatch"
-                    description="Always expands to full clear English for security warnings or irreversible operations."
-                    checked={autoClarityEnabled}
-                    disabled={savingConcise}
-                    onToggle={() => applyConcisePatch({ auto_clarity: !autoClarityEnabled })}
-                  />
-                  <SettingSwitchRow
-                    title="Read-Less Tool Compression"
-                    description={
-                      <>
-                        Compresses verbose JSON, CSV, test logs, and build output before LLM context (never alters{' '}
-                        <code className="font-mono">read_file</code>).
-                      </>
-                    }
-                    checked={readLessEnabled}
-                    disabled={savingConcise}
-                    onToggle={() => applyConcisePatch({ read_less: !readLessEnabled })}
-                  />
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
+      <ZModeSettingsPanel
+        zmodes={effectiveZModes}
+        zmode={zmode}
+        zmodeCustomized={zmodeCustomized}
+        conciseModes={effectiveConciseModes}
+        conciseMode={conciseMode}
+        autoClarityEnabled={autoClarityEnabled}
+        readLessEnabled={readLessEnabled}
+        saving={savingConcise}
+        onSelectZMode={onSelectZMode ? (m) => void applyZModeSelection(m) : undefined}
+        onUpdateConcise={(patch) => void applyConcisePatch(patch)}
+        onCustomizeConciseButton={onCustomizeConciseButton}
+      />
     ),
 
     economy: () => (
-      <div className="flex flex-col gap-5">
-        <TokenEconomyPanel
-          toast={toast}
-          syncKey={`${zmode}:${zmodeCustomized ? '1' : '0'}`}
-          onEconomyConfigChanged={(customized) => {
-            if (typeof customized === 'boolean') onZModeCustomizedChange?.(customized)
-          }}
-        />
-      </div>
+      <TokenEconomyPanel
+        toast={toast}
+        syncKey={`${zmode}:${zmodeCustomized ? '1' : '0'}`}
+        onEconomyConfigChanged={(customized) => {
+          if (typeof customized === 'boolean') onZModeCustomizedChange?.(customized)
+        }}
+      />
     ),
 
     notifications: () => (
@@ -1378,55 +926,57 @@ export function SetupView({
     stt: () => <SttSettingsPanel toast={toast} />,
 
     telegram: () => (
-      <div className="flex flex-col gap-5">
-        <div className="z-surface-card flex flex-col gap-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-[14.5px] font-semibold text-[var(--fg)]">Telegram Bot Credentials</h2>
-              <p className="mt-0.5 text-[12px] text-[var(--muted)]">
-                Run Zenko 24/7 over Telegram with encrypted ChaCha20-Poly1305 bot token storage and owner pairing.
-              </p>
-            </div>
-            <StatusPill label={hasTelegram ? 'Token Saved' : 'Optional'} accent={!hasTelegram} />
+      <SettingsGroup
+        title="Bot"
+        action={
+          <SettingsBadge
+            label={hasTelegram ? 'Saved' : 'Not set'}
+            tone={!hasTelegram ? 'accent' : 'neutral'}
+          />
+        }
+      >
+        <SettingsPanel>
+          <div className="p-4">
+            <SettingsField
+              label="Bot token"
+              hint={hasTelegram ? 'Blank keeps saved' : '@BotFather'}
+              type="password"
+              value={tgToken}
+              onChange={setTgToken}
+              placeholder="123456:AAH…"
+              mono
+            />
           </div>
-
-          <InputField
-            label="Telegram Bot Token (@BotFather)"
-            type="password"
-            value={tgToken}
-            onChange={setTgToken}
-            placeholder="123456:AAH..."
-            mono
-          />
-
-          <SettingSwitchRow
-            title="Enable 24/7 Telegram Gateway"
-            description="Automatically start long-polling Telegram updates when the Zenko daemon boots."
-            checked={tgEnabled}
-            onToggle={() => setTgEnabled((v) => !v)}
-          />
-
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-3">
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="border-t border-[var(--border)]">
+            <SettingsToggleRow
+              title="Start on boot"
+              checked={tgEnabled}
+              onToggle={() => setTgEnabled((v) => !v)}
+            />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] px-4 py-3">
+            <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
                 className="z-btn z-btn-secondary z-btn-sm"
                 onClick={async () => {
-                  setTgStatus('Verifying...')
+                  setTgStatus('Checking…')
                   try {
                     const res = await api('/api/setup/verify-telegram', {
                       method: 'POST',
                       body: JSON.stringify({ token: tgToken.trim() || null }),
                     })
-                    setTgStatus(`Connected: @${res.username || res.first_name}`)
+                    setTgStatus(`@${res.username || res.first_name}`)
                   } catch (e: any) {
                     setTgStatus(e.message)
                   }
                 }}
               >
-                Test Bot Token
+                Verify
               </button>
-              {tgStatus && <span className="font-mono text-[11.5px] text-[var(--muted)]">{tgStatus}</span>}
+              {tgStatus ? (
+                <span className="font-mono text-[11.5px] text-[var(--muted)]">{tgStatus}</span>
+              ) : null}
             </div>
             <button
               type="button"
@@ -1434,278 +984,285 @@ export function SetupView({
               onClick={() => saveCoreSetup(false)}
               className="z-btn z-btn-primary z-btn-sm"
             >
-              <Check size={13} /> {saving ? 'Saving...' : 'Save Telegram Settings'}
+              <Check size={13} /> {saving ? 'Saving…' : 'Save'}
             </button>
           </div>
-        </div>
-      </div>
+        </SettingsPanel>
+      </SettingsGroup>
     ),
 
     zsearch: () => (
-      <div className="flex flex-col gap-5">
-        <div className="z-surface-card flex flex-col gap-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-[14.5px] font-semibold text-[var(--fg)]">
-                ZSearch Native Metasearch
-              </h2>
-              <p className="mt-0.5 text-[12px] text-[var(--muted)]">
-                Parallel category-routed metasearch with Weighted RRF, Readability extraction, and zero-RAM SQLite FTS5 recall cache.
-              </p>
-            </div>
-            <StatusPill label={searchEnabled ? 'Enabled' : 'Disabled'} accent={searchEnabled} />
-          </div>
-
-          <SettingSwitchRow
-            title="Enable Native ZSearch"
-            description="Allow Zenko to run fast local metasearch queries and extract clean article prose."
-            checked={searchEnabled}
-            onToggle={() => setSearchEnabled((v: boolean) => !v)}
-          />
-
-          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-            <div className="flex flex-col gap-1 text-[11.5px] text-[var(--muted)]">
-              <span>Backend Cascade</span>
-              <ZenkoSelect
-                ariaLabel="Web Search Backend Cascade"
-                value={searchProvider}
-                onChange={setSearchProvider}
-                options={webSearchProviders.map((p) => ({ value: p.id, label: p.label }))}
+      <div className="flex flex-col gap-6">
+        <SettingsGroup
+          title="Search"
+          action={
+            <SettingsBadge
+              label={searchEnabled ? 'Enabled' : 'Disabled'}
+              tone={searchEnabled ? 'accent' : 'neutral'}
+            />
+          }
+        >
+          <SettingsPanel>
+            <SettingsToggleRow
+              title="Enable web search"
+              checked={searchEnabled}
+              onToggle={() => setSearchEnabled((v: boolean) => !v)}
+            />
+            <div className="grid grid-cols-1 gap-3.5 border-t border-[var(--border)] p-4 sm:grid-cols-2">
+              <div className="flex flex-col gap-1.5">
+                <span className="text-[12px] font-medium text-[var(--fg)]">Backend</span>
+                <ZenkoSelect
+                  ariaLabel="Web Search Backend Cascade"
+                  value={searchProvider}
+                  onChange={setSearchProvider}
+                  options={webSearchProviders.map((p) => ({ value: p.id, label: p.label }))}
+                />
+              </div>
+              <SettingsField
+                label="SearXNG URL"
+                hint="Optional"
+                value={searxngUrl}
+                onChange={setSearxngUrl}
+                placeholder="http://127.0.0.1:8080"
+                mono
               />
             </div>
-            <InputField
-              label="SearXNG Base URL (optional)"
-              value={searxngUrl}
-              onChange={setSearxngUrl}
-              placeholder="http://127.0.0.1:8080"
-              mono
-            />
-          </div>
+            <div className="border-t border-[var(--border)]">
+              <SettingsToggleRow
+                title="Allow localhost / LAN SearXNG"
+                checked={allowPrivateSearxng}
+                onToggle={() => setAllowPrivateSearxng((v) => !v)}
+              />
+            </div>
+          </SettingsPanel>
+        </SettingsGroup>
 
-          <SettingSwitchRow
-            title="Allow Local / LAN SearXNG Endpoint"
-            description="Explicit SSRF opt-in when pointing ZSearch at a self-hosted SearXNG instance on localhost or RFC1918 LAN."
-            checked={allowPrivateSearxng}
-            onToggle={() => setAllowPrivateSearxng((v) => !v)}
-          />
-
-          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-            <InputField
-              label={hasTavilySearchKey ? 'Tavily API Key (Saved)' : 'Tavily API Key (optional)'}
-              type="password"
-              value={tavilyKey}
-              onChange={setTavilyKey}
-              placeholder="tvly-..."
-              mono
-            />
-            <InputField
-              label={hasBraveSearchKey ? 'Brave Search Key (Saved)' : 'Brave Search Key (optional)'}
-              type="password"
-              value={braveKey}
-              onChange={setBraveKey}
-              placeholder="BSA..."
-              mono
-            />
-          </div>
-
-          <div className="flex justify-end border-t border-[var(--border)] pt-3">
-            <button
-              type="button"
-              disabled={savingSearch}
-              onClick={async () => {
-                setSavingSearch(true)
-                try {
-                  await api('/api/web-search', {
-                    method: 'PUT',
-                    body: JSON.stringify({
-                      enabled: searchEnabled,
-                      provider: searchProvider,
-                      searxng_url: searxngUrl,
-                      allow_private_searxng: allowPrivateSearxng,
-                      tavily_api_key: tavilyKey.trim() || null,
-                      brave_api_key: braveKey.trim() || null,
-                    }),
-                  })
-                  setTavilyKey('')
-                  setBraveKey('')
-                  toast('Saved web search settings', 'success')
-                  onRefreshBootstrap?.()
-                } catch (e: any) {
-                  toast(e.message, 'error')
-                } finally {
-                  setSavingSearch(false)
-                }
-              }}
-              className="z-btn z-btn-primary z-btn-sm"
-            >
-              <Check size={13} /> {savingSearch ? 'Saving...' : 'Save Web Search'}
-            </button>
-          </div>
-        </div>
+        <SettingsGroup title="API keys">
+          <SettingsPanel>
+            <div className="grid grid-cols-1 gap-3.5 p-4 sm:grid-cols-2">
+              <SettingsField
+                label="Tavily"
+                hint={hasTavilySearchKey ? 'Saved' : 'Optional'}
+                type="password"
+                value={tavilyKey}
+                onChange={setTavilyKey}
+                placeholder="tvly-…"
+                mono
+              />
+              <SettingsField
+                label="Brave Search"
+                hint={hasBraveSearchKey ? 'Saved' : 'Optional'}
+                type="password"
+                value={braveKey}
+                onChange={setBraveKey}
+                placeholder="BSA…"
+                mono
+              />
+            </div>
+            <div className="flex justify-end border-t border-[var(--border)] px-4 py-3">
+              <button
+                type="button"
+                disabled={savingSearch}
+                onClick={async () => {
+                  setSavingSearch(true)
+                  try {
+                    await api('/api/web-search', {
+                      method: 'PUT',
+                      body: JSON.stringify({
+                        enabled: searchEnabled,
+                        provider: searchProvider,
+                        searxng_url: searxngUrl,
+                        allow_private_searxng: allowPrivateSearxng,
+                        tavily_api_key: tavilyKey.trim() || null,
+                        brave_api_key: braveKey.trim() || null,
+                      }),
+                    })
+                    setTavilyKey('')
+                    setBraveKey('')
+                    toast('Saved web search', 'success')
+                    onRefreshBootstrap?.()
+                  } catch (e: any) {
+                    toast(e.message, 'error')
+                  } finally {
+                    setSavingSearch(false)
+                  }
+                }}
+                className="z-btn z-btn-primary z-btn-sm"
+              >
+                <Check size={13} /> {savingSearch ? 'Saving…' : 'Save'}
+              </button>
+            </div>
+          </SettingsPanel>
+        </SettingsGroup>
       </div>
     ),
 
     mcp_lsp: () => (
-      <div className="flex flex-col gap-5">
-        <div className="z-surface-card flex flex-col gap-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-[14.5px] font-semibold text-[var(--fg)]">
-                External MCP Client Servers ({mcpServers.length})
-              </h2>
-              <p className="mt-0.5 text-[12px] text-[var(--muted)]">
-                Connect stdio or Streamable HTTP MCP servers. Tools register lazily as deferred{' '}
-                <code className="font-mono">mcp__&lt;server&gt;__*</code> schemas with zero context bloat.
-              </p>
-            </div>
+      <div className="flex flex-col gap-6">
+        <SettingsGroup
+          title="MCP servers"
+          action={
             <button
               type="button"
               onClick={() => setMcpAddOpen((o) => !o)}
-              className="z-btn z-btn-primary z-btn-sm"
+              className="z-btn z-btn-secondary z-btn-sm"
             >
-              {mcpAddOpen ? <X size={12.5} /> : <Plus size={12.5} />}
-              <span>{mcpAddOpen ? 'Cancel' : 'Add MCP Server'}</span>
+              {mcpAddOpen ? <X size={12} /> : <Plus size={12} />}
+              <span>{mcpAddOpen ? 'Cancel' : 'Add'}</span>
             </button>
-          </div>
-
-          {mcpAddOpen && (
-            <div className="z-card-item flex flex-col gap-3 p-3.5">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <InputField label="Server Name" value={mcpName} onChange={setMcpName} placeholder="github" mono />
-                <div className="flex flex-col gap-1 text-[11.5px] text-[var(--muted)]">
-                  <span>Transport</span>
-                  <ZenkoSelect
-                    ariaLabel="MCP Transport"
-                    value={mcpTransport}
-                    onChange={(v) => setMcpTransport(v as 'stdio' | 'http')}
-                    options={[
-                      { value: 'stdio', label: 'stdio', hint: 'Local subprocess' },
-                      { value: 'http', label: 'http', hint: 'Streamable HTTP 2025-03-26' },
-                    ]}
-                  />
-                </div>
-              </div>
-              {mcpTransport === 'stdio' ? (
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <InputField label="Command" value={mcpCommand} onChange={setMcpCommand} placeholder="npx" mono />
-                  <InputField
-                    label="Args (space-separated)"
-                    value={mcpArgs}
-                    onChange={setMcpArgs}
-                    placeholder="-y @modelcontextprotocol/server-..."
-                    mono
-                  />
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <InputField
-                    label="Endpoint URL"
-                    value={mcpUrl}
-                    onChange={setMcpUrl}
-                    placeholder="https://mcp.example.com/mcp"
-                    mono
-                  />
-                  <InputField
-                    label="Auth Vault Key (optional)"
-                    value={mcpAuthSecret}
-                    onChange={setMcpAuthSecret}
-                    placeholder="MCP_TOKEN"
-                    mono
-                  />
-                </div>
-              )}
-              <div className="flex flex-wrap items-center gap-4 text-[12px] text-[var(--muted)]">
-                <div className="w-56">
-                  <ZenkoSelect
-                    ariaLabel="MCP Tool Risk Level"
-                    value={mcpRisk}
-                    onChange={setMcpRisk}
-                    options={[
-                      { value: '', label: 'Risk: Moderate (default)' },
-                      { value: 'safe', label: 'Risk: Safe (Plan Mode ok)' },
-                      { value: 'dangerous', label: 'Risk: Dangerous (HITL)' },
-                    ]}
-                  />
-                </div>
-                <label className="flex cursor-pointer items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={mcpParallel}
-                    onChange={(e) => setMcpParallel(e.target.checked)}
-                    className="accent-[var(--accent)]"
-                  />
-                  <span>Supports Parallel</span>
-                </label>
-                {mcpTransport === 'http' && (
-                  <label className="flex cursor-pointer items-center gap-1.5">
-                    <input
-                      type="checkbox"
-                      checked={mcpAllowPrivate}
-                      onChange={(e) => setMcpAllowPrivate(e.target.checked)}
-                      className="accent-[var(--accent)]"
+          }
+        >
+          <div className="flex flex-col gap-3">
+            {mcpAddOpen ? (
+              <SettingsPanel>
+                <div className="flex flex-col gap-3.5 p-4">
+                  <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                    <SettingsField
+                      label="Name"
+                      value={mcpName}
+                      onChange={setMcpName}
+                      placeholder="github"
+                      mono
                     />
-                    <span>Allow Local / LAN URL</span>
-                  </label>
-                )}
-              </div>
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  disabled={!mcpName.trim() || mcpBusy === '__add__'}
-                  onClick={async () => {
-                    setMcpBusy('__add__')
-                    try {
-                      const res = await api<{ servers: McpServerStatus[]; sync_error?: string | null }>(
-                        '/api/mcp/servers',
-                        {
-                          method: 'POST',
-                          body: JSON.stringify({
-                            name: mcpName.trim(),
-                            enabled: true,
-                            transport: mcpTransport,
-                            command: mcpCommand.trim(),
-                            args: splitShellArgs(mcpArgs),
-                            url: mcpUrl.trim(),
-                            auth_header_secret: mcpAuthSecret.trim() || null,
-                            risk_override: mcpRisk || null,
-                            supports_parallel: mcpParallel,
-                            allow_private_url: mcpAllowPrivate,
-                            sync: true,
-                          }),
-                        },
-                      )
-                      onMcpUpdated?.(res.servers || [])
-                      setMcpAddOpen(false)
-                      setMcpName('')
-                      setMcpCommand('')
-                      setMcpArgs('')
-                      setMcpUrl('')
-                      setMcpAuthSecret('')
-                      toast(
-                        res.sync_error
-                          ? `Saved MCP server (sync warning: ${res.sync_error})`
-                          : 'Saved & synced MCP server',
-                        res.sync_error ? 'info' : 'success',
-                      )
-                    } catch (e: any) {
-                      toast(e.message, 'error')
-                    } finally {
-                      setMcpBusy(null)
-                    }
-                  }}
-                  className="z-btn z-btn-primary z-btn-sm"
-                >
-                  {mcpBusy === '__add__' ? 'Syncing...' : 'Save & Sync Tools'}
-                </button>
-              </div>
-            </div>
-          )}
+                    <div className="flex flex-col gap-1.5">
+                      <span className="text-[12px] font-medium text-[var(--fg)]">Transport</span>
+                      <ZenkoSelect
+                        ariaLabel="MCP Transport"
+                        value={mcpTransport}
+                        onChange={(v) => setMcpTransport(v as 'stdio' | 'http')}
+                        options={[
+                          { value: 'stdio', label: 'stdio', hint: 'Subprocess' },
+                          { value: 'http', label: 'http', hint: 'Streamable HTTP' },
+                        ]}
+                      />
+                    </div>
+                  </div>
+                  {mcpTransport === 'stdio' ? (
+                    <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                      <SettingsField
+                        label="Command"
+                        value={mcpCommand}
+                        onChange={setMcpCommand}
+                        placeholder="npx"
+                        mono
+                      />
+                      <SettingsField
+                        label="Arguments"
+                        value={mcpArgs}
+                        onChange={setMcpArgs}
+                        placeholder="-y @modelcontextprotocol/server-…"
+                        mono
+                      />
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                      <SettingsField
+                        label="URL"
+                        value={mcpUrl}
+                        onChange={setMcpUrl}
+                        placeholder="https://mcp.linear.app/mcp"
+                        mono
+                      />
+                      <SettingsField
+                        label="Auth vault key"
+                        hint="Optional"
+                        value={mcpAuthSecret}
+                        onChange={setMcpAuthSecret}
+                        placeholder="MCP_TOKEN"
+                        mono
+                      />
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-4 text-[12px] text-[var(--muted)]">
+                    <div className="w-52">
+                      <ZenkoSelect
+                        ariaLabel="MCP Tool Risk Level"
+                        value={mcpRisk}
+                        onChange={setMcpRisk}
+                        options={[
+                          { value: '', label: 'Risk: Moderate' },
+                          { value: 'safe', label: 'Risk: Safe' },
+                          { value: 'dangerous', label: 'Risk: Dangerous' },
+                        ]}
+                      />
+                    </div>
+                    <label className="flex cursor-pointer items-center gap-2 text-[var(--fg)]">
+                      <SettingsSwitch
+                        label="Parallel calls"
+                        checked={mcpParallel}
+                        onToggle={() => setMcpParallel((v) => !v)}
+                      />
+                      <span>Parallel</span>
+                    </label>
+                    {mcpTransport === 'http' ? (
+                      <label className="flex cursor-pointer items-center gap-2 text-[var(--fg)]">
+                        <SettingsSwitch
+                          label="Allow local URL"
+                          checked={mcpAllowPrivate}
+                          onToggle={() => setMcpAllowPrivate((v) => !v)}
+                        />
+                        <span>Local / LAN</span>
+                      </label>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="flex justify-end border-t border-[var(--border)] px-4 py-3">
+                  <button
+                    type="button"
+                    disabled={!mcpName.trim() || mcpBusy === '__add__'}
+                    onClick={async () => {
+                      setMcpBusy('__add__')
+                      try {
+                        const res = await api<{ servers: McpServerStatus[]; sync_error?: string | null }>(
+                          '/api/mcp/servers',
+                          {
+                            method: 'POST',
+                            body: JSON.stringify({
+                              name: mcpName.trim(),
+                              enabled: true,
+                              transport: mcpTransport,
+                              command: mcpCommand.trim(),
+                              args: splitShellArgs(mcpArgs),
+                              url: mcpUrl.trim(),
+                              auth_header_secret: mcpAuthSecret.trim() || null,
+                              risk_override: mcpRisk || null,
+                              supports_parallel: mcpParallel,
+                              allow_private_url: mcpAllowPrivate,
+                              sync: true,
+                            }),
+                          },
+                        )
+                        onMcpUpdated?.(res.servers || [])
+                        setMcpAddOpen(false)
+                        setMcpName('')
+                        setMcpCommand('')
+                        setMcpArgs('')
+                        setMcpUrl('')
+                        setMcpAuthSecret('')
+                        toast(
+                          res.sync_error ? `Saved (sync: ${res.sync_error})` : 'Saved & synced',
+                          res.sync_error ? 'info' : 'success',
+                        )
+                      } catch (e: any) {
+                        toast(e.message, 'error')
+                      } finally {
+                        setMcpBusy(null)
+                      }
+                    }}
+                    className="z-btn z-btn-primary z-btn-sm"
+                  >
+                    {mcpBusy === '__add__' ? 'Syncing…' : 'Save & sync'}
+                  </button>
+                </div>
+              </SettingsPanel>
+            ) : null}
 
-          <div className="flex flex-col gap-2">
             {mcpServers.length === 0 ? (
-              <div className="rounded-[var(--radius-sm)] border border-dashed border-[var(--border)] px-4 py-6 text-center font-mono text-[11.5px] text-[var(--muted)]">
-                No external MCP servers configured yet. Click &ldquo;Add MCP Server&rdquo; to connect one.
-              </div>
+              <SettingsPanel>
+                <div className="px-4 py-6 text-center text-[12px] text-[var(--muted)]">
+                  No MCP servers configured.
+                </div>
+              </SettingsPanel>
             ) : (ui?.components.workspace_views?.mcp_servers_style || 'uistacks_mcp_servers') ===
               'uistacks_mcp_servers' ? (
               <UiStacksMcpServers
@@ -1721,7 +1278,7 @@ export function SetupView({
                     onMcpUpdated?.(res.servers || [])
                     toast(
                       res.sync_error
-                        ? `Updated ${srv.name} (sync warning: ${res.sync_error})`
+                        ? `Updated ${srv.name} (${res.sync_error})`
                         : `${srv.name} ${srv.enabled ? 'disabled' : 'enabled'}`,
                       res.sync_error ? 'info' : 'success',
                     )
@@ -1763,175 +1320,170 @@ export function SetupView({
                 }}
               />
             ) : (
-              mcpServers.map((srv) => (
-                <div key={srv.name} className="z-card-item flex flex-col gap-2 px-3.5 py-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setExpandedMcp(expandedMcp === srv.name ? null : srv.name)}
-                      className="flex min-w-0 flex-1 cursor-pointer flex-wrap items-center gap-2 text-left"
-                    >
-                      <span className="truncate font-mono text-[12.5px] font-semibold text-[var(--fg)]">
-                        {srv.name}
-                      </span>
-                      <span className="rounded border border-[var(--border)] bg-[var(--bg)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted)]">
-                        {srv.transport}
-                      </span>
-                      <span className="font-mono text-[11px] text-[var(--muted)]">
-                        {srv.enabled ? `${srv.tool_count} tool${srv.tool_count === 1 ? '' : 's'}` : 'disabled'}
-                        {srv.catalog_dirty ? ' · dirty' : ''}
-                      </span>
-                    </button>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <button
-                        type="button"
-                        disabled={mcpBusy === srv.name}
-                        onClick={async () => {
-                          setMcpBusy(srv.name)
-                          try {
-                            const res = await api<{ servers: McpServerStatus[]; sync_error?: string | null }>(
-                              `/api/mcp/servers/${encodeURIComponent(srv.name)}/toggle`,
-                              { method: 'POST', body: JSON.stringify({ enabled: !srv.enabled }) },
-                            )
-                            onMcpUpdated?.(res.servers || [])
-                            toast(
-                              res.sync_error
-                                ? `Updated ${srv.name} (sync warning: ${res.sync_error})`
-                                : `${srv.name} ${srv.enabled ? 'disabled' : 'enabled'}`,
-                              res.sync_error ? 'info' : 'success',
-                            )
-                          } catch (e: any) {
-                            toast(e.message, 'error')
-                          } finally {
-                            setMcpBusy(null)
-                          }
-                        }}
-                        className="z-btn z-btn-secondary z-btn-sm font-mono text-[10.5px]"
-                      >
-                        {srv.enabled ? 'On' : 'Off'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={mcpBusy === srv.name}
-                        onClick={async () => {
-                          setMcpBusy(srv.name)
-                          try {
-                            const res = await api<{ servers: McpServerStatus[] }>(
-                              `/api/mcp/servers/${encodeURIComponent(srv.name)}/sync`,
-                              { method: 'POST' },
-                            )
-                            onMcpUpdated?.(res.servers || [])
-                            toast(`Synced ${srv.name}`, 'success')
-                          } catch (e: any) {
-                            toast(e.message, 'error')
-                          } finally {
-                            setMcpBusy(null)
-                          }
-                        }}
-                        className="z-btn z-btn-ghost z-btn-sm px-2"
-                        title="Sync tools"
-                      >
-                        <RefreshCw size={12.5} className={mcpBusy === srv.name ? 'animate-spin' : ''} />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={mcpBusy === srv.name}
-                        onClick={async () => {
-                          setMcpBusy(srv.name)
-                          try {
-                            const res = await api<{ servers: McpServerStatus[] }>(
-                              `/api/mcp/servers/${encodeURIComponent(srv.name)}`,
-                              { method: 'DELETE' },
-                            )
-                            onMcpUpdated?.(res.servers || [])
-                            toast(`Removed ${srv.name}`, 'info')
-                          } catch (e: any) {
-                            toast(e.message, 'error')
-                          } finally {
-                            setMcpBusy(null)
-                          }
-                        }}
-                        className="z-btn z-btn-ghost z-btn-sm px-2 text-[var(--muted)] hover:text-[var(--destructive)]"
-                        title="Remove server"
-                      >
-                        <Trash2 size={12.5} />
-                      </button>
-                    </div>
-                  </div>
-                  {srv.last_error && (
-                    <div className="font-mono text-[11px] [overflow-wrap:anywhere] text-[var(--accent)]">
-                      {srv.last_error}
-                    </div>
-                  )}
-                  {expandedMcp === srv.name && srv.tools.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 border-t border-[var(--border)] pt-2">
-                      {srv.tools.map((t) => (
-                        <span
-                          key={t}
-                          className="rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--muted)]"
+              <SettingsPanel>
+                <div className="divide-y divide-[var(--border)]">
+                  {mcpServers.map((srv) => (
+                    <div key={srv.name} className="flex flex-col gap-2 px-4 py-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedMcp(expandedMcp === srv.name ? null : srv.name)}
+                          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
                         >
-                          {t}
-                        </span>
-                      ))}
+                          <span className="truncate font-mono text-[12.5px] font-medium text-[var(--fg)]">
+                            {srv.name}
+                          </span>
+                          <SettingsBadge label={srv.transport} />
+                          <span className="text-[11.5px] tabular-nums text-[var(--muted)]">
+                            {srv.enabled ? `${srv.tool_count} tools` : 'Off'}
+                          </span>
+                        </button>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={mcpBusy === srv.name}
+                            onClick={async () => {
+                              setMcpBusy(srv.name)
+                              try {
+                                const res = await api<{ servers: McpServerStatus[]; sync_error?: string | null }>(
+                                  `/api/mcp/servers/${encodeURIComponent(srv.name)}/toggle`,
+                                  { method: 'POST', body: JSON.stringify({ enabled: !srv.enabled }) },
+                                )
+                                onMcpUpdated?.(res.servers || [])
+                                toast(`${srv.name} ${srv.enabled ? 'disabled' : 'enabled'}`, 'success')
+                              } catch (e: any) {
+                                toast(e.message, 'error')
+                              } finally {
+                                setMcpBusy(null)
+                              }
+                            }}
+                            className="z-btn z-btn-secondary z-btn-sm"
+                          >
+                            {srv.enabled ? 'On' : 'Off'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={mcpBusy === srv.name}
+                            onClick={async () => {
+                              setMcpBusy(srv.name)
+                              try {
+                                const res = await api<{ servers: McpServerStatus[] }>(
+                                  `/api/mcp/servers/${encodeURIComponent(srv.name)}/sync`,
+                                  { method: 'POST' },
+                                )
+                                onMcpUpdated?.(res.servers || [])
+                                toast(`Synced ${srv.name}`, 'success')
+                              } catch (e: any) {
+                                toast(e.message, 'error')
+                              } finally {
+                                setMcpBusy(null)
+                              }
+                            }}
+                            className="z-btn z-btn-ghost z-btn-sm px-2"
+                            title="Sync tools"
+                          >
+                            <RefreshCw size={12} className={mcpBusy === srv.name ? 'animate-spin' : ''} />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={mcpBusy === srv.name}
+                            onClick={async () => {
+                              setMcpBusy(srv.name)
+                              try {
+                                const res = await api<{ servers: McpServerStatus[] }>(
+                                  `/api/mcp/servers/${encodeURIComponent(srv.name)}`,
+                                  { method: 'DELETE' },
+                                )
+                                onMcpUpdated?.(res.servers || [])
+                                toast(`Removed ${srv.name}`, 'info')
+                              } catch (e: any) {
+                                toast(e.message, 'error')
+                              } finally {
+                                setMcpBusy(null)
+                              }
+                            }}
+                            className="z-btn z-btn-ghost z-btn-sm px-2 text-[var(--muted)] hover:text-[var(--destructive)]"
+                            title="Remove"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      </div>
+                      {srv.last_error ? (
+                        <div className="font-mono text-[11px] [overflow-wrap:anywhere] text-[var(--accent)]">
+                          {srv.last_error}
+                        </div>
+                      ) : null}
+                      {expandedMcp === srv.name && srv.tools.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5 border-t border-[var(--border)] pt-2">
+                          {srv.tools.map((t) => (
+                            <span
+                              key={t}
+                              className="rounded-[4px] border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 font-mono text-[11px] text-[var(--muted)]"
+                            >
+                              {t}
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
                     </div>
-                  )}
+                  ))}
                 </div>
-              ))
+              </SettingsPanel>
             )}
           </div>
-        </div>
+        </SettingsGroup>
 
-        <div className="z-surface-card flex flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-[14.5px] font-semibold text-[var(--fg)]">Pooled LSP Diagnostics</h2>
-              <p className="mt-0.5 text-[12px] text-[var(--muted)]">
-                Lazy-spawned language servers with automatic idle reaping for zero idle RAM overhead.
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <StatusPill label={`${lspActive.length} active · ${lspRegistry.length || 5} langs`} />
-              {lspActive.length > 0 && (
+        <SettingsGroup
+          title="LSP pool"
+          action={
+            <>
+              <SettingsBadge
+                label={`${lspActive.length} active`}
+                tone={lspActive.length > 0 ? 'accent' : 'neutral'}
+              />
+              {lspActive.length > 0 ? (
                 <button
                   type="button"
                   onClick={async () => {
                     try {
                       await api('/api/lsp/stop', { method: 'POST' })
                       onLspUpdated?.([])
-                      toast('Stopped pooled LSP servers', 'info')
+                      toast('Stopped LSP pool', 'info')
                     } catch (e: any) {
                       toast(e.message, 'error')
                     }
                   }}
-                  className="z-btn z-btn-secondary z-btn-sm"
+                  className="z-btn z-btn-ghost z-btn-sm"
                 >
-                  Stop Pool
+                  Stop
                 </button>
-              )}
-            </div>
-          </div>
-
-          {lspRegistry.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
+              ) : null}
+            </>
+          }
+        >
+          <SettingsPanel>
+            <div className="divide-y divide-[var(--border)]">
               {lspRegistry.map((lang) => {
                 const running = lspActive.some((a) => a.server_id === lang.id && a.running)
                 return (
-                  <span
+                  <div
                     key={lang.id}
-                    className={cn(
-                      'rounded-[var(--radius-sm)] border px-2.5 py-1 font-mono text-[11px]',
-                      running
-                        ? 'border-[var(--accent)]/50 bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] text-[var(--accent)]'
-                        : 'border-[var(--border)] bg-[var(--bg)] text-[var(--muted)]',
-                    )}
+                    className="flex items-center justify-between gap-3 px-4 py-2.5 text-[12.5px]"
                   >
-                    {lang.label} ({lang.command})
-                  </span>
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="font-medium text-[var(--fg)]">{lang.label}</span>
+                      <span className="truncate font-mono text-[11.5px] text-[var(--muted)]">
+                        {lang.command}
+                      </span>
+                    </div>
+                    <SettingsBadge label={running ? 'Running' : 'Idle'} tone={running ? 'accent' : 'neutral'} />
+                  </div>
                 )
               })}
             </div>
-          )}
-        </div>
+          </SettingsPanel>
+        </SettingsGroup>
       </div>
     ),
 
@@ -1939,7 +1491,7 @@ export function SetupView({
       const effectiveEngineOpts =
         browserEngines.length > 0
           ? [
-              { value: 'auto', label: 'Auto (Follow Priority Order Below)' },
+              { value: 'auto', label: 'Auto' },
               ...browserEngines.map((eng) => ({
                 value: eng.id,
                 label: eng.label,
@@ -1948,260 +1500,265 @@ export function SetupView({
             ]
           : browserEngineOptions.length > 0
             ? browserEngineOptions.map((o) => ({ value: o.value, label: o.label, hint: o.hint }))
-            : [{ value: 'auto', label: 'Auto (Follow Priority Order Below)' }]
+            : [{ value: 'auto', label: 'Auto' }]
 
       const effectiveLaunchOpts =
         browserLaunchModeOptions.length > 0
           ? [
               ...browserLaunchModeOptions.map((o) => ({ value: o.value, label: o.label, hint: o.hint })),
-              { value: 'attach', label: 'Attach (Existing CDP Endpoint)' },
+              { value: 'attach', label: 'Attach (CDP)' },
             ]
           : [
-              { value: 'headless', label: 'Headless (Silent Low-RAM)' },
-              { value: 'gui', label: 'GUI (Visible Desktop Window)' },
-              { value: 'attach', label: 'Attach (Existing CDP Endpoint)' },
+              { value: 'headless', label: 'Headless' },
+              { value: 'gui', label: 'GUI' },
+              { value: 'attach', label: 'Attach (CDP)' },
             ]
 
-      const browserCheckboxes: ReadonlyArray<{
+      const browserToggleItems: ReadonlyArray<{
         label: string
         checked: boolean
         toggle: () => void
       }> = [
-        { label: 'Auto-escalate JS SPAs in zsearch', checked: browserAutoSpa, toggle: () => setBrowserAutoSpa((v: boolean) => !v) },
-        { label: 'Mute audio in GUI windows', checked: browserMuteAudioInGui, toggle: () => setBrowserMuteAudioInGui((v: boolean) => !v) },
-        { label: 'Block analytics & ad trackers (headless)', checked: browserBlockTrackers, toggle: () => setBrowserBlockTrackers((v: boolean) => !v) },
-        { label: 'Block images (headless)', checked: browserBlockImagesHeadless, toggle: () => setBrowserBlockImagesHeadless((v: boolean) => !v) },
-        { label: 'Allow localhost dev servers', checked: browserAllowLocalhost, toggle: () => setBrowserAllowLocalhost((v: boolean) => !v) },
-        { label: 'Allow private LAN (RFC1918)', checked: browserAllowPrivateLan, toggle: () => setBrowserAllowPrivateLan((v: boolean) => !v) },
-        { label: 'No focus steal (GUI windows)', checked: browserNoFocusSteal, toggle: () => setBrowserNoFocusSteal((v: boolean) => !v) },
+        {
+          label: 'Auto-escalate JS SPAs',
+          checked: browserAutoSpa,
+          toggle: () => setBrowserAutoSpa((v: boolean) => !v),
+        },
+        {
+          label: 'Block trackers (headless)',
+          checked: browserBlockTrackers,
+          toggle: () => setBrowserBlockTrackers((v: boolean) => !v),
+        },
+        {
+          label: 'Block images (headless)',
+          checked: browserBlockImagesHeadless,
+          toggle: () => setBrowserBlockImagesHeadless((v: boolean) => !v),
+        },
+        {
+          label: 'Mute audio (GUI)',
+          checked: browserMuteAudioInGui,
+          toggle: () => setBrowserMuteAudioInGui((v: boolean) => !v),
+        },
+        {
+          label: 'Prevent focus steal',
+          checked: browserNoFocusSteal,
+          toggle: () => setBrowserNoFocusSteal((v: boolean) => !v),
+        },
+        {
+          label: 'Allow localhost',
+          checked: browserAllowLocalhost,
+          toggle: () => setBrowserAllowLocalhost((v: boolean) => !v),
+        },
+        {
+          label: 'Allow private LAN',
+          checked: browserAllowPrivateLan,
+          toggle: () => setBrowserAllowPrivateLan((v: boolean) => !v),
+        },
       ]
 
       return (
-        <div className="flex flex-col gap-5">
-          {/* Live Telemetry & Runtime Controls */}
-          <div className="z-surface-card flex flex-col gap-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-[14.5px] font-semibold text-[var(--fg)]">
-                  ZBrowser Runtime &amp; Tabs
-                </h2>
-                <p className="mt-0.5 text-[12px] text-[var(--muted)]">
-                  Native Rust multi-engine browser prioritizing WebKit2GTK, Firefox BiDi, and Chromium CDP.
-                </p>
-              </div>
-              <StatusPill
+        <div className="flex flex-col gap-6">
+          <SettingsGroup
+            title="Runtime"
+            action={
+              <SettingsBadge
                 label={browserEnabled ? (browserStatus?.running ? 'Running' : 'Hibernated') : 'Disabled'}
-                accent={Boolean(browserStatus?.running)}
+                tone={browserStatus?.running ? 'accent' : 'neutral'}
               />
-            </div>
-
-            <SettingSwitchRow
-              title="Enable ZBrowser Agent Tool"
-              description="Allow Zenko to open pages, run Page-Agent DOM actions, capture screenshots, and drive forms."
-              checked={browserEnabled}
-              onToggle={() => setBrowserEnabled((v: boolean) => !v)}
-            />
-
-            <BrowserBeamFrame
-              overlay={browserOverlay}
-              active={Boolean(browserStatus?.running)}
-              borderRadius={10}
-            >
-              <div className="flex flex-col gap-2.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] p-3 font-mono text-[11px]">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2 text-[var(--fg)]">
-                    <span>
-                      {browserStatus?.running
-                        ? `Running · ${browserStatus.backend || 'cdp'} · ${browserStatus.mode} · ${browserStatus.tab_count} tab${browserStatus.tab_count === 1 ? '' : 's'}${browserStatus.suspended_tab_count ? ` (${browserStatus.suspended_tab_count} idle)` : ''}${browserStatus.downloads_count ? ` · ${browserStatus.downloads_count} dl` : ''}`
-                        : `Hibernated · 0 MB RAM${browserStatus?.available_backends?.length ? ` · ready: ${browserStatus.available_backends.join(', ')}` : ''}`}
-                    </span>
-                    {browserStatus?.running &&
-                      (typeof browserStatus.pss_mb === 'number' || typeof browserStatus.rss_mb === 'number') && (
-                        <ZenkoTooltip
-                          label={`Physical RAM (PSS): ${browserStatus.pss_mb ?? browserStatus.rss_mb} MB${typeof browserStatus.rss_mb === 'number' ? ` · RSS: ${browserStatus.rss_mb} MB` : ''}`}
-                          side="top"
-                        >
-                          <span className="rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[10px] text-[var(--accent)]">
-                            {typeof browserStatus.pss_mb === 'number'
-                              ? `${browserStatus.pss_mb} MB RAM`
-                              : `${browserStatus.rss_mb} MB RSS`}
-                            {typeof browserStatus.renderer_count === 'number'
-                              ? ` · ${browserStatus.renderer_count} proc`
-                              : ''}
-                          </span>
-                        </ZenkoTooltip>
-                      )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {(
-                      [
-                        { act: 'show', label: 'GUI' },
-                        { act: 'hide', label: 'Headless' },
-                        { act: 'devtools', label: 'DevTools' },
-                        { act: 'trim_memory', label: 'Trim RAM' },
-                        { act: 'suspend_idle', label: 'Suspend Idle' },
-                        { act: 'close', label: 'Close' },
-                      ] as const
-                    ).map(({ act, label }) => (
-                      <button
-                        key={act}
-                        type="button"
-                        disabled={browserActionBusy !== null}
-                        onClick={async () => {
-                          setBrowserActionBusy(act)
-                          try {
-                            await api('/api/browser/action', {
-                              method: 'POST',
-                              body: JSON.stringify({ action: act }),
-                            })
-                            await refreshBrowserStatus()
-                            toast(`Browser ${label} succeeded`, 'success')
-                          } catch (e: any) {
-                            toast(e.message, 'error')
-                          } finally {
-                            setBrowserActionBusy(null)
-                          }
-                        }}
-                        className="z-btn z-btn-secondary z-btn-sm"
-                      >
-                        {browserActionBusy === act ? '...' : label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {browserStatus?.running && browserStatus.pending_dialog && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--accent)] bg-[var(--surface)] px-2.5 py-1.5 text-[10.5px]">
-                    <span className="truncate text-[var(--fg)]">
-                      JS {browserStatus.pending_dialog.dialog_type}: &ldquo;{browserStatus.pending_dialog.message}&rdquo;
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      {(
-                        [
-                          { act: 'dialog_accept', label: 'Accept' },
-                          { act: 'dialog_dismiss', label: 'Dismiss' },
-                        ] as const
-                      ).map(({ act, label }) => (
-                        <button
-                          key={act}
-                          type="button"
-                          disabled={browserActionBusy !== null}
-                          onClick={async () => {
-                            setBrowserActionBusy(act)
-                            try {
-                              await api('/api/browser/action', {
-                                method: 'POST',
-                                body: JSON.stringify({ action: act }),
-                              })
-                              await refreshBrowserStatus()
-                              toast(`Dialog ${label.toLowerCase()}ed`, 'success')
-                            } catch (e: any) {
-                              toast(e.message, 'error')
-                            } finally {
-                              setBrowserActionBusy(null)
-                            }
-                          }}
-                          className="z-btn z-btn-secondary z-btn-sm"
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {browserStatus?.running && Array.isArray(browserStatus.tabs) && browserStatus.tabs.length > 0 && (
-                  <div className="flex flex-col gap-1 border-t border-[var(--border)] pt-2">
-                    {browserStatus.tabs.map((tab) => (
-                      <div
-                        key={tab.id}
-                        className="flex items-center justify-between gap-2 rounded bg-[var(--surface)] px-2.5 py-1 text-[10.5px]"
-                      >
-                        <span className="min-w-0 truncate text-[var(--fg)]">
-                          <span className={tab.active ? 'text-[var(--accent)]' : 'text-[var(--muted)]'}>
-                            {tab.active ? '● ' : '○ '}[{tab.index}]
-                          </span>{' '}
-                          {tab.title || tab.url || 'about:blank'}
+            }
+          >
+            <SettingsPanel>
+              <SettingsToggleRow
+                title="Enable browser"
+                checked={browserEnabled}
+                onToggle={() => setBrowserEnabled((v: boolean) => !v)}
+              />
+              <div className="border-t border-[var(--border)] p-4">
+                <BrowserBeamFrame
+                  overlay={browserOverlay}
+                  active={Boolean(browserStatus?.running)}
+                  borderRadius={8}
+                >
+                  <div className="flex flex-col gap-3 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] p-3 text-[12px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 font-mono text-[11.5px] text-[var(--fg)]">
+                        <span>
+                          {browserStatus?.running
+                            ? `${browserStatus.backend || 'cdp'} · ${browserStatus.mode} · ${browserStatus.tab_count} tabs`
+                            : `Hibernated · 0 MB${browserStatus?.available_backends?.length ? ` · ${browserStatus.available_backends.join(', ')}` : ''}`}
                         </span>
-                        <span className="shrink-0 text-[10px] text-[var(--muted)]">
-                          {tab.workspace || 'default'}
-                          {tab.isolated ? ' · space' : ''}
-                          {tab.playing_audio ? ' · audio' : ''}
-                          {tab.suspended ? ' · suspended' : ''}
-                        </span>
+                        {browserStatus?.running &&
+                          (typeof browserStatus.pss_mb === 'number' || typeof browserStatus.rss_mb === 'number') ? (
+                          <SettingsBadge
+                            label={`${browserStatus.pss_mb ?? browserStatus.rss_mb} MB`}
+                            tone="accent"
+                          />
+                        ) : null}
                       </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </BrowserBeamFrame>
-          </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(
+                          [
+                            { act: 'show', label: 'GUI' },
+                            { act: 'hide', label: 'Headless' },
+                            { act: 'devtools', label: 'DevTools' },
+                            { act: 'trim_memory', label: 'Trim RAM' },
+                            { act: 'suspend_idle', label: 'Suspend' },
+                            { act: 'close', label: 'Close' },
+                          ] as const
+                        ).map(({ act, label }) => (
+                          <button
+                            key={act}
+                            type="button"
+                            disabled={browserActionBusy !== null}
+                            onClick={async () => {
+                              setBrowserActionBusy(act)
+                              try {
+                                await api('/api/browser/action', {
+                                  method: 'POST',
+                                  body: JSON.stringify({ action: act }),
+                                })
+                                await refreshBrowserStatus()
+                                toast(`Browser ${label} ok`, 'success')
+                              } catch (e: any) {
+                                toast(e.message, 'error')
+                              } finally {
+                                setBrowserActionBusy(null)
+                              }
+                            }}
+                            className="z-btn z-btn-secondary z-btn-sm"
+                          >
+                            {browserActionBusy === act ? '…' : label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
 
-          {/* Engine, Priority Order & Advanced Guards */}
-          <div className="z-surface-card flex flex-col gap-4">
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-              <div className="flex flex-col gap-1 text-[11.5px] text-[var(--muted)]">
-                <span>Rendering Engine</span>
-                <ZenkoSelect
-                  ariaLabel="Browser Rendering Engine"
-                  value={browserBackend}
-                  onChange={setBrowserBackend}
-                  options={effectiveEngineOpts}
-                />
-              </div>
-              <div className="flex flex-col gap-1 text-[11.5px] text-[var(--muted)]">
-                <span>Default Launch Mode</span>
-                <ZenkoSelect
-                  ariaLabel="Browser Default Mode"
-                  value={browserMode}
-                  onChange={setBrowserMode}
-                  options={effectiveLaunchOpts}
-                />
-              </div>
-            </div>
+                    {browserStatus?.running && browserStatus.pending_dialog ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--accent)] bg-[var(--surface)] px-3 py-2 text-[11.5px]">
+                        <span className="truncate font-mono text-[var(--fg)]">
+                          {browserStatus.pending_dialog.dialog_type}: &ldquo;{browserStatus.pending_dialog.message}&rdquo;
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {(
+                            [
+                              { act: 'dialog_accept', label: 'Accept' },
+                              { act: 'dialog_dismiss', label: 'Dismiss' },
+                            ] as const
+                          ).map(({ act, label }) => (
+                            <button
+                              key={act}
+                              type="button"
+                              disabled={browserActionBusy !== null}
+                              onClick={async () => {
+                                setBrowserActionBusy(act)
+                                try {
+                                  await api('/api/browser/action', {
+                                    method: 'POST',
+                                    body: JSON.stringify({ action: act }),
+                                  })
+                                  await refreshBrowserStatus()
+                                  toast(`${label}ed`, 'success')
+                                } catch (e: any) {
+                                  toast(e.message, 'error')
+                                } finally {
+                                  setBrowserActionBusy(null)
+                                }
+                              }}
+                              className="z-btn z-btn-secondary z-btn-sm"
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
 
-            <div className="z-card-item flex flex-col gap-2.5 p-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="text-[12.5px] font-medium text-[var(--fg)]">
-                    Browser Priority Order (GUI &amp; Headless)
+                    {browserStatus?.running && Array.isArray(browserStatus.tabs) && browserStatus.tabs.length > 0 ? (
+                      <div className="divide-y divide-[var(--border)] border-t border-[var(--border)] pt-1.5">
+                        {browserStatus.tabs.map((tab) => (
+                          <div
+                            key={tab.id}
+                            className="flex items-center justify-between gap-2 py-1.5 font-mono text-[11px]"
+                          >
+                            <span className="min-w-0 truncate text-[var(--fg)]">
+                              <span style={{ color: tab.active ? 'var(--accent)' : 'var(--muted)' }}>
+                                [{tab.index}]
+                              </span>{' '}
+                              {tab.title || tab.url || 'about:blank'}
+                            </span>
+                            <span className="shrink-0 text-[10.5px] text-[var(--muted)]">
+                              {tab.workspace || 'default'}
+                              {tab.suspended ? ' · suspended' : ''}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
                   </div>
-                  <div className="text-[11px] text-[var(--muted)]">
-                    Used when Rendering Engine is Auto — first ready engine wins.
-                  </div>
-                </div>
+                </BrowserBeamFrame>
+              </div>
+            </SettingsPanel>
+          </SettingsGroup>
+
+          <SettingsGroup
+            title="Engine"
+            action={
+              browserDefaultPriority.length > 0 ? (
                 <button
                   type="button"
-                  disabled={browserDefaultPriority.length === 0}
                   onClick={() => setBrowserPriority([...browserDefaultPriority])}
-                  className="z-btn z-btn-secondary z-btn-sm"
+                  className="z-btn z-btn-ghost z-btn-sm"
                 >
-                  <RotateCcw size={11.5} /> Reset Default
+                  <RotateCcw size={11.5} /> Reset order
                 </button>
+              ) : undefined
+            }
+          >
+            <SettingsPanel padded className="flex flex-col gap-3.5">
+              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[12px] font-medium text-[var(--fg)]">Backend</span>
+                  <ZenkoSelect
+                    ariaLabel="Browser Rendering Engine"
+                    value={browserBackend}
+                    onChange={setBrowserBackend}
+                    options={effectiveEngineOpts}
+                  />
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[12px] font-medium text-[var(--fg)]">Launch mode</span>
+                  <ZenkoSelect
+                    ariaLabel="Browser Default Mode"
+                    value={browserMode}
+                    onChange={setBrowserMode}
+                    options={effectiveLaunchOpts}
+                  />
+                </div>
               </div>
-              <div className="flex flex-col gap-1.5">
+
+              <div className="divide-y divide-[var(--border)] overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)]">
                 {browserPriority.map((id, idx) => {
                   const meta = browserEngines.find((e) => e.id === id)
                   const ready = Boolean(browserStatus?.available_backends?.includes(id))
                   return (
                     <div
                       key={id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-[11.5px]"
+                      className="flex items-center justify-between gap-2 px-3 py-2 text-[12px]"
                     >
                       <div className="flex min-w-0 items-center gap-2">
-                        <span className="w-5 shrink-0 font-mono text-[10.5px] text-[var(--accent)]">
-                          #{idx + 1}
+                        <span className="w-4 shrink-0 font-mono text-[11px] tabular-nums text-[var(--muted)]">
+                          {idx + 1}.
                         </span>
-                        <span className="truncate text-[var(--fg)]">{meta?.label || id}</span>
-                        <StatusPill label={ready ? 'ready' : 'not found'} accent={ready} />
+                        <span className="truncate font-medium text-[var(--fg)]">{meta?.label || id}</span>
+                        <SettingsBadge label={ready ? 'Ready' : 'Missing'} tone={ready ? 'accent' : 'neutral'} />
                       </div>
-                      <div className="flex shrink-0 items-center gap-1">
+                      <div className="flex shrink-0 items-center gap-0.5">
                         <button
                           type="button"
                           aria-label={`Move ${id} up`}
                           disabled={idx === 0}
                           onClick={() => moveBrowserPriority(idx, -1)}
-                          className="z-btn z-btn-secondary z-btn-sm px-1.5"
+                          className="z-btn z-btn-ghost z-btn-sm px-1.5"
                         >
                           <ChevronUp size={12} />
                         </button>
@@ -2210,7 +1767,7 @@ export function SetupView({
                           aria-label={`Move ${id} down`}
                           disabled={idx === browserPriority.length - 1}
                           onClick={() => moveBrowserPriority(idx, 1)}
-                          className="z-btn z-btn-secondary z-btn-sm px-1.5"
+                          className="z-btn z-btn-ghost z-btn-sm px-1.5"
                         >
                           <ChevronDown size={12} />
                         </button>
@@ -2219,7 +1776,7 @@ export function SetupView({
                           aria-label={`Remove ${id}`}
                           disabled={browserPriority.length <= 1}
                           onClick={() => removeBrowserPriority(id)}
-                          className="z-btn z-btn-secondary z-btn-sm px-1.5"
+                          className="z-btn z-btn-ghost z-btn-sm px-1.5"
                         >
                           <X size={12} />
                         </button>
@@ -2228,12 +1785,13 @@ export function SetupView({
                   )
                 })}
               </div>
+
               {(() => {
                 const availableToAdd = browserEngines.filter((eng) => !browserPriority.includes(eng.id))
                 if (availableToAdd.length === 0) return null
                 const selectedAdd = browserAddEngine || availableToAdd[0].id
                 return (
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-2">
                     <div className="min-w-0 flex-1">
                       <ZenkoSelect
                         ariaLabel="Add browser engine"
@@ -2256,149 +1814,145 @@ export function SetupView({
                   </div>
                 )
               })()}
-            </div>
+            </SettingsPanel>
+          </SettingsGroup>
 
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-              <InputField
-                label="Custom Browser Binary (optional)"
-                value={browserBinary}
-                onChange={setBrowserBinary}
-                placeholder={browserStatus?.binary_path || 'Auto-discovered'}
-                mono
-              />
-              <InputField
-                label="Attach CDP URL (optional)"
-                value={browserCdpUrl}
-                onChange={setBrowserCdpUrl}
-                placeholder="http://127.0.0.1:9222"
-                mono
-              />
-              <InputField
-                label="Proxy URL (HTTP/SOCKS5, optional)"
-                value={browserProxyUrl}
-                onChange={setBrowserProxyUrl}
-                placeholder="http://127.0.0.1:8080 or socks5://..."
-                mono
-              />
-              <InputField
-                label="Auto-Suspend Idle Tabs (secs, 0=off)"
-                value={browserTabSuspendSecs}
-                onChange={setBrowserTabSuspendSecs}
-                placeholder="60"
-                mono
-              />
-            </div>
-
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
-              <InputField
-                label="Idle Hibernate (secs)"
-                value={browserIdleTimeoutSecs}
-                onChange={setBrowserIdleTimeoutSecs}
-                placeholder="180"
-                mono
-              />
-              <InputField
-                label="Viewport Width (px)"
-                value={browserViewportWidth}
-                onChange={setBrowserViewportWidth}
-                placeholder="1280"
-                mono
-              />
-              <InputField
-                label="Viewport Height (px)"
-                value={browserViewportHeight}
-                onChange={setBrowserViewportHeight}
-                placeholder="800"
-                mono
-              />
-            </div>
-
-            <InputField
-              label="Allowed Domains Whitelist (comma-separated, optional)"
-              value={browserAllowedDomains}
-              onChange={setBrowserAllowedDomains}
-              placeholder="Empty = unrestricted (e.g. example.com, *.github.com)"
-              mono
-            />
-
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {browserCheckboxes.map((opt) => (
-                <label
-                  key={opt.label}
-                  className="z-card-item flex cursor-pointer items-center gap-2.5 px-3 py-2 text-[12px] text-[var(--fg)]/85"
-                >
-                  <input
-                    type="checkbox"
-                    checked={opt.checked}
-                    onChange={opt.toggle}
-                    className="accent-[var(--accent)]"
+          <SettingsGroup title="Limits & guards">
+            <SettingsPanel>
+              <div className="flex flex-col gap-3.5 p-4">
+                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                  <SettingsField
+                    label="Binary path"
+                    hint="Optional"
+                    value={browserBinary}
+                    onChange={setBrowserBinary}
+                    placeholder={browserStatus?.binary_path || 'Auto'}
+                    mono
                   />
-                  <span>{opt.label}</span>
-                </label>
-              ))}
-            </div>
+                  <SettingsField
+                    label="CDP URL"
+                    hint="Optional"
+                    value={browserCdpUrl}
+                    onChange={setBrowserCdpUrl}
+                    placeholder="http://127.0.0.1:9222"
+                    mono
+                  />
+                  <SettingsField
+                    label="Proxy URL"
+                    hint="Optional"
+                    value={browserProxyUrl}
+                    onChange={setBrowserProxyUrl}
+                    placeholder="http://127.0.0.1:8080"
+                    mono
+                  />
+                  <SettingsField
+                    label="Allowed domains"
+                    hint="Blank = any"
+                    value={browserAllowedDomains}
+                    onChange={setBrowserAllowedDomains}
+                    placeholder="docs.rs, *.github.com"
+                    mono
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-4">
+                  <SettingsField
+                    label="Suspend (s)"
+                    value={browserTabSuspendSecs}
+                    onChange={setBrowserTabSuspendSecs}
+                    placeholder="60"
+                    mono
+                  />
+                  <SettingsField
+                    label="Hibernate (s)"
+                    value={browserIdleTimeoutSecs}
+                    onChange={setBrowserIdleTimeoutSecs}
+                    placeholder="180"
+                    mono
+                  />
+                  <SettingsField
+                    label="Width"
+                    value={browserViewportWidth}
+                    onChange={setBrowserViewportWidth}
+                    placeholder="1280"
+                    mono
+                  />
+                  <SettingsField
+                    label="Height"
+                    value={browserViewportHeight}
+                    onChange={setBrowserViewportHeight}
+                    placeholder="800"
+                    mono
+                  />
+                </div>
+              </div>
 
-            <div className="flex justify-end border-t border-[var(--border)] pt-3">
-              <button
-                type="button"
-                disabled={savingBrowser}
-                onClick={saveBrowserConfig}
-                className="z-btn z-btn-primary z-btn-sm"
-              >
-                <Check size={13} /> {savingBrowser ? 'Saving...' : 'Save Browser Settings'}
-              </button>
-            </div>
-          </div>
+              <div className="border-t border-[var(--border)]">
+                {browserToggleItems.map((item) => (
+                  <SettingsToggleRow
+                    key={item.label}
+                    title={item.label}
+                    checked={item.checked}
+                    onToggle={item.toggle}
+                  />
+                ))}
+              </div>
+
+              <div className="flex justify-end border-t border-[var(--border)] px-4 py-3">
+                <button
+                  type="button"
+                  disabled={savingBrowser}
+                  onClick={saveBrowserConfig}
+                  className="z-btn z-btn-primary z-btn-sm"
+                >
+                  <Check size={13} /> {savingBrowser ? 'Saving…' : 'Save'}
+                </button>
+              </div>
+            </SettingsPanel>
+          </SettingsGroup>
         </div>
       )
     },
 
     zbrowser_overlay: () => (
-      <div className="flex flex-col gap-5">
-        <div className="z-surface-card flex flex-col gap-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-[14.5px] font-semibold text-[var(--fg)]">
-                Browser Overlay, Beam &amp; Bibata Cursor
-              </h2>
-              <p className="mt-0.5 text-[12px] text-[var(--muted)]">
-                Live preview and configuration for Zenko Browser&apos;s GPU border aura, AI pointer, and Page-Agent HUD.
-              </p>
-            </div>
-            {onOpenAppearance && (
-              <button
-                type="button"
-                onClick={() => onOpenAppearance({ categoryId: 'zenko_browser', subId: 'browser_chrome' })}
-                className="z-btn z-btn-secondary z-btn-sm"
-              >
-                <Palette size={12.5} /> Open in Appearance Studio
-              </button>
-            )}
+      <SettingsGroup
+        title="Overlay"
+        action={
+          onOpenAppearance ? (
+            <button
+              type="button"
+              onClick={() => onOpenAppearance({ categoryId: 'zenko_browser', subId: 'browser_chrome' })}
+              className="z-btn z-btn-ghost z-btn-sm"
+            >
+              <Palette size={12} /> Appearance
+            </button>
+          ) : undefined
+        }
+      >
+        <SettingsPanel>
+          <div className="p-4">
+            <BrowserOverlayStudio
+              overlay={browserOverlay}
+              onChange={setBrowserOverlay}
+              beamStyles={browserBeamStyles}
+              beamColors={browserBeamColors}
+              cursorStyles={browserCursorStyles}
+              menuPositions={browserMenuPositions}
+              chromeStyles={browserChromeStyles}
+              windowControlStyles={browserWindowControlStyles}
+            />
           </div>
-
-          <BrowserOverlayStudio
-            overlay={browserOverlay}
-            onChange={setBrowserOverlay}
-            beamStyles={browserBeamStyles}
-            beamColors={browserBeamColors}
-            cursorStyles={browserCursorStyles}
-            menuPositions={browserMenuPositions}
-            chromeStyles={browserChromeStyles}
-            windowControlStyles={browserWindowControlStyles}
-          />
-
-          <div className="flex justify-end border-t border-[var(--border)] pt-3">
+          <div className="flex justify-end border-t border-[var(--border)] px-4 py-3">
             <button
               type="button"
               disabled={savingBrowser}
               onClick={saveBrowserConfig}
               className="z-btn z-btn-primary z-btn-sm"
             >
-              <Check size={13} /> {savingBrowser ? 'Saving...' : 'Save Browser Overlay'}
+              <Check size={13} /> {savingBrowser ? 'Saving…' : 'Save'}
             </button>
           </div>
-        </div>
-      </div>
+        </SettingsPanel>
+      </SettingsGroup>
     ),
   }
 
@@ -2409,35 +1963,34 @@ export function SetupView({
 
   return (
     <div className="relative flex h-full w-full min-w-0 flex-1 overflow-hidden bg-[var(--bg)]">
-      {/* Mobile Sidebar Backdrop */}
-      {mobileNavOpen && (
+      {mobileNavOpen ? (
         <button
           type="button"
           aria-label="Close settings menu"
           onClick={() => setMobileNavOpen(false)}
-          className="fixed inset-0 z-30 bg-black/55 backdrop-blur-[2px] md:hidden"
+          className="fixed inset-0 z-30 bg-black/55 md:hidden"
         />
-      )}
+      ) : null}
 
-      {/* Left Hierarchical Settings Studio Sidebar */}
+      {/* Sleek 216px Settings Sidebar */}
       <aside
         className={cn(
-          'fixed inset-y-0 left-0 z-40 flex w-[274px] max-w-[85vw] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--bg)] transition-transform duration-200 md:static md:translate-x-0',
-          mobileNavOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full',
+          'fixed inset-y-0 left-0 z-40 flex w-[216px] max-w-[80vw] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--bg)] transition-transform duration-150 md:static md:translate-x-0',
+          mobileNavOpen ? 'translate-x-0' : '-translate-x-full',
         )}
       >
-        <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3.5">
+        <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-2.5">
           <button
             type="button"
             onClick={() => (onBackToChat ? onBackToChat() : onSaved())}
             className="inline-flex cursor-pointer items-center gap-1.5 text-[12.5px] font-medium text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
           >
-            <ArrowLeft size={14} />
-            <span>Back to Chat</span>
+            <ArrowLeft size={13.5} />
+            <span>Back</span>
           </button>
-          {onToggleMode && (
+          {onToggleMode ? (
             <ZenkoTooltip
-              label={activeMode === 'light' ? 'Switch to Dark mode' : 'Switch to Light mode'}
+              label={activeMode === 'light' ? 'Dark mode' : 'Light mode'}
               side="bottom"
             >
               <ThemeToggle
@@ -2446,19 +1999,18 @@ export function SetupView({
                 iconVariant={ui?.motion?.theme_toggle_icon || 'default'}
                 start="top-left"
                 onToggle={onToggleMode}
-                aria-label="Switch global Dark / Light theme"
-                className="h-7 w-7 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]"
+                aria-label="Toggle theme"
+                className="h-7 w-7 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]"
                 iconClassName="size-3.5"
               />
             </ZenkoTooltip>
-          )}
+          ) : null}
         </div>
 
-        {/* Instant Keyboard Search (/) */}
-        <div className="border-b border-[var(--border)]/70 px-3 py-2.5">
+        <div className="px-2.5 pb-1 pt-2.5">
           <div className="relative flex items-center">
             <Search
-              size={13}
+              size={12.5}
               className="pointer-events-none absolute left-2.5 z-10 text-[var(--muted)]"
             />
             <SmoothCaretInput
@@ -2470,44 +2022,33 @@ export function SetupView({
                   selectPage(searchHits[0].page.id)
                 }
               }}
-              placeholder="Search settings... (/)"
-              aria-label="Search Settings Studio"
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)]/80 py-1.5 pl-8 pr-7 text-[12px] text-[var(--fg)] placeholder:text-[var(--muted)]/70 transition-colors focus:border-[var(--accent)] focus:outline-none"
+              placeholder="Search (/)"
+              aria-label="Search settings"
+              className="h-7.5 w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] pl-7.5 pr-6.5 text-[12px] text-[var(--fg)] placeholder:text-[var(--muted)]/65 transition-colors focus:border-[var(--accent)] focus:outline-none"
             />
-            {searchQuery && (
+            {searchQuery ? (
               <button
                 type="button"
                 aria-label="Clear search"
                 onClick={() => setSearchQuery('')}
-                className="absolute right-2 flex h-4 w-4 cursor-pointer items-center justify-center rounded text-[var(--muted)] hover:text-[var(--fg)]"
+                className="absolute right-2 flex h-4 w-4 cursor-pointer items-center justify-center text-[var(--muted)] hover:text-[var(--fg)]"
               >
-                <X size={11.5} />
+                <X size={11} />
               </button>
-            )}
+            ) : null}
           </div>
         </div>
 
-        {/* Hierarchical Settings Tree */}
-        <CompactScrollArea className="flex-1" viewportClassName="px-3 py-4 pr-3.5">
-          <nav className="flex flex-col gap-3">
+        <CompactScrollArea className="flex-1" viewportClassName="px-2.5 py-2.5 pr-3">
+          <nav aria-label="Settings" className="flex flex-col gap-4">
             {searchQuery.trim() ? (
-              <div className="flex flex-col gap-1.5">
-                <div className="mb-1 flex items-center justify-between px-2 font-mono text-[10.5px] text-[var(--muted)]">
-                  <span>Results ({searchHits.length})</span>
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery('')}
-                    className="cursor-pointer text-[var(--accent)] hover:underline"
-                  >
-                    Reset
-                  </button>
-                </div>
+              <div className="flex flex-col gap-0.5">
                 {searchHits.length === 0 ? (
-                  <div className="rounded-lg border border-dashed border-[var(--border)] px-3 py-4 text-center text-[11.5px] text-[var(--muted)]">
-                    No settings match &ldquo;{searchQuery.trim()}&rdquo;.
+                  <div className="px-2.5 py-4 text-center text-[12px] text-[var(--muted)]">
+                    No matches.
                   </div>
                 ) : (
-                  searchHits.map(({ group, page }) => {
+                  searchHits.map(({ page }) => {
                     const IconComp = PAGE_ICON_MAP[page.icon] || Sliders
                     const active = activeEntry?.page.id === page.id
                     return (
@@ -2516,120 +2057,93 @@ export function SetupView({
                         type="button"
                         onClick={() => selectPage(page.id)}
                         className={cn(
-                          'flex w-full cursor-pointer flex-col gap-0.5 rounded-lg px-2.5 py-2 text-left transition-colors',
+                          'flex h-8 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2.5 text-left text-[12.5px] transition-colors',
                           active
-                            ? 'bg-[var(--card)] text-[var(--fg)]'
-                            : 'text-[var(--fg)]/85 hover:bg-[var(--surface)]',
+                            ? 'bg-[var(--card)] font-medium text-[var(--fg)]'
+                            : 'text-[var(--muted)] hover:bg-[var(--surface)] hover:text-[var(--fg)]',
                         )}
                       >
-                        <span className="flex items-center gap-2 text-[12.5px] font-medium">
-                          <IconComp size={13} style={{ color: active ? 'var(--accent)' : 'var(--muted)' }} />
-                          <span className="truncate">{page.label}</span>
-                        </span>
-                        <span className="pl-5 font-mono text-[10px] text-[var(--muted)]">
-                          {group.label}
-                        </span>
+                        <IconComp size={13.5} className="shrink-0 opacity-80" />
+                        <span className="truncate">{page.label}</span>
                       </button>
                     )
                   })
                 )}
               </div>
             ) : (
-              groups.map((grp) => {
-                const isOpen = expandedGroups[grp.id] !== false
-                return (
-                  <div key={grp.id} className="flex flex-col gap-1">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setExpandedGroups((prev) => ({ ...prev, [grp.id]: !isOpen }))
-                      }
-                      className="flex w-full cursor-pointer items-center justify-between px-2 py-1 text-left font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
-                    >
-                      <span className="truncate">{grp.label}</span>
-                      <ChevronDown
-                        size={12}
-                        className={cn('shrink-0 transition-transform duration-150', !isOpen && '-rotate-90')}
-                      />
-                    </button>
-                    {isOpen && (
-                      <div className="flex flex-col gap-0.5 border-l border-[var(--border)] pl-2">
-                        {grp.pages.map((page: SettingsPageSchema) => {
-                          const IconComp = PAGE_ICON_MAP[page.icon] || Sliders
-                          const active = activeEntry?.page.id === page.id
-                          const badge = PAGE_STATUS_BADGE[page.id]
-                          return (
-                            <button
-                              key={page.id}
-                              type="button"
-                              onClick={() => selectPage(page.id)}
-                              className={cn(
-                                'flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition-colors',
-                                active
-                                  ? 'bg-[var(--card)] font-medium text-[var(--fg)]'
-                                  : 'text-[var(--muted)] hover:bg-[var(--surface)] hover:text-[var(--fg)]',
-                              )}
-                            >
-                              <span className="flex min-w-0 items-center gap-2">
-                                <IconComp
-                                  size={13.5}
-                                  className="shrink-0"
-                                  style={{ color: active ? 'var(--accent)' : undefined }}
-                                />
-                                <span className="truncate">{page.label}</span>
-                              </span>
-                              {badge && (
-                                <span
-                                  className={cn(
-                                    'shrink-0 font-mono text-[10px]',
-                                    active ? 'text-[var(--accent)]' : 'text-[var(--muted)]/80',
-                                  )}
-                                >
-                                  {badge}
-                                </span>
-                              )}
-                            </button>
-                          )
-                        })}
-                      </div>
-                    )}
+              groups.map((grp) => (
+                <div key={grp.id} className="flex flex-col gap-0.5">
+                  <div className="px-2.5 pb-1 text-[11px] font-medium text-[var(--muted)]">
+                    {grp.label}
                   </div>
-                )
-              })
+                  {grp.pages.map((page: SettingsPageSchema) => {
+                    const IconComp = PAGE_ICON_MAP[page.icon] || Sliders
+                    const active = activeEntry?.page.id === page.id
+                    const hint = PAGE_STATUS_HINT[page.id]
+                    return (
+                      <button
+                        key={page.id}
+                        type="button"
+                        onClick={() => selectPage(page.id)}
+                        className={cn(
+                          'flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-sm)] px-2.5 text-left text-[12.5px] transition-colors',
+                          active
+                            ? 'bg-[var(--card)] font-medium text-[var(--fg)]'
+                            : 'text-[var(--muted)] hover:bg-[var(--surface)] hover:text-[var(--fg)]',
+                        )}
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <IconComp
+                            size={13.5}
+                            className={cn('shrink-0', active ? 'text-[var(--fg)]' : 'opacity-70')}
+                          />
+                          <span className="truncate">{page.label}</span>
+                        </span>
+                        {hint ? (
+                          <span
+                            className="shrink-0 text-[10.5px] tabular-nums"
+                            style={{ color: hint.accent ? 'var(--accent)' : 'var(--muted)' }}
+                          >
+                            {hint.label}
+                          </span>
+                        ) : null}
+                      </button>
+                    )
+                  })}
+                </div>
+              ))
             )}
           </nav>
         </CompactScrollArea>
 
-        {/* Cross-Studio Footer Shortcut */}
-        {onOpenAppearance && (
-          <div className="border-t border-[var(--border)] p-3">
+        {onOpenAppearance ? (
+          <div className="border-t border-[var(--border)] p-2.5">
             <button
               type="button"
               onClick={() => onOpenAppearance()}
-              className="z-card-item flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-[12px] font-medium text-[var(--fg)]/90 transition-colors hover:text-[var(--fg)]"
+              className="flex h-8 w-full cursor-pointer items-center justify-between rounded-[var(--radius-sm)] px-2.5 text-[12px] font-medium text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--fg)]"
             >
               <span className="inline-flex items-center gap-2">
-                <Palette size={13.5} style={{ color: 'var(--accent)' }} />
-                <span>Appearance Studio</span>
+                <Palette size={13.5} />
+                <span>Appearance</span>
               </span>
-              <ArrowRight size={12.5} className="text-[var(--muted)]" />
+              <ArrowRight size={12.5} />
             </button>
           </div>
-        )}
+        ) : null}
       </aside>
 
-      {/* Right Full-Screen Settings Stage */}
+      {/* Main Single-Column Settings Canvas */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {/* Compact Mobile Top Bar (<md) */}
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg)] px-4 py-2.5 md:hidden">
+        <div className="flex h-11 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg)] px-4 md:hidden">
           <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
-              aria-label="Open Settings sections"
-              className="z-btn z-btn-secondary z-btn-icon h-8 w-8 rounded-lg"
+              aria-label="Open settings menu"
+              className="z-btn z-btn-secondary z-btn-icon h-7.5 w-7.5"
             >
-              <PanelLeftOpen size={15} />
+              <PanelLeftOpen size={14} />
             </button>
             <span className="truncate text-[13px] font-medium text-[var(--fg)]">
               {activeEntry?.page.label || 'Settings'}
@@ -2640,68 +2154,44 @@ export function SetupView({
             onClick={() => (onBackToChat ? onBackToChat() : onSaved())}
             className="inline-flex shrink-0 cursor-pointer items-center gap-1 text-[12px] font-medium text-[var(--muted)] hover:text-[var(--fg)]"
           >
-            <ArrowLeft size={13.5} /> Chat
+            <ArrowLeft size={13} /> Back
           </button>
         </div>
 
         <CompactScrollArea
           smooth={smoothScroll}
           className="min-h-0 min-w-0 flex-1"
-          viewportClassName="px-4 py-6 sm:px-8 sm:py-8 lg:px-14"
+          viewportClassName="px-5 py-7 sm:px-8 sm:py-9"
         >
-          <div className="mx-auto flex w-full max-w-[980px] flex-col gap-7">
-            {/* Page Breadcrumb + Title + Prev/Next Navigation */}
-            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--border)]/70 pb-5">
-              <div className="min-w-0">
-                {activeEntry && (
-                  <div className="mb-1 font-mono text-[11px] text-[var(--muted)]">
-                    Settings / {activeEntry.group.label} / {activeEntry.page.label}
-                  </div>
-                )}
+          <div className="mx-auto flex w-full max-w-[700px] flex-col gap-6">
+            <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] pb-4">
+              <div className="flex min-w-0 items-center gap-2.5">
+                {(() => {
+                  const HeaderIcon = PAGE_ICON_MAP[activeEntry?.page.icon || ''] || Sliders
+                  return <HeaderIcon size={18} className="shrink-0 text-[var(--muted)]" />
+                })()}
                 <h1
-                  className="text-[26px] font-semibold tracking-[-0.03em] text-[var(--fg)] sm:text-[28px]"
+                  className="truncate text-[20px] font-semibold tracking-[-0.02em] text-[var(--fg)]"
                   style={{ fontFamily: 'var(--font-display)' }}
                 >
-                  {activeEntry?.page.label || 'Settings Studio'}
+                  {activeEntry?.page.label || 'Settings'}
                 </h1>
-                <p className="mt-1 max-w-2xl text-[13.5px] leading-relaxed text-[var(--muted)]">
-                  {activeEntry?.page.subtitle}
-                </p>
               </div>
+              {activeEntry?.page.id && PAGE_STYLE_BADGE[activeEntry.page.id] ? (
+                <span className="shrink-0 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--muted)]">
+                  {PAGE_STYLE_BADGE[activeEntry.page.id]}
+                </span>
+              ) : null}
+            </header>
 
-              <div className="flex shrink-0 items-center gap-1.5">
-                <ZenkoTooltip label="Previous section" side="bottom">
-                  <button
-                    type="button"
-                    onClick={() => goStep(-1)}
-                    aria-label="Previous settings section"
-                    className="z-btn z-btn-secondary z-btn-icon h-8 w-8 rounded-lg"
-                  >
-                    <ArrowLeft size={13.5} />
-                  </button>
-                </ZenkoTooltip>
-                <ZenkoTooltip label="Next section" side="bottom">
-                  <button
-                    type="button"
-                    onClick={() => goStep(1)}
-                    aria-label="Next settings section"
-                    className="z-btn z-btn-secondary z-btn-icon h-8 w-8 rounded-lg"
-                  >
-                    <ArrowRight size={13.5} />
-                  </button>
-                </ZenkoTooltip>
-              </div>
-            </div>
-
-            {/* Active Settings Section Body */}
             <AnimatePresence mode="wait" initial={false}>
               <motion.div
                 key={activeEntry?.page.id || 'providers'}
-                initial={reduce ? { opacity: 1 } : { opacity: 0, y: 6 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={reduce ? { opacity: 1 } : { opacity: 0, y: -4 }}
-                transition={{ duration: 0.16, ease: EASE_OUT }}
-                className="min-w-0"
+                initial={reduce ? { opacity: 1 } : { opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={reduce ? { opacity: 1 } : { opacity: 0 }}
+                transition={{ duration: 0.12, ease: EASE_OUT }}
+                className="min-w-0 pb-10"
               >
                 {renderPageContent()}
               </motion.div>
