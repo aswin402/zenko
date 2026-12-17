@@ -2154,6 +2154,8 @@ impl AgentRuntime {
             let total_wave_calls = tool_calls.len();
             let mut permitted_indexed: Vec<(usize, ToolCall)> =
                 Vec::with_capacity(total_wave_calls);
+            let mut pre_coerced_ids: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
             let mut redirected_indexed: Vec<(usize, ExecutedToolCall)> = Vec::new();
             let mut pre_executed_indexed: Vec<(usize, ExecutedToolCall)> = Vec::new();
             let mut phase_gate_event: Option<(&'static str, String, String)> = None;
@@ -2174,7 +2176,7 @@ impl AgentRuntime {
                     self.coerce_tool_call_args_tracked(&tc.name, tc.arguments);
                 tc.arguments = coerced_args;
                 if was_coerced {
-                    turn_json_coercions = turn_json_coercions.saturating_add(1);
+                    pre_coerced_ids.insert(tc.id.clone());
                 }
 
                 if let Err(denied) = session_scope.permits_invocation(&tc.name, &tc.arguments) {
@@ -2229,14 +2231,19 @@ impl AgentRuntime {
                             let sid = session_id.clone();
                             let ctx_ref = tool_ctx.clone();
                             let cancel_ref = cancel.clone();
+                            let pre_coerced = pre_coerced_ids.contains(&tc.id);
                             async move {
-                                self.execute_single_tool_call(
+                                self.execute_single_tool_call_with_options(
                                     cfg,
                                     &sid,
                                     effective_permission,
                                     &ctx_ref,
                                     opts.headless_no_wait,
                                     tc,
+                                    tool_router::DispatchOptions {
+                                        pre_coerced,
+                                        skip_deferred_activation: false,
+                                    },
                                     &cancel_ref,
                                 )
                                 .await
@@ -2335,6 +2342,7 @@ impl AgentRuntime {
                                     "Phase gate redirect: {reason}. Inspect files with read-only tools or call `record_brainstorm`/`plan_update` first."
                                 ),
                             };
+                            let was_coerced = pre_coerced_ids.contains(&tc.id);
                             redirected_indexed.push((
                                 idx,
                                 ExecutedToolCall {
@@ -2343,7 +2351,7 @@ impl AgentRuntime {
                                     arguments: tc.arguments,
                                     output: ToolOutput::err(tool_err),
                                     duration_ms: 0,
-                                    was_coerced: false,
+                                    was_coerced,
                                 },
                             ));
                         }
@@ -2428,14 +2436,19 @@ impl AgentRuntime {
                             let sid = session_id.clone();
                             let ctx_ref = tool_ctx.clone();
                             let cancel_ref = cancel.clone();
+                            let pre_coerced = pre_coerced_ids.contains(&tc.id);
                             async move {
-                                self.execute_single_tool_call(
+                                self.execute_single_tool_call_with_options(
                                     cfg,
                                     &sid,
                                     effective_permission,
                                     &ctx_ref,
                                     opts.headless_no_wait,
                                     tc,
+                                    tool_router::DispatchOptions {
+                                        pre_coerced,
+                                        skip_deferred_activation: false,
+                                    },
                                     &cancel_ref,
                                 )
                                 .await
@@ -2551,25 +2564,8 @@ impl AgentRuntime {
                 // Unwrap KV-cache-safe `invoke_tool` proxy so memory deltas, plan updates,
                 // and structured branch notes persist identically for deferred tools.
                 let (eff_tool_name, eff_tool_args) = match done.tool_name.as_str() {
-                    TOOL_INVOKE_TOOL => {
-                        let inner_n = done
-                            .arguments
-                            .get("tool")
-                            .or_else(|| done.arguments.get("name"))
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty());
-                        match inner_n {
-                            Some(n) => (
-                                n,
-                                done.arguments
-                                    .get("args")
-                                    .or_else(|| done.arguments.get("arguments"))
-                                    .unwrap_or(&Value::Null),
-                            ),
-                            None => (done.tool_name.as_str(), &done.arguments),
-                        }
-                    }
+                    TOOL_INVOKE_TOOL => zenko_core::peek_invoke_proxy_target(&done.arguments)
+                        .unwrap_or((done.tool_name.as_str(), &done.arguments)),
                     other => (other, &done.arguments),
                 };
 
@@ -2679,10 +2675,10 @@ impl AgentRuntime {
                         .saturating_add(saved_tok);
                 }
 
+                if done.was_coerced {
+                    turn_json_coercions = turn_json_coercions.saturating_add(1);
+                }
                 if !was_phase_redirect {
-                    if done.was_coerced {
-                        turn_json_coercions = turn_json_coercions.saturating_add(1);
-                    }
                     match done.output.is_error {
                         true => {
                             turn_tool_errors = turn_tool_errors.saturating_add(1);
@@ -3784,6 +3780,7 @@ impl AgentRuntime {
         tool_router::classify_tool_call(self, cfg, effective_permission, tc)
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn execute_single_tool_call(
         &self,
@@ -3795,7 +3792,32 @@ impl AgentRuntime {
         tc: ToolCall,
         cancel: &CancellationToken,
     ) -> Result<ExecutedToolCall> {
-        tool_router::dispatch_tool_call(
+        self.execute_single_tool_call_with_options(
+            cfg,
+            session_id,
+            effective_permission,
+            tool_ctx,
+            headless_no_wait,
+            tc,
+            tool_router::DispatchOptions::default(),
+            cancel,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn execute_single_tool_call_with_options(
+        &self,
+        cfg: &ZenkoConfig,
+        session_id: &str,
+        effective_permission: PermissionMode,
+        tool_ctx: &ToolContext,
+        headless_no_wait: bool,
+        tc: ToolCall,
+        opts: tool_router::DispatchOptions,
+        cancel: &CancellationToken,
+    ) -> Result<ExecutedToolCall> {
+        tool_router::dispatch_tool_call_with_options(
             self,
             cfg,
             session_id,
@@ -3803,6 +3825,7 @@ impl AgentRuntime {
             tool_ctx,
             headless_no_wait,
             tc,
+            opts,
             cancel,
         )
         .await

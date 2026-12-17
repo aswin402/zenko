@@ -64,6 +64,17 @@ use zenko_core::{
 };
 use zenko_memory::{SnapshotManager, SqliteStore};
 
+/// Optional runtime-wired dependencies injected once during `ToolRegistry` construction
+/// so runtime-managed tools (PTY shell, Landlock sandbox, Vault, live SkillsConfig) are
+/// constructed and registered cleanly in a single pass with zero redundant overwrite.
+#[derive(Default)]
+pub struct RuntimeToolDeps {
+    pub pty: Option<Arc<pty::PtySessionManager>>,
+    pub os_sandbox: Option<Arc<std::sync::atomic::AtomicBool>>,
+    pub skills_cfg: Option<Arc<RwLock<SkillsConfig>>>,
+    pub vault: Option<Arc<SecretVault>>,
+}
+
 pub struct ToolRegistry {
     tools: RwLock<BTreeMap<String, Arc<dyn Tool>>>,
 }
@@ -83,42 +94,97 @@ impl ToolRegistry {
         jobs: Option<Arc<dyn JobSupervisor>>,
         orchestrator: Option<Arc<dyn OrchestratorBridge>>,
     ) -> Self {
+        Self::default_suite_with_deps(
+            http,
+            store,
+            snapshots,
+            cron_notify,
+            jobs,
+            orchestrator,
+            RuntimeToolDeps::default(),
+        )
+    }
+
+    pub fn default_suite_with_deps(
+        http: Client,
+        store: SqliteStore,
+        snapshots: Arc<SnapshotManager>,
+        cron_notify: Arc<Notify>,
+        jobs: Option<Arc<dyn JobSupervisor>>,
+        orchestrator: Option<Arc<dyn OrchestratorBridge>>,
+        deps: RuntimeToolDeps,
+    ) -> Self {
         let reg = Self::empty();
+        let os_sandbox = deps
+            .os_sandbox
+            .unwrap_or_else(|| Arc::new(std::sync::atomic::AtomicBool::new(true)));
         reg.register(Arc::new(fs_tools::ReadFileTool::with_context_fs(
             store.clone(),
-            None,
+            deps.skills_cfg.clone(),
         )));
         reg.register(Arc::new(fs_tools::HashEditTool));
         reg.register(Arc::new(fs_tools::ApplyPatchTool));
         reg.register(Arc::new(fs_tools::WriteFileTool));
         reg.register(Arc::new(fs_tools::ListDirTool::with_context_fs(
             store.clone(),
-            None,
+            deps.skills_cfg.clone(),
         )));
         reg.register(Arc::new(search::CodeSearchTool));
         reg.register(Arc::new(refactor_tool::CodeRefactorTool));
-        reg.register(Arc::new(arch_map_tool::ArchMapTool::new()));
+        let mut arch_map = arch_map_tool::ArchMapTool::new();
+        if let Some(ref vault) = deps.vault {
+            arch_map = arch_map.with_vault(vault.clone());
+        }
+        reg.register(Arc::new(arch_map));
         reg.register(Arc::new(glob::GlobFindTool));
         reg.register(Arc::new(git::GitTool));
-        reg.register(Arc::new(shell::ShellExecTool::new(jobs.clone())));
-        reg.register(Arc::new(blocks::ScriptBlockTool::new(Arc::new(
-            std::sync::atomic::AtomicBool::new(true),
-        ))));
+        match deps.pty {
+            Some(pty) => reg.register(Arc::new(shell::ShellExecTool::new_with_runtime(
+                jobs.clone(),
+                pty,
+                os_sandbox.clone(),
+            ))),
+            None => reg.register(Arc::new(shell::ShellExecTool::new(jobs.clone()))),
+        }
+        reg.register(Arc::new(blocks::ScriptBlockTool::new(os_sandbox)));
         reg.register(Arc::new(web::WebFetchTool::new(http)));
-        reg.register(Arc::new(memory_cron::MemoryTool::new(
-            store.clone(),
-            snapshots.clone(),
-        )));
-        reg.register(Arc::new(knowledge_graph_tool::KnowledgeGraphTool::new(
-            store.clone(),
-            snapshots.clone(),
-        )));
+        let mut mem_tool = match deps.vault {
+            Some(ref vault) => {
+                memory_cron::MemoryTool::new_with_vault(store.clone(), snapshots.clone(), vault.clone())
+            }
+            None => memory_cron::MemoryTool::new(store.clone(), snapshots.clone()),
+        };
+        if let Some(ref skills_cfg) = deps.skills_cfg {
+            mem_tool = mem_tool.with_skills_cfg(skills_cfg.clone());
+        }
+        reg.register(Arc::new(mem_tool));
+        let mut kg_tool =
+            knowledge_graph_tool::KnowledgeGraphTool::new(store.clone(), snapshots.clone());
+        if let Some(ref vault) = deps.vault {
+            kg_tool = kg_tool.with_vault(vault.clone());
+        }
+        if let Some(ref skills_cfg) = deps.skills_cfg {
+            kg_tool = kg_tool.with_skills_cfg(skills_cfg.clone());
+        }
+        reg.register(Arc::new(kg_tool));
         reg.register(Arc::new(ui_greeting_tool::ChatGreetingTool::new(
             store.clone(),
             snapshots.clone(),
         )));
-        reg.register(Arc::new(brain_tool::ProjectBrainTool::new()));
-        reg.register(Arc::new(okf_tool::KnowledgeCatalogTool::new()));
+        match deps.vault {
+            Some(ref vault) => {
+                reg.register(Arc::new(brain_tool::ProjectBrainTool::new_with_vault(
+                    vault.clone(),
+                )));
+                reg.register(Arc::new(okf_tool::KnowledgeCatalogTool::new_with_vault(
+                    vault.clone(),
+                )));
+            }
+            None => {
+                reg.register(Arc::new(brain_tool::ProjectBrainTool::new()));
+                reg.register(Arc::new(okf_tool::KnowledgeCatalogTool::new()));
+            }
+        }
         reg.register(Arc::new(memory_cron::SessionSearchTool::new(store.clone())));
         reg.register(Arc::new(memory_cron::CronTool::new(store, cron_notify)));
         reg.register(Arc::new(context_tools::SkillViewTool::new(snapshots)));

@@ -424,55 +424,32 @@ fn classify_microcompact_target<'a>(
 ) -> Option<(String, String)> {
     match outer_name {
         TOOL_INVOKE_TOOL => {
-            let args = outer_args?;
-            let inner_name = args
-                .get("tool")
-                .or_else(|| args.get("name"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())?;
+            let (inner_name, inner_args) = zenko_core::peek_invoke_proxy_target(outer_args?)?;
             if COMPACTION_PROTECTED_TOOLS.contains(&inner_name) {
                 return None;
             }
-            let inner_args = args.get("args").or_else(|| args.get("arguments"));
             // Allow all declared microcompactable tools AND dynamic `mcp__*` read payloads
             let eligible = MICROCOMPACTABLE_TOOLS.contains(&inner_name)
                 || inner_name.starts_with(zenko_core::MCP_TOOL_PREFIX);
             match eligible {
-                true => Some((inner_name.to_string(), extract_tool_target_hint(inner_args))),
+                true => Some((inner_name.to_string(), extract_tool_target_hint(Some(inner_args)))),
                 false => None,
             }
         }
         TOOL_BATCH_TOOLS => {
-            let calls = outer_args
-                .and_then(|a| a.get("calls"))
-                .and_then(Value::as_array)?;
-            if calls.is_empty() {
+            let targets = zenko_core::extract_batch_call_targets(outer_args?);
+            if targets.is_empty() {
                 return None;
             }
-            let mut inner_names: Vec<&str> = Vec::with_capacity(calls.len());
-            for step in calls {
-                let raw = step
-                    .get("tool")
-                    .or_else(|| step.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let eff = match raw {
-                    TOOL_INVOKE_TOOL => step
-                        .get("args")
-                        .or_else(|| step.get("arguments"))
-                        .and_then(|a| a.get("tool").or_else(|| a.get("name")))
-                        .and_then(Value::as_str)
-                        .unwrap_or(raw),
-                    other => other,
-                };
-                if COMPACTION_PROTECTED_TOOLS.contains(&eff) {
+            let mut inner_names: Vec<&str> = Vec::with_capacity(targets.len());
+            for (eff, _) in &targets {
+                if COMPACTION_PROTECTED_TOOLS.contains(eff) {
                     return None;
                 }
-                inner_names.push(eff);
+                inner_names.push(*eff);
             }
             let preview_names: Vec<&str> = inner_names.iter().copied().take(3).collect();
-            let hint = format!("{} calls: {}", calls.len(), preview_names.join(", "));
+            let hint = format!("{} calls: {}", targets.len(), preview_names.join(", "));
             Some((TOOL_BATCH_TOOLS.to_string(), compact_preview(&hint, 72)))
         }
         other => {
@@ -859,15 +836,7 @@ fn record_tool_call_in_ledger(
 ) {
     match tool_name {
         TOOL_INVOKE_TOOL => {
-            if let Some(inner) = args
-                .get("tool")
-                .or_else(|| args.get("name"))
-                .and_then(Value::as_str)
-            {
-                let inner_args = args
-                    .get("args")
-                    .or_else(|| args.get("arguments"))
-                    .unwrap_or(&Value::Null);
+            if let Some((inner, inner_args)) = zenko_core::peek_invoke_proxy_target(args) {
                 record_tool_call_in_ledger(
                     inner,
                     inner_args,
@@ -879,27 +848,15 @@ fn record_tool_call_in_ledger(
             }
         }
         TOOL_BATCH_TOOLS => {
-            if let Some(calls) = args.get("calls").and_then(Value::as_array) {
-                for step in calls {
-                    if let Some(t) = step
-                        .get("tool")
-                        .or_else(|| step.get("name"))
-                        .and_then(Value::as_str)
-                    {
-                        let a = step
-                            .get("args")
-                            .or_else(|| step.get("arguments"))
-                            .unwrap_or(&Value::Null);
-                        record_tool_call_in_ledger(
-                            t,
-                            a,
-                            read_set,
-                            mod_set,
-                            created_set,
-                            deleted_set,
-                        );
-                    }
-                }
+            for (inner, inner_args) in zenko_core::extract_batch_call_targets(args) {
+                record_tool_call_in_ledger(
+                    inner,
+                    inner_args,
+                    read_set,
+                    mod_set,
+                    created_set,
+                    deleted_set,
+                );
             }
         }
         TOOL_READ_FILE => {

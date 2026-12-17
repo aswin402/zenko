@@ -4,6 +4,33 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.199] - 2026-12-17
+
+Hardened Zenko's tool system and dispatch architecture — closing policy bypasses in `script_block`, Plan Mode `zpowers(promote)`, `.zenko/` tamper protection, and read-only subagent `zbrowser` access; eliminating `invoke_tool` double-dispatch and KV-cache deferred activation leaks; unifying scoped mutation and proxy-unwrapping helpers in `zenko-core`; and removing duplicate tool registrations, hardcoded literals, and `if/else` ladders.
+
+### Security & Policy Fixes
+- **`script_block` Shell ExecPolicy, HITL, Secret Guard & Checkpoint Coverage (`crates/zenko-runtime/src/{policy,quality_hooks,tool_router,runtime/mod}.rs`, `crates/zenko-tools/src/blocks.rs`):**
+  - Added `evaluate_script_block_payload` so `script_block(action="save")` runs `check_script_structural_deny` and `requires_dangerous_shell_approval` before `always_allowed`, and elevated `script_block(action="run")` effective risk to `RiskLevel::Dangerous`.
+  - Exposed `read_saved_script_body` and inspected the exact on-disk `hub:blocks/<slug>.sh` script before `script_block(run)` executes, blocking `write_file("hub:blocks/...")` + `script_block(run)` bypasses.
+  - Added `script_block(save)` to `pre_tool.secret_leak_guard` (`extract_written_segments`) and added `script_block(run)` plus mutating `code_refactor`, `project_brain`, `knowledge_catalog`, `arch_map`, `skill_manage`, `skill_compile`, and mutating `custom` `spawn_agent` to `is_workspace_mutating_call`.
+- **Plan Mode `zpowers(promote)` Enforcement (`crates/zenko-core/src/constants.rs`, `crates/zenko-runtime/src/orchestrator/guard.rs`):**
+  - Removed `TOOL_ZPOWERS` from `PLANNING_TOOLS` (retaining it in `PLAN_MODE_SCOPED_TOOLS`) so `evaluate_plan_mode_policy` denies `zpowers(action="promote")` in Plan Mode while preserving non-mutating `zpowers` actions as `ToolCategory::Planning`.
+- **`.zenko/` Tamper Guard Completeness (`crates/zenko-runtime/src/tool_router.rs`):**
+  - Unified mutating target path extraction (`extract_mutating_target_paths`) so `check_zenko_project_tamper_guard` inspects `write_file`, `hash_edit`, `apply_patch` (`path`, `files[].path`, `files[].move_to`, and Codex/unified `patch`/`input` including `*** Move to:`), mutating `code_refactor` (`path`, `move_to`, `paths[]`), and mutating `lsp_tool` (`path`, `file_path`).
+- **Read-Only Subagent `zbrowser` Gate & Scoped Classifier Unification (`crates/zenko-core/src/registry.rs`, `crates/zenko-runtime/src/{orchestrator/guard,runtime/mod}.rs`):**
+  - Added `is_scoped_tool_call_mutating` in `zenko-core` covering `TOOL_ZBROWSER`, `TOOL_MEMORY` (`compress_doc | consolidate` with `dry_run: true`), and `TOOL_SPAWN_AGENT` (`custom` with `read_only: true`), closing read-only subagent access to mutating `zbrowser` actions (`eval_js`, `click`, `type`) and eliminating drift between Plan Mode, `ExecutionGuard`, and `SessionToolScope`.
+- **Untrusted MCP Parallelism Guard (`crates/zenko-tools/src/mcp_client.rs`):**
+  - Guarded `McpProxyTool::concurrency` read-only parallel promotion with `self.cfg.trust_read_only_hints` so untrusted servers serialize under `ResourceLockKey::Mcp`.
+
+### Architecture & Dispatch Improvements
+- **Single-Pass KV-Cache-Safe `invoke_tool` Dispatch & Accurate Coercion Telemetry (`crates/zenko-runtime/src/{tool_router,runtime/{bridges,turn}}.rs`):**
+  - Unwrapped `invoke_tool` directly inside `dispatch_tool_call_with_options` so deferred/MCP calls run through the 5-stage pipeline once (single `ToolCallStarted`/`ToolCallFinished` pair, post-coercion role enforcement, and `skip_deferred_activation` keeping provider `tools[]` KV-cache-frozen).
+  - Propagated `DispatchOptions.pre_coerced` across `turn.rs` and `bridges.rs` so `ExecutedToolCall.was_coerced` is preserved and `turn_json_coercions` is counted once per call without double-counting redirected calls.
+- **Shared Proxy-Unwrapping, Single-Pass Tool Registration & Zero Hardcoding (`crates/zenko-core/src/{constants,registry}.rs`, `crates/zenko-tools/src/{batch,lib,shell,zsearch/{connectors,xml_fsm}}.rs`, `crates/zenko-runtime/src/{compaction,orchestrator/guard,quality_hooks,tool_router,runtime/mod}.rs`):**
+  - Consolidated `unwrap_invoke_proxy_args`, `peek_invoke_proxy_target`, and `extract_batch_call_targets` (with alias canonicalization) in `zenko-core` and reused them across router, guard, compaction, batch, and turn paths.
+  - Introduced `RuntimeToolDeps` + `ToolRegistry::default_suite_with_deps` so `AgentRuntime::build` constructs and registers all 9 runtime-wired tools once instead of overwriting defaults.
+  - Centralized patch markers, argument error cues, `hub:` prefixes, Bing redirect markers, and npm/DOI/PyPI URL prefixes in `zenko-core/src/constants.rs`, and replaced `if/else` ladders in `shell.rs` and `xml_fsm.rs` with `match`.
+
 ## [0.1.198] - 2026-12-17
 
 Fixed cross-provider failover usage accounting and route-aware context/output budgeting, pinned Calm Live Status inside the sticky turn header, eliminated fake random phrase cycling across all three Agent Working Modes, restored explicit Thinking Orb override precedence, scoped Prompt Input Shell bottom occlusion tightly to the composer shell, and added customizable Attachment Menu variants including Minimal + Icons.

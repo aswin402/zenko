@@ -168,12 +168,12 @@ impl ToolBatchBridge for RuntimeBatchBridge {
         let cfg = rt.config();
         let scope = rt.effective_session_scope(&ctx.session_id);
         let tool = zenko_core::resolve_tool_name_alias(&tool).to_string();
-        let coerced_args = rt.coerce_tool_call_args(&tool, args);
+        let (coerced_args, was_coerced) = rt.coerce_tool_call_args_tracked(&tool, args);
         if let Err(denied) = scope.permits_invocation(&tool, &coerced_args) {
             return Ok(ToolOutput::err(denied));
         }
         let exec = rt
-            .execute_single_tool_call(
+            .execute_single_tool_call_with_options(
                 &cfg,
                 &ctx.session_id,
                 scope.permission,
@@ -183,6 +183,10 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                     id: format!("invoke_{}", new_id()),
                     name: tool,
                     arguments: coerced_args,
+                },
+                crate::tool_router::DispatchOptions {
+                    pre_coerced: was_coerced,
+                    skip_deferred_activation: true,
                 },
                 &cancel,
             )
@@ -233,7 +237,8 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                 let tool_name = zenko_core::resolve_tool_name_alias(&item.tool).to_string();
                 let interpolated =
                     zenko_tools::batch::interpolate_args_templates(item.args, &bound_vars);
-                let coerced_args = rt.coerce_tool_call_args(&tool_name, interpolated);
+                let (coerced_args, was_coerced) =
+                    rt.coerce_tool_call_args_tracked(&tool_name, interpolated);
                 let shell_command = match tool_name.as_str() == TOOL_SHELL_EXEC {
                     true => coerced_args
                         .get("command")
@@ -265,7 +270,7 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                     continue;
                 }
                 let exec = rt
-                    .execute_single_tool_call(
+                    .execute_single_tool_call_with_options(
                         &cfg,
                         &ctx.session_id,
                         scope.permission,
@@ -275,6 +280,10 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                             id: format!("batch_{}_{}", idx, new_id()),
                             name: tool_name,
                             arguments: coerced_args,
+                        },
+                        crate::tool_router::DispatchOptions {
+                            pre_coerced: was_coerced,
+                            skip_deferred_activation: true,
                         },
                         &cancel,
                     )
@@ -362,12 +371,19 @@ impl ToolBatchBridge for RuntimeBatchBridge {
         // Wave-parallel mode (zero dataflow dependencies): split scope-denied items immediately,
         // run permitted calls through the deterministic 3-state wave scheduler.
         let mut allowed: Vec<(usize, ToolCall, Option<String>, bool)> = Vec::with_capacity(total);
+        let mut coerced_call_ids: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
         let mut slots: Vec<Option<BatchToolStepOutcome>> = vec![None; total];
         for (idx, item) in req.calls.into_iter().enumerate() {
             let tool_name = zenko_core::resolve_tool_name_alias(&item.tool).to_string();
-            let coerced_args = rt.coerce_tool_call_args(&tool_name, item.args);
+            let (coerced_args, was_coerced) =
+                rt.coerce_tool_call_args_tracked(&tool_name, item.args);
+            let call_id = format!("batch_{}_{}", idx, new_id());
+            if was_coerced {
+                coerced_call_ids.insert(call_id.clone());
+            }
             let tc = ToolCall {
-                id: format!("batch_{}_{}", idx, new_id()),
+                id: call_id,
                 name: tool_name,
                 arguments: coerced_args,
             };
@@ -397,6 +413,7 @@ impl ToolBatchBridge for RuntimeBatchBridge {
         if !allowed.is_empty() {
             let calls_only: Vec<ToolCall> =
                 allowed.iter().map(|(_, tc, _, _)| tc.clone()).collect();
+            let coerced_ids = Arc::new(coerced_call_ids);
             let executed = execute_tool_waves(
                 calls_only,
                 MAX_PARALLEL_TOOLS,
@@ -407,14 +424,19 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                     let ctx_c = ctx.clone();
                     let cancel_c = cancel.clone();
                     let perm = scope.permission;
+                    let pre_coerced = coerced_ids.contains(&tc.id);
                     async move {
-                        rt_c.execute_single_tool_call(
+                        rt_c.execute_single_tool_call_with_options(
                             &cfg_c,
                             &ctx_c.session_id,
                             perm,
                             &ctx_c,
                             ctx_c.headless_no_wait,
                             tc,
+                            crate::tool_router::DispatchOptions {
+                                pre_coerced,
+                                skip_deferred_activation: true,
+                            },
                             &cancel_c,
                         )
                         .await

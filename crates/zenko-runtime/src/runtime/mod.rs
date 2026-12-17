@@ -163,13 +163,10 @@ use zenko_memory::{
 use zenko_providers::{CompactModelRegistry, UnifiedLlmProvider};
 use zenko_tools::{
     ToolRegistry,
-    blocks::ScriptBlockTool,
     coerce::coerce_and_repair_args_tracked,
     lsp::LspPoolManager,
     mcp_client::McpClientManager,
-    memory_cron::MemoryTool,
     pty::PtySessionManager,
-    shell::ShellExecTool,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -279,9 +276,7 @@ impl SessionToolScope {
         ) {
             (Some(role_desc), _) => {
                 let mutating_mem = tool_name == TOOL_MEMORY
-                    && is_memory_mutating_action(
-                        args.get("action").and_then(Value::as_str).unwrap_or(""),
-                    );
+                    && zenko_core::is_scoped_tool_call_mutating(TOOL_MEMORY, args);
                 let blocked_by_ro = (role_desc.read_only || self.custom_read_only)
                     && matches!(
                         orchestrator::classify_tool_category(tool_name, args),
@@ -616,13 +611,19 @@ impl AgentRuntime {
             http.clone(),
         );
 
-        let tool_reg = ToolRegistry::default_suite(
+        let tool_reg = ToolRegistry::default_suite_with_deps(
             http.clone(),
             store.clone(),
             snapshots.clone(),
             cron_notify.clone(),
             Some(jobs.clone() as Arc<dyn JobSupervisor>),
             Some(clarifications.clone() as Arc<dyn OrchestratorBridge>),
+            zenko_tools::RuntimeToolDeps {
+                pty: Some(pty.clone()),
+                os_sandbox: Some(os_sandbox.clone()),
+                skills_cfg: Some(skills_cfg.clone()),
+                vault: Some(vault.clone()),
+            },
         );
         tool_reg.register_phase7_tools(
             http.clone(),
@@ -652,45 +653,6 @@ impl AgentRuntime {
         );
         tool_reg.register_batch_tool(batch_bridge.clone() as Arc<dyn ToolBatchBridge>);
         tool_reg.register_subagent_tools(subagent_bridge.clone() as Arc<dyn SubagentBridge>);
-        tool_reg.register(Arc::new(ShellExecTool::new_with_runtime(
-            Some(jobs.clone() as Arc<dyn JobSupervisor>),
-            pty.clone(),
-            os_sandbox.clone(),
-        )));
-        tool_reg.register(Arc::new(ScriptBlockTool::new(os_sandbox.clone())));
-        tool_reg.register(Arc::new(
-            zenko_tools::fs_tools::ReadFileTool::with_context_fs(
-                store.clone(),
-                Some(skills_cfg.clone()),
-            ),
-        ));
-        tool_reg.register(Arc::new(
-            zenko_tools::fs_tools::ListDirTool::with_context_fs(
-                store.clone(),
-                Some(skills_cfg.clone()),
-            ),
-        ));
-        tool_reg.register(Arc::new(
-            MemoryTool::new_with_vault(store.clone(), snapshots.clone(), vault.clone())
-                .with_skills_cfg(skills_cfg.clone()),
-        ));
-        tool_reg.register(Arc::new(zenko_tools::brain_tool::ProjectBrainTool::new_with_vault(
-            vault.clone(),
-        )));
-        tool_reg.register(Arc::new(
-            zenko_tools::okf_tool::KnowledgeCatalogTool::new_with_vault(vault.clone()),
-        ));
-        tool_reg.register(Arc::new(
-            zenko_tools::arch_map_tool::ArchMapTool::new().with_vault(vault.clone()),
-        ));
-        tool_reg.register(Arc::new(
-            zenko_tools::knowledge_graph_tool::KnowledgeGraphTool::new(
-                store.clone(),
-                snapshots.clone(),
-            )
-            .with_vault(vault.clone())
-            .with_skills_cfg(skills_cfg.clone()),
-        ));
         mcp_clients.hydrate_cached_tools(&tool_reg);
         let tools = Arc::new(tool_reg);
 
@@ -4440,6 +4402,7 @@ impl AgentRuntime {
             .unwrap_or(false)
     }
 
+    #[cfg(test)]
     pub(crate) fn coerce_tool_call_args(&self, tool_name: &str, args: Value) -> Value {
         self.coerce_tool_call_args_tracked(tool_name, args).0
     }
@@ -4454,14 +4417,8 @@ impl AgentRuntime {
             None => (args, false),
         };
         if tool_name == TOOL_INVOKE_TOOL
-            && let Some(inner_name) = coerced
-                .get("tool")
-                .or_else(|| coerced.get("name"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && *s != TOOL_INVOKE_TOOL && *s != TOOL_BATCH_TOOLS)
-                .map(String::from)
-            && let Some(inner_tool) = self.tools.get(&inner_name)
+            && let Some((inner_name, _)) = zenko_core::peek_invoke_proxy_target(&coerced)
+            && let Some(inner_tool) = self.tools.get(inner_name)
         {
             let schema = inner_tool.spec().parameters;
             let arg_key = match coerced.get("args").is_some() {
@@ -4482,13 +4439,13 @@ impl AgentRuntime {
             && let Some(calls) = coerced.get_mut("calls").and_then(Value::as_array_mut)
         {
             for item in calls.iter_mut() {
-                let inner_name = item
+                let raw_name = item
                     .get("tool")
                     .or_else(|| item.get("name"))
                     .and_then(Value::as_str)
                     .map(str::trim)
-                    .unwrap_or("")
-                    .to_string();
+                    .unwrap_or("");
+                let inner_name = zenko_core::resolve_tool_name_alias(raw_name).to_string();
                 if inner_name.is_empty() || inner_name == TOOL_BATCH_TOOLS {
                     continue;
                 }
@@ -4836,7 +4793,7 @@ impl AgentRuntime {
 }
 
 fn is_workspace_mutating_call(tc: &ToolCall) -> Option<&str> {
-    let name = tc.name.as_str();
+    let name = zenko_core::resolve_tool_name_alias(tc.name.as_str());
     match name {
         n if MUTATING_FILE_TOOLS.contains(&n) => {
             // Skip workspace `shadow_git` snapshots when a file edit exclusively targets `hub:`
@@ -4853,50 +4810,20 @@ fn is_workspace_mutating_call(tc: &ToolCall) -> Option<&str> {
             }
         }
         TOOL_INVOKE_TOOL => {
-            let inner_name = tc
-                .arguments
-                .get("tool")
-                .or_else(|| tc.arguments.get("name"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            if inner_name.is_empty()
-                || inner_name == TOOL_INVOKE_TOOL
-                || inner_name == TOOL_BATCH_TOOLS
-            {
-                return None;
-            }
+            let (inner_name, inner_args) = zenko_core::peek_invoke_proxy_target(&tc.arguments)?;
             let inner_tc = ToolCall {
                 id: String::new(),
                 name: inner_name.to_string(),
-                arguments: tc
-                    .arguments
-                    .get("args")
-                    .or_else(|| tc.arguments.get("arguments"))
-                    .cloned()
-                    .unwrap_or(Value::Null),
+                arguments: inner_args.clone(),
             };
             is_workspace_mutating_call(&inner_tc).map(|_| TOOL_INVOKE_TOOL)
         }
         TOOL_BATCH_TOOLS => {
-            let calls = tc.arguments.get("calls").and_then(Value::as_array)?;
-            for item in calls {
-                let inner_name = item
-                    .get("tool")
-                    .or_else(|| item.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                if inner_name.is_empty() || inner_name == TOOL_BATCH_TOOLS {
-                    continue;
-                }
+            for (inner_name, inner_args) in zenko_core::extract_batch_call_targets(&tc.arguments) {
                 let inner_tc = ToolCall {
                     id: String::new(),
                     name: inner_name.to_string(),
-                    arguments: item
-                        .get("args")
-                        .or_else(|| item.get("arguments"))
-                        .cloned()
-                        .unwrap_or(Value::Null),
+                    arguments: inner_args.clone(),
                 };
                 if is_workspace_mutating_call(&inner_tc).is_some() {
                     return Some(TOOL_BATCH_TOOLS);
@@ -4915,11 +4842,46 @@ fn is_workspace_mutating_call(tc: &ToolCall) -> Option<&str> {
                 false => Some(name),
             }
         }
+        zenko_core::TOOL_SCRIPT_BLOCK => {
+            let action = tc
+                .arguments
+                .get("action")
+                .and_then(Value::as_str)
+                .and_then(zenko_core::ScriptBlockAction::parse);
+            match action {
+                Some(zenko_core::ScriptBlockAction::Run) => Some(name),
+                _ => None,
+            }
+        }
         TOOL_GIT => match is_git_tool_args_mutating(&tc.arguments) {
             true => Some(name),
             false => None,
         },
         TOOL_LSP => match is_lsp_tool_args_mutating(&tc.arguments) {
+            true => Some(name),
+            false => None,
+        },
+        zenko_core::TOOL_CODE_REFACTOR => match zenko_core::is_code_refactor_args_mutating(&tc.arguments) {
+            true => Some(name),
+            false => None,
+        },
+        zenko_core::TOOL_PROJECT_BRAIN => match zenko_core::is_brain_tool_args_mutating(&tc.arguments) {
+            true => Some(name),
+            false => None,
+        },
+        zenko_core::TOOL_KNOWLEDGE_CATALOG => match zenko_core::is_okf_tool_args_mutating(&tc.arguments) {
+            true => Some(name),
+            false => None,
+        },
+        zenko_core::TOOL_ARCH_MAP => match zenko_core::is_arch_map_args_mutating(&tc.arguments) {
+            true => Some(name),
+            false => None,
+        },
+        zenko_core::TOOL_SKILL_MANAGE => match zenko_core::is_skill_manage_args_mutating(&tc.arguments) {
+            true => Some(name),
+            false => None,
+        },
+        zenko_core::TOOL_SKILL_COMPILE => match zenko_core::is_skill_compile_args_mutating(&tc.arguments) {
             true => Some(name),
             false => None,
         },
@@ -4941,19 +4903,17 @@ fn is_workspace_mutating_call(tc: &ToolCall) -> Option<&str> {
             }
         }
         TOOL_SPAWN_AGENT => {
-            let role = tc
-                .arguments
-                .get("role")
-                .and_then(Value::as_str)
-                .and_then(find_subagent_role);
             let ws_mode = tc
                 .arguments
                 .get("workspace")
                 .and_then(Value::as_str)
                 .map(SubagentWorkspaceMode::from_str_loose)
                 .unwrap_or(SubagentWorkspaceMode::Inherit);
-            match (role.map(|r| r.read_only), ws_mode) {
-                (Some(false), SubagentWorkspaceMode::Inherit) => Some(name),
+            match (
+                zenko_core::is_scoped_tool_call_mutating(TOOL_SPAWN_AGENT, &tc.arguments),
+                ws_mode,
+            ) {
+                (true, SubagentWorkspaceMode::Inherit) => Some(name),
                 _ => None,
             }
         }

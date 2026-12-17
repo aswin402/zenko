@@ -72,6 +72,13 @@ fn block_path(hub_dir: &Path, slug: &str) -> PathBuf {
     blocks_dir(hub_dir).join(format!("{slug}.{SCRIPT_BLOCK_EXT}"))
 }
 
+/// Loads a saved script block's on-disk contents from `<hub_dir>/blocks/<slug>.sh`
+/// so runtime `ExecPolicy` and HITL approval can inspect the exact payload before execution.
+pub fn read_saved_script_body(hub_dir: &Path, raw_name: &str) -> Option<String> {
+    let slug = normalize_block_slug(raw_name).ok()?;
+    std::fs::read_to_string(block_path(hub_dir, &slug)).ok()
+}
+
 fn extract_block_description(content: &str) -> String {
     content
         .lines()

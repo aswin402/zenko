@@ -292,28 +292,35 @@ pub fn unwrap_feed_redirect(raw: &str) -> String {
     let trimmed = raw.trim();
     let lower = trimmed.to_ascii_lowercase();
     if let Some((_, query)) = trimmed.split_once('?') {
-        if lower.contains("bing.com/news/apiclick") {
-            for pair in query.split('&') {
-                if let Some(encoded) = pair.strip_prefix("url=") {
-                    let decoded = percent_decode_url(encoded);
-                    if decoded.starts_with("http://") || decoded.starts_with("https://") {
-                        return decoded;
+        match (
+            lower.contains(zenko_core::BING_NEWS_APICLICK_MARKER),
+            lower.contains(zenko_core::BING_CK_A_MARKER),
+        ) {
+            (true, _) => {
+                for pair in query.split('&') {
+                    if let Some(encoded) = pair.strip_prefix("url=") {
+                        let decoded = percent_decode_url(encoded);
+                        if decoded.starts_with("http://") || decoded.starts_with("https://") {
+                            return decoded;
+                        }
                     }
                 }
             }
-        } else if lower.contains("bing.com/ck/a") {
-            for pair in query.split('&') {
-                if let Some(encoded) = pair.strip_prefix("u=") {
-                    let unescaped = percent_decode_url(encoded);
-                    if let Some(b64) = unescaped.strip_prefix("a1")
-                        && let Some(bytes) = decode_base64_url(b64)
-                        && let Ok(decoded) = String::from_utf8(bytes)
-                        && (decoded.starts_with("http://") || decoded.starts_with("https://"))
-                    {
-                        return decoded;
+            (false, true) => {
+                for pair in query.split('&') {
+                    if let Some(encoded) = pair.strip_prefix("u=") {
+                        let unescaped = percent_decode_url(encoded);
+                        if let Some(b64) = unescaped.strip_prefix("a1")
+                            && let Some(bytes) = decode_base64_url(b64)
+                            && let Ok(decoded) = String::from_utf8(bytes)
+                            && (decoded.starts_with("http://") || decoded.starts_with("https://"))
+                        {
+                            return decoded;
+                        }
                     }
                 }
             }
+            (false, false) => {}
         }
     }
     trimmed.to_string()

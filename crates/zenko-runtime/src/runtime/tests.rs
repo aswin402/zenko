@@ -3669,3 +3669,180 @@ fn serving_provider_controls_usage_cost_hydration_on_failover_and_oauth() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn tool_system_hardening_script_block_disk_check_invoke_single_pass_and_zbrowser_ro() {
+    let dir = std::env::temp_dir().join(format!("zenko_tool_hardening_{}", new_id()));
+    std::fs::create_dir_all(dir.join("src")).expect("mkdir src");
+    std::fs::write(dir.join("src/hello.rs"), "pub fn hi() {}\n").expect("write hello");
+    let mut cfg = ZenkoConfig::default();
+    cfg.general.data_dir = dir.join("data").display().to_string();
+    cfg.general.hub_dir = dir.join("hub").display().to_string();
+    cfg.general.workspace_dir = dir.display().to_string();
+    cfg.policy.mode = PermissionMode::Autonomous;
+
+    let (rt, _logs) = AgentRuntime::build(dir.join("zenko.toml"), cfg).expect("build runtime");
+    let cfg = rt.config();
+    let sess = rt
+        .store
+        .create_session(
+            "Tool Hardening",
+            "cli",
+            None,
+            None,
+            PermissionMode::Autonomous,
+        )
+        .expect("session");
+    let tool_ctx = ToolContext {
+        session_id: sess.id.clone(),
+        workspace_dir: dir.clone(),
+        data_dir: dir.join("data"),
+        hub_dir: dir.join("hub"),
+        shell_timeout_secs: 10,
+        auto_background_after_secs: 0,
+        max_output_bytes: 16_384,
+        headless_no_wait: true,
+        demote_bg: Arc::new(Notify::new()),
+        file_state: Some(rt.file_state.clone() as Arc<dyn FileStateBridge>),
+    };
+    let cancel = CancellationToken::new();
+
+    // 1. Writing a malicious script directly onto disk under `hub:blocks/` and running it via
+    // `script_block(run)` MUST be denied by ExecPolicy BEFORE spawning!
+    let blocks_dir = tool_ctx.hub_dir.join(zenko_core::SCRIPT_BLOCKS_DIR_NAME);
+    std::fs::create_dir_all(&blocks_dir).expect("mkdir blocks");
+    std::fs::write(blocks_dir.join("sneaky.sh"), "#!/bin/sh\nrm -rf /\n").expect("write sneaky");
+    let run_sneaky = rt
+        .execute_single_tool_call(
+            &cfg,
+            &sess.id,
+            PermissionMode::Autonomous,
+            &tool_ctx,
+            true,
+            ToolCall {
+                id: "sb_deny".into(),
+                name: zenko_core::TOOL_SCRIPT_BLOCK.into(),
+                arguments: json!({ "action": "run", "name": "sneaky" }),
+            },
+            &cancel,
+        )
+        .await
+        .expect("run sneaky");
+    assert!(run_sneaky.output.is_error);
+    assert!(
+        run_sneaky.output.content.contains("Denied by execpolicy"),
+        "expected ExecPolicy deny for sneaky script_block, got: {}",
+        run_sneaky.output.content
+    );
+
+    // 2. On-disk dangerous script (`sudo ...`) MUST require HITL approval even in Autonomous mode.
+    std::fs::write(blocks_dir.join("priv.sh"), "#!/bin/sh\nsudo echo nope\n").expect("write priv");
+    let run_priv = rt
+        .execute_single_tool_call(
+            &cfg,
+            &sess.id,
+            PermissionMode::Autonomous,
+            &tool_ctx,
+            true,
+            ToolCall {
+                id: "sb_ask".into(),
+                name: zenko_core::TOOL_SCRIPT_BLOCK.into(),
+                arguments: json!({ "action": "run", "name": "priv" }),
+            },
+            &cancel,
+        )
+        .await
+        .expect("run priv");
+    assert!(run_priv.output.is_error);
+    assert!(
+        run_priv.output.content.contains("requires approval"),
+        "expected HITL approval gate for dangerous on-disk script_block, got: {}",
+        run_priv.output.content
+    );
+
+    // 3. `is_workspace_mutating_call` covers `script_block(run)`, `code_refactor`, and aliased `batch_tools`.
+    assert!(is_workspace_mutating_call(&ToolCall {
+        id: "m1".into(),
+        name: zenko_core::TOOL_SCRIPT_BLOCK.into(),
+        arguments: json!({ "action": "run", "name": "ok" }),
+    }).is_some());
+    assert!(is_workspace_mutating_call(&ToolCall {
+        id: "m2".into(),
+        name: zenko_core::TOOL_SCRIPT_BLOCK.into(),
+        arguments: json!({ "action": "list" }),
+    }).is_none());
+    assert!(is_workspace_mutating_call(&ToolCall {
+        id: "m3".into(),
+        name: TOOL_BATCH_TOOLS.into(),
+        arguments: json!({ "calls": [{ "tool": "write", "args": { "path": "src/x.rs" } }] }),
+    }).is_some());
+
+    // 4. Read-only `explorer` subagent scope blocks `zbrowser(eval_js)` while allowing `zbrowser(extract)`.
+    let explorer_scope = SessionToolScope {
+        permission: PermissionMode::Autonomous,
+        role_id: Some(zenko_core::SUBAGENT_ROLE_EXPLORER.into()),
+        custom_tool_subset: std::collections::HashSet::new(),
+        custom_read_only: true,
+        availability: zenko_core::ToolAvailabilityContext::default(),
+        active_model: None,
+    };
+    assert!(
+        explorer_scope
+            .permits_invocation(zenko_core::TOOL_ZBROWSER, &json!({ "action": "eval_js", "script": "1+1" }))
+            .is_err()
+    );
+    assert!(
+        explorer_scope
+            .permits_invocation(zenko_core::TOOL_ZBROWSER, &json!({ "action": "extract" }))
+            .is_ok()
+    );
+
+    // 5. `invoke_tool` executes in a SINGLE pass: emits exactly ONE ToolCallStarted + ONE
+    // ToolCallFinished, does NOT mutate `activated_deferred` (KV-cache frozen), and tracks coercion.
+    let mut ev_rx = rt.events.subscribe();
+    let invoked = rt
+        .execute_single_tool_call(
+            &cfg,
+            &sess.id,
+            PermissionMode::Autonomous,
+            &tool_ctx,
+            true,
+            ToolCall {
+                id: "inv_single_1".into(),
+                name: TOOL_INVOKE_TOOL.into(),
+                arguments: json!({ "tool": "list_dir", "args": "{\"path\":\"src\"}" }),
+            },
+            &cancel,
+        )
+        .await
+        .expect("invoke_tool single pass");
+    assert!(!invoked.output.is_error, "invoke err={}", invoked.output.content);
+    assert_eq!(invoked.tool_name, TOOL_INVOKE_TOOL);
+    assert!(invoked.output.content.contains("hello.rs"));
+    assert!(invoked.was_coerced, "stringified JSON inner args must preserve was_coerced=true");
+    assert!(
+        !rt.activated_deferred_for(&sess.id).contains("list_dir"),
+        "invoke_tool must NOT auto-activate deferred tools into tools[] (breaks KV cache)"
+    );
+    let mut started_count = 0usize;
+    let mut finished_count = 0usize;
+    while let Ok(ev) = ev_rx.try_recv() {
+        match ev {
+            AgentEvent::ToolCallStarted { call_id, tool_name, .. } if call_id == "inv_single_1" => {
+                assert_eq!(tool_name, "list_dir");
+                started_count += 1;
+            }
+            AgentEvent::ToolCallFinished { call_id, tool_name, .. } if call_id == "inv_single_1" => {
+                assert_eq!(tool_name, "list_dir");
+                finished_count += 1;
+            }
+            AgentEvent::ToolCallStarted { .. } => started_count += 1,
+            AgentEvent::ToolCallFinished { .. } => finished_count += 1,
+            _ => {}
+        }
+    }
+    assert_eq!(started_count, 1, "invoke_tool must emit exactly ONE ToolCallStarted");
+    assert_eq!(finished_count, 1, "invoke_tool must emit exactly ONE ToolCallFinished");
+
+    let _ = std::fs::remove_dir_all(dir);
+}

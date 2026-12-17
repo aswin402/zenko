@@ -1072,7 +1072,7 @@ pub fn parse_npm_json(payload: &Value, limit: usize) -> Vec<WebSearchResultItem>
                         .and_then(|l| l.get("npm"))
                         .and_then(Value::as_str)
                         .map(String::from)
-                        .unwrap_or_else(|| format!("https://www.npmjs.com/package/{name}"));
+                        .unwrap_or_else(|| format!("{}{name}", zenko_core::NPM_PACKAGE_URL_PREFIX));
                     let mut entry = WebSearchResultItem::basic(
                         format!("{name} ({version}) — npm"),
                         url,
@@ -1283,7 +1283,7 @@ pub fn parse_crossref_json(payload: &Value, limit: usize) -> Vec<WebSearchResult
                         .or_else(|| {
                             item.get("DOI")
                                 .and_then(Value::as_str)
-                                .map(|d| format!("https://doi.org/{d}"))
+                                .map(|d| format!("{}{d}", zenko_core::DOI_URL_PREFIX))
                         })?;
                     let journal = item
                         .get("container-title")
@@ -1998,7 +1998,7 @@ pub fn parse_pypi_json(payload: &Value) -> Option<WebSearchResultItem> {
         .and_then(Value::as_str)
         .filter(|s| s.starts_with("http"))
         .map(String::from)
-        .unwrap_or_else(|| format!("https://pypi.org/project/{name}/"));
+        .unwrap_or_else(|| format!("{}{name}/", zenko_core::PYPI_PROJECT_URL_PREFIX));
     let title = match version.is_empty() {
         true => format!("{name} — PyPI"),
         false => format!("{name} {version} — PyPI"),

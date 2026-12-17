@@ -20,8 +20,9 @@ use tokio_util::sync::CancellationToken;
 use zenko_core::{
     BATCH_EXTRACTS, BATCH_MAX_VAR_BYTES, BATCH_TOOLS_DEFAULT_STEP_CHARS, BATCH_TOOLS_MAX_CALLS,
     BATCH_TOOLS_MAX_STEP_CHARS, BATCH_TOOLS_MIN_STEP_CHARS, BatchToolCallItem, BatchToolRequest,
-    Result, RiskLevel, TOOL_BATCH_TOOLS, TOOL_INVOKE_TOOL, Tool, ToolBatchBridge, ToolConcurrency,
-    ToolContext, ToolExposure, ToolOutput, ToolSet, ToolSpec, ZenkoError,
+    HUB_PATH_PREFIX, Result, RiskLevel, TOOL_BATCH_TOOLS, TOOL_INVOKE_TOOL, Tool, ToolBatchBridge,
+    ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet, ToolSpec, ZenkoError,
+    unwrap_invoke_proxy_args,
 };
 
 // ─── Zero-Regex Dataflow Projection & Template Interpolation ──────────────────
@@ -134,10 +135,10 @@ fn extract_unique_paths(raw: &str) -> Vec<String> {
             .unwrap_or(trimmed)
             .trim();
         // Strip `path:line:...` search suffix while preserving `hub:path` prefix cleanly.
-        let candidate = match without_bullet.strip_prefix("hub:") {
+        let candidate = match without_bullet.strip_prefix(HUB_PATH_PREFIX) {
             Some(rest) => {
                 let path_part = rest.split(':').next().unwrap_or(rest).trim();
-                format!("hub:{path_part}")
+                format!("{HUB_PATH_PREFIX}{path_part}")
             }
             None => without_bullet
                 .split([':', ' ', '\t'])
@@ -148,7 +149,7 @@ fn extract_unique_paths(raw: &str) -> Vec<String> {
         };
         let clean = candidate.trim_matches(['`', '"', '\'']).to_string();
         if !clean.is_empty()
-            && (clean.contains('/') || clean.contains('.') || clean.starts_with("hub:"))
+            && (clean.contains('/') || clean.contains('.') || clean.starts_with(HUB_PATH_PREFIX))
             && seen.insert(clean.clone())
         {
             out.push(clean);
@@ -264,38 +265,6 @@ impl BatchToolsTool {
     pub fn new(bridge: Arc<dyn ToolBatchBridge>) -> Self {
         Self { bridge }
     }
-}
-
-fn unwrap_invoke_proxy_args(args: &Value) -> std::result::Result<(String, Value), String> {
-    let target = args
-        .get("tool")
-        .or_else(|| args.get("name"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "missing `tool` name".to_string())?;
-    if target == TOOL_INVOKE_TOOL || target == TOOL_BATCH_TOOLS {
-        return Err(format!(
-            "Recursive `{target}` inside `{TOOL_INVOKE_TOOL}` is forbidden."
-        ));
-    }
-    let mut target_args = args
-        .get("args")
-        .or_else(|| args.get("arguments"))
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    // Salvage stray top-level sibling parameters (e.g. `{"tool":"web_fetch","args":{...},"url":"..."}`)
-    // placed beside `args` by weaker tool-calling models instead of failing with missing required param.
-    if let (Some(outer_obj), Some(inner_obj)) = (args.as_object(), target_args.as_object_mut()) {
-        for (k, v) in outer_obj {
-            if !matches!(k.as_str(), "tool" | "name" | "args" | "arguments")
-                && !inner_obj.contains_key(k)
-            {
-                inner_obj.insert(k.clone(), v.clone());
-            }
-        }
-    }
-    Ok((target.to_string(), target_args))
 }
 
 #[async_trait]

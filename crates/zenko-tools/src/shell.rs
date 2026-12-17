@@ -206,19 +206,14 @@ pub fn sanitize_binary_shell_output(raw: &str) -> std::borrow::Cow<'_, str> {
     let bytes = sample.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
-        let b = bytes[i];
-        if b == 0 || (b < 0x20 && !matches!(b, b'\n' | b'\r' | b'\t' | 0x1b)) {
-            binary_markers += 2;
-            i += 1;
-        } else if b == b'^' && i + 1 < bytes.len() && bytes[i + 1] == b'@' {
-            binary_markers += 2;
-            i += 2;
-        } else if b == b'M' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
-            binary_markers += 2;
-            i += 2;
-        } else {
-            i += 1;
-        }
+        let (delta, step) = match bytes[i..] {
+            [0, ..] => (2, 1),
+            [b, ..] if b < 0x20 && !matches!(b, b'\n' | b'\r' | b'\t' | 0x1b) => (2, 1),
+            [b'^', b'@', ..] | [b'M', b'-', ..] => (2, 2),
+            _ => (0, 1),
+        };
+        binary_markers += delta;
+        i += step;
     }
 
     let is_binary_dump = elf_pos.is_some() || (binary_markers * 100 / sample.len().max(1)) >= 14;

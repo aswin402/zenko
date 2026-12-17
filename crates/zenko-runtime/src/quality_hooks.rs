@@ -24,12 +24,14 @@ use tokio::process::Command;
 use zenko_core::{
     AUDIT_PRIVATE_KEY_MARKERS, AUDIT_TROJAN_BIDI_CHARS, BUILTIN_HOOK_POST_EDIT_HYGIENE,
     BUILTIN_HOOK_POST_EDIT_STACK_CHECK, BUILTIN_HOOK_REGISTRY, BUILTIN_HOOK_SECRET_GUARD,
-    BUILTIN_HOOK_STOP_DIFF_HYGIENE, BuiltinHookRuntimeStatus, HOOK_CONFLICT_MARKERS,
-    HOOK_DEBUG_MARKERS, HOOK_STACK_CHECK_DEBOUNCE_SECS, HOOK_STACK_CHECK_MAX_LINES,
-    HOOK_STACK_CHECK_SPECS, HOOK_STACK_CHECK_TIMEOUT_SECS, HOOK_STOP_DIFF_MAX_ISSUES,
-    HOOK_STOP_DIFF_TIMEOUT_SECS, HOOK_TEST_PATH_SEGMENTS, HookProfile, HookProfileStatus,
-    PolicyConfig, SAFE_SHELL_ENV_KEYS, SECRET_TOKEN_PREFIXES, TOOL_APPLY_PATCH, TOOL_CODE_REFACTOR,
-    TOOL_HASH_EDIT, TOOL_WRITE_FILE, TOOL_ZPOWERS, ZenkoConfig,
+    BUILTIN_HOOK_STOP_DIFF_HYGIENE, BuiltinHookRuntimeStatus, CODEX_PATCH_ADD_FILE,
+    CODEX_PATCH_UPDATE_FILE, HOOK_CONFLICT_MARKERS, HOOK_DEBUG_MARKERS,
+    HOOK_STACK_CHECK_DEBOUNCE_SECS, HOOK_STACK_CHECK_MAX_LINES, HOOK_STACK_CHECK_SPECS,
+    HOOK_STACK_CHECK_TIMEOUT_SECS, HOOK_STOP_DIFF_MAX_ISSUES, HOOK_STOP_DIFF_TIMEOUT_SECS,
+    HOOK_TEST_PATH_SEGMENTS, HUB_PATH_PREFIX, HookProfile, HookProfileStatus, PolicyConfig,
+    SAFE_SHELL_ENV_KEYS, SCRIPT_BLOCKS_DIR_NAME, SECRET_TOKEN_PREFIXES, ScriptBlockAction,
+    TOOL_APPLY_PATCH, TOOL_CODE_REFACTOR, TOOL_HASH_EDIT, TOOL_SCRIPT_BLOCK, TOOL_WRITE_FILE,
+    TOOL_ZPOWERS, UNIFIED_DIFF_NEW_B_PREFIX, UNIFIED_DIFF_NEW_PREFIX, ZenkoConfig,
 };
 
 fn stack_check_debounce_map() -> &'static Mutex<HashMap<PathBuf, Instant>> {
@@ -215,10 +217,10 @@ fn extract_written_segments(tool_name: &str, args: &Value) -> Vec<(String, Strin
                 let mut cur_buf = String::new();
                 for line in patch.lines() {
                     if let Some(p) = line
-                        .strip_prefix("*** Update File:")
-                        .or_else(|| line.strip_prefix("*** Add File:"))
-                        .or_else(|| line.strip_prefix("+++ b/"))
-                        .or_else(|| line.strip_prefix("+++ "))
+                        .strip_prefix(CODEX_PATCH_UPDATE_FILE)
+                        .or_else(|| line.strip_prefix(CODEX_PATCH_ADD_FILE))
+                        .or_else(|| line.strip_prefix(UNIFIED_DIFF_NEW_B_PREFIX))
+                        .or_else(|| line.strip_prefix(UNIFIED_DIFF_NEW_PREFIX))
                     {
                         if !cur_buf.is_empty() {
                             out.push((cur_path.clone(), std::mem::take(&mut cur_buf)));
@@ -294,6 +296,27 @@ fn extract_written_segments(tool_name: &str, args: &Value) -> Vec<(String, Strin
             match joined.is_empty() {
                 true => Vec::new(),
                 false => vec![(format!(".zenko/sessions/zpowers/{action}"), joined)],
+            }
+        }
+        TOOL_SCRIPT_BLOCK => {
+            let is_save = args
+                .get("action")
+                .and_then(Value::as_str)
+                .and_then(ScriptBlockAction::parse)
+                == Some(ScriptBlockAction::Save);
+            if !is_save {
+                return Vec::new();
+            }
+            let script = args.get("script").and_then(Value::as_str).unwrap_or("");
+            match script.is_empty() {
+                true => Vec::new(),
+                false => {
+                    let name = args.get("name").and_then(Value::as_str).unwrap_or("block");
+                    vec![(
+                        format!("{HUB_PATH_PREFIX}{SCRIPT_BLOCKS_DIR_NAME}/{name}"),
+                        script.to_string(),
+                    )]
+                }
             }
         }
         _ => Vec::new(),
@@ -891,5 +914,18 @@ mod tests {
             allowed_redacted_plan.is_none(),
             "zpowers write_plan with redacted placeholder must be allowed"
         );
+
+        // 4. script_block(save) must also run through secret-leak guard
+        let blocked_script = check_pre_tool_secret_guard(
+            &policy,
+            TOOL_SCRIPT_BLOCK,
+            &json!({
+                "action": "save",
+                "name": "deploy",
+                "script": "#!/bin/sh\nexport GH_TOKEN=ghp_realtesttokenabcdefghij9988776655\n"
+            }),
+            &[],
+        );
+        assert!(blocked_script.is_some(), "script_block(save) with raw secret must be blocked");
     }
 }

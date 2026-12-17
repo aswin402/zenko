@@ -17,20 +17,18 @@ use zenko_core::{
     OrchestratorPhase, PLANNING_TOOLS, READ_ONLY_FIND_MUTATING_FLAGS,
     READ_ONLY_GIT_TAG_MUTATING_FLAGS, READ_ONLY_GIT_TAG_VALUE_FLAGS,
     READ_ONLY_SED_MUTATING_FLAGS, READ_ONLY_SHELL_CMD_PREFIXES, READ_ONLY_TOOLS,
-    ScriptBlockAction, TODO_DRIFT_MAX_NUDGES, TODO_DRIFT_MUTATION_ITERS, TODO_DRIFT_STALE_ITERS,
-    TOOL_AGENT_KILL,
-    TOOL_AGENT_WORKTREE, TOOL_BATCH_TOOLS, TOOL_CODE_REFACTOR, TOOL_CRON, TOOL_GIT,
-    TOOL_GOAL_LOOP, TOOL_INVOKE_TOOL, TOOL_JOB_WAIT, TOOL_LSP, TOOL_MEMORY, TOOL_PLAN_UPDATE,
-    TOOL_PROJECT_BRAIN, TOOL_RECORD_BRAINSTORM, TOOL_SCRIPT_BLOCK, TOOL_SESSION_TASK,
-    TOOL_SHELL_EXEC, TOOL_SKILL_MANAGE, TOOL_DELEGATE_CODEX, TOOL_DELEGATE_GEMINI, TOOL_SPAWN_AGENT, TOOL_TOKEN_ECONOMY, TOOL_ZPOWERS,
-    VERIFICATION_CMD_PREFIXES, VERIFICATION_SHELL_TOOLS, VERIFICATION_SPOOF_FLAGS_CI,
-    VERIFICATION_SPOOF_FLAGS_EXACT, WorktreeAction, ZPOWERS_DEFAULT_DEBUG_STRIKE_LIMIT,
-    ZPOWERS_GUIDED_MAX_GATE_REDIRECTS, ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS,
-    ZPOWERS_STRICT_HANDOFF_MIN_FILES, ZPOWERS_STRICT_MAX_GATE_REDIRECTS, ZPowersAction,
-    ZPowersMode, ZPowersPhase, ZPowersState, compact_preview, find_subagent_role,
-    is_brain_tool_args_mutating, is_code_refactor_args_mutating, is_economy_args_mutating,
-    is_git_tool_args_mutating, is_goal_loop_args_mutating, is_lsp_tool_args_mutating,
-    is_memory_mutating_action, is_skill_manage_args_mutating, is_zpowers_args_mutating,
+    TODO_DRIFT_MAX_NUDGES, TODO_DRIFT_MUTATION_ITERS, TODO_DRIFT_STALE_ITERS, TOOL_BATCH_TOOLS,
+    TOOL_CODE_REFACTOR, TOOL_GIT, TOOL_INVOKE_TOOL, TOOL_JOB_WAIT, TOOL_LSP,
+    TOOL_PLAN_UPDATE, TOOL_PROJECT_BRAIN, TOOL_RECORD_BRAINSTORM, TOOL_SESSION_TASK,
+    TOOL_SHELL_EXEC, TOOL_SPAWN_AGENT, TOOL_TOKEN_ECONOMY, TOOL_ZBROWSER, TOOL_ZPOWERS, VERIFICATION_CMD_PREFIXES,
+    VERIFICATION_SHELL_TOOLS, VERIFICATION_SPOOF_FLAGS_CI, VERIFICATION_SPOOF_FLAGS_EXACT,
+    ZPOWERS_DEFAULT_DEBUG_STRIKE_LIMIT, ZPOWERS_GUIDED_MAX_GATE_REDIRECTS,
+    ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS, ZPOWERS_STRICT_HANDOFF_MIN_FILES,
+    ZPOWERS_STRICT_MAX_GATE_REDIRECTS, ZPowersAction, ZPowersMode, ZPowersPhase, ZPowersState,
+    compact_preview, extract_batch_call_targets, is_brain_tool_args_mutating,
+    is_code_refactor_args_mutating, is_economy_args_mutating, is_git_tool_args_mutating,
+    is_lsp_tool_args_mutating, is_scoped_tool_call_mutating, is_zbrowser_args_mutating,
+    is_zpowers_args_mutating, peek_invoke_proxy_target, resolve_tool_name_alias,
 };
 
 use zenko_core::{FNV1A_OFFSET_BASIS, FNV1A_PRIME};
@@ -77,82 +75,12 @@ fn is_internal_zenko_session_path(norm: &str) -> bool {
     slash.starts_with(".zenko/sessions/") || slash.contains("/.zenko/sessions/")
 }
 
-/// Declarative classifier for built-in scoped tools that mutate state on specific actions.
-fn is_mutating_scoped_tool_call(tool_name: &str, arguments: &Value) -> bool {
-    match tool_name {
-        TOOL_GIT => is_git_tool_args_mutating(arguments),
-        TOOL_LSP => is_lsp_tool_args_mutating(arguments),
-        TOOL_SKILL_MANAGE => is_skill_manage_args_mutating(arguments),
-        zenko_core::TOOL_SKILL_COMPILE => zenko_core::is_skill_compile_args_mutating(arguments),
-        zenko_core::TOOL_SKILL_EVAL => zenko_core::is_skill_eval_args_mutating(arguments),
-        zenko_core::TOOL_ARCH_MAP => zenko_core::is_arch_map_args_mutating(arguments),
-        zenko_core::TOOL_KNOWLEDGE_GRAPH => zenko_core::is_knowledge_graph_args_mutating(arguments),
-        TOOL_GOAL_LOOP => is_goal_loop_args_mutating(arguments),
-        zenko_core::TOOL_WORKFLOW => zenko_core::is_workflow_tool_args_mutating(arguments),
-        zenko_core::TOOL_HOST_ENV => zenko_core::is_host_env_args_mutating(arguments),
-        TOOL_TOKEN_ECONOMY => is_economy_args_mutating(arguments),
-        TOOL_PROJECT_BRAIN => is_brain_tool_args_mutating(arguments),
-        zenko_core::TOOL_KNOWLEDGE_CATALOG => zenko_core::is_okf_tool_args_mutating(arguments),
-        zenko_core::TOOL_RESEARCH_VAULT => zenko_core::is_research_vault_args_mutating(arguments),
-        TOOL_ZPOWERS => is_zpowers_args_mutating(arguments),
-        TOOL_CODE_REFACTOR => is_code_refactor_args_mutating(arguments),
-        TOOL_MEMORY => {
-            let action = arguments.get("action").and_then(Value::as_str).unwrap_or("");
-            let dry_run_compress = action == "compress_doc"
-                && arguments.get("dry_run").and_then(Value::as_bool) == Some(true);
-            !dry_run_compress && is_memory_mutating_action(action)
-        }
-        TOOL_SCRIPT_BLOCK => arguments
-            .get("action")
-            .and_then(Value::as_str)
-            .and_then(ScriptBlockAction::parse)
-            .is_none_or(ScriptBlockAction::is_mutating),
-        TOOL_CRON => arguments
-            .get("action")
-            .and_then(Value::as_str)
-            .map(|a| !a.eq_ignore_ascii_case("list"))
-            .unwrap_or(true),
-        TOOL_DELEGATE_CODEX | TOOL_DELEGATE_GEMINI => {
-            arguments.get("read_only").and_then(Value::as_bool) != Some(true)
-        }
-        TOOL_SPAWN_AGENT => {
-            let role_id = arguments.get("role").and_then(Value::as_str).unwrap_or("");
-            !find_subagent_role(role_id).is_some_and(|r| r.read_only)
-        }
-        TOOL_AGENT_WORKTREE => {
-            arguments
-                .get("action")
-                .and_then(Value::as_str)
-                .and_then(WorktreeAction::parse)
-                != Some(WorktreeAction::Diff)
-        }
-        TOOL_AGENT_KILL => true,
-        _ => false,
-    }
-}
-
-/// Unwraps KV-cache-safe `invoke_tool` proxy arguments into the underlying `(tool_name, args)`.
+/// Unwraps KV-cache-safe `invoke_tool` proxy arguments into the canonical underlying `(tool_name, args)`.
 fn unwrap_invoke_tool_args<'a>(tool_name: &'a str, arguments: &'a Value) -> (&'a str, &'a Value) {
-    match tool_name == TOOL_INVOKE_TOOL {
-        true => {
-            let inner_name = arguments
-                .get("tool")
-                .or_else(|| arguments.get("name"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && *s != TOOL_INVOKE_TOOL && *s != TOOL_BATCH_TOOLS);
-            match inner_name {
-                Some(n) => (
-                    n,
-                    arguments
-                        .get("args")
-                        .or_else(|| arguments.get("arguments"))
-                        .unwrap_or(&Value::Null),
-                ),
-                None => (tool_name, arguments),
-            }
-        }
-        false => (tool_name, arguments),
+    let canonical = resolve_tool_name_alias(tool_name);
+    match canonical == TOOL_INVOKE_TOOL {
+        true => peek_invoke_proxy_target(arguments).unwrap_or((canonical, arguments)),
+        false => (canonical, arguments),
     }
 }
 
@@ -188,41 +116,17 @@ pub fn call_satisfies_plan_gate(tool_name: &str, arguments: &Value) -> bool {
 /// Returns `true` when `tool_name` (including via `invoke_tool` or `batch_tools`) only mutates
 /// non-code knowledge/memory stores (`ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS`) rather than workspace source code.
 fn is_zpowers_knowledge_exempt(tool_name: &str, arguments: &Value) -> bool {
+    let tool_name = resolve_tool_name_alias(tool_name);
     if tool_name == TOOL_INVOKE_TOOL {
-        let inner_name = arguments
-            .get("tool")
-            .or_else(|| arguments.get("name"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        if inner_name.is_empty() || inner_name == TOOL_INVOKE_TOOL {
-            return false;
-        }
-        let inner_args = arguments
-            .get("args")
-            .or_else(|| arguments.get("arguments"))
-            .unwrap_or(&Value::Null);
-        return is_zpowers_knowledge_exempt(inner_name, inner_args);
+        return match peek_invoke_proxy_target(arguments) {
+            Some((inner_name, inner_args)) => is_zpowers_knowledge_exempt(inner_name, inner_args),
+            None => false,
+        };
     }
     if tool_name == TOOL_BATCH_TOOLS {
-        let Some(calls) = arguments.get("calls").and_then(Value::as_array) else {
-            return false;
-        };
+        let targets = extract_batch_call_targets(arguments);
         let mut saw_mutating = false;
-        for item in calls {
-            let inner_name = item
-                .get("tool")
-                .or_else(|| item.get("name"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            if inner_name.is_empty() || inner_name == TOOL_BATCH_TOOLS {
-                continue;
-            }
-            let inner_args = item
-                .get("args")
-                .or_else(|| item.get("arguments"))
-                .unwrap_or(&Value::Null);
+        for (inner_name, inner_args) in targets {
             if classify_tool_category(inner_name, inner_args) == ToolCategory::Mutation {
                 saw_mutating = true;
                 if !is_zpowers_knowledge_exempt(inner_name, inner_args) {
@@ -237,42 +141,18 @@ fn is_zpowers_knowledge_exempt(tool_name: &str, arguments: &Value) -> bool {
 
 /// Deterministic tool classifier driving the `OrchestratorPhase` state machine.
 pub fn classify_tool_category(tool_name: &str, arguments: &Value) -> ToolCategory {
+    let tool_name = resolve_tool_name_alias(tool_name);
     if tool_name == TOOL_INVOKE_TOOL {
-        let inner_name = arguments
-            .get("tool")
-            .or_else(|| arguments.get("name"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        if inner_name.is_empty() || inner_name == TOOL_INVOKE_TOOL || inner_name == TOOL_BATCH_TOOLS
-        {
-            return ToolCategory::ReadOnly;
-        }
-        let inner_args = arguments
-            .get("args")
-            .or_else(|| arguments.get("arguments"))
-            .unwrap_or(&Value::Null);
-        return classify_tool_category(inner_name, inner_args);
+        return match peek_invoke_proxy_target(arguments) {
+            Some((inner_name, inner_args)) => classify_tool_category(inner_name, inner_args),
+            None => ToolCategory::ReadOnly,
+        };
     }
     if tool_name == TOOL_BATCH_TOOLS {
-        let Some(calls) = arguments.get("calls").and_then(Value::as_array) else {
-            return ToolCategory::ReadOnly;
-        };
+        let targets = extract_batch_call_targets(arguments);
         let mut saw_verify = false;
         let mut saw_plan = false;
-        for item in calls {
-            let inner_name = item
-                .get("tool")
-                .or_else(|| item.get("name"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if inner_name == TOOL_BATCH_TOOLS || inner_name.is_empty() {
-                continue;
-            }
-            let inner_args = item
-                .get("args")
-                .or_else(|| item.get("arguments"))
-                .unwrap_or(&Value::Null);
+        for (inner_name, inner_args) in targets {
             match classify_tool_category(inner_name, inner_args) {
                 ToolCategory::Mutation => return ToolCategory::Mutation,
                 ToolCategory::Verification => saw_verify = true,
@@ -287,11 +167,13 @@ pub fn classify_tool_category(tool_name: &str, arguments: &Value) -> ToolCategor
         };
     }
     match (
-        MUTATING_FILE_TOOLS.contains(&tool_name) || is_mutating_scoped_tool_call(tool_name, arguments),
-        PLANNING_TOOLS.contains(&tool_name),
+        MUTATING_FILE_TOOLS.contains(&tool_name) || is_scoped_tool_call_mutating(tool_name, arguments),
+        PLANNING_TOOLS.contains(&tool_name)
+            || (tool_name == TOOL_ZPOWERS && !is_zpowers_args_mutating(arguments)),
         READ_ONLY_TOOLS.contains(&tool_name)
             || (tool_name == TOOL_GIT && !is_git_tool_args_mutating(arguments))
             || (tool_name == TOOL_LSP && !is_lsp_tool_args_mutating(arguments))
+            || (tool_name == TOOL_ZBROWSER && !is_zbrowser_args_mutating(arguments))
             || (tool_name == TOOL_TOKEN_ECONOMY && !is_economy_args_mutating(arguments))
             || (tool_name == TOOL_PROJECT_BRAIN && !is_brain_tool_args_mutating(arguments))
             || (tool_name == zenko_core::TOOL_KNOWLEDGE_CATALOG
@@ -750,27 +632,7 @@ impl ExecutionGuard {
     ) -> GuardVerdict {
         // Unwrap KV-cache-safe `invoke_tool` proxy so mutation, verification, and planning
         // guards observe the exact underlying deferred tool seamlessly.
-        let (tool_name, arguments) = match tool_name == TOOL_INVOKE_TOOL {
-            true => {
-                let inner_name = arguments
-                    .get("tool")
-                    .or_else(|| arguments.get("name"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && *s != TOOL_INVOKE_TOOL && *s != TOOL_BATCH_TOOLS);
-                match inner_name {
-                    Some(n) => (
-                        n,
-                        arguments
-                            .get("args")
-                            .or_else(|| arguments.get("arguments"))
-                            .unwrap_or(&Value::Null),
-                    ),
-                    None => (tool_name, arguments),
-                }
-            }
-            false => (tool_name, arguments),
-        };
+        let (tool_name, arguments) = unwrap_invoke_tool_args(tool_name, arguments);
         let category = classify_tool_category(tool_name, arguments);
         self.advance_phase(category, is_error);
 
@@ -785,12 +647,21 @@ impl ExecutionGuard {
         {
             let steps_meta = metadata.and_then(|m| m.get("steps")).and_then(Value::as_array);
             for (idx, item) in calls.iter().enumerate() {
-                let inner_name = item
+                let raw_name = item
                     .get("tool")
                     .or_else(|| item.get("name"))
                     .and_then(Value::as_str)
+                    .map(str::trim)
                     .unwrap_or("");
-                if inner_name.is_empty() || inner_name == TOOL_BATCH_TOOLS {
+                if raw_name.is_empty() {
+                    continue;
+                }
+                let raw_args = item
+                    .get("args")
+                    .or_else(|| item.get("arguments"))
+                    .unwrap_or(&Value::Null);
+                let (inner_name, inner_args) = unwrap_invoke_tool_args(raw_name, raw_args);
+                if inner_name == TOOL_BATCH_TOOLS || inner_name == TOOL_INVOKE_TOOL {
                     continue;
                 }
                 let step_status = steps_meta
@@ -801,10 +672,6 @@ impl ExecutionGuard {
                         true => "error",
                         false => "ok",
                     });
-                let inner_args = item
-                    .get("args")
-                    .or_else(|| item.get("arguments"))
-                    .unwrap_or(&Value::Null);
                 if step_status == "ok" {
                     self.record_planning_outcome(inner_name, inner_args);
                 }
@@ -2995,7 +2862,7 @@ mod tests {
         assert_eq!(
             guard.check_pre_tool_phase_gate(
                 true,
-                TOOL_MEMORY,
+                zenko_core::TOOL_MEMORY,
                 &json!({"action": "write", "title": "note"}),
             ),
             PhaseGateDecision::Allow
@@ -3067,5 +2934,32 @@ mod tests {
         assert!(!is_read_only_shell_command("git tag -a v0.2.0 -m release"));
         assert!(!is_read_only_shell_command("git tag -d v0.2.0"));
         assert!(!is_read_only_shell_command("git tag -l -d v0.2.0"));
+    }
+
+    #[test]
+    fn classifier_covers_zbrowser_zpowers_and_aliased_batch_calls() {
+        assert_eq!(
+            classify_tool_category(TOOL_ZBROWSER, &json!({"action": "eval_js", "script": "1+1"})),
+            ToolCategory::Mutation
+        );
+        assert_eq!(
+            classify_tool_category(TOOL_ZBROWSER, &json!({"action": "extract"})),
+            ToolCategory::ReadOnly
+        );
+        assert_eq!(
+            classify_tool_category(TOOL_ZPOWERS, &json!({"action": "write_plan"})),
+            ToolCategory::Planning
+        );
+        assert_eq!(
+            classify_tool_category(TOOL_ZPOWERS, &json!({"action": "promote"})),
+            ToolCategory::Mutation
+        );
+        assert_eq!(
+            classify_tool_category(
+                TOOL_BATCH_TOOLS,
+                &json!({"calls": [{"tool": "write", "args": {"path": "src/x.rs", "content": "hi"}}]})
+            ),
+            ToolCategory::Mutation
+        );
     }
 }

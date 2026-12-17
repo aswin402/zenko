@@ -23,7 +23,7 @@ use crate::{
     TOOL_CODE_REFACTOR,
     TOOL_CODE_SEARCH,
     TOOL_CONTEXT_INSPECT, TOOL_CRON, TOOL_GIT, TOOL_GLOB_FIND, TOOL_GOAL_LOOP, TOOL_HASH_EDIT,
-    TOOL_WORKFLOW,
+    TOOL_HOST_ENV, TOOL_WORKFLOW,
     TOOL_INVOKE_TOOL, TOOL_KNOWLEDGE_CATALOG, TOOL_LIST_DIR, TOOL_LSP, TOOL_MEMORY,
     TOOL_ORCHESTRATE_CONTROL,
     TOOL_PLAN_UPDATE, TOOL_PROJECT_BRAIN, TOOL_READ_FILE, TOOL_RECORD_BRAINSTORM,
@@ -4616,6 +4616,175 @@ pub fn find_voice_local_model(id: &str) -> Option<&'static VoiceLocalModelDescri
     VOICE_LOCAL_MODEL_CATALOG.iter().find(|m| m.id == id)
 }
 
+// ── Shared Tool Classification & Proxy-Unwrapping Helpers ────────────────────
+
+/// Single authoritative classifier for built-in scoped tools that mutate state on specific
+/// actions (shared across Plan Mode, subagent role guards, `ExecutionGuard`, and checkpointing).
+pub fn is_scoped_tool_call_mutating(tool_name: &str, arguments: &serde_json::Value) -> bool {
+    let canonical = crate::resolve_tool_name_alias(tool_name);
+    match canonical {
+        TOOL_GIT => crate::is_git_tool_args_mutating(arguments),
+        TOOL_LSP => crate::is_lsp_tool_args_mutating(arguments),
+        TOOL_ZBROWSER => crate::is_zbrowser_args_mutating(arguments),
+        TOOL_SKILL_MANAGE => crate::is_skill_manage_args_mutating(arguments),
+        TOOL_SKILL_COMPILE => crate::is_skill_compile_args_mutating(arguments),
+        TOOL_SKILL_EVAL => crate::is_skill_eval_args_mutating(arguments),
+        TOOL_ARCH_MAP => crate::is_arch_map_args_mutating(arguments),
+        TOOL_KNOWLEDGE_GRAPH => crate::is_knowledge_graph_args_mutating(arguments),
+        TOOL_GOAL_LOOP => crate::is_goal_loop_args_mutating(arguments),
+        TOOL_WORKFLOW => crate::is_workflow_tool_args_mutating(arguments),
+        TOOL_HOST_ENV => crate::is_host_env_args_mutating(arguments),
+        TOOL_TOKEN_ECONOMY => crate::is_economy_args_mutating(arguments),
+        TOOL_PROJECT_BRAIN => crate::is_brain_tool_args_mutating(arguments),
+        TOOL_KNOWLEDGE_CATALOG => crate::is_okf_tool_args_mutating(arguments),
+        TOOL_RESEARCH_VAULT => crate::is_research_vault_args_mutating(arguments),
+        TOOL_ZPOWERS => crate::is_zpowers_args_mutating(arguments),
+        TOOL_CODE_REFACTOR => crate::is_code_refactor_args_mutating(arguments),
+        TOOL_MEMORY => {
+            let action = arguments
+                .get("action")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let dry_run_safe = matches!(action, "compress_doc" | "consolidate")
+                && arguments.get("dry_run").and_then(serde_json::Value::as_bool) == Some(true);
+            !dry_run_safe && crate::is_memory_mutating_action(action)
+        }
+        TOOL_SCRIPT_BLOCK => arguments
+            .get("action")
+            .and_then(serde_json::Value::as_str)
+            .and_then(crate::ScriptBlockAction::parse)
+            .is_none_or(crate::ScriptBlockAction::is_mutating),
+        TOOL_CRON => arguments
+            .get("action")
+            .and_then(serde_json::Value::as_str)
+            .map(|a| !a.eq_ignore_ascii_case("list"))
+            .unwrap_or(true),
+        TOOL_DELEGATE_CODEX | TOOL_DELEGATE_GEMINI => {
+            arguments
+                .get("read_only")
+                .and_then(serde_json::Value::as_bool)
+                != Some(true)
+        }
+        TOOL_SPAWN_AGENT => {
+            let role_id = arguments
+                .get("role")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let custom_ro = role_id.eq_ignore_ascii_case(crate::SUBAGENT_ROLE_CUSTOM)
+                && arguments
+                    .get("read_only")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true);
+            !(custom_ro || find_subagent_role(role_id).is_some_and(|r| r.read_only))
+        }
+        TOOL_AGENT_WORKTREE => {
+            arguments
+                .get("action")
+                .and_then(serde_json::Value::as_str)
+                .and_then(crate::WorktreeAction::parse)
+                != Some(crate::WorktreeAction::Diff)
+        }
+        TOOL_AGENT_KILL => true,
+        _ => false,
+    }
+}
+
+/// Unwraps `invoke_tool` proxy arguments into `(canonical_target_name, target_args)`,
+/// canonicalizing tool aliases, rejecting recursive proxy nesting, and salvaging stray
+/// top-level sibling parameters placed alongside `args`.
+pub fn unwrap_invoke_proxy_args(
+    args: &serde_json::Value,
+) -> std::result::Result<(String, serde_json::Value), String> {
+    let raw_target = args
+        .get("tool")
+        .or_else(|| args.get("name"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "missing `tool` name".to_string())?;
+    let target = crate::resolve_tool_name_alias(raw_target);
+    if target == TOOL_INVOKE_TOOL || target == TOOL_BATCH_TOOLS {
+        return Err(format!(
+            "Recursive `{target}` inside `{TOOL_INVOKE_TOOL}` is forbidden."
+        ));
+    }
+    let mut target_args = args
+        .get("args")
+        .or_else(|| args.get("arguments"))
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    if let (Some(outer_obj), Some(inner_obj)) = (args.as_object(), target_args.as_object_mut()) {
+        for (k, v) in outer_obj {
+            if !matches!(k.as_str(), "tool" | "name" | "args" | "arguments")
+                && !inner_obj.contains_key(k)
+            {
+                inner_obj.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    Ok((target.to_string(), target_args))
+}
+
+/// Zero-allocation borrowed peek of an `invoke_tool` proxy payload into `(canonical_target, inner_args)`.
+pub fn peek_invoke_proxy_target<'a>(
+    args: &'a serde_json::Value,
+) -> Option<(&'a str, &'a serde_json::Value)> {
+    let raw_target = args
+        .get("tool")
+        .or_else(|| args.get("name"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let canonical = crate::resolve_tool_name_alias(raw_target);
+    if canonical == TOOL_INVOKE_TOOL || canonical == TOOL_BATCH_TOOLS {
+        return None;
+    }
+    let inner_args = args
+        .get("args")
+        .or_else(|| args.get("arguments"))
+        .unwrap_or(&serde_json::Value::Null);
+    Some((canonical, inner_args))
+}
+
+/// Extracts canonical `(tool_name, args)` targets from a `batch_tools` payload,
+/// normalizing aliases and unwrapping one level of inner `invoke_tool` proxies.
+pub fn extract_batch_call_targets<'a>(
+    args: &'a serde_json::Value,
+) -> Vec<(&'a str, &'a serde_json::Value)> {
+    let Some(calls) = args.get("calls").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(calls.len());
+    for item in calls {
+        let Some(raw) = item
+            .get("tool")
+            .or_else(|| item.get("name"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let canonical = crate::resolve_tool_name_alias(raw);
+        if canonical == TOOL_BATCH_TOOLS {
+            continue;
+        }
+        let inner_args = item
+            .get("args")
+            .or_else(|| item.get("arguments"))
+            .unwrap_or(&serde_json::Value::Null);
+        match canonical {
+            TOOL_INVOKE_TOOL => {
+                if let Some(unwrapped) = peek_invoke_proxy_target(inner_args) {
+                    out.push(unwrapped);
+                }
+            }
+            _ => out.push((canonical, inner_args)),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5013,5 +5182,59 @@ mod tests {
             (find_voice_tts_playback_profile("groq").chunk_chars as usize)
                 <= crate::VOICE_GROQ_TTS_MAX_CHARS
         );
+    }
+
+    #[test]
+    fn scoped_mutation_and_proxy_unwrap_handle_zbrowser_aliases_and_dry_run() {
+        assert!(is_scoped_tool_call_mutating(
+            TOOL_ZBROWSER,
+            &serde_json::json!({ "action": "eval_js", "script": "1+1" })
+        ));
+        assert!(!is_scoped_tool_call_mutating(
+            TOOL_ZBROWSER,
+            &serde_json::json!({ "action": "extract" })
+        ));
+        assert!(!is_scoped_tool_call_mutating(
+            TOOL_MEMORY,
+            &serde_json::json!({ "action": "consolidate", "dry_run": true })
+        ));
+        assert!(is_scoped_tool_call_mutating(
+            TOOL_MEMORY,
+            &serde_json::json!({ "action": "consolidate" })
+        ));
+        assert!(!is_scoped_tool_call_mutating(
+            TOOL_SPAWN_AGENT,
+            &serde_json::json!({ "role": "custom", "read_only": true })
+        ));
+        assert!(is_scoped_tool_call_mutating(
+            TOOL_ZPOWERS,
+            &serde_json::json!({ "action": "promote" })
+        ));
+        assert!(!is_scoped_tool_call_mutating(
+            TOOL_ZPOWERS,
+            &serde_json::json!({ "action": "write_plan" })
+        ));
+        // Alias canonicalization & stray sibling salvage
+        let (target, args) = unwrap_invoke_proxy_args(&serde_json::json!({
+            "tool": "bash",
+            "args": {},
+            "command": "echo hi"
+        }))
+        .expect("unwrap alias");
+        assert_eq!(target, TOOL_SHELL_EXEC);
+        assert_eq!(args["command"], "echo hi");
+        assert!(unwrap_invoke_proxy_args(&serde_json::json!({ "tool": TOOL_INVOKE_TOOL })).is_err());
+
+        // Batch unwrapping canonicalizes aliases & unwraps nested invoke_tool
+        let batch_payload = serde_json::json!({
+            "calls": [
+                { "tool": "write", "args": { "path": "a.rs" } },
+                { "tool": TOOL_INVOKE_TOOL, "args": { "tool": "bash", "args": { "command": "ls" } } }
+            ]
+        });
+        let targets = extract_batch_call_targets(&batch_payload);
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0].0, TOOL_WRITE_FILE);
+        assert_eq!(targets[1].0, TOOL_SHELL_EXEC);
     }
 }

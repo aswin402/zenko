@@ -4,7 +4,9 @@
 //! and oversized artifact spilling out of the main turn loop into focused composable stages.
 
 use crate::artifacts;
-use crate::policy::{PolicyVerdict, evaluate_policy, run_hooks};
+use crate::policy::{
+    PolicyVerdict, evaluate_policy, evaluate_script_block_payload, run_hooks,
+};
 use crate::read_less;
 use crate::runtime::{ActiveSessionScopeGuard, ActiveToolGuard, AgentRuntime, ExecutedToolCall};
 use serde_json::{Value, json};
@@ -14,20 +16,30 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
-    ARTIFACT_PATH_PREFIX, AgentEvent, ApprovalDecision, DOX_MAX_SCOPED_RULE_BYTES,
-    DOX_SCOPED_RULES_META_KEY, DOX_SCOPED_RULES_TAG_CLOSE, DOX_SCOPED_RULES_TAG_PREFIX, HookEvent,
+    ARTIFACT_PATH_PREFIX, AgentEvent, ApprovalDecision, CODEX_PATCH_ADD_FILE, CODEX_PATCH_MOVE_TO,
+    CODEX_PATCH_UPDATE_FILE, DOX_MAX_SCOPED_RULE_BYTES, DOX_SCOPED_RULES_META_KEY,
+    DOX_SCOPED_RULES_TAG_CLOSE, DOX_SCOPED_RULES_TAG_PREFIX, HUB_PATH_PREFIX, HookEvent,
     MUTATING_FILE_TOOLS, ORCH_STAGE_READ_LESS, ORCH_STAGE_SHUNT, ORCH_STAGE_TOOL_ACTIVATED,
-    PermissionMode, REPO_RULE_FILES, Result, SHUNT_META_FIELD_ACTION,
-    SHUNT_META_FIELD_SOURCE_KIND, SHUNT_META_FIELD_TOKENS_SAVED, SHUNT_META_KEY,
-    ScriptBlockAction, ShuntActionKind, SkillManageAction, TOOL_APPLY_PATCH,
-    TOOL_ARG_PREVIEW_PRIORITY_KEYS, TOOL_CODE_SEARCH, TOOL_GIT, TOOL_HASH_EDIT, TOOL_INVOKE_TOOL,
-    TOOL_LSP, TOOL_PROJECT_BRAIN, TOOL_READ_FILE, TOOL_SCRIPT_BLOCK,
-    TOOL_SEARCH_FUZZY_MAX_SUGGESTIONS, TOOL_SHELL_EXEC, TOOL_SKILL_MANAGE, TOOL_SKILL_VIEW,
-    TOOL_TOOL_SEARCH, TOOL_WRITE_FILE, Tool, ToolCall, ToolConcurrency, ToolContext, ToolOutput,
-    ToolSpec, ZenkoConfig, ZenkoError, is_brain_tool_args_mutating, is_git_tool_args_mutating,
-    is_lsp_tool_args_mutating, resolve_tool_name_alias,
+    PATCH_TARGET_LINE_PREFIXES, PermissionMode, REPO_RULE_FILES, Result, RiskLevel,
+    SHUNT_META_FIELD_ACTION, SHUNT_META_FIELD_SOURCE_KIND, SHUNT_META_FIELD_TOKENS_SAVED,
+    SHUNT_META_KEY, ScriptBlockAction, ShuntActionKind, SkillManageAction, TOOL_APPLY_PATCH,
+    TOOL_ARG_PREVIEW_PRIORITY_KEYS, TOOL_CODE_REFACTOR, TOOL_CODE_SEARCH, TOOL_GIT, TOOL_HASH_EDIT,
+    TOOL_INVOKE_TOOL, TOOL_LSP, TOOL_PARAM_ERROR_CUES, TOOL_PROJECT_BRAIN, TOOL_READ_FILE,
+    TOOL_SCRIPT_BLOCK, TOOL_SEARCH_FUZZY_MAX_SUGGESTIONS, TOOL_SHELL_EXEC, TOOL_SKILL_MANAGE,
+    TOOL_SKILL_VIEW, TOOL_TOOL_SEARCH, TOOL_WRITE_FILE, Tool, ToolCall, ToolConcurrency,
+    ToolContext, ToolOutput, ToolSpec, ZenkoConfig, ZenkoError, is_brain_tool_args_mutating,
+    is_code_refactor_args_mutating, is_git_tool_args_mutating, is_lsp_tool_args_mutating,
+    peek_invoke_proxy_target, resolve_tool_name_alias, unwrap_invoke_proxy_args,
 };
 use zenko_tools::coerce::{coerce_and_repair_args_tracked, format_compact_schema_hint};
+
+/// Caller-supplied dispatch flags avoiding redundant schema coercion and preserving
+/// KV-cache-frozen `tools[]` arrays when executing deferred tools through proxies.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct DispatchOptions {
+    pub pre_coerced: bool,
+    pub skip_deferred_activation: bool,
+}
 
 /// Classifies the wave-scheduler concurrency lock for a tool invocation, escalating any
 /// call requiring HITL approval or policy denial to `ToolConcurrency::Global`.
@@ -40,23 +52,12 @@ pub(crate) fn classify_tool_call(
     let eff_name = resolve_tool_name_alias(&tc.name);
     // Unwrap `invoke_tool` so parallel `Shared` / disjoint `Keyed` deferred calls run concurrently!
     if eff_name == TOOL_INVOKE_TOOL
-        && let Some(target_name) = tc
-            .arguments
-            .get("tool")
-            .or_else(|| tc.arguments.get("name"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != TOOL_INVOKE_TOOL)
+        && let Some((target_name, target_args)) = peek_invoke_proxy_target(&tc.arguments)
     {
         let inner = ToolCall {
             id: tc.id.clone(),
-            name: resolve_tool_name_alias(target_name).to_string(),
-            arguments: tc
-                .arguments
-                .get("args")
-                .or_else(|| tc.arguments.get("arguments"))
-                .cloned()
-                .unwrap_or(Value::Null),
+            name: target_name.to_string(),
+            arguments: target_args.clone(),
         };
         return classify_tool_call(rt, cfg, effective_permission, &inner);
     }
@@ -124,18 +125,7 @@ fn resolve_tool_for_session(
 
 fn is_argument_validation_error(msg: &str) -> bool {
     let low = msg.to_ascii_lowercase();
-    const PARAM_ERROR_CUES: &[&str] = &[
-        "missing ",
-        "requires ",
-        "required",
-        "invalid ",
-        "unknown action",
-        "expected ",
-        "must be ",
-        "cannot be empty",
-        "not a valid",
-    ];
-    PARAM_ERROR_CUES.iter().any(|cue| low.contains(cue))
+    TOOL_PARAM_ERROR_CUES.iter().any(|cue| low.contains(cue))
 }
 
 fn format_tool_error_with_schema(spec: &ToolSpec, err: ZenkoError) -> ToolOutput {
@@ -167,51 +157,109 @@ fn activate_deferred_if_needed(rt: &AgentRuntime, session_id: &str, tool_name: &
     }
 }
 
+/// Deterministically extracts every candidate file/directory path mutated by a tool call
+/// across `write_file`, `hash_edit`, `apply_patch` (`path`, `files[]`, Codex/unified `patch`/`input`),
+/// `code_refactor` (mutating actions), and `lsp_tool` (mutating actions).
+fn extract_mutating_target_paths(tool_name: &str, arguments: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push_unique = |raw: &str| {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+            out.push(trimmed.to_string());
+        }
+    };
+
+    match tool_name {
+        TOOL_WRITE_FILE | TOOL_HASH_EDIT => {
+            if let Some(p) = arguments.get("path").and_then(Value::as_str) {
+                push_unique(p);
+            }
+        }
+        TOOL_APPLY_PATCH => {
+            if let Some(p) = arguments.get("path").and_then(Value::as_str) {
+                push_unique(p);
+            }
+            if let Some(files) = arguments.get("files").and_then(Value::as_array) {
+                for item in files {
+                    if let Some(p) = item.get("path").and_then(Value::as_str) {
+                        push_unique(p);
+                    }
+                    if let Some(dest) = item.get("move_to").and_then(Value::as_str) {
+                        push_unique(dest);
+                    }
+                }
+            }
+            for patch_key in ["patch", "input"] {
+                if let Some(patch) = arguments.get(patch_key).and_then(Value::as_str) {
+                    for line in patch.lines() {
+                        let trimmed = line.trim();
+                        for prefix in PATCH_TARGET_LINE_PREFIXES {
+                            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                                let candidate = rest.trim().trim_start_matches("b/");
+                                push_unique(candidate);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        TOOL_CODE_REFACTOR if is_code_refactor_args_mutating(arguments) => {
+            for key in ["path", "move_to"] {
+                if let Some(p) = arguments.get(key).and_then(Value::as_str) {
+                    push_unique(p);
+                }
+            }
+            if let Some(paths) = arguments.get("paths").and_then(Value::as_array) {
+                for item in paths {
+                    if let Some(p) = item.as_str() {
+                        push_unique(p);
+                    }
+                }
+            }
+        }
+        TOOL_LSP if is_lsp_tool_args_mutating(arguments) => {
+            for key in ["path", "file_path"] {
+                if let Some(p) = arguments.get(key).and_then(Value::as_str) {
+                    push_unique(p);
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
 /// Enforces Codex-style tamper protection for `.zenko/config.toml`, `.zenko/filters/`,
-/// and sibling `.zenko/sessions/<other>/` folders on file-mutating tool calls.
-fn check_zenko_project_tamper_guard(
+/// and sibling `.zenko/sessions/<other>/` folders on all file-mutating tool calls.
+pub(crate) fn check_zenko_project_tamper_guard(
     workspace_dir: &Path,
     session_id: &str,
     tool_name: &str,
     arguments: &Value,
 ) -> Option<String> {
-    match tool_name {
-        TOOL_WRITE_FILE | TOOL_HASH_EDIT => arguments
-            .get("path")
-            .and_then(Value::as_str)
-            .and_then(|p| {
-                crate::zpowers::check_protected_project_zenko_write(
-                    workspace_dir,
-                    p,
-                    Some(session_id),
-                )
-            }),
-        TOOL_APPLY_PATCH => {
-            let patch = arguments.get("patch").and_then(Value::as_str).unwrap_or("");
-            const PATCH_PREFIXES: &[&str] = &[
-                zenko_core::CODEX_PATCH_ADD_FILE,
-                zenko_core::CODEX_PATCH_UPDATE_FILE,
-                zenko_core::CODEX_PATCH_DELETE_FILE,
-                zenko_core::UNIFIED_DIFF_NEW_PREFIX,
-            ];
-            for line in patch.lines() {
-                let trimmed = line.trim();
-                for prefix in PATCH_PREFIXES {
-                    if let Some(rest) = trimmed.strip_prefix(prefix) {
-                        let candidate = rest.trim().trim_start_matches("b/");
-                        if let Some(err) = crate::zpowers::check_protected_project_zenko_write(
-                            workspace_dir,
-                            candidate,
-                            Some(session_id),
-                        ) {
-                            return Some(err);
-                        }
-                    }
-                }
-            }
-            None
+    for candidate in extract_mutating_target_paths(tool_name, arguments) {
+        if let Some(err) = crate::zpowers::check_protected_project_zenko_write(
+            workspace_dir,
+            &candidate,
+            Some(session_id),
+        ) {
+            return Some(err);
         }
-        _ => None,
+    }
+    None
+}
+
+fn effective_tool_risk(tool_name: &str, spec: &ToolSpec, arguments: &Value) -> RiskLevel {
+    let is_script_run = tool_name == TOOL_SCRIPT_BLOCK
+        && arguments
+            .get("action")
+            .and_then(Value::as_str)
+            .and_then(ScriptBlockAction::parse)
+            == Some(ScriptBlockAction::Run);
+    match (tool_name, is_lsp_tool_args_mutating(arguments), is_script_run) {
+        (TOOL_LSP, true, _) => RiskLevel::Moderate,
+        (TOOL_SCRIPT_BLOCK, _, true) => RiskLevel::Dangerous,
+        _ => spec.risk,
     }
 }
 
@@ -225,6 +273,7 @@ async fn authorize_and_invoke(
     effective_permission: PermissionMode,
     tool_ctx: &ToolContext,
     headless_no_wait: bool,
+    skip_deferred_activation: bool,
     tool: &Arc<dyn Tool>,
     spec: &ToolSpec,
     tc: &ToolCall,
@@ -270,13 +319,35 @@ async fn authorize_and_invoke(
     }
 
     let allowed_set = rt.snapshot_always_allowed();
-    let verdict = evaluate_policy(
+    let effective_risk = effective_tool_risk(&tc.name, spec, &tc.arguments);
+    let mut verdict = evaluate_policy(
         effective_permission,
         &cfg.policy,
         spec,
         &tc.arguments,
         &allowed_set,
     );
+    // Inspect the exact on-disk script block body BEFORE execution on `script_block(run)` so
+    // editing `hub:blocks/<slug>.sh` via `write_file` can never bypass shell ExecPolicy or HITL.
+    if tc.name == TOOL_SCRIPT_BLOCK
+        && tc
+            .arguments
+            .get("action")
+            .and_then(Value::as_str)
+            .and_then(ScriptBlockAction::parse)
+            == Some(ScriptBlockAction::Run)
+        && let Some(block_name) = tc.arguments.get("name").and_then(Value::as_str)
+        && let Some(body) =
+            zenko_tools::blocks::read_saved_script_body(&tool_ctx.hub_dir, block_name)
+    {
+        match evaluate_script_block_payload(effective_permission, &cfg.policy, &body) {
+            PolicyVerdict::Deny(reason) => verdict = PolicyVerdict::Deny(reason),
+            PolicyVerdict::AskUser if !matches!(verdict, PolicyVerdict::Deny(_)) => {
+                verdict = PolicyVerdict::AskUser;
+            }
+            _ => {}
+        }
+    }
 
     let approved = match verdict {
         PolicyVerdict::Deny(reason) => {
@@ -304,7 +375,7 @@ async fn authorize_and_invoke(
                     &tc.id,
                     &tc.name,
                     args_preview,
-                    spec.risk,
+                    effective_risk,
                     cancel,
                 )
                 .await?
@@ -322,7 +393,9 @@ async fn authorize_and_invoke(
         ));
     }
 
-    activate_deferred_if_needed(rt, session_id, &tc.name);
+    if !skip_deferred_activation {
+        activate_deferred_if_needed(rt, session_id, &tc.name);
+    }
 
     let scope_now = rt.effective_session_scope(session_id);
     match crate::shunt::evaluate_shunt_pre_tool(
@@ -430,7 +503,7 @@ pub(crate) fn extract_edited_rel_paths(
     let mut push_unique = |raw: &str| {
         let trimmed = raw.trim();
         if !trimmed.is_empty()
-            && !trimmed.starts_with("hub:")
+            && !trimmed.starts_with(HUB_PATH_PREFIX)
             && !out.iter().any(|existing| existing == trimmed)
         {
             out.push(trimmed.to_string());
@@ -469,9 +542,9 @@ pub(crate) fn extract_edited_rel_paths(
                     for line in patch.lines() {
                         let trimmed = line.trim();
                         let rel = trimmed
-                            .strip_prefix("*** Update File:")
-                            .or_else(|| trimmed.strip_prefix("*** Add File:"))
-                            .or_else(|| trimmed.strip_prefix("*** Move to:"));
+                            .strip_prefix(CODEX_PATCH_UPDATE_FILE)
+                            .or_else(|| trimmed.strip_prefix(CODEX_PATCH_ADD_FILE))
+                            .or_else(|| trimmed.strip_prefix(CODEX_PATCH_MOVE_TO));
                         if let Some(p) = rel {
                             push_unique(p);
                         }
@@ -500,7 +573,7 @@ pub(crate) fn extract_touched_rel_paths(
             .filter(|p| {
                 !p.is_empty()
                     && !p.starts_with(ARTIFACT_PATH_PREFIX)
-                    && !p.starts_with("hub:")
+                    && !p.starts_with(HUB_PATH_PREFIX)
             })
             .map(|p| vec![p.to_string()])
             .unwrap_or_default(),
@@ -599,9 +672,10 @@ fn read_capped_scoped_rule(path: &Path) -> Option<String> {
     })
 }
 
-/// Full 5-stage `ToolRouter` dispatch pipeline shared by top-level turns and `batch_tools`.
+/// Full 5-stage `ToolRouter` dispatch pipeline with single-pass `invoke_tool` proxy unwrapping,
+/// preserved pre-coercion telemetry, and KV-cache-safe deferred-activation control.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn dispatch_tool_call(
+pub(crate) async fn dispatch_tool_call_with_options(
     rt: &AgentRuntime,
     cfg: &ZenkoConfig,
     session_id: &str,
@@ -609,6 +683,7 @@ pub(crate) async fn dispatch_tool_call(
     tool_ctx: &ToolContext,
     headless_no_wait: bool,
     mut tc: ToolCall,
+    opts: DispatchOptions,
     cancel: &CancellationToken,
 ) -> Result<ExecutedToolCall> {
     if cancel.is_cancelled() {
@@ -624,26 +699,188 @@ pub(crate) async fn dispatch_tool_call(
         tc.name = canonical;
     }
 
-    // Stage 1: Resolve tool & dynamic availability gate.
-    let tool = match resolve_tool_for_session(rt, session_id, &tc) {
-        Ok(t) => t,
-        Err(output) => {
+    let mut was_coerced = opts.pre_coerced;
+    let mut via_invoke_proxy = false;
+    let mut outer_invoke_args: Option<Value> = None;
+
+    // Single-pass `invoke_tool` unwrapping: execute deferred/MCP target directly through the
+    // 5-stage pipeline ONCE (single SSE pair, single hook/dedup/spill pass, zero deferred
+    // activation so top-level `tools[]` stays 100% KV-cache-frozen) while returning
+    // `ExecutedToolCall.tool_name = "invoke_tool"` for SQLite/turn/guard compatibility.
+    if tc.name == TOOL_INVOKE_TOOL
+        && let Some(proxy_tool) = rt.tools.get(TOOL_INVOKE_TOOL)
+    {
+        let proxy_spec = proxy_tool.spec();
+        if !opts.pre_coerced {
+            let (coerced_outer, outer_changed) =
+                coerce_and_repair_args_tracked(tc.arguments, &proxy_spec.parameters);
+            tc.arguments = coerced_outer;
+            was_coerced |= outer_changed;
+        }
+        let outer_preview = format_prioritized_args_preview(&tc.arguments, 320);
+        if let Some(raw_err) = diagnose_unrecovered_raw_args(TOOL_INVOKE_TOOL, &tc.arguments) {
+            rt.emit(AgentEvent::ToolCallStarted {
+                session_id: session_id.to_string(),
+                call_id: tc.id.clone(),
+                tool_name: tc.name.clone(),
+                args_preview: outer_preview,
+                risk: proxy_spec.risk,
+            });
+            let output = ToolOutput::err(raw_err);
+            let duration_ms = start_ts.elapsed().as_millis() as u64;
+            rt.emit(AgentEvent::ToolCallFinished {
+                session_id: session_id.to_string(),
+                call_id: tc.id.clone(),
+                tool_name: tc.name.clone(),
+                is_error: true,
+                output_preview: truncate_preview(&output.content, 240),
+                diff: None,
+                duration_ms,
+            });
             return Ok(ExecutedToolCall {
                 tool_call_id: tc.id,
                 tool_name: tc.name,
                 arguments: tc.arguments,
                 output,
-                duration_ms: 0,
-                was_coerced: false,
+                duration_ms,
+                was_coerced: true,
             });
+        }
+        match unwrap_invoke_proxy_args(&tc.arguments) {
+            Ok((target_name, target_args)) => {
+                outer_invoke_args = Some(tc.arguments);
+                via_invoke_proxy = true;
+                tc.name = target_name;
+                tc.arguments = target_args;
+            }
+            Err(err_msg) => {
+                rt.emit(AgentEvent::ToolCallStarted {
+                    session_id: session_id.to_string(),
+                    call_id: tc.id.clone(),
+                    tool_name: tc.name.clone(),
+                    args_preview: outer_preview,
+                    risk: proxy_spec.risk,
+                });
+                let output = match err_msg == "missing `tool` name" {
+                    true => format_tool_error_with_schema(&proxy_spec, ZenkoError::Tool(err_msg)),
+                    false => ToolOutput::err(err_msg),
+                };
+                let duration_ms = start_ts.elapsed().as_millis() as u64;
+                rt.emit(AgentEvent::ToolCallFinished {
+                    session_id: session_id.to_string(),
+                    call_id: tc.id.clone(),
+                    tool_name: tc.name.clone(),
+                    is_error: true,
+                    output_preview: truncate_preview(&output.content, 240),
+                    diff: None,
+                    duration_ms,
+                });
+                return Ok(ExecutedToolCall {
+                    tool_call_id: tc.id,
+                    tool_name: tc.name,
+                    arguments: tc.arguments,
+                    output,
+                    duration_ms,
+                    was_coerced,
+                });
+            }
+        }
+    }
+
+    let finalize_result = |call_id: String,
+                           eff_name: String,
+                           eff_args: Value,
+                           outer_args: Option<Value>,
+                           output: ToolOutput,
+                           duration_ms: u64,
+                           coerced: bool| {
+        match (via_invoke_proxy, outer_args) {
+            (true, Some(mut outer)) => {
+                if let Some(obj) = outer.as_object_mut() {
+                    obj.insert("args".into(), eff_args);
+                }
+                ExecutedToolCall {
+                    tool_call_id: call_id,
+                    tool_name: TOOL_INVOKE_TOOL.to_string(),
+                    arguments: outer,
+                    output,
+                    duration_ms,
+                    was_coerced: coerced,
+                }
+            }
+            _ => ExecutedToolCall {
+                tool_call_id: call_id,
+                tool_name: eff_name,
+                arguments: eff_args,
+                output,
+                duration_ms,
+                was_coerced: coerced,
+            },
+        }
+    };
+
+    // Stage 1: Resolve tool & dynamic availability gate.
+    let tool = match resolve_tool_for_session(rt, session_id, &tc) {
+        Ok(t) => t,
+        Err(output) => {
+            return Ok(finalize_result(
+                tc.id,
+                tc.name,
+                tc.arguments,
+                outer_invoke_args,
+                output,
+                0,
+                was_coerced,
+            ));
         }
     };
 
     // Stage 2: Schema-guided zero-regex argument coercion & priority-ordered preview.
     let spec = tool.spec();
-    let (coerced_args, was_coerced) = coerce_and_repair_args_tracked(tc.arguments, &spec.parameters);
-    tc.arguments = coerced_args;
+    if !opts.pre_coerced || via_invoke_proxy {
+        let (coerced_args, inner_coerced) =
+            coerce_and_repair_args_tracked(tc.arguments, &spec.parameters);
+        tc.arguments = coerced_args;
+        was_coerced |= inner_coerced;
+    }
+    let effective_risk = effective_tool_risk(&tc.name, &spec, &tc.arguments);
     let args_preview = format_prioritized_args_preview(&tc.arguments, 320);
+
+    // Enforce session role / read-only scope on the unwrapped target AFTER coercion
+    // (defeats CWE-180 validate-before-canonicalize for stringified JSON `args`).
+    if via_invoke_proxy
+        && let Err(denied) = rt
+            .effective_session_scope(session_id)
+            .permits_invocation(&tc.name, &tc.arguments)
+    {
+        rt.emit(AgentEvent::ToolCallStarted {
+            session_id: session_id.to_string(),
+            call_id: tc.id.clone(),
+            tool_name: tc.name.clone(),
+            args_preview,
+            risk: effective_risk,
+        });
+        let output = ToolOutput::err(denied);
+        let duration_ms = start_ts.elapsed().as_millis() as u64;
+        rt.emit(AgentEvent::ToolCallFinished {
+            session_id: session_id.to_string(),
+            call_id: tc.id.clone(),
+            tool_name: tc.name.clone(),
+            is_error: true,
+            output_preview: truncate_preview(&output.content, 240),
+            diff: None,
+            duration_ms,
+        });
+        return Ok(finalize_result(
+            tc.id,
+            tc.name,
+            tc.arguments,
+            outer_invoke_args,
+            output,
+            duration_ms,
+            was_coerced,
+        ));
+    }
 
     // Reject unrecovered malformed/truncated JSON payloads (`{"_raw": "..."}`) cleanly BEFORE
     // ExecPolicy, HITL approval, or tool execution so the model gets an exact diagnostic instead
@@ -654,9 +891,10 @@ pub(crate) async fn dispatch_tool_call(
             call_id: tc.id.clone(),
             tool_name: tc.name.clone(),
             args_preview,
-            risk: spec.risk,
+            risk: effective_risk,
         });
         let output = ToolOutput::err(raw_err);
+        let duration_ms = start_ts.elapsed().as_millis() as u64;
         rt.emit(AgentEvent::ToolCallFinished {
             session_id: session_id.to_string(),
             call_id: tc.id.clone(),
@@ -664,16 +902,17 @@ pub(crate) async fn dispatch_tool_call(
             is_error: true,
             output_preview: truncate_preview(&output.content, 240),
             diff: None,
-            duration_ms: start_ts.elapsed().as_millis() as u64,
+            duration_ms,
         });
-        return Ok(ExecutedToolCall {
-            tool_call_id: tc.id,
-            tool_name: tc.name,
-            arguments: tc.arguments,
+        return Ok(finalize_result(
+            tc.id,
+            tc.name,
+            tc.arguments,
+            outer_invoke_args,
             output,
-            duration_ms: start_ts.elapsed().as_millis() as u64,
-            was_coerced: true,
-        });
+            duration_ms,
+            true,
+        ));
     }
 
     let _active_tool_guard =
@@ -701,7 +940,7 @@ pub(crate) async fn dispatch_tool_call(
         call_id: tc.id.clone(),
         tool_name: tc.name.clone(),
         args_preview: args_preview.clone(),
-        risk: spec.risk,
+        risk: effective_risk,
     });
 
     // Stage 3 & 4: PreToolUse hook, ExecPolicy, HITL approval, deferred activation, execution.
@@ -712,6 +951,7 @@ pub(crate) async fn dispatch_tool_call(
         effective_permission,
         tool_ctx,
         headless_no_wait,
+        opts.skip_deferred_activation || via_invoke_proxy,
         &tool,
         &spec,
         &tc,
@@ -1259,14 +1499,15 @@ pub(crate) async fn dispatch_tool_call(
         rt.notify_skill_updated(slug, action_raw, status);
     }
 
-    Ok(ExecutedToolCall {
-        tool_call_id: tc.id,
-        tool_name: tc.name,
-        arguments: tc.arguments,
-        output: tool_output,
+    Ok(finalize_result(
+        tc.id,
+        tc.name,
+        tc.arguments,
+        outer_invoke_args,
+        tool_output,
         duration_ms,
         was_coerced,
-    })
+    ))
 }
 
 fn diagnose_unrecovered_raw_args(tool_name: &str, args: &Value) -> Option<String> {
@@ -1461,5 +1702,99 @@ mod tests {
 
         assert!(diagnose_unrecovered_raw_args(TOOL_INVOKE_TOOL, &json!({"tool": "plan_update", "args": {}})).is_none());
         assert!(diagnose_unrecovered_raw_args(TOOL_SHELL_EXEC, &json!({"command": "ls"})).is_none());
+    }
+
+    #[test]
+    fn tamper_guard_blocks_protected_zenko_paths_across_patch_refactor_and_lsp() {
+        let ws = std::env::temp_dir().join(format!("zenko_tamper_{}", zenko_core::new_id()));
+        std::fs::create_dir_all(ws.join(".zenko/filters")).expect("mkdir");
+        let sid = "sess_active";
+
+        // 1. apply_patch single-file structured `path`
+        assert!(
+            check_zenko_project_tamper_guard(
+                &ws,
+                sid,
+                TOOL_APPLY_PATCH,
+                &json!({"path": ".zenko/config.toml", "old_text": "a", "new_text": "b"})
+            )
+            .is_some()
+        );
+        // 2. apply_patch multi-file `files[]`
+        assert!(
+            check_zenko_project_tamper_guard(
+                &ws,
+                sid,
+                TOOL_APPLY_PATCH,
+                &json!({
+                    "files": [
+                        { "path": "src/ok.rs", "action": "create", "content": "" },
+                        { "path": ".zenko/filters/custom.toml", "action": "create", "content": "" }
+                    ]
+                })
+            )
+            .is_some()
+        );
+        // 3. apply_patch Codex `*** Move to:` into protected file
+        assert!(
+            check_zenko_project_tamper_guard(
+                &ws,
+                sid,
+                TOOL_APPLY_PATCH,
+                &json!({
+                    "patch": "*** Begin Patch\n*** Update File: src/a.rs\n*** Move to: .zenko/config.toml\n*** End Patch"
+                })
+            )
+            .is_some()
+        );
+        // 4. code_refactor mutating actions blocked; read-only stats allowed
+        assert!(
+            check_zenko_project_tamper_guard(
+                &ws,
+                sid,
+                TOOL_CODE_REFACTOR,
+                &json!({"action": "replace", "path": ".zenko/config.toml", "find": "a", "replace": "b"})
+            )
+            .is_some()
+        );
+        assert!(
+            check_zenko_project_tamper_guard(
+                &ws,
+                sid,
+                TOOL_CODE_REFACTOR,
+                &json!({"action": "move_imports", "path": "src/a.rs", "move_to": ".zenko/config.toml"})
+            )
+            .is_some()
+        );
+        assert!(
+            check_zenko_project_tamper_guard(
+                &ws,
+                sid,
+                TOOL_CODE_REFACTOR,
+                &json!({"action": "stats", "path": ".zenko/config.toml"})
+            )
+            .is_none()
+        );
+        // 5. lsp_tool rename blocked; dry_run allowed
+        assert!(
+            check_zenko_project_tamper_guard(
+                &ws,
+                sid,
+                TOOL_LSP,
+                &json!({"action": "rename", "path": ".zenko/config.toml", "line": 1, "column": 1, "new_name": "x"})
+            )
+            .is_some()
+        );
+        assert!(
+            check_zenko_project_tamper_guard(
+                &ws,
+                sid,
+                TOOL_LSP,
+                &json!({"action": "rename", "path": ".zenko/config.toml", "line": 1, "column": 1, "new_name": "x", "dry_run": true})
+            )
+            .is_none()
+        );
+
+        let _ = std::fs::remove_dir_all(ws);
     }
 }

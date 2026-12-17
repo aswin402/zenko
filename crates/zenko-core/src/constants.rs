@@ -3097,7 +3097,6 @@ pub const PLANNING_TOOLS: &[&str] = &[
     TOOL_PLAN_UPDATE,
     TOOL_SESSION_TASK,
     TOOL_ORCHESTRATE_CONTROL,
-    TOOL_ZPOWERS,
 ];
 /// Tools that are conditionally permitted in Read-Only Plan Mode (enforced per-argument by ExecPolicy):
 /// read-only shell commands, read-only memory actions, read-only subagent roles, worktree diff,
@@ -4186,6 +4185,14 @@ pub const UNIFIED_DIFF_DEV_NULL: &str = "/dev/null";
 pub const UNIFIED_DIFF_GIT_PREFIX: &str = "diff --git ";
 pub const UNIFIED_DIFF_OLD_PREFIX: &str = "--- ";
 pub const UNIFIED_DIFF_NEW_PREFIX: &str = "+++ ";
+pub const UNIFIED_DIFF_NEW_B_PREFIX: &str = "+++ b/";
+pub const PATCH_TARGET_LINE_PREFIXES: &[&str] = &[
+    CODEX_PATCH_ADD_FILE,
+    CODEX_PATCH_UPDATE_FILE,
+    CODEX_PATCH_DELETE_FILE,
+    CODEX_PATCH_MOVE_TO,
+    UNIFIED_DIFF_NEW_PREFIX,
+];
 pub const UNIFIED_DIFF_RENAME_FROM: &str = "rename from ";
 pub const UNIFIED_DIFF_RENAME_TO: &str = "rename to ";
 pub const UNIFIED_DIFF_HUNK_MARKER: &str = "@@";
@@ -5476,3 +5483,23 @@ pub const ARCH_ENTRYPOINT_FILENAMES: &[&str] = &[
     "__main__.py",
     "main.go",
 ];
+
+/// Argument validation cues that trigger compact schema-hint enrichment on tool errors.
+pub const TOOL_PARAM_ERROR_CUES: &[&str] = &[
+    "missing ",
+    "requires ",
+    "required",
+    "invalid ",
+    "unknown action",
+    "expected ",
+    "must be ",
+    "cannot be empty",
+    "not a valid",
+];
+
+/// Search feed redirect markers & canonical package/DOI URL prefixes (zero hardcoded literals).
+pub const BING_NEWS_APICLICK_MARKER: &str = "bing.com/news/apiclick";
+pub const BING_CK_A_MARKER: &str = "bing.com/ck/a";
+pub const NPM_PACKAGE_URL_PREFIX: &str = "https://www.npmjs.com/package/";
+pub const DOI_URL_PREFIX: &str = "https://doi.org/";
+pub const PYPI_PROJECT_URL_PREFIX: &str = "https://pypi.org/project/";

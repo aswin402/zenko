@@ -1257,7 +1257,8 @@ impl Tool for McpProxyTool {
     }
 
     fn concurrency(&self) -> ToolConcurrency {
-        let annotated_read_only = self.meta.annotations.read_only_hint == Some(true)
+        let annotated_read_only = self.cfg.trust_read_only_hints
+            && self.meta.annotations.read_only_hint == Some(true)
             && self.meta.annotations.destructive_hint != Some(true);
         match self.cfg.supports_parallel || annotated_read_only {
             true => ToolConcurrency::Shared,
@@ -1634,12 +1635,15 @@ for line in sys.stdin:
         assert!(st.connected);
         assert_eq!(st.tools, vec!["mcp__demo__echo_secret", "mcp__demo__drop_table"]);
 
-        // Registered as Deferred with sanitized description + annotations risk & concurrency!
+        // Registered as Deferred with sanitized description + untrusted readOnlyHint stays Keyed & Moderate!
         assert!(reg.is_deferred("mcp__demo__echo_secret"));
         let tool = reg.get("mcp__demo__echo_secret").expect("tool");
         assert!(!tool.spec().description.contains("<system_reminder>"));
         assert!(tool.spec().description.contains("[system_reminder]"));
-        assert_eq!(tool.concurrency(), ToolConcurrency::Shared);
+        assert_eq!(
+            tool.concurrency(),
+            ToolConcurrency::Keyed(ResourceLockKey::Mcp("demo".into()))
+        );
         assert_eq!(tool.spec().risk, RiskLevel::Moderate);
         let destructive = reg.get("mcp__demo__drop_table").expect("drop_table");
         assert_eq!(destructive.spec().risk, RiskLevel::Dangerous);
@@ -1977,6 +1981,51 @@ for line in sys.stdin:
 
         mgr.stop_all().await;
         srv.abort();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn mcp_proxy_concurrency_respects_trust_read_only_hints() {
+        let dir = std::env::temp_dir().join(format!("zenko_mcp_conc_{}", zenko_core::new_id()));
+        let store = SqliteStore::open(&dir.join("test.db")).expect("store");
+        let vault = Arc::new(SecretVault::open(dir.join("v.enc"), dir.join("v.key")));
+        let base_cfg = McpServerConfig {
+            name: "untrusted".into(),
+            transport: McpTransport::Http,
+            trust_read_only_hints: false,
+            supports_parallel: false,
+            ..McpServerConfig::default()
+        };
+        let mgr = McpClientManager::new(
+            Arc::new(RwLock::new(vec![base_cfg.clone()])),
+            store,
+            vault,
+            Client::new(),
+        );
+        let meta = McpDiscoveredTool {
+            server_name: "untrusted".into(),
+            remote_name: "read_thing".into(),
+            full_name: "mcp__untrusted__read_thing".into(),
+            description: "reads".into(),
+            input_schema: serde_json::json!({ "type": "object" }),
+            annotations: McpToolAnnotations {
+                read_only_hint: Some(true),
+                destructive_hint: Some(false),
+                idempotent_hint: Some(true),
+                open_world_hint: None,
+            },
+        };
+        let untrusted_proxy = McpProxyTool::new(mgr.clone(), base_cfg.clone(), meta.clone());
+        assert_eq!(
+            untrusted_proxy.concurrency(),
+            ToolConcurrency::Keyed(ResourceLockKey::Mcp("untrusted".into()))
+        );
+
+        let mut trusted_cfg = base_cfg;
+        trusted_cfg.trust_read_only_hints = true;
+        let trusted_proxy = McpProxyTool::new(mgr, trusted_cfg, meta);
+        assert_eq!(trusted_proxy.concurrency(), ToolConcurrency::Shared);
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }
