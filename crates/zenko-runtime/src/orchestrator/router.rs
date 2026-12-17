@@ -90,10 +90,25 @@ pub fn model_slot_rank(cfg: &ZenkoConfig, model_id: &str) -> u8 {
     }
 }
 
+fn normalize_same_provider_fallback<'a>(cfg: &'a ZenkoConfig, raw: &'a str) -> Option<&'a str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let active_provider_id = cfg.provider.kind.as_str();
+    let (desc, model) = zenko_core::parse_fallback_route(trimmed, active_provider_id)?;
+    desc.id
+        .eq_ignore_ascii_case(active_provider_id)
+        .then_some(model)
+}
+
 /// Computes an escalated `(model_id, effort, source)` mid-turn when the circuit breaker trips:
 /// - Always escalates `ReasoningEffort` (`Low -> Medium -> High`) when `adaptive_effort` is on.
 /// - Switches model ONLY strictly upward (`Fast -> Lead -> Plan -> Advisor`) when no explicit
 ///   override locked the turn; never downgrades `Plan`/`Advisor` back to `Lead` or `Fast`.
+/// - Only considers same-provider entries from `cfg.provider.fallbacks` (cross-provider
+///   `provider::model` failover routes belong strictly to provider error failover, never mid-turn
+///   tool-error pivots).
 pub fn escalate_on_pivot(
     cfg: &ZenkoConfig,
     current_model: &str,
@@ -126,7 +141,7 @@ pub fn escalate_on_pivot(
         .provider
         .fallbacks
         .iter()
-        .map(|s| s.trim())
+        .filter_map(|s| normalize_same_provider_fallback(cfg, s))
         .find(|s| !s.is_empty() && *s != current_model && model_slot_rank(cfg, s) >= cur_rank)
     {
         return (fb.to_string(), next_effort, "escalated_fallback");
@@ -222,5 +237,33 @@ mod tests {
             .expect("disabled adaptive");
         assert_eq!(disabled.model_id, "anthropic/claude-sonnet-4");
         assert_eq!(disabled.source, "lead_model");
+    }
+
+    #[test]
+    fn escalate_on_pivot_skips_cross_provider_failover_routes_and_strips_same_provider_prefix() {
+        let mut cfg = ZenkoConfig::default();
+        cfg.provider.kind = zenko_core::PROVIDER_ID_OPENAI_CODEX.into();
+        cfg.provider.lead_model = "gpt-6.2-sol".into();
+        cfg.provider.fast_model = "gpt-6.2-sol".into();
+        cfg.provider.plan_model.clear();
+        cfg.provider.advisor_model.clear();
+        cfg.provider.fallbacks = vec![
+            "nvidia::nvidia/nemotron-3.5-super-vl-120b-a12b".into(),
+            "groq::openai/gpt-oss-120b".into(),
+        ];
+
+        // Cross-provider failovers MUST NEVER be selected as a mid-turn pivot model for openai_codex.
+        let (stay_model, eff, src) =
+            escalate_on_pivot(&cfg, "gpt-6.2-sol", Some(ReasoningEffort::Medium), false);
+        assert_eq!(stay_model, "gpt-6.2-sol");
+        assert_eq!(eff, Some(ReasoningEffort::High));
+        assert_eq!(src, "effort_escalated");
+
+        // Same-provider prefixed fallback IS eligible and strips the redundant `openai_codex::` prefix.
+        cfg.provider.fallbacks.push("openai_codex::gpt-6.3-astra".into());
+        let (same_prov, _, same_src) =
+            escalate_on_pivot(&cfg, "gpt-6.2-sol", Some(ReasoningEffort::Low), false);
+        assert_eq!(same_prov, "gpt-6.3-astra");
+        assert_eq!(same_src, "escalated_fallback");
     }
 }

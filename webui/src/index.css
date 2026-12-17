@@ -2869,6 +2869,25 @@ html, body, #root {
   mask-image: linear-gradient(to bottom, transparent 0%, #000 22%, #000 78%, transparent 100%);
   -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 22%, #000 78%, transparent 100%);
 }
+.zenko-composer-bottom-curtain {
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    color-mix(in srgb, var(--bg) 56%, transparent) 28%,
+    color-mix(in srgb, var(--bg) 94%, transparent) 54%,
+    var(--bg) 68%,
+    var(--bg) 100%
+  );
+}
+.zenko-composer-bottom-shadow {
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    color-mix(in srgb, var(--composer-shadow-color-bot) var(--composer-edge-bot-pct, 50%), transparent) 42%,
+    var(--bg) 82%,
+    var(--bg) 100%
+  );
+}
 
 /* React Bits Micro Kit Animations (StatusMark circular morph + CallChip fill-wipe & shake) */
 @keyframes zenko-rb-spin {

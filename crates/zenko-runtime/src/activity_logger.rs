@@ -14,7 +14,7 @@ use zenko_core::{
     AgentEvent, ApprovalDecision, LOG_PREVIEW_APPROVAL_ARGS_CHARS, LOG_PREVIEW_ARGS_CHARS,
     LOG_PREVIEW_ERR_CHARS, LOG_PREVIEW_INPUT_CHARS, LogChannel, LogDirection, LogStatusTone,
     SessionStatus, compact_preview, compact_tool_args, diff_line_stats, emit_hono_line,
-    format_latency, format_tokens, short_model_name,
+    format_hono_entry, format_latency, format_tokens, short_model_name,
 };
 
 /// Pure rendered representation of one agent activity line plus structured correlation IDs.
@@ -850,20 +850,25 @@ impl ActivityTracker {
 /// Runs the zero-polling background task translating runtime `AgentEvent`s
 /// into minimal Hono-style stdout lines and categorized persistent log entries.
 pub async fn run_activity_logger(runtime: Arc<AgentRuntime>, cancel: CancellationToken) {
+    run_activity_logger_inner(runtime, cancel, true).await;
+}
+
+/// Runs the structured activity logger without printing Hono lines to stdout, so headless/CLI
+/// `--standalone` invocations persist full session JSONL & SQLite logs without polluting `--json`.
+pub async fn run_activity_logger_silent(runtime: Arc<AgentRuntime>, cancel: CancellationToken) {
+    run_activity_logger_inner(runtime, cancel, false).await;
+}
+
+async fn run_activity_logger_inner(
+    runtime: Arc<AgentRuntime>,
+    cancel: CancellationToken,
+    emit_console: bool,
+) {
     let mut rx = runtime.subscribe();
     let mut tracker = ActivityTracker::default();
 
-    loop {
-        let ev = tokio::select! {
-            _ = cancel.cancelled() => break,
-            recv = rx.recv() => match recv {
-                Ok(event) => event,
-                Err(RecvError::Lagged(_)) => continue,
-                Err(RecvError::Closed) => break,
-            },
-        };
-
-        let rendered = tracker.render_event(&ev, |session_id| {
+    let push_event = |tracker: &mut ActivityTracker, ev: &AgentEvent| {
+        let rendered = tracker.render_event(ev, |session_id| {
             let cfg_model = runtime.config().provider.lead_model;
             match runtime.store.get_session(session_id).ok().flatten() {
                 Some(s) => (s.channel, s.model_override.unwrap_or(cfg_model)),
@@ -873,19 +878,47 @@ pub async fn run_activity_logger(runtime: Arc<AgentRuntime>, cancel: Cancellatio
 
         if let Some(act) = rendered {
             let status_ref = act.status.as_ref().map(|(s, t)| (s.as_str(), *t));
-            let mut entry = emit_hono_line(
-                act.dir,
-                act.channel,
-                &act.subject,
-                status_ref,
-                act.meta.as_deref(),
-            );
+            let mut entry = match emit_console {
+                true => emit_hono_line(
+                    act.dir,
+                    act.channel,
+                    &act.subject,
+                    status_ref,
+                    act.meta.as_deref(),
+                ),
+                false => format_hono_entry(
+                    act.dir,
+                    act.channel,
+                    &act.subject,
+                    status_ref,
+                    act.meta.as_deref(),
+                ),
+            };
             entry.session_id = act.session_id;
             entry.turn_id = act.turn_id;
             entry.call_id = act.call_id;
             entry.payload = act.payload;
             runtime.logs.push(entry);
         }
+    };
+
+    loop {
+        let ev = tokio::select! {
+            biased;
+            recv = rx.recv() => match recv {
+                Ok(event) => event,
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => break,
+            },
+            _ = cancel.cancelled() => {
+                while let Ok(trailing) = rx.try_recv() {
+                    push_event(&mut tracker, &trailing);
+                }
+                break;
+            }
+        };
+
+        push_event(&mut tracker, &ev);
     }
 }
 

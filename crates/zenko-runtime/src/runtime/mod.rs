@@ -4950,6 +4950,14 @@ fn append_cache_safe_reminder(messages: &mut Vec<ChatMessage>, reminder: String)
 }
 
 fn events_to_chat_messages_refs(events: &[&SessionEvent], active_model: &str) -> Vec<ChatMessage> {
+    events_to_chat_messages_with_reminders(events, active_model, &HashMap::new())
+}
+
+fn events_to_chat_messages_with_reminders(
+    events: &[&SessionEvent],
+    active_model: &str,
+    anchored_reminders: &HashMap<String, Vec<String>>,
+) -> Vec<ChatMessage> {
     use base64::Engine as _;
     let mut out = Vec::with_capacity(events.len());
     // Attach at most the latest N screenshot images from disk so vision-capable models directly see the browser
@@ -5185,6 +5193,25 @@ fn events_to_chat_messages_refs(events: &[&SessionEvent], active_model: &str) ->
                 }
             }
             EventRole::System => {}
+        }
+        if ev.role != EventRole::System
+            && let Some(reminders) = anchored_reminders.get(&ev.id)
+        {
+            if !pending_images.is_empty() {
+                out.push(ChatMessage {
+                    role: EventRole::User,
+                    content: "Attached browser screenshot(s) from the previous tool call for visual inspection.".into(),
+                    reasoning_content: None,
+                    reasoning_items: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                    name: None,
+                    images: std::mem::take(&mut pending_images),
+                });
+            }
+            for reminder in reminders {
+                append_cache_safe_reminder(&mut out, reminder.clone());
+            }
         }
     }
     if !pending_images.is_empty() {

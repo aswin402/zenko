@@ -11,10 +11,11 @@ use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
     FS_MAX_EDIT_FILE_BYTES, GIT_ACTIONS, GIT_SENSITIVE_FILE_PATTERNS, GIT_TOOL_DEFAULT_BLAME_LINES,
-    GIT_TOOL_DEFAULT_LOG_LIMIT, GIT_TOOL_MAX_LOG_LIMIT, GIT_TOOL_MAX_OUTPUT_CHARS,
-    GIT_TOOL_TIMEOUT_SECS, GitAction, ResourceLockKey, Result, RiskLevel,
-    STRUCT_DIFF_MAX_GIT_FILES, TOOL_GIT, Tool, ToolConcurrency, ToolContext, ToolExposure,
-    ToolOutput, ToolSet, ToolSpec, ZenkoError, is_git_tool_args_mutating,
+    GIT_TOOL_DEFAULT_LOG_LIMIT, GIT_TOOL_DEFAULT_TAG_LIMIT, GIT_TOOL_MAX_LOG_LIMIT,
+    GIT_TOOL_MAX_OUTPUT_CHARS, GIT_TOOL_MAX_TAG_LIMIT, GIT_TOOL_TIMEOUT_SECS, GitAction,
+    ResourceLockKey, Result, RiskLevel, STRUCT_DIFF_MAX_GIT_FILES, TOOL_GIT, Tool, ToolConcurrency,
+    ToolContext, ToolExposure, ToolOutput, ToolSet, ToolSpec, ZenkoError, extract_git_action_arg,
+    is_git_tool_args_mutating,
 };
 
 pub struct GitTool;
@@ -43,7 +44,7 @@ impl Tool for GitTool {
             .collect();
         ToolSpec {
             name: TOOL_GIT.into(),
-            description: "Structured native Git inspection & workflow tool (zero shell quoting). Read-only actions (`status`, `diff`, `log`, `blame`, `show`, `branch` list) work in Plan Mode; mutating actions (`stage`, `unstage`, `commit`, `branch` create/checkout) require approval/checkpoint.".into(),
+            description: "Structured native Git inspection & workflow tool (zero shell quoting). Read-only actions (`status`, `diff`, `log`, `blame`, `show`, `tag`, `branch` list) work in Plan Mode; mutating actions (`stage`, `unstage`, `commit`, `branch` create/checkout) require approval/checkpoint.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -58,7 +59,8 @@ impl Tool for GitTool {
                     "rev": { "type": "string", "description": "Commit SHA, branch, or range (e.g. `HEAD~1..HEAD`, `main`)." },
                     "path": { "type": "string", "description": "Optional single file path filter (for `diff`, `log`, `blame`, `show`, `stage`, `unstage`)." },
                     "paths": { "type": "array", "items": { "type": "string" }, "description": "Paths to pass to `diff`, `stage`, or `unstage`." },
-                    "limit": { "type": "integer", "description": "Max commits for `log` (default 20, cap 100)." },
+                    "pattern": { "type": "string", "description": "Optional glob pattern filter for `tag` listing (e.g. `v0.1.*`)." },
+                    "limit": { "type": "integer", "description": "Max commits for `log` or tags for `tag` (default 20, cap 100)." },
                     "start_line": { "type": "integer", "description": "Optional 1-based start line for `blame`." },
                     "end_line": { "type": "integer", "description": "Optional 1-based end line for `blame`." },
                     "branch_action": { "type": "string", "enum": ["list", "create", "checkout"], "description": "Sub-action for `branch` (default `list`)." },
@@ -78,9 +80,7 @@ impl Tool for GitTool {
         args: Value,
         cancel: CancellationToken,
     ) -> Result<ToolOutput> {
-        let raw_action = args
-            .get("action")
-            .and_then(Value::as_str)
+        let raw_action = extract_git_action_arg(&args)
             .ok_or_else(|| ZenkoError::Tool("missing `action`".into()))?;
         let action = GitAction::parse(raw_action).ok_or_else(|| {
             ZenkoError::Tool(format!(
@@ -96,6 +96,7 @@ impl Tool for GitTool {
             GitAction::Log => exec_log(ws, &args, cancel).await,
             GitAction::Blame => exec_blame(ws, &args, cancel).await,
             GitAction::Show => exec_show(ws, &args, cancel).await,
+            GitAction::Tag => exec_tag(ws, &args, cancel).await,
             GitAction::Branch => exec_branch(ws, &args, cancel).await,
             GitAction::Stage => exec_stage(ws, &args, cancel).await,
             GitAction::Unstage => exec_unstage(ws, &args, cancel).await,
@@ -428,6 +429,49 @@ async fn exec_show(ws: &Path, args: &Value, cancel: CancellationToken) -> Result
         return Ok(ToolOutput::err(format!("git show failed: {}", stderr.trim())));
     }
     Ok(ToolOutput::ok(truncate_chars(&stdout, GIT_TOOL_MAX_OUTPUT_CHARS)))
+}
+
+async fn exec_tag(ws: &Path, args: &Value, cancel: CancellationToken) -> Result<ToolOutput> {
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(GIT_TOOL_DEFAULT_TAG_LIMIT as u64)
+        .clamp(1, GIT_TOOL_MAX_TAG_LIMIT as u64) as usize;
+    let pattern = args
+        .get("pattern")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(pat) = pattern
+        && (pat.starts_with('-') || pat.contains('\0'))
+    {
+        return Err(ZenkoError::Tool(format!(
+            "Invalid `pattern` `{pat}` for `git_tool(action=\"tag\")`."
+        )));
+    }
+
+    let mut argv: Vec<&str> = vec!["tag", "--list", "--sort=-version:refname"];
+    if let Some(pat) = pattern {
+        argv.push("--");
+        argv.push(pat);
+    }
+    let (ok, stdout, stderr) = run_git(ws, &argv, cancel).await?;
+    if !ok {
+        return Ok(ToolOutput::err(format!("git tag failed: {}", stderr.trim())));
+    }
+    let tags: Vec<&str> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(limit)
+        .collect();
+    let content = match tags.is_empty() {
+        true => "(no tags)".to_string(),
+        false => truncate_chars(&tags.join("\n"), GIT_TOOL_MAX_OUTPUT_CHARS),
+    };
+    let mut out = ToolOutput::ok(content);
+    out.metadata = Some(json!({ "tags": tags }));
+    Ok(out)
 }
 
 async fn exec_branch(ws: &Path, args: &Value, cancel: CancellationToken) -> Result<ToolOutput> {
@@ -865,6 +909,25 @@ mod tests {
             .await
             .expect("status after unstage");
         assert!(st_after.content.contains("Staged: 0"));
+
+        // Read-only `tag` action & `command` alias (e.g. `{"command":"status"}`, `{"command":"tag"}`)
+        let tag_cmd = std::process::Command::new("git")
+            .args(["tag", "v0.1.0"])
+            .current_dir(&dir)
+            .output()
+            .expect("git tag v0.1.0");
+        assert!(tag_cmd.status.success());
+        let tags = GitTool
+            .execute(&ctx, json!({"command": "tag", "limit": 5}), CancellationToken::new())
+            .await
+            .expect("tag list via command alias");
+        assert!(!tags.is_error);
+        assert!(tags.content.contains("v0.1.0"));
+        let st_alias = GitTool
+            .execute(&ctx, json!({"command": "status"}), CancellationToken::new())
+            .await
+            .expect("status via command alias");
+        assert!(!st_alias.is_error);
 
         // Flag injection via `rev` starting with `-` must be rejected
         let inj = GitTool

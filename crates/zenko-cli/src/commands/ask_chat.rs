@@ -78,6 +78,13 @@ pub async fn run_ask(config_path: &Path, params: AskParams) -> Result<()> {
     };
 
     let stream_done = CancellationToken::new();
+    let activity_task = {
+        let act_rt = runtime.clone();
+        let act_done = stream_done.clone();
+        tokio::spawn(async move {
+            zenko_runtime::run_activity_logger_silent(act_rt, act_done).await;
+        })
+    };
     let stream_task = match params.output {
         OutputMode::StreamJson => {
             let mut rx = runtime.subscribe();
@@ -126,6 +133,7 @@ pub async fn run_ask(config_path: &Path, params: AskParams) -> Result<()> {
                     .update_session_status(&sid, SessionStatus::Idle);
                 tokio::task::yield_now().await;
                 stream_done.cancel();
+                let _ = activity_task.await;
                 if let Some(handle) = stream_task {
                     let _ = handle.await;
                 }
@@ -138,6 +146,7 @@ pub async fn run_ask(config_path: &Path, params: AskParams) -> Result<()> {
 
     tokio::task::yield_now().await;
     stream_done.cancel();
+    let _ = activity_task.await;
     if let Some(handle) = stream_task {
         let _ = handle.await;
     }

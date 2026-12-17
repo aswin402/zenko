@@ -399,6 +399,9 @@ pub const GLOB_MAX_BRACE_EXPANSIONS: usize = 32;
 pub const GIT_TOOL_TIMEOUT_SECS: u64 = 20;
 pub const GIT_TOOL_DEFAULT_LOG_LIMIT: usize = 20;
 pub const GIT_TOOL_MAX_LOG_LIMIT: usize = 100;
+pub const GIT_TOOL_DEFAULT_TAG_LIMIT: usize = 20;
+pub const GIT_TOOL_MAX_TAG_LIMIT: usize = 100;
+pub const GIT_TOOL_ACTION_KEYS: &[&str] = &["action", "command", "op"];
 pub const GIT_TOOL_DEFAULT_BLAME_LINES: u64 = 120;
 pub const GIT_TOOL_MAX_OUTPUT_CHARS: usize = 24_000;
 pub const GIT_SENSITIVE_FILE_PATTERNS: &[&str] = &[
@@ -2094,7 +2097,9 @@ pub const SUPERSEDED_SKILL_TEMPLATES: &[(&str, &str, &str)] = &[
     ),
 ];
 /// Maximum number of relevant installed skills surfaced per turn in Tier-3 `<recommended_skills>`.
-pub const SKILL_MATCH_MAX_SUGGESTIONS: usize = 4;
+pub const SKILL_MATCH_MAX_SUGGESTIONS: usize = 3;
+/// Maximum number of skills recommended to load eagerly per turn (prevents Turn-1 skill-loading storms).
+pub const SKILL_LOAD_MAX_RECOMMENDED_PER_TURN: usize = 2;
 /// Minimum deterministic lexical match score required before suggesting an installed skill.
 pub const SKILL_MATCH_MIN_SCORE: u32 = 3;
 /// Meta-bootstrap skill slug excluded from Turn-0 `<recommended_skills>` so domain playbooks surface cleanly.
@@ -3330,6 +3335,7 @@ pub const READ_ONLY_SHELL_CMD_PREFIXES: &[&[&str]] = &[
     &["git", "diff"],
     &["git", "log"],
     &["git", "show"],
+    &["git", "describe"],
     &["git", "ls-files"],
     &["git", "blame"],
     &["git", "rev-parse"],
@@ -3358,6 +3364,39 @@ pub const READ_ONLY_FIND_MUTATING_FLAGS: &[&str] = &[
 
 /// Mutating in-place flags disallowed when `sed` is treated as a read-only stream filter.
 pub const READ_ONLY_SED_MUTATING_FLAGS: &[&str] = &["-i", "--in-place"];
+
+/// Mutating flags disallowed when `git tag` is treated as a read-only listing command.
+pub const READ_ONLY_GIT_TAG_MUTATING_FLAGS: &[&str] = &[
+    "-a",
+    "--annotate",
+    "-s",
+    "--sign",
+    "-u",
+    "--local-user",
+    "-f",
+    "--force",
+    "-d",
+    "--delete",
+    "-m",
+    "--message",
+    "-F",
+    "--file",
+    "--create-reflog",
+];
+
+/// Read-only `git tag` listing flags that accept a separate following value token.
+pub const READ_ONLY_GIT_TAG_VALUE_FLAGS: &[&str] = &[
+    "-n",
+    "--sort",
+    "--contains",
+    "--no-contains",
+    "--merged",
+    "--no-merged",
+    "--points-at",
+    "--format",
+    "--color",
+    "--column",
+];
 
 // Categorized persistent log storage & flight-recorder constants
 pub const LOG_DIR_NAME: &str = "logs";
@@ -4457,7 +4496,7 @@ pub const ZPOWERS_REVIEW_CONTEXT_MAX_CHARS: usize = 8_000;
 pub const ZPOWERS_REVIEW_ROLE_ID: &str = "critic";
 pub const ZPOWERS_REVIEW_PROMPT_SPEC: &str = "Stage-1 Spec Compliance Review (independent read-only audit): Compare the live workspace diff strictly against the session design spec and implementation plan. Verify every requirement, invariant, and edge case is implemented with nothing missing and no unintended scope drift. End your report with a single final line: `VERDICT: approved`, `VERDICT: changes_requested`, or `VERDICT: blocked`.";
 pub const ZPOWERS_REVIEW_PROMPT_QUALITY: &str = "Stage-2 Code Quality & Minimalism Review (independent read-only audit): Inspect the live workspace diff for correctness, safety, error handling, zero hardcoding, zero regex/if-else bloat, concurrency bugs, and architectural simplicity. Run `code_minimalism(action=\"audit_diff\")` if helpful. End your report with a single final line: `VERDICT: approved`, `VERDICT: changes_requested`, or `VERDICT: blocked`.";
-pub const ZPOWERS_ENVIRONMENT_POLICY: &str = "zpowers_workflow: Follow this disciplined 4-step workflow on every non-trivial implementation, bugfix, or refactor (answer pure read-only Q&A directly without ceremony): (1) SKILLS FIRST -- inspect `<available_skills>` (and any `<recommended_skills>` hint) before planning or editing and load every matching skill (`using-zpowers`, `zpowers-plan`, `zpowers-tdd`, `zpowers-debug`, `zpowers-review`, `zpowers-verify`, or domain/workspace skills) via `skill_view(slug)` so you apply its workflow. (2) PLAN FIRST -> TODOS -- after fast read-only recon, ALWAYS write a concrete bite-sized plan BEFORE editing via `zpowers(action=\"write_plan\", title=\"...\", content=\"...\")` (automatically writes `.zenko/sessions/<id>/zpowers/plan.md` AND generates a sequential 1-by-1 live SQLite Todo DAG with Step 1 active) or `session_task(action=\"batch\", tasks=[...])`; for ambiguous or high-impact architecture, record `zpowers(action=\"write_spec\", ...)` or `record_brainstorm` first; reserve `zpowers(action=\"fast_track\", reason=\"...\")` strictly for trivial 1-line edits. (3) EXECUTE ONE BY ONE -- focus on ONLY the single `[CURRENT]` (`in_progress`) todo at a time, run its verification check, then mark it `done` (with `verification_evidence`) and advance `[NEXT]` to `in_progress` in one `session_task(action=\"batch\", tasks=[...])` call before starting the next step. (4) SUPERPOWERS & VERIFICATION IRON LAW -- use Red-Green-Refactor TDD for logic/bugfixes, log root-cause hypotheses via `zpowers(action=\"log_debug\", ...)` on failures, run fresh post-edit verification before any completion claim (never `pkill -f` a pattern present in the current shell command), run `zpowers(action=\"run_review\")` for independent two-stage spec+quality review on substantial changes, and record `zpowers(action=\"write_walkthrough\", ...)` for clean delivery.";
+pub const ZPOWERS_ENVIRONMENT_POLICY: &str = "zpowers_workflow: Follow this disciplined 4-step workflow on every non-trivial implementation, bugfix, or refactor (answer pure read-only Q&A directly without ceremony): (1) FOCUSED SKILLS ON DEMAND -- inspect `<available_skills>` (and any `<recommended_skills>` hint) and load ONLY 1-2 directly applicable domain/playbook skills via `skill_view(slug)` when needed (NEVER bulk-load all `zpowers-*` or unrelated skills up front; this 4-step workflow is already active, so only load `zpowers-debug` if stuck after failures or `zpowers-review` before reviewing substantial changes). (2) PLAN FIRST -> TODOS -- after fast read-only recon, write a concrete bite-sized plan BEFORE editing via `zpowers(action=\"write_plan\", title=\"...\", content=\"...\")` (writes `.zenko/sessions/<id>/zpowers/plan.md` AND generates a sequential 1-by-1 live SQLite Todo DAG with Step 1 active) or `session_task(action=\"batch\", tasks=[...])`; for ambiguous or high-impact architecture, record `zpowers(action=\"write_spec\", ...)` or `record_brainstorm` first; reserve `zpowers(action=\"fast_track\", reason=\"...\")` for trivial 1-line edits. (3) EXECUTE ONE BY ONE -- focus on ONLY the single `[CURRENT]` (`in_progress`) todo at a time, run its verification check, then mark it `done` (with `verification_evidence`) and advance `[NEXT]` to `in_progress` in one `session_task(action=\"batch\", tasks=[...])` call. (4) VERIFICATION IRON LAW -- use Red-Green-Refactor TDD for logic/bugfixes, log root-cause hypotheses via `zpowers(action=\"log_debug\", ...)` ONLY on unexpected post-edit or stuck failures, run fresh post-edit verification before any completion claim (never `pkill -f` a pattern present in the current shell command), run `zpowers(action=\"run_review\")` for independent two-stage spec+quality review on substantial changes, and record `zpowers(action=\"write_walkthrough\", ...)` on multi-file deliveries.";
 
 // ── Context Assembly Engine & Multi-Factor Retrieval Weights (Precedence vs Relevance) ──
 pub const CONTEXT_TAIL_MAX_TOKENS: usize = 4_000;
@@ -5027,6 +5066,7 @@ pub const INSTINCT_DECAY_RETIRE_MIN_AGE_DAYS: i64 = 60;
 // ─── Phase-Boundary Strategic Compaction ──────────────────────────────────────
 
 pub const STRATEGIC_COMPACT_MIN_FILL_RATIO: f64 = 0.45;
+pub const STRATEGIC_COMPACT_MIN_HISTORY_TOKENS: usize = 20_000;
 pub const STRATEGIC_COMPACT_MIN_EVENTS: usize = 6;
 pub const STRATEGIC_COMPACT_MAX_PER_TURN: usize = 2;
 

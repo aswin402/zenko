@@ -36,7 +36,9 @@ pub mod workflows;
 pub mod worktree;
 pub mod zpowers;
 
-pub use activity_logger::{ActivityTracker, RenderedActivity, run_activity_logger};
+pub use activity_logger::{
+    ActivityTracker, RenderedActivity, run_activity_logger, run_activity_logger_silent,
+};
 pub use agents::{
     SubagentSupervisor, extract_json_payload, format_output_schema_instruction, is_nuclear_family,
     resolve_role_model, validate_json_schema,

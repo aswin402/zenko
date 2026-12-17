@@ -49,16 +49,20 @@ pub async fn run_trace(config_path: &Path, session_id: &str, json_out: bool) -> 
         .join(format!("{session_id}.jsonl"));
 
     if json_out {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
-                "session": session,
-                "events": events,
-                "logs": logs,
-                "session_log_file": session_log_file.display().to_string(),
-                "session_log_exists": session_log_file.exists(),
-            }))?
-        );
+        use std::io::Write as _;
+        let rendered = serde_json::to_string_pretty(&json!({
+            "session": session,
+            "events": events,
+            "logs": logs,
+            "session_log_file": session_log_file.display().to_string(),
+            "session_log_exists": session_log_file.exists(),
+        }))?;
+        let mut out = std::io::stdout().lock();
+        if let Err(err) = writeln!(out, "{rendered}")
+            && err.kind() != std::io::ErrorKind::BrokenPipe
+        {
+            return Err(err.into());
+        }
         return Ok(());
     }
 

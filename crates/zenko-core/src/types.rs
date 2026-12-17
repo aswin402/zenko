@@ -3535,6 +3535,7 @@ pub enum GitAction {
     Log,
     Blame,
     Show,
+    Tag,
     Branch,
     Stage,
     Unstage,
@@ -3542,7 +3543,7 @@ pub enum GitAction {
 }
 
 pub const GIT_ACTIONS: &[&str] = &[
-    "status", "diff", "log", "blame", "show", "branch", "stage", "unstage", "commit",
+    "status", "diff", "log", "blame", "show", "tag", "branch", "stage", "unstage", "commit",
 ];
 
 impl GitAction {
@@ -3553,6 +3554,7 @@ impl GitAction {
             "log" => Some(Self::Log),
             "blame" => Some(Self::Blame),
             "show" => Some(Self::Show),
+            "tag" | "tags" => Some(Self::Tag),
             "branch" | "branches" => Some(Self::Branch),
             "stage" | "add" => Some(Self::Stage),
             "unstage" | "reset_staged" => Some(Self::Unstage),
@@ -3568,6 +3570,7 @@ impl GitAction {
             Self::Log => "log",
             Self::Blame => "blame",
             Self::Show => "show",
+            Self::Tag => "tag",
             Self::Branch => "branch",
             Self::Stage => "stage",
             Self::Unstage => "unstage",
@@ -3576,13 +3579,23 @@ impl GitAction {
     }
 }
 
+/// Extracts the normalized `git_tool` action argument from canonical `action` or common LLM
+/// aliases (`command`, `op`) using the centralized `GIT_TOOL_ACTION_KEYS` table.
+pub fn extract_git_action_arg(args: &serde_json::Value) -> Option<&str> {
+    crate::constants::GIT_TOOL_ACTION_KEYS
+        .iter()
+        .find_map(|key| {
+            args.get(*key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+}
+
 /// Evaluates whether a `git_tool` invocation mutates git state (shared across Policy, Plan Mode,
 /// Checkpoint capture, and ToolConcurrency — zero duplicated `if/else` checks).
 pub fn is_git_tool_args_mutating(args: &serde_json::Value) -> bool {
-    let action = args
-        .get("action")
-        .and_then(serde_json::Value::as_str)
-        .and_then(GitAction::parse);
+    let action = extract_git_action_arg(args).and_then(GitAction::parse);
     match action {
         Some(GitAction::Stage | GitAction::Unstage | GitAction::Commit) => true,
         Some(GitAction::Branch) => {
@@ -3605,7 +3618,8 @@ pub fn is_git_tool_args_mutating(args: &serde_json::Value) -> bool {
             | GitAction::Diff
             | GitAction::Log
             | GitAction::Blame
-            | GitAction::Show,
+            | GitAction::Show
+            | GitAction::Tag,
         ) => false,
         None => true,
     }
@@ -3781,7 +3795,7 @@ impl WebFetchFormat {
         match raw.trim().to_ascii_lowercase().as_str() {
             "markdown" | "md" => Some(Self::Markdown),
             "text" | "plain" => Some(Self::Text),
-            "raw" => Some(Self::Raw),
+            "raw" | "json" | "html" | "xml" => Some(Self::Raw),
             _ => None,
         }
     }
@@ -6701,7 +6715,7 @@ impl BrainAction {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "init" | "setup" => Some(Self::Init),
-            "list_pages" | "list" => Some(Self::ListPages),
+            "list_pages" | "list" | "status" | "overview" | "summary" => Some(Self::ListPages),
             "read_page" | "read" | "get" => Some(Self::ReadPage),
             "create_page" | "create" => Some(Self::CreatePage),
             "update_truth" | "update" => Some(Self::UpdateTruth),

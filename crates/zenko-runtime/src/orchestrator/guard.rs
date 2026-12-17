@@ -15,6 +15,7 @@ use zenko_core::{
     ORCH_NON_ERROR_REPEAT_THRESHOLD, ORCH_OSCILLATION_THRESHOLD, ORCH_STAGE_PHASE_GATE,
     ORCH_TEXT_DOOM_MIN_LINE_CHARS, ORCH_TEXT_DOOM_MIN_LINES, ORCH_TEXT_DOOM_REPEAT_THRESHOLD,
     OrchestratorPhase, PLANNING_TOOLS, READ_ONLY_FIND_MUTATING_FLAGS,
+    READ_ONLY_GIT_TAG_MUTATING_FLAGS, READ_ONLY_GIT_TAG_VALUE_FLAGS,
     READ_ONLY_SED_MUTATING_FLAGS, READ_ONLY_SHELL_CMD_PREFIXES, READ_ONLY_TOOLS,
     ScriptBlockAction, TODO_DRIFT_MAX_NUDGES, TODO_DRIFT_MUTATION_ITERS, TODO_DRIFT_STALE_ITERS,
     TOOL_AGENT_KILL,
@@ -289,6 +290,7 @@ pub fn classify_tool_category(tool_name: &str, arguments: &Value) -> ToolCategor
         MUTATING_FILE_TOOLS.contains(&tool_name) || is_mutating_scoped_tool_call(tool_name, arguments),
         PLANNING_TOOLS.contains(&tool_name),
         READ_ONLY_TOOLS.contains(&tool_name)
+            || (tool_name == TOOL_GIT && !is_git_tool_args_mutating(arguments))
             || (tool_name == TOOL_LSP && !is_lsp_tool_args_mutating(arguments))
             || (tool_name == TOOL_TOKEN_ECONOMY && !is_economy_args_mutating(arguments))
             || (tool_name == TOOL_PROJECT_BRAIN && !is_brain_tool_args_mutating(arguments))
@@ -575,7 +577,7 @@ impl ExecutionGuard {
                     hint: format!(
                         "<orchestrator_hint type=\"zpowers_plan_first\">\n\
                          ZPowers Plan-First Gate: before modifying code, follow the disciplined workflow:\n\
-                         1. Check `<available_skills>` (and `<recommended_skills>`) and load any matching skill via `skill_view(slug)` first.\n\
+                         1. Check `<available_skills>` (and `<recommended_skills>`) and load ONLY 1-2 directly applicable skills via `skill_view(slug)` when needed (do not bulk-load unrelated skills).\n\
                          2. Write a concrete bite-sized plan + auto-synced sequential 1-by-1 todo checklist via `{TOOL_ZPOWERS}(action=\"write_plan\", title=\"...\", content=\"...\")` (automatically writes `{zp_dir}/plan.md` AND generates live sequential SQLite todos with Step 1 active) or `session_task(action=\"batch\", tasks=[...])`, then execute todos strictly one by one.\n\
                          3. ONLY if this edit is genuinely a trivial 1-line surgical fix, call `{TOOL_ZPOWERS}(action=\"fast_track\", reason=\"...\")`.\n\
                          </orchestrator_hint>"
@@ -595,7 +597,7 @@ impl ExecutionGuard {
                     ),
                     hint: format!(
                         "<orchestrator_hint type=\"zpowers_spec_first\">\n\
-                         ZPowers Strict Gate: load any matching skills via `skill_view(slug)` first, record a concise design spec via `{TOOL_ZPOWERS}(action=\"write_spec\", title=\"...\", content=\"...\")` or `record_brainstorm` (saved to `{zp_dir}/spec.md`), then create a sequential 1-by-1 todo plan via `{TOOL_ZPOWERS}(action=\"write_plan\", ...)`.\n\
+                         ZPowers Strict Gate: load ONLY 1-2 directly matching skills via `skill_view(slug)` if needed, record a concise design spec via `{TOOL_ZPOWERS}(action=\"write_spec\", title=\"...\", content=\"...\")` or `record_brainstorm` (saved to `{zp_dir}/spec.md`), then create a sequential 1-by-1 todo plan via `{TOOL_ZPOWERS}(action=\"write_plan\", ...)`.\n\
                          </orchestrator_hint>"
                     ),
                 },
@@ -1826,6 +1828,48 @@ fn is_shell_mutation_command(cmd: &str) -> bool {
             .any(|(seg, _)| segment_has_sed_in_place(seg) || segment_has_find_mutation(seg))
 }
 
+fn segment_is_read_only_git_tag(normalized_tokens: &[&str]) -> bool {
+    let is_git_tag = normalized_tokens
+        .first()
+        .is_some_and(|t| t.eq_ignore_ascii_case("git"))
+        && normalized_tokens
+            .get(1)
+            .is_some_and(|t| t.eq_ignore_ascii_case("tag"));
+    if !is_git_tag {
+        return false;
+    }
+    let mut saw_list_flag = false;
+    let mut expect_value = false;
+    for &tok in normalized_tokens.iter().skip(2) {
+        if expect_value {
+            expect_value = false;
+            continue;
+        }
+        let is_mutating_flag = READ_ONLY_GIT_TAG_MUTATING_FLAGS.iter().any(|flag| {
+            tok == *flag
+                || (flag.starts_with("--")
+                    && tok.starts_with(flag)
+                    && tok.as_bytes().get(flag.len()) == Some(&b'='))
+        }) || (tok.starts_with('-')
+            && !tok.starts_with("--")
+            && tok
+                .bytes()
+                .skip(1)
+                .any(|b| matches!(b, b'a' | b's' | b'u' | b'f' | b'd' | b'm' | b'F')));
+        if is_mutating_flag {
+            return false;
+        }
+        match tok {
+            "-l" | "--list" => saw_list_flag = true,
+            t if READ_ONLY_GIT_TAG_VALUE_FLAGS.contains(&t) => expect_value = true,
+            t if t.starts_with('-') => {}
+            _ if saw_list_flag => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
 fn segment_is_read_only_shell(segment: &str) -> bool {
     let raw_tokens: Vec<&str> = segment.split_whitespace().collect();
     if raw_tokens.is_empty() {
@@ -1846,6 +1890,15 @@ fn segment_is_read_only_shell(segment: &str) -> bool {
         }
         _ => raw_tokens.clone(),
     };
+    let is_git_tag_cmd = normalized_tokens
+        .first()
+        .is_some_and(|t| t.eq_ignore_ascii_case("git"))
+        && normalized_tokens
+            .get(1)
+            .is_some_and(|t| t.eq_ignore_ascii_case("tag"));
+    if is_git_tag_cmd {
+        return segment_is_read_only_git_tag(&normalized_tokens);
+    }
     let lower_tokens: Vec<String> = normalized_tokens
         .iter()
         .take(4)
@@ -2953,5 +3006,66 @@ mod tests {
             guard.check_pre_tool_phase_gate(true, "write_file", &json!({"path": "src/app.rs"})),
             PhaseGateDecision::Redirect { ref hint, .. } if hint.contains("zpowers_plan_first")
         ));
+    }
+
+    #[test]
+    fn read_only_git_tool_aliases_and_shell_tag_describe_bypass_plan_gate_and_checkpoints() {
+        let ws = std::env::temp_dir().join("zenko_guard_git_ro");
+        let zp_state = ZPowersState::new("sess_git_ro", ZPowersMode::Guided);
+        let mut guard = ExecutionGuard::new(
+            ExecutionTier::Standard,
+            IntentKind::Implement,
+            DeliberationDepth::Standard,
+        );
+        guard.configure_zpowers(
+            ZPowersMode::Guided,
+            false,
+            false,
+            3,
+            ws,
+            "sess_git_ro".into(),
+            &zp_state,
+        );
+
+        // `git_tool` with `command` alias or read-only `tag` action MUST classify ReadOnly and pass!
+        assert_eq!(
+            classify_tool_category(TOOL_GIT, &json!({"command": "status", "repo": "."})),
+            ToolCategory::ReadOnly
+        );
+        assert_eq!(
+            classify_tool_category(TOOL_GIT, &json!({"command": "tag", "repo": "."})),
+            ToolCategory::ReadOnly
+        );
+        assert_eq!(
+            guard.check_pre_tool_phase_gate(
+                true,
+                TOOL_BATCH_TOOLS,
+                &json!({
+                    "calls": [
+                        {"tool": TOOL_GIT, "args": {"command": "status"}},
+                        {"tool": TOOL_GIT, "args": {"command": "tag"}},
+                        {"tool": TOOL_GIT, "args": {"command": "log", "limit": 5}},
+                        {"tool": "read_file", "args": {"path": "CHANGELOG.md"}}
+                    ]
+                })
+            ),
+            PhaseGateDecision::Allow
+        );
+
+        // Read-only `git tag` / `git describe` shell pipelines must NOT trigger pre-mutation checkpoints.
+        assert!(is_read_only_shell_command(
+            "git status --short --branch 2>/dev/null | head -20; echo \"---TAGS---\"; git tag --sort=-version:refname | head -5; echo \"---LOG---\"; git log --oneline -5"
+        ));
+        assert!(is_read_only_shell_command(
+            "git remote -v; git rev-parse --short HEAD; git describe --tags --always; date -u +%F; rg -n foo README.md | head -30"
+        ));
+        assert!(is_read_only_shell_command("git tag -l 'v0.1.*'"));
+        assert!(is_read_only_shell_command("git -C /tmp/repo tag"));
+
+        // Mutating `git tag` creation/deletion MUST remain non-read-only!
+        assert!(!is_read_only_shell_command("git tag v0.2.0"));
+        assert!(!is_read_only_shell_command("git tag -a v0.2.0 -m release"));
+        assert!(!is_read_only_shell_command("git tag -d v0.2.0"));
+        assert!(!is_read_only_shell_command("git tag -l -d v0.2.0"));
     }
 }

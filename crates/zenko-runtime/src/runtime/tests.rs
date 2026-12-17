@@ -3459,3 +3459,102 @@
         rt.shutdown_external_tools().await;
         let _ = std::fs::remove_dir_all(dir);
     }
+
+#[test]
+fn anchored_turn_reminders_preserve_full_prefix_kv_cache_hits_across_iterations() {
+    let tracker = SessionPrefixTracker::new();
+    let sys = "Zenko frozen system base";
+    let tools: Vec<ToolSpec> = Vec::new();
+    let mut anchored: HashMap<String, Vec<String>> = HashMap::new();
+
+    let mk = |id: &str, role: EventRole, kind: EventKind, content_json: Value| SessionEvent {
+        id: id.into(),
+        session_id: "s_cache".into(),
+        parent_id: None,
+        branch_index: 0,
+        role,
+        kind,
+        content_json,
+        tokens_in: 0,
+        tokens_out: 0,
+        cache_read_tokens: 0,
+        cost_usd: 0.0,
+        created_at: Utc::now(),
+    };
+
+    let u0 = mk("ev_u0", EventRole::User, EventKind::Message, json!({"text": "Fix bugs"}));
+    let a1 = mk(
+        "ev_a1",
+        EventRole::Assistant,
+        EventKind::ToolCall,
+        json!({"text": "", "tool_calls": [{"id": "c1", "name": "read_file", "arguments": {"path": "a.py"}}]}),
+    );
+    let t1 = mk(
+        "ev_t1",
+        EventRole::Tool,
+        EventKind::ToolResult,
+        json!({"tool_call_id": "c1", "tool_name": "read_file", "content": "def f(): pass"}),
+    );
+    let n1 = mk(
+        "ev_n1",
+        EventRole::System,
+        EventKind::SystemNote,
+        json!({"note_kind": "plan", "summary": "step 1"}),
+    );
+    let a2 = mk(
+        "ev_a2",
+        EventRole::Assistant,
+        EventKind::ToolCall,
+        json!({"text": "", "tool_calls": [{"id": "c2", "name": "shell_exec", "arguments": {"command": "python3 -m unittest"}}]}),
+    );
+    let t2 = mk(
+        "ev_t2",
+        EventRole::Tool,
+        EventKind::ToolResult,
+        json!({"tool_call_id": "c2", "tool_name": "shell_exec", "content": "OK"}),
+    );
+
+    // Iter 0: Turn-0 reminder anchored on `ev_u0`
+    let evs0 = vec![&u0];
+    let mut msgs0 = events_to_chat_messages_with_reminders(&evs0, "gpt-6.2-sol", &anchored);
+    let rem0 = "<recommended_skills>\n- `zpowers-tdd`\n</recommended_skills>".to_string();
+    anchored.entry("ev_u0".into()).or_default().push(rem0.clone());
+    append_cache_safe_reminder(&mut msgs0, rem0);
+    let eval0 = tracker.evaluate_and_record("s_cache", sys, &tools, &msgs0, false);
+    assert_eq!(eval0.drift_reason, zenko_core::PrefixDriftReason::FirstTurn);
+
+    // Iter 1: Assistant + Tool + SystemNote added, plus mid-turn hint anchored on `ev_t1`
+    let evs1 = vec![&u0, &a1, &t1, &n1];
+    let mut msgs1 = events_to_chat_messages_with_reminders(&evs1, "gpt-6.2-sol", &anchored);
+    let rem1 = "<orchestrator_hint>Focus on root cause</orchestrator_hint>".to_string();
+    anchored.entry("ev_t1".into()).or_default().push(rem1.clone());
+    append_cache_safe_reminder(&mut msgs1, rem1);
+    let eval1 = tracker.evaluate_and_record("s_cache", sys, &tools, &msgs1, false);
+    assert_eq!(eval1.drift_reason, zenko_core::PrefixDriftReason::FullHit);
+    assert_eq!(eval1.busted_tokens, 0);
+
+    // Iter 2: Subsequent assistant + tool appended -> MUST stay FullHit with 0 busted tokens!
+    let evs2 = vec![&u0, &a1, &t1, &n1, &a2, &t2];
+    let msgs2 = events_to_chat_messages_with_reminders(&evs2, "gpt-6.2-sol", &anchored);
+    let eval2 = tracker.evaluate_and_record("s_cache", sys, &tools, &msgs2, false);
+    assert_eq!(eval2.drift_reason, zenko_core::PrefixDriftReason::FullHit);
+    assert_eq!(eval2.busted_tokens, 0);
+    assert_eq!(eval2.hit_ratio_pct, 100);
+}
+
+#[test]
+fn web_fetch_json_and_brain_status_and_git_aliases_parse_cleanly() {
+    assert_eq!(
+        zenko_core::WebFetchFormat::parse("json"),
+        Some(zenko_core::WebFetchFormat::Raw)
+    );
+    assert_eq!(
+        zenko_core::BrainAction::parse("status"),
+        Some(zenko_core::BrainAction::ListPages)
+    );
+    assert!(!zenko_core::is_brain_tool_args_mutating(&json!({"action": "status"})));
+    assert_eq!(zenko_core::GitAction::parse("tag"), Some(zenko_core::GitAction::Tag));
+    assert!(!zenko_core::is_git_tool_args_mutating(&json!({"command": "status"})));
+    assert!(!zenko_core::is_git_tool_args_mutating(&json!({"command": "tag"})));
+    assert!(zenko_core::is_git_tool_args_mutating(&json!({"command": "commit", "message": "x"})));
+}

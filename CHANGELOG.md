@@ -4,6 +4,32 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.197] - 2026-12-17
+
+Hardened live autonomous agent execution across real-world coding, Git, and web-research tasks — fixing cross-provider pivot crashes, mid-turn KV prefix cache drift, premature Stage-B compaction, Turn-1 skill storms, `git_tool` / `batch_tools` friction, and CLI standalone logging — alongside redesigned compact Dashboard telemetry cards and full-bleed Prompt Input Shell bottom occlusion.
+
+### Fixed & Improved
+- **Cross-Provider Escalation Safety & Pre-Mutation TDD Guard (`crates/zenko-runtime/src/orchestrator/router.rs`, `crates/zenko-runtime/src/runtime/turn.rs`):**
+  - Restricted `escalate_on_pivot` fallback selection strictly to same-provider routes via `parse_fallback_route` (stripping redundant `provider::` prefixes) so mid-turn pivots never inject cross-provider `provider::model` strings into the active primary provider.
+  - Added direct `parse_fallback_route` dispatch in `stream_chat_with_fallbacks` so explicit cross-provider `provider::model` role slots route to their target provider with the matching vault credential.
+  - Guarded Strike-2 model escalation against firing on expected pre-mutation `ToolCategory::Verification` failures (`mutated_files_count() == 0`, TDD Red phase).
+- **KV-Cache-Preserving Turn-Anchored Reminders (`crates/zenko-runtime/src/runtime/{mod,turn,tests}.rs`):**
+  - Replaced ephemeral per-iteration reminder mutation with `events_to_chat_messages_with_reminders`, anchoring turn-scoped `<system_reminder>` blocks to the last non-system event ID in memory so multi-iteration tool loops stay 100% append-only (`PrefixDriftReason::FullHit`, zero busted tokens, zero SQLite bloat).
+- **Prefix-Aware Strategic Phase-Boundary Compaction (`crates/zenko-core/src/constants.rs`, `crates/zenko-runtime/src/compaction.rs`, `crates/zenko-runtime/src/runtime/turn.rs`):**
+  - Added `STRATEGIC_COMPACT_MIN_HISTORY_TOKENS` (`20_000`) and passed `prefix_tokens` into `evaluate_strategic_phase_compaction` so immovable static system+tool prefixes never trigger wasteful Stage-B compaction on short turns under `ZMode::Ultra`.
+- **Focused On-Demand Skill Loading (`crates/zenko-core/src/{constants,registry}.rs`, `crates/zenko-runtime/src/orchestrator/guard.rs`, `crates/zenko-runtime/src/runtime/turn.rs`):**
+  - Tightened `SKILL_MATCH_MAX_SUGGESTIONS` (`3`), introduced `SKILL_LOAD_MAX_RECOMMENDED_PER_TURN` (`2`), and refined ZPowers / `<recommended_skills>` directives so turns load 1–2 directly relevant skills instead of bulk-loading 11–12 skills on Turn 1.
+- **Read-Only `git_tool` `tag` + Aliases & Read-Only Shell `git tag`/`describe` (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-tools/src/git.rs`, `crates/zenko-runtime/src/orchestrator/guard.rs`):**
+  - Added read-only `GitAction::Tag` (`git tag --list --sort=-version:refname` with optional `pattern` and `limit`), centralized `extract_git_action_arg` (`action` / `command` / `op`), classified non-mutating `git_tool` as `ToolCategory::ReadOnly` so ZPowers Plan-First Gate never blocks read-only git inspection, and recognized read-only `git tag` / `git describe` shell commands deterministically (zero regex) while rejecting tag creation/deletion flags.
+- **Single-Level `invoke_tool` Unwrapping Inside `batch_tools` (`crates/zenko-tools/src/batch.rs`):**
+  - Shared `unwrap_invoke_proxy_args` between `BatchToolsTool` and `InvokeToolProxy` so single-level `invoke_tool` calls inside `batch_tools` unwrap cleanly through full runtime policy/scope enforcement while nested recursion remains rejected.
+- **Tool Alias Ergonomics & CLI Pipe/Logging Polish (`crates/zenko-core/src/types.rs`, `crates/zenko-runtime/src/{activity_logger,lib}.rs`, `crates/zenko-cli/src/{debug,commands/ask_chat}.rs`):**
+  - Mapped `WebFetchFormat::parse("json" | "html" | "xml")` -> `Raw` and `BrainAction::parse("status" | "overview" | "summary")` -> `ListPages` (read-only).
+  - Handled `io::ErrorKind::BrokenPipe` cleanly in `zenko trace --json` and wired `run_activity_logger_silent` in `zenko ask --standalone` so standalone CLI sessions persist correlated logs to `~/.zenko/logs/sessions/<id>.jsonl` without polluting stdout.
+- **Prompt Input Shell Bottom Occlusion & Dashboard Telemetry Cards (`webui/src/components/chat/PromptComposer.tsx`, `webui/src/components/uiarc/usage-meter.tsx`, `webui/src/components/views/DashboardView.tsx`, `webui/src/index.css`):**
+  - Added full-bleed theme-adaptive `composer-bottom-occlusion` blur/shadow floor fade beneath the floating Prompt Input Shell so scrolled chat text cannot peek below the composer.
+  - Redesigned `Runtime & Budget Usage` and `Storage Breakdown` into compact, natural-height, 60/30/10-disciplined telemetry cards eliminating excess interior whitespace.
+
 ## [0.1.196] - 2026-12-17
 
 Added Active Rim Loader animations & spectrum controls to Composer Focus Effect, added theme-adaptive Shadow Density customization to Prompt Input Shell, fixed duplicated phase icons in Calm Live Status mode, and shipped an adaptive progressive-chunking + gapless Web Audio + native Candle Kokoro binary PCM streaming Read Aloud pipeline.

@@ -266,6 +266,38 @@ impl BatchToolsTool {
     }
 }
 
+fn unwrap_invoke_proxy_args(args: &Value) -> std::result::Result<(String, Value), String> {
+    let target = args
+        .get("tool")
+        .or_else(|| args.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "missing `tool` name".to_string())?;
+    if target == TOOL_INVOKE_TOOL || target == TOOL_BATCH_TOOLS {
+        return Err(format!(
+            "Recursive `{target}` inside `{TOOL_INVOKE_TOOL}` is forbidden."
+        ));
+    }
+    let mut target_args = args
+        .get("args")
+        .or_else(|| args.get("arguments"))
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    // Salvage stray top-level sibling parameters (e.g. `{"tool":"web_fetch","args":{...},"url":"..."}`)
+    // placed beside `args` by weaker tool-calling models instead of failing with missing required param.
+    if let (Some(outer_obj), Some(inner_obj)) = (args.as_object(), target_args.as_object_mut()) {
+        for (k, v) in outer_obj {
+            if !matches!(k.as_str(), "tool" | "name" | "args" | "arguments")
+                && !inner_obj.contains_key(k)
+            {
+                inner_obj.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    Ok((target.to_string(), target_args))
+}
+
 #[async_trait]
 impl Tool for BatchToolsTool {
     fn toolset(&self) -> ToolSet {
@@ -289,7 +321,7 @@ impl Tool for BatchToolsTool {
                 "properties": {
                     "calls": {
                         "type": "array",
-                        "description": "Ordered list of tool invocations (1..=12). Cannot recursively call `batch_tools` or `invoke_tool`.",
+                        "description": "Ordered list of tool invocations (1..=12). Cannot recursively call `batch_tools` (single-level `invoke_tool` wrappers are unwrapped automatically).",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -341,7 +373,7 @@ impl Tool for BatchToolsTool {
 
         let mut calls = Vec::with_capacity(raw_calls.len());
         for (idx, item) in raw_calls.iter().enumerate() {
-            let tool = item
+            let raw_tool = item
                 .get("tool")
                 .or_else(|| item.get("name"))
                 .and_then(Value::as_str)
@@ -350,16 +382,23 @@ impl Tool for BatchToolsTool {
                 .ok_or_else(|| {
                     ZenkoError::Tool(format!("calls[{idx}] is missing non-empty `tool` name"))
                 })?;
-            if tool == TOOL_BATCH_TOOLS || tool == TOOL_INVOKE_TOOL {
-                return Ok(ToolOutput::err(format!(
-                    "Recursive `{tool}` inside `{TOOL_BATCH_TOOLS}` is forbidden."
-                )));
-            }
-            let call_args = item
+            let raw_call_args = item
                 .get("args")
                 .or_else(|| item.get("arguments"))
                 .cloned()
                 .unwrap_or_else(|| json!({}));
+            let (tool, call_args) = match raw_tool {
+                TOOL_BATCH_TOOLS => {
+                    return Ok(ToolOutput::err(format!(
+                        "Recursive `{TOOL_BATCH_TOOLS}` inside `{TOOL_BATCH_TOOLS}` is forbidden."
+                    )));
+                }
+                TOOL_INVOKE_TOOL => match unwrap_invoke_proxy_args(&raw_call_args) {
+                    Ok(unwrapped) => unwrapped,
+                    Err(msg) => return Ok(ToolOutput::err(msg)),
+                },
+                other => (other.to_string(), raw_call_args),
+            };
             let bind_as = item
                 .get("as")
                 .or_else(|| item.get("bind_as"))
@@ -378,7 +417,7 @@ impl Tool for BatchToolsTool {
                 .filter(|s| !s.is_empty())
                 .map(String::from);
             calls.push(BatchToolCallItem {
-                tool: tool.to_string(),
+                tool,
                 args: call_args,
                 bind_as,
                 quiet,
@@ -562,36 +601,13 @@ impl Tool for InvokeToolProxy {
         args: Value,
         cancel: CancellationToken,
     ) -> Result<ToolOutput> {
-        let target = args
-            .get("tool")
-            .or_else(|| args.get("name"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| ZenkoError::Tool("missing `tool` name".into()))?;
-        if target == TOOL_INVOKE_TOOL || target == TOOL_BATCH_TOOLS {
-            return Ok(ToolOutput::err(format!(
-                "Recursive `{target}` inside `{TOOL_INVOKE_TOOL}` is forbidden."
-            )));
-        }
-        let mut target_args = args
-            .get("args")
-            .or_else(|| args.get("arguments"))
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        // Salvage stray top-level sibling parameters (e.g. `{"tool":"web_fetch","args":{...},"url":"..."}`)
-        // placed beside `args` by weaker tool-calling models instead of failing with missing required param.
-        if let (Some(outer_obj), Some(inner_obj)) = (args.as_object(), target_args.as_object_mut()) {
-            for (k, v) in outer_obj {
-                if !matches!(k.as_str(), "tool" | "name" | "args" | "arguments")
-                    && !inner_obj.contains_key(k)
-                {
-                    inner_obj.insert(k.clone(), v.clone());
-                }
-            }
-        }
+        let (target, target_args) = match unwrap_invoke_proxy_args(&args) {
+            Ok(pair) => pair,
+            Err(msg) if msg == "missing `tool` name" => return Err(ZenkoError::Tool(msg)),
+            Err(msg) => return Ok(ToolOutput::err(msg)),
+        };
         self.bridge
-            .invoke_single(ctx, target.to_string(), target_args, cancel)
+            .invoke_single(ctx, target, target_args, cancel)
             .await
     }
 }
@@ -732,6 +748,45 @@ mod tests {
         assert!(!ok.is_error);
         assert!(ok.content.contains("Batch completed (2/2 ok"));
         assert!(ok.content.contains("bound `$a`"));
+
+        // Single-level `invoke_tool` wrapper inside `batch_tools` unwraps transparently, while
+        // nested `invoke_tool` -> `batch_tools` or `invoke_tool` -> `invoke_tool` stays rejected.
+        let batch_unwrap = batch
+            .execute(
+                &dummy_ctx(),
+                json!({
+                    "calls": [
+                        {
+                            "tool": "invoke_tool",
+                            "args": { "tool": "code_minimalism", "args": { "action": "audit_diff" } }
+                        }
+                    ]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("batch unwrap");
+        assert!(!batch_unwrap.is_error);
+        assert!(batch_unwrap.content.contains("code_minimalism"));
+        assert!(batch_unwrap.content.contains("audit_diff"));
+
+        let batch_nested_rec = batch
+            .execute(
+                &dummy_ctx(),
+                json!({
+                    "calls": [
+                        {
+                            "tool": "invoke_tool",
+                            "args": { "tool": "batch_tools", "args": { "calls": [] } }
+                        }
+                    ]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("batch nested rec");
+        assert!(batch_nested_rec.is_error);
+        assert!(batch_nested_rec.content.contains("Recursive"));
 
         let proxy = InvokeToolProxy::new(bridge);
         let proxy_rec = proxy

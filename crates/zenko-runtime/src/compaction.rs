@@ -1929,22 +1929,28 @@ impl StrategicBoundaryKind {
 
 /// Pure deterministic gate deciding whether to schedule a Stage-B `CompactionCheckpoint` at a
 /// logical phase boundary instead of waiting for emergency 85-90% context exhaustion.
+/// Requires BOTH window fill ratio (`>= STRATEGIC_COMPACT_MIN_FILL_RATIO`) AND meaningful
+/// compactable conversation history (`current_tokens - prefix_tokens >= STRATEGIC_COMPACT_MIN_HISTORY_TOKENS`)
+/// so immovable static system+tool prefixes never trigger wasteful premature compactions.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_strategic_phase_compaction(
     enabled: bool,
     boundary: StrategicBoundaryKind,
     current_tokens: usize,
+    prefix_tokens: usize,
     usable_window: usize,
     stage_b_budget: usize,
     kept_events_count: usize,
     strategic_compactions_this_turn: usize,
     already_pending: bool,
 ) -> Option<String> {
+    let compactable_history_tokens = current_tokens.saturating_sub(prefix_tokens);
     if !enabled
         || already_pending
         || usable_window == 0
         || strategic_compactions_this_turn >= zenko_core::STRATEGIC_COMPACT_MAX_PER_TURN
         || kept_events_count < zenko_core::STRATEGIC_COMPACT_MIN_EVENTS
+        || compactable_history_tokens < zenko_core::STRATEGIC_COMPACT_MIN_HISTORY_TOKENS
         || current_tokens >= stage_b_budget
     {
         return None;
@@ -2580,6 +2586,7 @@ mod tests {
 
     #[test]
     fn strategic_phase_compaction_triggers_only_in_45_to_stage_b_window_and_respects_cap() {
+        let prefix = 19_000usize;
         let usable = 100_000usize;
         let stage_b = 80_000usize;
 
@@ -2589,6 +2596,7 @@ mod tests {
                 true,
                 StrategicBoundaryKind::ReconToExecute,
                 40_000,
+                prefix,
                 usable,
                 stage_b,
                 10,
@@ -2598,11 +2606,29 @@ mod tests {
             .is_none()
         );
 
-        // Inside [45%, stage_b) with enough events -> triggers with clear focus prompt
+        // Regression: 19k immovable prefix + 8k tiny history = 27k on 59k Ultra window (46% fill)
+        // MUST NOT prematurely compact because compactable history (8k) < 20k minimum!
+        assert!(
+            evaluate_strategic_phase_compaction(
+                true,
+                StrategicBoundaryKind::ReconToExecute,
+                27_000,
+                prefix,
+                59_000,
+                41_300,
+                8,
+                0,
+                false,
+            )
+            .is_none()
+        );
+
+        // Inside [45%, stage_b) with >= 20k compactable history & enough events -> triggers cleanly
         let focus = evaluate_strategic_phase_compaction(
             true,
             StrategicBoundaryKind::ReconToExecute,
             52_000,
+            prefix,
             usable,
             stage_b,
             10,
@@ -2617,6 +2643,7 @@ mod tests {
             true,
             StrategicBoundaryKind::DebugPivot,
             55_000,
+            prefix,
             usable,
             stage_b,
             8,
@@ -2632,6 +2659,7 @@ mod tests {
                 true,
                 StrategicBoundaryKind::DebugPivot,
                 55_000,
+                prefix,
                 usable,
                 stage_b,
                 10,
@@ -2647,6 +2675,7 @@ mod tests {
                 false,
                 StrategicBoundaryKind::ReconToExecute,
                 55_000,
+                prefix,
                 usable,
                 stage_b,
                 10,

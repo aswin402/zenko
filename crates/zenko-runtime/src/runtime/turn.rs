@@ -22,7 +22,40 @@ impl AgentRuntime {
         session_id: &str,
         tier: zenko_core::ExecutionTier,
     ) -> Result<zenko_core::DeltaStream> {
-        let primary_err = match self.provider.stream_chat(req.clone(), cancel.clone()).await {
+        let active_provider_id = cfg.provider.kind.as_str();
+        let (primary_provider_id, primary_model, primary_res) =
+            match zenko_core::parse_fallback_route(&req.model, active_provider_id) {
+                Some((target_desc, target_model))
+                    if !target_desc.id.eq_ignore_ascii_case(active_provider_id) =>
+                {
+                    let target_key = self.vault.get(target_desc.vault_secret_key).ok().flatten();
+                    let mut routed_req = req.clone();
+                    routed_req.model = target_model.to_string();
+                    routed_req.fallbacks.clear();
+                    let res = self
+                        .provider
+                        .stream_chat_for_provider(
+                            target_desc.id,
+                            None,
+                            target_key,
+                            routed_req,
+                            cancel.clone(),
+                        )
+                        .await;
+                    (target_desc.id, target_model.to_string(), res)
+                }
+                Some((_, target_model)) if target_model != req.model => {
+                    let mut clean_req = req.clone();
+                    clean_req.model = target_model.to_string();
+                    let res = self.provider.stream_chat(clean_req, cancel.clone()).await;
+                    (active_provider_id, target_model.to_string(), res)
+                }
+                _ => {
+                    let res = self.provider.stream_chat(req.clone(), cancel.clone()).await;
+                    (active_provider_id, req.model.clone(), res)
+                }
+            };
+        let primary_err = match primary_res {
             Ok(stream) => return Ok(stream),
             Err(err) => err,
         };
@@ -31,7 +64,6 @@ impl AgentRuntime {
             return Err(primary_err);
         }
 
-        let active_provider_id = cfg.provider.kind.as_str();
         let mut tried = 0usize;
 
         for raw_entry in &cfg.provider.fallbacks {
@@ -44,7 +76,9 @@ impl AgentRuntime {
                 continue;
             };
             let same_provider = target_desc.id.eq_ignore_ascii_case(active_provider_id);
-            if same_provider && target_model.eq_ignore_ascii_case(&req.model) {
+            if target_desc.id.eq_ignore_ascii_case(primary_provider_id)
+                && target_model.eq_ignore_ascii_case(&primary_model)
+            {
                 continue;
             }
 
@@ -828,6 +862,7 @@ impl AgentRuntime {
             });
         }
 
+        let mut turn_reminders: HashMap<String, Vec<String>> = HashMap::new();
         for iter_idx in 0..max_iters {
             if cancel.is_cancelled() {
                 return Err(ZenkoError::Cancelled);
@@ -940,7 +975,11 @@ impl AgentRuntime {
 
             let mut branch_events = self.store.get_active_branch(&session_id)?;
             let mut ckpt_slice = slice_from_latest_checkpoint(&branch_events);
-            let mut raw_messages = events_to_chat_messages_refs(&ckpt_slice.kept_events, &model);
+            let mut raw_messages = events_to_chat_messages_with_reminders(
+                &ckpt_slice.kept_events,
+                &model,
+                &turn_reminders,
+            );
             if let Some(ref ckpt) = ckpt_slice.checkpoint {
                 prepend_checkpoint_to_messages(&mut raw_messages, ckpt);
             }
@@ -1068,7 +1107,11 @@ impl AgentRuntime {
 
                     branch_events = self.store.get_active_branch(&session_id)?;
                     ckpt_slice = slice_from_latest_checkpoint(&branch_events);
-                    let mut rebuilt = events_to_chat_messages_refs(&ckpt_slice.kept_events, &model);
+                    let mut rebuilt = events_to_chat_messages_with_reminders(
+                        &ckpt_slice.kept_events,
+                        &model,
+                        &turn_reminders,
+                    );
                     if let Some(ref ckpt) = ckpt_slice.checkpoint {
                         prepend_checkpoint_to_messages(&mut rebuilt, ckpt);
                     }
@@ -1195,9 +1238,11 @@ impl AgentRuntime {
                             Some(&lift_adj),
                         );
                     if !matched_skills.is_empty() {
-                        let mut rec = String::from(
-                            "<recommended_skills>\n\
-                             Relevant installed skills matched this request — load them via `skill_view(slug)` BEFORE planning or editing and follow their workflow:\n",
+                        let mut rec = format!(
+                            "<recommended_skills max_eager_load=\"{}\">\n\
+                             Candidate skills matched this request — load ONLY the 1-{} directly needed skill(s) via `skill_view(slug)` on demand (never bulk-load unrelated skills):\n",
+                            zenko_core::SKILL_LOAD_MAX_RECOMMENDED_PER_TURN,
+                            zenko_core::SKILL_LOAD_MAX_RECOMMENDED_PER_TURN
                         );
                         for sk in matched_skills {
                             turn_recommended_skills.insert(sk.slug.clone());
@@ -1537,6 +1582,18 @@ impl AgentRuntime {
             if !tail_builder.is_empty() {
                 let assembled = tail_builder.build(zenko_core::CONTEXT_TAIL_MAX_TOKENS, live_bpt);
                 if !assembled.rendered.is_empty() {
+                    if let Some(anchor_id) = ckpt_slice
+                        .kept_events
+                        .iter()
+                        .rev()
+                        .find(|ev| ev.role != EventRole::System)
+                        .map(|ev| ev.id.clone())
+                    {
+                        turn_reminders
+                            .entry(anchor_id)
+                            .or_default()
+                            .push(assembled.rendered.clone());
+                    }
                     append_cache_safe_reminder(&mut messages, assembled.rendered);
                 }
             }
@@ -2617,8 +2674,15 @@ impl AgentRuntime {
                                 });
                                 pending_orch_hints.push(action.hint_xml);
                                 // Automatic Strike-2/3 upward model escalation for hard repair steps
-                                // (strictly monotonic rank via `escalate_on_pivot`; never downgrades).
+                                // (strictly monotonic rank via `escalate_on_pivot`; never downgrades
+                                // and never escalates on expected pre-mutation Red-phase test runs).
+                                let is_pre_mutation_red_verify = orch.guard.mutated_files_count() == 0
+                                    && crate::orchestrator::classify_tool_category(
+                                        eff_tool_name,
+                                        eff_tool_args,
+                                    ) == crate::orchestrator::ToolCategory::Verification;
                                 if action.strikes >= MODEL_BOOSTER_ESCALATE_STRIKE_THRESHOLD
+                                    && !is_pre_mutation_red_verify
                                     && !orch.has_explicit_model_override
                                     && cfg.orchestrator.enabled
                                     && cfg.orchestrator.adaptive_model_routing
@@ -2762,6 +2826,7 @@ impl AgentRuntime {
                                             && cfg.context.strategic_phase_compaction,
                                         crate::compaction::StrategicBoundaryKind::ReconToExecute,
                                         raw_total_tokens,
+                                        prefix_tokens,
                                         usable_window,
                                         stage_b_budget,
                                         ckpt_slice.kept_events.len(),
@@ -2886,6 +2951,7 @@ impl AgentRuntime {
                                     cfg.context.enabled && cfg.context.strategic_phase_compaction,
                                     crate::compaction::StrategicBoundaryKind::DebugPivot,
                                     raw_total_tokens,
+                                    prefix_tokens,
                                     usable_window,
                                     stage_b_budget,
                                     ckpt_slice.kept_events.len(),
@@ -3244,7 +3310,11 @@ impl AgentRuntime {
             });
             let branch_events = self.store.get_active_branch(&session_id)?;
             let ckpt_slice = slice_from_latest_checkpoint(&branch_events);
-            let mut raw_messages = events_to_chat_messages_refs(&ckpt_slice.kept_events, &model);
+            let mut raw_messages = events_to_chat_messages_with_reminders(
+                &ckpt_slice.kept_events,
+                &model,
+                &turn_reminders,
+            );
             if let Some(ref ckpt) = ckpt_slice.checkpoint {
                 prepend_checkpoint_to_messages(&mut raw_messages, ckpt);
             }

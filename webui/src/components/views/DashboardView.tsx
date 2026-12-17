@@ -9,6 +9,7 @@ import {
   Clock,
   Compass,
   Cpu,
+  Database,
   KeyRound,
   Lock,
   Palette,
@@ -33,7 +34,6 @@ import type {
   UiCustomization,
 } from '@/lib/types'
 import { cn } from '@/lib/utils'
-import { DataTable } from '@/components/assistant-ui/elements/data-table'
 import { MarkerHighlight } from '@/components/aimran/marker-highlight'
 import { Stretchtext } from '@/components/aimran/stretchtext'
 import { ZenkoFoxLogo } from '@/components/beui/ZenkoFoxLogo'
@@ -392,14 +392,8 @@ function buildTokenTrendOption(
   }
 }
 
-function buildStorageDonutOption(
-  storage: DashboardAnalytics['storage'],
-  palette: ZenkoChartPalette,
-  chartTheme: 'monochrome_accent' | 'soft_gradient' | 'crisp_outline',
-): EChartsCoreOption {
-  const nonEmpty = storage.filter((s) => s.bytes > 0)
-  const items = nonEmpty.length > 0 ? nonEmpty : storage.slice(0, 4)
-  const shades = [
+function buildStorageShadeRamp(palette: ZenkoChartPalette): readonly string[] {
+  return [
     palette.accent,
     hexWithAlpha(palette.accent, 0.68),
     hexWithAlpha(palette.fg, 0.68),
@@ -409,6 +403,17 @@ function buildStorageDonutOption(
     hexWithAlpha(palette.muted, 0.35),
     hexWithAlpha(palette.border, 0.9),
   ]
+}
+
+function buildStorageDonutOption(
+  storage: DashboardAnalytics['storage'],
+  palette: ZenkoChartPalette,
+  chartTheme: 'monochrome_accent' | 'soft_gradient' | 'crisp_outline',
+): EChartsCoreOption {
+  const sorted = [...storage].sort((a, b) => b.bytes - a.bytes)
+  const nonEmpty = sorted.filter((s) => s.bytes > 0)
+  const items = nonEmpty.length > 0 ? nonEmpty : sorted.slice(0, 4)
+  const shades = buildStorageShadeRamp(palette)
 
   return {
     animationDuration: 360,
@@ -425,7 +430,7 @@ function buildStorageDonutOption(
       {
         name: 'Storage',
         type: 'pie',
-        radius: ['56%', '82%'],
+        radius: ['62%', '86%'],
         center: ['50%', '50%'],
         padAngle: 3,
         itemStyle: {
@@ -1109,6 +1114,7 @@ export function DashboardView({
 }) {
   const [data, setData] = useState<DashboardAnalytics | null>(null)
   const [loading, setLoading] = useState(false)
+  const [hoveredStoreId, setHoveredStoreId] = useState<string | null>(null)
 
   const dash = ui.components.dashboard || {
     layout: 'bento_grid' as const,
@@ -1293,15 +1299,26 @@ export function DashboardView({
     ],
   )
 
-  const storageRows = useMemo(() => {
-    const total = Math.max(1, data?.total_storage_bytes ?? 0)
-    return (data?.storage || []).map((s) => ({
-      component: s.label,
-      size: formatBytes(s.bytes),
-      files: s.files,
-      share: `${((s.bytes / total) * 100).toFixed(1)}%`,
-    }))
-  }, [data?.storage, data?.total_storage_bytes])
+  const storageBreakdown = useMemo(() => {
+    const shades = buildStorageShadeRamp(palette)
+    const sorted = [...(data?.storage || [])].sort((a, b) => b.bytes - a.bytes)
+    const totalBytes = Math.max(1, data?.total_storage_bytes ?? sorted.reduce((a, s) => a + s.bytes, 0))
+    const totalFiles = sorted.reduce((a, s) => a + s.files, 0)
+    const rows = sorted.map((s, idx) => {
+      const pct = (s.bytes / totalBytes) * 100
+      return {
+        id: s.id,
+        label: s.label,
+        bytes: s.bytes,
+        size: formatBytes(s.bytes),
+        files: s.files,
+        pct,
+        share: pct >= 0.1 || s.bytes === 0 ? `${pct.toFixed(1)}%` : '<0.1%',
+        color: shades[idx % shades.length],
+      }
+    })
+    return { rows, totalFiles, topStore: rows[0] ?? null }
+  }, [data?.storage, data?.total_storage_bytes, palette])
 
   const gridTwoCol =
     dash.layout === 'editorial_stack'
@@ -1712,29 +1729,153 @@ export function DashboardView({
         {/* 2. Storage & zenko_vault Visual Inspector */}
         {dash.show_storage_vault && (
           <div className={cn('grid items-start gap-5', gridTwoCol)}>
-            <div className="z-surface-card flex flex-col gap-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-[14px] font-semibold text-[var(--fg)]">
-                    Storage Breakdown
-                  </h2>
-                  <p className="font-mono text-[11px] text-[var(--muted)]">
-                    Real disk usage across SQLite WAL, Vault, Logs, Artifacts & Hub ({totalStorage})
-                  </p>
+            <div
+              data-slot="storage-breakdown-cockpit"
+              className="z-surface-card flex flex-col gap-3.5"
+            >
+              {/* Storage Header */}
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span
+                    className="flex size-7 shrink-0 items-center justify-center rounded-[8px] border"
+                    style={{
+                      color: 'var(--accent)',
+                      borderColor: 'color-mix(in srgb, var(--accent) 34%, var(--border))',
+                      backgroundColor: 'color-mix(in srgb, var(--accent) 10%, var(--surface))',
+                    }}
+                  >
+                    <Database size={14} />
+                  </span>
+                  <div className="min-w-0">
+                    <h2 className="truncate text-[14px] font-semibold text-[var(--fg)]">
+                      Storage Breakdown
+                    </h2>
+                    <p className="truncate font-mono text-[11px] text-[var(--muted)]">
+                      Disk footprint across SQLite WAL, Vault, Logs, Artifacts &amp; Hub
+                    </p>
+                  </div>
                 </div>
+                <span
+                  className="shrink-0 rounded-full border px-2.5 py-0.5 font-mono text-[10px] tabular-nums"
+                  style={{
+                    color: 'var(--accent)',
+                    borderColor: 'color-mix(in srgb, var(--accent) 38%, var(--border))',
+                    backgroundColor: 'color-mix(in srgb, var(--accent) 9%, transparent)',
+                  }}
+                >
+                  {totalStorage} · {storageBreakdown.totalFiles} files
+                </span>
               </div>
-              <div className="grid grid-cols-1 items-center gap-4 sm:grid-cols-[175px_1fr]">
-                <ZenkoChart option={storageDonutOption} height={175} />
-                <DataTable
-                  columns={[
-                    { key: 'component', label: 'Store', priority: 'primary' },
-                    { key: 'size', label: 'Size', align: 'end' },
-                    { key: 'share', label: 'Share', align: 'end' },
-                  ]}
-                  rows={storageRows}
-                  tableStyle={ui.surface.table_style}
-                />
-              </div>
+
+              {/* Proportional Segmented Disk Allocation Rail */}
+              {storageBreakdown.rows.length > 0 && (
+                <div
+                  className="flex h-2 w-full overflow-hidden rounded-full bg-[var(--border)]/65 p-[1px]"
+                  aria-label="Proportional storage allocation"
+                >
+                  {storageBreakdown.rows
+                    .filter((r) => r.bytes > 0)
+                    .map((row) => {
+                      const dimmed = hoveredStoreId !== null && hoveredStoreId !== row.id
+                      return (
+                        <button
+                          key={row.id}
+                          type="button"
+                          title={`${row.label}: ${row.size} (${row.share})`}
+                          onMouseEnter={() => setHoveredStoreId(row.id)}
+                          onMouseLeave={() => setHoveredStoreId(null)}
+                          className="h-full cursor-pointer transition-opacity duration-150 first:rounded-l-full last:rounded-r-full"
+                          style={{
+                            width: `${Math.max(2, row.pct)}%`,
+                            backgroundColor: row.color,
+                            opacity: dimmed ? 0.28 : 0.95,
+                          }}
+                        />
+                      )
+                    })}
+                </div>
+              )}
+
+              {/* Split Cockpit: Centered Ring Readout + Dense Sorted Store Rows */}
+              {(() => {
+                const activeStore =
+                  storageBreakdown.rows.find((r) => r.id === hoveredStoreId) ?? null
+                return (
+                  <div className="grid grid-cols-1 items-center gap-3.5 sm:grid-cols-[152px_1fr]">
+                    <div className="flex flex-col items-center justify-center gap-1.5">
+                      <div className="relative h-[146px] w-[146px]">
+                        <ZenkoChart option={storageDonutOption} height={146} />
+                        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-3 text-center">
+                          <span className="font-mono text-[15px] font-semibold tracking-tight tabular-nums text-[var(--fg)]">
+                            {activeStore ? activeStore.size : totalStorage}
+                          </span>
+                          <span className="max-w-[92px] truncate font-mono text-[9.5px] text-[var(--muted)]">
+                            {activeStore ? activeStore.share : `${storageBreakdown.rows.length} stores`}
+                          </span>
+                        </div>
+                      </div>
+                      {storageBreakdown.topStore ? (
+                        <div className="flex max-w-[152px] items-center gap-1.5 rounded-full border border-[var(--border)]/70 bg-[var(--surface)]/55 px-2.5 py-0.5 font-mono text-[10px] text-[var(--muted)]">
+                          <span className="truncate">{storageBreakdown.topStore.label}</span>
+                          <span className="shrink-0 font-semibold tabular-nums text-[var(--fg)]">
+                            {storageBreakdown.topStore.share}
+                          </span>
+                        </div>
+                      ) : null}
+                    </div>
+
+                    <div className="divide-y divide-[var(--border)]/50 overflow-hidden rounded-[10px] border border-[var(--border)]/70 bg-[var(--surface)]/45">
+                      {storageBreakdown.rows.map((row) => {
+                        const isHovered = hoveredStoreId === row.id
+                        return (
+                          <div
+                            key={row.id}
+                            onMouseEnter={() => setHoveredStoreId(row.id)}
+                            onMouseLeave={() => setHoveredStoreId(null)}
+                            className={cn(
+                              'flex flex-col gap-1 px-3 py-2 transition-colors',
+                              isHovered && 'bg-[var(--card)]/75',
+                            )}
+                          >
+                            <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
+                              <div className="flex min-w-0 items-center gap-2">
+                                <span
+                                  aria-hidden="true"
+                                  className="size-2 shrink-0 rounded-full"
+                                  style={{ backgroundColor: row.color }}
+                                />
+                                <span className="truncate font-sans text-[12px] font-medium text-[var(--fg)]/90">
+                                  {row.label}
+                                </span>
+                                <span className="shrink-0 text-[9.5px] tabular-nums text-[var(--muted)]">
+                                  {row.files}f
+                                </span>
+                              </div>
+                              <div className="flex shrink-0 items-baseline gap-2 tabular-nums">
+                                <span className="text-[11.5px] font-semibold text-[var(--fg)]">
+                                  {row.size}
+                                </span>
+                                <span className="w-10 text-right text-[10px] text-[var(--muted)]">
+                                  {row.share}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--border)]/60">
+                              <div
+                                className="h-full rounded-full transition-all duration-200"
+                                style={{
+                                  width: `${row.bytes > 0 ? Math.max(2, row.pct) : 0}%`,
+                                  backgroundColor: row.color,
+                                }}
+                              />
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )
+              })()}
             </div>
 
             <div
