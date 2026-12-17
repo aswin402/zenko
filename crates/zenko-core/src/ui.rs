@@ -1523,6 +1523,14 @@ pub struct ChatPageSlotConfig {
     pub composer_focus_color: String,
     #[serde(default = "default_composer_focus_custom_color", skip_serializing_if = "Option::is_none")]
     pub composer_focus_custom_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composer_focus_secondary_color: Option<String>,
+    #[serde(default = "default_composer_focus_speed")]
+    pub composer_focus_speed: String,
+    #[serde(default = "default_true_ui")]
+    pub composer_focus_gradient: bool,
+    #[serde(default = "default_true_ui")]
+    pub composer_focus_glow: bool,
     #[serde(default = "default_composer_focus_width_px")]
     pub composer_focus_width_px: f32,
     #[serde(default = "default_composer_focus_intensity")]
@@ -1539,6 +1547,8 @@ pub struct ChatPageSlotConfig {
     pub composer_backdrop_blur_px: u8,
     #[serde(default = "default_true_ui")]
     pub composer_backdrop_shadow: bool,
+    #[serde(default = "default_composer_backdrop_shadow_density")]
+    pub composer_backdrop_shadow_density: u8,
     #[serde(default = "default_chat_page_max_width_px")]
     pub chat_page_max_width_px: u16,
     #[serde(default = "default_chatcn_streaming_caret_style")]
@@ -1909,6 +1919,10 @@ impl Default for ChatPageSlotConfig {
             composer_focus_style: default_composer_focus_style(),
             composer_focus_color: default_composer_focus_color(),
             composer_focus_custom_color: default_composer_focus_custom_color(),
+            composer_focus_secondary_color: None,
+            composer_focus_speed: default_composer_focus_speed(),
+            composer_focus_gradient: true,
+            composer_focus_glow: true,
             composer_focus_width_px: default_composer_focus_width_px(),
             composer_focus_intensity: default_composer_focus_intensity(),
             composer_loader_gradient: true,
@@ -1917,6 +1931,7 @@ impl Default for ChatPageSlotConfig {
             composer_backdrop_style: default_composer_backdrop_style(),
             composer_backdrop_blur_px: default_composer_backdrop_blur_px(),
             composer_backdrop_shadow: true,
+            composer_backdrop_shadow_density: default_composer_backdrop_shadow_density(),
             chat_page_max_width_px: default_chat_page_max_width_px(),
             chatcn_streaming_caret_style: default_chatcn_streaming_caret_style(),
             chatcn_read_aloud_variant: default_chatcn_read_aloud_variant(),
@@ -2173,11 +2188,13 @@ fn default_composer_input_animation() -> String { "skiper106_focus".into() }
 fn default_composer_focus_style() -> String { "accent_border".into() }
 fn default_composer_focus_color() -> String { "custom".into() }
 fn default_composer_focus_custom_color() -> Option<String> { Some("#ea5829".into()) }
+fn default_composer_focus_speed() -> String { "normal".into() }
 fn default_composer_focus_width_px() -> f32 { 1.0 }
 fn default_composer_focus_intensity() -> String { "balanced".into() }
 fn default_chatcn_sources_variant() -> String { "chatcn_source_document".into() }
 fn default_composer_backdrop_style() -> String { "soft_blur_shadow".into() }
 fn default_composer_backdrop_blur_px() -> u8 { 12 }
+fn default_composer_backdrop_shadow_density() -> u8 { 100 }
 fn default_agent_phase_vocabulary() -> String { "zenko_default".into() }
 fn default_todo_drawer_max_rows() -> u8 { 4 }
 fn default_chat_page_max_width_px() -> u16 { 960 }
@@ -3521,6 +3538,10 @@ mod tests {
         assert_eq!(parsed.components.chat_page.chatcn_send_button_icon, "arrow_up");
         assert_eq!(parsed.components.chat_page.composer_focus_color, "custom");
         assert_eq!(parsed.components.chat_page.composer_focus_custom_color.as_deref(), Some("#ea5829"));
+        assert_eq!(parsed.components.chat_page.composer_focus_speed, "normal");
+        assert!(parsed.components.chat_page.composer_focus_gradient);
+        assert!(parsed.components.chat_page.composer_focus_glow);
+        assert_eq!(parsed.components.chat_page.composer_backdrop_shadow_density, 100);
         assert_eq!(parsed.components.chat_page.chat_scroll_indicator, "heroui_scroll_shadow");
         assert_eq!(parsed.components.chat_page.chatcn_tool_variant, "inline_aui_merged");
         assert_eq!(parsed.components.chat_page.chatcn_thinking_variant, "label");

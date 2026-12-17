@@ -2781,63 +2781,63 @@ html, body, #root {
 }
 .zenko-composer-float-shadow[data-composer-shadow="soft"] {
   --composer-float-shadow:
-    0 12px 30px -12px var(--composer-shadow-color-bot),
-    0 2px 12px -4px var(--composer-shadow-color-top),
-    0 -4px 18px -10px var(--composer-shadow-color-top),
+    0 calc(12px * var(--composer-shadow-scale, 1)) calc(30px * var(--composer-shadow-scale, 1)) -12px var(--composer-shadow-color-bot),
+    0 calc(2px * var(--composer-shadow-scale, 1)) calc(12px * var(--composer-shadow-scale, 1)) -4px var(--composer-shadow-color-top),
+    0 calc(-4px * var(--composer-shadow-scale, 1)) calc(18px * var(--composer-shadow-scale, 1)) -10px var(--composer-shadow-color-top),
     inset 0 1px 0 0 var(--composer-rim-lift);
   box-shadow: var(--composer-float-shadow);
 }
 .zenko-composer-float-shadow[data-composer-shadow="deep"] {
   --composer-float-shadow:
-    0 18px 42px -12px var(--composer-shadow-color-bot),
-    0 4px 16px -6px var(--composer-shadow-color-top),
-    0 -6px 24px -10px var(--composer-shadow-color-top),
+    0 calc(18px * var(--composer-shadow-scale, 1)) calc(42px * var(--composer-shadow-scale, 1)) -12px var(--composer-shadow-color-bot),
+    0 calc(4px * var(--composer-shadow-scale, 1)) calc(16px * var(--composer-shadow-scale, 1)) -6px var(--composer-shadow-color-top),
+    0 calc(-6px * var(--composer-shadow-scale, 1)) calc(24px * var(--composer-shadow-scale, 1)) -10px var(--composer-shadow-color-top),
     inset 0 1px 0 0 var(--composer-rim-lift);
   box-shadow: var(--composer-float-shadow);
 }
 .zenko-composer-float-shadow[data-composer-shadow="subtle"] {
   --composer-float-shadow:
-    0 8px 20px -12px var(--composer-shadow-color-bot),
-    0 1px 8px -4px var(--composer-shadow-color-top),
+    0 calc(8px * var(--composer-shadow-scale, 1)) calc(20px * var(--composer-shadow-scale, 1)) -12px var(--composer-shadow-color-bot),
+    0 calc(1px * var(--composer-shadow-scale, 1)) calc(8px * var(--composer-shadow-scale, 1)) -4px var(--composer-shadow-color-top),
     inset 0 1px 0 0 var(--composer-rim-lift);
   box-shadow: var(--composer-float-shadow);
 }
 .zenko-composer-float-shadow[data-composer-shadow="crisp"] {
   --composer-float-shadow:
-    0 10px 24px -10px var(--composer-shadow-color-bot),
-    0 1px 6px -2px var(--composer-shadow-color-top),
+    0 calc(10px * var(--composer-shadow-scale, 1)) calc(24px * var(--composer-shadow-scale, 1)) -10px var(--composer-shadow-color-bot),
+    0 calc(1px * var(--composer-shadow-scale, 1)) calc(6px * var(--composer-shadow-scale, 1)) -2px var(--composer-shadow-color-top),
     inset 0 1px 0 0 var(--composer-rim-lift);
   box-shadow: var(--composer-float-shadow);
 }
 .zenko-composer-halo-shadow {
   background: linear-gradient(
     to bottom,
-    color-mix(in srgb, var(--composer-veil-color-top) 48%, transparent) 0%,
-    color-mix(in srgb, var(--bg) 36%, transparent) 50%,
-    color-mix(in srgb, var(--composer-veil-color-bot) 58%, transparent) 100%
+    color-mix(in srgb, var(--composer-veil-color-top) var(--composer-halo-top-pct, 48%), transparent) 0%,
+    color-mix(in srgb, var(--bg) var(--composer-halo-mid-pct, 36%), transparent) 50%,
+    color-mix(in srgb, var(--composer-veil-color-bot) var(--composer-halo-bot-pct, 58%), transparent) 100%
   );
 }
 .zenko-composer-halo-shadow[data-shadow-variant="deep"] {
   background: linear-gradient(
     to bottom,
-    color-mix(in srgb, var(--composer-veil-color-top) 64%, transparent) 0%,
-    color-mix(in srgb, var(--bg) 48%, transparent) 50%,
-    color-mix(in srgb, var(--composer-veil-color-bot) 74%, transparent) 100%
+    color-mix(in srgb, var(--composer-veil-color-top) var(--composer-halo-top-pct, 64%), transparent) 0%,
+    color-mix(in srgb, var(--bg) var(--composer-halo-mid-pct, 48%), transparent) 50%,
+    color-mix(in srgb, var(--composer-veil-color-bot) var(--composer-halo-bot-pct, 74%), transparent) 100%
   );
 }
 .zenko-composer-halo-shadow[data-shadow-variant="subtle"] {
   background: linear-gradient(
     to bottom,
-    color-mix(in srgb, var(--composer-veil-color-top) 30%, transparent) 0%,
-    color-mix(in srgb, var(--bg) 24%, transparent) 50%,
-    color-mix(in srgb, var(--composer-veil-color-bot) 38%, transparent) 100%
+    color-mix(in srgb, var(--composer-veil-color-top) var(--composer-halo-top-pct, 30%), transparent) 0%,
+    color-mix(in srgb, var(--bg) var(--composer-halo-mid-pct, 24%), transparent) 50%,
+    color-mix(in srgb, var(--composer-veil-color-bot) var(--composer-halo-bot-pct, 38%), transparent) 100%
   );
 }
 .zenko-composer-edge-top {
   background: linear-gradient(
     to bottom,
     transparent 0%,
-    color-mix(in srgb, var(--composer-veil-color-top) 42%, transparent) 100%
+    color-mix(in srgb, var(--composer-veil-color-top) var(--composer-edge-top-pct, 42%), transparent) 100%
   );
   mask-image: linear-gradient(to right, transparent 0%, #000 18%, #000 82%, transparent 100%);
   -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 18%, #000 82%, transparent 100%);
@@ -2846,7 +2846,7 @@ html, body, #root {
   background: linear-gradient(
     to top,
     transparent 0%,
-    color-mix(in srgb, var(--composer-veil-color-bot) 50%, transparent) 100%
+    color-mix(in srgb, var(--composer-veil-color-bot) var(--composer-edge-bot-pct, 50%), transparent) 100%
   );
   mask-image: linear-gradient(to right, transparent 0%, #000 18%, #000 82%, transparent 100%);
   -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 18%, #000 82%, transparent 100%);
@@ -2855,7 +2855,7 @@ html, body, #root {
   background: linear-gradient(
     to right,
     transparent 0%,
-    color-mix(in srgb, var(--composer-veil-color-top) 36%, transparent) 100%
+    color-mix(in srgb, var(--composer-veil-color-top) var(--composer-edge-side-pct, 36%), transparent) 100%
   );
   mask-image: linear-gradient(to bottom, transparent 0%, #000 22%, #000 78%, transparent 100%);
   -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 22%, #000 78%, transparent 100%);
@@ -2864,7 +2864,7 @@ html, body, #root {
   background: linear-gradient(
     to left,
     transparent 0%,
-    color-mix(in srgb, var(--composer-veil-color-top) 36%, transparent) 100%
+    color-mix(in srgb, var(--composer-veil-color-top) var(--composer-edge-side-pct, 36%), transparent) 100%
   );
   mask-image: linear-gradient(to bottom, transparent 0%, #000 22%, #000 78%, transparent 100%);
   -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 22%, #000 78%, transparent 100%);

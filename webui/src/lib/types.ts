@@ -1755,9 +1755,30 @@ export interface ComponentSlots {
       | 'conic_orbit'
       | 'top_accent_bar'
       | 'corner_brackets'
+      | 'boardui_composer_loader'
+      | 'libraries_border_beam'
+      | 'conic_sweep'
+      | 'dual_comet'
+      | 'pulse_halo'
+      | 'dashed_marching'
+      | 'shimmer_top_bar'
       | 'none'
-    composer_focus_color?: 'theme_accent' | 'border_strong' | 'foreground' | 'custom'
+    composer_focus_color?:
+      | 'theme_accent'
+      | 'border_strong'
+      | 'foreground'
+      | 'iridescent'
+      | 'vermilion_ember'
+      | 'ocean'
+      | 'sunset'
+      | 'emerald'
+      | 'mono'
+      | 'custom'
     composer_focus_custom_color?: string
+    composer_focus_secondary_color?: string
+    composer_focus_speed?: 'fast' | 'normal' | 'calm'
+    composer_focus_gradient?: boolean
+    composer_focus_glow?: boolean
     composer_focus_width_px?: number
     composer_focus_intensity?: 'subtle' | 'balanced' | 'vivid'
     composer_loader_gradient?: boolean
@@ -1778,6 +1799,7 @@ export interface ComponentSlots {
       | 'none'
     composer_backdrop_blur_px?: number
     composer_backdrop_shadow?: boolean
+    composer_backdrop_shadow_density?: number
     chat_page_max_width_px?: number
     chatcn_streaming_caret_style?:
       | 'pulse_dot'

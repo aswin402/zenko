@@ -7,12 +7,13 @@ use zenko_core::{
     VAULT_KEY_CARTESIA_VOICE, VAULT_KEY_DEEPGRAM_VOICE, VAULT_KEY_ELEVENLABS_VOICE,
     VAULT_KEY_GEMINI_VOICE, VAULT_KEY_GROQ_VOICE, VAULT_KEY_OPENAI, VAULT_KEY_SARVAM_VOICE,
     VAULT_KEY_VOICE_CUSTOM, VOICE_EDGE_VOICES, VOICE_KOKORO_VOICES, VOICE_LOCAL_MODEL_CATALOG,
-    VOICE_MAX_MODEL_DOWNLOAD_BYTES, VOICE_STT_PROVIDER_REGISTRY, VOICE_TTS_PROVIDER_REGISTRY,
-    find_voice_local_model,
+    VOICE_MAX_MODEL_DOWNLOAD_BYTES, VOICE_STT_PROVIDER_REGISTRY, VOICE_TTS_PLAYBACK_PROFILES,
+    VOICE_TTS_PROVIDER_REGISTRY, VOICE_TTS_STREAM_CONTENT_TYPE, find_voice_local_model,
 };
 use zenko_providers::{
     SttRequest, TtsRequest, VoiceApiKeys, is_local_voice_model_installed, native_voice_status,
-    synthesize_speech, transcribe_audio, unload_native_voice_models,
+    strip_markdown_for_speech, synthesize_native_tts_stream, synthesize_speech, transcribe_audio,
+    unload_native_voice_models,
 };
 
 fn voice_models_root(cfg: &zenko_core::ZenkoConfig) -> PathBuf {
@@ -132,6 +133,7 @@ pub async fn api_get_voice_config(State(state): State<WebState>) -> Response {
     Json(json!({
         "config": cfg.voice,
         "tts_providers": VOICE_TTS_PROVIDER_REGISTRY,
+        "tts_playback_profiles": VOICE_TTS_PLAYBACK_PROFILES,
         "stt_providers": VOICE_STT_PROVIDER_REGISTRY,
         "edge_voices": VOICE_EDGE_VOICES,
         "kokoro_voices": VOICE_KOKORO_VOICES,
@@ -341,6 +343,83 @@ pub async fn api_voice_tts(
             Json(json!({ "error": e.to_string() })),
         )
             .into_response(),
+    }
+}
+
+/// Incremental binary PCM streaming endpoint for native Candle Kokoro-82M (`POST /api/voice/tts/stream`).
+/// Streams length-prefixed 16-bit LE PCM frames as each progressive token chunk finishes using the
+/// single shared in-process model instance (zero extra RAM). Falls back transparently to standard
+/// audio responses for non-streaming providers so clients never break on provider switches.
+pub async fn api_voice_tts_stream(
+    State(state): State<WebState>,
+    Json(req): Json<VoiceTtsReq>,
+) -> Response {
+    let cfg = state.runtime.config();
+    let resolved_provider = normalize_tts_provider_id(
+        req.provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&cfg.voice.tts_provider),
+    );
+    match resolved_provider.as_str() {
+        "native_rust" => {
+            let clean = strip_markdown_for_speech(&req.text);
+            if clean.is_empty() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "nothing speakable in message text" })),
+                )
+                    .into_response();
+            }
+            let voice = req
+                .voice
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&cfg.voice.tts_voice_en)
+                .to_string();
+            let rate = req.rate.unwrap_or(cfg.voice.tts_rate).clamp(0.5, 2.0);
+            match synthesize_native_tts_stream(
+                voice_models_root(&cfg),
+                cfg.voice.active_local_tts_model.clone(),
+                clean,
+                voice,
+                rate,
+                cfg.voice.tts_idle_unload_secs,
+            )
+            .await
+            {
+                Ok(stream_handle) => {
+                    let byte_stream = futures_util::stream::unfold(
+                        stream_handle.rx,
+                        |mut rx| async move {
+                            rx.recv().await.map(|frame| {
+                                (Ok::<axum::body::Bytes, std::io::Error>(axum::body::Bytes::from(frame)), rx)
+                            })
+                        },
+                    );
+                    axum::response::Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, VOICE_TTS_STREAM_CONTENT_TYPE)
+                        .header("X-Zenko-Voice-Provider", "native_rust")
+                        .header("X-Zenko-Voice-Name", stream_handle.voice)
+                        .header(
+                            "X-Zenko-Audio-Sample-Rate",
+                            stream_handle.sample_rate.to_string(),
+                        )
+                        .header(header::CACHE_CONTROL, "no-store")
+                        .body(axum::body::Body::from_stream(byte_stream))
+                        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+                }
+                Err(e) => (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({ "error": e.to_string() })),
+                )
+                    .into_response(),
+            }
+        }
+        _ => api_voice_tts(State(state), Json(req)).await,
     }
 }
 

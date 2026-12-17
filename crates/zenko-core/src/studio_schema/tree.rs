@@ -965,6 +965,17 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "All-Around Elevation Shadow",
                         "Render continuous ambient elevation shadow across all 4 edges and corners separating the composer from scrolling chat text.",
                     ),
+                    StudioControl {
+                        path: "components.chat_page.composer_backdrop_shadow_density",
+                        label: "Shadow Density",
+                        description: "Ambient halo and elevation shadow density (0% off, 100% balanced default, 200% deep theme-adaptive shadow).",
+                        kind: ControlKind::Range,
+                        options: &[],
+                        min: Some(0.0),
+                        max: Some(200.0),
+                        step: Some(10.0),
+                        unit: "%",
+                    },
                     surface_chrome("components.chat_page.component_chrome.prompt_input"),
                 ],
             },
@@ -972,20 +983,36 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 id: "composer_focus_effect",
                 group: "Composer & Controls",
                 label: "Composer Focus Effect",
-                description: "Dedicated focus border, glow halo, orbiting beam, and corner bracket animations when the chat input box is active.",
+                description: "Dedicated focus border, glow halo, orbiting rim loader beams, and corner bracket animations when the chat input box is active.",
                 preview: "composer_focus_effect",
                 controls: &[
                     cards_ctrl(
                         "components.chat_page.composer_focus_style",
-                        "Focus Animation & Border Effect",
-                        "Choose how the chat input box responds when focused (Crisp Border, Soft Glow Halo, Breathing Ring, Elevation Lift, Sweep Pulse, Orbiting Beam, Top Accent Line, Corner Brackets, or Static).",
+                        "Focus Animation & Rim Effect",
+                        "Choose how the chat input box responds when focused — includes classic focus rings plus all Active Rim Loader animations (BoardUI Orbit, BorderBeam, Conic Prism Sweep, Dual Comets, Breathing Rim Halo, Marching Dashes, Top Laser Bar).",
                         OPT_COMPOSER_FOCUS_STYLE,
                     ),
                     cards_ctrl(
                         "components.chat_page.composer_focus_color",
-                        "Focus Border Color",
-                        "Theme Accent, Strong Neutral, High-Contrast Ink, or Custom Hex color applied when the chat input is focused.",
+                        "Focus Color & Rim Palette",
+                        "Inherit active theme accent, neutral ink, curated refraction spectrum, or custom primary & secondary hex colors on focus.",
                         OPT_COMPOSER_FOCUS_COLOR,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_focus_speed",
+                        "Orbit / Sweep Speed",
+                        "Animation cadence for animated rim & orbiting focus effects.",
+                        OPT_LOADER_SPEED,
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.composer_focus_gradient",
+                        "Multi-Color Gradient Spectrum",
+                        "Enable multi-stop gradient colors along animated focus rims; turn OFF for a crisp single-color rim beam.",
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.composer_focus_glow",
+                        "Neon Bloom & Glow Halo",
+                        "Enable soft neon bloom & outer glow on focus; turn OFF for a crisp hairline rim.",
                     ),
                     StudioControl {
                         path: "components.chat_page.composer_focus_width_px",
@@ -3885,5 +3912,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn composer_focus_includes_all_rim_loader_styles_and_prompt_shell_exposes_shadow_density() {
+        let focus_values: HashSet<&str> = OPT_COMPOSER_FOCUS_STYLE.iter().map(|o| o.value).collect();
+        for rim_opt in OPT_COMPOSER_LOADER_STYLE {
+            assert!(
+                focus_values.contains(rim_opt.value),
+                "OPT_COMPOSER_FOCUS_STYLE is missing Active Rim Loader option `{}`",
+                rim_opt.value
+            );
+        }
+
+        let chat_cat = STUDIO_SCHEMA
+            .iter()
+            .find(|c| c.id == "chat_page")
+            .expect("chat_page studio category");
+        let prompt_sub = chat_cat
+            .sub_components
+            .iter()
+            .find(|s| s.id == "chatcn_prompt_input")
+            .expect("chatcn_prompt_input sub-component");
+        assert!(
+            prompt_sub
+                .controls
+                .iter()
+                .any(|c| c.path == "components.chat_page.composer_backdrop_shadow_density"),
+            "chatcn_prompt_input must expose composer_backdrop_shadow_density"
+        );
     }
 }

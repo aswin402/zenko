@@ -1075,32 +1075,42 @@ export function AppearanceStudio({
       const options = filterControlOptionsForUi(ctrl, ui)
       const chatSlot = ui.components.chat_page
       return (
-        <TreeRailColorPicker
+        <RimLoaderColorPicker
           key={ctrl.path}
           controlPath={ctrl.path}
           label={ctrl.label}
           description={ctrl.description}
           options={options}
           tone={String(currentVal || 'theme_accent')}
-          customColor={chatSlot.composer_focus_custom_color}
+          primaryColor={chatSlot.composer_focus_custom_color}
+          secondaryColor={chatSlot.composer_focus_secondary_color}
+          primaryLabel="Primary focus"
+          secondaryLabel="Secondary rim"
           highlighted={isHighlighted}
           onSelectTone={(nextTone) =>
             onPatchUi((draft) => {
               draft.components.chat_page.composer_focus_color = nextTone as any
               if (nextTone !== 'custom') {
                 draft.components.chat_page.composer_focus_custom_color = undefined
+                draft.components.chat_page.composer_focus_secondary_color = undefined
               }
             })
           }
-          onChangeCustomColor={(hex) =>
+          onChangePrimaryColor={(hex) =>
             onPatchUi((draft) => {
               draft.components.chat_page.composer_focus_custom_color = hex
+            })
+          }
+          onChangeSecondaryColor={(hex) =>
+            onPatchUi((draft) => {
+              draft.components.chat_page.composer_focus_secondary_color = hex
             })
           }
           onReset={() =>
             onPatchUi((draft) => {
               draft.components.chat_page.composer_focus_color = 'theme_accent'
               draft.components.chat_page.composer_focus_custom_color = undefined
+              draft.components.chat_page.composer_focus_secondary_color = undefined
             })
           }
         />

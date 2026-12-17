@@ -19,6 +19,8 @@ import {
 
 const TONE_PREVIEW_GRADIENT: Readonly<Record<string, string>> = {
   theme_accent: 'linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 50%, var(--fg)))',
+  border_strong: 'linear-gradient(90deg, var(--border-strong), var(--muted))',
+  foreground: 'linear-gradient(90deg, var(--fg), color-mix(in srgb, var(--fg) 58%, var(--muted)))',
   iridescent: 'linear-gradient(90deg, #5eead4, #46baec, #e633a4, #00faa7)',
   vermilion_ember: 'linear-gradient(90deg, #f97316, #ea5829, #ef4444, #fbbf24)',
   ocean: 'linear-gradient(90deg, #22d3ee, #38bdf8, #6366f1)',
@@ -48,6 +50,8 @@ export interface RimLoaderColorPickerProps {
   tone: string
   primaryColor?: string
   secondaryColor?: string
+  primaryLabel?: string
+  secondaryLabel?: string
   highlighted?: boolean
   onSelectTone: (tone: string) => void
   onChangePrimaryColor: (color: string | undefined) => void
@@ -66,6 +70,8 @@ export const RimLoaderColorPicker = memo(function RimLoaderColorPicker({
   tone,
   primaryColor = '#ea5829',
   secondaryColor = '#38bdf8',
+  primaryLabel = 'Primary rim',
+  secondaryLabel = 'Secondary rim',
   highlighted = false,
   onSelectTone,
   onChangePrimaryColor,
@@ -135,7 +141,7 @@ export const RimLoaderColorPicker = memo(function RimLoaderColorPicker({
       {/* Custom Primary + Secondary Hex Pickers */}
       <div className="flex flex-wrap items-center gap-4 pt-0.5">
         <div className="flex items-center gap-2">
-          <span className="text-[11px] text-[var(--muted)]">Primary rim</span>
+          <span className="text-[11px] text-[var(--muted)]">{primaryLabel}</span>
           <ColorPicker
             value={primaryColor || '#ea5829'}
             onValueChange={(hex) => {
@@ -170,7 +176,7 @@ export const RimLoaderColorPicker = memo(function RimLoaderColorPicker({
         </div>
 
         <div className="flex items-center gap-2">
-          <span className="text-[11px] text-[var(--muted)]">Secondary rim</span>
+          <span className="text-[11px] text-[var(--muted)]">{secondaryLabel}</span>
           <ColorPicker
             value={secondaryColor || '#38bdf8'}
             onValueChange={(hex) => {

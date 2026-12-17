@@ -1136,6 +1136,13 @@ const BEUI_REASONING_MODE_MAP: Readonly<Record<string, 'cascade' | 'swap' | 'scr
   beui_reasoning_scramble: 'scramble',
 }
 
+/** Loader styles that already render a phase-specific icon (preventing a duplicate phase icon beside them). */
+const ICON_BEARING_LOADER_STYLES: ReadonlySet<string> = new Set([
+  'zenko_themed_icon',
+  'rareui_animated_icon',
+  'phase_icon_pulse',
+])
+
 export const LiveStateStatusRow = memo(function LiveStateStatusRow({
   isRunning,
   phase,
@@ -1158,6 +1165,10 @@ export const LiveStateStatusRow = memo(function LiveStateStatusRow({
   const showIcon = chatSlot.chatcn_run_status_show_icon !== false
   const showTimer = chatSlot.chatcn_run_status_show_timer !== false
   const showLoader = Boolean(chatSlot.chatcn_run_status_show_loader)
+  const loaderStyle = chatSlot.chatcn_thinking_loader_style || 'matrix_adaptive'
+  const hasActiveLoader = showLoader && loaderStyle !== 'none'
+  const effectiveShowIcon =
+    showIcon && !(hasActiveLoader && ICON_BEARING_LOADER_STYLES.has(loaderStyle))
   const runStatusChrome = resolveComponentChrome(chatSlot, 'run_status', {
     padIfStyled: 'px-2.5 py-1',
   })
@@ -1197,7 +1208,7 @@ export const LiveStateStatusRow = memo(function LiveStateStatusRow({
         )}
       >
         {loaderNode}
-        {showIcon ? (
+        {effectiveShowIcon ? (
           <Icon aria-hidden="true" className="text-chatcn-fg-subtle size-3.5 shrink-0" />
         ) : null}
         <TransitionsThinkingStates
@@ -1236,7 +1247,7 @@ export const LiveStateStatusRow = memo(function LiveStateStatusRow({
         )}
       >
         {loaderNode}
-        {showIcon ? (
+        {effectiveShowIcon ? (
           <Icon aria-hidden="true" className="text-chatcn-fg-subtle size-3.5 shrink-0" />
         ) : null}
         <BeuiReasoningText
@@ -1267,7 +1278,7 @@ export const LiveStateStatusRow = memo(function LiveStateStatusRow({
         <RareUiAiStatus
           state={rareState}
           label={phaseLabel}
-          showIcon={showIcon}
+          showIcon={effectiveShowIcon}
           timer={showTimer}
           elapsed={showTimer && ms !== undefined ? Math.floor(ms / 1000) : undefined}
           shimmer={isRunning}
@@ -1302,7 +1313,7 @@ export const LiveStateStatusRow = memo(function LiveStateStatusRow({
       )}
     >
       {loaderNode}
-      {showIcon ? (
+      {effectiveShowIcon ? (
         <Icon aria-hidden="true" className="text-chatcn-fg-subtle size-3.5 shrink-0" />
       ) : null}
       <ShimmerText active={isRunning}>{`${phaseLabel}…`}</ShimmerText>

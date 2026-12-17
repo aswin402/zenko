@@ -1,7 +1,14 @@
 "use client"
 
 import * as React from "react"
-import { extractSpokenMarkdown, splitSpokenSentences } from "@/lib/voice"
+import { AdaptiveTtsPlayer } from "@/lib/tts-pipeline"
+import {
+  extractSpokenMarkdown,
+  getTtsPlaybackProfile,
+  loadVoiceConfig,
+  splitParagraphSentences,
+  splitSpokenSentences,
+} from "@/lib/voice"
 
 /* -------------------------------------------------------------------------------------------------
  * Types
@@ -31,11 +38,15 @@ export interface ReadAloudSentence {
 export interface UseChatcnReadAloudOptions {
   /** The assistant output markdown. Cleaned so only output prose is read aloud seamlessly. */
   text: string
-  /** A ready audio URL. Wins over `onSynthesize` and speech. */
+  /** A ready audio URL. Wins over `onSynthesize`, adaptive pipeline, and speech. */
   src?: string
   /** Sentence timings for `src`, for highlighting the sentence being read. */
   timings?: ReadAloudTiming[]
-  /** Generate full speech audio on demand. Called once and cached for instant replay. */
+  /** Active Zenko TTS provider ID (selects declarative concurrency, chunk budget & PCM streaming profile). */
+  provider?: string
+  /** Use Zenko's adaptive progressive chunker + gapless Web Audio / PCM streaming pipeline directly. */
+  useAdaptivePipeline?: boolean
+  /** Custom synthesis callback for non-default backends (automatically chunked & scheduled gaplessly). */
   onSynthesize?: (
     text: string,
     options: { signal: AbortSignal },
@@ -67,7 +78,7 @@ export interface UseChatcnReadAloudResult {
   setRate: (rate: number) => void
   /** Zero-based index of the sentence currently being spoken, or -1. */
   sentence: number
-  /** Total speakable sentences when using browser speech (0 for seamless single-clip audio). */
+  /** Total speakable sentences extracted from output markdown. */
   sentenceCount: number
   sentences: ReadAloudSentence[]
   /** False when there is no audio and the browser has no speech engine. */
@@ -83,7 +94,7 @@ export interface UseChatcnReadAloudResult {
 }
 
 /* -------------------------------------------------------------------------------------------------
- * Sentences
+ * Sentences (Intl.Segmenter with zero-regex deterministic fallback)
  * -----------------------------------------------------------------------------------------------*/
 
 /** Splits text into sentences with character offsets. Uses `Intl.Segmenter` where available. */
@@ -109,10 +120,12 @@ export function splitSentences(text: string, locale?: string): ReadAloudSentence
       push(s.index, s.index + s.segment.length)
     return out
   }
-  const re = /[^.!?。！？]+(?:[.!?。！？]+["')\]]*|$)\s*/g
-  for (let m = re.exec(text); m; m = re.exec(text)) {
-    if (m[0].length === 0) break
-    push(m.index, m.index + m[0].length)
+  let searchFrom = 0
+  for (const piece of splitParagraphSentences(text, Math.max(256, text.length))) {
+    const idx = text.indexOf(piece, searchFrom)
+    const start = idx >= 0 ? idx : searchFrom
+    out.push({ text: piece, start, end: start + piece.length })
+    searchFrom = start + piece.length
   }
   return out
 }
@@ -127,18 +140,29 @@ function revokeIfBlob(url?: string) {
   }
 }
 
-/* -------------------------------------------------------------------------------------------------
- * Hook
- * -----------------------------------------------------------------------------------------------*/
-
 function speechAvailable() {
   return typeof window !== "undefined" && "speechSynthesis" in window
 }
 
+function webAudioAvailable() {
+  if (typeof window === "undefined") return false
+  const w = window as unknown as {
+    AudioContext?: unknown
+    webkitAudioContext?: unknown
+  }
+  return Boolean(w.AudioContext || w.webkitAudioContext)
+}
+
+/* -------------------------------------------------------------------------------------------------
+ * Hook
+ * -----------------------------------------------------------------------------------------------*/
+
 /**
- * Read an assistant message aloud seamlessly from cleaned output markdown alone:
- * - With `onSynthesize`: synthesizes the full cleaned output markdown in one uninterrupted audio
- *   clip (zero inter-sentence pauses) and caches the clip for instant replays.
+ * Read an assistant message aloud from cleaned output markdown:
+ * - With `useAdaptivePipeline` or `onSynthesize` (+ Web Audio API): runs Zenko's progressive
+ *   sentence/paragraph chunker + provider-aware bounded sliding-window prefetcher + gapless
+ *   Web Audio scheduler (with native Candle Kokoro incremental PCM streaming for sub-second TTFA
+ *   and zero extra local RAM).
  * - With static `src`: plays the provided audio URL directly.
  * - With neither: speaks cleaned markdown sentences through the browser Web Speech API.
  */
@@ -146,6 +170,8 @@ export function useChatcnReadAloud({
   text,
   src,
   timings: timingsProp,
+  provider,
+  useAdaptivePipeline = false,
   onSynthesize,
   speech = true,
   lang,
@@ -170,8 +196,12 @@ export function useChatcnReadAloud({
   const sentences = React.useMemo(() => splitSentences(text, lang), [text, lang])
   const cleanedText = React.useMemo(() => extractSpokenMarkdown(text), [text])
   const spokenQueue = React.useMemo(() => splitSpokenSentences(text), [text])
-  const engine: "audio" | "speech" | null =
-    src || onSynthesize ? "audio" : speech && canSpeak ? "speech" : null
+  const hasBackendAudio = Boolean(src || useAdaptivePipeline || onSynthesize)
+  const engine: "audio" | "speech" | null = hasBackendAudio
+    ? "audio"
+    : speech && canSpeak
+      ? "speech"
+      : null
 
   React.useEffect(() => setCanSpeak(speechAvailable()), [])
 
@@ -180,6 +210,8 @@ export function useChatcnReadAloud({
     onEnd,
     onError,
     onSynthesize,
+    provider,
+    useAdaptivePipeline,
     rate,
     text,
     cleanedText,
@@ -192,6 +224,8 @@ export function useChatcnReadAloud({
     onEnd,
     onError,
     onSynthesize,
+    provider,
+    useAdaptivePipeline,
     rate,
     text,
     cleanedText,
@@ -201,6 +235,7 @@ export function useChatcnReadAloud({
   }
 
   const audio = React.useRef<HTMLAudioElement | null>(null)
+  const playerRef = React.useRef<AdaptiveTtsPlayer | null>(null)
   const resolved = React.useRef<{ url: string; timings?: ReadAloudTiming[] } | null>(null)
   const abort = React.useRef<AbortController | null>(null)
   const speechPos = React.useRef({ index: 0, char: 0 })
@@ -222,7 +257,7 @@ export function useChatcnReadAloud({
     latest.current.onError?.(new Error(message))
   }, [])
 
-  /* ------------------------------ seamless full audio ------------------------------ */
+  /* ------------------------------ direct <Audio> URL path ------------------------------ */
 
   const timingsRef = React.useRef(timingsProp)
   timingsRef.current = resolved.current?.timings ?? timingsProp
@@ -256,7 +291,7 @@ export function useChatcnReadAloud({
   )
 
   React.useEffect(() => {
-    if (engine !== "audio" || status !== "playing") return
+    if (engine !== "audio" || status !== "playing" || playerRef.current) return
     let raf = 0
     const tick = () => {
       const el = audio.current
@@ -273,8 +308,59 @@ export function useChatcnReadAloud({
     return () => cancelAnimationFrame(raf)
   }, [engine, status, report])
 
+  const playAdaptivePipeline = React.useCallback(async () => {
+    setError(undefined)
+    if (!latest.current.cleanedText) {
+      fail("Nothing speakable in output markdown.")
+      return
+    }
+
+    if (playerRef.current) {
+      await playerRef.current.play()
+      return
+    }
+
+    setStatus("loading")
+    // Ensure backend declarative playback profiles are loaded before planning chunks.
+    await loadVoiceConfig()
+    const profile = getTtsPlaybackProfile(latest.current.provider)
+    const player = new AdaptiveTtsPlayer({
+      markdown: latest.current.text,
+      profile,
+      provider: latest.current.provider,
+      voice: latest.current.voice,
+      rate: latest.current.rate,
+      customSynthesize: latest.current.useAdaptivePipeline ? undefined : latest.current.onSynthesize,
+      callbacks: {
+        onStatusChange: (next) => setStatus(next),
+        onProgress: ({ elapsed: el, progress: prog, duration: dur, sentenceIndex }) => {
+          setElapsed(el)
+          setProgress(prog)
+          if (dur !== undefined) setDuration(dur)
+          report(sentenceIndex)
+        },
+        onEnd: () => {
+          report(-1)
+          latest.current.onEnd?.()
+        },
+        onError: (msg) => {
+          setStatus("error")
+          setError(msg)
+          latest.current.onError?.(new Error(msg))
+        },
+      },
+    })
+    playerRef.current = player
+    await player.play()
+  }, [fail, report])
+
   const playAudio = React.useCallback(async () => {
     setError(undefined)
+    if (!src && (latest.current.useAdaptivePipeline || latest.current.onSynthesize) && webAudioAvailable()) {
+      await playAdaptivePipeline()
+      return
+    }
+
     let source = src ? { url: src, timings: timingsProp } : resolved.current
     if (!source && latest.current.onSynthesize) {
       const speakBody = latest.current.cleanedText
@@ -313,7 +399,7 @@ export function useChatcnReadAloud({
       if ((err as Error)?.name === "AbortError") return
       fail("Playback was blocked. Press play again to start it.")
     }
-  }, [src, timingsProp, ensureAudio, fail])
+  }, [src, timingsProp, ensureAudio, fail, playAdaptivePipeline])
 
   /* ------------------------------ browser speech fallback ------------------------------ */
 
@@ -412,6 +498,10 @@ export function useChatcnReadAloud({
 
   const pause = React.useCallback(() => {
     if (engine === "audio") {
+      if (playerRef.current) {
+        playerRef.current.pause()
+        return
+      }
       audio.current?.pause()
       setStatus("paused")
       return
@@ -428,6 +518,7 @@ export function useChatcnReadAloud({
 
   const stop = React.useCallback(() => {
     abort.current?.abort()
+    playerRef.current?.stop()
     speechToken.current++
     window.clearTimeout(startTimer.current)
     if (speechAvailable()) window.speechSynthesis.cancel()
@@ -454,6 +545,7 @@ export function useChatcnReadAloud({
       if (rateProp === undefined) setInnerRate(next)
       onRateChange?.(next)
       latest.current.rate = next
+      playerRef.current?.setRate(next)
       if (audio.current) audio.current.playbackRate = next
       if (engine === "speech" && status === "playing")
         speakFrom(speechPos.current.index, speechPos.current.char)
@@ -462,6 +554,9 @@ export function useChatcnReadAloud({
   )
 
   const retry = React.useCallback(() => {
+    if (playerRef.current) {
+      playerRef.current.clearCache()
+    }
     if (engine === "audio" && !src) {
       revokeIfBlob(resolved.current?.url)
       resolved.current = null
@@ -473,12 +568,16 @@ export function useChatcnReadAloud({
   React.useEffect(() => {
     void text
     void src
+    void provider
+    void voice
     setStatus("idle")
     setProgress(0)
     setElapsed(0)
     setDuration(undefined)
     return () => {
       abort.current?.abort()
+      playerRef.current?.dispose()
+      playerRef.current = null
       speechToken.current++
       window.clearTimeout(startTimer.current)
       if (speechAvailable()) window.speechSynthesis.cancel()
@@ -487,7 +586,7 @@ export function useChatcnReadAloud({
       revokeIfBlob(resolved.current?.url)
       resolved.current = null
     }
-  }, [text, src])
+  }, [text, src, provider, voice])
 
   return {
     status,
@@ -497,7 +596,7 @@ export function useChatcnReadAloud({
     rate,
     setRate,
     sentence,
-    sentenceCount: engine === "speech" ? spokenQueue.length : 0,
+    sentenceCount: engine === "speech" || playerRef.current ? spokenQueue.length : 0,
     sentences,
     supported: engine !== null && (Boolean(src) || cleanedText.length > 0),
     engine,

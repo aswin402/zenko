@@ -2189,6 +2189,8 @@ export function ChatStream({
                     className={readAloudChrome}
                     lang={hasTamilScript(answerText) ? 'ta-IN' : 'en-US'}
                     defaultRate={voiceCfg.tts_rate || 1}
+                    provider={voiceCfg.tts_provider}
+                    useAdaptivePipeline={voiceCfg.tts_provider !== 'browser'}
                     onSynthesize={
                       voiceCfg.tts_provider !== 'browser'
                         ? synthesizeReadAloudSentence

@@ -788,6 +788,13 @@ pub(crate) const OPT_COMPOSER_FOCUS_STYLE: &[StudioOption] = &[
     StudioOption { value: "conic_orbit", label: "Orbiting Focus Beam", hint: "Continuous luminous conic beam gliding smoothly along the focused composer rim" },
     StudioOption { value: "top_accent_bar", label: "Top Accent Line", hint: "Center-expanding glowing accent hairline gliding across the top composer edge" },
     StudioOption { value: "corner_brackets", label: "Precision Corner Brackets", hint: "Architectural glowing accent corner ticks illuminating all 4 corners on focus" },
+    StudioOption { value: "boardui_composer_loader", label: "BoardUI Composer Rim", hint: "Iridescent SVG light band & inward bloom orbiting the focused composer rim" },
+    StudioOption { value: "libraries_border_beam", label: "Libraries.dev Border Beam", hint: "Luminous BorderBeam light runner traveling along the focused prompt input border" },
+    StudioOption { value: "conic_sweep", label: "Conic Prism Sweep", hint: "Smooth continuous 360° conic-gradient rim border gliding around the focused composer" },
+    StudioOption { value: "dual_comet", label: "Dual Orbital Comets", hint: "Two opposing luminous comets chasing symmetrically around the focused prompt perimeter" },
+    StudioOption { value: "pulse_halo", label: "Breathing Rim Halo", hint: "Soft ambient edge corona breathing calmly around the focused composer" },
+    StudioOption { value: "dashed_marching", label: "Precision Marching Dashes", hint: "Crisp architectural SVG marching dashes tracing the focused composer edge" },
+    StudioOption { value: "shimmer_top_bar", label: "Top Rim Laser Bar", hint: "Sleek kinetic scanning light bar sweeping along the top focused composer rim" },
     StudioOption { value: "none", label: "None (Static)", hint: "Keep the chat input box border static when focused" },
 ];
 
@@ -801,7 +808,13 @@ pub(crate) const OPT_COMPOSER_FOCUS_COLOR: &[StudioOption] = &[
     StudioOption { value: "theme_accent", label: "Theme Accent", hint: "Inherit the active theme's primary accent color (Default)" },
     StudioOption { value: "border_strong", label: "Strong Neutral", hint: "Crisp neutral strong theme border without accent tint" },
     StudioOption { value: "foreground", label: "High-Contrast Ink", hint: "High-contrast theme foreground ink edge on focus" },
-    StudioOption { value: "custom", label: "Custom Color", hint: "Pick any custom hex color for the focused chat input border" },
+    StudioOption { value: "iridescent", label: "Iridescent Prism", hint: "BoardUI signature teal -> sky -> magenta -> mint refraction spectrum" },
+    StudioOption { value: "vermilion_ember", label: "Vermilion Ember", hint: "Obsidian Vermilion warm amber-to-crimson luminous trail" },
+    StudioOption { value: "ocean", label: "Ocean Cyan", hint: "Cool cyan, cobalt, and deep indigo refractive spectrum" },
+    StudioOption { value: "sunset", label: "Sunset Coral", hint: "Golden amber, coral orange, and rose perimeter glow" },
+    StudioOption { value: "emerald", label: "Emerald Pulse", hint: "Crisp emerald, mint, and teal focus spectrum" },
+    StudioOption { value: "mono", label: "Neutral Silver", hint: "Minimal monochrome foreground shimmer for distraction-free focus" },
+    StudioOption { value: "custom", label: "Custom Colors", hint: "Pick custom primary and secondary hex colors for the focused chat input border" },
 ];
 
 pub(crate) const OPT_COMPOSER_BACKDROP_STYLE: &[StudioOption] = &[

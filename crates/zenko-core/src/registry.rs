@@ -7,7 +7,13 @@ use crate::{
     CodeMinimalismMode, ConciseMode, MINIMALISM_BLOAT_HINT_NET_LOC_FULL,
     VAULT_KEY_CARTESIA_VOICE, VAULT_KEY_DEEPGRAM_VOICE, VAULT_KEY_ELEVENLABS_VOICE,
     VAULT_KEY_GEMINI_VOICE, VAULT_KEY_GROQ_VOICE, VAULT_KEY_SARVAM_VOICE,
-    VAULT_KEY_VOICE_CUSTOM,
+    VAULT_KEY_VOICE_CUSTOM, VOICE_TTS_CHUNK_CHARS_GROQ,
+    VOICE_TTS_CHUNK_CHARS_LOCAL_HTTP, VOICE_TTS_CHUNK_CHARS_LOCAL_STREAM,
+    VOICE_TTS_CHUNK_CHARS_OPENAI, VOICE_TTS_CHUNK_CHARS_SARVAM, VOICE_TTS_CHUNK_CHARS_STANDARD,
+    VOICE_TTS_CLOUD_CONCURRENCY, VOICE_TTS_CLOUD_FAST_CONCURRENCY, VOICE_TTS_CLOUD_PREFETCH,
+    VOICE_TTS_FIRST_CHUNK_CHARS, VOICE_TTS_FIRST_CHUNK_CHARS_GROQ,
+    VOICE_TTS_FIRST_CHUNK_CHARS_LOCAL, VOICE_TTS_LOCAL_CONCURRENCY, VOICE_TTS_LOCAL_PREFETCH,
+    VOICE_TTS_MAX_CACHE_BYTES, VOICE_TTS_PARAGRAPH_PAUSE_MS,
     MINIMALISM_BLOAT_HINT_NET_LOC_LITE, MINIMALISM_BLOAT_HINT_NET_LOC_ULTRA,
     MINIMALISM_BLOAT_HINT_NEW_FILES_FULL, MINIMALISM_BLOAT_HINT_NEW_FILES_LITE,
     MINIMALISM_BLOAT_HINT_NEW_FILES_ULTRA, SUBAGENT_ROLE_CUSTOM, SUBAGENT_ROLE_DRAFTER,
@@ -4081,6 +4087,131 @@ pub fn find_knowledge_domain_descriptor(
         .unwrap_or(&KNOWLEDGE_GRAPH_DOMAIN_TABLE[0])
 }
 
+/// Declarative Read Aloud adaptive playback & chunking profile per TTS provider.
+/// Served via `/api/voice/config` so the WebUI schedules chunks deterministically without
+/// hardcoding per-provider concurrency, prefetch depth, or char budgets.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct VoiceTtsPlaybackProfile {
+    pub provider_id: &'static str,
+    pub max_concurrency: u8,
+    pub prefetch_ahead: u8,
+    pub first_chunk_chars: u16,
+    pub chunk_chars: u16,
+    pub supports_pcm_stream: bool,
+    pub paragraph_pause_ms: u16,
+    pub max_cache_bytes: usize,
+}
+
+pub const VOICE_TTS_PLAYBACK_PROFILES: &[VoiceTtsPlaybackProfile] = &[
+    VoiceTtsPlaybackProfile {
+        provider_id: "native_rust",
+        max_concurrency: VOICE_TTS_LOCAL_CONCURRENCY,
+        prefetch_ahead: VOICE_TTS_LOCAL_PREFETCH,
+        first_chunk_chars: VOICE_TTS_FIRST_CHUNK_CHARS_LOCAL,
+        chunk_chars: VOICE_TTS_CHUNK_CHARS_LOCAL_STREAM,
+        supports_pcm_stream: true,
+        paragraph_pause_ms: VOICE_TTS_PARAGRAPH_PAUSE_MS,
+        max_cache_bytes: VOICE_TTS_MAX_CACHE_BYTES,
+    },
+    VoiceTtsPlaybackProfile {
+        provider_id: "edge_tts",
+        max_concurrency: VOICE_TTS_CLOUD_CONCURRENCY,
+        prefetch_ahead: VOICE_TTS_CLOUD_PREFETCH,
+        first_chunk_chars: VOICE_TTS_FIRST_CHUNK_CHARS,
+        chunk_chars: VOICE_TTS_CHUNK_CHARS_STANDARD,
+        supports_pcm_stream: false,
+        paragraph_pause_ms: VOICE_TTS_PARAGRAPH_PAUSE_MS,
+        max_cache_bytes: VOICE_TTS_MAX_CACHE_BYTES,
+    },
+    VoiceTtsPlaybackProfile {
+        provider_id: "gemini",
+        max_concurrency: VOICE_TTS_CLOUD_CONCURRENCY,
+        prefetch_ahead: VOICE_TTS_CLOUD_PREFETCH,
+        first_chunk_chars: VOICE_TTS_FIRST_CHUNK_CHARS,
+        chunk_chars: VOICE_TTS_CHUNK_CHARS_STANDARD,
+        supports_pcm_stream: false,
+        paragraph_pause_ms: VOICE_TTS_PARAGRAPH_PAUSE_MS,
+        max_cache_bytes: VOICE_TTS_MAX_CACHE_BYTES,
+    },
+    VoiceTtsPlaybackProfile {
+        provider_id: "groq",
+        max_concurrency: VOICE_TTS_CLOUD_FAST_CONCURRENCY,
+        prefetch_ahead: VOICE_TTS_CLOUD_PREFETCH,
+        first_chunk_chars: VOICE_TTS_FIRST_CHUNK_CHARS_GROQ,
+        chunk_chars: VOICE_TTS_CHUNK_CHARS_GROQ,
+        supports_pcm_stream: false,
+        paragraph_pause_ms: VOICE_TTS_PARAGRAPH_PAUSE_MS,
+        max_cache_bytes: VOICE_TTS_MAX_CACHE_BYTES,
+    },
+    VoiceTtsPlaybackProfile {
+        provider_id: "cartesia",
+        max_concurrency: VOICE_TTS_CLOUD_FAST_CONCURRENCY,
+        prefetch_ahead: VOICE_TTS_CLOUD_PREFETCH,
+        first_chunk_chars: VOICE_TTS_FIRST_CHUNK_CHARS,
+        chunk_chars: VOICE_TTS_CHUNK_CHARS_STANDARD,
+        supports_pcm_stream: false,
+        paragraph_pause_ms: VOICE_TTS_PARAGRAPH_PAUSE_MS,
+        max_cache_bytes: VOICE_TTS_MAX_CACHE_BYTES,
+    },
+    VoiceTtsPlaybackProfile {
+        provider_id: "elevenlabs",
+        max_concurrency: VOICE_TTS_CLOUD_CONCURRENCY,
+        prefetch_ahead: VOICE_TTS_CLOUD_PREFETCH,
+        first_chunk_chars: VOICE_TTS_FIRST_CHUNK_CHARS,
+        chunk_chars: VOICE_TTS_CHUNK_CHARS_STANDARD,
+        supports_pcm_stream: false,
+        paragraph_pause_ms: VOICE_TTS_PARAGRAPH_PAUSE_MS,
+        max_cache_bytes: VOICE_TTS_MAX_CACHE_BYTES,
+    },
+    VoiceTtsPlaybackProfile {
+        provider_id: "sarvam",
+        max_concurrency: VOICE_TTS_CLOUD_CONCURRENCY,
+        prefetch_ahead: VOICE_TTS_CLOUD_PREFETCH,
+        first_chunk_chars: VOICE_TTS_FIRST_CHUNK_CHARS,
+        chunk_chars: VOICE_TTS_CHUNK_CHARS_SARVAM,
+        supports_pcm_stream: false,
+        paragraph_pause_ms: VOICE_TTS_PARAGRAPH_PAUSE_MS,
+        max_cache_bytes: VOICE_TTS_MAX_CACHE_BYTES,
+    },
+    VoiceTtsPlaybackProfile {
+        provider_id: "deepgram",
+        max_concurrency: VOICE_TTS_CLOUD_FAST_CONCURRENCY,
+        prefetch_ahead: VOICE_TTS_CLOUD_PREFETCH,
+        first_chunk_chars: VOICE_TTS_FIRST_CHUNK_CHARS,
+        chunk_chars: VOICE_TTS_CHUNK_CHARS_STANDARD,
+        supports_pcm_stream: false,
+        paragraph_pause_ms: VOICE_TTS_PARAGRAPH_PAUSE_MS,
+        max_cache_bytes: VOICE_TTS_MAX_CACHE_BYTES,
+    },
+    VoiceTtsPlaybackProfile {
+        provider_id: "openai",
+        max_concurrency: VOICE_TTS_CLOUD_FAST_CONCURRENCY,
+        prefetch_ahead: VOICE_TTS_CLOUD_PREFETCH,
+        first_chunk_chars: VOICE_TTS_FIRST_CHUNK_CHARS,
+        chunk_chars: VOICE_TTS_CHUNK_CHARS_OPENAI,
+        supports_pcm_stream: false,
+        paragraph_pause_ms: VOICE_TTS_PARAGRAPH_PAUSE_MS,
+        max_cache_bytes: VOICE_TTS_MAX_CACHE_BYTES,
+    },
+    VoiceTtsPlaybackProfile {
+        provider_id: "local_server",
+        max_concurrency: VOICE_TTS_LOCAL_CONCURRENCY,
+        prefetch_ahead: VOICE_TTS_LOCAL_PREFETCH,
+        first_chunk_chars: VOICE_TTS_FIRST_CHUNK_CHARS,
+        chunk_chars: VOICE_TTS_CHUNK_CHARS_LOCAL_HTTP,
+        supports_pcm_stream: false,
+        paragraph_pause_ms: VOICE_TTS_PARAGRAPH_PAUSE_MS,
+        max_cache_bytes: VOICE_TTS_MAX_CACHE_BYTES,
+    },
+];
+
+pub fn find_voice_tts_playback_profile(provider_id: &str) -> &'static VoiceTtsPlaybackProfile {
+    VOICE_TTS_PLAYBACK_PROFILES
+        .iter()
+        .find(|p| p.provider_id == provider_id)
+        .unwrap_or(&VOICE_TTS_PLAYBACK_PROFILES[1])
+}
+
 /// Declarative Voice TTS / STT provider descriptor served via `/api/voice/config`.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct VoiceProviderDescriptor {
@@ -4859,5 +4990,28 @@ mod tests {
         assert!(find_cli_agent_by_tool(TOOL_DELEGATE_CODEX).is_some());
         assert!(find_cli_agent_by_tool(TOOL_DELEGATE_GEMINI).is_some());
         assert_eq!(discover_cli_agents().len(), CLI_AGENT_REGISTRY.len());
+    }
+
+    #[test]
+    fn every_tts_provider_has_safe_playback_profile_and_local_concurrency_is_one() {
+        for desc in VOICE_TTS_PROVIDER_REGISTRY {
+            let profile = find_voice_tts_playback_profile(desc.id);
+            assert_eq!(
+                profile.provider_id, desc.id,
+                "missing VOICE_TTS_PLAYBACK_PROFILES entry for `{}`",
+                desc.id
+            );
+            assert!(profile.max_concurrency >= 1);
+            assert!(profile.prefetch_ahead >= 1);
+            assert!(profile.first_chunk_chars <= profile.chunk_chars);
+            assert!(profile.max_cache_bytes >= 1024 * 1024);
+        }
+        assert_eq!(find_voice_tts_playback_profile("native_rust").max_concurrency, 1);
+        assert!(find_voice_tts_playback_profile("native_rust").supports_pcm_stream);
+        assert_eq!(find_voice_tts_playback_profile("local_server").max_concurrency, 1);
+        assert!(
+            (find_voice_tts_playback_profile("groq").chunk_chars as usize)
+                <= crate::VOICE_GROQ_TTS_MAX_CHARS
+        );
     }
 }

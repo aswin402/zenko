@@ -1822,7 +1822,11 @@ function ChatCnPromptInputPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
   const variantLabel = chatSlot.chatcn_composer_variant || 'default'
   const backdropLabel = chatSlot.composer_backdrop_style || 'soft_blur_shadow'
   const blurPx = Number(chatSlot.composer_backdrop_blur_px ?? 12)
-  const shadowOn = chatSlot.composer_backdrop_shadow !== false
+  const shadowDensityPct = Math.max(
+    0,
+    Math.min(200, Math.round(Number(chatSlot.composer_backdrop_shadow_density ?? 100))),
+  )
+  const shadowOn = chatSlot.composer_backdrop_shadow !== false && shadowDensityPct > 0
 
   return (
     <ChatCnPreviewStage ui={ctx.ui} maxWidth="max-w-full">
@@ -1831,7 +1835,7 @@ function ChatCnPromptInputPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
           shell: <strong style={{ color: 'var(--accent)' }}>{variantLabel}</strong>
         </span>
         <span>
-          backdrop: {backdropLabel} · blur: {blurPx}px · shadow: {shadowOn ? 'on' : 'off'}
+          backdrop: {backdropLabel} · blur: {blurPx}px · shadow: {shadowOn ? `${shadowDensityPct}%` : 'off'}
         </span>
       </div>
       <div className="relative w-full min-w-0 overflow-hidden rounded-[var(--radius)] border border-[var(--border)]/60 bg-[var(--bg)]">
@@ -1915,6 +1919,7 @@ function ComposerFocusEffectPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
   const focusStyle = chatSlot.composer_focus_style || 'accent_border'
   const focusWidthPx = Number(chatSlot.composer_focus_width_px ?? 1.5)
   const focusIntensity = chatSlot.composer_focus_intensity || 'balanced'
+  const focusSpeed = chatSlot.composer_focus_speed || 'normal'
   const radiusPx = resolveComposerShellRadiusPx(rawVariant, chatSlot.component_chrome?.prompt_input)
   const promptInputChrome = resolveComponentChrome(chatSlot, 'prompt_input')
 
@@ -1924,6 +1929,10 @@ function ComposerFocusEffectPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
     focusStyle,
     chatSlot.composer_focus_color,
     chatSlot.composer_focus_custom_color,
+    chatSlot.composer_focus_secondary_color,
+    focusSpeed,
+    chatSlot.composer_focus_gradient,
+    chatSlot.composer_focus_glow,
     focusWidthPx,
     focusIntensity,
   ])
@@ -1933,7 +1942,7 @@ function ComposerFocusEffectPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-[var(--muted)]">
         <span>
           style: <strong style={{ color: 'var(--accent)' }}>{focusStyle}</strong> ·{' '}
-          {focusWidthPx}px · {focusIntensity}
+          {focusWidthPx}px · {focusIntensity} · {focusSpeed}
         </span>
         <div className="flex items-center gap-1.5">
           <button
@@ -1969,6 +1978,7 @@ function ComposerFocusEffectPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
           <ComposerFocusFrame
             chatSlot={chatSlot}
             rawComposerVariant={rawVariant}
+            themeMode={ctx.ui.mode === 'light' ? 'light' : 'dark'}
             previewFocused={previewFocused}
           >
             <div

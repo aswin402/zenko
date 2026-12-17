@@ -493,9 +493,21 @@ export interface VoiceNativeStatus {
   rss_mb: number
 }
 
+export interface VoiceTtsPlaybackProfile {
+  provider_id: string
+  max_concurrency: number
+  prefetch_ahead: number
+  first_chunk_chars: number
+  chunk_chars: number
+  supports_pcm_stream: boolean
+  paragraph_pause_ms: number
+  max_cache_bytes: number
+}
+
 export interface VoiceBootstrapPayload {
   config: VoiceConfigState
   tts_providers: VoiceProviderInfo[]
+  tts_playback_profiles?: VoiceTtsPlaybackProfile[]
   stt_providers: VoiceProviderInfo[]
   edge_voices: VoiceEdgeVoiceInfo[]
   kokoro_voices?: VoiceEdgeVoiceInfo[]
@@ -545,7 +557,19 @@ export function formatVoiceBytes(bytes: number): string {
   return mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`
 }
 
+const CONSERVATIVE_FALLBACK_TTS_PROFILE: VoiceTtsPlaybackProfile = {
+  provider_id: 'default',
+  max_concurrency: 1,
+  prefetch_ahead: 2,
+  first_chunk_chars: 120,
+  chunk_chars: 260,
+  supports_pcm_stream: false,
+  paragraph_pause_ms: 180,
+  max_cache_bytes: 12 * 1024 * 1024,
+}
+
 let cachedVoiceConfig: VoiceConfigState | null = null
+let cachedPlaybackProfiles = new Map<string, VoiceTtsPlaybackProfile>()
 let inflightVoicePromise: Promise<VoiceConfigState> | null = null
 const listeners = new Set<(cfg: VoiceConfigState) => void>()
 
@@ -559,6 +583,20 @@ export function publishVoiceConfig(cfg: VoiceConfigState) {
   for (const fn of listeners) fn(cfg)
 }
 
+export function publishVoicePlaybackProfiles(profiles?: readonly VoiceTtsPlaybackProfile[]) {
+  if (!profiles || profiles.length === 0) return
+  const next = new Map<string, VoiceTtsPlaybackProfile>()
+  for (const p of profiles) {
+    if (p?.provider_id) next.set(p.provider_id, p)
+  }
+  cachedPlaybackProfiles = next
+}
+
+export function getTtsPlaybackProfile(providerId?: string): VoiceTtsPlaybackProfile {
+  const id = (providerId || cachedVoiceConfig?.tts_provider || DEFAULT_VOICE_CONFIG.tts_provider).trim()
+  return cachedPlaybackProfiles.get(id) ?? CONSERVATIVE_FALLBACK_TTS_PROFILE
+}
+
 export function getCachedVoiceConfig(): VoiceConfigState {
   return cachedVoiceConfig || DEFAULT_VOICE_CONFIG
 }
@@ -568,6 +606,7 @@ export async function loadVoiceConfig(force = false): Promise<VoiceConfigState> 
   if (!force && inflightVoicePromise) return inflightVoicePromise
   inflightVoicePromise = api<VoiceBootstrapPayload>('/api/voice/config')
     .then((res) => {
+      publishVoicePlaybackProfiles(res?.tts_playback_profiles)
       const next = res?.config || DEFAULT_VOICE_CONFIG
       publishVoiceConfig(next)
       return next
@@ -580,7 +619,48 @@ export async function loadVoiceConfig(force = false): Promise<VoiceConfigState> 
 }
 
 export function hasTamilScript(text: string): boolean {
-  return /[\u0B80-\u0BFF]/.test(text)
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code >= 0x0b80 && code <= 0x0bff) return true
+  }
+  return false
+}
+
+function isSpeakableCodePoint(code: number): boolean {
+  return (
+    (code >= 0x30 && code <= 0x39) || // 0-9
+    (code >= 0x41 && code <= 0x5a) || // A-Z
+    (code >= 0x61 && code <= 0x7a) || // a-z
+    (code >= 0x00c0 && code <= 0x024f) || // Latin extended
+    (code >= 0x0900 && code <= 0x0d7f) || // Indic scripts including Tamil (0x0B80..0x0BFF)
+    (code >= 0x3040 && code <= 0x9fff) // CJK / Kana
+  )
+}
+
+export function hasSpeakableChar(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    if (isSpeakableCodePoint(text.charCodeAt(i))) return true
+  }
+  return false
+}
+
+function collapseSpaces(input: string): string {
+  let out = ''
+  let prevSpace = true
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i)
+    const isWs = code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d || code === 0x0c
+    if (isWs) {
+      if (!prevSpace) {
+        out += ' '
+        prevSpace = true
+      }
+      continue
+    }
+    out += input[i]
+    prevSpace = false
+  }
+  return out.endsWith(' ') ? out.slice(0, -1) : out
 }
 
 const KNOWN_ABBREVIATIONS = new Set([
@@ -687,7 +767,7 @@ function stripInlineMarkdownLine(line: string): string {
     out += ch
     i++
   }
-  return out.replace(/\s+/g, ' ').trim()
+  return collapseSpaces(out)
 }
 
 function trimListPrefix(trimmed: string): string {
@@ -712,26 +792,37 @@ function trimListPrefix(trimmed: string): string {
 }
 
 /**
- * Extracts clean, natural prose sentences from assistant output markdown alone:
+ * Extracts clean, paragraph-preserving prose blocks from assistant output markdown:
  * strips `<thought>`/`<thinking>` blocks, fenced code blocks, markdown tables,
- * formatting syntax, and raw URLs so TTS speaks only the actual answer cleanly.
+ * formatting syntax, and raw URLs while preserving paragraph boundaries for natural TTS pacing.
  */
-export function extractSpokenMarkdown(markdown: string): string {
-  if (!markdown || !markdown.trim()) return ''
+export function extractSpokenParagraphs(markdown: string): string[] {
+  if (!markdown || !markdown.trim()) return []
   let src = stripTaggedBlocks(markdown, '<thought>', '</thought>')
   src = stripTaggedBlocks(src, '<thinking>', '</thinking>')
 
-  const lines = src.split(/\r?\n/)
-  const cleanLines: string[] = []
+  const paragraphs: string[] = []
+  let currentLines: string[] = []
   let inFence = false
 
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim()
+  const flushParagraph = () => {
+    if (currentLines.length === 0) return
+    paragraphs.push(currentLines.join(' '))
+    currentLines = []
+  }
+
+  for (const rawLine of src.split('\n')) {
+    const trimmed = (rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine).trim()
     if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
       inFence = !inFence
+      flushParagraph()
       continue
     }
-    if (inFence || !trimmed) continue
+    if (inFence) continue
+    if (!trimmed) {
+      flushParagraph()
+      continue
+    }
 
     // Skip horizontal rules & markdown table separator rows
     let allRuleChars = true
@@ -741,22 +832,41 @@ export function extractSpokenMarkdown(markdown: string): string {
         break
       }
     }
-    if (allRuleChars) continue
+    if (allRuleChars) {
+      flushParagraph()
+      continue
+    }
 
     // Skip markdown table rows (`| col | col |`) so TTS doesn't drone over raw pipe tables
-    if (trimmed.startsWith('|') && trimmed.endsWith('|')) continue
+    if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
+      flushParagraph()
+      continue
+    }
+
+    const isHeading = trimmed.startsWith('#')
+    if (isHeading) flushParagraph()
 
     const strippedPrefix = trimListPrefix(trimmed)
     if (!strippedPrefix) continue
     const cleaned = stripInlineMarkdownLine(strippedPrefix)
     if (!cleaned) continue
 
-    // Ensure standalone headings & bullet lines terminate cleanly as sentences
     const lastCh = cleaned[cleaned.length - 1]
-    cleanLines.push(isSentenceEndChar(lastCh) ? cleaned : `${cleaned}.`)
+    currentLines.push(isSentenceEndChar(lastCh) ? cleaned : `${cleaned}.`)
+    if (isHeading) flushParagraph()
   }
 
-  return cleanLines.join('\n')
+  flushParagraph()
+  return paragraphs.filter(hasSpeakableChar)
+}
+
+/**
+ * Extracts clean, natural prose sentences from assistant output markdown alone:
+ * strips `<thought>`/`<thinking>` blocks, fenced code blocks, markdown tables,
+ * formatting syntax, and raw URLs so TTS speaks only the actual answer cleanly.
+ */
+export function extractSpokenMarkdown(markdown: string): string {
+  return extractSpokenParagraphs(markdown).join('\n\n')
 }
 
 function splitLongClause(sentence: string, maxChars: number): string[] {
@@ -785,67 +895,146 @@ function splitLongClause(sentence: string, maxChars: number): string[] {
 }
 
 /**
+ * Deterministically splits a single cleaned prose paragraph into speakable sentences
+ * capped at `maxChars` without regular expressions.
+ */
+export function splitParagraphSentences(paragraph: string, maxChars = 190): string[] {
+  const trimmed = paragraph.trim()
+  if (!trimmed) return []
+
+  const sentences: string[] = []
+  let start = 0
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i]
+    if (!isSentenceEndChar(ch)) continue
+
+    // Keep decimal numbers (`3.14`) and version strings (`0.1.171`) intact
+    if (ch === '.') {
+      const prev = i > 0 ? trimmed[i - 1] : ''
+      const next = i + 1 < trimmed.length ? trimmed[i + 1] : ''
+      if (prev >= '0' && prev <= '9' && next >= '0' && next <= '9') continue
+      // Keep common abbreviations (`Dr.`, `e.g.`, `v0.1`) intact
+      const before = trimmed.slice(start, i)
+      const lastSpace = before.lastIndexOf(' ')
+      const word = (lastSpace >= 0 ? before.slice(lastSpace + 1) : before).toLowerCase()
+      if (KNOWN_ABBREVIATIONS.has(word)) continue
+      if (next && next !== ' ' && next !== '"' && next !== "'" && next !== ')' && next !== ']') {
+        continue
+      }
+    }
+
+    // Advance past trailing closing quotes/brackets or repeated punctuation (`?!`, `...`)
+    let end = i + 1
+    while (
+      end < trimmed.length &&
+      (isSentenceEndChar(trimmed[end]) ||
+        trimmed[end] === '"' ||
+        trimmed[end] === "'" ||
+        trimmed[end] === ')' ||
+        trimmed[end] === ']')
+    ) {
+      end++
+    }
+    const chunk = trimmed.slice(start, end).trim()
+    if (chunk) {
+      sentences.push(...splitLongClause(chunk, maxChars))
+    }
+    start = end
+    while (start < trimmed.length && trimmed[start] === ' ') start++
+    i = start - 1
+  }
+
+  if (start < trimmed.length) {
+    const tail = trimmed.slice(start).trim()
+    if (tail) sentences.push(...splitLongClause(tail, maxChars))
+  }
+
+  return sentences.filter(hasSpeakableChar)
+}
+
+/**
  * Splits assistant output markdown into short, speakable sentences (~40–190 chars each)
  * so sentence-by-sentence pipelined TTS starts speaking immediately instead of waiting
  * for the entire message to synthesize at once.
  */
 export function splitSpokenSentences(markdown: string, maxChars = 190): string[] {
-  const prose = extractSpokenMarkdown(markdown)
-  if (!prose) return []
-
+  const paragraphs = extractSpokenParagraphs(markdown)
   const sentences: string[] = []
-  for (const line of prose.split('\n')) {
-    const trimmed = line.trim()
-    if (!trimmed) continue
-
-    let start = 0
-    for (let i = 0; i < trimmed.length; i++) {
-      const ch = trimmed[i]
-      if (!isSentenceEndChar(ch)) continue
-
-      // Keep decimal numbers (`3.14`) and version strings (`0.1.171`) intact
-      if (ch === '.') {
-        const prev = i > 0 ? trimmed[i - 1] : ''
-        const next = i + 1 < trimmed.length ? trimmed[i + 1] : ''
-        if (prev >= '0' && prev <= '9' && next >= '0' && next <= '9') continue
-        // Keep common abbreviations (`Dr.`, `e.g.`, `v0.1`) intact
-        const before = trimmed.slice(start, i)
-        const lastSpace = before.lastIndexOf(' ')
-        const word = (lastSpace >= 0 ? before.slice(lastSpace + 1) : before).toLowerCase()
-        if (KNOWN_ABBREVIATIONS.has(word)) continue
-        if (next && next !== ' ' && next !== '"' && next !== "'" && next !== ')' && next !== ']') {
-          continue
-        }
-      }
-
-      // Advance past trailing closing quotes/brackets or repeated punctuation (`?!`, `...`)
-      let end = i + 1
-      while (
-        end < trimmed.length &&
-        (isSentenceEndChar(trimmed[end]) ||
-          trimmed[end] === '"' ||
-          trimmed[end] === "'" ||
-          trimmed[end] === ')' ||
-          trimmed[end] === ']')
-      ) {
-        end++
-      }
-      const chunk = trimmed.slice(start, end).trim()
-      if (chunk) {
-        sentences.push(...splitLongClause(chunk, maxChars))
-      }
-      start = end
-      while (start < trimmed.length && trimmed[start] === ' ') start++
-      i = start - 1
-    }
-
-    if (start < trimmed.length) {
-      const tail = trimmed.slice(start).trim()
-      if (tail) sentences.push(...splitLongClause(tail, maxChars))
-    }
+  for (const para of paragraphs) {
+    sentences.push(...splitParagraphSentences(para, maxChars))
   }
+  return sentences
+}
 
-  return sentences.filter((s) => /[A-Za-z0-9\u0B80-\u0BFF]/.test(s))
+export interface ZenkoVoiceSynthesisOptions {
+  signal?: AbortSignal
+  provider?: string
+  voice?: string
+  rate?: number
+}
+
+function buildVoiceTtsBody(text: string, opts?: ZenkoVoiceSynthesisOptions): string {
+  return JSON.stringify({
+    text,
+    ...(opts?.provider ? { provider: opts.provider } : {}),
+    ...(opts?.voice ? { voice: opts.voice } : {}),
+    ...(opts?.rate ? { rate: opts.rate } : {}),
+  })
+}
+
+export async function extractVoiceHttpError(res: Response): Promise<string> {
+  let errText = `TTS HTTP ${res.status}`
+  try {
+    const j = await res.json()
+    if (j?.error) errText = String(j.error)
+  } catch {
+    // ignore non-JSON error
+  }
+  return errText
+}
+
+/**
+ * Fetches raw synthesized audio bytes from `/api/voice/tts` for direct Web Audio decoding
+ * without intermediate object-URL churn.
+ */
+export async function synthesizeWithZenkoVoiceBytes(
+  text: string,
+  opts?: ZenkoVoiceSynthesisOptions,
+): Promise<{ buffer: ArrayBuffer; contentType: string }> {
+  const res = await fetch('/api/voice/tts', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    signal: opts?.signal,
+    body: buildVoiceTtsBody(text, opts),
+  })
+  if (!res.ok) {
+    throw new Error(await extractVoiceHttpError(res))
+  }
+  const contentType = res.headers.get('content-type') || 'audio/mpeg'
+  const buffer = await res.arrayBuffer()
+  return { buffer, contentType }
+}
+
+/**
+ * Opens an incremental binary PCM stream from `/api/voice/tts/stream` (native Candle Kokoro-82M)
+ * or falls back transparently to standard encoded audio if another provider responds.
+ */
+export async function openZenkoVoiceStream(
+  text: string,
+  opts?: ZenkoVoiceSynthesisOptions,
+): Promise<Response> {
+  const res = await fetch('/api/voice/tts/stream', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    signal: opts?.signal,
+    body: buildVoiceTtsBody(text, opts),
+  })
+  if (!res.ok) {
+    throw new Error(await extractVoiceHttpError(res))
+  }
+  return res
 }
 
 /**
@@ -854,31 +1043,10 @@ export function splitSpokenSentences(markdown: string, maxChars = 190): string[]
  */
 export async function synthesizeWithZenkoVoice(
   text: string,
-  opts?: { signal?: AbortSignal; provider?: string; voice?: string; rate?: number },
+  opts?: ZenkoVoiceSynthesisOptions,
 ): Promise<string> {
-  const res = await fetch('/api/voice/tts', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    signal: opts?.signal,
-    body: JSON.stringify({
-      text,
-      ...(opts?.provider ? { provider: opts.provider } : {}),
-      ...(opts?.voice ? { voice: opts.voice } : {}),
-      ...(opts?.rate ? { rate: opts.rate } : {}),
-    }),
-  })
-  if (!res.ok) {
-    let errText = `TTS HTTP ${res.status}`
-    try {
-      const j = await res.json()
-      if (j?.error) errText = String(j.error)
-    } catch {
-      // ignore non-JSON error
-    }
-    throw new Error(errText)
-  }
-  const blob = await res.blob()
+  const { buffer, contentType } = await synthesizeWithZenkoVoiceBytes(text, opts)
+  const blob = new Blob([buffer], { type: contentType })
   return URL.createObjectURL(blob)
 }
 

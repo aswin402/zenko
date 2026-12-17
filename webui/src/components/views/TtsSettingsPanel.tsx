@@ -19,6 +19,7 @@ import {
   VOICE_RAM_POLICY_OPTIONS,
   formatVoiceBytes,
   publishVoiceConfig,
+  publishVoicePlaybackProfiles,
   synthesizeWithZenkoVoice,
   type VoiceBootstrapPayload,
   type VoiceConfigState,
@@ -172,6 +173,7 @@ export function TtsSettingsPanel({
     try {
       const res = await api<VoiceBootstrapPayload>('/api/voice/config')
       setLoadError(null)
+      publishVoicePlaybackProfiles(res.tts_playback_profiles)
       if (res.config) {
         const nextCfg = {
           ...res.config,

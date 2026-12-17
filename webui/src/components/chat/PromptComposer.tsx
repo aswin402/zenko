@@ -146,6 +146,98 @@ interface ComposerBackdropSpec {
   shadowVariant: 'soft' | 'deep' | 'subtle' | 'crisp' | 'none'
 }
 
+const HALO_SHADOW_BASE: Readonly<
+  Record<
+    Exclude<ComposerBackdropSpec['shadowVariant'], 'none'>,
+    {
+      haloTop: number
+      haloMid: number
+      haloBot: number
+      edgeTop: number
+      edgeBot: number
+      edgeSide: number
+    }
+  >
+> = {
+  soft: { haloTop: 48, haloMid: 36, haloBot: 58, edgeTop: 42, edgeBot: 50, edgeSide: 36 },
+  crisp: { haloTop: 48, haloMid: 36, haloBot: 58, edgeTop: 42, edgeBot: 50, edgeSide: 36 },
+  deep: { haloTop: 64, haloMid: 48, haloBot: 74, edgeTop: 56, edgeBot: 66, edgeSide: 48 },
+  subtle: { haloTop: 30, haloMid: 24, haloBot: 38, edgeTop: 28, edgeBot: 34, edgeSide: 24 },
+}
+
+function resolveComposerShadowVars(
+  densityPct: number,
+  shadowVariant: ComposerBackdropSpec['shadowVariant'],
+  themeMode: 'dark' | 'light',
+): CSSProperties {
+  const clamped = Math.max(0, Math.min(200, Math.round(densityPct)))
+  if (clamped === 0 || shadowVariant === 'none') {
+    return {
+      '--composer-shell-shadow': 'none',
+      '--composer-shadow-color-top': 'transparent',
+      '--composer-shadow-color-bot': 'transparent',
+      '--composer-shadow-scale': '0',
+    } as CSSProperties
+  }
+
+  const d = clamped / 100
+  const boost = d > 1 ? 1 + (d - 1) * 0.45 : 1
+  const base = HALO_SHADOW_BASE[shadowVariant] ?? HALO_SHADOW_BASE.soft
+  const mixPct = (v: number) => `${Math.max(0, Math.min(100, Math.round(v * d)))}%`
+  const shadowScale = Number((0.72 + 0.28 * d).toFixed(2))
+
+  if (themeMode === 'light') {
+    const topInk = Math.min(48, Math.round(7 * d * boost))
+    const botInk = Math.min(62, Math.round(13 * d * boost))
+    const shellBot = Math.min(60, Math.round(14 * d * boost))
+    const shellTop = Math.min(44, Math.round(8 * d * boost))
+    return {
+      '--composer-shadow-scale': String(shadowScale),
+      '--composer-shadow-color-top': `color-mix(in srgb, var(--fg) ${topInk}%, transparent)`,
+      '--composer-shadow-color-bot': `color-mix(in srgb, var(--fg) ${botInk}%, transparent)`,
+      '--composer-shell-shadow': `0 ${Math.round(10 * shadowScale)}px ${Math.round(26 * shadowScale)}px -14px color-mix(in srgb, var(--fg) ${shellBot}%, transparent), 0 2px ${Math.round(8 * shadowScale)}px -4px color-mix(in srgb, var(--fg) ${shellTop}%, transparent)`,
+      '--composer-halo-top-pct': mixPct(base.haloTop),
+      '--composer-halo-mid-pct': mixPct(base.haloMid),
+      '--composer-halo-bot-pct': mixPct(base.haloBot),
+      '--composer-edge-top-pct': mixPct(base.edgeTop),
+      '--composer-edge-bot-pct': mixPct(base.edgeBot),
+      '--composer-edge-side-pct': mixPct(base.edgeSide),
+    } as CSSProperties
+  }
+
+  const darkAlpha = Math.min(100, Math.round(d * 100))
+  const topBg = Math.min(92, Math.round(56 * Math.min(1.65, d)))
+  const topBorder = Math.min(34, Math.round(18 * Math.min(1.5, d)))
+  const botBg = Math.min(96, Math.round(70 * Math.min(1.4, d)))
+  const botFg = Math.min(18, Math.round(8 * Math.min(1.6, d)))
+  const topColor =
+    d <= 1
+      ? `color-mix(in srgb, color-mix(in srgb, var(--bg) 56%, var(--border-strong) 18%) ${darkAlpha}%, transparent)`
+      : `color-mix(in srgb, var(--bg) ${topBg}%, var(--border-strong) ${topBorder}%)`
+  const botColor =
+    d <= 1
+      ? `color-mix(in srgb, color-mix(in srgb, var(--bg) 70%, var(--fg) 8%) ${darkAlpha}%, transparent)`
+      : `color-mix(in srgb, var(--bg) ${botBg}%, var(--fg) ${botFg}%)`
+  const shellPrimary =
+    d <= 1
+      ? `color-mix(in srgb, color-mix(in srgb, var(--bg) 62%, var(--fg) 10%) ${darkAlpha}%, transparent)`
+      : `color-mix(in srgb, var(--bg) ${Math.min(96, Math.round(62 * Math.min(1.55, d)))}%, var(--fg) ${Math.min(20, Math.round(10 * Math.min(1.6, d)))}%)`
+  const shellSecondary = `color-mix(in srgb, var(--border-strong) ${Math.min(68, Math.round(34 * d))}%, transparent)`
+
+  return {
+    '--composer-shadow-scale': String(shadowScale),
+    '--composer-shadow-color-top': topColor,
+    '--composer-shadow-color-bot': botColor,
+    '--composer-shell-shadow': `0 ${Math.round(10 * shadowScale)}px ${Math.round(26 * shadowScale)}px -14px ${shellPrimary}, 0 2px ${Math.round(8 * shadowScale)}px -4px ${shellSecondary}`,
+    '--composer-halo-top-pct': mixPct(base.haloTop),
+    '--composer-halo-mid-pct': mixPct(base.haloMid),
+    '--composer-halo-bot-pct': mixPct(base.haloBot),
+    '--composer-edge-top-pct': mixPct(base.edgeTop),
+    '--composer-edge-bot-pct': mixPct(base.edgeBot),
+    '--composer-edge-side-pct': mixPct(base.edgeSide),
+  } as CSSProperties
+}
+
 const COMPOSER_BACKDROP_PRESETS: Readonly<Record<ComposerBackdropStyle, ComposerBackdropSpec>> = {
   soft_blur_shadow: {
     hasVeil: true,
@@ -714,12 +806,22 @@ export const PromptComposer = memo(function PromptComposer({
       Math.round(Number(chatSlot?.composer_backdrop_blur_px ?? 12) * backdropSpec.blurScale),
     ),
   )
+  const shadowDensityPct = Math.max(
+    0,
+    Math.min(200, Math.round(Number(chatSlot?.composer_backdrop_shadow_density ?? 100))),
+  )
   const showBackdropVeil =
     (!compactWrapper || previewBackdrop) && backdropSpec.hasVeil
   const showBackdropShadow =
     (!compactWrapper || previewBackdrop) &&
     chatSlot?.composer_backdrop_shadow !== false &&
+    shadowDensityPct > 0 &&
     backdropSpec.shadowVariant !== 'none'
+  const composerShadowVars = resolveComposerShadowVars(
+    showBackdropShadow ? shadowDensityPct : 0,
+    backdropSpec.shadowVariant,
+    themeMode,
+  )
   const menuAnim =
     menuOpenAnimation ||
     (typeof document !== 'undefined' ? document.documentElement.dataset.menuOpenAnim : undefined) ||
@@ -1445,7 +1547,11 @@ export const PromptComposer = memo(function PromptComposer({
             'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.5) 12px, #000 28px, #000 calc(100% - 28px), rgba(0,0,0,0.5) calc(100% - 12px), transparent 100%), linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.5) 12px, #000 30px, #000 calc(100% - 18px), rgba(0,0,0,0.5) calc(100% - 8px), transparent 100%)'
           const avgVeilPct = Math.round((backdropSpec.topFadePct + backdropSpec.botFadePct) / 2)
           return (
-            <div className="relative flex w-full min-w-0 flex-col">
+            <div
+              data-backdrop-shadow-density={showBackdropShadow ? shadowDensityPct : 0}
+              style={composerShadowVars}
+              className="relative flex w-full min-w-0 flex-col"
+            >
               {/* Seamless 360° corner-to-corner feathered blur + veil + ambient shadow halo directly sampling scrolling chat text */}
               {showBackdropVeil || showBackdropShadow ? (
                 <div
@@ -1550,7 +1656,9 @@ export const PromptComposer = memo(function PromptComposer({
                   <ComposerFocusFrame
                     chatSlot={chatSlot}
                     rawComposerVariant={rawComposerVariant}
+                    themeMode={themeMode}
                     previewFocused={previewFocused}
+                    suppressRim={loaderActive}
                   >
                     <ComposerRimLoader
                       chatSlot={chatSlot}

@@ -4,6 +4,26 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.196] - 2026-12-17
+
+Added Active Rim Loader animations & spectrum controls to Composer Focus Effect, added theme-adaptive Shadow Density customization to Prompt Input Shell, fixed duplicated phase icons in Calm Live Status mode, and shipped an adaptive progressive-chunking + gapless Web Audio + native Candle Kokoro binary PCM streaming Read Aloud pipeline.
+
+### Added
+- **Adaptive Progressive Read Aloud & Native Kokoro PCM Streaming (`crates/zenko-core/src/{constants,registry}.rs`, `crates/zenko-providers/src/{lib,native_voice}.rs`, `crates/zenko-webui/src/{lib,api/voice}.rs`, `webui/src/lib/{voice,tts-pipeline}.ts`, `webui/src/hooks/use-chatcn-read-aloud.ts`, `webui/src/components/{ui/chatcn/read-aloud,chat/ChatStream,views/TtsSettingsPanel}.tsx`):**
+  - Centralized declarative per-provider `VOICE_TTS_PLAYBACK_PROFILES` (`max_concurrency`, `prefetch_ahead`, `first_chunk_chars`, `chunk_chars`, `supports_pcm_stream`, `paragraph_pause_ms`, `max_cache_bytes`) in `zenko-core` and served them via `GET /api/voice/config` (enforcing `max_concurrency = 1` on local engines so local RAM stays fixed at a single model instance).
+  - Implemented `synthesize_native_tts_stream` and `POST /api/voice/tts/stream` using progressive Kokoro phoneme chunking (`96` tokens for Chunk 0 -> `260` tokens for steady chunks), length-prefixed 16-bit LE binary `ZKTS` PCM framing over a bounded `mpsc::channel(4)`, and immediate cancellation on client disconnect.
+  - Built zero-regex `extractSpokenParagraphs` / `planReadAloudChunks`, a 3-state binary `ZKTS` stream decoder FSM, and `AdaptiveTtsPlayer` with priority-ordered sliding-window prefetching, gapless Web Audio API `AudioBufferSourceNode` scheduling, bounded 12 MB replay caching, and live relative playback-rate adjustment.
+- **Composer Focus Effect Rim Loader Options (`crates/zenko-core/src/{ui,studio_schema/{mod,tree}}.rs`, `webui/src/lib/{types,api}.ts`, `webui/src/components/chat/{ComposerFocusFrame,ComposerRimLoader,PromptComposer}.tsx`, `webui/src/components/views/{AppearanceStudio,RimLoaderColorPicker,ChatCnStudioPreviews}.tsx`):**
+  - Added all 7 Active Rim Loader effects (`boardui_composer_loader`, `libraries_border_beam`, `conic_sweep`, `dual_comet`, `pulse_halo`, `dashed_marching`, `shimmer_top_bar`), curated spectrum palettes, secondary custom focus color, speed, gradient, and glow toggles to Composer Focus Effect by reusing `ComposerRimLoader` (`overlayOnly`, zero layout shift on `conic_sweep`, yielding automatically when an Active Rim Loader is running).
+- **Prompt Input Shell Shadow Density Customization (`crates/zenko-core/src/{ui,studio_schema/tree}.rs`, `webui/src/lib/{types,api}.ts`, `webui/src/components/chat/PromptComposer.tsx`, `webui/src/index.css`, `webui/src/components/views/ChatCnStudioPreviews.tsx`):**
+  - Added `composer_backdrop_shadow_density` (`0%–200%`, step `10%`, default `100%`) driving theme-adaptive `color-mix` CSS custom properties across `.zenko-composer-float-shadow`, `.zenko-composer-halo-shadow`, `.zenko-composer-edge-*`, and `--composer-shell-shadow` with zero hardcoded black shadows.
+
+### Fixed
+- **Calm Live Status Mode Duplicated Icons (`webui/src/components/chat/ThinkingActivityKit.tsx`):**
+  - Added a declarative `ICON_BEARING_LOADER_STYLES` set (`zenko_themed_icon`, `rareui_animated_icon`, `phase_icon_pulse`) in `LiveStateStatusRow` so icon-bearing loaders no longer render a second static phase icon next to themselves.
+- **Theme-Adaptive Lift Shadow (`webui/src/components/chat/ComposerFocusFrame.tsx`):**
+  - Replaced hardcoded `rgba(0, 0, 0, 0.56)` in `lift_elevate` focus mode with `var(--composer-shadow-color-bot)`.
+
 ## [0.1.195] - 2026-12-17
 
 Expanded Zenko with free-tier LLM providers, OpenAI Codex OAuth + Responses API live reasoning, 4 free/monthly-credit cloud TTS providers, zero-blink Agent Activity Trace transitions across all 3 modes, flicker-free incremental code-block streaming, borderless minimal Questionnaire variants, and redesigned Settings panels.

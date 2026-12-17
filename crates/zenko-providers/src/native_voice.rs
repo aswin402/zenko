@@ -20,14 +20,16 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokenizers::Tokenizer;
 use zenko_core::{
-    Result, VOICE_NATIVE_IDLE_UNLOAD_SECS, VOICE_WHISPER_MAX_DECODE_TOKENS, VOICE_WHISPER_N_FFT,
+    Result, VOICE_KOKORO_DEFAULT_MODEL_ID, VOICE_KOKORO_DEFAULT_VOICE,
+    VOICE_KOKORO_FIRST_CHUNK_MAX_TOKENS, VOICE_KOKORO_INTER_CHUNK_PAUSE_MS,
+    VOICE_KOKORO_MAX_CHUNK_TOKENS, VOICE_NATIVE_IDLE_UNLOAD_SECS,
+    VOICE_TTS_STREAM_CHANNEL_CAPACITY, VOICE_TTS_STREAM_FLAG_FINAL, VOICE_TTS_STREAM_MAGIC,
+    VOICE_TTS_STREAM_VERSION, VOICE_WHISPER_MAX_DECODE_TOKENS, VOICE_WHISPER_N_FFT,
     VOICE_WHISPER_SAMPLE_RATE, ZenkoError, find_voice_local_model,
 };
 
 use crate::voice::{SttResult, TtsAudio};
 
-const DEFAULT_KOKORO_VOICE: &str = "af_heart";
-const KOKORO_MAX_CHUNK_TOKENS: usize = 260;
 const WHISPER_HOP_LENGTH: usize = 160;
 const WHISPER_SILENCE_RMS_THRESHOLD: f32 = 0.008;
 const WHISPER_SILENCE_LEAD_FRAMES: usize = 20;
@@ -295,7 +297,16 @@ fn resolve_kokoro_voice(raw: &str) -> String {
     const PREFIXES: &[&str] = &["af_", "am_", "bf_", "bm_"];
     match PREFIXES.iter().any(|p| trimmed.starts_with(p)) {
         true => trimmed.to_string(),
-        false => DEFAULT_KOKORO_VOICE.to_string(),
+        false => VOICE_KOKORO_DEFAULT_VOICE.to_string(),
+    }
+}
+
+/// Shared float32 -> signed 16-bit little-endian PCM quantization routine.
+fn write_pcm16_le(samples: &[f32], out: &mut Vec<u8>) {
+    out.reserve(samples.len().saturating_mul(2));
+    for &s in samples {
+        let q = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        out.extend_from_slice(&q.to_le_bytes());
     }
 }
 
@@ -316,12 +327,35 @@ pub fn encode_pcm16_mono_wav(samples: &[f32], sample_rate: u32) -> Vec<u8> {
     wav.extend_from_slice(&16u16.to_le_bytes());
     wav.extend_from_slice(b"data");
     wav.extend_from_slice(&data_len.to_le_bytes());
-    for &s in samples {
-        let clamped = s.clamp(-1.0, 1.0);
-        let q = (clamped * 32767.0).round() as i16;
-        wav.extend_from_slice(&q.to_le_bytes());
-    }
+    write_pcm16_le(samples, &mut wav);
     wav
+}
+
+/// 12-byte binary header for Zenko incremental PCM TTS streaming (`application/vnd.zenko.tts-stream`).
+/// Layout (LE): `[0..4] magic "ZKTS"`, `[4] version`, `[5] channels (1)`, `[6..8] bits (16)`, `[8..12] sample_rate`.
+pub fn encode_pcm_stream_header(sample_rate: u32) -> [u8; 12] {
+    let mut hdr = [0u8; 12];
+    hdr[0..4].copy_from_slice(&VOICE_TTS_STREAM_MAGIC);
+    hdr[4] = VOICE_TTS_STREAM_VERSION;
+    hdr[5] = 1;
+    hdr[6..8].copy_from_slice(&16u16.to_le_bytes());
+    hdr[8..12].copy_from_slice(&sample_rate.to_le_bytes());
+    hdr
+}
+
+/// Length-prefixed binary PCM frame: `[0..4] payload_bytes`, `[4..6] pause_before_ms`, `[6..8] flags`, `[8..] i16 LE PCM`.
+pub fn encode_pcm_stream_frame(samples: &[f32], pause_before_ms: u16, is_final: bool) -> Vec<u8> {
+    let payload_len = (samples.len().saturating_mul(2)) as u32;
+    let flags: u16 = match is_final {
+        true => VOICE_TTS_STREAM_FLAG_FINAL,
+        false => 0,
+    };
+    let mut frame = Vec::with_capacity(8 + payload_len as usize);
+    frame.extend_from_slice(&payload_len.to_le_bytes());
+    frame.extend_from_slice(&pause_before_ms.to_le_bytes());
+    frame.extend_from_slice(&flags.to_le_bytes());
+    write_pcm16_le(samples, &mut frame);
+    frame
 }
 
 /// Deterministic Slaney-scaled Mel filterbank matching OpenAI Whisper / `librosa.filters.mel`.
@@ -675,7 +709,7 @@ fn load_kokoro_voice_tensor(engine: &mut CachedTtsEngine, voice: &str) -> Result
         false => engine
             .model_dir
             .join("voices")
-            .join(format!("{DEFAULT_KOKORO_VOICE}.pt")),
+            .join(format!("{VOICE_KOKORO_DEFAULT_VOICE}.pt")),
     };
     if !path.is_file() {
         return Err(ZenkoError::Provider(format!(
@@ -692,8 +726,13 @@ fn load_kokoro_voice_tensor(engine: &mut CachedTtsEngine, voice: &str) -> Result
     Ok(tensor_f32)
 }
 
-fn phonemes_to_chunks(phonemes: &str, vocab: &HashMap<String, i64>) -> Vec<Vec<i64>> {
-    let mut ids_with_break: Vec<(i64, u8)> = Vec::new();
+fn phonemes_to_chunks_progressive(
+    phonemes: &str,
+    vocab: &HashMap<String, i64>,
+    first_chunk_max_tokens: usize,
+    steady_chunk_max_tokens: usize,
+) -> Vec<Vec<i64>> {
+    let mut ids_with_break: Vec<(i64, u8)> = Vec::with_capacity(phonemes.len());
     let mut buf = [0u8; 4];
     for ch in phonemes.chars() {
         let brk = match ch {
@@ -709,10 +748,16 @@ fn phonemes_to_chunks(phonemes: &str, vocab: &HashMap<String, i64>) -> Vec<Vec<i
     if ids_with_break.is_empty() {
         return Vec::new();
     }
+    let first_cap = first_chunk_max_tokens.max(1);
+    let steady_cap = steady_chunk_max_tokens.max(1);
     let mut chunks = Vec::new();
     let mut start = 0usize;
     while start < ids_with_break.len() {
-        let limit = (start + KOKORO_MAX_CHUNK_TOKENS).min(ids_with_break.len());
+        let cap = match chunks.is_empty() {
+            true => first_cap,
+            false => steady_cap,
+        };
+        let limit = (start + cap).min(ids_with_break.len());
         let end = match limit == ids_with_break.len() {
             true => limit,
             false => (1u8..=3u8)
@@ -732,6 +777,16 @@ fn phonemes_to_chunks(phonemes: &str, vocab: &HashMap<String, i64>) -> Vec<Vec<i
         start = end;
     }
     chunks
+}
+
+#[allow(dead_code)]
+fn phonemes_to_chunks(phonemes: &str, vocab: &HashMap<String, i64>) -> Vec<Vec<i64>> {
+    phonemes_to_chunks_progressive(
+        phonemes,
+        vocab,
+        VOICE_KOKORO_MAX_CHUNK_TOKENS,
+        VOICE_KOKORO_MAX_CHUNK_TOKENS,
+    )
 }
 
 fn token_id(tokenizer: &Tokenizer, token: &str) -> Result<u32> {
@@ -1210,6 +1265,210 @@ fn run_whisper_segment(stt: &mut CachedSttEngine, mel_seg: &Tensor, speech_secs:
     Ok(text.trim().to_string())
 }
 
+struct PreparedKokoroPlan {
+    voice_pack: Tensor,
+    chunks: Vec<Vec<i64>>,
+    sample_rate: u32,
+    pack_rows: usize,
+    used_at: Instant,
+}
+
+fn ensure_and_prepare_kokoro(
+    guard: &mut Option<CachedTtsEngine>,
+    models_root: &Path,
+    model_id_clean: &str,
+    kokoro_voice: &str,
+    text: &str,
+    idle_unload_secs: u64,
+    first_chunk_max_tokens: usize,
+    steady_chunk_max_tokens: usize,
+) -> Result<PreparedKokoroPlan> {
+    evict_stale_tts(guard, idle_unload_secs);
+
+    let needs_load = match guard.as_ref() {
+        Some(existing) => existing.model_id != model_id_clean,
+        None => true,
+    };
+    if needs_load {
+        *guard = None;
+        set_tts_snapshot(None);
+        let loaded = load_kokoro_engine(models_root, model_id_clean)?;
+        set_tts_snapshot(Some(loaded.model_id.clone()));
+        *guard = Some(loaded);
+    }
+
+    let engine = guard
+        .as_mut()
+        .ok_or_else(|| ZenkoError::Provider("native TTS engine failed to initialize".into()))?;
+    let used_at = Instant::now();
+    engine.last_used = used_at;
+
+    let voice_pack = load_kokoro_voice_tensor(engine, kokoro_voice)?;
+    let g2p = match kokoro_voice.starts_with("bf_") || kokoro_voice.starts_with("bm_") {
+        true => engine.g2p_gb.get_or_insert_with(|| G2P::new(Language::EnglishGB)),
+        false => engine.g2p_us.get_or_insert_with(|| G2P::new(Language::EnglishUS)),
+    };
+    let (phonemes, _) = g2p
+        .g2p(text)
+        .map_err(|e| ZenkoError::Provider(format!("English G2P failed: {e}")))?;
+    let chunks = phonemes_to_chunks_progressive(
+        &phonemes,
+        &engine.config.vocab,
+        first_chunk_max_tokens,
+        steady_chunk_max_tokens,
+    );
+    if chunks.is_empty() {
+        return Err(ZenkoError::Provider(
+            "nothing speakable produced by English G2P".into(),
+        ));
+    }
+    let sample_rate = engine.config.sample_rate.max(16_000);
+    let pack_rows = voice_pack.dim(0).unwrap_or(1);
+    Ok(PreparedKokoroPlan {
+        voice_pack,
+        chunks,
+        sample_rate,
+        pack_rows,
+        used_at,
+    })
+}
+
+fn forward_kokoro_chunk(
+    engine: &CachedTtsEngine,
+    voice_pack: &Tensor,
+    pack_rows: usize,
+    chunk: &[i64],
+    speed: f32,
+) -> Result<Vec<f32>> {
+    let row_idx = chunk.len().min(pack_rows.saturating_sub(1));
+    let ref_s = voice_pack
+        .i(row_idx)
+        .and_then(|t| t.reshape((1, 256)))
+        .map_err(|e| ZenkoError::Provider(format!("voice style slice failed: {e}")))?;
+    let audio_t = engine
+        .model
+        .forward(chunk, &ref_s, speed, &Device::Cpu)
+        .map_err(|e| ZenkoError::Provider(format!("Kokoro-82M Candle forward failed: {e}")))?;
+    audio_t
+        .flatten_all()
+        .and_then(|t| t.to_vec1())
+        .map_err(|e| ZenkoError::Provider(format!("Kokoro audio extract failed: {e}")))
+}
+
+/// Streaming handle for native Candle Kokoro-82M incremental PCM output.
+/// Uses the single shared in-process model instance (0 extra RAM) and a bounded
+/// backpressure channel (`VOICE_TTS_STREAM_CHANNEL_CAPACITY`) that stops inference
+/// immediately if the caller cancels or disconnects.
+pub struct NativeTtsStream {
+    pub sample_rate: u32,
+    pub voice: String,
+    pub rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
+}
+
+/// Synthesizes English speech purely in-process using Candle Kokoro-82M and streams
+/// length-prefixed 16-bit LE PCM frames as each progressive token chunk finishes.
+pub async fn synthesize_native_tts_stream(
+    models_root: PathBuf,
+    model_id: String,
+    text: String,
+    voice: String,
+    rate: f32,
+    idle_unload_secs: u64,
+) -> Result<NativeTtsStream> {
+    let model_id_clean = match model_id.trim().is_empty() {
+        true => VOICE_KOKORO_DEFAULT_MODEL_ID.to_string(),
+        false => model_id.trim().to_string(),
+    };
+    let kokoro_voice = resolve_kokoro_voice(&voice);
+    let speed = rate.clamp(0.5, 2.0);
+    let (init_tx, init_rx) = tokio::sync::oneshot::channel::<Result<(u32, String)>>();
+    let (frame_tx, frame_rx) =
+        tokio::sync::mpsc::channel::<Vec<u8>>(VOICE_TTS_STREAM_CHANNEL_CAPACITY);
+
+    tokio::task::spawn_blocking(move || {
+        let mut guard = match tts_cache_cell().lock() {
+            Ok(g) => g,
+            Err(_) => {
+                let _ = init_tx.send(Err(ZenkoError::Provider(
+                    "native TTS cache lock poisoned".into(),
+                )));
+                return;
+            }
+        };
+
+        let plan = match ensure_and_prepare_kokoro(
+            &mut guard,
+            &models_root,
+            &model_id_clean,
+            &kokoro_voice,
+            &text,
+            idle_unload_secs,
+            VOICE_KOKORO_FIRST_CHUNK_MAX_TOKENS,
+            VOICE_KOKORO_MAX_CHUNK_TOKENS,
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = init_tx.send(Err(e));
+                return;
+            }
+        };
+
+        if init_tx.send(Ok((plan.sample_rate, kokoro_voice))).is_err() {
+            return;
+        }
+
+        if frame_tx
+            .blocking_send(encode_pcm_stream_header(plan.sample_rate).to_vec())
+            .is_err()
+        {
+            return;
+        }
+
+        let total_chunks = plan.chunks.len();
+        if let Some(engine) = guard.as_ref() {
+            for (idx, chunk) in plan.chunks.iter().enumerate() {
+                if frame_tx.is_closed() {
+                    break;
+                }
+                let Ok(samples) = forward_kokoro_chunk(
+                    engine,
+                    &plan.voice_pack,
+                    plan.pack_rows,
+                    chunk,
+                    speed,
+                ) else {
+                    break;
+                };
+                let pause_ms = match idx > 0 {
+                    true => VOICE_KOKORO_INTER_CHUNK_PAUSE_MS,
+                    false => 0,
+                };
+                let frame = encode_pcm_stream_frame(&samples, pause_ms, idx + 1 == total_chunks);
+                if frame_tx.blocking_send(frame).is_err() {
+                    break;
+                }
+            }
+        }
+
+        if idle_unload_secs == 0 {
+            *guard = None;
+            set_tts_snapshot(None);
+        }
+        drop(guard);
+        schedule_idle_reap(true, idle_unload_secs, plan.used_at);
+    });
+
+    let (sample_rate, resolved_voice) = init_rx
+        .await
+        .map_err(|_| ZenkoError::Provider("native TTS stream worker cancelled".into()))??;
+
+    Ok(NativeTtsStream {
+        sample_rate,
+        voice: resolved_voice,
+        rx: frame_rx,
+    })
+}
+
 /// Synthesizes English speech purely in-process using Candle Kokoro-82M (`audio/wav`).
 pub async fn synthesize_native_tts(
     models_root: PathBuf,
@@ -1220,7 +1479,7 @@ pub async fn synthesize_native_tts(
     idle_unload_secs: u64,
 ) -> Result<TtsAudio> {
     let model_id_clean = match model_id.trim().is_empty() {
-        true => "kokoro-82m-candle".to_string(),
+        true => VOICE_KOKORO_DEFAULT_MODEL_ID.to_string(),
         false => model_id.trim().to_string(),
     };
     let kokoro_voice = resolve_kokoro_voice(&voice);
@@ -1230,62 +1489,26 @@ pub async fn synthesize_native_tts(
         let mut guard = tts_cache_cell()
             .lock()
             .map_err(|_| ZenkoError::Provider("native TTS cache lock poisoned".into()))?;
-        evict_stale_tts(&mut guard, idle_unload_secs);
+        let plan = ensure_and_prepare_kokoro(
+            &mut guard,
+            &models_root,
+            &model_id_clean,
+            &kokoro_voice,
+            &text,
+            idle_unload_secs,
+            VOICE_KOKORO_MAX_CHUNK_TOKENS,
+            VOICE_KOKORO_MAX_CHUNK_TOKENS,
+        )?;
 
-        let needs_load = match guard.as_ref() {
-            Some(existing) => existing.model_id != model_id_clean,
-            None => true,
-        };
-        if needs_load {
-            *guard = None;
-            set_tts_snapshot(None);
-            let loaded = load_kokoro_engine(&models_root, &model_id_clean)?;
-            set_tts_snapshot(Some(loaded.model_id.clone()));
-            *guard = Some(loaded);
-        }
-
-        let engine = guard
-            .as_mut()
-            .ok_or_else(|| ZenkoError::Provider("native TTS engine failed to initialize".into()))?;
-        let now = Instant::now();
-        engine.last_used = now;
-
-        let voice_pack = load_kokoro_voice_tensor(engine, &kokoro_voice)?;
-        let g2p = match kokoro_voice.starts_with("bf_") || kokoro_voice.starts_with("bm_") {
-            true => engine.g2p_gb.get_or_insert_with(|| G2P::new(Language::EnglishGB)),
-            false => engine.g2p_us.get_or_insert_with(|| G2P::new(Language::EnglishUS)),
-        };
-        let (phonemes, _) = g2p
-            .g2p(&text)
-            .map_err(|e| ZenkoError::Provider(format!("English G2P failed: {e}")))?;
-        let chunks = phonemes_to_chunks(&phonemes, &engine.config.vocab);
-        if chunks.is_empty() {
-            return Err(ZenkoError::Provider(
-                "nothing speakable produced by English G2P".into(),
-            ));
-        }
-
-        let sample_rate = engine.config.sample_rate.max(16_000);
-        let pause_samples = (sample_rate as usize) / 12;
+        let pause_samples = (plan.sample_rate as usize) / 12;
         let mut pcm_out: Vec<f32> = Vec::new();
-        let pack_rows = voice_pack.dim(0).unwrap_or(1);
+        let engine = guard
+            .as_ref()
+            .ok_or_else(|| ZenkoError::Provider("native TTS engine unavailable".into()))?;
 
-        for (idx, chunk) in chunks.iter().enumerate() {
-            let row_idx = chunk.len().min(pack_rows.saturating_sub(1));
-            let ref_s = voice_pack
-                .i(row_idx)
-                .and_then(|t| t.reshape((1, 256)))
-                .map_err(|e| ZenkoError::Provider(format!("voice style slice failed: {e}")))?;
-            let audio_t = engine
-                .model
-                .forward(chunk, &ref_s, speed, &Device::Cpu)
-                .map_err(|e| {
-                    ZenkoError::Provider(format!("Kokoro-82M Candle forward failed: {e}"))
-                })?;
-            let samples: Vec<f32> = audio_t
-                .flatten_all()
-                .and_then(|t| t.to_vec1())
-                .map_err(|e| ZenkoError::Provider(format!("Kokoro audio extract failed: {e}")))?;
+        for (idx, chunk) in plan.chunks.iter().enumerate() {
+            let samples =
+                forward_kokoro_chunk(engine, &plan.voice_pack, plan.pack_rows, chunk, speed)?;
             if idx > 0 && !pcm_out.is_empty() {
                 pcm_out.extend(std::iter::repeat_n(0.0_f32, pause_samples));
             }
@@ -1297,7 +1520,7 @@ pub async fn synthesize_native_tts(
             set_tts_snapshot(None);
         }
 
-        let wav_bytes = encode_pcm16_mono_wav(&pcm_out, sample_rate);
+        let wav_bytes = encode_pcm16_mono_wav(&pcm_out, plan.sample_rate);
         Ok((
             TtsAudio {
                 bytes: wav_bytes,
@@ -1305,7 +1528,7 @@ pub async fn synthesize_native_tts(
                 provider: "native_rust".into(),
                 voice: kokoro_voice,
             },
-            now,
+            plan.used_at,
         ))
     })
     .await
@@ -1612,5 +1835,31 @@ mod tests {
             "unexpected Q4_0 transcript: {:?}",
             stt_q4.text
         );
+    }
+
+    #[test]
+    fn progressive_phoneme_chunking_keeps_first_chunk_compact_and_frames_pcm_stream() {
+        let mut vocab = HashMap::new();
+        for (idx, ch) in ['a', 'b', ' ', '.', ','].into_iter().enumerate() {
+            vocab.insert(ch.to_string(), (idx + 1) as i64);
+        }
+        let phonemes = "aaaa aaaa. bbbb bbbb bbbb bbbb. aaaa aaaa aaaa.";
+        let chunks = phonemes_to_chunks_progressive(phonemes, &vocab, 12, 24);
+        assert!(chunks.len() >= 2);
+        assert!(chunks[0].len() <= 12);
+        assert!(chunks[1].len() <= 24);
+
+        let hdr = encode_pcm_stream_header(24_000);
+        assert_eq!(&hdr[0..4], &VOICE_TTS_STREAM_MAGIC);
+        assert_eq!(hdr[4], VOICE_TTS_STREAM_VERSION);
+        assert_eq!(hdr[5], 1);
+        assert_eq!(u16::from_le_bytes([hdr[6], hdr[7]]), 16);
+        assert_eq!(u32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]), 24_000);
+
+        let frame = encode_pcm_stream_frame(&[0.0, 1.0, -1.0], 83, true);
+        assert_eq!(u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]), 6);
+        assert_eq!(u16::from_le_bytes([frame[4], frame[5]]), 83);
+        assert_eq!(u16::from_le_bytes([frame[6], frame[7]]), VOICE_TTS_STREAM_FLAG_FINAL);
+        assert_eq!(frame.len(), 14);
     }
 }

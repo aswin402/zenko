@@ -19,6 +19,8 @@ export type ComposerRimLoaderStyle =
 
 export type ComposerRimColorTone =
   | 'theme_accent'
+  | 'border_strong'
+  | 'foreground'
   | 'iridescent'
   | 'vermilion_ember'
   | 'ocean'
@@ -45,6 +47,28 @@ const RIM_PALETTE_TABLE: Readonly<Record<Exclude<ComposerRimColorTone, 'custom'>
     primary: 'var(--accent)',
     secondary: 'color-mix(in srgb, var(--accent) 55%, var(--fg))',
     beamVariant: 'theme_accent',
+  },
+  border_strong: {
+    colors: [
+      'var(--border-strong)',
+      'var(--muted)',
+      'color-mix(in srgb, var(--border-strong) 80%, var(--fg))',
+      'var(--border-strong)',
+    ],
+    primary: 'var(--border-strong)',
+    secondary: 'var(--muted)',
+    beamVariant: 'mono',
+  },
+  foreground: {
+    colors: [
+      'var(--fg)',
+      'color-mix(in srgb, var(--fg) 75%, var(--muted))',
+      'var(--fg)',
+      'color-mix(in srgb, var(--fg) 60%, var(--border-strong))',
+    ],
+    primary: 'var(--fg)',
+    secondary: 'color-mix(in srgb, var(--fg) 58%, var(--muted))',
+    beamVariant: 'mono',
   },
   iridescent: {
     colors: ['#5eead4', '#46baec', '#e633a4', '#00faa7'],
@@ -126,12 +150,16 @@ export interface ComposerRimLoaderProps {
   active: boolean
   themeMode?: 'dark' | 'light'
   radius?: number
+  /** When true (e.g. reused by ComposerFocusFrame), skip composer_rim_loader chrome & avoid surface/layout shift. */
+  overlayOnly?: boolean
+  /** Optional stroke/border thickness in px (defaults to each effect's native thickness). */
+  strokeWidth?: number
   className?: string
 }
 
 /**
  * Standalone Active Rim Loader wrapping the Prompt Composer while Zenko works.
- * Supports 8 distinct animated rim effects, 8 color palettes (including custom
+ * Supports 8 distinct animated rim effects, curated color palettes (including custom
  * primary/secondary hex pickers), cadence control, glow strength, and its own
  * independent per-component border/radius/background chrome.
  */
@@ -141,6 +169,8 @@ export function ComposerRimLoader({
   active,
   themeMode = 'dark',
   radius = 20,
+  overlayOnly = false,
+  strokeWidth,
   className,
 }: ComposerRimLoaderProps) {
   const uid = useId().replace(/[^a-zA-Z0-9]/g, '')
@@ -160,7 +190,7 @@ export function ComposerRimLoader({
         secondary: rawPalette.primary,
         beamVariant: 'mono',
       }
-  const rimChrome = resolveComponentChrome(chatSlot, 'composer_rim_loader')
+  const rimChrome = overlayOnly ? '' : resolveComponentChrome(chatSlot, 'composer_rim_loader')
 
   if (style === 'none') {
     return rimChrome ? (
@@ -187,10 +217,11 @@ export function ComposerRimLoader({
           colors={palette.colors}
           speed={speedSec}
           intensity={strength}
+          line={strokeWidth ? Math.max(1.5, strokeWidth + 0.5) : 2.5}
           bloom={useGlow ? 14 : 0}
           bloomStrength={useGlow ? 0.3 : 0}
           glow={useGlow}
-          surface={active}
+          surface={overlayOnly ? false : active}
           radius={radius}
         >
           {children}
@@ -225,6 +256,7 @@ export function ComposerRimLoader({
 
   if (style === 'conic_sweep') {
     const [c0, c1, c2, c3] = palette.colors
+    const ringPx = Math.max(1.5, strokeWidth ?? 1.5)
     return (
       <div
         data-slot="composer-rim-loader"
@@ -232,22 +264,30 @@ export function ComposerRimLoader({
         data-rim-tone={chatSlot?.composer_loader_color_tone || 'theme_accent'}
         data-rim-gradient={useGradient ? 'on' : 'off'}
         data-rim-glow={useGlow ? 'on' : 'off'}
-        className={cn('relative', active && 'p-[1.5px]', rimChrome, className)}
+        className={cn('relative', rimChrome, className)}
         style={{ borderRadius: `${radius}px` }}
       >
+        <div className="relative z-10">{children}</div>
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 overflow-hidden"
-          style={{ borderRadius: `${radius}px` }}
+          className="pointer-events-none absolute inset-0 z-20 overflow-hidden transition-opacity duration-300"
+          style={{
+            borderRadius: `${radius}px`,
+            padding: `${ringPx}px`,
+            opacity: active ? strength : 0,
+            WebkitMask: 'linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)',
+            WebkitMaskComposite: 'xor',
+            mask: 'linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)',
+            maskComposite: 'exclude',
+          }}
         >
           <span
             className={cn(
-              'pointer-events-none absolute -inset-[80%] transition-opacity duration-300',
-              active ? 'zenko-rim-spin' : 'opacity-0',
+              'pointer-events-none absolute -inset-[80%]',
+              active && 'zenko-rim-spin',
             )}
             style={
               {
-                opacity: active ? strength : 0,
                 animationDuration: `${speedSec}s`,
                 background: useGradient
                   ? `conic-gradient(from 0deg, transparent 0deg, ${c0} 60deg, ${c1} 125deg, transparent 190deg, ${c2} 255deg, ${c3} 320deg, transparent 360deg)`
@@ -256,12 +296,6 @@ export function ComposerRimLoader({
             }
           />
         </span>
-        <div
-          className={cn('relative z-10', active ? 'bg-[var(--bg)]' : 'bg-transparent')}
-          style={{ borderRadius: `${Math.max(2, radius - 2)}px` }}
-        >
-          {children}
-        </div>
       </div>
     )
   }
@@ -269,6 +303,7 @@ export function ComposerRimLoader({
   if (style === 'dual_comet') {
     const gradId = `zrim-dual-${uid}`
     const [c0, c1, c2, c3] = palette.colors
+    const sw = Math.max(1.5, strokeWidth ? strokeWidth + 0.5 : 2.25)
     return (
       <div
         data-slot="composer-rim-loader"
@@ -300,7 +335,7 @@ export function ComposerRimLoader({
             rx={radius}
             fill="none"
             stroke={useGradient ? `url(#${gradId})` : palette.primary}
-            strokeWidth="2.25"
+            strokeWidth={sw}
             strokeLinecap="round"
             pathLength={100}
             strokeDasharray="18 32"
@@ -317,6 +352,7 @@ export function ComposerRimLoader({
   }
 
   if (style === 'pulse_halo') {
+    const ringW = Math.max(1, strokeWidth ?? 1.5)
     return (
       <div
         data-slot="composer-rim-loader"
@@ -338,8 +374,8 @@ export function ComposerRimLoader({
             opacity: active ? strength : 0,
             animationDuration: `${speedSec}s`,
             boxShadow: useGlow
-              ? `0 0 0 1.5px ${palette.primary}, 0 0 22px -4px ${palette.primary}, 0 0 34px -10px ${palette.secondary}`
-              : `0 0 0 1.5px ${palette.primary}`,
+              ? `0 0 0 ${ringW}px ${palette.primary}, 0 0 22px -4px ${palette.primary}, 0 0 34px -10px ${palette.secondary}`
+              : `0 0 0 ${ringW}px ${palette.primary}`,
           }}
         />
         <div className="relative z-10">{children}</div>
@@ -350,6 +386,7 @@ export function ComposerRimLoader({
   if (style === 'dashed_marching') {
     const gradId = `zrim-march-${uid}`
     const [c0, c1, c2, c3] = palette.colors
+    const sw = Math.max(1.2, strokeWidth ?? 1.6)
     return (
       <div
         data-slot="composer-rim-loader"
@@ -381,7 +418,7 @@ export function ComposerRimLoader({
             rx={radius}
             fill="none"
             stroke={useGradient ? `url(#${gradId})` : palette.primary}
-            strokeWidth="1.6"
+            strokeWidth={sw}
             strokeLinecap="round"
             pathLength={100}
             strokeDasharray="3.2 2.8"
@@ -396,6 +433,7 @@ export function ComposerRimLoader({
 
   // shimmer_top_bar
   const [c0, c1, c2, c3] = palette.colors
+  const barH = Math.max(2, strokeWidth ? strokeWidth + 0.5 : 2.5)
   return (
     <div
       data-slot="composer-rim-loader"
@@ -408,8 +446,8 @@ export function ComposerRimLoader({
     >
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-3 top-0 z-20 h-[2.5px] overflow-hidden rounded-full transition-opacity duration-300"
-        style={{ opacity: active ? strength : 0 }}
+        className="pointer-events-none absolute inset-x-3 top-0 z-20 overflow-hidden rounded-full transition-opacity duration-300"
+        style={{ height: `${barH}px`, opacity: active ? strength : 0 }}
       >
         <span
           className={cn('block h-full w-[42%] rounded-full', active && 'zenko-rim-laser')}

@@ -15,8 +15,9 @@ pub use oauth::{
     resolve_fresh_access_token, save_session_to_vault, status_from_vault,
 };
 pub use native_voice::{
-    NativeVoiceStatus, is_local_voice_model_installed, native_voice_status,
-    synthesize_native_tts, transcribe_native_stt, unload_native_voice_models,
+    NativeTtsStream, NativeVoiceStatus, encode_pcm_stream_frame, encode_pcm_stream_header,
+    is_local_voice_model_installed, native_voice_status, synthesize_native_tts,
+    synthesize_native_tts_stream, transcribe_native_stt, unload_native_voice_models,
 };
 pub use voice::{
     SttRequest, SttResult, TtsAudio, TtsRequest, VoiceApiKeys, detect_tamil_script,
