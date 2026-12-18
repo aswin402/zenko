@@ -4,6 +4,24 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.202] - 2026-12-18
+
+Delivered **Unified Goldilocks Tool Architecture (Milestone 3)** — resilient mid-stream transient SSE drop retry & turn-scoped failover, universal declarative `TOOL_INPUT_EXAMPLES` across complex core/deferred/error hints (-37.6% net wire bytes on the 5 core tool descriptions), and live-discovered `hash_edit` anchor-indent preservation with fresh post-edit line anchors.
+
+### Mid-Stream Transport Resilience & Automatic Failover
+- **Lossless Mid-Stream SSE Retry & Turn-Scoped Route Circuit Breaker (`crates/zenko-core/src/constants.rs`, `crates/zenko-runtime/src/{compaction,runtime/{turn,tests}}.rs`):**
+  - Centralized `ORCH_STAGE_STREAM_RETRY`, `STREAM_READ_MAX_RETRIES`, `STREAM_ROUTE_EXCLUDE_AFTER_DROPS`, `STREAM_READ_RETRY_BACKOFF_MS`, and `TRANSIENT_STREAM_ERROR_SIGNATURES`, and added `is_transient_stream_read_error` to distinguish transient chunked SSE transport drops (`stream read error: error decoding response body`, EOF, reset, timeout) from cancellations and HTTP 4xx validation errors.
+  - Wrapped the streaming open/read loop in `AgentRuntime::run_turn_with_options` with cancel-aware exponential backoff retry (`600ms`, `1500ms`) whenever no user-facing prose has been streamed yet (`text_buf.trim().is_empty()`), cleanly cancelling and dropping speculative pre-execution futures before re-opening.
+  - Added `stream_chat_with_fallbacks_excluding` and `has_alternate_route`: retries the primary route once on a single transient blip (preserving KV cache), then circuit-breaks any `(provider, model)` suffering `2` drops into `turn_excluded_routes` so subsequent retries, iterations, and synthesis stay sticky on a healthy fallback (while never excluding the sole remaining route).
+
+### Structured Tool Input Examples & Hashline Edit Reliability
+- **Declarative `TOOL_INPUT_EXAMPLES` with Net Wire Savings (`crates/zenko-core/src/constants.rs`, `crates/zenko-tools/src/{coerce,fs_tools,batch,orchestrator_tools}.rs`):**
+  - Added the centralized `TOOL_INPUT_EXAMPLES` registry (`lookup_tool_input_example`) for 11 complex structured tools (`apply_patch`, `hash_edit`, `batch_tools`, `invoke_tool`, `session_task`, `zpowers`, `ask_user`, `git_tool`, `arch_map`, `research_vault`, `zbrowser`).
+  - Tightened descriptions on the 5 complex core tools and embedded valid 1-line JSON `Example: {...}` payloads inside standard `description` strings (zero non-standard JSON Schema keys, reducing combined description size from `1,916 B` to `1,196 B`, `-720 B` / `-37.6%`), and surfaced curated examples in `tool_search` schema docs (`format_tool_search_schema_doc`) and self-healing schema error hints (`format_compact_schema_hint`).
+- **`hash_edit` Anchor-Indent Preservation & Fresh Post-Edit Context (`crates/zenko-core/src/constants.rs`, `crates/zenko-tools/src/fs_tools.rs`):**
+  - Added `preserve_hash_edit_indent` (guarded by `HASH_EDIT_NO_AUTO_INDENT_PREFIXES`) so column-0 replacements (`min_indent == 0`) targeting indented anchors inherit the anchor line's leading indentation while leaving explicitly indented snippets (`min_indent > 0`) and explicit closing delimiters/macros untouched.
+  - Added `format_hash_post_edit_windows` (`HASH_EDIT_POST_CONTEXT_LINES = 2`, `HASH_EDIT_POST_MAX_LINES = 24`) to append fresh `line:hash|` anchors directly to `hash_edit` success output, eliminating blind follow-up edits and redundant `read_file` calls.
+
 ## [0.1.201] - 2026-12-18
 
 Delivered **Unified Goldilocks Tool Architecture (Milestone 2)** — overlapping read-only tool I/O with live SSE tool streaming, keeping Plan ↔ Autonomous transitions 100% KV-cache-frozen, completing Google Gemini 2.5+ multi-turn `thought_signature` round-tripping (including cross-provider failover), and eliminating legacy `web_search` catalog duplication.

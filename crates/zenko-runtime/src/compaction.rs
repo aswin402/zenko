@@ -35,12 +35,12 @@ use zenko_core::{
     MICROCOMPACT_EPOCH_STEP, MICROCOMPACT_MIN_MARGINAL_TOKENS, MICROCOMPACT_MIN_TOOL_CHARS,
     MICROCOMPACT_MIN_WRITE_ARG_CHARS, MICROCOMPACT_PROTECT_RECENT_EXCHANGES,
     MICROCOMPACTABLE_TOOLS, PROVIDER_CONTEXT_OVERFLOW_SIGNATURES, PROVIDER_RATE_LIMIT_SIGNATURES,
-    SessionEvent,
-    TOKEN_CALIBRATION_DEFAULT_BYTES_PER_TOK, TOKEN_CALIBRATION_EMA_ALPHA,
+    SessionEvent, TOKEN_CALIBRATION_DEFAULT_BYTES_PER_TOK, TOKEN_CALIBRATION_EMA_ALPHA,
     TOKEN_CALIBRATION_MAX_BYTES_PER_TOK, TOKEN_CALIBRATION_MIN_BYTES_PER_TOK,
     TOKEN_CALIBRATION_MIN_SAMPLE_BYTES, TOOL_APPLY_PATCH, TOOL_BATCH_TOOLS, TOOL_CODE_REFACTOR,
     TOOL_HASH_EDIT, TOOL_INVOKE_TOOL, TOOL_KNOWLEDGE_CATALOG, TOOL_READ_FILE, TOOL_WRITE_FILE,
-    ToolSpec, UNIFIED_DIFF_NEW_PREFIX, ZenkoError, compact_preview,
+    TRANSIENT_STREAM_ERROR_SIGNATURES, ToolSpec, UNIFIED_DIFF_NEW_PREFIX, ZenkoError,
+    compact_preview,
 };
 
 // ─── Calibrated Token Math & Usable Input Window ──────────────────────────────
@@ -114,6 +114,19 @@ pub fn is_provider_context_overflow_error(err: &ZenkoError) -> bool {
         return false;
     }
     PROVIDER_CONTEXT_OVERFLOW_SIGNATURES
+        .iter()
+        .any(|sig| lower.contains(sig))
+}
+
+/// Returns `true` when an error raised mid-stream matches a known transient transport/SSE
+/// read failure (e.g. premature chunked body EOF or TCP reset from free-tier endpoints)
+/// that is safe to retry/failover when no visible user prose has been emitted yet.
+pub fn is_transient_stream_read_error(err: &ZenkoError) -> bool {
+    if matches!(err, ZenkoError::Cancelled) {
+        return false;
+    }
+    let lower = err.to_string().to_ascii_lowercase();
+    TRANSIENT_STREAM_ERROR_SIGNATURES
         .iter()
         .any(|sig| lower.contains(sig))
 }
@@ -2790,5 +2803,28 @@ mod tests {
         assert_eq!(projected[0].tool_calls[1].arguments["args"]["path"], ".");
         assert_eq!(projected[1].name.as_deref(), Some("read_file"));
         assert_eq!(projected[2].name.as_deref(), Some(TOOL_INVOKE_TOOL));
+    }
+
+    #[test]
+    fn transient_stream_read_errors_are_classified_accurately() {
+        let decode_drop = ZenkoError::Provider(
+            "stream read error: error decoding response body".into(),
+        );
+        assert!(is_transient_stream_read_error(&decode_drop));
+
+        let eof_drop = ZenkoError::Provider(
+            "stream read error: Unexpected EOF before [DONE]".into(),
+        );
+        assert!(is_transient_stream_read_error(&eof_drop));
+
+        let reset_drop = ZenkoError::Provider("connection reset by peer".into());
+        assert!(is_transient_stream_read_error(&reset_drop));
+
+        assert!(!is_transient_stream_read_error(&ZenkoError::Cancelled));
+
+        let bad_req = ZenkoError::Provider(
+            "LLM API error (400 Bad Request): invalid tool schema".into(),
+        );
+        assert!(!is_transient_stream_read_error(&bad_req));
     }
 }

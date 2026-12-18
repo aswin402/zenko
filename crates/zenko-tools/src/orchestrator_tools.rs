@@ -1360,7 +1360,10 @@ impl Tool for SessionTaskTool {
             .collect();
         ToolSpec {
             name: TOOL_SESSION_TASK.into(),
-            description: "Manage the durable SQLite Session Task DAG (survives compaction, daemon restarts, and coordinates parallel subagents via atomic `claim`). Actions: `batch` (create and/or update multiple tasks in ONE call via `tasks: [...]`), `create`, `update`, `claim`, `list`, `ready` (unblocked pending queue), `delete`, `clear`.".into(),
+            description: format!(
+                "Manage the durable SQLite Session Task DAG (`batch`, `create`, `update`, `claim`, `list`, `ready`, `delete`, `clear`). Example: {}",
+                zenko_core::lookup_tool_input_example(TOOL_SESSION_TASK).unwrap_or("{}")
+            ),
             parameters: json!({
                 "type": "object",
                 "properties": {

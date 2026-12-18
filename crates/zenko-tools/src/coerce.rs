@@ -645,19 +645,24 @@ pub fn format_tool_search_schema_doc(spec: &ToolSpec) -> String {
     if !bare_optional.is_empty() {
         lines.push(format!("    - optional flags: {}", bare_optional.join(", ")));
     }
-    if example_args.is_empty()
-        && let Some(&(first_name, first_prop, _)) = ordered.first()
-    {
-        example_args.insert(
-            first_name.to_string(),
-            sample_value_for_prop(first_name, first_prop),
-        );
-    }
-    let example_json = serde_json::to_string(&serde_json::json!({
-        "tool": spec.name,
-        "args": Value::Object(example_args),
-    }))
-    .unwrap_or_else(|_| format!(r#"{{"tool":"{}","args":{{}}}}"#, spec.name));
+    let example_json = match zenko_core::lookup_tool_input_example(&spec.name) {
+        Some(curated_args) => format!(r#"{{"tool":"{}","args":{curated_args}}}"#, spec.name),
+        None => {
+            if example_args.is_empty()
+                && let Some(&(first_name, first_prop, _)) = ordered.first()
+            {
+                example_args.insert(
+                    first_name.to_string(),
+                    sample_value_for_prop(first_name, first_prop),
+                );
+            }
+            serde_json::to_string(&serde_json::json!({
+                "tool": spec.name,
+                "args": Value::Object(example_args),
+            }))
+            .unwrap_or_else(|_| format!(r#"{{"tool":"{}","args":{{}}}}"#, spec.name))
+        }
+    };
     lines.push(format!("  Example: `{TOOL_INVOKE_TOOL}({example_json})`"));
     lines.join("\n")
 }
@@ -728,11 +733,15 @@ pub fn format_compact_schema_hint(spec: &ToolSpec) -> String {
         true => format!(", +{} more", total - TOOL_SCHEMA_HINT_MAX_PROPS),
         false => String::new(),
     };
-    format!(
+    let base = format!(
         "Expected params for `{}` (* = required): {}{more}",
         spec.name,
         shown.join(", ")
-    )
+    );
+    match zenko_core::lookup_tool_input_example(&spec.name) {
+        Some(example) => format!("{base}\nExample: `{}`({example})", spec.name),
+        None => base,
+    }
 }
 
 /// Deterministic zero-regex fuzzy matcher combining token overlap, substring boost, and
@@ -1054,5 +1063,47 @@ mod tests {
         assert!(doc.contains("z_last_prop"), "lossless doc must never hide 12th prop: {doc}");
         assert!(doc.contains("name*:string"), "lossless doc must render nested item shape: {doc}");
         assert!(doc.contains("Example: `invoke_tool("), "must include canonical invoke_tool example: {doc}");
+    }
+
+    #[test]
+    fn curated_tool_input_examples_are_valid_json_objects_and_render_in_docs_and_hints() {
+        assert!(!zenko_core::TOOL_INPUT_EXAMPLES.is_empty());
+        for &(name, example) in zenko_core::TOOL_INPUT_EXAMPLES {
+            let parsed: serde_json::Value = serde_json::from_str(example)
+                .unwrap_or_else(|e| panic!("invalid JSON example for {name}: {e} ({example})"));
+            assert!(
+                parsed.is_object(),
+                "example for {name} must be a JSON object, got: {parsed}"
+            );
+            assert_eq!(
+                zenko_core::lookup_tool_input_example(name),
+                Some(example),
+                "lookup_tool_input_example failed for {name}"
+            );
+        }
+
+        let git_spec = ToolSpec {
+            name: zenko_core::TOOL_GIT.into(),
+            description: "Git status/diff/log".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["status", "diff", "log"] },
+                    "limit": { "type": "integer" }
+                },
+                "required": ["action"]
+            }),
+            risk: RiskLevel::Safe,
+        };
+        let search_doc = format_tool_search_schema_doc(&git_spec);
+        assert!(
+            search_doc.contains(r#""args":{"action":"log","limit":5}"#),
+            "search doc must prefer curated example: {search_doc}"
+        );
+        let compact_hint = format_compact_schema_hint(&git_spec);
+        assert!(
+            compact_hint.contains(r#"Example: `git_tool`({"action":"log","limit":5})"#),
+            "compact hint must append curated example: {compact_hint}"
+        );
     }
 }

@@ -10,6 +10,16 @@ fn is_failover_eligible_error(err: &ZenkoError) -> bool {
         .any(|tok| lower.contains(tok))
 }
 
+fn is_route_excluded(
+    excluded: &[(String, String)],
+    provider_id: &str,
+    model_id: &str,
+) -> bool {
+    excluded.iter().any(|(p, m)| {
+        p.eq_ignore_ascii_case(provider_id) && m.eq_ignore_ascii_case(model_id)
+    })
+}
+
 struct RoutedChatStream {
     stream: zenko_core::DeltaStream,
     provider_id: String,
@@ -17,30 +27,85 @@ struct RoutedChatStream {
 }
 
 impl AgentRuntime {
+    fn has_alternate_route(
+        &self,
+        cfg: &ZenkoConfig,
+        active_provider_id: &str,
+        primary_provider_id: &str,
+        primary_model: &str,
+        excluded_routes: &[(String, String)],
+        candidate_exclude_provider: &str,
+        candidate_exclude_model: &str,
+    ) -> bool {
+        let would_exclude = |p: &str, m: &str| {
+            is_route_excluded(excluded_routes, p, m)
+                || (p.eq_ignore_ascii_case(candidate_exclude_provider)
+                    && m.eq_ignore_ascii_case(candidate_exclude_model))
+        };
+        if !would_exclude(primary_provider_id, primary_model) {
+            return true;
+        }
+        cfg.provider.fallbacks.iter().any(|raw_entry| {
+            let Some((target_desc, target_model)) =
+                zenko_core::parse_fallback_route(raw_entry, active_provider_id)
+            else {
+                return false;
+            };
+            if would_exclude(target_desc.id, target_model) {
+                return false;
+            }
+            if !target_desc.requires_api_key {
+                return true;
+            }
+            self.vault
+                .get(target_desc.vault_secret_key)
+                .ok()
+                .flatten()
+                .is_some_and(|k| !k.trim().is_empty())
+        })
+    }
+
     /// Streams a completion using the primary provider, automatically walking configured
     /// `cfg.provider.fallbacks` (both same-provider models and cross-provider `provider::model`
-    /// routes) when a rate-limit, billing, capacity, or transient upstream error occurs.
+    /// routes) when a rate-limit, billing, capacity, or transient upstream error occurs, while
+    /// skipping any `(provider_id, model_id)` pairs temporarily circuit-broken in `excluded_routes`.
     /// Returns the live stream together with the exact `(provider_id, model_id)` that served it.
-    async fn stream_chat_with_fallbacks(
+    async fn stream_chat_with_fallbacks_excluding(
         &self,
         cfg: &ZenkoConfig,
         req: ChatRequest,
         cancel: CancellationToken,
         session_id: &str,
         tier: zenko_core::ExecutionTier,
+        excluded_routes: &[(String, String)],
     ) -> Result<RoutedChatStream> {
         let active_provider_id = cfg.provider.kind.as_str();
-        let (primary_provider_id, primary_model, primary_res) =
+        let (primary_provider_id, primary_model, cross_provider_desc) =
             match zenko_core::parse_fallback_route(&req.model, active_provider_id) {
                 Some((target_desc, target_model))
                     if !target_desc.id.eq_ignore_ascii_case(active_provider_id) =>
                 {
+                    (target_desc.id, target_model.to_string(), Some(target_desc))
+                }
+                Some((_, target_model)) if target_model != req.model => {
+                    (active_provider_id, target_model.to_string(), None)
+                }
+                _ => (active_provider_id, req.model.clone(), None),
+            };
+
+        let primary_excluded = is_route_excluded(excluded_routes, primary_provider_id, &primary_model);
+        let primary_err = if primary_excluded {
+            ZenkoError::Provider(format!(
+                "stream read error: route {primary_provider_id}::{primary_model} temporarily bypassed after repeated mid-stream drops"
+            ))
+        } else {
+            let primary_res = match cross_provider_desc {
+                Some(target_desc) => {
                     let target_key = self.vault.get(target_desc.vault_secret_key).ok().flatten();
                     let mut routed_req = req.clone();
-                    routed_req.model = target_model.to_string();
+                    routed_req.model = primary_model.clone();
                     routed_req.fallbacks.clear();
-                    let res = self
-                        .provider
+                    self.provider
                         .stream_chat_for_provider(
                             target_desc.id,
                             None,
@@ -48,32 +113,30 @@ impl AgentRuntime {
                             routed_req,
                             cancel.clone(),
                         )
-                        .await;
-                    (target_desc.id, target_model.to_string(), res)
+                        .await
                 }
-                Some((_, target_model)) if target_model != req.model => {
+                None if primary_model != req.model => {
                     let mut clean_req = req.clone();
-                    clean_req.model = target_model.to_string();
-                    let res = self.provider.stream_chat(clean_req, cancel.clone()).await;
-                    (active_provider_id, target_model.to_string(), res)
+                    clean_req.model = primary_model.clone();
+                    self.provider.stream_chat(clean_req, cancel.clone()).await
                 }
-                _ => {
-                    let res = self.provider.stream_chat(req.clone(), cancel.clone()).await;
-                    (active_provider_id, req.model.clone(), res)
-                }
+                None => self.provider.stream_chat(req.clone(), cancel.clone()).await,
             };
-        let primary_err = match primary_res {
-            Ok(stream) => {
-                return Ok(RoutedChatStream {
-                    stream,
-                    provider_id: primary_provider_id.to_string(),
-                    model_id: primary_model,
-                });
+            match primary_res {
+                Ok(stream) => {
+                    return Ok(RoutedChatStream {
+                        stream,
+                        provider_id: primary_provider_id.to_string(),
+                        model_id: primary_model,
+                    });
+                }
+                Err(err) => err,
             }
-            Err(err) => err,
         };
 
-        if cfg.provider.fallbacks.is_empty() || !is_failover_eligible_error(&primary_err) {
+        if cfg.provider.fallbacks.is_empty()
+            || (!primary_excluded && !is_failover_eligible_error(&primary_err))
+        {
             return Err(primary_err);
         }
 
@@ -89,8 +152,9 @@ impl AgentRuntime {
                 continue;
             };
             let same_provider = target_desc.id.eq_ignore_ascii_case(active_provider_id);
-            if target_desc.id.eq_ignore_ascii_case(primary_provider_id)
-                && target_model.eq_ignore_ascii_case(&primary_model)
+            if (target_desc.id.eq_ignore_ascii_case(primary_provider_id)
+                && target_model.eq_ignore_ascii_case(&primary_model))
+                || is_route_excluded(excluded_routes, target_desc.id, target_model)
             {
                 continue;
             }
@@ -909,6 +973,8 @@ impl AgentRuntime {
         }
 
         let mut turn_reminders: HashMap<String, Vec<String>> = HashMap::new();
+        let mut turn_excluded_routes: Vec<(String, String)> = Vec::new();
+        let mut route_drop_counts: HashMap<(String, String), usize> = HashMap::new();
         for iter_idx in 0..max_iters {
             if cancel.is_cancelled() {
                 return Err(ZenkoError::Cancelled);
@@ -1654,270 +1720,399 @@ impl AgentRuntime {
                 (eff, _) => eff,
             };
 
-            let turn_id = new_id();
-            let iter_started = std::time::Instant::now();
-            let mut thinking_started: Option<std::time::Instant> = None;
-            let mut thinking_ended: Option<std::time::Instant> = None;
-            let mut overflow_attempt = 0usize;
-            let mut attempt_bpt = live_bpt;
-
-            let (routed_stream, wire_req_meta, sent_raw_bytes) = loop {
-                let prefix_eval = self.prefix_cache.evaluate_and_record(
-                    &session_id,
-                    &effective_system_prompt,
-                    &active_tool_specs,
-                    &messages,
-                    compacted_now || overflow_attempt > 0,
-                );
-                last_prompt_cache_key = Some(prefix_eval.prompt_cache_key.clone());
-                if overflow_attempt == 0
-                    && !matches!(
-                        prefix_eval.drift_reason,
-                        zenko_core::PrefixDriftReason::FirstTurn
-                            | zenko_core::PrefixDriftReason::FullHit
-                    )
-                    && prefix_eval.busted_tokens > 0
-                {
-                    last_orch_stage = zenko_core::ORCH_STAGE_PREFIX_CACHE.to_string();
-                    self.emit(AgentEvent::OrchestratorUpdated {
-                        session_id: session_id.clone(),
-                        stage: zenko_core::ORCH_STAGE_PREFIX_CACHE.into(),
-                        tier: orch.triage.tier,
-                        detail: format!(
-                            "Prefix {} ({}% reused · {} tok kept · {} tok busted)",
-                            prefix_eval.drift_reason.as_str(),
-                            prefix_eval.hit_ratio_pct,
-                            prefix_eval.reusable_tokens,
-                            prefix_eval.busted_tokens
-                        ),
-                        model: None,
-                    });
-                }
-
-                let sent_raw_bytes = effective_system_prompt.len()
-                    + tool_specs_raw_bytes(&active_tool_specs)
-                    + messages.iter().map(message_raw_bytes).sum::<usize>();
-
-                let chat_req = ChatRequest {
-                    session_id: session_id.clone(),
-                    model: model.clone(),
-                    fallbacks: cfg.provider.fallbacks.clone(),
-                    system_prompt: effective_system_prompt.clone(),
-                    messages: messages.clone(),
-                    tools: active_tool_specs.clone(),
-                    disable_tool_calls: false,
-                    temperature: cfg.provider.temperature,
-                    max_tokens: active_max_tokens,
-                    enable_streaming: cfg.provider.enable_streaming,
-                    enable_prompt_caching: cfg.provider.enable_prompt_caching,
-                    sticky_session_routing: cfg.provider.sticky_session_routing,
-                    provider_sort: cfg.provider.provider_sort.clone(),
-                    reasoning_effort: effective_effort,
-                    prompt_cache_key: Some(prefix_eval.prompt_cache_key),
+            let active_provider_id = cfg.provider.kind.as_str();
+            let (resolved_primary_provider, resolved_primary_model) =
+                match zenko_core::parse_fallback_route(&model, active_provider_id) {
+                    Some((target_desc, target_model)) => (target_desc.id, target_model.to_string()),
+                    None => (active_provider_id, model.clone()),
                 };
+            let phase_gating_active = active_role.is_none()
+                && cfg.orchestrator.enabled
+                && cfg.orchestrator.phase_gating;
 
-                let wire_req_meta = match wire_debug_enabled() {
-                    true => Some(json!({
-                        "iteration": iter_idx,
-                        "overflow_attempt": overflow_attempt,
-                        "system_prompt_chars": chat_req.system_prompt.len(),
-                        "message_count": chat_req.messages.len(),
-                        "messages": &chat_req.messages,
-                        "tools_count": chat_req.tools.len(),
-                        "temperature": chat_req.temperature,
-                        "max_tokens": chat_req.max_tokens,
-                        "enable_streaming": chat_req.enable_streaming,
-                    })),
-                    false => None,
-                };
+            let mut stream_retry_attempt = 0usize;
+            let (
+                turn_id,
+                iter_started,
+                thinking_started,
+                thinking_ended,
+                wire_req_meta,
+                sent_raw_bytes,
+                served_provider,
+                served_model,
+                thinking_buf,
+                reasoning_items,
+                text_buf,
+                tool_calls,
+                mut usage,
+                finish_reason,
+                spec_cancel,
+                mut spec_futs,
+                mut spec_done,
+            ) = 'stream_retry: loop {
+                let turn_id = new_id();
+                let iter_started = std::time::Instant::now();
+                let mut thinking_started: Option<std::time::Instant> = None;
+                let mut thinking_ended: Option<std::time::Instant> = None;
+                let mut overflow_attempt = 0usize;
+                let mut attempt_bpt = live_bpt;
 
-                match self
-                    .stream_chat_with_fallbacks(&cfg, chat_req, cancel.clone(), &session_id, orch.triage.tier)
-                    .await
-                {
-                    Ok(s) => break (s, wire_req_meta, sent_raw_bytes),
-                    Err(err)
-                        if is_provider_context_overflow_error(&err)
-                            && overflow_attempt < zenko_core::COMPACTION_OVERFLOW_MAX_RETRIES =>
-                    {
-                        let aggressive_ratio = zenko_core::COMPACTION_OVERFLOW_BUDGET_RATIOS
-                            .get(overflow_attempt)
-                            .copied()
-                            .or_else(|| zenko_core::COMPACTION_OVERFLOW_BUDGET_RATIOS.last().copied())
-                            .unwrap_or(zenko_core::DEFAULT_COMPACTION_TRIGGER_RATIO);
-                        overflow_attempt += 1;
-                        attempt_bpt = (attempt_bpt * zenko_core::COMPACTION_OVERFLOW_BPT_DECAY)
-                            .max(zenko_core::TOKEN_CALIBRATION_MIN_BYTES_PER_TOK);
-                        let rec_prefix_tokens =
-                            estimate_text_tokens_calibrated(&effective_system_prompt, attempt_bpt)
-                                + estimate_tool_specs_tokens_calibrated(
-                                    &active_tool_specs,
-                                    attempt_bpt,
-                                );
-                        messages = microcompact_messages_calibrated(
-                            messages,
-                            context_window,
-                            active_max_tokens,
-                            rec_prefix_tokens,
-                            zenko_core::COMPACTION_OVERFLOW_MICRO_TRIGGER,
-                            attempt_bpt,
+                let (routed_stream, wire_req_meta, sent_raw_bytes) = loop {
+                    let prefix_eval = self.prefix_cache.evaluate_and_record(
+                        &session_id,
+                        &effective_system_prompt,
+                        &active_tool_specs,
+                        &messages,
+                        compacted_now || overflow_attempt > 0 || stream_retry_attempt > 0,
+                    );
+                    last_prompt_cache_key = Some(prefix_eval.prompt_cache_key.clone());
+                    if overflow_attempt == 0
+                        && stream_retry_attempt == 0
+                        && !matches!(
+                            prefix_eval.drift_reason,
+                            zenko_core::PrefixDriftReason::FirstTurn
+                                | zenko_core::PrefixDriftReason::FullHit
                         )
-                        .0;
-                        messages = compact_messages_to_budget_calibrated(
-                            messages,
-                            context_window,
-                            active_max_tokens,
-                            rec_prefix_tokens,
-                            aggressive_ratio,
-                            attempt_bpt,
-                        );
-                        messages = sanitize_message_tool_pairs(messages);
-            messages = crate::compaction::canonicalize_undeclared_tool_calls_for_wire(
-                messages,
-                &active_tool_specs,
-            );
+                        && prefix_eval.busted_tokens > 0
+                    {
+                        last_orch_stage = zenko_core::ORCH_STAGE_PREFIX_CACHE.to_string();
                         self.emit(AgentEvent::OrchestratorUpdated {
                             session_id: session_id.clone(),
-                            stage: zenko_core::ORCH_STAGE_OVERFLOW_RECOVERY.into(),
+                            stage: zenko_core::ORCH_STAGE_PREFIX_CACHE.into(),
                             tier: orch.triage.tier,
                             detail: format!(
-                                "Recovered from provider context overflow (attempt {overflow_attempt}/{}, tightened density to {:.2} B/tok)",
-                                zenko_core::COMPACTION_OVERFLOW_MAX_RETRIES,
-                                attempt_bpt
+                                "Prefix {} ({}% reused · {} tok kept · {} tok busted)",
+                                prefix_eval.drift_reason.as_str(),
+                                prefix_eval.hit_ratio_pct,
+                                prefix_eval.reusable_tokens,
+                                prefix_eval.busted_tokens
                             ),
                             model: None,
                         });
                     }
-                    Err(err) => return Err(err),
-                }
-            };
 
-            let RoutedChatStream {
-                mut stream,
-                provider_id: served_provider,
-                model_id: served_model,
-            } = routed_stream;
-            last_served_provider = served_provider.clone();
-            last_served_model = served_model.clone();
+                    let sent_raw_bytes = effective_system_prompt.len()
+                        + tool_specs_raw_bytes(&active_tool_specs)
+                        + messages.iter().map(message_raw_bytes).sum::<usize>();
 
-            let mut thinking_buf = String::new();
-            let mut reasoning_items: Vec<Value> = Vec::new();
-            let mut text_buf = String::new();
-            let mut tool_calls: Vec<ToolCall> = Vec::new();
-            let mut usage = UsageStats::default();
-            let mut finish_reason: Option<String> = None;
+                    let chat_req = ChatRequest {
+                        session_id: session_id.clone(),
+                        model: model.clone(),
+                        fallbacks: cfg.provider.fallbacks.clone(),
+                        system_prompt: effective_system_prompt.clone(),
+                        messages: messages.clone(),
+                        tools: active_tool_specs.clone(),
+                        disable_tool_calls: false,
+                        temperature: cfg.provider.temperature,
+                        max_tokens: active_max_tokens,
+                        enable_streaming: cfg.provider.enable_streaming,
+                        enable_prompt_caching: cfg.provider.enable_prompt_caching,
+                        sticky_session_routing: cfg.provider.sticky_session_routing,
+                        provider_sort: cfg.provider.provider_sort.clone(),
+                        reasoning_effort: effective_effort,
+                        prompt_cache_key: Some(prefix_eval.prompt_cache_key),
+                    };
 
-            // Streaming Read-Only Tool Pre-Execution (Claude Code `StreamingToolExecutor` pattern):
-            // As soon as a completed pure read-only `ToolConcurrency::Shared` tool call arrives on
-            // `LlmDelta::ToolCallComplete`, overlap its I/O concurrently with the remainder of the
-            // LLM stream (bounded by `MAX_PARALLEL_TOOLS`, silent on the event bus until verified
-            // post-stream, and auto-cancelled on stream error / truncation / budget guard).
-            let phase_gating_active =
-                active_role.is_none() && cfg.orchestrator.enabled && cfg.orchestrator.phase_gating;
-            let spec_sem = Arc::new(tokio::sync::Semaphore::new(MAX_PARALLEL_TOOLS));
-            let spec_cancel = cancel.child_token();
-            let mut spec_futs: futures_util::stream::FuturesUnordered<
-                std::pin::Pin<
-                    Box<dyn std::future::Future<Output = (usize, Result<ExecutedToolCall>)> + Send + '_>,
-                >,
-            > = futures_util::stream::FuturesUnordered::new();
-            let mut spec_done: HashMap<usize, ExecutedToolCall> = HashMap::new();
+                    let wire_req_meta = match wire_debug_enabled() {
+                        true => Some(json!({
+                            "iteration": iter_idx,
+                            "overflow_attempt": overflow_attempt,
+                            "stream_retry_attempt": stream_retry_attempt,
+                            "system_prompt_chars": chat_req.system_prompt.len(),
+                            "message_count": chat_req.messages.len(),
+                            "messages": &chat_req.messages,
+                            "tools_count": chat_req.tools.len(),
+                            "temperature": chat_req.temperature,
+                            "max_tokens": chat_req.max_tokens,
+                            "enable_streaming": chat_req.enable_streaming,
+                        })),
+                        false => None,
+                    };
 
-            loop {
-                tokio::select! {
-                    biased;
-                    Some((done_idx, done_res)) = spec_futs.next(), if !spec_futs.is_empty() => {
-                        if let Ok(exec) = done_res {
-                            spec_done.insert(done_idx, exec);
+                    match self
+                        .stream_chat_with_fallbacks_excluding(
+                            cfg,
+                            chat_req,
+                            cancel.clone(),
+                            &session_id,
+                            orch.triage.tier,
+                            &turn_excluded_routes,
+                        )
+                        .await
+                    {
+                        Ok(s) => break (s, wire_req_meta, sent_raw_bytes),
+                        Err(err)
+                            if is_provider_context_overflow_error(&err)
+                                && overflow_attempt
+                                    < zenko_core::COMPACTION_OVERFLOW_MAX_RETRIES =>
+                        {
+                            let aggressive_ratio = zenko_core::COMPACTION_OVERFLOW_BUDGET_RATIOS
+                                .get(overflow_attempt)
+                                .copied()
+                                .or_else(|| {
+                                    zenko_core::COMPACTION_OVERFLOW_BUDGET_RATIOS.last().copied()
+                                })
+                                .unwrap_or(zenko_core::DEFAULT_COMPACTION_TRIGGER_RATIO);
+                            overflow_attempt += 1;
+                            attempt_bpt = (attempt_bpt
+                                * zenko_core::COMPACTION_OVERFLOW_BPT_DECAY)
+                                .max(zenko_core::TOKEN_CALIBRATION_MIN_BYTES_PER_TOK);
+                            let rec_prefix_tokens = estimate_text_tokens_calibrated(
+                                &effective_system_prompt,
+                                attempt_bpt,
+                            ) + estimate_tool_specs_tokens_calibrated(
+                                &active_tool_specs,
+                                attempt_bpt,
+                            );
+                            messages = microcompact_messages_calibrated(
+                                messages,
+                                context_window,
+                                active_max_tokens,
+                                rec_prefix_tokens,
+                                zenko_core::COMPACTION_OVERFLOW_MICRO_TRIGGER,
+                                attempt_bpt,
+                            )
+                            .0;
+                            messages = compact_messages_to_budget_calibrated(
+                                messages,
+                                context_window,
+                                active_max_tokens,
+                                rec_prefix_tokens,
+                                aggressive_ratio,
+                                attempt_bpt,
+                            );
+                            messages = sanitize_message_tool_pairs(messages);
+                            messages = crate::compaction::canonicalize_undeclared_tool_calls_for_wire(
+                                messages,
+                                &active_tool_specs,
+                            );
+                            self.emit(AgentEvent::OrchestratorUpdated {
+                                session_id: session_id.clone(),
+                                stage: zenko_core::ORCH_STAGE_OVERFLOW_RECOVERY.into(),
+                                tier: orch.triage.tier,
+                                detail: format!(
+                                    "Recovered from provider context overflow (attempt {overflow_attempt}/{}, tightened density to {:.2} B/tok)",
+                                    zenko_core::COMPACTION_OVERFLOW_MAX_RETRIES,
+                                    attempt_bpt
+                                ),
+                                model: None,
+                            });
                         }
+                        Err(err) => return Err(err),
                     }
-                    next_item = stream.next() => {
-                        let Some(item) = next_item else {
-                            break;
-                        };
-                        let delta = match item {
-                            Ok(d) => d,
-                            Err(err) => {
-                                spec_cancel.cancel();
-                                drop(spec_futs);
-                                return Err(err);
+                };
+
+                let RoutedChatStream {
+                    mut stream,
+                    provider_id: served_provider,
+                    model_id: served_model,
+                } = routed_stream;
+                last_served_provider = served_provider.clone();
+                last_served_model = served_model.clone();
+
+                let mut thinking_buf = String::new();
+                let mut reasoning_items: Vec<Value> = Vec::new();
+                let mut text_buf = String::new();
+                let mut tool_calls: Vec<ToolCall> = Vec::new();
+                let mut usage = UsageStats::default();
+                let mut finish_reason: Option<String> = None;
+
+                // Streaming Read-Only Tool Pre-Execution (Claude Code `StreamingToolExecutor` pattern):
+                // As soon as a completed pure read-only `ToolConcurrency::Shared` tool call arrives on
+                // `LlmDelta::ToolCallComplete`, overlap its I/O concurrently with the remainder of the
+                // LLM stream (bounded by `MAX_PARALLEL_TOOLS`, silent on the event bus until verified
+                // post-stream, and auto-cancelled on stream error / truncation / budget guard).
+                let spec_sem = Arc::new(tokio::sync::Semaphore::new(MAX_PARALLEL_TOOLS));
+                let spec_cancel = cancel.child_token();
+                let mut spec_futs: futures_util::stream::FuturesUnordered<
+                    std::pin::Pin<
+                        Box<
+                            dyn std::future::Future<Output = (usize, Result<ExecutedToolCall>)>
+                                + Send
+                                + '_,
+                        >,
+                    >,
+                > = futures_util::stream::FuturesUnordered::new();
+                let mut spec_done: HashMap<usize, ExecutedToolCall> = HashMap::new();
+                let mut mid_stream_err: Option<ZenkoError> = None;
+
+                loop {
+                    tokio::select! {
+                        biased;
+                        Some((done_idx, done_res)) = spec_futs.next(), if !spec_futs.is_empty() => {
+                            if let Ok(exec) = done_res {
+                                spec_done.insert(done_idx, exec);
                             }
-                        };
-                        match delta {
-                            LlmDelta::Thinking(t) => {
-                                let now = std::time::Instant::now();
-                                thinking_started.get_or_insert(now);
-                                thinking_ended = Some(now);
-                                thinking_buf.push_str(&t);
-                                self.emit(AgentEvent::ThinkingDelta {
-                                    session_id: session_id.clone(),
-                                    turn_id: turn_id.clone(),
-                                    text: t,
-                                });
-                            }
-                            LlmDelta::ReasoningItem(ri) => {
-                                reasoning_items.push(ri);
-                            }
-                            LlmDelta::Text(t) => {
-                                text_buf.push_str(&t);
-                                self.emit(AgentEvent::TextDelta {
-                                    session_id: session_id.clone(),
-                                    turn_id: turn_id.clone(),
-                                    text: t,
-                                });
-                            }
-                            LlmDelta::ToolCallComplete(tc) => {
-                                let tc_idx = tool_calls.len();
-                                tool_calls.push(tc.clone());
-                                if let Some((canon_tc, was_coerced)) = self
-                                    .check_streaming_preexec_eligible(
-                                        cfg,
-                                        effective_permission,
-                                        &session_scope,
-                                        phase_gating_active,
-                                        &orch.guard,
-                                        tc,
-                                    )
-                                {
-                                    let sem = Arc::clone(&spec_sem);
-                                    let sid = session_id.clone();
-                                    let ctx_ref = tool_ctx.clone();
-                                    let cancel_ref = spec_cancel.clone();
-                                    let headless = opts.headless_no_wait;
-                                    spec_futs.push(Box::pin(async move {
-                                        let Ok(_permit) = sem.acquire_owned().await else {
-                                            return (tc_idx, Err(ZenkoError::Cancelled));
-                                        };
-                                        let res = self
-                                            .execute_single_tool_call_with_options(
-                                                cfg,
-                                                &sid,
-                                                effective_permission,
-                                                &ctx_ref,
-                                                headless,
-                                                canon_tc,
-                                                tool_router::DispatchOptions {
-                                                    pre_coerced: was_coerced,
-                                                    skip_deferred_activation: true,
-                                                    suppress_events: true,
-                                                },
-                                                &cancel_ref,
-                                            )
-                                            .await;
-                                        (tc_idx, res)
-                                    }));
+                        }
+                        next_item = stream.next() => {
+                            let Some(item) = next_item else {
+                                break;
+                            };
+                            let delta = match item {
+                                Ok(d) => d,
+                                Err(err) => {
+                                    mid_stream_err = Some(err);
+                                    break;
+                                }
+                            };
+                            match delta {
+                                LlmDelta::Thinking(t) => {
+                                    let now = std::time::Instant::now();
+                                    thinking_started.get_or_insert(now);
+                                    thinking_ended = Some(now);
+                                    thinking_buf.push_str(&t);
+                                    self.emit(AgentEvent::ThinkingDelta {
+                                        session_id: session_id.clone(),
+                                        turn_id: turn_id.clone(),
+                                        text: t,
+                                    });
+                                }
+                                LlmDelta::ReasoningItem(ri) => {
+                                    reasoning_items.push(ri);
+                                }
+                                LlmDelta::Text(t) => {
+                                    text_buf.push_str(&t);
+                                    self.emit(AgentEvent::TextDelta {
+                                        session_id: session_id.clone(),
+                                        turn_id: turn_id.clone(),
+                                        text: t,
+                                    });
+                                }
+                                LlmDelta::ToolCallComplete(tc) => {
+                                    let tc_idx = tool_calls.len();
+                                    tool_calls.push(tc.clone());
+                                    if let Some((canon_tc, was_coerced)) = self
+                                        .check_streaming_preexec_eligible(
+                                            cfg,
+                                            effective_permission,
+                                            &session_scope,
+                                            phase_gating_active,
+                                            &orch.guard,
+                                            tc,
+                                        )
+                                    {
+                                        let sem = Arc::clone(&spec_sem);
+                                        let sid = session_id.clone();
+                                        let ctx_ref = tool_ctx.clone();
+                                        let cancel_ref = spec_cancel.clone();
+                                        let headless = opts.headless_no_wait;
+                                        spec_futs.push(Box::pin(async move {
+                                            let Ok(_permit) = sem.acquire_owned().await else {
+                                                return (tc_idx, Err(ZenkoError::Cancelled));
+                                            };
+                                            let res = self
+                                                .execute_single_tool_call_with_options(
+                                                    cfg,
+                                                    &sid,
+                                                    effective_permission,
+                                                    &ctx_ref,
+                                                    headless,
+                                                    canon_tc,
+                                                    tool_router::DispatchOptions {
+                                                        pre_coerced: was_coerced,
+                                                        skip_deferred_activation: true,
+                                                        suppress_events: true,
+                                                    },
+                                                    &cancel_ref,
+                                                )
+                                                .await;
+                                            (tc_idx, res)
+                                        }));
+                                    }
+                                }
+                                LlmDelta::Usage(u) => {
+                                    usage = u;
+                                }
+                                LlmDelta::Done { finish_reason: fr } => {
+                                    finish_reason = fr;
                                 }
                             }
-                            LlmDelta::Usage(u) => {
-                                usage = u;
-                            }
-                            LlmDelta::Done { finish_reason: fr } => {
-                                finish_reason = fr;
-                            }
                         }
                     }
                 }
-            }
+
+                if let Some(err) = mid_stream_err {
+                    spec_cancel.cancel();
+                    drop(spec_futs);
+                    let retryable = crate::compaction::is_transient_stream_read_error(&err)
+                        && text_buf.trim().is_empty()
+                        && !cancel.is_cancelled()
+                        && stream_retry_attempt < zenko_core::STREAM_READ_MAX_RETRIES;
+                    if !retryable {
+                        return Err(err);
+                    }
+                    let route_key = (
+                        served_provider.to_ascii_lowercase(),
+                        served_model.to_ascii_lowercase(),
+                    );
+                    let drops = route_drop_counts.entry(route_key).or_insert(0);
+                    *drops += 1;
+                    let bypassed = *drops >= zenko_core::STREAM_ROUTE_EXCLUDE_AFTER_DROPS
+                        && self.has_alternate_route(
+                            cfg,
+                            active_provider_id,
+                            resolved_primary_provider,
+                            &resolved_primary_model,
+                            &turn_excluded_routes,
+                            &served_provider,
+                            &served_model,
+                        );
+                    if bypassed
+                        && !is_route_excluded(&turn_excluded_routes, &served_provider, &served_model)
+                    {
+                        turn_excluded_routes.push((served_provider.clone(), served_model.clone()));
+                    }
+                    let backoff_ms = zenko_core::STREAM_READ_RETRY_BACKOFF_MS
+                        .get(stream_retry_attempt)
+                        .copied()
+                        .or_else(|| zenko_core::STREAM_READ_RETRY_BACKOFF_MS.last().copied())
+                        .unwrap_or(1_000);
+                    stream_retry_attempt += 1;
+                    last_orch_stage = zenko_core::ORCH_STAGE_STREAM_RETRY.to_string();
+                    self.emit(AgentEvent::OrchestratorUpdated {
+                        session_id: session_id.clone(),
+                        stage: zenko_core::ORCH_STAGE_STREAM_RETRY.into(),
+                        tier: orch.triage.tier,
+                        detail: format!(
+                            "Transient SSE drop on {}::{} (retry {stream_retry_attempt}/{}, {} in {backoff_ms}ms): {}",
+                            served_provider,
+                            served_model,
+                            zenko_core::STREAM_READ_MAX_RETRIES,
+                            match bypassed {
+                                true => "failing over to fallback route",
+                                false => "retrying route",
+                            },
+                            compact_preview(&err.to_string(), 100),
+                        ),
+                        model: Some(served_model.clone()),
+                    });
+                    tokio::select! {
+                        _ = cancel.cancelled() => return Err(ZenkoError::Cancelled),
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)) => {}
+                    }
+                    continue 'stream_retry;
+                }
+
+                break 'stream_retry (
+                    turn_id,
+                    iter_started,
+                    thinking_started,
+                    thinking_ended,
+                    wire_req_meta,
+                    sent_raw_bytes,
+                    served_provider,
+                    served_model,
+                    thinking_buf,
+                    reasoning_items,
+                    text_buf,
+                    tool_calls,
+                    usage,
+                    finish_reason,
+                    spec_cancel,
+                    spec_futs,
+                    spec_done,
+                );
+            };
 
             if let Some(req_meta) = wire_req_meta {
                 self.log_sink.record_wire_exchange(
@@ -3579,7 +3774,14 @@ impl AgentRuntime {
                     prompt_cache_key: last_prompt_cache_key.clone(),
                 };
                 match self
-                    .stream_chat_with_fallbacks(&cfg, synth_req, cancel.clone(), &session_id, orch.triage.tier)
+                    .stream_chat_with_fallbacks_excluding(
+                        cfg,
+                        synth_req,
+                        cancel.clone(),
+                        &session_id,
+                        orch.triage.tier,
+                        &turn_excluded_routes,
+                    )
                     .await
                 {
                     Ok(s) => break Ok(s),

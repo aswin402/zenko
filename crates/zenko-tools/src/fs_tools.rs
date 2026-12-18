@@ -17,7 +17,8 @@ use zenko_core::{
     APPLY_PATCH_AMBIGUITY_MAX_LOCS, APPLY_PATCH_MAX_EDITS, APPLY_PATCH_MAX_FILES, ContextRoot,
     ContextTier, DEFAULT_READ_FILE_LINE_WINDOW, DEFAULT_READ_FILE_MAX_BYTES,
     FILE_FRESHNESS_PREVIEW_LINES, FS_MAX_EDIT_FILE_BYTES, FS_MAX_SINGLE_READ_LINE_BYTES,
-    FileFreshnessCheck, HASH_EDIT_MAX_HUNKS, HASH_EDIT_OPS, HASH_EDIT_RECOVERY_RADIUS, HashEditOp,
+    FileFreshnessCheck, HASH_EDIT_MAX_HUNKS, HASH_EDIT_NO_AUTO_INDENT_PREFIXES, HASH_EDIT_OPS,
+    HASH_EDIT_POST_CONTEXT_LINES, HASH_EDIT_POST_MAX_LINES, HASH_EDIT_RECOVERY_RADIUS, HashEditOp,
     OUTLINE_MAX_ENTRIES, OUTLINE_MAX_FILE_BYTES, PATCH_FILE_ACTIONS, PatchFileAction,
     READ_FILE_CONTEXT_DIET_HINT_MIN_LINES, READ_FILE_MAX_RANGES, READ_FILE_MAX_SYMBOL_QUERIES,
     READ_FILE_MODE_L0, READ_FILE_MODE_L1, READ_FILE_MODE_L2, READ_FILE_MODE_LINES,
@@ -1062,6 +1063,102 @@ fn parse_single_hash_hunk(obj: &Value, idx: Option<usize>) -> Result<HashEditHun
     })
 }
 
+fn leading_whitespace(line: &str) -> &str {
+    let idx = line
+        .bytes()
+        .position(|b| b != b' ' && b != b'\t')
+        .unwrap_or(line.len());
+    &line[..idx]
+}
+
+/// Preserves the anchor line's base indentation when a model submits a column-0 replacement
+/// (`min_indent == 0`) for an indented anchor in `hash_edit`, while leaving any explicitly
+/// indented snippet (`min_indent > 0`) and explicit closing delimiters/macros untouched.
+fn preserve_hash_edit_indent(
+    hunk: &HashEditHunk,
+    file_lines: &[String],
+    mut replacement_lines: Vec<String>,
+) -> (Vec<String>, bool) {
+    if matches!(hunk.op, HashEditOp::Delete) || replacement_lines.is_empty() {
+        return (replacement_lines, false);
+    }
+    let anchor_line = match hunk.op {
+        HashEditOp::Replace => file_lines[(hunk.start_line - 1)..hunk.end_line]
+            .iter()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or(&file_lines[hunk.start_line - 1]),
+        HashEditOp::InsertBefore | HashEditOp::InsertAfter => &file_lines[hunk.start_line - 1],
+        HashEditOp::Delete => return (replacement_lines, false),
+    };
+    let anchor_indent = leading_whitespace(anchor_line);
+    if anchor_indent.is_empty() {
+        return (replacement_lines, false);
+    }
+    let Some(first_non_empty) = replacement_lines.iter().find(|l| !l.trim().is_empty()) else {
+        return (replacement_lines, false);
+    };
+    let min_indent = replacement_lines
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| leading_whitespace(l).len())
+        .min()
+        .unwrap_or(0);
+    if min_indent > 0 {
+        return (replacement_lines, false);
+    }
+    let trimmed_first = first_non_empty.trim_start();
+    if HASH_EDIT_NO_AUTO_INDENT_PREFIXES
+        .iter()
+        .any(|prefix| trimmed_first.starts_with(prefix))
+    {
+        return (replacement_lines, false);
+    }
+    for line in &mut replacement_lines {
+        if !line.trim().is_empty() {
+            line.insert_str(0, anchor_indent);
+        }
+    }
+    (replacement_lines, true)
+}
+
+fn format_hash_post_edit_windows(lines: &[String], post_ranges: &[(usize, usize)]) -> String {
+    if lines.is_empty() || post_ranges.is_empty() {
+        return String::new();
+    }
+    let mut windows: Vec<(usize, usize)> = Vec::with_capacity(post_ranges.len());
+    for &(s, e) in post_ranges {
+        let lo = s.saturating_sub(HASH_EDIT_POST_CONTEXT_LINES).max(1);
+        let hi = e
+            .saturating_add(HASH_EDIT_POST_CONTEXT_LINES)
+            .clamp(lo, lines.len());
+        if let Some(last) = windows.last_mut()
+            && lo <= last.1.saturating_add(1)
+        {
+            last.1 = last.1.max(hi);
+        } else {
+            windows.push((lo, hi));
+        }
+    }
+    let mut out = String::new();
+    let mut emitted = 0usize;
+    for (w_idx, (lo, hi)) in windows.into_iter().enumerate() {
+        if w_idx > 0 && emitted < HASH_EDIT_POST_MAX_LINES {
+            out.push_str("...\n");
+        }
+        for line_no in lo..=hi {
+            if emitted >= HASH_EDIT_POST_MAX_LINES {
+                out.push_str("... (more edited lines omitted)\n");
+                return out;
+            }
+            let text = &lines[line_no - 1];
+            let h = line_hash(text);
+            out.push_str(&format!("{line_no}:{h}| {text}\n"));
+            emitted += 1;
+        }
+    }
+    out
+}
+
 pub struct HashEditTool;
 
 #[async_trait]
@@ -1077,7 +1174,10 @@ impl Tool for HashEditTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_HASH_EDIT.into(),
-            description: "Atomically apply one or multiple fine-grained hashline edits (`replace`, `insert_after`, `insert_before`, `delete`) verified by 3-char hashes from `read_file`. Use `insert_after`/`insert_before` to insert lines anchored on a line hash without duplicating existing code. On hash mismatch, returns fresh hash-anchored lines inline so you can retry immediately.".into(),
+            description: format!(
+                "Apply atomic hashline edits (`replace`, `insert_after`, `insert_before`, `delete`) anchored by 3-char hashes from `read_file`; returns fresh lines inline on hash mismatch. Example: {}",
+                zenko_core::lookup_tool_input_example(TOOL_HASH_EDIT).unwrap_or("{}")
+            ),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -1191,16 +1291,41 @@ impl Tool for HashEditTool {
             )));
         }
 
-        // Step 3: Apply splices bottom-up so earlier line indices never drift.
+        // Step 3: Resolve replacements with anchor-indent preservation, compute post-edit spans,
+        // and apply splices bottom-up so earlier line indices never drift.
         let applied_spans: Vec<String> = hunks
             .iter()
             .map(|h| format!("{}({}..={})", h.op.as_str(), h.start_line, h.end_line))
             .collect();
-        for h in hunks.into_iter().rev() {
-            let replacement_lines: Vec<String> = match h.replacement.is_empty() {
+        let mut auto_indented = 0usize;
+        let mut resolved_replacements: Vec<Vec<String>> = Vec::with_capacity(hunks.len());
+        let mut post_ranges: Vec<(usize, usize)> = Vec::with_capacity(hunks.len());
+        let mut line_delta: isize = 0;
+        for h in &hunks {
+            let raw_lines: Vec<String> = match h.replacement.is_empty() {
                 true => Vec::new(),
                 false => h.replacement.lines().map(String::from).collect(),
             };
+            let (rep_lines, indented) = preserve_hash_edit_indent(h, &lines, raw_lines);
+            if indented {
+                auto_indented += 1;
+            }
+            let old_len = match h.op {
+                HashEditOp::Replace | HashEditOp::Delete => h.end_line - h.start_line + 1,
+                HashEditOp::InsertBefore | HashEditOp::InsertAfter => 0,
+            };
+            let base_start = match h.op {
+                HashEditOp::InsertAfter => h.start_line + 1,
+                _ => h.start_line,
+            };
+            let adj_start = ((base_start as isize) + line_delta).max(1) as usize;
+            let adj_end = adj_start.saturating_add(rep_lines.len().saturating_sub(1));
+            post_ranges.push((adj_start, adj_end));
+            line_delta += (rep_lines.len() as isize) - (old_len as isize);
+            resolved_replacements.push(rep_lines);
+        }
+
+        for (h, replacement_lines) in hunks.into_iter().zip(resolved_replacements).rev() {
             match h.op {
                 HashEditOp::Replace => {
                     lines.splice((h.start_line - 1)..h.end_line, replacement_lines);
@@ -1226,14 +1351,21 @@ impl Tool for HashEditTool {
         atomic_write_in_ctx(ctx, &path, &new).await?;
         record_fresh_file_state(ctx, &path, &new);
         let diff = unified_diff(req_path, &old, &new);
-        Ok(ToolOutput::ok_with_diff(
-            format!(
-                "Applied {} hash_edit hunk(s) to {req_path} ({}).",
-                applied_spans.len(),
-                applied_spans.join(", ")
-            ),
-            diff,
-        ))
+        let indent_note = match auto_indented {
+            0 => String::new(),
+            n => format!("; preserved base indent on {n} hunk(s)"),
+        };
+        let post_preview = format_hash_post_edit_windows(&lines, &post_ranges);
+        let mut msg = format!(
+            "Applied {} hash_edit hunk(s) to {req_path} ({}{indent_note}).",
+            applied_spans.len(),
+            applied_spans.join(", ")
+        );
+        if !post_preview.is_empty() {
+            msg.push_str("\nUpdated lines:\n");
+            msg.push_str(&post_preview);
+        }
+        Ok(ToolOutput::ok_with_diff(msg, diff))
     }
 }
 
@@ -1953,7 +2085,10 @@ impl Tool for ApplyPatchTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_APPLY_PATCH.into(),
-            description: "Atomically apply single-file or multi-file patches (create, update, move/rename, delete) with two-phase validation (zero disk writes if any file fails), kernel-confined `O_NOFOLLOW` I/O, tolerant seeking, ambiguity protection, and stale-read safety. Supports single-file `path`+`old_text`/`new_text` or `edits[]`, structured multi-file `files[]`, OR raw/fenced `patch` in EITHER Codex (`*** Begin Patch ... *** End Patch`) OR standard POSIX/Git unified diff (`--- a/file` / `+++ b/file` / `@@ ... @@`) format.".into(),
+            description: format!(
+                "Atomically apply single-file (`path`+`old_text`/`new_text` or `edits[]`), multi-file (`files[]`), or unified/Codex `patch` edits with two-phase validation and tolerant seeking. Example: {}",
+                zenko_core::lookup_tool_input_example(TOOL_APPLY_PATCH).unwrap_or("{}")
+            ),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -2879,5 +3014,85 @@ mod tests {
             edits_schema.get("items").is_some(),
             "apply_patch files[].edits array must declare `items`"
         );
+    }
+
+    #[tokio::test]
+    async fn hash_edit_preserves_anchor_indent_and_returns_fresh_post_edit_anchors() {
+        let dir = std::env::temp_dir().join(format!("zenko_hash_indent_{}", zenko_core::new_id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let file = dir.join("ledger.py");
+        std::fs::write(
+            &file,
+            "class Ledger:\n    def transfer(self):\n        if bal > cents:\n            return True\n        raise ValueError()\n",
+        )
+        .expect("write");
+
+        let ctx = test_ctx(&dir);
+        let cancel = CancellationToken::new();
+        let h3 = line_hash("        if bal > cents:");
+        let h4 = line_hash("            return True");
+
+        // Column-0 replacements on indented anchors inherit base indent; relative sub-indent stays intact.
+        let res = HashEditTool
+            .execute(
+                &ctx,
+                json!({
+                    "path": "ledger.py",
+                    "edits": [
+                        { "op": "replace", "start_line": 3, "start_hash": h3, "replacement": "if bal >= cents:" },
+                        { "op": "insert_before", "start_line": 4, "start_hash": h4, "replacement": "self.seen.add(tx)" }
+                    ]
+                }),
+                cancel.clone(),
+            )
+            .await
+            .expect("exec");
+        assert!(!res.is_error, "err={}", res.content);
+        assert!(
+            res.content.contains("preserved base indent on 2 hunk(s)"),
+            "missing indent preservation notice: {}",
+            res.content
+        );
+        assert!(
+            res.content.contains("Updated lines:"),
+            "must return fresh post-edit hash anchors: {}",
+            res.content
+        );
+        let written = std::fs::read_to_string(&file).expect("read");
+        assert_eq!(
+            written,
+            "class Ledger:\n    def transfer(self):\n        if bal >= cents:\n            self.seen.add(tx)\n            return True\n        raise ValueError()\n"
+        );
+        let fresh_h4 = line_hash("            self.seen.add(tx)");
+        assert!(
+            res.content.contains(&format!("4:{fresh_h4}|             self.seen.add(tx)")),
+            "post-edit preview must include fresh hash anchor: {}",
+            res.content
+        );
+
+        // Explicitly indented dedent (min_indent > 0) MUST NOT be shifted!
+        let res2 = HashEditTool
+            .execute(
+                &ctx,
+                json!({
+                    "path": "ledger.py",
+                    "op": "replace",
+                    "start_line": 4,
+                    "start_hash": fresh_h4,
+                    "replacement": "        self.seen.add(tx)"
+                }),
+                cancel,
+            )
+            .await
+            .expect("exec2");
+        assert!(!res2.is_error, "err2={}", res2.content);
+        assert!(!res2.content.contains("preserved base indent"));
+        assert!(
+            std::fs::read_to_string(&file)
+                .expect("read2")
+                .contains("\n        self.seen.add(tx)\n")
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

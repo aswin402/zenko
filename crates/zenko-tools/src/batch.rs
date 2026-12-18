@@ -284,7 +284,10 @@ impl Tool for BatchToolsTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_BATCH_TOOLS.into(),
-            description: "Execute 1..=12 heterogeneous tool calls in one turn with wave-parallel concurrency, short-circuiting sequential pipelines (`stop_on_error: true`), OR zero-Python dataflow variable chaining (`as` + `extract` + `quiet: true` + `${var}` / `${var.first_line}` / `${var.line[0]}` in downstream args so large intermediate outputs stay off-context). Every inner call enforces full role scope, Plan Mode, ExecPolicy, and LSP diagnostics.".into(),
+            description: format!(
+                "Run 1..=12 tool calls in one turn (wave-parallel, `stop_on_error` sequential, or `as`/`extract`/`quiet`/`${{var}}` dataflow chaining) with full policy enforcement. Example: {}",
+                zenko_core::lookup_tool_input_example(TOOL_BATCH_TOOLS).unwrap_or("{}")
+            ),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -562,7 +565,10 @@ impl Tool for InvokeToolProxy {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_INVOKE_TOOL.into(),
-            description: "Invoke any permitted deferred or external MCP tool (from `<deferred_tools>` or `tool_search`) by name without modifying the frozen top-level `tools[]` schema array (preserves 100% provider KV prompt cache hit rates). Enforces full role scope, Plan Mode, ExecPolicy, argument coercion, and LSP diagnostics.".into(),
+            description: format!(
+                "Invoke any permitted deferred or `mcp__*` tool by name while keeping top-level `tools[]` KV-cache-frozen (full policy & coercion). Example: {}",
+                zenko_core::lookup_tool_input_example(TOOL_INVOKE_TOOL).unwrap_or("{}")
+            ),
             parameters: json!({
                 "type": "object",
                 "properties": {

@@ -256,7 +256,24 @@ pub const SESSION_VAR_PREVIEW_CHARS: usize = 100;
 pub const BRANCH_SUMMARY_MAX_EVENTS: usize = 24;
 pub const BRANCH_SUMMARY_MAX_CHARS: usize = 1_600;
 pub const ORCH_STAGE_OVERFLOW_RECOVERY: &str = "overflow_recovery";
+pub const ORCH_STAGE_STREAM_RETRY: &str = "stream_retry";
 pub const ORCH_STAGE_BRANCH_SUMMARY: &str = "branch_summary";
+pub const STREAM_READ_MAX_RETRIES: usize = 2;
+pub const STREAM_ROUTE_EXCLUDE_AFTER_DROPS: usize = 2;
+pub const STREAM_READ_RETRY_BACKOFF_MS: &[u64] = &[600, 1_500];
+/// Declarative case-insensitive substrings identifying transient mid-stream SSE transport drops
+/// eligible for automatic lossless retry/failover when no visible user prose has been emitted yet.
+pub const TRANSIENT_STREAM_ERROR_SIGNATURES: &[&str] = &[
+    "stream read error",
+    "error decoding response body",
+    "unexpected eof",
+    "connection reset",
+    "broken pipe",
+    "incomplete message",
+    "connection closed before message completed",
+    "timed out",
+    "channel closed",
+];
 pub const NOTE_KIND_BRANCH_SUMMARY: &str = "branch_summary";
 
 // Phase 3 Context Engineering: 3-Tier Prompting, Artifact Spilling, Progressive Skills & Deferred Tools
@@ -2576,6 +2593,22 @@ pub const JAIL_MAX_SYMLINK_HOPS: usize = 32;
 pub const LSP_LOCATION_SNIPPET_MAX_BYTES: u64 = 256 * 1024;
 pub const HASH_EDIT_MAX_HUNKS: usize = 32;
 pub const HASH_EDIT_RECOVERY_RADIUS: usize = 4;
+pub const HASH_EDIT_POST_CONTEXT_LINES: usize = 2;
+pub const HASH_EDIT_POST_MAX_LINES: usize = 24;
+/// Leading tokens on column-0 replacement lines that should NOT inherit the anchor line's
+/// leading indentation in `hash_edit` (explicit closing delimiters and C/C++ preprocessor macros).
+pub const HASH_EDIT_NO_AUTO_INDENT_PREFIXES: &[&str] = &[
+    "}",
+    "]",
+    ")",
+    "#if",
+    "#else",
+    "#elif",
+    "#endif",
+    "#define",
+    "#include",
+    "#pragma",
+];
 pub const APPLY_PATCH_MAX_EDITS: usize = 32;
 pub const APPLY_PATCH_AMBIGUITY_MAX_LOCS: usize = 12;
 pub const OUTLINE_MAX_ENTRIES: usize = 250;
@@ -4247,6 +4280,59 @@ pub const TOOL_UTILITY_PRIORS: &[(&str, f64)] = &[
     (TOOL_SPAWN_AGENT, 0.95),
 ];
 pub const TOOL_SEARCH_SCHEMA_MAX_DESC_CHARS: usize = 96;
+/// Curated minimal valid JSON input examples for complex structured tools (Anthropic `input_examples`
+/// 72% -> 90% accuracy pattern, zero non-standard schema keys so every strict provider accepts them).
+pub const TOOL_INPUT_EXAMPLES: &[(&str, &str)] = &[
+    (
+        TOOL_APPLY_PATCH,
+        r#"{"path":"src/app.py","old_text":"x = 1","new_text":"x = 2"}"#,
+    ),
+    (
+        TOOL_HASH_EDIT,
+        r#"{"path":"src/app.py","op":"replace","start_line":12,"start_hash":"a3f","replacement":"    x = 2"}"#,
+    ),
+    (
+        TOOL_BATCH_TOOLS,
+        r#"{"calls":[{"tool":"read_file","args":{"path":"a.py"}},{"tool":"code_search","args":{"pattern":"def main"}}]}"#,
+    ),
+    (
+        TOOL_INVOKE_TOOL,
+        r#"{"tool":"git_tool","args":{"action":"status"}}"#,
+    ),
+    (
+        TOOL_SESSION_TASK,
+        r#"{"action":"batch","tasks":[{"id":"t1","title":"Fix parser","status":"in_progress"}]}"#,
+    ),
+    (
+        TOOL_ZPOWERS,
+        r#"{"action":"fast_track","reason":"1-line bug fix"}"#,
+    ),
+    (
+        TOOL_ASK_USER,
+        r#"{"kind":"option_list","question":"Choose target?","selection_mode":"single","options":[{"label":"Option A","recommended":true},{"label":"Option B"}]}"#,
+    ),
+    (TOOL_GIT, r#"{"action":"log","limit":5}"#),
+    (TOOL_ARCH_MAP, r#"{"action":"analyze"}"#),
+    (
+        TOOL_RESEARCH_VAULT,
+        r#"{"action":"list"}"#,
+    ),
+    (
+        TOOL_ZBROWSER,
+        r#"{"action":"extract","url":"https://example.com"}"#,
+    ),
+];
+
+/// Returns the curated canonical JSON input example for `tool_name` (if registered).
+pub fn lookup_tool_input_example(tool_name: &str) -> Option<&'static str> {
+    let canonical = resolve_tool_name_alias(tool_name);
+    TOOL_INPUT_EXAMPLES
+        .iter()
+        .find_map(|&(name, example)| match name == canonical {
+            true => Some(example),
+            false => None,
+        })
+}
 pub const APPLY_PATCH_BLOCK_ANCHOR_MIN_SIMILARITY: f64 = 0.80;
 pub const SPECIALIZED_DOMAINS_INDEX_POLICY: &str = "specialized_domains_index: Specialized domains are progressively disclosed on demand (zero upfront bloat). Call `tool_search(query=...)` then `invoke_tool(tool, args)` to load full schemas + guidance for: live browser (`zbrowser`), persistent research dossiers (`research_vault`, `zcrawl`, `web_fetch`), machine apps & folders (`host_env`, `desktop_open`), codebase topology & HTML diagrams (`arch_map`), unified graph (`knowledge_graph`), skill compilation & evals (`skill_compile`, `skill_eval`, `skill_manage`), git/LSP/refactoring (`git_tool`, `lsp_tool`, `code_refactor`), and memory/brain (`memory_tool`, `project_brain`, `knowledge_catalog`).";
 pub const ORCH_STAGE_MODEL_BOOSTER: &str = "model_booster";

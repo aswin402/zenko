@@ -4146,3 +4146,158 @@ async fn milestone2_kv_safe_plan_mode_streaming_preexec_and_web_search_dedup() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn milestone3_mid_stream_sse_retry_failover_and_input_examples() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    let req_count = Arc::new(AtomicUsize::new(0));
+    let seen_models: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let req_count_srv = Arc::clone(&req_count);
+    let seen_models_srv = Arc::clone(&seen_models);
+
+    let server = tokio::spawn(async move {
+        for _ in 0..3 {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let n = req_count_srv.fetch_add(1, Ordering::SeqCst);
+            let mut buf: Vec<u8> = Vec::with_capacity(64 * 1024);
+            let mut tmp = [0u8; 8192];
+            loop {
+                let Ok(read_n) = sock.read(&mut tmp).await else {
+                    break;
+                };
+                if read_n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..read_n]);
+                if let Some(hdr_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&buf[..hdr_end]);
+                    let content_len: usize = headers
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    if buf.len() >= hdr_end + 4 + content_len {
+                        let body = &buf[hdr_end + 4..hdr_end + 4 + content_len];
+                        if let Ok(v) = serde_json::from_slice::<Value>(body)
+                            && let Some(m) = v.get("model").and_then(Value::as_str)
+                        {
+                            seen_models_srv.lock().expect("lock").push(m.to_string());
+                        }
+                        break;
+                    }
+                }
+            }
+
+            if n < 2 {
+                // Simulate free-tier endpoint dropping chunked SSE mid-thinking with truncated body
+                let chunk1 = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking...\"},\"finish_reason\":null}]}\n\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{}\r\n50\r\npartial_truncated",
+                    chunk1.len(),
+                    chunk1
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            } else {
+                // Fallback route returns clean SSE reply
+                let body = concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Recovered via fallback after SSE drops.\"},\"finish_reason\":null}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":12}}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        }
+    });
+
+    let dir = std::env::temp_dir().join(format!("zenko_m3_eval_{}", new_id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let mut cfg = ZenkoConfig::default();
+    cfg.general.data_dir = dir.join("data").display().to_string();
+    cfg.general.hub_dir = dir.join("hub").display().to_string();
+    cfg.general.workspace_dir = dir.display().to_string();
+    cfg.provider.kind = "custom".into();
+    cfg.provider.base_url = format!("http://{addr}/v1");
+    cfg.provider.lead_model = "flaky-primary".into();
+    cfg.provider.fallbacks = vec!["healthy-fallback".into()];
+    cfg.provider.enable_streaming = true;
+    cfg.orchestrator.enabled = false;
+    let (rt, _logs) = AgentRuntime::build(dir.join("zenko.toml"), cfg).expect("build runtime");
+    let rt = Arc::new(rt);
+    rt.vault
+        .set(zenko_core::VAULT_KEY_CUSTOM_PROVIDER, "test-local-key")
+        .expect("set vault key");
+
+    // 1. Verify curated `TOOL_INPUT_EXAMPLES` are embedded in the 5 complex core tool descriptions.
+    for tool_name in [
+        zenko_core::TOOL_APPLY_PATCH,
+        zenko_core::TOOL_HASH_EDIT,
+        zenko_core::TOOL_BATCH_TOOLS,
+        zenko_core::TOOL_INVOKE_TOOL,
+        zenko_core::TOOL_SESSION_TASK,
+    ] {
+        let spec = rt.tools.get(tool_name).expect("core tool registered").spec();
+        let expected_ex = zenko_core::lookup_tool_input_example(tool_name).expect("example exists");
+        assert!(
+            spec.description.contains(expected_ex),
+            "core tool `{tool_name}` description must embed curated example `{expected_ex}`, got: {}",
+            spec.description
+        );
+    }
+
+    // 2. Run a real turn against the flaky SSE server:
+    //    Attempt 0 (flaky-primary) drops -> Retry 1 (flaky-primary) drops ->
+    //    Retry 2 automatically bypasses flaky-primary and fails over to healthy-fallback!
+    let mut rx = rt.subscribe();
+    let sess = rt
+        .store
+        .create_session("m3-sse", "cli", None, None, PermissionMode::Autonomous)
+        .expect("create session");
+    let reply = rt
+        .run_turn(&sess.id, "hello", None)
+        .await
+        .expect("turn must recover via mid-stream SSE retry & failover");
+    assert_eq!(reply, "Recovered via fallback after SSE drops.");
+    assert_eq!(req_count.load(Ordering::SeqCst), 3);
+
+    let models = seen_models.lock().expect("lock").clone();
+    assert_eq!(
+        models,
+        vec![
+            "flaky-primary".to_string(),
+            "flaky-primary".to_string(),
+            "healthy-fallback".to_string()
+        ],
+        "attempt 0 & 1 retry primary; attempt 2 must circuit-break primary and route to fallback"
+    );
+
+    let mut retry_events = 0usize;
+    while let Ok(ev) = rx.try_recv() {
+        if let AgentEvent::OrchestratorUpdated { stage, .. } = ev
+            && stage == zenko_core::ORCH_STAGE_STREAM_RETRY
+        {
+            retry_events += 1;
+        }
+    }
+    assert_eq!(retry_events, 2, "must emit 2 stream_retry orchestrator events");
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(dir);
+}
