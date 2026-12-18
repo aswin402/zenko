@@ -2820,6 +2820,16 @@ mod tests {
         let reset_drop = ZenkoError::Provider("connection reset by peer".into());
         assert!(is_transient_stream_read_error(&reset_drop));
 
+        let cohere_halluc = ZenkoError::Provider(
+            "all generated tool calls were hallucinated. Try updating tool definitions".into(),
+        );
+        assert!(is_transient_stream_read_error(&cohere_halluc));
+
+        let idle_timeout = ZenkoError::Provider(
+            "stream read error: NVIDIA NIM SSE stream idle timed out after 35s".into(),
+        );
+        assert!(is_transient_stream_read_error(&idle_timeout));
+
         assert!(!is_transient_stream_read_error(&ZenkoError::Cancelled));
 
         let bad_req = ZenkoError::Provider(

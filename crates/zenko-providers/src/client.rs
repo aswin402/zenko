@@ -26,8 +26,9 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 use zenko_core::{
     ChatRequest, DEFAULT_PROVIDER_ID, DeltaStream, LlmDelta, LlmProvider, MINIMAX_TEMP_MAX,
-    MODEL_CACHE_TTL_SECS, ModelInfo, PROVIDER_ID_OPENAI_CODEX, ProviderDescriptor, ProviderDialect,
-    Result, SecretVault, ZenkoError, find_provider,
+    MODEL_CACHE_TTL_SECS, ModelInfo, PROVIDER_ID_OPENAI_CODEX, PROVIDER_LOCAL_STREAM_IDLE_TIMEOUT_SECS,
+    PROVIDER_LOCAL_TTFB_TIMEOUT_SECS, PROVIDER_STREAM_IDLE_TIMEOUT_SECS, PROVIDER_TTFB_TIMEOUT_SECS,
+    ProviderDescriptor, ProviderDialect, Result, SecretVault, ZenkoError, find_provider,
 };
 
 #[derive(Clone)]
@@ -362,11 +363,29 @@ impl UnifiedLlmProvider {
             http_req.json(&body).send()
         };
 
+        let is_local_endpoint = desc.is_local_free
+            || base.starts_with("http://127.0.0.1")
+            || base.starts_with("http://localhost")
+            || base.starts_with("http://[::1]");
+        let ttfb_timeout = Duration::from_secs(match is_local_endpoint {
+            true => PROVIDER_LOCAL_TTFB_TIMEOUT_SECS,
+            false => PROVIDER_TTFB_TIMEOUT_SECS,
+        });
+        let stream_idle_timeout = Duration::from_secs(match is_local_endpoint {
+            true => PROVIDER_LOCAL_STREAM_IDLE_TIMEOUT_SECS,
+            false => PROVIDER_STREAM_IDLE_TIMEOUT_SECS,
+        });
+        let provider_label = desc.label;
+
         let mut resp = tokio::select! {
             _ = cancel.cancelled() => return Err(ZenkoError::Cancelled),
-            res = send_once(&req, true) => {
-                res.map_err(|e| ZenkoError::Provider(format!("HTTP request failed: {e}")))?
-            }
+            res = tokio::time::timeout(ttfb_timeout, send_once(&req, true)) => match res {
+                Ok(inner) => inner.map_err(|e| ZenkoError::Provider(format!("HTTP request failed: {e}")))?,
+                Err(_) => return Err(ZenkoError::Provider(format!(
+                    "HTTP request timed out waiting for {provider_label} response headers ({}s)",
+                    ttfb_timeout.as_secs()
+                ))),
+            },
         };
 
         // Graceful 1-shot fallback when a text-only upstream rejects multimodal `image_url` blocks.
@@ -382,9 +401,13 @@ impl UnifiedLlmProvider {
             }
             resp = tokio::select! {
                 _ = cancel.cancelled() => return Err(ZenkoError::Cancelled),
-                res = send_once(&text_only_req, true) => {
-                    res.map_err(|e| ZenkoError::Provider(format!("HTTP request failed: {e}")))?
-                }
+                res = tokio::time::timeout(ttfb_timeout, send_once(&text_only_req, true)) => match res {
+                    Ok(inner) => inner.map_err(|e| ZenkoError::Provider(format!("HTTP request failed: {e}")))?,
+                    Err(_) => return Err(ZenkoError::Provider(format!(
+                        "HTTP request timed out waiting for {provider_label} response headers ({}s)",
+                        ttfb_timeout.as_secs()
+                    ))),
+                },
             };
         }
 
@@ -408,9 +431,13 @@ impl UnifiedLlmProvider {
             {
                 resp = tokio::select! {
                     _ = cancel.cancelled() => return Err(ZenkoError::Cancelled),
-                    res = send_once(&req, false) => {
-                        res.map_err(|e| ZenkoError::Provider(format!("HTTP request failed: {e}")))?
-                    }
+                    res = tokio::time::timeout(ttfb_timeout, send_once(&req, false)) => match res {
+                        Ok(inner) => inner.map_err(|e| ZenkoError::Provider(format!("HTTP request failed: {e}")))?,
+                        Err(_) => return Err(ZenkoError::Provider(format!(
+                            "HTTP request timed out waiting for {provider_label} response headers ({}s)",
+                            ttfb_timeout.as_secs()
+                        ))),
+                    },
                 };
             } else {
                 return Err(ZenkoError::Provider(format!(
@@ -441,7 +468,18 @@ impl UnifiedLlmProvider {
                         let _ = tx.send(Err(ZenkoError::Cancelled)).await;
                         return;
                     }
-                    res = resp.json::<Value>() => res,
+                    res = tokio::time::timeout(ttfb_timeout, resp.json::<Value>()) => match res {
+                        Ok(inner) => inner,
+                        Err(_) => {
+                            let _ = tx
+                                .send(Err(ZenkoError::Provider(format!(
+                                    "stream read error: {provider_label} response body timed out after {}s",
+                                    ttfb_timeout.as_secs()
+                                ))))
+                                .await;
+                            return;
+                        }
+                    },
                 };
                 match parsed {
                     Ok(val) => {
@@ -471,7 +509,18 @@ impl UnifiedLlmProvider {
                         let _ = tx.send(Err(ZenkoError::Cancelled)).await;
                         return;
                     }
-                    item = byte_stream.next() => item,
+                    item = tokio::time::timeout(stream_idle_timeout, byte_stream.next()) => match item {
+                        Ok(chunk) => chunk,
+                        Err(_) => {
+                            let _ = tx
+                                .send(Err(ZenkoError::Provider(format!(
+                                    "stream read error: {provider_label} SSE stream idle timed out after {}s",
+                                    stream_idle_timeout.as_secs()
+                                ))))
+                                .await;
+                            return;
+                        }
+                    },
                 };
 
                 match next_chunk {

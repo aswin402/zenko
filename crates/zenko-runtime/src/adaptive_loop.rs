@@ -228,7 +228,32 @@ fn tool_utility_prior(name: &str) -> f64 {
             true => Some(weight),
             false => None,
         })
-        .unwrap_or(0.80)
+        .unwrap_or(zenko_core::TOOL_UTILITY_DEFAULT_PRIOR)
+}
+
+/// Computes the continuous Bayesian empirical utility posterior for an optional tool in a repo:
+/// combines the declarative prior `TOOL_UTILITY_PRIORS[name]` with log-smoothed call frequency
+/// and exponential idle-prompt recency decay from SQLite `repo_tool_usage`.
+/// Cold-start tools (no history row) evaluate identically to their static prior (`mult == 1.0`).
+pub fn compute_empirical_tool_utility(
+    name: &str,
+    usage: Option<&zenko_core::RepoToolUsage>,
+) -> f64 {
+    let prior = tool_utility_prior(name);
+    let Some(u) = usage else {
+        return prior;
+    };
+    let ln_calls = (1.0 + u.call_count as f64).ln();
+    let freq_boost = ln_calls / (ln_calls + zenko_core::TOOL_UTILITY_EMPIRICAL_HALF_LIFE_LOG);
+    let recency = (-(u.prompts_since_used as f64) / zenko_core::TOOL_UTILITY_IDLE_DECAY_PROMPTS).exp();
+    let mult = (zenko_core::TOOL_UTILITY_EMPIRICAL_MIN_MULT
+        + zenko_core::TOOL_UTILITY_RECENCY_WEIGHT * recency
+        + zenko_core::TOOL_UTILITY_FREQ_WEIGHT * freq_boost * (0.5 + 0.5 * recency))
+        .clamp(
+            zenko_core::TOOL_UTILITY_EMPIRICAL_MIN_MULT,
+            zenko_core::TOOL_UTILITY_EMPIRICAL_MAX_MULT,
+        );
+    prior * mult
 }
 
 /// Evaluates the unified continuous Goldilocks tool-budget & scaffolding profile from context
@@ -276,13 +301,7 @@ pub fn evaluate_model_booster_profile(
     }
 }
 
-/// Utility-per-token density knapsack selector:
-/// 1. Always retains the 11 Orthogonal Core invariants (`MODEL_BOOSTER_DIET_CORE_TOOLS`, including
-///    `batch_tools`, `tool_search`, `invoke_tool`, `session_task`) and any `activated_deferred`.
-/// 2. Ranks remaining optional eager tools by descending `utility_prior / max(schema_tokens, 1)`
-///    with deterministic name tie-breaking so `tools[]` stays 100% KV-cache-stable.
-/// 3. Greedily admits optional tools while within `budget_tokens` and demotes the overflow tail
-///    into `SessionToolScope.demoted_tools` (100% discoverable via `tool_search` & `invoke_tool`).
+/// Utility-per-token density knapsack selector (cold-start wrapper using static priors only).
 pub fn compute_knapsack_tool_demotions<F>(
     eager_specs: &[ToolSpec],
     activated_deferred: &BTreeSet<String>,
@@ -292,17 +311,49 @@ pub fn compute_knapsack_tool_demotions<F>(
 where
     F: Fn(&ToolSpec) -> usize,
 {
+    compute_knapsack_tool_demotions_with_usage(
+        eager_specs,
+        activated_deferred,
+        &[],
+        budget_tokens,
+        token_estimator,
+    )
+}
+
+/// Empirical utility-per-token density knapsack selector:
+/// 1. Always retains the 11 Orthogonal Core invariants (`MODEL_BOOSTER_DIET_CORE_TOOLS`), any
+///    `activated_deferred`, and any tool with `manually_pinned == true` in `repo_usage`.
+/// 2. Ranks remaining optional eager tools by descending `compute_empirical_tool_utility / max(tok, 1)`
+///    with deterministic name tie-breaking so `tools[]` stays 100% KV-cache-stable within a turn.
+/// 3. Greedily admits optional tools while within `budget_tokens` and demotes the overflow tail
+///    into `SessionToolScope.demoted_tools` (100% discoverable via `tool_search` & `invoke_tool`).
+pub fn compute_knapsack_tool_demotions_with_usage<F>(
+    eager_specs: &[ToolSpec],
+    activated_deferred: &BTreeSet<String>,
+    repo_usage: &[zenko_core::RepoToolUsage],
+    budget_tokens: usize,
+    token_estimator: F,
+) -> BTreeSet<String>
+where
+    F: Fn(&ToolSpec) -> usize,
+{
+    let usage_by_name: HashMap<&str, &zenko_core::RepoToolUsage> = repo_usage
+        .iter()
+        .map(|u| (u.tool_name.as_str(), u))
+        .collect();
     let mut used_tokens = 0usize;
     let mut optional: Vec<(&ToolSpec, usize, f64)> = Vec::new();
 
     for spec in eager_specs {
         let tok = token_estimator(spec).max(1);
-        let is_core = MODEL_BOOSTER_DIET_CORE_TOOLS.contains(&spec.name.as_str())
-            || activated_deferred.contains(&spec.name);
-        if is_core {
+        let usage = usage_by_name.get(spec.name.as_str()).copied();
+        let is_pinned = MODEL_BOOSTER_DIET_CORE_TOOLS.contains(&spec.name.as_str())
+            || activated_deferred.contains(&spec.name)
+            || usage.is_some_and(|u| u.manually_pinned);
+        if is_pinned {
             used_tokens = used_tokens.saturating_add(tok);
         } else {
-            let density = tool_utility_prior(&spec.name) / (tok as f64);
+            let density = compute_empirical_tool_utility(&spec.name, usage) / (tok as f64);
             optional.push((spec, tok, density));
         }
     }
@@ -659,6 +710,51 @@ mod tests {
         assert!(!knap_demoted.contains("batch_tools"), "batch_tools must stay in Orthogonal Core");
         assert!(!knap_demoted.contains("skill_view"), "high-density skill_view fits budget");
         assert!(knap_demoted.contains("spawn_agent"), "heavy spawn_agent demotes cleanly");
+
+        // Empirical Bayesian tool-utility posterior: active tool overtakes dormant tool of equal
+        // schema cost, manually pinned tool never demotes, and cold-start equals static prior.
+        let now = chrono::Utc::now();
+        let make_usage = |name: &str, calls: u64, idle: u32, pinned: bool| zenko_core::RepoToolUsage {
+            repo_scope: "repo".into(),
+            tool_name: name.into(),
+            call_count: calls,
+            prompts_since_used: idle,
+            sessions_observed: 3,
+            estimated_schema_tokens: 200,
+            pruned_to_deferred: false,
+            manually_pinned: pinned,
+            last_used_at: (calls > 0).then_some(now),
+            updated_at: now,
+        };
+        let u_cold = compute_empirical_tool_utility("zpowers", None);
+        let u_hot = compute_empirical_tool_utility("zpowers", Some(&make_usage("zpowers", 20, 0, false)));
+        let u_stale = compute_empirical_tool_utility("zpowers", Some(&make_usage("zpowers", 0, 25, false)));
+        assert!((u_cold - 1.05).abs() < 1e-6);
+        assert!(u_hot > u_cold, "frequently used tool must gain utility: hot={u_hot} cold={u_cold}");
+        assert!(u_stale < u_cold, "dormant tool must decay: stale={u_stale} cold={u_cold}");
+
+        let emp_specs = vec![
+            ToolSpec { name: "read_file".into(), description: String::new(), parameters: json!({}), risk: zenko_core::RiskLevel::Safe },
+            ToolSpec { name: "tool_alpha".into(), description: String::new(), parameters: json!({}), risk: zenko_core::RiskLevel::Safe },
+            ToolSpec { name: "tool_beta".into(), description: String::new(), parameters: json!({}), risk: zenko_core::RiskLevel::Safe },
+            ToolSpec { name: "tool_pinned".into(), description: String::new(), parameters: json!({}), risk: zenko_core::RiskLevel::Safe },
+        ];
+        let usage_rows = vec![
+            make_usage("tool_alpha", 0, 30, false),
+            make_usage("tool_beta", 18, 0, false),
+            make_usage("tool_pinned", 0, 50, true),
+        ];
+        // Budget = 600: read_file(200) + tool_pinned(200) = 400 pinned; only ONE of alpha(200)/beta(200) fits -> hot beta wins!
+        let emp_demoted = compute_knapsack_tool_demotions_with_usage(
+            &emp_specs,
+            &BTreeSet::new(),
+            &usage_rows,
+            600,
+            |_| 200,
+        );
+        assert!(!emp_demoted.contains("tool_pinned"), "manually pinned tool must never demote");
+        assert!(!emp_demoted.contains("tool_beta"), "active empirical tool must win budget slot");
+        assert!(emp_demoted.contains("tool_alpha"), "dormant tool must yield budget slot");
 
         let _ = std::fs::remove_dir_all(dir);
     }

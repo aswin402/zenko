@@ -8,7 +8,8 @@ use crate::orchestrator::plan::{incomplete_steps, plan_progress};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use zenko_core::{
-    BackgroundJobStatus, DeliberationDepth, ExecutionPlan, ExecutionTier, IntentKind,
+    BackgroundJobStatus, CODEX_PATCH_ADD_FILE, CODEX_PATCH_DELETE_FILE, CODEX_PATCH_MOVE_TO,
+    CODEX_PATCH_UPDATE_FILE, DeliberationDepth, ExecutionPlan, ExecutionTier, IntentKind,
     MUTATING_FILE_TOOLS, ORCH_ITER_WRAPUP_REMAINING, ORCH_LOOP_REPEAT_THRESHOLD,
     ORCH_LOOP_WINDOW_SIZE, ORCH_MAX_CONSECUTIVE_ERRORS, ORCH_MAX_PIVOTS_BEFORE_ESCALATE,
     ORCH_MAX_PLAN_CONTINUATION_NUDGES, ORCH_MAX_TOTAL_CONTINUATION_NUDGES,
@@ -17,13 +18,17 @@ use zenko_core::{
     OrchestratorPhase, PLANNING_TOOLS, READ_ONLY_FIND_MUTATING_FLAGS,
     READ_ONLY_GIT_TAG_MUTATING_FLAGS, READ_ONLY_GIT_TAG_VALUE_FLAGS,
     READ_ONLY_SED_MUTATING_FLAGS, READ_ONLY_SHELL_CMD_PREFIXES, READ_ONLY_TOOLS,
-    TODO_DRIFT_MAX_NUDGES, TODO_DRIFT_MUTATION_ITERS, TODO_DRIFT_STALE_ITERS, TOOL_BATCH_TOOLS,
-    TOOL_CODE_REFACTOR, TOOL_GIT, TOOL_INVOKE_TOOL, TOOL_JOB_WAIT, TOOL_LSP,
-    TOOL_PLAN_UPDATE, TOOL_PROJECT_BRAIN, TOOL_RECORD_BRAINSTORM, TOOL_SESSION_TASK,
-    TOOL_SHELL_EXEC, TOOL_SPAWN_AGENT, TOOL_TOKEN_ECONOMY, TOOL_ZBROWSER, TOOL_ZPOWERS, VERIFICATION_CMD_PREFIXES,
-    VERIFICATION_SHELL_TOOLS, VERIFICATION_SPOOF_FLAGS_CI, VERIFICATION_SPOOF_FLAGS_EXACT,
+    TODO_DRIFT_MAX_NUDGES, TODO_DRIFT_MUTATION_ITERS, TODO_DRIFT_STALE_ITERS, TOOL_APPLY_PATCH,
+    TOOL_BATCH_TOOLS, TOOL_CODE_REFACTOR, TOOL_GIT, TOOL_HASH_EDIT, TOOL_INVOKE_TOOL,
+    TOOL_JOB_WAIT, TOOL_LSP, TOOL_PLAN_UPDATE, TOOL_PROJECT_BRAIN, TOOL_READ_FILE,
+    TOOL_RECORD_BRAINSTORM, TOOL_SESSION_TASK, TOOL_SHELL_EXEC, TOOL_SPAWN_AGENT,
+    TOOL_TOKEN_ECONOMY, TOOL_ZBROWSER, TOOL_ZPOWERS, UNIFIED_DIFF_DEV_NULL,
+    UNIFIED_DIFF_NEW_PREFIX, UNIFIED_DIFF_OLD_PREFIX, UNIFIED_DIFF_RENAME_FROM,
+    UNIFIED_DIFF_RENAME_TO, VERIFICATION_CMD_PREFIXES, VERIFICATION_SHELL_TOOLS,
+    VERIFICATION_SPOOF_FLAGS_CI, VERIFICATION_SPOOF_FLAGS_EXACT,
     ZPOWERS_DEFAULT_DEBUG_STRIKE_LIMIT, ZPOWERS_GUIDED_MAX_GATE_REDIRECTS,
-    ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS, ZPOWERS_STRICT_HANDOFF_MIN_FILES,
+    ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS, ZPOWERS_MICRO_EDIT_MAX_BYTES, ZPOWERS_MICRO_EDIT_MAX_HUNKS,
+    ZPOWERS_MICRO_EDIT_MAX_LINES, ZPOWERS_STRICT_HANDOFF_MIN_FILES,
     ZPOWERS_STRICT_MAX_GATE_REDIRECTS, ZPowersAction, ZPowersMode, ZPowersPhase, ZPowersState,
     compact_preview, extract_batch_call_targets, is_brain_tool_args_mutating,
     is_code_refactor_args_mutating, is_economy_args_mutating, is_git_tool_args_mutating,
@@ -223,6 +228,7 @@ pub struct ExecutionGuard {
     window: VecDeque<CallFingerprint>,
     consecutive_errors: usize,
     file_edit_counts: HashMap<String, usize>,
+    read_files: BTreeSet<String>,
     mutated_files: BTreeSet<String>,
     pending_verification_jobs: BTreeSet<String>,
     verification_ran: bool,
@@ -448,25 +454,30 @@ impl ExecutionGuard {
 
         match self.zpowers_mode {
             ZPowersMode::Off | ZPowersMode::Advisory => PhaseGateDecision::Allow,
-            ZPowersMode::Guided => match !self.plan_recorded
-                && self.phase_gate_nudges < ZPOWERS_GUIDED_MAX_GATE_REDIRECTS
-            {
-                true => PhaseGateDecision::Redirect {
-                    stage: ORCH_STAGE_PHASE_GATE,
-                    reason: format!(
-                        "ZPowers plan-first gate: create a plan/todo checklist or declare `fast_track` before editing (`{tool_name}`)"
-                    ),
-                    hint: format!(
-                        "<orchestrator_hint type=\"zpowers_plan_first\">\n\
-                         ZPowers Plan-First Gate: before modifying code, follow the disciplined workflow:\n\
-                         1. Check `<available_skills>` (and `<recommended_skills>`) and load ONLY 1-2 directly applicable skills via `skill_view(slug)` (or `{TOOL_INVOKE_TOOL}(tool=\"skill_view\", ...)`) when needed.\n\
-                         2. Create a concrete bite-sized todo checklist via `session_task(action=\"batch\", tasks=[...])` OR write `{zp_dir}/plan.md` + auto-synced todos via `{TOOL_INVOKE_TOOL}(tool=\"{TOOL_ZPOWERS}\", args={{\"action\":\"write_plan\",\"title\":\"...\",\"content\":\"...\"}})`, then execute todos strictly one by one.\n\
-                         3. ONLY if this edit is genuinely a trivial 1-line surgical fix, call `{TOOL_INVOKE_TOOL}(tool=\"{TOOL_ZPOWERS}\", args={{\"action\":\"fast_track\",\"reason\":\"...\"}})`.\n\
-                         </orchestrator_hint>"
-                    ),
-                },
-                false => PhaseGateDecision::Allow,
-            },
+            ZPowersMode::Guided => {
+                if self.is_grounded_micro_surgical_edit(tool_name, arguments) {
+                    return PhaseGateDecision::Allow;
+                }
+                match !self.plan_recorded
+                    && self.phase_gate_nudges < ZPOWERS_GUIDED_MAX_GATE_REDIRECTS
+                {
+                    true => PhaseGateDecision::Redirect {
+                        stage: ORCH_STAGE_PHASE_GATE,
+                        reason: format!(
+                            "ZPowers plan-first gate: create a plan/todo checklist or declare `fast_track` before editing (`{tool_name}`)"
+                        ),
+                        hint: format!(
+                            "<orchestrator_hint type=\"zpowers_plan_first\">\n\
+                             ZPowers Plan-First Gate: before modifying code, follow the disciplined workflow:\n\
+                             1. Check `<available_skills>` (and `<recommended_skills>`) and load ONLY 1-2 directly applicable skills via `skill_view(slug)` (or `{TOOL_INVOKE_TOOL}(tool=\"skill_view\", ...)`) when needed.\n\
+                             2. Create a concrete bite-sized todo checklist via `session_task(action=\"batch\", tasks=[...])` OR write `{zp_dir}/plan.md` + auto-synced todos via `{TOOL_INVOKE_TOOL}(tool=\"{TOOL_ZPOWERS}\", args={{\"action\":\"write_plan\",\"title\":\"...\",\"content\":\"...\"}})`, then execute todos strictly one by one.\n\
+                             3. ONLY if this edit is genuinely a trivial 1-line surgical fix, call `{TOOL_INVOKE_TOOL}(tool=\"{TOOL_ZPOWERS}\", args={{\"action\":\"fast_track\",\"reason\":\"...\"}})`.\n\
+                             </orchestrator_hint>"
+                        ),
+                    },
+                    false => PhaseGateDecision::Allow,
+                }
+            }
             ZPowersMode::Strict => match (
                 self.deliberation == DeliberationDepth::Deliberate && !self.brainstorm_recorded,
                 !self.plan_recorded,
@@ -572,8 +583,47 @@ impl ExecutionGuard {
         }
     }
 
+    /// Returns `true` when a `ZPowersMode::Guided` mutation is provably a grounded, single-file
+    /// micro-surgical diff (`apply_patch` or `hash_edit`):
+    /// - Non-`Deliberate` deliberation depth (`Strict` mode & `Deliberate` tasks always plan first)
+    /// - Target file was explicitly read via `read_file` in this turn
+    /// - Single-file mutation surface (`mutated_files` empty or contains only this exact target)
+    /// - Payload strictly bounded by `ZPOWERS_MICRO_EDIT_MAX_{HUNKS,LINES,BYTES}` (no create/delete/move)
+    /// Verification Iron Law (`check_completion_gate`) remains 100% enforced afterwards.
+    fn is_grounded_micro_surgical_edit(&self, tool_name: &str, arguments: &Value) -> bool {
+        if self.zpowers_mode != ZPowersMode::Guided
+            || self.deliberation == DeliberationDepth::Deliberate
+        {
+            return false;
+        }
+        let (eff_name, eff_args) = unwrap_invoke_tool_args(tool_name, arguments);
+        let Some(target) = extract_micro_surgical_edit_target(
+            eff_name,
+            eff_args,
+            self.workspace_dir.as_deref(),
+        ) else {
+            return false;
+        };
+        let target_read = self.read_files.contains(&target);
+        let single_file_surface = self.mutated_files.is_empty()
+            || (self.mutated_files.len() == 1 && self.mutated_files.contains(&target));
+        target_read && single_file_surface
+    }
+
     fn record_planning_outcome(&mut self, tool_name: &str, arguments: &Value) {
         match tool_name {
+            TOOL_READ_FILE => {
+                if let Some(p) = arguments
+                    .get("path")
+                    .or_else(|| arguments.get("file_path"))
+                    .and_then(Value::as_str)
+                {
+                    let norm = normalize_guard_path(p, self.workspace_dir.as_deref());
+                    if !norm.is_empty() && !is_internal_zenko_session_path(&norm) {
+                        self.read_files.insert(norm);
+                    }
+                }
+            }
             zenko_core::TOOL_DESKTOP_OPEN => self.desktop_ops_active = true,
             TOOL_RECORD_BRAINSTORM => self.brainstorm_recorded = true,
             TOOL_PLAN_UPDATE => self.plan_recorded = true,
@@ -677,8 +727,12 @@ impl ExecutionGuard {
                 }
                 match (step_status, inner_name) {
                     ("ok", n) if MUTATING_FILE_TOOLS.contains(&n) => {
-                        if let Some(p) = inner_args.get("path").and_then(Value::as_str) {
-                            let norm = p.trim().trim_start_matches("./").to_string();
+                        if let Some(p) = inner_args
+                            .get("path")
+                            .or_else(|| inner_args.get("file_path"))
+                            .and_then(Value::as_str)
+                        {
+                            let norm = normalize_guard_path(p, self.workspace_dir.as_deref());
                             if !norm.is_empty() && !is_internal_zenko_session_path(&norm) {
                                 self.mutated_files.insert(norm.clone());
                                 *self.file_edit_counts.entry(norm).or_insert(0) += 1;
@@ -737,8 +791,9 @@ impl ExecutionGuard {
             // a single `apply_patch`/`write_file`/`hash_edit` call is counted ONCE per file,
             // preventing 2x over-counting from falsely tripping the edit-oscillation breaker.
             let mut touched: BTreeSet<String> = BTreeSet::new();
+            let ws_ref = self.workspace_dir.as_deref();
             let mut insert_norm = |raw_p: &str| {
-                let norm = raw_p.trim().trim_start_matches("./").to_string();
+                let norm = normalize_guard_path(raw_p, ws_ref);
                 if !norm.is_empty() && !is_internal_zenko_session_path(&norm) {
                     touched.insert(norm);
                 }
@@ -1945,6 +2000,188 @@ fn fingerprint_u64(input: &str) -> u64 {
     hash
 }
 
+fn normalize_guard_path(raw: &str, workspace_dir: Option<&std::path::Path>) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let rel = workspace_dir
+        .and_then(|ws| std::path::Path::new(trimmed).strip_prefix(ws).ok())
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| trimmed.to_string());
+    rel.trim_start_matches("./").to_string()
+}
+
+fn patch_edits_within_micro_bounds(obj: &Value) -> bool {
+    if let Some(edits) = obj.get("edits").and_then(Value::as_array) {
+        if edits.is_empty() || edits.len() > ZPOWERS_MICRO_EDIT_MAX_HUNKS {
+            return false;
+        }
+        let mut total_lines = 0usize;
+        let mut total_bytes = 0usize;
+        for item in edits {
+            let old_s = item
+                .get("old_text")
+                .or_else(|| item.get("old_string"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let new_s = item
+                .get("new_text")
+                .or_else(|| item.get("new_string"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            total_lines = total_lines.saturating_add(old_s.lines().count().max(new_s.lines().count()).max(1));
+            total_bytes = total_bytes.saturating_add(new_s.len());
+        }
+        return total_lines <= ZPOWERS_MICRO_EDIT_MAX_LINES
+            && total_bytes <= ZPOWERS_MICRO_EDIT_MAX_BYTES;
+    }
+    let old_s = obj
+        .get("old_text")
+        .or_else(|| obj.get("old_string"))
+        .and_then(Value::as_str);
+    let new_s = obj
+        .get("new_text")
+        .or_else(|| obj.get("new_string"))
+        .and_then(Value::as_str);
+    let (Some(old_s), Some(new_s)) = (old_s, new_s) else {
+        return false;
+    };
+    let lines = old_s.lines().count().max(new_s.lines().count()).max(1);
+    lines <= ZPOWERS_MICRO_EDIT_MAX_LINES && new_s.len() <= ZPOWERS_MICRO_EDIT_MAX_BYTES
+}
+
+fn extract_raw_patch_micro_target(
+    patch: &str,
+    workspace_dir: Option<&std::path::Path>,
+) -> Option<String> {
+    if patch.is_empty() || patch.len() > ZPOWERS_MICRO_EDIT_MAX_BYTES {
+        return None;
+    }
+    let mut targets: BTreeSet<String> = BTreeSet::new();
+    let mut changed_lines = 0usize;
+    for line in patch.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with(CODEX_PATCH_ADD_FILE)
+            || trimmed.starts_with(CODEX_PATCH_DELETE_FILE)
+            || trimmed.starts_with(CODEX_PATCH_MOVE_TO)
+            || trimmed.starts_with(UNIFIED_DIFF_RENAME_FROM)
+            || trimmed.starts_with(UNIFIED_DIFF_RENAME_TO)
+        {
+            return None;
+        }
+        if let Some(rest) = trimmed.strip_prefix(CODEX_PATCH_UPDATE_FILE) {
+            let norm = normalize_guard_path(rest, workspace_dir);
+            if !norm.is_empty() {
+                targets.insert(norm);
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix(UNIFIED_DIFF_NEW_PREFIX) {
+            let clean = rest.split('\t').next().unwrap_or(rest).trim();
+            if clean == UNIFIED_DIFF_DEV_NULL {
+                return None;
+            }
+            let stripped = clean.strip_prefix("b/").unwrap_or(clean);
+            let norm = normalize_guard_path(stripped, workspace_dir);
+            if !norm.is_empty() {
+                targets.insert(norm);
+            }
+            continue;
+        }
+        if (line.starts_with('+') && !line.starts_with(UNIFIED_DIFF_NEW_PREFIX))
+            || (line.starts_with('-') && !line.starts_with(UNIFIED_DIFF_OLD_PREFIX))
+        {
+            changed_lines = changed_lines.saturating_add(1);
+        }
+    }
+    match targets.len() == 1 && changed_lines <= ZPOWERS_MICRO_EDIT_MAX_LINES {
+        true => targets.into_iter().next(),
+        false => None,
+    }
+}
+
+/// Validates whether a surgical diff call (`apply_patch` or `hash_edit`) operates strictly on a
+/// single workspace file within `ZPOWERS_MICRO_EDIT_MAX_{HUNKS,LINES,BYTES}` without creating,
+/// deleting, or moving files, returning its normalized workspace path if eligible.
+fn extract_micro_surgical_edit_target(
+    tool_name: &str,
+    arguments: &Value,
+    workspace_dir: Option<&std::path::Path>,
+) -> Option<String> {
+    match tool_name {
+        TOOL_APPLY_PATCH => {
+            if let Some(patch) = arguments.get("patch").and_then(Value::as_str) {
+                return extract_raw_patch_micro_target(patch, workspace_dir);
+            }
+            if let Some(files) = arguments.get("files").and_then(Value::as_array) {
+                if files.len() != 1 {
+                    return None;
+                }
+                let entry = &files[0];
+                let action = entry
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .unwrap_or("update");
+                if !action.eq_ignore_ascii_case("update") {
+                    return None;
+                }
+                if !patch_edits_within_micro_bounds(entry) {
+                    return None;
+                }
+                let raw = entry
+                    .get("path")
+                    .or_else(|| entry.get("file_path"))
+                    .and_then(Value::as_str)?;
+                let norm = normalize_guard_path(raw, workspace_dir);
+                return (!norm.is_empty()).then_some(norm);
+            }
+            if !patch_edits_within_micro_bounds(arguments) {
+                return None;
+            }
+            let raw = arguments
+                .get("path")
+                .or_else(|| arguments.get("file_path"))
+                .and_then(Value::as_str)?;
+            let norm = normalize_guard_path(raw, workspace_dir);
+            (!norm.is_empty()).then_some(norm)
+        }
+        TOOL_HASH_EDIT => {
+            let raw = arguments
+                .get("path")
+                .or_else(|| arguments.get("file_path"))
+                .and_then(Value::as_str)?;
+            let norm = normalize_guard_path(raw, workspace_dir);
+            if norm.is_empty() {
+                return None;
+            }
+            let (hunks, total_lines, total_bytes) =
+                if let Some(edits) = arguments.get("edits").and_then(Value::as_array) {
+                    let mut lines = 0usize;
+                    let mut bytes = 0usize;
+                    for item in edits {
+                        let rep = item.get("replacement").and_then(Value::as_str).unwrap_or("");
+                        lines = lines.saturating_add(rep.lines().count().max(1));
+                        bytes = bytes.saturating_add(rep.len());
+                    }
+                    (edits.len(), lines, bytes)
+                } else {
+                    let rep = arguments
+                        .get("replacement")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    (1, rep.lines().count().max(1), rep.len())
+                };
+            (hunks > 0
+                && hunks <= ZPOWERS_MICRO_EDIT_MAX_HUNKS
+                && total_lines <= ZPOWERS_MICRO_EDIT_MAX_LINES
+                && total_bytes <= ZPOWERS_MICRO_EDIT_MAX_BYTES)
+                .then_some(norm)
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2961,5 +3198,163 @@ mod tests {
             ),
             ToolCategory::Mutation
         );
+    }
+
+    #[test]
+    fn zpowers_grounded_micro_surgical_auto_fast_track_and_boundaries() {
+        let ws = std::env::temp_dir().join("zenko_guard_micro_ft");
+        let zp_state = ZPowersState::new("sess_mft", ZPowersMode::Guided);
+        let mut guard = ExecutionGuard::new(
+            ExecutionTier::Standard,
+            IntentKind::Implement,
+            DeliberationDepth::Standard,
+        );
+        guard.configure_zpowers(
+            ZPowersMode::Guided,
+            false,
+            false,
+            3,
+            ws.clone(),
+            "sess_mft".into(),
+            &zp_state,
+        );
+
+        let small_patch = json!({
+            "path": "ledger.py",
+            "old_text": "if bal > cents:",
+            "new_text": "if bal >= cents:"
+        });
+
+        // 1. Un-read file MUST still trigger plan-first redirect
+        assert!(matches!(
+            guard.check_pre_tool_phase_gate(true, TOOL_APPLY_PATCH, &small_patch),
+            PhaseGateDecision::Redirect { ref hint, .. } if hint.contains("zpowers_plan_first")
+        ));
+
+        // 2. Reading via `batch_tools([read_file])` grounds `ledger.py` & `test_ledger.py`
+        guard.record_tool_outcome(
+            TOOL_BATCH_TOOLS,
+            &json!({
+                "calls": [
+                    {"tool": TOOL_READ_FILE, "args": {"path": "./ledger.py"}},
+                    {"tool": TOOL_READ_FILE, "args": {"path": "test_ledger.py"}}
+                ]
+            }),
+            false,
+            "ok",
+            None,
+        );
+
+        // 3. Blind whole-file `write_file` MUST STILL redirect even after reading
+        assert!(matches!(
+            guard.check_pre_tool_phase_gate(true, "write_file", &json!({"path": "ledger.py", "content": "x"})),
+            PhaseGateDecision::Redirect { ref hint, .. } if hint.contains("zpowers_plan_first")
+        ));
+
+        // 4. Oversized (>16 lines) patch MUST STILL redirect
+        let big_new = (0..20).map(|i| format!("line_{i} = {i}")).collect::<Vec<_>>().join("\n");
+        assert!(matches!(
+            guard.check_pre_tool_phase_gate(
+                true,
+                TOOL_APPLY_PATCH,
+                &json!({"path": "ledger.py", "old_text": "x", "new_text": big_new})
+            ),
+            PhaseGateDecision::Redirect { ref hint, .. } if hint.contains("zpowers_plan_first")
+        ));
+
+        // 5. Multi-file patch MUST STILL redirect
+        assert!(matches!(
+            guard.check_pre_tool_phase_gate(
+                true,
+                TOOL_APPLY_PATCH,
+                &json!({
+                    "files": [
+                        {"path": "ledger.py", "old_text": "a", "new_text": "b"},
+                        {"path": "test_ledger.py", "old_text": "c", "new_text": "d"}
+                    ]
+                })
+            ),
+            PhaseGateDecision::Redirect { ref hint, .. } if hint.contains("zpowers_plan_first")
+        ));
+
+        // 6. Grounded 1-file micro-surgical `apply_patch` AND `hash_edit` pass directly!
+        assert_eq!(
+            guard.check_pre_tool_phase_gate(true, TOOL_APPLY_PATCH, &small_patch),
+            PhaseGateDecision::Allow
+        );
+        assert_eq!(
+            guard.check_pre_tool_phase_gate(
+                true,
+                TOOL_HASH_EDIT,
+                &json!({"path": "ledger.py", "op": "replace", "start_line": 29, "start_hash": "abc", "replacement": "    if bal >= cents:"})
+            ),
+            PhaseGateDecision::Allow
+        );
+        assert_eq!(
+            guard.check_pre_tool_phase_gate(
+                true,
+                TOOL_APPLY_PATCH,
+                &json!({"patch": "--- a/ledger.py\n+++ b/ledger.py\n@@ -29,1 +29,1 @@\n-if bal > cents:\n+if bal >= cents:\n"})
+            ),
+            PhaseGateDecision::Allow
+        );
+
+        // 7. Record the edit -> Iron Law STILL enforces verification AND editing a 2nd file redirects!
+        guard.record_tool_outcome(TOOL_APPLY_PATCH, &small_patch, false, "ok", None);
+        assert!(
+            guard
+                .check_completion_gate(true)
+                .is_some_and(|h| h.contains("zpowers_iron_law")),
+            "Iron Law verification must remain 100% enforced after micro-surgical fast-track"
+        );
+        assert!(matches!(
+            guard.check_pre_tool_phase_gate(
+                true,
+                TOOL_APPLY_PATCH,
+                &json!({"path": "test_ledger.py", "old_text": "1", "new_text": "2"})
+            ),
+            PhaseGateDecision::Redirect { ref hint, .. } if hint.contains("zpowers_plan_first")
+        ));
+
+        // 8. `ZPowersMode::Strict` and `DeliberationDepth::Deliberate` NEVER auto-fast-track!
+        let mut delib = ExecutionGuard::new(
+            ExecutionTier::Orchestrated,
+            IntentKind::Implement,
+            DeliberationDepth::Deliberate,
+        );
+        delib.configure_zpowers(
+            ZPowersMode::Guided,
+            false,
+            false,
+            3,
+            ws.clone(),
+            "sess_delib".into(),
+            &zp_state,
+        );
+        delib.record_tool_outcome(TOOL_READ_FILE, &json!({"path": "ledger.py"}), false, "ok", None);
+        assert!(matches!(
+            delib.check_pre_tool_phase_gate(true, TOOL_APPLY_PATCH, &small_patch),
+            PhaseGateDecision::Redirect { ref hint, .. } if hint.contains("zpowers_plan_first")
+        ));
+
+        let mut strict = ExecutionGuard::new(
+            ExecutionTier::Standard,
+            IntentKind::Implement,
+            DeliberationDepth::Standard,
+        );
+        strict.configure_zpowers(
+            ZPowersMode::Strict,
+            false,
+            false,
+            3,
+            ws,
+            "sess_strict".into(),
+            &ZPowersState::new("sess_strict", ZPowersMode::Strict),
+        );
+        strict.record_tool_outcome(TOOL_READ_FILE, &json!({"path": "ledger.py"}), false, "ok", None);
+        assert!(matches!(
+            strict.check_pre_tool_phase_gate(true, TOOL_APPLY_PATCH, &small_patch),
+            PhaseGateDecision::Redirect { ref hint, .. } if hint.contains("zpowers_plan_first")
+        ));
     }
 }

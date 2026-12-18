@@ -1452,6 +1452,45 @@ fn format_occurrence_locations(text: &str, line_numbers: &[usize]) -> String {
     rows.join("\n")
 }
 
+/// Rebases replacement line indentation by the exact leading-whitespace delta between the
+/// matched file block and `pattern_lines` when `apply_patch` falls back to fuzzy matching
+/// (e.g. off-by-1 leading space copied from `read_file`'s `| ` separator, or col-0 snippets).
+fn rebase_fuzzy_patch_indent(
+    matched_file_lines: &[&str],
+    pattern_lines: &[&str],
+    rep_lines: &[String],
+) -> Vec<String> {
+    fn min_indent<'a>(slice: &[&'a str]) -> Option<&'a str> {
+        slice
+            .iter()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| leading_whitespace(l))
+            .min_by_key(|ws| ws.len())
+    }
+    let (Some(orig_indent), Some(pat_indent)) =
+        (min_indent(matched_file_lines), min_indent(pattern_lines))
+    else {
+        return rep_lines.to_vec();
+    };
+    if orig_indent == pat_indent {
+        return rep_lines.to_vec();
+    }
+    let all_share_pat_indent = rep_lines
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .all(|l| l.starts_with(pat_indent));
+    if !all_share_pat_indent {
+        return rep_lines.to_vec();
+    }
+    rep_lines
+        .iter()
+        .map(|line| match line.trim().is_empty() {
+            true => line.clone(),
+            false => format!("{orig_indent}{}", &line[pat_indent.len()..]),
+        })
+        .collect()
+}
+
 fn apply_single_patch_to_buffer(
     req_path: &str,
     buf: &str,
@@ -1462,6 +1501,11 @@ fn apply_single_patch_to_buffer(
     if edit.old_text.is_empty() {
         return Err(format!(
             "{edit_label}: `old_text` must be non-empty to prevent accidental prepending."
+        ));
+    }
+    if edit.old_text == edit.new_text {
+        return Err(format!(
+            "{edit_label} in `{req_path}`: no-op edit (`new_text` is byte-identical to `old_text`). Provide an actual change (check leading indentation if fixing alignment)."
         ));
     }
 
@@ -1538,7 +1582,12 @@ fn apply_single_patch_to_buffer(
         false => edit.new_text.lines().map(String::from).collect(),
     };
     for &start in matches.iter().rev() {
-        rebuilt.splice(start..(start + pattern_lines.len()), rep.clone());
+        let rebased = rebase_fuzzy_patch_indent(
+            &file_lines[start..(start + pattern_lines.len())],
+            &pattern_lines,
+            &rep,
+        );
+        rebuilt.splice(start..(start + pattern_lines.len()), rebased);
     }
     let mut joined = rebuilt.join(eol);
     if buf.ends_with('\n') && !joined.ends_with('\n') {
@@ -1644,10 +1693,12 @@ fn apply_codex_hunk_to_buffer(
     };
 
     let mut rebuilt: Vec<String> = file_lines.iter().map(|s| (*s).to_string()).collect();
-    rebuilt.splice(
-        chosen_idx..(chosen_idx + pattern_refs.len()),
-        hunk.new_lines.clone(),
+    let rebased = rebase_fuzzy_patch_indent(
+        &file_lines[chosen_idx..(chosen_idx + pattern_refs.len())],
+        &pattern_refs,
+        &hunk.new_lines,
     );
+    rebuilt.splice(chosen_idx..(chosen_idx + pattern_refs.len()), rebased);
     let mut joined = rebuilt.join(eol);
     if buf.ends_with('\n') && !joined.ends_with('\n') {
         joined.push_str(eol);
@@ -3092,6 +3143,60 @@ mod tests {
                 .expect("read2")
                 .contains("\n        self.seen.add(tx)\n")
         );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn apply_patch_rebases_fuzzy_indentation_delta_and_rejects_noop_edits() {
+        let dir = std::env::temp_dir().join(format!("zenko_patch_indent_{}", zenko_core::new_id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let file = dir.join("ledger.py");
+        std::fs::write(
+            &file,
+            "class Ledger:\n    def transfer(self):\n        if bal >= cents:\n            self.balances[dst] += cents\n            return True\n",
+        )
+        .expect("write");
+
+        let ctx = test_ctx(&dir);
+        let cancel = CancellationToken::new();
+
+        // Off-by-1 extra leading space copied from `read_file` separator (`13` vs actual `12` spaces)
+        // must rebase cleanly back to `12` spaces without introducing Python IndentationError!
+        let res = ApplyPatchTool
+            .execute(
+                &ctx,
+                json!({
+                    "path": "ledger.py",
+                    "old_text": "             self.balances[dst] += cents",
+                    "new_text": "             self.balances[dst] += cents\n             self.seen_tx_ids.add(tx_id)"
+                }),
+                cancel.clone(),
+            )
+            .await
+            .expect("patch");
+        assert!(!res.is_error, "err={}", res.content);
+        let written = std::fs::read_to_string(&file).expect("read");
+        assert!(
+            written.contains("            self.balances[dst] += cents\n            self.seen_tx_ids.add(tx_id)\n"),
+            "fuzzy match must preserve exact 12-space indent, got:\n{written}"
+        );
+
+        // No-op edit (`old_text == new_text`) must return clear diagnostic error instead of silent ok.
+        let noop = ApplyPatchTool
+            .execute(
+                &ctx,
+                json!({
+                    "path": "ledger.py",
+                    "old_text": "            return True",
+                    "new_text": "            return True"
+                }),
+                cancel,
+            )
+            .await
+            .expect("noop");
+        assert!(noop.is_error, "no-op edit must error: {}", noop.content);
+        assert!(noop.content.contains("no-op edit"), "msg={}", noop.content);
 
         let _ = std::fs::remove_dir_all(dir);
     }

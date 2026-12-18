@@ -261,8 +261,15 @@ pub const ORCH_STAGE_BRANCH_SUMMARY: &str = "branch_summary";
 pub const STREAM_READ_MAX_RETRIES: usize = 2;
 pub const STREAM_ROUTE_EXCLUDE_AFTER_DROPS: usize = 2;
 pub const STREAM_READ_RETRY_BACKOFF_MS: &[u64] = &[600, 1_500];
+pub const PROVIDER_HTTP_TCP_KEEPALIVE_SECS: u64 = 30;
+pub const PROVIDER_HTTP_POOL_IDLE_TIMEOUT_SECS: u64 = 30;
+pub const PROVIDER_TTFB_TIMEOUT_SECS: u64 = 45;
+pub const PROVIDER_STREAM_IDLE_TIMEOUT_SECS: u64 = 35;
+pub const PROVIDER_LOCAL_TTFB_TIMEOUT_SECS: u64 = 180;
+pub const PROVIDER_LOCAL_STREAM_IDLE_TIMEOUT_SECS: u64 = 120;
 /// Declarative case-insensitive substrings identifying transient mid-stream SSE transport drops
-/// eligible for automatic lossless retry/failover when no visible user prose has been emitted yet.
+/// or provider-side tool-call sample rejections eligible for automatic lossless retry/failover
+/// when no visible user prose has been emitted yet.
 pub const TRANSIENT_STREAM_ERROR_SIGNATURES: &[&str] = &[
     "stream read error",
     "error decoding response body",
@@ -273,6 +280,8 @@ pub const TRANSIENT_STREAM_ERROR_SIGNATURES: &[&str] = &[
     "connection closed before message completed",
     "timed out",
     "channel closed",
+    "all generated tool calls were hallucinated",
+    "tool_use_failed",
 ];
 pub const NOTE_KIND_BRANCH_SUMMARY: &str = "branch_summary";
 
@@ -4272,6 +4281,13 @@ pub const TOOL_BUDGET_MAX_TOKENS: usize = 9_500;
 pub const TOOL_BUDGET_PRIOR_TURNS: f64 = 2.0;
 pub const TOOL_BUDGET_PRIOR_CALLS: f64 = 6.0;
 pub const TOOL_BUDGET_SCAFFOLD_FRICTION_THRESHOLD: f64 = 0.25;
+pub const TOOL_UTILITY_DEFAULT_PRIOR: f64 = 0.80;
+pub const TOOL_UTILITY_EMPIRICAL_HALF_LIFE_LOG: f64 = 2.0;
+pub const TOOL_UTILITY_IDLE_DECAY_PROMPTS: f64 = 12.0;
+pub const TOOL_UTILITY_EMPIRICAL_MIN_MULT: f64 = 0.55;
+pub const TOOL_UTILITY_EMPIRICAL_MAX_MULT: f64 = 1.65;
+pub const TOOL_UTILITY_RECENCY_WEIGHT: f64 = 0.45;
+pub const TOOL_UTILITY_FREQ_WEIGHT: f64 = 0.65;
 pub const TOOL_UTILITY_PRIORS: &[(&str, f64)] = &[
     (TOOL_SKILL_VIEW, 1.35),
     (TOOL_ZSEARCH, 1.25),
@@ -4683,6 +4699,12 @@ pub const ZPOWERS_FAST_TRACK_REASON_MAX_CHARS: usize = 200;
 pub const ZPOWERS_GUIDED_MAX_GATE_REDIRECTS: usize = 2;
 pub const ZPOWERS_STRICT_MAX_GATE_REDIRECTS: usize = 3;
 pub const ZPOWERS_STRICT_HANDOFF_MIN_FILES: usize = 2;
+/// Principled bounds for grounded single-file micro-surgical auto-fast-track in `ZPowersMode::Guided`:
+/// requires prior `read_file` grounding on the exact target file, single-file scope, non-Deliberate
+/// depth, and surgical diff tools (`apply_patch`/`hash_edit`) strictly within these bounds.
+pub const ZPOWERS_MICRO_EDIT_MAX_LINES: usize = 16;
+pub const ZPOWERS_MICRO_EDIT_MAX_BYTES: usize = 1_200;
+pub const ZPOWERS_MICRO_EDIT_MAX_HUNKS: usize = 4;
 pub const ZPOWERS_REVIEW_DIFF_MAX_CHARS: usize = 16_000;
 pub const ZPOWERS_REVIEW_CONTEXT_MAX_CHARS: usize = 8_000;
 pub const ZPOWERS_REVIEW_ROLE_ID: &str = "critic";

@@ -10,6 +10,14 @@ fn is_failover_eligible_error(err: &ZenkoError) -> bool {
         .any(|tok| lower.contains(tok))
 }
 
+fn is_ttfb_timeout_error(err: &ZenkoError) -> bool {
+    if matches!(err, ZenkoError::Cancelled) {
+        return false;
+    }
+    let lower = err.to_string().to_ascii_lowercase();
+    lower.contains("timed out") || lower.contains("timeout")
+}
+
 fn is_route_excluded(
     excluded: &[(String, String)],
     provider_id: &str,
@@ -77,7 +85,7 @@ impl AgentRuntime {
         cancel: CancellationToken,
         session_id: &str,
         tier: zenko_core::ExecutionTier,
-        excluded_routes: &[(String, String)],
+        excluded_routes: &mut Vec<(String, String)>,
     ) -> Result<RoutedChatStream> {
         let active_provider_id = cfg.provider.kind.as_str();
         let (primary_provider_id, primary_model, cross_provider_desc) =
@@ -141,6 +149,10 @@ impl AgentRuntime {
         }
 
         let mut tried = 0usize;
+        let mut newly_timed_out: Vec<(String, String)> = Vec::new();
+        if !primary_excluded && is_ttfb_timeout_error(&primary_err) {
+            newly_timed_out.push((primary_provider_id.to_string(), primary_model.clone()));
+        }
 
         for raw_entry in &cfg.provider.fallbacks {
             if cancel.is_cancelled() {
@@ -192,6 +204,11 @@ impl AgentRuntime {
                 .await
             {
                 Ok(stream) => {
+                    for (p, m) in newly_timed_out {
+                        if !is_route_excluded(excluded_routes, &p, &m) {
+                            excluded_routes.push((p, m));
+                        }
+                    }
                     self.emit(AgentEvent::OrchestratorUpdated {
                         session_id: session_id.to_string(),
                         stage: zenko_core::ORCH_STAGE_FALLBACK_ROUTED.into(),
@@ -218,7 +235,12 @@ impl AgentRuntime {
                     });
                 }
                 Err(ZenkoError::Cancelled) => return Err(ZenkoError::Cancelled),
-                Err(_) => continue,
+                Err(fb_err) => {
+                    if is_ttfb_timeout_error(&fb_err) {
+                        newly_timed_out.push((target_desc.id.to_string(), target_model.to_string()));
+                    }
+                    continue;
+                }
             }
         }
 
@@ -808,9 +830,14 @@ impl AgentRuntime {
                 .filter(|s| !effective_demoted_tools.contains(&s.name))
                 .cloned()
                 .collect();
-            let budget_demotions = crate::adaptive_loop::compute_knapsack_tool_demotions(
+            let repo_tool_usage = self
+                .store
+                .list_repo_tool_usage(&repo_scope)
+                .unwrap_or_default();
+            let budget_demotions = crate::adaptive_loop::compute_knapsack_tool_demotions_with_usage(
                 &remaining_eager_specs,
                 &BTreeSet::new(),
+                &repo_tool_usage,
                 booster_profile.schema_budget_tokens,
                 |spec| estimate_tool_specs_tokens(std::slice::from_ref(spec)),
             );
@@ -1836,7 +1863,7 @@ impl AgentRuntime {
                             cancel.clone(),
                             &session_id,
                             orch.triage.tier,
-                            &turn_excluded_routes,
+                            &mut turn_excluded_routes,
                         )
                         .await
                     {
@@ -3780,7 +3807,7 @@ impl AgentRuntime {
                         cancel.clone(),
                         &session_id,
                         orch.triage.tier,
-                        &turn_excluded_routes,
+                        &mut turn_excluded_routes,
                     )
                     .await
                 {

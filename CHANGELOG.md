@@ -4,6 +4,24 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.203] - 2026-12-18
+
+Delivered **Unified Goldilocks Tool Architecture (Milestone 4)** — grounded micro-surgical ZPowers auto-fast-track, continuous Bayesian empirical tool-utility posteriors in the Goldilocks knapsack, bounded HTTP TTFB & SSE chunk-idle timeouts with turn-scoped circuit-breaking, and `apply_patch` fuzzy indentation-delta rebasing validated across a live 5-provider benchmark (14B SLM through frontier models).
+
+### Adaptive Tool Governance & Empirical Knapsack Learning
+- **Principled Grounded Micro-Surgical Auto-Fast-Track (`crates/zenko-core/src/constants.rs`, `crates/zenko-runtime/src/orchestrator/guard.rs`):**
+  - Added workspace-normalized `read_files` tracking (covering direct `read_file` and `batch_tools([read_file])`) and `is_grounded_micro_surgical_edit` / `extract_micro_surgical_edit_target` bounded by `ZPOWERS_MICRO_EDIT_MAX_LINES` (`16`), `ZPOWERS_MICRO_EDIT_MAX_BYTES` (`1_200`), and `ZPOWERS_MICRO_EDIT_MAX_HUNKS` (`4`).
+  - Eliminated unnecessary plan-first redirect round-trips on clearly bounded, previously-read single-file `apply_patch`/`hash_edit` diffs in `ZPowersMode::Guided` (non-`Deliberate` depth), while strictly preserving gates on un-read files, blind `write_file`, multi-file/oversized edits, 2nd-file scope expansion, `Deliberate` tasks, `ZPowersMode::Strict`, and the post-edit **Verification Iron Law**.
+- **Bayesian Empirical Tool-Utility Posterior (`crates/zenko-core/src/constants.rs`, `crates/zenko-runtime/src/{adaptive_loop,runtime/turn}.rs`):**
+  - Added `compute_empirical_tool_utility` and `compute_knapsack_tool_demotions_with_usage`, combining static `TOOL_UTILITY_PRIORS` with log-smoothed call frequency and exponential idle-prompt recency decay from existing SQLite `repo_tool_usage` (bounded multiplier `[0.55, 1.65]`, zero cold-start drift, honoring `manually_pinned` alongside the 11 Orthogonal Core invariants, frozen once at turn start for 100% KV-cache stability).
+
+### Provider Transport & Fuzzy Edit Hardening (5-Provider Benchmark Fixes)
+- **Bounded TTFB & SSE Chunk-Idle Timeouts + Turn-Scoped Circuit-Breaker (`crates/zenko-core/src/constants.rs`, `crates/zenko-providers/src/client.rs`, `crates/zenko-runtime/src/{compaction,runtime/{mod,turn}}.rs`):**
+  - Configured `reqwest::Client` TCP keepalive (`30s`) and pool idle timeout (`30s`), wrapped provider header/body waits in `PROVIDER_TTFB_TIMEOUT_SECS` (`45s` cloud / `180s` local) and SSE chunk reads in `PROVIDER_STREAM_IDLE_TIMEOUT_SECS` (`35s` cloud / `120s` local), and circuit-broke timed-out routes inside `stream_chat_with_fallbacks_excluding` when a healthy fallback succeeds so remaining iterations stay sticky with warm KV caches instead of re-stalling.
+  - Added `"all generated tool calls were hallucinated"` and `"tool_use_failed"` to `TRANSIENT_STREAM_ERROR_SIGNATURES` so pre-prose provider sample rejections recover cleanly via lossless `stream_retry`.
+- **`apply_patch` Fuzzy Indentation-Delta Rebasing & No-Op Rejection (`crates/zenko-tools/src/fs_tools.rs`):**
+  - Added `rebase_fuzzy_patch_indent` across both search-and-replace and unified/Codex hunks so systematic leading-space offsets (e.g. off-by-1 extra space copied from `read_file`'s `| ` separator) rebase accurately to the matched block's indentation, and rejected byte-identical no-op edits (`old_text == new_text`) with an actionable error instead of silently reporting success.
+
 ## [0.1.202] - 2026-12-18
 
 Delivered **Unified Goldilocks Tool Architecture (Milestone 3)** — resilient mid-stream transient SSE drop retry & turn-scoped failover, universal declarative `TOOL_INPUT_EXAMPLES` across complex core/deferred/error hints (-37.6% net wire bytes on the 5 core tool descriptions), and live-discovered `hash_edit` anchor-indent preservation with fresh post-edit line anchors.

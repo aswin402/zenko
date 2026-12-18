@@ -525,6 +525,8 @@ impl AgentRuntime {
 
         let http = Client::builder()
             .pool_max_idle_per_host(4)
+            .pool_idle_timeout(Duration::from_secs(zenko_core::PROVIDER_HTTP_POOL_IDLE_TIMEOUT_SECS))
+            .tcp_keepalive(Duration::from_secs(zenko_core::PROVIDER_HTTP_TCP_KEEPALIVE_SECS))
             .connect_timeout(Duration::from_secs(15))
             .build()
             .map_err(|e| ZenkoError::Config(format!("failed to build http client: {e}")))?;
