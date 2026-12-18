@@ -4,6 +4,26 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.210] - 2026-12-19
+
+Folded end-of-turn Execution Plans, Brainstorm Specs, Changed Files manifests, Plan Approvals, and Answered Clarifications (`ask_user`) into Agent Activity by default with full Appearance Studio placement & trace customization, fixed the `AiElementsPlan` step-index wrap bug, and introduced a theme-native ChatGPT-style **Prompt / Canvas Card** Markdown component with one-click Copy, Fullscreen Reader Modal, deterministic zero-regex prompt-handoff promotion, and 6 customizable variants.
+
+### WebUI — Agent Activity Consolidation & User-Input Trace Customization
+- **Moved Detached Turn Artifacts into Agent Activity (`webui/src/components/chat/{TurnArtifactRenderers,ChatStream,AgentResponseFlow,ChatCnToolRenderer,ZenkoActivityBadges}.tsx`):**
+  - Defaulted **Execution Plans** (`chatcn_plan_placement = "agent_activity"`), **Brainstorm Specs** (`chatcn_brainstorm_placement = "agent_activity"`), and **Changed Files** manifests (`chatcn_changed_files_placement = "agent_activity"`) to fold cleanly inside the turn's Agent Activity trace like expandable tool calls, keeping chat Markdown output clean and uncluttered.
+  - Added dedicated `ChatCnToolRenderer` renderers for `ask_user` (`ClarificationTraceView` across `qa_compact`, `qa_minimal`, and `qa_card`), `execution_plan` (`TurnPlanView` honoring all 6 plan variants), `brainstorm_spec` (`BrainstormSpecCard`), `plan_approved` (`PlanApprovedTraceView`), and `changed_files` (`ChangedFilesManifestBody` honoring all file-tree/card variants), plus icons and target labels in `AgentResponseFlow`.
+  - Fixed two-digit step index wrapping (`0\n2`) inside `AiElementsPlan` (`webui/src/components/ai-elements/tools-and-planning.tsx`) with `items-start` and `shrink-0 whitespace-nowrap tabular-nums`.
+- **Appearance Studio Placement & Q&A Trace Controls (`crates/zenko-core/src/{ui,studio_schema/{mod,tree}}.rs`, `webui/src/components/views/ChatCnRichPreviews.tsx`, `webui/src/lib/{types,api}.ts`):**
+  - Added **Execution Plan Placement** (`Agent Activity` / `Below Markdown` / `Hidden`) to **Plan**, **Changed Files Placement** to **Changed Files & File Tree**, and a new **User Input & Q&A Trace** sub-component (`chatcn_clarification_trace`) with live interactive previews and independent surface chrome.
+
+### WebUI & Core — Theme-Native Prompt / Canvas Card Component
+- **Prompt Canvas Card (`webui/src/components/ui/chatcn/prompt-card.tsx`, `webui/src/lib/markdown-prompt.ts`, `webui/src/components/ui/chatcn/markdown.tsx`):**
+  - Built `<PromptCard>` strictly bound to Zenko's **60/30/10** global CSS theme tokens with rich formatted prose rendering, muted title header, one-click raw prompt **Copy** feedback, collapsible long-prompt preview, and an accessible portal **Fullscreen Reader Modal** (word/char counts, `Formatted | Raw` toggle, Escape/backdrop dismiss, primary Copy button).
+  - Implemented deterministic, zero-regex AST plugin `remarkZenkoPromptCards` supporting explicit ```` ```prompt title="..." ```` fences (and aliases `canvas`, `draft`, `template`, `doc`, `document`) as well as automatic streaming-safe promotion of prompt-handoff blockquotes and plain fenced blocks (e.g. `"Once you're in, you can paste this prompt:\n\n> ..."`), while leaving regular blockquotes untouched.
+  - Added **Markdown & Rich Content → Prompt / Canvas Card** (`chatcn_prompt_card`) to Appearance Studio with enable toggle, 6 variants (`chatgpt_canvas`, `obsidian_framed`, `editorial_sheet`, `minimal_hairline`, `accent_tinted`, `mono_spec`), independent surface chrome, and interactive live preview, plus schema regression test `prompt_card_and_agent_activity_artifact_controls_are_wired`.
+- **System Prompt Guidance (`crates/zenko-core/src/constants.rs`):**
+  - Extended `RICH_UI_FORMATTING_POLICY` with guidance to wrap standalone ready-to-paste prompts, system prompts, and reusable templates in titled ```` ```prompt title="..." ```` fences.
+
 ## [0.1.209] - 2026-12-19
 
 Fixed a fatal Tokio worker thread stack overflow triggered when invoking `zbrowser` inside live agent turns, resolved the recurring post-EOF `Unfold::poll_next` panic in streaming WebUI TTS/SSE responses, hardened CDP browser launch diagnostics and GUI display injection, and added startup repair for dangling mid-crash tool calls.

@@ -1313,6 +1313,18 @@ export interface ComponentSlots {
     chatcn_show_safety_notices?: boolean
     chatcn_show_agent_notifications?: boolean
     chatcn_show_plan?: boolean
+    chatcn_plan_placement?: 'agent_activity' | 'below_markdown' | 'hidden'
+    chatcn_brainstorm_placement?: 'agent_activity' | 'below_markdown' | 'hidden'
+    chatcn_changed_files_placement?: 'agent_activity' | 'below_markdown' | 'hidden'
+    chatcn_clarification_trace_style?: 'qa_compact' | 'qa_minimal' | 'qa_card' | 'hidden'
+    chatcn_enable_prompt_cards?: boolean
+    chatcn_prompt_card_variant?:
+      | 'chatgpt_canvas'
+      | 'obsidian_framed'
+      | 'editorial_sheet'
+      | 'minimal_hairline'
+      | 'accent_tinted'
+      | 'mono_spec'
     chatcn_show_todo_list?: boolean
     todo_drawer_max_rows?: number
     todo_drawer_auto_hide_done?: boolean

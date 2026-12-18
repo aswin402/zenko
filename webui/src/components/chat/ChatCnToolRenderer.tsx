@@ -9,7 +9,24 @@
  * AppearanceStudio share one single source of truth.
  */
 import { memo, type ReactNode } from 'react'
-import type { ApprovalRecord, ComponentSlots } from '@/lib/types'
+import type {
+  ApprovalRecord,
+  BrainstormSpec,
+  ClarificationDecisionNote,
+  ComponentSlots,
+  ExecutionPlan,
+} from '@/lib/types'
+import {
+  ClarificationTraceView,
+  PlanApprovedTraceView,
+  resolveClarificationTraceStyle,
+  TurnPlanView,
+  type ChangedFileEntry,
+} from '@/components/chat/TurnArtifactRenderers'
+import {
+  BrainstormSpecCard,
+  ChangedFilesManifestBody,
+} from '@/components/chat/ZenkoActivityBadges'
 import { resolveComponentChrome } from '@/lib/chrome'
 import { HANDOFF_VARIANT_CLASS } from '@/lib/variant-styles'
 import { cn } from '@/lib/utils'
@@ -293,6 +310,11 @@ const TOOL_TITLE_TABLE: Readonly<Record<string, string>> = {
   knowledge_graph: 'Knowledge graph',
   research_vault: 'Research vault',
   skill_manage: 'Skill manager',
+  ask_user: 'Asked user',
+  execution_plan: 'Execution plan',
+  brainstorm_spec: 'Design spec',
+  plan_approved: 'Plan approved',
+  changed_files: 'Changed files',
 }
 
 export function humanChatCnToolTitle(name: string): string {
@@ -664,6 +686,11 @@ type SpecializedKind =
   | 'retrieved_chunks'
   | 'background_run'
   | 'handoff'
+  | 'clarification_qa'
+  | 'execution_plan'
+  | 'brainstorm_spec'
+  | 'plan_approved'
+  | 'changed_files'
 
 const SPECIALIZED_KIND_MAP: Readonly<Record<string, SpecializedKind>> = {
   read_file: 'file_read',
@@ -728,6 +755,11 @@ const SPECIALIZED_KIND_MAP: Readonly<Record<string, SpecializedKind>> = {
   job_stop: 'background_run',
   goal_loop: 'background_run',
   agent_message: 'handoff',
+  ask_user: 'clarification_qa',
+  execution_plan: 'execution_plan',
+  brainstorm_spec: 'brainstorm_spec',
+  plan_approved: 'plan_approved',
+  changed_files: 'changed_files',
 }
 
 const BROWSER_ACTION_MAP: Readonly<Record<string, BrowserActionKind>> = {
@@ -1274,6 +1306,64 @@ const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => Rea
         />
       </div>
     )
+  },
+  clarification_qa: ({ tool, args, base, chatSlot }) => {
+    const traceStyle = resolveClarificationTraceStyle(chatSlot?.chatcn_clarification_trace_style)
+    const effectiveStyle = traceStyle === 'hidden' ? 'qa_compact' : traceStyle
+    const decision =
+      args.decision && typeof args.decision === 'object'
+        ? (args.decision as ClarificationDecisionNote)
+        : undefined
+    const question =
+      pickStr(args, ['question', 'title']) ??
+      (tool.args_preview && !tool.args_preview.trim().startsWith('{')
+        ? tool.args_preview
+        : undefined)
+    const qaChrome = chromeFor(chatSlot, 'chatcn_clarification_trace', base.className)
+    return (
+      <ClarificationTraceView
+        decision={decision}
+        question={question}
+        content={tool.content}
+        style={effectiveStyle}
+        className={qaChrome}
+      />
+    )
+  },
+  execution_plan: ({ args, chatSlot }) => {
+    const plan =
+      args.plan && typeof args.plan === 'object'
+        ? (args.plan as ExecutionPlan)
+        : undefined
+    if (!plan || !Array.isArray(plan.steps) || plan.steps.length === 0) {
+      return null
+    }
+    return <TurnPlanView plan={plan} chatSlot={chatSlot} />
+  },
+  brainstorm_spec: ({ args }) => {
+    const spec =
+      args.spec && typeof args.spec === 'object'
+        ? (args.spec as BrainstormSpec)
+        : undefined
+    if (!spec) return null
+    return <BrainstormSpecCard spec={spec} className="mt-0" />
+  },
+  plan_approved: ({ tool, args, base, chatSlot }) => {
+    const qaChrome = chromeFor(chatSlot, 'chatcn_clarification_trace', base.className)
+    return (
+      <PlanApprovedTraceView
+        previousMode={pickStr(args, ['previous_mode'])}
+        newMode={pickStr(args, ['new_mode'])}
+        taskCount={pickNum(args, ['task_count'])}
+        text={pickStr(args, ['text']) ?? tool.content}
+        className={qaChrome}
+      />
+    )
+  },
+  changed_files: ({ args, chatSlot }) => {
+    const files = Array.isArray(args.files) ? (args.files as ChangedFileEntry[]) : []
+    if (files.length === 0) return null
+    return <ChangedFilesManifestBody files={files} chatSlot={chatSlot} className="mt-0" />
   },
 }
 

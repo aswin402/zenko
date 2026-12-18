@@ -546,6 +546,28 @@ pub(crate) const OPT_PROMPT_PERMISSION_VARIANT: &[StudioOption] = &[
     StudioOption { value: "icon_circle", label: "Minimal Circle Icon", hint: "Compact circular icon-first button ideal for tight composers" },
 ];
 
+pub(crate) const OPT_CHATCN_PROMPT_CARD_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "chatgpt_canvas", label: "Canvas Card", hint: "Elevated theme surface card with muted title header, one-click Copy & Fullscreen Expand modal (Default)" },
+    StudioOption { value: "obsidian_framed", label: "Framed Header Bar", hint: "Structured prompt sheet with subtle header divider, document icon, word count & Copy / Expand actions" },
+    StudioOption { value: "editorial_sheet", label: "Editorial Accent Rail", hint: "Refined surface panel framed by a crisp 2px global-accent left rail and quiet top-right actions" },
+    StudioOption { value: "minimal_hairline", label: "Minimal Hairline", hint: "Low-chrome transparent hairline frame with inline title and understated Copy / Expand icon pills" },
+    StudioOption { value: "accent_tinted", label: "Soft Accent Canvas", hint: "Gently theme-accent-tinted prompt canvas with subtle prompt badge and tactile Copy / Expand controls" },
+    StudioOption { value: "mono_spec", label: "Mono Spec Sheet", hint: "Technical prompt-specification frame with uppercase mono metadata bar and clean prose body" },
+];
+
+pub(crate) const OPT_TURN_ARTIFACT_PLACEMENT: &[StudioOption] = &[
+    StudioOption { value: "agent_activity", label: "Agent Activity", hint: "Fold cleanly into the turn's Agent Activity trace like a tool call, keeping chat output uncluttered (Default)" },
+    StudioOption { value: "below_markdown", label: "Below Markdown", hint: "Render as a standalone card below the assistant's Markdown reply" },
+    StudioOption { value: "hidden", label: "Hidden", hint: "Do not display inline in the conversation stream" },
+];
+
+pub(crate) const OPT_CHATCN_CLARIFICATION_TRACE_STYLE: &[StudioOption] = &[
+    StudioOption { value: "qa_compact", label: "Compact Q&A Trace", hint: "Clean icon row inside Agent Activity expanding into structured Question & Answer pairs (Default)" },
+    StudioOption { value: "qa_minimal", label: "Minimal Inline Q → A", hint: "Ultra-quiet lineless question and selected answer summary inside Agent Activity" },
+    StudioOption { value: "qa_card", label: "Structured Q&A Receipt", hint: "Framed surface receipt displaying question, selected options, and custom user input inside Agent Activity" },
+    StudioOption { value: "hidden", label: "Hidden", hint: "Omit answered clarification & plan-approval trace entries from Agent Activity" },
+];
+
 pub(crate) const OPT_CHATCN_MATH_VARIANT: &[StudioOption] = &[
     StudioOption { value: "clean_block", label: "Clean Block", hint: "Minimal ChatCN formula block with hover copy action (Default)" },
     StudioOption { value: "aui_math_block", label: "Assistant-UI Math Block", hint: "Assistant-UI elements/math-block framed equation card with LaTeX/Source toggle & one-click copy" },

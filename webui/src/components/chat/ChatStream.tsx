@@ -61,7 +61,6 @@ import { Message as BeuiMessage, MessageContent as BeuiMessageContent } from '@/
 import { MessageBubble as BeuiMessageBubble, MessageBubbleContent as BeuiMessageBubbleContent } from '@/components/beui-kit/components/agents/message-bubble'
 import { SmoothUiSources } from '@/components/smoothui/ai-extras'
 import KokonutAICitations from '@/components/kokonutui/ai-citations'
-import { KokonutPlan } from '@/components/kokonutui/ai-extended'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionChain'
 import { CheckpointMenuButton } from '@/components/chat/Phase6Bar'
@@ -108,8 +107,15 @@ import {
   TurnChangedFilesManifest,
   ZenkoActivityBadgesBar,
 } from '@/components/chat/ZenkoActivityBadges'
-import { AuiAgentPlan } from '@/components/assistant-ui/elements/extended-elements'
-import { KobraPlanCard } from '@/components/kobra'
+import {
+  collectChangedFilesFromTools,
+  resolveClarificationTraceStyle,
+  resolveTurnArtifactPlacement,
+  TurnPlanView,
+  type ClarificationTraceStyle,
+  type PlanApprovalNote,
+  type TurnArtifactPlacement,
+} from '@/components/chat/TurnArtifactRenderers'
 import { ContextCompactionDivider } from '@/components/ui/chatcn/context-meter'
 import { MessageFeedback } from '@/components/ui/chatcn/message-feedback'
 import { ReadAloud } from '@/components/ui/chatcn/read-aloud'
@@ -118,7 +124,6 @@ import { BeuiProAgentChatCredits } from '@/components/beui-pro'
 import { Sources } from '@/components/ui/chatcn/sources'
 import {
   AiElementsCheckpoint,
-  AiElementsPlan,
   AiElementsSources,
   AiElementsSuggestions,
 } from '@/components/ai-elements'
@@ -126,11 +131,9 @@ import {
   UiStacksChatFeedbackForm,
   UiStacksCitationRow,
   UiStacksFeedback,
-  UiStacksPlanCard,
 } from '@/components/uistacks'
 import { SystemNotice } from '@/components/ui/chatcn/system-notice'
 import { AgentNotifications } from '@/components/ui/chatcn/agent-notification'
-import { Plan } from '@/components/ui/chatcn/plan'
 import {
   extractSourcesFromTurn,
   unwrapNormalizedTool,
@@ -398,6 +401,7 @@ interface AssistantGroup {
   plan?: ExecutionPlan | null
   brainstorms: BrainstormSpec[]
   decisions: ClarificationDecisionNote[]
+  planApprovals: PlanApprovalNote[]
   skillCruds: SkillCrudOperation[]
   orchestrator?: OrchestratorStatus | null
   tokens: number
@@ -534,10 +538,14 @@ const attachDecisionNote = (grp: AssistantGroup, ev: SessionEvent) => {
     for (let j = entry.tools.length - 1; j >= 0; j--) {
       const unwrapped = unwrapNormalizedTool(entry.tools[j])
       if (unwrapped.name.toLowerCase() === 'ask_user') {
+        const existingArgs =
+          entry.tools[j].raw_args && typeof entry.tools[j].raw_args === 'object'
+            ? (entry.tools[j].raw_args as Record<string, unknown>)
+            : {}
         entry.tools[j] = {
           ...entry.tools[j],
           args_preview: entry.tools[j].args_preview || questionLabel,
-          raw_args: entry.tools[j].raw_args ?? { question: questionLabel, title: decision.title },
+          raw_args: { question: questionLabel, title: decision.title, ...existingArgs, decision },
           content: formatted,
           status: 'ok',
         }
@@ -552,7 +560,7 @@ const attachDecisionNote = (grp: AssistantGroup, ev: SessionEvent) => {
     call_id: syntheticId,
     name: 'ask_user',
     args_preview: questionLabel,
-    raw_args: { question: questionLabel, title: decision.title },
+    raw_args: { question: questionLabel, title: decision.title, decision },
     is_error: false,
     duration_ms: 0,
     diff: null,
@@ -581,6 +589,21 @@ const attachDecisionNote = (grp: AssistantGroup, ev: SessionEvent) => {
   }
 }
 
+const attachPlanApprovedNote = (grp: AssistantGroup, ev: SessionEvent) => {
+  grp.planApprovals.push({
+    id: ev.id,
+    previous_mode:
+      typeof ev.content_json?.previous_mode === 'string'
+        ? ev.content_json.previous_mode
+        : undefined,
+    new_mode:
+      typeof ev.content_json?.new_mode === 'string' ? ev.content_json.new_mode : undefined,
+    task_count:
+      typeof ev.content_json?.task_count === 'number' ? ev.content_json.task_count : undefined,
+    text: typeof ev.content_json?.text === 'string' ? ev.content_json.text : undefined,
+  })
+}
+
 const attachSkillCrudNote = (grp: AssistantGroup, ev: SessionEvent) => {
   const op = ev.content_json?.op ?? ev.content_json?.skill_crud
   if (op) grp.skillCruds.push(op as SkillCrudOperation)
@@ -594,7 +617,148 @@ const SYSTEM_NOTE_ATTACHERS: Readonly<
   brainstorm_spec: attachBrainstormNote,
   brainstorm: attachBrainstormNote,
   clarification_decision: attachDecisionNote,
+  plan_approved: attachPlanApprovedNote,
   skill_crud: attachSkillCrudNote,
+}
+
+function buildTurnActivityTimeline(
+  baseTimeline: readonly ExecutionTimelineEntry[],
+  opts: {
+    groupKey: string
+    plan?: ExecutionPlan | null
+    brainstorms?: readonly BrainstormSpec[]
+    planApprovals?: readonly PlanApprovalNote[]
+    tools?: readonly {
+      name: string
+      args_preview?: string
+      raw_args?: unknown
+      diff?: string | null
+      is_error?: boolean
+      status?: string
+    }[]
+    planPlacement: TurnArtifactPlacement
+    brainstormPlacement: TurnArtifactPlacement
+    changedFilesPlacement: TurnArtifactPlacement
+    clarificationTraceStyle: ClarificationTraceStyle
+  },
+): ExecutionTimelineEntry[] {
+  const hideClarificationTrace = opts.clarificationTraceStyle === 'hidden'
+  const filtered: ExecutionTimelineEntry[] = []
+  for (const entry of baseTimeline) {
+    if (hideClarificationTrace && entry.kind === 'tools') {
+      const kept = entry.tools.filter((t) => {
+        const lower = unwrapNormalizedTool(t).name.toLowerCase()
+        return lower !== 'ask_user' && lower !== 'plan_approved'
+      })
+      if (kept.length > 0) {
+        filtered.push({ ...entry, tools: kept })
+      }
+      continue
+    }
+    filtered.push(entry)
+  }
+
+  const injected: NormalizedToolStep[] = []
+  if (opts.planPlacement === 'agent_activity' && opts.plan && opts.plan.steps.length > 0) {
+    const doneCount = opts.plan.steps.filter((s) => s.status === 'completed').length
+    const totalCount = opts.plan.steps.length
+    const summaryLabel = `${doneCount}/${totalCount} steps${opts.plan.goal ? ` · ${opts.plan.goal}` : ''}`
+    injected.push({
+      id: `${opts.groupKey}-artifact-plan`,
+      name: 'execution_plan',
+      args_preview: summaryLabel,
+      raw_args: {
+        summary: summaryLabel,
+        goal: opts.plan.goal,
+        plan: opts.plan,
+      },
+      status: 'ok',
+      duration_ms: 0,
+      diff: null,
+      content: opts.plan.steps.map((s, idx) => `${idx + 1}. ${s.title}`).join('\n'),
+    })
+  }
+
+  if (opts.brainstormPlacement === 'agent_activity' && opts.brainstorms?.length) {
+    opts.brainstorms.forEach((spec, idx) => {
+      const chosen = spec.options.find((o) => o.id === spec.selected_option_id)
+      const label = chosen ? `${chosen.title} (${spec.stage})` : spec.problem.slice(0, 72)
+      injected.push({
+        id: `${opts.groupKey}-artifact-brainstorm-${spec.id || idx}`,
+        name: 'brainstorm_spec',
+        args_preview: label,
+        raw_args: { summary: label, spec },
+        status: 'ok',
+        duration_ms: 0,
+        diff: null,
+        content: spec.problem,
+      })
+    })
+  }
+
+  if (!hideClarificationTrace && opts.planApprovals?.length) {
+    opts.planApprovals.forEach((ap) => {
+      const summaryParts: string[] = []
+      if (ap.previous_mode && ap.new_mode) {
+        summaryParts.push(`${ap.previous_mode} → ${ap.new_mode}`)
+      }
+      if (typeof ap.task_count === 'number' && ap.task_count > 0) {
+        summaryParts.push(`${ap.task_count} ${ap.task_count === 1 ? 'task' : 'tasks'}`)
+      }
+      const summary = summaryParts.join(' · ') || 'Plan approved'
+      injected.push({
+        id: `${ap.id}-plan-approved`,
+        name: 'plan_approved',
+        args_preview: summary,
+        raw_args: {
+          summary,
+          previous_mode: ap.previous_mode,
+          new_mode: ap.new_mode,
+          task_count: ap.task_count,
+          text: ap.text,
+        },
+        status: 'ok',
+        duration_ms: 0,
+        diff: null,
+        content: ap.text || summary,
+      })
+    })
+  }
+
+  if (opts.changedFilesPlacement === 'agent_activity' && opts.tools?.length) {
+    const changedFiles = collectChangedFilesFromTools(opts.tools)
+    if (changedFiles.length > 0) {
+      const adds = changedFiles.reduce((acc, f) => acc + f.additions, 0)
+      const dels = changedFiles.reduce((acc, f) => acc + f.deletions, 0)
+      const deltaStr = adds > 0 || dels > 0 ? ` (+${adds} / -${dels})` : ''
+      const summary = `${changedFiles.length} ${changedFiles.length === 1 ? 'file' : 'files'}${deltaStr}`
+      injected.push({
+        id: `${opts.groupKey}-artifact-changed-files`,
+        name: 'changed_files',
+        args_preview: summary,
+        raw_args: { summary, files: changedFiles },
+        status: 'ok',
+        duration_ms: 0,
+        diff: null,
+        content: changedFiles.map((f) => f.path).join('\n'),
+      })
+    }
+  }
+
+  if (injected.length === 0) return filtered
+
+  const out = [...filtered]
+  const last = out[out.length - 1]
+  if (last && last.kind === 'tools') {
+    out[out.length - 1] = { ...last, tools: [...last.tools, ...injected] }
+  } else {
+    out.push({
+      id: `${opts.groupKey}-artifacts-tools`,
+      kind: 'tools',
+      tools: injected,
+    })
+  }
+  return out
 }
 
 function groupEvents(events: SessionEvent[], isRunning = false): RenderBlock[] {
@@ -681,6 +845,7 @@ function groupEvents(events: SessionEvent[], isRunning = false): RenderBlock[] {
         Boolean(current.plan && current.plan.steps.length > 0) ||
         current.brainstorms.length > 0 ||
         current.decisions.length > 0 ||
+        current.planApprovals.length > 0 ||
         current.skillCruds.length > 0
       if (hasVisibleContent) {
         blocks.push({ kind: 'assistant', group: current })
@@ -706,6 +871,7 @@ function groupEvents(events: SessionEvent[], isRunning = false): RenderBlock[] {
         plan: null,
         brainstorms: [],
         decisions: [],
+        planApprovals: [],
         skillCruds: [],
         orchestrator: null,
         tokens: 0,
@@ -867,10 +1033,18 @@ function groupEvents(events: SessionEvent[], isRunning = false): RenderBlock[] {
           )
           if (synthIdx >= 0) {
             const synth = entry.tools[synthIdx]
+            const synthRaw =
+              synth.raw_args && typeof synth.raw_args === 'object'
+                ? (synth.raw_args as Record<string, unknown>)
+                : {}
+            const toolRaw =
+              normalizedTool.raw_args && typeof normalizedTool.raw_args === 'object'
+                ? (normalizedTool.raw_args as Record<string, unknown>)
+                : {}
             entry.tools[synthIdx] = {
               ...normalizedTool,
               args_preview: synth.args_preview || normalizedTool.args_preview,
-              raw_args: normalizedTool.raw_args ?? synth.raw_args,
+              raw_args: { ...toolRaw, ...synthRaw },
               content: synth.content || normalizedTool.content,
             }
             const grpSynthIdx = grp.tools.findIndex((t) => t.call_id === synth.id)
@@ -1201,17 +1375,6 @@ export function buildEmptyStateStarters({
  * Main ChatStream Component (100% Built on Official ChatCN Primitives)
  * ========================================================================== */
 
-const ZENKO_TASK_STATUS_MAP: Readonly<Record<string, 'pending' | 'in-progress' | 'done' | 'blocked' | 'failed'>> = {
-  pending: 'pending',
-  in_progress: 'in-progress',
-  running: 'in-progress',
-  done: 'done',
-  completed: 'done',
-  blocked: 'blocked',
-  failed: 'failed',
-  error: 'failed',
-}
-
 export function ChatStream({
   sessionId = null,
   events,
@@ -1383,8 +1546,21 @@ export function ChatStream({
   const showCheckpoints = chatSlot.chatcn_show_checkpoints !== false
   const showSystemNotices = chatSlot.chatcn_show_system_notices !== false
   const showAgentNotifications = chatSlot.chatcn_show_agent_notifications !== false
-  const showPlan = chatSlot.chatcn_show_plan !== false
-  const showBrainstorms = chatSlot.chatcn_show_brainstorm_cards !== false
+  const planPlacement = resolveTurnArtifactPlacement(
+    chatSlot.chatcn_plan_placement,
+    chatSlot.chatcn_show_plan,
+  )
+  const brainstormPlacement = resolveTurnArtifactPlacement(
+    chatSlot.chatcn_brainstorm_placement,
+    chatSlot.chatcn_show_brainstorm_cards,
+  )
+  const changedFilesPlacement = resolveTurnArtifactPlacement(
+    chatSlot.chatcn_changed_files_placement,
+    chatSlot.chatcn_show_changed_files,
+  )
+  const clarificationTraceStyle = resolveClarificationTraceStyle(
+    chatSlot.chatcn_clarification_trace_style,
+  )
   const showOrchestratorStrip = chatSlot.chatcn_show_orchestrator_strip === true
   const activityBadgesPos = chatSlot.activity_badges_position || 'under_header'
   const systemNoticeVariant = chatSlot.chatcn_system_notice_variant || 'chatcn'
@@ -1398,11 +1574,6 @@ export function ChatStream({
   const useUiStacksCitationRow = sourcesDrawerVariant === 'uistacks_citation_row'
   const useSmoothUiSources = sourcesDrawerVariant === 'smoothui_sources'
   const useKokonutSourcesDrawer = sourcesDrawerVariant === 'kokonut_citations'
-  const useAuiPlan = chatSlot.chatcn_plan_variant === 'aui_agent_plan'
-  const useKobraPlan = chatSlot.chatcn_plan_variant === 'kobra_plan_card'
-  const useAiElementsPlan = chatSlot.chatcn_plan_variant === 'ai_elements_plan'
-  const useUiStacksPlan = chatSlot.chatcn_plan_variant === 'uistacks_plan_card'
-  const useKokonutPlan = chatSlot.chatcn_plan_variant === 'kokonut_plan'
   const messageChrome = resolveComponentChrome(chatSlot, 'message')
   const userMessageChrome =
     resolveComponentChrome(chatSlot, 'user_message') || messageChrome
@@ -2233,7 +2404,17 @@ export function ChatStream({
                 ) : null}
                 <AgentResponseFlow
                   mode={chatcnMode}
-                  timeline={grp.timeline}
+                  timeline={buildTurnActivityTimeline(grp.timeline, {
+                    groupKey: grp.key,
+                    plan: grp.plan,
+                    brainstorms: grp.brainstorms,
+                    planApprovals: grp.planApprovals,
+                    tools: grp.tools,
+                    planPlacement,
+                    brainstormPlacement,
+                    changedFilesPlacement,
+                    clarificationTraceStyle,
+                  })}
                   aggregatedThinking={grp.thinking}
                   aggregatedTools={normalizedTools}
                   finalText={displayAnswerText}
@@ -2245,114 +2426,26 @@ export function ChatStream({
                   onRetryTool={onRetryTool}
                   dockedApprovals={true}
                 />
-                {showPlan && grp.plan && grp.plan.steps.length > 0 ? (
+                {planPlacement === 'below_markdown' && grp.plan && grp.plan.steps.length > 0 ? (
                   <div className="mt-3">
-                    {useAuiPlan ? (
-                      <AuiAgentPlan
-                        title={grp.plan.goal || 'Execution Plan'}
-                        className={resolveComponentChrome(chatSlot, 'chatcn_plan')}
-                        steps={grp.plan.steps.map((s) => ({
-                          id: s.id,
-                          title: s.title,
-                          status:
-                            s.status === 'completed'
-                              ? 'done'
-                              : s.status === 'in_progress'
-                                ? 'in_progress'
-                                : 'pending',
-                        }))}
-                      />
-                    ) : useKobraPlan ? (
-                      <KobraPlanCard
-                        goal={grp.plan.goal || 'Execution Plan'}
-                        className={resolveComponentChrome(chatSlot, 'chatcn_plan')}
-                        items={grp.plan.steps.map((s) => ({
-                          id: s.id,
-                          text: s.title,
-                          status:
-                            s.status === 'completed'
-                              ? 'done'
-                              : s.status === 'in_progress'
-                                ? 'active'
-                                : 'pending',
-                        }))}
-                      />
-                    ) : useKokonutPlan ? (
-                      <KokonutPlan
-                        title={grp.plan.goal || 'Execution Plan'}
-                        className={resolveComponentChrome(chatSlot, 'chatcn_plan')}
-                        steps={grp.plan.steps.map((s) => ({
-                          id: s.id,
-                          title: s.title,
-                          detail: s.verification || undefined,
-                          status:
-                            s.status === 'completed'
-                              ? 'done'
-                              : s.status === 'in_progress'
-                                ? 'running'
-                                : 'pending',
-                        }))}
-                      />
-                    ) : useUiStacksPlan ? (
-                      <UiStacksPlanCard
-                        title={grp.plan.goal || 'Execution Plan'}
-                        className={resolveComponentChrome(chatSlot, 'chatcn_plan')}
-                        tasks={grp.plan.steps.map((s, idx) => ({
-                          id: s.id,
-                          session_id: sessionId || 'session',
-                          title: s.title,
-                          description: s.verification || '',
-                          status:
-                            s.status === 'completed'
-                              ? 'done'
-                              : s.status === 'in_progress'
-                                ? 'in_progress'
-                                : 'pending',
-                          depends_on: [],
-                          priority: idx,
-                          created_at: grp.timestamp,
-                          updated_at: grp.timestamp,
-                        }))}
-                      />
-                    ) : useAiElementsPlan ? (
-                      <AiElementsPlan
-                        title={grp.plan.goal || 'Execution Plan'}
-                        className={resolveComponentChrome(chatSlot, 'chatcn_plan')}
-                        steps={grp.plan.steps.map((s) => ({
-                          id: s.id,
-                          title: s.title,
-                          done: s.status === 'completed',
-                        }))}
-                      />
-                    ) : (
-                      <Plan
-                        title={grp.plan.goal || 'Execution Plan'}
-                        className={resolveComponentChrome(chatSlot, 'chatcn_plan')}
-                        state={
-                          grp.plan.steps.every((s) => s.status === 'completed')
-                            ? 'done'
-                            : grp.plan.steps.some((s) => s.status === 'in_progress')
-                              ? 'running'
-                              : 'approved'
-                        }
-                        steps={grp.plan.steps.map((s) => ({
-                          id: s.id,
-                          title: s.title,
-                          detail: s.verification || undefined,
-                          status: ZENKO_TASK_STATUS_MAP[s.status] ?? 'pending',
-                        }))}
-                      />
-                    )}
+                    <TurnPlanView
+                      plan={grp.plan}
+                      chatSlot={chatSlot}
+                      sessionId={sessionId || undefined}
+                      timestamp={grp.timestamp}
+                    />
                   </div>
                 ) : null}
-                {showBrainstorms && grp.brainstorms.length > 0 ? (
+                {brainstormPlacement === 'below_markdown' && grp.brainstorms.length > 0 ? (
                   <div className="flex flex-col gap-2">
                     {grp.brainstorms.map((spec) => (
                       <BrainstormSpecCard key={spec.id} spec={spec} />
                     ))}
                   </div>
                 ) : null}
-                <TurnChangedFilesManifest tools={grp.tools} chatSlot={chatSlot} />
+                {changedFilesPlacement === 'below_markdown' ? (
+                  <TurnChangedFilesManifest tools={grp.tools} chatSlot={chatSlot} />
+                ) : null}
                 {turnSources.length > 0 ? (
                   <div data-slot="turn-sources-drawer" className="mt-3 [overflow-wrap:normal]">
                     {useSmoothUiSources ? (
@@ -2591,7 +2684,17 @@ export function ChatStream({
                     <div className={hasPinnedStatusRow ? 'mt-1' : 'mt-1.5'}>
                       <AgentResponseFlow
                         mode={chatcnMode}
-                        timeline={effectiveLiveTimeline}
+                        timeline={buildTurnActivityTimeline(effectiveLiveTimeline, {
+                          groupKey: trailingInFlightGroup?.key || 'live-turn',
+                          plan: trailingInFlightGroup?.plan,
+                          brainstorms: trailingInFlightGroup?.brainstorms,
+                          planApprovals: trailingInFlightGroup?.planApprovals,
+                          tools: effectiveLiveTools,
+                          planPlacement,
+                          brainstormPlacement,
+                          changedFilesPlacement,
+                          clarificationTraceStyle,
+                        })}
                         aggregatedThinking={effectiveLiveThinking}
                         aggregatedTools={effectiveLiveTools}
                         finalText={liveText}
@@ -2614,7 +2717,22 @@ export function ChatStream({
                 )
               })()}
 
-              {showBrainstorms && trailingInFlightGroup && trailingInFlightGroup.brainstorms.length > 0 ? (
+              {planPlacement === 'below_markdown' &&
+              trailingInFlightGroup?.plan &&
+              trailingInFlightGroup.plan.steps.length > 0 ? (
+                <div className="mt-3">
+                  <TurnPlanView
+                    plan={trailingInFlightGroup.plan}
+                    chatSlot={chatSlot}
+                    sessionId={sessionId || undefined}
+                    timestamp={trailingInFlightGroup.timestamp}
+                  />
+                </div>
+              ) : null}
+
+              {brainstormPlacement === 'below_markdown' &&
+              trailingInFlightGroup &&
+              trailingInFlightGroup.brainstorms.length > 0 ? (
                 <div className="mt-3 flex flex-col gap-2">
                   {trailingInFlightGroup.brainstorms.map((spec) => (
                     <BrainstormSpecCard key={spec.id} spec={spec} />
@@ -2622,7 +2740,9 @@ export function ChatStream({
                 </div>
               ) : null}
 
-              <TurnChangedFilesManifest tools={effectiveLiveTools} chatSlot={chatSlot} />
+              {changedFilesPlacement === 'below_markdown' ? (
+                <TurnChangedFilesManifest tools={effectiveLiveTools} chatSlot={chatSlot} />
+              ) : null}
 
               {activityBadgesPos === 'above_footer' || activityBadgesPos === 'below_footer' ? (
                 <ZenkoActivityBadgesBar

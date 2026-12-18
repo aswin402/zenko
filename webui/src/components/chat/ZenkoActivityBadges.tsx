@@ -17,7 +17,11 @@ import {
   Zap,
   type LucideIcon,
 } from 'lucide-react'
-import { extractMemoryAndSkillChips, extractJsonField, parseUnifiedDiff } from '@/lib/elements'
+import { extractMemoryAndSkillChips, extractJsonField } from '@/lib/elements'
+import {
+  collectChangedFilesFromTools,
+  type ChangedFileEntry,
+} from '@/components/chat/TurnArtifactRenderers'
 import { resolveComponentChrome } from '@/lib/chrome'
 import type {
   BrainstormSpec,
@@ -548,61 +552,22 @@ export const BrainstormSpecCard = memo(function BrainstormSpecCard({
 
 /* ── Turn Changed Files Manifest ──────────────────────────────────────────── */
 
-const EDIT_TOOL_NAMES = new Set([
-  'edit_file',
-  'file_edit',
-  'patch_file',
-  'apply_patch',
-  'write_file',
-  'file_write',
-  'create_file',
-])
-
-export const TurnChangedFilesManifest = memo(function TurnChangedFilesManifest({
-  tools,
+export const ChangedFilesManifestBody = memo(function ChangedFilesManifestBody({
+  files,
   chatSlot,
+  className,
 }: {
-  tools: readonly {
-    name: string
-    args_preview?: string
-    raw_args?: unknown
-    diff?: string | null
-    is_error?: boolean
-  }[]
-  chatSlot: ComponentSlots['chat_page']
+  files: readonly ChangedFileEntry[]
+  chatSlot?: ComponentSlots['chat_page']
+  className?: string
 }) {
-  const files = useMemo(() => {
-    const byPath = new Map<
-      string,
-      { path: string; status: 'added' | 'modified' | 'deleted'; additions: number; deletions: number }
-    >()
-    for (const t of tools) {
-      if (t.is_error) continue
-      const lower = (t.name || '').toLowerCase()
-      if (!t.diff && !EDIT_TOOL_NAMES.has(lower)) continue
-      const parsed = t.diff ? parseUnifiedDiff(t.diff) : null
-      const argPath = extractJsonField(t.args_preview, ['path', 'file_path', 'file', 'target'])
-      const filePath = (argPath || parsed?.filename || '').trim()
-      if (!filePath || filePath === 'patch.diff') continue
-      const prev = byPath.get(filePath)
-      const isCreate = lower === 'write_file' || lower === 'file_write' || lower === 'create_file'
-      byPath.set(filePath, {
-        path: filePath,
-        status: prev?.status || (isCreate && !t.diff ? 'added' : 'modified'),
-        additions: (prev?.additions || 0) + (parsed?.additions || 0),
-        deletions: (prev?.deletions || 0) + (parsed?.deletions || 0),
-      })
-    }
-    return Array.from(byPath.values())
-  }, [tools])
+  if (files.length === 0) return null
 
-  if (chatSlot.chatcn_show_changed_files === false || files.length === 0) return null
-
-  const variant = chatSlot.chatcn_changed_files_variant || 'card'
-  const chrome = resolveComponentChrome(chatSlot, 'chatcn_changed_files')
+  const variant = chatSlot?.chatcn_changed_files_variant || 'card'
+  const chrome = chatSlot ? resolveComponentChrome(chatSlot, 'chatcn_changed_files') : ''
 
   return (
-    <div data-slot="turn-changed-files" className="mt-3">
+    <div data-slot="turn-changed-files" className={className}>
       {variant === 'beui_file_tree' ? (
         <BeuiFileTree
           defaultExpandedIds={['changed-root']}
@@ -651,12 +616,32 @@ export const TurnChangedFilesManifest = memo(function TurnChangedFilesManifest({
       ) : (
         <ChangedFiles
           variant={variant === 'plain' ? 'plain' : 'card'}
-          files={files}
+          files={[...files]}
           className={chrome}
         />
       )}
     </div>
   )
+})
+
+export const TurnChangedFilesManifest = memo(function TurnChangedFilesManifest({
+  tools,
+  chatSlot,
+}: {
+  tools: readonly {
+    name: string
+    args_preview?: string
+    raw_args?: unknown
+    diff?: string | null
+    is_error?: boolean
+  }[]
+  chatSlot: ComponentSlots['chat_page']
+}) {
+  const files = useMemo(() => collectChangedFilesFromTools(tools), [tools])
+
+  if (chatSlot.chatcn_show_changed_files === false || files.length === 0) return null
+
+  return <ChangedFilesManifestBody files={files} chatSlot={chatSlot} className="mt-3" />
 })
 
 export const BeuiNoticeCard = memo(function BeuiNoticeCard({

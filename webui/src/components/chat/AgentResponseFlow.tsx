@@ -24,6 +24,7 @@ import {
   Activity,
   Brain,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   CircleX,
@@ -33,6 +34,7 @@ import {
   Gauge,
   Globe,
   Layers,
+  ListChecks,
   Loader2,
   MessageSquare,
   Pencil,
@@ -157,6 +159,12 @@ const TOOL_DESCRIPTOR_TABLE: Readonly<Record<string, ToolDescriptor>> = {
   agent_message: { verb: 'Handoff', bucket: 'other', icon: Sparkles },
   orchestrate_control: { verb: 'Orchestrate', bucket: 'other', icon: Sparkles },
   ask_user: { verb: 'Asked', bucket: 'other', icon: MessageSquare },
+  execution_plan: { verb: 'Plan', bucket: 'other', icon: ListChecks },
+  brainstorm_spec: { verb: 'Spec', bucket: 'other', icon: Layers },
+  plan_approved: { verb: 'Approved', bucket: 'other', icon: CheckCircle2 },
+  changed_files: { verb: 'Changed', bucket: 'edit', icon: FileCode2 },
+  session_task: { verb: 'Tasks', bucket: 'other', icon: ListChecks },
+  zpowers: { verb: 'Workflow', bucket: 'other', icon: Sparkles },
   zsearch_recall: { verb: 'Recall', bucket: 'search', icon: Search },
   knowledge_catalog: { verb: 'Catalog', bucket: 'search', icon: Search },
   session_search: { verb: 'History', bucket: 'search', icon: Search },
@@ -234,6 +242,9 @@ const TARGET_KEYS = [
   'tool',
   'name',
   'title',
+  'goal',
+  'summary',
+  'label',
 ] as const
 
 function parseArgsObject(rawArgs?: unknown, argsPreview?: string): Record<string, unknown> {
@@ -4524,34 +4535,41 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
   const mermaidChrome = resolveComponentChrome(chatSlot, 'chatcn_mermaid')
   const jsonChrome = resolveComponentChrome(chatSlot, 'chatcn_json_viewer')
   const ansiChrome = resolveComponentChrome(chatSlot, 'chatcn_ansi_output')
+  const promptCardChrome = resolveComponentChrome(chatSlot, 'chatcn_prompt_card')
   const richBlockOpts = useMemo(
     () => ({
       enableMath: chatSlot.chatcn_enable_math !== false,
       enableMermaid: chatSlot.chatcn_enable_mermaid !== false,
       enableJsonViewer: chatSlot.chatcn_enable_json_viewer !== false,
       enableAnsi: chatSlot.chatcn_enable_ansi !== false,
+      enablePromptCards: chatSlot.chatcn_enable_prompt_cards !== false,
       mathVariant: chatSlot.chatcn_math_variant || 'clean_block',
       mermaidVariant: chatSlot.chatcn_mermaid_variant || 'card_toolbar',
       jsonVariant: chatSlot.chatcn_json_viewer_variant || 'tree_card',
       ansiVariant: chatSlot.chatcn_ansi_output_variant || 'terminal_card',
+      promptCardVariant: chatSlot.chatcn_prompt_card_variant || 'chatgpt_canvas',
       mathChrome,
       mermaidChrome,
       jsonChrome,
       ansiChrome,
+      promptCardChrome,
     }),
     [
       chatSlot.chatcn_enable_math,
       chatSlot.chatcn_enable_mermaid,
       chatSlot.chatcn_enable_json_viewer,
       chatSlot.chatcn_enable_ansi,
+      chatSlot.chatcn_enable_prompt_cards,
       chatSlot.chatcn_math_variant,
       chatSlot.chatcn_mermaid_variant,
       chatSlot.chatcn_json_viewer_variant,
       chatSlot.chatcn_ansi_output_variant,
+      chatSlot.chatcn_prompt_card_variant,
       mathChrome,
       mermaidChrome,
       jsonChrome,
       ansiChrome,
+      promptCardChrome,
     ],
   )
 

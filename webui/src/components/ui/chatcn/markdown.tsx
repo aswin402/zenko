@@ -4,6 +4,12 @@ import * as React from "react"
 import ReactMarkdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { normalizeBlockMathFences, remarkZenkoMath } from "@/lib/markdown-math"
+import {
+  endsWithPromptHandoffCue,
+  PROMPT_FENCE_LANGS,
+  remarkZenkoPromptCards,
+} from "@/lib/markdown-prompt"
+import { PromptCard } from "@/components/ui/chatcn/prompt-card"
 import { CodeBlock, type CodeBlockOptions } from "@/components/ui/chatcn/code-block"
 import { CodeBlock as BeuiCodeBlock } from "@/components/beui-kit/components/agents/code-block"
 import { CodeBlock as RareUiCodeBlock } from "@/components/rareui/code-block"
@@ -50,14 +56,17 @@ interface MarkdownRichOptions {
   enableMermaid?: boolean
   enableJsonViewer?: boolean
   enableAnsi?: boolean
+  enablePromptCards?: boolean
   mathVariant?: string
   mermaidVariant?: string
   jsonVariant?: string
   ansiVariant?: string
+  promptCardVariant?: string
   mathChrome?: string
   mermaidChrome?: string
   jsonChrome?: string
   ansiChrome?: string
+  promptCardChrome?: string
 }
 
 interface MarkdownTableOptions {
@@ -340,12 +349,18 @@ const InsidePreContext = React.createContext(false)
 function MarkdownCode({
   className,
   children,
-}: React.ComponentProps<"code"> & { node?: unknown }) {
+  ...rest
+}: React.ComponentProps<"code"> & {
+  node?: unknown
+  "data-prompt-card"?: string
+  "data-prompt-title"?: string
+}) {
   const settings = React.useContext(SettingsContext)
   const insidePre = React.useContext(InsidePreContext)
   const raw = textOf(children) ?? String(children ?? "")
   const langMatch = /language-([^\s]+)/.exec(className ?? "")
-  const isBlock = insidePre || Boolean(langMatch) || raw.includes("\n")
+  const isPromptCardNode = rest["data-prompt-card"] === "true"
+  const isBlock = insidePre || Boolean(langMatch) || isPromptCardNode || raw.includes("\n")
 
   if (!isBlock) {
     const icVar = settings.inlineCodeVariant || "pill"
@@ -362,6 +377,22 @@ function MarkdownCode({
 
   const language = langMatch?.[1] || undefined
   const code = raw.replace(/\n$/, "")
+
+  if (
+    settings.richBlocks.enablePromptCards !== false &&
+    (isPromptCardNode || (language ? PROMPT_FENCE_LANGS.has(language.toLowerCase()) : false))
+  ) {
+    return (
+      <PromptCard
+        title={rest["data-prompt-title"] || "Prompt"}
+        content={code}
+        variant={settings.richBlocks.promptCardVariant || "chatgpt_canvas"}
+        streaming={settings.streaming}
+        className={settings.richBlocks.promptCardChrome}
+      />
+    )
+  }
+
   const specialized = language ? SPECIALIZED_FENCE_RENDERERS[language.toLowerCase()] : undefined
   const customBlock = specialized?.(code, settings)
   if (customBlock) return <>{customBlock}</>
@@ -964,8 +995,10 @@ function splitStreamingMarkdownBlocks(source: string): {
       if (opener) {
         if (pos > blockStart) {
           const prev = source.slice(blockStart, pos)
-          if (prev.trim().length > 0) stableBlocks.push(prev)
-          blockStart = pos
+          if (prev.trim().length > 0 && !endsWithPromptHandoffCue(prev)) {
+            stableBlocks.push(prev)
+            blockStart = pos
+          }
         }
         fenceCh = opener.ch
         fenceLen = opener.len
@@ -973,14 +1006,17 @@ function splitStreamingMarkdownBlocks(source: string): {
         inMath = true
       } else if (line.trim().length === 0) {
         // Only split across a blank line if the next line is not an indented list continuation
+        // and the preceding paragraph isn't a prompt-handoff cue glued to the next block.
         const nextChar = nextPos < total ? source.charCodeAt(nextPos) : -1
         const nextIsIndented =
           nextChar === 9 ||
           (nextChar === 32 && nextPos + 1 < total && source.charCodeAt(nextPos + 1) === 32)
         if (!nextIsIndented && nextPos < total) {
           const chunk = source.slice(blockStart, nextPos)
-          if (chunk.trim().length > 0) stableBlocks.push(chunk)
-          blockStart = nextPos
+          if (chunk.trim().length > 0 && !endsWithPromptHandoffCue(chunk)) {
+            stableBlocks.push(chunk)
+            blockStart = nextPos
+          }
         }
       }
     }
@@ -1189,10 +1225,12 @@ function Markdown({
     () => (live ? splitStreamingMarkdownBlocks(preparedMarkdown) : null),
     [live, preparedMarkdown],
   )
-  const remarkPlugins = React.useMemo(
-    () => (richBlocks?.enableMath === false ? [remarkGfm] : [remarkGfm, remarkZenkoMath]),
-    [richBlocks?.enableMath],
-  )
+  const remarkPlugins = React.useMemo(() => {
+    const plugins: NonNullable<Parameters<typeof ReactMarkdown>[0]["remarkPlugins"]> = [remarkGfm]
+    if (richBlocks?.enableMath !== false) plugins.push(remarkZenkoMath)
+    if (richBlocks?.enablePromptCards !== false) plugins.push(remarkZenkoPromptCards)
+    return plugins
+  }, [richBlocks?.enableMath, richBlocks?.enablePromptCards])
   const empty = shown.text.trim().length === 0
 
   const useClassicZenkoTheme = markdownStyle !== "chatcn_markdown"

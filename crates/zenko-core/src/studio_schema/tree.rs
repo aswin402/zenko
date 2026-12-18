@@ -2155,6 +2155,27 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 ],
             },
             StudioSubComponent {
+                id: "chatcn_prompt_card",
+                group: "Markdown & Rich Content",
+                label: "Prompt / Canvas Card",
+                description: "Theme-native prompt & reusable draft card for ```prompt / ```canvas blocks and ready-to-paste prompt callouts, with one-click Copy and Fullscreen Expand viewer.",
+                preview: "chatcn_prompt_card",
+                controls: &[
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_enable_prompt_cards",
+                        "Render Prompt Canvas Cards",
+                        "Display fenced prompt/canvas blocks and prompt-handoff callouts as structured copyable cards instead of plain blockquotes or code blocks.",
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_prompt_card_variant",
+                        "Prompt Card Style",
+                        "Canvas Card, Framed Header Bar, Editorial Accent Rail, Minimal Hairline, Soft Accent Canvas, or Mono Spec Sheet.",
+                        OPT_CHATCN_PROMPT_CARD_VARIANT,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_prompt_card"),
+                ],
+            },
+            StudioSubComponent {
                 id: "chatcn_math",
                 group: "Markdown & Rich Content",
                 label: "Math (KaTeX)",
@@ -2504,7 +2525,13 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     toggle_ctrl(
                         "components.chat_page.chatcn_show_changed_files",
                         "Show Turn Changed Files Manifest",
-                        "Display a modified-files summary card on turns where Zenko edited or created files.",
+                        "Display a modified-files summary on turns where Zenko edited or created files.",
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_changed_files_placement",
+                        "Changed Files Placement",
+                        "Fold inside Agent Activity like a tool call (Default), render below Markdown, or hide.",
+                        OPT_TURN_ARTIFACT_PLACEMENT,
                     ),
                     cards_ctrl(
                         "components.chat_page.chatcn_changed_files_variant",
@@ -2559,7 +2586,13 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     toggle_ctrl(
                         "components.chat_page.chatcn_show_plan",
                         "Show Execution Plans",
-                        "Render structured agent execution plans inline.",
+                        "Include structured agent execution plans in turns.",
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_plan_placement",
+                        "Execution Plan Placement",
+                        "Fold inside Agent Activity like a tool call (Default), render below Markdown, or hide.",
+                        OPT_TURN_ARTIFACT_PLACEMENT,
                     ),
                     cards_ctrl(
                         "components.chat_page.chatcn_plan_variant",
@@ -2568,6 +2601,28 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         OPT_CHATCN_PLAN_VARIANT,
                     ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_plan"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_clarification_trace",
+                group: "Planning, Agents & Git",
+                label: "User Input & Q&A Trace",
+                description: "Controls how answered clarifications (`ask_user`), plan approvals, and brainstorm specs appear inside Agent Activity instead of cluttering chat Markdown.",
+                preview: "chatcn_clarification_trace",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_clarification_trace_style",
+                        "Answered Q&A Trace Style",
+                        "How answered questions and user inputs render inside the Agent Activity trace.",
+                        OPT_CHATCN_CLARIFICATION_TRACE_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_brainstorm_placement",
+                        "Brainstorm Spec Placement",
+                        "Fold architectural brainstorm specs inside Agent Activity (Default), render below Markdown, or hide.",
+                        OPT_TURN_ARTIFACT_PLACEMENT,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_clarification_trace"),
                 ],
             },
             StudioSubComponent {
@@ -4192,6 +4247,54 @@ mod tests {
             OPT_THINKING_ORB_STATE.first().map(|o| o.value),
             Some("auto"),
             "OPT_THINKING_ORB_STATE must expose `auto` first"
+        );
+    }
+
+    #[test]
+    fn prompt_card_and_agent_activity_artifact_controls_are_wired() {
+        let defaults = crate::ui::UiCustomization::default();
+        assert_eq!(defaults.components.chat_page.chatcn_plan_placement, "agent_activity");
+        assert_eq!(defaults.components.chat_page.chatcn_brainstorm_placement, "agent_activity");
+        assert_eq!(defaults.components.chat_page.chatcn_changed_files_placement, "agent_activity");
+        assert_eq!(defaults.components.chat_page.chatcn_clarification_trace_style, "qa_compact");
+        assert!(defaults.components.chat_page.chatcn_enable_prompt_cards);
+        assert_eq!(defaults.components.chat_page.chatcn_prompt_card_variant, "chatgpt_canvas");
+
+        let chat_cat = STUDIO_SCHEMA
+            .iter()
+            .find(|c| c.id == "chat_page")
+            .expect("chat_page studio category");
+        let prompt_card = chat_cat
+            .sub_components
+            .iter()
+            .find(|s| s.id == "chatcn_prompt_card")
+            .expect("chatcn_prompt_card sub-component");
+        assert!(
+            prompt_card
+                .controls
+                .iter()
+                .any(|c| c.path == "components.chat_page.chatcn_prompt_card_variant")
+        );
+        let qa_trace = chat_cat
+            .sub_components
+            .iter()
+            .find(|s| s.id == "chatcn_clarification_trace")
+            .expect("chatcn_clarification_trace sub-component");
+        assert!(
+            qa_trace
+                .controls
+                .iter()
+                .any(|c| c.path == "components.chat_page.chatcn_clarification_trace_style")
+        );
+        let plan = chat_cat
+            .sub_components
+            .iter()
+            .find(|s| s.id == "chatcn_plan")
+            .expect("chatcn_plan sub-component");
+        assert!(
+            plan.controls
+                .iter()
+                .any(|c| c.path == "components.chat_page.chatcn_plan_placement")
         );
     }
 }

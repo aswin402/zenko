@@ -249,11 +249,11 @@ export const AiElementsPlan = memo(function AiElementsPlan({
       {open ? (
         <div className="space-y-1.5 border-t border-[var(--border)]/70 px-4 py-3 text-[12.5px]">
           {steps.map((s, idx) => (
-            <div key={s.id} className="flex items-center gap-2 text-[var(--fg)]/88">
-              <span className="font-mono text-[11px] text-[var(--accent)]">
+            <div key={s.id} className="flex items-start gap-2.5 text-[var(--fg)]/88">
+              <span className="shrink-0 whitespace-nowrap pt-[1px] font-mono text-[11px] tabular-nums text-[var(--accent)]">
                 {String(idx + 1).padStart(2, '0')}
               </span>
-              <span className={s.done ? 'line-through text-[var(--muted)]' : undefined}>
+              <span className={cn('min-w-0 flex-1', s.done && 'line-through text-[var(--muted)]')}>
                 {s.title}
               </span>
             </div>

@@ -32,6 +32,15 @@ import { CodeBlock as BeuiCodeBlock } from '@/components/beui-kit/components/age
 import { FileDiff as BeuiFileDiff } from '@/components/beui-kit/components/agents/file-diff'
 import { StreamingResponse as BeuiStreamingResponse } from '@/components/beui-kit/components/agents/streaming-response'
 import { Markdown } from '@/components/ui/chatcn/markdown'
+import { PromptCard } from '@/components/ui/chatcn/prompt-card'
+import {
+  ClarificationTraceView,
+  PlanApprovedTraceView,
+  resolveClarificationTraceStyle,
+  resolveTurnArtifactPlacement,
+  type TurnArtifactPlacement,
+} from '@/components/chat/TurnArtifactRenderers'
+import { BrainstormSpecCard } from '@/components/chat/ZenkoActivityBadges'
 import { StreamingText } from '@/components/ui/chatcn/streaming-text'
 import { CodeBlock } from '@/components/ui/chatcn/code-block'
 import { InlineCode } from '@/components/ui/chatcn/inline-code'
@@ -1235,6 +1244,38 @@ export function renderChatCnRichStudioPreview(
         </ChatCnPreviewStage>
       )
     },
+    chatcn_prompt_card: () => {
+      const enabled = chatSlot.chatcn_enable_prompt_cards !== false
+      const variant = chatSlot.chatcn_prompt_card_variant || 'chatgpt_canvas'
+      const chrome = resolveComponentChrome(chatSlot, 'chatcn_prompt_card')
+      const samplePrompt = [
+        '## PROJECT: BASE ECOSYSTEM INTELLIGENCE AGENT',
+        '',
+        '### ROLE',
+        '',
+        'Act as a senior AI automation engineer, Zenko specialist, Rust/Python developer, and automation architect.',
+        '',
+        'Your task is to build a complete, continuously running Base Ecosystem Intelligence and News Alert System.',
+        '',
+        'The system must collect verified updates from official Base channels, ecosystem releases, and RSS feeds, deduplicate claims, and deliver concise alerts.',
+      ].join('\n')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          {enabled ? (
+            <PromptCard
+              title="Base Ecosystem Intelligence Automation Master Prompt"
+              content={samplePrompt}
+              variant={variant}
+              className={cn('my-0', chrome)}
+            />
+          ) : (
+            <blockquote className="border-l-2 border-[var(--border-strong)] pl-4 text-[13.5px] leading-relaxed text-[var(--muted)]">
+              Prompt Canvas Cards are disabled — prompts render as standard Markdown blockquotes or code blocks.
+            </blockquote>
+          )}
+        </ChatCnPreviewStage>
+      )
+    },
     chatcn_math: () => {
       const mVar = chatSlot.chatcn_math_variant || 'clean_block'
       return (
@@ -2395,9 +2436,20 @@ export function renderChatCnRichStudioPreview(
     chatcn_changed_files: () => {
       const cfVar = chatSlot.chatcn_changed_files_variant || 'card'
       const cfChrome = resolveComponentChrome(chatSlot, 'chatcn_changed_files')
+      const cfPlacement = resolveTurnArtifactPlacement(
+        chatSlot.chatcn_changed_files_placement,
+        chatSlot.chatcn_show_changed_files,
+      )
       return (
         <ChatCnPreviewStage ui={ui}>
-          {cfVar === 'beui_file_tree' ? (
+          <div className="mb-2 flex items-center justify-between text-[11px] font-mono text-[var(--muted)]">
+            <span>{PLACEMENT_PREVIEW_LABEL[cfPlacement]}</span>
+          </div>
+          {cfPlacement === 'hidden' ? (
+            <div className="rounded-lg border border-dashed border-[var(--border)] px-3 py-2 text-[12px] text-[var(--muted)]">
+              Changed files manifest is hidden from turns.
+            </div>
+          ) : cfVar === 'beui_file_tree' ? (
             <BeuiFileTree
               defaultExpandedIds={['webui', 'crates']}
               defaultValue="webui/ThinkingActivityKit.tsx"
@@ -2572,9 +2624,20 @@ export function renderChatCnRichStudioPreview(
     chatcn_plan: () => {
       const plVar = chatSlot.chatcn_plan_variant || 'chatcn'
       const plChrome = resolveComponentChrome(chatSlot, 'chatcn_plan')
+      const plPlacement = resolveTurnArtifactPlacement(
+        chatSlot.chatcn_plan_placement,
+        chatSlot.chatcn_show_plan,
+      )
       return (
         <ChatCnPreviewStage ui={ui}>
-          {plVar === 'aui_agent_plan' ? (
+          <div className="mb-2 flex items-center justify-between text-[11px] font-mono text-[var(--muted)]">
+            <span>{PLACEMENT_PREVIEW_LABEL[plPlacement]}</span>
+          </div>
+          {plPlacement === 'hidden' ? (
+            <div className="rounded-lg border border-dashed border-[var(--border)] px-3 py-2 text-[12px] text-[var(--muted)]">
+              Execution plans are hidden from turns.
+            </div>
+          ) : plVar === 'aui_agent_plan' ? (
             <AuiAgentPlan
               title="Optimize runs endpoint latency"
               subtitle="Trim eager log joins and cap pagination to 20 rows."
@@ -2641,6 +2704,95 @@ export function renderChatCnRichStudioPreview(
               ]}
             />
           )}
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_clarification_trace: () => {
+      const qaStyle = resolveClarificationTraceStyle(chatSlot.chatcn_clarification_trace_style)
+      const bsPlacement = resolveTurnArtifactPlacement(
+        chatSlot.chatcn_brainstorm_placement,
+        chatSlot.chatcn_show_brainstorm_cards,
+      )
+      const qaChrome = resolveComponentChrome(chatSlot, 'chatcn_clarification_trace')
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          <div className="space-y-3">
+            <div className="text-[11px] font-mono text-[var(--muted)]">
+              Inside Agent Activity · Answered Q&amp;A &amp; Plan Approvals
+            </div>
+            {qaStyle === 'hidden' ? (
+              <div className="rounded-lg border border-dashed border-[var(--border)] px-3 py-2 text-[12px] text-[var(--muted)]">
+                Answered clarification and plan-approval trace entries are hidden.
+              </div>
+            ) : (
+              <div className="space-y-2 border-l border-[var(--border)] pl-3">
+                <ClarificationTraceView
+                  style={qaStyle}
+                  className={qaChrome}
+                  decision={{
+                    title: 'Target Runtime',
+                    question: 'Which deployment target should we build for?',
+                    selected_option_id: 'linux-musl',
+                    options: [
+                      {
+                        id: 'linux-musl',
+                        label: 'Static Linux binary (musl)',
+                        description: 'Single zero-dependency binary',
+                        recommended: true,
+                      },
+                      {
+                        id: 'docker',
+                        label: 'Minimal container image',
+                        description: 'Distroless OCI image',
+                        recommended: false,
+                      },
+                    ],
+                    custom_answer: 'Keep binary size under 20 MB',
+                    resolved_by: 'user',
+                    auto_resolved: false,
+                  }}
+                />
+                <PlanApprovedTraceView
+                  previousMode="plan"
+                  newMode="autonomous"
+                  taskCount={4}
+                />
+              </div>
+            )}
+            <div className="pt-1 text-[11px] font-mono text-[var(--muted)]">
+              Brainstorm Spec · {PLACEMENT_PREVIEW_LABEL[bsPlacement]}
+            </div>
+            {bsPlacement !== 'hidden' ? (
+              <BrainstormSpecCard
+                className="mt-0"
+                spec={{
+                  id: 'demo-bs-1',
+                  problem: 'Keep chat output uncluttered by folding planning and user input artifacts into Agent Activity.',
+                  stage: 'committed',
+                  options: [
+                    {
+                      id: 'opt-1',
+                      title: 'Fold into Agent Activity',
+                      summary: 'Render plans, Q&A receipts, and changed files inside expandable tool trace rows.',
+                      pros: ['Clean chat output', 'Zero duplication'],
+                      cons: ['One click to inspect'],
+                      blast_radius: 'low',
+                      reversibility: 'instant',
+                      safety_score: 9,
+                      testability_score: 9,
+                      recommended: true,
+                    },
+                  ],
+                  selected_option_id: 'opt-1',
+                  selection_rationale: 'Matches tool call ergonomics while keeping placement customizable.',
+                  invariants: ['Zero hardcoded colors', 'Placement toggleable'],
+                  open_questions: [],
+                  verification_plan: ['Verify in chat stream and Appearance Studio'],
+                  created_at: '',
+                }}
+              />
+            ) : null}
+          </div>
         </ChatCnPreviewStage>
       )
     },
@@ -3143,6 +3295,7 @@ export function renderChatCnRichStudioPreview(
     'chatcn_code_block',
     'chatcn_inline_code',
     'chatcn_table',
+    'chatcn_prompt_card',
     'chatcn_file_card',
     'chatcn_snippet',
     'chatcn_sources',
@@ -3163,6 +3316,7 @@ export function renderChatCnRichStudioPreview(
     'chatcn_test_results',
     'chatcn_stack_trace',
     'chatcn_plan',
+    'chatcn_clarification_trace',
     'chatcn_todo_list',
     'chatcn_subagent',
     'chatcn_task',
@@ -3198,6 +3352,12 @@ export function renderChatCnRichStudioPreview(
       {fn()}
     </PreviewChromeKeyContext.Provider>
   )
+}
+
+const PLACEMENT_PREVIEW_LABEL: Readonly<Record<TurnArtifactPlacement, string>> = {
+  agent_activity: 'Placement · Inside Agent Activity (Default)',
+  below_markdown: 'Placement · Below Markdown',
+  hidden: 'Placement · Hidden',
 }
 
 const PREVIEW_CHOICE_ITEM: ClarificationRecord = {
