@@ -54,9 +54,14 @@ impl ContextBridge for RuntimeContextBridge {
             }
             _ => HashMap::new(),
         };
+        let graph_boosts = rt
+            .last_succeeded_tool(session_id)
+            .map(|prev| rt.tool_graph.boosts_after(&prev))
+            .unwrap_or_default();
         let overrides = zenko_tools::HybridSearchOverrides {
             health_multipliers,
             jargon_boosts,
+            graph_boosts,
         };
         let matched = rt.tools.select_deferred_by_scope_with_overrides(
             toolset,

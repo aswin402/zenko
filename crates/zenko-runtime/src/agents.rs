@@ -314,10 +314,12 @@ impl SubagentSupervisor {
             Some(role),
             req.read_only,
             &req.tool_subset,
+            &req.resource_scope,
         );
         let effective_read_only = scope_meet.read_only;
         let child_perm = scope_meet.permission;
         let effective_tool_subset = scope_meet.tool_subset;
+        let effective_resource_scope = scope_meet.resource_scope;
 
         // Determine workspace isolation mode (explicit worktree vs role default vs inherit)
         let default_mode = match role.default_workspace {
@@ -490,6 +492,7 @@ impl SubagentSupervisor {
             req.custom_directive.clone(),
             Some(effective_read_only),
             effective_tool_subset,
+            effective_resource_scope,
         );
 
         match req.run_in_background {
@@ -524,6 +527,7 @@ impl SubagentSupervisor {
         custom_directive: Option<String>,
         custom_read_only: Option<bool>,
         custom_tool_subset: Vec<String>,
+        resource_scope: zenko_core::ResourceScope,
     ) -> watch::Receiver<SubagentStatus> {
         let child_id_bg = record_bg.id.clone();
         let parent_sid_bg = record_bg.parent_session_id.clone();
@@ -564,6 +568,7 @@ impl SubagentSupervisor {
                     custom_directive: custom_directive.clone(),
                     custom_read_only,
                     custom_tool_subset: custom_tool_subset.clone(),
+                    resource_scope: resource_scope.clone(),
                     attachments: Vec::new(),
                 },
             );
@@ -830,6 +835,7 @@ impl SubagentSupervisor {
         let max_cost_usd = clamp_subagent_cost(cfg.subagents.max_cost_usd, None);
 
         let persisted_schema = rec.output_schema.clone();
+        let parent_resource_scope = rt.effective_session_scope(&rec.parent_session_id).resource_scope;
         let _ = self.launch_child_task(
             rt,
             slot,
@@ -847,6 +853,7 @@ impl SubagentSupervisor {
             None,
             resumed_custom_read_only,
             Vec::new(),
+            parent_resource_scope,
         );
         Ok(())
     }

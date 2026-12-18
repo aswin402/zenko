@@ -86,6 +86,16 @@ impl Tool for SpawnAgentTool {
                         "items": { "type": "string" },
                         "description": "Optional narrowed allowlist of tool names for surgical specialist focus."
                     },
+                    "allowed_paths": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional workspace-relative path prefixes restricting child file/tool access (monotonically intersected with parent scope)."
+                    },
+                    "allowed_domains": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional lowercase host/domain suffixes restricting child URL access (monotonically intersected with parent scope)."
+                    },
                     "run_in_background": {
                         "type": "boolean",
                         "description": "When true, returns immediately with the child agent ID so you can fan out parallel workers."
@@ -197,6 +207,31 @@ impl Tool for SpawnAgentTool {
                     .collect()
             })
             .unwrap_or_default();
+        let allowed_paths: Vec<String> = args
+            .get("allowed_paths")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let allowed_domains: Vec<String> = args
+            .get("allowed_domains")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let resource_scope = zenko_core::ResourceScope::from_raw(&allowed_paths, &allowed_domains);
 
         let rec = self
             .bridge
@@ -217,6 +252,7 @@ impl Tool for SpawnAgentTool {
                 cognitive_tier,
                 read_only,
                 tool_subset,
+                resource_scope,
             })
             .await?;
 

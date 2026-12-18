@@ -16,6 +16,7 @@
 mod tests {
     use crate::{
         HybridSearchOverrides, JargonAligner, JargonOutcomeTrust, ToolHealthTracker, ToolRegistry,
+        ToolTransitionGraph,
     };
     use async_trait::async_trait;
     use serde_json::{Value, json};
@@ -673,8 +674,8 @@ mod tests {
         for c in cases.iter().filter(|c| c.suite == "6_org_jargon") {
             jargon_total += 1;
             let overrides = HybridSearchOverrides {
-                health_multipliers: Default::default(),
                 jargon_boosts: aligner.compute_boosts(c.query, &vocab),
+                ..Default::default()
             };
             let hits = reg.search_deferred_hybrid(c.query, 5, &empty_demoted, &avail, |_| true, &overrides);
             let names: Vec<&str> = hits.iter().map(|s| s.name.as_str()).collect();
@@ -698,8 +699,8 @@ mod tests {
         let mut base_fp_after = 0usize;
         for c in cases.iter().filter(|c| c.suite != "6_org_jargon") {
             let overrides = HybridSearchOverrides {
-                health_multipliers: Default::default(),
                 jargon_boosts: aligner.compute_boosts(c.query, &vocab),
+                ..Default::default()
             };
             let hits = reg.search_deferred_hybrid(c.query, 5, &empty_demoted, &avail, |_| true, &overrides);
             let names: Vec<&str> = hits.iter().map(|s| s.name.as_str()).collect();
@@ -733,7 +734,7 @@ mod tests {
         assert!(!health.is_circuit_open("mcp__search__beta_v2"));
         let cb_overrides = HybridSearchOverrides {
             health_multipliers: health.ranking_multipliers(),
-            jargon_boosts: Default::default(),
+            ..Default::default()
         };
         let cb_hits = reg.search_deferred_hybrid(
             "enterprise fulltext index search internal documents",
@@ -751,6 +752,55 @@ mod tests {
             cb_hits.iter().map(|s| &s.name).collect::<Vec<_>>()
         );
 
+        // ── Batch 2C: Co-Invocation Transition Graph Tie-Breaker (Zero False Positives) ──
+        let graph = ToolTransitionGraph::new();
+        for _ in 0..6 {
+            graph.record_transition("mcp__sentry__list_issues", "mcp__linear__create_issue");
+        }
+        let graph_overrides = HybridSearchOverrides {
+            graph_boosts: graph.boosts_after("mcp__sentry__list_issues"),
+            ..Default::default()
+        };
+        let graph_hits = reg.search_deferred_hybrid(
+            "open a new issue ticket for bug",
+            5,
+            &empty_demoted,
+            &avail,
+            |_| true,
+            &graph_overrides,
+        );
+        let graph_top = graph_hits.first().map(|s| s.name.as_str());
+        assert_eq!(
+            graph_top,
+            Some("mcp__linear__create_issue"),
+            "co-invocation transition prior must break tie for mcp__linear__create_issue, got {:?}",
+            graph_hits.iter().map(|s| &s.name).collect::<Vec<_>>()
+        );
+        // Explicit query naming another tool MUST still win #1 (graph never overrides explicit intent!)
+        let explicit_hits = reg.search_deferred_hybrid(
+            "create a jira bug ticket",
+            5,
+            &empty_demoted,
+            &avail,
+            |_| true,
+            &graph_overrides,
+        );
+        assert_eq!(
+            explicit_hits.first().map(|s| s.name.as_str()),
+            Some("mcp__jira__create_ticket"),
+            "graph tie-breaker must never override explicit tool naming"
+        );
+        // Non-tool conceptual query MUST stay 100% empty even with active graph boosts!
+        let graph_fp = reg.search_deferred_hybrid(
+            "idempotency handling in Python",
+            5,
+            &empty_demoted,
+            &avail,
+            |_| true,
+            &graph_overrides,
+        );
+        assert!(graph_fp.is_empty(), "graph boosts must never manufacture false positives");
+
         println!("── BATCH 2 ADAPTATION & RESILIENCE BENCHMARK ───────────────────────────────────────────");
         println!("  Untrusted Taint Poisoning Rejection:    PASS (0% poisoned)");
         println!(
@@ -765,6 +815,10 @@ mod tests {
         println!(
             "  3-Strike Circuit Breaker Failover:      PASS (top1={})",
             cb_top.unwrap_or("none")
+        );
+        println!(
+            "  Co-Invocation Transition Graph Boost:   PASS (top1={}, non-tool FP=0)",
+            graph_top.unwrap_or("none")
         );
         println!("========================================================================================\n");
 

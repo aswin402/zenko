@@ -8,12 +8,15 @@
 //!   and excluded from speculative/read-only caching so healthy siblings win automatically.
 //! - Bounded evidence window (`alpha + beta <= 40.0`) prevents stale history lock-in.
 
+use chrono::Utc;
 use std::collections::HashMap;
 use std::sync::RwLock;
 use zenko_core::{
     TOOL_HEALTH_CIRCUIT_MIN_MEAN, TOOL_HEALTH_CIRCUIT_OPEN_MULT, TOOL_HEALTH_CIRCUIT_STRIKES,
     TOOL_HEALTH_CLOSED_BASE_MULT, TOOL_HEALTH_FAILURE_BETA_DELTA, TOOL_HEALTH_MAX_EVIDENCE_WEIGHT,
+    TOOL_HEALTH_PERSIST_HALFLIFE_HOURS, TOOL_HEALTH_PERSIST_RESET_STRIKES_HOURS,
     TOOL_HEALTH_PRIOR_ALPHA, TOOL_HEALTH_PRIOR_BETA, TOOL_HEALTH_SUCCESS_ALPHA_DELTA,
+    ToolHealthRecord,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -79,8 +82,39 @@ impl ToolHealthTracker {
         Self::default()
     }
 
-    /// Records a real execution outcome (skipping policy denials or user cancellations).
-    pub fn record_outcome(&self, tool_name: &str, succeeded: bool) {
+    /// Hydrates persisted tool-health snapshots loaded from SQLite with exponential half-life
+    /// decay toward the `Beta(2.0, 0.5)` prior so stale outages heal gracefully across restarts.
+    pub fn hydrate_from_records(&self, records: &[ToolHealthRecord]) {
+        let now = Utc::now();
+        if let Ok(mut map) = self.states.write() {
+            for rec in records {
+                let elapsed_hours = (now - rec.updated_at).num_seconds().max(0) as f64 / 3600.0;
+                let decay = 0.5f64.powf(elapsed_hours / TOOL_HEALTH_PERSIST_HALFLIFE_HOURS.max(0.1));
+                let alpha = TOOL_HEALTH_PRIOR_ALPHA
+                    + (rec.alpha - TOOL_HEALTH_PRIOR_ALPHA).max(0.0) * decay;
+                let beta = TOOL_HEALTH_PRIOR_BETA
+                    + (rec.beta - TOOL_HEALTH_PRIOR_BETA).max(0.0) * decay;
+                let consecutive_failures =
+                    match elapsed_hours >= TOOL_HEALTH_PERSIST_RESET_STRIKES_HOURS {
+                        true => 0,
+                        false => rec.consecutive_failures,
+                    };
+                let mut state = ToolHealthState {
+                    alpha,
+                    beta,
+                    consecutive_failures,
+                    total_calls: rec.total_calls,
+                };
+                state.normalize_evidence_cap();
+                map.insert(rec.tool_name.clone(), state);
+            }
+        }
+    }
+
+    /// Records a real execution outcome (skipping policy denials or user cancellations)
+    /// and returns a persistence-ready `ToolHealthRecord` snapshot.
+    pub fn record_outcome(&self, tool_name: &str, succeeded: bool) -> ToolHealthRecord {
+        let mut snap = ToolHealthState::default();
         if let Ok(mut map) = self.states.write() {
             let entry = map.entry(tool_name.to_string()).or_default();
             entry.total_calls = entry.total_calls.saturating_add(1);
@@ -95,6 +129,15 @@ impl ToolHealthTracker {
                 }
             }
             entry.normalize_evidence_cap();
+            snap = *entry;
+        }
+        ToolHealthRecord {
+            tool_name: tool_name.to_string(),
+            alpha: snap.alpha,
+            beta: snap.beta,
+            consecutive_failures: snap.consecutive_failures,
+            total_calls: snap.total_calls,
+            updated_at: Utc::now(),
         }
     }
 

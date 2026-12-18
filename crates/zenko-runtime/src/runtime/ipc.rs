@@ -1114,6 +1114,7 @@ impl AgentRuntime {
                             cognitive_tier,
                             read_only,
                             tool_subset,
+                            resource_scope: zenko_core::ResourceScope::default(),
                         },
                     )
                     .await

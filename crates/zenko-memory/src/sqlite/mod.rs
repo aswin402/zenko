@@ -31,7 +31,8 @@ use zenko_core::{
     SessionContextTurn, SessionContextWindow, SessionEvent, SessionRolloutSummary,
     SessionSearchFilter, SessionSearchHit, SessionStatus, SessionTask, SessionTaskStatus,
     SessionVarEntry, SubagentRecord, SubagentStatus, SubagentWorkspaceMode, TURBOQUANT_MIN_COSINE,
-    TURBOQUANT_SQLITE_SCAN_LIMIT, TaskKind, ToolUsageStat, UiCustomization, UiProfile, UsageStats,
+    TURBOQUANT_SQLITE_SCAN_LIMIT, TaskKind, ToolHealthRecord, ToolJargonAliasRecord,
+    ToolTransitionRecord, ToolUsageStat, UiCustomization, UiProfile, UsageStats,
     WorkspaceCheckpoint, ZenkoError, compact_preview, new_id,
 };
 
@@ -207,6 +208,32 @@ impl SqliteStore {
                     args_hash TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS tool_health_state (
+                    tool_name TEXT PRIMARY KEY,
+                    alpha REAL NOT NULL,
+                    beta REAL NOT NULL,
+                    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+                    total_calls INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS tool_jargon_aliases (
+                    stem TEXT NOT NULL,
+                    tool_name TEXT NOT NULL,
+                    pos INTEGER NOT NULL DEFAULT 0,
+                    neg INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (stem, tool_name)
+                );
+
+                CREATE TABLE IF NOT EXISTS tool_transitions (
+                    from_tool TEXT NOT NULL,
+                    to_tool TEXT NOT NULL,
+                    count INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (from_tool, to_tool)
+                );
 
                 CREATE TABLE IF NOT EXISTS gateway_peers (
                     channel TEXT NOT NULL,
@@ -1549,6 +1576,7 @@ mod research_vault;
 mod sessions;
 mod skills;
 mod tasks_checkpoints_goals;
+mod tool_intelligence;
 mod web_research;
 mod workflows;
 #[cfg(test)]

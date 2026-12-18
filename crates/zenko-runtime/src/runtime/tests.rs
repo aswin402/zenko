@@ -470,6 +470,7 @@
             freeze_plan_schemas: false,
             custom_tool_subset: HashSet::new(),
             scope_denied_all: false,
+            resource_scope: zenko_core::ResourceScope::default(),
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext {
                 has_mcp_servers: false,
@@ -562,6 +563,7 @@
             freeze_plan_schemas: false,
             custom_tool_subset: HashSet::new(),
             scope_denied_all: false,
+            resource_scope: zenko_core::ResourceScope::default(),
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext {
                 has_mcp_servers: false,
@@ -819,6 +821,7 @@
             freeze_plan_schemas: false,
             custom_tool_subset: HashSet::new(),
             scope_denied_all: false,
+            resource_scope: zenko_core::ResourceScope::default(),
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext::default(),
         };
@@ -854,6 +857,7 @@
             freeze_plan_schemas: false,
             custom_tool_subset: HashSet::new(),
             scope_denied_all: false,
+            resource_scope: zenko_core::ResourceScope::default(),
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext {
                 has_mcp_servers: false,
@@ -2061,6 +2065,7 @@
             freeze_plan_schemas: false,
             custom_tool_subset: HashSet::new(),
             scope_denied_all: false,
+            resource_scope: zenko_core::ResourceScope::default(),
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext::default(),
         };
@@ -2167,6 +2172,7 @@
             freeze_plan_schemas: false,
             custom_tool_subset: HashSet::new(),
             scope_denied_all: false,
+            resource_scope: zenko_core::ResourceScope::default(),
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext::default(),
         };
@@ -3867,6 +3873,7 @@ async fn tool_system_hardening_script_block_disk_check_invoke_single_pass_and_zb
         role_id: Some(zenko_core::SUBAGENT_ROLE_EXPLORER.into()),
         custom_tool_subset: std::collections::HashSet::new(),
         scope_denied_all: false,
+        resource_scope: zenko_core::ResourceScope::default(),
         custom_read_only: true,
             freeze_plan_schemas: false,
         demoted_tools: BTreeSet::new(),

@@ -4,6 +4,25 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.205] - 2026-12-18
+
+Closed the remaining architectural gaps vs `tool-lattice` — adding SQLite durable persistence with time-decay hydration for tool intelligence, monotonic argument-level path/domain resource scopes across subagent delegation, and an empirical co-invocation tool transition graph.
+
+### Durable Tool Intelligence Persistence
+- **SQLite Persistence & Half-Life Hydration (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-memory/src/sqlite/{mod,tool_intelligence}.rs`, `crates/zenko-tools/src/{tool_health,jargon_aligner}.rs`, `crates/zenko-runtime/src/{tool_router,runtime/mod}.rs`):**
+  - Added `tool_health_state`, `tool_jargon_aliases`, and `tool_transitions` tables in SQLite with startup hydration in `AgentRuntime::build` and incremental persistence in `tool_router.rs`.
+  - Applied a 12-hour exponential half-life decay toward `Beta(2.0, 0.5)` and 1-hour strike reset on `ToolHealthTracker::hydrate_from_records` so stale MCP outages heal cleanly across restarts, while verified OOV-IDF org-jargon aliases persist durably without losing precision.
+
+### Monotonic Argument-Level Resource Scope Meet (`ResourceScope`)
+- **Path-Prefix & Domain Semilattice (`crates/zenko-core/src/resource_scope.rs`, `crates/zenko-tools/src/agents.rs`, `crates/zenko-runtime/src/{agents,runtime/{mod,turn}}.rs`):**
+  - Added `ResourceScope` (`allowed_paths`, `allowed_domains`) with monotonic `ResourceScope::meet` ($P \sqcap R$) collapsing disjoint path prefixes or domains strictly to `none:none` (`TOOL_SCOPE_BOTTOM_SENTINEL`), rejecting `..` traversals and lookalike domains, and enforcing path/URL arguments inside `SessionToolScope::permits_invocation`.
+  - Exposed optional `allowed_paths` and `allowed_domains` on `spawn_agent` and preserved parent `resource_scope` inheritance across both newly spawned and resumed child subagents.
+
+### Empirical Co-Invocation Tool Transition Graph
+- **Laplace-Smoothed Transition Tie-Breaker (`crates/zenko-tools/src/{tool_graph,hybrid_search,lib}.rs`, `crates/zenko-runtime/src/{tool_router,runtime/{mod,bridges}}.rs`):**
+  - Added `ToolTransitionGraph` (`from_tool -> to_tool`, Laplace smoothing $\lambda = 3.0$, bounded `TOOL_GRAPH_MAX_BOOST = 0.22`, `TOOL_GRAPH_MAX_EDGES = 1024`) wired into `HybridSearchOverrides.graph_boosts` strictly for already-eligible candidates — breaking ambiguous multi-step ties without overriding explicit tool naming or creating non-tool false positives.
+  - Verified `9/9 (100%)` on `tool_lattice_bench` and `100%` across all `search_bench` static, org-jargon, circuit-breaker, and co-invocation suites.
+
 ## [0.1.204] - 2026-12-18
 
 Upgraded Zenko’s tool retrieval, capability security, runtime resilience, and read coherence (inspired by `tool-lattice` v0.0.8 with zero new external crates), plus polished the Prompt Input Shell Todo Drawer lifecycle in the WebUI.

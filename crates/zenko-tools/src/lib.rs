@@ -44,6 +44,7 @@ pub mod skill_compile;
 pub mod skill_eval_tool;
 pub mod social_fastpath;
 pub mod struct_code;
+pub mod tool_graph;
 pub mod tool_health;
 pub mod trigram;
 pub mod ui_greeting_tool;
@@ -73,6 +74,7 @@ use zenko_memory::{SnapshotManager, SqliteStore};
 pub use hybrid_search::HybridSearchOverrides;
 pub use jargon_aligner::{JargonAligner, JargonOutcomeTrust};
 pub use read_cache::{ReadCacheStats, WriteEpochReadCache};
+pub use tool_graph::ToolTransitionGraph;
 pub use tool_health::{ToolHealthState, ToolHealthTracker};
 
 struct CachedSearchIndex {

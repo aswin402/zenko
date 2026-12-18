@@ -97,6 +97,7 @@ pub async fn api_spawn_agent(
             .and_then(zenko_core::ModelRoutingRole::parse),
         read_only: req.read_only,
         tool_subset: req.tool_subset,
+        resource_scope: zenko_core::ResourceScope::default(),
     };
     match state
         .runtime

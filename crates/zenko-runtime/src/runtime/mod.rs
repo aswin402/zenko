@@ -197,6 +197,8 @@ pub struct TurnOptions {
     pub custom_read_only: Option<bool>,
     /// Optional narrowed tool allowlist intersected with role & permission policy.
     pub custom_tool_subset: Vec<String>,
+    /// Optional monotonic argument-level path & domain resource scope intersected with parent scope.
+    pub resource_scope: zenko_core::ResourceScope,
     /// Optional user-attached images, documents, and workspace paths for this turn.
     pub attachments: Vec<zenko_core::UserAttachment>,
 }
@@ -246,6 +248,8 @@ pub(crate) struct SessionToolScope {
     /// Explicit capability-lattice bottom (`⊥`, `none:none`): when true, ALL tools are denied.
     /// Guarantees disjoint parent→child subset intersections NEVER widen to an empty-set wildcard.
     pub scope_denied_all: bool,
+    /// Monotonic argument-level path-prefix & domain resource capability scope.
+    pub resource_scope: zenko_core::ResourceScope,
     pub demoted_tools: BTreeSet<String>,
     pub availability: ToolAvailabilityContext,
 }
@@ -257,6 +261,7 @@ pub(crate) struct ChildScopeMeet {
     pub read_only: bool,
     pub tool_subset: Vec<String>,
     pub denied_all: bool,
+    pub resource_scope: zenko_core::ResourceScope,
 }
 
 impl SessionToolScope {
@@ -273,12 +278,16 @@ impl SessionToolScope {
     /// 2. If parent has a scoped `custom_tool_subset`, child cannot widen to unrestricted `[]`.
     /// 3. If `parent ∩ requested = ∅`, clamps to explicit bottom sentinel (`none:none`)
     ///    so disjoint subsets NEVER silently fall back to empty-set wildcard access!
+    /// 4. Intersects path-prefix & domain resource scopes via `ResourceScope::meet`.
     pub(crate) fn meet_child_request(
         parent: &SessionToolScope,
         role_desc: Option<&zenko_core::SubagentRoleDescriptor>,
         requested_read_only: Option<bool>,
         requested_subset: &[String],
+        requested_resource_scope: &zenko_core::ResourceScope,
     ) -> ChildScopeMeet {
+        let resource_scope =
+            zenko_core::ResourceScope::meet(&parent.resource_scope, requested_resource_scope);
         let parent_role_ro = parent
             .role_id
             .as_deref()
@@ -311,6 +320,7 @@ impl SessionToolScope {
                 read_only: effective_read_only,
                 tool_subset: vec![zenko_core::TOOL_SCOPE_BOTTOM_SENTINEL.to_string()],
                 denied_all: true,
+                resource_scope,
             };
         }
 
@@ -327,18 +337,21 @@ impl SessionToolScope {
                 read_only: effective_read_only,
                 tool_subset: Vec::new(),
                 denied_all: false,
+                resource_scope,
             },
             (true, false) => ChildScopeMeet {
                 permission,
                 read_only: effective_read_only,
                 tool_subset: req_set.into_iter().collect(),
                 denied_all: false,
+                resource_scope,
             },
             (false, true) => ChildScopeMeet {
                 permission,
                 read_only: effective_read_only,
                 tool_subset: parent_set.into_iter().collect(),
                 denied_all: false,
+                resource_scope,
             },
             (false, false) => {
                 let intersection: Vec<String> =
@@ -349,12 +362,14 @@ impl SessionToolScope {
                         read_only: effective_read_only,
                         tool_subset: vec![zenko_core::TOOL_SCOPE_BOTTOM_SENTINEL.to_string()],
                         denied_all: true,
+                        resource_scope,
                     },
                     false => ChildScopeMeet {
                         permission,
                         read_only: effective_read_only,
                         tool_subset: intersection,
                         denied_all: false,
+                        resource_scope,
                     },
                 }
             }
@@ -398,6 +413,7 @@ impl SessionToolScope {
                 "Tool `{tool_name}` is outside this session's scoped `tool_subset`."
             ));
         }
+        self.resource_scope.permits_tool_args(tool_name, args)?;
         match (
             self.role_id.as_deref().and_then(find_subagent_role),
             self.custom_read_only,
@@ -475,6 +491,7 @@ pub(crate) struct SessionControl {
     loaded_scoped_rules: Mutex<BTreeSet<String>>,
     last_microcompact_cut: AtomicUsize,
     last_search_query: Mutex<Option<String>>,
+    last_succeeded_tool: Mutex<Option<String>>,
     tainted_by_untrusted_output: AtomicBool,
 }
 
@@ -590,6 +607,7 @@ pub struct AgentRuntime {
     pub tool_health: Arc<zenko_tools::ToolHealthTracker>,
     pub read_cache: Arc<zenko_tools::WriteEpochReadCache>,
     pub jargon_aligner: Arc<zenko_tools::JargonAligner>,
+    pub tool_graph: Arc<zenko_tools::ToolTransitionGraph>,
     pub pty: Arc<PtySessionManager>,
     os_sandbox: Arc<AtomicBool>,
     pub trigger_limiter: Arc<TriggerRateLimiter>,
@@ -791,6 +809,19 @@ impl AgentRuntime {
         mcp_clients.hydrate_cached_tools(&tool_reg);
         let tools = Arc::new(tool_reg);
 
+        let tool_health = Arc::new(zenko_tools::ToolHealthTracker::new());
+        if let Ok(rows) = store.list_tool_health() {
+            tool_health.hydrate_from_records(&rows);
+        }
+        let jargon_aligner = Arc::new(zenko_tools::JargonAligner::new());
+        if let Ok(rows) = store.list_jargon_aliases() {
+            jargon_aligner.hydrate_from_records(&rows);
+        }
+        let tool_graph = Arc::new(zenko_tools::ToolTransitionGraph::new());
+        if let Ok(rows) = store.list_tool_transitions() {
+            tool_graph.hydrate_from_records(&rows);
+        }
+
         let rt = Arc::new(Self {
             config_path,
             config: RwLock::new(config),
@@ -818,9 +849,10 @@ impl AgentRuntime {
             mcp_clients,
             file_state: Arc::new(SessionFileTracker::new()),
             prefix_cache: Arc::new(SessionPrefixTracker::new()),
-            tool_health: Arc::new(zenko_tools::ToolHealthTracker::new()),
+            tool_health,
             read_cache: Arc::new(zenko_tools::WriteEpochReadCache::new()),
-            jargon_aligner: Arc::new(zenko_tools::JargonAligner::new()),
+            jargon_aligner,
+            tool_graph,
             pty,
             os_sandbox,
             trigger_limiter: Arc::new(TriggerRateLimiter::new()),
@@ -3120,6 +3152,7 @@ impl AgentRuntime {
                         cognitive_tier: None,
                         read_only: Some(true),
                         tool_subset: Vec::new(),
+                        resource_scope: zenko_core::ResourceScope::default(),
                     };
                     let rec = self.subagents.spawn_agent(self, spawn_req).await?;
                     let raw_report = rec
@@ -4520,6 +4553,7 @@ impl AgentRuntime {
             freeze_plan_schemas,
             custom_tool_subset: HashSet::new(),
             scope_denied_all: false,
+            resource_scope: zenko_core::ResourceScope::default(),
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext {
                 has_mcp_servers: self.has_configured_mcp_servers(),
@@ -4574,6 +4608,26 @@ impl AgentRuntime {
     pub(crate) fn is_session_untrusted_tainted(&self, session_id: &str) -> bool {
         let ctrl = self.session_control(session_id);
         ctrl.tainted_by_untrusted_output.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn last_succeeded_tool(&self, session_id: &str) -> Option<String> {
+        let ctrl = self.session_control(session_id);
+        ctrl.last_succeeded_tool
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+    }
+
+    pub(crate) fn swap_last_succeeded_tool(
+        &self,
+        session_id: &str,
+        tool_name: &str,
+    ) -> Option<String> {
+        let ctrl = self.session_control(session_id);
+        ctrl.last_succeeded_tool
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.replace(tool_name.to_string()))
     }
 
     pub(crate) fn has_installed_skills(&self) -> bool {

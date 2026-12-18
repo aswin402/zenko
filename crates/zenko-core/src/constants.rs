@@ -2741,6 +2741,22 @@ pub const TOOL_JARGON_CENTROID_MIN_SAMPLES: u32 = 2;
 pub const TOOL_JARGON_CENTROID_MAX_BOOST: f64 = 0.18;
 pub const TOOL_JARGON_MAX_TERMS: usize = 512;
 
+// ── Durable Tool Intelligence Persistence, Co-Invocation Graph & Argument Resource Scope ──
+pub const TOOL_HEALTH_PERSIST_HALFLIFE_HOURS: f64 = 12.0;
+pub const TOOL_HEALTH_PERSIST_RESET_STRIKES_HOURS: f64 = 1.0;
+pub const TOOL_GRAPH_SMOOTHING_LAMBDA: f64 = 3.0;
+pub const TOOL_GRAPH_MAX_BOOST: f64 = 0.22;
+pub const TOOL_GRAPH_MAX_EDGES: usize = 1024;
+pub const TOOL_RESOURCE_PATH_ARG_KEYS: &[&str] = &[
+    "path",
+    "file_path",
+    "dir",
+    "directory",
+    "move_to",
+    "target",
+];
+pub const TOOL_RESOURCE_URL_ARG_KEYS: &[&str] = &["url", "start_url", "href"];
+
 /// Generic mutation-negation verbs (`"without modifying"`, `"without altering"`, `"without changing"`)
 /// that signal strict read-only intent across ALL mutating sibling tools.
 pub const TOOL_GENERIC_MUTATION_NEG_VERBS: &[&str] = &[

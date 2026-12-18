@@ -556,12 +556,14 @@ async fn authorize_and_invoke(
                 .await
             {
                 Ok(out) => {
-                    rt.tool_health.record_outcome(&tc.name, !out.is_error);
+                    let health_rec = rt.tool_health.record_outcome(&tc.name, !out.is_error);
+                    let _ = rt.store.upsert_tool_health(&health_rec);
                     out
                 }
                 Err(ZenkoError::Cancelled) => return Err(ZenkoError::Cancelled),
                 Err(err) => {
-                    rt.tool_health.record_outcome(&tc.name, false);
+                    let health_rec = rt.tool_health.record_outcome(&tc.name, false);
+                    let _ = rt.store.upsert_tool_health(&health_rec);
                     return Ok(format_tool_error_with_schema(spec, err));
                 }
             };
@@ -615,7 +617,8 @@ async fn authorize_and_invoke(
         .await;
     match exec_res {
         Ok(out) => {
-            rt.tool_health.record_outcome(&tc.name, !out.is_error);
+            let health_rec = rt.tool_health.record_outcome(&tc.name, !out.is_error);
+            let _ = rt.store.upsert_tool_health(&health_rec);
             if !out.is_error
                 && let (Some(key), Some(epoch_snap)) = (cache_key, cache_epoch_snap)
             {
@@ -631,7 +634,8 @@ async fn authorize_and_invoke(
         }
         Err(ZenkoError::Cancelled) => Err(ZenkoError::Cancelled),
         Err(err) => {
-            rt.tool_health.record_outcome(&tc.name, false);
+            let health_rec = rt.tool_health.record_outcome(&tc.name, false);
+            let _ = rt.store.upsert_tool_health(&health_rec);
             Ok(format_tool_error_with_schema(spec, err))
         }
     }
@@ -1182,8 +1186,30 @@ pub(crate) async fn dispatch_tool_call_with_options(
             false => zenko_tools::JargonOutcomeTrust::VerifiedTrusted,
         };
         let vocab = rt.tools.known_vocabulary();
-        rt.jargon_aligner
-            .record_verified_outcome(&last_q, &tc.name, true, trust, &vocab);
+        let (_, deltas) = rt.jargon_aligner.record_verified_outcome_with_deltas(
+            &last_q,
+            &tc.name,
+            true,
+            trust,
+            &vocab,
+        );
+        for rec in &deltas {
+            let _ = rt.store.upsert_jargon_alias(rec);
+        }
+    }
+
+    // Empirical co-invocation transition graph (`prev_tool -> tc.name`), persisted durably to SQLite.
+    if !tool_output.is_error
+        && !matches!(
+            tc.name.as_str(),
+            zenko_core::TOOL_TOOL_SEARCH
+                | zenko_core::TOOL_BATCH_TOOLS
+                | zenko_core::TOOL_INVOKE_TOOL
+        )
+        && let Some(prev_tool) = rt.swap_last_succeeded_tool(session_id, &tc.name)
+        && rt.tool_graph.record_transition(&prev_tool, &tc.name)
+    {
+        let _ = rt.store.increment_tool_transition(&prev_tool, &tc.name);
     }
 
     // Track untrusted external-content taint so prompt injections in fetched web/MCP pages

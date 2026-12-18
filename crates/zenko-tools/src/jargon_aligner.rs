@@ -11,13 +11,14 @@
 use crate::hybrid_search::{
     embed_tokens_256, light_stem, normalize_query_literals, tokenize_ascii_alnum,
 };
+use chrono::Utc;
 use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 use zenko_core::{
     TOOL_BM25_STOPWORDS, TOOL_HYBRID_EMBED_DIM, TOOL_JARGON_CENTROID_MAX_BOOST,
     TOOL_JARGON_CENTROID_MIN_SAMPLES, TOOL_JARGON_EMA_ALPHA, TOOL_JARGON_MAX_BOOST,
     TOOL_JARGON_MAX_TERMS, TOOL_JARGON_MIN_PRECISION, TOOL_JARGON_MIN_SUPPORT,
-    TOOL_JARGON_MIN_TOKEN_LEN, TOOL_NEGATION_CUES,
+    TOOL_JARGON_MIN_TOKEN_LEN, TOOL_NEGATION_CUES, ToolJargonAliasRecord,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,9 +94,27 @@ impl JargonAligner {
         out
     }
 
-    /// Records an outcome ONLY when `trust == VerifiedTrusted` and `succeeded == true`.
-    /// Updates OOV-IDF alias counters (with contrastive negative decay on competing tools
-    /// bound to the same OOV term) and the tool's verified EMA query centroid.
+    /// Hydrates persisted verified OOV-IDF aliases loaded from SQLite on runtime startup.
+    pub fn hydrate_from_records(&self, records: &[ToolJargonAliasRecord]) {
+        if let Ok(mut guard) = self.inner.write() {
+            for rec in records {
+                if rec.stem.is_empty() || rec.tool_name.is_empty() {
+                    continue;
+                }
+                let entry = guard
+                    .aliases
+                    .entry(rec.stem.clone())
+                    .or_default()
+                    .entry(rec.tool_name.clone())
+                    .or_default();
+                entry.pos = entry.pos.max(rec.pos);
+                entry.neg = entry.neg.max(rec.neg);
+            }
+        }
+    }
+
+    /// Records an outcome ONLY when `trust == VerifiedTrusted` and `succeeded == true`,
+    /// returning `true` if any alias or centroid was updated.
     pub fn record_verified_outcome(
         &self,
         raw_query: &str,
@@ -104,8 +123,28 @@ impl JargonAligner {
         trust: JargonOutcomeTrust,
         known_vocab: &HashSet<String>,
     ) -> bool {
+        let (updated, _) = self.record_verified_outcome_with_deltas(
+            raw_query,
+            tool_name,
+            succeeded,
+            trust,
+            known_vocab,
+        );
+        updated
+    }
+
+    /// Like `record_verified_outcome`, also returning the modified `ToolJargonAliasRecord` rows
+    /// for incremental SQLite persistence.
+    pub fn record_verified_outcome_with_deltas(
+        &self,
+        raw_query: &str,
+        tool_name: &str,
+        succeeded: bool,
+        trust: JargonOutcomeTrust,
+        known_vocab: &HashSet<String>,
+    ) -> (bool, Vec<ToolJargonAliasRecord>) {
         if trust != JargonOutcomeTrust::VerifiedTrusted || !succeeded {
-            return false;
+            return (false, Vec::new());
         }
         let oov_stems = Self::extract_oov_stems(raw_query, known_vocab);
         let normalized = normalize_query_literals(raw_query);
@@ -114,14 +153,16 @@ impl JargonAligner {
             .filter(|t| !TOOL_BM25_STOPWORDS.contains(&t.as_str()))
             .collect();
         if oov_stems.is_empty() && query_tokens.is_empty() {
-            return false;
+            return (false, Vec::new());
         }
         let (q_embed, _) = embed_tokens_256(&query_tokens);
 
         let Ok(mut guard) = self.inner.write() else {
-            return false;
+            return (false, Vec::new());
         };
 
+        let now = Utc::now();
+        let mut dirty: Vec<ToolJargonAliasRecord> = Vec::new();
         for stem in oov_stems {
             if !guard.aliases.contains_key(&stem) && guard.aliases.len() >= TOOL_JARGON_MAX_TERMS {
                 if let Some(evict_key) = guard
@@ -135,14 +176,28 @@ impl JargonAligner {
                     guard.aliases.remove(&evict_key);
                 }
             }
-            let tool_map = guard.aliases.entry(stem).or_default();
+            let tool_map = guard.aliases.entry(stem.clone()).or_default();
             for (other_tool, counter) in tool_map.iter_mut() {
                 if other_tool != tool_name {
                     counter.neg = counter.neg.saturating_add(1);
+                    dirty.push(ToolJargonAliasRecord {
+                        stem: stem.clone(),
+                        tool_name: other_tool.clone(),
+                        pos: counter.pos,
+                        neg: counter.neg,
+                        updated_at: now,
+                    });
                 }
             }
             let target = tool_map.entry(tool_name.to_string()).or_default();
             target.pos = target.pos.saturating_add(1);
+            dirty.push(ToolJargonAliasRecord {
+                stem,
+                tool_name: tool_name.to_string(),
+                pos: target.pos,
+                neg: target.neg,
+                updated_at: now,
+            });
         }
 
         // Update EMA query centroid for `tool_name`
@@ -171,7 +226,7 @@ impl JargonAligner {
             }
         }
         centroid.samples = centroid.samples.saturating_add(1);
-        true
+        (true, dirty)
     }
 
     /// Computes precision-gated OOV-IDF alias + EMA centroid boosts for `raw_query`.

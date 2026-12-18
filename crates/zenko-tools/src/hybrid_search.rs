@@ -27,14 +27,18 @@ use zenko_core::{
 const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
 const FNV_PRIME: u64 = 0x100000001b3;
 
-/// Optional runtime ranking overrides supplied by Batch 2 subsystems
-/// (Beta-Bernoulli tool health circuit breaker & online OOV-IDF org-jargon aligner).
+/// Optional runtime ranking overrides supplied by Batch 2+ subsystems
+/// (Beta-Bernoulli tool health circuit breaker, online OOV-IDF org-jargon aligner,
+/// and Laplace-smoothed co-invocation transition graph).
 #[derive(Debug, Default, Clone)]
 pub struct HybridSearchOverrides {
     /// Multiplicative health penalty per tool name (e.g. `0.25` when circuit open).
     pub health_multipliers: HashMap<String, f64>,
     /// Additive semantic/alias boost per tool name learned from verified org-jargon queries.
     pub jargon_boosts: HashMap<String, f64>,
+    /// Bounded additive tie-breaker boost for co-invoked follow-up tools (strictly gated on
+    /// prior lexical/semantic eligibility so it never manufactures false positives).
+    pub graph_boosts: HashMap<String, f64>,
 }
 
 /// Pre-indexed representation of a single registered tool cached across queries until
@@ -904,6 +908,15 @@ pub(crate) fn rank_indexed_tools(
             if combined >= TOOL_HYBRID_FINAL_MIN_SCORE {
                 ok = true;
             }
+        }
+
+        // Apply co-invocation transition graph tie-breaker ONLY to already-eligible candidates
+        // (never creates false positives on non-matching queries or negated siblings).
+        if ok
+            && let Some(&g_boost) = overrides.graph_boosts.get(&doc.spec.name)
+            && g_boost > 0.0
+        {
+            combined += g_boost;
         }
 
         // Apply Beta-Bernoulli tool-health / 3-strike circuit-breaker multiplier (Batch 2).

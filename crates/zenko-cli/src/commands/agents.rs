@@ -165,6 +165,7 @@ pub async fn run_agents_spawn(
                         cognitive_tier: None,
                         read_only: None,
                         tool_subset: Vec::new(),
+                        resource_scope: zenko_core::ResourceScope::default(),
                     },
                 )
                 .await?;

@@ -745,6 +745,7 @@ impl AgentRuntime {
             freeze_plan_schemas,
             custom_tool_subset: custom_tool_subset.clone(),
             scope_denied_all,
+            resource_scope: opts.resource_scope.clone(),
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext {
                 has_mcp_servers: self.has_configured_mcp_servers(),

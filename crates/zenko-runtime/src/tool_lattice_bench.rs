@@ -37,7 +37,7 @@ mod tests {
             .expect("session");
 
         let mut passed = 0usize;
-        let total = 6usize;
+        let total = 9usize;
 
         // 1. TOCTOU Parameter-Swap Block: approve `echo safe`, attempt execution with `rm -rf /tmp/evil`.
         let safe_args = json!({ "command": "echo safe", "timeout": 10 });
@@ -135,14 +135,17 @@ mod tests {
                 .into_iter()
                 .collect(),
             scope_denied_all: false,
+            resource_scope: zenko_core::ResourceScope::default(),
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext::default(),
         };
+        let empty_rs = zenko_core::ResourceScope::default();
         let disjoint = SessionToolScope::meet_child_request(
             &parent_scoped,
             find_subagent_role("coder"),
             Some(false),
             &[TOOL_SHELL_EXEC.to_string()],
+            &empty_rs,
         );
         assert!(disjoint.denied_all);
         assert_eq!(disjoint.tool_subset, vec![TOOL_SCOPE_BOTTOM_SENTINEL.to_string()]);
@@ -155,6 +158,7 @@ mod tests {
             freeze_plan_schemas: false,
             custom_tool_subset: disjoint.tool_subset.into_iter().collect(),
             scope_denied_all: disjoint.denied_all,
+            resource_scope: disjoint.resource_scope,
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext::default(),
         };
@@ -167,6 +171,7 @@ mod tests {
             find_subagent_role("coder"),
             None,
             &[],
+            &empty_rs,
         );
         assert!(!inherited.denied_all);
         assert_eq!(
@@ -182,6 +187,7 @@ mod tests {
             find_subagent_role("coder"),
             Some(false),
             &[TOOL_READ_FILE.to_string()],
+            &empty_rs,
         );
         let meet_ok = ro_child.read_only
             && ro_child.permission == PermissionMode::Plan
@@ -267,7 +273,131 @@ mod tests {
         let speedup = uncached_us as f64 / cached_us as f64;
         passed += 1;
 
-        println!("\n========== ZENKO BATCH-1 + BATCH-2 SECURITY & COHERENCE BENCHMARK ==========");
+        // 7. SQLite Durable Persistence & Time-Decay Hydration Across Restart (Health + Jargon)
+        let persisted_health = zenko_tools::ToolHealthTracker::new();
+        for _ in 0..3 {
+            let rec = persisted_health.record_outcome("mcp__flaky__persisted", false);
+            store.upsert_tool_health(&rec).expect("upsert health");
+        }
+        // Also persist an old stale outage (24h ago) to verify half-life decay & strike reset!
+        store
+            .upsert_tool_health(&zenko_core::ToolHealthRecord {
+                tool_name: "mcp__yesterday__down".into(),
+                alpha: 2.0,
+                beta: 7.0,
+                consecutive_failures: 3,
+                total_calls: 3,
+                updated_at: Utc::now() - chrono::Duration::hours(24),
+            })
+            .expect("upsert old health");
+        let fresh_health = zenko_tools::ToolHealthTracker::new();
+        fresh_health.hydrate_from_records(&store.list_tool_health().expect("list health"));
+        assert!(fresh_health.is_circuit_open("mcp__flaky__persisted"));
+        assert!(!fresh_health.is_circuit_open("mcp__yesterday__down"));
+        assert!(fresh_health.snapshot("mcp__yesterday__down").posterior_mean() > 0.45);
+
+        let vocab: HashSet<String> = ["prod", "deployment", "cluster"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let aligner_a = zenko_tools::JargonAligner::new();
+        let (_, deltas) = aligner_a.record_verified_outcome_with_deltas(
+            "zephyr bounce prod deployment",
+            "mcp__k8s__rollout_restart",
+            true,
+            zenko_tools::JargonOutcomeTrust::VerifiedTrusted,
+            &vocab,
+        );
+        for d in &deltas {
+            store.upsert_jargon_alias(d).expect("upsert jargon");
+        }
+        let aligner_restarted = zenko_tools::JargonAligner::new();
+        aligner_restarted.hydrate_from_records(&store.list_jargon_aliases().expect("list jargon"));
+        let persisted_boost = aligner_restarted
+            .compute_boosts("zephyr bounce prod", &vocab)
+            .get("mcp__k8s__rollout_restart")
+            .copied()
+            .unwrap_or(0.0);
+        assert!(persisted_boost > 0.40, "jargon must survive restart, got {persisted_boost}");
+        passed += 1;
+
+        // 8. Monotonic Argument-Level ResourceScope Meet (Path Prefixes + Domains + Traversal Block)
+        let mut res_parent = parent_scoped.clone();
+        res_parent.custom_tool_subset.clear();
+        res_parent.resource_scope = zenko_core::ResourceScope::from_raw(
+            &["crates/zenko-webui".into()],
+            &["docs.rs".into(), "github.com".into()],
+        );
+        let res_child_meet = SessionToolScope::meet_child_request(
+            &res_parent,
+            find_subagent_role("coder"),
+            None,
+            &[],
+            &zenko_core::ResourceScope::from_raw(
+                &["crates/zenko-webui/src".into()],
+                &["api.github.com".into()],
+            ),
+        );
+        let res_child_scope = SessionToolScope {
+            role_id: Some("coder".into()),
+            active_model: None,
+            permission: res_child_meet.permission,
+            custom_read_only: res_child_meet.read_only,
+            freeze_plan_schemas: false,
+            custom_tool_subset: HashSet::new(),
+            scope_denied_all: false,
+            resource_scope: res_child_meet.resource_scope,
+            demoted_tools: BTreeSet::new(),
+            availability: ToolAvailabilityContext::default(),
+        };
+        assert!(res_child_scope
+            .permits_invocation(TOOL_READ_FILE, &json!({ "path": "crates/zenko-webui/src/lib.rs" }))
+            .is_ok());
+        assert!(res_child_scope
+            .permits_invocation(TOOL_READ_FILE, &json!({ "path": "crates/zenko-core/src/lib.rs" }))
+            .is_err());
+        assert!(res_child_scope
+            .permits_invocation(TOOL_READ_FILE, &json!({ "path": "crates/zenko-webui/src/../../zenko-core/src/lib.rs" }))
+            .is_err());
+        assert!(res_child_scope
+            .permits_invocation(zenko_core::TOOL_WEB_FETCH, &json!({ "url": "https://api.github.com/repos/a/b" }))
+            .is_ok());
+        assert!(res_child_scope
+            .permits_invocation(zenko_core::TOOL_WEB_FETCH, &json!({ "url": "https://evil-github.com/pwn" }))
+            .is_err());
+        // Disjoint path & domain meet collapses strictly to `none:none`!
+        let res_disjoint = SessionToolScope::meet_child_request(
+            &res_parent,
+            find_subagent_role("coder"),
+            None,
+            &[],
+            &zenko_core::ResourceScope::from_raw(
+                &["crates/zenko-core".into()],
+                &["example.org".into()],
+            ),
+        );
+        assert!(res_disjoint.resource_scope.is_paths_denied_all());
+        assert!(res_disjoint.resource_scope.is_domains_denied_all());
+        passed += 1;
+
+        // 9. Co-Invocation Transition Graph SQLite Persistence & Hydration Roundtrip
+        for _ in 0..5 {
+            store
+                .increment_tool_transition("mcp__sentry__list_issues", "mcp__linear__create_issue")
+                .expect("inc transition");
+        }
+        let graph_restarted = zenko_tools::ToolTransitionGraph::new();
+        graph_restarted
+            .hydrate_from_records(&store.list_tool_transitions().expect("list transitions"));
+        let g_boost = graph_restarted
+            .boosts_after("mcp__sentry__list_issues")
+            .get("mcp__linear__create_issue")
+            .copied()
+            .unwrap_or(0.0);
+        assert!(g_boost > 0.08, "persisted transition boost expected > 0.08, got {g_boost}");
+        passed += 1;
+
+        println!("\n========== ZENKO FULL SECURITY, PERSISTENCE & COHERENCE BENCHMARK ==========");
         println!("  1. TOCTOU Argument-Swap Block (SHA-256 Canonical):  PASS");
         println!("  2. Single-Use Approval Replay Block (Consumed):     PASS");
         println!("  3. Strict `Deny > Ask` Post-Approval Dominance:     PASS");
@@ -276,6 +406,9 @@ mod tests {
         println!(
             "  6. Write-Epoch O(1) Read Cache + ABA Guard:         PASS (99% hit, {uncached_us}us -> {cached_us}us = {speedup:.1}x, 0 stale, 0 ABA)"
         );
+        println!("  7. SQLite Restart Persistence + Half-Life Decay:    PASS (jargon_boost={persisted_boost:.2}, stale outage healed)");
+        println!("  8. Argument ResourceScope Meet (Paths & Domains):   PASS (narrow/disjoint=none:none/traversal/lookalike)");
+        println!("  9. Co-Invocation Transition Graph SQLite Roundtrip: PASS (boost={g_boost:.4})");
         println!("  SCORE: {passed}/{total} (100.0%)");
         println!("============================================================================\n");
 

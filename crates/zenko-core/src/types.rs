@@ -2990,6 +2990,39 @@ pub struct SubagentSpawnRequest {
     /// Optional narrowed allowlist of tool names for surgical subagent focus (intersected with role policy).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_subset: Vec<String>,
+    /// Optional monotonic argument-level path & domain resource scope intersected with parent scope.
+    #[serde(default, skip_serializing_if = "crate::ResourceScope::is_unrestricted")]
+    pub resource_scope: crate::ResourceScope,
+}
+
+/// Persisted per-tool Beta-Bernoulli health snapshot stored in SQLite across daemon restarts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolHealthRecord {
+    pub tool_name: String,
+    pub alpha: f64,
+    pub beta: f64,
+    pub consecutive_failures: u32,
+    pub total_calls: u64,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Persisted verified OOV-IDF org-jargon alias row stored in SQLite across daemon restarts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolJargonAliasRecord {
+    pub stem: String,
+    pub tool_name: String,
+    pub pos: u32,
+    pub neg: u32,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Persisted directed tool co-invocation transition edge (`from_tool -> to_tool`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolTransitionRecord {
+    pub from_tool: String,
+    pub to_tool: String,
+    pub count: u64,
+    pub updated_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
