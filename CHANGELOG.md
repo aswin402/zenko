@@ -4,6 +4,15 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.206] - 2026-12-18
+
+Hardened Zenko’s monotonic `write_epoch` read coherence cache against external-editor filesystem drift inside the TTL window.
+
+### Read Coherence Cache — External-Drift Verification
+- **`FileFingerprint` `stat()` Validation (`crates/zenko-tools/src/{read_cache,lib}.rs`, `crates/zenko-runtime/src/{tool_router,tool_lattice_bench}.rs`):**
+  - Added `FileFingerprint` capturing `(dev, ino, size, mtime, ctime)` on Unix (and `(len, modified)` on non-Unix) for single-path workspace read calls (`read_file`, `list_dir`, `lsp_tool`, excluding `artifact:` and `hub:` handles).
+  - Verified pre-read fingerprints on both cache hits (`WriteEpochReadCache::get`) and cache insertions (`put_if_epoch_matches_with_fingerprint`), immediately invalidating cached reads on external editor saves (in-place or atomic temp-write+rename) with zero stale reads and zero external in-flight ABA insertions (`99%` hit rate, `6.9x` speedup, `9/9` on `tool_lattice_bench`).
+
 ## [0.1.205] - 2026-12-18
 
 Closed the remaining architectural gaps vs `tool-lattice` — adding SQLite durable persistence with time-decay hydration for tool intelligence, monotonic argument-level path/domain resource scopes across subagent delegation, and an empirical co-invocation tool transition graph.

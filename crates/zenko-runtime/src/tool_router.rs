@@ -611,6 +611,10 @@ async fn authorize_and_invoke(
     {
         return Ok(cached_out);
     }
+    let cache_file_fp = match cache_eligible {
+        true => resolve_cache_file_fingerprint(&tool_ctx.workspace_dir, &tc.name, &tc.arguments),
+        false => None,
+    };
 
     let exec_res = tool
         .execute(tool_ctx, tc.arguments.clone(), cancel.clone())
@@ -626,8 +630,13 @@ async fn authorize_and_invoke(
                     .iter()
                     .any(|s| s.len() >= 8 && out.content.contains(s.as_str()));
                 if !contains_secret {
-                    rt.read_cache
-                        .put_if_epoch_matches(session_id, key, epoch_snap, &out);
+                    rt.read_cache.put_if_epoch_matches_with_fingerprint(
+                        session_id,
+                        key,
+                        epoch_snap,
+                        &out,
+                        cache_file_fp,
+                    );
                 }
             }
             Ok(out)
@@ -639,6 +648,38 @@ async fn authorize_and_invoke(
             Ok(format_tool_error_with_schema(spec, err))
         }
     }
+}
+
+/// Captures a lightweight `stat()` `FileFingerprint` for single-path workspace read tools
+/// (`read_file`, `list_dir`, `lsp_tool`) so external hand-edits invalidate cache entries
+/// immediately inside the TTL window even without a Zenko `write_epoch` bump.
+fn resolve_cache_file_fingerprint(
+    workspace_dir: &Path,
+    tool_name: &str,
+    args: &Value,
+) -> Option<zenko_tools::FileFingerprint> {
+    let canonical = zenko_core::resolve_tool_name_alias(tool_name);
+    if !matches!(
+        canonical,
+        zenko_core::TOOL_READ_FILE | zenko_core::TOOL_LIST_DIR | zenko_core::TOOL_LSP
+    ) {
+        return None;
+    }
+    let raw_path = args
+        .get("path")
+        .or_else(|| args.get("file_path"))
+        .or_else(|| args.get("dir"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|p| !p.is_empty())?;
+    if raw_path.starts_with(ARTIFACT_PATH_PREFIX) || raw_path.starts_with(HUB_PATH_PREFIX) {
+        return None;
+    }
+    let candidate = match Path::new(raw_path).is_absolute() {
+        true => PathBuf::from(raw_path),
+        false => workspace_dir.join(raw_path),
+    };
+    zenko_tools::FileFingerprint::capture(&candidate)
 }
 
 /// Deterministically extracts workspace-relative paths modified by `write_file`, `hash_edit`,

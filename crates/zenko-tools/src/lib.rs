@@ -73,7 +73,7 @@ use zenko_memory::{SnapshotManager, SqliteStore};
 
 pub use hybrid_search::HybridSearchOverrides;
 pub use jargon_aligner::{JargonAligner, JargonOutcomeTrust};
-pub use read_cache::{ReadCacheStats, WriteEpochReadCache};
+pub use read_cache::{FileFingerprint, ReadCacheStats, WriteEpochReadCache};
 pub use tool_graph::ToolTransitionGraph;
 pub use tool_health::{ToolHealthState, ToolHealthTracker};
 

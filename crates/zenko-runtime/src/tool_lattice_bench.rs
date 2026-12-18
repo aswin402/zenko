@@ -239,12 +239,14 @@ mod tests {
             if let Some(hit) = cache.get(&sess.id, k, ep) {
                 std::hint::black_box(hit.content);
             } else {
+                let fp = zenko_tools::FileFingerprint::capture(&sample_file);
                 let content = std::fs::read_to_string(&sample_file).expect("read v1");
-                cache.put_if_epoch_matches(
+                cache.put_if_epoch_matches_with_fingerprint(
                     &sess.id,
                     k.clone(),
                     ep,
                     &zenko_core::ToolOutput::ok(content),
+                    fp,
                 );
             }
         }
@@ -253,7 +255,17 @@ mod tests {
         assert_eq!(stats_before_write.hits, 99, "99/100 repeated reads should hit cache");
         assert_eq!(stats_before_write.misses, 1);
 
-        // Interleaved mutation: capture in-flight epoch BEFORE write, mutate file + bump write_epoch
+        // External hand-edit drift test (WITHOUT bumping write_epoch!): cache MUST immediately miss!
+        let external_payload = format!("{payload_v1}// external editor edit\n");
+        std::fs::write(&sample_file, &external_payload).expect("external edit");
+        let ep_same = cache.current_epoch(&sess.id);
+        assert!(
+            cache.get(&sess.id, &key_1, ep_same).is_none(),
+            "external file edit must invalidate cached read without write_epoch bump"
+        );
+        assert_eq!(cache.stats().external_drift_drops, 1);
+
+        // Interleaved Zenko mutation: capture in-flight epoch BEFORE write, mutate file + bump write_epoch
         let inflight_ep = cache.current_epoch(&sess.id);
         std::fs::write(&sample_file, &payload_v2).expect("write v2");
         let ep_after_write = cache.bump_write_epoch(&sess.id);
