@@ -4,6 +4,30 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.209] - 2026-12-19
+
+Fixed a fatal Tokio worker thread stack overflow triggered when invoking `zbrowser` inside live agent turns, resolved the recurring post-EOF `Unfold::poll_next` panic in streaming WebUI TTS/SSE responses, hardened CDP browser launch diagnostics and GUI display injection, and added startup repair for dangling mid-crash tool calls.
+
+### Runtime & Tools — Stack Overflow Elimination & Deep Async Boxing
+- **Boxed Domain Handlers for `ZBrowserTool` (`crates/zenko-tools/src/browser_tool.rs`):**
+  - Split `ZBrowserTool::dispatch_action` (previously 44 inline `BrowserAction` arms producing a `1,370.7 KiB` single debug stack frame) into `#[inline(never)]` domain-grouped async handlers dispatched via `Box::pin(...)`, reducing `dispatch_action` to `12.5 KiB` (~110× reduction) and `ZBrowserTool::execute` from `67.1 KiB` to `0.7 KiB` (~100× reduction).
+  - Added regression test `dispatch_action_future_stays_compact_and_never_bloats_worker_stack`.
+- **Tokio Worker Stack Reservation & Deep Async Boundaries (`crates/zenko-core/src/constants.rs`, `crates/zenko-cli/src/main.rs`, `crates/zenko-runtime/src/runtime/{turn,ipc}.rs`, `crates/zenko-runtime/src/tool_router.rs`):**
+  - Centralized `DEFAULT_TOKIO_THREAD_STACK_BYTES` (`8 MiB`, lazily demand-paged by the OS with zero physical RSS overhead when unused) and configured `.thread_stack_size(DEFAULT_TOKIO_THREAD_STACK_BYTES)` on the Tokio multi-thread runtime builder.
+  - Heap-boxed (`Box::pin(...)`) deep nested async boundaries (`execute_turn_inner`, `authorize_and_invoke`, `handle_ipc_line`, and IPC `run_turn_with_options`) so worker frames cannot accumulate across turn/router/tool layers.
+
+### WebUI — Fused Streaming HTTP & SSE Bodies
+- **Eliminated Post-EOF `Unfold::poll_next` Panics (`crates/zenko-webui/src/api/{voice,auth}.rs`):**
+  - Fused `futures_util::stream::unfold(...)` with `.fuse()` in `api_voice_tts_stream` (`build_fused_tts_byte_stream`) and `api_events_sse` so `tower_http::compression::CompressionBody` (`GzipEncoder`) polling after EOF safely returns `Poll::Ready(None)` instead of panicking.
+  - Added regression test `tts_byte_stream_is_fused_and_never_panics_when_polled_after_eof`.
+
+### Browser & Persistence — CDP Launch Hardening & Crash Recovery
+- **CDP Early-Exit Diagnostics & Desktop Display Injection (`crates/zenko-browser/src/cdp.rs`, `crates/zenko-core/src/constants.rs`):**
+  - Injected detected Wayland/X11 desktop display env vars via `detect_desktop_display()` when spawning GUI Chromium processes, added continuous bounded child `stderr` draining (`ZBROWSER_STDERR_TAIL_MAX_BYTES`) so long-lived browser processes never stall on pipe buffers, and checked `child.try_wait()` inside `wait_for_cdp_ws` / `wait_for_fast_cdp_ws` for immediate failure diagnostics.
+- **Interrupted Session Dangling Tool-Call Repair (`crates/zenko-memory/src/sqlite/sessions.rs`, `crates/zenko-core/src/constants.rs`):**
+  - Extended `SqliteStore::recover_interrupted_sessions()` to detect unanswered `EventKind::ToolCall` waves left at the active tip of crashed `'running'`/`'waiting_approval'` sessions and append synthetic protocol-valid `EventKind::ToolResult` recovery events (`RECOVERED_INTERRUPTED_TOOL_RESULT_MSG`, `recovered_on_restart: true`) without touching healthy idle sessions.
+  - Added regression test `recover_interrupted_sessions_repairs_dangling_tool_calls_without_touching_idle_sessions`.
+
 ## [0.1.208] - 2026-12-19
 
 Wired all chat page components to inherit global **Buttons & Geometry**, added smooth Chat Box UI open/close transitions and multi-slot badge customization + lineless variants across the Prompt Input Shell Action Drawer, fixed Tailwind v4 cascade & `Message Feedback` border customization, and resolved chatpage scroll clearance and session-switch state/animation glitches.

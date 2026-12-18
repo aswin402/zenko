@@ -16,7 +16,7 @@ use mimalloc::MiMalloc;
 use std::time::Duration;
 use zenko_core::{
     ApprovalDecision, DEFAULT_SHUTDOWN_GRACE_SECS, DEFAULT_TOKIO_BLOCKING_THREADS,
-    DEFAULT_TOKIO_WORKERS, EXIT_OK, ZenkoConfig,
+    DEFAULT_TOKIO_THREAD_STACK_BYTES, DEFAULT_TOKIO_WORKERS, EXIT_OK, ZenkoConfig,
 };
 
 #[global_allocator]
@@ -32,6 +32,7 @@ fn main() -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(DEFAULT_TOKIO_WORKERS)
         .max_blocking_threads(DEFAULT_TOKIO_BLOCKING_THREADS)
+        .thread_stack_size(DEFAULT_TOKIO_THREAD_STACK_BYTES)
         .enable_all()
         .build()
         .context("failed to initialize tokio runtime")?;

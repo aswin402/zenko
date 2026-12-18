@@ -5,8 +5,9 @@
 use crate::axtree::wildcard_match_ci;
 use crate::backend::{BrowserBackend, CdpEngineFlavor, LaunchSpec};
 use crate::discovery::{
-    discover_chromium_binary, discover_lightpanda_binary, discover_moli_binary,
-    discover_obscura_binary, discover_running_cdp_endpoint,
+    DesktopDisplayTarget, detect_desktop_display, discover_chromium_binary,
+    discover_lightpanda_binary, discover_moli_binary, discover_obscura_binary,
+    discover_running_cdp_endpoint,
 };
 use async_trait::async_trait;
 use base64::Engine;
@@ -19,7 +20,8 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use tokio::process::{Child, Command};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::{Child, ChildStderr, Command};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 use zenko_core::{
@@ -31,7 +33,7 @@ use zenko_core::{
     ZBROWSER_GUI_AUTOPLAY_FLAG,
     ZBROWSER_HEADLESS_AUDIO_FLAG, ZBROWSER_IGNORED_URL_PREFIXES, ZBROWSER_LOW_RAM_FLAGS,
     ZBROWSER_MAX_TABS, ZBROWSER_MAX_VIEWPORT, ZBROWSER_MIN_VIEWPORT,
-    ZBROWSER_TRACKER_URL_PATTERNS, ZenkoError, find_device_preset,
+    ZBROWSER_STDERR_TAIL_MAX_BYTES, ZBROWSER_TRACKER_URL_PATTERNS, ZenkoError, find_device_preset,
 };
 
 pub const ZBROWSER_BRIDGE_JS: &str = include_str!("bridge.js");
@@ -508,9 +510,12 @@ impl CdpBackend {
                         )
                     })?;
                 let port = pick_free_local_port()?;
-                let child = spawn_moli_process(&moli_bin, port, proxy_clean)?;
+                let mut child = spawn_moli_process(&moli_bin, port, proxy_clean)?;
+                let stderr_tail = spawn_bounded_stderr_drain(child.stderr.take());
                 let base = format!("http://127.0.0.1:{port}");
-                let ws = wait_for_fast_cdp_ws(&http, &base, port, "Moli").await?;
+                let ws =
+                    wait_for_fast_cdp_ws(&http, &base, port, "Moli", &mut child, &stderr_tail)
+                        .await?;
                 (
                     base,
                     Some(child),
@@ -541,9 +546,12 @@ impl CdpBackend {
                         )
                     })?;
                 let port = pick_free_local_port()?;
-                let child = spawn_obscura_process(&obs_bin, port, proxy_clean)?;
+                let mut child = spawn_obscura_process(&obs_bin, port, proxy_clean)?;
+                let stderr_tail = spawn_bounded_stderr_drain(child.stderr.take());
                 let base = format!("http://127.0.0.1:{port}");
-                let ws = wait_for_fast_cdp_ws(&http, &base, port, "Obscura").await?;
+                let ws =
+                    wait_for_fast_cdp_ws(&http, &base, port, "Obscura", &mut child, &stderr_tail)
+                        .await?;
                 (
                     base,
                     Some(child),
@@ -574,9 +582,18 @@ impl CdpBackend {
                         )
                     })?;
                 let port = pick_free_local_port()?;
-                let child = spawn_lightpanda_process(&lp_bin, port, proxy_clean)?;
+                let mut child = spawn_lightpanda_process(&lp_bin, port, proxy_clean)?;
+                let stderr_tail = spawn_bounded_stderr_drain(child.stderr.take());
                 let base = format!("http://127.0.0.1:{port}");
-                let ws = wait_for_fast_cdp_ws(&http, &base, port, "Lightpanda").await?;
+                let ws = wait_for_fast_cdp_ws(
+                    &http,
+                    &base,
+                    port,
+                    "Lightpanda",
+                    &mut child,
+                    &stderr_tail,
+                )
+                .await?;
                 (
                     base,
                     Some(child),
@@ -585,7 +602,7 @@ impl CdpBackend {
                 )
             }
             CdpEngineFlavor::Chromium => {
-                let (base, child, bin) = match spec.mode {
+                let (base, mut child, bin, stderr_tail) = match spec.mode {
                     BrowserDisplayMode::Attach => {
                         let raw = spec
                             .cdp_url
@@ -600,7 +617,12 @@ impl CdpBackend {
                                         .into(),
                                 )
                             })?;
-                        (raw.trim_end_matches('/').to_string(), None, None)
+                        (
+                            raw.trim_end_matches('/').to_string(),
+                            None,
+                            None,
+                            Arc::new(std::sync::Mutex::new(String::new())),
+                        )
                     }
                     BrowserDisplayMode::Headless | BrowserDisplayMode::Gui => {
                         let override_str = spec
@@ -617,7 +639,7 @@ impl CdpBackend {
                             })?;
                         let port = pick_free_local_port()?;
                         std::fs::create_dir_all(&spec.profile_dir)?;
-                        let child = spawn_chromium_process(
+                        let mut child = spawn_chromium_process(
                             &discovered.path,
                             discovered.is_headless_shell,
                             spec.mode,
@@ -628,14 +650,16 @@ impl CdpBackend {
                             proxy_clean,
                             spec.mute_audio,
                         )?;
+                        let stderr_tail = spawn_bounded_stderr_drain(child.stderr.take());
                         (
                             format!("http://127.0.0.1:{port}"),
                             Some(child),
                             Some(discovered.path.to_string_lossy().into_owned()),
+                            stderr_tail,
                         )
                     }
                 };
-                let ws = wait_for_cdp_ws(&http, &base).await?;
+                let ws = wait_for_cdp_ws(&http, &base, child.as_mut(), &stderr_tail).await?;
                 (base, child, bin, ws)
             }
         };
@@ -1975,7 +1999,7 @@ fn spawn_chromium_process(
     let mut cmd = Command::new(binary);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
 
     cmd.arg(format!("--remote-debugging-port={port}"));
@@ -2005,6 +2029,15 @@ fn spawn_chromium_process(
             for flag in ZBROWSER_CHROMIUM_GUI_GPU_FLAGS {
                 cmd.arg(flag);
             }
+            match detect_desktop_display() {
+                Some(DesktopDisplayTarget::Wayland(sock)) => {
+                    cmd.env("WAYLAND_DISPLAY", sock);
+                }
+                Some(DesktopDisplayTarget::X11(disp)) => {
+                    cmd.env("DISPLAY", disp);
+                }
+                Some(DesktopDisplayTarget::Inherited) | None => {}
+            }
             if !mute_audio {
                 cmd.arg(ZBROWSER_GUI_AUTOPLAY_FLAG);
             }
@@ -2021,7 +2054,7 @@ fn spawn_moli_process(binary: &PathBuf, port: u16, proxy_url: Option<&str>) -> R
     let mut cmd = Command::new(binary);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
     cmd.args(["serve", "--port"]).arg(port.to_string());
     if let Some(proxy) = proxy_url {
@@ -2037,7 +2070,7 @@ fn spawn_obscura_process(binary: &PathBuf, port: u16, proxy_url: Option<&str>) -
     let mut cmd = Command::new(binary);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
     cmd.args(["serve", "--port"]).arg(port.to_string());
     if let Some(proxy) = proxy_url {
@@ -2057,7 +2090,7 @@ fn spawn_lightpanda_process(
     let mut cmd = Command::new(binary);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
     cmd.args(["serve", "--host", "127.0.0.1", "--port"])
         .arg(port.to_string());
@@ -2068,15 +2101,66 @@ fn spawn_lightpanda_process(
         .map_err(|e| ZenkoError::Tool(format!("failed to launch `{}`: {e}", binary.display())))
 }
 
+/// Continuously drains child stderr until EOF into a bounded ring buffer so long-lived browser
+/// processes never block on a full OS stderr pipe while startup failures keep actionable logs.
+fn spawn_bounded_stderr_drain(stderr: Option<ChildStderr>) -> Arc<std::sync::Mutex<String>> {
+    let buf = Arc::new(std::sync::Mutex::new(String::new()));
+    let Some(err) = stderr else {
+        return buf;
+    };
+    let shared = buf.clone();
+    tokio::spawn(async move {
+        let mut rdr = BufReader::new(err);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match rdr.read_line(&mut line).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if let Ok(mut guard) = shared.lock() {
+                        guard.push_str(&line);
+                        if guard.len() > ZBROWSER_STDERR_TAIL_MAX_BYTES {
+                            let excess = guard.len() - ZBROWSER_STDERR_TAIL_MAX_BYTES;
+                            let cut = guard.ceil_char_boundary(excess);
+                            guard.drain(..cut);
+                        }
+                    }
+                }
+            }
+        }
+    });
+    buf
+}
+
+fn format_stderr_suffix(stderr_tail: &Arc<std::sync::Mutex<String>>) -> String {
+    let text = stderr_tail
+        .lock()
+        .map(|g| g.trim().to_string())
+        .unwrap_or_default();
+    match text.is_empty() {
+        true => String::new(),
+        false => format!(" (stderr: {text})"),
+    }
+}
+
 async fn wait_for_fast_cdp_ws(
     http: &reqwest::Client,
     base_url: &str,
     port: u16,
     engine_label: &str,
+    child: &mut Child,
+    stderr_tail: &Arc<std::sync::Mutex<String>>,
 ) -> Result<String> {
     let version_url = format!("{base_url}/json/version");
     let deadline = Instant::now() + Duration::from_millis(ZBROWSER_CDP_STARTUP_TIMEOUT_MS);
     while Instant::now() < deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let suffix = format_stderr_suffix(stderr_tail);
+            return Err(ZenkoError::Tool(format!(
+                "{engine_label} exited early ({status}) before CDP on port {port} became ready{suffix}"
+            )));
+        }
         if let Ok(resp) = http.get(&version_url).send().await
             && resp.status().is_success()
             && let Ok(val) = resp.json::<Value>().await
@@ -2092,16 +2176,31 @@ async fn wait_for_fast_cdp_ws(
         }
         tokio::time::sleep(Duration::from_millis(ZBROWSER_CDP_POLL_INTERVAL_MS)).await;
     }
+    let suffix = format_stderr_suffix(stderr_tail);
     Err(ZenkoError::Tool(format!(
-        "{engine_label} CDP server on port {port} did not become ready within {}ms",
+        "{engine_label} CDP server on port {port} did not become ready within {}ms{suffix}",
         ZBROWSER_CDP_STARTUP_TIMEOUT_MS
     )))
 }
 
-async fn wait_for_cdp_ws(http: &reqwest::Client, base_url: &str) -> Result<String> {
+async fn wait_for_cdp_ws(
+    http: &reqwest::Client,
+    base_url: &str,
+    mut child: Option<&mut Child>,
+    stderr_tail: &Arc<std::sync::Mutex<String>>,
+) -> Result<String> {
     let version_url = format!("{base_url}/json/version");
     let deadline = Instant::now() + Duration::from_millis(ZBROWSER_CDP_STARTUP_TIMEOUT_MS);
     while Instant::now() < deadline {
+        if let Some(c) = child.as_deref_mut()
+            && let Ok(Some(status)) = c.try_wait()
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let suffix = format_stderr_suffix(stderr_tail);
+            return Err(ZenkoError::Tool(format!(
+                "browser exited early ({status}) before CDP endpoint `{version_url}` became ready{suffix}"
+            )));
+        }
         if let Ok(resp) = http.get(&version_url).send().await
             && resp.status().is_success()
             && let Ok(val) = resp.json::<Value>().await
@@ -2111,8 +2210,9 @@ async fn wait_for_cdp_ws(http: &reqwest::Client, base_url: &str) -> Result<Strin
         }
         tokio::time::sleep(Duration::from_millis(ZBROWSER_CDP_POLL_INTERVAL_MS)).await;
     }
+    let suffix = format_stderr_suffix(stderr_tail);
     Err(ZenkoError::Tool(format!(
-        "browser CDP endpoint `{version_url}` did not become ready within {}ms",
+        "browser CDP endpoint `{version_url}` did not become ready within {}ms{suffix}",
         ZBROWSER_CDP_STARTUP_TIMEOUT_MS
     )))
 }

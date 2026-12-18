@@ -391,14 +391,7 @@ pub async fn api_voice_tts_stream(
             .await
             {
                 Ok(stream_handle) => {
-                    let byte_stream = futures_util::stream::unfold(
-                        stream_handle.rx,
-                        |mut rx| async move {
-                            rx.recv().await.map(|frame| {
-                                (Ok::<axum::body::Bytes, std::io::Error>(axum::body::Bytes::from(frame)), rx)
-                            })
-                        },
-                    );
+                    let byte_stream = build_fused_tts_byte_stream(stream_handle.rx);
                     axum::response::Response::builder()
                         .status(StatusCode::OK)
                         .header(header::CONTENT_TYPE, VOICE_TTS_STREAM_CONTENT_TYPE)
@@ -698,5 +691,55 @@ pub async fn api_voice_local_control(
             Json(json!({ "error": format!("unsupported action `{other}` (use `unload`)") })),
         )
             .into_response(),
+    }
+}
+
+/// Wraps the bounded PCM frame receiver in a fused stream so middleware bodies such as
+/// `tower_http::compression::CompressionBody` can safely poll after EOF without triggering
+/// `futures_util::stream::Unfold`'s post-termination panic.
+fn build_fused_tts_byte_stream(
+    rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
+) -> impl futures_util::Stream<Item = std::result::Result<axum::body::Bytes, std::io::Error>> + Send + 'static
+{
+    futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|frame| {
+            (
+                Ok::<axum::body::Bytes, std::io::Error>(axum::body::Bytes::from(frame)),
+                rx,
+            )
+        })
+    })
+    .fuse()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn tts_byte_stream_is_fused_and_never_panics_when_polled_after_eof() {
+        let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(4);
+        tx.send(vec![1, 2, 3, 4]).await.expect("send frame 1");
+        tx.send(vec![5, 6]).await.expect("send frame 2");
+        drop(tx);
+
+        let mut stream = std::pin::pin!(build_fused_tts_byte_stream(rx));
+        let first = stream
+            .next()
+            .await
+            .expect("first frame")
+            .expect("first ok");
+        assert_eq!(first.as_ref(), &[1, 2, 3, 4]);
+        let second = stream
+            .next()
+            .await
+            .expect("second frame")
+            .expect("second ok");
+        assert_eq!(second.as_ref(), &[5, 6]);
+        assert!(stream.next().await.is_none(), "EOF must yield None");
+        // Regression for crash.log (`Unfold must not be polled after it returned Poll::Ready(None)`):
+        // polling repeatedly after EOF must remain safe and return None.
+        assert!(stream.next().await.is_none());
+        assert!(stream.next().await.is_none());
     }
 }

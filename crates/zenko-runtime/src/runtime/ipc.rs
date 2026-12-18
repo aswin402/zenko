@@ -123,7 +123,7 @@ impl AgentRuntime {
                                     _ => {}
                                 }
                             }
-                            let resp = rt.handle_ipc_line(line).await;
+                            let resp = Box::pin(rt.handle_ipc_line(line)).await;
                             let mut payload = serde_json::to_string(&resp).unwrap_or_default();
                             payload.push('\n');
                             if writer.write_all(payload.as_bytes()).await.is_err() {
@@ -208,25 +208,24 @@ impl AgentRuntime {
                         Err(e) => return json!({"ok": false, "error": e.to_string()}),
                     },
                 };
-                match self
-                    .run_turn_with_options(
-                        &sid,
-                        prompt,
-                        TurnOptions {
-                            parent_event_override: None,
-                            workspace_override,
-                            model_override,
-                            permission_override: mode_override,
-                            headless_no_wait,
-                            send_mode: params
-                                .and_then(|p| p.get("send_mode"))
-                                .and_then(Value::as_str)
-                                .map(SendMode::from_str_loose)
-                                .unwrap_or_default(),
-                            ..TurnOptions::default()
-                        },
-                    )
-                    .await
+                match Box::pin(self.run_turn_with_options(
+                    &sid,
+                    prompt,
+                    TurnOptions {
+                        parent_event_override: None,
+                        workspace_override,
+                        model_override,
+                        permission_override: mode_override,
+                        headless_no_wait,
+                        send_mode: params
+                            .and_then(|p| p.get("send_mode"))
+                            .and_then(Value::as_str)
+                            .map(SendMode::from_str_loose)
+                            .unwrap_or_default(),
+                        ..TurnOptions::default()
+                    },
+                ))
+                .await
                 {
                     Ok(turn) => json!({"ok": true, "result": turn}),
                     Err(e) => json!({"ok": false, "error": e.to_string(), "session_id": sid}),

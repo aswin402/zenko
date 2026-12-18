@@ -1529,6 +1529,8 @@ pub const ZBROWSER_MAX_NETWORK_RING: usize = 60;
 pub const ZBROWSER_MAX_CONSOLE_RING: usize = 60;
 pub const ZBROWSER_CDP_STARTUP_TIMEOUT_MS: u64 = 12_000;
 pub const ZBROWSER_CDP_POLL_INTERVAL_MS: u64 = 75;
+/// Bounded tail buffer for child browser stderr diagnostics captured during startup.
+pub const ZBROWSER_STDERR_TAIL_MAX_BYTES: usize = 600;
 pub const ZBROWSER_SPA_MIN_HTML_BYTES: usize = 6_000;
 pub const ZBROWSER_SPA_MAX_TEXT_CHARS: usize = 240;
 pub const ZBROWSER_PLAYWRIGHT_CACHE_REL: &str = ".cache/ms-playwright";
@@ -3832,6 +3834,13 @@ pub const EXIT_DAEMON_STOPPED: i32 = 3;
 
 pub const DEFAULT_TOKIO_WORKERS: usize = 2;
 pub const DEFAULT_TOKIO_BLOCKING_THREADS: usize = 4;
+/// Explicit Tokio worker thread stack reservation (8 MiB, matching Linux main-thread defaults;
+/// demand-paged lazily by the OS so untouched stack pages consume 0 bytes of physical RSS).
+pub const DEFAULT_TOKIO_THREAD_STACK_BYTES: usize = 8 * 1024 * 1024;
+/// Synthetic tool-result content persisted on startup when repairing a dangling tool call
+/// left unanswered by an unclean daemon crash/restart.
+pub const RECOVERED_INTERRUPTED_TOOL_RESULT_MSG: &str =
+    "Interrupted: Zenko restarted before this tool call completed.";
 pub const DEFAULT_SHUTDOWN_GRACE_SECS: u64 = 2;
 pub const DEFAULT_SSE_KEEPALIVE_SECS: u64 = 15;
 

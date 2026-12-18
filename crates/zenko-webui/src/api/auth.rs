@@ -1,4 +1,5 @@
 use super::*;
+use futures_util::StreamExt as _;
 
 const SESSION_COOKIE: &str = "zenko_token";
 
@@ -428,7 +429,8 @@ pub async fn api_events_sse(State(state): State<WebState>) -> Response {
                 Err(RecvError::Closed) => return None,
             }
         }
-    });
+    })
+    .fuse();
     Sse::new(stream)
         .keep_alive(KeepAlive::new().interval(Duration::from_secs(DEFAULT_SSE_KEEPALIVE_SECS)))
         .into_response()

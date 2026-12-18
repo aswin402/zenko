@@ -1153,7 +1153,9 @@ pub(crate) async fn dispatch_tool_call_with_options(
     }
 
     // Stage 3 & 4: PreToolUse hook, ExecPolicy, HITL approval, deferred activation, execution.
-    let mut tool_output = authorize_and_invoke(
+    // Boxed on the heap so the inner tool-invocation future never stacks inline inside the
+    // outer router/turn futures on Tokio worker threads.
+    let mut tool_output = Box::pin(authorize_and_invoke(
         rt,
         cfg,
         session_id,
@@ -1166,7 +1168,7 @@ pub(crate) async fn dispatch_tool_call_with_options(
         &tc,
         &args_preview,
         cancel,
-    )
+    ))
     .await?;
 
     // Stage 5: Post-execution enrichers (mutation watermark, warm LSP diagnostics, Read-Less + CCR, artifact spill, telemetry).

@@ -210,6 +210,9 @@ impl Tool for ZBrowserTool {
 }
 
 impl ZBrowserTool {
+    /// Dispatches each `BrowserAction` through a heap-boxed domain handler (`Box::pin`) so
+    /// unrelated action futures (e.g. `Flow` HTTP replay, `Diff` PNG comparison, `Open` launch)
+    /// never inflate a single monolithic async stack frame on Tokio worker threads.
     async fn dispatch_action(
         &self,
         ctx: &ToolContext,
@@ -226,6 +229,78 @@ impl ZBrowserTool {
             .unwrap_or_else(|| ctx.session_id.clone());
         let ws = Some(workspace_owned.as_str());
 
+        match action {
+            BrowserAction::Open => Box::pin(self.handle_open_action(args, ws)).await,
+            BrowserAction::Status
+            | BrowserAction::Show
+            | BrowserAction::Hide
+            | BrowserAction::Close => Box::pin(self.handle_lifecycle_action(action)).await,
+            BrowserAction::Navigate
+            | BrowserAction::Back
+            | BrowserAction::Forward
+            | BrowserAction::Reload => {
+                Box::pin(self.handle_navigation_action(action, args, max_chars, ws)).await
+            }
+            BrowserAction::Tabs
+            | BrowserAction::SwitchTab
+            | BrowserAction::CloseTab
+            | BrowserAction::SuspendIdle => {
+                Box::pin(self.handle_tabs_action(action, args, ws)).await
+            }
+            BrowserAction::Tree | BrowserAction::Extract => {
+                Box::pin(self.handle_read_action(action, args, max_chars, ws)).await
+            }
+            BrowserAction::Inspect => {
+                Box::pin(self.handle_inspect_action(args, max_chars, ws)).await
+            }
+            BrowserAction::Diff => {
+                Box::pin(self.handle_diff_action(ctx, args, max_chars, ws)).await
+            }
+            BrowserAction::Click
+            | BrowserAction::Hover
+            | BrowserAction::MoveCursor
+            | BrowserAction::DragDrop
+            | BrowserAction::Scroll
+            | BrowserAction::PressKey => {
+                Box::pin(self.handle_pointer_action(action, args, ws)).await
+            }
+            BrowserAction::Type
+            | BrowserAction::FillForm
+            | BrowserAction::Select
+            | BrowserAction::UploadFile
+            | BrowserAction::WaitFor => {
+                Box::pin(self.handle_form_action(ctx, action, args, ws)).await
+            }
+            BrowserAction::Dialog
+            | BrowserAction::Downloads
+            | BrowserAction::State
+            | BrowserAction::Route
+            | BrowserAction::Emulate
+            | BrowserAction::Frame => {
+                Box::pin(self.handle_session_state_action(action, args, ws)).await
+            }
+            BrowserAction::Network
+            | BrowserAction::Console
+            | BrowserAction::Cookies => {
+                Box::pin(self.handle_telemetry_action(ctx, action, args, max_chars, ws)).await
+            }
+            BrowserAction::Screenshot | BrowserAction::Pdf => {
+                Box::pin(self.handle_capture_action(ctx, action, args, ws)).await
+            }
+            BrowserAction::EvalJs
+            | BrowserAction::Cdp
+            | BrowserAction::PageAgent
+            | BrowserAction::DevTools => {
+                Box::pin(self.handle_scripting_action(action, args, max_chars, ws)).await
+            }
+            BrowserAction::Flow => {
+                Box::pin(self.handle_flow_action(ctx, args, max_chars, ws)).await
+            }
+        }
+    }
+
+    #[inline(never)]
+    async fn handle_lifecycle_action(&self, action: BrowserAction) -> Result<ToolOutput> {
         match action {
             BrowserAction::Status => {
                 let st = self.manager.status().await;
@@ -270,70 +345,6 @@ impl ZBrowserTool {
                 out.metadata = serde_json::to_value(&st).ok();
                 Ok(out)
             }
-            BrowserAction::Open => {
-                let mode = args
-                    .get("mode")
-                    .and_then(Value::as_str)
-                    .and_then(BrowserDisplayMode::parse);
-                let backend = args
-                    .get("backend")
-                    .and_then(Value::as_str)
-                    .and_then(BrowserBackendKind::parse);
-                let profile = args.get("profile").and_then(Value::as_str);
-                let cdp_url = args.get("cdp_url").and_then(Value::as_str);
-                let url = args.get("url").and_then(Value::as_str);
-                let resource_policy = args
-                    .get("resource_policy")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                let viewport = match (
-                    args.get("viewport_width").and_then(Value::as_u64),
-                    args.get("viewport_height").and_then(Value::as_u64),
-                ) {
-                    (Some(w), Some(h)) => Some((w as u32, h as u32)),
-                    _ => None,
-                };
-                let (st, applied_policy) = match resource_policy {
-                    Some(rp) => {
-                        let _ = self
-                            .manager
-                            .open(mode, backend, profile, cdp_url, viewport, None)
-                            .await?;
-                        let pol_val = self.manager.apply_resource_policy(rp, ws).await?;
-                        if let Some(target_url) = url.filter(|u| !u.trim().is_empty()) {
-                            let _ = self.manager.navigate(target_url, false, ws, false).await?;
-                        }
-                        let updated = self.manager.status().await;
-                        (updated, Some(pol_val))
-                    }
-                    None => (
-                        self.manager
-                            .open(mode, backend, profile, cdp_url, viewport, url)
-                            .await?,
-                        None,
-                    ),
-                };
-                let policy_note = applied_policy
-                    .as_ref()
-                    .and_then(|v| v.get("resource_policy").and_then(Value::as_str))
-                    .map(|p| format!(", resource_policy={p}"))
-                    .unwrap_or_default();
-                let mut out = ToolOutput::ok(format!(
-                    "ZBrowser ready (backend={}, mode={}, profile={}, tabs={}, url={}{policy_note}).",
-                    st.backend,
-                    st.mode.as_str(),
-                    st.profile,
-                    st.tab_count,
-                    st.active_url.as_deref().unwrap_or("about:blank")
-                ));
-                let mut meta = serde_json::to_value(&st).unwrap_or_else(|_| json!({}));
-                if let (Some(pol), Some(obj)) = (applied_policy, meta.as_object_mut()) {
-                    obj.insert("resource_policy".into(), pol);
-                }
-                out.metadata = Some(meta);
-                Ok(out)
-            }
             BrowserAction::Show => {
                 let st = self.manager.set_mode(BrowserDisplayMode::Gui).await?;
                 let mut out = ToolOutput::ok(format!(
@@ -356,6 +367,92 @@ impl ZBrowserTool {
                 out.metadata = serde_json::to_value(&st).ok();
                 Ok(out)
             }
+            BrowserAction::Close => {
+                let closed = self.manager.close().await?;
+                Ok(ToolOutput::ok(match closed {
+                    true => "ZBrowser closed and reclaimed to 0 MB RAM.",
+                    false => "ZBrowser was already hibernated (0 MB RAM).",
+                }))
+            }
+            _ => Err(ZenkoError::Tool("unexpected lifecycle action".into())),
+        }
+    }
+
+    #[inline(never)]
+    async fn handle_open_action(&self, args: &Value, ws: Option<&str>) -> Result<ToolOutput> {
+        let mode = args
+            .get("mode")
+            .and_then(Value::as_str)
+            .and_then(BrowserDisplayMode::parse);
+        let backend = args
+            .get("backend")
+            .and_then(Value::as_str)
+            .and_then(BrowserBackendKind::parse);
+        let profile = args.get("profile").and_then(Value::as_str);
+        let cdp_url = args.get("cdp_url").and_then(Value::as_str);
+        let url = args.get("url").and_then(Value::as_str);
+        let resource_policy = args
+            .get("resource_policy")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let viewport = match (
+            args.get("viewport_width").and_then(Value::as_u64),
+            args.get("viewport_height").and_then(Value::as_u64),
+        ) {
+            (Some(w), Some(h)) => Some((w as u32, h as u32)),
+            _ => None,
+        };
+        let (st, applied_policy) = match resource_policy {
+            Some(rp) => {
+                let _ = self
+                    .manager
+                    .open(mode, backend, profile, cdp_url, viewport, None)
+                    .await?;
+                let pol_val = self.manager.apply_resource_policy(rp, ws).await?;
+                if let Some(target_url) = url.filter(|u| !u.trim().is_empty()) {
+                    let _ = self.manager.navigate(target_url, false, ws, false).await?;
+                }
+                let updated = self.manager.status().await;
+                (updated, Some(pol_val))
+            }
+            None => (
+                self.manager
+                    .open(mode, backend, profile, cdp_url, viewport, url)
+                    .await?,
+                None,
+            ),
+        };
+        let policy_note = applied_policy
+            .as_ref()
+            .and_then(|v| v.get("resource_policy").and_then(Value::as_str))
+            .map(|p| format!(", resource_policy={p}"))
+            .unwrap_or_default();
+        let mut out = ToolOutput::ok(format!(
+            "ZBrowser ready (backend={}, mode={}, profile={}, tabs={}, url={}{policy_note}).",
+            st.backend,
+            st.mode.as_str(),
+            st.profile,
+            st.tab_count,
+            st.active_url.as_deref().unwrap_or("about:blank")
+        ));
+        let mut meta = serde_json::to_value(&st).unwrap_or_else(|_| json!({}));
+        if let (Some(pol), Some(obj)) = (applied_policy, meta.as_object_mut()) {
+            obj.insert("resource_policy".into(), pol);
+        }
+        out.metadata = Some(meta);
+        Ok(out)
+    }
+
+    #[inline(never)]
+    async fn handle_navigation_action(
+        &self,
+        action: BrowserAction,
+        args: &Value,
+        max_chars: usize,
+        ws: Option<&str>,
+    ) -> Result<ToolOutput> {
+        match action {
             BrowserAction::Navigate => {
                 let url = args
                     .get("url")
@@ -405,6 +502,18 @@ impl ZBrowserTool {
                 let (u, t) = self.manager.reload(ws).await?;
                 Ok(ToolOutput::ok(format!("Reloaded -> {u} ({t})")))
             }
+            _ => Err(ZenkoError::Tool("unexpected navigation action".into())),
+        }
+    }
+
+    #[inline(never)]
+    async fn handle_tabs_action(
+        &self,
+        action: BrowserAction,
+        args: &Value,
+        ws: Option<&str>,
+    ) -> Result<ToolOutput> {
+        match action {
             BrowserAction::Tabs => {
                 let tabs = self.manager.list_tabs().await?;
                 let lines: Vec<String> = tabs
@@ -472,6 +581,19 @@ impl ZBrowserTool {
                 out.metadata = Some(json!({"suspended": suspended}));
                 Ok(out)
             }
+            _ => Err(ZenkoError::Tool("unexpected tabs action".into())),
+        }
+    }
+
+    #[inline(never)]
+    async fn handle_read_action(
+        &self,
+        action: BrowserAction,
+        args: &Value,
+        max_chars: usize,
+        ws: Option<&str>,
+    ) -> Result<ToolOutput> {
+        match action {
             BrowserAction::Tree => {
                 let use_axtree = args
                     .get("axtree")
@@ -584,188 +706,212 @@ impl ZBrowserTool {
                 });
                 Ok(out)
             }
-            BrowserAction::Inspect => {
-                let audit_mode = args
-                    .get("audit_mode")
-                    .and_then(Value::as_str)
-                    .map(|s| s.trim().to_ascii_lowercase())
-                    .filter(|s| !s.is_empty());
-                if args.get("audit").and_then(Value::as_bool).unwrap_or(false)
-                    || audit_mode.is_some()
-                {
-                    let mode = audit_mode.as_deref().unwrap_or("layout");
-                    let val = match mode {
-                        "taste_responsive" | "responsive" => {
-                            self.manager
-                                .taste_audit_responsive(
-                                    ZBROWSER_AUDIT_MAX_FINDINGS,
-                                    ZBROWSER_WCAG_AA_NORMAL_RATIO,
-                                    ZBROWSER_WCAG_AA_LARGE_RATIO,
-                                    ws,
-                                )
-                                .await?
-                        }
-                        "taste" => {
-                            let payload = json!({
-                                "maxFindings": ZBROWSER_AUDIT_MAX_FINDINGS,
-                                "minContrastNormal": ZBROWSER_WCAG_AA_NORMAL_RATIO,
-                                "minContrastLarge": ZBROWSER_WCAG_AA_LARGE_RATIO,
-                            });
-                            self.manager
-                                .call_bridge_method(
-                                    "tasteAudit",
-                                    payload,
-                                    ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
-                                    ws,
-                                )
-                                .await?
-                        }
-                        _ => {
-                            let payload = json!({
-                                "maxFindings": ZBROWSER_AUDIT_MAX_FINDINGS,
-                                "minContrastNormal": ZBROWSER_WCAG_AA_NORMAL_RATIO,
-                                "minContrastLarge": ZBROWSER_WCAG_AA_LARGE_RATIO,
-                            });
-                            self.manager
-                                .call_bridge_method(
-                                    "auditLayout",
-                                    payload,
-                                    ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
-                                    ws,
-                                )
-                                .await?
-                        }
-                    };
-                    let mut rendered =
-                        serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".into());
-                    if rendered.len() > max_chars {
-                        let cut = rendered.floor_char_boundary(max_chars.saturating_sub(24));
-                        rendered.truncate(cut);
-                        rendered.push_str("\n…[truncated at max_chars]");
-                    }
-                    let mut out = ToolOutput::ok(rendered);
-                    out.metadata = Some(val);
-                    return Ok(out);
+            _ => Err(ZenkoError::Tool("unexpected read action".into())),
+        }
+    }
+
+    #[inline(never)]
+    async fn handle_inspect_action(
+        &self,
+        args: &Value,
+        max_chars: usize,
+        ws: Option<&str>,
+    ) -> Result<ToolOutput> {
+        let audit_mode = args
+            .get("audit_mode")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        if args.get("audit").and_then(Value::as_bool).unwrap_or(false) || audit_mode.is_some() {
+            let mode = audit_mode.as_deref().unwrap_or("layout");
+            let val = match mode {
+                "taste_responsive" | "responsive" => {
+                    self.manager
+                        .taste_audit_responsive(
+                            ZBROWSER_AUDIT_MAX_FINDINGS,
+                            ZBROWSER_WCAG_AA_NORMAL_RATIO,
+                            ZBROWSER_WCAG_AA_LARGE_RATIO,
+                            ws,
+                        )
+                        .await?
                 }
-                let payload = json!({
-                    "ref": args.get("ref").and_then(Value::as_str),
-                    "index": args.get("index").and_then(Value::as_u64),
-                    "selector": args.get("selector").and_then(Value::as_str),
-                    "role": args.get("role").and_then(Value::as_str),
-                    "name": args.get("name").and_then(Value::as_str),
-                    "placeholder": args.get("placeholder").and_then(Value::as_str),
-                    "exact": args.get("exact").and_then(Value::as_bool).unwrap_or(false),
-                    "text": args.get("text").or_else(|| args.get("label")).and_then(Value::as_str),
-                });
-                let val = self
-                    .manager
-                    .call_bridge_method("inspect", payload, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ws)
-                    .await?;
-                if val.get("ok").and_then(Value::as_bool) != Some(true) {
-                    return Ok(format_action_receipt("Inspect", val));
+                "taste" => {
+                    let payload = json!({
+                        "maxFindings": ZBROWSER_AUDIT_MAX_FINDINGS,
+                        "minContrastNormal": ZBROWSER_WCAG_AA_NORMAL_RATIO,
+                        "minContrastLarge": ZBROWSER_WCAG_AA_LARGE_RATIO,
+                    });
+                    self.manager
+                        .call_bridge_method(
+                            "tasteAudit",
+                            payload,
+                            ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
+                            ws,
+                        )
+                        .await?
                 }
-                let rendered = serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".into());
-                let mut out = ToolOutput::ok(rendered);
-                out.metadata = Some(val);
-                Ok(out)
+                _ => {
+                    let payload = json!({
+                        "maxFindings": ZBROWSER_AUDIT_MAX_FINDINGS,
+                        "minContrastNormal": ZBROWSER_WCAG_AA_NORMAL_RATIO,
+                        "minContrastLarge": ZBROWSER_WCAG_AA_LARGE_RATIO,
+                    });
+                    self.manager
+                        .call_bridge_method(
+                            "auditLayout",
+                            payload,
+                            ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
+                            ws,
+                        )
+                        .await?
+                }
+            };
+            let mut rendered = serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".into());
+            if rendered.len() > max_chars {
+                let cut = rendered.floor_char_boundary(max_chars.saturating_sub(24));
+                rendered.truncate(cut);
+                rendered.push_str("\n…[truncated at max_chars]");
             }
-            BrowserAction::Diff => {
-                let op = args
-                    .get("diff_op")
-                    .and_then(Value::as_str)
-                    .unwrap_or("compare");
-                let name = args
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("default");
-                if args.get("visual").and_then(Value::as_bool).unwrap_or(false) {
-                    let full_page = args
-                        .get("full_page")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    let tolerance = args
-                        .get("tolerance")
+            let mut out = ToolOutput::ok(rendered);
+            out.metadata = Some(val);
+            return Ok(out);
+        }
+        let payload = json!({
+            "ref": args.get("ref").and_then(Value::as_str),
+            "index": args.get("index").and_then(Value::as_u64),
+            "selector": args.get("selector").and_then(Value::as_str),
+            "role": args.get("role").and_then(Value::as_str),
+            "name": args.get("name").and_then(Value::as_str),
+            "placeholder": args.get("placeholder").and_then(Value::as_str),
+            "exact": args.get("exact").and_then(Value::as_bool).unwrap_or(false),
+            "text": args.get("text").or_else(|| args.get("label")).and_then(Value::as_str),
+        });
+        let val = self
+            .manager
+            .call_bridge_method("inspect", payload, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ws)
+            .await?;
+        if val.get("ok").and_then(Value::as_bool) != Some(true) {
+            return Ok(format_action_receipt("Inspect", val));
+        }
+        let rendered = serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".into());
+        let mut out = ToolOutput::ok(rendered);
+        out.metadata = Some(val);
+        Ok(out)
+    }
+
+    #[inline(never)]
+    async fn handle_diff_action(
+        &self,
+        ctx: &ToolContext,
+        args: &Value,
+        max_chars: usize,
+        ws: Option<&str>,
+    ) -> Result<ToolOutput> {
+        let op = args
+            .get("diff_op")
+            .and_then(Value::as_str)
+            .unwrap_or("compare");
+        let name = args
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("default");
+        if args.get("visual").and_then(Value::as_bool).unwrap_or(false) {
+            let full_page = args
+                .get("full_page")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let tolerance = args
+                .get("tolerance")
+                .and_then(Value::as_u64)
+                .unwrap_or(u64::from(ZBROWSER_PIXEL_DIFF_DEFAULT_TOLERANCE))
+                .min(255) as u8;
+            let (mut val, diff_png) = self
+                .manager
+                .visual_diff(op, name, full_page, tolerance, ws)
+                .await?;
+            let mut diff_hub_path: Option<String> = None;
+            if let Some(png_bytes) = diff_png {
+                let dir = ctx.hub_dir.join(HUB_SUBDIR_MEDIA_IMAGES);
+                std::fs::create_dir_all(&dir)?;
+                let slug = sanitize_artifact_slug(name);
+                let fname = format!(
+                    "zbrowser_diff_{slug}_{}.png",
+                    Utc::now().format("%Y%m%dT%H%M%S%.3fZ")
+                );
+                let fpath = dir.join(&fname);
+                std::fs::write(&fpath, &png_bytes)?;
+                let hub_ref = format!("hub:{HUB_SUBDIR_MEDIA_IMAGES}/{fname}");
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("diff_hub_path".into(), json!(hub_ref));
+                    obj.insert("diff_path".into(), json!(fpath.display().to_string()));
+                }
+                diff_hub_path = Some(hub_ref);
+            }
+            let msg = match val.get("op").and_then(Value::as_str) {
+                Some("baseline") => format!(
+                    "Recorded visual PNG baseline `{}` ({}x{}, {} bytes).",
+                    val.get("baseline").and_then(Value::as_str).unwrap_or(name),
+                    val.get("width").and_then(Value::as_u64).unwrap_or(0),
+                    val.get("height").and_then(Value::as_u64).unwrap_or(0),
+                    val.get("bytes").and_then(Value::as_u64).unwrap_or(0)
+                ),
+                _ => {
+                    let rep = val.get("report");
+                    let changed = rep
+                        .and_then(|r| r.get("changed_pixels"))
                         .and_then(Value::as_u64)
-                        .unwrap_or(u64::from(ZBROWSER_PIXEL_DIFF_DEFAULT_TOLERANCE))
-                        .min(255) as u8;
-                    let (mut val, diff_png) = self
-                        .manager
-                        .visual_diff(op, name, full_page, tolerance, ws)
-                        .await?;
-                    let mut diff_hub_path: Option<String> = None;
-                    if let Some(png_bytes) = diff_png {
-                        let dir = ctx.hub_dir.join(HUB_SUBDIR_MEDIA_IMAGES);
-                        std::fs::create_dir_all(&dir)?;
-                        let slug = sanitize_artifact_slug(name);
-                        let fname = format!(
-                            "zbrowser_diff_{slug}_{}.png",
-                            Utc::now().format("%Y%m%dT%H%M%S%.3fZ")
-                        );
-                        let fpath = dir.join(&fname);
-                        std::fs::write(&fpath, &png_bytes)?;
-                        let hub_ref = format!("hub:{HUB_SUBDIR_MEDIA_IMAGES}/{fname}");
-                        if let Some(obj) = val.as_object_mut() {
-                            obj.insert("diff_hub_path".into(), json!(hub_ref));
-                            obj.insert("diff_path".into(), json!(fpath.display().to_string()));
-                        }
-                        diff_hub_path = Some(hub_ref);
-                    }
-                    let msg = match val.get("op").and_then(Value::as_str) {
-                        Some("baseline") => format!(
-                            "Recorded visual PNG baseline `{}` ({}x{}, {} bytes).",
-                            val.get("baseline").and_then(Value::as_str).unwrap_or(name),
-                            val.get("width").and_then(Value::as_u64).unwrap_or(0),
-                            val.get("height").and_then(Value::as_u64).unwrap_or(0),
-                            val.get("bytes").and_then(Value::as_u64).unwrap_or(0)
-                        ),
-                        _ => {
-                            let rep = val.get("report");
-                            let changed = rep
-                                .and_then(|r| r.get("changed_pixels"))
-                                .and_then(Value::as_u64)
-                                .unwrap_or(0);
-                            let pct = rep
-                                .and_then(|r| r.get("changed_pct"))
-                                .and_then(Value::as_f64)
-                                .unwrap_or(0.0);
-                            let max_d = rep
-                                .and_then(|r| r.get("max_channel_delta"))
-                                .and_then(Value::as_u64)
-                                .unwrap_or(0);
-                            let img_note = match diff_hub_path.as_deref() {
-                                Some(p) => format!("\nDiff image: `{p}`"),
-                                None => String::new(),
-                            };
-                            format!(
-                                "Visual pixel-diff vs `{name}`: {changed} changed pixel(s) ({pct:.2}%, max_delta={max_d}, tolerance={tolerance}).{img_note}"
-                            )
-                        }
+                        .unwrap_or(0);
+                    let pct = rep
+                        .and_then(|r| r.get("changed_pct"))
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0);
+                    let max_d = rep
+                        .and_then(|r| r.get("max_channel_delta"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let img_note = match diff_hub_path.as_deref() {
+                        Some(p) => format!("\nDiff image: `{p}`"),
+                        None => String::new(),
                     };
-                    let mut out = ToolOutput::ok(msg);
-                    out.metadata = Some(val);
-                    return Ok(out);
+                    format!(
+                        "Visual pixel-diff vs `{name}`: {changed} changed pixel(s) ({pct:.2}%, max_delta={max_d}, tolerance={tolerance}).{img_note}"
+                    )
                 }
-                let use_axtree = args
-                    .get("axtree")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                let val = self
-                    .manager
-                    .diff(op, name, use_axtree, max_chars, ws)
-                    .await?;
-                let msg = match val.get("text").and_then(Value::as_str) {
-                    Some(t) => t.to_string(),
-                    None => format!(
-                        "Recorded snapshot baseline `{}` ({} chars, fp={}).",
-                        val.get("baseline").and_then(Value::as_str).unwrap_or(name),
-                        val.get("chars").and_then(Value::as_u64).unwrap_or(0),
-                        val.get("fingerprint").and_then(Value::as_str).unwrap_or("")
-                    ),
-                };
-                let mut out = ToolOutput::ok(msg);
-                out.metadata = Some(val);
-                Ok(out)
-            }
+            };
+            let mut out = ToolOutput::ok(msg);
+            out.metadata = Some(val);
+            return Ok(out);
+        }
+        let use_axtree = args
+            .get("axtree")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let val = self
+            .manager
+            .diff(op, name, use_axtree, max_chars, ws)
+            .await?;
+        let msg = match val.get("text").and_then(Value::as_str) {
+            Some(t) => t.to_string(),
+            None => format!(
+                "Recorded snapshot baseline `{}` ({} chars, fp={}).",
+                val.get("baseline").and_then(Value::as_str).unwrap_or(name),
+                val.get("chars").and_then(Value::as_u64).unwrap_or(0),
+                val.get("fingerprint").and_then(Value::as_str).unwrap_or("")
+            ),
+        };
+        let mut out = ToolOutput::ok(msg);
+        out.metadata = Some(val);
+        Ok(out)
+    }
+
+    #[inline(never)]
+    async fn handle_pointer_action(
+        &self,
+        action: BrowserAction,
+        args: &Value,
+        ws: Option<&str>,
+    ) -> Result<ToolOutput> {
+        match action {
             BrowserAction::Click => {
                 let confirm = args
                     .get("confirm_sensitive")
@@ -786,10 +932,11 @@ impl ZBrowserTool {
                     .get("button")
                     .and_then(Value::as_str)
                     .unwrap_or("left");
-                let click_count = match args.get("double_click").and_then(Value::as_bool).unwrap_or(false) {
-                    true => 2,
-                    false => 1,
-                };
+                let click_count =
+                    match args.get("double_click").and_then(Value::as_bool).unwrap_or(false) {
+                        true => 2,
+                        false => 1,
+                    };
                 let compositor_override = args.get("compositor").and_then(Value::as_bool);
                 let val = match (
                     args.get("x").and_then(Value::as_f64),
@@ -889,6 +1036,81 @@ impl ZBrowserTool {
                     .await?;
                 Ok(format_action_receipt("DragDrop", val))
             }
+            BrowserAction::Scroll => {
+                let virtual_scroll = args
+                    .get("virtual_scroll")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let steps = args
+                    .get("steps")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize)
+                    .unwrap_or(ZCRAWL_VIRTUAL_SCROLL_DEFAULT_STEPS)
+                    .clamp(1, ZCRAWL_VIRTUAL_SCROLL_MAX_STEPS);
+                let payload = json!({
+                    "direction": args.get("direction").and_then(Value::as_str).unwrap_or("down"),
+                    "amount": args.get("amount").and_then(Value::as_u64),
+                    "ref": args.get("ref").and_then(Value::as_str),
+                    "index": args.get("index").and_then(Value::as_u64),
+                    "selector": args.get("selector").and_then(Value::as_str),
+                    "virtualScroll": virtual_scroll,
+                    "steps": steps,
+                });
+                let timeout = match virtual_scroll {
+                    true => ((steps as u64) * 2).clamp(15, 45),
+                    false => ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
+                };
+                let val = self
+                    .manager
+                    .call_bridge_method("scroll", payload, timeout, ws)
+                    .await?;
+                Ok(format_action_receipt("Scroll", val))
+            }
+            BrowserAction::PressKey => {
+                let key = args
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| ZenkoError::Tool("`press_key` requires `key`".into()))?;
+                let has_target = args.get("ref").and_then(Value::as_str).is_some()
+                    || args.get("index").and_then(Value::as_u64).is_some()
+                    || args.get("selector").and_then(Value::as_str).is_some()
+                    || args
+                        .get("text")
+                        .or_else(|| args.get("label"))
+                        .and_then(Value::as_str)
+                        .is_some();
+                let target = has_target.then(|| {
+                    json!({
+                        "ref": args.get("ref").and_then(Value::as_str),
+                        "index": args.get("index").and_then(Value::as_u64),
+                        "selector": args.get("selector").and_then(Value::as_str),
+                        "text": args.get("text").or_else(|| args.get("label")).and_then(Value::as_str),
+                    })
+                });
+                let diff = self.manager.press_key(key, 0, target, ws).await?;
+                let diff_txt = diff
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("(no diff)");
+                let mut out = ToolOutput::ok(format!("Pressed `{key}`.\n\n{diff_txt}"));
+                out.metadata = Some(diff);
+                Ok(out)
+            }
+            _ => Err(ZenkoError::Tool("unexpected pointer action".into())),
+        }
+    }
+
+    #[inline(never)]
+    async fn handle_form_action(
+        &self,
+        ctx: &ToolContext,
+        action: BrowserAction,
+        args: &Value,
+        ws: Option<&str>,
+    ) -> Result<ToolOutput> {
+        match action {
             BrowserAction::Type => {
                 let text = args
                     .get("text")
@@ -996,68 +1218,6 @@ impl ZBrowserTool {
                     .await?;
                 Ok(format_action_receipt("UploadFile", val))
             }
-            BrowserAction::Scroll => {
-                let virtual_scroll = args
-                    .get("virtual_scroll")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let steps = args
-                    .get("steps")
-                    .and_then(Value::as_u64)
-                    .map(|n| n as usize)
-                    .unwrap_or(ZCRAWL_VIRTUAL_SCROLL_DEFAULT_STEPS)
-                    .clamp(1, ZCRAWL_VIRTUAL_SCROLL_MAX_STEPS);
-                let payload = json!({
-                    "direction": args.get("direction").and_then(Value::as_str).unwrap_or("down"),
-                    "amount": args.get("amount").and_then(Value::as_u64),
-                    "ref": args.get("ref").and_then(Value::as_str),
-                    "index": args.get("index").and_then(Value::as_u64),
-                    "selector": args.get("selector").and_then(Value::as_str),
-                    "virtualScroll": virtual_scroll,
-                    "steps": steps,
-                });
-                let timeout = match virtual_scroll {
-                    true => ((steps as u64) * 2).clamp(15, 45),
-                    false => ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
-                };
-                let val = self
-                    .manager
-                    .call_bridge_method("scroll", payload, timeout, ws)
-                    .await?;
-                Ok(format_action_receipt("Scroll", val))
-            }
-            BrowserAction::PressKey => {
-                let key = args
-                    .get("key")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| ZenkoError::Tool("`press_key` requires `key`".into()))?;
-                let has_target = args.get("ref").and_then(Value::as_str).is_some()
-                    || args.get("index").and_then(Value::as_u64).is_some()
-                    || args.get("selector").and_then(Value::as_str).is_some()
-                    || args
-                        .get("text")
-                        .or_else(|| args.get("label"))
-                        .and_then(Value::as_str)
-                        .is_some();
-                let target = has_target.then(|| {
-                    json!({
-                        "ref": args.get("ref").and_then(Value::as_str),
-                        "index": args.get("index").and_then(Value::as_u64),
-                        "selector": args.get("selector").and_then(Value::as_str),
-                        "text": args.get("text").or_else(|| args.get("label")).and_then(Value::as_str),
-                    })
-                });
-                let diff = self.manager.press_key(key, 0, target, ws).await?;
-                let diff_txt = diff
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .unwrap_or("(no diff)");
-                let mut out = ToolOutput::ok(format!("Pressed `{key}`.\n\n{diff_txt}"));
-                out.metadata = Some(diff);
-                Ok(out)
-            }
             BrowserAction::WaitFor => {
                 let has_condition = args.get("text").and_then(Value::as_str).is_some()
                     || args.get("selector").and_then(Value::as_str).is_some()
@@ -1116,6 +1276,18 @@ impl ZBrowserTool {
                 out.metadata = Some(val);
                 Ok(out)
             }
+            _ => Err(ZenkoError::Tool("unexpected form action".into())),
+        }
+    }
+
+    #[inline(never)]
+    async fn handle_session_state_action(
+        &self,
+        action: BrowserAction,
+        args: &Value,
+        ws: Option<&str>,
+    ) -> Result<ToolOutput> {
+        match action {
             BrowserAction::Dialog => {
                 let op = args
                     .get("dialog_op")
@@ -1254,6 +1426,20 @@ impl ZBrowserTool {
                 out.metadata = Some(val);
                 Ok(out)
             }
+            _ => Err(ZenkoError::Tool("unexpected session state action".into())),
+        }
+    }
+
+    #[inline(never)]
+    async fn handle_telemetry_action(
+        &self,
+        ctx: &ToolContext,
+        action: BrowserAction,
+        args: &Value,
+        max_chars: usize,
+        ws: Option<&str>,
+    ) -> Result<ToolOutput> {
+        match action {
             BrowserAction::Network => {
                 let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(25);
                 let filter = args.get("query").and_then(Value::as_str).unwrap_or("");
@@ -1404,6 +1590,19 @@ impl ZBrowserTool {
                 out.metadata = Some(val);
                 Ok(out)
             }
+            _ => Err(ZenkoError::Tool("unexpected telemetry action".into())),
+        }
+    }
+
+    #[inline(never)]
+    async fn handle_capture_action(
+        &self,
+        ctx: &ToolContext,
+        action: BrowserAction,
+        args: &Value,
+        ws: Option<&str>,
+    ) -> Result<ToolOutput> {
+        match action {
             BrowserAction::Screenshot => {
                 let annotated = args.get("annotated").and_then(Value::as_bool).unwrap_or(false);
                 let full_page = args.get("full_page").and_then(Value::as_bool).unwrap_or(false);
@@ -1471,6 +1670,19 @@ impl ZBrowserTool {
                 }));
                 Ok(out)
             }
+            _ => Err(ZenkoError::Tool("unexpected capture action".into())),
+        }
+    }
+
+    #[inline(never)]
+    async fn handle_scripting_action(
+        &self,
+        action: BrowserAction,
+        args: &Value,
+        max_chars: usize,
+        ws: Option<&str>,
+    ) -> Result<ToolOutput> {
+        match action {
             BrowserAction::EvalJs => {
                 let expr = args
                     .get("expression")
@@ -1570,230 +1782,223 @@ impl ZBrowserTool {
                 out.metadata = Some(val);
                 Ok(out)
             }
-            BrowserAction::Flow => {
-                let op = args
-                    .get("flow_op")
-                    .or_else(|| args.get("op"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("discover")
-                    .trim()
-                    .to_ascii_lowercase();
-                match op.as_str() {
-                    "list" => {
-                        let flows = list_saved_flows(&ctx.hub_dir)?;
-                        if flows.is_empty() {
-                            return Ok(ToolOutput::ok(
-                                "Saved API Flows (0): none yet. Browse a page and run `zbrowser(action=\"flow\", flow_op=\"discover\")` then `flow_op=\"save\"`.",
-                            ));
-                        }
-                        let lines: Vec<String> = flows
-                            .iter()
-                            .map(|f| {
-                                let pnames: Vec<&str> =
-                                    f.params.iter().map(|p| p.name.as_str()).collect();
-                                format!(
-                                    "- `{}`: {} {} (params=[{}])",
-                                    f.name,
-                                    f.method,
-                                    f.url_template,
-                                    pnames.join(", ")
-                                )
-                            })
-                            .collect();
-                        let mut out = ToolOutput::ok(format!(
-                            "Saved API Flows ({}):\n{}",
-                            flows.len(),
-                            lines.join("\n")
-                        ));
-                        out.metadata = serde_json::to_value(&flows).ok();
-                        Ok(out)
-                    }
-                    "save" => {
-                        let name = args
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .ok_or_else(|| {
-                                ZenkoError::Tool("`flow(flow_op=\"save\")` requires `name`".into())
-                            })?;
-                        let filter = args
-                            .get("pattern")
-                            .or_else(|| args.get("url"))
-                            .or_else(|| args.get("query"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        let (page_url, candidates) =
-                            self.manager.discover_flows(filter, 80, ws).await?;
-                        let chosen = candidates.first().ok_or_else(|| {
-                            ZenkoError::Tool(format!(
-                                "No captured first-party API endpoints matched `{filter}`. Interact with the page first, then run `flow(flow_op=\"discover\")`."
-                            ))
-                        })?;
-                        let (saved, hub_path) = save_flow_to_hub(
-                            &ctx.hub_dir,
-                            name,
-                            &page_url,
-                            chosen,
-                            &BTreeMap::new(),
-                        )?;
-                        let pnames: Vec<&str> =
-                            saved.params.iter().map(|p| p.name.as_str()).collect();
-                        let mut out = ToolOutput::ok(format!(
-                            "Saved API flow `{}` -> `{hub_path}`\n{} {}\nParams: [{}]\nReplay directly at 0 MB browser RAM via `zbrowser(action=\"flow\", flow_op=\"replay\", name=\"{}\", params={{...}})`.",
-                            saved.name,
-                            saved.method,
-                            saved.url_template,
-                            pnames.join(", "),
-                            saved.name
-                        ));
-                        out.metadata = serde_json::to_value(&saved).ok();
-                        Ok(out)
-                    }
-                    "replay" => {
-                        let name = args
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .ok_or_else(|| {
-                                ZenkoError::Tool("`flow(flow_op=\"replay\")` requires `name`".into())
-                            })?;
-                        let saved = load_saved_flow(&ctx.hub_dir, name)?;
-                        let mut overrides: BTreeMap<String, String> = BTreeMap::new();
-                        if let Some(obj) = args.get("params").and_then(Value::as_object) {
-                            for (k, v) in obj {
-                                let sval = match v {
-                                    Value::String(s) => s.clone(),
-                                    Value::Number(n) => n.to_string(),
-                                    Value::Bool(b) => b.to_string(),
-                                    other => other.to_string(),
-                                };
-                                overrides.insert(k.clone(), sval);
-                            }
-                        }
-                        let final_url =
-                            render_flow_url(&saved.url_template, &saved.params, &overrides);
-                        verify_url_safe(&final_url).await?;
-                        let client = build_ssrf_safe_http_client()?;
-                        let method = reqwest::Method::from_bytes(saved.method.as_bytes())
-                            .unwrap_or(reqwest::Method::GET);
-                        let mut req = client
-                            .request(method, &final_url)
-                            .header("User-Agent", DEFAULT_WEB_FETCH_USER_AGENT);
-                        for (hk, hv) in &saved.headers {
-                            req = req.header(hk.as_str(), hv.as_str());
-                        }
-                        if args
-                            .get("use_cookies")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false)
-                            && let Some(cookie_hdr) =
-                                self.manager.cookies_header_for_url(&final_url).await
-                        {
-                            req = req.header("Cookie", cookie_hdr);
-                        }
-                        if let Some(body) = args.get("body").and_then(Value::as_str) {
-                            req = req.body(body.to_string());
-                        }
-                        let t0 = std::time::Instant::now();
-                        let resp = req
-                            .send()
-                            .await
-                            .map_err(|e| ZenkoError::Tool(format!("flow replay failed: {e}")))?;
-                        let status = resp.status().as_u16();
-                        let elapsed_ms = t0.elapsed().as_millis() as u64;
-                        let bytes = read_bounded_response_bytes(
-                            resp,
-                            zenko_core::DEFAULT_WEB_FETCH_MAX_BYTES,
+            _ => Err(ZenkoError::Tool("unexpected scripting action".into())),
+        }
+    }
+
+    #[inline(never)]
+    async fn handle_flow_action(
+        &self,
+        ctx: &ToolContext,
+        args: &Value,
+        max_chars: usize,
+        ws: Option<&str>,
+    ) -> Result<ToolOutput> {
+        let op = args
+            .get("flow_op")
+            .or_else(|| args.get("op"))
+            .and_then(Value::as_str)
+            .unwrap_or("discover")
+            .trim()
+            .to_ascii_lowercase();
+        match op.as_str() {
+            "list" => {
+                let flows = list_saved_flows(&ctx.hub_dir)?;
+                if flows.is_empty() {
+                    return Ok(ToolOutput::ok(
+                        "Saved API Flows (0): none yet. Browse a page and run `zbrowser(action=\"flow\", flow_op=\"discover\")` then `flow_op=\"save\"`.",
+                    ));
+                }
+                let lines: Vec<String> = flows
+                    .iter()
+                    .map(|f| {
+                        let pnames: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
+                        format!(
+                            "- `{}`: {} {} (params=[{}])",
+                            f.name,
+                            f.method,
+                            f.url_template,
+                            pnames.join(", ")
                         )
-                        .await
-                        .map_err(|e| ZenkoError::Tool(format!("flow replay read failed: {e}")))?;
-                        let raw_text = String::from_utf8_lossy(&bytes);
-                        let cleaned =
-                            self.manager.scrub_text(&sanitize_untrusted_markup(&raw_text));
-                        let mut body_out = match serde_json::from_str::<Value>(&cleaned) {
-                            Ok(v) => serde_json::to_string_pretty(&v).unwrap_or(cleaned),
-                            Err(_) => cleaned,
+                    })
+                    .collect();
+                let mut out = ToolOutput::ok(format!(
+                    "Saved API Flows ({}):\n{}",
+                    flows.len(),
+                    lines.join("\n")
+                ));
+                out.metadata = serde_json::to_value(&flows).ok();
+                Ok(out)
+            }
+            "save" => {
+                let name = args
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ZenkoError::Tool("`flow(flow_op=\"save\")` requires `name`".into())
+                    })?;
+                let filter = args
+                    .get("pattern")
+                    .or_else(|| args.get("url"))
+                    .or_else(|| args.get("query"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let (page_url, candidates) = self.manager.discover_flows(filter, 80, ws).await?;
+                let chosen = candidates.first().ok_or_else(|| {
+                    ZenkoError::Tool(format!(
+                        "No captured first-party API endpoints matched `{filter}`. Interact with the page first, then run `flow(flow_op=\"discover\")`."
+                    ))
+                })?;
+                let (saved, hub_path) =
+                    save_flow_to_hub(&ctx.hub_dir, name, &page_url, chosen, &BTreeMap::new())?;
+                let pnames: Vec<&str> = saved.params.iter().map(|p| p.name.as_str()).collect();
+                let mut out = ToolOutput::ok(format!(
+                    "Saved API flow `{}` -> `{hub_path}`\n{} {}\nParams: [{}]\nReplay directly at 0 MB browser RAM via `zbrowser(action=\"flow\", flow_op=\"replay\", name=\"{}\", params={{...}})`.",
+                    saved.name,
+                    saved.method,
+                    saved.url_template,
+                    pnames.join(", "),
+                    saved.name
+                ));
+                out.metadata = serde_json::to_value(&saved).ok();
+                Ok(out)
+            }
+            "replay" => {
+                let name = args
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ZenkoError::Tool("`flow(flow_op=\"replay\")` requires `name`".into())
+                    })?;
+                let saved = load_saved_flow(&ctx.hub_dir, name)?;
+                let mut overrides: BTreeMap<String, String> = BTreeMap::new();
+                if let Some(obj) = args.get("params").and_then(Value::as_object) {
+                    for (k, v) in obj {
+                        let sval = match v {
+                            Value::String(s) => s.clone(),
+                            Value::Number(n) => n.to_string(),
+                            Value::Bool(b) => b.to_string(),
+                            other => other.to_string(),
                         };
-                        if body_out.len() > max_chars {
-                            let cut = body_out.floor_char_boundary(max_chars.saturating_sub(24));
-                            body_out.truncate(cut);
-                            body_out.push_str("\n…[truncated at max_chars]");
-                        }
-                        let msg = format!(
-                            "Flow `{}` replay ({} {} -> HTTP {} in {}ms, direct HTTP):\n\n{body_out}",
-                            saved.name, saved.method, final_url, status, elapsed_ms
-                        );
-                        let mut out = match status >= 400 {
-                            true => ToolOutput::err(msg),
-                            false => ToolOutput::ok(msg),
-                        };
-                        out.metadata = Some(json!({
-                            "flow": saved.name,
-                            "method": saved.method,
-                            "url": final_url,
-                            "status": status,
-                            "elapsed_ms": elapsed_ms,
-                        }));
-                        Ok(out)
-                    }
-                    _ => {
-                        let filter = args
-                            .get("pattern")
-                            .or_else(|| args.get("query"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(60);
-                        let (page_url, candidates) =
-                            self.manager.discover_flows(filter, limit, ws).await?;
-                        if candidates.is_empty() {
-                            return Ok(ToolOutput::ok(format!(
-                                "API Flow Discover (page={page_url}): 0 first-party API endpoints captured yet. Interact with the page (search/paginate/click) so XHR/fetch traffic fires, then re-run `flow(flow_op=\"discover\")`."
-                            )));
-                        }
-                        let lines: Vec<String> = candidates
-                            .iter()
-                            .take(12)
-                            .enumerate()
-                            .map(|(i, ep)| {
-                                let pnames: Vec<&str> =
-                                    ep.params.iter().map(|p| p.name.as_str()).collect();
-                                let party = match ep.first_party {
-                                    true => "1st-party",
-                                    false => "3rd-party",
-                                };
-                                format!(
-                                    "{}. [score={}] {} {} ({}, HTTP {}, {}, {:.0}ms, params=[{}])",
-                                    i + 1,
-                                    ep.score,
-                                    ep.method,
-                                    ep.url_template,
-                                    party,
-                                    ep.status,
-                                    ep.mime,
-                                    ep.ms,
-                                    pnames.join(", ")
-                                )
-                            })
-                            .collect();
-                        let mut out = ToolOutput::ok(format!(
-                            "Discovered {} API flow candidate(s) on {}:\n{}\n\nSave any candidate via `zbrowser(action=\"flow\", flow_op=\"save\", name=\"<slug>\", pattern=\"<substring>\")`.",
-                            candidates.len(),
-                            page_url,
-                            lines.join("\n")
-                        ));
-                        out.metadata = serde_json::to_value(&candidates).ok();
-                        Ok(out)
+                        overrides.insert(k.clone(), sval);
                     }
                 }
+                let final_url = render_flow_url(&saved.url_template, &saved.params, &overrides);
+                verify_url_safe(&final_url).await?;
+                let client = build_ssrf_safe_http_client()?;
+                let method = reqwest::Method::from_bytes(saved.method.as_bytes())
+                    .unwrap_or(reqwest::Method::GET);
+                let mut req = client
+                    .request(method, &final_url)
+                    .header("User-Agent", DEFAULT_WEB_FETCH_USER_AGENT);
+                for (hk, hv) in &saved.headers {
+                    req = req.header(hk.as_str(), hv.as_str());
+                }
+                if args
+                    .get("use_cookies")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                    && let Some(cookie_hdr) = self.manager.cookies_header_for_url(&final_url).await
+                {
+                    req = req.header("Cookie", cookie_hdr);
+                }
+                if let Some(body) = args.get("body").and_then(Value::as_str) {
+                    req = req.body(body.to_string());
+                }
+                let t0 = std::time::Instant::now();
+                let resp = req
+                    .send()
+                    .await
+                    .map_err(|e| ZenkoError::Tool(format!("flow replay failed: {e}")))?;
+                let status = resp.status().as_u16();
+                let elapsed_ms = t0.elapsed().as_millis() as u64;
+                let bytes = read_bounded_response_bytes(
+                    resp,
+                    zenko_core::DEFAULT_WEB_FETCH_MAX_BYTES,
+                )
+                .await
+                .map_err(|e| ZenkoError::Tool(format!("flow replay read failed: {e}")))?;
+                let raw_text = String::from_utf8_lossy(&bytes);
+                let cleaned = self
+                    .manager
+                    .scrub_text(&sanitize_untrusted_markup(&raw_text));
+                let mut body_out = match serde_json::from_str::<Value>(&cleaned) {
+                    Ok(v) => serde_json::to_string_pretty(&v).unwrap_or(cleaned),
+                    Err(_) => cleaned,
+                };
+                if body_out.len() > max_chars {
+                    let cut = body_out.floor_char_boundary(max_chars.saturating_sub(24));
+                    body_out.truncate(cut);
+                    body_out.push_str("\n…[truncated at max_chars]");
+                }
+                let msg = format!(
+                    "Flow `{}` replay ({} {} -> HTTP {} in {}ms, direct HTTP):\n\n{body_out}",
+                    saved.name, saved.method, final_url, status, elapsed_ms
+                );
+                let mut out = match status >= 400 {
+                    true => ToolOutput::err(msg),
+                    false => ToolOutput::ok(msg),
+                };
+                out.metadata = Some(json!({
+                    "flow": saved.name,
+                    "method": saved.method,
+                    "url": final_url,
+                    "status": status,
+                    "elapsed_ms": elapsed_ms,
+                }));
+                Ok(out)
             }
-            BrowserAction::Close => {
-                let closed = self.manager.close().await?;
-                Ok(ToolOutput::ok(match closed {
-                    true => "ZBrowser closed and reclaimed to 0 MB RAM.",
-                    false => "ZBrowser was already hibernated (0 MB RAM).",
-                }))
+            _ => {
+                let filter = args
+                    .get("pattern")
+                    .or_else(|| args.get("query"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(60);
+                let (page_url, candidates) =
+                    self.manager.discover_flows(filter, limit, ws).await?;
+                if candidates.is_empty() {
+                    return Ok(ToolOutput::ok(format!(
+                        "API Flow Discover (page={page_url}): 0 first-party API endpoints captured yet. Interact with the page (search/paginate/click) so XHR/fetch traffic fires, then re-run `flow(flow_op=\"discover\")`."
+                    )));
+                }
+                let lines: Vec<String> = candidates
+                    .iter()
+                    .take(12)
+                    .enumerate()
+                    .map(|(i, ep)| {
+                        let pnames: Vec<&str> =
+                            ep.params.iter().map(|p| p.name.as_str()).collect();
+                        let party = match ep.first_party {
+                            true => "1st-party",
+                            false => "3rd-party",
+                        };
+                        format!(
+                            "{}. [score={}] {} {} ({}, HTTP {}, {}, {:.0}ms, params=[{}])",
+                            i + 1,
+                            ep.score,
+                            ep.method,
+                            ep.url_template,
+                            party,
+                            ep.status,
+                            ep.mime,
+                            ep.ms,
+                            pnames.join(", ")
+                        )
+                    })
+                    .collect();
+                let mut out = ToolOutput::ok(format!(
+                    "Discovered {} API flow candidate(s) on {}:\n{}\n\nSave any candidate via `zbrowser(action=\"flow\", flow_op=\"save\", name=\"<slug>\", pattern=\"<substring>\")`.",
+                    candidates.len(),
+                    page_url,
+                    lines.join("\n")
+                ));
+                out.metadata = serde_json::to_value(&candidates).ok();
+                Ok(out)
             }
         }
     }
@@ -1849,4 +2054,47 @@ fn format_action_receipt(label: &str, val: Value) -> ToolOutput {
     let mut out = ToolOutput::ok(summary);
     out.metadata = Some(val);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::RwLock;
+    use tokio::sync::Notify;
+    use zenko_core::{BrowserConfig, SecretVault};
+
+    fn test_ctx(tmp: &std::path::Path) -> ToolContext {
+        ToolContext {
+            session_id: "sess_test".into(),
+            workspace_dir: tmp.to_path_buf(),
+            data_dir: tmp.to_path_buf(),
+            hub_dir: tmp.to_path_buf(),
+            shell_timeout_secs: 30,
+            auto_background_after_secs: 30,
+            max_output_bytes: 32_768,
+            headless_no_wait: true,
+            demote_bg: Arc::new(Notify::new()),
+            file_state: None,
+        }
+    }
+
+    #[test]
+    fn dispatch_action_future_stays_compact_and_never_bloats_worker_stack() {
+        let tmp = std::env::temp_dir().join(format!("zenko_zbrowser_fut_{}", zenko_core::new_id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let vault = Arc::new(SecretVault::open(tmp.join("vault.enc"), tmp.join("vault.key")));
+        let cfg = Arc::new(RwLock::new(BrowserConfig::default()));
+        let mgr = BrowserManager::new(tmp.clone(), cfg, vault);
+        let tool = ZBrowserTool::new(mgr);
+        let ctx = test_ctx(&tmp);
+        let args = json!({"action": "open", "mode": "gui", "backend": "cdp"});
+        let fut = tool.dispatch_action(&ctx, BrowserAction::Open, &args, 8_000);
+        let fut_bytes = std::mem::size_of_val(&fut);
+        assert!(
+            fut_bytes < 16_384,
+            "ZBrowserTool::dispatch_action future regressed to {fut_bytes} bytes (must stay < 16 KiB via Box::pin domain handlers)"
+        );
+        drop(fut);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

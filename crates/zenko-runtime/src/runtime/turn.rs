@@ -430,17 +430,16 @@ impl AgentRuntime {
         }
 
         let mut turn_checkpoint_id: Option<String> = None;
-        let result = self
-            .execute_turn_inner(
-                cfg,
-                &mut session,
-                user_text,
-                opts,
-                cancel,
-                demote_bg,
-                &mut turn_checkpoint_id,
-            )
-            .await;
+        let result = Box::pin(self.execute_turn_inner(
+            cfg,
+            &mut session,
+            user_text,
+            opts,
+            cancel,
+            demote_bg,
+            &mut turn_checkpoint_id,
+        ))
+        .await;
 
         // Always finalize pre-mutation workspace checkpoint regardless of Ok/Err/Cancel so
         // partial mutations never leave `post_ref = None` or break hand-edit detection!

@@ -498,17 +498,121 @@ impl SqliteStore {
 
     pub fn recover_interrupted_sessions(&self) -> Result<usize> {
         let now = Utc::now().to_rfc3339();
-        self.with_conn(|conn| {
+        let (interrupted, recovered) = self.with_conn(|conn| {
             // Expire orphaned pending approvals whose in-memory oneshot channels were lost on restart.
             conn.execute(
                 "UPDATE approvals SET status = 'denied', resolved_by = 'system:restart', resolved_at = ?1 WHERE status = 'pending'",
                 params![now],
             )?;
-            conn.execute(
+            let mut stmt = conn.prepare(
+                "SELECT id, head_event_id FROM sessions WHERE status IN ('running', 'waiting_approval')",
+            )?;
+            let rows: Vec<(String, Option<String>)> = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(stmt);
+            let updated = conn.execute(
                 "UPDATE sessions SET status = 'idle', updated_at = ?1 WHERE status IN ('running', 'waiting_approval')",
                 params![now],
-            )
-        })
+            )?;
+            Ok((rows, updated))
+        })?;
+
+        for (session_id, head_event_id) in interrupted {
+            if let Some(head_id) = head_event_id {
+                let _ = self.repair_dangling_tool_calls_at_tip(&session_id, &head_id);
+            }
+        }
+        Ok(recovered)
+    }
+
+    /// Walks back from an interrupted session's active tip across any trailing `tool_result`
+    /// events to check if the preceding `assistant` `tool_call` wave left unanswered tool call IDs
+    /// (for example after an unclean process crash). Appends protocol-valid synthetic `ToolResult`
+    /// events for each missing ID so SQLite history, WebUI traces, and future provider requests
+    /// stay 100% consistent.
+    fn repair_dangling_tool_calls_at_tip(&self, session_id: &str, head_id: &str) -> Result<usize> {
+        let missing: Vec<(String, String)> = self.with_conn(|conn| {
+            let mut answered: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut cursor = Some(head_id.to_string());
+            let mut hops = 0usize;
+
+            while let Some(ev_id) = cursor {
+                hops += 1;
+                if hops > 256 {
+                    break;
+                }
+                let row: Option<(Option<String>, String, String, String)> = conn
+                    .query_row(
+                        "SELECT parent_id, role, kind, content_json FROM session_events WHERE id = ?1 AND session_id = ?2",
+                        params![ev_id, session_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )
+                    .optional()?;
+                let Some((parent_id, role_s, kind_s, content_str)) = row else {
+                    break;
+                };
+                let role = EventRole::from_str_loose(&role_s);
+                let kind = EventKind::from_str_loose(&kind_s);
+                match (role, kind) {
+                    (EventRole::Tool, EventKind::ToolResult) => {
+                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content_str)
+                            && let Some(cid) = val.get("tool_call_id").and_then(|v| v.as_str())
+                        {
+                            answered.insert(cid.to_string());
+                        }
+                        cursor = parent_id;
+                    }
+                    (EventRole::Assistant, EventKind::ToolCall) => {
+                        let mut out = Vec::new();
+                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content_str)
+                            && let Some(arr) = val.get("tool_calls").and_then(|v| v.as_array())
+                        {
+                            for tc in arr {
+                                let cid = tc
+                                    .get("id")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .trim();
+                                let name = tc
+                                    .get("name")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("tool")
+                                    .trim();
+                                if !cid.is_empty() && !answered.contains(cid) {
+                                    out.push((cid.to_string(), name.to_string()));
+                                }
+                            }
+                        }
+                        return Ok(out);
+                    }
+                    _ => break,
+                }
+            }
+            Ok(Vec::new())
+        })?;
+
+        let mut tip = head_id.to_string();
+        for (call_id, tool_name) in &missing {
+            let ev = self.append_event(
+                session_id,
+                Some(&tip),
+                EventRole::Tool,
+                EventKind::ToolResult,
+                serde_json::json!({
+                    "tool_call_id": call_id,
+                    "tool_name": tool_name,
+                    "content": zenko_core::RECOVERED_INTERRUPTED_TOOL_RESULT_MSG,
+                    "is_error": true,
+                    "diff": serde_json::Value::Null,
+                    "duration_ms": 0,
+                    "recovered_on_restart": true,
+                }),
+                &UsageStats::default(),
+            )?;
+            tip = ev.id;
+        }
+        Ok(missing.len())
     }
 
     // ─── Event Tree (Durable Trajectory + Branching) ───────────────────────────
@@ -930,6 +1034,126 @@ mod ephemeral_session_tests {
         assert!(store.delete_chat_project(&proj.id).expect("delete proj"));
         let detached_c1 = store.get_session(&c1.id).expect("get c1").expect("some");
         assert!(detached_c1.project_id.is_none(), "deleting project must preserve member chats");
+
+        drop(store);
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(db_path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(db_path.with_extension("db-shm"));
+    }
+
+    #[test]
+    fn recover_interrupted_sessions_repairs_dangling_tool_calls_without_touching_idle_sessions() {
+        let db_path = std::env::temp_dir().join(format!("zenko_recover_tc_{}.db", new_id()));
+        let store = SqliteStore::open(&db_path).expect("open");
+
+        // 1. Crashed session with 0 tool results written after Assistant(tool_call)
+        let s_full = store
+            .create_session("Crashed mid-call", SESSION_CHANNEL_WEBUI, None, None, PermissionMode::Autonomous)
+            .expect("s_full");
+        let u1 = store
+            .append_event(
+                &s_full.id,
+                None,
+                EventRole::User,
+                EventKind::Message,
+                serde_json::json!({"text": "open browser"}),
+                &UsageStats::default(),
+            )
+            .expect("u1");
+        let tc1 = store
+            .append_event(
+                &s_full.id,
+                Some(&u1.id),
+                EventRole::Assistant,
+                EventKind::ToolCall,
+                serde_json::json!({
+                    "text": "",
+                    "tool_calls": [{"id": "call_zbrowser_1", "name": "invoke_tool", "arguments": {"tool": "zbrowser"}}]
+                }),
+                &UsageStats::default(),
+            )
+            .expect("tc1");
+        store
+            .update_session_status(&s_full.id, SessionStatus::Running)
+            .expect("running s_full");
+
+        // 2. Crashed session with 1 of 2 tool results written before crash
+        let s_partial = store
+            .create_session("Crashed partial", SESSION_CHANNEL_WEBUI, None, None, PermissionMode::Autonomous)
+            .expect("s_partial");
+        let tc2 = store
+            .append_event(
+                &s_partial.id,
+                None,
+                EventRole::Assistant,
+                EventKind::ToolCall,
+                serde_json::json!({
+                    "text": "",
+                    "tool_calls": [
+                        {"id": "call_a", "name": "read_file", "arguments": {}},
+                        {"id": "call_b", "name": "zbrowser", "arguments": {}}
+                    ]
+                }),
+                &UsageStats::default(),
+            )
+            .expect("tc2");
+        let _tr_a = store
+            .append_event(
+                &s_partial.id,
+                Some(&tc2.id),
+                EventRole::Tool,
+                EventKind::ToolResult,
+                serde_json::json!({"tool_call_id": "call_a", "tool_name": "read_file", "content": "ok", "is_error": false}),
+                &UsageStats::default(),
+            )
+            .expect("tr_a");
+        store
+            .update_session_status(&s_partial.id, SessionStatus::Running)
+            .expect("running s_partial");
+
+        // 3. Normal idle session must remain untouched
+        let s_idle = store
+            .create_session("Healthy idle", SESSION_CHANNEL_WEBUI, None, None, PermissionMode::Autonomous)
+            .expect("s_idle");
+        let _m_idle = store
+            .append_event(
+                &s_idle.id,
+                None,
+                EventRole::Assistant,
+                EventKind::Message,
+                serde_json::json!({"text": "done"}),
+                &UsageStats::default(),
+            )
+            .expect("m_idle");
+
+        let recovered = store.recover_interrupted_sessions().expect("recover");
+        assert_eq!(recovered, 2);
+
+        let full_session = store.get_session(&s_full.id).expect("get").expect("some");
+        assert_eq!(full_session.status, SessionStatus::Idle);
+        let full_branch = store.get_active_branch(&s_full.id).expect("branch full");
+        assert_eq!(full_branch.len(), 3);
+        assert_eq!(full_branch[2].parent_id.as_deref(), Some(tc1.id.as_str()));
+        assert_eq!(full_branch[2].role, EventRole::Tool);
+        assert_eq!(full_branch[2].kind, EventKind::ToolResult);
+        assert_eq!(
+            full_branch[2].content_json.get("tool_call_id").and_then(|v| v.as_str()),
+            Some("call_zbrowser_1")
+        );
+        assert_eq!(
+            full_branch[2].content_json.get("recovered_on_restart").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+
+        let partial_branch = store.get_active_branch(&s_partial.id).expect("branch partial");
+        assert_eq!(partial_branch.len(), 3, "must only synthesize the 1 missing tool result");
+        assert_eq!(
+            partial_branch[2].content_json.get("tool_call_id").and_then(|v| v.as_str()),
+            Some("call_b")
+        );
+
+        let idle_branch = store.get_active_branch(&s_idle.id).expect("branch idle");
+        assert_eq!(idle_branch.len(), 1);
 
         drop(store);
         let _ = std::fs::remove_file(&db_path);
