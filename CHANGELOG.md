@@ -4,6 +4,24 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.201] - 2026-12-18
+
+Delivered **Unified Goldilocks Tool Architecture (Milestone 2)** — overlapping read-only tool I/O with live SSE tool streaming, keeping Plan ↔ Autonomous transitions 100% KV-cache-frozen, completing Google Gemini 2.5+ multi-turn `thought_signature` round-tripping (including cross-provider failover), and eliminating legacy `web_search` catalog duplication.
+
+### Streaming Pre-Execution & KV-Cache Preservation
+- **Streaming Read-Only Tool Pre-Execution (`crates/zenko-core/src/constants.rs`, `crates/zenko-providers/src/sse.rs`, `crates/zenko-runtime/src/{tool_router,runtime/turn}.rs`):**
+  - Added early per-call SSE flushing (`flush_completed_earlier_tool_calls`) in `SseAccumulator` so completed earlier-index tool calls with balanced JSON object arguments emit `LlmDelta::ToolCallComplete` as soon as the next tool call begins streaming (matching OpenAI Responses API per-item streaming across all OpenAI-compatible providers).
+  - Added structured-concurrency `tokio::select!` + `FuturesUnordered` pre-execution (bounded by `MAX_PARALLEL_TOOLS`) guarded by `check_streaming_preexec_eligible` — strictly limited to pure `ToolConcurrency::Shared` calls passing `ExecPolicy::Allow`, `SessionToolScope`, and phase gating, excluding nested/stateful tools (`STREAMING_PREEXEC_EXCLUDED_TOOLS`). Runs silently on the event bus (`DispatchOptions.suppress_events`), cancels cleanly on stream error or `budget_exceeded`, and replays deterministic `ToolCallStarted`/`ToolCallFinished` events (`emit_replayed_tool_events`) in exact model order.
+- **KV-Cache-Safe Plan Mode (`crates/zenko-runtime/src/runtime/{mod,turn,tests}.rs`):**
+  - Added `SessionToolScope.freeze_plan_schemas` (enabled for root interactive sessions with `freeze_tool_schemas`, while permanent read-only subagents still strip mutating schemas). Root sessions toggling `Plan` ↔ `Autonomous` now preserve a byte-identical `tools[]` prefix (`PrefixDriftReason::FullHit`, 0 busted tokens) while `ExecPolicy` and `<plan_mode>` reminders strictly block every mutation.
+
+### Multi-Provider Protocol & Tool Catalog Deduplication
+- **Google Gemini 2.5+ Multi-Turn `thought_signature` Round-Trip (`crates/zenko-core/src/{constants,registry,types}.rs`, `crates/zenko-providers/src/{sse,dialect,responses}.rs`):**
+  - Added optional `ToolCall.extra_content` and `ProviderDescriptor.supports_tool_extra_content` (`true` for `gemini` & `openrouter`, omitted on strict validators like `mistral`/`groq`/`openai`) to preserve and echo Gemini `extra_content.google.thought_signature` across streaming and non-streaming multi-turn tool calls.
+  - Added Google's official `GEMINI_THOUGHT_SIGNATURE_SKIP_SENTINEL` (`"skip_thought_signature_validator"`) fallback on `gemini` solely for historical tool calls originating from other providers (protecting cross-provider failover and mid-session model switches from HTTP 400 validation errors).
+- **Redundant Tool Deduplication (`crates/zenko-core/src/constants.rs`, `crates/zenko-tools/src/{lib,jobs}.rs`):**
+  - Removed the legacy duplicate `WebSearchTool` registration from `ToolRegistry::register_phase7_tools` and aliased `web_search` → `zsearch` transparently in `TOOL_NAME_ALIASES`; clarified `task_manage`'s description to distinguish background daemon jobs from `session_task` checklists.
+
 ## [0.1.200] - 2026-12-18
 
 Introduced Zenko's **Unified Goldilocks Tool Architecture (Milestone 1)** — replacing binary model stereotyping with a continuous, context-and-friction-driven schema knapsack, lossless progressive tool/policy disclosure, universal argument forgiveness, cascading fuzzy patch matching, and 7 provider/runtime fixes validated live across 5 model families.

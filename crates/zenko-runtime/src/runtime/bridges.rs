@@ -179,14 +179,11 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                 scope.permission,
                 ctx,
                 ctx.headless_no_wait,
-                ToolCall {
-                    id: format!("invoke_{}", new_id()),
-                    name: tool,
-                    arguments: coerced_args,
-                },
+                ToolCall::new(format!("invoke_{}", new_id()), tool, coerced_args),
                 crate::tool_router::DispatchOptions {
                     pre_coerced: was_coerced,
                     skip_deferred_activation: true,
+                    suppress_events: false,
                 },
                 &cancel,
             )
@@ -276,14 +273,11 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                         scope.permission,
                         ctx,
                         ctx.headless_no_wait,
-                        ToolCall {
-                            id: format!("batch_{}_{}", idx, new_id()),
-                            name: tool_name,
-                            arguments: coerced_args,
-                        },
+                        ToolCall::new(format!("batch_{}_{}", idx, new_id()), tool_name, coerced_args),
                         crate::tool_router::DispatchOptions {
                             pre_coerced: was_coerced,
                             skip_deferred_activation: true,
+                            suppress_events: false,
                         },
                         &cancel,
                     )
@@ -382,11 +376,7 @@ impl ToolBatchBridge for RuntimeBatchBridge {
             if was_coerced {
                 coerced_call_ids.insert(call_id.clone());
             }
-            let tc = ToolCall {
-                id: call_id,
-                name: tool_name,
-                arguments: coerced_args,
-            };
+            let tc = ToolCall::new(call_id, tool_name, coerced_args);
             if let Err(denied) = scope.permits_invocation(&tc.name, &tc.arguments) {
                 slots[idx] = Some(BatchToolStepOutcome {
                     index: idx,
@@ -436,6 +426,7 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                             crate::tool_router::DispatchOptions {
                                 pre_coerced,
                                 skip_deferred_activation: true,
+                                suppress_events: false,
                             },
                             &cancel_c,
                         )

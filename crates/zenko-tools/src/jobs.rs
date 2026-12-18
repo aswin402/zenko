@@ -465,7 +465,7 @@ impl Tool for TaskManageTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_TASK_MANAGE.into(),
-            description: "Full CRUD management for ZenkoTasks: update task label/kind, restart a previous task, delete a task + its log file, or prune finished tasks by category.".into(),
+            description: "Manage long-running ZenkoTasks background processes/jobs (update label/kind, restart, delete logs, or prune finished jobs — NOT for session todo checklists; use `session_task` for todos).".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {

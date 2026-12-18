@@ -238,6 +238,10 @@ pub(crate) struct SessionToolScope {
     pub active_model: Option<String>,
     pub permission: PermissionMode,
     pub custom_read_only: bool,
+    /// KV-cache-safe Plan Mode ("mask, don't remove"): when true on a root interactive session
+    /// with `freeze_tool_schemas`, keep `tools[]` byte-identical across `Plan` <-> `Autonomous`
+    /// transitions while enforcing strict read-only policy in `ExecPolicy` + `<plan_mode>` reminder.
+    pub freeze_plan_schemas: bool,
     pub custom_tool_subset: HashSet<String>,
     pub demoted_tools: BTreeSet<String>,
     pub availability: ToolAvailabilityContext,
@@ -250,9 +254,10 @@ impl SessionToolScope {
         {
             return false;
         }
-        if (self.permission == PermissionMode::Plan || self.custom_read_only)
-            && !is_tool_allowed_in_plan_schema(spec)
-        {
+        let filter_plan_schema = (self.permission == PermissionMode::Plan
+            && !self.freeze_plan_schemas)
+            || self.custom_read_only;
+        if filter_plan_schema && !is_tool_allowed_in_plan_schema(spec) {
             return false;
         }
         if !self.custom_tool_subset.is_empty() && !self.custom_tool_subset.contains(&spec.name) {
@@ -4373,11 +4378,14 @@ impl AgentRuntime {
                     false => Some(lead),
                 }
             });
+        let freeze_plan_schemas =
+            self.config().context.freeze_tool_schemas && role_id.is_none();
         SessionToolScope {
             role_id: role_id.clone(),
             active_model,
             permission,
             custom_read_only: false,
+            freeze_plan_schemas,
             custom_tool_subset: HashSet::new(),
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext {
@@ -4388,7 +4396,8 @@ impl AgentRuntime {
                 web_search_enabled: self.config().web_search.enabled,
                 browser_enabled: self.config().browser.enabled,
                 is_subagent: role_id.is_some(),
-                read_only: permission == PermissionMode::Plan || role_ro,
+                read_only: role_ro
+                    || (permission == PermissionMode::Plan && !freeze_plan_schemas),
             },
         }
     }
@@ -4818,20 +4827,12 @@ fn is_workspace_mutating_call(tc: &ToolCall) -> Option<&str> {
         }
         TOOL_INVOKE_TOOL => {
             let (inner_name, inner_args) = zenko_core::peek_invoke_proxy_target(&tc.arguments)?;
-            let inner_tc = ToolCall {
-                id: String::new(),
-                name: inner_name.to_string(),
-                arguments: inner_args.clone(),
-            };
+            let inner_tc = ToolCall::new("", inner_name, inner_args.clone());
             is_workspace_mutating_call(&inner_tc).map(|_| TOOL_INVOKE_TOOL)
         }
         TOOL_BATCH_TOOLS => {
             for (inner_name, inner_args) in zenko_core::extract_batch_call_targets(&tc.arguments) {
-                let inner_tc = ToolCall {
-                    id: String::new(),
-                    name: inner_name.to_string(),
-                    arguments: inner_args.clone(),
-                };
+                let inner_tc = ToolCall::new("", inner_name, inner_args.clone());
                 if is_workspace_mutating_call(&inner_tc).is_some() {
                     return Some(TOOL_BATCH_TOOLS);
                 }

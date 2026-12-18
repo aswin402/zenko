@@ -80,16 +80,19 @@
             id: "c1".into(),
             name: "write_file".into(),
             arguments: json!({"path": "./src/a.rs", "content": "x"}),
+            extra_content: None,
         };
         let write_b = ToolCall {
             id: "c2".into(),
             name: "write_file".into(),
             arguments: json!({"path": "src/b.rs", "content": "y"}),
+            extra_content: None,
         };
         let read_a = ToolCall {
             id: "c3".into(),
             name: "read_file".into(),
             arguments: json!({"path": "src/a.rs"}),
+            extra_content: None,
         };
         assert_eq!(
             rt.classify_tool_call(&cfg_now, PermissionMode::Balanced, &read_a),
@@ -397,6 +400,7 @@
                     id: "t1".into(),
                     name: "readfile".into(),
                     arguments: json!({}),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -423,6 +427,7 @@
                     arguments: json!({
                         "_raw": "```json\n{\"path\": \"src/app.rs\", \"startLine\": \"1\", \"endLine\": \"2\",}\n```"
                     }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -443,6 +448,7 @@
                     id: "t3".into(),
                     name: "read_file".into(),
                     arguments: json!({}),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -461,6 +467,7 @@
             active_model: None,
             permission: PermissionMode::Autonomous,
             custom_read_only: false,
+            freeze_plan_schemas: false,
             custom_tool_subset: HashSet::new(),
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext {
@@ -503,6 +510,7 @@
                     id: "t4".into(),
                     name: TOOL_TOOL_SEARCH.into(),
                     arguments: json!({ "action": "list_toolsets" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -532,6 +540,7 @@
                             { "tool": "code_search", "args": { "pattern": "boot()", "fixed_strings": true, "output_mode": "files_only" } }
                         ]
                     }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -549,6 +558,7 @@
             active_model: None,
             permission: PermissionMode::Plan,
             custom_read_only: false,
+            freeze_plan_schemas: false,
             custom_tool_subset: HashSet::new(),
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext {
@@ -580,6 +590,7 @@
                             { "tool": "list_dir", "args": { "path": "src" } }
                         ]
                     }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -635,6 +646,7 @@
                     id: "t7".into(),
                     name: zenko_core::TOOL_CRON.into(),
                     arguments: json!({ "action": "create", "name": "nope" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -660,6 +672,7 @@
             id: "t8".into(),
             name: TOOL_BATCH_TOOLS.into(),
             arguments: coerced_batch,
+            extra_content: None,
         };
         assert_eq!(is_workspace_mutating_call(&batch_tc), Some(TOOL_BATCH_TOOLS));
 
@@ -721,6 +734,7 @@
                     id: "t12a".into(),
                     name: "write_file".into(),
                     arguments: json!({ "path": "tracked.rs", "content": "let v = 9;\n" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -740,6 +754,7 @@
                     id: "t12b".into(),
                     name: "read_file".into(),
                     arguments: json!({ "path": "tracked.rs" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -760,6 +775,7 @@
                     id: "t12c".into(),
                     name: "apply_patch".into(),
                     arguments: json!({ "path": "tracked.rs", "old_text": "777", "new_text": "888" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -780,6 +796,7 @@
                     id: "t12d".into(),
                     name: TOOL_LSP.into(),
                     arguments: json!({ "action": "rename", "path": "tracked.rs", "line": 1, "column": 5, "new_name": "x" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -797,6 +814,7 @@
             active_model: None,
             permission: PermissionMode::Autonomous,
             custom_read_only: false,
+            freeze_plan_schemas: false,
             custom_tool_subset: HashSet::new(),
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext::default(),
@@ -830,6 +848,7 @@
             active_model: None,
             permission: PermissionMode::Autonomous,
             custom_read_only: false,
+            freeze_plan_schemas: false,
             custom_tool_subset: HashSet::new(),
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext {
@@ -932,6 +951,7 @@
                     id: "t13a".into(),
                     name: TOOL_INVOKE_TOOL.into(),
                     arguments: json!({ "tool": "list_dir", "args": { "path": "src" } }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -955,6 +975,7 @@
                         "tool": TOOL_LSP,
                         "args": { "action": "rename", "path": "tracked.rs", "line": 1, "column": 5, "new_name": "z" }
                     }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -980,6 +1001,7 @@
                             { "tool": "read_file", "args": { "path": "${found.first_line}", "start_line": 1, "end_line": 3 } }
                         ]
                     }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1001,6 +1023,7 @@
                     id: "t13d".into(),
                     name: TOOL_SHELL_EXEC.into(),
                     arguments: json!({ "session": "rt_pty", "command": "export Z_V4=hello_pty && cd src" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1019,6 +1042,7 @@
                     id: "t13e".into(),
                     name: TOOL_SHELL_EXEC.into(),
                     arguments: json!({ "session": "rt_pty", "command": "printf '%s|%s' \"$Z_V4\" \"$(basename $(pwd))\"" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1041,6 +1065,7 @@
                     id: "t14a".into(),
                     name: TOOL_SHELL_EXEC.into(),
                     arguments: json!({ "command": rl_cmd }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1073,6 +1098,7 @@
                     id: "t14a_raw".into(),
                     name: TOOL_SHELL_EXEC.into(),
                     arguments: json!({ "command": rl_cmd, "raw": true }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1107,6 +1133,7 @@
                     id: "t14b".into(),
                     name: TOOL_ORCHESTRATE_CONTROL.into(),
                     arguments: json!({ "concise_mode": "ultra", "rationale": "high-density run" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1138,6 +1165,7 @@
                     id: "t14c".into(),
                     name: TOOL_MEMORY.into(),
                     arguments: json!({ "action": "compress_doc", "doc": "MEMORY.md", "mode": "full" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1166,6 +1194,7 @@
                         "description": "Verify workspace name",
                         "script": "echo \"block-ok:$1\""
                     }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1183,6 +1212,7 @@
                     id: "t14e".into(),
                     name: zenko_core::TOOL_SCRIPT_BLOCK.into(),
                     arguments: json!({ "action": "run", "name": "quick-check", "args": ["v5"] }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1201,6 +1231,7 @@
                     id: "t14f".into(),
                     name: zenko_core::TOOL_SCRIPT_BLOCK.into(),
                     arguments: json!({ "action": "run", "name": "quick-check" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1291,6 +1322,7 @@
                     id: "t15a".into(),
                     name: TOOL_TOOL_SEARCH.into(),
                     arguments: json!({ "names": [TOOL_SPAWN_AGENT] }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1319,6 +1351,7 @@
                         "tool": TOOL_TOKEN_ECONOMY,
                         "args": { "action": "status" }
                     }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1345,6 +1378,7 @@
                         "tool": TOOL_TOKEN_ECONOMY,
                         "args": { "action": "add_micro_skill", "fact": "should block" }
                     }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1369,6 +1403,7 @@
                             { "tool": TOOL_SHELL_EXEC, "args": { "command": "echo econ-batch-ok" } }
                         ]
                     }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1408,6 +1443,7 @@
                         "tool": TOOL_CODE_MINIMALISM,
                         "args": { "action": "debt_scan" }
                     }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1432,6 +1468,7 @@
                     id: "t16b".into(),
                     name: TOOL_ORCHESTRATE_CONTROL.into(),
                     arguments: json!({ "minimalism_mode": "ultra" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1466,6 +1503,7 @@
                         "tool": TOOL_CODE_MINIMALISM,
                         "args": { "action": "gain" }
                     }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1500,6 +1538,7 @@
                     id: "t17a".into(),
                     name: zenko_core::TOOL_READ_FILE.into(),
                     arguments: json!({ "path": "crates/submod/src/worker.rs" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1527,6 +1566,7 @@
                     id: "t17b".into(),
                     name: zenko_core::TOOL_READ_FILE.into(),
                     arguments: json!({ "path": "crates/submod/src/worker.rs" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1573,6 +1613,7 @@
                     id: "t17c".into(),
                     name: zenko_core::TOOL_READ_FILE.into(),
                     arguments: json!({ "path": "crates/submod/src/worker.rs" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1609,6 +1650,7 @@
                     id: "t17d".into(),
                     name: zenko_core::TOOL_READ_FILE.into(),
                     arguments: json!({ "path": "crates/huge/src/big.rs" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1673,6 +1715,7 @@
                     id: "t17e".into(),
                     name: zenko_core::TOOL_READ_FILE.into(),
                     arguments: json!({ "path": "crates/submod/src/worker.rs" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1725,6 +1768,7 @@
                     id: "t18a".into(),
                     name: zenko_core::TOOL_PROJECT_BRAIN.into(),
                     arguments: json!({ "action": "init" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1747,6 +1791,7 @@
                     id: "t18b".into(),
                     name: zenko_core::TOOL_PROJECT_BRAIN.into(),
                     arguments: json!({ "action": "list_pages" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1769,6 +1814,7 @@
                     id: "t18c".into(),
                     name: zenko_core::TOOL_PROJECT_BRAIN.into(),
                     arguments: json!({ "action": "init" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1796,6 +1842,7 @@
                         "summary": "Initial storage choice: SQLite WAL (zero external dependencies)",
                         "source": "ADR-01"
                     }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1826,6 +1873,7 @@
                         "source": "ADR-12",
                         "affects": ["billing-api"]
                     }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1848,6 +1896,7 @@
                     id: "t18f".into(),
                     name: zenko_core::TOOL_PROJECT_BRAIN.into(),
                     arguments: json!({ "action": "impact", "id": "payment-ledger" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1949,6 +1998,7 @@
                     id: "t19a".into(),
                     name: zenko_core::TOOL_CODE_REFACTOR.into(),
                     arguments: json!({ "action": "stats" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -1974,6 +2024,7 @@
                         "find": "settle",
                         "replace": "finalize"
                     }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -2003,6 +2054,7 @@
             active_model: Some("anthropic/claude-sonnet-4".into()),
             permission: PermissionMode::Autonomous,
             custom_read_only: false,
+            freeze_plan_schemas: false,
             custom_tool_subset: HashSet::new(),
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext::default(),
@@ -2019,6 +2071,7 @@
                     id: "t20a".into(),
                     name: zenko_core::TOOL_READ_FILE.into(),
                     arguments: json!({ "path": "shunt_big.rs" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -2050,6 +2103,7 @@
                     id: "t20b".into(),
                     name: zenko_core::TOOL_READ_FILE.into(),
                     arguments: json!({ "path": "shunt_big.rs", "raw": true }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -2079,6 +2133,7 @@
                     id: "t20c".into(),
                     name: TOOL_SHELL_EXEC.into(),
                     arguments: json!({ "command": "cat shunt_big.rs" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -2104,6 +2159,7 @@
             active_model: Some("google/gemini-2.5-flash".into()),
             permission: PermissionMode::Autonomous,
             custom_read_only: false,
+            freeze_plan_schemas: false,
             custom_tool_subset: HashSet::new(),
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext::default(),
@@ -2120,6 +2176,7 @@
                     id: "t20d".into(),
                     name: zenko_core::TOOL_READ_FILE.into(),
                     arguments: json!({ "path": "shunt_big.rs" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -2150,6 +2207,7 @@
                     id: "t21a".into(),
                     name: zenko_core::TOOL_SKILL_VIEW.into(),
                     arguments: json!({ "slug": "web-skill-forge" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -2188,6 +2246,7 @@
                     id: "t22a".into(),
                     name: zenko_core::TOOL_SKILL_MANAGE.into(),
                     arguments: json!({ "action": "lint" }),
+                    extra_content: None,
                 },
                 &cancel,
             )
@@ -3737,6 +3796,7 @@ async fn tool_system_hardening_script_block_disk_check_invoke_single_pass_and_zb
                 id: "sb_deny".into(),
                 name: zenko_core::TOOL_SCRIPT_BLOCK.into(),
                 arguments: json!({ "action": "run", "name": "sneaky" }),
+                extra_content: None,
             },
             &cancel,
         )
@@ -3762,6 +3822,7 @@ async fn tool_system_hardening_script_block_disk_check_invoke_single_pass_and_zb
                 id: "sb_ask".into(),
                 name: zenko_core::TOOL_SCRIPT_BLOCK.into(),
                 arguments: json!({ "action": "run", "name": "priv" }),
+                extra_content: None,
             },
             &cancel,
         )
@@ -3779,16 +3840,19 @@ async fn tool_system_hardening_script_block_disk_check_invoke_single_pass_and_zb
         id: "m1".into(),
         name: zenko_core::TOOL_SCRIPT_BLOCK.into(),
         arguments: json!({ "action": "run", "name": "ok" }),
+        extra_content: None,
     }).is_some());
     assert!(is_workspace_mutating_call(&ToolCall {
         id: "m2".into(),
         name: zenko_core::TOOL_SCRIPT_BLOCK.into(),
         arguments: json!({ "action": "list" }),
+        extra_content: None,
     }).is_none());
     assert!(is_workspace_mutating_call(&ToolCall {
         id: "m3".into(),
         name: TOOL_BATCH_TOOLS.into(),
         arguments: json!({ "calls": [{ "tool": "write", "args": { "path": "src/x.rs" } }] }),
+        extra_content: None,
     }).is_some());
 
     // 4. Read-only `explorer` subagent scope blocks `zbrowser(eval_js)` while allowing `zbrowser(extract)`.
@@ -3797,6 +3861,7 @@ async fn tool_system_hardening_script_block_disk_check_invoke_single_pass_and_zb
         role_id: Some(zenko_core::SUBAGENT_ROLE_EXPLORER.into()),
         custom_tool_subset: std::collections::HashSet::new(),
         custom_read_only: true,
+            freeze_plan_schemas: false,
         demoted_tools: BTreeSet::new(),
         availability: zenko_core::ToolAvailabilityContext::default(),
         active_model: None,
@@ -3826,6 +3891,7 @@ async fn tool_system_hardening_script_block_disk_check_invoke_single_pass_and_zb
                 id: "inv_single_1".into(),
                 name: TOOL_INVOKE_TOOL.into(),
                 arguments: json!({ "tool": "list_dir", "args": "{\"path\":\"src\"}" }),
+                extra_content: None,
             },
             &cancel,
         )
@@ -3887,6 +3953,7 @@ async fn tool_system_hardening_script_block_disk_check_invoke_single_pass_and_zb
                 id: "ts_demoted".into(),
                 name: zenko_core::TOOL_TOOL_SEARCH.into(),
                 arguments: json!({ "names": [zenko_core::TOOL_SPAWN_AGENT, zenko_core::TOOL_ZBROWSER] }),
+                extra_content: None,
             },
             &cancel,
         )
@@ -3907,6 +3974,174 @@ async fn tool_system_hardening_script_block_disk_check_invoke_single_pass_and_zb
     assert!(
         search_demoted.output.content.contains("Example: `invoke_tool("),
         "tool_search must include canonical invoke_tool example"
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn milestone2_kv_safe_plan_mode_streaming_preexec_and_web_search_dedup() {
+    let dir = std::env::temp_dir().join(format!("zenko_m2_eval_{}", new_id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let mut cfg = ZenkoConfig::default();
+    cfg.general.data_dir = dir.join("data").display().to_string();
+    cfg.general.hub_dir = dir.join("hub").display().to_string();
+    cfg.general.workspace_dir = dir.display().to_string();
+    cfg.context.freeze_tool_schemas = true;
+    cfg.context.deferred_tool_loading = true;
+    let (rt, _logs) = AgentRuntime::build(dir.join("zenko.toml"), cfg).expect("build runtime");
+    let cfg = rt.config();
+
+    // 1. KV-cache-safe Plan Mode ("mask, don't remove"): root session toggling Plan -> Autonomous
+    //    must keep `tools[]` byte-identical (FullHit, 0 busted tokens) while Plan Mode still
+    //    hard-denies mutations via ExecPolicy.
+    let sess = rt
+        .store
+        .create_session("m2-plan", "cli", None, None, PermissionMode::Plan)
+        .expect("create plan session");
+    let plan_scope = rt.effective_session_scope(&sess.id);
+    assert!(plan_scope.freeze_plan_schemas);
+    let plan_specs = rt.tools.specs_for_session_with_demotions(
+        true,
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &plan_scope.availability,
+        |s| plan_scope.permits_spec(s),
+    );
+    let eval1 = rt
+        .prefix_cache
+        .evaluate_and_record(&sess.id, "frozen system prompt", &plan_specs, &[], false);
+    assert_eq!(eval1.drift_reason, zenko_core::PrefixDriftReason::FirstTurn);
+
+    // Executing a write during Plan Mode MUST still be hard-denied by ExecPolicy.
+    let tool_ctx = ToolContext {
+        session_id: sess.id.clone(),
+        workspace_dir: dir.clone(),
+        data_dir: dir.join("data"),
+        hub_dir: dir.join("hub"),
+        shell_timeout_secs: 10,
+        auto_background_after_secs: 0,
+        max_output_bytes: 16_384,
+        headless_no_wait: true,
+        demote_bg: Arc::new(Notify::new()),
+        file_state: Some(rt.file_state.clone() as Arc<dyn FileStateBridge>),
+    };
+    let cancel = CancellationToken::new();
+    let denied_write = rt
+        .execute_single_tool_call(
+            &cfg,
+            &sess.id,
+            PermissionMode::Plan,
+            &tool_ctx,
+            true,
+            ToolCall::new("pw1", "write_file", json!({"path": "pwn.txt", "content": "nope"})),
+            &cancel,
+        )
+        .await
+        .expect("plan write");
+    assert!(denied_write.output.is_error);
+    assert!(denied_write.output.content.contains("Denied by execpolicy"));
+    assert!(!dir.join("pwn.txt").exists());
+
+    // Promote Plan -> Autonomous: `tools[]` MUST stay byte-identical -> FullHit, 0 busted tokens!
+    rt.approve_session_plan(&sess.id, PermissionMode::Autonomous)
+        .expect("promote");
+    let auto_scope = rt.effective_session_scope(&sess.id);
+    let auto_specs = rt.tools.specs_for_session_with_demotions(
+        true,
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &auto_scope.availability,
+        |s| auto_scope.permits_spec(s),
+    );
+    let eval2 = rt
+        .prefix_cache
+        .evaluate_and_record(&sess.id, "frozen system prompt", &auto_specs, &[], false);
+    assert_eq!(eval2.drift_reason, zenko_core::PrefixDriftReason::FullHit);
+    assert_eq!(eval2.busted_tokens, 0);
+    assert_eq!(eval2.prompt_cache_key, eval1.prompt_cache_key);
+
+    // 2. Streaming Read-Only Tool Pre-Execution eligibility gate.
+    let guard = crate::orchestrator::guard::ExecutionGuard::new(
+        zenko_core::ExecutionTier::Standard,
+        zenko_core::IntentKind::Implement,
+        zenko_core::DeliberationDepth::Standard,
+    );
+    assert!(
+        rt.check_streaming_preexec_eligible(
+            &cfg,
+            PermissionMode::Autonomous,
+            &auto_scope,
+            true,
+            &guard,
+            ToolCall::new("s1", "read_file", json!({"path": "README.md"})),
+        )
+        .is_some(),
+        "pure read_file must be eligible for streaming pre-execution"
+    );
+    assert!(
+        rt.check_streaming_preexec_eligible(
+            &cfg,
+            PermissionMode::Autonomous,
+            &auto_scope,
+            true,
+            &guard,
+            ToolCall::new(
+                "s2",
+                "invoke_tool",
+                json!({"tool": "git_tool", "args": {"action": "status"}}),
+            ),
+        )
+        .is_some(),
+        "read-only invoke_tool(git_tool status) must be eligible for streaming pre-execution"
+    );
+    for (label, bad_tc) in [
+        ("write_file", ToolCall::new("b1", "write_file", json!({"path": "x", "content": "y"}))),
+        ("batch_tools", ToolCall::new("b2", "batch_tools", json!({"calls": []}))),
+        ("tool_search", ToolCall::new("b3", "tool_search", json!({"query": "git"}))),
+        ("skill_view", ToolCall::new("b4", "skill_view", json!({"slug": "tdd"}))),
+        (
+            "mutating_git",
+            ToolCall::new(
+                "b5",
+                "invoke_tool",
+                json!({"tool": "git_tool", "args": {"action": "commit", "message": "x"}}),
+            ),
+        ),
+        ("raw_malformed", ToolCall::new("b6", "read_file", json!({"_raw": "{broken"}))),
+    ] {
+        assert!(
+            rt.check_streaming_preexec_eligible(
+                &cfg,
+                PermissionMode::Autonomous,
+                &auto_scope,
+                true,
+                &guard,
+                bad_tc,
+            )
+            .is_none(),
+            "{label} must NEVER run speculatively during streaming"
+        );
+    }
+
+    // 3. Redundant `web_search` tool deduplication: absent from catalog specs, transparently aliased to `zsearch`.
+    assert!(
+        !rt.tools
+            .specs()
+            .iter()
+            .any(|s| s.name == zenko_core::TOOL_WEB_SEARCH),
+        "legacy duplicate `web_search` must not appear in registered tool catalog specs"
+    );
+    assert_eq!(
+        rt.tools
+            .get(zenko_core::TOOL_WEB_SEARCH)
+            .map(|t| t.spec().name),
+        Some(zenko_core::TOOL_ZSEARCH.to_string()),
+        "legacy `web_search` calls must transparently resolve to `zsearch`"
+    );
+    assert_eq!(
+        zenko_core::resolve_tool_name_alias(zenko_core::TOOL_WEB_SEARCH),
+        zenko_core::TOOL_ZSEARCH
     );
 
     let _ = std::fs::remove_dir_all(dir);

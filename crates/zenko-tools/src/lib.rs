@@ -268,15 +268,12 @@ impl ToolRegistry {
             web_search_cfg.clone(),
         )));
         self.register(Arc::new(
-            web::WebFetchTool::new(http.clone()).with_browser(browser.clone()),
+            web::WebFetchTool::new(http).with_browser(browser.clone()),
         ));
         self.register(Arc::new(browser_tool::ZBrowserTool::new(browser)));
-        self.register(Arc::new(web_search::WebSearchTool::new_with_engine(
-            http,
-            web_search_cfg,
-            vault,
-            zsearch_engine,
-        )));
+        // Note: legacy `web_search` aliases cleanly to `zsearch` via `TOOL_NAME_ALIASES`
+        // (zero duplicate search tool schemas in `tool_search` or `<deferred_tools>`).
+        let _ = (web_search_cfg, vault, zsearch_engine);
         self.register(Arc::new(lsp::LspTool::new(lsp_pool)));
         self.register(Arc::new(mcp_client::McpResourceTool::new(mcp_clients)));
     }
@@ -1145,7 +1142,7 @@ mod tests {
             requires_mcp: false,
         }));
         reg.register(Arc::new(DummyTool {
-            name: "web_search",
+            name: "zsearch",
             desc: "Search the web for documentation and references",
             exp: ToolExposure::Eager,
             set: ToolSet::Web,
@@ -1160,9 +1157,10 @@ mod tests {
         }));
 
         let mut demoted = BTreeSet::new();
-        demoted.insert("web_search".to_string());
+        demoted.insert("zsearch".to_string());
         let avail = ToolAvailabilityContext::default();
 
+        assert!(reg.is_deferred_or_demoted("zsearch", &demoted));
         assert!(reg.is_deferred_or_demoted("web_search", &demoted));
         assert!(!reg.is_deferred_or_demoted("read_file", &demoted));
         assert_eq!(reg.exposure_counts_with_demotions(&demoted, &avail, |_| true), (1, 2));
@@ -1174,12 +1172,12 @@ mod tests {
             &avail,
             |_| true,
         );
-        assert!(by_query.iter().any(|s| s.name == "web_search"));
+        assert!(by_query.iter().any(|s| s.name == "zsearch"));
 
         let by_name = reg.select_deferred_by_scope_with_demotions(
             None,
             false,
-            &["web_search".to_string()],
+            &["zsearch".to_string()],
             None,
             5,
             &demoted,
@@ -1187,12 +1185,12 @@ mod tests {
             |_| true,
         );
         assert_eq!(by_name.len(), 1);
-        assert_eq!(by_name[0].name, "web_search");
+        assert_eq!(by_name[0].name, "zsearch");
 
         let sets = reg.list_toolsets_with_demotions(&demoted, &avail, |_| true);
         let web_set = sets.iter().find(|s| s.id == "web").expect("web toolset");
         assert!(web_set.eager_tools.is_empty());
-        assert_eq!(web_set.deferred_tools, vec!["web_search".to_string()]);
+        assert_eq!(web_set.deferred_tools, vec!["zsearch".to_string()]);
     }
 
     #[test]

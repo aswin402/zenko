@@ -256,6 +256,7 @@ impl ResponsesSseAccumulator {
                 id,
                 name: call.name,
                 arguments: args,
+                extra_content: None,
             })))
             .await;
     }
@@ -720,6 +721,7 @@ mod tests {
                         id: "call_1".into(),
                         name: "read_file".into(),
                         arguments: json!({"path": "Cargo.toml"}),
+                        extra_content: None,
                     }],
                     tool_call_id: None,
                     name: None,

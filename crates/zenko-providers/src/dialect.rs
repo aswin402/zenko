@@ -49,12 +49,12 @@ pub fn resolve_dialect(provider_id: &str, base_url: &str) -> ProviderDialect {
 /// Builds the JSON payload for `/chat/completions` according to the active provider dialect
 /// using permissive capability flags (for backward-compatible callers and tests).
 pub fn build_request_body(dialect: ProviderDialect, req: &ChatRequest) -> Value {
-    build_request_body_with_caps(dialect, true, true, true, req)
+    build_request_body_with_caps(dialect, true, true, true, true, false, req)
 }
 
 /// Builds the JSON payload for `/chat/completions` honoring a provider's declared protocol
-/// capabilities (e.g. omitting `stream_options`, `prompt_cache_key`, and `reasoning_effort` on
-/// strict validators like Mistral AI and Cohere to prevent HTTP 422 errors).
+/// capabilities (e.g. omitting `stream_options`, `prompt_cache_key`, `extra_content`, and
+/// `reasoning_effort` on strict validators like Mistral AI and Cohere to prevent HTTP 400/422 errors).
 pub fn build_request_body_for_descriptor(
     dialect: ProviderDialect,
     desc: &ProviderDescriptor,
@@ -65,6 +65,8 @@ pub fn build_request_body_for_descriptor(
         desc.supports_stream_options,
         desc.supports_prompt_cache_key,
         desc.supports_reasoning_effort,
+        desc.supports_tool_extra_content,
+        desc.id == zenko_core::PROVIDER_ID_GEMINI,
         req,
     )
 }
@@ -74,6 +76,8 @@ fn build_request_body_with_caps(
     supports_stream_options: bool,
     supports_prompt_caching: bool,
     supports_reasoning_effort: bool,
+    supports_tool_extra_content: bool,
+    inject_gemini_thought_signature_fallback: bool,
     req: &ChatRequest,
 ) -> Value {
     let mut messages = Vec::with_capacity(req.messages.len() + 1);
@@ -131,14 +135,35 @@ fn build_request_body_with_caps(
                             .tool_calls
                             .iter()
                             .map(|tc| {
-                                json!({
-                                    "id": tc.id,
-                                    "type": "function",
-                                    "function": {
+                                let mut call_obj = serde_json::Map::new();
+                                call_obj.insert("id".into(), Value::String(tc.id.clone()));
+                                call_obj.insert("type".into(), Value::String("function".into()));
+                                call_obj.insert(
+                                    "function".into(),
+                                    json!({
                                         "name": tc.name,
                                         "arguments": canonicalize_json_value(&tc.arguments).to_string()
+                                    }),
+                                );
+                                if supports_tool_extra_content {
+                                    match tc.extra_content {
+                                        Some(ref extra) => {
+                                            call_obj.insert("extra_content".into(), extra.clone());
+                                        }
+                                        None if inject_gemini_thought_signature_fallback => {
+                                            call_obj.insert(
+                                                "extra_content".into(),
+                                                json!({
+                                                    "google": {
+                                                        "thought_signature": zenko_core::GEMINI_THOUGHT_SIGNATURE_SKIP_SENTINEL
+                                                    }
+                                                }),
+                                            );
+                                        }
+                                        None => {}
                                     }
-                                })
+                                }
+                                Value::Object(call_obj)
                             })
                             .collect();
                         let content_val = match msg.content.is_empty() {
@@ -393,6 +418,7 @@ mod tests {
                         id: "call_1".into(),
                         name: "read_file".into(),
                         arguments: json!({"path": "README.md"}),
+                        extra_content: None,
                     }],
                     tool_call_id: None,
                     name: None,
@@ -707,5 +733,42 @@ mod tests {
             openai_body["prompt_cache_key"],
             Value::String("zk-pfx-abcdef".into())
         );
+
+        // Gemini 2.5+ & OpenRouter echo `extra_content.google.thought_signature` on tool calls,
+        // while strict providers (Mistral, Groq, OpenAI) strip it cleanly on failover.
+        req.messages[1].tool_calls[0].extra_content = Some(json!({
+            "google": { "thought_signature": "sig_gemini_turn1" }
+        }));
+        for provider_id in ["gemini", "openrouter"] {
+            let desc = find_provider(provider_id);
+            let body = build_request_body_for_descriptor(desc.dialect, desc, &req);
+            assert_eq!(
+                body["messages"][2]["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
+                Value::String("sig_gemini_turn1".into()),
+                "{provider_id} must echo Gemini thought_signature extra_content"
+            );
+        }
+        for provider_id in ["mistral", "groq", "openai"] {
+            let desc = find_provider(provider_id);
+            let body = build_request_body_for_descriptor(desc.dialect, desc, &req);
+            assert!(
+                body["messages"][2]["tool_calls"][0].get("extra_content").is_none(),
+                "{provider_id} must strip extra_content to prevent unknown-field errors on failover"
+            );
+        }
+
+        // Cross-provider failover back to Gemini: when a historical tool call came from another
+        // model (extra_content == None), Gemini receives Google's official validator skip sentinel
+        // while OpenRouter/Mistral do NOT inject a synthetic sentinel.
+        req.messages[1].tool_calls[0].extra_content = None;
+        let gem_desc = find_provider("gemini");
+        let gem_body = build_request_body_for_descriptor(gem_desc.dialect, gem_desc, &req);
+        assert_eq!(
+            gem_body["messages"][2]["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
+            Value::String(zenko_core::GEMINI_THOUGHT_SIGNATURE_SKIP_SENTINEL.into())
+        );
+        let or_desc = find_provider("openrouter");
+        let or_body = build_request_body_for_descriptor(or_desc.dialect, or_desc, &req);
+        assert!(or_body["messages"][2]["tool_calls"][0].get("extra_content").is_none());
     }
 }

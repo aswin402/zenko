@@ -3,7 +3,7 @@
 //! and standard OpenAI-compatible responses — zero regex.
 
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use tokio::sync::mpsc;
 use zenko_core::{LlmDelta, Result, ToolCall, UsageStats, ZenkoError};
 
@@ -146,11 +146,13 @@ struct PendingToolCall {
     id: String,
     name: String,
     args_buf: String,
+    extra_content: Option<Value>,
 }
 
 #[derive(Default)]
 pub struct SseAccumulator {
     tool_calls: BTreeMap<usize, PendingToolCall>,
+    emitted_tool_indices: BTreeSet<usize>,
     pub finish_reason: Option<String>,
     flushed_tools: bool,
     think_splitter: ThinkTagSplitter,
@@ -164,6 +166,63 @@ impl SseAccumulator {
         self.flush_tool_calls(tx).await;
     }
 
+    async fn emit_pending_call(
+        idx: usize,
+        pending: PendingToolCall,
+        tx: &mpsc::Sender<Result<LlmDelta>>,
+    ) {
+        if pending.name.trim().is_empty() {
+            return;
+        }
+        let parsed_args = match pending.args_buf.trim().is_empty() {
+            true => json!({}),
+            false => serde_json::from_str(&pending.args_buf)
+                .unwrap_or_else(|_| json!({ "_raw": pending.args_buf })),
+        };
+        let id = match pending.id.is_empty() {
+            true => format!("call_{idx}"),
+            false => pending.id,
+        };
+        let _ = tx
+            .send(Ok(LlmDelta::ToolCallComplete(ToolCall {
+                id,
+                name: pending.name,
+                arguments: parsed_args,
+                extra_content: pending.extra_content,
+            })))
+            .await;
+    }
+
+    /// Streaming early-flush: once a higher tool-call index `incoming_idx` begins streaming,
+    /// any earlier index `k < incoming_idx` whose name is present and whose `args_buf` already
+    /// parses as a complete JSON object is emitted immediately so read-only tools can overlap
+    /// execution with the remainder of the LLM stream.
+    async fn flush_completed_earlier_tool_calls(
+        &mut self,
+        incoming_idx: usize,
+        tx: &mpsc::Sender<Result<LlmDelta>>,
+    ) {
+        let ready_indices: Vec<usize> = self
+            .tool_calls
+            .iter()
+            .filter(|&(&k, p)| {
+                k < incoming_idx
+                    && !self.emitted_tool_indices.contains(&k)
+                    && !p.name.trim().is_empty()
+                    && !p.args_buf.trim().is_empty()
+                    && serde_json::from_str::<Value>(&p.args_buf)
+                        .is_ok_and(|v| v.is_object())
+            })
+            .map(|(&k, _)| k)
+            .collect();
+        for k in ready_indices {
+            if let Some(pending) = self.tool_calls.remove(&k) {
+                self.emitted_tool_indices.insert(k);
+                Self::emit_pending_call(k, pending, tx).await;
+            }
+        }
+    }
+
     pub async fn flush_tool_calls(&mut self, tx: &mpsc::Sender<Result<LlmDelta>>) {
         if self.flushed_tools || self.tool_calls.is_empty() {
             return;
@@ -171,25 +230,9 @@ impl SseAccumulator {
         self.flushed_tools = true;
         let calls = std::mem::take(&mut self.tool_calls);
         for (idx, pending) in calls {
-            if pending.name.trim().is_empty() {
-                continue;
+            if self.emitted_tool_indices.insert(idx) {
+                Self::emit_pending_call(idx, pending, tx).await;
             }
-            let parsed_args = match pending.args_buf.trim().is_empty() {
-                true => json!({}),
-                false => serde_json::from_str(&pending.args_buf)
-                    .unwrap_or_else(|_| json!({ "_raw": pending.args_buf })),
-            };
-            let id = match pending.id.is_empty() {
-                true => format!("call_{idx}"),
-                false => pending.id,
-            };
-            let _ = tx
-                .send(Ok(LlmDelta::ToolCallComplete(ToolCall {
-                    id,
-                    name: pending.name,
-                    arguments: parsed_args,
-                })))
-                .await;
         }
     }
 }
@@ -336,6 +379,17 @@ pub async fn process_sse_line(
             if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
                 for tc in tcs {
                     let incoming_id = tc.get("id").and_then(Value::as_str).unwrap_or("");
+                    let next_free_slot = || {
+                        acc.tool_calls
+                            .keys()
+                            .next_back()
+                            .copied()
+                            .into_iter()
+                            .chain(acc.emitted_tool_indices.iter().next_back().copied())
+                            .max()
+                            .map(|k| k + 1)
+                            .unwrap_or(0)
+                    };
                     let idx = match tc.get("index").and_then(Value::as_u64) {
                         Some(n) => n as usize,
                         None => {
@@ -346,21 +400,22 @@ pub async fn process_sse_line(
                                     .iter()
                                     .find(|(_, p)| p.id == incoming_id)
                                     .map(|(&k, _)| k)
-                                    .unwrap_or_else(|| {
-                                        acc.tool_calls
-                                            .keys()
-                                            .next_back()
-                                            .map(|k| k + 1)
-                                            .unwrap_or(0)
-                                    })
+                                    .unwrap_or_else(next_free_slot)
                             } else {
                                 acc.tool_calls.keys().next_back().copied().unwrap_or(0)
                             }
                         }
                     };
+                    acc.flush_completed_earlier_tool_calls(idx, tx).await;
+                    if acc.emitted_tool_indices.contains(&idx) {
+                        continue;
+                    }
                     let entry = acc.tool_calls.entry(idx).or_default();
                     if !incoming_id.is_empty() {
                         entry.id = incoming_id.to_string();
+                    }
+                    if let Some(ec) = tc.get("extra_content").filter(|v| !v.is_null()) {
+                        entry.extra_content = Some(ec.clone());
                     }
                     if let Some(func) = tc.get("function") {
                         if let Some(name) = func.get("name").and_then(Value::as_str)
@@ -433,12 +488,17 @@ pub async fn emit_non_streaming_response(
                         .unwrap_or("{}");
                     let parsed_args = serde_json::from_str(raw_args)
                         .unwrap_or_else(|_| json!({ "_raw": raw_args }));
+                    let extra_content = tc
+                        .get("extra_content")
+                        .filter(|v| !v.is_null())
+                        .cloned();
                     if !name.is_empty() {
                         let _ = tx
                             .send(Ok(LlmDelta::ToolCallComplete(ToolCall {
                                 id,
                                 name,
                                 arguments: parsed_args,
+                                extra_content,
                             })))
                             .await;
                     }
@@ -620,5 +680,47 @@ mod tests {
         // Anthropic cache_read_input_tokens extraction
         let anth = json!({"usage": {"prompt_tokens": 100, "completion_tokens": 20, "cache_read_input_tokens": 80}});
         assert_eq!(extract_usage(&anth).expect("usage").cache_read_tokens, 80);
+    }
+
+    #[tokio::test]
+    async fn sse_preserves_gemini_extra_content_and_early_flushes_completed_earlier_tool_calls() {
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut acc = SseAccumulator::default();
+
+        // Tool 0 completes with Gemini thought_signature `extra_content`
+        let l1 = r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_g0","extra_content":{"google":{"thought_signature":"sig_abc123"}},"function":{"name":"read_file","arguments":"{\"path\":\"a.rs\"}"}}]}}]}"#;
+        process_sse_line(l1, &mut acc, &tx).await.expect("l1");
+        assert!(rx.try_recv().is_err(), "tool 0 waits until next index or finish_reason");
+
+        // Tool 1 starts streaming -> tool 0 MUST immediately early-flush BEFORE finish_reason!
+        let l2 = r#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_g1","function":{"name":"read_file","arguments":"{\"path\":"}}]}}]}"#;
+        process_sse_line(l2, &mut acc, &tx).await.expect("l2");
+        let early = rx.try_recv().expect("tool 0 must early-flush when tool 1 starts").expect("ok");
+        match early {
+            LlmDelta::ToolCallComplete(tc) => {
+                assert_eq!(tc.id, "call_g0");
+                assert_eq!(tc.name, "read_file");
+                assert_eq!(tc.arguments["path"], "a.rs");
+                assert_eq!(
+                    tc.extra_content.as_ref().and_then(|e| e["google"]["thought_signature"].as_str()),
+                    Some("sig_abc123")
+                );
+            }
+            other => panic!("expected early ToolCallComplete, got {other:?}"),
+        }
+
+        // Tool 1 finishes and stream ends -> only tool 1 emits on flush (zero duplicates!)
+        let l3 = r#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"\"b.rs\"}"}}]},"finish_reason":"tool_calls"}]}"#;
+        process_sse_line(l3, &mut acc, &tx).await.expect("l3");
+        acc.flush_all(&tx).await;
+        drop(tx);
+
+        let mut remaining_ids = Vec::new();
+        while let Some(Ok(ev)) = rx.recv().await {
+            if let LlmDelta::ToolCallComplete(tc) = ev {
+                remaining_ids.push(tc.id);
+            }
+        }
+        assert_eq!(remaining_ids, vec!["call_g1"]);
     }
 }

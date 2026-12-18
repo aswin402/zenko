@@ -645,11 +645,15 @@ impl AgentRuntime {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
+        let freeze_plan_schemas = cfg.context.freeze_tool_schemas
+            && active_role.is_none()
+            && !effective_custom_read_only;
         let mut session_scope = SessionToolScope {
             role_id: active_role.map(|r| r.id.to_string()),
             active_model: Some(model.clone()),
             permission: effective_permission,
             custom_read_only: effective_custom_read_only,
+            freeze_plan_schemas,
             custom_tool_subset: custom_tool_subset.clone(),
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext {
@@ -659,9 +663,9 @@ impl AgentRuntime {
                 zpowers_enabled: cfg.orchestrator.zpowers.mode != zenko_core::ZPowersMode::Off,
                 web_search_enabled: cfg.web_search.enabled,
                 browser_enabled: cfg.browser.enabled,
-                read_only: effective_permission == PermissionMode::Plan
-                    || effective_custom_read_only
-                    || active_role.is_some_and(|r| r.read_only),
+                read_only: effective_custom_read_only
+                    || active_role.is_some_and(|r| r.read_only)
+                    || (effective_permission == PermissionMode::Plan && !freeze_plan_schemas),
             },
         };
         let repo_scope = project_scope_for_workspace(&workspace_dir);
@@ -1803,38 +1807,114 @@ impl AgentRuntime {
             let mut usage = UsageStats::default();
             let mut finish_reason: Option<String> = None;
 
-            while let Some(item) = stream.next().await {
-                match item? {
-                    LlmDelta::Thinking(t) => {
-                        let now = std::time::Instant::now();
-                        thinking_started.get_or_insert(now);
-                        thinking_ended = Some(now);
-                        thinking_buf.push_str(&t);
-                        self.emit(AgentEvent::ThinkingDelta {
-                            session_id: session_id.clone(),
-                            turn_id: turn_id.clone(),
-                            text: t,
-                        });
+            // Streaming Read-Only Tool Pre-Execution (Claude Code `StreamingToolExecutor` pattern):
+            // As soon as a completed pure read-only `ToolConcurrency::Shared` tool call arrives on
+            // `LlmDelta::ToolCallComplete`, overlap its I/O concurrently with the remainder of the
+            // LLM stream (bounded by `MAX_PARALLEL_TOOLS`, silent on the event bus until verified
+            // post-stream, and auto-cancelled on stream error / truncation / budget guard).
+            let phase_gating_active =
+                active_role.is_none() && cfg.orchestrator.enabled && cfg.orchestrator.phase_gating;
+            let spec_sem = Arc::new(tokio::sync::Semaphore::new(MAX_PARALLEL_TOOLS));
+            let spec_cancel = cancel.child_token();
+            let mut spec_futs: futures_util::stream::FuturesUnordered<
+                std::pin::Pin<
+                    Box<dyn std::future::Future<Output = (usize, Result<ExecutedToolCall>)> + Send + '_>,
+                >,
+            > = futures_util::stream::FuturesUnordered::new();
+            let mut spec_done: HashMap<usize, ExecutedToolCall> = HashMap::new();
+
+            loop {
+                tokio::select! {
+                    biased;
+                    Some((done_idx, done_res)) = spec_futs.next(), if !spec_futs.is_empty() => {
+                        if let Ok(exec) = done_res {
+                            spec_done.insert(done_idx, exec);
+                        }
                     }
-                    LlmDelta::ReasoningItem(ri) => {
-                        reasoning_items.push(ri);
-                    }
-                    LlmDelta::Text(t) => {
-                        text_buf.push_str(&t);
-                        self.emit(AgentEvent::TextDelta {
-                            session_id: session_id.clone(),
-                            turn_id: turn_id.clone(),
-                            text: t,
-                        });
-                    }
-                    LlmDelta::ToolCallComplete(tc) => {
-                        tool_calls.push(tc);
-                    }
-                    LlmDelta::Usage(u) => {
-                        usage = u;
-                    }
-                    LlmDelta::Done { finish_reason: fr } => {
-                        finish_reason = fr;
+                    next_item = stream.next() => {
+                        let Some(item) = next_item else {
+                            break;
+                        };
+                        let delta = match item {
+                            Ok(d) => d,
+                            Err(err) => {
+                                spec_cancel.cancel();
+                                drop(spec_futs);
+                                return Err(err);
+                            }
+                        };
+                        match delta {
+                            LlmDelta::Thinking(t) => {
+                                let now = std::time::Instant::now();
+                                thinking_started.get_or_insert(now);
+                                thinking_ended = Some(now);
+                                thinking_buf.push_str(&t);
+                                self.emit(AgentEvent::ThinkingDelta {
+                                    session_id: session_id.clone(),
+                                    turn_id: turn_id.clone(),
+                                    text: t,
+                                });
+                            }
+                            LlmDelta::ReasoningItem(ri) => {
+                                reasoning_items.push(ri);
+                            }
+                            LlmDelta::Text(t) => {
+                                text_buf.push_str(&t);
+                                self.emit(AgentEvent::TextDelta {
+                                    session_id: session_id.clone(),
+                                    turn_id: turn_id.clone(),
+                                    text: t,
+                                });
+                            }
+                            LlmDelta::ToolCallComplete(tc) => {
+                                let tc_idx = tool_calls.len();
+                                tool_calls.push(tc.clone());
+                                if let Some((canon_tc, was_coerced)) = self
+                                    .check_streaming_preexec_eligible(
+                                        cfg,
+                                        effective_permission,
+                                        &session_scope,
+                                        phase_gating_active,
+                                        &orch.guard,
+                                        tc,
+                                    )
+                                {
+                                    let sem = Arc::clone(&spec_sem);
+                                    let sid = session_id.clone();
+                                    let ctx_ref = tool_ctx.clone();
+                                    let cancel_ref = spec_cancel.clone();
+                                    let headless = opts.headless_no_wait;
+                                    spec_futs.push(Box::pin(async move {
+                                        let Ok(_permit) = sem.acquire_owned().await else {
+                                            return (tc_idx, Err(ZenkoError::Cancelled));
+                                        };
+                                        let res = self
+                                            .execute_single_tool_call_with_options(
+                                                cfg,
+                                                &sid,
+                                                effective_permission,
+                                                &ctx_ref,
+                                                headless,
+                                                canon_tc,
+                                                tool_router::DispatchOptions {
+                                                    pre_coerced: was_coerced,
+                                                    skip_deferred_activation: true,
+                                                    suppress_events: true,
+                                                },
+                                                &cancel_ref,
+                                            )
+                                            .await;
+                                        (tc_idx, res)
+                                    }));
+                                }
+                            }
+                            LlmDelta::Usage(u) => {
+                                usage = u;
+                            }
+                            LlmDelta::Done { finish_reason: fr } => {
+                                finish_reason = fr;
+                            }
+                        }
                     }
                 }
             }
@@ -1997,6 +2077,8 @@ impl AgentRuntime {
             }
 
             if budget_exceeded {
+                spec_cancel.cancel();
+                drop(spec_futs);
                 // Keep session history 100% protocol-valid if the LLM emitted tool_calls on the halting iteration
                 for tc in &tool_calls {
                     let skip_ev = self.store.append_event(
@@ -2178,6 +2260,14 @@ impl AgentRuntime {
                 break;
             }
 
+            // Drain any remaining speculative read-only futures launched during SSE streaming.
+            while let Some((done_idx, done_res)) = spec_futs.next().await {
+                if let Ok(exec) = done_res {
+                    spec_done.insert(done_idx, exec);
+                }
+            }
+            drop(spec_futs);
+
             // Pre-tool deterministic Role Policy Guard (subagent allowlist/denylist) +
             // Phase Gate (`Recon -> Plan -> Execute` on Orchestrated turns) & Read-Only Intent Gate.
             let total_wave_calls = tool_calls.len();
@@ -2191,6 +2281,13 @@ impl AgentRuntime {
             let mut saw_phase_gate_redirect = false;
 
             for (idx, mut tc) in tool_calls.into_iter().enumerate() {
+                if let Some(exec) = spec_done.remove(&idx) {
+                    tool_router::emit_replayed_tool_events(self, &session_id, &exec);
+                    tool_calls_count += 1;
+                    pre_executed_indexed.push((idx, exec));
+                    continue;
+                }
+
                 // Canonicalize tool-name aliases FIRST (defeats CWE-180: validate-before-canonicalize)
                 // so coercion, session scope, phase gating, checkpointing, and wave scheduling all
                 // evaluate the exact canonical tool name.
@@ -2224,9 +2321,6 @@ impl AgentRuntime {
                 }
                 permitted_indexed.push((idx, tc));
             }
-
-            let phase_gating_active =
-                active_role.is_none() && cfg.orchestrator.enabled && cfg.orchestrator.phase_gating;
 
             // Two-stage wave ordering: if the model emitted a planning/fast-track tool alongside
             // sibling workspace mutations in the SAME wave (e.g. `session_task(batch)` + `write_file`),
@@ -2272,6 +2366,7 @@ impl AgentRuntime {
                                     tool_router::DispatchOptions {
                                         pre_coerced,
                                         skip_deferred_activation: false,
+                                        suppress_events: false,
                                     },
                                     &cancel_ref,
                                 )
@@ -2477,6 +2572,7 @@ impl AgentRuntime {
                                     tool_router::DispatchOptions {
                                         pre_coerced,
                                         skip_deferred_activation: false,
+                                        suppress_events: false,
                                     },
                                     &cancel_ref,
                                 )
@@ -3815,6 +3911,70 @@ impl AgentRuntime {
         tc: &ToolCall,
     ) -> ToolConcurrency {
         tool_router::classify_tool_call(self, cfg, effective_permission, tc)
+    }
+
+    /// Determines whether an incoming streamed `ToolCall` is strictly eligible for speculative
+    /// read-only pre-execution while the LLM is still streaming subsequent tool calls.
+    ///
+    /// Guarantees:
+    /// 1. Only pure `ToolConcurrency::Shared` calls passing `ExecPolicy::Allow` (never HITL/Deny/Keyed/Global).
+    /// 2. Excludes tools that dispatch nested calls or mutate session state (`STREAMING_PREEXEC_EXCLUDED_TOOLS`).
+    /// 3. Enforces alias canonicalization, schema coercion, `SessionToolScope`, and `phase_gating`.
+    pub(super) fn check_streaming_preexec_eligible(
+        &self,
+        cfg: &ZenkoConfig,
+        effective_permission: PermissionMode,
+        session_scope: &SessionToolScope,
+        phase_gating_active: bool,
+        guard: &crate::orchestrator::guard::ExecutionGuard,
+        mut tc: ToolCall,
+    ) -> Option<(ToolCall, bool)> {
+        let canonical = zenko_core::resolve_tool_name_alias(&tc.name);
+        if canonical != tc.name {
+            tc.name = canonical.to_string();
+        }
+        let (coerced_args, was_coerced) = self.coerce_tool_call_args_tracked(&tc.name, tc.arguments);
+        tc.arguments = coerced_args;
+        if tc.arguments.get("_raw").is_some() {
+            return None;
+        }
+        if zenko_core::STREAMING_PREEXEC_EXCLUDED_TOOLS.contains(&tc.name.as_str()) {
+            return None;
+        }
+        if tc.name == TOOL_INVOKE_TOOL {
+            let (inner_name, inner_args) = zenko_core::peek_invoke_proxy_target(&tc.arguments)?;
+            let inner_canon = zenko_core::resolve_tool_name_alias(inner_name);
+            if zenko_core::STREAMING_PREEXEC_EXCLUDED_TOOLS.contains(&inner_canon) {
+                return None;
+            }
+            if inner_args.get("_raw").is_some() {
+                return None;
+            }
+            if session_scope
+                .permits_invocation(inner_canon, inner_args)
+                .is_err()
+            {
+                return None;
+            }
+        }
+        if session_scope
+            .permits_invocation(&tc.name, &tc.arguments)
+            .is_err()
+        {
+            return None;
+        }
+        if phase_gating_active
+            && !matches!(
+                guard.check_pre_tool_phase_gate(true, &tc.name, &tc.arguments),
+                PhaseGateDecision::Allow
+            )
+        {
+            return None;
+        }
+        match self.classify_tool_call(cfg, effective_permission, &tc) {
+            ToolConcurrency::Shared => Some((tc, was_coerced)),
+            ToolConcurrency::Keyed(_) | ToolConcurrency::Global => None,
+        }
     }
 
     #[cfg(test)]

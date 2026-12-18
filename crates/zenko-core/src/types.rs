@@ -196,11 +196,30 @@ pub struct SessionEvent {
     pub created_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
     pub arguments: serde_json::Value,
+    /// Provider-specific opaque metadata that must be echoed back verbatim on multi-turn
+    /// tool calls (e.g. Google Gemini 2.5+ `extra_content: { "google": { "thought_signature": "..." } }`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_content: Option<serde_json::Value>,
+}
+
+impl ToolCall {
+    pub fn new(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        arguments: serde_json::Value,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            arguments,
+            extra_content: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

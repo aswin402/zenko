@@ -33,12 +33,52 @@ use zenko_core::{
 };
 use zenko_tools::coerce::{coerce_and_repair_args_tracked, format_compact_schema_hint};
 
-/// Caller-supplied dispatch flags avoiding redundant schema coercion and preserving
-/// KV-cache-frozen `tools[]` arrays when executing deferred tools through proxies.
+/// Caller-supplied dispatch flags avoiding redundant schema coercion, preserving
+/// KV-cache-frozen `tools[]` arrays when executing deferred tools through proxies, and
+/// supporting silent speculative streaming pre-execution with deterministic post-stream replay.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct DispatchOptions {
     pub pre_coerced: bool,
     pub skip_deferred_activation: bool,
+    pub suppress_events: bool,
+}
+
+/// Replays the deterministic `ToolCallStarted` + `ToolCallFinished` event pair for a
+/// speculatively pre-executed read-only tool call after the LLM stream completes cleanly.
+pub(crate) fn emit_replayed_tool_events(
+    rt: &AgentRuntime,
+    session_id: &str,
+    exec: &ExecutedToolCall,
+) {
+    let (display_name, display_args) = match (
+        exec.tool_name.as_str() == TOOL_INVOKE_TOOL,
+        peek_invoke_proxy_target(&exec.arguments),
+    ) {
+        (true, Some((inner_name, inner_args))) => (inner_name.to_string(), inner_args),
+        _ => (exec.tool_name.clone(), &exec.arguments),
+    };
+    let effective_risk = rt
+        .tools
+        .get(&display_name)
+        .map(|t| effective_tool_risk(&display_name, &t.spec(), display_args))
+        .unwrap_or(RiskLevel::Safe);
+    let args_preview = format_prioritized_args_preview(display_args, 320);
+    rt.emit(AgentEvent::ToolCallStarted {
+        session_id: session_id.to_string(),
+        call_id: exec.tool_call_id.clone(),
+        tool_name: display_name.clone(),
+        args_preview,
+        risk: effective_risk,
+    });
+    rt.emit(AgentEvent::ToolCallFinished {
+        session_id: session_id.to_string(),
+        call_id: exec.tool_call_id.clone(),
+        tool_name: display_name,
+        is_error: exec.output.is_error,
+        duration_ms: exec.duration_ms,
+        diff: exec.output.diff.clone(),
+        output_preview: truncate_preview(&exec.output.content, 600),
+    });
 }
 
 /// Classifies the wave-scheduler concurrency lock for a tool invocation, escalating any
@@ -54,11 +94,7 @@ pub(crate) fn classify_tool_call(
     if eff_name == TOOL_INVOKE_TOOL
         && let Some((target_name, target_args)) = peek_invoke_proxy_target(&tc.arguments)
     {
-        let inner = ToolCall {
-            id: tc.id.clone(),
-            name: target_name.to_string(),
-            arguments: target_args.clone(),
-        };
+        let inner = ToolCall::new(tc.id.clone(), target_name, target_args.clone());
         return classify_tool_call(rt, cfg, effective_permission, &inner);
     }
     let Some(tool) = rt.tools.get(eff_name) else {
@@ -719,24 +755,28 @@ pub(crate) async fn dispatch_tool_call_with_options(
         }
         let outer_preview = format_prioritized_args_preview(&tc.arguments, 320);
         if let Some(raw_err) = diagnose_unrecovered_raw_args(TOOL_INVOKE_TOOL, &tc.arguments) {
-            rt.emit(AgentEvent::ToolCallStarted {
-                session_id: session_id.to_string(),
-                call_id: tc.id.clone(),
-                tool_name: tc.name.clone(),
-                args_preview: outer_preview,
-                risk: proxy_spec.risk,
-            });
+            if !opts.suppress_events {
+                rt.emit(AgentEvent::ToolCallStarted {
+                    session_id: session_id.to_string(),
+                    call_id: tc.id.clone(),
+                    tool_name: tc.name.clone(),
+                    args_preview: outer_preview,
+                    risk: proxy_spec.risk,
+                });
+            }
             let output = ToolOutput::err(raw_err);
             let duration_ms = start_ts.elapsed().as_millis() as u64;
-            rt.emit(AgentEvent::ToolCallFinished {
-                session_id: session_id.to_string(),
-                call_id: tc.id.clone(),
-                tool_name: tc.name.clone(),
-                is_error: true,
-                output_preview: truncate_preview(&output.content, 240),
-                diff: None,
-                duration_ms,
-            });
+            if !opts.suppress_events {
+                rt.emit(AgentEvent::ToolCallFinished {
+                    session_id: session_id.to_string(),
+                    call_id: tc.id.clone(),
+                    tool_name: tc.name.clone(),
+                    is_error: true,
+                    output_preview: truncate_preview(&output.content, 240),
+                    diff: None,
+                    duration_ms,
+                });
+            }
             return Ok(ExecutedToolCall {
                 tool_call_id: tc.id,
                 tool_name: tc.name,
@@ -754,27 +794,31 @@ pub(crate) async fn dispatch_tool_call_with_options(
                 tc.arguments = target_args;
             }
             Err(err_msg) => {
-                rt.emit(AgentEvent::ToolCallStarted {
-                    session_id: session_id.to_string(),
-                    call_id: tc.id.clone(),
-                    tool_name: tc.name.clone(),
-                    args_preview: outer_preview,
-                    risk: proxy_spec.risk,
-                });
+                if !opts.suppress_events {
+                    rt.emit(AgentEvent::ToolCallStarted {
+                        session_id: session_id.to_string(),
+                        call_id: tc.id.clone(),
+                        tool_name: tc.name.clone(),
+                        args_preview: outer_preview,
+                        risk: proxy_spec.risk,
+                    });
+                }
                 let output = match err_msg == "missing `tool` name" {
                     true => format_tool_error_with_schema(&proxy_spec, ZenkoError::Tool(err_msg)),
                     false => ToolOutput::err(err_msg),
                 };
                 let duration_ms = start_ts.elapsed().as_millis() as u64;
-                rt.emit(AgentEvent::ToolCallFinished {
-                    session_id: session_id.to_string(),
-                    call_id: tc.id.clone(),
-                    tool_name: tc.name.clone(),
-                    is_error: true,
-                    output_preview: truncate_preview(&output.content, 240),
-                    diff: None,
-                    duration_ms,
-                });
+                if !opts.suppress_events {
+                    rt.emit(AgentEvent::ToolCallFinished {
+                        session_id: session_id.to_string(),
+                        call_id: tc.id.clone(),
+                        tool_name: tc.name.clone(),
+                        is_error: true,
+                        output_preview: truncate_preview(&output.content, 240),
+                        diff: None,
+                        duration_ms,
+                    });
+                }
                 return Ok(ExecutedToolCall {
                     tool_call_id: tc.id,
                     tool_name: tc.name,
@@ -853,24 +897,28 @@ pub(crate) async fn dispatch_tool_call_with_options(
             .effective_session_scope(session_id)
             .permits_invocation(&tc.name, &tc.arguments)
     {
-        rt.emit(AgentEvent::ToolCallStarted {
-            session_id: session_id.to_string(),
-            call_id: tc.id.clone(),
-            tool_name: tc.name.clone(),
-            args_preview,
-            risk: effective_risk,
-        });
+        if !opts.suppress_events {
+            rt.emit(AgentEvent::ToolCallStarted {
+                session_id: session_id.to_string(),
+                call_id: tc.id.clone(),
+                tool_name: tc.name.clone(),
+                args_preview,
+                risk: effective_risk,
+            });
+        }
         let output = ToolOutput::err(denied);
         let duration_ms = start_ts.elapsed().as_millis() as u64;
-        rt.emit(AgentEvent::ToolCallFinished {
-            session_id: session_id.to_string(),
-            call_id: tc.id.clone(),
-            tool_name: tc.name.clone(),
-            is_error: true,
-            output_preview: truncate_preview(&output.content, 240),
-            diff: None,
-            duration_ms,
-        });
+        if !opts.suppress_events {
+            rt.emit(AgentEvent::ToolCallFinished {
+                session_id: session_id.to_string(),
+                call_id: tc.id.clone(),
+                tool_name: tc.name.clone(),
+                is_error: true,
+                output_preview: truncate_preview(&output.content, 240),
+                diff: None,
+                duration_ms,
+            });
+        }
         return Ok(finalize_result(
             tc.id,
             tc.name,
@@ -886,24 +934,28 @@ pub(crate) async fn dispatch_tool_call_with_options(
     // ExecPolicy, HITL approval, or tool execution so the model gets an exact diagnostic instead
     // of a misleading `missing <field>` error that triggers blind retries.
     if let Some(raw_err) = diagnose_unrecovered_raw_args(&tc.name, &tc.arguments) {
-        rt.emit(AgentEvent::ToolCallStarted {
-            session_id: session_id.to_string(),
-            call_id: tc.id.clone(),
-            tool_name: tc.name.clone(),
-            args_preview,
-            risk: effective_risk,
-        });
+        if !opts.suppress_events {
+            rt.emit(AgentEvent::ToolCallStarted {
+                session_id: session_id.to_string(),
+                call_id: tc.id.clone(),
+                tool_name: tc.name.clone(),
+                args_preview,
+                risk: effective_risk,
+            });
+        }
         let output = ToolOutput::err(raw_err);
         let duration_ms = start_ts.elapsed().as_millis() as u64;
-        rt.emit(AgentEvent::ToolCallFinished {
-            session_id: session_id.to_string(),
-            call_id: tc.id.clone(),
-            tool_name: tc.name.clone(),
-            is_error: true,
-            output_preview: truncate_preview(&output.content, 240),
-            diff: None,
-            duration_ms,
-        });
+        if !opts.suppress_events {
+            rt.emit(AgentEvent::ToolCallFinished {
+                session_id: session_id.to_string(),
+                call_id: tc.id.clone(),
+                tool_name: tc.name.clone(),
+                is_error: true,
+                output_preview: truncate_preview(&output.content, 240),
+                diff: None,
+                duration_ms,
+            });
+        }
         return Ok(finalize_result(
             tc.id,
             tc.name,
@@ -935,13 +987,15 @@ pub(crate) async fn dispatch_tool_call_with_options(
         }
         false => None,
     };
-    rt.emit(AgentEvent::ToolCallStarted {
-        session_id: session_id.to_string(),
-        call_id: tc.id.clone(),
-        tool_name: tc.name.clone(),
-        args_preview: args_preview.clone(),
-        risk: effective_risk,
-    });
+    if !opts.suppress_events {
+        rt.emit(AgentEvent::ToolCallStarted {
+            session_id: session_id.to_string(),
+            call_id: tc.id.clone(),
+            tool_name: tc.name.clone(),
+            args_preview: args_preview.clone(),
+            risk: effective_risk,
+        });
+    }
 
     // Stage 3 & 4: PreToolUse hook, ExecPolicy, HITL approval, deferred activation, execution.
     let mut tool_output = authorize_and_invoke(
@@ -1397,15 +1451,17 @@ pub(crate) async fn dispatch_tool_call_with_options(
     )
     .await;
 
-    rt.emit(AgentEvent::ToolCallFinished {
-        session_id: session_id.to_string(),
-        call_id: tc.id.clone(),
-        tool_name: tc.name.clone(),
-        is_error: tool_output.is_error,
-        duration_ms,
-        diff: tool_output.diff.clone(),
-        output_preview: truncate_preview(&tool_output.content, 600),
-    });
+    if !opts.suppress_events {
+        rt.emit(AgentEvent::ToolCallFinished {
+            session_id: session_id.to_string(),
+            call_id: tc.id.clone(),
+            tool_name: tc.name.clone(),
+            is_error: tool_output.is_error,
+            duration_ms,
+            diff: tool_output.diff.clone(),
+            output_preview: truncate_preview(&tool_output.content, 600),
+        });
+    }
 
     if tc.name == TOOL_SKILL_VIEW
         && !tool_output.is_error

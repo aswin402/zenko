@@ -2445,6 +2445,18 @@ pub const TOOL_NAME_ALIASES: &[(&str, &str)] = &[
     ("glob", TOOL_GLOB_FIND),
     ("find_files", TOOL_GLOB_FIND),
     ("ls", TOOL_LIST_DIR),
+    (TOOL_WEB_SEARCH, TOOL_ZSEARCH),
+];
+
+/// Declarative list of tools excluded from speculative streaming read-only pre-execution
+/// (because they either dispatch nested sub-calls, mutate session activation state, or interact
+/// with the user/orchestrator rather than executing pure read-only I/O).
+pub const STREAMING_PREEXEC_EXCLUDED_TOOLS: &[&str] = &[
+    TOOL_BATCH_TOOLS,
+    TOOL_TOOL_SEARCH,
+    TOOL_SKILL_VIEW,
+    TOOL_ASK_USER,
+    TOOL_ORCHESTRATE_CONTROL,
 ];
 
 /// Declarative parameter-key aliases applied ONLY when the canonical key exists in a tool's
@@ -3574,6 +3586,11 @@ pub const ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS: &[&str] = &[
 
 // Provider protocol constants
 pub const PROVIDER_ID_OPENAI_CODEX: &str = "openai_codex";
+pub const PROVIDER_ID_GEMINI: &str = "gemini";
+/// Official Google Gemini 2.5+/3 OpenAI-compat fallback sentinel injected ONLY on historical
+/// assistant tool calls that originated from another provider (e.g. cross-provider failover or
+/// mid-session model switches) so Gemini's multi-turn `thought_signature` validator never 400s.
+pub const GEMINI_THOUGHT_SIGNATURE_SKIP_SENTINEL: &str = "skip_thought_signature_validator";
 pub const PROVIDER_HTTP_REFERER: &str = "https://github.com/aswin402/zenko";
 pub const PROVIDER_X_TITLE: &str = "Zenko Autonomous Agent";
 pub const MINIMAX_TEMP_MIN: f32 = 0.01;
