@@ -243,12 +243,128 @@ pub(crate) struct SessionToolScope {
     /// transitions while enforcing strict read-only policy in `ExecPolicy` + `<plan_mode>` reminder.
     pub freeze_plan_schemas: bool,
     pub custom_tool_subset: HashSet<String>,
+    /// Explicit capability-lattice bottom (`⊥`, `none:none`): when true, ALL tools are denied.
+    /// Guarantees disjoint parent→child subset intersections NEVER widen to an empty-set wildcard.
+    pub scope_denied_all: bool,
     pub demoted_tools: BTreeSet<String>,
     pub availability: ToolAvailabilityContext,
 }
 
+/// Result of computing the monotonic capability meet `P ⊓ R` when spawning a child subagent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ChildScopeMeet {
+    pub permission: PermissionMode,
+    pub read_only: bool,
+    pub tool_subset: Vec<String>,
+    pub denied_all: bool,
+}
+
 impl SessionToolScope {
+    #[inline]
+    pub(crate) fn is_denied_all(&self) -> bool {
+        self.scope_denied_all
+            || self
+                .custom_tool_subset
+                .contains(zenko_core::TOOL_SCOPE_BOTTOM_SENTINEL)
+    }
+
+    /// Monotonic capability meet (`P ⊓ R`) inspired by `tool-lattice`'s `MiniScope`:
+    /// 1. Child can NEVER escape a parent's read-only constraint or permission ceiling.
+    /// 2. If parent has a scoped `custom_tool_subset`, child cannot widen to unrestricted `[]`.
+    /// 3. If `parent ∩ requested = ∅`, clamps to explicit bottom sentinel (`none:none`)
+    ///    so disjoint subsets NEVER silently fall back to empty-set wildcard access!
+    pub(crate) fn meet_child_request(
+        parent: &SessionToolScope,
+        role_desc: Option<&zenko_core::SubagentRoleDescriptor>,
+        requested_read_only: Option<bool>,
+        requested_subset: &[String],
+    ) -> ChildScopeMeet {
+        let parent_role_ro = parent
+            .role_id
+            .as_deref()
+            .and_then(find_subagent_role)
+            .is_some_and(|r| r.read_only);
+        let parent_ro =
+            parent.custom_read_only || parent_role_ro || parent.permission == PermissionMode::Plan;
+        let effective_read_only = parent_ro
+            || role_desc.is_some_and(|r| r.read_only)
+            || requested_read_only.unwrap_or(false);
+        let role_perm = match effective_read_only {
+            true => PermissionMode::Plan,
+            false => parent.permission,
+        };
+        let permission = PermissionMode::strictest(parent.permission, role_perm);
+
+        let req_set: BTreeSet<String> = requested_subset
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| match s == zenko_core::TOOL_SCOPE_BOTTOM_SENTINEL {
+                true => s.to_string(),
+                false => zenko_core::resolve_tool_name_alias(s).to_string(),
+            })
+            .collect();
+
+        if parent.is_denied_all() || req_set.contains(zenko_core::TOOL_SCOPE_BOTTOM_SENTINEL) {
+            return ChildScopeMeet {
+                permission,
+                read_only: effective_read_only,
+                tool_subset: vec![zenko_core::TOOL_SCOPE_BOTTOM_SENTINEL.to_string()],
+                denied_all: true,
+            };
+        }
+
+        let parent_set: BTreeSet<String> = parent
+            .custom_tool_subset
+            .iter()
+            .map(|s| zenko_core::resolve_tool_name_alias(s.trim()).to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        match (parent_set.is_empty(), req_set.is_empty()) {
+            (true, true) => ChildScopeMeet {
+                permission,
+                read_only: effective_read_only,
+                tool_subset: Vec::new(),
+                denied_all: false,
+            },
+            (true, false) => ChildScopeMeet {
+                permission,
+                read_only: effective_read_only,
+                tool_subset: req_set.into_iter().collect(),
+                denied_all: false,
+            },
+            (false, true) => ChildScopeMeet {
+                permission,
+                read_only: effective_read_only,
+                tool_subset: parent_set.into_iter().collect(),
+                denied_all: false,
+            },
+            (false, false) => {
+                let intersection: Vec<String> =
+                    parent_set.intersection(&req_set).cloned().collect();
+                match intersection.is_empty() {
+                    true => ChildScopeMeet {
+                        permission,
+                        read_only: effective_read_only,
+                        tool_subset: vec![zenko_core::TOOL_SCOPE_BOTTOM_SENTINEL.to_string()],
+                        denied_all: true,
+                    },
+                    false => ChildScopeMeet {
+                        permission,
+                        read_only: effective_read_only,
+                        tool_subset: intersection,
+                        denied_all: false,
+                    },
+                }
+            }
+        }
+    }
+
     pub(crate) fn permits_spec(&self, spec: &ToolSpec) -> bool {
+        if self.is_denied_all() {
+            return false;
+        }
         if let Some(role_desc) = self.role_id.as_deref().and_then(find_subagent_role)
             && !role_desc.permits_tool(&spec.name)
         {
@@ -271,6 +387,12 @@ impl SessionToolScope {
         tool_name: &str,
         args: &Value,
     ) -> std::result::Result<(), String> {
+        if self.is_denied_all() {
+            return Err(format!(
+                "Tool `{tool_name}` denied: session capability scope is empty (`{}`).",
+                zenko_core::TOOL_SCOPE_BOTTOM_SENTINEL
+            ));
+        }
         if !self.custom_tool_subset.is_empty() && !self.custom_tool_subset.contains(tool_name) {
             return Err(format!(
                 "Tool `{tool_name}` is outside this session's scoped `tool_subset`."
@@ -352,6 +474,8 @@ pub(crate) struct SessionControl {
     output_dedup: Mutex<crate::read_less::SessionOutputDedup>,
     loaded_scoped_rules: Mutex<BTreeSet<String>>,
     last_microcompact_cut: AtomicUsize,
+    last_search_query: Mutex<Option<String>>,
+    tainted_by_untrusted_output: AtomicBool,
 }
 
 /// RAII guard binding the live `SessionToolScope` while a turn executes (restores previous scope on drop).
@@ -463,6 +587,9 @@ pub struct AgentRuntime {
     pub mcp_clients: Arc<McpClientManager>,
     pub file_state: Arc<SessionFileTracker>,
     pub prefix_cache: Arc<SessionPrefixTracker>,
+    pub tool_health: Arc<zenko_tools::ToolHealthTracker>,
+    pub read_cache: Arc<zenko_tools::WriteEpochReadCache>,
+    pub jargon_aligner: Arc<zenko_tools::JargonAligner>,
     pub pty: Arc<PtySessionManager>,
     os_sandbox: Arc<AtomicBool>,
     pub trigger_limiter: Arc<TriggerRateLimiter>,
@@ -691,6 +818,9 @@ impl AgentRuntime {
             mcp_clients,
             file_state: Arc::new(SessionFileTracker::new()),
             prefix_cache: Arc::new(SessionPrefixTracker::new()),
+            tool_health: Arc::new(zenko_tools::ToolHealthTracker::new()),
+            read_cache: Arc::new(zenko_tools::WriteEpochReadCache::new()),
+            jargon_aligner: Arc::new(zenko_tools::JargonAligner::new()),
             pty,
             os_sandbox,
             trigger_limiter: Arc::new(TriggerRateLimiter::new()),
@@ -4389,6 +4519,7 @@ impl AgentRuntime {
             custom_read_only: false,
             freeze_plan_schemas,
             custom_tool_subset: HashSet::new(),
+            scope_denied_all: false,
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext {
                 has_mcp_servers: self.has_configured_mcp_servers(),
@@ -4411,6 +4542,38 @@ impl AgentRuntime {
         {
             scope.active_model = Some(model_id.to_string());
         }
+    }
+
+    pub(crate) fn set_last_search_query(&self, session_id: &str, query: &str) {
+        let ctrl = self.session_control(session_id);
+        if let Ok(mut slot) = ctrl.last_search_query.lock() {
+            *slot = Some(query.to_string());
+        }
+    }
+
+    pub(crate) fn take_last_search_query(&self, session_id: &str) -> Option<String> {
+        let ctrl = self.session_control(session_id);
+        ctrl.last_search_query
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+    }
+
+    pub(crate) fn mark_session_untrusted_taint(&self, session_id: &str) {
+        let ctrl = self.session_control(session_id);
+        ctrl.tainted_by_untrusted_output
+            .store(true, Ordering::Release);
+    }
+
+    pub(crate) fn reset_session_untrusted_taint(&self, session_id: &str) {
+        let ctrl = self.session_control(session_id);
+        ctrl.tainted_by_untrusted_output
+            .store(false, Ordering::Release);
+    }
+
+    pub(crate) fn is_session_untrusted_tainted(&self, session_id: &str) -> bool {
+        let ctrl = self.session_control(session_id);
+        ctrl.tainted_by_untrusted_output.load(Ordering::Acquire)
     }
 
     pub(crate) fn has_installed_skills(&self) -> bool {

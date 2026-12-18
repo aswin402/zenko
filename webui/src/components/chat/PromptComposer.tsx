@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { AnimatePresence } from 'motion/react'
 import {
   AtSign,
   FilePlus,
@@ -76,7 +77,7 @@ import {
   resolveComposerFocusColor,
   resolveComposerShellRadiusPx,
 } from '@/components/chat/ComposerFocusFrame'
-import { ComposerTodoDrawer } from '@/components/chat/ComposerTodoDrawer'
+import { ComposerTodoDrawer, hasActiveTodoDrawerTasks } from '@/components/chat/ComposerTodoDrawer'
 import { LibrariesMetalFx } from '@/components/libraries/LibrariesDevKit'
 import { resolveComponentChrome } from '@/lib/chrome'
 import {
@@ -1397,7 +1398,7 @@ export const PromptComposer = memo(function PromptComposer({
           )
 
           const showTodoDrawer =
-            chatSlot?.chatcn_show_todo_list !== false && sessionTasks.length > 0
+            chatSlot?.chatcn_show_todo_list !== false && hasActiveTodoDrawerTasks(sessionTasks)
           const shellRadiusPx = resolveComposerShellRadiusPx(
             rawComposerVariant,
             chatSlot?.component_chrome?.prompt_input,
@@ -1541,9 +1542,15 @@ export const PromptComposer = memo(function PromptComposer({
                 </div>
               ) : null}
               <div className="relative z-10 flex w-full min-w-0 flex-col">
-                {showTodoDrawer ? (
-                  <ComposerTodoDrawer tasks={sessionTasks} chatSlot={chatSlot} />
-                ) : null}
+                <AnimatePresence initial={false}>
+                  {showTodoDrawer ? (
+                    <ComposerTodoDrawer
+                      key="composer-todo-drawer"
+                      tasks={sessionTasks}
+                      chatSlot={chatSlot}
+                    />
+                  ) : null}
+                </AnimatePresence>
                 <div
                   data-slot="composer-elevation-shell"
                   data-composer-shadow={showBackdropShadow ? backdropSpec.shadowVariant : undefined}

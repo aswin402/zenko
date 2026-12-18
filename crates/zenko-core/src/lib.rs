@@ -1,3 +1,4 @@
+pub mod approval;
 pub mod config;
 pub mod constants;
 pub mod error;
@@ -10,6 +11,7 @@ pub mod types;
 pub mod ui;
 pub mod vault;
 
+pub use approval::*;
 pub use config::*;
 pub use constants::*;
 pub use error::{Result, ZenkoError};

@@ -1014,6 +1014,7 @@ mod tests {
                         call_id: "c2".into(),
                         tool_name: "shell".into(),
                         args_preview: r#"{"command":"cargo test"}"#.into(),
+                        args_hash: String::new(),
                         risk: RiskLevel::Dangerous,
                         status: ApprovalStatus::Pending,
                         resolved_by: None,

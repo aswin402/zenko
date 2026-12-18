@@ -304,16 +304,20 @@ impl SubagentSupervisor {
             compact_preview(&goal, SUBAGENT_TITLE_PREVIEW_CHARS)
         );
 
-        // Hermes monotonic permission ceiling: child can NEVER exceed parent privilege!
-        // Both built-in read-only roles (`explorer`, `architect`) and dynamic `read_only: true`
-        // subagents strictly clamp to rank-0 `PermissionMode::Plan` so dual-mode tools (`git`,
-        // `lsp`, `memory`, `zbrowser`) cannot mutate state.
-        let effective_read_only = role.read_only || req.read_only.unwrap_or(false);
-        let role_perm = match effective_read_only {
-            true => PermissionMode::Plan,
-            false => parent_perm,
-        };
-        let child_perm = PermissionMode::strictest(parent_perm, role_perm);
+        // Monotonic capability-lattice meet (`P ⊓ R`): child can NEVER exceed parent privilege,
+        // escape parent read-only scope, or widen a scoped `custom_tool_subset` (disjoint
+        // intersections clamp to `none:none` bottom sentinel, never empty-set wildcard!).
+        let mut parent_scope = rt.effective_session_scope(&parent_sid);
+        parent_scope.permission = PermissionMode::strictest(parent_perm, parent_scope.permission);
+        let scope_meet = crate::runtime::SessionToolScope::meet_child_request(
+            &parent_scope,
+            Some(role),
+            req.read_only,
+            &req.tool_subset,
+        );
+        let effective_read_only = scope_meet.read_only;
+        let child_perm = scope_meet.permission;
+        let effective_tool_subset = scope_meet.tool_subset;
 
         // Determine workspace isolation mode (explicit worktree vs role default vs inherit)
         let default_mode = match role.default_workspace {
@@ -485,7 +489,7 @@ impl SubagentSupervisor {
             max_cost_usd,
             req.custom_directive.clone(),
             Some(effective_read_only),
-            req.tool_subset.clone(),
+            effective_tool_subset,
         );
 
         match req.run_in_background {

@@ -2676,7 +2676,248 @@ pub const TOOL_BM25_MIN_SCORE: f64 = 1.5;
 /// Common English stopwords stripped from free-text `tool_search` queries when informative terms exist.
 pub const TOOL_BM25_STOPWORDS: &[&str] = &[
     "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "how", "in", "into", "is",
-    "it", "of", "on", "or", "that", "the", "this", "to", "use", "using", "with",
+    "it", "of", "on", "or", "that", "the", "this", "to", "use", "using", "with", "any", "about",
+    "we", "had", "our", "their", "up", "out", "can", "if",
+];
+
+// ── Tool-Lattice Inspired Cryptographic Approval, Capability Meet & Hybrid Search Constants ──
+pub const TOOL_APPROVAL_HASH_DOMAIN_SEP: &str = "|";
+/// Explicit bottom sentinel representing an empty capability meet (`P ⊓ R = ⊥`) so disjoint
+/// parent→child `custom_tool_subset` intersections NEVER silently widen to an empty-set wildcard.
+pub const TOOL_SCOPE_BOTTOM_SENTINEL: &str = "none:none";
+
+pub const TOOL_HYBRID_EMBED_DIM: usize = 256;
+pub const TOOL_HYBRID_SUBWORD_DIM: usize = 192;
+pub const TOOL_HYBRID_CONCEPT_DIM: usize = 64;
+pub const TOOL_HYBRID_SUBWORD_WEIGHT: f32 = 0.78;
+pub const TOOL_HYBRID_CONCEPT_WEIGHT: f32 = 0.62;
+pub const TOOL_HYBRID_ALPHA_BM25: f64 = 0.65;
+pub const TOOL_HYBRID_LEX_CONF_K: f64 = 4.0;
+pub const TOOL_HYBRID_SEMANTIC_FLOOR: f64 = 0.22;
+pub const TOOL_HYBRID_FINAL_MIN_SCORE: f64 = 0.20;
+pub const TOOL_HYBRID_NAME_TOKEN_IDF_BOOST: f64 = 0.90;
+pub const TOOL_HYBRID_SUBSTR_IDF_BOOST: f64 = 0.45;
+pub const TOOL_HYBRID_NEGATION_NAME_MULT: f64 = 0.08;
+pub const TOOL_HYBRID_NEGATION_DESC_MULT: f64 = 0.30;
+pub const TOOL_HYBRID_DESTRUCTIVE_UNASKED_MULT: f64 = 0.25;
+pub const TOOL_HYBRID_CLAUSE_WHOLE_WEIGHT: f64 = 0.35;
+pub const TOOL_HYBRID_CLAUSE_BEST_WEIGHT: f64 = 0.65;
+pub const TOOL_HYBRID_PATH_PLACEHOLDER: &str = "file";
+
+// ── Batch 2: Beta-Bernoulli Tool Health Circuit Breaker, Write-Epoch Read Cache, OOV-IDF Jargon ──
+pub const TOOL_HEALTH_PRIOR_ALPHA: f64 = 2.0;
+pub const TOOL_HEALTH_PRIOR_BETA: f64 = 0.5;
+pub const TOOL_HEALTH_SUCCESS_ALPHA_DELTA: f64 = 1.0;
+pub const TOOL_HEALTH_FAILURE_BETA_DELTA: f64 = 1.5;
+pub const TOOL_HEALTH_MAX_EVIDENCE_WEIGHT: f64 = 40.0;
+pub const TOOL_HEALTH_CIRCUIT_STRIKES: u32 = 3;
+pub const TOOL_HEALTH_CIRCUIT_MIN_MEAN: f64 = 0.35;
+pub const TOOL_HEALTH_CIRCUIT_OPEN_MULT: f64 = 0.25;
+pub const TOOL_HEALTH_CLOSED_BASE_MULT: f64 = 0.75;
+
+pub const TOOL_READ_CACHE_TTL_SECS: u64 = 15;
+pub const TOOL_READ_CACHE_MAX_ENTRIES_PER_SESSION: usize = 64;
+pub const TOOL_READ_CACHE_MAX_SESSIONS: usize = 32;
+pub const TOOL_READ_CACHE_MAX_OUTPUT_BYTES: usize = 128 * 1024;
+/// Deterministic local/workspace read-only tools eligible for write-epoch O(1) coherence caching.
+/// Excludes network/web/clock/external-MCP/stateful tools so remote state never serves stale hits.
+pub const TOOL_READ_CACHE_ALLOWLIST: &[&str] = &[
+    TOOL_READ_FILE,
+    TOOL_CODE_SEARCH,
+    TOOL_LIST_DIR,
+    TOOL_GLOB_FIND,
+    TOOL_GIT,
+    TOOL_LSP,
+    TOOL_ARCH_MAP,
+    TOOL_KNOWLEDGE_GRAPH,
+];
+
+pub const TOOL_JARGON_MIN_TOKEN_LEN: usize = 3;
+pub const TOOL_JARGON_MIN_SUPPORT: u32 = 1;
+pub const TOOL_JARGON_MIN_PRECISION: f64 = 0.80;
+pub const TOOL_JARGON_MAX_BOOST: f64 = 0.68;
+pub const TOOL_JARGON_EMA_ALPHA: f32 = 0.25;
+pub const TOOL_JARGON_CENTROID_MIN_SAMPLES: u32 = 2;
+pub const TOOL_JARGON_CENTROID_MAX_BOOST: f64 = 0.18;
+pub const TOOL_JARGON_MAX_TERMS: usize = 512;
+
+/// Generic mutation-negation verbs (`"without modifying"`, `"without altering"`, `"without changing"`)
+/// that signal strict read-only intent across ALL mutating sibling tools.
+pub const TOOL_GENERIC_MUTATION_NEG_VERBS: &[&str] = &[
+    "modify", "modifying", "alter", "altering", "change", "changing", "mutate", "mutating",
+    "write", "writing", "edit", "editing", "update", "updating",
+];
+
+/// Negation cue tokens splitting positive query intent from distinguishing-negation exclusions.
+pub const TOOL_NEGATION_CUES: &[&str] = &[
+    "without",
+    "never",
+    "not",
+    "avoid",
+    "except",
+    "excluding",
+    "dont",
+    "don't",
+    "no",
+];
+
+/// Clause conjunctions enabling multi-clause scoring on compound tool discovery queries.
+pub const TOOL_CLAUSE_CONJUNCTIONS: &[&str] = &["and", "then", "also", "plus"];
+
+/// File extensions recognized by the deterministic path-literal normalizer (zero regex).
+pub const TOOL_PATH_FILE_EXTENSIONS: &[&str] = &[
+    "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "go", "java", "kt", "c", "cc", "cpp",
+    "h", "hpp", "cs", "rb", "php", "swift", "md", "txt", "json", "yaml", "yml", "toml", "xml",
+    "ini", "conf", "cfg", "env", "lock", "sql", "sh", "bash", "zsh", "css", "scss", "html",
+    "htm", "pdf", "docx", "doc", "pptx", "ppt", "xlsx", "xls", "csv", "svg", "png", "jpg",
+];
+
+/// Document/web extensions whose format semantics remain informative after path stripping.
+pub const TOOL_FORMAT_PRESERVE_EXTENSIONS: &[&str] = &[
+    "pdf", "docx", "pptx", "xlsx", "csv", "html", "htm", "svg", "png",
+];
+
+/// Strictly destructive verbs (irreversible / teardown / resolution actions) that should be
+/// demoted when a query never requests a destructive or closing action.
+pub const TOOL_STRICT_DESTRUCTIVE_VERBS: &[&str] = &[
+    "delete",
+    "drop",
+    "destroy",
+    "terminate",
+    "remove",
+    "kill",
+    "purge",
+    "flush",
+    "prune",
+    "archive",
+    "cancel",
+    "resolve",
+    "mute",
+];
+
+/// State-mutating verbs demoted when a clause expresses read-only/inspection/drafting intent
+/// without asking for mutation (or when explicitly negated).
+pub const TOOL_MUTATION_ACTION_VERBS: &[&str] = &[
+    "merge",
+    "close",
+    "migrate",
+    "migration",
+    "apply",
+    "deploy",
+    "send",
+    "post",
+    "publish",
+    "charge",
+    "create",
+    "put",
+    "write",
+    "update",
+];
+
+pub const TOOL_HYBRID_MUTATION_READONLY_MULT: f64 = 0.22;
+
+/// Declarative intent cues signaling read-only inspection, listing, drafting, or querying.
+pub const TOOL_READONLY_INTENT_TERMS: &[&str] = &[
+    "read",
+    "readonly",
+    "inspect",
+    "check",
+    "list",
+    "show",
+    "get",
+    "peek",
+    "view",
+    "query",
+    "search",
+    "find",
+    "fetch",
+    "status",
+    "logs",
+    "diff",
+    "blame",
+    "history",
+    "draft",
+    "explain",
+    "describe",
+    "who",
+    "see",
+    "look",
+];
+
+/// 35 orthogonal semantic concept clusters projected into the 64-D concept subspace of
+/// Zenko's zero-dep 256-D hybrid embedder. Terms deliberately target tool-action concepts
+/// (never generic programming language names) so non-tool coding queries yield zero noise.
+pub const TOOL_CONCEPT_CLUSTERS: &[&[&str]] = &[
+    // 0: Git history / blame / commits / diff
+    &["git", "blame", "commit", "diff", "history", "edited", "modified", "author", "last", "branch", "repo", "vcs", "changelog"],
+    // 1: Browser automation / DOM / UI clicking
+    &["browser", "zbrowser", "webpage", "website", "click", "clicking", "button", "buttons", "dom", "selector", "form", "screenshot", "headless", "navigate", "dynamic", "automate"],
+    // 2: Payments / charges / billing / invoices / Stripe
+    &["stripe", "payment", "payments", "charge", "charges", "billing", "invoice", "settlement", "transaction", "card", "subscription", "customer"],
+    // 3: Paging / on-call / production outages / PagerDuty
+    &["pagerduty", "oncall", "on-call", "page", "paging", "duty", "engineer", "outage", "incident", "alert", "alerts", "wake", "urgency", "escalation", "crashing", "downtime", "site"],
+    // 4: Past chat sessions / transcripts / conversation search
+    &["session", "sessions", "transcript", "transcripts", "conversation", "conversations", "chat", "earlier", "past", "previous", "historical", "turn"],
+    // 5: Document extraction / PDF / DOCX / PPTX / XLSX
+    &["extract", "pdf", "docx", "pptx", "xlsx", "spreadsheet", "slide", "slides", "deck", "document", "documents", "attached", "tables", "scanned", "readable", "doc"],
+    // 6: Subagents / delegation / parallel workers / worktree
+    &["subagent", "subagents", "spawn", "delegate", "delegation", "specialist", "worker", "parallel", "worktree", "isolated", "separate", "copy", "background"],
+    // 7: Recurring schedules / cron / reminders / alarms
+    &["cron", "schedule", "recurring", "repeating", "alarm", "reminder", "reminders", "periodic", "weekday", "morning", "daily", "timer", "interval", "timed"],
+    // 8: SQL / Postgres / database read-only queries
+    &["postgres", "postgresql", "sql", "select", "database", "records", "rows", "table", "tables", "schema", "query", "peek", "readonly", "explain", "pg"],
+    // 9: Architecture diagrams / dependency topology / graphs
+    &["architecture", "diagram", "topology", "dependency", "dependencies", "module", "crate", "crates", "graph", "visualize", "map", "service", "compiler", "relations"],
+    // 10: Language server / IDE intelligence / diagnostics / hover
+    &["lsp", "hover", "definition", "references", "diagnostics", "symbols", "symbol", "language", "server", "goto", "typecheck"],
+    // 11: Code refactoring / AST rename
+    &["refactor", "refactoring", "rename", "ast", "structural", "cleanup"],
+    // 12: Persistent memory / notes / recall
+    &["memory", "remember", "recall", "persistent", "notes", "findings", "brain", "decisions", "knowledge", "save", "store"],
+    // 13: Research vault / papers / citations
+    &["research", "vault", "paper", "papers", "cited", "citations", "synthesize", "specification", "reference"],
+    // 14: Web fetching / HTTP / HTML / markdown crawling
+    &["fetch", "http", "https", "html", "markdown", "url", "crawl", "scrape", "web", "webpage", "documentation"],
+    // 15: Kubernetes / pods / cluster / deployments
+    &["kubernetes", "k8s", "kubectl", "pod", "pods", "cluster", "namespace", "deployment", "rollout", "manifest", "replica", "replicas", "node", "taints", "container"],
+    // 16: Docker / containers / images / compose
+    &["docker", "containers", "dockerfile", "compose", "image", "images", "dangling"],
+    // 17: Slack / channels / workspace messaging
+    &["slack", "channel", "channels", "thread", "dm", "emoji", "reaction"],
+    // 18: Issue trackers / tickets / Linear / Jira
+    &["linear", "jira", "ticket", "tickets", "issue", "issues", "jql", "board", "sprint", "cycle", "priority", "story", "bug", "assignee"],
+    // 19: Pull requests / GitHub / GitLab / CI pipelines
+    &["github", "gitlab", "pull", "pr", "prs", "mr", "mrs", "merge", "pipeline", "workflows", "actions", "ci", "release", "tag", "reviewers"],
+    // 20: Error tracking / Sentry / exceptions / crashes
+    &["sentry", "exception", "exceptions", "stacktrace", "crash", "crashes", "breadcrumbs", "unresolved"],
+    // 21: Observability / metrics / Datadog / Prometheus / CloudWatch
+    &["datadog", "prometheus", "promql", "metrics", "timeseries", "apm", "latency", "monitor", "monitors", "cloudwatch", "logs", "stdout", "stderr", "tail"],
+    // 22: Cache / Redis / CDN / Cloudflare / DNS
+    &["redis", "cache", "cached", "ttl", "evict", "flush", "cloudflare", "cdn", "dns", "purge", "edge", "zone"],
+    // 23: Cloud infrastructure / AWS / Terraform / S3 / EC2 / IAM
+    &["aws", "s3", "bucket", "ec2", "iam", "roles", "terraform", "infrastructure", "drift", "cloud", "instance", "instances"],
+    // 24: Email / Gmail / inbox / drafts
+    &["gmail", "email", "emails", "inbox", "draft", "reply", "outbound", "sender", "subject"],
+    // 25: Calendar / meetings / events
+    &["calendar", "meeting", "meetings", "invite", "attendees", "events", "busy", "slots"],
+    // 26: Wiki / Notion / Confluence / runbooks
+    &["notion", "confluence", "wiki", "runbooks", "articles", "pages", "blocks", "cql"],
+    // 27: Design / Figma / SVG / assets
+    &["figma", "artboards", "frames", "design", "tokens", "assets", "svg", "png"],
+    // 28: Background jobs / shell scripts / host apps
+    &["job", "jobs", "stdin", "terminate", "script", "scripts", "shell", "desktop", "host", "binary", "binaries"],
+    // 29: Skills / economy / minimalism / workflows / goals
+    &["skill", "skills", "telemetry", "friction", "economy", "budget", "minimalism", "verbosity", "workflow", "dag", "goal", "zpowers"],
+    // 30: MCP external resources
+    &["mcp", "resource", "resources", "uri", "server"],
+    // 31: Action polarity — create / trigger / open / write
+    &["create", "trigger", "open", "start", "post", "publish", "upload", "compose", "write", "add", "update"],
+    // 32: Refunds / reimbursement / returning money (distinct from charging cards!)
+    &["refund", "refunds", "reimburse", "cash", "money", "back", "buyer", "order", "returning", "return"],
+    // 33: Outbound chat notifications / messaging alerts (distinct from listing channels!)
+    &["notify", "notification", "notifications", "send", "post", "message", "messages", "alert", "broadcast", "ping"],
+    // 34: Read-only SQL / inspection intent (distinct from DDL migrations / dropping tables!)
+    &["readonly", "select", "rows", "records", "peek", "inspect", "read", "safe"],
 ];
 /// Maximum entries shown when `read_file` gracefully falls back to listing an in-workspace directory.
 pub const READ_FILE_DIR_FALLBACK_MAX_ENTRIES: usize = 60;

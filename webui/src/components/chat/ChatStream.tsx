@@ -68,6 +68,7 @@ import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionCha
 import { CheckpointMenuButton } from '@/components/chat/Phase6Bar'
 import { SkillCrudMenuButton } from '@/components/chat/SkillCrudMenuButton'
 import { AskUserCard } from '@/components/chat/AskUserCard'
+import { hasActiveTodoDrawerTasks } from '@/components/chat/ComposerTodoDrawer'
 import {
   Conversation,
   ConversationContent,
@@ -2759,7 +2760,7 @@ export function ChatStream({
 
   const turnGapClass = TURN_SPACING_GAP[chatSlot.turn_spacing || 'balanced'] || 'gap-6'
   const hasDockedTodoDrawer =
-    chatSlot.chatcn_show_todo_list !== false && sessionTasks.length > 0
+    chatSlot.chatcn_show_todo_list !== false && hasActiveTodoDrawerTasks(sessionTasks)
   const composerClearanceClass = hasDockedTodoDrawer ? 'pb-72' : 'pb-48'
 
   return (

@@ -469,6 +469,7 @@
             custom_read_only: false,
             freeze_plan_schemas: false,
             custom_tool_subset: HashSet::new(),
+            scope_denied_all: false,
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext {
                 has_mcp_servers: false,
@@ -560,6 +561,7 @@
             custom_read_only: false,
             freeze_plan_schemas: false,
             custom_tool_subset: HashSet::new(),
+            scope_denied_all: false,
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext {
                 has_mcp_servers: false,
@@ -816,6 +818,7 @@
             custom_read_only: false,
             freeze_plan_schemas: false,
             custom_tool_subset: HashSet::new(),
+            scope_denied_all: false,
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext::default(),
         };
@@ -850,6 +853,7 @@
             custom_read_only: false,
             freeze_plan_schemas: false,
             custom_tool_subset: HashSet::new(),
+            scope_denied_all: false,
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext {
                 has_mcp_servers: false,
@@ -2056,6 +2060,7 @@
             custom_read_only: false,
             freeze_plan_schemas: false,
             custom_tool_subset: HashSet::new(),
+            scope_denied_all: false,
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext::default(),
         };
@@ -2161,6 +2166,7 @@
             custom_read_only: false,
             freeze_plan_schemas: false,
             custom_tool_subset: HashSet::new(),
+            scope_denied_all: false,
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext::default(),
         };
@@ -3860,6 +3866,7 @@ async fn tool_system_hardening_script_block_disk_check_invoke_single_pass_and_zb
         permission: PermissionMode::Autonomous,
         role_id: Some(zenko_core::SUBAGENT_ROLE_EXPLORER.into()),
         custom_tool_subset: std::collections::HashSet::new(),
+        scope_denied_all: false,
         custom_read_only: true,
             freeze_plan_schemas: false,
         demoted_tools: BTreeSet::new(),

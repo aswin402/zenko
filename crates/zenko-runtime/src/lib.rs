@@ -29,6 +29,8 @@ pub mod skill_lift;
 pub mod skill_opt;
 pub mod suggest;
 pub mod telemetry;
+#[cfg(test)]
+mod tool_lattice_bench;
 pub mod tool_router;
 pub mod watchers;
 pub mod workflow_miner;

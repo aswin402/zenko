@@ -9,7 +9,6 @@ import {
   ChevronUp,
   Circle,
   ListTodo,
-  X,
 } from 'lucide-react'
 import { CompactScrollOverlay } from '@/components/ui/CompactScrollThumb'
 import { Tooltip } from '@/components/ui/chatcn/tooltip'
@@ -307,6 +306,11 @@ function isTaskFinished(task: SessionTask): boolean {
   return task.status === 'done'
 }
 
+/** True when at least one session task is still active/incomplete so the composer Todo Drawer should render. */
+export function hasActiveTodoDrawerTasks(tasks: readonly SessionTask[]): boolean {
+  return tasks.length > 0 && tasks.some((t) => !isTaskFinished(t))
+}
+
 export interface ComposerTodoDrawerProps {
   tasks: readonly SessionTask[]
   chatSlot?: ComponentSlots['chat_page']
@@ -320,8 +324,8 @@ export interface ComposerTodoDrawerProps {
  *
  * Uses a single uniform 1px top/side hairline border (`border border-b-0 rounded-t-[14px]`)
  * matching the composer shell seamlessly, displays a bounded N-row stack (default 4 rows),
- * and smoothly glides completed items upward and out of sight while upcoming todos rise into
- * view. Supports 5 curated minimal styles, collapse/expand, completed-task peek, and close (`×`).
+ * smoothly glides completed items upward and out of sight while upcoming todos rise into
+ * view, and automatically removes itself from the Prompt Input Shell once all tasks are done.
  */
 export const ComposerTodoDrawer = memo(function ComposerTodoDrawer({
   tasks,
@@ -331,7 +335,6 @@ export const ComposerTodoDrawer = memo(function ComposerTodoDrawer({
 }: ComposerTodoDrawerProps) {
   const reducedMotion = useReducedMotion() === true
   const [expanded, setExpanded] = useState(defaultExpanded)
-  const [dismissed, setDismissed] = useState(false)
   const [showCompletedPeek, setShowCompletedPeek] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
   const prevTaskCountRef = useRef(tasks.length)
@@ -348,8 +351,8 @@ export const ComposerTodoDrawer = memo(function ComposerTodoDrawer({
       tasks.length > prevTaskCountRef.current ||
       (tasks.length > 0 && fingerprint !== prevFingerprintRef.current && prevTaskCountRef.current === 0)
     ) {
-      setDismissed(false)
       setExpanded(true)
+      setShowCompletedPeek(false)
     }
     prevTaskCountRef.current = tasks.length
     prevFingerprintRef.current = fingerprint
@@ -385,33 +388,9 @@ export const ComposerTodoDrawer = memo(function ComposerTodoDrawer({
       }
     }, [tasks, autoHideDone, showCompletedPeek, maxRows])
 
-  if (tasks.length === 0) return null
+  if (tasks.length === 0 || allDone) return null
 
-  const isScrollMode = !autoHideDone || showCompletedPeek || allDone
-
-  if (dismissed) {
-    return (
-      <div
-        data-slot="composer-todo-drawer-reopen"
-        className={cn('mx-2.5 flex justify-end pb-1', className)}
-      >
-        <button
-          type="button"
-          onClick={() => {
-            setDismissed(false)
-            setExpanded(true)
-          }}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--card)]/92 px-2.5 py-1 text-[11px] font-medium text-[var(--muted)] backdrop-blur-md transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)]"
-        >
-          <ListTodo aria-hidden="true" className="size-3 shrink-0 text-[var(--muted)]" />
-          <span>Session Tasks</span>
-          <span className="font-mono text-[10.5px] tabular-nums text-[var(--fg)]/80">
-            {doneCount}/{totalCount}
-          </span>
-        </button>
-      </div>
-    )
-  }
+  const isScrollMode = !autoHideDone || showCompletedPeek
 
   return (
     <motion.div
@@ -422,6 +401,7 @@ export const ComposerTodoDrawer = memo(function ComposerTodoDrawer({
       data-expanded={expanded ? 'true' : 'false'}
       initial={reducedMotion ? false : { opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
+      exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 6, height: 0 }}
       transition={reducedMotion ? { duration: 0 } : { duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
       className={cn(
         'relative mx-2.5 -mb-[1px] overflow-hidden rounded-t-[14px] border border-b-0 border-[var(--border)] bg-[var(--card)]/96 backdrop-blur-md',
@@ -438,23 +418,19 @@ export const ComposerTodoDrawer = memo(function ComposerTodoDrawer({
           data-slot="todo-drawer-toggle"
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left transition-colors hover:text-[var(--fg)]"
         >
-          {allDone ? (
-            <CheckCircle2 aria-hidden="true" className="size-3.5 shrink-0 text-[var(--muted)]" />
-          ) : (
-            <ListTodo
-              aria-hidden="true"
-              className="size-3.5 shrink-0 text-[var(--muted)]"
-            />
-          )}
+          <ListTodo
+            aria-hidden="true"
+            className="size-3.5 shrink-0 text-[var(--muted)]"
+          />
           <span
             className={cn(
               'shrink-0 text-[12.5px] font-medium text-[var(--fg)]/92',
               spec.monoText && 'font-mono text-[11.5px]',
             )}
           >
-            {allDone ? `All ${totalCount} tasks done` : 'Session Tasks'}
+            Session Tasks
           </span>
-          {!expanded && activeTask && !allDone ? (
+          {!expanded && activeTask ? (
             <span className="min-w-0 truncate text-[12px] text-[var(--muted)]">
               · {activeTask.active_label || activeTask.title}
             </span>
@@ -462,7 +438,7 @@ export const ComposerTodoDrawer = memo(function ComposerTodoDrawer({
         </button>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          {autoHideDone && doneCount > 0 && !allDone ? (
+          {autoHideDone && doneCount > 0 ? (
             <Tooltip
               content={
                 showCompletedPeek
@@ -517,18 +493,6 @@ export const ComposerTodoDrawer = memo(function ComposerTodoDrawer({
               className="grid size-5 cursor-pointer place-items-center rounded text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
             >
               {expanded ? <ChevronDown className="size-3.5" /> : <ChevronUp className="size-3.5" />}
-            </button>
-          </Tooltip>
-
-          <Tooltip content="Close task drawer">
-            <button
-              type="button"
-              onClick={() => setDismissed(true)}
-              aria-label="Close task drawer"
-              data-slot="todo-drawer-close"
-              className="grid size-5 cursor-pointer place-items-center rounded text-[var(--muted)]/80 transition-colors hover:text-[var(--fg)]"
-            >
-              <X className="size-3" />
             </button>
           </Tooltip>
         </div>

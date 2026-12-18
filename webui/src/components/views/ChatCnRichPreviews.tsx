@@ -658,6 +658,11 @@ function DockedTodoDrawerPreview({ chatSlot }: { chatSlot: UiCustomization['comp
 
       <div className="flex flex-col">
         <ComposerTodoDrawer tasks={demoTasks} chatSlot={chatSlot} />
+        {completedCount >= DEMO_DRAWER_TASKS.length ? (
+          <div className="mb-1.5 px-1 font-mono text-[10px] text-[var(--muted)]">
+            All tasks completed — drawer auto-removed from Prompt Input Shell
+          </div>
+        ) : null}
         <div className="rounded-[16px] border border-[var(--border)] bg-[var(--card)] px-4 py-2.5 text-[12.5px] text-[var(--muted)]">
           Ask Zenko anything…
         </div>

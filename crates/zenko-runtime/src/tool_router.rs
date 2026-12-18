@@ -356,34 +356,44 @@ async fn authorize_and_invoke(
 
     let allowed_set = rt.snapshot_always_allowed();
     let effective_risk = effective_tool_risk(&tc.name, spec, &tc.arguments);
-    let mut verdict = evaluate_policy(
-        effective_permission,
-        &cfg.policy,
-        spec,
-        &tc.arguments,
-        &allowed_set,
-    );
-    // Inspect the exact on-disk script block body BEFORE execution on `script_block(run)` so
-    // editing `hub:blocks/<slug>.sh` via `write_file` can never bypass shell ExecPolicy or HITL.
-    if tc.name == TOOL_SCRIPT_BLOCK
-        && tc
-            .arguments
-            .get("action")
-            .and_then(Value::as_str)
-            .and_then(ScriptBlockAction::parse)
-            == Some(ScriptBlockAction::Run)
-        && let Some(block_name) = tc.arguments.get("name").and_then(Value::as_str)
-        && let Some(body) =
+    let read_script_body = || -> Option<String> {
+        if tc.name == TOOL_SCRIPT_BLOCK
+            && tc
+                .arguments
+                .get("action")
+                .and_then(Value::as_str)
+                .and_then(ScriptBlockAction::parse)
+                == Some(ScriptBlockAction::Run)
+            && let Some(block_name) = tc.arguments.get("name").and_then(Value::as_str)
+        {
             zenko_tools::blocks::read_saved_script_body(&tool_ctx.hub_dir, block_name)
-    {
-        match evaluate_script_block_payload(effective_permission, &cfg.policy, &body) {
-            PolicyVerdict::Deny(reason) => verdict = PolicyVerdict::Deny(reason),
-            PolicyVerdict::AskUser if !matches!(verdict, PolicyVerdict::Deny(_)) => {
-                verdict = PolicyVerdict::AskUser;
-            }
-            _ => {}
+        } else {
+            None
         }
-    }
+    };
+    let evaluate_effective_verdict = |policy_cfg: &zenko_core::PolicyConfig,
+                                      script_body: Option<&str>|
+     -> PolicyVerdict {
+        let mut v = evaluate_policy(
+            effective_permission,
+            policy_cfg,
+            spec,
+            &tc.arguments,
+            &allowed_set,
+        );
+        if let Some(body) = script_body {
+            match evaluate_script_block_payload(effective_permission, policy_cfg, body) {
+                PolicyVerdict::Deny(reason) => v = PolicyVerdict::Deny(reason),
+                PolicyVerdict::AskUser if !matches!(v, PolicyVerdict::Deny(_)) => {
+                    v = PolicyVerdict::AskUser;
+                }
+                _ => {}
+            }
+        }
+        v
+    };
+    let initial_script_body = read_script_body();
+    let verdict = evaluate_effective_verdict(&cfg.policy, initial_script_body.as_deref());
 
     let approved = match verdict {
         PolicyVerdict::Deny(reason) => {
@@ -405,18 +415,76 @@ async fn authorize_and_invoke(
                 json!({ "session_id": session_id, "args": tc.arguments }),
             )
             .await;
-            match rt
+            let requested_args_hash = zenko_core::compute_tool_args_hash_with_payload(
+                &tc.name,
+                &tc.arguments,
+                initial_script_body.as_deref(),
+            );
+            let (approval_id, decision) = rt
                 .request_hitl_approval(
                     session_id,
                     &tc.id,
                     &tc.name,
                     args_preview,
+                    &requested_args_hash,
                     effective_risk,
                     cancel,
                 )
-                .await?
-            {
-                ApprovalDecision::Approve | ApprovalDecision::AlwaysAllow => true,
+                .await?;
+            match decision {
+                ApprovalDecision::Approve | ApprovalDecision::AlwaysAllow => {
+                    // Strict `Deny > Ask` dominance re-evaluation against live config & on-disk script
+                    // so a policy escalation or script edit during the approval wait can NEVER bypass Deny.
+                    let live_cfg = rt.config();
+                    let live_script_body = read_script_body();
+                    if let PolicyVerdict::Deny(reason) = evaluate_effective_verdict(
+                        &live_cfg.policy,
+                        live_script_body.as_deref(),
+                    ) {
+                        return Ok(ToolOutput::err(format!(
+                            "Denied by execpolicy after approval (`Deny > Ask` dominance): {reason}"
+                        )));
+                    }
+                    // Cryptographic argument-pinned single-use ticket consumption (`Approved -> Consumed`):
+                    // blocks TOCTOU argument/script tampering and ticket replay attacks.
+                    let live_args_hash = zenko_core::compute_tool_args_hash_with_payload(
+                        &tc.name,
+                        &tc.arguments,
+                        live_script_body.as_deref(),
+                    );
+                    match rt
+                        .store
+                        .consume_approval_ticket(&approval_id, &tc.name, &live_args_hash)?
+                    {
+                        zenko_core::ApprovalConsumeOutcome::Consumed => true,
+                        zenko_core::ApprovalConsumeOutcome::AlreadyConsumed => {
+                            return Ok(ToolOutput::err(
+                                "Approval ticket rejected: single-use ticket already consumed (replay blocked).",
+                            ));
+                        }
+                        zenko_core::ApprovalConsumeOutcome::ArgumentMismatch { .. } => {
+                            return Ok(ToolOutput::err(
+                                "Approval ticket rejected: live arguments/payload hash diverged from approved commitment (TOCTOU blocked).",
+                            ));
+                        }
+                        zenko_core::ApprovalConsumeOutcome::ToolMismatch { .. } => {
+                            return Ok(ToolOutput::err(
+                                "Approval ticket rejected: tool name mismatch.",
+                            ));
+                        }
+                        zenko_core::ApprovalConsumeOutcome::NotApproved(status) => {
+                            return Ok(ToolOutput::err(format!(
+                                "Approval ticket rejected: ticket status is `{}`.",
+                                status.as_str()
+                            )));
+                        }
+                        zenko_core::ApprovalConsumeOutcome::NotFound => {
+                            return Ok(ToolOutput::err(
+                                "Approval ticket rejected: ticket not found.",
+                            ));
+                        }
+                    }
+                }
                 ApprovalDecision::Deny => false,
             }
         }
@@ -487,9 +555,15 @@ async fn authorize_and_invoke(
                 .execute(tool_ctx, tc.arguments.clone(), cancel.clone())
                 .await
             {
-                Ok(out) => out,
+                Ok(out) => {
+                    rt.tool_health.record_outcome(&tc.name, !out.is_error);
+                    out
+                }
                 Err(ZenkoError::Cancelled) => return Err(ZenkoError::Cancelled),
-                Err(err) => return Ok(format_tool_error_with_schema(spec, err)),
+                Err(err) => {
+                    rt.tool_health.record_outcome(&tc.name, false);
+                    return Ok(format_tool_error_with_schema(spec, err));
+                }
             };
             if !out.is_error {
                 if !out.content.ends_with('\n') {
@@ -517,13 +591,49 @@ async fn authorize_and_invoke(
         crate::shunt::ShuntDecision::PassThrough => {}
     }
 
-    match tool
-        .execute(tool_ctx, tc.arguments.clone(), cancel.clone())
-        .await
+    let vault_secrets = rt.vault.all_values();
+    let cache_eligible = matches!(verdict, PolicyVerdict::Allow)
+        && zenko_tools::WriteEpochReadCache::is_tool_allowlisted(&tc.name)
+        && tool.concurrency_for_args(&tc.arguments) == zenko_core::ToolConcurrency::Shared
+        && !rt.tool_health.is_circuit_open(&tc.name);
+    let cache_epoch_snap = match cache_eligible {
+        true => Some(rt.read_cache.current_epoch(session_id)),
+        false => None,
+    };
+    let cache_key = match cache_eligible {
+        true => Some(zenko_core::compute_tool_args_hash(&tc.name, &tc.arguments)),
+        false => None,
+    };
+    if let (Some(key), Some(epoch_snap)) = (cache_key.as_deref(), cache_epoch_snap)
+        && let Some(cached_out) = rt.read_cache.get(session_id, key, epoch_snap)
     {
-        Ok(out) => Ok(out),
+        return Ok(cached_out);
+    }
+
+    let exec_res = tool
+        .execute(tool_ctx, tc.arguments.clone(), cancel.clone())
+        .await;
+    match exec_res {
+        Ok(out) => {
+            rt.tool_health.record_outcome(&tc.name, !out.is_error);
+            if !out.is_error
+                && let (Some(key), Some(epoch_snap)) = (cache_key, cache_epoch_snap)
+            {
+                let contains_secret = vault_secrets
+                    .iter()
+                    .any(|s| s.len() >= 8 && out.content.contains(s.as_str()));
+                if !contains_secret {
+                    rt.read_cache
+                        .put_if_epoch_matches(session_id, key, epoch_snap, &out);
+                }
+            }
+            Ok(out)
+        }
         Err(ZenkoError::Cancelled) => Err(ZenkoError::Cancelled),
-        Err(err) => Ok(format_tool_error_with_schema(spec, err)),
+        Err(err) => {
+            rt.tool_health.record_outcome(&tc.name, false);
+            Ok(format_tool_error_with_schema(spec, err))
+        }
     }
 }
 
@@ -1042,6 +1152,7 @@ pub(crate) async fn dispatch_tool_call_with_options(
             || tc.name == TOOL_SHELL_EXEC);
     if mutated_workspace {
         rt.record_workspace_mutation();
+        rt.read_cache.bump_write_epoch(session_id);
         if let Some(p) = tc
             .arguments
             .get("path")
@@ -1051,6 +1162,38 @@ pub(crate) async fn dispatch_tool_call_with_options(
             rt.prefix_cache
                 .invalidate_file(session_id, &tool_ctx.workspace_dir, p);
         }
+    } else if !is_shunt_redirected
+        && tool.concurrency_for_args(&tc.arguments) != zenko_core::ToolConcurrency::Shared
+    {
+        // Any non-Shared execution (e.g. write/mutating tool even on partial error) bumps
+        // write_epoch in O(1) so subsequent reads never observe stale pre-call state.
+        rt.read_cache.bump_write_epoch(session_id);
+    }
+
+    // Integrity-gated online OOV-IDF org-jargon learning: evaluate taint from PRIOR tool outputs
+    // in this turn BEFORE marking the current tool's output as taint for subsequent calls.
+    if !tool_output.is_error
+        && rt.tools.is_deferred(&tc.name)
+        && tc.name != zenko_core::TOOL_TOOL_SEARCH
+        && let Some(last_q) = rt.take_last_search_query(session_id)
+    {
+        let trust = match rt.is_session_untrusted_tainted(session_id) {
+            true => zenko_tools::JargonOutcomeTrust::UntrustedTainted,
+            false => zenko_tools::JargonOutcomeTrust::VerifiedTrusted,
+        };
+        let vocab = rt.tools.known_vocabulary();
+        rt.jargon_aligner
+            .record_verified_outcome(&last_q, &tc.name, true, trust, &vocab);
+    }
+
+    // Track untrusted external-content taint so prompt injections in fetched web/MCP pages
+    // cannot poison subsequent online jargon learning in the same turn.
+    let produces_untrusted_content = matches!(
+        tc.name.as_str(),
+        zenko_core::TOOL_WEB_FETCH | zenko_core::TOOL_ZSEARCH | zenko_core::TOOL_ZBROWSER
+    ) || tc.name.starts_with(zenko_core::MCP_TOOL_PREFIX);
+    if produces_untrusted_content && !tool_output.is_error {
+        rt.mark_session_untrusted_taint(session_id);
     }
 
     let edited_rel_paths = match !tool_output.is_error

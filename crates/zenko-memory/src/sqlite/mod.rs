@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use zenko_core::{
-    AgentMailMessage, ApprovalDecision, ApprovalRecord, ApprovalStatus, BackgroundJobRecord,
+    AgentMailMessage, ApprovalConsumeOutcome, ApprovalDecision, ApprovalRecord, ApprovalStatus,
+    BackgroundJobRecord,
     BackgroundJobStatus, ChatProject, CheckpointBackend, CronJob, CronKind, DREAM_KV_FTS_BACKFILLED_KEY,
     DREAM_KV_LEASE_KEY, DailyActivityPoint, DashboardCounts, DreamRunRecord,
     EXPORT_MAX_BATCH_LIMIT, EventKind, EventRole, GOAL_LOOP_LIST_DEFAULT_LIMIT,
@@ -202,7 +203,8 @@ impl SqliteStore {
                     status TEXT NOT NULL DEFAULT 'pending',
                     resolved_by TEXT,
                     created_at TEXT NOT NULL,
-                    resolved_at TEXT
+                    resolved_at TEXT,
+                    args_hash TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status, created_at DESC);
 
@@ -1089,6 +1091,7 @@ impl SqliteStore {
                 ("host_apps", "keywords_json", "TEXT NOT NULL DEFAULT '[]'"),
                 ("host_apps", "companion_clis_json", "TEXT NOT NULL DEFAULT '[]'"),
                 ("host_app_patterns", "notes", "TEXT NOT NULL DEFAULT ''"),
+                ("approvals", "args_hash", "TEXT NOT NULL DEFAULT ''"),
             ] {
                 ensure_column(conn, table, col, def)?;
             }
@@ -1460,6 +1463,7 @@ fn row_to_approval(r: &rusqlite::Row<'_>) -> rusqlite::Result<ApprovalRecord> {
         call_id: r.get(2)?,
         tool_name: r.get(3)?,
         args_preview: r.get(4)?,
+        args_hash: r.get::<_, Option<String>>(10)?.unwrap_or_default(),
         risk,
         status: ApprovalStatus::from_str_loose(&r.get::<_, String>(6)?),
         resolved_by: r.get(7)?,

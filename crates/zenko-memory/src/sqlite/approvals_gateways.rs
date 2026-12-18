@@ -6,8 +6,8 @@ impl SqliteStore {
     pub fn insert_approval(&self, record: &ApprovalRecord) -> Result<()> {
         self.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO approvals (id, session_id, call_id, tool_name, args_preview, risk, status, resolved_by, created_at, resolved_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                "INSERT INTO approvals (id, session_id, call_id, tool_name, args_preview, risk, status, resolved_by, created_at, resolved_at, args_hash)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     record.id,
                     record.session_id,
@@ -19,6 +19,7 @@ impl SqliteStore {
                     record.resolved_by,
                     record.created_at.to_rfc3339(),
                     record.resolved_at.map(|t| t.to_rfc3339()),
+                    record.args_hash,
                 ],
             )?;
             Ok(())
@@ -43,7 +44,7 @@ impl SqliteStore {
                 params![status.as_str(), resolved_by, now, approval_id],
             )?;
             conn.query_row(
-                "SELECT id, session_id, call_id, tool_name, args_preview, risk, status, resolved_by, created_at, resolved_at
+                "SELECT id, session_id, call_id, tool_name, args_preview, risk, status, resolved_by, created_at, resolved_at, args_hash
                  FROM approvals WHERE id = ?1",
                 params![approval_id],
                 row_to_approval,
@@ -52,10 +53,68 @@ impl SqliteStore {
         })
     }
 
+    /// Atomically transitions a cryptographically pinned approval ticket from
+    /// `approved`/`always_allowed` -> `consumed` ONLY when `tool_name` and `args_hash`
+    /// match the live invocation. Prevents both TOCTOU parameter swaps and ticket replay.
+    pub fn consume_approval_ticket(
+        &self,
+        approval_id: &str,
+        tool_name: &str,
+        live_args_hash: &str,
+    ) -> Result<ApprovalConsumeOutcome> {
+        self.with_conn(|conn| {
+            let existing = conn
+                .query_row(
+                    "SELECT id, session_id, call_id, tool_name, args_preview, risk, status, resolved_by, created_at, resolved_at, args_hash
+                     FROM approvals WHERE id = ?1",
+                    params![approval_id],
+                    row_to_approval,
+                )
+                .optional()?;
+            let Some(rec) = existing else {
+                return Ok(ApprovalConsumeOutcome::NotFound);
+            };
+            if rec.status == ApprovalStatus::Consumed {
+                return Ok(ApprovalConsumeOutcome::AlreadyConsumed);
+            }
+            if !matches!(
+                rec.status,
+                ApprovalStatus::Approved | ApprovalStatus::AlwaysAllowed
+            ) {
+                return Ok(ApprovalConsumeOutcome::NotApproved(rec.status));
+            }
+            if rec.tool_name != tool_name {
+                return Ok(ApprovalConsumeOutcome::ToolMismatch {
+                    expected_tool: rec.tool_name,
+                    live_tool: tool_name.to_string(),
+                });
+            }
+            if !zenko_core::verify_tool_args_hash(&rec.args_hash, live_args_hash) {
+                return Ok(ApprovalConsumeOutcome::ArgumentMismatch {
+                    expected_hash: rec.args_hash,
+                    live_hash: live_args_hash.to_string(),
+                });
+            }
+            let updated = conn.execute(
+                "UPDATE approvals SET status = ?1 WHERE id = ?2 AND tool_name = ?3 AND args_hash = ?4 AND status IN ('approved', 'always_allowed')",
+                params![
+                    ApprovalStatus::Consumed.as_str(),
+                    approval_id,
+                    tool_name,
+                    live_args_hash,
+                ],
+            )?;
+            match updated {
+                1 => Ok(ApprovalConsumeOutcome::Consumed),
+                _ => Ok(ApprovalConsumeOutcome::AlreadyConsumed),
+            }
+        })
+    }
+
     pub fn list_pending_approvals(&self) -> Result<Vec<ApprovalRecord>> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, session_id, call_id, tool_name, args_preview, risk, status, resolved_by, created_at, resolved_at
+                "SELECT id, session_id, call_id, tool_name, args_preview, risk, status, resolved_by, created_at, resolved_at, args_hash
                  FROM approvals WHERE status = 'pending' ORDER BY created_at DESC",
             )?;
             let rows = stmt.query_map([], row_to_approval)?;

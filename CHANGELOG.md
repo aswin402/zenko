@@ -4,6 +4,30 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.204] - 2026-12-18
+
+Upgraded Zenko’s tool retrieval, capability security, runtime resilience, and read coherence (inspired by `tool-lattice` v0.0.8 with zero new external crates), plus polished the Prompt Input Shell Todo Drawer lifecycle in the WebUI.
+
+### Hybrid `tool_search` Retrieval & Integrity-Gated Online Adaptation
+- **Zero-Dep 256-D Hybrid Retrieval Engine (`crates/zenko-core/src/constants.rs`, `crates/zenko-tools/src/{hybrid_search,lib}.rs`):**
+  - Replaced pure lexical BM25 with a cached (`AtomicU64`-generation) hybrid engine combining deterministic path/version/ticket normalization (`src/main.rs -> file`, preserving document/web format extensions), distinguishing-negation ($E = \text{Neg} \setminus \text{Pos}$), 192-D FNV-1a signed char-3/4-gram CountSketch + 64-D orthogonal domain-concept embeddings, coverage-calibrated confidence fusion, round-robin clause-balanced top-K selection for multi-clause queries, and declarative action-polarity contrast.
+  - Across a 120-tool benchmark (`search_bench`), lifted static retrieval from `58.5% -> 90.2%` Hit@1 (`70.2% -> 95.7%` Recall@5), reduced TrapLeak from `61.9% -> 0.0%`, hit `100%` Recall@5 across Direct, Path Traps, Zero-Overlap Paraphrases, Compound, and Distinguishing-Negation suites with `0/2` false positives on non-tool coding queries, and cut P50 latency `3.17x` (`5,111 us -> 1,613 us`).
+- **Integrity-Gated Online OOV-IDF Org-Jargon Aligner (`crates/zenko-tools/src/jargon_aligner.rs`, `crates/zenko-runtime/src/{tool_router,runtime/{mod,bridges,turn}}.rs`):**
+  - Learns zero-overlap org slang/acronyms via precision-gated (`>= 0.80`) OOV-IDF aliases + EMA query centroids without mutating static base embeddings (`0%` catastrophic forgetting; lifts org-jargon suite `0% -> 100%` Hit@1 after 1 verified example), strictly blocking tainted updates whenever a session has ingested external web/MCP output (`UntrustedTainted`).
+
+### Cryptographic HITL Approvals, Monotonic Capability Meet & Read Coherence
+- **Argument-Pinned Single-Use HITL Approvals & Strict `Deny > Ask` Dominance (`crates/zenko-core/src/{approval,types}.rs`, `crates/zenko-memory/src/sqlite/{mod,approvals_gateways}.rs`, `crates/zenko-runtime/src/{tool_router,runtime/turn}.rs`):**
+  - Added canonical sorted-key JSON serialization + SHA-256 commitment (`compute_tool_args_hash_with_payload`, binding both arguments and live on-disk `script_block` body), SQLite `approvals.args_hash` migration, `ApprovalStatus::Consumed`, atomic `consume_approval_ticket` (`Approved -> Consumed`), and post-approval live `ExecPolicy` re-evaluation blocking TOCTOU argument swaps, ticket replay, and policy-escalation bypasses.
+- **Monotonic Parent→Child `MiniScope` Capability Meet (`crates/zenko-runtime/src/{agents,runtime/{mod,turn}}.rs`):**
+  - Added `SessionToolScope::meet_child_request` with explicit bottom sentinel `TOOL_SCOPE_BOTTOM_SENTINEL` (`none:none`) so disjoint parent→child `custom_tool_subset` intersections clamp to deny-all instead of silently widening to an empty-set wildcard, while preserving strict read-only and permission-mode inheritance.
+- **Beta-Bernoulli 3-Strike Circuit Breaker & Monotonic `write_epoch` Read Cache (`crates/zenko-tools/src/{tool_health,read_cache}.rs`, `crates/zenko-runtime/src/{tool_router,runtime/{mod,bridges}}.rs`):**
+  - Added per-tool `Beta(2.0, 0.5)` health tracking (`3` consecutive failures & mean `< 0.35` → `0.25x` ranking penalty and read-cache exclusion so healthy siblings outrank broken tools automatically).
+  - Added per-session atomic `write_epoch` $O(1)$ read-only coherence cache for deterministic allowlisted `ToolConcurrency::Shared` reads (`99%` hit rate, `19.3x` speedup, `0` stale reads on interleaved writes, `0` ABA in-flight stale stores, and vault-secret exclusion).
+
+### WebUI — Prompt Input Shell Todo Drawer
+- **Auto-Hide on Completion (`webui/src/components/chat/{ComposerTodoDrawer,PromptComposer,ChatStream}.tsx`, `webui/src/components/views/ChatCnRichPreviews.tsx`):**
+  - Removed the manual close (`×`) button and dismissed reopen pill; once every task reaches `done`, the todo drawer exits smoothly and ChatStream immediately reclaims bottom clearance.
+
 ## [0.1.203] - 2026-12-18
 
 Delivered **Unified Goldilocks Tool Architecture (Milestone 4)** — grounded micro-surgical ZPowers auto-fast-track, continuous Bayesian empirical tool-utility posteriors in the Goldilocks knapsack, bounded HTTP TTFB & SSE chunk-idle timeouts with turn-scoped circuit-breaking, and `apply_patch` fuzzy indentation-delta rebasing validated across a live 5-provider benchmark (14B SLM through frontier models).

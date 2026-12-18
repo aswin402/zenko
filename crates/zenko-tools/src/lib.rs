@@ -19,7 +19,9 @@ pub mod glob;
 pub mod goals;
 pub mod host_tools;
 pub mod html_md;
+pub mod hybrid_search;
 pub mod jail;
+pub mod jargon_aligner;
 pub mod jobs;
 pub mod knowledge_graph_tool;
 pub mod lsp;
@@ -31,6 +33,7 @@ pub mod okf_tool;
 pub mod orchestrator_tools;
 pub mod outline;
 pub mod pty;
+pub mod read_cache;
 pub mod refactor_tool;
 pub mod research_vault_tool;
 pub mod sandbox;
@@ -41,6 +44,7 @@ pub mod skill_compile;
 pub mod skill_eval_tool;
 pub mod social_fastpath;
 pub mod struct_code;
+pub mod tool_health;
 pub mod trigram;
 pub mod ui_greeting_tool;
 pub mod web;
@@ -49,20 +53,33 @@ pub mod workflow_tool;
 pub mod zcrawl;
 pub mod zpowers_tool;
 pub mod zsearch;
+#[cfg(test)]
+mod search_bench;
 
 use reqwest::Client;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use tokio::sync::Notify;
 use zenko_core::{
     CLI_AGENT_REGISTRY, ContextBridge, EconomyBridge, GoalLoopBridge, HostEnvBridge, JobSupervisor,
-    OrchestratorBridge, SecretVault,
-    SkillsConfig, SubagentBridge, TOOL_BM25_B, TOOL_BM25_EXACT_NAME_BOOST, TOOL_BM25_K1,
-    TOOL_BM25_PREFIX_TF_WEIGHT, TOOL_BM25_SUBSTR_NAME_BOOST, TOOL_INVOKE_TOOL, TOOL_TOOL_SEARCH,
-    Tool, ToolAvailabilityContext, ToolBatchBridge, ToolExposure, ToolSet, ToolSetSummary, ToolSpec,
-    ResearchVaultConfig, WebSearchConfig, WorkflowBridge, ZPowersBridge, find_toolset_descriptor,
+    OrchestratorBridge, ResearchVaultConfig, SecretVault, SkillsConfig, SubagentBridge,
+    TOOL_INVOKE_TOOL, TOOL_TOOL_SEARCH, Tool, ToolAvailabilityContext, ToolBatchBridge,
+    ToolExposure, ToolSet, ToolSetSummary, ToolSpec, WebSearchConfig, WorkflowBridge,
+    ZPowersBridge, find_toolset_descriptor,
 };
 use zenko_memory::{SnapshotManager, SqliteStore};
+
+pub use hybrid_search::HybridSearchOverrides;
+pub use jargon_aligner::{JargonAligner, JargonOutcomeTrust};
+pub use read_cache::{ReadCacheStats, WriteEpochReadCache};
+pub use tool_health::{ToolHealthState, ToolHealthTracker};
+
+struct CachedSearchIndex {
+    generation: u64,
+    docs: HashMap<String, hybrid_search::IndexedToolDoc>,
+    known_vocab: Arc<HashSet<String>>,
+}
 
 /// Optional runtime-wired dependencies injected once during `ToolRegistry` construction
 /// so runtime-managed tools (PTY shell, Landlock sandbox, Vault, live SkillsConfig) are
@@ -77,13 +94,62 @@ pub struct RuntimeToolDeps {
 
 pub struct ToolRegistry {
     tools: RwLock<BTreeMap<String, Arc<dyn Tool>>>,
+    registry_gen: AtomicU64,
+    search_index: RwLock<Option<Arc<CachedSearchIndex>>>,
 }
 
 impl ToolRegistry {
     pub fn empty() -> Self {
         Self {
             tools: RwLock::new(BTreeMap::new()),
+            registry_gen: AtomicU64::new(1),
+            search_index: RwLock::new(None),
         }
+    }
+
+    fn bump_generation(&self) {
+        self.registry_gen.fetch_add(1, Ordering::Release);
+    }
+
+    fn snapshot_search_index(&self) -> Arc<CachedSearchIndex> {
+        let current_gen = self.registry_gen.load(Ordering::Acquire);
+        if let Ok(guard) = self.search_index.read()
+            && let Some(ref cached) = *guard
+            && cached.generation == current_gen
+        {
+            return Arc::clone(cached);
+        }
+        let mut docs = HashMap::new();
+        let mut vocab = HashSet::new();
+        if let Ok(map) = self.tools.read() {
+            for (name, tool) in map.iter() {
+                let spec = tool.spec();
+                let ts = find_toolset_descriptor(tool.toolset());
+                let indexed = hybrid_search::build_indexed_tool_doc(spec, ts.slug, ts.label);
+                for tok in &indexed.pos_tokens {
+                    vocab.insert(tok.clone());
+                }
+                for stem in &indexed.pos_stems {
+                    vocab.insert(stem.clone());
+                }
+                docs.insert(name.clone(), indexed);
+            }
+        }
+        let built = Arc::new(CachedSearchIndex {
+            generation: current_gen,
+            docs,
+            known_vocab: Arc::new(vocab),
+        });
+        if let Ok(mut guard) = self.search_index.write() {
+            *guard = Some(Arc::clone(&built));
+        }
+        built
+    }
+
+    /// Returns the cached catalog vocabulary (tokens + stems across all registered tools)
+    /// used by `JargonAligner` to detect OOV org jargon in O(1) without re-indexing.
+    pub fn known_vocabulary(&self) -> Arc<HashSet<String>> {
+        Arc::clone(&self.snapshot_search_index().known_vocab)
     }
 
     pub fn default_suite(
@@ -361,6 +427,7 @@ impl ToolRegistry {
         let name = tool.spec().name;
         if let Ok(mut map) = self.tools.write() {
             map.insert(name, tool);
+            self.bump_generation();
         }
     }
 
@@ -373,6 +440,7 @@ impl ToolRegistry {
                 true => false,
                 false => {
                     map.insert(name, tool);
+                    self.bump_generation();
                     true
                 }
             },
@@ -382,7 +450,11 @@ impl ToolRegistry {
 
     pub fn unregister_prefix(&self, prefix: &str) {
         if let Ok(mut map) = self.tools.write() {
+            let before = map.len();
             map.retain(|k, _| !k.starts_with(prefix));
+            if map.len() != before {
+                self.bump_generation();
+            }
         }
     }
 
@@ -756,21 +828,35 @@ impl ToolRegistry {
     where
         F: Fn(&ToolSpec) -> bool,
     {
-        let raw_tokens = tokenize_ascii_terms(query);
-        if raw_tokens.is_empty() || limit == 0 {
+        self.search_deferred_hybrid(
+            query,
+            limit,
+            demoted_tools,
+            avail,
+            allow,
+            &HybridSearchOverrides::default(),
+        )
+    }
+
+    /// Full hybrid retrieval over permitted deferred & soft-demoted tools with optional
+    /// runtime health circuit-breaker multipliers and verified org-jargon boosts.
+    pub fn search_deferred_hybrid<F>(
+        &self,
+        query: &str,
+        limit: usize,
+        demoted_tools: &BTreeSet<String>,
+        avail: &ToolAvailabilityContext,
+        allow: F,
+        overrides: &HybridSearchOverrides,
+    ) -> Vec<ToolSpec>
+    where
+        F: Fn(&ToolSpec) -> bool,
+    {
+        if limit == 0 {
             return Vec::new();
         }
-        let filtered_tokens: Vec<String> = raw_tokens
-            .iter()
-            .filter(|t| !zenko_core::TOOL_BM25_STOPWORDS.contains(&t.as_str()))
-            .cloned()
-            .collect();
-        let query_tokens = match filtered_tokens.is_empty() {
-            true => raw_tokens,
-            false => filtered_tokens,
-        };
-
-        let docs: Vec<(ToolSpec, Vec<String>, String, String)> = self
+        let index = self.snapshot_search_index();
+        let eligible_names: Vec<String> = self
             .tools
             .read()
             .map(|map| {
@@ -779,113 +865,29 @@ impl ToolRegistry {
                         effective_exposure(t.as_ref(), name, demoted_tools) == ToolExposure::Deferred
                             && t.is_available(avail)
                     })
-                    .filter_map(|(_, t)| {
-                        let spec = t.spec();
-                        if !allow(&spec) {
-                            return None;
-                        }
-                        let ts = find_toolset_descriptor(t.toolset());
-                        let mut text = format!(
-                            "{} {} {} {} ",
-                            spec.name, ts.slug, ts.label, spec.description
-                        );
-                        if let Some(props) =
-                            spec.parameters.get("properties").and_then(|p| p.as_object())
-                        {
-                            for key in props.keys() {
-                                text.push_str(key);
-                                text.push(' ');
-                            }
-                        }
-                        let tokens = tokenize_ascii_terms(&text);
-                        let lower_name = spec.name.to_ascii_lowercase();
-                        let lower_toolset = format!("{} {}", ts.slug, ts.label).to_ascii_lowercase();
-                        Some((spec, tokens, lower_name, lower_toolset))
+                    .filter_map(|(name, _)| {
+                        index
+                            .docs
+                            .get(name)
+                            .filter(|doc| allow(&doc.spec))
+                            .map(|_| name.clone())
                     })
                     .collect()
             })
             .unwrap_or_default();
 
-        if docs.is_empty() {
+        if eligible_names.is_empty() {
             return Vec::new();
         }
-
-        let n_docs = docs.len() as f64;
-        let avg_dl =
-            (docs.iter().map(|(_, t, _, _)| t.len()).sum::<usize>() as f64 / n_docs).max(1.0);
-        let mut df: HashMap<&str, usize> = HashMap::new();
-        for qt in &query_tokens {
-            let allow_prefix = qt.len() >= zenko_core::TOOL_BM25_MIN_PREFIX_LEN;
-            let count = docs
-                .iter()
-                .filter(|(_, toks, _, _)| {
-                    toks.iter()
-                        .any(|t| t == qt || (allow_prefix && t.starts_with(qt.as_str())))
-                })
-                .count();
-            df.insert(qt.as_str(), count);
-        }
-
-        let mut scored: Vec<(f64, ToolSpec)> = docs
-            .into_iter()
-            .filter_map(|(spec, doc_tokens, lower_name, lower_toolset)| {
-                let dl = doc_tokens.len() as f64;
-                let mut score = 0.0f64;
-                let mut matched_terms = 0usize;
-                let mut has_identity_hit = false;
-                for qt in &query_tokens {
-                    let allow_prefix = qt.len() >= zenko_core::TOOL_BM25_MIN_PREFIX_LEN;
-                    let tf_exact = doc_tokens.iter().filter(|t| *t == qt).count() as f64;
-                    let tf_prefix = match allow_prefix {
-                        true => {
-                            doc_tokens
-                                .iter()
-                                .filter(|t| *t != qt && t.starts_with(qt.as_str()))
-                                .count() as f64
-                                * TOOL_BM25_PREFIX_TF_WEIGHT
-                        }
-                        false => 0.0,
-                    };
-                    let tf = tf_exact + tf_prefix;
-                    if tf > 0.0 {
-                        matched_terms += 1;
-                        let doc_freq = *df.get(qt.as_str()).unwrap_or(&0) as f64;
-                        let idf = ((n_docs - doc_freq + 0.5) / (doc_freq + 0.5) + 1.0).ln();
-                        score += idf
-                            * ((tf * (TOOL_BM25_K1 + 1.0))
-                                / (tf + TOOL_BM25_K1 * (1.0 - TOOL_BM25_B + TOOL_BM25_B * (dl / avg_dl))));
-                    }
-                    let exact_name = lower_name == *qt;
-                    let substr_name = allow_prefix && lower_name.contains(qt.as_str());
-                    let toolset_hit = allow_prefix && lower_toolset.contains(qt.as_str());
-                    if exact_name || substr_name || toolset_hit {
-                        has_identity_hit = true;
-                    }
-                    score += match (exact_name, substr_name) {
-                        (true, _) => TOOL_BM25_EXACT_NAME_BOOST,
-                        (false, true) => TOOL_BM25_SUBSTR_NAME_BOOST,
-                        (false, false) => 0.0,
-                    };
-                }
-                // Suppress noisy incidental 1-word description hits on multi-word conceptual queries
-                // (e.g. "Python unittest framework" matching `arch_map` only via "Python", or
-                // "idempotency handling in Python" matching `job_input` via stopword "in").
-                let meets_coverage = has_identity_hit
-                    || query_tokens.len() <= 1
-                    || matched_terms >= 2;
-                match score >= zenko_core::TOOL_BM25_MIN_SCORE && meets_coverage {
-                    true => Some((score, spec)),
-                    false => None,
-                }
-            })
+        let candidate_docs: Vec<&hybrid_search::IndexedToolDoc> = eligible_names
+            .iter()
+            .filter_map(|n| index.docs.get(n))
             .collect();
 
-        scored.sort_by(|a, b| {
-            b.0.partial_cmp(&a.0)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.1.name.cmp(&b.1.name))
-        });
-        scored.into_iter().take(limit).map(|(_, s)| s).collect()
+        hybrid_search::rank_indexed_tools(query, &candidate_docs, limit, overrides)
+            .into_iter()
+            .map(|(_, spec)| spec)
+            .collect()
     }
 
     /// Unified scope-aware selector combining `toolset`, `activate_all`, explicit `names`, and BM25 `query`.
@@ -931,7 +933,37 @@ impl ToolRegistry {
     where
         F: Fn(&ToolSpec) -> bool,
     {
-        let mut selected: BTreeMap<String, ToolSpec> = BTreeMap::new();
+        self.select_deferred_by_scope_with_overrides(
+            toolset,
+            activate_all,
+            names,
+            query,
+            limit,
+            demoted_tools,
+            avail,
+            allow,
+            &HybridSearchOverrides::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn select_deferred_by_scope_with_overrides<F>(
+        &self,
+        toolset: Option<ToolSet>,
+        activate_all: bool,
+        names: &[String],
+        query: Option<&str>,
+        limit: usize,
+        demoted_tools: &BTreeSet<String>,
+        avail: &ToolAvailabilityContext,
+        allow: F,
+        overrides: &HybridSearchOverrides,
+    ) -> Vec<ToolSpec>
+    where
+        F: Fn(&ToolSpec) -> bool,
+    {
+        let mut selected: Vec<ToolSpec> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
         if let Ok(map) = self.tools.read() {
             for (name, tool) in map.iter() {
                 if effective_exposure(tool.as_ref(), name, demoted_tools) != ToolExposure::Deferred
@@ -945,17 +977,21 @@ impl ToolRegistry {
                     continue;
                 }
                 let spec = tool.spec();
-                if allow(&spec) {
-                    selected.insert(spec.name.clone(), spec);
+                if allow(&spec) && seen.insert(spec.name.clone()) {
+                    selected.push(spec);
                 }
             }
         }
         if let Some(q) = query {
-            for spec in self.search_deferred_bm25_with_demotions(q, limit, demoted_tools, avail, &allow) {
-                selected.entry(spec.name.clone()).or_insert(spec);
+            for spec in
+                self.search_deferred_hybrid(q, limit, demoted_tools, avail, &allow, overrides)
+            {
+                if seen.insert(spec.name.clone()) {
+                    selected.push(spec);
+                }
             }
         }
-        selected.into_values().collect()
+        selected
     }
 }
 
@@ -968,27 +1004,6 @@ fn effective_exposure(
         (ToolExposure::Eager, true) => ToolExposure::Deferred,
         (other, _) => other,
     }
-}
-
-fn tokenize_ascii_terms(input: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    for ch in input.chars() {
-        match ch.is_ascii_alphanumeric() {
-            true => cur.push(ch.to_ascii_lowercase()),
-            false => {
-                if cur.len() >= 2 {
-                    out.push(std::mem::take(&mut cur));
-                } else {
-                    cur.clear();
-                }
-            }
-        }
-    }
-    if cur.len() >= 2 {
-        out.push(cur);
-    }
-    out
 }
 
 #[cfg(test)]

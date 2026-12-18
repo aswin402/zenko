@@ -1011,6 +1011,7 @@ pub enum ApprovalStatus {
     Denied,
     AlwaysAllowed,
     Expired,
+    Consumed,
 }
 
 impl ApprovalStatus {
@@ -1021,6 +1022,7 @@ impl ApprovalStatus {
             Self::Denied => "denied",
             Self::AlwaysAllowed => "always_allowed",
             Self::Expired => "expired",
+            Self::Consumed => "consumed",
         }
     }
 
@@ -1030,6 +1032,7 @@ impl ApprovalStatus {
             "denied" => Self::Denied,
             "always_allowed" => Self::AlwaysAllowed,
             "expired" => Self::Expired,
+            "consumed" => Self::Consumed,
             _ => Self::Pending,
         }
     }
@@ -1043,6 +1046,22 @@ pub enum ApprovalDecision {
     AlwaysAllow,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalConsumeOutcome {
+    Consumed,
+    AlreadyConsumed,
+    ArgumentMismatch {
+        expected_hash: String,
+        live_hash: String,
+    },
+    ToolMismatch {
+        expected_tool: String,
+        live_tool: String,
+    },
+    NotApproved(ApprovalStatus),
+    NotFound,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApprovalRecord {
     pub id: String,
@@ -1050,6 +1069,8 @@ pub struct ApprovalRecord {
     pub call_id: String,
     pub tool_name: String,
     pub args_preview: String,
+    #[serde(default)]
+    pub args_hash: String,
     pub risk: RiskLevel,
     pub status: ApprovalStatus,
     pub resolved_by: Option<String>,

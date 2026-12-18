@@ -618,6 +618,7 @@ impl AgentRuntime {
         });
 
         let effective_permission = opts.permission_override.unwrap_or(session.permission_mode);
+        self.reset_session_untrusted_taint(&session_id);
         let initial_branch = self
             .store
             .get_active_branch(&session_id)
@@ -731,6 +732,8 @@ impl AgentRuntime {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
+        let scope_denied_all =
+            custom_tool_subset.contains(zenko_core::TOOL_SCOPE_BOTTOM_SENTINEL);
         let freeze_plan_schemas = cfg.context.freeze_tool_schemas
             && active_role.is_none()
             && !effective_custom_read_only;
@@ -741,6 +744,7 @@ impl AgentRuntime {
             custom_read_only: effective_custom_read_only,
             freeze_plan_schemas,
             custom_tool_subset: custom_tool_subset.clone(),
+            scope_denied_all,
             demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext {
                 has_mcp_servers: self.has_configured_mcp_servers(),
@@ -4257,15 +4261,17 @@ impl AgentRuntime {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn request_hitl_approval(
         &self,
         session_id: &str,
         call_id: &str,
         tool_name: &str,
         args_preview: &str,
+        args_hash: &str,
         risk: zenko_core::RiskLevel,
         cancel: &CancellationToken,
-    ) -> Result<ApprovalDecision> {
+    ) -> Result<(String, ApprovalDecision)> {
         let approval_id = new_id();
         let record = ApprovalRecord {
             id: approval_id.clone(),
@@ -4273,6 +4279,7 @@ impl AgentRuntime {
             call_id: call_id.to_string(),
             tool_name: tool_name.to_string(),
             args_preview: args_preview.to_string(),
+            args_hash: args_hash.to_string(),
             risk,
             status: ApprovalStatus::Pending,
             resolved_by: None,
@@ -4326,7 +4333,7 @@ impl AgentRuntime {
             title: None,
         });
 
-        Ok(decision)
+        Ok((approval_id, decision))
     }
 
 }
