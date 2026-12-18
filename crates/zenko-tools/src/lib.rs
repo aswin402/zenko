@@ -759,12 +759,21 @@ impl ToolRegistry {
     where
         F: Fn(&ToolSpec) -> bool,
     {
-        let query_tokens = tokenize_ascii_terms(query);
-        if query_tokens.is_empty() || limit == 0 {
+        let raw_tokens = tokenize_ascii_terms(query);
+        if raw_tokens.is_empty() || limit == 0 {
             return Vec::new();
         }
+        let filtered_tokens: Vec<String> = raw_tokens
+            .iter()
+            .filter(|t| !zenko_core::TOOL_BM25_STOPWORDS.contains(&t.as_str()))
+            .cloned()
+            .collect();
+        let query_tokens = match filtered_tokens.is_empty() {
+            true => raw_tokens,
+            false => filtered_tokens,
+        };
 
-        let docs: Vec<(ToolSpec, Vec<String>, String)> = self
+        let docs: Vec<(ToolSpec, Vec<String>, String, String)> = self
             .tools
             .read()
             .map(|map| {
@@ -793,7 +802,8 @@ impl ToolRegistry {
                         }
                         let tokens = tokenize_ascii_terms(&text);
                         let lower_name = spec.name.to_ascii_lowercase();
-                        Some((spec, tokens, lower_name))
+                        let lower_toolset = format!("{} {}", ts.slug, ts.label).to_ascii_lowercase();
+                        Some((spec, tokens, lower_name, lower_toolset))
                     })
                     .collect()
             })
@@ -804,43 +814,69 @@ impl ToolRegistry {
         }
 
         let n_docs = docs.len() as f64;
-        let avg_dl = (docs.iter().map(|(_, t, _)| t.len()).sum::<usize>() as f64 / n_docs).max(1.0);
+        let avg_dl =
+            (docs.iter().map(|(_, t, _, _)| t.len()).sum::<usize>() as f64 / n_docs).max(1.0);
         let mut df: HashMap<&str, usize> = HashMap::new();
         for qt in &query_tokens {
+            let allow_prefix = qt.len() >= zenko_core::TOOL_BM25_MIN_PREFIX_LEN;
             let count = docs
                 .iter()
-                .filter(|(_, toks, _)| toks.iter().any(|t| t == qt || t.starts_with(qt.as_str())))
+                .filter(|(_, toks, _, _)| {
+                    toks.iter()
+                        .any(|t| t == qt || (allow_prefix && t.starts_with(qt.as_str())))
+                })
                 .count();
             df.insert(qt.as_str(), count);
         }
 
         let mut scored: Vec<(f64, ToolSpec)> = docs
             .into_iter()
-            .filter_map(|(spec, doc_tokens, lower_name)| {
+            .filter_map(|(spec, doc_tokens, lower_name, lower_toolset)| {
                 let dl = doc_tokens.len() as f64;
                 let mut score = 0.0f64;
+                let mut matched_terms = 0usize;
+                let mut has_identity_hit = false;
                 for qt in &query_tokens {
+                    let allow_prefix = qt.len() >= zenko_core::TOOL_BM25_MIN_PREFIX_LEN;
                     let tf_exact = doc_tokens.iter().filter(|t| *t == qt).count() as f64;
-                    let tf_prefix = doc_tokens
-                        .iter()
-                        .filter(|t| *t != qt && t.starts_with(qt.as_str()))
-                        .count() as f64
-                        * TOOL_BM25_PREFIX_TF_WEIGHT;
+                    let tf_prefix = match allow_prefix {
+                        true => {
+                            doc_tokens
+                                .iter()
+                                .filter(|t| *t != qt && t.starts_with(qt.as_str()))
+                                .count() as f64
+                                * TOOL_BM25_PREFIX_TF_WEIGHT
+                        }
+                        false => 0.0,
+                    };
                     let tf = tf_exact + tf_prefix;
                     if tf > 0.0 {
+                        matched_terms += 1;
                         let doc_freq = *df.get(qt.as_str()).unwrap_or(&0) as f64;
                         let idf = ((n_docs - doc_freq + 0.5) / (doc_freq + 0.5) + 1.0).ln();
                         score += idf
                             * ((tf * (TOOL_BM25_K1 + 1.0))
                                 / (tf + TOOL_BM25_K1 * (1.0 - TOOL_BM25_B + TOOL_BM25_B * (dl / avg_dl))));
                     }
-                    score += match (lower_name == *qt, lower_name.contains(qt.as_str())) {
+                    let exact_name = lower_name == *qt;
+                    let substr_name = allow_prefix && lower_name.contains(qt.as_str());
+                    let toolset_hit = allow_prefix && lower_toolset.contains(qt.as_str());
+                    if exact_name || substr_name || toolset_hit {
+                        has_identity_hit = true;
+                    }
+                    score += match (exact_name, substr_name) {
                         (true, _) => TOOL_BM25_EXACT_NAME_BOOST,
                         (false, true) => TOOL_BM25_SUBSTR_NAME_BOOST,
                         (false, false) => 0.0,
                     };
                 }
-                match score > 0.0 {
+                // Suppress noisy incidental 1-word description hits on multi-word conceptual queries
+                // (e.g. "Python unittest framework" matching `arch_map` only via "Python", or
+                // "idempotency handling in Python" matching `job_input` via stopword "in").
+                let meets_coverage = has_identity_hit
+                    || query_tokens.len() <= 1
+                    || matched_terms >= 2;
+                match score >= zenko_core::TOOL_BM25_MIN_SCORE && meets_coverage {
                     true => Some((score, spec)),
                     false => None,
                 }
@@ -1157,5 +1193,42 @@ mod tests {
         let web_set = sets.iter().find(|s| s.id == "web").expect("web toolset");
         assert!(web_set.eager_tools.is_empty());
         assert_eq!(web_set.deferred_tools, vec!["web_search".to_string()]);
+    }
+
+    #[test]
+    fn bm25_suppresses_stopword_prefix_and_incidental_single_word_noise() {
+        let reg = ToolRegistry::empty();
+        reg.register(Arc::new(DummyTool {
+            name: "job_input",
+            desc: "Send stdin text to a running interactive background job",
+            exp: ToolExposure::Deferred,
+            set: ToolSet::Execution,
+            requires_mcp: false,
+        }));
+        reg.register(Arc::new(DummyTool {
+            name: "arch_map",
+            desc: "Multi-language architecture diagram compiler for Rust, TypeScript, Python, Go",
+            exp: ToolExposure::Deferred,
+            set: ToolSet::CodeIntel,
+            requires_mcp: false,
+        }));
+        reg.register(Arc::new(DummyTool {
+            name: "git_tool",
+            desc: "Structured read-only git status, diff, log, and blame",
+            exp: ToolExposure::Deferred,
+            set: ToolSet::Git,
+            requires_mcp: false,
+        }));
+
+        // Regression: "idempotency handling in Python" must NOT match `job_input` via stopword "in"
+        // or `arch_map` via incidental "Python" mention.
+        assert!(reg.search_deferred_bm25("idempotency handling in Python", 5).is_empty());
+        assert!(reg.search_deferred_bm25("Python unittest framework", 5).is_empty());
+
+        // Real tool queries still match cleanly with exact ranking.
+        let git_hits = reg.search_deferred_bm25("git diff log", 5);
+        assert_eq!(git_hits.first().map(|s| s.name.as_str()), Some("git_tool"));
+        let arch_hits = reg.search_deferred_bm25("architecture diagram", 5);
+        assert_eq!(arch_hits.first().map(|s| s.name.as_str()), Some("arch_map"));
     }
 }

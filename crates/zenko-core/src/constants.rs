@@ -231,6 +231,21 @@ pub const PROVIDER_CONTEXT_OVERFLOW_SIGNATURES: &[&str] = &[
     "context limit",
 ];
 
+/// Declarative case-insensitive substrings identifying rate-limit / quota / OTPM / TPM throttling
+/// errors that must NEVER be misclassified as context-window overflows (zero regex).
+pub const PROVIDER_RATE_LIMIT_SIGNATURES: &[&str] = &[
+    "429",
+    "too many requests",
+    "rate_limit",
+    "rate limit",
+    "tokens per minute",
+    "requests per minute",
+    "output tokens per minute",
+    "otpm",
+    "tpm",
+    "rpm",
+];
+
 // Prime-Agent-inspired Compaction-Surviving Session Scratchpad (`session_vars`)
 pub const SESSION_VAR_MAX_ITEMS: usize = 32;
 pub const SESSION_VAR_MAX_KEY_CHARS: usize = 64;
@@ -2422,6 +2437,45 @@ pub const TOOL_NAME_ALIASES: &[(&str, &str)] = &[
     ("shell", TOOL_SHELL_EXEC),
     ("read", TOOL_READ_FILE),
     ("write", TOOL_WRITE_FILE),
+    ("edit", TOOL_APPLY_PATCH),
+    ("edit_file", TOOL_APPLY_PATCH),
+    ("str_replace", TOOL_APPLY_PATCH),
+    ("grep", TOOL_CODE_SEARCH),
+    ("rg", TOOL_CODE_SEARCH),
+    ("glob", TOOL_GLOB_FIND),
+    ("find_files", TOOL_GLOB_FIND),
+    ("ls", TOOL_LIST_DIR),
+];
+
+/// Declarative parameter-key aliases applied ONLY when the canonical key exists in a tool's
+/// schema and is not already explicitly provided (zero hardcoded per-tool hacks).
+pub const TOOL_PARAM_KEY_ALIASES: &[(&str, &str)] = &[
+    ("file_path", "path"),
+    ("filepath", "path"),
+    ("file", "path"),
+    ("cmd", "command"),
+    ("old_string", "old_text"),
+    ("new_string", "new_text"),
+    ("task_id", "id"),
+];
+
+/// Accepted inner payload container keys for `invoke_tool` and `batch_tools` steps.
+pub const PROXY_ARG_CONTAINER_KEYS: &[&str] =
+    &["args", "arguments", "input", "params", "parameters"];
+
+/// Reserved envelope keys on `batch_tools` step objects excluded from flat sibling-arg salvage.
+pub const BATCH_STEP_META_KEYS: &[&str] = &[
+    "tool",
+    "name",
+    "args",
+    "arguments",
+    "input",
+    "params",
+    "parameters",
+    "as",
+    "bind_as",
+    "quiet",
+    "extract",
 ];
 
 /// Resolves a legacy or common LLM tool alias to its canonical registered tool name (O(K) table lookup).
@@ -2560,6 +2614,18 @@ pub const TOOL_BM25_B: f64 = 0.75;
 pub const TOOL_BM25_PREFIX_TF_WEIGHT: f64 = 0.5;
 pub const TOOL_BM25_EXACT_NAME_BOOST: f64 = 6.0;
 pub const TOOL_BM25_SUBSTR_NAME_BOOST: f64 = 2.5;
+/// Minimum token length allowed to trigger prefix or tool-name substring matching in `tool_search`
+/// BM25 (prevents 2-letter words like `in`/`on`/`to` from falsely matching `job_input`, etc.).
+pub const TOOL_BM25_MIN_PREFIX_LEN: usize = 3;
+/// Minimum BM25 score required for a deferred tool to be returned from a free-text `tool_search`.
+pub const TOOL_BM25_MIN_SCORE: f64 = 1.5;
+/// Common English stopwords stripped from free-text `tool_search` queries when informative terms exist.
+pub const TOOL_BM25_STOPWORDS: &[&str] = &[
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "how", "in", "into", "is",
+    "it", "of", "on", "or", "that", "the", "this", "to", "use", "using", "with",
+];
+/// Maximum entries shown when `read_file` gracefully falls back to listing an in-workspace directory.
+pub const READ_FILE_DIR_FALLBACK_MAX_ENTRIES: usize = 60;
 pub const TOOL_FUZZY_EDIT_WEIGHT: f64 = 0.55;
 pub const TOOL_FUZZY_TOKEN_WEIGHT: f64 = 0.45;
 pub const TOOL_FUZZY_SUBSTR_BONUS: f64 = 0.35;
@@ -4140,16 +4206,32 @@ pub const MODEL_BOOSTER_DIET_CORE_TOOLS: &[&str] = &[
     "write_file",
     "hash_edit",
     "apply_patch",
-    "list_dir",
     "code_search",
     "glob_find",
     "shell_exec",
+    "session_task",
     "tool_search",
     "invoke_tool",
-    "ask_user",
-    "session_task",
-    "plan_update",
+    "batch_tools",
 ];
+// Unified Goldilocks Schema Budget (continuous Beta-Binomial friction + utility-density knapsack)
+pub const TOOL_BUDGET_CONTEXT_FRACTION: f64 = 0.12;
+pub const TOOL_BUDGET_FRICTION_DAMPING: f64 = 0.55;
+pub const TOOL_BUDGET_MIN_TOKENS: usize = 4_200;
+pub const TOOL_BUDGET_MAX_TOKENS: usize = 9_500;
+pub const TOOL_BUDGET_PRIOR_TURNS: f64 = 2.0;
+pub const TOOL_BUDGET_PRIOR_CALLS: f64 = 6.0;
+pub const TOOL_BUDGET_SCAFFOLD_FRICTION_THRESHOLD: f64 = 0.25;
+pub const TOOL_UTILITY_PRIORS: &[(&str, f64)] = &[
+    (TOOL_SKILL_VIEW, 1.35),
+    (TOOL_ZSEARCH, 1.25),
+    (TOOL_ASK_USER, 1.15),
+    (TOOL_ZPOWERS, 1.05),
+    (TOOL_SPAWN_AGENT, 0.95),
+];
+pub const TOOL_SEARCH_SCHEMA_MAX_DESC_CHARS: usize = 96;
+pub const APPLY_PATCH_BLOCK_ANCHOR_MIN_SIMILARITY: f64 = 0.80;
+pub const SPECIALIZED_DOMAINS_INDEX_POLICY: &str = "specialized_domains_index: Specialized domains are progressively disclosed on demand (zero upfront bloat). Call `tool_search(query=...)` then `invoke_tool(tool, args)` to load full schemas + guidance for: live browser (`zbrowser`), persistent research dossiers (`research_vault`, `zcrawl`, `web_fetch`), machine apps & folders (`host_env`, `desktop_open`), codebase topology & HTML diagrams (`arch_map`), unified graph (`knowledge_graph`), skill compilation & evals (`skill_compile`, `skill_eval`, `skill_manage`), git/LSP/refactoring (`git_tool`, `lsp_tool`, `code_refactor`), and memory/brain (`memory_tool`, `project_brain`, `knowledge_catalog`).";
 pub const ORCH_STAGE_MODEL_BOOSTER: &str = "model_booster";
 pub const IPC_METHOD_MODEL_RELIABILITY: &str = "models.reliability";
 // Deterministic Self-Improvement Benchmark & Regression Eval Harness
@@ -4838,7 +4920,7 @@ pub const HOST_XDG_USER_DIR_MAP: &[(&str, &str, &str)] = &[
 ];
 
 /// Compact Tier-1 KV-cache-frozen guidance for `zenko://host/`, `host_env`, and `desktop_open`.
-pub const HOST_ENV_ENVIRONMENT_POLICY: &str = "host_env_policy: Machine-local specs, installed GUI/CLI apps (including companion `*-mcp`/`*-cli` tools), default MIME handlers, semantic directory bookmarks, and learned app-task patterns live in `zenko://host/` (live-verified against disk, never exported in portable packs). Whenever the user asks to open a GUI app, play music, view an image/PDF/video, or navigate a personal folder (e.g. music, screenshots, downloads, projects), FIRST query `host_env` (or `context_read(\"zenko://host/...\")`) to resolve the verified app, companion CLI, path, and learned pattern instead of guessing binaries or scanning `$HOME`. Launch GUI apps or open files/folders via `desktop_open` (ExecPolicy-audited, argv-only, detached stdio so GUI apps never hang the shell). Whenever you discover a reusable multi-step app recipe (companion CLI flags, IPC socket payload, playlist/folder mapping), persist it via `host_env(action=\"record_pattern\", notes=...)` or `host_env(action=\"bookmark_dir\")` so future requests succeed in 1-2 steps.";
+pub const HOST_ENV_ENVIRONMENT_POLICY: &str = "host_env_policy: Machine-local specs, installed GUI/CLI apps (including companion `*-mcp`/`*-cli` tools), default MIME handlers, semantic directory bookmarks, and learned app-task patterns live in `zenko://host/` (live-verified against disk, never exported in portable packs). Whenever the user asks to open a GUI app, play music, view an image/PDF/video, or navigate a personal folder (e.g. music, screenshots, downloads, projects), FIRST query `invoke_tool(tool=\"host_env\", ...)` (or `read_file(path=\"zenko://host/...\")`) to resolve the verified app, companion CLI, path, and learned pattern instead of guessing binaries or scanning `$HOME`. Launch GUI apps or open files/folders via `invoke_tool(tool=\"desktop_open\", ...)` (ExecPolicy-audited, argv-only, detached stdio so GUI apps never hang the shell). Whenever you discover a reusable multi-step app recipe (companion CLI flags, IPC socket payload, playlist/folder mapping), persist it via `invoke_tool(tool=\"host_env\", args={\"action\":\"record_pattern\",\"notes\":\"...\"})` or `bookmark_dir` so future requests succeed in 1-2 steps.";
 
 /// Returns `true` when `host_env` tool arguments mutate host bookmarks, pinned defaults, or patterns.
 pub fn is_host_env_args_mutating(args: &serde_json::Value) -> bool {

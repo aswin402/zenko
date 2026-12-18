@@ -1717,6 +1717,7 @@ pub enum ResourceLockKey {
     Goal(String),
     Workflow(String),
     Browser,
+    ResearchVault,
 }
 
 /// Three-state declarative resource-lock concurrency algebra:

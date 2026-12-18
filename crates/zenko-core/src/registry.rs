@@ -101,6 +101,9 @@ pub struct ProviderDescriptor {
     pub is_local_free: bool,
     pub vault_secret_key: &'static str,
     pub supports_prompt_caching: bool,
+    /// Whether the provider's `/chat/completions` or `/responses` schema accepts OpenAI's
+    /// `prompt_cache_key` field without returning HTTP 400/422 unknown-field errors.
+    pub supports_prompt_cache_key: bool,
     pub supports_sticky_routing: bool,
     pub supports_stream_options: bool,
     pub supports_reasoning_effort: bool,
@@ -699,6 +702,7 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
         is_local_free: false,
         vault_secret_key: VAULT_KEY_OPENROUTER,
         supports_prompt_caching: true,
+        supports_prompt_cache_key: true,
         supports_sticky_routing: true,
         supports_stream_options: true,
         supports_reasoning_effort: true,
@@ -718,6 +722,7 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
         is_local_free: false,
         vault_secret_key: VAULT_KEY_OPENAI_CODEX_OAUTH,
         supports_prompt_caching: true,
+        supports_prompt_cache_key: true,
         supports_sticky_routing: false,
         supports_stream_options: false,
         supports_reasoning_effort: true,
@@ -737,6 +742,7 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
         is_local_free: false,
         vault_secret_key: VAULT_KEY_MINIMAX,
         supports_prompt_caching: true,
+        supports_prompt_cache_key: false,
         supports_sticky_routing: false,
         supports_stream_options: true,
         supports_reasoning_effort: false,
@@ -756,6 +762,7 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
         is_local_free: false,
         vault_secret_key: VAULT_KEY_GROQ,
         supports_prompt_caching: false,
+        supports_prompt_cache_key: false,
         supports_sticky_routing: false,
         supports_stream_options: true,
         supports_reasoning_effort: true,
@@ -775,6 +782,7 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
         is_local_free: false,
         vault_secret_key: VAULT_KEY_OPENCODE_ZEN,
         supports_prompt_caching: false,
+        supports_prompt_cache_key: false,
         supports_sticky_routing: false,
         supports_stream_options: true,
         supports_reasoning_effort: true,
@@ -794,6 +802,7 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
         is_local_free: false,
         vault_secret_key: VAULT_KEY_GEMINI,
         supports_prompt_caching: true,
+        supports_prompt_cache_key: false,
         supports_sticky_routing: false,
         supports_stream_options: true,
         supports_reasoning_effort: true,
@@ -813,6 +822,7 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
         is_local_free: false,
         vault_secret_key: VAULT_KEY_SAMBANOVA,
         supports_prompt_caching: false,
+        supports_prompt_cache_key: false,
         supports_sticky_routing: false,
         supports_stream_options: true,
         supports_reasoning_effort: false,
@@ -832,6 +842,7 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
         is_local_free: false,
         vault_secret_key: VAULT_KEY_NVIDIA,
         supports_prompt_caching: false,
+        supports_prompt_cache_key: false,
         supports_sticky_routing: false,
         supports_stream_options: true,
         supports_reasoning_effort: false,
@@ -851,6 +862,7 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
         is_local_free: false,
         vault_secret_key: VAULT_KEY_COHERE,
         supports_prompt_caching: false,
+        supports_prompt_cache_key: false,
         supports_sticky_routing: false,
         supports_stream_options: false,
         supports_reasoning_effort: false,
@@ -870,6 +882,7 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
         is_local_free: false,
         vault_secret_key: VAULT_KEY_CLOUDFLARE,
         supports_prompt_caching: false,
+        supports_prompt_cache_key: false,
         supports_sticky_routing: false,
         supports_stream_options: true,
         supports_reasoning_effort: false,
@@ -889,6 +902,7 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
         is_local_free: false,
         vault_secret_key: VAULT_KEY_MISTRAL,
         supports_prompt_caching: false,
+        supports_prompt_cache_key: false,
         supports_sticky_routing: false,
         supports_stream_options: false,
         supports_reasoning_effort: false,
@@ -908,6 +922,7 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
         is_local_free: false,
         vault_secret_key: VAULT_KEY_CEREBRAS,
         supports_prompt_caching: false,
+        supports_prompt_cache_key: false,
         supports_sticky_routing: false,
         supports_stream_options: true,
         supports_reasoning_effort: true,
@@ -927,6 +942,7 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
         is_local_free: false,
         vault_secret_key: VAULT_KEY_SCALEWAY,
         supports_prompt_caching: false,
+        supports_prompt_cache_key: false,
         supports_sticky_routing: false,
         supports_stream_options: true,
         supports_reasoning_effort: false,
@@ -946,6 +962,7 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
         is_local_free: false,
         vault_secret_key: VAULT_KEY_HUGGINGFACE,
         supports_prompt_caching: false,
+        supports_prompt_cache_key: false,
         supports_sticky_routing: false,
         supports_stream_options: true,
         supports_reasoning_effort: false,
@@ -965,6 +982,7 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
         is_local_free: false,
         vault_secret_key: VAULT_KEY_FIREWORKS,
         supports_prompt_caching: false,
+        supports_prompt_cache_key: false,
         supports_sticky_routing: false,
         supports_stream_options: true,
         supports_reasoning_effort: false,
@@ -984,6 +1002,7 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
         is_local_free: false,
         vault_secret_key: VAULT_KEY_TOGETHER,
         supports_prompt_caching: false,
+        supports_prompt_cache_key: false,
         supports_sticky_routing: false,
         supports_stream_options: true,
         supports_reasoning_effort: false,
@@ -1003,6 +1022,7 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
         is_local_free: false,
         vault_secret_key: VAULT_KEY_OPENAI,
         supports_prompt_caching: true,
+        supports_prompt_cache_key: true,
         supports_sticky_routing: false,
         supports_stream_options: true,
         supports_reasoning_effort: true,
@@ -1022,6 +1042,7 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
         is_local_free: false,
         vault_secret_key: VAULT_KEY_DEEPSEEK,
         supports_prompt_caching: true,
+        supports_prompt_cache_key: false,
         supports_sticky_routing: false,
         supports_stream_options: true,
         supports_reasoning_effort: true,
@@ -1041,6 +1062,7 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
         is_local_free: false,
         vault_secret_key: VAULT_KEY_XAI,
         supports_prompt_caching: true,
+        supports_prompt_cache_key: false,
         supports_sticky_routing: false,
         supports_stream_options: true,
         supports_reasoning_effort: true,
@@ -1060,6 +1082,7 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
         is_local_free: false,
         vault_secret_key: VAULT_KEY_ZAI,
         supports_prompt_caching: false,
+        supports_prompt_cache_key: false,
         supports_sticky_routing: false,
         supports_stream_options: true,
         supports_reasoning_effort: false,
@@ -1079,6 +1102,7 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
         is_local_free: true,
         vault_secret_key: VAULT_KEY_OLLAMA,
         supports_prompt_caching: false,
+        supports_prompt_cache_key: false,
         supports_sticky_routing: false,
         supports_stream_options: true,
         supports_reasoning_effort: true,
@@ -1098,6 +1122,7 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
         is_local_free: false,
         vault_secret_key: VAULT_KEY_CUSTOM_PROVIDER,
         supports_prompt_caching: true,
+        supports_prompt_cache_key: true,
         supports_sticky_routing: false,
         supports_stream_options: true,
         supports_reasoning_effort: true,
@@ -4690,8 +4715,8 @@ pub fn is_scoped_tool_call_mutating(tool_name: &str, arguments: &serde_json::Val
 }
 
 /// Unwraps `invoke_tool` proxy arguments into `(canonical_target_name, target_args)`,
-/// canonicalizing tool aliases, rejecting recursive proxy nesting, and salvaging stray
-/// top-level sibling parameters placed alongside `args`.
+/// canonicalizing tool aliases, rejecting recursive proxy nesting, accepting standard container
+/// keys (`args`/`arguments`/`input`/`params`/`parameters`), and salvaging flat sibling parameters.
 pub fn unwrap_invoke_proxy_args(
     args: &serde_json::Value,
 ) -> std::result::Result<(String, serde_json::Value), String> {
@@ -4708,14 +4733,15 @@ pub fn unwrap_invoke_proxy_args(
             "Recursive `{target}` inside `{TOOL_INVOKE_TOOL}` is forbidden."
         ));
     }
-    let mut target_args = args
-        .get("args")
-        .or_else(|| args.get("arguments"))
+    let mut target_args = crate::PROXY_ARG_CONTAINER_KEYS
+        .iter()
+        .find_map(|k| args.get(*k))
         .cloned()
         .unwrap_or_else(|| serde_json::json!({}));
     if let (Some(outer_obj), Some(inner_obj)) = (args.as_object(), target_args.as_object_mut()) {
         for (k, v) in outer_obj {
-            if !matches!(k.as_str(), "tool" | "name" | "args" | "arguments")
+            if !matches!(k.as_str(), "tool" | "name")
+                && !crate::PROXY_ARG_CONTAINER_KEYS.contains(&k.as_str())
                 && !inner_obj.contains_key(k)
             {
                 inner_obj.insert(k.clone(), v.clone());
@@ -4726,6 +4752,8 @@ pub fn unwrap_invoke_proxy_args(
 }
 
 /// Zero-allocation borrowed peek of an `invoke_tool` proxy payload into `(canonical_target, inner_args)`.
+/// Supports all `PROXY_ARG_CONTAINER_KEYS` and gracefully falls back to the outer object when
+/// parameters were placed flat beside `tool` (so policy/mutation classifiers never see `Null`).
 pub fn peek_invoke_proxy_target<'a>(
     args: &'a serde_json::Value,
 ) -> Option<(&'a str, &'a serde_json::Value)> {
@@ -4739,15 +4767,16 @@ pub fn peek_invoke_proxy_target<'a>(
     if canonical == TOOL_INVOKE_TOOL || canonical == TOOL_BATCH_TOOLS {
         return None;
     }
-    let inner_args = args
-        .get("args")
-        .or_else(|| args.get("arguments"))
-        .unwrap_or(&serde_json::Value::Null);
+    let inner_args = crate::PROXY_ARG_CONTAINER_KEYS
+        .iter()
+        .find_map(|k| args.get(*k))
+        .unwrap_or(args);
     Some((canonical, inner_args))
 }
 
 /// Extracts canonical `(tool_name, args)` targets from a `batch_tools` payload,
-/// normalizing aliases and unwrapping one level of inner `invoke_tool` proxies.
+/// normalizing aliases, honoring all `PROXY_ARG_CONTAINER_KEYS` / flat siblings,
+/// and unwrapping one level of inner `invoke_tool` proxies.
 pub fn extract_batch_call_targets<'a>(
     args: &'a serde_json::Value,
 ) -> Vec<(&'a str, &'a serde_json::Value)> {
@@ -4769,10 +4798,10 @@ pub fn extract_batch_call_targets<'a>(
         if canonical == TOOL_BATCH_TOOLS {
             continue;
         }
-        let inner_args = item
-            .get("args")
-            .or_else(|| item.get("arguments"))
-            .unwrap_or(&serde_json::Value::Null);
+        let inner_args = crate::PROXY_ARG_CONTAINER_KEYS
+            .iter()
+            .find_map(|k| item.get(*k))
+            .unwrap_or(item);
         match canonical {
             TOOL_INVOKE_TOOL => {
                 if let Some(unwrapped) = peek_invoke_proxy_target(inner_args) {
@@ -4783,6 +4812,51 @@ pub fn extract_batch_call_targets<'a>(
         }
     }
     out
+}
+
+/// Declarative mapping from specialized deferred tools to their domain policy guidance,
+/// disclosed progressively via `tool_search` instead of bloating Turn-1 Tier-1 prompts.
+#[derive(Debug, Clone, Copy)]
+pub struct ToolDomainPolicyDescriptor {
+    pub domain_id: &'static str,
+    pub tools: &'static [&'static str],
+    pub policy: &'static str,
+}
+
+pub const TOOL_DOMAIN_POLICY_REGISTRY: &[ToolDomainPolicyDescriptor] = &[
+    ToolDomainPolicyDescriptor {
+        domain_id: "browser",
+        tools: &[TOOL_ZBROWSER],
+        policy: crate::ZBROWSER_ENVIRONMENT_POLICY,
+    },
+    ToolDomainPolicyDescriptor {
+        domain_id: "host_env",
+        tools: &[TOOL_HOST_ENV, crate::TOOL_DESKTOP_OPEN],
+        policy: crate::HOST_ENV_ENVIRONMENT_POLICY,
+    },
+    ToolDomainPolicyDescriptor {
+        domain_id: "skill_lifecycle",
+        tools: &[TOOL_SKILL_COMPILE, TOOL_SKILL_EVAL, TOOL_SKILL_MANAGE],
+        policy: crate::SKILL_LIFECYCLE_ENVIRONMENT_POLICY,
+    },
+    ToolDomainPolicyDescriptor {
+        domain_id: "arch_intelligence",
+        tools: &[TOOL_ARCH_MAP],
+        policy: crate::ARCH_INTELLIGENCE_ENVIRONMENT_POLICY,
+    },
+    ToolDomainPolicyDescriptor {
+        domain_id: "knowledge_graph",
+        tools: &[TOOL_KNOWLEDGE_GRAPH],
+        policy: crate::KNOWLEDGE_GRAPH_ENVIRONMENT_POLICY,
+    },
+];
+
+/// Looks up the progressive-disclosure domain policy associated with `tool_name` (if any).
+pub fn lookup_tool_domain_policy(tool_name: &str) -> Option<&'static ToolDomainPolicyDescriptor> {
+    let canonical = crate::resolve_tool_name_alias(tool_name);
+    TOOL_DOMAIN_POLICY_REGISTRY
+        .iter()
+        .find(|desc| desc.tools.contains(&canonical))
 }
 
 #[cfg(test)]

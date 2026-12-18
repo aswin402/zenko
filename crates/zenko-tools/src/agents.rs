@@ -58,7 +58,7 @@ impl Tool for SpawnAgentTool {
                     "role": {
                         "type": "string",
                         "enum": role_enum,
-                        "description": "Declarative role profile (`explorer`, `architect`, `coder`, `verifier`, `critic`, `researcher`, or dynamic `custom`)."
+                        "description": "Declarative role profile (`explorer`, `architect`, `coder`, `verifier`, `critic`, `researcher`, `drafter`, or dynamic `custom`)."
                     },
                     "goal": {
                         "type": "string",

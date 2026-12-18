@@ -547,6 +547,53 @@ impl Tool for ReadFileTool {
             true,
         )?;
 
+        if tokio::fs::metadata(&path)
+            .await
+            .map(|m| m.is_dir())
+            .unwrap_or(false)
+        {
+            let mut entries: Vec<(bool, String)> = Vec::new();
+            let mut rd = tokio::fs::read_dir(&path)
+                .await
+                .map_err(|e| ZenkoError::Tool(format!("cannot list directory '{req_path}': {e}")))?;
+            while let Some(entry) = rd
+                .next_entry()
+                .await
+                .map_err(|e| ZenkoError::Tool(format!("cannot read directory '{req_path}': {e}")))?
+            {
+                let name = entry.file_name().to_string_lossy().to_string();
+                let is_dir = entry
+                    .file_type()
+                    .await
+                    .map(|ft| ft.is_dir())
+                    .unwrap_or(false);
+                entries.push((is_dir, name));
+            }
+            entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            let total = entries.len();
+            let shown = total.min(zenko_core::READ_FILE_DIR_FALLBACK_MAX_ENTRIES);
+            let mut body = format!(
+                "[Directory: {req_path} ({total} entries) — pass a specific file path to `read_file` to inspect contents]\n"
+            );
+            for (is_dir, name) in entries.into_iter().take(shown) {
+                let kind = match is_dir {
+                    true => "dir ",
+                    false => "file",
+                };
+                body.push_str(&format!("{kind}  {name}\n"));
+            }
+            if total > shown {
+                body.push_str(&format!("... (+{} more entries)\n", total - shown));
+            }
+            let mut out = ToolOutput::ok(body);
+            out.metadata = Some(json!({
+                "mode": "directory_fallback",
+                "path": req_path,
+                "entries": total,
+            }));
+            return Ok(out);
+        }
+
         let raw_bypass = args.get("raw").and_then(Value::as_bool).unwrap_or(false);
         let explicit_doc_extract = args
             .get("extract_document")
@@ -925,6 +972,26 @@ fn parse_hash_edit_hunks(args: &Value) -> Result<Vec<HashEditHunk>> {
     Ok(vec![parse_single_hash_hunk(args, None)?])
 }
 
+/// Deterministically normalizes pasted `read_file` line anchors (e.g. `"12:a3f|"`, `"12:a3f"`,
+/// `"#a3f"`, `"a3f|"`) down to the clean lowercase 3-char line hash so LLMs/SLMs never trip on
+/// copied prefix/delimiter characters.
+fn normalize_hash_anchor(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('|').trim();
+    let without_line = match trimmed.rsplit_once(':') {
+        Some((prefix, suffix))
+            if !prefix.is_empty() && prefix.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            suffix.trim()
+        }
+        _ => trimmed,
+    };
+    without_line
+        .trim_start_matches('#')
+        .trim_end_matches('|')
+        .trim()
+        .to_ascii_lowercase()
+}
+
 fn parse_single_hash_hunk(obj: &Value, idx: Option<usize>) -> Result<HashEditHunk> {
     let prefix = match idx {
         Some(i) => format!("edits[{i}]."),
@@ -958,16 +1025,14 @@ fn parse_single_hash_hunk(obj: &Value, idx: Option<usize>) -> Result<HashEditHun
     let start_hash = obj
         .get("start_hash")
         .and_then(Value::as_str)
-        .map(str::trim)
+        .map(normalize_hash_anchor)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| ZenkoError::Tool(format!("missing `{prefix}start_hash`")))?
-        .to_ascii_lowercase();
+        .ok_or_else(|| ZenkoError::Tool(format!("missing `{prefix}start_hash`")))?;
     let end_hash = obj
         .get("end_hash")
         .and_then(Value::as_str)
-        .map(str::trim)
+        .map(normalize_hash_anchor)
         .filter(|s| !s.is_empty())
-        .map(str::to_ascii_lowercase)
         .unwrap_or_else(|| match end_line == start_line {
             true => start_hash.clone(),
             false => String::new(),
@@ -1926,7 +1991,19 @@ impl Tool for ApplyPatchTool {
                                 "new_text": { "type": "string" },
                                 "replace_all": { "type": "boolean" },
                                 "expected_occurrences": { "type": "integer" },
-                                "edits": { "type": "array" }
+                                "edits": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "old_text": { "type": "string" },
+                                            "new_text": { "type": "string" },
+                                            "replace_all": { "type": "boolean" },
+                                            "expected_occurrences": { "type": "integer" }
+                                        },
+                                        "required": ["old_text", "new_text"]
+                                    }
+                                }
                             },
                             "required": ["path"]
                         }
@@ -2012,8 +2089,60 @@ pub fn seek_sequence(lines: &[&str], pattern: &[&str]) -> Option<usize> {
     seek_sequence_all(lines, pattern).into_iter().next()
 }
 
-/// Finds all non-overlapping tolerant line sequence matches at the tightest matching stage
-/// (`exact` -> `trim_end` -> `trim`).
+fn collapse_ascii_ws(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_ws = false;
+    for ch in s.trim().chars() {
+        match ch.is_ascii_whitespace() {
+            true => {
+                if !prev_ws {
+                    out.push(' ');
+                    prev_ws = true;
+                }
+            }
+            false => {
+                out.push(ch);
+                prev_ws = false;
+            }
+        }
+    }
+    out
+}
+
+fn normalized_line_similarity(a: &str, b: &str) -> f64 {
+    let ta = a.trim();
+    let tb = b.trim();
+    if ta == tb {
+        return 1.0;
+    }
+    let ac: Vec<char> = ta.chars().collect();
+    let bc: Vec<char> = tb.chars().collect();
+    let max_len = ac.len().max(bc.len());
+    if max_len == 0 {
+        return 1.0;
+    }
+    let mut prev: Vec<usize> = (0..=bc.len()).collect();
+    let mut curr = vec![0usize; bc.len() + 1];
+    for (i, ca) in ac.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, cb) in bc.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            curr[j + 1] = (prev[j + 1] + 1)
+                .min(curr[j] + 1)
+                .min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    1.0 - (prev[bc.len()] as f64 / max_len as f64)
+}
+
+/// Finds all non-overlapping tolerant line sequence matches at the tightest matching stage:
+/// 1. exact line equality
+/// 2. trailing-whitespace-trimmed equality
+/// 3. indentation-flexible trimmed equality
+/// 4. collapsed internal ASCII whitespace equality
+/// 5. block-anchor similarity (for multi-line blocks `len >= 3`: exact trimmed first & last
+///    anchor lines + mean interior line similarity >= `APPLY_PATCH_BLOCK_ANCHOR_MIN_SIMILARITY`)
 pub fn seek_sequence_all(lines: &[&str], pattern: &[&str]) -> Vec<usize> {
     if pattern.is_empty() || pattern.len() > lines.len() {
         return Vec::new();
@@ -2022,6 +2151,7 @@ pub fn seek_sequence_all(lines: &[&str], pattern: &[&str]) -> Vec<usize> {
         |a, b| a == b,
         |a, b| a.trim_end() == b.trim_end(),
         |a, b| a.trim() == b.trim(),
+        |a, b| collapse_ascii_ws(a) == collapse_ascii_ws(b),
     ];
     for cmp in stages {
         let mut hits = Vec::new();
@@ -2041,6 +2171,39 @@ pub fn seek_sequence_all(lines: &[&str], pattern: &[&str]) -> Vec<usize> {
         }
         if !hits.is_empty() {
             return hits;
+        }
+    }
+
+    // Stage 5: OpenCode-inspired Block-Anchor fallback for multi-line blocks (>= 3 lines).
+    if pattern.len() >= 3 {
+        let first_anchor = pattern[0].trim();
+        let last_anchor = pattern[pattern.len() - 1].trim();
+        if !first_anchor.is_empty() && !last_anchor.is_empty() {
+            let mut hits = Vec::new();
+            let mut i = 0usize;
+            let last = lines.len() - pattern.len();
+            while i <= last {
+                let win = &lines[i..i + pattern.len()];
+                if win[0].trim() == first_anchor && win[pattern.len() - 1].trim() == last_anchor {
+                    let interior = pattern.len() - 2;
+                    let sim_sum: f64 = win[1..pattern.len() - 1]
+                        .iter()
+                        .zip(&pattern[1..pattern.len() - 1])
+                        .map(|(a, b)| normalized_line_similarity(a, b))
+                        .sum();
+                    if (sim_sum / interior as f64)
+                        >= zenko_core::APPLY_PATCH_BLOCK_ANCHOR_MIN_SIMILARITY
+                    {
+                        hits.push(i);
+                        i += pattern.len();
+                        continue;
+                    }
+                }
+                i += 1;
+            }
+            if !hits.is_empty() {
+                return hits;
+            }
         }
     }
     Vec::new()
@@ -2246,47 +2409,6 @@ impl Tool for ListDirTool {
             req_path,
             true,
         )?;
-
-        let raw_bypass = args.get("raw").and_then(Value::as_bool).unwrap_or(false);
-        let explicit_doc_extract = args
-            .get("extract_document")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if !raw_bypass
-            && (explicit_doc_extract || crate::doc_extract::should_auto_extract_in_read_file(&path))
-        {
-            let file = open_jailed_async(ctx, &path).await?;
-            let meta_len = file.metadata().await?.len();
-            if meta_len <= zenko_core::DOC_EXTRACT_MAX_FILE_BYTES {
-                use tokio::io::AsyncReadExt;
-                let mut bytes = Vec::with_capacity((meta_len as usize).min(256 * 1024));
-                let mut limited = file.take(zenko_core::DOC_EXTRACT_MAX_FILE_BYTES + 1);
-                limited.read_to_end(&mut bytes).await?;
-                if let Some(doc) = crate::doc_extract::try_extract_local_document(
-                    &path,
-                    &bytes,
-                    zenko_core::DOC_EXTRACT_MAX_OUTPUT_CHARS,
-                )? {
-                    let mut out = ToolOutput::ok(format!(
-                        "Document: {req_path} [{}] ({} bytes{})\n\n{}",
-                        doc.format_label,
-                        doc.bytes_read,
-                        match doc.truncated {
-                            true => ", truncated",
-                            false => "",
-                        },
-                        doc.markdown
-                    ));
-                    out.metadata = Some(json!({
-                        "mode": "document_extract",
-                        "format": doc.format_label,
-                        "bytes": doc.bytes_read,
-                        "truncated": doc.truncated,
-                    }));
-                    return Ok(out);
-                }
-            }
-        }
         let mut entries = tokio::fs::read_dir(&path).await?;
         let mut rows = Vec::new();
         while let Some(entry) = entries.next_entry().await? {
@@ -2714,5 +2836,48 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn hash_anchor_normalizer_fuzzy_block_anchor_and_valid_apply_patch_schema() {
+        assert_eq!(normalize_hash_anchor("12:A3F|"), "a3f");
+        assert_eq!(normalize_hash_anchor("42:9bc"), "9bc");
+        assert_eq!(normalize_hash_anchor("#7e1"), "7e1");
+        assert_eq!(normalize_hash_anchor("  f04| "), "f04");
+
+        // Stage 4: collapsed internal ASCII whitespace
+        let lines = vec![
+            "fn main() {",
+            "    let   total  =  compute(a,   b);",
+            "    println!(\"{total}\");",
+            "}",
+        ];
+        assert_eq!(
+            seek_sequence_all(&lines, &["let total = compute(a, b);"]),
+            vec![1]
+        );
+
+        // Stage 5: block-anchor similarity (>= 0.80 interior similarity with matching first & last lines)
+        let block_lines = vec![
+            "fn greet(name: &str) {",
+            "    let formatted_greeting = format!(\"Hello, {name}!\");",
+            "    println!(\"{formatted_greeting}\");",
+            "}",
+        ];
+        let slightly_drifted = vec![
+            "fn greet(name: &str) {",
+            "    let formatted_greeting = format!(\"Hello, {name}\");",
+            "    println!(\"{formatted_greeting}\");",
+            "}",
+        ];
+        assert_eq!(seek_sequence_all(&block_lines, &slightly_drifted), vec![0]);
+
+        // Ensure `apply_patch` `files[].edits` declares valid `items` schema (OpenAI/Gemini/GBNF valid)
+        let spec = ApplyPatchTool.spec();
+        let edits_schema = &spec.parameters["properties"]["files"]["items"]["properties"]["edits"];
+        assert!(
+            edits_schema.get("items").is_some(),
+            "apply_patch files[].edits array must declare `items`"
+        );
     }
 }

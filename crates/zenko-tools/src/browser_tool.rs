@@ -51,7 +51,7 @@ impl Tool for ZBrowserTool {
     }
 
     fn exposure(&self) -> ToolExposure {
-        ToolExposure::Eager
+        ToolExposure::Deferred
     }
 
     fn is_available(&self, ctx: &ToolAvailabilityContext) -> bool {

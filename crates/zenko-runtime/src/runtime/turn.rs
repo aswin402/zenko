@@ -133,8 +133,17 @@ impl AgentRuntime {
                         stage: zenko_core::ORCH_STAGE_FALLBACK_ROUTED.into(),
                         tier,
                         detail: format!(
-                            "Failover routed to {} · {} after primary error",
-                            target_desc.label, target_model
+                            "Failover routed to {} · {} after primary error ({})",
+                            target_desc.label,
+                            target_model,
+                            primary_err
+                                .to_string()
+                                .lines()
+                                .next()
+                                .unwrap_or("provider error")
+                                .chars()
+                                .take(120)
+                                .collect::<String>()
                         ),
                         model: Some(target_model.to_string()),
                     });
@@ -636,12 +645,13 @@ impl AgentRuntime {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
-        let session_scope = SessionToolScope {
+        let mut session_scope = SessionToolScope {
             role_id: active_role.map(|r| r.id.to_string()),
             active_model: Some(model.clone()),
             permission: effective_permission,
             custom_read_only: effective_custom_read_only,
             custom_tool_subset: custom_tool_subset.clone(),
+            demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext {
                 has_mcp_servers: self.has_configured_mcp_servers(),
                 has_skills: !snapshot.skills.is_empty(),
@@ -724,30 +734,41 @@ impl AgentRuntime {
             |spec| session_scope.permits_spec(spec),
         );
         let mut effective_demoted_tools = economy_pruned_tools.clone();
-        if booster_profile.schema_diet && cfg.context.deferred_tool_loading {
-            let diet_demotions = crate::adaptive_loop::compute_schema_diet_demotions(
-                &unpruned_eager_specs,
+        if cfg.context.deferred_tool_loading {
+            let remaining_eager_specs: Vec<ToolSpec> = unpruned_eager_specs
+                .iter()
+                .filter(|s| !effective_demoted_tools.contains(&s.name))
+                .cloned()
+                .collect();
+            let budget_demotions = crate::adaptive_loop::compute_knapsack_tool_demotions(
+                &remaining_eager_specs,
                 &BTreeSet::new(),
+                booster_profile.schema_budget_tokens,
+                |spec| estimate_tool_specs_tokens(std::slice::from_ref(spec)),
             );
-            let diet_count = diet_demotions.len();
+            let diet_count = budget_demotions.len();
             if diet_count > 0 {
-                effective_demoted_tools.extend(diet_demotions);
+                effective_demoted_tools.extend(budget_demotions);
                 last_orch_stage = ORCH_STAGE_MODEL_BOOSTER.to_string();
                 self.emit(AgentEvent::OrchestratorUpdated {
                     session_id: session_id.clone(),
                     stage: ORCH_STAGE_MODEL_BOOSTER.into(),
                     tier: orch.triage.tier,
                     detail: format!(
-                        "{} (demoted {diet_count} non-core eager tool schema(s) into compact catalog)",
+                        "{} (budget {} tok: demoted {diet_count} optional tool schema(s) into lossless `tool_search` catalog)",
                         booster_profile
                             .detail
                             .as_deref()
-                            .unwrap_or("Adaptive Tool-Schema Diet active")
+                            .unwrap_or("Goldilocks Tool Budget"),
+                        booster_profile.schema_budget_tokens
                     ),
                     model: Some(model.clone()),
                 });
             }
         }
+        // Publish active demotions onto `session_scope` BEFORE entering `ActiveSessionScopeGuard`
+        // so `tool_search` & `list_toolsets` always discover every budget-demoted tool seamlessly.
+        session_scope.demoted_tools = effective_demoted_tools.clone();
         let eager_tool_costs: Vec<(String, u32)> = unpruned_eager_specs
             .iter()
             .map(|s| {
@@ -1619,6 +1640,10 @@ impl AgentRuntime {
                 }
             }
             messages = sanitize_message_tool_pairs(messages);
+            messages = crate::compaction::canonicalize_undeclared_tool_calls_for_wire(
+                messages,
+                &active_tool_specs,
+            );
 
             let effective_effort = match (reasoning_effort, self.resolve_supports_reasoning(&model)) {
                 (Some(_), Some(false)) => None,
@@ -1743,6 +1768,10 @@ impl AgentRuntime {
                             attempt_bpt,
                         );
                         messages = sanitize_message_tool_pairs(messages);
+            messages = crate::compaction::canonicalize_undeclared_tool_calls_for_wire(
+                messages,
+                &active_tool_specs,
+            );
                         self.emit(AgentEvent::OrchestratorUpdated {
                             session_id: session_id.clone(),
                             stage: zenko_core::ORCH_STAGE_OVERFLOW_RECOVERY.into(),
@@ -2339,7 +2368,7 @@ impl AgentRuntime {
                                     "Read-only intent gate: {reason}. Answer strictly via read-only inspection without mutating files or state."
                                 ),
                                 _ => format!(
-                                    "Phase gate redirect: {reason}. Inspect files with read-only tools or call `record_brainstorm`/`plan_update` first."
+                                    "Phase gate redirect: {reason}. Inspect files with read-only tools, create todos via `session_task(action=\"batch\", tasks=[...])`, or call `invoke_tool(tool=\"zpowers\", args={{\"action\":\"fast_track\",\"reason\":\"...\"}})`."
                                 ),
                             };
                             let was_coerced = pre_coerced_ids.contains(&tc.id);
@@ -3425,6 +3454,10 @@ impl AgentRuntime {
                 ),
             );
             messages = sanitize_message_tool_pairs(messages);
+            messages = crate::compaction::canonicalize_undeclared_tool_calls_for_wire(
+                messages,
+                &last_active_tool_specs,
+            );
             let effective_effort = match (reasoning_effort, self.resolve_supports_reasoning(&model)) {
                 (Some(_), Some(false)) => None,
                 (eff, _) => eff,
@@ -3487,6 +3520,10 @@ impl AgentRuntime {
                             synth_attempt_bpt,
                         );
                         messages = sanitize_message_tool_pairs(messages);
+                        messages = crate::compaction::canonicalize_undeclared_tool_calls_for_wire(
+                            messages,
+                            &last_active_tool_specs,
+                        );
                     }
                     Err(err) => break Err(err),
                 }

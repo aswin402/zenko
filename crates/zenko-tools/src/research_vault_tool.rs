@@ -88,11 +88,18 @@ impl Tool for ResearchVaultTool {
     }
 
     fn concurrency(&self) -> ToolConcurrency {
-        ToolConcurrency::Shared
+        ToolConcurrency::Keyed(zenko_core::ResourceLockKey::ResearchVault)
+    }
+
+    fn concurrency_for_args(&self, args: &Value) -> ToolConcurrency {
+        match zenko_core::is_research_vault_args_mutating(args) {
+            false => ToolConcurrency::Shared,
+            true => ToolConcurrency::Keyed(zenko_core::ResourceLockKey::ResearchVault),
+        }
     }
 
     fn exposure(&self) -> ToolExposure {
-        ToolExposure::Eager
+        ToolExposure::Deferred
     }
 
     fn is_available(&self, _ctx: &ToolAvailabilityContext) -> bool {

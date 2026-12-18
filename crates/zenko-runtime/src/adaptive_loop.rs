@@ -160,32 +160,79 @@ fn strategy_for_strikes(strikes: u32) -> RecoveryStrategy {
     }
 }
 
-/// Declarative heuristic for whether the active model benefits from tighter step-by-step
-/// scaffolding rails (compact/local/mini/flash/small models) — zero hardcoded vendor names.
-pub fn should_use_compact_model_rails(model_id: &str, context_window: u64) -> bool {
-    if context_window <= 32_768 {
-        return true;
-    }
-    let lower = model_id.to_ascii_lowercase();
-    const COMPACT_SIGNALS: &[&str] = &[
-        "mini", "nano", "haiku", "flash", "lite", "small", "tiny", "7b", "8b", "9b", "14b",
-        "12b", "4b", "3b", "qwen2.5", "llama3", "mistral", "phi", "gemma",
-    ];
-    COMPACT_SIGNALS.iter().any(|sig| lower.contains(sig))
+/// Unified capacity signal for tight-window step-by-step scaffolding rails:
+/// purely driven by context capacity (never hardcoded model-name or SLM/LLM substrings).
+pub fn should_use_compact_model_rails(_model_id: &str, context_window: u64) -> bool {
+    context_window <= 32_768
 }
 
-/// Active Universal Model Booster profile resolved from both model traits and empirical SQLite
-/// `model_reliability` history (zero hardcoded vendor lists).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Active Universal Model Booster profile resolved continuously from context window size
+/// and Bayesian Beta-Binomial SQLite `model_reliability` friction (zero hardcoded vendor lists,
+/// zero binary SLM-vs-LLM stereotyping).
+#[derive(Debug, Clone, PartialEq)]
 pub struct ModelBoosterProfile {
     pub compact_rails: bool,
     pub schema_diet: bool,
     pub empirical_high_friction: bool,
+    pub friction_score: f64,
+    pub schema_budget_tokens: usize,
     pub detail: Option<String>,
 }
 
-/// Evaluates whether the active `(provider, model, task_kind)` should receive Compact Scaffolding
-/// Rails and Adaptive Tool-Schema Diet based on empirical reliability telemetry + context size.
+/// Computes continuous Beta-Binomial smoothed empirical friction in `[0.0, 1.0]` for
+/// `(provider_kind, model_id, task_kind)`. Brand-new models start at `0.0` (never stereotyped);
+/// observed tool errors, JSON coercions, and failed turns smoothly raise friction.
+pub fn compute_beta_binomial_friction(
+    store: &SqliteStore,
+    provider_kind: &str,
+    model_id: &str,
+    task_kind: &str,
+) -> f64 {
+    let Ok(Some(rec)) = store.get_model_reliability(provider_kind, model_id, task_kind) else {
+        return 0.0;
+    };
+    if rec.turns_total == 0 && rec.tool_calls == 0 {
+        return 0.0;
+    }
+    let call_denom = rec.tool_calls as f64 + zenko_core::TOOL_BUDGET_PRIOR_CALLS;
+    let turn_denom = rec.turns_total as f64 + zenko_core::TOOL_BUDGET_PRIOR_TURNS;
+    let err_rate = rec.tool_errors as f64 / call_denom;
+    let coerce_rate = rec.json_coercions as f64 / call_denom;
+    let failed_turns = rec.turns_total.saturating_sub(rec.turns_passed) as f64;
+    let fail_rate = failed_turns / turn_denom;
+    (0.45 * err_rate + 0.30 * coerce_rate + 0.25 * fail_rate).clamp(0.0, 1.0)
+}
+
+/// Computes the Goldilocks upfront tool-schema token budget as a smooth function of context
+/// window size and empirical friction:
+/// 1. Base capacity scales with `context_window * TOOL_BUDGET_CONTEXT_FRACTION`, clamped to
+///    `[TOOL_BUDGET_MIN_TOKENS, TOOL_BUDGET_MAX_TOKENS]` so huge windows never bloat schemas.
+/// 2. Empirical Beta-Binomial friction `f ∈ [0, 1]` attenuates that bounded cap cleanly even
+///    on 128k–1M context models, bounded below by `TOOL_BUDGET_MIN_TOKENS`.
+pub fn compute_goldilocks_schema_budget(context_window: u64, friction: f64) -> usize {
+    let f = friction.clamp(0.0, 1.0);
+    let base_cap = ((context_window as f64) * zenko_core::TOOL_BUDGET_CONTEXT_FRACTION).clamp(
+        zenko_core::TOOL_BUDGET_MIN_TOKENS as f64,
+        zenko_core::TOOL_BUDGET_MAX_TOKENS as f64,
+    );
+    let attenuated = base_cap * (1.0 - zenko_core::TOOL_BUDGET_FRICTION_DAMPING * f);
+    attenuated
+        .round()
+        .max(zenko_core::TOOL_BUDGET_MIN_TOKENS as f64) as usize
+}
+
+fn tool_utility_prior(name: &str) -> f64 {
+    zenko_core::TOOL_UTILITY_PRIORS
+        .iter()
+        .find_map(|&(tool, weight)| match tool == name {
+            true => Some(weight),
+            false => None,
+        })
+        .unwrap_or(0.80)
+}
+
+/// Evaluates the unified continuous Goldilocks tool-budget & scaffolding profile from context
+/// capacity and empirical SQLite `model_reliability` telemetry.
 pub fn evaluate_model_booster_profile(
     store: &SqliteStore,
     provider_kind: &str,
@@ -194,28 +241,86 @@ pub fn evaluate_model_booster_profile(
     context_window: u64,
 ) -> ModelBoosterProfile {
     let empirical_high_friction = store.is_model_high_friction(provider_kind, model_id, task_kind);
-    let compact_rails =
-        should_use_compact_model_rails(model_id, context_window) || empirical_high_friction;
+    let friction_score =
+        compute_beta_binomial_friction(store, provider_kind, model_id, task_kind);
+    let schema_budget_tokens = compute_goldilocks_schema_budget(context_window, friction_score);
+    let compact_rails = should_use_compact_model_rails(model_id, context_window)
+        || empirical_high_friction
+        || friction_score >= zenko_core::TOOL_BUDGET_SCAFFOLD_FRICTION_THRESHOLD;
     let small_context = context_window <= 32_768;
-    let schema_diet = small_context || empirical_high_friction;
+    let schema_diet = small_context
+        || empirical_high_friction
+        || schema_budget_tokens < zenko_core::TOOL_BUDGET_MAX_TOKENS;
     let detail = match (empirical_high_friction, small_context) {
-        (true, true) => Some(
-            "Universal Model Booster: Adaptive Tool-Schema Diet + Compact Rails active (empirical high-friction & <=32k context)".into(),
-        ),
-        (true, false) => Some(
-            "Universal Model Booster: Adaptive Tool-Schema Diet + Compact Rails active (empirical high-friction)".into(),
-        ),
-        (false, true) => Some(
-            "Universal Model Booster: Adaptive Tool-Schema Diet + Compact Rails active (<=32k context)".into(),
-        ),
+        (true, true) => Some(format!(
+            "Goldilocks Tool Budget: {} tok (friction={:.2}, <=32k context)",
+            schema_budget_tokens, friction_score
+        )),
+        (true, false) => Some(format!(
+            "Goldilocks Tool Budget: {} tok (empirical friction={:.2})",
+            schema_budget_tokens, friction_score
+        )),
+        (false, true) => Some(format!(
+            "Goldilocks Tool Budget: {} tok (<=32k context)",
+            schema_budget_tokens
+        )),
         (false, false) => None,
     };
     ModelBoosterProfile {
         compact_rails,
         schema_diet,
         empirical_high_friction,
+        friction_score,
+        schema_budget_tokens,
         detail,
     }
+}
+
+/// Utility-per-token density knapsack selector:
+/// 1. Always retains the 11 Orthogonal Core invariants (`MODEL_BOOSTER_DIET_CORE_TOOLS`, including
+///    `batch_tools`, `tool_search`, `invoke_tool`, `session_task`) and any `activated_deferred`.
+/// 2. Ranks remaining optional eager tools by descending `utility_prior / max(schema_tokens, 1)`
+///    with deterministic name tie-breaking so `tools[]` stays 100% KV-cache-stable.
+/// 3. Greedily admits optional tools while within `budget_tokens` and demotes the overflow tail
+///    into `SessionToolScope.demoted_tools` (100% discoverable via `tool_search` & `invoke_tool`).
+pub fn compute_knapsack_tool_demotions<F>(
+    eager_specs: &[ToolSpec],
+    activated_deferred: &BTreeSet<String>,
+    budget_tokens: usize,
+    token_estimator: F,
+) -> BTreeSet<String>
+where
+    F: Fn(&ToolSpec) -> usize,
+{
+    let mut used_tokens = 0usize;
+    let mut optional: Vec<(&ToolSpec, usize, f64)> = Vec::new();
+
+    for spec in eager_specs {
+        let tok = token_estimator(spec).max(1);
+        let is_core = MODEL_BOOSTER_DIET_CORE_TOOLS.contains(&spec.name.as_str())
+            || activated_deferred.contains(&spec.name);
+        if is_core {
+            used_tokens = used_tokens.saturating_add(tok);
+        } else {
+            let density = tool_utility_prior(&spec.name) / (tok as f64);
+            optional.push((spec, tok, density));
+        }
+    }
+
+    optional.sort_by(|a, b| {
+        b.2.total_cmp(&a.2)
+            .then_with(|| a.0.name.cmp(&b.0.name))
+    });
+
+    let mut demoted = BTreeSet::new();
+    for (spec, tok, _) in optional {
+        if used_tokens.saturating_add(tok) <= budget_tokens {
+            used_tokens = used_tokens.saturating_add(tok);
+        } else {
+            demoted.insert(spec.name.clone());
+        }
+    }
+    demoted
 }
 
 /// Computes non-core eager tool names to demote into the compact deferred catalog when Adaptive
@@ -521,6 +626,39 @@ mod tests {
         assert!(!demoted.contains("read_file"));
         assert!(!demoted.contains("web_search"));
         assert!(demoted.contains("zbrowser"));
+
+        // Continuous Goldilocks schema budget + utility-density knapsack
+        let low_ctx_budget = compute_goldilocks_schema_budget(16_384, 0.0);
+        let mid_ctx_budget = compute_goldilocks_schema_budget(64_000, 0.0);
+        let high_ctx_budget = compute_goldilocks_schema_budget(200_000, 0.0);
+        let high_friction_budget = compute_goldilocks_schema_budget(64_000, 0.6);
+        let high_ctx_friction_budget = compute_goldilocks_schema_budget(200_000, 0.6);
+        assert!(low_ctx_budget <= mid_ctx_budget && mid_ctx_budget <= high_ctx_budget);
+        assert!(high_friction_budget < mid_ctx_budget);
+        assert!(
+            high_ctx_friction_budget < high_ctx_budget,
+            "empirical friction must attenuate budget even on 200k-context models"
+        );
+        assert!(boosted.friction_score > 0.25);
+
+        let knap_specs = vec![
+            ToolSpec { name: "read_file".into(), description: String::new(), parameters: json!({}), risk: zenko_core::RiskLevel::Safe },
+            ToolSpec { name: "batch_tools".into(), description: String::new(), parameters: json!({}), risk: zenko_core::RiskLevel::Safe },
+            ToolSpec { name: "skill_view".into(), description: String::new(), parameters: json!({}), risk: zenko_core::RiskLevel::Safe },
+            ToolSpec { name: "spawn_agent".into(), description: String::new(), parameters: json!({}), risk: zenko_core::RiskLevel::Moderate },
+        ];
+        // Tight budget (700 tok): core tools (`read_file`=300 + `batch_tools`=200 = 500) + high-density `skill_view`(150) fit; heavy `spawn_agent`(900) demotes!
+        let knap_demoted = compute_knapsack_tool_demotions(&knap_specs, &BTreeSet::new(), 700, |s| match s.name.as_str() {
+            "read_file" => 300,
+            "batch_tools" => 200,
+            "skill_view" => 150,
+            "spawn_agent" => 900,
+            _ => 100,
+        });
+        assert!(!knap_demoted.contains("read_file"));
+        assert!(!knap_demoted.contains("batch_tools"), "batch_tools must stay in Orthogonal Core");
+        assert!(!knap_demoted.contains("skill_view"), "high-density skill_view fits budget");
+        assert!(knap_demoted.contains("spawn_agent"), "heavy spawn_agent demotes cleanly");
 
         let _ = std::fs::remove_dir_all(dir);
     }

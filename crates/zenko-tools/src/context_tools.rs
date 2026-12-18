@@ -3,7 +3,7 @@
 //! - `tool_search`: Zero-regex deterministic BM25 deferred tool schema loader
 //! - `context_inspect`: Live per-tier token budget, cache hit %, checkpoint & artifact report
 
-use crate::coerce::format_compact_schema_hint;
+use crate::coerce::format_tool_search_schema_doc;
 use async_trait::async_trait;
 use chrono::Utc;
 use serde_json::{Value, json};
@@ -265,7 +265,7 @@ impl Tool for ToolSearchTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_TOOL_SEARCH.into(),
-            description: "Discover and activate deferred tools on demand (respecting active role & permission scope). Search by `query` (BM25), activate an entire `toolset` domain (e.g. `git`, `subagents`, `web`, `memory`, `code_intel`, `execution`, `automation`, `mcp`, or `all`), activate exact `names`, or pass `action=\"list_toolsets\"` to inspect all permitted domains.".into(),
+            description: "Search Zenko's INTERNAL deferred & MCP tool catalog ONLY (never for web search, programming docs, or workspace code — use `zsearch`, `code_search`, or `shell_exec` for those). Returns complete parameter schemas, domain policies, and `invoke_tool` call examples without mutating `tools[]`. Search by `query` (BM25 tool capability), `toolset` (`git`, `subagents`, `web`, `memory`, `code_intel`, `execution`, `automation`, `mcp`, `all`), exact `names`, or `action=\"list_toolsets\"`.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -395,26 +395,34 @@ impl Tool for ToolSearchTool {
         }
 
         let activated_names: Vec<String> = matched.iter().map(|t| t.name.clone()).collect();
+        let mut seen_domains = std::collections::BTreeSet::new();
+        let mut domain_policies: Vec<String> = Vec::new();
         let details = matched
             .iter()
             .map(|t| {
-                let hint = format_compact_schema_hint(t);
-                match hint.is_empty() {
-                    true => format!("- `{}` [{}]: {}", t.name, t.risk.as_str(), t.description),
-                    false => format!(
-                        "- `{}` [{}]: {}\n  {hint}",
-                        t.name,
-                        t.risk.as_str(),
-                        t.description
-                    ),
+                if let Some(dp) = zenko_core::lookup_tool_domain_policy(&t.name)
+                    && seen_domains.insert(dp.domain_id)
+                {
+                    domain_policies.push(dp.policy.to_string());
                 }
+                let schema_doc = format_tool_search_schema_doc(t);
+                format!(
+                    "- `{}` [{}]: {}\n{schema_doc}",
+                    t.name,
+                    t.risk.as_str(),
+                    t.description
+                )
             })
             .collect::<Vec<_>>()
             .join("\n");
+        let policy_section = match domain_policies.is_empty() {
+            true => String::new(),
+            false => format!("\n\n<domain_guidance>\n{}\n</domain_guidance>", domain_policies.join("\n")),
+        };
 
         Ok(ToolOutput {
             content: format!(
-                "Discovered {} deferred tool(s) (call via `{TOOL_INVOKE_TOOL}(tool, args)` or `batch_tools` to keep the KV prompt cache 100% frozen):\n{details}",
+                "Discovered {} deferred tool(s) (call via `{TOOL_INVOKE_TOOL}(tool, args)` or `batch_tools` to keep the KV prompt cache 100% frozen):\n{details}{policy_section}",
                 matched.len()
             ),
             is_error: false,

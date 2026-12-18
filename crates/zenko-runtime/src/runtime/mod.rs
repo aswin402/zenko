@@ -239,6 +239,7 @@ pub(crate) struct SessionToolScope {
     pub permission: PermissionMode,
     pub custom_read_only: bool,
     pub custom_tool_subset: HashSet<String>,
+    pub demoted_tools: BTreeSet<String>,
     pub availability: ToolAvailabilityContext,
 }
 
@@ -3105,14 +3106,19 @@ impl AgentRuntime {
 
     pub(crate) fn economy_demoted_tools_for_session(&self, session_id: &str) -> BTreeSet<String> {
         let cfg = self.config();
-        match cfg.economy.enabled && cfg.economy.auto_tool_prune {
+        let mut demoted = match cfg.economy.enabled && cfg.economy.auto_tool_prune {
             true => {
                 let ws = self.session_workspace_dir(session_id);
                 let scope = project_scope_for_workspace(&ws);
                 self.store.list_pruned_tools(&scope).unwrap_or_default()
             }
             false => BTreeSet::new(),
-        }
+        };
+        // Synchronize live Goldilocks knapsack / Schema Diet demotions from the active turn scope
+        // so `tool_search` and `list_toolsets` always discover every budget-demoted tool cleanly.
+        let active_scope = self.effective_session_scope(session_id);
+        demoted.extend(active_scope.demoted_tools);
+        demoted
     }
 
     pub(crate) fn can_scope_use_economy_tool(&self, scope: &SessionToolScope) -> bool {
@@ -4373,6 +4379,7 @@ impl AgentRuntime {
             permission,
             custom_read_only: false,
             custom_tool_subset: HashSet::new(),
+            demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext {
                 has_mcp_servers: self.has_configured_mcp_servers(),
                 has_skills: self.has_installed_skills(),

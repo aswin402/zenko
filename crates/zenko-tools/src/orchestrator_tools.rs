@@ -1022,7 +1022,7 @@ impl Tool for AskUserTool {
                     "selection_mode": {
                         "type": "string",
                         "enum": mode_enum,
-                        "description": "For `option_list`: `single` (commits on click) or `multiple` (checkboxes + Confirm)."
+                        "description": "For `option_list`: `single` (commits on click) or `multi` (checkboxes + Confirm)."
                     },
                     "options": {
                         "type": "array",
@@ -1455,7 +1455,7 @@ impl Tool for SessionTaskTool {
                 .get("description")
                 .and_then(Value::as_str)
                 .map(|s| s.trim().to_string()),
-            active_label: obj.get("active_label").map(|v| {
+            active_label: obj.get("active_label").filter(|v| !v.is_null()).map(|v| {
                 v.as_str()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
@@ -1465,27 +1465,36 @@ impl Tool for SessionTaskTool {
                 .get("status")
                 .and_then(Value::as_str)
                 .map(SessionTaskStatus::from_str_loose),
-            depends_on: obj.get("depends_on").map(|v| parse_string_vec(Some(v))),
+            depends_on: obj
+                .get("depends_on")
+                .filter(|v| !v.is_null())
+                .map(|v| parse_string_vec(Some(v))),
             add_depends_on: parse_string_vec(obj.get("add_depends_on")),
-            owner_agent: obj.get("owner_agent").map(|v| {
+            owner_agent: obj.get("owner_agent").filter(|v| !v.is_null()).map(|v| {
                 v.as_str()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(String::from)
             }),
-            verification_cmd: obj.get("verification_cmd").map(|v| {
-                v.as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(String::from)
-            }),
-            verification_evidence: obj.get("verification_evidence").map(|v| {
-                v.as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(String::from)
-            }),
-            notes: obj.get("notes").map(|v| {
+            verification_cmd: obj
+                .get("verification_cmd")
+                .filter(|v| !v.is_null())
+                .map(|v| {
+                    v.as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                }),
+            verification_evidence: obj
+                .get("verification_evidence")
+                .filter(|v| !v.is_null())
+                .map(|v| {
+                    v.as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                }),
+            notes: obj.get("notes").filter(|v| !v.is_null()).map(|v| {
                 v.as_str()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())

@@ -4,6 +4,33 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.200] - 2026-12-18
+
+Introduced Zenko's **Unified Goldilocks Tool Architecture (Milestone 1)** — replacing binary model stereotyping with a continuous, context-and-friction-driven schema knapsack, lossless progressive tool/policy disclosure, universal argument forgiveness, cascading fuzzy patch matching, and 7 provider/runtime fixes validated live across 5 model families.
+
+### Unified Tool Budget & Progressive Disclosure
+- **Continuous Goldilocks Schema Budget & Utility-Density Knapsack (`crates/zenko-core/src/constants.rs`, `crates/zenko-runtime/src/{adaptive_loop,runtime/{mod,turn,tests}}.rs`):**
+  - Replaced legacy model-name substring matching (`COMPACT_SIGNALS`) and binary diet switching with continuous Bayesian Beta-Binomial empirical friction (`compute_beta_binomial_friction`), bounded context-proportional schema budgeting (`compute_goldilocks_schema_budget`: `clamp(context_window * 0.12, 4200, 9500) * (1 - 0.55 * friction)`), and deterministic utility-per-token knapsack admission (`compute_knapsack_tool_demotions`).
+  - Pinned the **11 Orthogonal Core invariants** (`read_file`, `write_file`, `hash_edit`, `apply_patch`, `code_search`, `glob_find`, `shell_exec`, `session_task`, `tool_search`, `invoke_tool`, `batch_tools`) and published active demotions onto `SessionToolScope.demoted_tools` before entering `ActiveSessionScopeGuard` so `tool_search` and `list_toolsets` remain synchronized without mutating the KV-cache-frozen `tools[]` prefix.
+- **Lossless Progressive Disclosure & Domain-Policy Offloading (`crates/zenko-core/src/{registry,types}.rs`, `crates/zenko-memory/src/snapshot.rs`, `crates/zenko-tools/src/{browser_tool,research_vault_tool,coerce,context_tools}.rs`):**
+  - Demoted `zbrowser` (6.4 KB) and `research_vault` (4.5 KB) from `Eager` to `Deferred` (-10.8 KB wire schemas per turn) and added read/write keyed concurrency (`ResourceLockKey::ResearchVault`) on `research_vault`.
+  - Replaced 5 unconditional bulky Tier-1 specialized policies (~5.5k chars) with the 1-line `SPECIALIZED_DOMAINS_INDEX_POLICY`, delivering full domain policies (`<domain_guidance>` via `TOOL_DOMAIN_POLICY_REGISTRY`) alongside lossless parameter schemas (`format_tool_search_schema_doc`) and `invoke_tool` call examples on demand inside `tool_search`.
+  - Fixed `HOST_ENV_ENVIRONMENT_POLICY` referencing non-existent `context_read(...)` to use `read_file(path="zenko://host/...")`.
+
+### Universal Forgiveness, Edit Reliability & Schema Fixes
+- **Universal Coercion, Proxy Unwrapping & Schema Hygiene (`crates/zenko-tools/src/{coerce,batch,orchestrator_tools,agents,fs_tools}.rs`):**
+  - Added Python literal JSON repair (`True`/`False`/`None`), optional `null` stripping, declarative tool & parameter key aliases (`edit_file`→`apply_patch`, `file_path`→`path`, `cmd`→`command`, `old_string`→`old_text`, `new_string`→`new_text`, `task_id`→`id`), separator-insensitive enum normalization, and multi-key proxy/batch argument unwrapping (`args`/`arguments`/`input`/`params`/`parameters` + flat sibling salvage).
+  - Upgraded `apply_patch` `seek_sequence_all` to 5 deterministic cascading stages (`exact` → `trim_end` → `trim` → collapsed ASCII whitespace → block-anchor Levenshtein similarity `>= 0.80`), added `normalize_hash_anchor` in `hash_edit`, fixed invalid JSON Schema on `apply_patch` `files[].edits` (missing `items`), fixed `ask_user` `"multi"` schema mismatch, ignored explicit `null` in `session_task` patch updates, added `drafter` to `spawn_agent`, and removed dead document-extraction code from `list_dir`.
+
+### Real-World Provider & Runtime Fixes
+- **Provider `prompt_cache_key` Capability Gating (`crates/zenko-core/src/registry.rs`, `crates/zenko-providers/src/dialect.rs`):**
+  - Separated `supports_prompt_cache_key: bool` from `supports_prompt_caching: bool` on `ProviderDescriptor` so Google Gemini, DeepSeek, xAI, and MiniMax omit OpenAI's `prompt_cache_key` field on `/chat/completions`, eliminating Gemini HTTP 400 `Unknown name "prompt_cache_key"` failures while retaining provider-side caching metadata.
+- **Stopword-Safe BM25 `tool_search` Precision (`crates/zenko-core/src/constants.rs`, `crates/zenko-tools/src/{lib,context_tools}.rs`):**
+  - Added `TOOL_BM25_STOPWORDS`, `TOOL_BM25_MIN_PREFIX_LEN` (3 chars), `TOOL_BM25_MIN_SCORE`, and multi-term coverage filtering so short English words (e.g. `"in"` matching `job_input`) and incidental single-word description hits no longer return irrelevant tools, and sharpened `tool_search`'s description to scope it strictly to Zenko's internal deferred catalog.
+- **Wire-Safe Deferred Tool History Canonicalization & Overflow Guard (`crates/zenko-runtime/src/{compaction,orchestrator/guard,runtime/turn}.rs`, `crates/zenko-tools/src/fs_tools.rs`):**
+  - Added `canonicalize_undeclared_tool_calls_for_wire` to transparently project direct deferred-tool history calls as `invoke_tool` on outgoing wire requests (satisfying strict provider validators while preserving SQLite/WebUI traces and frozen `tools[]`).
+  - Excluded HTTP 429 / OTPM / TPM rate-limit errors (`PROVIDER_RATE_LIMIT_SIGNATURES`) from `is_provider_context_overflow_error`, added jail-confined directory listing fallback to `read_file`, updated ZPowers phase-gate hints to reference eager `session_task` and `invoke_tool(tool="zpowers", ...)`, and surfaced primary-error summaries in failover diagnostics.
+
 ## [0.1.199] - 2026-12-17
 
 Hardened Zenko's tool system and dispatch architecture — closing policy bypasses in `script_block`, Plan Mode `zpowers(promote)`, `.zenko/` tamper protection, and read-only subagent `zbrowser` access; eliminating `invoke_tool` double-dispatch and KV-cache deferred activation leaks; unifying scoped mutation and proxy-unwrapping helpers in `zenko-core`; and removing duplicate tool registrations, hardcoded literals, and `if/else` ladders.

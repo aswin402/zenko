@@ -462,6 +462,7 @@
             permission: PermissionMode::Autonomous,
             custom_read_only: false,
             custom_tool_subset: HashSet::new(),
+            demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext {
                 has_mcp_servers: false,
                 has_skills: false,
@@ -549,6 +550,7 @@
             permission: PermissionMode::Plan,
             custom_read_only: false,
             custom_tool_subset: HashSet::new(),
+            demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext {
                 has_mcp_servers: false,
                 has_skills: false,
@@ -796,6 +798,7 @@
             permission: PermissionMode::Autonomous,
             custom_read_only: false,
             custom_tool_subset: HashSet::new(),
+            demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext::default(),
         };
         assert!(
@@ -828,6 +831,7 @@
             permission: PermissionMode::Autonomous,
             custom_read_only: false,
             custom_tool_subset: HashSet::new(),
+            demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext {
                 has_mcp_servers: false,
                 has_skills: false,
@@ -847,21 +851,29 @@
         let eager_names: Vec<&str> = frozen_before.iter().map(|s| s.name.as_str()).collect();
         assert!(eager_names.contains(&TOOL_INVOKE_TOOL));
         assert!(eager_names.contains(&zenko_core::TOOL_ZSEARCH));
-        assert!(eager_names.contains(&zenko_core::TOOL_RESEARCH_VAULT));
+        assert!(
+            !eager_names.contains(&zenko_core::TOOL_RESEARCH_VAULT),
+            "`research_vault` should be deferred to save per-turn prompt schema tokens"
+        );
+        assert!(rt.tools.is_deferred(zenko_core::TOOL_RESEARCH_VAULT));
         assert!(
             !eager_names.contains(&zenko_core::TOOL_ZCRAWL),
             "`zcrawl` should be deferred to save per-turn prompt schema tokens"
         );
         assert!(rt.tools.is_deferred(zenko_core::TOOL_ZCRAWL));
-        assert!(eager_names.contains(&zenko_core::TOOL_ZBROWSER));
+        assert!(
+            !eager_names.contains(&zenko_core::TOOL_ZBROWSER),
+            "`zbrowser` (103 props) should be deferred to save per-turn prompt schema tokens"
+        );
+        assert!(rt.tools.is_deferred(zenko_core::TOOL_ZBROWSER));
         assert!(!eager_names.contains(&"skill_view"));
         assert!(!eager_names.contains(&zenko_core::TOOL_ZPOWERS));
         assert!(!eager_names.contains(&"list_dir"));
         assert!(!eager_names.contains(&TOOL_RECORD_BRAINSTORM));
         assert!(!eager_names.contains(&TOOL_PLAN_UPDATE));
         assert!(
-            eager_names.len() <= 16,
-            "expected trimmed <=16 eager tools (including `research_vault`, `zsearch` & `zbrowser`, with `zcrawl` deferred), got {}: {eager_names:?}",
+            eager_names.len() <= 14,
+            "expected trimmed <=14 eager tools (with heavy `zbrowser`, `research_vault`, `zcrawl` deferred), got {}: {eager_names:?}",
             eager_names.len()
         );
 
@@ -1992,6 +2004,7 @@
             permission: PermissionMode::Autonomous,
             custom_read_only: false,
             custom_tool_subset: HashSet::new(),
+            demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext::default(),
         };
         let _lead_guard = ActiveSessionScopeGuard::enter(rt.session_control(&sess.id), lead_scope);
@@ -2092,6 +2105,7 @@
             permission: PermissionMode::Autonomous,
             custom_read_only: false,
             custom_tool_subset: HashSet::new(),
+            demoted_tools: BTreeSet::new(),
             availability: ToolAvailabilityContext::default(),
         };
         let _fast_guard = ActiveSessionScopeGuard::enter(rt.session_control(&sess.id), fast_scope);
@@ -3783,6 +3797,7 @@ async fn tool_system_hardening_script_block_disk_check_invoke_single_pass_and_zb
         role_id: Some(zenko_core::SUBAGENT_ROLE_EXPLORER.into()),
         custom_tool_subset: std::collections::HashSet::new(),
         custom_read_only: true,
+        demoted_tools: BTreeSet::new(),
         availability: zenko_core::ToolAvailabilityContext::default(),
         active_model: None,
     };
@@ -3843,6 +3858,56 @@ async fn tool_system_hardening_script_block_disk_check_invoke_single_pass_and_zb
     }
     assert_eq!(started_count, 1, "invoke_tool must emit exactly ONE ToolCallStarted");
     assert_eq!(finished_count, 1, "invoke_tool must emit exactly ONE ToolCallFinished");
+
+    // 6. Goldilocks architecture: `zbrowser` & `research_vault` are Deferred by default,
+    // `tool_search` sees active `SessionToolScope.demoted_tools`, returns lossless schema docs +
+    // progressive `<domain_guidance>`, and `research_vault` serializes mutations under `ResearchVault` lock!
+    assert!(rt.tools.is_deferred(zenko_core::TOOL_ZBROWSER));
+    assert!(rt.tools.is_deferred(zenko_core::TOOL_RESEARCH_VAULT));
+    let rv_tool = rt.tools.get(zenko_core::TOOL_RESEARCH_VAULT).expect("rv tool");
+    assert_eq!(
+        rv_tool.concurrency_for_args(&json!({"action": "recall", "query": "rust"})),
+        zenko_core::ToolConcurrency::Shared
+    );
+    assert_eq!(
+        rv_tool.concurrency_for_args(&json!({"action": "upsert", "title": "t"})),
+        zenko_core::ToolConcurrency::Keyed(zenko_core::ResourceLockKey::ResearchVault)
+    );
+    let mut demoted_scope = rt.effective_session_scope(&sess.id);
+    demoted_scope.demoted_tools.insert(zenko_core::TOOL_SPAWN_AGENT.to_string());
+    let _demote_guard = ActiveSessionScopeGuard::enter(rt.session_control(&sess.id), demoted_scope);
+    let search_demoted = rt
+        .execute_single_tool_call(
+            &cfg,
+            &sess.id,
+            PermissionMode::Autonomous,
+            &tool_ctx,
+            true,
+            ToolCall {
+                id: "ts_demoted".into(),
+                name: zenko_core::TOOL_TOOL_SEARCH.into(),
+                arguments: json!({ "names": [zenko_core::TOOL_SPAWN_AGENT, zenko_core::TOOL_ZBROWSER] }),
+            },
+            &cancel,
+        )
+        .await
+        .expect("tool_search demoted");
+    assert!(!search_demoted.output.is_error, "err={}", search_demoted.output.content);
+    assert!(
+        search_demoted.output.content.contains("spawn_agent"),
+        "tool_search must discover session budget-demoted tools: {}",
+        search_demoted.output.content
+    );
+    assert!(
+        search_demoted.output.content.contains("<domain_guidance>")
+            && search_demoted.output.content.contains("browser_policy:"),
+        "tool_search must progressively disclose domain policy on discovery: {}",
+        search_demoted.output.content
+    );
+    assert!(
+        search_demoted.output.content.contains("Example: `invoke_tool("),
+        "tool_search must include canonical invoke_tool example"
+    );
 
     let _ = std::fs::remove_dir_all(dir);
 }

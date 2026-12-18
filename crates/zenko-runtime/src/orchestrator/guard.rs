@@ -459,9 +459,9 @@ impl ExecutionGuard {
                     hint: format!(
                         "<orchestrator_hint type=\"zpowers_plan_first\">\n\
                          ZPowers Plan-First Gate: before modifying code, follow the disciplined workflow:\n\
-                         1. Check `<available_skills>` (and `<recommended_skills>`) and load ONLY 1-2 directly applicable skills via `skill_view(slug)` when needed (do not bulk-load unrelated skills).\n\
-                         2. Write a concrete bite-sized plan + auto-synced sequential 1-by-1 todo checklist via `{TOOL_ZPOWERS}(action=\"write_plan\", title=\"...\", content=\"...\")` (automatically writes `{zp_dir}/plan.md` AND generates live sequential SQLite todos with Step 1 active) or `session_task(action=\"batch\", tasks=[...])`, then execute todos strictly one by one.\n\
-                         3. ONLY if this edit is genuinely a trivial 1-line surgical fix, call `{TOOL_ZPOWERS}(action=\"fast_track\", reason=\"...\")`.\n\
+                         1. Check `<available_skills>` (and `<recommended_skills>`) and load ONLY 1-2 directly applicable skills via `skill_view(slug)` (or `{TOOL_INVOKE_TOOL}(tool=\"skill_view\", ...)`) when needed.\n\
+                         2. Create a concrete bite-sized todo checklist via `session_task(action=\"batch\", tasks=[...])` OR write `{zp_dir}/plan.md` + auto-synced todos via `{TOOL_INVOKE_TOOL}(tool=\"{TOOL_ZPOWERS}\", args={{\"action\":\"write_plan\",\"title\":\"...\",\"content\":\"...\"}})`, then execute todos strictly one by one.\n\
+                         3. ONLY if this edit is genuinely a trivial 1-line surgical fix, call `{TOOL_INVOKE_TOOL}(tool=\"{TOOL_ZPOWERS}\", args={{\"action\":\"fast_track\",\"reason\":\"...\"}})`.\n\
                          </orchestrator_hint>"
                     ),
                 },
@@ -479,7 +479,7 @@ impl ExecutionGuard {
                     ),
                     hint: format!(
                         "<orchestrator_hint type=\"zpowers_spec_first\">\n\
-                         ZPowers Strict Gate: load ONLY 1-2 directly matching skills via `skill_view(slug)` if needed, record a concise design spec via `{TOOL_ZPOWERS}(action=\"write_spec\", title=\"...\", content=\"...\")` or `record_brainstorm` (saved to `{zp_dir}/spec.md`), then create a sequential 1-by-1 todo plan via `{TOOL_ZPOWERS}(action=\"write_plan\", ...)`.\n\
+                         ZPowers Strict Gate: load ONLY 1-2 directly matching skills via `skill_view(slug)` if needed, record a concise design spec via `{TOOL_INVOKE_TOOL}(tool=\"{TOOL_ZPOWERS}\", args={{\"action\":\"write_spec\",\"title\":\"...\",\"content\":\"...\"}})` (saved to `{zp_dir}/spec.md`), then create a sequential 1-by-1 todo plan via `session_task(action=\"batch\", tasks=[...])` or `{TOOL_INVOKE_TOOL}(tool=\"{TOOL_ZPOWERS}\", args={{\"action\":\"write_plan\",...}})`.\n\
                          </orchestrator_hint>"
                     ),
                 },
@@ -490,7 +490,7 @@ impl ExecutionGuard {
                     ),
                     hint: format!(
                         "<orchestrator_hint type=\"zpowers_plan_first\">\n\
-                         ZPowers Strict Gate: translate your spec into sequential 1-by-1 DAG todos via `{TOOL_ZPOWERS}(action=\"write_plan\", title=\"...\", content=\"...\")` (auto-synced to `{zp_dir}/plan.md` and live SQLite todos with Step 1 active) or `session_task(action=\"batch\", tasks=[...])` before modifying files.\n\
+                         ZPowers Strict Gate: translate your spec into sequential 1-by-1 DAG todos via `session_task(action=\"batch\", tasks=[...])` or `{TOOL_INVOKE_TOOL}(tool=\"{TOOL_ZPOWERS}\", args={{\"action\":\"write_plan\",\"title\":\"...\",\"content\":\"...\"}})` (auto-synced to `{zp_dir}/plan.md` and live SQLite todos with Step 1 active) before modifying files.\n\
                          </orchestrator_hint>"
                     ),
                 },

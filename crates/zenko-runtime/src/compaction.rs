@@ -34,7 +34,8 @@ use zenko_core::{
     DEFAULT_COMPACTION_SNIPPET_CHARS, DEFAULT_COMPACTION_TRIGGER_RATIO, EventKind, EventRole,
     MICROCOMPACT_EPOCH_STEP, MICROCOMPACT_MIN_MARGINAL_TOKENS, MICROCOMPACT_MIN_TOOL_CHARS,
     MICROCOMPACT_MIN_WRITE_ARG_CHARS, MICROCOMPACT_PROTECT_RECENT_EXCHANGES,
-    MICROCOMPACTABLE_TOOLS, PROVIDER_CONTEXT_OVERFLOW_SIGNATURES, SessionEvent,
+    MICROCOMPACTABLE_TOOLS, PROVIDER_CONTEXT_OVERFLOW_SIGNATURES, PROVIDER_RATE_LIMIT_SIGNATURES,
+    SessionEvent,
     TOKEN_CALIBRATION_DEFAULT_BYTES_PER_TOK, TOKEN_CALIBRATION_EMA_ALPHA,
     TOKEN_CALIBRATION_MAX_BYTES_PER_TOK, TOKEN_CALIBRATION_MIN_BYTES_PER_TOK,
     TOKEN_CALIBRATION_MIN_SAMPLE_BYTES, TOOL_APPLY_PATCH, TOOL_BATCH_TOOLS, TOOL_CODE_REFACTOR,
@@ -103,12 +104,67 @@ pub fn calibrate_bytes_per_token(
 }
 
 /// Returns `true` when a provider error string matches known context-window overflow signatures
-/// (pure case-insensitive table match, zero regex).
+/// (pure case-insensitive table match, zero regex) and is NOT a rate-limit / OTPM / TPM 429 error.
 pub fn is_provider_context_overflow_error(err: &ZenkoError) -> bool {
     let lower = err.to_string().to_ascii_lowercase();
+    if PROVIDER_RATE_LIMIT_SIGNATURES
+        .iter()
+        .any(|sig| lower.contains(sig))
+    {
+        return false;
+    }
     PROVIDER_CONTEXT_OVERFLOW_SIGNATURES
         .iter()
         .any(|sig| lower.contains(sig))
+}
+
+/// Wire-level canonicalization for KV-cache-frozen deferred tools:
+/// When a model calls a deferred or budget-demoted tool directly by name (e.g. `list_dir`) under
+/// `freeze_tool_schemas = true`, Zenko forgives & executes it while preserving the real tool name
+/// in SQLite for WebUI traces. On subsequent turns, strict provider APIs (e.g. Mistral, Gemini)
+/// reject any historical `tool_call` whose function name is absent from `tools[]`.
+///
+/// This pure deterministic projection rewrites undeclared historical tool calls (and matching
+/// `EventRole::Tool` results) into `invoke_tool({"tool": name, "args": arguments})` on the wire
+/// ONLY whenever `invoke_tool` is declared in `active_tool_specs`, keeping both SQLite traces and
+/// the frozen KV-cache `tools[]` prefix 100% intact.
+pub fn canonicalize_undeclared_tool_calls_for_wire(
+    mut messages: Vec<ChatMessage>,
+    active_tool_specs: &[ToolSpec],
+) -> Vec<ChatMessage> {
+    let declared: HashSet<&str> = active_tool_specs.iter().map(|s| s.name.as_str()).collect();
+    if !declared.contains(TOOL_INVOKE_TOOL) {
+        return messages;
+    }
+    let mut rewritten_ids: HashSet<String> = HashSet::new();
+    for msg in &mut messages {
+        if msg.role == EventRole::Assistant {
+            for tc in &mut msg.tool_calls {
+                if !declared.contains(tc.name.as_str()) {
+                    let orig_name = std::mem::replace(&mut tc.name, TOOL_INVOKE_TOOL.to_string());
+                    let orig_args = std::mem::replace(&mut tc.arguments, Value::Null);
+                    tc.arguments = serde_json::json!({
+                        "tool": orig_name,
+                        "args": orig_args,
+                    });
+                    rewritten_ids.insert(tc.id.clone());
+                }
+            }
+        }
+    }
+    if !rewritten_ids.is_empty() {
+        for msg in &mut messages {
+            if msg.role == EventRole::Tool
+                && msg
+                    .tool_call_id
+                    .as_deref()
+                    .is_some_and(|id| rewritten_ids.contains(id))
+            {
+                msg.name = Some(TOOL_INVOKE_TOOL.to_string());
+            }
+        }
+    }
+    messages
 }
 
 /// Approximate token count for plain UTF-8 text using calibrated default density (`3.5 B/tok`).
@@ -2641,5 +2697,86 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn rate_limit_otpm_429_is_never_misclassified_as_context_overflow() {
+        let groq_otpm = ZenkoError::Provider(
+            "LLM API error (429 Too Many Requests): Request too large for model `qwen/qwen3.8-27b` on output tokens per minute (OTPM): Limit 1000, Requested 1510".into(),
+        );
+        assert!(!is_provider_context_overflow_error(&groq_otpm));
+
+        let real_overflow = ZenkoError::Provider(
+            "LLM API error (400 Bad Request): This model's maximum context length is 32768 tokens".into(),
+        );
+        assert!(is_provider_context_overflow_error(&real_overflow));
+    }
+
+    #[test]
+    fn canonicalize_undeclared_tool_calls_wraps_direct_deferred_calls_into_invoke_tool() {
+        let specs = vec![
+            ToolSpec {
+                name: "read_file".into(),
+                description: String::new(),
+                parameters: serde_json::json!({}),
+                risk: zenko_core::RiskLevel::Safe,
+            },
+            ToolSpec {
+                name: TOOL_INVOKE_TOOL.into(),
+                description: String::new(),
+                parameters: serde_json::json!({}),
+                risk: zenko_core::RiskLevel::Safe,
+            },
+        ];
+        let msgs = vec![
+            ChatMessage {
+                role: EventRole::Assistant,
+                content: String::new(),
+                reasoning_content: None,
+                reasoning_items: Vec::new(),
+                tool_calls: vec![
+                    zenko_core::ToolCall {
+                        id: "c_read".into(),
+                        name: "read_file".into(),
+                        arguments: serde_json::json!({"path": "a.py"}),
+                    },
+                    zenko_core::ToolCall {
+                        id: "c_list".into(),
+                        name: "list_dir".into(),
+                        arguments: serde_json::json!({"path": "."}),
+                    },
+                ],
+                tool_call_id: None,
+                name: None,
+                images: Vec::new(),
+            },
+            ChatMessage {
+                role: EventRole::Tool,
+                content: "a.py contents".into(),
+                reasoning_content: None,
+                reasoning_items: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: Some("c_read".into()),
+                name: Some("read_file".into()),
+                images: Vec::new(),
+            },
+            ChatMessage {
+                role: EventRole::Tool,
+                content: "dir ledger".into(),
+                reasoning_content: None,
+                reasoning_items: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: Some("c_list".into()),
+                name: Some("list_dir".into()),
+                images: Vec::new(),
+            },
+        ];
+        let projected = canonicalize_undeclared_tool_calls_for_wire(msgs, &specs);
+        assert_eq!(projected[0].tool_calls[0].name, "read_file");
+        assert_eq!(projected[0].tool_calls[1].name, TOOL_INVOKE_TOOL);
+        assert_eq!(projected[0].tool_calls[1].arguments["tool"], "list_dir");
+        assert_eq!(projected[0].tool_calls[1].arguments["args"]["path"], ".");
+        assert_eq!(projected[1].name.as_deref(), Some("read_file"));
+        assert_eq!(projected[2].name.as_deref(), Some(TOOL_INVOKE_TOOL));
     }
 }

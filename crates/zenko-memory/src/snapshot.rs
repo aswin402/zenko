@@ -1521,8 +1521,8 @@ impl SnapshotManager {
         tier1.push_str(
             "\nzenko_hub_policy: Store standalone creations (new projects -> hub:projects/, reusable & cron scripts -> hub:scripts/, media -> hub:media/, reports/exports -> hub:artifacts/) unless the user specifies another directory. Keep edits to existing repository code inside workspace_dir.\n\
              artifact_policy: Oversized tool outputs are automatically spilled to `artifact:<session>/<call>.txt` with a head+tail preview; use `read_file` or `code_search` on `artifact:` paths whenever you need exact slices.\n\
-             sovereign_orchestration: You decide how to tackle every request directly in natural language (zero /commands). Answer simple asks immediately; for complex, ambiguous, or high-impact work, freely use `record_brainstorm` (iterative exploring/refined/committed specs with assumptions, blind spots & critique), `ask_user` (missing user data, low-confidence decisions, multi-step flows, recommendations, or feedback), `plan_update`/`session_task` (durable DAG tracking), `orchestrate_control` (shift posture, cognitive tier, reasoning effort, or refresh workspace recon mid-turn), and `spawn_agent` (parallel `explorer`, `architect`, `critic`, `researcher`, `coder`, `verifier`, or bespoke `custom` specialists).\n\
-             minicode_tools: Use `read_file(mode=\"outline\")` or one-shot `read_file(symbol=\"...\")` to inspect exact symbol spans before slicing `ranges`, multi-hunk `hash_edit(edits=[...])` or atomic `apply_patch` (single-file, multi-file, Codex patch, or standard unified diff) and `write_file(append=true)` for O(delta) edits, `code_search` (`file_glob`/`fixed_strings`/`output_mode`/`with_hashes`) for surgical recon, `batch_tools` to fan out multi-file reads/searches or short-circuit pipelines in one turn, and `tool_search` (`query`/`toolset`/`names`/`list_toolsets`) to activate deferred domains on demand.\n",
+             sovereign_orchestration: You decide how to tackle every request directly in natural language (zero /commands). Answer simple asks immediately; for complex, ambiguous, or high-impact work, use `ask_user` (missing user data, low-confidence decisions, multi-step flows, recommendations, or feedback), `session_task` (durable DAG tracking), `spawn_agent` (parallel `explorer`, `architect`, `coder`, `verifier`, `critic`, `researcher`, `drafter`, or bespoke `custom` specialists), and deferred orchestration tools (`record_brainstorm`, `plan_update`, `orchestrate_control`) via `invoke_tool(tool, args)`.\n\
+             minicode_tools: Use `read_file(mode=\"outline\")` or one-shot `read_file(symbol=\"...\")` to inspect exact symbol spans before slicing `ranges`, multi-hunk `hash_edit(edits=[...])` or atomic `apply_patch` (single-file, multi-file, Codex patch, or standard unified diff) and `write_file(append=true)` for O(delta) edits, `code_search` (`file_glob`/`fixed_strings`/`output_mode`/`with_hashes`) for surgical recon, `batch_tools` to fan out multi-file reads/searches or short-circuit pipelines in one turn, and `tool_search` (`query`/`toolset`/`names`/`list_toolsets`) to inspect lossless schemas + domain policies and invoke deferred tools via `invoke_tool(tool, args)`.\n",
         );
         tier1.push_str(zenko_core::ZPOWERS_ENVIRONMENT_POLICY);
         tier1.push('\n');
@@ -1532,19 +1532,11 @@ impl SnapshotManager {
         tier1.push('\n');
         tier1.push_str(zenko_core::ZSEARCH_ENVIRONMENT_POLICY);
         tier1.push('\n');
-        tier1.push_str(zenko_core::SKILL_LIFECYCLE_ENVIRONMENT_POLICY);
-        tier1.push('\n');
-        tier1.push_str(zenko_core::ZBROWSER_ENVIRONMENT_POLICY);
-        tier1.push('\n');
         tier1.push_str(zenko_core::CONTEXT_FS_ENVIRONMENT_POLICY);
         tier1.push('\n');
-        tier1.push_str(zenko_core::ARCH_INTELLIGENCE_ENVIRONMENT_POLICY);
-        tier1.push('\n');
-        tier1.push_str(zenko_core::KNOWLEDGE_GRAPH_ENVIRONMENT_POLICY);
+        tier1.push_str(zenko_core::SPECIALIZED_DOMAINS_INDEX_POLICY);
         tier1.push('\n');
         tier1.push_str(&crate::host_probe::format_compact_machine_fingerprint());
-        tier1.push('\n');
-        tier1.push_str(zenko_core::HOST_ENV_ENVIRONMENT_POLICY);
         tier1.push('\n');
         tier1.push_str(zenko_core::INSTRUCTION_PRECEDENCE_POLICY);
         tier1.push('\n');

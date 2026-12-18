@@ -8,10 +8,11 @@
 use serde_json::{Map, Number, Value};
 use std::collections::HashSet;
 use zenko_core::{
-    COERCE_SAFE_INT_MAX_F64, TOOL_COERCE_MAX_DEPTH, TOOL_COERCE_MAX_JSON_REPAIR_BYTES,
-    TOOL_FUZZY_EDIT_WEIGHT, TOOL_FUZZY_MIN_SCORE, TOOL_FUZZY_SUBSTR_BONUS, TOOL_FUZZY_TOKEN_WEIGHT,
+    COERCE_SAFE_INT_MAX_F64, TOOL_ARG_PREVIEW_PRIORITY_KEYS, TOOL_COERCE_MAX_DEPTH,
+    TOOL_COERCE_MAX_JSON_REPAIR_BYTES, TOOL_FUZZY_EDIT_WEIGHT, TOOL_FUZZY_MIN_SCORE,
+    TOOL_FUZZY_SUBSTR_BONUS, TOOL_FUZZY_TOKEN_WEIGHT, TOOL_INVOKE_TOOL, TOOL_PARAM_KEY_ALIASES,
     TOOL_SCHEMA_HINT_MAX_ENUM_OPTIONAL, TOOL_SCHEMA_HINT_MAX_ENUM_REQUIRED,
-    TOOL_SCHEMA_HINT_MAX_PROPS, ToolSpec,
+    TOOL_SCHEMA_HINT_MAX_PROPS, TOOL_SEARCH_SCHEMA_MAX_DESC_CHARS, ToolSpec,
 };
 
 /// Repairs provider `_raw` malformed JSON payloads (when present) and recursively coerces
@@ -140,6 +141,42 @@ fn balance_and_clean_json(input: &str) -> String {
                     out.push(',');
                 }
             }
+            (false, _, 'T' | 'F' | 'N') => {
+                // Deterministically repair Python boolean/null literals (`True`/`False`/`None`)
+                // when emitted outside strings at token boundaries.
+                let prev_ident = i > 0 && (chars[i - 1].is_ascii_alphanumeric() || chars[i - 1] == '_');
+                let matched_py = if prev_ident {
+                    None
+                } else if chars.get(i..i + 4) == Some(&['T', 'r', 'u', 'e'])
+                    && !chars
+                        .get(i + 4)
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_')
+                {
+                    Some(("true", 4usize))
+                } else if chars.get(i..i + 5) == Some(&['F', 'a', 'l', 's', 'e'])
+                    && !chars
+                        .get(i + 5)
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_')
+                {
+                    Some(("false", 5usize))
+                } else if chars.get(i..i + 4) == Some(&['N', 'o', 'n', 'e'])
+                    && !chars
+                        .get(i + 4)
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_')
+                {
+                    Some(("null", 4usize))
+                } else {
+                    None
+                };
+                match matched_py {
+                    Some((replacement, advance)) => {
+                        out.push_str(replacement);
+                        i += advance;
+                        continue;
+                    }
+                    None => out.push(ch),
+                }
+            }
             (false, _, c) => out.push(c),
         }
         i += 1;
@@ -191,6 +228,14 @@ fn coerce_value_to_schema(val: Value, schema: &Value, depth: usize) -> Value {
     }
 }
 
+fn schema_allows_null(schema: &Value) -> bool {
+    match schema.get("type") {
+        Some(Value::String(t)) => t == "null",
+        Some(Value::Array(arr)) => arr.iter().any(|v| v.as_str() == Some("null")),
+        _ => false,
+    }
+}
+
 fn coerce_object(val: Value, schema: &Value, depth: usize) -> Value {
     let map = match val {
         Value::Object(m) => m,
@@ -204,12 +249,27 @@ fn coerce_object(val: Value, schema: &Value, depth: usize) -> Value {
     let Some(props) = schema.get("properties").and_then(Value::as_object) else {
         return Value::Object(map);
     };
+    let required: HashSet<&str> = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
 
     let mut out = Map::with_capacity(map.len());
     let existing_keys: HashSet<String> = map.keys().cloned().collect();
 
     for (raw_key, raw_val) in map {
         let canonical_key = resolve_schema_property_key(&raw_key, props, &existing_keys);
+        // Strip explicit JSON `null` for optional non-nullable schema fields (common across
+        // models that serialize untouched schema slots as `null`).
+        if raw_val.is_null()
+            && !required.contains(canonical_key.as_str())
+            && props
+                .get(&canonical_key)
+                .is_some_and(|ps| !schema_allows_null(ps))
+        {
+            continue;
+        }
         let coerced = match props.get(&canonical_key) {
             Some(prop_schema) => coerce_value_to_schema(raw_val, prop_schema, depth + 1),
             None => raw_val,
@@ -220,8 +280,9 @@ fn coerce_object(val: Value, schema: &Value, depth: usize) -> Value {
     Value::Object(out)
 }
 
-/// Maps accidental `camelCase` or wrong-case keys (e.g. `startLine` -> `start_line`) strictly to
-/// declared schema property names when the canonical key is not already present (zero hardcoded aliases).
+/// Maps accidental `camelCase`, wrong-case, or declared parameter aliases (e.g. `startLine` ->
+/// `start_line`, `file_path` -> `path`, `cmd` -> `command`) strictly to declared schema property
+/// names when the canonical key is not already present.
 fn resolve_schema_property_key(
     raw_key: &str,
     props: &Map<String, Value>,
@@ -237,6 +298,14 @@ fn resolve_schema_property_key(
     for prop_key in props.keys() {
         if prop_key.eq_ignore_ascii_case(raw_key) && !existing_keys.contains(prop_key) {
             return prop_key.clone();
+        }
+    }
+    for &(alias, canonical) in TOOL_PARAM_KEY_ALIASES {
+        if (raw_key.eq_ignore_ascii_case(alias) || snake == alias)
+            && props.contains_key(canonical)
+            && !existing_keys.contains(canonical)
+        {
+            return canonical.to_string();
         }
     }
     raw_key.to_string()
@@ -365,6 +434,21 @@ fn coerce_boolean(val: Value) -> Value {
     }
 }
 
+fn normalize_enum_ident(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in camel_to_snake(raw.trim()).chars() {
+        match ch {
+            ' ' | '-' => {
+                if !out.ends_with('_') && !out.is_empty() {
+                    out.push('_');
+                }
+            }
+            c => out.push(c.to_ascii_lowercase()),
+        }
+    }
+    out.trim_matches('_').to_string()
+}
+
 fn coerce_string(val: Value, schema: &Value) -> Value {
     let raw = match val {
         Value::String(s) => s,
@@ -385,9 +469,197 @@ fn coerce_string(val: Value, schema: &Value) -> Value {
                 return Value::String(variant.to_string());
             }
         }
+        let norm = normalize_enum_ident(trimmed);
+        if !norm.is_empty() {
+            for variant in variants.iter().filter_map(Value::as_str) {
+                if normalize_enum_ident(variant) == norm {
+                    return Value::String(variant.to_string());
+                }
+            }
+        }
     }
 
     Value::String(raw)
+}
+
+fn prop_priority_rank(name: &str) -> usize {
+    TOOL_ARG_PREVIEW_PRIORITY_KEYS
+        .iter()
+        .position(|k| *k == name)
+        .unwrap_or(usize::MAX)
+}
+
+fn truncate_schema_desc(raw: &str, max_chars: usize) -> String {
+    let clean: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let count = clean.chars().count();
+    match count <= max_chars {
+        true => clean,
+        false => {
+            let head: String = clean.chars().take(max_chars.saturating_sub(1)).collect();
+            format!("{head}…")
+        }
+    }
+}
+
+fn format_schema_type_compact(prop: &Value, depth: usize) -> String {
+    let ty = schema_primary_type(prop).unwrap_or("any");
+    match ty {
+        "array" => match prop.get("items") {
+            Some(item_sch) if depth < 2 => {
+                format!("array<{}>", format_schema_type_compact(item_sch, depth + 1))
+            }
+            _ => "array".to_string(),
+        },
+        "object" => match prop.get("properties").and_then(Value::as_object) {
+            Some(sub_props) if !sub_props.is_empty() && depth < 2 => {
+                let sub_req: HashSet<&str> = prop
+                    .get("required")
+                    .and_then(Value::as_array)
+                    .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                let mut entries: Vec<(&str, &Value, bool)> = sub_props
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v, sub_req.contains(k.as_str())))
+                    .collect();
+                entries.sort_by(|a, b| {
+                    b.2.cmp(&a.2)
+                        .then_with(|| prop_priority_rank(a.0).cmp(&prop_priority_rank(b.0)))
+                        .then_with(|| a.0.cmp(b.0))
+                });
+                let fields: Vec<String> = entries
+                    .into_iter()
+                    .map(|(k, v, r)| {
+                        let star = match r {
+                            true => "*",
+                            false => "",
+                        };
+                        format!("{k}{star}:{}", format_schema_type_compact(v, depth + 1))
+                    })
+                    .collect();
+                format!("{{{}}}", fields.join(", "))
+            }
+            _ => "object".to_string(),
+        },
+        other => other.to_string(),
+    }
+}
+
+fn sample_value_for_prop(name: &str, prop: &Value) -> Value {
+    if let Some(first_enum) = prop
+        .get("enum")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+    {
+        return first_enum.clone();
+    }
+    match schema_primary_type(prop) {
+        Some("integer") => Value::Number(1.into()),
+        Some("number") => Number::from_f64(1.0)
+            .map(Value::Number)
+            .unwrap_or(Value::Number(1.into())),
+        Some("boolean") => Value::Bool(true),
+        Some("array") => Value::Array(Vec::new()),
+        Some("object") => Value::Object(Map::new()),
+        _ => Value::String(format!("<{name}>")),
+    }
+}
+
+/// Formats a **lossless**, compact, typed schema document for `tool_search` results — exposing
+/// ALL properties (zero silent `+N more` truncation), nested object/array item shapes, full enum
+/// lists, concise parameter descriptions, and a deterministic 1-line `invoke_tool` call example
+/// while keeping the provider's top-level `tools[]` array 100% KV-cache-frozen.
+pub fn format_tool_search_schema_doc(spec: &ToolSpec) -> String {
+    let Some(props) = spec.parameters.get("properties").and_then(Value::as_object) else {
+        return format!(
+            "  Example: `{TOOL_INVOKE_TOOL}({{\"tool\":\"{}\",\"args\":{{}}}})`",
+            spec.name
+        );
+    };
+    if props.is_empty() {
+        return format!(
+            "  Example: `{TOOL_INVOKE_TOOL}({{\"tool\":\"{}\",\"args\":{{}}}})`",
+            spec.name
+        );
+    }
+
+    let required: HashSet<&str> = spec
+        .parameters
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+
+    let mut ordered: Vec<(&str, &Value, bool)> = props
+        .iter()
+        .map(|(k, v)| (k.as_str(), v, required.contains(k.as_str())))
+        .collect();
+    ordered.sort_by(|a, b| {
+        b.2.cmp(&a.2)
+            .then_with(|| prop_priority_rank(a.0).cmp(&prop_priority_rank(b.0)))
+            .then_with(|| a.0.cmp(b.0))
+    });
+
+    let mut lines: Vec<String> = Vec::with_capacity(ordered.len() + 2);
+    let mut bare_optional: Vec<String> = Vec::new();
+    let mut example_args = Map::new();
+
+    for &(name, prop, is_req) in &ordered {
+        if is_req || (example_args.is_empty() && name == "action") {
+            example_args.insert(name.to_string(), sample_value_for_prop(name, prop));
+        }
+        let star = match is_req {
+            true => "*",
+            false => "",
+        };
+        let ty = format_schema_type_compact(prop, 0);
+        let enum_hint = prop
+            .get("enum")
+            .and_then(Value::as_array)
+            .filter(|vals| !vals.is_empty())
+            .map(|vals| {
+                let opts: Vec<&str> = vals.iter().filter_map(Value::as_str).collect();
+                match opts.is_empty() {
+                    true => String::new(),
+                    false => format!(" [{}]", opts.join("|")),
+                }
+            })
+            .unwrap_or_default();
+        let desc = prop
+            .get("description")
+            .and_then(Value::as_str)
+            .map(|d| truncate_schema_desc(d, TOOL_SEARCH_SCHEMA_MAX_DESC_CHARS))
+            .filter(|d| !d.is_empty());
+
+        // Pack undocumented bare optional flags onto a single compact line so 100-prop tools
+        // like `zbrowser` stay lossless without vertical spam.
+        if !is_req && desc.is_none() && enum_hint.is_empty() && !ty.contains('{') {
+            bare_optional.push(format!("{name}:{ty}"));
+        } else {
+            let desc_suffix = match desc {
+                Some(d) => format!(" — {d}"),
+                None => String::new(),
+            };
+            lines.push(format!("    - `{name}{star}` ({ty}{enum_hint}){desc_suffix}"));
+        }
+    }
+    if !bare_optional.is_empty() {
+        lines.push(format!("    - optional flags: {}", bare_optional.join(", ")));
+    }
+    if example_args.is_empty()
+        && let Some(&(first_name, first_prop, _)) = ordered.first()
+    {
+        example_args.insert(
+            first_name.to_string(),
+            sample_value_for_prop(first_name, first_prop),
+        );
+    }
+    let example_json = serde_json::to_string(&serde_json::json!({
+        "tool": spec.name,
+        "args": Value::Object(example_args),
+    }))
+    .unwrap_or_else(|_| format!(r#"{{"tool":"{}","args":{{}}}}"#, spec.name));
+    lines.push(format!("  Example: `{TOOL_INVOKE_TOOL}({example_json})`"));
+    lines.join("\n")
 }
 
 /// Formats a compact 1-line parameter signature directly from `spec.parameters`
@@ -410,8 +682,12 @@ pub fn format_compact_schema_hint(spec: &ToolSpec) -> String {
         .iter()
         .map(|(k, v)| (k.as_str(), v, required.contains(k.as_str())))
         .collect();
-    // Required parameters first, then alphabetical.
-    ordered.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(b.0)));
+    // Required parameters first, then high-signal priority keys (`action`, `path`, `url`, `query`, ...), then alphabetical.
+    ordered.sort_by(|a, b| {
+        b.2.cmp(&a.2)
+            .then_with(|| prop_priority_rank(a.0).cmp(&prop_priority_rank(b.0)))
+            .then_with(|| a.0.cmp(b.0))
+    });
 
     let total = ordered.len();
     let shown: Vec<String> = ordered
@@ -715,5 +991,68 @@ mod tests {
         );
         assert!(changed_raw);
         assert_eq!(from_raw["path"], json!("lib.rs"));
+    }
+
+    #[test]
+    fn universal_coercion_handles_python_literals_nulls_aliases_enums_and_lossless_docs() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "path": { "type": "string", "description": "Workspace file path" },
+                "status": { "type": "string", "enum": ["pending", "in_progress", "done"] },
+                "notes": { "type": "string" },
+                "dry_run": { "type": "boolean" }
+            },
+            "required": ["path"]
+        });
+
+        let (repaired, changed) = coerce_and_repair_args_tracked(
+            json!({ "_raw": "{\"file_path\": \"src/app.rs\", \"status\": \"in-progress\", \"notes\": None, \"dry_run\": True}" }),
+            &schema,
+        );
+        assert!(changed);
+        assert_eq!(repaired["path"], json!("src/app.rs"));
+        assert_eq!(repaired["status"], json!("in_progress"));
+        assert!(repaired.get("notes").is_none(), "optional null key must be stripped");
+        assert_eq!(repaired["dry_run"], json!(true));
+
+        let camel_enum = coerce_and_repair_args(
+            json!({ "path": "a.rs", "status": "inProgress" }),
+            &schema,
+        );
+        assert_eq!(camel_enum["status"], json!("in_progress"));
+
+        // Lossless `format_tool_search_schema_doc` shows ALL properties + nested shapes + invoke_tool example
+        let big_spec = ToolSpec {
+            name: "demo_mega".into(),
+            description: "Demo tool with 12 props".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["run", "inspect"], "description": "Operation mode" },
+                    "z_last_prop": { "type": "string", "description": "Twelfth property must not be truncated" },
+                    "stages": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" },
+                                "retries": { "type": "integer" }
+                            },
+                            "required": ["name"]
+                        }
+                    },
+                    "p1": { "type": "string" }, "p2": { "type": "string" }, "p3": { "type": "string" },
+                    "p4": { "type": "string" }, "p5": { "type": "string" }, "p6": { "type": "string" },
+                    "p7": { "type": "string" }, "p8": { "type": "string" }, "p9": { "type": "string" }
+                },
+                "required": ["action"]
+            }),
+            risk: RiskLevel::Safe,
+        };
+        let doc = format_tool_search_schema_doc(&big_spec);
+        assert!(doc.contains("z_last_prop"), "lossless doc must never hide 12th prop: {doc}");
+        assert!(doc.contains("name*:string"), "lossless doc must render nested item shape: {doc}");
+        assert!(doc.contains("Example: `invoke_tool("), "must include canonical invoke_tool example: {doc}");
     }
 }

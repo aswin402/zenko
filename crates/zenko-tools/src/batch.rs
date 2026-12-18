@@ -351,11 +351,22 @@ impl Tool for BatchToolsTool {
                 .ok_or_else(|| {
                     ZenkoError::Tool(format!("calls[{idx}] is missing non-empty `tool` name"))
                 })?;
-            let raw_call_args = item
-                .get("args")
-                .or_else(|| item.get("arguments"))
+            let mut raw_call_args = zenko_core::PROXY_ARG_CONTAINER_KEYS
+                .iter()
+                .find_map(|k| item.get(*k))
                 .cloned()
                 .unwrap_or_else(|| json!({}));
+            if let (Some(step_obj), Some(inner_obj)) =
+                (item.as_object(), raw_call_args.as_object_mut())
+            {
+                for (k, v) in step_obj {
+                    if !zenko_core::BATCH_STEP_META_KEYS.contains(&k.as_str())
+                        && !inner_obj.contains_key(k)
+                    {
+                        inner_obj.insert(k.clone(), v.clone());
+                    }
+                }
+            }
             let (tool, call_args) = match raw_tool {
                 TOOL_BATCH_TOOLS => {
                     return Ok(ToolOutput::err(format!(

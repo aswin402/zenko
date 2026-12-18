@@ -63,7 +63,7 @@ pub fn build_request_body_for_descriptor(
     build_request_body_with_caps(
         dialect,
         desc.supports_stream_options,
-        desc.supports_prompt_caching,
+        desc.supports_prompt_cache_key,
         desc.supports_reasoning_effort,
         req,
     )
@@ -686,6 +686,26 @@ mod tests {
         assert_eq!(
             groq_body["reasoning_effort"],
             Value::String("high".into())
+        );
+
+        // Gemini, DeepSeek, and xAI support provider-side prefix caching but reject unknown
+        // OpenAI `prompt_cache_key` fields with HTTP 400 on `/chat/completions`.
+        for provider_id in ["gemini", "deepseek", "xai"] {
+            let desc = find_provider(provider_id);
+            assert!(desc.supports_prompt_caching);
+            assert!(!desc.supports_prompt_cache_key);
+            let body = build_request_body_for_descriptor(desc.dialect, desc, &req);
+            assert!(
+                body.get("prompt_cache_key").is_none(),
+                "{provider_id} must omit prompt_cache_key to avoid HTTP 400 unknown-field errors"
+            );
+        }
+
+        let openai = find_provider("openai");
+        let openai_body = build_request_body_for_descriptor(openai.dialect, openai, &req);
+        assert_eq!(
+            openai_body["prompt_cache_key"],
+            Value::String("zk-pfx-abcdef".into())
         );
     }
 }
