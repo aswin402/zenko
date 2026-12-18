@@ -106,7 +106,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     emphasis_style: 'accent',
     heading_style: 'accent_underline',
     message_actions_style: 'beui_inline',
-    approval_style: 'aui_permission_grant',
+    approval_style: 'drawer_minimal',
     activity_style: 'aui_tool_call_icon',
     loading_style: 'beui_loader',
     diff_style: 'chatcn_diff',
@@ -213,6 +213,12 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     chatcn_show_todo_list: true,
     todo_drawer_max_rows: 4,
     todo_drawer_auto_hide_done: true,
+    composer_queue_style: 'drawer_queue_rows',
+    composer_drawer_auto_expand_blocking: true,
+    composer_drawer_show_switcher: true,
+    composer_drawer_button_shape: 'pill',
+    composer_drawer_button_style: 'filled',
+    composer_drawer_button_size: 'balanced',
     chatcn_show_subagents: true,
     chatcn_show_commit_cards: true,
     chatcn_enable_math: true,
@@ -255,7 +261,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     chatcn_task_variant: 'ai_elements_task',
     chatcn_checkpoint_variant: 'ai_elements_checkpoint',
     chatcn_commit_variant: 'chatcn',
-    chatcn_questionnaire_variant: 'compact',
+    chatcn_questionnaire_variant: 'minimal_hairline',
     chatcn_research_variant: 'ai_elements_cot',
     chatcn_retrieved_chunks_variant: 'score',
     chatcn_follow_ups_variant: 'list',
@@ -285,7 +291,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     uistacks_prompt_attachments_style: 'strip',
     uistacks_mention_prompt_style: 'pills',
     chatcn_memory_chip_variant: 'minimal_outline',
-    chatcn_error_state_variant: 'beui_alert',
+    chatcn_error_state_variant: 'drawer_recovery_bar',
     composer_loader_color_tone: 'iridescent',
     composer_loader_speed: 'normal',
     composer_loader_strength: 0.75,
@@ -346,7 +352,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     chatcn_mermaid_variant: 'card_toolbar',
     chatcn_json_viewer_variant: 'borderless_tree',
     chatcn_ansi_output_variant: 'terminal_card',
-    chatcn_subagent_variant: 'card',
+    chatcn_subagent_variant: 'drawer_worker_rows',
     chatcn_handoff_variant: 'card_banner',
     composer_attachments_variant: 'aui_composer_attachments',
     composer_attachments_show_size: true,
@@ -518,10 +524,15 @@ export function normalizeUiCustomization(cfg: UiCustomization): UiCustomization 
           DEFAULT_COMPONENT_SLOTS.chat_page.chatcn_reasoning_stream_style)
   const normalizedStreamStyle = normalizeReasoningStreamStyle(promotedStream)
 
+  const unifiedAccent = cfg.colors?.accent?.trim() || cfg.colors?.primary?.trim() || ''
+
   return {
     ...cfg,
     preset_id: cfg.preset_id || 'pure_oled',
     zenko_style_preset: cfg.zenko_style_preset || 'zenko_signature',
+    colors: unifiedAccent
+      ? { ...cfg.colors, primary: unifiedAccent, accent: unifiedAccent }
+      : cfg.colors,
     surface: {
       card_border_style: 'inherit',
       card_bg_style: 'inherit',
@@ -739,9 +750,10 @@ export function applyUiCustomization(cfg: UiCustomization) {
   set('--border-strong', `color-mix(in srgb, ${c.foreground} 18%, ${c.border})`)
   set('--fg', c.foreground)
   set('--muted', c.muted)
-  set('--primary', c.primary)
+  const activeAccent = c.accent || c.primary
+  set('--primary', activeAccent)
   set('--primary-fg', c.primary_foreground)
-  set('--accent', c.accent)
+  set('--accent', activeAccent)
   set('--destructive', c.destructive)
   set('--success', c.success)
   set('--warning', c.warning)

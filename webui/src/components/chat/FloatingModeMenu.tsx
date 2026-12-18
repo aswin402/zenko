@@ -8,7 +8,7 @@ type ModeIndicatorStyle = NonNullable<ComponentSlots['chat_page']['mode_indicato
 type ModeFloatMenuStyle = NonNullable<ComponentSlots['chat_page']['mode_float_menu_style']>
 type ModeFloatMenuPosition = NonNullable<ComponentSlots['chat_page']['mode_float_menu_position']>
 
-const MENU_SHELL_CLASS: Record<ModeFloatMenuStyle, string> = {
+const MENU_SHELL_CLASS: Readonly<Record<string, string>> = {
   floating_pill:
     'rounded-full border border-[var(--border)] bg-[var(--surface)]/95 px-3 py-1.5 shadow-[0_10px_28px_rgba(0,0,0,0.34)]',
   glass_bar:
@@ -40,6 +40,7 @@ export function FloatingModeMenu({
   isRunning = false,
   chatSlot,
   inlinePreview = false,
+  planDockedInDrawer = false,
   onPromoteTemporary,
   onExitTemporary,
   onApprovePlan,
@@ -51,6 +52,7 @@ export function FloatingModeMenu({
   isRunning?: boolean
   chatSlot: ComponentSlots['chat_page']
   inlinePreview?: boolean
+  planDockedInDrawer?: boolean
   onPromoteTemporary?: () => void
   onExitTemporary?: () => void
   onApprovePlan?: (targetMode: 'autonomous' | 'balanced') => void
@@ -59,6 +61,7 @@ export function FloatingModeMenu({
   const reduce = useReducedMotion() === true
   const isPlan = permissionMode === 'plan'
   const isVisible = isTemporary || isPlan || isSubagent
+  const showFloatingBar = isTemporary || isSubagent || (isPlan && !planDockedInDrawer)
 
   const backdropStyle: ModeIndicatorStyle = chatSlot.mode_indicator_style || 'subtle_tint'
   const menuStyle: ModeFloatMenuStyle = chatSlot.mode_float_menu_style || 'floating_pill'
@@ -143,7 +146,8 @@ export function FloatingModeMenu({
         </motion.div>
       )}
 
-      {/* Sleek Floating Mode Control Menu */}
+      {/* Sleek Floating Mode Control Menu (Plan controls dock inside ComposerActionDrawer when enabled) */}
+      {showFloatingBar ? (
       <motion.div
         role="status"
         aria-label={`${modeLabel} controls`}
@@ -163,7 +167,7 @@ export function FloatingModeMenu({
         className={cn(
           'pointer-events-auto absolute z-20 flex max-w-[calc(100%-2rem)] items-center gap-2',
           inlinePreview ? PREVIEW_POSITION_CLASS[menuPos] : MENU_POSITION_CLASS[menuPos],
-          MENU_SHELL_CLASS[menuStyle] || MENU_SHELL_CLASS.floating_pill,
+          MENU_SHELL_CLASS[menuStyle] || MENU_SHELL_CLASS.minimal_chip,
           chromeOverride,
         )}
       >
@@ -246,6 +250,7 @@ export function FloatingModeMenu({
           </button>
         )}
       </motion.div>
+      ) : null}
         </motion.div>
       ) : null}
     </AnimatePresence>

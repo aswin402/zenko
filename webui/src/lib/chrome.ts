@@ -138,8 +138,11 @@ export function hasCustomChrome(chrome: SurfaceChromeOverride | undefined): bool
   )
 }
 
-function buildChromeDeclarations(chrome: SurfaceChromeOverride): string[] {
+const DOCKED_TOP_CHROME_KEYS: ReadonlySet<string> = new Set(['composer_drawer'])
+
+function buildChromeDeclarations(chrome: SurfaceChromeOverride, rawKey?: string): string[] {
   const decls: string[] = []
+  const dockedTop = Boolean(rawKey && DOCKED_TOP_CHROME_KEYS.has(rawKey))
 
   // 1. Border (supports preset, exact px width, style, and custom color)
   const borderPreset = chrome.border && chrome.border !== 'inherit' ? chrome.border : undefined
@@ -166,6 +169,11 @@ function buildChromeDeclarations(chrome: SurfaceChromeOverride): string[] {
       decls.push('border-right: 0px none transparent !important')
       decls.push('border-bottom: 0px none transparent !important')
       decls.push(`border-top: ${w} ${st} ${col} !important`)
+    } else if (dockedTop) {
+      decls.push(`border-top: ${w} ${st} ${col} !important`)
+      decls.push(`border-left: ${w} ${st} ${col} !important`)
+      decls.push(`border-right: ${w} ${st} ${col} !important`)
+      decls.push('border-bottom: 0px none transparent !important')
     } else {
       decls.push(`border: ${w} ${st} ${col} !important`)
     }
@@ -175,11 +183,18 @@ function buildChromeDeclarations(chrome: SurfaceChromeOverride): string[] {
   // 2. Corner Radius (exact slider px takes priority over named preset)
   const hasRadiusPx = typeof chrome.radius_px === 'number' && Number.isFinite(chrome.radius_px)
   const radiusPreset = chrome.radius && chrome.radius !== 'inherit' ? RADIUS_PRESET_PX[chrome.radius] : undefined
-  if (hasRadiusPx) {
-    const px = chrome.radius_px as number
-    decls.push(`border-radius: ${px >= 999 ? '9999px' : `${Math.max(0, Math.min(48, Math.round(px)))}px`} !important`)
-  } else if (radiusPreset !== undefined) {
-    decls.push(`border-radius: ${radiusPreset}px !important`)
+  if (hasRadiusPx || radiusPreset !== undefined) {
+    const rawPx = hasRadiusPx ? (chrome.radius_px as number) : (radiusPreset as number)
+    if (dockedTop) {
+      const topPx = rawPx >= 999 ? 24 : Math.max(0, Math.min(28, Math.round(rawPx)))
+      decls.push(`border-top-left-radius: ${topPx}px !important`)
+      decls.push(`border-top-right-radius: ${topPx}px !important`)
+      decls.push('border-bottom-left-radius: 0px !important')
+      decls.push('border-bottom-right-radius: 0px !important')
+    } else {
+      const cssRadius = rawPx >= 999 ? '9999px' : `${Math.max(0, Math.min(48, Math.round(rawPx)))}px`
+      decls.push(`border-radius: ${cssRadius} !important`)
+    }
   }
 
   // 3. Background (preset, transparent, custom color, and opacity slider 0..100%)
@@ -191,8 +206,15 @@ function buildChromeDeclarations(chrome: SurfaceChromeOverride): string[] {
   if (bgPresetKey === 'transparent' || customBgColor === 'transparent' || (hasOpacity && (chrome.bg_opacity as number) <= 0)) {
     decls.push('background-color: transparent !important')
     decls.push('background-image: none !important')
+    if (dockedTop) {
+      decls.push('backdrop-filter: none !important')
+      decls.push('-webkit-backdrop-filter: none !important')
+    }
   } else if (bgPreset || customBgColor || hasOpacity) {
-    const baseColor = customBgColor || bgPreset?.color || 'var(--surface)'
+    const baseColor =
+      customBgColor ||
+      (bgPreset?.glass && hasOpacity ? 'var(--card)' : bgPreset?.color) ||
+      (dockedTop ? 'var(--card)' : 'var(--surface)')
     const op = hasOpacity ? Math.max(0, Math.min(100, Math.round(chrome.bg_opacity as number))) : 100
     const resolvedBg =
       op < 100 ? `color-mix(in srgb, ${baseColor} ${op}%, transparent)` : baseColor
@@ -200,6 +222,10 @@ function buildChromeDeclarations(chrome: SurfaceChromeOverride): string[] {
     decls.push('background-image: none !important')
     if (bgPreset?.glass) {
       decls.push('backdrop-filter: blur(12px) !important')
+      decls.push('-webkit-backdrop-filter: blur(12px) !important')
+    } else if (dockedTop && bgPresetKey && bgPresetKey !== 'surface_tint') {
+      decls.push('backdrop-filter: none !important')
+      decls.push('-webkit-backdrop-filter: none !important')
     }
     if (bgPreset?.fg && !customBgColor) {
       decls.push(`color: ${bgPreset.fg} !important`)
@@ -287,7 +313,7 @@ export function buildComponentChromeCss(
   const rules: string[] = []
   for (const [rawKey, entry] of Object.entries(map)) {
     if (!entry || !hasCustomChrome(entry)) continue
-    const decls = buildChromeDeclarations(entry)
+    const decls = buildChromeDeclarations(entry, rawKey)
     if (decls.length === 0) continue
     const cls = `zchrome-${sanitizeChromeKey(rawKey)}`
     rules.push(`.${cls} { ${decls.join('; ')}; }`)
@@ -441,6 +467,12 @@ export function resolveComponentChrome(
   const chrome = getComponentChrome(chatSlot, key)
   if (!hasCustomChrome(chrome)) return ''
   const scopedCls = `zchrome-${sanitizeChromeKey(key)}`
+  // Top-docked shells (e.g. ComposerActionDrawer) rely solely on their scoped CSS rule
+  // so top-only borders, top-only corner radii, and flush bottom seams never collide with
+  // all-sides Tailwind !border / !rounded-* utilities.
+  if (DOCKED_TOP_CHROME_KEYS.has(key)) {
+    return scopedCls
+  }
   const borderCls = resolveBorderClass(chrome.border)
   const radiusCls = chrome.radius_px !== undefined ? '' : resolveRadiusClass(chrome.radius)
   const bgCls =

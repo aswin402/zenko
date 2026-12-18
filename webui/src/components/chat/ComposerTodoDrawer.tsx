@@ -311,6 +311,341 @@ export function hasActiveTodoDrawerTasks(tasks: readonly SessionTask[]): boolean
   return tasks.length > 0 && tasks.some((t) => !isTaskFinished(t))
 }
 
+export interface TodoDrawerSnapshot {
+  doneCount: number
+  totalCount: number
+  activeTask: SessionTask | undefined
+  visibleTasks: readonly SessionTask[]
+  hiddenBelowCount: number
+  allDone: boolean
+}
+
+export function computeTodoDrawerSnapshot(
+  tasks: readonly SessionTask[],
+  autoHideDone: boolean,
+  showCompletedPeek: boolean,
+  maxRows: number,
+): TodoDrawerSnapshot {
+  const done = tasks.filter(isTaskFinished)
+  const remaining = tasks.filter((t) => !isTaskFinished(t))
+  const active = remaining.find((t) => t.status === 'in_progress') || remaining[0] || undefined
+  const allCompleted = tasks.length > 0 && remaining.length === 0
+
+  if (!autoHideDone || showCompletedPeek || allCompleted) {
+    return {
+      doneCount: done.length,
+      totalCount: tasks.length,
+      activeTask: active,
+      visibleTasks: tasks,
+      hiddenBelowCount: 0,
+      allDone: allCompleted,
+    }
+  }
+
+  const slice = remaining.slice(0, maxRows)
+  return {
+    doneCount: done.length,
+    totalCount: tasks.length,
+    activeTask: active,
+    visibleTasks: slice,
+    hiddenBelowCount: Math.max(0, remaining.length - slice.length),
+    allDone: false,
+  }
+}
+
+export const TodoDrawerBody = memo(function TodoDrawerBody({
+  tasks,
+  chatSlot,
+  showCompletedPeek = false,
+}: {
+  tasks: readonly SessionTask[]
+  chatSlot?: ComponentSlots['chat_page']
+  showCompletedPeek?: boolean
+}) {
+  const reducedMotion = useReducedMotion() === true
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const maxRows = Math.max(2, Math.min(6, Math.round(Number(chatSlot?.todo_drawer_max_rows ?? 4))))
+  const autoHideDone = chatSlot?.todo_drawer_auto_hide_done !== false
+  const spec = resolveTodoDrawerStyle(chatSlot?.task_list_style)
+  const { visibleTasks, hiddenBelowCount } = useMemo(
+    () => computeTodoDrawerSnapshot(tasks, autoHideDone, showCompletedPeek, maxRows),
+    [tasks, autoHideDone, showCompletedPeek, maxRows],
+  )
+  const isScrollMode = !autoHideDone || showCompletedPeek
+
+  return (
+    <div className={cn('relative', spec.bodyPad)}>
+      <div
+        ref={scrollRef}
+        data-slot="todo-drawer-stack"
+        data-visible-count={visibleTasks.length}
+        className={cn(
+          'flex flex-col',
+          isScrollMode ? 'scrollbar-hide overflow-y-auto pr-2.5' : 'overflow-hidden',
+        )}
+        style={{
+          maxHeight: `${maxRows * spec.rowHeightPx + 4}px`,
+        }}
+      >
+        <AnimatePresence mode="popLayout" initial={false}>
+          {visibleTasks.map((task) => {
+            const idx = tasks.findIndex((t) => t.id === task.id)
+            const isDone = isTaskFinished(task)
+            const isActive = task.status === 'in_progress'
+            const label = (isActive && task.active_label) || task.title
+
+            return (
+              <motion.div
+                key={task.id}
+                layout={reducedMotion ? false : 'position'}
+                initial={reducedMotion ? false : { opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={
+                  reducedMotion
+                    ? { opacity: 0 }
+                    : {
+                        opacity: 0,
+                        y: -14,
+                        transition: { duration: 0.2, ease: [0.22, 1, 0.36, 1] },
+                      }
+                }
+                transition={
+                  reducedMotion
+                    ? { duration: 0 }
+                    : { duration: 0.22, ease: [0.22, 1, 0.36, 1] }
+                }
+                data-slot="todo-drawer-row"
+                data-task-status={task.status}
+                style={{ height: `${spec.rowHeightPx}px` }}
+                className={cn(
+                  'relative flex min-w-0 items-center gap-2.5 text-[12.5px] leading-tight',
+                  spec.accentNotch &&
+                    isActive &&
+                    'pl-2 before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-[2px] before:rounded-full before:bg-[var(--accent)]',
+                  spec.monoText && 'font-mono text-[11.5px]',
+                )}
+              >
+                {spec.itemKind === 'originui' ? (
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5" data-todo-item-kind="originui">
+                    <OriginUiCheckbox
+                      id={`zenko-todo-${task.id}`}
+                      checked={isDone ? true : isActive ? 'indeterminate' : false}
+                      aria-label={label}
+                      className="pointer-events-none"
+                    />
+                    <OriginUiLabel
+                      htmlFor={`zenko-todo-${task.id}`}
+                      className={cn(
+                        'min-w-0 flex-1 truncate font-normal',
+                        isDone
+                          ? 'text-[var(--muted)]/60 line-through'
+                          : isActive
+                            ? 'font-medium text-[var(--fg)]'
+                            : 'text-[var(--muted)]/85',
+                      )}
+                    >
+                      {label}
+                    </OriginUiLabel>
+                  </div>
+                ) : spec.itemKind === 'beui' ? (
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5" data-todo-item-kind="beui">
+                    <span
+                      className={cn(
+                        'grid size-4 shrink-0 place-items-center rounded-full border transition-colors',
+                        isDone
+                          ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--primary-fg)]'
+                          : isActive
+                            ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_16%,transparent)]'
+                            : 'border-[var(--border-strong)] bg-transparent',
+                      )}
+                    >
+                      {isDone ? (
+                        <Check className="size-2.5 stroke-[2.5]" />
+                      ) : isActive ? (
+                        <span className="size-1.5 animate-pulse rounded-full bg-[var(--accent)]" />
+                      ) : null}
+                    </span>
+                    <span
+                      className={cn(
+                        'min-w-0 flex-1 truncate',
+                        isDone
+                          ? 'text-[var(--muted)]/60 line-through'
+                          : isActive
+                            ? 'font-medium text-[var(--fg)]'
+                            : 'text-[var(--muted)]/85',
+                      )}
+                    >
+                      {label}
+                    </span>
+                    {isActive ? (
+                      <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-[var(--accent)]">
+                        running
+                      </span>
+                    ) : null}
+                  </div>
+                ) : spec.itemKind === 'aui' ? (
+                  <div className="flex min-w-0 flex-1 items-center gap-2" data-todo-item-kind="aui">
+                    <span className="grid size-4 shrink-0 place-items-center text-[var(--muted)]">
+                      {isDone ? (
+                        <CheckCircle2 className="size-3.5 text-[var(--accent)]" />
+                      ) : isActive ? (
+                        <MinimalSpinningRing color="var(--accent)" reducedMotion={reducedMotion} />
+                      ) : (
+                        <Circle className="size-3 text-[var(--muted)]/50" />
+                      )}
+                    </span>
+                    <span
+                      className={cn(
+                        'min-w-0 flex-1 truncate',
+                        isDone
+                          ? 'text-[var(--muted)]/60 line-through'
+                          : isActive
+                            ? 'font-medium text-[var(--fg)]'
+                            : 'text-[var(--muted)]/85',
+                      )}
+                    >
+                      {label}
+                    </span>
+                    <span
+                      className={cn(
+                        'shrink-0 rounded-md border px-1.5 py-px font-mono text-[9.5px]',
+                        isDone
+                          ? 'border-[var(--border)] text-[var(--muted)]/65'
+                          : isActive
+                            ? 'border-[var(--accent)]/40 bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] text-[var(--accent)]'
+                            : 'border-[var(--border)]/65 text-[var(--muted)]/75',
+                      )}
+                    >
+                      {isDone ? 'done' : isActive ? 'active' : 'queued'}
+                    </span>
+                  </div>
+                ) : spec.itemKind === 'microkit' ? (
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5" data-todo-item-kind="microkit">
+                    <MicrokitProgressRingCheck
+                      status={isDone ? 'done' : isActive ? 'active' : 'pending'}
+                      reducedMotion={reducedMotion}
+                    />
+                    <span
+                      className={cn(
+                        'min-w-0 flex-1 truncate',
+                        isDone
+                          ? 'text-[var(--muted)]/60 line-through'
+                          : isActive
+                            ? 'font-medium text-[var(--fg)]'
+                            : 'text-[var(--muted)]/85',
+                      )}
+                    >
+                      {label}
+                    </span>
+                  </div>
+                ) : spec.itemKind === 'kokonut' ? (
+                  <div
+                    data-todo-item-kind="kokonut"
+                    className={cn(
+                      'flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-0.5 transition-colors',
+                      isActive && 'bg-[color-mix(in_srgb,var(--accent)_9%,var(--surface))]',
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        'grid size-4 shrink-0 place-items-center rounded-md border text-[10px] font-mono',
+                        isDone
+                          ? 'border-[var(--accent)]/40 bg-[color-mix(in_srgb,var(--accent)_16%,transparent)] text-[var(--accent)]'
+                          : isActive
+                            ? 'border-[var(--accent)] text-[var(--accent)]'
+                            : 'border-[var(--border)] text-[var(--muted)]/60',
+                      )}
+                    >
+                      {isDone ? <Check className="size-2.5 stroke-[2.5]" /> : idx + 1}
+                    </span>
+                    <span
+                      className={cn(
+                        'min-w-0 flex-1 truncate',
+                        isDone
+                          ? 'text-[var(--muted)]/60 line-through'
+                          : isActive
+                            ? 'font-medium text-[var(--fg)]'
+                            : 'text-[var(--muted)]/85',
+                      )}
+                    >
+                      {label}
+                    </span>
+                  </div>
+                ) : (
+                  <>
+                    <span className="grid size-4 shrink-0 place-items-center text-[var(--muted)]">
+                      {isDone ? (
+                        spec.squareCheck ? (
+                          <span className="grid size-3.5 place-items-center rounded-[3px] border border-[var(--border-strong)] text-[var(--muted)]">
+                            <Check className="size-2.5" strokeWidth={2.2} />
+                          </span>
+                        ) : (
+                          <CheckCircle2 className="size-3.5 text-[var(--muted)]/80" />
+                        )
+                      ) : isActive ? (
+                        <MinimalSpinningRing
+                          color={spec.activeRingColor}
+                          reducedMotion={reducedMotion}
+                        />
+                      ) : spec.numbered ? (
+                        <span className="font-mono text-[10.5px] tabular-nums text-[var(--muted)]/75">
+                          {String(idx + 1).padStart(2, '0')}
+                        </span>
+                      ) : spec.squareCheck ? (
+                        <span className="size-3.5 rounded-[3px] border border-[var(--border-strong)]/80" />
+                      ) : (
+                        <Circle className="size-3.5 text-[var(--muted)]/50" strokeDasharray="2.5 2" />
+                      )}
+                    </span>
+
+                    {spec.activeCaret && isActive ? (
+                      <span aria-hidden="true" className="-ml-1 shrink-0 text-[var(--accent)]">
+                        ›
+                      </span>
+                    ) : null}
+
+                    <span
+                      className={cn(
+                        'min-w-0 flex-1 truncate',
+                        isDone
+                          ? 'text-[var(--muted)]/60 line-through'
+                          : isActive
+                            ? 'font-medium text-[var(--fg)]'
+                            : 'text-[var(--muted)]/85',
+                      )}
+                    >
+                      {label}
+                    </span>
+                  </>
+                )}
+              </motion.div>
+            )
+          })}
+        </AnimatePresence>
+      </div>
+
+      {isScrollMode ? (
+        <CompactScrollOverlay
+          targetRef={scrollRef}
+          minThumbPx={10}
+          maxThumbPx={18}
+          insetPx={4}
+          chatScoped={true}
+        />
+      ) : null}
+
+      {hiddenBelowCount > 0 ? (
+        <div
+          data-slot="todo-drawer-more-hint"
+          className="pt-1 pl-6 font-mono text-[10.5px] text-[var(--muted)]/65"
+        >
+          +{hiddenBelowCount} more {hiddenBelowCount === 1 ? 'task' : 'tasks'}
+        </div>
+      ) : null}
+    </div>
+  )
+})
+
 export interface ComposerTodoDrawerProps {
   tasks: readonly SessionTask[]
   chatSlot?: ComponentSlots['chat_page']
@@ -336,14 +671,13 @@ export const ComposerTodoDrawer = memo(function ComposerTodoDrawer({
   const reducedMotion = useReducedMotion() === true
   const [expanded, setExpanded] = useState(defaultExpanded)
   const [showCompletedPeek, setShowCompletedPeek] = useState(false)
-  const scrollRef = useRef<HTMLDivElement>(null)
   const prevTaskCountRef = useRef(tasks.length)
   const prevFingerprintRef = useRef(tasks.map((t) => t.id).join('|'))
 
   const maxRows = Math.max(2, Math.min(6, Math.round(Number(chatSlot?.todo_drawer_max_rows ?? 4))))
   const autoHideDone = chatSlot?.todo_drawer_auto_hide_done !== false
   const spec = resolveTodoDrawerStyle(chatSlot?.task_list_style)
-  const todoChrome = resolveComponentChrome(chatSlot, 'todo_list')
+  const todoChrome = resolveComponentChrome(chatSlot, 'composer_drawer')
 
   useEffect(() => {
     const fingerprint = tasks.map((t) => t.id).join('|')
@@ -358,39 +692,12 @@ export const ComposerTodoDrawer = memo(function ComposerTodoDrawer({
     prevFingerprintRef.current = fingerprint
   }, [tasks])
 
-  const { doneCount, totalCount, activeTask, visibleTasks, hiddenBelowCount, allDone } =
-    useMemo(() => {
-      const done = tasks.filter(isTaskFinished)
-      const remaining = tasks.filter((t) => !isTaskFinished(t))
-      const active =
-        remaining.find((t) => t.status === 'in_progress') || remaining[0] || undefined
-      const allCompleted = tasks.length > 0 && remaining.length === 0
-
-      if (!autoHideDone || showCompletedPeek || allCompleted) {
-        return {
-          doneCount: done.length,
-          totalCount: tasks.length,
-          activeTask: active,
-          visibleTasks: tasks,
-          hiddenBelowCount: 0,
-          allDone: allCompleted,
-        }
-      }
-
-      const slice = remaining.slice(0, maxRows)
-      return {
-        doneCount: done.length,
-        totalCount: tasks.length,
-        activeTask: active,
-        visibleTasks: slice,
-        hiddenBelowCount: Math.max(0, remaining.length - slice.length),
-        allDone: false,
-      }
-    }, [tasks, autoHideDone, showCompletedPeek, maxRows])
+  const { doneCount, totalCount, activeTask, allDone } = useMemo(
+    () => computeTodoDrawerSnapshot(tasks, autoHideDone, showCompletedPeek, maxRows),
+    [tasks, autoHideDone, showCompletedPeek, maxRows],
+  )
 
   if (tasks.length === 0 || allDone) return null
-
-  const isScrollMode = !autoHideDone || showCompletedPeek
 
   return (
     <motion.div
@@ -514,275 +821,11 @@ export const ComposerTodoDrawer = memo(function ComposerTodoDrawer({
               spec.headerDivider && 'border-t border-[var(--border)]/50',
             )}
           >
-            <div className={cn('relative', spec.bodyPad)}>
-              <div
-                ref={scrollRef}
-                data-slot="todo-drawer-stack"
-                data-visible-count={visibleTasks.length}
-                className={cn(
-                  'flex flex-col',
-                  isScrollMode ? 'scrollbar-hide overflow-y-auto pr-2.5' : 'overflow-hidden',
-                )}
-                style={{
-                  maxHeight: `${maxRows * spec.rowHeightPx + 4}px`,
-                }}
-              >
-                <AnimatePresence mode="popLayout" initial={false}>
-                  {visibleTasks.map((task) => {
-                    const idx = tasks.findIndex((t) => t.id === task.id)
-                    const isDone = isTaskFinished(task)
-                    const isActive = task.status === 'in_progress'
-                    const label = (isActive && task.active_label) || task.title
-
-                    return (
-                      <motion.div
-                        key={task.id}
-                        layout={reducedMotion ? false : 'position'}
-                        initial={reducedMotion ? false : { opacity: 0, y: 10 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={
-                          reducedMotion
-                            ? { opacity: 0 }
-                            : {
-                                opacity: 0,
-                                y: -14,
-                                transition: { duration: 0.2, ease: [0.22, 1, 0.36, 1] },
-                              }
-                        }
-                        transition={
-                          reducedMotion
-                            ? { duration: 0 }
-                            : { duration: 0.22, ease: [0.22, 1, 0.36, 1] }
-                        }
-                        data-slot="todo-drawer-row"
-                        data-task-status={task.status}
-                        style={{ height: `${spec.rowHeightPx}px` }}
-                        className={cn(
-                          'relative flex min-w-0 items-center gap-2.5 text-[12.5px] leading-tight',
-                          spec.accentNotch &&
-                            isActive &&
-                            'pl-2 before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-[2px] before:rounded-full before:bg-[var(--accent)]',
-                          spec.monoText && 'font-mono text-[11.5px]',
-                        )}
-                      >
-                        {spec.itemKind === 'originui' ? (
-                          <div className="flex min-w-0 flex-1 items-center gap-2.5" data-todo-item-kind="originui">
-                            <OriginUiCheckbox
-                              id={`zenko-todo-${task.id}`}
-                              checked={isDone ? true : isActive ? 'indeterminate' : false}
-                              aria-label={label}
-                              className="pointer-events-none"
-                            />
-                            <OriginUiLabel
-                              htmlFor={`zenko-todo-${task.id}`}
-                              className={cn(
-                                'min-w-0 flex-1 truncate font-normal',
-                                isDone
-                                  ? 'text-[var(--muted)]/60 line-through'
-                                  : isActive
-                                    ? 'font-medium text-[var(--fg)]'
-                                    : 'text-[var(--muted)]/85',
-                              )}
-                            >
-                              {label}
-                            </OriginUiLabel>
-                          </div>
-                        ) : spec.itemKind === 'beui' ? (
-                          <div className="flex min-w-0 flex-1 items-center gap-2.5" data-todo-item-kind="beui">
-                            <span
-                              className={cn(
-                                'grid size-4 shrink-0 place-items-center rounded-full border transition-colors',
-                                isDone
-                                  ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--primary-fg)]'
-                                  : isActive
-                                    ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_16%,transparent)]'
-                                    : 'border-[var(--border-strong)] bg-transparent',
-                              )}
-                            >
-                              {isDone ? (
-                                <Check className="size-2.5 stroke-[2.5]" />
-                              ) : isActive ? (
-                                <span className="size-1.5 animate-pulse rounded-full bg-[var(--accent)]" />
-                              ) : null}
-                            </span>
-                            <span
-                              className={cn(
-                                'min-w-0 flex-1 truncate',
-                                isDone
-                                  ? 'text-[var(--muted)]/60 line-through'
-                                  : isActive
-                                    ? 'font-medium text-[var(--fg)]'
-                                    : 'text-[var(--muted)]/85',
-                              )}
-                            >
-                              {label}
-                            </span>
-                            {isActive ? (
-                              <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-[var(--accent)]">
-                                running
-                              </span>
-                            ) : null}
-                          </div>
-                        ) : spec.itemKind === 'aui' ? (
-                          <div className="flex min-w-0 flex-1 items-center gap-2" data-todo-item-kind="aui">
-                            <span className="grid size-4 shrink-0 place-items-center text-[var(--muted)]">
-                              {isDone ? (
-                                <CheckCircle2 className="size-3.5 text-[var(--accent)]" />
-                              ) : isActive ? (
-                                <MinimalSpinningRing color="var(--accent)" reducedMotion={reducedMotion} />
-                              ) : (
-                                <Circle className="size-3 text-[var(--muted)]/50" />
-                              )}
-                            </span>
-                            <span
-                              className={cn(
-                                'min-w-0 flex-1 truncate',
-                                isDone
-                                  ? 'text-[var(--muted)]/60 line-through'
-                                  : isActive
-                                    ? 'font-medium text-[var(--fg)]'
-                                    : 'text-[var(--muted)]/85',
-                              )}
-                            >
-                              {label}
-                            </span>
-                            <span
-                              className={cn(
-                                'shrink-0 rounded-md border px-1.5 py-px font-mono text-[9.5px]',
-                                isDone
-                                  ? 'border-[var(--border)] text-[var(--muted)]/65'
-                                  : isActive
-                                    ? 'border-[var(--accent)]/40 bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] text-[var(--accent)]'
-                                    : 'border-[var(--border)]/65 text-[var(--muted)]/75',
-                              )}
-                            >
-                              {isDone ? 'done' : isActive ? 'active' : 'queued'}
-                            </span>
-                          </div>
-                        ) : spec.itemKind === 'microkit' ? (
-                          <div className="flex min-w-0 flex-1 items-center gap-2.5" data-todo-item-kind="microkit">
-                            <MicrokitProgressRingCheck
-                              status={isDone ? 'done' : isActive ? 'active' : 'pending'}
-                              reducedMotion={reducedMotion}
-                            />
-                            <span
-                              className={cn(
-                                'min-w-0 flex-1 truncate',
-                                isDone
-                                  ? 'text-[var(--muted)]/60 line-through'
-                                  : isActive
-                                    ? 'font-medium text-[var(--fg)]'
-                                    : 'text-[var(--muted)]/85',
-                              )}
-                            >
-                              {label}
-                            </span>
-                          </div>
-                        ) : spec.itemKind === 'kokonut' ? (
-                          <div
-                            data-todo-item-kind="kokonut"
-                            className={cn(
-                              'flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-0.5 transition-colors',
-                              isActive && 'bg-[color-mix(in_srgb,var(--accent)_9%,var(--surface))]',
-                            )}
-                          >
-                            <span
-                              className={cn(
-                                'grid size-4 shrink-0 place-items-center rounded-md border text-[10px] font-mono',
-                                isDone
-                                  ? 'border-[var(--accent)]/40 bg-[color-mix(in_srgb,var(--accent)_16%,transparent)] text-[var(--accent)]'
-                                  : isActive
-                                    ? 'border-[var(--accent)] text-[var(--accent)]'
-                                    : 'border-[var(--border)] text-[var(--muted)]/60',
-                              )}
-                            >
-                              {isDone ? <Check className="size-2.5 stroke-[2.5]" /> : idx + 1}
-                            </span>
-                            <span
-                              className={cn(
-                                'min-w-0 flex-1 truncate',
-                                isDone
-                                  ? 'text-[var(--muted)]/60 line-through'
-                                  : isActive
-                                    ? 'font-medium text-[var(--fg)]'
-                                    : 'text-[var(--muted)]/85',
-                              )}
-                            >
-                              {label}
-                            </span>
-                          </div>
-                        ) : (
-                          <>
-                            <span className="grid size-4 shrink-0 place-items-center text-[var(--muted)]">
-                              {isDone ? (
-                                spec.squareCheck ? (
-                                  <span className="grid size-3.5 place-items-center rounded-[3px] border border-[var(--border-strong)] text-[var(--muted)]">
-                                    <Check className="size-2.5" strokeWidth={2.2} />
-                                  </span>
-                                ) : (
-                                  <CheckCircle2 className="size-3.5 text-[var(--muted)]/80" />
-                                )
-                              ) : isActive ? (
-                                <MinimalSpinningRing
-                                  color={spec.activeRingColor}
-                                  reducedMotion={reducedMotion}
-                                />
-                              ) : spec.numbered ? (
-                                <span className="font-mono text-[10.5px] tabular-nums text-[var(--muted)]/75">
-                                  {String(idx + 1).padStart(2, '0')}
-                                </span>
-                              ) : spec.squareCheck ? (
-                                <span className="size-3.5 rounded-[3px] border border-[var(--border-strong)]/80" />
-                              ) : (
-                                <Circle className="size-3.5 text-[var(--muted)]/50" strokeDasharray="2.5 2" />
-                              )}
-                            </span>
-
-                            {spec.activeCaret && isActive ? (
-                              <span aria-hidden="true" className="-ml-1 shrink-0 text-[var(--accent)]">
-                                ›
-                              </span>
-                            ) : null}
-
-                            <span
-                              className={cn(
-                                'min-w-0 flex-1 truncate',
-                                isDone
-                                  ? 'text-[var(--muted)]/60 line-through'
-                                  : isActive
-                                    ? 'font-medium text-[var(--fg)]'
-                                    : 'text-[var(--muted)]/85',
-                              )}
-                            >
-                              {label}
-                            </span>
-                          </>
-                        )}
-                      </motion.div>
-                    )
-                  })}
-                </AnimatePresence>
-              </div>
-
-              {isScrollMode ? (
-                <CompactScrollOverlay
-                  targetRef={scrollRef}
-                  minThumbPx={10}
-                  maxThumbPx={18}
-                  insetPx={4}
-                  chatScoped={true}
-                />
-              ) : null}
-
-              {hiddenBelowCount > 0 ? (
-                <div
-                  data-slot="todo-drawer-more-hint"
-                  className="pt-1 pl-6 font-mono text-[10.5px] text-[var(--muted)]/65"
-                >
-                  +{hiddenBelowCount} more {hiddenBelowCount === 1 ? 'task' : 'tasks'}
-                </div>
-              ) : null}
-            </div>
+            <TodoDrawerBody
+              tasks={tasks}
+              chatSlot={chatSlot}
+              showCompletedPeek={showCompletedPeek}
+            />
           </motion.div>
         ) : null}
       </AnimatePresence>

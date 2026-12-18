@@ -77,14 +77,16 @@ import {
   resolveComposerFocusColor,
   resolveComposerShellRadiusPx,
 } from '@/components/chat/ComposerFocusFrame'
-import { ComposerTodoDrawer, hasActiveTodoDrawerTasks } from '@/components/chat/ComposerTodoDrawer'
+import {
+  ComposerActionDrawer,
+  type ComposerDrawerData,
+} from '@/components/chat/composer-drawer'
 import { LibrariesMetalFx } from '@/components/libraries/LibrariesDevKit'
 import { resolveComponentChrome } from '@/lib/chrome'
 import {
   PROMPT_ATTACH_VARIANT_CLASS,
   PROMPT_PERMISSION_VARIANT_CLASS,
 } from '@/lib/variant-styles'
-import { QueuedMessages } from '@/components/ui/chatcn/queued-messages'
 import {
   UiStacksConnectorsStrip,
   type UiStacksConnectorItem,
@@ -335,6 +337,7 @@ export const PromptComposer = memo(function PromptComposer({
   previewBackdrop = false,
   previewFocused = false,
   sessionTasks = [],
+  drawerData,
   attachments,
   onAttachmentsChange,
   onNotify,
@@ -384,6 +387,7 @@ export const PromptComposer = memo(function PromptComposer({
   previewBackdrop?: boolean
   previewFocused?: boolean
   sessionTasks?: readonly SessionTask[]
+  drawerData?: ComposerDrawerData
   attachments?: ComposerAttachmentItem[]
   onAttachmentsChange?: (next: ComposerAttachmentItem[]) => void
   onNotify?: (msg: string, tone?: 'info' | 'success' | 'error') => void
@@ -858,14 +862,31 @@ export const PromptComposer = memo(function PromptComposer({
     ].filter((s) => s.tokens > 0)
   }, [contextData])
 
-  const queuedItems = useMemo(
-    () =>
-      queuedPrompts.map((q) => ({
-        id: q.id,
-        text: q.text,
-        mode: 'after-run' as const,
-      })),
-    [queuedPrompts],
+  const mergedDrawerData = useMemo<ComposerDrawerData>(
+    () => ({
+      ...drawerData,
+      sessionTasks: drawerData?.sessionTasks ?? sessionTasks,
+      queuedPrompts: drawerData?.queuedPrompts ?? queuedPrompts,
+      onCancelQueued: drawerData?.onCancelQueued ?? onCancelQueued,
+      onPromoteQueued: drawerData?.onPromoteQueued ?? onPromoteQueued,
+      branchEditBanner: drawerData?.branchEditBanner ?? branchEditBanner,
+      onCancelBranchEdit: drawerData?.onCancelBranchEdit ?? onCancelBranchEdit,
+      permissionMode: drawerData?.permissionMode ?? permissionMode,
+      isRunning: drawerData?.isRunning ?? isRunning,
+      activeModel: drawerData?.activeModel ?? activeModel,
+    }),
+    [
+      activeModel,
+      branchEditBanner,
+      drawerData,
+      isRunning,
+      onCancelBranchEdit,
+      onCancelQueued,
+      onPromoteQueued,
+      permissionMode,
+      queuedPrompts,
+      sessionTasks,
+    ],
   )
 
   const showBottomOcclusion =
@@ -903,35 +924,6 @@ export const PromptComposer = memo(function PromptComposer({
           composerWidthClass,
         )}
       >
-        {branchEditBanner ? (
-          <div className="flex items-center justify-between rounded-chatcn-md bg-chatcn-surface px-3 py-1.5 chatcn-text-12 text-chatcn-fg-muted shadow-chatcn-xs">
-            <span>Editing a previous turn — sending creates a new branch.</span>
-            <button
-              type="button"
-              onClick={onCancelBranchEdit}
-              className="inline-flex cursor-pointer items-center gap-1 text-chatcn-fg hover:opacity-80"
-            >
-              <X className="size-3.5" />
-              <span>Cancel</span>
-            </button>
-          </div>
-        ) : null}
-
-        {queuedItems.length > 0 ? (
-          <QueuedMessages
-            items={queuedItems}
-            onItemsChange={(next) => {
-              const nextIds = new Set(next.map((item) => item.id))
-              for (const prev of queuedItems) {
-                if (!nextIds.has(prev.id)) onCancelQueued?.(prev.id)
-              }
-              for (const item of next) {
-                if (item.mode === 'steer') onPromoteQueued?.(item.id)
-              }
-            }}
-          />
-        ) : null}
-
         {showConnectorsStrip ? (
           <UiStacksConnectorsStrip
             connectors={defaultConnectors}
@@ -1397,8 +1389,6 @@ export const PromptComposer = memo(function PromptComposer({
         </div>
           )
 
-          const showTodoDrawer =
-            chatSlot?.chatcn_show_todo_list !== false && hasActiveTodoDrawerTasks(sessionTasks)
           const shellRadiusPx = resolveComposerShellRadiusPx(
             rawComposerVariant,
             chatSlot?.component_chrome?.prompt_input,
@@ -1543,13 +1533,11 @@ export const PromptComposer = memo(function PromptComposer({
               ) : null}
               <div className="relative z-10 flex w-full min-w-0 flex-col">
                 <AnimatePresence initial={false}>
-                  {showTodoDrawer ? (
-                    <ComposerTodoDrawer
-                      key="composer-todo-drawer"
-                      tasks={sessionTasks}
-                      chatSlot={chatSlot}
-                    />
-                  ) : null}
+                  <ComposerActionDrawer
+                    key="composer-action-drawer"
+                    data={mergedDrawerData}
+                    chatSlot={chatSlot}
+                  />
                 </AnimatePresence>
                 <div
                   data-slot="composer-elevation-shell"

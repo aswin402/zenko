@@ -25,7 +25,7 @@ export const AnimatedButton = forwardRef<HTMLButtonElement, AnimatedButtonProps>
         transition={{ type: 'spring', stiffness: 420, damping: 24 }}
         className={cn(
           'z-btn-vengeance-animated group/animbtn relative inline-flex cursor-pointer items-center justify-center gap-2 overflow-hidden rounded-[var(--radius)] border px-4 py-2 text-[13px] font-medium transition-all duration-200 disabled:cursor-not-allowed disabled:opacity-45',
-          'border-[color-mix(in_srgb,var(--primary)_62%,var(--border))] bg-[var(--primary)] text-[var(--primary-fg)] shadow-[0_6px_22px_color-mix(in_srgb,var(--primary)_28%,transparent)] hover:brightness-105',
+          'border-[color-mix(in_srgb,var(--primary)_62%,var(--border))] bg-[var(--primary)] text-[var(--primary-fg)] shadow-[0_6px_22px_color-mix(in_srgb,var(--primary)_28%,transparent)] hover:opacity-90',
           className,
         )}
         {...props}

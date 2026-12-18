@@ -96,7 +96,7 @@ const VARIANT_SKINS: Readonly<Record<MinimalAskUserVariant, VariantSkin>> = {
       cn(
         'inline-flex h-7.5 items-center gap-1.5 rounded-[var(--radius-sm)] px-3 text-[12px] font-medium transition-colors',
         enabled
-          ? 'cursor-pointer bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90'
+          ? 'cursor-pointer bg-[var(--accent)] text-[var(--primary-fg)] hover:opacity-90'
           : 'cursor-not-allowed border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)]/70',
       ),
     secondaryBtn:
@@ -124,7 +124,7 @@ const VARIANT_SKINS: Readonly<Record<MinimalAskUserVariant, VariantSkin>> = {
       cn(
         'inline-flex h-7.5 items-center gap-1.5 rounded-[var(--radius-sm)] px-3 text-[12px] font-medium transition-colors',
         enabled
-          ? 'cursor-pointer bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90'
+          ? 'cursor-pointer bg-[var(--accent)] text-[var(--primary-fg)] hover:opacity-90'
           : 'cursor-not-allowed border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)]/70',
       ),
     secondaryBtn:
@@ -152,7 +152,7 @@ const VARIANT_SKINS: Readonly<Record<MinimalAskUserVariant, VariantSkin>> = {
       cn(
         'inline-flex h-7.5 items-center gap-1.5 rounded-[var(--radius-sm)] px-3 text-[12px] font-medium transition-colors',
         enabled
-          ? 'cursor-pointer bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90'
+          ? 'cursor-pointer bg-[var(--accent)] text-[var(--primary-fg)] hover:opacity-90'
           : 'cursor-not-allowed border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)]/70',
       ),
     secondaryBtn:
@@ -180,7 +180,7 @@ const VARIANT_SKINS: Readonly<Record<MinimalAskUserVariant, VariantSkin>> = {
       cn(
         'inline-flex h-7.5 items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium transition-colors',
         enabled
-          ? 'cursor-pointer bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90'
+          ? 'cursor-pointer bg-[var(--accent)] text-[var(--primary-fg)] hover:opacity-90'
           : 'cursor-not-allowed border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)]/70',
       ),
     secondaryBtn:
@@ -209,7 +209,7 @@ const VARIANT_SKINS: Readonly<Record<MinimalAskUserVariant, VariantSkin>> = {
       cn(
         'inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 font-mono text-[11.5px] font-medium transition-colors',
         enabled
-          ? 'cursor-pointer bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90'
+          ? 'cursor-pointer bg-[var(--accent)] text-[var(--primary-fg)] hover:opacity-90'
           : 'cursor-not-allowed border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)]/65',
       ),
     secondaryBtn:
@@ -340,7 +340,7 @@ function MinimalChoiceSurface({
                         'mt-0.5 flex size-3.5 shrink-0 items-center justify-center border transition-colors',
                         multi ? 'rounded-[3px]' : 'rounded-full',
                         isSelected
-                          ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                          ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--primary-fg)]'
                           : 'border-[var(--border-strong)] bg-transparent',
                       )}
                     >
@@ -348,7 +348,7 @@ function MinimalChoiceSurface({
                         multi ? (
                           <Check className="size-2.5" strokeWidth={3} />
                         ) : (
-                          <span className="size-1.5 rounded-full bg-[var(--accent-fg)]" />
+                          <span className="size-1.5 rounded-full bg-[var(--primary-fg)]" />
                         )
                       ) : null}
                     </span>

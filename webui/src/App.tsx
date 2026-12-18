@@ -17,6 +17,10 @@ import { KnownsAlert, SpectrumToastStack } from '@/components/ui/extra-registry-
 import { KryptoniteAlert, KryptoniteToast } from '@/components/kryptonite/KryptoniteKit'
 import { RareUiToast } from '@/components/rareui/task-list-and-toast'
 import { ChatBackgroundSkin } from '@/components/chat/ChatBackgroundSkin'
+import {
+  hasAnyActiveComposerDrawerSlot,
+  type ComposerDrawerData,
+} from '@/components/chat/composer-drawer'
 import { appendBoundedTerminal } from '@/lib/terminal'
 import type {
   ActiveView,
@@ -1823,9 +1827,143 @@ export default function App() {
             isEmptyChat &&
             (ui.components.chat_page.chatcn_empty_state_align || 'center') === 'center'
 
+          const sessionSubagents = subagents.filter(
+            (a) => activeSessionId && a.parent_session_id === activeSessionId,
+          )
+          const sessionJobs = jobs.filter(
+            (j) => activeSessionId && j.session_id === activeSessionId,
+          )
+
+          const handleApprovePlanAction = async (targetMode: 'autonomous' | 'balanced') => {
+            if (!activeSessionId) return
+            try {
+              const res = await api<{ session: Session; task_count: number }>(
+                `/api/sessions/${encodeURIComponent(activeSessionId)}/approve-plan`,
+                {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    mode: targetMode,
+                    execute_prompt:
+                      targetMode === 'autonomous'
+                        ? 'Plan approved. Proceed to execute the plan carefully and verify results.'
+                        : null,
+                  }),
+                },
+              )
+              setSessions((prev) =>
+                prev.map((s) => (s.id === activeSessionId ? res.session : s)),
+              )
+            } catch (e: any) {
+              toast(e.message, 'error')
+            }
+          }
+
+          const handleRetryTurnAction = () => {
+            const lastUserEv = [...events]
+              .reverse()
+              .find((e) => e.role === 'user' && e.content_json?.text)
+            const retryText =
+              lastPromptRef.current ||
+              lastUserEv?.content_json?.text ||
+              'Please retry the previous step.'
+            const retryParent =
+              events.length > 0 && events[events.length - 1]?.role === 'user'
+                ? (lastUserEv?.parent_id ?? null)
+                : undefined
+            setLiveTurnError((prev) => (prev ? { ...prev, retrying: true } : null))
+            void sendMessage(String(retryText), retryParent)
+          }
+
+          const handleResolveApprovalAction = async (
+            id: string,
+            decision: 'approve' | 'deny' | 'always_allow',
+          ) => {
+            try {
+              await api(`/api/approvals/${encodeURIComponent(id)}`, {
+                method: 'POST',
+                body: JSON.stringify({ decision }),
+              })
+              setPendingApprovals((prev) => prev.filter((a) => a.id !== id))
+            } catch (e: any) {
+              toast(e?.message || 'Failed to resolve approval', 'error')
+            }
+          }
+
+          const handleResolveClarificationAction = async (
+            id: string,
+            resolution: AskUserResolution,
+          ) => {
+            try {
+              await api(`/api/clarifications/${encodeURIComponent(id)}`, {
+                method: 'POST',
+                body: JSON.stringify(resolution),
+              })
+              setPendingClarifications((prev) => prev.filter((c) => c.id !== id))
+            } catch (e: any) {
+              toast(e?.message || 'Failed to submit response', 'error')
+            }
+          }
+
+          const composerDrawerData: ComposerDrawerData = {
+            pendingApprovals,
+            onResolveApproval: handleResolveApprovalAction,
+            pendingClarifications,
+            onResolveClarification: handleResolveClarificationAction,
+            permissionMode: activePolicy,
+            isRunning,
+            onApprovePlan: handleApprovePlanAction,
+            liveTurnError,
+            stoppedRun,
+            activeModel,
+            onRetryTurn: handleRetryTurnAction,
+            onDismissTurnError: () => setLiveTurnError(null),
+            onSwitchModel: () => setActiveView('setup'),
+            onContinueStopped: () => {
+              setStoppedRun(null)
+              sendMessage('Continue from where you stopped.')
+            },
+            onDiscardStopped: () => setStoppedRun(null),
+            queuedPrompts,
+            branchEditBanner: branchParent !== undefined,
+            onCancelBranchEdit: () => setBranchParent(undefined),
+            sessionTasks,
+            subagents: sessionSubagents,
+            backgroundJobs: sessionJobs,
+            onOpenSubagent: (agentId) => {
+              setIsTemporaryChat(false)
+              void loadSession(agentId)
+            },
+            onKillSubagent: async (agentId) => {
+              try {
+                await api(`/api/agents/${encodeURIComponent(agentId)}`, { method: 'DELETE' })
+                const res = await api<{ agents: SubagentRecord[] }>('/api/agents')
+                setSubagents(res.agents || [])
+                toast('Subagent terminated', 'info')
+              } catch (e: any) {
+                toast(e.message, 'error')
+              }
+            },
+            onStopJob: async (jobId) => {
+              try {
+                await api(`/api/jobs/${encodeURIComponent(jobId)}/stop`, { method: 'POST' })
+                const res = await api<{ jobs: BackgroundJob[] }>('/api/jobs')
+                setJobs(res.jobs || [])
+                toast('Background job stopped', 'info')
+              } catch (e: any) {
+                toast(e.message, 'error')
+              }
+            },
+          }
+
+          const hasActiveComposerDrawer = hasAnyActiveComposerDrawerSlot(
+            composerDrawerData,
+            ui.components.chat_page,
+          )
+
           const promptComposerNode = (
             <PromptComposer
               compactWrapper={useCenteredEmptyComposer}
+              drawerData={composerDrawerData}
               value={composerText}
               onChange={setComposerText}
               attachments={composerAttachments}
@@ -1992,6 +2130,7 @@ export default function App() {
               permissionMode={activePolicy}
               isRunning={isRunning}
               chatSlot={ui.components.chat_page}
+              planDockedInDrawer={true}
               onPromoteTemporary={activeSessionId ? () => void handlePromoteTemporaryChat() : undefined}
               onExitTemporary={() => void handleToggleTemporaryChat(false)}
               onReturnToParent={
@@ -2004,29 +2143,7 @@ export default function App() {
                     }
                   : undefined
               }
-              onApprovePlan={async (targetMode) => {
-                if (!activeSessionId) return
-                try {
-                  const res = await api<{ session: Session; task_count: number }>(
-                    `/api/sessions/${encodeURIComponent(activeSessionId)}/approve-plan`,
-                    {
-                      method: 'POST',
-                      body: JSON.stringify({
-                        mode: targetMode,
-                        execute_prompt:
-                          targetMode === 'autonomous'
-                            ? 'Plan approved. Proceed to execute the plan carefully and verify results.'
-                            : null,
-                      }),
-                    },
-                  )
-                  setSessions((prev) =>
-                    prev.map((s) => (s.id === activeSessionId ? res.session : s)),
-                  )
-                } catch (e: any) {
-                  toast(e.message, 'error')
-                }
-              }}
+              onApprovePlan={handleApprovePlanAction}
             />
             <ChatStream
               sessionId={activeSessionId}
@@ -2034,9 +2151,8 @@ export default function App() {
               siblings={siblings}
               checkpoints={sessionCheckpoints}
               sessionTasks={sessionTasks}
-              subagents={subagents.filter(
-                (a) => activeSessionId && a.parent_session_id === activeSessionId,
-              )}
+              subagents={sessionSubagents}
+              hasActiveComposerDrawer={hasActiveComposerDrawer}
               skillVersion={skillVersion}
               onSkillNotify={(message, tone) => toast(message, tone)}
               pendingApprovals={pendingApprovals}
@@ -2092,21 +2208,7 @@ export default function App() {
                 }
               }}
               onQuickPrompt={(p) => sendMessage(p)}
-              onRetryTurn={() => {
-                const lastUserEv = [...events]
-                  .reverse()
-                  .find((e) => e.role === 'user' && e.content_json?.text)
-                const retryText =
-                  lastPromptRef.current ||
-                  lastUserEv?.content_json?.text ||
-                  'Please retry the previous step.'
-                const retryParent =
-                  events.length > 0 && events[events.length - 1]?.role === 'user'
-                    ? (lastUserEv?.parent_id ?? null)
-                    : undefined
-                setLiveTurnError((prev) => (prev ? { ...prev, retrying: true } : null))
-                void sendMessage(String(retryText), retryParent)
-              }}
+              onRetryTurn={handleRetryTurnAction}
               onContinueStopped={() => {
                 setStoppedRun(null)
                 sendMessage('Continue from where you stopped.')
@@ -2137,28 +2239,8 @@ export default function App() {
                   toast(e?.message || 'Failed to switch branch', 'error')
                 }
               }}
-              onResolveApproval={async (id, decision) => {
-                try {
-                  await api(`/api/approvals/${encodeURIComponent(id)}`, {
-                    method: 'POST',
-                    body: JSON.stringify({ decision }),
-                  })
-                  setPendingApprovals((prev) => prev.filter((a) => a.id !== id))
-                } catch (e: any) {
-                  toast(e?.message || 'Failed to resolve approval', 'error')
-                }
-              }}
-              onResolveClarification={async (id, resolution: AskUserResolution) => {
-                try {
-                  await api(`/api/clarifications/${encodeURIComponent(id)}`, {
-                    method: 'POST',
-                    body: JSON.stringify(resolution),
-                  })
-                  setPendingClarifications((prev) => prev.filter((c) => c.id !== id))
-                } catch (e: any) {
-                  toast(e?.message || 'Failed to submit response', 'error')
-                }
-              }}
+              onResolveApproval={handleResolveApprovalAction}
+              onResolveClarification={handleResolveClarificationAction}
             />
 
             {!useCenteredEmptyComposer ? (

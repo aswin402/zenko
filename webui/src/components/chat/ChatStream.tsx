@@ -22,7 +22,6 @@ import {
   synthesizeWithZenkoVoice,
   type VoiceConfigState,
 } from '@/lib/voice'
-import { SUBAGENT_VARIANT_CLASS } from '@/lib/variant-styles'
 import { formatDayBucket, stripTrailingSourcesBlock } from '@/lib/elements'
 import type {
   ApprovalRecord,
@@ -67,8 +66,7 @@ import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionChain'
 import { CheckpointMenuButton } from '@/components/chat/Phase6Bar'
 import { SkillCrudMenuButton } from '@/components/chat/SkillCrudMenuButton'
-import { AskUserCard } from '@/components/chat/AskUserCard'
-import { hasActiveTodoDrawerTasks } from '@/components/chat/ComposerTodoDrawer'
+import { hasAnyActiveComposerDrawerSlot } from '@/components/chat/composer-drawer'
 import {
   Conversation,
   ConversationContent,
@@ -107,14 +105,11 @@ import {
   BrainstormSpecCard,
   buildTurnActivityBadges,
   LiveOrchestratorPill,
-  StoppedRunRenderer,
   TurnChangedFilesManifest,
-  TurnErrorRenderer,
   ZenkoActivityBadgesBar,
 } from '@/components/chat/ZenkoActivityBadges'
 import { AuiAgentPlan } from '@/components/assistant-ui/elements/extended-elements'
 import { KobraPlanCard } from '@/components/kobra'
-import { Subagent } from '@/components/ui/chatcn/subagent'
 import { ContextCompactionDivider } from '@/components/ui/chatcn/context-meter'
 import { MessageFeedback } from '@/components/ui/chatcn/message-feedback'
 import { ReadAloud } from '@/components/ui/chatcn/read-aloud'
@@ -134,7 +129,6 @@ import {
   UiStacksPlanCard,
 } from '@/components/uistacks'
 import { SystemNotice } from '@/components/ui/chatcn/system-notice'
-import { SafetyNotice } from '@/components/ui/chatcn/safety-notice'
 import { AgentNotifications } from '@/components/ui/chatcn/agent-notification'
 import { Plan } from '@/components/ui/chatcn/plan'
 import {
@@ -1218,23 +1212,6 @@ const ZENKO_TASK_STATUS_MAP: Readonly<Record<string, 'pending' | 'in-progress' |
   error: 'failed',
 }
 
-function classifyTurnErrorKind(err: { title: string; detail: string }): 'rate_limit' | 'safety' | 'generic' {
-  const hay = `${err.title} ${err.detail}`.toLowerCase()
-  if (
-    hay.includes('429') ||
-    hay.includes('rate limit') ||
-    hay.includes('rate_limit') ||
-    hay.includes('too many requests') ||
-    hay.includes('quota')
-  ) {
-    return 'rate_limit'
-  }
-  if (hay.includes('safety') || hay.includes('policy') || hay.includes('shield') || hay.includes('blocked')) {
-    return 'safety'
-  }
-  return 'generic'
-}
-
 export function ChatStream({
   sessionId = null,
   events,
@@ -1255,13 +1232,11 @@ export function ChatStream({
   turnStartedAt = null,
   liveTurnError = null,
   stoppedRun = null,
+  hasActiveComposerDrawer,
   activeModel,
   ui,
   setupCompleted,
   onQuickPrompt,
-  onRetryTurn,
-  onContinueStopped,
-  onDiscardStopped,
   onRegenerate,
   onRetryTool,
   onRewindCheckpoint,
@@ -1269,7 +1244,6 @@ export function ChatStream({
   onEditBranch,
   onSwitchBranch,
   onResolveApproval,
-  onResolveClarification,
   centeredComposer,
   isTemporaryChat = false,
   recentSessions = [],
@@ -1297,6 +1271,7 @@ export function ChatStream({
   turnStartedAt?: number | null
   liveTurnError?: { title: string; detail: string; retrying: boolean } | null
   stoppedRun?: { words: string[]; reason: string } | null
+  hasActiveComposerDrawer?: boolean
   activeModel: string
   ui: UiCustomization
   setupCompleted: boolean
@@ -1405,15 +1380,12 @@ export function ChatStream({
   const showDividers = chatSlot.chatcn_show_dividers !== false
   const showCheckpoints = chatSlot.chatcn_show_checkpoints !== false
   const showSystemNotices = chatSlot.chatcn_show_system_notices !== false
-  const showSafetyNotices = chatSlot.chatcn_show_safety_notices !== false
   const showAgentNotifications = chatSlot.chatcn_show_agent_notifications !== false
   const showPlan = chatSlot.chatcn_show_plan !== false
-  const showSubagents = chatSlot.chatcn_show_subagents !== false
   const showBrainstorms = chatSlot.chatcn_show_brainstorm_cards !== false
   const showOrchestratorStrip = chatSlot.chatcn_show_orchestrator_strip === true
   const activityBadgesPos = chatSlot.activity_badges_position || 'under_header'
   const systemNoticeVariant = chatSlot.chatcn_system_notice_variant || 'chatcn'
-  const safetyNoticeVariant = chatSlot.chatcn_safety_notice_variant || 'chatcn'
   const scrollToBottomStyle = (chatSlot.scroll_to_bottom_style || 'floating_circle') as ScrollToBottomStyle
   const scrollToBottomIcon = (chatSlot.scroll_to_bottom_icon || 'arrow_down') as ScrollToBottomIconKey
   const scrollToBottomPosition = (chatSlot.scroll_to_bottom_position || 'center') as ScrollToBottomPosition
@@ -1443,7 +1415,6 @@ export function ChatStream({
     padIfStyled: 'px-2.5 py-1.5',
   })
   const systemNoticeChrome = resolveComponentChrome(chatSlot, 'chatcn_system_notice')
-  const safetyNoticeChrome = resolveComponentChrome(chatSlot, 'chatcn_safety_notice')
   const userBubbleClass =
     USER_BUBBLE_STYLE_CLASS[chatSlot.user_bubble || 'soft_card'] ||
     USER_BUBBLE_STYLE_CLASS.soft_card
@@ -1458,9 +1429,6 @@ export function ChatStream({
   const feedbackChrome = resolveComponentChrome(chatSlot, 'chatcn_message_feedback')
   const readAloudChrome = resolveComponentChrome(chatSlot, 'chatcn_read_aloud')
   const readAloudVariant = chatSlot.chatcn_read_aloud_variant || 'icon_button'
-  const subagentVariant = chatSlot.chatcn_subagent_variant || 'card'
-  const subagentVariantCls = SUBAGENT_VARIANT_CLASS[subagentVariant] || ''
-  const subagentChrome = resolveComponentChrome(chatSlot, 'chatcn_subagent')
   const agentNotifChrome = resolveComponentChrome(chatSlot, 'chatcn_agent_notification')
   const agentNotifVariant = chatSlot.chatcn_agent_notification_variant || 'chatcn'
   const turnMetaChrome = resolveComponentChrome(chatSlot, 'turn_meta', { padIfStyled: 'px-2 py-0.5' })
@@ -1513,11 +1481,7 @@ export function ChatStream({
     isRunning ||
     liveThinking.trim().length > 0 ||
     liveText.trim().length > 0 ||
-    liveTools.length > 0 ||
-    pendingApprovals.length > 0 ||
-    pendingClarifications.length > 0 ||
-    Boolean(liveTurnError) ||
-    Boolean(stoppedRun)
+    liveTools.length > 0
 
   // Prevent duplicate assistant message / second avatar when SQLite refreshes mid-turn:
   // if the agent is actively running AND the last block in `blocks` is an in-flight
@@ -2262,6 +2226,7 @@ export function ChatStream({
                   turnDurationMs={grp.durationMs > 0 ? grp.durationMs : undefined}
                   chatSlot={chatSlot}
                   onRetryTool={onRetryTool}
+                  dockedApprovals={true}
                 />
                 {showPlan && grp.plan && grp.plan.steps.length > 0 ? (
                   <div className="mt-3">
@@ -2455,33 +2420,7 @@ export function ChatStream({
           )
         })}
 
-        {/* Session Todos now live in the sticky composer-attached ComposerTodoDrawer */}
-
-        {/* Active Session Subagents */}
-        {showSubagents && subagents.length > 0 ? (
-          <div
-            data-slot="session-subagents-strip"
-            data-subagent-variant={subagentVariant}
-            className="flex flex-col gap-2"
-          >
-            {subagents.slice(0, 4).map((sa) => (
-              <Subagent
-                key={sa.id}
-                name={sa.role || 'Subagent'}
-                status={
-                  sa.status === 'running'
-                    ? 'running'
-                    : sa.status === 'failed' || sa.status === 'killed'
-                      ? 'failed'
-                      : 'done'
-                }
-                task={sa.goal}
-                summary={sa.summary || undefined}
-                className={cn(subagentVariantCls, subagentChrome)}
-              />
-            ))}
-          </div>
-        ) : null}
+        {/* Session Todos, Active Workers, Approvals, Clarifications, Recovery & Plan Gate live in ComposerActionDrawer */}
 
         {/* Live Active Turn */}
         {hasLiveTurn ? (
@@ -2651,6 +2590,7 @@ export function ChatStream({
                         externalCalmHeader={pinCalmStatusHeader}
                         externalVerticalHeader={pinVerticalThinkingHeader}
                         verticalThoughtsOpen={liveVerticalThoughtsOpen}
+                        dockedApprovals={true}
                       />
                     </div>
                   </>
@@ -2677,81 +2617,6 @@ export function ChatStream({
                   chatSlot={chatSlot}
                 />
               ) : null}
-
-              {pendingClarifications.length > 0 && onResolveClarification ? (
-                <div className={cn('mt-3 flex flex-col gap-2', resolveComponentChrome(chatSlot, 'chatcn_questionnaire'))}>
-                  {pendingClarifications.map((cl) => {
-                    const qVar = chatSlot.chatcn_questionnaire_variant || 'minimal_hairline'
-                    const QUESTION_STYLE_MAP: Readonly<
-                      Record<string, ComponentSlots['chat_page']['question_style']>
-                    > = {
-                      minimal_hairline: 'minimal_hairline',
-                      minimal_rail: 'minimal_rail',
-                      minimal_sheet: 'minimal_sheet',
-                      minimal_pills: 'minimal_pills',
-                      minimal_terminal: 'minimal_terminal',
-                      compact: 'minimal_hairline',
-                      beui_approval_card: 'beui_approval_card',
-                      uistacks_clarifying_question: 'uistacks_clarifying_question',
-                      beui_pro_questionnaire: 'beui_pro_questionnaire',
-                      kobra_question_card: 'kobra_question_card',
-                      aui_question_flow: 'aui_question_flow',
-                      aui_option_list: 'aui_question_flow',
-                      card: 'chatcn_questionnaire',
-                      shadcn_questionnaire: 'chatcn_questionnaire',
-                    }
-                    const mappedStyle = QUESTION_STYLE_MAP[qVar] || 'minimal_hairline'
-                    return (
-                      <AskUserCard
-                        key={cl.id}
-                        item={cl}
-                        questionStyle={mappedStyle}
-                        onResolve={onResolveClarification}
-                      />
-                    )
-                  })}
-                </div>
-              ) : null}
-
-              {liveTurnError ? (
-                <div className="mt-3">
-                  {showSafetyNotices && classifyTurnErrorKind(liveTurnError) === 'safety' ? (
-                    safetyNoticeVariant === 'beui_alert' ? (
-                      <BeuiNoticeCard
-                        tone="warning"
-                        title={liveTurnError.title}
-                        description={liveTurnError.detail}
-                        className={safetyNoticeChrome}
-                      />
-                    ) : (
-                      <SafetyNotice kind="refusal" title={liveTurnError.title} className={safetyNoticeChrome}>
-                        {liveTurnError.detail}
-                      </SafetyNotice>
-                    )
-                  ) : (
-                    <TurnErrorRenderer
-                      title={liveTurnError.title}
-                      detail={liveTurnError.detail}
-                      retrying={liveTurnError.retrying}
-                      isRateLimit={classifyTurnErrorKind(liveTurnError) === 'rate_limit'}
-                      activeModel={activeModel}
-                      onRetry={onRetryTurn}
-                      onSwitchModel={onOpenSetup}
-                      chatSlot={chatSlot}
-                    />
-                  )}
-                </div>
-              ) : null}
-
-              {stoppedRun && !isRunning ? (
-                <StoppedRunRenderer
-                  words={stoppedRun.words}
-                  reason={stoppedRun.reason}
-                  onContinue={onContinueStopped}
-                  onDiscard={onDiscardStopped}
-                  chatSlot={chatSlot}
-                />
-              ) : null}
             </MessageContent>
           </Message>
         ) : null}
@@ -2759,9 +2624,21 @@ export function ChatStream({
   )
 
   const turnGapClass = TURN_SPACING_GAP[chatSlot.turn_spacing || 'balanced'] || 'gap-6'
-  const hasDockedTodoDrawer =
-    chatSlot.chatcn_show_todo_list !== false && hasActiveTodoDrawerTasks(sessionTasks)
-  const composerClearanceClass = hasDockedTodoDrawer ? 'pb-72' : 'pb-48'
+  const hasDockedDrawer =
+    hasActiveComposerDrawer ??
+    hasAnyActiveComposerDrawerSlot(
+      {
+        pendingApprovals,
+        pendingClarifications,
+        liveTurnError,
+        stoppedRun,
+        isRunning,
+        sessionTasks,
+        subagents,
+      },
+      chatSlot,
+    )
+  const composerClearanceClass = hasDockedDrawer ? 'pb-72' : 'pb-48'
 
   return (
     <Conversation
@@ -2789,7 +2666,7 @@ export function ChatStream({
           buttonStyle={scrollToBottomStyle}
           iconKey={scrollToBottomIcon}
           position={scrollToBottomPosition}
-          className={cn(hasDockedTodoDrawer ? 'bottom-56 z-30' : 'bottom-36 z-30', scrollerChrome)}
+          className={cn(hasDockedDrawer ? 'bottom-56 z-30' : 'bottom-36 z-30', scrollerChrome)}
         />
       ) : null}
       {showAgentNotifications ? (

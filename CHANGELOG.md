@@ -4,6 +4,25 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.207] - 2026-12-18
+
+Unified the Prompt Input Shell Todo Drawer into a single priority-aware docked Action Drawer hosting all 7 interactive & live agent panels, reorganized Appearance Studio around frameless drawer button customization, and ensured strict theme-color fidelity across all primary buttons.
+
+### WebUI — Unified Prompt Input Shell Action Drawer
+- **Priority-Aware Docked Action Drawer (`webui/src/components/chat/composer-drawer/{ComposerActionDrawer,registry,state,primitives,index}.ts*`, `webui/src/components/chat/{PromptComposer,ComposerTodoDrawer,ChatStream,AgentResponseFlow,FloatingModeMenu}.tsx`, `webui/src/App.tsx`):**
+  - Replaced detached chat banners and inline interactive boxes with one docked `ComposerActionDrawer` tucked flush above `PromptInput` (hidden when idle), hosting **Tool Approvals**, **Clarifications (`ask_user`)**, **Plan Mode Gate**, **Turn Recovery & Stopped Run**, **Queued Prompts & Branch Edit**, **Session Todos**, and **Active Workers** under deterministic priority preemption (`approval > clarification > plan_gate > recovery > queue_branch > todos > workers`) with auto-expand on blocking prompts and conditional switcher pills when `>= 2` panels are active.
+  - Redesigned all 6 non-todo drawer panels (`webui/src/components/chat/composer-drawer/panels/*.tsx`) around minimal frameless rows + icons matching the Feedback UI & Todo Drawer rhythm, removed duplicated warning icons and Switch Model from `RecoveryPanel`, and fixed undefined `--accent-fg` contrast tokens in `AskUserMinimalVariants.tsx`.
+
+### Appearance Studio — Drawer Customization & Top-Docked Chrome
+- **Grouped Studio Controls & Button Customization (`crates/zenko-core/src/{ui,studio_schema/{mod,tree}}.rs`, `webui/src/lib/{types,api,chrome}.ts`, `webui/src/components/views/ChatCnRichPreviews.tsx`):**
+  - Grouped `Drawer Shell & Multi-Slot` and all 7 inner panels under **Prompt Input Shell Drawer** with live docked previews, removed unused outer Border/Radius/Background chrome from the 7 frameless inner panels, and added shared **Button Shape**, **Button Style**, and **Button Size** customization.
+  - Fixed `Drawer Shell & Multi-Slot` Border, Corner Radius, and Background customization via top-docked chrome rules (`DOCKED_TOP_CHROME_KEYS` in `chrome.ts`, keeping bottom seam flush with the composer).
+
+### WebUI & Core — Theme-Consistent Button Color Fidelity
+- **Unified `--primary` / `--accent` Tokens & Pure Hue Hover/Disabled States (`webui/src/lib/api.ts`, `crates/zenko-core/src/ui.rs`, `webui/src/index.css`, `webui/src/components/chat/composer-drawer/{primitives,panels/*}.tsx`, `webui/src/components/vengeanceui/animated-button.tsx`, `webui/src/components/views/AppearanceStudio.tsx`):**
+  - Synchronized `--primary` and `--accent` across `normalizeUiCustomization`, `applyUiCustomization`, and `UiCustomization::to_css_vars` so buttons never drift from the active theme accent.
+  - Replaced hue-shifting `filter: brightness(...)` and `#fff` mixes on primary buttons with clean opacity/token styling, replaced muddy `disabled:opacity-45` on primary buttons with neutral `var(--surface)` / `var(--muted)` tokens, swapped `oklab` slash-opacity modifiers in drawer primitives for explicit `color-mix(in srgb, ...)`, and wired `HoldToAllowPill` to the shared drawer button style/size resolvers.
+
 ## [0.1.206] - 2026-12-18
 
 Hardened Zenko’s monotonic `write_epoch` read coherence cache against external-editor filesystem drift inside the TTL window.

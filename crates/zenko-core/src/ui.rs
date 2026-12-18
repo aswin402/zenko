@@ -1277,6 +1277,18 @@ pub struct ChatPageSlotConfig {
     pub todo_drawer_max_rows: u8,
     #[serde(default = "default_true_ui")]
     pub todo_drawer_auto_hide_done: bool,
+    #[serde(default = "default_composer_queue_style")]
+    pub composer_queue_style: String,
+    #[serde(default = "default_true_ui")]
+    pub composer_drawer_auto_expand_blocking: bool,
+    #[serde(default = "default_true_ui")]
+    pub composer_drawer_show_switcher: bool,
+    #[serde(default = "default_composer_drawer_button_shape")]
+    pub composer_drawer_button_shape: String,
+    #[serde(default = "default_composer_drawer_button_style")]
+    pub composer_drawer_button_style: String,
+    #[serde(default = "default_composer_drawer_button_size")]
+    pub composer_drawer_button_size: String,
     #[serde(default = "default_true_ui")]
     pub chatcn_show_subagents: bool,
     #[serde(default = "default_true_ui")]
@@ -1808,6 +1820,12 @@ impl Default for ChatPageSlotConfig {
             chatcn_show_todo_list: true,
             todo_drawer_max_rows: default_todo_drawer_max_rows(),
             todo_drawer_auto_hide_done: true,
+            composer_queue_style: default_composer_queue_style(),
+            composer_drawer_auto_expand_blocking: true,
+            composer_drawer_show_switcher: true,
+            composer_drawer_button_shape: default_composer_drawer_button_shape(),
+            composer_drawer_button_style: default_composer_drawer_button_style(),
+            composer_drawer_button_size: default_composer_drawer_button_size(),
             chatcn_show_subagents: true,
             chatcn_show_commit_cards: true,
             chatcn_enable_math: true,
@@ -2210,6 +2228,10 @@ fn default_composer_backdrop_blur_px() -> u8 { 12 }
 fn default_composer_backdrop_shadow_density() -> u8 { 100 }
 fn default_agent_phase_vocabulary() -> String { "zenko_default".into() }
 fn default_todo_drawer_max_rows() -> u8 { 4 }
+fn default_composer_queue_style() -> String { "drawer_queue_rows".into() }
+fn default_composer_drawer_button_shape() -> String { "pill".into() }
+fn default_composer_drawer_button_style() -> String { "filled".into() }
+fn default_composer_drawer_button_size() -> String { "balanced".into() }
 fn default_chat_page_max_width_px() -> u16 { 960 }
 fn default_chatcn_streaming_caret_style() -> String { "vertical_beam".into() }
 fn default_chatcn_read_aloud_variant() -> String { "icon_button".into() }
@@ -2219,7 +2241,7 @@ fn default_chatcn_math_variant() -> String { "clean_block".into() }
 fn default_chatcn_mermaid_variant() -> String { "card_toolbar".into() }
 fn default_chatcn_json_viewer_variant() -> String { "borderless_tree".into() }
 fn default_chatcn_ansi_output_variant() -> String { "terminal_card".into() }
-fn default_chatcn_subagent_variant() -> String { "card".into() }
+fn default_chatcn_subagent_variant() -> String { "drawer_worker_rows".into() }
 fn default_chatcn_handoff_variant() -> String { "card_banner".into() }
 fn default_chatcn_message_layout() -> String { "auto".into() }
 fn default_chatcn_reasoning_variant() -> String { "inline".into() }
@@ -2265,7 +2287,7 @@ fn default_chatcn_plan_variant() -> String { "ai_elements_plan".into() }
 fn default_chatcn_task_variant() -> String { "ai_elements_task".into() }
 fn default_chatcn_checkpoint_variant() -> String { "ai_elements_checkpoint".into() }
 fn default_chatcn_commit_variant() -> String { "chatcn".into() }
-fn default_chatcn_questionnaire_variant() -> String { "compact".into() }
+fn default_chatcn_questionnaire_variant() -> String { "minimal_hairline".into() }
 fn default_chatcn_research_variant() -> String { "ai_elements_cot".into() }
 fn default_chatcn_retrieved_chunks_variant() -> String { "score".into() }
 fn default_chatcn_follow_ups_variant() -> String { "list".into() }
@@ -2293,7 +2315,7 @@ fn default_agent_tree_rail_color_tone() -> String { "theme_border".into() }
 fn default_chatcn_tool_bash_variant() -> String { "chatcn".into() }
 fn default_chatcn_tool_web_search_variant() -> String { "chatcn".into() }
 fn default_chatcn_memory_chip_variant() -> String { "minimal_outline".into() }
-fn default_chatcn_error_state_variant() -> String { "beui_alert".into() }
+fn default_chatcn_error_state_variant() -> String { "drawer_recovery_bar".into() }
 fn default_composer_loader_color_tone() -> String { "iridescent".into() }
 fn default_composer_loader_speed() -> String { "normal".into() }
 fn default_composer_loader_strength() -> f32 { 0.75 }
@@ -2324,7 +2346,7 @@ fn default_scroller_style() -> String { "chatcn_scroll".into() }
 fn default_streaming_style() -> String { "aui_streaming_text".into() }
 fn default_emphasis_style() -> String { "accent".into() }
 fn default_heading_style() -> String { "accent_underline".into() }
-fn default_approval_style() -> String { "aui_permission_grant".into() }
+fn default_approval_style() -> String { "drawer_minimal".into() }
 fn default_activity_style() -> String { "aui_tool_call_icon".into() }
 fn default_loader_variant() -> String { "dot-matrix".into() }
 fn default_loading_style() -> String { "beui_loader".into() }
@@ -3335,6 +3357,13 @@ impl UiCustomization {
             MotionPreset::Instant => (0, "linear"),
         };
 
+        let active_accent = if self.colors.accent.trim().is_empty() {
+            &self.colors.primary
+        } else {
+            &self.colors.accent
+        };
+        let sanitized_accent = sanitize_css_value(active_accent);
+
         format!(
             "--bg:{bg};--surface:{surface};--card:{card};--border:{border};--fg:{fg};--muted:{muted};\
              --primary:{primary};--primary-fg:{primary_fg};--accent:{accent};\
@@ -3349,9 +3378,9 @@ impl UiCustomization {
             border = sanitize_css_value(&self.colors.border),
             fg = sanitize_css_value(&self.colors.foreground),
             muted = sanitize_css_value(&self.colors.muted),
-            primary = sanitize_css_value(&self.colors.primary),
+            primary = sanitized_accent,
             primary_fg = sanitize_css_value(&self.colors.primary_foreground),
-            accent = sanitize_css_value(&self.colors.accent),
+            accent = sanitized_accent,
             destructive = sanitize_css_value(&self.colors.destructive),
             success = sanitize_css_value(&self.colors.success),
             warning = sanitize_css_value(&self.colors.warning),
@@ -3436,7 +3465,16 @@ mod tests {
         assert_eq!(parsed.components.chat_page.stopped_run_style, "aui_stopped_run");
         assert_eq!(parsed.components.chat_page.file_tree_style, "minimal_flat");
         assert_eq!(parsed.components.chat_page.web_search_style, "minimal_links");
-        assert_eq!(parsed.components.chat_page.approval_style, "aui_permission_grant");
+        assert_eq!(parsed.components.chat_page.approval_style, "drawer_minimal");
+        assert_eq!(parsed.components.chat_page.chatcn_questionnaire_variant, "minimal_hairline");
+        assert_eq!(parsed.components.chat_page.chatcn_error_state_variant, "drawer_recovery_bar");
+        assert_eq!(parsed.components.chat_page.chatcn_subagent_variant, "drawer_worker_rows");
+        assert_eq!(parsed.components.chat_page.composer_queue_style, "drawer_queue_rows");
+        assert!(parsed.components.chat_page.composer_drawer_auto_expand_blocking);
+        assert!(parsed.components.chat_page.composer_drawer_show_switcher);
+        assert_eq!(parsed.components.chat_page.composer_drawer_button_shape, "pill");
+        assert_eq!(parsed.components.chat_page.composer_drawer_button_style, "filled");
+        assert_eq!(parsed.components.chat_page.composer_drawer_button_size, "balanced");
         assert_eq!(parsed.components.chat_page.activity_style, "aui_tool_call_icon");
         assert_eq!(parsed.components.chat_page.loader_variant, "dot-matrix");
         assert_eq!(parsed.components.dashboard.layout, "bento_grid");
@@ -3622,5 +3660,15 @@ mod tests {
         ] {
             assert!(seen.contains(expected), "missing theme family: {expected}");
         }
+    }
+
+    #[test]
+    fn css_vars_unify_primary_and_accent_tokens() {
+        let mut ui = UiCustomization::preset("zenko_vermilion");
+        ui.colors.primary = "#f59e0b".into();
+        ui.colors.accent = "#ea5829".into();
+        let css = ui.to_css_vars();
+        assert!(css.contains("--primary:#ea5829;"));
+        assert!(css.contains("--accent:#ea5829;"));
     }
 }

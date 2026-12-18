@@ -253,7 +253,7 @@ function parseArgsObject(rawArgs?: unknown, argsPreview?: string): Record<string
   return {}
 }
 
-function getToolDescriptor(name?: string): ToolDescriptor {
+export function getToolDescriptor(name?: string): ToolDescriptor {
   const safeName = typeof name === 'string' ? name : ''
   const low = safeName.trim().toLowerCase()
   const known = TOOL_DESCRIPTOR_TABLE[low]
@@ -1238,6 +1238,7 @@ const ToolTreeRow = memo(function ToolTreeRow({
   onResolveApproval,
   onRetryTool,
   hideRowIcon = false,
+  dockedApprovals = false,
 }: {
   tool: NormalizedToolStep
   chatSlot: ComponentSlots['chat_page']
@@ -1245,6 +1246,7 @@ const ToolTreeRow = memo(function ToolTreeRow({
   onResolveApproval?: (id: string, decision: 'approve' | 'deny' | 'always_allow') => void
   onRetryTool?: (toolName: string, argsPreview?: string) => void
   hideRowIcon?: boolean
+  dockedApprovals?: boolean
 }) {
   const tool = unwrapNormalizedTool(rawTool)
   const desc = getToolDescriptor(tool.name)
@@ -1260,6 +1262,27 @@ const ToolTreeRow = memo(function ToolTreeRow({
   })
   const fileDiffChrome = resolveComponentChrome(chatSlot, 'file_diff')
   const rowVariantCls = TOOL_ROW_VARIANT_CONTAINER[rawToolVariant] || ''
+
+  if (approval && dockedApprovals) {
+    return (
+      <div
+        data-slot="agent-tool-row"
+        data-approval-docked="true"
+        className="flex min-w-0 items-center gap-2 py-0.5 text-[13px] leading-5 text-[var(--muted)]"
+      >
+        {showIcons ? <Icon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--accent)]" /> : null}
+        <span className="shrink-0 font-medium text-[var(--fg)]/90">{desc.verb}</span>
+        {target.text ? (
+          <span className="min-w-0 truncate rounded-md border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--fg)]/85">
+            {target.text}
+          </span>
+        ) : null}
+        <span className="ml-auto shrink-0 rounded border border-[var(--accent)]/45 bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] px-1.5 py-px font-mono text-[10px] text-[var(--accent)]">
+          Awaiting approval
+        </span>
+      </div>
+    )
+  }
 
   if (approval) {
     return (
@@ -1955,6 +1978,7 @@ function buildFlatRailItems({
   onRetryTool,
   suppressActiveThinkingTitle = false,
   keepThoughtsOpenWhileWorking = false,
+  dockedApprovals = false,
 }: {
   entries: readonly ExecutionTimelineEntry[]
   startedAt?: number
@@ -1964,6 +1988,7 @@ function buildFlatRailItems({
   onRetryTool?: (toolName: string, argsPreview?: string) => void
   suppressActiveThinkingTitle?: boolean
   keepThoughtsOpenWhileWorking?: boolean
+  dockedApprovals?: boolean
 }): FlatRailItem[] {
   const reasoningVariant = normalizeReasoningVariant(chatSlot.chatcn_reasoning_variant)
   const reasoningStreamStyle = normalizeReasoningStreamStyle(chatSlot.chatcn_reasoning_stream_style)
@@ -2040,6 +2065,7 @@ function buildFlatRailItems({
               onResolveApproval={onResolveApproval}
               onRetryTool={onRetryTool}
               hideRowIcon={usesRailNodeIcon}
+              dockedApprovals={dockedApprovals}
             />
           ),
         })
@@ -3727,6 +3753,7 @@ function LiveInterleavedWorkSection({
   onRetryTool,
   externalHeader = false,
   controlledOpen,
+  dockedApprovals = false,
 }: {
   phases: readonly WorkPhase[]
   allEntries: readonly ExecutionTimelineEntry[]
@@ -3742,6 +3769,7 @@ function LiveInterleavedWorkSection({
   onRetryTool?: (toolName: string, argsPreview?: string) => void
   externalHeader?: boolean
   controlledOpen?: boolean
+  dockedApprovals?: boolean
 }) {
   const [localOpen, setLocalOpen] = useState(true)
   const open = externalHeader ? (controlledOpen ?? true) : localOpen
@@ -3821,6 +3849,7 @@ function LiveInterleavedWorkSection({
                 onResolveApproval,
                 onRetryTool,
                 suppressActiveThinkingTitle: isRunning,
+                dockedApprovals,
               })
               return (
                 <div key={phase.id} className="flex flex-col gap-2">
@@ -3877,6 +3906,7 @@ function CompletedWorkedForDrawer({
   findApprovalForTool,
   onResolveApproval,
   onRetryTool,
+  dockedApprovals = false,
 }: {
   mode: AgentResponseFlowProps['mode']
   phases: readonly WorkPhase[]
@@ -3887,6 +3917,7 @@ function CompletedWorkedForDrawer({
   findApprovalForTool: (tool: NormalizedToolStep) => ApprovalRecord | undefined
   onResolveApproval?: (id: string, decision: 'approve' | 'deny' | 'always_allow') => void
   onRetryTool?: (toolName: string, argsPreview?: string) => void
+  dockedApprovals?: boolean
 }) {
   const defaultOpenPref = Boolean(chatSlot.worked_for_default_open)
   const [open, setOpen] = useState(defaultOpenPref)
@@ -3992,6 +4023,7 @@ function CompletedWorkedForDrawer({
                 findApprovalForTool,
                 onResolveApproval,
                 onRetryTool,
+                dockedApprovals,
               })
               const toolCount = activityEntries.reduce(
                 (acc, e) => acc + (e.kind === 'tools' ? e.tools.length : 1),
@@ -4083,6 +4115,7 @@ function CompletedWorkedForDrawer({
                   findApprovalForTool,
                   onResolveApproval,
                   onRetryTool,
+                  dockedApprovals,
                 })
                 return (
                   <div key={phase.id} className="flex flex-col gap-2">
@@ -4432,6 +4465,8 @@ export interface AgentResponseFlowProps {
   externalVerticalHeader?: boolean
   /** Controlled open state for vertical thinking stream when `externalVerticalHeader` is true. */
   verticalThoughtsOpen?: boolean
+  /** When true, interactive approval controls live in ComposerActionDrawer; trace rows only show status. */
+  dockedApprovals?: boolean
 }
 
 export const AgentResponseFlow = memo(function AgentResponseFlow({
@@ -4454,6 +4489,7 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
   externalCalmHeader = false,
   externalVerticalHeader = false,
   verticalThoughtsOpen,
+  dockedApprovals = false,
 }: AgentResponseFlowProps) {
   const markdownDensity = (chatSlot.chatcn_markdown_density || 'default') as 'default' | 'comfortable'
   const cadence = chatSlot.chatcn_streaming_cadence !== false
@@ -4544,6 +4580,7 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
   )
 
   const renderUnmatchedApprovals = () => {
+    if (dockedApprovals) return null
     const remaining = pendingApprovals.filter((a) => !matchedApprovalIds.has(a.id))
     if (remaining.length === 0) return null
     return (
@@ -4867,6 +4904,7 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
         onRetryTool={onRetryTool}
         externalHeader={externalInterleavedHeader}
         controlledOpen={interleavedOpen}
+        dockedApprovals={dockedApprovals}
       />
     ),
 
@@ -4906,6 +4944,7 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
         findApprovalForTool,
         onResolveApproval,
         onRetryTool,
+        dockedApprovals,
       })
       const hasLiveFinalText = finalText.trim().length > 0
       const thinkDurLabel = thoughtDurationMs ? formatCompactDuration(thoughtDurationMs) : undefined
@@ -5007,6 +5046,7 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
               findApprovalForTool={findApprovalForTool}
               onResolveApproval={onResolveApproval}
               onRetryTool={onRetryTool}
+              dockedApprovals={dockedApprovals}
             />
           </div>
         ) : null

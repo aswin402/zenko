@@ -979,6 +979,266 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     surface_chrome("components.chat_page.component_chrome.prompt_input"),
                 ],
             },
+            // ── Group 3b: Prompt Input Shell Drawer (All 7 Docked Panels) ────
+            StudioSubComponent {
+                id: "composer_action_drawer",
+                group: "Prompt Input Shell Drawer",
+                label: "Drawer Shell & Multi-Slot",
+                description: "Shared docked drawer tucked flush above the Prompt Input Shell — hidden when idle, automatically preempts with compact switcher pills when 2+ panels are active.",
+                preview: "composer_action_drawer",
+                controls: &[
+                    toggle_ctrl(
+                        "components.chat_page.composer_drawer_auto_expand_blocking",
+                        "Auto-Expand Blocking Prompts",
+                        "Automatically expand & focus the drawer when Zenko requests a tool approval or clarification, then restore your prior collapse state once resolved.",
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.composer_drawer_show_switcher",
+                        "Show Multi-Slot Switcher Pills",
+                        "When 2+ panels are active (e.g. Approval + Tasks), show compact header pills to peek between them without stacking drawers.",
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.composer_drawer"),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_approval",
+                group: "Prompt Input Shell Drawer",
+                label: "Tool Approvals",
+                description: "Minimal icon-first permission prompt docked above the input whenever Zenko requests approval to execute a tool.",
+                preview: "chatcn_approval",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.approval_style",
+                        "Approval Drawer Variant",
+                        "Choose minimal icon bar, hairline args, hold-to-allow guard, keyboard keycaps (Y/A/N), or compact mono strip.",
+                        OPT_APPROVAL_STYLE_CHATCN,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_drawer_button_shape",
+                        "Button Shape",
+                        "Corner geometry for Allow, Always, Deny & all drawer action buttons.",
+                        OPT_DRAWER_BUTTON_SHAPE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_drawer_button_style",
+                        "Button Style",
+                        "Surface treatment for primary & secondary drawer action buttons.",
+                        OPT_DRAWER_BUTTON_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_drawer_button_size",
+                        "Button Size",
+                        "Compact, balanced, or comfortable density for drawer buttons.",
+                        OPT_DRAWER_BUTTON_SIZE,
+                    ),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_questionnaire",
+                group: "Prompt Input Shell Drawer",
+                label: "Clarifications (ask_user)",
+                description: "Minimal icon-first choices, multi-step flows, forms, recommendations & feedback docked above the input.",
+                preview: "chatcn_questionnaire",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_questionnaire_variant",
+                        "Clarification Drawer Variant",
+                        "Choose minimal hairline+icons, choice icon pills, accent rail, mono prompt, detailed icon rows, or stepped pills.",
+                        OPT_CHATCN_QUESTIONNAIRE_VARIANT,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_drawer_button_shape",
+                        "Button & Pill Shape",
+                        "Corner geometry for choice pills and Confirm / Next / Back buttons.",
+                        OPT_DRAWER_BUTTON_SHAPE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_drawer_button_style",
+                        "Button Style",
+                        "Surface treatment for Confirm, Next & choice pill active states.",
+                        OPT_DRAWER_BUTTON_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_drawer_button_size",
+                        "Button Size",
+                        "Compact, balanced, or comfortable density for drawer buttons.",
+                        OPT_DRAWER_BUTTON_SIZE,
+                    ),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_error_state",
+                group: "Prompt Input Shell Drawer",
+                label: "Turn Recovery & Stopped Run",
+                description: "Minimal icon-first provider error, 429 rate-limit countdown & paused-generation recovery docked above the input.",
+                preview: "chatcn_error_state",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_error_state_variant",
+                        "Recovery Drawer Variant",
+                        "Choose minimal icon bar, expandable log + copy, quiet inline strip, or accent rail bar.",
+                        OPT_CHATCN_ERROR_STATE_VARIANT,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_drawer_button_shape",
+                        "Button Shape",
+                        "Corner geometry for Retry, Continue, Copy & Dismiss buttons.",
+                        OPT_DRAWER_BUTTON_SHAPE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_drawer_button_style",
+                        "Button Style",
+                        "Surface treatment for Retry & Continue recovery buttons.",
+                        OPT_DRAWER_BUTTON_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_drawer_button_size",
+                        "Button Size",
+                        "Compact, balanced, or comfortable density for drawer buttons.",
+                        OPT_DRAWER_BUTTON_SIZE,
+                    ),
+                ],
+            },
+            StudioSubComponent {
+                id: "composer_plan_gate",
+                group: "Prompt Input Shell Drawer",
+                label: "Plan Mode Gate",
+                description: "Minimal icon-first Plan Mode approval bar (Approve & Run / Exit) docked above the input while read-only planning is active.",
+                preview: "composer_plan_gate",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.mode_float_menu_style",
+                        "Plan Gate Drawer Variant",
+                        "Choose minimal icon bar, status icon chips, compact mono strip, or accent rail gate.",
+                        OPT_PLAN_GATE_DRAWER_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_drawer_button_shape",
+                        "Button Shape",
+                        "Corner geometry for Approve & Run and Exit buttons.",
+                        OPT_DRAWER_BUTTON_SHAPE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_drawer_button_style",
+                        "Button Style",
+                        "Surface treatment for Plan Gate action buttons.",
+                        OPT_DRAWER_BUTTON_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_drawer_button_size",
+                        "Button Size",
+                        "Compact, balanced, or comfortable density for drawer buttons.",
+                        OPT_DRAWER_BUTTON_SIZE,
+                    ),
+                ],
+            },
+            StudioSubComponent {
+                id: "composer_queue_branch",
+                group: "Prompt Input Shell Drawer",
+                label: "Queued Prompts & Branch",
+                description: "Minimal icon-first queued follow-ups (Steer / Remove) and branch-edit indicator docked above the input.",
+                preview: "composer_queue_branch",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.composer_queue_style",
+                        "Queue & Branch Drawer Variant",
+                        "Choose minimal icon rows, compact icon pills, mono stack + icons, or next-up single line.",
+                        OPT_COMPOSER_QUEUE_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_drawer_button_shape",
+                        "Button Shape",
+                        "Corner geometry for Steer, Cancel & Remove controls.",
+                        OPT_DRAWER_BUTTON_SHAPE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_drawer_button_style",
+                        "Button Style",
+                        "Surface treatment for Steer & Cancel controls.",
+                        OPT_DRAWER_BUTTON_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_drawer_button_size",
+                        "Button Size",
+                        "Compact, balanced, or comfortable density for drawer buttons.",
+                        OPT_DRAWER_BUTTON_SIZE,
+                    ),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_subagent",
+                group: "Prompt Input Shell Drawer",
+                label: "Active Workers & Subagents",
+                description: "Minimal icon-first running subagents & background jobs with live timers, Inspect & Stop icons docked above the input.",
+                preview: "chatcn_subagent",
+                controls: &[
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_show_subagents",
+                        "Show Active Workers in Drawer",
+                        "Surface running delegated subagents & background jobs inside the docked composer drawer.",
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_subagent_variant",
+                        "Workers Drawer Variant",
+                        "Choose minimal icon rows, hairline progress, accent rail rows, or compact icon pills.",
+                        OPT_CHATCN_SUBAGENT_VARIANT,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_drawer_button_shape",
+                        "Button Shape",
+                        "Corner geometry for Inspect & Stop worker buttons.",
+                        OPT_DRAWER_BUTTON_SHAPE,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_drawer_button_size",
+                        "Button Size",
+                        "Compact, balanced, or comfortable density for worker action icons.",
+                        OPT_DRAWER_BUTTON_SIZE,
+                    ),
+                ],
+            },
+            StudioSubComponent {
+                id: "chatcn_todo_list",
+                group: "Prompt Input Shell Drawer",
+                label: "Session Todos",
+                description: "Minimal sticky sliding task stack tucked flush above the chat input — auto-hides completed tasks and disappears once all tasks finish.",
+                preview: "chatcn_todo_list",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.task_list_style",
+                        "Todo Drawer Style",
+                        "Choose minimal rings/checklist styles OR BeUI, OriginUI, Assistant-UI, Microkit, or KokonutUI task rows inside the drawer.",
+                        OPT_TODO_STYLE_CHATCN,
+                    ),
+                    StudioControl {
+                        path: "components.chat_page.todo_drawer_max_rows",
+                        label: "Visible Stack Lines",
+                        description: "Number of active/upcoming todo lines visible at once in the docked composer drawer (default 4).",
+                        kind: ControlKind::Range,
+                        options: &[],
+                        min: Some(2.0),
+                        max: Some(6.0),
+                        step: Some(1.0),
+                        unit: " rows",
+                    },
+                    toggle_ctrl(
+                        "components.chat_page.todo_drawer_auto_hide_done",
+                        "Slide Up & Hide Completed Todos",
+                        "As each todo completes, smoothly move it up out of the visible stack so upcoming items rise into view (click the done counter pill anytime to peek).",
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_show_todo_list",
+                        "Show Docked Todo Drawer",
+                        "Automatically open the sticky task drawer above the chat input box whenever the agent creates todos.",
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_drawer_button_shape",
+                        "Header Pill Button Shape",
+                        "Corner geometry for the done-counter peek button & switcher tabs.",
+                        OPT_DRAWER_BUTTON_SHAPE,
+                    ),
+                ],
+            },
             StudioSubComponent {
                 id: "composer_focus_effect",
                 group: "Composer & Controls",
@@ -2090,22 +2350,6 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 ],
             },
             StudioSubComponent {
-                id: "chatcn_approval",
-                group: "Specialized Tools",
-                label: "Tool Approval & Approval Card",
-                description: "Interactive permission approval UI (ChatCN Inline, Assistant-UI, KokonutUI, UIStacks, AI Elements, BeUI, BeautifulUI, EaseUI) with border, radius & background.",
-                preview: "chatcn_approval",
-                controls: &[
-                    cards_ctrl(
-                        "components.chat_page.approval_style",
-                        "Approval Component",
-                        "ChatCN inline tool approval, BeUI Approval Card, or BeUI Tool Approval disclosure.",
-                        OPT_APPROVAL_STYLE_CHATCN,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.approval"),
-                ],
-            },
-            StudioSubComponent {
                 id: "chatcn_tool_bash",
                 group: "Specialized Tools",
                 label: "Drawer: Bash / Shell",
@@ -2310,58 +2554,6 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 ],
             },
             StudioSubComponent {
-                id: "chatcn_todo_list",
-                group: "Planning, Agents & Git",
-                label: "Todo Drawer (Composer-Docked)",
-                description: "Minimal sticky 4-line sliding task drawer attached flush above the chat input box — completed items glide up & hide while upcoming todos stack into view.",
-                preview: "chatcn_todo_list",
-                controls: &[
-                    cards_ctrl(
-                        "components.chat_page.task_list_style",
-                        "Drawer Inside Style",
-                        "Choose minimal rings/checklist styles OR @beui/todo-list, OriginUI Checkbox, Assistant-UI Todo List, @microkit/progress-ring-check, or @kokonutui/ai-todo inside the docked 4-line drawer.",
-                        OPT_TODO_STYLE_CHATCN,
-                    ),
-                    StudioControl {
-                        path: "components.chat_page.todo_drawer_max_rows",
-                        label: "Visible Stack Lines",
-                        description: "Number of active/upcoming todo lines visible at once in the docked composer drawer (default 4).",
-                        kind: ControlKind::Range,
-                        options: &[],
-                        min: Some(2.0),
-                        max: Some(6.0),
-                        step: Some(1.0),
-                        unit: " rows",
-                    },
-                    toggle_ctrl(
-                        "components.chat_page.todo_drawer_auto_hide_done",
-                        "Slide Up & Hide Completed Todos",
-                        "As each todo completes, smoothly move it up out of the visible stack so upcoming items rise into view (click the done counter pill anytime to peek).",
-                    ),
-                    toggle_ctrl(
-                        "components.chat_page.chatcn_show_todo_list",
-                        "Show Docked Todo Drawer",
-                        "Automatically open the sticky task drawer above the chat input box whenever the agent creates todos.",
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.todo_list"),
-                ],
-            },
-            StudioSubComponent {
-                id: "chatcn_subagent",
-                group: "Planning, Agents & Git",
-                label: "Subagent",
-                description: "Collapsible delegated subagent worker card with live activity crossfade, step trace, tool count, and timing.",
-                preview: "chatcn_subagent",
-                controls: &[
-                    toggle_ctrl(
-                        "components.chat_page.chatcn_show_subagents",
-                        "Show Subagent Cards",
-                        "Render delegated subagent tool calls as collapsible ChatCN Subagent cards.",
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.chatcn_subagent"),
-                ],
-            },
-            StudioSubComponent {
                 id: "chatcn_handoff",
                 group: "Planning, Agents & Git",
                 label: "Handoff",
@@ -2395,22 +2587,6 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     OPT_CHATCN_AGENT_CARD_VARIANT,
                 ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_agent_card"),
-                ],
-            },
-            StudioSubComponent {
-                id: "chatcn_questionnaire",
-                group: "Planning, Agents & Git",
-                label: "Questionnaire",
-                description: "Interactive clarification questionnaire allowing single/multi choice and custom answers inline.",
-                preview: "chatcn_questionnaire",
-                controls: &[
-                    cards_ctrl(
-                        "components.chat_page.chatcn_questionnaire_variant",
-                        "Questionnaire Layout",
-                        "Structured decision cards or compact inline choices.",
-                        OPT_CHATCN_QUESTIONNAIRE_VARIANT,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.chatcn_questionnaire"),
                 ],
             },
             StudioSubComponent {
@@ -2518,22 +2694,6 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Render recorded architectural brainstorm specs inline inside assistant turns.",
                     ),
                     surface_chrome("components.chat_page.component_chrome.chatcn_memory_chip"),
-                ],
-            },
-            StudioSubComponent {
-                id: "chatcn_error_state",
-                group: "Notices, Memory & Telemetry",
-                label: "Error State, Rate Limits & Stopped Run",
-                description: "Unified provider failure, 429 rate-limit interruption, and stopped-run banner with Retry & model-switch actions.",
-                preview: "chatcn_error_state",
-                controls: &[
-                    cards_ctrl(
-                        "components.chat_page.chatcn_error_state_variant",
-                        "Error & Rate-Limit Style",
-                        "BeUI Alert, Assistant-UI ErrorState, ChatCN Inline/Docked Rate-Limit Banner, EaseUI Alert, Compact Strip, or Stopped Run.",
-                        OPT_CHATCN_ERROR_STATE_VARIANT,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.chatcn_error_state"),
                 ],
             },
             StudioSubComponent {
@@ -3933,7 +4093,22 @@ mod tests {
                         ctrl.path
                     );
                 }
-                if sub.id != "chatcn_canvas_layout" && sub.id != "chatcn_background_skins" {
+                let is_inner_drawer_panel =
+                    sub.group == "Prompt Input Shell Drawer" && sub.id != "composer_action_drawer";
+                if is_inner_drawer_panel {
+                    assert!(
+                        !sub.controls.iter().any(|c| matches!(c.kind, ControlKind::SurfaceChrome)),
+                        "frameless inner drawer panel `{}` must not expose outer Border/Radius/Background surface_chrome",
+                        sub.id
+                    );
+                    assert!(
+                        sub.controls
+                            .iter()
+                            .any(|c| c.path == "components.chat_page.composer_drawer_button_shape"),
+                        "inner drawer panel `{}` must expose drawer button customization",
+                        sub.id
+                    );
+                } else if sub.id != "chatcn_canvas_layout" && sub.id != "chatcn_background_skins" {
                     assert!(
                         sub.controls.iter().any(|c| matches!(c.kind, ControlKind::SurfaceChrome)),
                         "component `{}` must expose independent Border/Radius/Background surface_chrome",

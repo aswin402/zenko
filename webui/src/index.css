@@ -660,7 +660,14 @@ html, body, #root {
   [data-btn-shape="pill"] .z-btn:not(.z-btn-icon) { border-radius: 9999px; }
 
   .z-btn-primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
-  .z-btn-primary:hover:not(:disabled) { filter: brightness(1.08); }
+  .z-btn-primary:hover:not(:disabled) { opacity: 0.9; }
+  .z-btn-primary:disabled {
+    background: var(--surface);
+    color: var(--muted);
+    border-color: var(--border);
+    box-shadow: none;
+    opacity: 0.72;
+  }
 
   [data-btn-style="soft"] .z-btn-primary {
     background: color-mix(in srgb, var(--primary) 16%, transparent);
@@ -694,14 +701,14 @@ html, body, #root {
   [data-btn-style="tactile3d"] .z-btn-primary {
     background: var(--primary);
     color: var(--primary-fg);
-    box-shadow: 0 3px 0 color-mix(in srgb, var(--primary) 50%, #000);
+    box-shadow: 0 3px 0 color-mix(in srgb, var(--primary) 50%, var(--bg));
   }
   [data-btn-style="tactile3d"] .z-btn-primary:active:not(:disabled) {
     transform: translateY(2px);
-    box-shadow: 0 1px 0 color-mix(in srgb, var(--primary) 50%, #000);
+    box-shadow: 0 1px 0 color-mix(in srgb, var(--primary) 50%, var(--bg));
   }
   [data-btn-style="shimmer"] .z-btn-primary {
-    background: linear-gradient(110deg, var(--primary) 0%, color-mix(in srgb, var(--primary) 65%, #fff) 45%, var(--primary) 90%);
+    background: linear-gradient(110deg, var(--primary) 0%, color-mix(in srgb, var(--primary) 82%, var(--primary-fg)) 45%, var(--primary) 90%);
     background-size: 220% 100%;
     color: var(--primary-fg);
     animation: z-shimmer 2.6s linear infinite;
@@ -732,7 +739,7 @@ html, body, #root {
     overflow: hidden;
     background: var(--primary);
     color: var(--primary-fg);
-    border-color: color-mix(in srgb, var(--primary) 72%, #fff);
+    border-color: color-mix(in srgb, var(--primary) 72%, var(--primary-fg));
     box-shadow: 0 6px 22px color-mix(in srgb, var(--primary) 30%, transparent);
   }
   [data-btn-style="vengeance_animated"] .z-btn-primary::after {
@@ -769,7 +776,7 @@ html, body, #root {
     color: var(--destructive);
     border-color: color-mix(in srgb, var(--destructive) 36%, transparent);
   }
-  .z-btn-danger:hover { background: var(--destructive); color: #fff; }
+  .z-btn-danger:hover { background: var(--destructive); color: var(--primary-fg); }
 
   [data-btn-motion="subtle_lift"] .z-btn:hover:not(:disabled) { transform: translateY(-1px); }
   [data-btn-motion="scale_press"] .z-btn:active:not(:disabled) { transform: scale(0.96); }
@@ -2153,7 +2160,7 @@ html, body, #root {
   --chatcn-accent-fg: var(--primary-fg);
   --chatcn-primary: var(--primary);
   --chatcn-primary-fg: var(--primary-fg);
-  --chatcn-primary-hover: color-mix(in srgb, var(--primary) 88%, var(--fg));
+  --chatcn-primary-hover: color-mix(in srgb, var(--primary) 88%, var(--bg));
   --chatcn-gray-800: var(--border-strong);
   --chatcn-gray-900: var(--muted);
   --chatcn-alpha-100: color-mix(in srgb, var(--fg) 4%, transparent);

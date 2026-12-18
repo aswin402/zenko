@@ -7,8 +7,8 @@
  */
 import { createContext, useEffect, useState, type ReactNode } from 'react'
 import { Brain, FileText, FolderSearch, Globe, Pencil, Plug, Terminal, Wrench } from 'lucide-react'
-import type { ClarificationRecord, SessionTask, UiCustomization } from '@/lib/types'
-import { ComposerTodoDrawer } from '@/components/chat/ComposerTodoDrawer'
+import type { ApprovalRecord, ClarificationRecord, QueuedPrompt, SessionTask, SubagentRecord, UiCustomization } from '@/lib/types'
+import { ComposerActionDrawer, type ComposerDrawerData } from '@/components/chat/composer-drawer'
 import { ChatBackgroundSkin } from '@/components/chat/ChatBackgroundSkin'
 import { resolveComponentChrome } from '@/lib/chrome'
 import {
@@ -657,7 +657,7 @@ function DockedTodoDrawerPreview({ chatSlot }: { chatSlot: UiCustomization['comp
       </div>
 
       <div className="flex flex-col">
-        <ComposerTodoDrawer tasks={demoTasks} chatSlot={chatSlot} />
+        <ComposerActionDrawer data={{ sessionTasks: demoTasks }} chatSlot={chatSlot} />
         {completedCount >= DEMO_DRAWER_TASKS.length ? (
           <div className="mb-1.5 px-1 font-mono text-[10px] text-[var(--muted)]">
             All tasks completed — drawer auto-removed from Prompt Input Shell
@@ -667,6 +667,321 @@ function DockedTodoDrawerPreview({ chatSlot }: { chatSlot: UiCustomization['comp
           Ask Zenko anything…
         </div>
       </div>
+    </div>
+  )
+}
+
+const DEMO_DRAWER_APPROVAL: ApprovalRecord = {
+  id: 'demo-app-1',
+  session_id: 'demo',
+  call_id: 'call-1',
+  tool_name: 'shell_exec',
+  args_preview: '{"command":"cargo test --workspace --locked","cwd":"/workspace/zenko"}',
+  risk: 'moderate',
+  status: 'pending',
+  created_at: new Date().toISOString(),
+}
+
+const DEMO_DRAWER_CLARIFICATION: ClarificationRecord = {
+  id: 'demo-cl-1',
+  session_id: 'demo',
+  kind: 'option_list',
+  title: 'Deployment Target',
+  question: 'Which environment should Zenko verify before tagging?',
+  context: 'All local tests pass. Select the verification scope.',
+  selection_mode: 'single',
+  allow_custom: true,
+  recommended_option_id: 'staging',
+  status: 'pending',
+  created_at: new Date().toISOString(),
+  options: [
+    { id: 'staging', label: 'Staging cluster', description: 'Run smoke tests against staging API', recommended: true },
+    { id: 'local', label: 'Local binary only', description: 'Skip remote verification and tag locally', recommended: false },
+  ],
+}
+
+const DEMO_DRAWER_QUEUED: readonly QueuedPrompt[] = [
+  { id: 'q1', session_id: 'demo', text: 'Update CHANGELOG.md after tests pass', status: 'queued', created_at: '' },
+  { id: 'q2', session_id: 'demo', text: 'Verify light theme contrast on mobile width', status: 'queued', created_at: '' },
+]
+
+const DEMO_DRAWER_WORKERS: readonly SubagentRecord[] = [
+  {
+    id: 'sa-1',
+    parent_session_id: 'demo',
+    role: 'Codebase Researcher',
+    depth: 1,
+    goal: 'Audit studio schema bindings across crates/zenko-core',
+    status: 'running',
+    workspace_mode: 'inherit',
+    workspace_dir: '/workspace/zenko',
+    changed_files: [],
+    tokens_used: 4820,
+    cost_usd: 0,
+    started_at: new Date(Date.now() - 18_000).toISOString(),
+  },
+  {
+    id: 'sa-2',
+    parent_session_id: 'demo',
+    role: 'UI Verifier',
+    depth: 1,
+    goal: 'Check WebUI bundle size and zero TS warnings',
+    status: 'running',
+    workspace_mode: 'inherit',
+    workspace_dir: '/workspace/zenko',
+    changed_files: [],
+    tokens_used: 2150,
+    cost_usd: 0,
+    started_at: new Date(Date.now() - 9_000).toISOString(),
+  },
+]
+
+function DockedComposerPreviewFrame({
+  data,
+  chatSlot,
+}: {
+  data: ComposerDrawerData
+  chatSlot: UiCustomization['components']['chat_page']
+}) {
+  return (
+    <div className="flex flex-col">
+      <ComposerActionDrawer data={data} chatSlot={chatSlot} />
+      <div className="rounded-[16px] border border-[var(--border)] bg-[var(--card)] px-4 py-2.5 text-[12.5px] text-[var(--muted)]">
+        Ask Zenko anything…
+      </div>
+    </div>
+  )
+}
+
+function ComposerActionDrawerInteractivePreview({
+  chatSlot,
+}: {
+  chatSlot: UiCustomization['components']['chat_page']
+}) {
+  const [hasApproval, setHasApproval] = useState(true)
+  const [hasTodos, setHasTodos] = useState(true)
+  const [hasQueue, setHasQueue] = useState(true)
+  const [hasPlan, setHasPlan] = useState(false)
+
+  const demoData: ComposerDrawerData = {
+    pendingApprovals: hasApproval ? [DEMO_DRAWER_APPROVAL] : [],
+    onResolveApproval: () => setHasApproval(false),
+    sessionTasks: hasTodos ? DEMO_DRAWER_TASKS : [],
+    queuedPrompts: hasQueue ? DEMO_DRAWER_QUEUED : [],
+    branchEditBanner: hasQueue,
+    onCancelQueued: () => setHasQueue(false),
+    onPromoteQueued: () => setHasQueue(false),
+    onCancelBranchEdit: () => setHasQueue(false),
+    permissionMode: hasPlan ? 'plan' : 'autonomous',
+    onApprovePlan: () => setHasPlan(false),
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 font-mono text-[10px] text-[var(--muted)]">
+        <span>Toggle live slots to test preemption &amp; header switcher:</span>
+        <div className="flex flex-wrap items-center gap-1">
+          {[
+            { label: 'Approval', active: hasApproval, toggle: () => setHasApproval((v) => !v) },
+            { label: 'Tasks', active: hasTodos, toggle: () => setHasTodos((v) => !v) },
+            { label: 'Queue', active: hasQueue, toggle: () => setHasQueue((v) => !v) },
+            { label: 'Plan Gate', active: hasPlan, toggle: () => setHasPlan((v) => !v) },
+          ].map((btn) => (
+            <button
+              key={btn.label}
+              type="button"
+              onClick={btn.toggle}
+              className={cn(
+                'cursor-pointer rounded-md border px-2 py-0.5 text-[10px] transition-colors',
+                btn.active
+                  ? 'border-[color-mix(in_srgb,var(--accent)_60%,transparent)] bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] text-[var(--accent)]'
+                  : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]',
+              )}
+            >
+              {btn.active ? '● ' : '+ '}
+              {btn.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <DockedComposerPreviewFrame data={demoData} chatSlot={chatSlot} />
+    </div>
+  )
+}
+
+function DockedClarificationInteractivePreview({
+  chatSlot,
+}: {
+  chatSlot: UiCustomization['components']['chat_page']
+}) {
+  const [kind, setKind] = useState<'option_list' | 'question_flow' | 'data_input' | 'recommendation' | 'feedback'>('option_list')
+
+  const sampleRecord: ClarificationRecord =
+    kind === 'question_flow'
+      ? {
+          ...DEMO_DRAWER_CLARIFICATION,
+          id: 'demo-cl-flow',
+          kind: 'question_flow',
+          steps: [
+            {
+              id: 's1',
+              question: 'Target verification scope?',
+              selection_mode: 'single',
+              options: [
+                { id: 'unit', label: 'Unit tests only', description: 'Fast local feedback', recommended: true },
+                { id: 'full', label: 'Full workspace + WebUI', description: 'Complete release check', recommended: false },
+              ],
+            },
+            {
+              id: 's2',
+              question: 'Publish git tag after verification?',
+              selection_mode: 'single',
+              options: [
+                { id: 'yes', label: 'Tag & push', description: 'Create release tag on origin', recommended: true },
+                { id: 'no', label: 'Keep local', description: 'Review diff before pushing', recommended: false },
+              ],
+            },
+          ],
+        }
+      : kind === 'data_input'
+        ? {
+            ...DEMO_DRAWER_CLARIFICATION,
+            id: 'demo-cl-input',
+            kind: 'data_input',
+            question: 'Provide release target details',
+            fields: [
+              { id: 'tag', label: 'Release tag', placeholder: 'v0.1.207', required: true },
+              { id: 'notes', label: 'Notes (optional)', placeholder: 'Short release summary', required: false },
+            ],
+          }
+        : kind === 'recommendation'
+          ? {
+              ...DEMO_DRAWER_CLARIFICATION,
+              id: 'demo-cl-rec',
+              kind: 'recommendation',
+              recommendation: {
+                title: 'Use sequential Forge -j 1 verification',
+                summary: 'Keeps CPU/RAM calm while verifying all crates and embedded WebUI.',
+                accept_label: 'Accept',
+                alternatives_label: 'Other',
+              },
+            }
+          : kind === 'feedback'
+            ? {
+                ...DEMO_DRAWER_CLARIFICATION,
+                id: 'demo-cl-fb',
+                kind: 'feedback',
+                question: 'How does this layout feel?',
+                options: [
+                  { id: 'great', label: 'Looks great', description: '', recommended: false },
+                  { id: 'tweak', label: 'Needs tweaks', description: '', recommended: false },
+                  { id: 'compact', label: 'More compact', description: '', recommended: false },
+                ],
+              }
+            : DEMO_DRAWER_CLARIFICATION
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-1 font-mono text-[10px]">
+        {(
+          [
+            ['option_list', 'Choice'],
+            ['question_flow', 'Multi-Step'],
+            ['data_input', 'Input'],
+            ['recommendation', 'Recommend'],
+            ['feedback', 'Feedback'],
+          ] as const
+        ).map(([k, label]) => (
+          <button
+            key={k}
+            type="button"
+            onClick={() => setKind(k)}
+            className={cn(
+              'cursor-pointer rounded-full border px-2 py-0.5 transition-colors',
+              kind === k
+                ? 'border-[color-mix(in_srgb,var(--accent)_60%,transparent)] bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] text-[var(--accent)]'
+                : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]',
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <DockedComposerPreviewFrame
+        chatSlot={chatSlot}
+        data={{
+          pendingClarifications: [sampleRecord],
+          onResolveClarification: () => {},
+        }}
+      />
+    </div>
+  )
+}
+
+function DockedRecoveryInteractivePreview({
+  chatSlot,
+}: {
+  chatSlot: UiCustomization['components']['chat_page']
+}) {
+  const [mode, setMode] = useState<'rate_limit' | 'stopped' | 'error'>('rate_limit')
+
+  const data: ComposerDrawerData =
+    mode === 'stopped'
+      ? {
+          stoppedRun: {
+            words: ['Refactoring', 'drawer', 'panels'],
+            reason: 'Paused by user',
+          },
+          onContinueStopped: () => {},
+          onDiscardStopped: () => {},
+        }
+      : mode === 'error'
+        ? {
+            liveTurnError: {
+              title: 'Agent turn interrupted',
+              detail: 'Upstream connection reset after 18s while streaming response.',
+              retrying: false,
+            },
+            onRetryTurn: () => {},
+            onDismissTurnError: () => {},
+          }
+        : {
+            liveTurnError: {
+              title: 'Agent turn interrupted',
+              detail: 'Provider rate limit (429 Too Many Requests). Resets in 24s.',
+              retrying: false,
+            },
+            activeModel: 'claude-sonnet-4-6',
+            onRetryTurn: () => {},
+            onDismissTurnError: () => {},
+          }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-1 font-mono text-[10px]">
+        {(
+          [
+            ['rate_limit', '429 Rate Limit'],
+            ['stopped', 'Paused Run'],
+            ['error', 'Provider Error'],
+          ] as const
+        ).map(([k, label]) => (
+          <button
+            key={k}
+            type="button"
+            onClick={() => setMode(k)}
+            className={cn(
+              'cursor-pointer rounded-full border px-2 py-0.5 transition-colors',
+              mode === k
+                ? 'border-[color-mix(in_srgb,var(--accent)_60%,transparent)] bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] text-[var(--accent)]'
+                : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]',
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <DockedComposerPreviewFrame chatSlot={chatSlot} data={data} />
     </div>
   )
 }
@@ -1586,135 +1901,53 @@ export function renderChatCnRichStudioPreview(
         </ChatCnPreviewStage>
       )
     },
-    chatcn_approval: () => {
-      const style = chatSlot.approval_style || 'chatcn_approval'
-      return (
-        <ChatCnPreviewStage ui={ui}>
-          {style === 'aui_approval_card' ? (
-            <AuiApprovalCard
-              toolName="shell_exec"
-              summary="Run workspace verification tests inside /workspace/zenko"
-              command="cargo test --workspace --locked"
-              risk="low"
-              onApprove={() => {}}
-              onApproveAlways={() => {}}
-              onDeny={() => {}}
-              className={approvalChrome}
-            />
-          ) : style === 'aui_permission_grant' ? (
-            <AuiPermissionGrant
-              capability="shell_exec"
-              requester="Zenko Agent"
-              reach={['Run cargo test --workspace inside /workspace/zenko']}
-              scope="pending"
-              onGrant={() => {}}
-              className={approvalChrome}
-            />
-          ) : style === 'easeui_tool_approval' || style === 'easeui_approval' ? (
-            <EaseToolApproval
-              title="Allow shell_exec?"
-              description="cargo test --workspace --locked"
-              status="pending"
-              onApprove={() => {}}
-              onDeny={() => {}}
-              className={approvalChrome}
-            />
-          ) : style === 'kokonut_approval' ? (
-            <KokonutAIToolApproval
-              className={approvalChrome}
-              calls={[
-                {
-                  id: 'ka-1',
-                  tool: 'shell_exec',
-                  title: 'Allow Run command?',
-                  input: 'cargo test --workspace --locked',
-                  reason: 'Run workspace verification tests inside /workspace/zenko.',
-                  destructive: false,
-                  state: 'approval-requested',
-                },
-              ]}
-              onRespond={() => {}}
-            />
-          ) : style === 'uistacks_approval_request' ? (
-            <UiStacksApprovalRequest
-              overline="shell_exec"
-              title="Approve shell_exec?"
-              description="Run cargo test --workspace inside /workspace/zenko"
-              risk="low"
-              details={[
-                { label: 'Command', value: 'cargo test --workspace', mono: true },
-                { label: 'Scope', value: 'workspace-local', mono: true },
-              ]}
-              onApprove={() => {}}
-              onDeny={() => {}}
-              className={approvalChrome}
-            />
-          ) : style === 'ai_elements_confirmation' ? (
-            <AiElementsConfirmation
-              title="Approve shell_exec?"
-              description="Run cargo test --workspace inside /workspace/zenko"
-              status="pending"
-              onApprove={() => {}}
-              onReject={() => {}}
-              className={approvalChrome}
-            />
-          ) : style === 'beautifului_approval_card' ? (
-            <BeautifulUiApprovalCard
-              title="Allow shell_exec?"
-              description="Run workspace verification tests before shipping."
-              toolName="shell_exec"
-              command="cargo test --workspace --locked"
-              status="pending"
-              onApprove={() => {}}
-              onAlwaysAllow={() => {}}
-              onReject={() => {}}
-              className={approvalChrome}
-            />
-          ) : style === 'beui_approval_card' ? (
-            <BeuiApprovalCard
-              title="Approve shell_exec?"
-              description="Run cargo test --workspace inside /workspace/zenko"
-              status="pending"
-              onApprove={() => {}}
-              onReject={() => {}}
-              className={approvalChrome}
-            />
-          ) : style === 'beui_tool_approval' ? (
-            <BeuiToolApproval
-              tool="shell_exec"
-              title="Allow Run command?"
-              description="Execute workspace test suite before tagging v0.1.144."
-              status="pending"
-              defaultOpen
-              parameters={[
-                {
-                  id: 'cmd',
-                  label: 'Command',
-                  value: <BeuiToolApprovalCode code="cargo test --workspace --locked" language="bash" />,
-                },
-              ]}
-              onApprove={() => {}}
-              onAlwaysAllow={() => {}}
-              onDeny={() => {}}
-              className={approvalChrome}
-            />
-          ) : (
-            <ToolCall
-              name="shell_exec"
-              title="Run command"
-              detail="cargo test --workspace"
-              state="approval-requested"
-              variant={toolVariant}
-              className={approvalChrome}
-              input={{ command: 'cargo test --workspace' }}
-              approval={{ id: 'demo-approval', reason: 'Permission required for shell_exec.' }}
-              onApprove={() => {}}
-              onDeny={() => {}}
-            />
-          )}
-        </ChatCnPreviewStage>
-      )
-    },
+    composer_action_drawer: () => (
+      <ChatCnPreviewStage ui={ui}>
+        <ComposerActionDrawerInteractivePreview chatSlot={chatSlot} />
+      </ChatCnPreviewStage>
+    ),
+    composer_plan_gate: () => (
+      <ChatCnPreviewStage ui={ui}>
+        <DockedComposerPreviewFrame
+          chatSlot={chatSlot}
+          data={{
+            permissionMode: 'plan',
+            sessionTasks: DEMO_DRAWER_TASKS.slice(0, 4),
+            onApprovePlan: () => {},
+          }}
+        />
+      </ChatCnPreviewStage>
+    ),
+    composer_queue_branch: () => (
+      <ChatCnPreviewStage ui={ui}>
+        <DockedComposerPreviewFrame
+          chatSlot={chatSlot}
+          data={{
+            queuedPrompts: DEMO_DRAWER_QUEUED,
+            branchEditBanner: true,
+            onPromoteQueued: () => {},
+            onCancelQueued: () => {},
+            onCancelBranchEdit: () => {},
+          }}
+        />
+      </ChatCnPreviewStage>
+    ),
+    chatcn_approval: () => (
+      <ChatCnPreviewStage ui={ui}>
+        <DockedComposerPreviewFrame
+          chatSlot={chatSlot}
+          data={{
+            pendingApprovals: [
+              {
+                ...DEMO_DRAWER_APPROVAL,
+                risk: chatSlot.approval_style === 'drawer_hold_confirm' ? 'dangerous' : 'moderate',
+              },
+            ],
+            onResolveApproval: () => {},
+          }}
+        />
+      </ChatCnPreviewStage>
+    ),
     chatcn_tool_web_fetch: () => {
       const wfChrome =
         resolveComponentChrome(chatSlot, 'chatcn_tool_web_fetch') ||
@@ -2410,29 +2643,18 @@ export function renderChatCnRichStudioPreview(
         </ChatCnPreviewStage>
       )
     },
-    chatcn_subagent: () => {
-      const saChrome = resolveComponentChrome(chatSlot, 'chatcn_subagent')
-      return (
-        <ChatCnPreviewStage ui={ui}>
-          <div data-subagent-variant="card">
-            <Subagent
-              name="Codebase Researcher"
-              status="done"
-              task="Audit ChatStream and studio_schema bindings"
-              summary="Verified all ChatCN components and zero duplicate thinking loops."
-              toolCount={6}
-              durationMs={3400}
-              defaultOpen={true}
-              className={saChrome}
-              steps={[
-                { id: '1', label: 'Scan webui/src/components/ui/chatcn', status: 'done' },
-                { id: '2', label: 'Verify Radix TooltipProvider root', status: 'done' },
-              ]}
-            />
-          </div>
-        </ChatCnPreviewStage>
-      )
-    },
+    chatcn_subagent: () => (
+      <ChatCnPreviewStage ui={ui}>
+        <DockedComposerPreviewFrame
+          chatSlot={chatSlot}
+          data={{
+            subagents: DEMO_DRAWER_WORKERS,
+            onOpenSubagent: () => {},
+            onKillSubagent: () => {},
+          }}
+        />
+      </ChatCnPreviewStage>
+    ),
     chatcn_handoff: () => {
       const hoVar = chatSlot.chatcn_handoff_variant || 'card_banner'
       const hoChrome = resolveComponentChrome(chatSlot, 'chatcn_handoff')
@@ -2478,11 +2700,11 @@ export function renderChatCnRichStudioPreview(
         </ChatCnPreviewStage>
       )
     },
-    chatcn_questionnaire: () => {
-      const qVar = chatSlot.chatcn_questionnaire_variant || 'minimal_hairline'
-      const qChrome = resolveComponentChrome(chatSlot, 'chatcn_questionnaire')
-      return <QuestionnaireLivePreview ui={ui} qVar={qVar} qChrome={qChrome} />
-    },
+    chatcn_questionnaire: () => (
+      <ChatCnPreviewStage ui={ui}>
+        <DockedClarificationInteractivePreview chatSlot={chatSlot} />
+      </ChatCnPreviewStage>
+    ),
     chatcn_commit_card: () => {
       const cmVar = chatSlot.chatcn_commit_variant || 'chatcn'
       const cmChrome = resolveComponentChrome(chatSlot, 'chatcn_commit_card')
@@ -2747,98 +2969,11 @@ export function renderChatCnRichStudioPreview(
         </ChatCnPreviewStage>
       )
     },
-    chatcn_error_state: () => {
-      const errVar = chatSlot.chatcn_error_state_variant || 'beui_alert'
-      const errChrome = resolveComponentChrome(chatSlot, 'chatcn_error_state', { padIfStyled: 'px-3 py-2' })
-      return (
-        <ChatCnPreviewStage ui={ui}>
-          {errVar === 'aui_stopped_run' ? (
-            <AuiStoppedRun
-              words={['Optimizing', 'SQLite', 'WAL', 'checkpoint', 'threshold']}
-              reason="Generation paused by user"
-              onContinue={() => {}}
-              onDiscard={() => {}}
-              className={errChrome}
-            />
-          ) : errVar === 'rate_limit_inline' || errVar === 'rate_limit_docked' ? (
-            <RateLimitBanner
-              state="reached"
-              variant={errVar === 'rate_limit_docked' ? 'docked' : 'inline'}
-              model="claude-sonnet-4-6"
-              fallbackModel="MiniMax-M3.1-Flash"
-              title="Agent turn interrupted"
-              resetsAt={Date.now() + 45_000}
-              onSwitchModel={() => {}}
-              action={
-                <button
-                  type="button"
-                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--fg)] hover:border-[var(--accent)]"
-                >
-                  Retry
-                </button>
-              }
-              className={errChrome}
-            />
-          ) : errVar === 'easeui_alert' ? (
-            <EaseAlert variant="destructive" className={errChrome}>
-              <EaseAlertTitle>Agent turn interrupted</EaseAlertTitle>
-              <EaseAlertDescription>
-                Upstream connection reset after 18s. Click Retry to resume cleanly from the last checkpoint.
-              </EaseAlertDescription>
-            </EaseAlert>
-          ) : errVar === 'beui_alert' ? (
-            <BeuiMotionAlert variant="warning" className={errChrome}>
-              <BeuiMotionAlertIcon />
-              <BeuiMotionAlertContent>
-                <BeuiMotionAlertTitle>Agent turn interrupted</BeuiMotionAlertTitle>
-                <BeuiMotionAlertDescription>
-                  Provider rate limit (429 Too Many Requests). Retry cleanly or switch models without losing context.
-                </BeuiMotionAlertDescription>
-                <div className="flex flex-wrap items-center gap-2 pt-2">
-                  <button
-                    type="button"
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--fg)] hover:border-[var(--accent)]"
-                  >
-                    Retry
-                  </button>
-                  <button
-                    type="button"
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border)] bg-transparent px-2.5 py-1 text-[11.5px] font-medium text-[var(--muted)] hover:border-[var(--accent)] hover:text-[var(--fg)]"
-                  >
-                    Switch model
-                  </button>
-                </div>
-              </BeuiMotionAlertContent>
-            </BeuiMotionAlert>
-          ) : errVar === 'compact_bar' ? (
-            <div
-              className={cn(
-                'flex items-center justify-between gap-3 rounded-[var(--radius)] border border-[var(--destructive)]/40 bg-[color-mix(in_srgb,var(--destructive)_8%,var(--surface))] px-3 py-2 text-[12px]',
-                errChrome,
-              )}
-            >
-              <span className="truncate text-[var(--fg)]">
-                Agent turn interrupted — upstream reset after 18s.
-              </span>
-              <button
-                type="button"
-                className="shrink-0 cursor-pointer rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 font-mono text-[11px] text-[var(--fg)] hover:border-[var(--accent)]"
-              >
-                Retry
-              </button>
-            </div>
-          ) : (
-            <AuiErrorState
-              title="Agent turn interrupted"
-              detail="Upstream connection reset after 18s. Retry cleanly without losing partial context."
-              retrying={false}
-              onRetry={() => {}}
-              className={errChrome}
-            />
-          )}
-        </ChatCnPreviewStage>
-      )
-    },
+    chatcn_error_state: () => (
+      <ChatCnPreviewStage ui={ui}>
+        <DockedRecoveryInteractivePreview chatSlot={chatSlot} />
+      </ChatCnPreviewStage>
+    ),
     chatcn_cost_display: () => {
       const costChrome = resolveComponentChrome(chatSlot, 'chatcn_cost_display')
       return (
@@ -2979,6 +3114,9 @@ export function renderChatCnRichStudioPreview(
     'chatcn_citations',
     'chatcn_tool_call',
     'chatcn_tool_status',
+    'composer_action_drawer',
+    'composer_plan_gate',
+    'composer_queue_branch',
     'chatcn_approval',
     'chatcn_tool_web_fetch',
     'chatcn_tool_web_search',
@@ -2991,6 +3129,7 @@ export function renderChatCnRichStudioPreview(
     'chatcn_stack_trace',
     'chatcn_plan',
     'chatcn_todo_list',
+    'chatcn_subagent',
     'chatcn_task',
     'chatcn_agent_card',
     'chatcn_questionnaire',

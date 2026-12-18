@@ -576,10 +576,10 @@ pub(crate) const OPT_CHATCN_ANSI_OUTPUT_VARIANT: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_CHATCN_SUBAGENT_VARIANT: &[StudioOption] = &[
-    StudioOption { value: "card", label: "Collapsible Card", hint: "Full expandable subagent worker card with step list (Default)" },
-    StudioOption { value: "compact_row", label: "Compact Worker Row", hint: "Tight single-line delegated worker summary row" },
-    StudioOption { value: "timeline_rail", label: "Accent Timeline Rail", hint: "Left-accented hierarchical worker card matching Agent Tree Rail" },
-    StudioOption { value: "status_pill", label: "Minimal Status Capsule", hint: "Rounded inline capsule showing role, status dot & duration" },
+    StudioOption { value: "drawer_worker_rows", label: "Minimal Icon Rows", hint: "Clean single-line worker rows with role icon, live spinner timer & Inspect/Stop icon buttons (Default)" },
+    StudioOption { value: "drawer_progress_bars", label: "Hairline Progress", hint: "Icon worker rows paired with subtle active hairline bar & token telemetry" },
+    StudioOption { value: "drawer_timeline_rail", label: "Accent Rail Rows", hint: "Quiet left theme-accent rail with icon worker rows inside the drawer" },
+    StudioOption { value: "drawer_compact_pills", label: "Compact Icon Pills", hint: "Tactile rounded worker pills minimizing vertical drawer height" },
 ];
 
 pub(crate) const OPT_CHATCN_HANDOFF_VARIANT: &[StudioOption] = &[
@@ -738,16 +738,11 @@ pub(crate) const OPT_CHATCN_CONTEXT_METER: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_APPROVAL_STYLE_CHATCN: &[StudioOption] = &[
-    StudioOption { value: "chatcn_approval", label: "ChatCN Inline Tool Approval", hint: "Inline permission prompt attached to tool rows (Default)" },
-    StudioOption { value: "aui_approval_card", label: "Assistant-UI Approval Card", hint: "Assistant-UI elements/approval-card with risk badge, command preview & Allow/Always/Deny" },
-    StudioOption { value: "aui_permission_grant", label: "Assistant-UI Permission Grant", hint: "Assistant-UI structured scope grant & safety audit banner" },
-    StudioOption { value: "kokonut_approval", label: "KokonutUI AI Tool Approval", hint: "KokonutUI structured approval with Don't-ask-again check & Hold-to-Allow for destructive calls" },
-    StudioOption { value: "uistacks_approval_request", label: "UIStacks Approval Request", hint: "UIStacks risk pill, structured parameters, drawn SVG check/cross & resolution receipt" },
-    StudioOption { value: "ai_elements_confirmation", label: "AI Elements Confirmation", hint: "shadcn/ui AI Elements alert-framed confirmation with Approve / Reject actions" },
-    StudioOption { value: "beui_approval_card", label: "BeUI Approval Card", hint: "BeUI structured approval card with Approve / Reject controls" },
-    StudioOption { value: "beui_tool_approval", label: "BeUI Tool Approval", hint: "BeUI collapsible tool approval disclosure with syntax-highlighted arguments" },
-    StudioOption { value: "beautifului_approval_card", label: "BeautifulUI Approval Card", hint: "beautifului.dev human-in-the-loop choice deck with pill Skip / Continue actions" },
-    StudioOption { value: "easeui_tool_approval", label: "EaseUI Tool Approval", hint: "EaseUI minimal architectural tool confirmation strip" },
+    StudioOption { value: "drawer_minimal", label: "Minimal Icon Bar", hint: "Single-row tool icon, command preview & rounded Deny / Always / Allow icon pills (Default)" },
+    StudioOption { value: "drawer_scope_audit", label: "Hairline Args + Icons", hint: "Tool icon, borderless hairline argument rows & minimal icon pills" },
+    StudioOption { value: "drawer_hold_confirm", label: "Hold Guard + Trust Pill", hint: "Tactile hold-to-allow pill for destructive tools & one-click Trust toggle pill" },
+    StudioOption { value: "drawer_keycap_bar", label: "Icon Keycaps (Y/A/N)", hint: "Icon pills with Y / A / N keycap hints & collapsible raw args disclosure" },
+    StudioOption { value: "drawer_compact_mono", label: "Compact Mono Strip", hint: "Ultra-slim terminal icon strip with compact icon triggers" },
 ];
 
 pub(crate) const OPT_SOURCES_DRAWER_STYLE: &[StudioOption] = &[
@@ -1139,20 +1134,12 @@ pub(crate) const OPT_CHATCN_COMMIT_VARIANT: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_CHATCN_QUESTIONNAIRE_VARIANT: &[StudioOption] = &[
-    StudioOption { value: "minimal_hairline", label: "Minimal Hairline", hint: "Borderless hairline-divided choices & streamlined forms with crisp keycaps" },
-    StudioOption { value: "minimal_rail", label: "Minimal Accent Rail", hint: "Quiet left accent rail with zero outer card chrome for inline chat flow" },
-    StudioOption { value: "minimal_sheet", label: "Minimal Swiss Sheet", hint: "Flat 1px framed sheet with clean row dividers and docked footer bar" },
-    StudioOption { value: "minimal_pills", label: "Minimal Chip Select", hint: "Ultra-compact wrapping choice chips and streamlined form rows" },
-    StudioOption { value: "minimal_terminal", label: "Minimal Monospace", hint: "Developer-native CLI prompt with monospace markers and hairline inputs" },
-    StudioOption { value: "compact", label: "Compact Choices", hint: "Tighter inline decision list for quick confirmations" },
-    StudioOption { value: "card", label: "ChatCN Structured Card", hint: "Full option cards with descriptions and selection state" },
-    StudioOption { value: "beui_approval_card", label: "BeUI Approval Card", hint: "@beui/approval-card structured interactive decision card with accent header, selectable choices & confirm bar" },
-    StudioOption { value: "aui_option_list", label: "Assistant-UI Option List", hint: "Assistant-UI elements/option-list single/multi choice selector with confirmation" },
-    StudioOption { value: "aui_question_flow", label: "Assistant-UI Question Flow", hint: "Assistant-UI elements/question-flow multi-step guided interview wizard" },
-    StudioOption { value: "shadcn_questionnaire", label: "shadcn Questionnaire", hint: "Clean New-York radio selection card with descriptions & Confirm button" },
-    StudioOption { value: "uistacks_clarifying_question", label: "UIStacks Clarifying Question", hint: "UIStacks tactile numbered decision cards with keyboard shortcuts & custom input" },
-    StudioOption { value: "beui_pro_questionnaire", label: "BeUI Pro Questionnaire", hint: "BeUI Pro elevated prompt decision deck with crisp selection indicators" },
-    StudioOption { value: "kobra_question_card", label: "Kobra Question Card", hint: "Kobra minimalist architectural choice card with custom answer box" },
+    StudioOption { value: "minimal_hairline", label: "Minimal Hairline + Icons", hint: "Clean hairline rows with circle/check/sparkle icons, inline input & rounded Confirm pill (Default)" },
+    StudioOption { value: "minimal_pills", label: "Choice Icon Pills", hint: "Tactile rounded choice pills with check & sparkle icons matching the Feedback UI" },
+    StudioOption { value: "minimal_rail", label: "Accent Rail + Icons", hint: "Quiet left theme-accent rail framing hairline icon rows" },
+    StudioOption { value: "minimal_terminal", label: "Mono Prompt + Icons", hint: "Developer-native terminal icon prompt with [1]/[2] choices & › input" },
+    StudioOption { value: "drawer_option_list", label: "Detailed Icon Rows", hint: "Borderless rows with radio/checkbox icons, recommended chip & 1-line descriptions" },
+    StudioOption { value: "drawer_wizard_step", label: "Stepped Icon Pills", hint: "Slim step indicator dots with numbered choice pills & Back / Next icon triggers" },
 ];
 
 pub(crate) const OPT_CHATCN_RETRIEVED_CHUNKS_VARIANT: &[StudioOption] = &[
@@ -1207,13 +1194,44 @@ pub(crate) const OPT_CHATCN_MEMORY_CHIP_VARIANT: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_CHATCN_ERROR_STATE_VARIANT: &[StudioOption] = &[
-    StudioOption { value: "beui_alert", label: "BeUI Alert", hint: "@beui/alert spring-entering semantic error & rate-limit card with Retry (Default)" },
-    StudioOption { value: "aui_error_state", label: "Assistant-UI Error State", hint: "Assistant-UI elements/error-state structured error card with Retry action" },
-    StudioOption { value: "rate_limit_inline", label: "ChatCN Inline Banner", hint: "Clean inline interruption & 429 rate-limit banner with Retry & model switch" },
-    StudioOption { value: "rate_limit_docked", label: "ChatCN Docked Bar", hint: "Compact docked-style interruption & 429 banner with Retry & model switch" },
-    StudioOption { value: "easeui_alert", label: "EaseUI Error Alert", hint: "EaseUI accent-striped high-contrast callout with Retry action" },
-    StudioOption { value: "compact_bar", label: "Compact Inline Strip", hint: "Single-line muted error & rate-limit notice with inline Retry trigger" },
-    StudioOption { value: "aui_stopped_run", label: "Assistant-UI Stopped Run", hint: "Assistant-UI interrupted-generation notice banner with Resume / Retry option" },
+    StudioOption { value: "drawer_recovery_bar", label: "Minimal Icon Bar", hint: "Single-row status icon, concise reason, cooldown chip & rounded Retry / Switch / Dismiss pills (Default)" },
+    StudioOption { value: "drawer_diagnostic", label: "Expandable Log + Copy", hint: "Concise icon bar with collapsible mono payload disclosure & Copy / Retry icon pills" },
+    StudioOption { value: "drawer_minimal_strip", label: "Quiet Inline Strip", hint: "Ultra-slim muted line with ghost icon Retry / Model / Dismiss triggers" },
+    StudioOption { value: "drawer_accent_rail", label: "Accent Rail Bar", hint: "Left theme-accent hairline rail framing the minimal icon recovery bar" },
+];
+
+pub(crate) const OPT_PLAN_GATE_DRAWER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "drawer_plan_bar", label: "Minimal Icon Bar", hint: "Single-row Shield icon, step count chip & rounded Exit / Approve & Run pills (Default)" },
+    StudioOption { value: "drawer_plan_checklist", label: "Status Icon Chips", hint: "Read-only & step count icon pills paired with Balanced / Approve & Run triggers" },
+    StudioOption { value: "drawer_compact_mono", label: "Compact Mono Strip", hint: "Ultra-slim Compass icon monospace strip with compact icon triggers" },
+    StudioOption { value: "drawer_accent_rail", label: "Accent Rail Gate", hint: "Left theme-accent hairline rail framing the minimal Plan Mode controls" },
+];
+
+pub(crate) const OPT_COMPOSER_QUEUE_STYLE: &[StudioOption] = &[
+    StudioOption { value: "drawer_queue_rows", label: "Minimal Icon Rows", hint: "Clean hairline rows with branch/index indicators & Steer / Remove icon triggers (Default)" },
+    StudioOption { value: "drawer_compact_chips", label: "Compact Icon Pills", hint: "Tactile rounded queue & branch pills with inline Steer & Remove icons" },
+    StudioOption { value: "drawer_mono_stack", label: "Mono Stack + Icons", hint: "Dense Q1 / Q2 monospace rows with quiet icon-only Steer & Remove triggers" },
+    StudioOption { value: "drawer_minimal_strip", label: "Next-Up Single Line", hint: "Ultra-minimal 1-row next queued prompt preview with quick Steer / Drop icons" },
+];
+
+pub(crate) const OPT_DRAWER_BUTTON_SHAPE: &[StudioOption] = &[
+    StudioOption { value: "pill", label: "Pill Capsule", hint: "Smooth fully-rounded capsules matching Zenko Feedback UI (Default)" },
+    StudioOption { value: "rounded", label: "Soft Rounded", hint: "Clean 8px rounded buttons matching the composer shell" },
+    StudioOption { value: "subtle", label: "Crisp Square", hint: "Compact 5px architectural corners for dense tool controls" },
+    StudioOption { value: "sharp", label: "Architectural Sharp", hint: "Minimal 2px razor corners for terminal-style precision" },
+];
+
+pub(crate) const OPT_DRAWER_BUTTON_STYLE: &[StudioOption] = &[
+    StudioOption { value: "filled", label: "Solid Accent", hint: "Primary button filled with theme accent, subtle hairline secondary controls (Default)" },
+    StudioOption { value: "soft_tint", label: "Soft Accent Tint", hint: "Quiet accent-tinted primary button with delicate border and zero harsh fill" },
+    StudioOption { value: "outline", label: "Minimal Outline", hint: "Hairline bordered buttons with accent stroke on primary action" },
+    StudioOption { value: "ghost", label: "Ghost Icon + Label", hint: "Borderless ultra-minimal icon triggers that softly tint on hover" },
+];
+
+pub(crate) const OPT_DRAWER_BUTTON_SIZE: &[StudioOption] = &[
+    StudioOption { value: "compact", label: "Compact", hint: "Slim 24px height for minimal vertical footprint" },
+    StudioOption { value: "balanced", label: "Balanced", hint: "Crisp 28px tactile height (Default)" },
+    StudioOption { value: "comfortable", label: "Comfortable", hint: "Roomier 32px touch-friendly buttons" },
 ];
 
 pub(crate) const OPT_COMPOSER_SHELL: &[StudioOption] = &[
