@@ -261,9 +261,35 @@ export default function App() {
   } | null>(null)
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const [personaGreeting, setPersonaGreeting] = useState<PersonaGreetingSnapshot | null>(null)
+  const [isSessionLoading, setIsSessionLoading] = useState(false)
 
   const activeSidRef = useRef<string | null>(null)
   activeSidRef.current = activeSessionId
+  const loadedSidRef = useRef<string | null>(null)
+  const resetSseBuffersRef = useRef<(() => void) | null>(null)
+  const chatStageRef = useRef<HTMLDivElement | null>(null)
+  const composerDockObserverRef = useRef<ResizeObserver | null>(null)
+
+  const attachComposerDockRef = useCallback((el: HTMLDivElement | null) => {
+    composerDockObserverRef.current?.disconnect()
+    composerDockObserverRef.current = null
+    if (!el) {
+      chatStageRef.current?.style.removeProperty('--zenko-composer-dock-h')
+      return
+    }
+    const syncDockHeight = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height)
+      if (h > 0 && chatStageRef.current) {
+        chatStageRef.current.style.setProperty('--zenko-composer-dock-h', `${h}px`)
+      }
+    }
+    syncDockHeight()
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(syncDockHeight)
+      ro.observe(el)
+      composerDockObserverRef.current = ro
+    }
+  }, [])
   const prevSessionBeforeTempRef = useRef<string | null>(null)
   const uiRef = useRef<UiCustomization | null>(null)
   uiRef.current = ui
@@ -285,6 +311,7 @@ export default function App() {
     trackThemeTransitionPointer()
     return () => {
       window.clearTimeout(saveUiTimer.current)
+      composerDockObserverRef.current?.disconnect()
     }
   }, [])
 
@@ -316,6 +343,10 @@ export default function App() {
     loadSessionAbortRef.current?.abort()
     const controller = new AbortController()
     loadSessionAbortRef.current = controller
+    const switching = !opts?.preserveLive && loadedSidRef.current !== sid
+    if (switching) {
+      setIsSessionLoading(true)
+    }
     try {
       const data = await api<{
         session: Session
@@ -330,6 +361,7 @@ export default function App() {
       if (seq !== loadSessionSeqRef.current || activeSidRef.current !== sid) {
         return
       }
+      loadedSidRef.current = sid
       const running =
         data.session.status === 'running' || data.session.status === 'waiting_approval'
       setEvents(data.events)
@@ -363,6 +395,10 @@ export default function App() {
     } catch (err: any) {
       if (err?.name === 'AbortError') return
       /* session might have been deleted */
+    } finally {
+      if (seq === loadSessionSeqRef.current) {
+        setIsSessionLoading(false)
+      }
     }
   }, [])
 
@@ -474,6 +510,7 @@ export default function App() {
 
     let pendingThinking = ''
     let pendingText = ''
+    let streamOwnerSid: string | null = null
     let hasLiveThinkingInTurn = false
     let needsThinkingSep = false
     let pendingJobChunks: Record<string, { chunk: string; bytes?: number }> = {}
@@ -482,6 +519,13 @@ export default function App() {
 
     const flushStreamBuffers = () => {
       flushRafId = null
+      if (streamOwnerSid !== null && activeSidRef.current !== streamOwnerSid) {
+        pendingThinking = ''
+        pendingText = ''
+        hasLiveThinkingInTurn = false
+        needsThinkingSep = false
+        streamOwnerSid = null
+      }
       if (pendingThinking) {
         const delta = pendingThinking
         pendingThinking = ''
@@ -575,11 +619,20 @@ export default function App() {
     const discardLiveTextBuffers = () => {
       pendingThinking = ''
       pendingText = ''
+      streamOwnerSid = null
       hasLiveThinkingInTurn = false
       needsThinkingSep = false
     }
 
     const inFlightToolMeta = new Map<string, { name: string; args_preview?: string }>()
+    resetSseBuffersRef.current = () => {
+      if (flushRafId !== null) {
+        window.cancelAnimationFrame(flushRafId)
+        flushRafId = null
+      }
+      discardLiveTextBuffers()
+      inFlightToolMeta.clear()
+    }
     const completedTaskIds = new Set<string>()
     const recentToastKeys = new Map<string, number>()
     let lastTaskCompletedToastAt = 0
@@ -642,12 +695,16 @@ export default function App() {
       },
       thinking_delta: (ev, sid) => {
         if (sid && ev.session_id === sid && typeof ev.text === 'string') {
+          if (streamOwnerSid && streamOwnerSid !== sid) discardLiveTextBuffers()
+          streamOwnerSid = sid
           pendingThinking += ev.text
           scheduleFlush()
         }
       },
       text_delta: (ev, sid) => {
         if (sid && ev.session_id === sid && typeof ev.text === 'string') {
+          if (streamOwnerSid && streamOwnerSid !== sid) discardLiveTextBuffers()
+          streamOwnerSid = sid
           pendingText += ev.text
           scheduleFlush()
         }
@@ -984,6 +1041,7 @@ export default function App() {
       }
     }
     return () => {
+      resetSseBuffersRef.current = null
       if (flushRafId !== null) window.cancelAnimationFrame(flushRafId)
       es.close()
     }
@@ -1200,6 +1258,49 @@ export default function App() {
     }
   }, [temporarySession])
 
+  const switchToSession = useCallback(
+    (nextId: string | null) => {
+      prevSessionBeforeTempRef.current = null
+      if (isTemporaryChat) {
+        void cleanupEphemeralIfAny()
+        setIsTemporaryChat(false)
+      }
+      loadSessionSeqRef.current += 1
+      loadSessionAbortRef.current?.abort()
+      resetSseBuffersRef.current?.()
+      setDraftPolicy(null)
+      setLiveTurnError(null)
+      setStoppedRun(null)
+      setActiveView('chat')
+      activeSidRef.current = nextId
+      setActiveSessionId(nextId)
+      setEvents([])
+      setSiblings({})
+      setPendingApprovals([])
+      setPendingClarifications([])
+      setQueuedPrompts([])
+      setSessionTasks([])
+      setSessionCheckpoints([])
+      setLiveThinking('')
+      setLiveText('')
+      setLiveTools([])
+      setLiveTimeline([])
+      setLiveOrchestrator(null)
+      isRunningRef.current = false
+      setIsRunning(false)
+      setTurnStartedAt(null)
+      setBranchParent(undefined)
+      if (nextId) {
+        setIsSessionLoading(true)
+        void loadSession(nextId)
+      } else {
+        loadedSidRef.current = null
+        setIsSessionLoading(false)
+      }
+    },
+    [isTemporaryChat, cleanupEphemeralIfAny, loadSession],
+  )
+
   const handleToggleTemporaryChat = useCallback(
     async (nextTemp: boolean) => {
       if (nextTemp === isTemporaryChat) return
@@ -1210,6 +1311,7 @@ export default function App() {
       }
       loadSessionSeqRef.current += 1
       loadSessionAbortRef.current?.abort()
+      resetSseBuffersRef.current?.()
       setLiveTurnError(null)
       setStoppedRun(null)
       setBranchParent(undefined)
@@ -1711,63 +1813,8 @@ export default function App() {
           activeSessionId={activeSessionId}
           activeView={activeView}
           ui={ui}
-          onSelectSession={(id) => {
-            prevSessionBeforeTempRef.current = null
-            if (isTemporaryChat) {
-              void cleanupEphemeralIfAny()
-              setIsTemporaryChat(false)
-            }
-            setDraftPolicy(null)
-            setLiveTurnError(null)
-            setStoppedRun(null)
-            setActiveView('chat')
-            activeSidRef.current = id
-            setActiveSessionId(id)
-            setEvents([])
-            setSiblings({})
-            setPendingApprovals([])
-            setPendingClarifications([])
-            setQueuedPrompts([])
-            setSessionTasks([])
-            setSessionCheckpoints([])
-            setLiveThinking('')
-            setLiveText('')
-            setLiveTools([])
-            setLiveOrchestrator(null)
-            setIsRunning(false)
-            setTurnStartedAt(null)
-            setBranchParent(undefined)
-            loadSession(id)
-          }}
-          onNewSession={() => {
-            prevSessionBeforeTempRef.current = null
-            if (isTemporaryChat) {
-              void cleanupEphemeralIfAny()
-              setIsTemporaryChat(false)
-            }
-            loadSessionSeqRef.current += 1
-            loadSessionAbortRef.current?.abort()
-            setDraftPolicy(null)
-            setLiveTurnError(null)
-            setStoppedRun(null)
-            activeSidRef.current = null
-            setActiveSessionId(null)
-            setEvents([])
-            setSiblings({})
-            setPendingApprovals([])
-            setPendingClarifications([])
-            setQueuedPrompts([])
-            setSessionTasks([])
-            setSessionCheckpoints([])
-            setLiveThinking('')
-            setLiveText('')
-            setLiveTools([])
-            setLiveOrchestrator(null)
-            setIsRunning(false)
-            setTurnStartedAt(null)
-            setBranchParent(undefined)
-            setActiveView('chat')
-          }}
+          onSelectSession={(id) => switchToSession(id)}
+          onNewSession={() => switchToSession(null)}
           onNewChatInProject={(projectId) => void handleNewChatInProject(projectId)}
           onClearActiveSession={() => {
             if (!activeSessionId) return
@@ -1802,10 +1849,7 @@ export default function App() {
               setSessions(remaining)
               if (activeSessionId === id) {
                 const nextId = remaining[0]?.id || null
-                activeSidRef.current = nextId
-                setActiveSessionId(nextId)
-                if (nextId) loadSession(nextId)
-                else setEvents([])
+                switchToSession(nextId)
               }
             } catch (e: any) {
               toast(e?.message || 'Failed to delete chat', 'error')
@@ -1822,7 +1866,12 @@ export default function App() {
       <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
         {activeView === 'chat' && (() => {
           const isEmptyChat =
-            events.length === 0 && !isRunning && !liveText && !liveThinking && liveTools.length === 0
+            !isSessionLoading &&
+            events.length === 0 &&
+            !isRunning &&
+            !liveText &&
+            !liveThinking &&
+            liveTools.length === 0
           const useCenteredEmptyComposer =
             isEmptyChat &&
             (ui.components.chat_page.chatcn_empty_state_align || 'center') === 'center'
@@ -1929,10 +1978,7 @@ export default function App() {
             sessionTasks,
             subagents: sessionSubagents,
             backgroundJobs: sessionJobs,
-            onOpenSubagent: (agentId) => {
-              setIsTemporaryChat(false)
-              void loadSession(agentId)
-            },
+            onOpenSubagent: (agentId) => switchToSession(agentId),
             onKillSubagent: async (agentId) => {
               try {
                 await api(`/api/agents/${encodeURIComponent(agentId)}`, { method: 'DELETE' })
@@ -1979,6 +2025,7 @@ export default function App() {
                   setLiveThinking('')
                   setLiveText('')
                   setLiveTools([])
+                  setLiveTimeline([])
                   setStoppedRun({
                     words: partial ? partial.split(' ').filter(Boolean).slice(0, 60) : [],
                     reason: 'Stopped by user',
@@ -2090,6 +2137,7 @@ export default function App() {
 
           return (
           <div
+            ref={chatStageRef}
             data-chat-bg={ui.components.chat_page.background}
             data-chat-skin={ui.components.chat_page.background_skin || 'none'}
             data-temp-chat={isTemporaryChat ? 'true' : undefined}
@@ -2138,8 +2186,7 @@ export default function App() {
                   ? () => {
                       const pid = activeSession.parent_session_id
                       if (!pid) return
-                      setActiveSessionId(pid)
-                      loadSession(pid)
+                      switchToSession(pid)
                     }
                   : undefined
               }
@@ -2169,13 +2216,11 @@ export default function App() {
               activeModel={activeModel}
               ui={ui}
               isTemporaryChat={isTemporaryChat}
+              isSessionLoading={isSessionLoading}
               recentSessions={sessions}
               projects={projects}
               personaGreeting={personaGreeting}
-              onSelectSession={(id) => {
-                setIsTemporaryChat(false)
-                void loadSession(id)
-              }}
+              onSelectSession={(id) => switchToSession(id)}
               onNewChatInProject={(projectId) => void handleNewChatInProject(projectId)}
               setupCompleted={Boolean(config?.general?.setup_completed || hasProviderKey)}
               centeredComposer={useCenteredEmptyComposer ? promptComposerNode : undefined}
@@ -2245,6 +2290,7 @@ export default function App() {
 
             {!useCenteredEmptyComposer ? (
               <div
+                ref={attachComposerDockRef}
                 data-slot="floating-composer-dock"
                 className="pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-transparent"
               >
@@ -2423,11 +2469,7 @@ export default function App() {
                 toast(e.message, 'error')
               }
             }}
-            onInspectAgent={(agentId) => {
-              setActiveView('chat')
-              setActiveSessionId(agentId)
-              loadSession(agentId)
-            }}
+            onInspectAgent={(agentId) => switchToSession(agentId)}
             onStopJob={async (jobId) => {
               try {
                 await api(`/api/jobs/${encodeURIComponent(jobId)}/stop`, { method: 'POST' })
@@ -2702,11 +2744,7 @@ export default function App() {
               toast(e.message, 'error')
             }
           }}
-          onInspectAgent={(agentId) => {
-            setActiveView('chat')
-            setActiveSessionId(agentId)
-            loadSession(agentId)
-          }}
+          onInspectAgent={(agentId) => switchToSession(agentId)}
         />
       )}
 
@@ -2916,28 +2954,8 @@ export default function App() {
         isDarkMode={ui.mode !== 'light'}
         streamingEnabled={streamingEnabled}
         isTemporaryChat={isTemporaryChat}
-        onSelectChat={(id) => {
-          prevSessionBeforeTempRef.current = null
-          if (isTemporaryChat) {
-            void cleanupEphemeralIfAny()
-            setIsTemporaryChat(false)
-          }
-          setActiveView('chat')
-          activeSidRef.current = id
-          setActiveSessionId(id)
-          loadSession(id)
-        }}
-        onNewChat={() => {
-          prevSessionBeforeTempRef.current = null
-          if (isTemporaryChat) {
-            void cleanupEphemeralIfAny()
-            setIsTemporaryChat(false)
-          }
-          activeSidRef.current = null
-          setActiveSessionId(null)
-          setEvents([])
-          setActiveView('chat')
-        }}
+        onSelectChat={(id) => switchToSession(id)}
+        onNewChat={() => switchToSession(null)}
         onNewChatInProject={(pid) => void handleNewChatInProject(pid)}
         onToggleTemporaryChat={() => void handleToggleTemporaryChat(!isTemporaryChat)}
         onSelectView={(view) => setActiveView(view)}

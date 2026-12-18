@@ -12,6 +12,7 @@ import {
   type WorkersDrawerVariant,
 } from '@/components/chat/composer-drawer/registry'
 import type { BackgroundJob, ComponentSlots, SubagentRecord } from '@/lib/types'
+import { cn } from '@/lib/utils'
 
 interface UnifiedWorkerItem {
   readonly id: string
@@ -47,11 +48,25 @@ function WorkerStatusIcon({ kind }: { kind: UnifiedWorkerItem['kind'] }) {
   )
 }
 
-function WorkerRowsBody({ items, nowMs, onInspectSubagent, onKillSubagent, onStopJob }: WorkersRenderProps) {
+function WorkerRowsBody({
+  items,
+  nowMs,
+  onInspectSubagent,
+  onKillSubagent,
+  onStopJob,
+  divided = true,
+}: WorkersRenderProps & { divided?: boolean }) {
   return (
-    <div className="divide-y divide-[var(--border)]/40">
+    <div className={cn(divided ? 'divide-y divide-[var(--border)]/40' : 'flex flex-col gap-0.5')}>
       {items.map((w) => (
-        <div key={w.id} className="flex h-[30px] items-center justify-between gap-2 text-[12px]">
+        <div
+          key={w.id}
+          className={cn(
+            'flex h-[30px] items-center justify-between gap-2 text-[12px]',
+            !divided &&
+              '-mx-1.5 rounded-[var(--radius-sm)] px-1.5 transition-colors hover:bg-[var(--surface)]/65',
+          )}
+        >
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <WorkerStatusIcon kind={w.kind} />
             <span className="shrink-0 font-medium text-[var(--fg)]">{w.label}</span>
@@ -59,6 +74,55 @@ function WorkerRowsBody({ items, nowMs, onInspectSubagent, onKillSubagent, onSto
           </div>
           <div className="flex shrink-0 items-center gap-1">
             <span className="font-mono text-[10.5px] tabular-nums text-[var(--muted)]">
+              {formatElapsed(w.startedAt, nowMs)}
+            </span>
+            {w.kind === 'subagent' && onInspectSubagent ? (
+              <DrawerIconButton
+                title="Open worker session"
+                aria-label="Open worker session"
+                onClick={() => onInspectSubagent(w.id)}
+              >
+                <ExternalLink className="size-3" />
+              </DrawerIconButton>
+            ) : null}
+            {(w.kind === 'subagent' && onKillSubagent) || (w.kind === 'job' && onStopJob) ? (
+              <DrawerIconButton
+                accentHover
+                title="Stop worker"
+                aria-label="Stop worker"
+                onClick={() =>
+                  w.kind === 'subagent' ? onKillSubagent?.(w.id) : onStopJob?.(w.id)
+                }
+              >
+                <Square className="size-2.5 fill-current" />
+              </DrawerIconButton>
+            ) : null}
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function WorkerCleanRowsBody(props: WorkersRenderProps) {
+  return <WorkerRowsBody {...props} divided={false} />
+}
+
+function WorkerMonoBody({ items, nowMs, onInspectSubagent, onKillSubagent, onStopJob }: WorkersRenderProps) {
+  return (
+    <div className="flex flex-col gap-0.5 font-mono text-[11px]">
+      {items.map((w) => (
+        <div
+          key={w.id}
+          className="-mx-1.5 flex h-[26px] items-center justify-between gap-2 rounded-[var(--radius-sm)] px-1.5 transition-colors hover:bg-[var(--surface)]/65"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <WorkerStatusIcon kind={w.kind} />
+            <span className="shrink-0 font-medium text-[var(--fg)]">{w.label}</span>
+            <span className="min-w-0 truncate text-[var(--muted)]">{w.detail}</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-0.5">
+            <span className="mr-1 text-[10px] tabular-nums text-[var(--muted)]">
               {formatElapsed(w.startedAt, nowMs)}
             </span>
             {w.kind === 'subagent' && onInspectSubagent ? (
@@ -141,7 +205,7 @@ function WorkerProgressBarsBody({ items, nowMs, onInspectSubagent, onKillSubagen
 function WorkerTimelineRailBody(props: WorkersRenderProps) {
   return (
     <div className="border-l-2 border-[color-mix(in_srgb,var(--accent)_60%,transparent)] pl-3">
-      <WorkerRowsBody {...props} />
+      <WorkerRowsBody {...props} divided={false} />
     </div>
   )
 }
@@ -190,6 +254,8 @@ function WorkerCompactPillsBody({ items, nowMs, onInspectSubagent, onKillSubagen
 const WORKERS_RENDERERS: Readonly<
   Record<WorkersDrawerVariant, (props: WorkersRenderProps) => ReactNode>
 > = {
+  drawer_worker_clean: WorkerCleanRowsBody,
+  drawer_worker_mono: WorkerMonoBody,
   drawer_worker_rows: WorkerRowsBody,
   drawer_progress_bars: WorkerProgressBarsBody,
   drawer_timeline_rail: WorkerTimelineRailBody,

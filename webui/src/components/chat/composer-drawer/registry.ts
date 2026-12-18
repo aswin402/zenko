@@ -117,6 +117,7 @@ export const DRAWER_SLOT_ORDER: readonly ComposerDrawerSlotId[] = (
 
 export type ApprovalDrawerVariant =
   | 'drawer_minimal'
+  | 'drawer_scope_clean'
   | 'drawer_scope_audit'
   | 'drawer_hold_confirm'
   | 'drawer_keycap_bar'
@@ -124,6 +125,7 @@ export type ApprovalDrawerVariant =
 
 const APPROVAL_VARIANT_ALIASES: Readonly<Record<string, ApprovalDrawerVariant>> = {
   drawer_minimal: 'drawer_minimal',
+  drawer_scope_clean: 'drawer_scope_clean',
   drawer_scope_audit: 'drawer_scope_audit',
   drawer_hold_confirm: 'drawer_hold_confirm',
   drawer_keycap_bar: 'drawer_keycap_bar',
@@ -147,18 +149,22 @@ export function resolveApprovalDrawerVariant(raw?: string): ApprovalDrawerVarian
 }
 
 export type ClarificationDrawerVariant =
+  | 'minimal_clean'
   | 'minimal_hairline'
   | 'minimal_rail'
   | 'minimal_pills'
   | 'minimal_terminal'
+  | 'drawer_option_clean'
   | 'drawer_option_list'
   | 'drawer_wizard_step'
 
 const CLARIFICATION_VARIANT_ALIASES: Readonly<Record<string, ClarificationDrawerVariant>> = {
+  minimal_clean: 'minimal_clean',
   minimal_hairline: 'minimal_hairline',
   minimal_rail: 'minimal_rail',
   minimal_pills: 'minimal_pills',
   minimal_terminal: 'minimal_terminal',
+  drawer_option_clean: 'drawer_option_clean',
   drawer_option_list: 'drawer_option_list',
   drawer_wizard_step: 'drawer_wizard_step',
   // Legacy aliases
@@ -226,12 +232,16 @@ export function resolvePlanGateDrawerVariant(raw?: string): PlanGateDrawerVarian
 }
 
 export type WorkersDrawerVariant =
+  | 'drawer_worker_clean'
+  | 'drawer_worker_mono'
   | 'drawer_worker_rows'
   | 'drawer_progress_bars'
   | 'drawer_timeline_rail'
   | 'drawer_compact_pills'
 
 const WORKERS_VARIANT_ALIASES: Readonly<Record<string, WorkersDrawerVariant>> = {
+  drawer_worker_clean: 'drawer_worker_clean',
+  drawer_worker_mono: 'drawer_worker_mono',
   drawer_worker_rows: 'drawer_worker_rows',
   drawer_progress_bars: 'drawer_progress_bars',
   drawer_timeline_rail: 'drawer_timeline_rail',
@@ -250,12 +260,14 @@ export function resolveWorkersDrawerVariant(raw?: string): WorkersDrawerVariant 
 }
 
 export type QueueBranchDrawerVariant =
+  | 'drawer_queue_clean'
   | 'drawer_queue_rows'
   | 'drawer_compact_chips'
   | 'drawer_mono_stack'
   | 'drawer_minimal_strip'
 
 const QUEUE_BRANCH_VARIANT_ALIASES: Readonly<Record<string, QueueBranchDrawerVariant>> = {
+  drawer_queue_clean: 'drawer_queue_clean',
   drawer_queue_rows: 'drawer_queue_rows',
   drawer_compact_chips: 'drawer_compact_chips',
   drawer_mono_stack: 'drawer_mono_stack',

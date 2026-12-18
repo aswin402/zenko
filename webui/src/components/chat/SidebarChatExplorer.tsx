@@ -1130,7 +1130,7 @@ export function SidebarChatExplorer({
                           type="button"
                           disabled={!activeName.trim()}
                           onClick={handleSubmit}
-                          className="cursor-pointer rounded-[8px] bg-[var(--accent)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--primary-fg)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                          className="z-btn z-btn-primary z-btn-sm"
                         >
                           {isEdit ? 'Save Changes' : 'Create Project'}
                         </button>

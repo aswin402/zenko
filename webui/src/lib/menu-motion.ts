@@ -197,3 +197,138 @@ export function resolveMenuOpenMotion(
 
   return RECIPES[key] || RECIPES.transitions_dropdown
 }
+
+export interface DrawerMotionRecipe {
+  readonly transformOrigin: string
+  readonly outerInitial: TargetAndTransition
+  readonly outerAnimate: TargetAndTransition
+  readonly outerExit: TargetAndTransition
+  readonly outerTransition: Transition
+  readonly innerInitial: TargetAndTransition
+  readonly innerAnimate: TargetAndTransition
+  readonly innerExit: TargetAndTransition
+  readonly innerTransition: Transition
+  readonly bodyTransition: Transition
+  readonly slotInitial: TargetAndTransition
+  readonly slotAnimate: TargetAndTransition
+  readonly slotExit: TargetAndTransition
+  readonly slotTransition: Transition
+}
+
+/**
+ * Declarative open, close, collapse/expand, and slot-switch choreography for the
+ * top-docked `ComposerActionDrawer`, sharing the exact same 7 transition presets as
+ * chat box UI menus (`transitions_dropdown`, `spring_pop`, `blur_rise`, `gooey_morph`,
+ * `slide_glide`, `unfold_clip`, `instant`).
+ */
+export function resolveDrawerMotion(
+  animKey: string | undefined,
+  reducedMotion = false,
+): DrawerMotionRecipe {
+  const key = (animKey || 'transitions_dropdown') as MenuOpenAnimationKey
+  const transformOrigin = resolveMenuTransformOrigin('top', 'center')
+
+  if (key === 'instant') {
+    return {
+      transformOrigin,
+      outerInitial: { height: 'auto', opacity: 1 },
+      outerAnimate: { height: 'auto', opacity: 1 },
+      outerExit: { height: 0, opacity: 0 },
+      outerTransition: { duration: 0 },
+      innerInitial: { opacity: 1 },
+      innerAnimate: { opacity: 1 },
+      innerExit: { opacity: 0 },
+      innerTransition: { duration: 0 },
+      bodyTransition: { duration: 0 },
+      slotInitial: { opacity: 1 },
+      slotAnimate: { opacity: 1 },
+      slotExit: { opacity: 0 },
+      slotTransition: { duration: 0 },
+    }
+  }
+
+  if (reducedMotion) {
+    return {
+      transformOrigin,
+      outerInitial: { height: 0, opacity: 0 },
+      outerAnimate: { height: 'auto', opacity: 1 },
+      outerExit: { height: 0, opacity: 0 },
+      outerTransition: { duration: 0.14, ease: 'easeOut' },
+      innerInitial: { opacity: 0 },
+      innerAnimate: { opacity: 1 },
+      innerExit: { opacity: 0 },
+      innerTransition: { duration: 0.12, ease: 'easeOut' },
+      bodyTransition: { duration: 0.12, ease: 'easeOut' },
+      slotInitial: { opacity: 0 },
+      slotAnimate: { opacity: 1 },
+      slotExit: { opacity: 0 },
+      slotTransition: { duration: 0.1, ease: 'easeOut' },
+    }
+  }
+
+  const EASE_SMOOTH: [number, number, number, number] = [0.22, 1, 0.36, 1]
+  const EASE_GLIDE: [number, number, number, number] = [0.16, 1, 0.3, 1]
+
+  const baseOuter = {
+    outerInitial: { height: 0, opacity: 0 },
+    outerAnimate: { height: 'auto', opacity: 1 },
+    outerExit: { height: 0, opacity: 0 },
+    outerTransition: { duration: 0.28, ease: EASE_SMOOTH } as Transition,
+    bodyTransition: { duration: 0.24, ease: EASE_SMOOTH } as Transition,
+    slotInitial: { opacity: 0, y: 5, filter: 'blur(2px)' },
+    slotAnimate: { opacity: 1, y: 0, filter: 'blur(0px)' },
+    slotExit: { opacity: 0, y: -4, filter: 'blur(2px)' },
+    slotTransition: { duration: 0.18, ease: EASE_SMOOTH } as Transition,
+  }
+
+  const DRAWER_RECIPES: Readonly<
+    Record<
+      Exclude<MenuOpenAnimationKey, 'instant'>,
+      Pick<DrawerMotionRecipe, 'innerInitial' | 'innerAnimate' | 'innerExit' | 'innerTransition'>
+    >
+  > = {
+    transitions_dropdown: {
+      innerInitial: { opacity: 0, scale: 0.96, y: 10, filter: 'blur(3px)' },
+      innerAnimate: { opacity: 1, scale: 1, y: 0, filter: 'blur(0px)' },
+      innerExit: { opacity: 0, scale: 0.96, y: 8, filter: 'blur(3px)' },
+      innerTransition: { duration: 0.26, ease: EASE_SMOOTH },
+    },
+    spring_pop: {
+      innerInitial: { opacity: 0, scale: 0.92, y: 14 },
+      innerAnimate: { opacity: 1, scale: 1, y: 0 },
+      innerExit: { opacity: 0, scale: 0.94, y: 10 },
+      innerTransition: { type: 'spring', stiffness: 420, damping: 28, mass: 0.84 },
+    },
+    blur_rise: {
+      innerInitial: { opacity: 0, scale: 0.97, y: 14, filter: 'blur(10px)' },
+      innerAnimate: { opacity: 1, scale: 1, y: 0, filter: 'blur(0px)' },
+      innerExit: { opacity: 0, scale: 0.97, y: 10, filter: 'blur(8px)' },
+      innerTransition: { duration: 0.28, ease: EASE_SMOOTH },
+    },
+    gooey_morph: {
+      innerInitial: { opacity: 0, scaleX: 0.94, scaleY: 0.82, y: 12, filter: 'blur(7px)' },
+      innerAnimate: { opacity: 1, scaleX: 1, scaleY: 1, y: 0, filter: 'blur(0px)' },
+      innerExit: { opacity: 0, scaleX: 0.95, scaleY: 0.86, y: 10, filter: 'blur(6px)' },
+      innerTransition: { type: 'spring', stiffness: 360, damping: 26, mass: 0.9 },
+    },
+    slide_glide: {
+      innerInitial: { opacity: 0, y: 16 },
+      innerAnimate: { opacity: 1, y: 0 },
+      innerExit: { opacity: 0, y: 12 },
+      innerTransition: { duration: 0.24, ease: EASE_GLIDE },
+    },
+    unfold_clip: {
+      innerInitial: { opacity: 0.2, clipPath: 'inset(100% 0% 0% 0% round 14px 14px 0 0)' },
+      innerAnimate: { opacity: 1, clipPath: 'inset(0% 0% 0% 0% round 14px 14px 0 0)' },
+      innerExit: { opacity: 0.15, clipPath: 'inset(100% 0% 0% 0% round 14px 14px 0 0)' },
+      innerTransition: { duration: 0.26, ease: EASE_SMOOTH },
+    },
+  }
+
+  const inner = DRAWER_RECIPES[key] || DRAWER_RECIPES.transitions_dropdown
+  return {
+    transformOrigin,
+    ...baseOuter,
+    ...inner,
+  }
+}

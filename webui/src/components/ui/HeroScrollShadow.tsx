@@ -120,7 +120,19 @@ export const HeroScrollShadow = forwardRef<HTMLDivElement, HeroScrollShadowProps
       if (!el || typeof ResizeObserver === 'undefined') return
       const ro = new ResizeObserver(measure)
       ro.observe(el)
-      return () => ro.disconnect()
+      if (el.firstElementChild) ro.observe(el.firstElementChild)
+      const mo =
+        typeof MutationObserver !== 'undefined'
+          ? new MutationObserver(() => {
+              if (el.firstElementChild) ro.observe(el.firstElementChild)
+              measure()
+            })
+          : null
+      mo?.observe(el, { childList: true })
+      return () => {
+        mo?.disconnect()
+        ro.disconnect()
+      }
     }, [measure])
 
     const activeVisibility: HeroScrollShadowVisibility = !isEnabled

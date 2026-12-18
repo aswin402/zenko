@@ -2509,23 +2509,27 @@ export function renderChatCnStudioPreview(
     ),
     chatcn_message_feedback: () => {
       const fbMode = chatSlot.chatcn_feedback_mode || 'chips'
-      const fbChrome = resolveComponentChrome(chatSlot, 'chatcn_message_feedback')
+      const fbChrome = resolveComponentChrome(chatSlot, 'chatcn_message_feedback', {
+        padIfStyled: 'px-1 py-0.5',
+      })
       return (
         <ChatCnPreviewStage ui={ui}>
           <div className="flex flex-col gap-2.5">
             <span className="chatcn-text-13 text-chatcn-fg-muted">
               Feedback mode: <span className="font-mono text-[var(--accent)]">{fbMode}</span>
             </span>
-            {fbMode === 'uistacks_feedback' ? (
-              <UiStacksFeedback className={fbChrome} />
-            ) : fbMode === 'uistacks_feedback_form' ? (
-              <UiStacksChatFeedbackForm className={fbChrome} />
-            ) : (
-              <MessageFeedback
-                reasonMode={(fbMode === 'popover' ? 'popover' : 'chips')}
-                className={fbChrome}
-              />
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {fbMode === 'uistacks_feedback' ? (
+                <UiStacksFeedback className={fbChrome} />
+              ) : fbMode === 'uistacks_feedback_form' ? (
+                <UiStacksChatFeedbackForm className={fbChrome} />
+              ) : (
+                <MessageFeedback
+                  reasonMode={(fbMode === 'popover' ? 'popover' : 'chips')}
+                  className={fbChrome}
+                />
+              )}
+            </div>
           </div>
         </ChatCnPreviewStage>
       )

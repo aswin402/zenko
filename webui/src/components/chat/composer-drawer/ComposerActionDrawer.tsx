@@ -2,7 +2,7 @@
 
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { ChevronDown, ChevronUp, GitBranch, Pause } from 'lucide-react'
+import { ChevronDown, GitBranch, Pause } from 'lucide-react'
 import { CompactScrollOverlay } from '@/components/ui/CompactScrollThumb'
 import { Tooltip } from '@/components/ui/chatcn/tooltip'
 import {
@@ -36,16 +36,107 @@ import {
   resolveVisibleDrawerSlot,
 } from '@/components/chat/composer-drawer/state'
 import { resolveComponentChrome } from '@/lib/chrome'
+import { resolveDrawerMotion } from '@/lib/menu-motion'
 import type { ComponentSlots } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
 export interface ComposerActionDrawerProps {
   data: ComposerDrawerData
   chatSlot?: ComponentSlots['chat_page']
+  /** Active chat session identifier so collapse/selection state resets cleanly across session switches. */
+  sessionKey?: string | null
+  /** Global chat-box menu animation preset inherited when drawer animation is 'inherit'. */
+  menuOpenAnimation?: string
   /** Optional Studio preview overrides. */
   previewInitialSlot?: ComposerDrawerSlotId | null
   defaultExpanded?: boolean
   className?: string
+}
+
+type DrawerSwitcherStyleKey =
+  | 'minimal_text'
+  | 'underline_tabs'
+  | 'soft_pills'
+  | 'accent_tint'
+  | 'bordered_pills'
+  | 'segmented_bar'
+
+interface DrawerSwitcherStyleSpec {
+  readonly listClass: string
+  readonly tabBase: string
+  readonly useShape: boolean
+  readonly active: string
+  readonly inactive: string
+  readonly activeBadge: string
+  readonly inactiveBadge: string
+}
+
+const DRAWER_SWITCHER_STYLE_TABLE: Readonly<Record<DrawerSwitcherStyleKey, DrawerSwitcherStyleSpec>> = {
+  minimal_text: {
+    listClass: 'gap-1',
+    tabBase: 'border border-transparent px-2 py-0.5 text-[11.5px]',
+    useShape: true,
+    active: 'bg-[var(--surface)]/75 font-medium text-[var(--fg)]',
+    inactive: 'bg-transparent text-[var(--muted)] hover:bg-[var(--surface)]/45 hover:text-[var(--fg)]',
+    activeBadge: 'text-[var(--fg)]/75',
+    inactiveBadge: 'text-[var(--muted)]/80',
+  },
+  underline_tabs: {
+    listClass: 'gap-2.5',
+    tabBase: 'border-b-2 px-0.5 py-0.5 text-[11.5px]',
+    useShape: false,
+    active: 'border-[var(--accent)] font-medium text-[var(--fg)]',
+    inactive: 'border-transparent text-[var(--muted)] hover:text-[var(--fg)]',
+    activeBadge: 'text-[var(--accent)]',
+    inactiveBadge: 'text-[var(--muted)]/80',
+  },
+  soft_pills: {
+    listClass: 'gap-1',
+    tabBase: 'border border-transparent px-2.5 py-0.5 text-[11.5px]',
+    useShape: true,
+    active: 'bg-[var(--surface)] font-medium text-[var(--fg)]',
+    inactive: 'bg-transparent text-[var(--muted)] hover:bg-[var(--surface)]/55 hover:text-[var(--fg)]',
+    activeBadge: 'text-[var(--muted)]',
+    inactiveBadge: 'text-[var(--muted)]/75',
+  },
+  accent_tint: {
+    listClass: 'gap-1',
+    tabBase: 'border px-2.5 py-0.5 text-[11.5px]',
+    useShape: true,
+    active:
+      'border-[color-mix(in_srgb,var(--accent)_38%,transparent)] bg-[color-mix(in_srgb,var(--accent)_13%,transparent)] font-medium text-[var(--accent)]',
+    inactive: 'border-transparent bg-transparent text-[var(--muted)] hover:bg-[var(--surface)]/55 hover:text-[var(--fg)]',
+    activeBadge: 'text-[var(--accent)]/90',
+    inactiveBadge: 'text-[var(--muted)]/75',
+  },
+  bordered_pills: {
+    listClass: 'gap-1',
+    tabBase: 'border px-2 py-0.5 text-[11.5px]',
+    useShape: true,
+    active: 'border-[var(--border-strong)] bg-[var(--surface)] font-medium text-[var(--fg)]',
+    inactive: 'border-transparent bg-transparent text-[var(--muted)] hover:border-[var(--border)]/70 hover:text-[var(--fg)]',
+    activeBadge: 'text-[var(--muted)]',
+    inactiveBadge: 'text-[var(--muted)]/80',
+  },
+  segmented_bar: {
+    listClass: 'gap-0.5 rounded-[var(--radius-sm)] bg-[var(--surface)]/80 p-0.5',
+    tabBase: 'border border-transparent px-2 py-0.5 text-[11.5px]',
+    useShape: true,
+    active: 'bg-[var(--card)] font-medium text-[var(--fg)] shadow-xs',
+    inactive: 'bg-transparent text-[var(--muted)] hover:text-[var(--fg)]',
+    activeBadge: 'text-[var(--fg)]/75',
+    inactiveBadge: 'text-[var(--muted)]/75',
+  },
+}
+
+function resolveDrawerSwitcherStyle(raw?: string): {
+  key: DrawerSwitcherStyleKey
+  spec: DrawerSwitcherStyleSpec
+} {
+  const key = (
+    raw && raw in DRAWER_SWITCHER_STYLE_TABLE ? raw : 'minimal_text'
+  ) as DrawerSwitcherStyleKey
+  return { key, spec: DRAWER_SWITCHER_STYLE_TABLE[key] }
 }
 
 function formatSlotBadge(
@@ -125,19 +216,36 @@ function formatCollapsedPreview(
 export const ComposerActionDrawer = memo(function ComposerActionDrawer({
   data,
   chatSlot,
+  sessionKey,
+  menuOpenAnimation,
   previewInitialSlot = null,
   defaultExpanded = true,
   className,
 }: ComposerActionDrawerProps) {
   const reducedMotion = useReducedMotion() === true
   const bodyScrollRef = useRef<HTMLDivElement>(null)
+  const prevSessionKeyRef = useRef(sessionKey)
   const [showTodoCompletedPeek, setShowTodoCompletedPeek] = useState(false)
 
   const autoExpandBlocking = chatSlot?.composer_drawer_auto_expand_blocking !== false
   const showMultiSwitcher = chatSlot?.composer_drawer_show_switcher !== false
+  const { key: switcherStyleKey, spec: switcherStyle } = resolveDrawerSwitcherStyle(
+    chatSlot?.composer_drawer_switcher_style,
+  )
   const drawerChrome = resolveComponentChrome(chatSlot, 'composer_drawer')
   const buttonConfig = useMemo(() => resolveDrawerButtonConfig(chatSlot), [chatSlot])
   const shapeCls = resolveDrawerShapeClass(buttonConfig.shape)
+  const resolvedAnimKey =
+    chatSlot?.composer_drawer_animation && chatSlot.composer_drawer_animation !== 'inherit'
+      ? chatSlot.composer_drawer_animation
+      : menuOpenAnimation ||
+        (typeof document !== 'undefined' ? document.documentElement.dataset.menuOpenAnim : undefined) ||
+        chatSlot?.composer_menu_animation ||
+        'transitions_dropdown'
+  const drawerMotion = useMemo(
+    () => resolveDrawerMotion(resolvedAnimKey, reducedMotion),
+    [resolvedAnimKey, reducedMotion],
+  )
 
   const activeSlots = useMemo(
     () => computeActiveDrawerSlots(data, chatSlot),
@@ -149,10 +257,23 @@ export const ComposerActionDrawer = memo(function ComposerActionDrawer({
   )
 
   useEffect(() => {
+    if (prevSessionKeyRef.current !== sessionKey) {
+      prevSessionKeyRef.current = sessionKey
+      setShowTodoCompletedPeek(false)
+      setMachine(
+        computeNextDrawerState(
+          createInitialDrawerState(previewInitialSlot, defaultExpanded),
+          activeSlots,
+          autoExpandBlocking,
+        ),
+      )
+      return
+    }
     setMachine((prev) => computeNextDrawerState(prev, activeSlots, autoExpandBlocking))
-  }, [activeSlots, autoExpandBlocking])
+  }, [sessionKey, activeSlots, autoExpandBlocking, previewInitialSlot, defaultExpanded])
 
   const visibleSlot = resolveVisibleDrawerSlot(machine, activeSlots)
+  const isOpen = visibleSlot !== null && activeSlots.length > 0
 
   // Todo header telemetry (reused cleanly for header counter & peek button)
   const todoTasks = data.sessionTasks ?? []
@@ -164,9 +285,7 @@ export const ComposerActionDrawer = memo(function ComposerActionDrawer({
     [todoTasks, autoHideDoneTodos, showTodoCompletedPeek, maxTodoRows],
   )
 
-  if (!visibleSlot || activeSlots.length === 0) return null
-
-  const slotSpec = DRAWER_SLOT_REGISTRY[visibleSlot]
+  const slotSpec = visibleSlot ? DRAWER_SLOT_REGISTRY[visibleSlot] : null
   const SlotIcon =
     visibleSlot === 'recovery' && data.stoppedRun && !data.liveTurnError
       ? Pause
@@ -174,19 +293,17 @@ export const ComposerActionDrawer = memo(function ComposerActionDrawer({
           (data.queuedPrompts?.length ?? 0) === 0 &&
           data.branchEditBanner
         ? GitBranch
-        : slotSpec.icon
+        : slotSpec?.icon ?? Pause
   const hasMultipleSlots = activeSlots.length >= 2 && showMultiSwitcher
   const activeTodoLabel =
     todoSnapshot.activeTask?.active_label || todoSnapshot.activeTask?.title || undefined
-  const collapsedSummary = !machine.expanded
-    ? formatCollapsedPreview(visibleSlot, data, activeTodoLabel)
-    : null
-  const primaryBadge = formatSlotBadge(
-    visibleSlot,
-    data,
-    todoSnapshot.doneCount,
-    todoSnapshot.totalCount,
-  )
+  const collapsedSummary =
+    visibleSlot && !machine.expanded
+      ? formatCollapsedPreview(visibleSlot, data, activeTodoLabel)
+      : null
+  const primaryBadge = visibleSlot
+    ? formatSlotBadge(visibleSlot, data, todoSnapshot.doneCount, todoSnapshot.totalCount)
+    : ''
 
   const renderSlotBody = (slotId: ComposerDrawerSlotId): ReactNode => {
     switch (slotId) {
@@ -262,27 +379,40 @@ export const ComposerActionDrawer = memo(function ComposerActionDrawer({
     }
   }
 
-  const showHeaderDivider =
-    visibleSlot === 'todos' ? todoSpec.headerDivider : true
+  const showHeaderDivider = Boolean(chatSlot?.composer_drawer_header_divider)
   const needsScrollCap = visibleSlot !== 'todos'
 
   return (
     <DrawerButtonStyleContext.Provider value={buttonConfig}>
-    <motion.div
-      data-slot="composer-action-drawer"
-      data-active-slot={visibleSlot}
-      data-slot-count={activeSlots.length}
-      data-expanded={machine.expanded ? 'true' : 'false'}
-      initial={reducedMotion ? false : { opacity: 0, y: 6 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 6, height: 0 }}
-      transition={reducedMotion ? { duration: 0 } : { duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-      className={cn(
-        'relative mx-2.5 -mb-[1px] overflow-hidden rounded-t-[14px] border border-b-0 border-[var(--border)] bg-[var(--card)]/96 backdrop-blur-md',
-        drawerChrome,
-        className,
-      )}
-    >
+      <AnimatePresence initial={false}>
+        {isOpen && visibleSlot && slotSpec ? (
+          <motion.div
+            key="composer-action-drawer-envelope"
+            data-slot="composer-action-drawer-envelope"
+            data-drawer-anim={resolvedAnimKey}
+            initial={drawerMotion.outerInitial}
+            animate={drawerMotion.outerAnimate}
+            exit={drawerMotion.outerExit}
+            transition={drawerMotion.outerTransition}
+            className="relative -mb-[1px] w-full min-w-0 overflow-hidden"
+          >
+            <motion.div
+              data-slot="composer-action-drawer"
+              data-active-slot={visibleSlot}
+              data-slot-count={activeSlots.length}
+              data-expanded={machine.expanded ? 'true' : 'false'}
+              data-drawer-anim={resolvedAnimKey}
+              initial={drawerMotion.innerInitial}
+              animate={drawerMotion.innerAnimate}
+              exit={drawerMotion.innerExit}
+              transition={drawerMotion.innerTransition}
+              style={{ transformOrigin: drawerMotion.transformOrigin }}
+              className={cn(
+                'relative mx-2.5 overflow-hidden rounded-t-[14px] border border-b-0 border-[var(--border)] bg-[var(--card)]/96 backdrop-blur-md will-change-[transform,opacity,filter]',
+                drawerChrome,
+                className,
+              )}
+            >
       {/* Unified Minimal Header Row (Single Title when 1 slot, Compact Switcher Pills when 2+ slots) */}
       <div
         className={cn(
@@ -295,7 +425,11 @@ export const ComposerActionDrawer = memo(function ComposerActionDrawer({
             role="tablist"
             aria-label="Active composer panels"
             data-slot="composer-drawer-switcher"
-            className="scrollbar-hide flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
+            data-switcher-style={switcherStyleKey}
+            className={cn(
+              'scrollbar-hide flex min-w-0 flex-1 items-center overflow-x-auto',
+              switcherStyle.listClass,
+            )}
           >
             {activeSlots.map((id) => {
               const s = DRAWER_SLOT_REGISTRY[id]
@@ -311,29 +445,26 @@ export const ComposerActionDrawer = memo(function ComposerActionDrawer({
                   data-slot={`drawer-tab-${id}`}
                   onClick={() => setMachine((prev) => drawerSelectSlot(prev, id))}
                   className={cn(
-                    'inline-flex shrink-0 cursor-pointer items-center gap-1.5 border px-2 py-0.5 text-[11.5px] transition-colors',
-                    shapeCls,
-                    isSelected
-                      ? 'border-[var(--border-strong)] bg-[var(--surface)] font-medium text-[var(--fg)]'
-                      : 'border-transparent bg-transparent text-[var(--muted)] hover:border-[var(--border)]/70 hover:text-[var(--fg)]',
+                    'inline-flex shrink-0 cursor-pointer items-center gap-1.5 transition-colors',
+                    switcherStyle.tabBase,
+                    switcherStyle.useShape && shapeCls,
+                    isSelected ? switcherStyle.active : switcherStyle.inactive,
                   )}
                 >
-                  {s.blocking ? (
-                    <span
-                      aria-hidden="true"
-                      className="size-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent)]"
-                    />
-                  ) : (
-                    <Icon
-                      aria-hidden="true"
-                      className={cn(
-                        'size-3 shrink-0',
-                        isSelected ? 'text-[var(--accent)]' : 'text-[var(--muted)]',
-                      )}
-                    />
-                  )}
+                  <Icon
+                    aria-hidden="true"
+                    className={cn(
+                      'size-3 shrink-0',
+                      isSelected || s.blocking ? 'text-[var(--accent)]' : 'text-[var(--muted)]',
+                    )}
+                  />
                   <span>{s.shortLabel}</span>
-                  <span className="font-mono text-[10px] tabular-nums text-[var(--muted)]">
+                  <span
+                    className={cn(
+                      'font-mono text-[10px] tabular-nums',
+                      isSelected ? switcherStyle.activeBadge : switcherStyle.inactiveBadge,
+                    )}
+                  >
                     {badge}
                   </span>
                 </button>
@@ -440,11 +571,18 @@ export const ComposerActionDrawer = memo(function ComposerActionDrawer({
               aria-label={machine.expanded ? 'Collapse drawer' : 'Expand drawer'}
               className="grid size-5 cursor-pointer place-items-center rounded text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
             >
-              {machine.expanded ? (
+              <motion.span
+                aria-hidden="true"
+                animate={{ rotate: machine.expanded ? 0 : 180 }}
+                transition={
+                  reducedMotion || resolvedAnimKey === 'instant'
+                    ? { duration: 0 }
+                    : { duration: 0.22, ease: [0.22, 1, 0.36, 1] }
+                }
+                className="grid place-items-center"
+              >
                 <ChevronDown className="size-3.5" />
-              ) : (
-                <ChevronUp className="size-3.5" />
-              )}
+              </motion.span>
             </button>
           </Tooltip>
         </div>
@@ -455,12 +593,14 @@ export const ComposerActionDrawer = memo(function ComposerActionDrawer({
         {machine.expanded ? (
           <motion.div
             key="composer-drawer-collapse-shell"
-            initial={reducedMotion ? false : { opacity: 0, height: 0 }}
+            initial={reducedMotion || resolvedAnimKey === 'instant' ? false : { opacity: 0, height: 0 }}
             animate={{ opacity: 1, height: 'auto' }}
-            exit={reducedMotion ? { opacity: 0 } : { opacity: 0, height: 0 }}
-            transition={
-              reducedMotion ? { duration: 0 } : { duration: 0.18, ease: [0.22, 1, 0.36, 1] }
+            exit={
+              reducedMotion || resolvedAnimKey === 'instant'
+                ? { opacity: 0 }
+                : { opacity: 0, height: 0 }
             }
+            transition={drawerMotion.bodyTransition}
             className={cn(
               'overflow-hidden',
               showHeaderDivider && 'border-t border-[var(--border)]/50',
@@ -469,12 +609,10 @@ export const ComposerActionDrawer = memo(function ComposerActionDrawer({
             <AnimatePresence mode="wait" initial={false}>
               <motion.div
                 key={visibleSlot}
-                initial={reducedMotion ? false : { opacity: 0, y: 4 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
-                transition={
-                  reducedMotion ? { duration: 0 } : { duration: 0.15, ease: [0.22, 1, 0.36, 1] }
-                }
+                initial={drawerMotion.slotInitial}
+                animate={drawerMotion.slotAnimate}
+                exit={drawerMotion.slotExit}
+                transition={drawerMotion.slotTransition}
                 className="relative"
               >
                 {needsScrollCap ? (
@@ -501,7 +639,10 @@ export const ComposerActionDrawer = memo(function ComposerActionDrawer({
           </motion.div>
         ) : null}
       </AnimatePresence>
-    </motion.div>
+            </motion.div>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
     </DrawerButtonStyleContext.Provider>
   )
 })

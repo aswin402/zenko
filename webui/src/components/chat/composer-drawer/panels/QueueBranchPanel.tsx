@@ -11,6 +11,7 @@ import {
   type QueueBranchDrawerVariant,
 } from '@/components/chat/composer-drawer/registry'
 import type { ComponentSlots, QueuedPrompt } from '@/lib/types'
+import { cn } from '@/lib/utils'
 
 interface QueueBranchRenderProps {
   queuedPrompts: readonly QueuedPrompt[]
@@ -20,9 +21,15 @@ interface QueueBranchRenderProps {
   onCancelBranchEdit?: () => void
 }
 
-function InlineBranchRow({ onCancel }: { onCancel?: () => void }) {
+function InlineBranchRow({ onCancel, clean = false }: { onCancel?: () => void; clean?: boolean }) {
   return (
-    <div className="flex h-[30px] items-center justify-between gap-2 text-[12px]">
+    <div
+      className={cn(
+        'flex h-[30px] items-center justify-between gap-2 text-[12px]',
+        clean &&
+          '-mx-1.5 rounded-[var(--radius-sm)] px-1.5 transition-colors hover:bg-[var(--surface)]/65',
+      )}
+    >
       <div className="flex min-w-0 items-center gap-2 text-[var(--fg)]/90">
         <GitBranch className="size-3.5 shrink-0 text-[var(--accent)]" />
         <span className="truncate">Branching from earlier turn</span>
@@ -43,14 +50,19 @@ function QueueRowsBody({
   onPromoteQueued,
   onCancelQueued,
   onCancelBranchEdit,
-}: QueueBranchRenderProps) {
+  divided = true,
+}: QueueBranchRenderProps & { divided?: boolean }) {
   return (
-    <div className="divide-y divide-[var(--border)]/40">
-      {branchEditBanner ? <InlineBranchRow onCancel={onCancelBranchEdit} /> : null}
+    <div className={cn(divided ? 'divide-y divide-[var(--border)]/40' : 'flex flex-col gap-0.5')}>
+      {branchEditBanner ? <InlineBranchRow onCancel={onCancelBranchEdit} clean={!divided} /> : null}
       {queuedPrompts.map((item, idx) => (
         <div
           key={item.id}
-          className="flex h-[30px] items-center justify-between gap-2 text-[12px]"
+          className={cn(
+            'flex h-[30px] items-center justify-between gap-2 text-[12px]',
+            !divided &&
+              '-mx-1.5 rounded-[var(--radius-sm)] px-1.5 transition-colors hover:bg-[var(--surface)]/65',
+          )}
         >
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <span className="w-4 shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--muted)]">
@@ -78,6 +90,10 @@ function QueueRowsBody({
       ))}
     </div>
   )
+}
+
+function QueueCleanRowsBody(props: QueueBranchRenderProps) {
+  return <QueueRowsBody {...props} divided={false} />
 }
 
 function CompactChipsBody({
@@ -244,6 +260,7 @@ function MinimalStripBody({
 const QUEUE_BRANCH_RENDERERS: Readonly<
   Record<QueueBranchDrawerVariant, (props: QueueBranchRenderProps) => ReactNode>
 > = {
+  drawer_queue_clean: QueueCleanRowsBody,
   drawer_queue_rows: QueueRowsBody,
   drawer_compact_chips: CompactChipsBody,
   drawer_mono_stack: MonoStackBody,

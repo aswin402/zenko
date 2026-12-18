@@ -160,8 +160,8 @@ function SendButton({
         "chatcn-focus relative grid shrink-0 place-items-center select-none",
         "ease-chatcn-standard transition-[background-color,color,scale] duration-150",
         "active:scale-(--chatcn-press-scale-icon) active:duration-100",
-        "bg-chatcn-primary text-chatcn-primary-fg hover:bg-chatcn-primary-hover",
-        "data-[empty]:bg-chatcn-fill-active data-[empty]:text-chatcn-fg-faint data-[empty]:hover:bg-chatcn-fill-active data-[empty]:active:scale-100",
+        "z-btn-primary z-btn-motion border",
+        "data-[empty]:!border-transparent data-[empty]:!bg-chatcn-fill-active data-[empty]:!text-chatcn-fg-faint data-[empty]:!shadow-none data-[empty]:!animate-none data-[empty]:hover:!opacity-100 data-[empty]:active:scale-100",
         "disabled:cursor-default disabled:opacity-50 aria-disabled:cursor-default data-[send-state=submitting]:cursor-progress",
         // 44 px hit area on touch without changing the visual size.
         "after:absolute after:-inset-1.5 after:content-[''] pointer-fine:after:hidden",

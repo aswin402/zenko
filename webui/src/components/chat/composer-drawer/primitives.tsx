@@ -4,9 +4,9 @@ import { createContext, useContext, type ButtonHTMLAttributes, type ReactNode } 
 import type { ComponentSlots } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
-export type DrawerButtonShape = 'pill' | 'rounded' | 'subtle' | 'sharp'
-export type DrawerButtonStyle = 'filled' | 'soft_tint' | 'outline' | 'ghost'
-export type DrawerButtonSize = 'compact' | 'balanced' | 'comfortable'
+export type DrawerButtonShape = 'inherit' | 'pill' | 'rounded' | 'subtle' | 'sharp'
+export type DrawerButtonStyle = 'inherit' | 'filled' | 'soft_tint' | 'outline' | 'ghost'
+export type DrawerButtonSize = 'inherit' | 'compact' | 'balanced' | 'comfortable'
 export type DrawerPillTone = 'primary' | 'subtle' | 'ghost'
 
 export interface DrawerButtonConfig {
@@ -16,12 +16,13 @@ export interface DrawerButtonConfig {
 }
 
 export const DEFAULT_DRAWER_BUTTON_CONFIG: DrawerButtonConfig = {
-  shape: 'pill',
-  style: 'filled',
-  size: 'balanced',
+  shape: 'inherit',
+  style: 'inherit',
+  size: 'inherit',
 }
 
 const SHAPE_CLASS: Readonly<Record<DrawerButtonShape, string>> = {
+  inherit: 'z-btn-shape',
   pill: 'rounded-full',
   rounded: 'rounded-[8px]',
   subtle: 'rounded-[5px]',
@@ -29,49 +30,60 @@ const SHAPE_CLASS: Readonly<Record<DrawerButtonShape, string>> = {
 }
 
 const SIZE_CLASS: Readonly<Record<DrawerButtonSize, { normal: string; compact: string; icon: string }>> = {
+  inherit: {
+    normal: 'h-[var(--z-drawer-btn-h)] px-[var(--z-drawer-btn-px)] text-[length:var(--z-drawer-btn-text)]',
+    compact:
+      'h-[var(--z-drawer-btn-compact-h)] px-[var(--z-drawer-btn-compact-px)] text-[length:var(--z-drawer-btn-compact-text)]',
+    icon: 'h-[var(--z-drawer-btn-icon)] w-[var(--z-drawer-btn-icon)]',
+  },
   compact: { normal: 'h-6 px-2 text-[11px]', compact: 'h-5.5 px-1.5 text-[10.5px]', icon: 'size-5.5' },
   balanced: { normal: 'h-7 px-2.5 text-[11.5px]', compact: 'h-6 px-2 text-[11px]', icon: 'size-6' },
   comfortable: { normal: 'h-8 px-3 text-[12px]', compact: 'h-6.5 px-2.5 text-[11.5px]', icon: 'size-7' },
 }
 
 const TONE_BY_STYLE: Readonly<Record<DrawerButtonStyle, Readonly<Record<DrawerPillTone, string>>>> = {
+  inherit: {
+    primary: 'border z-btn-primary z-btn-motion',
+    subtle: 'border z-btn-secondary z-btn-motion disabled:opacity-45',
+    ghost: 'border border-transparent z-btn-ghost z-btn-motion disabled:opacity-45',
+  },
   filled: {
     primary:
-      'border border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-fg)] hover:opacity-90 disabled:border-[var(--border)] disabled:bg-[var(--surface)] disabled:text-[var(--muted)] disabled:opacity-70 disabled:hover:opacity-70',
+      'border border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-fg)] hover:opacity-90 z-btn-motion disabled:border-[var(--border)] disabled:bg-[var(--surface)] disabled:text-[var(--muted)] disabled:opacity-70 disabled:hover:opacity-70',
     subtle:
-      'border border-[var(--border)] bg-[var(--surface)]/75 text-[var(--fg)] hover:border-[color-mix(in_srgb,var(--accent)_55%,transparent)] hover:bg-[var(--surface)] disabled:opacity-45',
+      'border border-[var(--border)] bg-[var(--surface)]/75 text-[var(--fg)] hover:border-[color-mix(in_srgb,var(--accent)_55%,transparent)] hover:bg-[var(--surface)] z-btn-motion disabled:opacity-45',
     ghost:
-      'border border-transparent bg-transparent text-[var(--muted)] hover:bg-[var(--surface)]/80 hover:text-[var(--fg)] disabled:opacity-45',
+      'border border-transparent bg-transparent text-[var(--muted)] hover:bg-[var(--surface)]/80 hover:text-[var(--fg)] z-btn-motion disabled:opacity-45',
   },
   soft_tint: {
     primary:
-      'border border-[color-mix(in_srgb,var(--primary)_45%,transparent)] bg-[color-mix(in_srgb,var(--primary)_14%,transparent)] text-[var(--primary)] hover:bg-[color-mix(in_srgb,var(--primary)_20%,transparent)] disabled:border-[var(--border)] disabled:bg-[var(--surface)]/60 disabled:text-[var(--muted)] disabled:opacity-70',
+      'border border-[color-mix(in_srgb,var(--primary)_45%,transparent)] bg-[color-mix(in_srgb,var(--primary)_14%,transparent)] text-[var(--primary)] hover:bg-[color-mix(in_srgb,var(--primary)_20%,transparent)] z-btn-motion disabled:border-[var(--border)] disabled:bg-[var(--surface)]/60 disabled:text-[var(--muted)] disabled:opacity-70',
     subtle:
-      'border border-[var(--border)]/75 bg-[var(--surface)]/55 text-[var(--fg)] hover:border-[var(--border-strong)] hover:bg-[var(--surface)] disabled:opacity-45',
+      'border border-[var(--border)]/75 bg-[var(--surface)]/55 text-[var(--fg)] hover:border-[var(--border-strong)] hover:bg-[var(--surface)] z-btn-motion disabled:opacity-45',
     ghost:
-      'border border-transparent bg-transparent text-[var(--muted)] hover:bg-[var(--surface)]/70 hover:text-[var(--fg)] disabled:opacity-45',
+      'border border-transparent bg-transparent text-[var(--muted)] hover:bg-[var(--surface)]/70 hover:text-[var(--fg)] z-btn-motion disabled:opacity-45',
   },
   outline: {
     primary:
-      'border border-[var(--primary)] bg-transparent text-[var(--primary)] hover:bg-[color-mix(in_srgb,var(--primary)_10%,transparent)] disabled:border-[var(--border)] disabled:text-[var(--muted)] disabled:opacity-70',
+      'border border-[var(--primary)] bg-transparent text-[var(--primary)] hover:bg-[color-mix(in_srgb,var(--primary)_10%,transparent)] z-btn-motion disabled:border-[var(--border)] disabled:text-[var(--muted)] disabled:opacity-70',
     subtle:
-      'border border-[var(--border-strong)] bg-transparent text-[var(--fg)] hover:border-[color-mix(in_srgb,var(--accent)_60%,transparent)] disabled:opacity-45',
+      'border border-[var(--border-strong)] bg-transparent text-[var(--fg)] hover:border-[color-mix(in_srgb,var(--accent)_60%,transparent)] z-btn-motion disabled:opacity-45',
     ghost:
-      'border border-[var(--border)]/55 bg-transparent text-[var(--muted)] hover:border-[var(--border-strong)] hover:text-[var(--fg)] disabled:opacity-45',
+      'border border-[var(--border)]/55 bg-transparent text-[var(--muted)] hover:border-[var(--border-strong)] hover:text-[var(--fg)] z-btn-motion disabled:opacity-45',
   },
   ghost: {
     primary:
-      'border border-transparent bg-transparent text-[var(--primary)] hover:bg-[color-mix(in_srgb,var(--primary)_12%,transparent)] disabled:text-[var(--muted)] disabled:opacity-70',
+      'border border-transparent bg-transparent text-[var(--primary)] hover:bg-[color-mix(in_srgb,var(--primary)_12%,transparent)] z-btn-motion disabled:text-[var(--muted)] disabled:opacity-70',
     subtle:
-      'border border-transparent bg-transparent text-[var(--fg)] hover:bg-[var(--surface)]/85 disabled:opacity-45',
+      'border border-transparent bg-transparent text-[var(--fg)] hover:bg-[var(--surface)]/85 z-btn-motion disabled:opacity-45',
     ghost:
-      'border border-transparent bg-transparent text-[var(--muted)] hover:bg-[var(--surface)]/75 hover:text-[var(--fg)] disabled:opacity-45',
+      'border border-transparent bg-transparent text-[var(--muted)] hover:bg-[var(--surface)]/75 hover:text-[var(--fg)] z-btn-motion disabled:opacity-45',
   },
 }
 
-const VALID_SHAPES: ReadonlySet<string> = new Set<DrawerButtonShape>(['pill', 'rounded', 'subtle', 'sharp'])
-const VALID_STYLES: ReadonlySet<string> = new Set<DrawerButtonStyle>(['filled', 'soft_tint', 'outline', 'ghost'])
-const VALID_SIZES: ReadonlySet<string> = new Set<DrawerButtonSize>(['compact', 'balanced', 'comfortable'])
+const VALID_SHAPES: ReadonlySet<string> = new Set<DrawerButtonShape>(['inherit', 'pill', 'rounded', 'subtle', 'sharp'])
+const VALID_STYLES: ReadonlySet<string> = new Set<DrawerButtonStyle>(['inherit', 'filled', 'soft_tint', 'outline', 'ghost'])
+const VALID_SIZES: ReadonlySet<string> = new Set<DrawerButtonSize>(['inherit', 'compact', 'balanced', 'comfortable'])
 
 export function resolveDrawerButtonConfig(
   chatSlot?: ComponentSlots['chat_page'],
@@ -80,9 +92,9 @@ export function resolveDrawerButtonConfig(
   const rawStyle = chatSlot?.composer_drawer_button_style
   const rawSize = chatSlot?.composer_drawer_button_size
   return {
-    shape: (rawShape && VALID_SHAPES.has(rawShape) ? rawShape : 'pill') as DrawerButtonShape,
-    style: (rawStyle && VALID_STYLES.has(rawStyle) ? rawStyle : 'filled') as DrawerButtonStyle,
-    size: (rawSize && VALID_SIZES.has(rawSize) ? rawSize : 'balanced') as DrawerButtonSize,
+    shape: (rawShape && VALID_SHAPES.has(rawShape) ? rawShape : 'inherit') as DrawerButtonShape,
+    style: (rawStyle && VALID_STYLES.has(rawStyle) ? rawStyle : 'inherit') as DrawerButtonStyle,
+    size: (rawSize && VALID_SIZES.has(rawSize) ? rawSize : 'inherit') as DrawerButtonSize,
   }
 }
 

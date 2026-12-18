@@ -5,7 +5,7 @@
  * Every preview strictly inherits Zenko's active global 60/30/10 theme, icon family,
  * and Chat Page chrome settings (borders, corners, backgrounds).
  */
-import { createContext, useEffect, useState, type ReactNode } from 'react'
+import { createContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Brain, FileText, FolderSearch, Globe, Pencil, Plug, Terminal, Wrench } from 'lucide-react'
 import type { ApprovalRecord, ClarificationRecord, QueuedPrompt, SessionTask, SubagentRecord, UiCustomization } from '@/lib/types'
 import { ComposerActionDrawer, type ComposerDrawerData } from '@/components/chat/composer-drawer'
@@ -642,7 +642,7 @@ function DockedTodoDrawerPreview({ chatSlot }: { chatSlot: UiCustomization['comp
             type="button"
             onClick={() => setCompletedCount((c) => Math.min(DEMO_DRAWER_TASKS.length, c + 1))}
             disabled={completedCount >= DEMO_DRAWER_TASKS.length}
-            className="cursor-pointer rounded-md border border-[var(--accent)]/55 bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] px-2 py-0.5 text-[10px] text-[var(--accent)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+            className="z-btn-primary z-btn-motion cursor-pointer rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed"
           >
             Complete Next
           </button>
@@ -739,13 +739,19 @@ const DEMO_DRAWER_WORKERS: readonly SubagentRecord[] = [
 function DockedComposerPreviewFrame({
   data,
   chatSlot,
+  menuOpenAnimation,
 }: {
   data: ComposerDrawerData
   chatSlot: UiCustomization['components']['chat_page']
+  menuOpenAnimation?: string
 }) {
   return (
     <div className="flex flex-col">
-      <ComposerActionDrawer data={data} chatSlot={chatSlot} />
+      <ComposerActionDrawer
+        data={data}
+        chatSlot={chatSlot}
+        menuOpenAnimation={menuOpenAnimation}
+      />
       <div className="rounded-[16px] border border-[var(--border)] bg-[var(--card)] px-4 py-2.5 text-[12.5px] text-[var(--muted)]">
         Ask Zenko anything…
       </div>
@@ -755,37 +761,59 @@ function DockedComposerPreviewFrame({
 
 function ComposerActionDrawerInteractivePreview({
   chatSlot,
+  menuOpenAnimation,
 }: {
   chatSlot: UiCustomization['components']['chat_page']
+  menuOpenAnimation?: string
 }) {
+  const [drawerOpen, setDrawerOpen] = useState(true)
   const [hasApproval, setHasApproval] = useState(true)
   const [hasTodos, setHasTodos] = useState(true)
   const [hasQueue, setHasQueue] = useState(true)
   const [hasPlan, setHasPlan] = useState(false)
+  const activeAnim = chatSlot.composer_drawer_animation || menuOpenAnimation || 'transitions_dropdown'
+  const prevAnimRef = useRef(activeAnim)
 
-  const demoData: ComposerDrawerData = {
-    pendingApprovals: hasApproval ? [DEMO_DRAWER_APPROVAL] : [],
-    onResolveApproval: () => setHasApproval(false),
-    sessionTasks: hasTodos ? DEMO_DRAWER_TASKS : [],
-    queuedPrompts: hasQueue ? DEMO_DRAWER_QUEUED : [],
-    branchEditBanner: hasQueue,
-    onCancelQueued: () => setHasQueue(false),
-    onPromoteQueued: () => setHasQueue(false),
-    onCancelBranchEdit: () => setHasQueue(false),
-    permissionMode: hasPlan ? 'plan' : 'autonomous',
-    onApprovePlan: () => setHasPlan(false),
-  }
+  useEffect(() => {
+    if (prevAnimRef.current === activeAnim) return
+    prevAnimRef.current = activeAnim
+    setDrawerOpen(false)
+    const timer = window.setTimeout(() => setDrawerOpen(true), 290)
+    return () => window.clearTimeout(timer)
+  }, [activeAnim])
+
+  const demoData: ComposerDrawerData = drawerOpen
+    ? {
+        pendingApprovals: hasApproval ? [DEMO_DRAWER_APPROVAL] : [],
+        onResolveApproval: () => setHasApproval(false),
+        sessionTasks: hasTodos ? DEMO_DRAWER_TASKS : [],
+        queuedPrompts: hasQueue ? DEMO_DRAWER_QUEUED : [],
+        branchEditBanner: hasQueue,
+        onCancelQueued: () => setHasQueue(false),
+        onPromoteQueued: () => setHasQueue(false),
+        onCancelBranchEdit: () => setHasQueue(false),
+        permissionMode: hasPlan ? 'plan' : 'autonomous',
+        onApprovePlan: () => setHasPlan(false),
+      }
+    : {}
 
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-1.5 font-mono text-[10px] text-[var(--muted)]">
-        <span>Toggle live slots to test preemption &amp; header switcher:</span>
+        <span>Test open/close transition &amp; multi-slot preemption:</span>
         <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setDrawerOpen((v) => !v)}
+            className="z-btn-primary z-btn-motion cursor-pointer rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors"
+          >
+            {drawerOpen ? 'Close Drawer' : 'Open Drawer'}
+          </button>
           {[
-            { label: 'Approval', active: hasApproval, toggle: () => setHasApproval((v) => !v) },
-            { label: 'Tasks', active: hasTodos, toggle: () => setHasTodos((v) => !v) },
-            { label: 'Queue', active: hasQueue, toggle: () => setHasQueue((v) => !v) },
-            { label: 'Plan Gate', active: hasPlan, toggle: () => setHasPlan((v) => !v) },
+            { label: 'Approval', active: hasApproval, toggle: () => { setDrawerOpen(true); setHasApproval((v) => !v) } },
+            { label: 'Tasks', active: hasTodos, toggle: () => { setDrawerOpen(true); setHasTodos((v) => !v) } },
+            { label: 'Queue', active: hasQueue, toggle: () => { setDrawerOpen(true); setHasQueue((v) => !v) } },
+            { label: 'Plan Gate', active: hasPlan, toggle: () => { setDrawerOpen(true); setHasPlan((v) => !v) } },
           ].map((btn) => (
             <button
               key={btn.label}
@@ -793,18 +821,22 @@ function ComposerActionDrawerInteractivePreview({
               onClick={btn.toggle}
               className={cn(
                 'cursor-pointer rounded-md border px-2 py-0.5 text-[10px] transition-colors',
-                btn.active
+                btn.active && drawerOpen
                   ? 'border-[color-mix(in_srgb,var(--accent)_60%,transparent)] bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] text-[var(--accent)]'
                   : 'border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--fg)]',
               )}
             >
-              {btn.active ? '● ' : '+ '}
+              {btn.active && drawerOpen ? '✓ ' : '+ '}
               {btn.label}
             </button>
           ))}
         </div>
       </div>
-      <DockedComposerPreviewFrame data={demoData} chatSlot={chatSlot} />
+      <DockedComposerPreviewFrame
+        data={demoData}
+        chatSlot={chatSlot}
+        menuOpenAnimation={menuOpenAnimation}
+      />
     </div>
   )
 }
@@ -1903,7 +1935,10 @@ export function renderChatCnRichStudioPreview(
     },
     composer_action_drawer: () => (
       <ChatCnPreviewStage ui={ui}>
-        <ComposerActionDrawerInteractivePreview chatSlot={chatSlot} />
+        <ComposerActionDrawerInteractivePreview
+          chatSlot={chatSlot}
+          menuOpenAnimation={ui.surface.menu_open_animation || chatSlot.composer_menu_animation}
+        />
       </ChatCnPreviewStage>
     ),
     composer_plan_gate: () => (

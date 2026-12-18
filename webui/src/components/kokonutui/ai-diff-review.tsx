@@ -439,7 +439,7 @@ export default function KokonutAIDiffReview({
                   Reject all
                 </button>
                 <button
-                  className="h-7 cursor-pointer rounded-full bg-[var(--primary)] px-3 text-xs font-medium text-[var(--primary-fg)] outline-none transition-opacity hover:opacity-90"
+                  className="z-btn-primary z-btn-motion h-7 cursor-pointer rounded-full border px-3 text-xs font-medium outline-none transition-colors"
                   onClick={() => {
                     for (const f of pending) decide(f.path, 'accepted')
                   }}

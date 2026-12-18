@@ -171,25 +171,34 @@ function MessageFeedback({
   }
 
   const group = (
-    // biome-ignore lint/a11y/useSemanticElements: a pair of toggles, not a form fieldset
-    <div
-      role="group"
-      aria-label="Rate this response"
-      data-slot="message-feedback"
-      data-feedback={value ?? undefined}
-      // `contents` lets the thumbs and the reason row join the toolbar's flex row.
-      className={cn("contents", className)}
-      {...props}
-    >
-      <Thumb
-        kind="up"
-        active={value === "up"}
-        animate={animate}
-        onPointerDown={markPointer}
-        onClick={() => choose("up")}
-      />
-      {reasonMode === "popover" ? (
-        <Popover.Trigger asChild>
+    <div className="contents">
+      {/* biome-ignore lint/a11y/useSemanticElements: a pair of toggles, not a form fieldset */}
+      <div
+        role="group"
+        aria-label="Rate this response"
+        data-slot="message-feedback"
+        data-feedback={value ?? undefined}
+        className={cn("inline-flex items-center gap-0.5 rounded-chatcn-sm", className)}
+        {...props}
+      >
+        <Thumb
+          kind="up"
+          active={value === "up"}
+          animate={animate}
+          onPointerDown={markPointer}
+          onClick={() => choose("up")}
+        />
+        {reasonMode === "popover" ? (
+          <Popover.Trigger asChild>
+            <Thumb
+              kind="down"
+              active={value === "down"}
+              animate={animate}
+              onPointerDown={markPointer}
+              onClick={() => choose("down")}
+            />
+          </Popover.Trigger>
+        ) : (
           <Thumb
             kind="down"
             active={value === "down"}
@@ -197,16 +206,8 @@ function MessageFeedback({
             onPointerDown={markPointer}
             onClick={() => choose("down")}
           />
-        </Popover.Trigger>
-      ) : (
-        <Thumb
-          kind="down"
-          active={value === "down"}
-          animate={animate}
-          onPointerDown={markPointer}
-          onClick={() => choose("down")}
-        />
-      )}
+        )}
+      </div>
 
       {/* After every other action in the row, so saying thanks never pushes a button aside. */}
       <span

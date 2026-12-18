@@ -246,7 +246,7 @@ function ApprovalCard({
             <HoldToAllow onConfirm={() => onRespond(true, false)} />
           ) : (
             <button
-              className="h-8 cursor-pointer rounded-full bg-[var(--primary)] px-4 text-xs font-medium text-[var(--primary-fg)] outline-none transition-opacity hover:opacity-90"
+              className="z-btn-primary z-btn-motion h-8 cursor-pointer rounded-full border px-4 text-xs font-medium outline-none transition-colors"
               onClick={() => onRespond(true, always)}
               type="button"
             >

@@ -12,10 +12,10 @@ const base = cn(
 )
 
 const variants: Record<ButtonVariant, string> = {
-  solid: "bg-chatcn-primary text-chatcn-primary-fg hover:bg-chatcn-primary-hover",
-  outline: "bg-chatcn-card text-chatcn-fg shadow-chatcn-xs hover:bg-chatcn-fill-hover",
-  ghost: "text-chatcn-fg-muted hover:bg-chatcn-fill-hover hover:text-chatcn-fg",
-  subtle: "bg-chatcn-fill text-chatcn-fg hover:bg-chatcn-fill-hover",
+  solid: "z-btn-primary z-btn-motion border",
+  outline: "z-btn-secondary z-btn-motion border",
+  ghost: "z-btn-ghost z-btn-motion border border-transparent",
+  subtle: "z-btn-motion border border-transparent bg-chatcn-fill text-chatcn-fg hover:bg-chatcn-fill-hover",
 }
 
 // Heights follow the control scale: 24, 28, 32, 36. Radii stay concentric inside 12 px surfaces.

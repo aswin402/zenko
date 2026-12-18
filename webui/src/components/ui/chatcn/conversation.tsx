@@ -222,6 +222,8 @@ function ConversationContent({
         maxThumbPx={44}
         insetPx={10}
         chatScoped={true}
+        side={scrollbarSide}
+        scrollerStyle={scrollbarStyle}
       />
     </>
   )

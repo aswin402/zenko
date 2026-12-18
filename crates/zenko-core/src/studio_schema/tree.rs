@@ -987,6 +987,23 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 description: "Shared docked drawer tucked flush above the Prompt Input Shell — hidden when idle, automatically preempts with compact switcher pills when 2+ panels are active.",
                 preview: "composer_action_drawer",
                 controls: &[
+                    cards_ctrl(
+                        "components.chat_page.composer_drawer_animation",
+                        "Open / Close Transition",
+                        "Smooth height & surface choreography when the drawer opens, closes, or switches panels — inherits Chat Box UI menu transitions by default.",
+                        OPT_DRAWER_ANIMATION,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.composer_drawer_switcher_style",
+                        "Multi-Slot Badge Style",
+                        "Customize how multi-slot header tabs & badges (Approval, Queue, Tasks, Workers) render — ghost labels, underline tabs, soft pills, accent tint, outline, or segmented track.",
+                        OPT_DRAWER_SWITCHER_STYLE,
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.composer_drawer_header_divider",
+                        "Header Divider Line",
+                        "Show a subtle 1px hairline separating the drawer header from the panel body (OFF for a seamless lineless drawer).",
+                    ),
                     toggle_ctrl(
                         "components.chat_page.composer_drawer_auto_expand_blocking",
                         "Auto-Expand Blocking Prompts",
@@ -994,8 +1011,8 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                     ),
                     toggle_ctrl(
                         "components.chat_page.composer_drawer_show_switcher",
-                        "Show Multi-Slot Switcher Pills",
-                        "When 2+ panels are active (e.g. Approval + Tasks), show compact header pills to peek between them without stacking drawers.",
+                        "Show Multi-Slot Switcher Badges",
+                        "When 2+ panels are active (e.g. Approval + Tasks), show compact header tabs to peek between them without stacking drawers.",
                     ),
                     surface_chrome("components.chat_page.component_chrome.composer_drawer"),
                 ],

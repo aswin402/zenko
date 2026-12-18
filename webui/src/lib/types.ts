@@ -874,6 +874,7 @@ export interface ComponentSlots {
     message_actions_style?: 'aui_message_actions' | 'beui_inline' | 'minimal'
     approval_style:
       | 'drawer_minimal'
+      | 'drawer_scope_clean'
       | 'drawer_scope_audit'
       | 'drawer_hold_confirm'
       | 'drawer_keycap_bar'
@@ -1316,15 +1317,33 @@ export interface ComponentSlots {
     todo_drawer_max_rows?: number
     todo_drawer_auto_hide_done?: boolean
     composer_queue_style?:
+      | 'drawer_queue_clean'
       | 'drawer_queue_rows'
       | 'drawer_compact_chips'
       | 'drawer_mono_stack'
       | 'drawer_minimal_strip'
     composer_drawer_auto_expand_blocking?: boolean
     composer_drawer_show_switcher?: boolean
-    composer_drawer_button_shape?: 'pill' | 'rounded' | 'subtle' | 'sharp'
-    composer_drawer_button_style?: 'filled' | 'soft_tint' | 'outline' | 'ghost'
-    composer_drawer_button_size?: 'compact' | 'balanced' | 'comfortable'
+    composer_drawer_switcher_style?:
+      | 'minimal_text'
+      | 'underline_tabs'
+      | 'soft_pills'
+      | 'accent_tint'
+      | 'bordered_pills'
+      | 'segmented_bar'
+    composer_drawer_header_divider?: boolean
+    composer_drawer_animation?:
+      | 'inherit'
+      | 'transitions_dropdown'
+      | 'spring_pop'
+      | 'blur_rise'
+      | 'gooey_morph'
+      | 'slide_glide'
+      | 'unfold_clip'
+      | 'instant'
+    composer_drawer_button_shape?: 'inherit' | 'pill' | 'rounded' | 'subtle' | 'sharp'
+    composer_drawer_button_style?: 'inherit' | 'filled' | 'soft_tint' | 'outline' | 'ghost'
+    composer_drawer_button_size?: 'inherit' | 'compact' | 'balanced' | 'comfortable'
     chatcn_show_subagents?: boolean
     chatcn_show_commit_cards?: boolean
     chatcn_enable_math?: boolean
@@ -1594,11 +1613,13 @@ export interface ComponentSlots {
     chatcn_checkpoint_variant?: 'chatcn' | 'uistacks_restore_points' | 'ai_elements_checkpoint' | 'compact_button'
     chatcn_commit_variant?: 'chatcn' | 'ai_elements_commit'
     chatcn_questionnaire_variant?:
+      | 'minimal_clean'
       | 'minimal_hairline'
       | 'minimal_rail'
       | 'minimal_sheet'
       | 'minimal_pills'
       | 'minimal_terminal'
+      | 'drawer_option_clean'
       | 'drawer_option_list'
       | 'drawer_wizard_step'
       | 'card'
@@ -1870,6 +1891,8 @@ export interface ComponentSlots {
     chatcn_json_viewer_variant?: 'tree_card' | 'compact_mono' | 'accent_gutter' | 'borderless_tree'
     chatcn_ansi_output_variant?: 'terminal_card' | 'minimal_console' | 'accent_header' | 'framed_log'
     chatcn_subagent_variant?:
+      | 'drawer_worker_clean'
+      | 'drawer_worker_mono'
       | 'drawer_worker_rows'
       | 'drawer_progress_bars'
       | 'drawer_timeline_rail'

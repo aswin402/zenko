@@ -576,9 +576,11 @@ pub(crate) const OPT_CHATCN_ANSI_OUTPUT_VARIANT: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_CHATCN_SUBAGENT_VARIANT: &[StudioOption] = &[
-    StudioOption { value: "drawer_worker_rows", label: "Minimal Icon Rows", hint: "Clean single-line worker rows with role icon, live spinner timer & Inspect/Stop icon buttons (Default)" },
+    StudioOption { value: "drawer_worker_clean", label: "Clean Icon Rows (No Lines)", hint: "Lineless borderless worker rows with role icon, live timer & soft hover tint" },
+    StudioOption { value: "drawer_worker_mono", label: "Compact Mono (No Lines)", hint: "Ultra-slim lineless monospace worker stack with live elapsed timer & icon controls" },
+    StudioOption { value: "drawer_worker_rows", label: "Hairline Icon Rows", hint: "Single-line worker rows with subtle horizontal hairline dividers & Inspect/Stop icon buttons" },
     StudioOption { value: "drawer_progress_bars", label: "Hairline Progress", hint: "Icon worker rows paired with subtle active hairline bar & token telemetry" },
-    StudioOption { value: "drawer_timeline_rail", label: "Accent Rail Rows", hint: "Quiet left theme-accent rail with icon worker rows inside the drawer" },
+    StudioOption { value: "drawer_timeline_rail", label: "Accent Rail (No Lines)", hint: "Quiet left theme-accent rail framing lineless icon worker rows inside the drawer" },
     StudioOption { value: "drawer_compact_pills", label: "Compact Icon Pills", hint: "Tactile rounded worker pills minimizing vertical drawer height" },
 ];
 
@@ -739,7 +741,8 @@ pub(crate) const OPT_CHATCN_CONTEXT_METER: &[StudioOption] = &[
 
 pub(crate) const OPT_APPROVAL_STYLE_CHATCN: &[StudioOption] = &[
     StudioOption { value: "drawer_minimal", label: "Minimal Icon Bar", hint: "Single-row tool icon, command preview & rounded Deny / Always / Allow icon pills (Default)" },
-    StudioOption { value: "drawer_scope_audit", label: "Hairline Args + Icons", hint: "Tool icon, borderless hairline argument rows & minimal icon pills" },
+    StudioOption { value: "drawer_scope_clean", label: "Clean Args + Icons (No Lines)", hint: "Tool icon with lineless key-value argument rows & minimal icon pills" },
+    StudioOption { value: "drawer_scope_audit", label: "Hairline Args + Icons", hint: "Tool icon with hairline-divided argument rows & minimal icon pills" },
     StudioOption { value: "drawer_hold_confirm", label: "Hold Guard + Trust Pill", hint: "Tactile hold-to-allow pill for destructive tools & one-click Trust toggle pill" },
     StudioOption { value: "drawer_keycap_bar", label: "Icon Keycaps (Y/A/N)", hint: "Icon pills with Y / A / N keycap hints & collapsible raw args disclosure" },
     StudioOption { value: "drawer_compact_mono", label: "Compact Mono Strip", hint: "Ultra-slim terminal icon strip with compact icon triggers" },
@@ -1134,11 +1137,13 @@ pub(crate) const OPT_CHATCN_COMMIT_VARIANT: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_CHATCN_QUESTIONNAIRE_VARIANT: &[StudioOption] = &[
-    StudioOption { value: "minimal_hairline", label: "Minimal Hairline + Icons", hint: "Clean hairline rows with circle/check/sparkle icons, inline input & rounded Confirm pill (Default)" },
+    StudioOption { value: "minimal_clean", label: "Clean Icon List (No Lines)", hint: "Lineless option rows with circle/check/sparkle icons, soft hover highlight & inline input" },
+    StudioOption { value: "minimal_hairline", label: "Hairline + Icons", hint: "Hairline-divided rows with circle/check/sparkle icons, inline input & Confirm trigger" },
     StudioOption { value: "minimal_pills", label: "Choice Icon Pills", hint: "Tactile rounded choice pills with check & sparkle icons matching the Feedback UI" },
-    StudioOption { value: "minimal_rail", label: "Accent Rail + Icons", hint: "Quiet left theme-accent rail framing hairline icon rows" },
+    StudioOption { value: "minimal_rail", label: "Accent Rail (No Lines)", hint: "Quiet left theme-accent rail framing lineless icon option rows" },
     StudioOption { value: "minimal_terminal", label: "Mono Prompt + Icons", hint: "Developer-native terminal icon prompt with [1]/[2] choices & › input" },
-    StudioOption { value: "drawer_option_list", label: "Detailed Icon Rows", hint: "Borderless rows with radio/checkbox icons, recommended chip & 1-line descriptions" },
+    StudioOption { value: "drawer_option_clean", label: "Clean Detailed Rows (No Lines)", hint: "Lineless radio/checkbox rows with recommended chip & 1-line descriptions" },
+    StudioOption { value: "drawer_option_list", label: "Hairline Detailed Rows", hint: "Hairline-divided rows with radio/checkbox icons, recommended chip & 1-line descriptions" },
     StudioOption { value: "drawer_wizard_step", label: "Stepped Icon Pills", hint: "Slim step indicator dots with numbered choice pills & Back / Next icon triggers" },
 ];
 
@@ -1208,29 +1213,53 @@ pub(crate) const OPT_PLAN_GATE_DRAWER_STYLE: &[StudioOption] = &[
 ];
 
 pub(crate) const OPT_COMPOSER_QUEUE_STYLE: &[StudioOption] = &[
-    StudioOption { value: "drawer_queue_rows", label: "Minimal Icon Rows", hint: "Clean hairline rows with branch/index indicators & Steer / Remove icon triggers (Default)" },
+    StudioOption { value: "drawer_queue_clean", label: "Clean Icon Rows (No Lines)", hint: "Lineless queued rows with branch/index indicators, soft hover highlight & Steer / Remove icons" },
+    StudioOption { value: "drawer_queue_rows", label: "Hairline Icon Rows", hint: "Queued prompt rows with subtle horizontal hairline dividers & Steer / Remove icons" },
     StudioOption { value: "drawer_compact_chips", label: "Compact Icon Pills", hint: "Tactile rounded queue & branch pills with inline Steer & Remove icons" },
-    StudioOption { value: "drawer_mono_stack", label: "Mono Stack + Icons", hint: "Dense Q1 / Q2 monospace rows with quiet icon-only Steer & Remove triggers" },
+    StudioOption { value: "drawer_mono_stack", label: "Mono Stack + Icons", hint: "Dense Q1 / Q2 lineless monospace rows with quiet icon-only Steer & Remove triggers" },
     StudioOption { value: "drawer_minimal_strip", label: "Next-Up Single Line", hint: "Ultra-minimal 1-row next queued prompt preview with quick Steer / Drop icons" },
 ];
 
+pub(crate) const OPT_DRAWER_SWITCHER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "minimal_text", label: "Minimal Ghost (Default)", hint: "Borderless icon + label tabs with quiet counter; active tab highlights cleanly without boxes" },
+    StudioOption { value: "underline_tabs", label: "Underline Accent", hint: "Borderless tabs with a crisp bottom accent underline marking the active panel" },
+    StudioOption { value: "soft_pills", label: "Soft Surface Pills", hint: "Borderless softly filled active pill with quiet transparent inactive tabs" },
+    StudioOption { value: "accent_tint", label: "Accent Tint Pills", hint: "Subtle theme-accent wash on the active tab paired with borderless inactive labels" },
+    StudioOption { value: "bordered_pills", label: "Hairline Outline", hint: "Crisp 1px bordered active capsule with clean borderless inactive tabs" },
+    StudioOption { value: "segmented_bar", label: "Segmented Track", hint: "Compact recessed neutral track housing borderless segmented tabs with an elevated active pill" },
+];
+
+pub(crate) const OPT_DRAWER_ANIMATION: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Inherit Chat Box Menu", hint: "Automatically matches your active Chat Box UI menu open/close transition (Default)" },
+    StudioOption { value: "transitions_dropdown", label: "Transitions.dev Dropdown", hint: "Origin-aware directional glide + scale rising smoothly from the composer top edge" },
+    StudioOption { value: "spring_pop", label: "Spring Pop", hint: "Energetic physical spring rise & smooth damped collapse" },
+    StudioOption { value: "blur_rise", label: "Cross-Blur Rise", hint: "Optical 10px cross-blur dissolving smoothly in & out while gliding" },
+    StudioOption { value: "gooey_morph", label: "Gooey Morph", hint: "Elastic liquid stretch & blur morph unfolding smoothly out of the composer" },
+    StudioOption { value: "slide_glide", label: "Directional Slide", hint: "Crisp vertical slide glide with smooth height envelope and zero scale distortion" },
+    StudioOption { value: "unfold_clip", label: "Clip-Path Unfold", hint: "Architectural curtain unfold & fold-down from the composer seam" },
+    StudioOption { value: "instant", label: "Instant (No Motion)", hint: "Zero transition delay for immediate keyboard workflows" },
+];
+
 pub(crate) const OPT_DRAWER_BUTTON_SHAPE: &[StudioOption] = &[
-    StudioOption { value: "pill", label: "Pill Capsule", hint: "Smooth fully-rounded capsules matching Zenko Feedback UI (Default)" },
+    StudioOption { value: "inherit", label: "Inherit Global", hint: "Matches global Buttons & Geometry corner shape automatically (Default)" },
+    StudioOption { value: "pill", label: "Pill Capsule", hint: "Smooth fully-rounded capsules matching Zenko Feedback UI" },
     StudioOption { value: "rounded", label: "Soft Rounded", hint: "Clean 8px rounded buttons matching the composer shell" },
     StudioOption { value: "subtle", label: "Crisp Square", hint: "Compact 5px architectural corners for dense tool controls" },
     StudioOption { value: "sharp", label: "Architectural Sharp", hint: "Minimal 2px razor corners for terminal-style precision" },
 ];
 
 pub(crate) const OPT_DRAWER_BUTTON_STYLE: &[StudioOption] = &[
-    StudioOption { value: "filled", label: "Solid Accent", hint: "Primary button filled with theme accent, subtle hairline secondary controls (Default)" },
+    StudioOption { value: "inherit", label: "Inherit Global", hint: "Matches global Buttons & Geometry button style, colors & hover physics (Default)" },
+    StudioOption { value: "filled", label: "Solid Accent", hint: "Primary button filled with theme accent, subtle hairline secondary controls" },
     StudioOption { value: "soft_tint", label: "Soft Accent Tint", hint: "Quiet accent-tinted primary button with delicate border and zero harsh fill" },
     StudioOption { value: "outline", label: "Minimal Outline", hint: "Hairline bordered buttons with accent stroke on primary action" },
     StudioOption { value: "ghost", label: "Ghost Icon + Label", hint: "Borderless ultra-minimal icon triggers that softly tint on hover" },
 ];
 
 pub(crate) const OPT_DRAWER_BUTTON_SIZE: &[StudioOption] = &[
+    StudioOption { value: "inherit", label: "Inherit Global", hint: "Matches global Buttons & Geometry sizing density (Default)" },
     StudioOption { value: "compact", label: "Compact", hint: "Slim 24px height for minimal vertical footprint" },
-    StudioOption { value: "balanced", label: "Balanced", hint: "Crisp 28px tactile height (Default)" },
+    StudioOption { value: "balanced", label: "Balanced", hint: "Crisp 28px tactile height" },
     StudioOption { value: "comfortable", label: "Comfortable", hint: "Roomier 32px touch-friendly buttons" },
 ];
 

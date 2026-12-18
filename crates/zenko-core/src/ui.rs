@@ -1283,6 +1283,12 @@ pub struct ChatPageSlotConfig {
     pub composer_drawer_auto_expand_blocking: bool,
     #[serde(default = "default_true_ui")]
     pub composer_drawer_show_switcher: bool,
+    #[serde(default = "default_composer_drawer_switcher_style")]
+    pub composer_drawer_switcher_style: String,
+    #[serde(default)]
+    pub composer_drawer_header_divider: bool,
+    #[serde(default = "default_composer_drawer_animation")]
+    pub composer_drawer_animation: String,
     #[serde(default = "default_composer_drawer_button_shape")]
     pub composer_drawer_button_shape: String,
     #[serde(default = "default_composer_drawer_button_style")]
@@ -1823,6 +1829,9 @@ impl Default for ChatPageSlotConfig {
             composer_queue_style: default_composer_queue_style(),
             composer_drawer_auto_expand_blocking: true,
             composer_drawer_show_switcher: true,
+            composer_drawer_switcher_style: default_composer_drawer_switcher_style(),
+            composer_drawer_header_divider: false,
+            composer_drawer_animation: default_composer_drawer_animation(),
             composer_drawer_button_shape: default_composer_drawer_button_shape(),
             composer_drawer_button_style: default_composer_drawer_button_style(),
             composer_drawer_button_size: default_composer_drawer_button_size(),
@@ -2229,9 +2238,11 @@ fn default_composer_backdrop_shadow_density() -> u8 { 100 }
 fn default_agent_phase_vocabulary() -> String { "zenko_default".into() }
 fn default_todo_drawer_max_rows() -> u8 { 4 }
 fn default_composer_queue_style() -> String { "drawer_queue_rows".into() }
-fn default_composer_drawer_button_shape() -> String { "pill".into() }
-fn default_composer_drawer_button_style() -> String { "filled".into() }
-fn default_composer_drawer_button_size() -> String { "balanced".into() }
+fn default_composer_drawer_switcher_style() -> String { "minimal_text".into() }
+fn default_composer_drawer_animation() -> String { "inherit".into() }
+fn default_composer_drawer_button_shape() -> String { "inherit".into() }
+fn default_composer_drawer_button_style() -> String { "inherit".into() }
+fn default_composer_drawer_button_size() -> String { "inherit".into() }
 fn default_chat_page_max_width_px() -> u16 { 960 }
 fn default_chatcn_streaming_caret_style() -> String { "vertical_beam".into() }
 fn default_chatcn_read_aloud_variant() -> String { "icon_button".into() }
@@ -3472,9 +3483,12 @@ mod tests {
         assert_eq!(parsed.components.chat_page.composer_queue_style, "drawer_queue_rows");
         assert!(parsed.components.chat_page.composer_drawer_auto_expand_blocking);
         assert!(parsed.components.chat_page.composer_drawer_show_switcher);
-        assert_eq!(parsed.components.chat_page.composer_drawer_button_shape, "pill");
-        assert_eq!(parsed.components.chat_page.composer_drawer_button_style, "filled");
-        assert_eq!(parsed.components.chat_page.composer_drawer_button_size, "balanced");
+        assert_eq!(parsed.components.chat_page.composer_drawer_switcher_style, "minimal_text");
+        assert!(!parsed.components.chat_page.composer_drawer_header_divider);
+        assert_eq!(parsed.components.chat_page.composer_drawer_animation, "inherit");
+        assert_eq!(parsed.components.chat_page.composer_drawer_button_shape, "inherit");
+        assert_eq!(parsed.components.chat_page.composer_drawer_button_style, "inherit");
+        assert_eq!(parsed.components.chat_page.composer_drawer_button_size, "inherit");
         assert_eq!(parsed.components.chat_page.activity_style, "aui_tool_call_icon");
         assert_eq!(parsed.components.chat_page.loader_variant, "dot-matrix");
         assert_eq!(parsed.components.dashboard.layout, "bento_grid");

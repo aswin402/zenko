@@ -56,11 +56,11 @@ export interface ButtonLinkProps extends Omit<
 type Ripple = { id: number; x: number; y: number; size: number };
 
 const VARIANT_CLASS: Record<ButtonVariant, string> = {
-  primary: "bg-primary text-primary-foreground hover:bg-primary/90",
-  secondary: "border border-border bg-card text-foreground hover:border-border",
-  ghost: "text-muted-foreground hover:text-foreground hover:bg-muted/60",
+  primary: "z-btn-primary z-btn-motion border",
+  secondary: "z-btn-secondary z-btn-motion border",
+  ghost: "z-btn-ghost z-btn-motion border border-transparent",
   outline:
-    "border border-border bg-transparent text-foreground hover:bg-muted/60",
+    "z-btn-motion border border-border bg-transparent text-foreground hover:bg-muted/60",
 };
 
 const SIZE_CLASS: Record<ButtonSize, string> = {

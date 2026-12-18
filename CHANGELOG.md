@@ -4,6 +4,30 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.208] - 2026-12-19
+
+Wired all chat page components to inherit global **Buttons & Geometry**, added smooth Chat Box UI open/close transitions and multi-slot badge customization + lineless variants across the Prompt Input Shell Action Drawer, fixed Tailwind v4 cascade & `Message Feedback` border customization, and resolved chatpage scroll clearance and session-switch state/animation glitches.
+
+### WebUI — Global Buttons & Geometry Inheritance + CSS Cascade Fix
+- **Chat Components Inherit Global Button Theme (`webui/src/index.css`, `webui/src/components/chat/composer-drawer/primitives.tsx`, `webui/src/components/ui/chatcn/{button,send-button}.tsx`, `webui/src/components/chat/{ChatStream,AskUserMinimalVariants,SidebarChatExplorer}.tsx`, `webui/src/components/kokonutui/{ai-tool-approval,ai-diff-review}.tsx`, `webui/src/components/agents/tool-approval.tsx`, `webui/src/components/beui-kit/components/{agents/tool-approval,motion/button/base}.tsx`, `webui/src/components/views/AppearanceStudio.tsx`, `crates/zenko-core/src/{ui,studio_schema/mod}.rs`):**
+  - Defaulted drawer button shape, style, and size to `inherit` so Allow, Confirm, Retry, Approve & Run, Send, and all chat controls dynamically inherit global **Buttons & Geometry** (`[data-btn-style]`, `[data-btn-shape]`, `[data-btn-size]`, `[data-btn-motion]`) including solid, soft, outline, ghost, glass, glow, tactile 3D, shimmer, liquid, and animated button presets.
+  - Wrapped the universal `* { border-color: var(--border); }` reset in `@layer base` inside `webui/src/index.css` so Tailwind v4 `@layer utilities` (`border-transparent`) and `@layer components` (`.z-btn-ghost`) win cleanly without phantom grey borders around ghost buttons, inactive drawer tabs, or feedback thumbs.
+- **`Message Feedback` Surface Chrome Customization (`webui/src/components/ui/chatcn/message-feedback.tsx`, `webui/src/components/chat/ChatStream.tsx`, `webui/src/components/views/ChatCnStudioPreviews.tsx`):**
+  - Replaced `display: contents` on `[data-slot="message-feedback"]` with a real `inline-flex` group box wrapping the thumbs while keeping inline reason chips and thank-you confirmation in an outer `contents` wrapper so Border, Corner Radius, and Background overrides apply cleanly in both chat and Appearance Studio.
+
+### WebUI — Prompt Input Shell Drawer Polish, Transitions & Lineless Variants
+- **Smooth Drawer Open/Close Choreography & Multi-Slot Badge Customization (`webui/src/lib/menu-motion.ts`, `webui/src/components/chat/composer-drawer/{ComposerActionDrawer,registry}.ts*`, `webui/src/components/views/ChatCnRichPreviews.tsx`, `crates/zenko-core/src/{ui,studio_schema/{mod,tree}}.rs`, `webui/src/lib/{types,api}.ts`):**
+  - Added `resolveDrawerMotion` pairing smooth height-envelope open/close motion with all Chat Box UI menu transitions (`inherit` default, `transitions_dropdown`, `spring_pop`, `blur_rise`, `gooey_morph`, `slide_glide`, `unfold_clip`, `instant`).
+  - Removed the pulsing dot on blocking multi-slot header tabs so **Approval** renders its real `ShieldAlert` icon (and **Clarification** renders `CircleHelp`), added 6 declarative **Multi-Slot Badge Styles** (`minimal_text`, `underline_tabs`, `soft_pills`, `accent_tint`, `bordered_pills`, `segmented_bar`), and added a **Header Divider Line** toggle (`composer_drawer_header_divider`, `false` by default).
+- **Lineless Drawer Variants (`webui/src/components/chat/composer-drawer/panels/{WorkersPanel,QueueBranchPanel,ClarificationPanel,ApprovalPanel}.tsx`):**
+  - Added borderless, zero-divider variants across all line-divided drawer panels: `drawer_worker_clean` & `drawer_worker_mono` (**Active Workers**), `drawer_queue_clean` (**Queued Prompts & Branch**), `minimal_clean` & `drawer_option_clean` (**Clarifications**), and `drawer_scope_clean` (**Tool Approvals**), and removed horizontal row lines from the left-accent rail variants.
+
+### WebUI — Dynamic ChatPage Bottom Clearance & Unified Session-Switch State
+- **Live Composer Dock Measurement & Scroll Clearance (`webui/src/App.tsx`, `webui/src/components/chat/ChatStream.tsx`, `webui/src/hooks/use-chatcn-stick-to-bottom.ts`, `webui/src/components/ui/HeroScrollShadow.tsx`, `webui/src/components/ui/chatcn/conversation.tsx`):**
+  - Observed `[data-slot="floating-composer-dock"]` via `ResizeObserver` into `--zenko-composer-dock-h` and applied dynamic `paddingBottom: calc(var(--zenko-composer-dock-h, 136px) + 56px)` on `[data-slot="conversation-content"]` (plus dynamic `ScrollToBottom` bottom offset) so final markdown lines and assistant action buttons stay 100% clear above the composer halo whether compact, multiline, or docked with a drawer.
+  - Disabled sticky top-turn spacer anchoring (`anchor={false}`) on `<Conversation>` and fixed `fitSpacer()` to subtract `paddingBottom`, eliminating the stuck empty chasm beneath fresh replies.
+  - Keyed `<Conversation>` and synced `ComposerActionDrawer` (`sessionKey`) by `sessionId`, unified all session-switch entry points through `switchToSession` with SSE rAF stream-buffer isolation (`resetSseBuffersRef` + `streamOwnerSid` guard) and `isSessionLoading` guarding, preventing welcome-screen flashes, composer jumps, history re-animations, and cross-session state leaks.
+
 ## [0.1.207] - 2026-12-18
 
 Unified the Prompt Input Shell Todo Drawer into a single priority-aware docked Action Drawer hosting all 7 interactive & live agent panels, reorganized Appearance Studio around frameless drawer button customization, and ensured strict theme-color fidelity across all primary buttons.

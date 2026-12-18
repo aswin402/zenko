@@ -195,7 +195,8 @@ function ScopeAuditApprovalBody({
   argsRows,
   busy,
   onDecide,
-}: ApprovalRenderProps) {
+  divided = true,
+}: ApprovalRenderProps & { divided?: boolean }) {
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center justify-between gap-2">
@@ -212,7 +213,12 @@ function ScopeAuditApprovalBody({
       </div>
 
       {argsRows.length > 0 ? (
-        <div className="divide-y divide-[var(--border)]/40 pl-5">
+        <div
+          className={cn(
+            'pl-5',
+            divided ? 'divide-y divide-[var(--border)]/40' : 'flex flex-col gap-0.5',
+          )}
+        >
           {argsRows.map((row) => (
             <div key={row.key} className="flex items-baseline gap-2.5 py-1 text-[11px]">
               <span className="w-20 shrink-0 truncate font-mono text-[var(--muted)]">{row.key}</span>
@@ -242,6 +248,10 @@ function ScopeAuditApprovalBody({
       </div>
     </div>
   )
+}
+
+function ScopeCleanApprovalBody(props: ApprovalRenderProps) {
+  return <ScopeAuditApprovalBody {...props} divided={false} />
 }
 
 function HoldConfirmApprovalBody({
@@ -415,6 +425,7 @@ const APPROVAL_VARIANT_RENDERERS: Readonly<
   Record<ApprovalDrawerVariant, (props: ApprovalRenderProps) => ReactNode>
 > = {
   drawer_minimal: MinimalApprovalBody,
+  drawer_scope_clean: ScopeCleanApprovalBody,
   drawer_scope_audit: ScopeAuditApprovalBody,
   drawer_hold_confirm: HoldConfirmApprovalBody,
   drawer_keycap_bar: KeycapBarApprovalBody,

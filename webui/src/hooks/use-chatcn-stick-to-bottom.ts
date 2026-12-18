@@ -216,6 +216,11 @@ export function useChatcnStickToBottom({
     const fitSpacer = () => {
       const pad = spacer.current
       if (!pad) return
+      if (options.current.anchor === false) {
+        s.anchorEl = null
+        if (pad.style.height !== "0px") pad.style.height = "0px"
+        return
+      }
       const turn = s.anchorEl
       if (!turn?.isConnected || !content) {
         s.anchorEl = null
@@ -224,7 +229,11 @@ export function useChatcnStickToBottom({
       }
       const box = el.getBoundingClientRect()
       const contentBottom = content.getBoundingClientRect().bottom - box.top + el.scrollTop
-      const need = Math.max(0, Math.ceil(turnTop(turn) + el.clientHeight - contentBottom))
+      const padBottom = parseFloat(getComputedStyle(el).paddingBottom) || 0
+      const need = Math.max(
+        0,
+        Math.ceil(turnTop(turn) + el.clientHeight - contentBottom - padBottom),
+      )
       pad.style.height = `${need}px`
       // Once the reply fills the viewport the spacer is no longer needed.
       if (need === 0) s.anchorEl = null

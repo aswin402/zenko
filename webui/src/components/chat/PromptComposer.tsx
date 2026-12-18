@@ -1,5 +1,4 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { AnimatePresence } from 'motion/react'
 import {
   AtSign,
   FilePlus,
@@ -1532,13 +1531,12 @@ export const PromptComposer = memo(function PromptComposer({
                 </div>
               ) : null}
               <div className="relative z-10 flex w-full min-w-0 flex-col">
-                <AnimatePresence initial={false}>
-                  <ComposerActionDrawer
-                    key="composer-action-drawer"
-                    data={mergedDrawerData}
-                    chatSlot={chatSlot}
-                  />
-                </AnimatePresence>
+                <ComposerActionDrawer
+                  data={mergedDrawerData}
+                  chatSlot={chatSlot}
+                  sessionKey={activeSessionId}
+                  menuOpenAnimation={menuAnim}
+                />
                 <div
                   data-slot="composer-elevation-shell"
                   data-composer-shadow={showBackdropShadow ? backdropSpec.shadowVariant : undefined}

@@ -2712,7 +2712,7 @@ export function AppearanceStudio({
                   type="submit"
                   disabled={!newProfileName.trim() || savingProfile}
                   aria-label="Save profile"
-                  className="grid h-7 w-7 shrink-0 cursor-pointer place-items-center rounded-md border border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-fg)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:border-[var(--border)] disabled:bg-[var(--surface)] disabled:text-[var(--muted)] disabled:opacity-70"
+                  className="z-btn-primary z-btn-motion grid h-7 w-7 shrink-0 cursor-pointer place-items-center rounded-md border transition-colors disabled:cursor-not-allowed"
                 >
                   <Plus size={12.5} />
                 </button>

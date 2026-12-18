@@ -108,7 +108,8 @@ function MinimalHairlineChoiceBody({
   onCustomChange,
   onBack,
   onSubmit,
-}: ChoiceRenderProps) {
+  divided = true,
+}: ChoiceRenderProps & { divided?: boolean }) {
   const canSubmit = selected.length > 0 || custom.trim().length > 0
   return (
     <div className="flex flex-col gap-2">
@@ -117,7 +118,7 @@ function MinimalHairlineChoiceBody({
         {context ? <p className="mt-0.5 text-[11.5px] text-[var(--muted)]">{context}</p> : null}
       </div>
 
-      <div className="divide-y divide-[var(--border)]/40">
+      <div className={cn(divided ? 'divide-y divide-[var(--border)]/40' : 'flex flex-col gap-0.5')}>
         {options.map((opt) => {
           const active = selected.includes(opt.id)
           return (
@@ -127,7 +128,16 @@ function MinimalHairlineChoiceBody({
               onClick={() => onToggle(opt.id)}
               className={cn(
                 'flex w-full cursor-pointer items-center justify-between gap-2.5 py-1.5 text-left transition-colors',
-                active ? 'text-[var(--fg)]' : 'text-[var(--fg)]/85 hover:text-[var(--fg)]',
+                !divided && '-mx-1.5 rounded-[var(--radius-sm)] px-1.5',
+                active
+                  ? cn(
+                      'text-[var(--fg)]',
+                      !divided && 'bg-[color-mix(in_srgb,var(--accent)_8%,transparent)]',
+                    )
+                  : cn(
+                      'text-[var(--fg)]/85 hover:text-[var(--fg)]',
+                      !divided && 'hover:bg-[var(--surface)]/65',
+                    ),
               )}
             >
               <span className="flex min-w-0 flex-1 items-center gap-2">
@@ -176,10 +186,14 @@ function MinimalHairlineChoiceBody({
   )
 }
 
+function MinimalCleanChoiceBody(props: ChoiceRenderProps) {
+  return <MinimalHairlineChoiceBody {...props} divided={false} />
+}
+
 function MinimalRailChoiceBody(props: ChoiceRenderProps) {
   return (
     <div className="border-l-2 border-[color-mix(in_srgb,var(--accent)_70%,transparent)] pl-3">
-      <MinimalHairlineChoiceBody {...props} />
+      <MinimalHairlineChoiceBody {...props} divided={false} />
     </div>
   )
 }
@@ -339,7 +353,8 @@ function DrawerOptionListChoiceBody({
   onCustomChange,
   onBack,
   onSubmit,
-}: ChoiceRenderProps) {
+  divided = true,
+}: ChoiceRenderProps & { divided?: boolean }) {
   const canSubmit = selected.length > 0 || custom.trim().length > 0
   return (
     <div className="flex flex-col gap-2">
@@ -348,7 +363,7 @@ function DrawerOptionListChoiceBody({
         {context ? <p className="mt-0.5 text-[11.5px] text-[var(--muted)]">{context}</p> : null}
       </div>
 
-      <div className="divide-y divide-[var(--border)]/40">
+      <div className={cn(divided ? 'divide-y divide-[var(--border)]/40' : 'flex flex-col gap-1')}>
         {options.map((opt) => {
           const active = selected.includes(opt.id)
           return (
@@ -492,13 +507,19 @@ function DrawerWizardChoiceBody(props: ChoiceRenderProps) {
   )
 }
 
+function DrawerOptionCleanChoiceBody(props: ChoiceRenderProps) {
+  return <DrawerOptionListChoiceBody {...props} divided={false} />
+}
+
 const CHOICE_VARIANT_RENDERERS: Readonly<
   Record<ClarificationDrawerVariant, (props: ChoiceRenderProps) => ReactNode>
 > = {
+  minimal_clean: MinimalCleanChoiceBody,
   minimal_hairline: MinimalHairlineChoiceBody,
   minimal_rail: MinimalRailChoiceBody,
   minimal_pills: MinimalPillsChoiceBody,
   minimal_terminal: MinimalTerminalChoiceBody,
+  drawer_option_clean: DrawerOptionCleanChoiceBody,
   drawer_option_list: DrawerOptionListChoiceBody,
   drawer_wizard_step: DrawerWizardChoiceBody,
 }

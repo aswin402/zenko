@@ -1246,6 +1246,7 @@ export function ChatStream({
   onResolveApproval,
   centeredComposer,
   isTemporaryChat = false,
+  isSessionLoading = false,
   recentSessions = [],
   projects = [],
   personaGreeting = null,
@@ -1294,6 +1295,7 @@ export function ChatStream({
   onResolveClarification?: (id: string, resolution: AskUserResolution) => void | Promise<void>
   centeredComposer?: ReactNode
   isTemporaryChat?: boolean
+  isSessionLoading?: boolean
   recentSessions?: readonly Session[]
   projects?: readonly ChatProject[]
   personaGreeting?: PersonaGreetingSnapshot | null
@@ -1314,7 +1316,7 @@ export function ChatStream({
     setLiveInterleavedOpen(true)
     liveVerticalUserToggledRef.current = false
     setLiveVerticalThoughtsOpen(thoughtsLiveVisibility !== 'always_hide')
-  }, [turnStartedAt, thoughtsLiveVisibility])
+  }, [sessionId, turnStartedAt, thoughtsLiveVisibility])
   const hasLiveText = liveText.trim().length > 0
   const hasRunningRawTool = liveTools.some((t) => t.status === 'running')
   useEffect(() => {
@@ -1426,7 +1428,9 @@ export function ChatStream({
   const scrollbarChrome = resolveComponentChrome(chatSlot, 'chatcn_scrollbar')
   const emptyStateChrome = resolveComponentChrome(chatSlot, 'chatcn_empty_state')
   const suggestionsChrome = resolveComponentChrome(chatSlot, 'chatcn_suggestions')
-  const feedbackChrome = resolveComponentChrome(chatSlot, 'chatcn_message_feedback')
+  const feedbackChrome = resolveComponentChrome(chatSlot, 'chatcn_message_feedback', {
+    padIfStyled: 'px-1 py-0.5',
+  })
   const readAloudChrome = resolveComponentChrome(chatSlot, 'chatcn_read_aloud')
   const readAloudVariant = chatSlot.chatcn_read_aloud_variant || 'icon_button'
   const agentNotifChrome = resolveComponentChrome(chatSlot, 'chatcn_agent_notification')
@@ -1634,6 +1638,19 @@ export function ChatStream({
   const reduceMotion = useReducedMotion() === true
   const isEmpty = visibleBlocks.length === 0 && !hasLiveTurn
 
+  if (isEmpty && isSessionLoading) {
+    return (
+      <div
+        data-chat-bg={chatBgKey}
+        data-session-loading="true"
+        className={cn(
+          'zenko-chat-bg zenko-chat-scroll relative z-10 flex min-h-0 flex-1 flex-col overflow-y-auto chatcn-scroll',
+          scrollbarChrome,
+        )}
+      />
+    )
+  }
+
   if (isEmpty) {
     return (
       <div
@@ -1739,7 +1756,7 @@ export function ChatStream({
               <button
                 type="button"
                 onClick={onOpenSetup}
-                className="chatcn-focus chatcn-press rounded-chatcn-md bg-chatcn-primary text-chatcn-primary-fg chatcn-text-13 px-4 py-2 font-medium"
+                className="z-btn z-btn-primary chatcn-focus"
               >
                 Open Provider Settings
               </button>
@@ -2147,7 +2164,7 @@ export function ChatStream({
             classicSkillAction ||
             classicCheckpointAction ||
             (feedbackControlNode && rawFeedbackMode !== 'uistacks_feedback_form') ? (
-              <span className="inline-flex items-center gap-1">
+              <span className="contents">
                 {showReadAloud && answerText.trim() ? (
                   <ReadAloud
                     text={answerText}
@@ -2638,10 +2655,19 @@ export function ChatStream({
       },
       chatSlot,
     )
-  const composerClearanceClass = hasDockedDrawer ? 'pb-72' : 'pb-48'
+  const fallbackComposerDockPx = hasDockedDrawer ? 240 : 136
+  const contentColumnStyle: CSSProperties = {
+    ...columnMaxWidthStyle,
+    paddingBottom: `calc(var(--zenko-composer-dock-h, ${fallbackComposerDockPx}px) + 56px)`,
+  }
+  const scrollToBottomStylePos: CSSProperties = {
+    bottom: `calc(var(--zenko-composer-dock-h, ${fallbackComposerDockPx}px) + 16px)`,
+  }
 
   return (
     <Conversation
+      key={sessionId || 'ephemeral-session'}
+      anchor={false}
       data-chat-bg={chatBgKey}
       className="zenko-chat-bg relative z-10 min-h-0 flex-1"
     >
@@ -2652,11 +2678,10 @@ export function ChatStream({
         scrollbarStyle={chatSlot.chat_scrollbar_style || 'accent_thin'}
         viewportClassName={cn(
           'zenko-chat-scroll px-5 sm:px-14 md:px-16',
-          composerClearanceClass,
           scrollbarChrome,
         )}
         className={cn('pt-6', columnWidthClass, turnGapClass)}
-        style={columnMaxWidthStyle}
+        style={contentColumnStyle}
       >
         {transcriptBody}
       </ConversationContent>
@@ -2666,7 +2691,8 @@ export function ChatStream({
           buttonStyle={scrollToBottomStyle}
           iconKey={scrollToBottomIcon}
           position={scrollToBottomPosition}
-          className={cn(hasDockedDrawer ? 'bottom-56 z-30' : 'bottom-36 z-30', scrollerChrome)}
+          style={scrollToBottomStylePos}
+          className={cn('z-30', scrollerChrome)}
         />
       ) : null}
       {showAgentNotifications ? (
