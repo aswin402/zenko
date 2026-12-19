@@ -53,8 +53,9 @@ use zenko_core::{
     ZBROWSER_WEBKIT_DEFAULT_DPI, ZBROWSER_WEBKIT_DEFAULT_USER_AGENT,
     ZBROWSER_WEBKIT_DISABLE_GPU_ENV, ZBROWSER_WEBKIT_DPI_PANGO_SCALE,
     ZBROWSER_WEBKIT_ENABLE_WEBGL_ENV, ZBROWSER_WEBKIT_GUI_RAM_LIMIT_MB,
-    ZBROWSER_WEBKIT_MAX_AUTO_RELOAD_ON_CRASH, ZBROWSER_WEBKIT_NAV_MAX_REDIRECT_RETRIES,
-    ZBROWSER_WEBKIT_NAV_SETTLE_MS, ZBROWSER_WEBKIT_RAM_CONSERVATIVE_GUI,
+    ZBROWSER_WEBKIT_MAX_AUTO_RELOAD_ON_CRASH, ZBROWSER_WEBKIT_NAV_COMMIT_SETTLE_MS,
+    ZBROWSER_WEBKIT_NAV_MAX_REDIRECT_RETRIES, ZBROWSER_WEBKIT_NAV_SETTLE_MS,
+    ZBROWSER_WEBKIT_RAM_CONSERVATIVE_GUI,
     ZBROWSER_WEBKIT_RAM_CONSERVATIVE_HEADLESS, ZBROWSER_WEBKIT_RAM_LIMIT_MB,
     ZBROWSER_WEBKIT_RAM_POLL_SECS_GUI, ZBROWSER_WEBKIT_RAM_POLL_SECS_HEADLESS,
     ZBROWSER_WEBKIT_RAM_STRICT_GUI, ZBROWSER_WEBKIT_RAM_STRICT_HEADLESS,
@@ -201,27 +202,10 @@ fn extract_http_origin(url: &str) -> Option<String> {
     (!authority.is_empty()).then(|| format!("{scheme}{}", authority.to_ascii_lowercase()))
 }
 
-/// Measures aggregate PSS (MiB) across `zenko-webkit` and its direct WebKit child processes.
+/// Measures aggregate PSS (MiB) across `zenko-webkit` and its direct WebKit child processes
+/// using `/proc/<pid>/task/*/children` (reads ~3–6 files in <0.2ms instead of scanning every OS PID).
 fn measure_self_tree_pss_mb() -> u64 {
     let root_pid = std::process::id();
-    let mut children: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return 0;
-    };
-    for ent in entries.flatten() {
-        let Ok(pid) = ent.file_name().to_string_lossy().parse::<u32>() else {
-            continue;
-        };
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            continue;
-        };
-        let Some(after) = stat.rsplit_once(')').map(|(_, r)| r) else {
-            continue;
-        };
-        if let Some(ppid) = after.split_whitespace().nth(1).and_then(|s| s.parse::<u32>().ok()) {
-            children.entry(ppid).or_default().push(pid);
-        }
-    }
     let mut queue = std::collections::VecDeque::from([root_pid]);
     let mut visited = std::collections::HashSet::new();
     let mut total_kb: u64 = 0;
@@ -232,16 +216,29 @@ fn measure_self_tree_pss_mb() -> u64 {
         if let Ok(rollup) = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")) {
             for line in rollup.lines() {
                 if let Some(rest) = line.strip_prefix("Pss:") {
-                    if let Some(kb) = rest.split_whitespace().next().and_then(|s| s.parse::<u64>().ok()) {
+                    if let Some(kb) = rest
+                        .split_whitespace()
+                        .next()
+                        .and_then(|s| s.parse::<u64>().ok())
+                    {
                         total_kb = total_kb.saturating_add(kb);
                     }
                     break;
                 }
             }
         }
-        if let Some(kids) = children.get(&pid) {
-            for &kid in kids {
-                queue.push_back(kid);
+        if let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) {
+            for task_ent in tasks.flatten() {
+                let children_path = task_ent.path().join("children");
+                if let Ok(raw) = std::fs::read_to_string(&children_path) {
+                    for tok in raw.split_whitespace() {
+                        if let Ok(child_pid) = tok.parse::<u32>()
+                            && !visited.contains(&child_pid)
+                        {
+                            queue.push_back(child_pid);
+                        }
+                    }
+                }
             }
         }
     }
@@ -423,11 +420,6 @@ extern "C" fn on_view_load_overlay_sync(
             return;
         };
         state.web_process_crash_count = 0;
-        if let Some(trim_fn) = state.api.malloc_trim {
-            unsafe {
-                let _ = trim_fn(0);
-            }
-        }
         if !state.gui {
             return;
         }
@@ -1420,9 +1412,11 @@ struct NavWaiter {
     redirect_retries: u8,
     require_started: bool,
     saw_started: bool,
+    timed_out: bool,
     changed_hid: c_ulong,
     failed_hid: c_ulong,
     timeout_sid: c_uint,
+    commit_settle_sid: c_uint,
     done: bool,
 }
 
@@ -1451,6 +1445,10 @@ impl NavWaiter {
                 // `g_timeout_add_full` invokes `destroy_waiter_rc` automatically on cancel!
                 (self.api.g_source_remove)(self.timeout_sid);
                 self.timeout_sid = 0;
+            }
+            if self.commit_settle_sid != 0 {
+                (self.api.g_source_remove)(self.commit_settle_sid);
+                self.commit_settle_sid = 0;
             }
         }
     }
@@ -1494,7 +1492,7 @@ impl NavWaiter {
 extern "C" fn on_nav_settle_done(user_data: *mut c_void) -> GBoolean {
     // Borrow only; GLib invokes `destroy_waiter_rc` when `G_SOURCE_REMOVE` completes.
     let waiter_rc = unsafe { &*(user_data as *const Rc<RefCell<NavWaiter>>) }.clone();
-    let (api, req_id, view, tab_id, tab_index, isolated, timeout_secs, redirect_retries) = {
+    let (api, req_id, view, tab_id, tab_index, isolated, timeout_secs, redirect_retries, timed_out) = {
         let w = waiter_rc.borrow();
         (
             w.api,
@@ -1505,6 +1503,7 @@ extern "C" fn on_nav_settle_done(user_data: *mut c_void) -> GBoolean {
             w.isolated,
             w.timeout_secs,
             w.redirect_retries,
+            w.timed_out,
         )
     };
     let tab_alive = ENGINE.with(|cell| {
@@ -1518,12 +1517,12 @@ extern "C" fn on_nav_settle_done(user_data: *mut c_void) -> GBoolean {
         return G_SOURCE_REMOVE;
     }
     let still_loading = unsafe { (api.webkit_web_view_is_loading)(view) != 0 };
-    if still_loading && redirect_retries < ZBROWSER_WEBKIT_NAV_MAX_REDIRECT_RETRIES {
+    if !timed_out && still_loading && redirect_retries < ZBROWSER_WEBKIT_NAV_MAX_REDIRECT_RETRIES {
         attach_load_waiter_inner(
             api,
             req_id,
             view,
-            timeout_secs.clamp(4, 12),
+            timeout_secs.clamp(4, 8),
             tab_id,
             tab_index,
             isolated,
@@ -1565,10 +1564,60 @@ extern "C" fn on_nav_settle_done(user_data: *mut c_void) -> GBoolean {
     G_SOURCE_REMOVE
 }
 
+extern "C" fn on_nav_commit_settle(user_data: *mut c_void) -> GBoolean {
+    let waiter_rc = unsafe { &*(user_data as *const Rc<RefCell<NavWaiter>>) }.clone();
+    let should_finish = {
+        let mut w = waiter_rc.borrow_mut();
+        w.commit_settle_sid = 0;
+        if w.done {
+            false
+        } else {
+            let url = unsafe { WebKitApi::cstr_to_string((w.api.webkit_web_view_get_uri)(w.view)) };
+            if url.starts_with("http://") || url.starts_with("https://") {
+                w.timed_out = true;
+                true
+            } else {
+                false
+            }
+        }
+    };
+    if should_finish {
+        NavWaiter::finish_with_settle(waiter_rc);
+    }
+    G_SOURCE_REMOVE
+}
+
 extern "C" fn on_load_changed(_view: *mut c_void, load_event: c_int, user_data: *mut c_void) {
     let waiter_rc = unsafe { &*(user_data as *const Rc<RefCell<NavWaiter>>) }.clone();
-    if load_event == 0 || load_event == 2 {
-        waiter_rc.borrow_mut().saw_started = true;
+    if load_event == 0 || load_event == 1 {
+        let mut w = waiter_rc.borrow_mut();
+        w.saw_started = true;
+        if w.commit_settle_sid != 0 {
+            unsafe { (w.api.g_source_remove)(w.commit_settle_sid) };
+            w.commit_settle_sid = 0;
+        }
+        return;
+    }
+    if load_event == 2 {
+        let api = {
+            let mut w = waiter_rc.borrow_mut();
+            w.saw_started = true;
+            if w.done || w.commit_settle_sid != 0 {
+                return;
+            }
+            w.api
+        };
+        let commit_ptr = Box::into_raw(Box::new(waiter_rc.clone())) as *mut c_void;
+        let sid = unsafe {
+            (api.g_timeout_add_full)(
+                G_PRIORITY_DEFAULT,
+                ZBROWSER_WEBKIT_NAV_COMMIT_SETTLE_MS,
+                on_nav_commit_settle,
+                commit_ptr,
+                Some(destroy_waiter_rc),
+            )
+        };
+        waiter_rc.borrow_mut().commit_settle_sid = sid;
         return;
     }
     if load_event != WEBKIT_LOAD_FINISHED {
@@ -1611,6 +1660,7 @@ extern "C" fn on_nav_timeout(user_data: *mut c_void) -> GBoolean {
     {
         let mut w = waiter_rc.borrow_mut();
         w.timeout_sid = 0;
+        w.timed_out = true;
     }
     NavWaiter::finish_with_settle(waiter_rc);
     G_SOURCE_REMOVE
@@ -1672,9 +1722,11 @@ fn attach_load_waiter_inner(
         redirect_retries,
         require_started,
         saw_started: false,
+        timed_out: false,
         changed_hid: 0,
         failed_hid: 0,
         timeout_sid: 0,
+        commit_settle_sid: 0,
         done: false,
     }));
     let sig_changed = WebKitApi::cstring("load-changed");
@@ -1701,7 +1753,7 @@ fn attach_load_waiter_inner(
             drop_waiter_rc as *const c_void,
             0,
         );
-        let timeout_ms = (timeout_secs.clamp(2, 45) * 1000) as c_uint;
+        let timeout_ms = (timeout_secs.saturating_sub(2).clamp(2, 28) * 1000) as c_uint;
         let timeout_sid = (api.g_timeout_add_full)(
             G_PRIORITY_DEFAULT,
             timeout_ms,
@@ -2277,9 +2329,11 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                     redirect_retries: 0,
                     require_started: false,
                     saw_started: true,
+                    timed_out: true,
                     changed_hid: 0,
                     failed_hid: 0,
                     timeout_sid: 0,
+                    commit_settle_sid: 0,
                     done: false,
                 }));
                 NavWaiter::finish_with_settle(waiter);

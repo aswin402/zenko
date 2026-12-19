@@ -28,9 +28,10 @@ use zenko_core::{
     BrowserDialogInfo, BrowserDisplayMode, BrowserDownloadInfo, BrowserEmulateSpec,
     BrowserFrameInfo, BrowserRouteRule, BrowserTabInfo, HUB_SUBDIR_ARTIFACTS_DOWNLOADS, Result,
     ZBROWSER_BACKEND_ID_CDP, ZBROWSER_BACKEND_ID_LIGHTPANDA, ZBROWSER_BACKEND_ID_MOLI,
-    ZBROWSER_BACKEND_ID_OBSCURA, ZBROWSER_BLOCKED_ASSET_PATTERNS, ZBROWSER_CDP_POLL_INTERVAL_MS,
-    ZBROWSER_CDP_STARTUP_TIMEOUT_MS, ZBROWSER_CHROMIUM_GUI_GPU_FLAGS, ZBROWSER_DENIED_CDP_METHODS,
-    ZBROWSER_GUI_AUTOPLAY_FLAG,
+    ZBROWSER_BACKEND_ID_OBSCURA, ZBROWSER_BLOCKED_ASSET_PATTERNS, ZBROWSER_BRIDGE_MISSING_SENTINEL,
+    ZBROWSER_BRIDGE_VERSION, ZBROWSER_CDP_POLL_INTERVAL_MS, ZBROWSER_CDP_STARTUP_TIMEOUT_MS,
+    ZBROWSER_CHROMIUM_GUI_GPU_FLAGS, ZBROWSER_CHROMIUM_GUI_HEAP_FLAGS,
+    ZBROWSER_CHROMIUM_HEADLESS_HEAP_FLAGS, ZBROWSER_DENIED_CDP_METHODS, ZBROWSER_GUI_AUTOPLAY_FLAG,
     ZBROWSER_HEADLESS_AUDIO_FLAG, ZBROWSER_IGNORED_URL_PREFIXES, ZBROWSER_LOW_RAM_FLAGS,
     ZBROWSER_MAX_TABS, ZBROWSER_MAX_VIEWPORT, ZBROWSER_MIN_VIEWPORT,
     ZBROWSER_STDERR_TAIL_MAX_BYTES, ZBROWSER_TRACKER_URL_PATTERNS, ZenkoError, find_device_preset,
@@ -747,10 +748,12 @@ impl CdpBackend {
         self.active_frame_id = None;
         self.active_frame_context_id = None;
 
-        // Enable core CDP domains and register `zbrowser_bridge.js` for every new document!
-        let _ = self.call_active("Page.enable", json!({}), 8).await;
-        let _ = self.call_active("Runtime.enable", json!({}), 8).await;
-        let _ = self.call_active("Network.enable", json!({}), 8).await;
+        // Enable core CDP domains in parallel and register `zbrowser_bridge.js` for every new document!
+        let _ = tokio::join!(
+            self.call_active("Page.enable", json!({}), 8),
+            self.call_active("Runtime.enable", json!({}), 8),
+            self.call_active("Network.enable", json!({}), 8),
+        );
         let mut blocked_urls: Vec<&str> = Vec::new();
         if self.block_images && self.mode == BrowserDisplayMode::Headless {
             blocked_urls.extend_from_slice(ZBROWSER_BLOCKED_ASSET_PATTERNS);
@@ -880,6 +883,7 @@ impl CdpBackend {
 
     async fn wait_document_ready(&self, timeout_secs: u64) {
         let deadline = Instant::now() + Duration::from_secs(timeout_secs.clamp(2, 30));
+        let mut interactive_since: Option<Instant> = None;
         while Instant::now() < deadline {
             if let Ok(v) = self
                 .call_active(
@@ -899,12 +903,48 @@ impl CdpBackend {
                     .unwrap_or("");
                 if state == "complete" {
                     // Brief settle for immediate SPA hydration
-                    tokio::time::sleep(Duration::from_millis(220)).await;
+                    tokio::time::sleep(Duration::from_millis(140)).await;
                     return;
                 }
+                if state == "interactive" {
+                    let since = *interactive_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= Duration::from_millis(2_000) {
+                        return;
+                    }
+                }
             }
-            tokio::time::sleep(Duration::from_millis(120)).await;
+            tokio::time::sleep(Duration::from_millis(75)).await;
         }
+    }
+
+    async fn run_cdp_eval(&self, expr: &str, timeout_secs: u64) -> Result<Value> {
+        let mut params = json!({
+            "expression": expr,
+            "awaitPromise": true,
+            "returnByValue": true
+        });
+        if let Some(ctx_id) = self.active_frame_context_id
+            && let Some(obj) = params.as_object_mut()
+        {
+            obj.insert("contextId".into(), json!(ctx_id));
+        }
+        let res = self
+            .call_active("Runtime.evaluate", params, timeout_secs)
+            .await?;
+        if let Some(exc) = res.get("exceptionDetails") {
+            let msg = exc
+                .get("exception")
+                .and_then(|e| e.get("description"))
+                .or_else(|| exc.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or("JavaScript evaluation failed");
+            return Err(ZenkoError::Tool(msg.to_string()));
+        }
+        Ok(res
+            .get("result")
+            .and_then(|r| r.get("value"))
+            .cloned()
+            .unwrap_or(Value::Null))
     }
 }
 
@@ -1202,7 +1242,6 @@ impl BrowserBackend for CdpBackend {
             return Err(ZenkoError::Tool(format!("navigation failed: {err_text}")));
         }
         self.wait_document_ready(timeout_secs).await;
-        let _ = self.ensure_bridge_installed().await;
         Ok(self.current_url_and_title().await)
     }
 
@@ -1261,39 +1300,21 @@ impl BrowserBackend for CdpBackend {
     }
 
     async fn eval_bridge(&mut self, expr: &str, timeout_secs: u64) -> Result<Value> {
-        let _ = self.ensure_bridge_installed().await;
-        let mut params = json!({
-            "expression": expr,
-            "awaitPromise": true,
-            "returnByValue": true
-        });
-        if let Some(ctx_id) = self.active_frame_context_id
-            && let Some(obj) = params.as_object_mut()
-        {
-            obj.insert("contextId".into(), json!(ctx_id));
+        // Zero-reparse lazy 1-RTT eval: trust `Page.addScriptToEvaluateOnNewDocument` preload
+        // and only transmit/parse the 150 KB `bridge.js` payload if the target context lacks it.
+        let guarded = format!(
+            "(async () => {{ if (!(window.__zbrowser && window.__zbrowser.__v === {ZBROWSER_BRIDGE_VERSION})) return \"{ZBROWSER_BRIDGE_MISSING_SENTINEL}\"; return await (\n{expr}\n); }})()"
+        );
+        let first = self.run_cdp_eval(&guarded, timeout_secs).await?;
+        if first.as_str() == Some(ZBROWSER_BRIDGE_MISSING_SENTINEL) {
+            let _ = self.ensure_bridge_installed().await;
+            return self.run_cdp_eval(expr, timeout_secs).await;
         }
-        let res = self
-            .call_active("Runtime.evaluate", params, timeout_secs)
-            .await?;
-        if let Some(exc) = res.get("exceptionDetails") {
-            let msg = exc
-                .get("exception")
-                .and_then(|e| e.get("description"))
-                .or_else(|| exc.get("text"))
-                .and_then(Value::as_str)
-                .unwrap_or("JavaScript evaluation failed");
-            return Err(ZenkoError::Tool(msg.to_string()));
-        }
-        Ok(res
-            .get("result")
-            .and_then(|r| r.get("value"))
-            .cloned()
-            .unwrap_or(Value::Null))
+        Ok(first)
     }
 
     async fn wait_settle_and_url(&mut self, timeout_secs: u64) -> Result<(String, String)> {
         self.wait_document_ready(timeout_secs).await;
-        let _ = self.ensure_bridge_installed().await;
         Ok(self.current_url_and_title().await)
     }
 
@@ -2020,11 +2041,17 @@ fn spawn_chromium_process(
             if !is_headless_shell {
                 cmd.arg("--headless=new");
             }
+            for flag in ZBROWSER_CHROMIUM_HEADLESS_HEAP_FLAGS {
+                cmd.arg(flag);
+            }
             cmd.arg("--disable-gpu");
             cmd.arg("--disable-software-rasterizer");
         }
         BrowserDisplayMode::Gui => {
-            // Visible desktop window: keep GPU rasterization, zero-copy compositing, and audio enabled.
+            // Visible desktop window: keep GPU rasterization, generous V8 heap headroom, and audio enabled.
+            for flag in ZBROWSER_CHROMIUM_GUI_HEAP_FLAGS {
+                cmd.arg(flag);
+            }
             #[cfg(target_os = "linux")]
             for flag in ZBROWSER_CHROMIUM_GUI_GPU_FLAGS {
                 cmd.arg(flag);

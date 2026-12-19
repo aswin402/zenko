@@ -10,9 +10,11 @@ use zenko_core::{
     ZBROWSER_BACKEND_HELIUM, ZBROWSER_BACKEND_LIGHTPANDA, ZBROWSER_BACKEND_MOLI,
     ZBROWSER_BACKEND_OBSCURA, ZBROWSER_BACKEND_SAFARI, ZBROWSER_BACKEND_VIVALDI,
     ZBROWSER_BACKEND_WEBKIT, ZBROWSER_BRAVE_BINARIES, ZBROWSER_BRAVE_MACOS_PATHS,
-    ZBROWSER_CHROMIUM_BINARIES, ZBROWSER_CHROMIUM_MACOS_PATHS, ZBROWSER_DEVTOOLS_ACTIVE_PORT_DIRS,
+    ZBROWSER_CHROMIUM_BINARIES, ZBROWSER_CHROMIUM_LINUX_EXTRA_PATHS,
+    ZBROWSER_CHROMIUM_MACOS_PATHS, ZBROWSER_DEVTOOLS_ACTIVE_PORT_DIRS,
     ZBROWSER_EDGE_BINARIES, ZBROWSER_EDGE_MACOS_PATHS, ZBROWSER_FIREFOX_BINARIES,
-    ZBROWSER_FIREFOX_MACOS_PATHS, ZBROWSER_HELIUM_BINARIES, ZBROWSER_HELIUM_MACOS_PATHS,
+    ZBROWSER_FIREFOX_LINUX_EXTRA_PATHS, ZBROWSER_FIREFOX_MACOS_PATHS, ZBROWSER_HELIUM_BINARIES,
+    ZBROWSER_HELIUM_MACOS_PATHS,
     ZBROWSER_LIGHTPANDA_BINARIES, ZBROWSER_MOLI_BINARIES, ZBROWSER_OBSCURA_BINARIES,
     ZBROWSER_PLAYWRIGHT_CACHE_REL, ZBROWSER_SAFARI_MACOS_PATHS, ZBROWSER_VIVALDI_BINARIES,
     ZBROWSER_VIVALDI_MACOS_PATHS, ZBROWSER_WAYLAND_SOCKET_CANDIDATES,
@@ -77,6 +79,33 @@ pub fn discover_chromium_binary(
                         is_headless_shell: false,
                     });
                 }
+            }
+        }
+    }
+
+    // Search standard Linux Chrome/Chromium/Flatpak/Snap locations before falling back to
+    // Playwright's "Chrome for Testing" binary (real system Chrome is preferred in GUI mode).
+    for linux_path in ZBROWSER_CHROMIUM_LINUX_EXTRA_PATHS {
+        let p = PathBuf::from(linux_path);
+        if is_executable_file(&p) {
+            return Some(DiscoveredBrowser {
+                path: p,
+                is_headless_shell: false,
+            });
+        }
+    }
+    if let Some(home) = dirs::home_dir() {
+        for user_rel in [
+            ".local/share/flatpak/exports/bin/com.google.Chrome",
+            ".local/share/flatpak/exports/bin/org.chromium.Chromium",
+            ".local/share/flatpak/exports/bin/com.brave.Browser",
+        ] {
+            let p = home.join(user_rel);
+            if is_executable_file(&p) {
+                return Some(DiscoveredBrowser {
+                    path: p,
+                    is_headless_shell: false,
+                });
             }
         }
     }
@@ -268,10 +297,22 @@ pub fn discover_firefox_binary(override_path: &str) -> Option<PathBuf> {
             return Some(p);
         }
     }
-    for extra in ["/snap/bin/firefox", "/usr/lib/firefox/firefox", "/opt/firefox/firefox"] {
+    for extra in ZBROWSER_FIREFOX_LINUX_EXTRA_PATHS {
         let p = PathBuf::from(extra);
         if is_executable_file(&p) {
             return Some(p);
+        }
+    }
+    if let Some(home) = dirs::home_dir() {
+        for user_rel in [
+            ".local/share/flatpak/exports/bin/org.mozilla.firefox",
+            ".local/share/flatpak/exports/bin/io.gitlab.librewolf-community",
+            ".local/share/flatpak/exports/bin/app.zen_browser.zen",
+        ] {
+            let p = home.join(user_rel);
+            if is_executable_file(&p) {
+                return Some(p);
+            }
         }
     }
     for mac in ZBROWSER_FIREFOX_MACOS_PATHS {

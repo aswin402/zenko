@@ -4,7 +4,7 @@
 
 use crate::backend::{BrowserBackend, LaunchSpec};
 use crate::cdp::ZBROWSER_BRIDGE_JS;
-use crate::discovery::discover_firefox_binary;
+use crate::discovery::{DesktopDisplayTarget, detect_desktop_display, discover_firefox_binary};
 use async_trait::async_trait;
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
@@ -21,15 +21,23 @@ use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 use zenko_core::{
-    BrowserDisplayMode, BrowserTabInfo, Result, ZBROWSER_BACKEND_ID_FIREFOX,
-    ZBROWSER_CDP_POLL_INTERVAL_MS, ZBROWSER_CDP_STARTUP_TIMEOUT_MS, ZBROWSER_FIREFOX_LOW_RAM_PREFS,
-    ZBROWSER_MAX_TABS, ZBROWSER_SNAP_FIREFOX_PROFILE_REL, ZenkoError,
+    BrowserDialogInfo, BrowserDisplayMode, BrowserFrameInfo, BrowserTabInfo, Result,
+    ZBROWSER_BACKEND_ID_FIREFOX, ZBROWSER_BRIDGE_MISSING_SENTINEL, ZBROWSER_BRIDGE_VERSION,
+    ZBROWSER_CDP_POLL_INTERVAL_MS, ZBROWSER_CDP_STARTUP_TIMEOUT_MS, ZBROWSER_FIREFOX_GUI_PREFS,
+    ZBROWSER_FIREFOX_LOW_RAM_PREFS, ZBROWSER_MAX_TABS, ZBROWSER_SNAP_FIREFOX_PROFILE_REL,
+    ZenkoError,
 };
+
+#[derive(Default)]
+struct BidiEventState {
+    pending_dialog: Option<BrowserDialogInfo>,
+}
 
 struct BidiRpc {
     next_id: Arc<AtomicU64>,
     tx: mpsc::UnboundedSender<String>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>,
+    events: Arc<Mutex<BidiEventState>>,
     _reader_handle: tokio::task::JoinHandle<()>,
 }
 
@@ -43,7 +51,9 @@ impl BidiRpc {
         let next_id = Arc::new(AtomicU64::new(1));
         let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>> =
             Arc::new(Mutex::new(HashMap::new()));
+        let events = Arc::new(Mutex::new(BidiEventState::default()));
         let pending_reader = pending.clone();
+        let events_reader = events.clone();
 
         let writer_handle = tokio::spawn(async move {
             while let Some(msg) = rx.recv().await {
@@ -60,18 +70,56 @@ impl BidiRpc {
                 };
                 if let Message::Text(text) = msg
                     && let Ok(val) = serde_json::from_str::<Value>(text.as_str())
-                    && let Some(id) = val.get("id").and_then(Value::as_u64)
                 {
-                    let resp = match val.get("type").and_then(Value::as_str) {
-                        Some("error") => {
-                            let err = val.get("error").and_then(Value::as_str).unwrap_or("bidi_error");
-                            let msg = val.get("message").and_then(Value::as_str).unwrap_or("BiDi call failed");
-                            Err(ZenkoError::Tool(format!("WebDriver BiDi {err}: {msg}")))
+                    if let Some(id) = val.get("id").and_then(Value::as_u64) {
+                        let resp = match val.get("type").and_then(Value::as_str) {
+                            Some("error") => {
+                                let err = val
+                                    .get("error")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("bidi_error");
+                                let msg = val
+                                    .get("message")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("BiDi call failed");
+                                Err(ZenkoError::Tool(format!("WebDriver BiDi {err}: {msg}")))
+                            }
+                            _ => Ok(val.get("result").cloned().unwrap_or(Value::Null)),
+                        };
+                        if let Some(waiter) = pending_reader.lock().await.remove(&id) {
+                            let _ = waiter.send(resp);
                         }
-                        _ => Ok(val.get("result").cloned().unwrap_or(Value::Null)),
-                    };
-                    if let Some(waiter) = pending_reader.lock().await.remove(&id) {
-                        let _ = waiter.send(resp);
+                    } else if val.get("type").and_then(Value::as_str) == Some("event")
+                        && let Some(method) = val.get("method").and_then(Value::as_str)
+                    {
+                        let params = val.get("params").cloned().unwrap_or(Value::Null);
+                        match method {
+                            "browsingContext.userPromptOpened" => {
+                                let info = BrowserDialogInfo {
+                                    dialog_type: params
+                                        .get("type")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("alert")
+                                        .to_string(),
+                                    message: params
+                                        .get("message")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    url: String::new(),
+                                    default_prompt: params
+                                        .get("defaultValue")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string(),
+                                };
+                                events_reader.lock().await.pending_dialog = Some(info);
+                            }
+                            "browsingContext.userPromptClosed" => {
+                                events_reader.lock().await.pending_dialog = None;
+                            }
+                            _ => {}
+                        }
                     }
                 }
             }
@@ -86,6 +134,7 @@ impl BidiRpc {
             next_id,
             tx,
             pending,
+            events,
             _reader_handle: reader_handle,
         })
     }
@@ -122,6 +171,9 @@ pub struct BidiBackend {
     child: Option<Child>,
     rpc: BidiRpc,
     active_context: String,
+    active_frame_context: Option<String>,
+    overlay_preload_id: Option<String>,
+    isolated_user_contexts: Vec<String>,
 }
 
 impl BidiBackend {
@@ -140,7 +192,7 @@ impl BidiBackend {
         let port = pick_free_port()?;
         let profile_dir = resolve_firefox_profile_dir(&bin, &spec.profile_dir);
         std::fs::create_dir_all(&profile_dir)?;
-        write_firefox_prefs(&profile_dir, spec.mute_audio);
+        write_firefox_prefs(&profile_dir, spec.mode, spec.mute_audio);
 
         let mut cmd = Command::new(&bin);
         cmd.stdin(Stdio::null())
@@ -154,6 +206,16 @@ impl BidiBackend {
             .arg("--no-remote");
         if spec.mode == BrowserDisplayMode::Headless {
             cmd.arg("--headless");
+        } else {
+            match detect_desktop_display() {
+                Some(DesktopDisplayTarget::Wayland(sock)) => {
+                    cmd.env("WAYLAND_DISPLAY", sock);
+                }
+                Some(DesktopDisplayTarget::X11(disp)) => {
+                    cmd.env("DISPLAY", disp);
+                }
+                Some(DesktopDisplayTarget::Inherited) | None => {}
+            }
         }
         cmd.arg("about:blank");
 
@@ -190,13 +252,23 @@ impl BidiBackend {
             .await?;
 
         let preload_fn = format!("() => {{ {ZBROWSER_BRIDGE_JS} }}");
-        let _ = rpc
-            .call(
+        let _ = tokio::join!(
+            rpc.call(
                 "script.addPreloadScript",
                 json!({"functionDeclaration": preload_fn}),
                 8,
-            )
-            .await;
+            ),
+            rpc.call(
+                "session.subscribe",
+                json!({
+                    "events": [
+                        "browsingContext.userPromptOpened",
+                        "browsingContext.userPromptClosed"
+                    ]
+                }),
+                6,
+            ),
+        );
 
         let tree = rpc.call("browsingContext.getTree", json!({}), 8).await?;
         let active_context = tree
@@ -228,12 +300,23 @@ impl BidiBackend {
             child: Some(child),
             rpc,
             active_context,
+            active_frame_context: None,
+            overlay_preload_id: None,
+            isolated_user_contexts: Vec::new(),
         };
-        let _ = backend
-            .set_viewport(spec.viewport_width, spec.viewport_height)
-            .await;
+        if spec.mode == BrowserDisplayMode::Headless {
+            let _ = backend
+                .set_viewport(spec.viewport_width, spec.viewport_height)
+                .await;
+        }
         let _ = backend.ensure_bridge().await;
         Ok(backend)
+    }
+
+    fn eval_target_context(&self) -> &str {
+        self.active_frame_context
+            .as_deref()
+            .unwrap_or(self.active_context.as_str())
     }
 
     async fn ensure_bridge(&self) -> Result<()> {
@@ -243,7 +326,7 @@ impl BidiBackend {
                 "script.evaluate",
                 json!({
                     "expression": ZBROWSER_BRIDGE_JS,
-                    "target": {"context": self.active_context},
+                    "target": {"context": self.eval_target_context()},
                     "awaitPromise": false
                 }),
                 8,
@@ -278,7 +361,7 @@ impl BidiBackend {
                 "script.evaluate",
                 json!({
                     "expression": wrapped,
-                    "target": {"context": self.active_context},
+                    "target": {"context": self.eval_target_context()},
                     "awaitPromise": true
                 }),
                 timeout_secs,
@@ -388,6 +471,7 @@ impl BrowserBackend for BidiBackend {
             .ok_or_else(|| ZenkoError::Tool("Firefox BiDi create returned no context".into()))?
             .to_string();
         self.active_context = ctx_id.clone();
+        self.active_frame_context = None;
         let (final_url, title) = self.navigate(url, 25).await?;
         Ok(BrowserTabInfo {
             id: ctx_id,
@@ -395,6 +479,49 @@ impl BrowserBackend for BidiBackend {
             title,
             url: final_url,
             active: true,
+            ..BrowserTabInfo::default()
+        })
+    }
+
+    async fn open_isolated_tab(&mut self, url: &str, _space: &str) -> Result<BrowserTabInfo> {
+        let existing = self.list_tabs().await?;
+        if existing.len() >= ZBROWSER_MAX_TABS {
+            return Err(ZenkoError::Tool(format!(
+                "maximum tab limit ({ZBROWSER_MAX_TABS}) reached; close a tab first"
+            )));
+        }
+        let user_ctx_res = self
+            .rpc
+            .call("browser.createUserContext", json!({}), 8)
+            .await;
+        let mut create_params = json!({"type": "tab"});
+        let mut is_isolated = false;
+        if let Ok(uc) = user_ctx_res
+            && let Some(uc_id) = uc.get("userContext").and_then(Value::as_str)
+        {
+            create_params["userContext"] = json!(uc_id);
+            self.isolated_user_contexts.push(uc_id.to_string());
+            is_isolated = true;
+        }
+        let created = self
+            .rpc
+            .call("browsingContext.create", create_params, 10)
+            .await?;
+        let ctx_id = created
+            .get("context")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ZenkoError::Tool("Firefox BiDi create returned no context".into()))?
+            .to_string();
+        self.active_context = ctx_id.clone();
+        self.active_frame_context = None;
+        let (final_url, title) = self.navigate(url, 25).await?;
+        Ok(BrowserTabInfo {
+            id: ctx_id,
+            index: existing.len(),
+            title,
+            url: final_url,
+            active: true,
+            isolated: is_isolated,
             ..BrowserTabInfo::default()
         })
     }
@@ -419,7 +546,7 @@ impl BrowserBackend for BidiBackend {
             )
             .await;
         self.active_context = target.id.clone();
-        let _ = self.ensure_bridge().await;
+        self.active_frame_context = None;
         Ok(BrowserTabInfo {
             active: true,
             ..target
@@ -445,28 +572,30 @@ impl BrowserBackend for BidiBackend {
             && let Some(first) = remaining.first()
         {
             self.active_context = first.id.clone();
+            self.active_frame_context = None;
         }
         Ok(remaining)
     }
 
     async fn navigate(&mut self, url: &str, timeout_secs: u64) -> Result<(String, String)> {
+        self.active_frame_context = None;
         self.rpc
             .call(
                 "browsingContext.navigate",
                 json!({
                     "context": self.active_context,
                     "url": url,
-                    "wait": "complete"
+                    "wait": "interactive"
                 }),
                 timeout_secs,
             )
             .await?;
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let _ = self.ensure_bridge().await;
+        tokio::time::sleep(Duration::from_millis(180)).await;
         Ok(self.current_url_and_title().await)
     }
 
     async fn history_delta(&mut self, delta: i32) -> Result<(String, String)> {
+        self.active_frame_context = None;
         self.rpc
             .call(
                 "browsingContext.traverseHistory",
@@ -474,20 +603,20 @@ impl BrowserBackend for BidiBackend {
                 12,
             )
             .await?;
-        tokio::time::sleep(Duration::from_millis(220)).await;
-        let _ = self.ensure_bridge().await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
         Ok(self.current_url_and_title().await)
     }
 
     async fn reload(&mut self) -> Result<(String, String)> {
+        self.active_frame_context = None;
         self.rpc
             .call(
                 "browsingContext.reload",
-                json!({"context": self.active_context, "wait": "complete"}),
+                json!({"context": self.active_context, "wait": "interactive"}),
                 15,
             )
             .await?;
-        let _ = self.ensure_bridge().await;
+        tokio::time::sleep(Duration::from_millis(160)).await;
         Ok(self.current_url_and_title().await)
     }
 
@@ -506,13 +635,21 @@ impl BrowserBackend for BidiBackend {
     }
 
     async fn eval_bridge(&mut self, expr: &str, timeout_secs: u64) -> Result<Value> {
-        let _ = self.ensure_bridge().await;
-        self.eval_raw(expr, timeout_secs).await
+        // Zero-reparse lazy 1-RTT eval: trust `script.addPreloadScript` and only inject the
+        // 150 KB `bridge.js` payload if the target browsing context lacks it.
+        let guarded = format!(
+            "(() => {{ if (!(window.__zbrowser && window.__zbrowser.__v === {ZBROWSER_BRIDGE_VERSION})) return \"{ZBROWSER_BRIDGE_MISSING_SENTINEL}\"; return (\n{expr}\n); }})()"
+        );
+        let first = self.eval_raw(&guarded, timeout_secs).await?;
+        if first.as_str() == Some(ZBROWSER_BRIDGE_MISSING_SENTINEL) {
+            let _ = self.ensure_bridge().await;
+            return self.eval_raw(expr, timeout_secs).await;
+        }
+        Ok(first)
     }
 
     async fn wait_settle_and_url(&mut self, _timeout_secs: u64) -> Result<(String, String)> {
-        tokio::time::sleep(Duration::from_millis(260)).await;
-        let _ = self.ensure_bridge().await;
+        tokio::time::sleep(Duration::from_millis(220)).await;
         Ok(self.current_url_and_title().await)
     }
 
@@ -715,13 +852,250 @@ impl BrowserBackend for BidiBackend {
             .map_err(|e| ZenkoError::Tool(format!("invalid Firefox PDF base64: {e}")))
     }
 
+    async fn set_overlay(&mut self, overlay: &Value) -> Result<()> {
+        if let Some(prev_id) = self.overlay_preload_id.take() {
+            let _ = self
+                .rpc
+                .call("script.removePreloadScript", json!({"script": prev_id}), 5)
+                .await;
+        }
+        let cfg_json = serde_json::to_string(overlay)?;
+        let decl = format!(
+            "() => {{ try {{ const cfg = {cfg_json}; window.__zbrowser_pending_overlay = cfg; const apply = () => {{ try {{ if (window.__zbrowser && window.__zbrowser.configureOverlay) window.__zbrowser.configureOverlay(cfg); }} catch (_) {{}} }}; if (document.documentElement) apply(); document.addEventListener('DOMContentLoaded', apply, {{ once: true }}); window.addEventListener('load', apply, {{ once: true }}); }} catch (_) {{}} }}"
+        );
+        if let Ok(res) = self
+            .rpc
+            .call(
+                "script.addPreloadScript",
+                json!({"functionDeclaration": decl}),
+                6,
+            )
+            .await
+            && let Some(id) = res.get("script").and_then(Value::as_str)
+        {
+            self.overlay_preload_id = Some(id.to_string());
+        }
+        Ok(())
+    }
+
+    async fn pending_dialog(&self) -> Option<BrowserDialogInfo> {
+        self.rpc.events.lock().await.pending_dialog.clone()
+    }
+
+    async fn handle_dialog(&mut self, accept: bool, prompt_text: Option<&str>) -> Result<()> {
+        let mut params = json!({
+            "context": self.active_context,
+            "accept": accept,
+        });
+        if let Some(txt) = prompt_text {
+            params["userText"] = json!(txt);
+        }
+        self.rpc
+            .call("browsingContext.handleUserPrompt", params, 8)
+            .await?;
+        self.rpc.events.lock().await.pending_dialog = None;
+        Ok(())
+    }
+
+    async fn list_cookies(&mut self) -> Result<Vec<Value>> {
+        if let Ok(res) = self
+            .rpc
+            .call(
+                "storage.getCookies",
+                json!({"partition": {"type": "context", "context": self.active_context}}),
+                8,
+            )
+            .await
+            && let Some(arr) = res.get("cookies").and_then(Value::as_array)
+        {
+            let normalized: Vec<Value> = arr
+                .iter()
+                .map(|c| {
+                    let val_str = c
+                        .get("value")
+                        .and_then(|v| v.get("value").and_then(Value::as_str).or_else(|| v.as_str()))
+                        .unwrap_or("");
+                    json!({
+                        "name": c.get("name").and_then(Value::as_str).unwrap_or(""),
+                        "value": val_str,
+                        "domain": c.get("domain").and_then(Value::as_str).unwrap_or(""),
+                        "path": c.get("path").and_then(Value::as_str).unwrap_or("/"),
+                        "httpOnly": c.get("httpOnly").and_then(Value::as_bool).unwrap_or(false),
+                        "secure": c.get("secure").and_then(Value::as_bool).unwrap_or(false),
+                    })
+                })
+                .collect();
+            return Ok(normalized);
+        }
+        let js = r#"(() => {
+            const raw = document.cookie || '';
+            if (!raw.trim()) return [];
+            return raw.split(';').map((pair) => {
+                const idx = pair.indexOf('=');
+                const name = (idx >= 0 ? pair.slice(0, idx) : pair).trim();
+                const value = idx >= 0 ? pair.slice(idx + 1).trim() : '';
+                return { name, value, domain: location.hostname, path: '/', httpOnly: false, secure: location.protocol === 'https:' };
+            }).filter((c) => c.name.length > 0);
+        })()"#;
+        let val = self.eval_bridge(js, 8).await?;
+        Ok(val.as_array().cloned().unwrap_or_default())
+    }
+
+    async fn set_cookies(&mut self, cookies: &[Value]) -> Result<usize> {
+        let mut applied = 0usize;
+        for c in cookies {
+            let Some(name) = c.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let value = c.get("value").and_then(Value::as_str).unwrap_or("");
+            let domain = c.get("domain").and_then(Value::as_str).unwrap_or("");
+            let path = c.get("path").and_then(Value::as_str).unwrap_or("/");
+            let mut cookie_obj = json!({
+                "name": name,
+                "value": { "type": "string", "value": value },
+                "path": path,
+                "httpOnly": c.get("httpOnly").and_then(Value::as_bool).unwrap_or(false),
+                "secure": c.get("secure").and_then(Value::as_bool).unwrap_or(false),
+            });
+            if !domain.is_empty() {
+                cookie_obj["domain"] = json!(domain);
+            }
+            let bidi_ok = self
+                .rpc
+                .call(
+                    "storage.setCookie",
+                    json!({
+                        "cookie": cookie_obj,
+                        "partition": {"type": "context", "context": self.active_context}
+                    }),
+                    6,
+                )
+                .await
+                .is_ok();
+            if bidi_ok {
+                applied += 1;
+            }
+        }
+        Ok(applied)
+    }
+
+    async fn clear_cookies(&mut self) -> Result<()> {
+        let _ = self
+            .rpc
+            .call(
+                "storage.deleteCookies",
+                json!({"partition": {"type": "context", "context": self.active_context}}),
+                8,
+            )
+            .await;
+        Ok(())
+    }
+
+    async fn list_frames(&mut self) -> Result<Vec<BrowserFrameInfo>> {
+        let tree = self
+            .rpc
+            .call(
+                "browsingContext.getTree",
+                json!({"root": self.active_context}),
+                8,
+            )
+            .await?;
+        let mut frames = Vec::new();
+        let active_sel = self
+            .active_frame_context
+            .as_deref()
+            .unwrap_or(self.active_context.as_str());
+        if let Some(roots) = tree.get("contexts").and_then(Value::as_array) {
+            for root in roots {
+                collect_bidi_frames(root, None, active_sel, &mut frames);
+            }
+        }
+        Ok(frames)
+    }
+
+    async fn select_frame(&mut self, target: Option<&str>) -> Result<BrowserFrameInfo> {
+        let frames = self.list_frames().await?;
+        let needle = target.map(str::trim).unwrap_or("");
+        if needle.is_empty() || needle.eq_ignore_ascii_case("main") || needle == "0" {
+            self.active_frame_context = None;
+            let mut main = frames
+                .into_iter()
+                .next()
+                .ok_or_else(|| ZenkoError::Tool("no main frame in Firefox tab".into()))?;
+            main.active = true;
+            return Ok(main);
+        }
+        let matched = match needle.parse::<usize>() {
+            Ok(idx) => frames.get(idx).cloned(),
+            Err(_) => {
+                let lower = needle.to_ascii_lowercase();
+                frames
+                    .iter()
+                    .find(|f| {
+                        f.frame_id == needle || f.url.to_ascii_lowercase().contains(&lower)
+                    })
+                    .cloned()
+            }
+        }
+        .ok_or_else(|| ZenkoError::NotFound(format!("Firefox iframe `{needle}` not found")))?;
+        self.active_frame_context = match matched.is_main {
+            true => None,
+            false => Some(matched.frame_id.clone()),
+        };
+        Ok(BrowserFrameInfo {
+            active: true,
+            ..matched
+        })
+    }
+
     async fn shutdown(&mut self) -> Result<()> {
+        for uc_id in self.isolated_user_contexts.drain(..) {
+            let _ = self
+                .rpc
+                .call("browser.removeUserContext", json!({"userContext": uc_id}), 3)
+                .await;
+        }
         let _ = self.rpc.call("session.end", json!({}), 3).await;
         if let Some(mut child) = self.child.take() {
             let _ = child.kill().await;
             let _ = child.wait().await;
         }
         Ok(())
+    }
+}
+
+fn collect_bidi_frames(
+    node: &Value,
+    parent_id: Option<&str>,
+    active_ctx: &str,
+    out: &mut Vec<BrowserFrameInfo>,
+) {
+    let fid = node
+        .get("context")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if fid.is_empty() {
+        return;
+    }
+    let is_main = parent_id.is_none();
+    out.push(BrowserFrameInfo {
+        index: out.len(),
+        frame_id: fid.clone(),
+        parent_id: parent_id.map(String::from),
+        name: String::new(),
+        url: node
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        is_main,
+        active: fid == active_ctx,
+    });
+    if let Some(children) = node.get("children").and_then(Value::as_array) {
+        for child in children {
+            collect_bidi_frames(child, Some(&fid), active_ctx, out);
+        }
     }
 }
 
@@ -802,9 +1176,13 @@ async fn wait_for_bidi_rpc(ws_url: &str, child: &mut Child) -> Result<BidiRpc> {
     )))
 }
 
-fn write_firefox_prefs(profile_dir: &PathBuf, mute_audio: bool) {
+fn write_firefox_prefs(profile_dir: &PathBuf, mode: BrowserDisplayMode, mute_audio: bool) {
     let mut prefs = String::new();
-    for &(key, val) in ZBROWSER_FIREFOX_LOW_RAM_PREFS {
+    let table = match mode {
+        BrowserDisplayMode::Gui => ZBROWSER_FIREFOX_GUI_PREFS,
+        BrowserDisplayMode::Headless | BrowserDisplayMode::Attach => ZBROWSER_FIREFOX_LOW_RAM_PREFS,
+    };
+    for &(key, val) in table {
         prefs.push_str(&format!("user_pref(\"{key}\", {val});\n"));
     }
     match mute_audio {

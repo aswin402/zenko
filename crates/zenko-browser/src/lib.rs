@@ -957,7 +957,21 @@ impl BrowserManager {
 
                 let mut initial_known_urls: Vec<String> = Vec::new();
                 if let Some(u) = initial_url.map(str::trim).filter(|s| !s.is_empty()) {
-                    let (final_u, _) = backend.navigate(u, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS).await?;
+                    let (final_u, _) = match backend.navigate(u, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS).await {
+                        Ok(pair) => pair,
+                        Err(nav_err) => {
+                            if is_dead_channel_error(&nav_err)
+                                || is_recoverable_nav_timeout(&nav_err)
+                            {
+                                self.backend_failures
+                                    .lock()
+                                    .await
+                                    .insert((launched_kind, mode), Instant::now());
+                                let _ = backend.shutdown().await;
+                            }
+                            return Err(nav_err);
+                        }
+                    };
                     let keep = if final_u.starts_with("http://") || final_u.starts_with("https://") {
                         final_u
                     } else {
@@ -1122,17 +1136,46 @@ impl BrowserManager {
         let cfg = self.current_config();
         let validated = validate_browser_url(url, &cfg).await?;
 
+        let mut recovery_mode: Option<BrowserDisplayMode> = None;
         for attempt in 0..2 {
-            self.ensure_running().await?;
+            match recovery_mode {
+                Some(prev_mode) => {
+                    self.open(Some(prev_mode), None, None, None, None, None).await?;
+                }
+                None => {
+                    self.ensure_running().await?;
+                }
+            }
             match self
                 .navigate_once(&cfg, &validated.normalized, new_tab, workspace, isolated)
                 .await
             {
                 Ok(res) => return Ok(res),
-                Err(err) if attempt == 0 && is_dead_channel_error(&err) => {
-                    let mut guard = self.session.lock().await;
-                    if let Some(mut dead) = guard.take() {
-                        let _ = dead.backend.shutdown().await;
+                Err(err)
+                    if attempt == 0
+                        && (is_dead_channel_error(&err) || is_recoverable_nav_timeout(&err)) =>
+                {
+                    let failed_info = {
+                        let mut guard = self.session.lock().await;
+                        if let Some(mut dead) = guard.take() {
+                            let kind = BrowserBackendKind::parse(dead.backend.backend_name());
+                            let mode = dead.backend.mode();
+                            let _ = dead.backend.shutdown().await;
+                            Some((kind, mode))
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some((kind_opt, mode)) = failed_info {
+                        recovery_mode = Some(mode);
+                        if is_recoverable_nav_timeout(&err)
+                            && let Some(kind) = kind_opt
+                        {
+                            self.backend_failures
+                                .lock()
+                                .await
+                                .insert((kind, mode), Instant::now());
+                        }
                     }
                 }
                 Err(err) => return Err(err),
@@ -3704,6 +3747,13 @@ fn is_dead_channel_error(err: &ZenkoError) -> bool {
         .any(|needle| lower.contains(needle))
 }
 
+fn is_recoverable_nav_timeout(err: &ZenkoError) -> bool {
+    let lower = err.to_string().to_ascii_lowercase();
+    lower.contains("rpc `navigate` timed out")
+        || lower.contains("cdp `page.navigate` timed out")
+        || lower.contains("bidi `browsingcontext.navigate` timed out")
+}
+
 /// Normalizes raw `eval_js` code into a single async-awaitable expression so multi-statement
 /// scripts (`const v = ...; return v;`) execute cleanly across WebKit, CDP, and BiDi without
 /// triggering `SyntaxError` inside `return await (<expr>);` wrappers (zero regex).
@@ -4826,5 +4876,30 @@ document.addEventListener('pointerup', (e) => { window.__dragLog.up++; window.__
         // On plain HTTP, Secure cookies must be withheld!
         let http_hdr = format_cookie_header_for_target(&cookies, &host, &path, false).expect("http");
         assert_eq!(http_hdr, "pref=dark");
+    }
+
+    #[test]
+    fn nav_timeout_classifier_and_gui_vs_headless_engine_profiles_are_consistent() {
+        assert!(is_recoverable_nav_timeout(&ZenkoError::Tool(
+            "zenko-webkit RPC `navigate` timed out after 35s".into()
+        )));
+        assert!(is_recoverable_nav_timeout(&ZenkoError::Tool(
+            "CDP `Page.navigate` timed out after 30s".into()
+        )));
+        assert!(is_recoverable_nav_timeout(&ZenkoError::Tool(
+            "WebDriver BiDi `browsingContext.navigate` timed out after 30s".into()
+        )));
+        assert!(!is_recoverable_nav_timeout(&ZenkoError::Tool(
+            "Element not found".into()
+        )));
+        assert_eq!(BrowserBackendKind::parse("zenko"), Some(BrowserBackendKind::Webkit));
+        assert_eq!(BrowserBackendKind::parse("firefox"), Some(BrowserBackendKind::Firefox));
+        assert_eq!(BrowserBackendKind::parse("chrome"), Some(BrowserBackendKind::Cdp));
+        assert!(zenko_core::ZBROWSER_CHROMIUM_GUI_HEAP_FLAGS
+            .iter()
+            .any(|f| f.contains("max-old-space-size=768")));
+        assert!(zenko_core::ZBROWSER_FIREFOX_GUI_PREFS
+            .iter()
+            .any(|&(k, v)| k == "dom.ipc.processCount" && v == "4"));
     }
 }

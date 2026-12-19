@@ -797,20 +797,20 @@ pub const ZBROWSER_WEBKIT_RAM_DIET_ENV: &[(&str, &str)] = &[
     ("GST_PLUGIN_FEATURE_RANK", ZBROWSER_WEBKIT_GST_VAAPI_RANK),
 ];
 /// Native desktop GUI environment for `zenko-webkit`: keeps GPU compositing, Gigacage, and full
-/// JSC JIT enabled for smooth 60fps interaction while capping the JSC executable JIT pool (`32 MiB`),
-/// bounding compiler/GC worker threads, and freeing retired Wasm code (cuts ~155-200 MB PSS on heavy
-/// SPAs like YouTube with zero FPS loss; opt out of GPU compositing via `ZENKO_WEBKIT_DISABLE_GPU=1`).
+/// JSC JIT enabled for smooth 60fps interaction while bounding JIT reservation (`128 MiB`),
+/// allowing `1 GiB` JSC RAM headroom so heavy SPAs (Google Flow, YouTube, React) never enter
+/// emergency GC thrash, and using 2 parallel DFG/GC workers (`ZENKO_WEBKIT_DISABLE_GPU=1` opts out).
 pub const ZBROWSER_WEBKIT_GUI_ENV: &[(&str, &str)] = &[
     ("MALLOC_ARENA_MAX", "2"),
     ("NO_AT_BRIDGE", "1"),
-    ("JSC_jitMemoryReservationSize", "67108864"),
-    ("JSC_forceRAMSize", "536870912"),
+    ("JSC_jitMemoryReservationSize", "134217728"),
+    ("JSC_forceRAMSize", "1073741824"),
     ("JSC_freeRetiredWasmCode", "1"),
     ("JSC_maxNumWasmFastMemories", "0"),
-    ("JSC_numberOfDFGCompilerThreads", "1"),
+    ("JSC_numberOfDFGCompilerThreads", "2"),
     ("JSC_numberOfFTLCompilerThreads", "1"),
     ("JSC_numberOfWasmCompilerThreads", "1"),
-    ("JSC_numberOfGCMarkers", "1"),
+    ("JSC_numberOfGCMarkers", "2"),
     ("GDK_SCALE", "1"),
     ("GDK_DPI_SCALE", "1"),
     ("GST_GL_WINDOW", "dummy"),
@@ -1003,7 +1003,12 @@ pub const ZBROWSER_WEBKIT_DEFAULT_USER_AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15";
 pub const ZBROWSER_WEBKIT_DEFAULT_DPI: f64 = 96.0;
 pub const ZBROWSER_WEBKIT_NAV_SETTLE_MS: u32 = 220;
-pub const ZBROWSER_WEBKIT_NAV_MAX_REDIRECT_RETRIES: u8 = 4;
+/// Bounded post-commit settle ceiling so streaming/looping-video SPAs return promptly once
+/// the document is committed and interactive instead of waiting 30s for background media.
+pub const ZBROWSER_WEBKIT_NAV_COMMIT_SETTLE_MS: u32 = 4_500;
+pub const ZBROWSER_WEBKIT_NAV_MAX_REDIRECT_RETRIES: u8 = 2;
+/// Sentinel returned by lazy 1-RTT `eval_bridge` in CDP/BiDi when `bridge.js` needs injection.
+pub const ZBROWSER_BRIDGE_MISSING_SENTINEL: &str = "__ZENKO_BRIDGE_MISSING__";
 pub const ZBROWSER_WEBKIT_MAX_AUTO_RELOAD_ON_CRASH: u8 = 2;
 pub const ZBROWSER_WAYLAND_SOCKET_CANDIDATES: &[&str] = &["wayland-0", "wayland-1"];
 pub const ZBROWSER_X11_DISPLAY_CANDIDATES: &[u8] = &[0, 1];
@@ -1528,7 +1533,7 @@ pub const ZBROWSER_MAX_TABS: usize = 12;
 pub const ZBROWSER_MAX_NETWORK_RING: usize = 60;
 pub const ZBROWSER_MAX_CONSOLE_RING: usize = 60;
 pub const ZBROWSER_CDP_STARTUP_TIMEOUT_MS: u64 = 12_000;
-pub const ZBROWSER_CDP_POLL_INTERVAL_MS: u64 = 75;
+pub const ZBROWSER_CDP_POLL_INTERVAL_MS: u64 = 35;
 /// Bounded tail buffer for child browser stderr diagnostics captured during startup.
 pub const ZBROWSER_STDERR_TAIL_MAX_BYTES: usize = 600;
 pub const ZBROWSER_SPA_MIN_HTML_BYTES: usize = 6_000;
@@ -1917,6 +1922,16 @@ pub const ZBROWSER_FIREFOX_BINARIES: &[&str] = &[
     "zen-browser",
     "waterfox",
 ];
+pub const ZBROWSER_FIREFOX_LINUX_EXTRA_PATHS: &[&str] = &[
+    "/snap/bin/firefox",
+    "/snap/firefox/current/usr/lib/firefox/firefox",
+    "/usr/lib/firefox/firefox",
+    "/usr/lib/firefox-esr/firefox-esr",
+    "/opt/firefox/firefox",
+    "/var/lib/flatpak/exports/bin/org.mozilla.firefox",
+    "/var/lib/flatpak/exports/bin/io.gitlab.librewolf-community",
+    "/var/lib/flatpak/exports/bin/app.zen_browser.zen",
+];
 pub const ZBROWSER_FIREFOX_MACOS_PATHS: &[&str] = &[
     "/Applications/Firefox.app/Contents/MacOS/firefox",
     "/Applications/LibreWolf.app/Contents/MacOS/librewolf",
@@ -1942,17 +1957,29 @@ pub const ZBROWSER_EDGE_MACOS_PATHS: &[&str] = &[
     "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
 ];
 pub const ZBROWSER_CHROMIUM_BINARIES: &[&str] = &[
+    "google-chrome-stable",
+    "google-chrome",
     "chromium",
     "chromium-browser",
-    "google-chrome",
-    "google-chrome-stable",
     "helium",
     "helium-browser",
     "brave-browser",
     "brave",
-    "microsoft-edge",
     "microsoft-edge-stable",
+    "microsoft-edge",
+    "vivaldi-stable",
     "vivaldi",
+];
+pub const ZBROWSER_CHROMIUM_LINUX_EXTRA_PATHS: &[&str] = &[
+    "/opt/google/chrome/chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/google-chrome",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/snap/bin/chromium",
+    "/var/lib/flatpak/exports/bin/com.google.Chrome",
+    "/var/lib/flatpak/exports/bin/org.chromium.Chromium",
+    "/var/lib/flatpak/exports/bin/com.brave.Browser",
 ];
 pub const ZBROWSER_CHROMIUM_MACOS_PATHS: &[&str] = &[
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -1973,10 +2000,20 @@ pub const ZBROWSER_LOW_RAM_FLAGS: &[&str] = &[
     "--disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication",
     "--enable-features=HighEfficiencyModeAvailable,ThrottleDisplayNoneAndVisibilityHiddenCrossOriginIframes",
     "--metrics-recording-only",
-    "--renderer-process-limit=2",
-    "--js-flags=--max-old-space-size=192",
     "--password-store=basic",
     "--use-mock-keychain",
+];
+/// Tight V8 heap & renderer bounds applied strictly in Headless CDP mode.
+pub const ZBROWSER_CHROMIUM_HEADLESS_HEAP_FLAGS: &[&str] = &[
+    "--renderer-process-limit=2",
+    "--js-flags=--max-old-space-size=192",
+];
+/// Smooth interactive V8 heap & renderer bounds for visible GUI Chrome/Chromium sessions
+/// (eliminates 192 MB stop-the-world GC lag on heavy modern SPAs & video studios).
+pub const ZBROWSER_CHROMIUM_GUI_HEAP_FLAGS: &[&str] = &[
+    "--renderer-process-limit=4",
+    "--js-flags=--max-old-space-size=768",
+    "--disable-background-timer-throttling",
 ];
 /// Helium-inspired Linux GUI compositor flags for Chromium-family CDP backends (offloads raster
 /// to GPU with zero-copy buffers and auto-detects Wayland/X11 Ozone platform).
@@ -1985,8 +2022,7 @@ pub const ZBROWSER_CHROMIUM_GUI_GPU_FLAGS: &[&str] = &[
     "--enable-zero-copy",
     "--ozone-platform-hint=auto",
 ];
-/// Declarative Firefox `user.js` low-RAM + WebRender optimization table for `BidiBackend`
-/// (bounds Fission content processes, disables BFCache/disk-cache/prefetch bloat, keeps WebRender GPU).
+/// Declarative Firefox `user.js` low-RAM + WebRender optimization table for Headless `BidiBackend`.
 pub const ZBROWSER_FIREFOX_LOW_RAM_PREFS: &[(&str, &str)] = &[
     ("browser.shell.checkDefaultBrowser", "false"),
     ("datareporting.policy.dataSubmissionEnabled", "false"),
@@ -2008,8 +2044,31 @@ pub const ZBROWSER_FIREFOX_LOW_RAM_PREFS: &[(&str, &str)] = &[
     ),
     ("browser.newtabpage.activity-stream.feeds.telemetry", "false"),
 ];
+/// Smooth interactive Firefox GUI `user.js` preferences (keeps WebRender GPU, 4 content
+/// processes, and 128 MiB memory cache so modern SPAs never stutter in GUI mode).
+pub const ZBROWSER_FIREFOX_GUI_PREFS: &[(&str, &str)] = &[
+    ("browser.shell.checkDefaultBrowser", "false"),
+    ("datareporting.policy.dataSubmissionEnabled", "false"),
+    ("toolkit.telemetry.enabled", "false"),
+    ("toolkit.telemetry.unified", "false"),
+    ("dom.ipc.processCount", "4"),
+    ("browser.sessionhistory.max_total_viewers", "1"),
+    ("browser.cache.disk.enable", "true"),
+    ("browser.cache.memory.enable", "true"),
+    ("browser.cache.memory.capacity", "131072"),
+    ("browser.tabs.unloadOnLowMemory", "true"),
+    ("gfx.webrender.all", "true"),
+    ("network.prefetch-next", "false"),
+    ("network.dns.disablePrefetch", "true"),
+    ("network.predictor.enabled", "false"),
+    (
+        "browser.newtabpage.activity-stream.feeds.section.topstories",
+        "false",
+    ),
+    ("browser.newtabpage.activity-stream.feeds.telemetry", "false"),
+];
 /// Declarative Tier-1 browser directive (zero hardcoding in prompt builders; KV-cache frozen).
-pub const ZBROWSER_ENVIRONMENT_POLICY: &str = "browser_policy: Prefer `zsearch` / `zcrawl` / `web_fetch` for static pages. When a site requires JavaScript rendering, live interactive UI control, form filling, hover menus, drag-and-drop, cross-origin iframe/canvas coordinate clicks, JS alert/confirm dialogs, file uploads/downloads, PDF export, cookie inspection, DOM/CSS occlusion inspection, or visual screenshots, use `zbrowser` (starts lazily in headless mode and auto-hibernates to 0 MB when idle). Use `tree(axtree=true, wait_stable=true)` for ultra-compact native CDP accessibility trees or `tree(diff=true, query=...)` for `[0] @e1` stable refs, `diff` (`baseline`/`compare`) to verify exact UI mutations, `inspect` to check bounding boxes/occlusion, `isolated=true` for clean BrowserContext Spaces, `state` (`save`/`load`/`list`) for portable jailed session snapshots, `route` (`block`/`mock`/`list`/`clear`) for deterministic network mocking/blocking, `dialog` if a JS alert/confirm blocks the page, `downloads` for files saved into `hub:artifacts/downloads/`, and `cdp` for advanced DevTools overrides. Never attempt to bypass CAPTCHAs or anti-bot walls — switch to visible GUI (`action=\"show\"`) and call `ask_user` so the human can sign in or complete verification.";
+pub const ZBROWSER_ENVIRONMENT_POLICY: &str = "browser_policy: Prefer `zsearch` / `zcrawl` / `web_fetch` for static pages. When a site requires JavaScript rendering, live interactive UI control, form filling, hover menus, drag-and-drop, cross-origin iframe/canvas coordinate clicks, JS alert/confirm dialogs, file uploads/downloads, PDF export, cookie inspection, DOM/CSS occlusion inspection, or visual screenshots, use `zbrowser` (starts lazily on Zenko's native `webkit` browser by default and auto-hibernates to 0 MB when idle). ALWAYS omit `backend` (use default `auto`: Zenko Browser `webkit` -> `firefox` BiDi -> `chrome`/`cdp`) unless the user explicitly asks for Firefox or Chrome or the default backend fails — Zenko Browser supports full GPU compositing & media in `mode=\"gui\"`. Use `page_agent(page_agent_op=\"observe\")` or `tree(axtree=true, wait_stable=true)` for ultra-compact refs, `diff` (`baseline`/`compare`) to verify exact UI mutations, `inspect` for bounding boxes/occlusion, `isolated=true` for clean Spaces, `state` (`save`/`load`/`list`) for portable session snapshots, `route` (`block`/`mock`/`list`/`clear`) for mocking/blocking, `dialog` for JS alerts/confirms, and `downloads` for files in `hub:artifacts/downloads/`. Never attempt to bypass CAPTCHAs or anti-bot walls — switch to visible GUI (`action=\"show\"` or `mode=\"gui\"`) and call `ask_user` so the human can sign in or complete verification directly.";
 
 /// Returns `true` when `zbrowser` args invoke a page-mutating / interactive action
 /// (blocks unintended remote mutations in Read-Only Plan Mode while permitting inspection).

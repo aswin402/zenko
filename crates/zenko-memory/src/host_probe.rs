@@ -403,10 +403,13 @@ pub fn parse_mimeapps_defaults(raw: &str) -> HashMap<String, Vec<String>> {
 }
 
 /// Specificity-ordered category classification:
-/// 1. Check default MIME handlers & declared MIME types via `HOST_MIME_CATEGORY_MAP`.
-/// 2. Iterate `HOST_DESKTOP_CATEGORY_MAP` in SPECIFIC-to-BROAD priority order across
-///    `.desktop` `Categories=`, `Keywords=`, and `GenericName=` so `AudioVideo;Audio;Player;Music;`
-///    ALWAYS resolves to `HostAppCategory::Music` rather than broad `Video`.
+/// 1. Explicit authoritative `.desktop` primary role categories (`WebBrowser`, `TerminalEmulator`,
+///    `FileManager`) take precedence so browsers declaring auxiliary `application/pdf` or `image/*`
+///    MIME types first in `MimeType=` are never misclassified as PDF readers or image viewers.
+/// 2. Default MIME handlers (`mimeapps.list`) via `HOST_MIME_CATEGORY_MAP`.
+/// 3. Remaining `.desktop` `Categories=` via `HOST_DESKTOP_CATEGORY_MAP`.
+/// 4. Declared MIME types (prioritizing `x-scheme-handler/http` / `text/html` over auxiliary types).
+/// 5. `.desktop` `Keywords=` and `GenericName=`.
 fn classify_desktop_category(
     default_mimes: &[String],
     declared_mimes: &[String],
@@ -414,7 +417,22 @@ fn classify_desktop_category(
     keywords: &[String],
     generic_name: &str,
 ) -> HostAppCategory {
-    for mime in default_mimes.iter().chain(declared_mimes.iter()) {
+    let cat_tokens: Vec<String> = categories
+        .iter()
+        .map(|c| c.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    for &(authoritative, mapped) in &[
+        ("webbrowser", "browser"),
+        ("browser", "browser"),
+        ("terminalemulator", "terminal"),
+        ("filemanager", "file_manager"),
+    ] {
+        if cat_tokens.iter().any(|c| c == authoritative) {
+            return HostAppCategory::parse(mapped);
+        }
+    }
+    for mime in default_mimes {
         let low = mime.to_ascii_lowercase();
         for &(prefix, cat) in HOST_MIME_CATEGORY_MAP {
             if low.starts_with(prefix) {
@@ -422,14 +440,23 @@ fn classify_desktop_category(
             }
         }
     }
-    let cat_tokens: Vec<String> = categories
-        .iter()
-        .map(|c| c.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .collect();
     for &(kw, mapped) in HOST_DESKTOP_CATEGORY_MAP {
         if cat_tokens.iter().any(|c| c == kw) {
             return HostAppCategory::parse(mapped);
+        }
+    }
+    if declared_mimes.iter().any(|m| {
+        let low = m.to_ascii_lowercase();
+        low.starts_with("x-scheme-handler/http") || low.starts_with("text/html")
+    }) {
+        return HostAppCategory::Browser;
+    }
+    for mime in declared_mimes {
+        let low = mime.to_ascii_lowercase();
+        for &(prefix, cat) in HOST_MIME_CATEGORY_MAP {
+            if low.starts_with(prefix) {
+                return HostAppCategory::parse(cat);
+            }
         }
     }
     let mut extra_tokens: Vec<String> = keywords
@@ -1185,6 +1212,36 @@ XDG_PICTURES_DIR="$HOME/DoesNotExistPictures"
         assert!(app.description.contains("Music Player"));
         assert!(app.keywords.contains(&"playlist".to_string()));
         assert_eq!(app.companion_clis, vec!["zuno-mcp".to_string()]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn desktop_entry_classifies_chrome_and_firefox_with_pdf_mime_as_browser() {
+        let root = std::env::temp_dir().join(format!("zenko_chrome_desktop_{}", zenko_core::new_id()));
+        let bin_dir = root.join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("bin dir");
+        let chrome_bin = bin_dir.join("google-chrome-stable");
+        std::fs::write(&chrome_bin, b"#!/bin/sh\n").expect("chrome");
+
+        let desktop = format!(
+            "[Desktop Entry]\n\
+             Type=Application\n\
+             Name=Google Chrome\n\
+             GenericName=Web Browser\n\
+             Exec={} %U\n\
+             Categories=Network;WebBrowser;\n\
+             MimeType=application/pdf;image/png;image/webp;text/html;x-scheme-handler/http;x-scheme-handler/https;\n",
+            chrome_bin.display()
+        );
+        let app = parse_desktop_entry_file(
+            "google-chrome.desktop",
+            &desktop,
+            &HashMap::new(),
+            &[bin_dir],
+            "xdg",
+        )
+        .expect("parsed chrome desktop entry");
+        assert_eq!(app.category, HostAppCategory::Browser);
         let _ = std::fs::remove_dir_all(root);
     }
 }

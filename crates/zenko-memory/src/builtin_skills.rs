@@ -125,9 +125,11 @@ Persist the verified recipe (flow name, parameters, output schema, and edge-case
 
 ## The Efficient Browser Loop
 1. **Static pages first:** Prefer `zsearch`, `web_fetch`, or `zcrawl` when JS rendering or interaction is unnecessary.
-2. **Choose the right resource policy & backend:**
+2. **Default to Zenko Browser (`auto` → `webkit`) and pick the right mode/policy:**
+   - ALWAYS omit `backend` (default `auto` launches Zenko Browser `webkit` first, then `firefox` BiDi, then `chrome`/`cdp`) unless the user explicitly requests Firefox or Chrome or the default backend fails.
    - Pass `resource_policy="text_only"` or `full_render` directly on `zbrowser(action="open", ...)` or switch live via `zbrowser(action="emulate", resource_policy=...)` (also supports `device="mobile"|"tablet"|"desktop"`, `timezone`, `color_scheme`).
-   - Use `full_render` before visual `screenshot` or `taste_responsive` audits; for YouTube/MSE video playback checks, use `mode="gui"` or `backend="cdp"` (headless offscreen WebKit omits hardware GStreamer sinks).
+   - Use `mode="gui"` (with `backend` omitted!) for video/media studios, YouTube/MSE playback, visual verification, or interactive login — Zenko Browser enables full GPU compositing, WebGL, and GStreamer media in GUI mode with zero need to override `backend="cdp"`.
+   - Use `full_render` before visual `screenshot` or `taste_responsive` audits.
 3. **Compact Perception:** Call `zbrowser(action="page_agent", page_agent_op="observe")` for a unified semantic tree (with `*[N]` new-element deltas, scrollable containers, `<select>` options, and `Media[video]: ... [AD_SHOWING] [SKIP_AVAILABLE: @eN]` status lines — click Skip first instead of polling with `eval_js`), or `zbrowser(action="tree", axtree=true, wait_stable=true)` for `@eN`/`axN` refs.
 4. **Act Precisely & Batch Safely:**
    - Target elements by `@eN` / `axN` ref OR semantic locators (`role="button", name="Sign in"`, `placeholder="Search..."`, `label="Email"`).
@@ -138,7 +140,7 @@ Persist the verified recipe (flow name, parameters, output schema, and edge-case
    - If a click returns `Click intercepted by <cookie-banner|modal>`, dismiss the covering element first, refresh `tree`, and retry — only pass `force: true` when intentionally overriding custom pointer layers.
 6. **State, Mocks, Traces & Safe Handoff:**
    - Save reusable authenticated browser states via `zbrowser(action="state", state_op="save", name=...)`; isolate sessions with `isolated=true`; mock/block APIs via `route(route_op="mock"|"block")`; export HAR traces via `network(export_name=...)`; verify regressions with `diff(visual=true, diff_op="baseline"|"compare")`.
-   - Never bypass CAPTCHAs or 2FA: switch to visible GUI (`zbrowser(action="show")`) and call `ask_user` so the human completes verification directly.
+   - Never bypass CAPTCHAs or 2FA: switch to visible GUI (`zbrowser(action="show")`) and call `ask_user` so the human completes verification directly. If a strict OAuth provider (e.g. Google) blocks automated sign-in, offer to open the page in the user's regular desktop browser via `host_env(action="find_app", category="browser")` + `desktop_open` (or `zbrowser(mode="attach")` if remote debugging is enabled).
 "#,
     },
     BuiltinSkillSpec {
