@@ -31,6 +31,7 @@ pub mod suggest;
 pub mod telemetry;
 #[cfg(test)]
 mod tool_lattice_bench;
+pub mod tool_eval;
 pub mod tool_router;
 pub mod watchers;
 pub mod workflow_miner;
@@ -72,6 +73,10 @@ pub use skill_lift::{
     build_turn0_lift_adjustments, compute_skill_lift_summaries,
     evaluate_all_skill_trigger_contracts, evaluate_skill_trigger_contract,
     load_skill_eval_contract,
+};
+pub use tool_eval::{
+    CatalogDiscoveryAudit, FullCatalogAuditReport, ScopeWireBudgetReport, ToolEvalCaseResult,
+    ToolEvalRunReport, ToolEvalSuite, audit_full_runtime_catalog, run_live_tool_eval,
 };
 pub use skill_opt::{
     assign_eval_split, audit_skill_freshness_and_drift, blend_eval_score,

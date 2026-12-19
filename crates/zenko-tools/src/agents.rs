@@ -7,12 +7,12 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
-    AgentDeliveryAction, AgentMessageOptions, MODEL_ROUTING_ROLES, ModelRoutingRole,
-    ResourceLockKey, Result, RiskLevel, SUBAGENT_DEFAULT_WAIT_SECS, SUBAGENT_LIST_DEFAULT_LIMIT,
-    SUBAGENT_MAX_WAIT_SECS, SUBAGENT_ROLE_REGISTRY, SubagentBridge, SubagentSpawnRequest,
-    SubagentWorkspaceMode, TOOL_AGENT_KILL, TOOL_AGENT_LIST, TOOL_AGENT_MESSAGE, TOOL_AGENT_WAIT,
-    TOOL_AGENT_WORKTREE, TOOL_SPAWN_AGENT, Tool, ToolConcurrency, ToolContext, ToolExposure,
-    ToolOutput, ToolSpec, WORKTREE_ACTIONS, WorktreeAction, ZenkoError,
+    AGENT_CONTROL_ACTIONS, AgentDeliveryAction, AgentMessageOptions, MODEL_ROUTING_ROLES,
+    ModelRoutingRole, ResourceLockKey, Result, RiskLevel, SUBAGENT_DEFAULT_WAIT_SECS,
+    SUBAGENT_LIST_DEFAULT_LIMIT, SUBAGENT_MAX_WAIT_SECS, SUBAGENT_ROLE_REGISTRY, SubagentBridge,
+    SubagentSpawnRequest, SubagentWorkspaceMode, TOOL_AGENT_CONTROL, TOOL_AGENT_WORKTREE,
+    TOOL_SPAWN_AGENT, Tool, ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSpec,
+    WORKTREE_ACTIONS, WorktreeAction, ZenkoError,
 };
 
 pub struct SpawnAgentTool {
@@ -44,7 +44,7 @@ impl Tool for SpawnAgentTool {
         ToolSpec {
             name: TOOL_SPAWN_AGENT.into(),
             description: format!(
-                "Delegate a subtask to an isolated child subagent (`{}`). Set `run_in_background: true` for parallel fan-out + `agent_wait`; `coder` defaults to a git worktree; `custom` accepts `custom_directive`, `cognitive_tier`, `read_only`, and `tool_subset`.",
+                "Delegate a subtask to an isolated child subagent (`{}`). Set `run_in_background: true` for parallel fan-out + `agent_control`; `coder` defaults to a git worktree; `custom` accepts `custom_directive`, `cognitive_tier`, `read_only`, and `tool_subset`.",
                 role_ids.join("`, `")
             ),
             parameters: json!({
@@ -238,330 +238,92 @@ impl Tool for SpawnAgentTool {
     }
 }
 
-pub struct AgentListTool {
+/// Unified deferred subagent lifecycle tool (`list`, `message`, `wait`, `kill`).
+/// Legacy names (`agent_list`, `agent_message`, `agent_wait`, `agent_kill`) resolve cleanly
+/// via `TOOL_ACTION_SHIMS` before policy and concurrency dispatch.
+pub struct AgentControlTool {
     bridge: Arc<dyn SubagentBridge>,
 }
 
-impl AgentListTool {
+impl AgentControlTool {
     pub fn new(bridge: Arc<dyn SubagentBridge>) -> Self {
         Self { bridge }
     }
 }
 
 #[async_trait]
-impl Tool for AgentListTool {
+impl Tool for AgentControlTool {
     fn toolset(&self) -> zenko_core::ToolSet {
         zenko_core::ToolSet::Subagents
     }
 
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: TOOL_AGENT_LIST.into(),
-            description: "List subagents spawned by the current session (or all subagents) with status, role, tokens, and git worktree branches.".into(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "all": { "type": "boolean", "description": "When true, lists subagents across all sessions." },
-                    "limit": { "type": "integer", "description": "Max records to return." }
-                }
-            }),
-            risk: RiskLevel::Safe,
-        }
+    fn exposure(&self) -> ToolExposure {
+        ToolExposure::Deferred
     }
 
     fn concurrency(&self) -> ToolConcurrency {
         ToolConcurrency::Shared
     }
 
-    fn exposure(&self) -> ToolExposure {
-        ToolExposure::Deferred
-    }
-
-    async fn execute(
-        &self,
-        ctx: &ToolContext,
-        args: Value,
-        _cancel: CancellationToken,
-    ) -> Result<ToolOutput> {
-        let all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
-        let limit = args
-            .get("limit")
-            .and_then(Value::as_u64)
-            .unwrap_or(SUBAGENT_LIST_DEFAULT_LIMIT as u64) as usize;
-        let parent_filter = match all {
-            true => None,
-            false => Some(ctx.session_id.as_str()),
-        };
-        let list = self.bridge.list_agents(parent_filter, limit)?;
-        let content = match list.is_empty() {
-            true => "No subagents found.".to_string(),
-            false => list
-                .iter()
-                .map(|r| {
-                    format!(
-                        "- {} [{}] status={} depth={} ws={} branch={} tokens={}",
-                        r.id,
-                        r.role,
-                        r.status.as_str(),
-                        r.depth,
-                        r.workspace_mode.as_str(),
-                        r.worktree_branch.as_deref().unwrap_or("-"),
-                        r.tokens_used
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
-        };
-        let mut out = ToolOutput::ok(content);
-        out.metadata = serde_json::to_value(&list).ok();
-        Ok(out)
-    }
-}
-
-pub struct AgentMessageTool {
-    bridge: Arc<dyn SubagentBridge>,
-}
-
-impl AgentMessageTool {
-    pub fn new(bridge: Arc<dyn SubagentBridge>) -> Self {
-        Self { bridge }
-    }
-}
-
-#[async_trait]
-impl Tool for AgentMessageTool {
-    fn toolset(&self) -> zenko_core::ToolSet {
-        zenko_core::ToolSet::Subagents
-    }
-
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: TOOL_AGENT_MESSAGE.into(),
-            description: "Send a targeted mailbox message to a direct child, direct parent, or same-parent sibling agent (nuclear-family isolated). Live-steers active children, optionally interrupts & restarts them (`interrupt: true`), or automatically resumes idle/completed children in their existing SQLite history & git worktree (`resume: true`, default).".into(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "to": { "type": "string", "description": "Target agent/session ID." },
-                    "message": { "type": "string", "description": "Concise instruction, steering update, or follow-up task." },
-                    "resume": { "type": "boolean", "description": "When true (default), messaging a completed/failed child resumes its session & worktree." },
-                    "interrupt": { "type": "boolean", "description": "When true and target child is running, interrupts its current step and restarts with this message." }
-                },
-                "required": ["to", "message"]
-            }),
-            risk: RiskLevel::Safe,
+    fn concurrency_for_args(&self, args: &Value) -> ToolConcurrency {
+        match args
+            .get("action")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("message") => {
+                let to = args
+                    .get("to")
+                    .or_else(|| args.get("agent_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("default");
+                ToolConcurrency::Keyed(ResourceLockKey::Agent(to.to_string()))
+            }
+            Some("kill") => {
+                let id = args
+                    .get("agent_id")
+                    .or_else(|| args.get("to"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("default");
+                ToolConcurrency::Keyed(ResourceLockKey::Agent(id.to_string()))
+            }
+            _ => ToolConcurrency::Shared,
         }
     }
 
-    fn concurrency_for_args(&self, args: &Value) -> ToolConcurrency {
-        let to = args.get("to").and_then(Value::as_str).unwrap_or("default");
-        ToolConcurrency::Keyed(ResourceLockKey::Agent(to.to_string()))
-    }
-
-    fn exposure(&self) -> ToolExposure {
-        ToolExposure::Deferred
-    }
-
-    async fn execute(
-        &self,
-        ctx: &ToolContext,
-        args: Value,
-        _cancel: CancellationToken,
-    ) -> Result<ToolOutput> {
-        let to = args
-            .get("to")
-            .and_then(Value::as_str)
-            .ok_or_else(|| ZenkoError::Tool("missing `to`".into()))?;
-        let message = args
-            .get("message")
-            .and_then(Value::as_str)
-            .ok_or_else(|| ZenkoError::Tool("missing `message`".into()))?;
-        let resume = args.get("resume").and_then(Value::as_bool).unwrap_or(true);
-        let interrupt = args
-            .get("interrupt")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let mail = self
-            .bridge
-            .send_message(
-                &ctx.session_id,
-                to,
-                message,
-                AgentMessageOptions { resume, interrupt },
-            )
-            .await?;
-        let action = mail
-            .delivery_action
-            .map(AgentDeliveryAction::as_str)
-            .unwrap_or("queued");
-        let mut out = ToolOutput::ok(format!(
-            "Delivered message `{}` to `{}` (action={action}).",
-            mail.id, mail.to_session_id
-        ));
-        out.metadata = serde_json::to_value(&mail).ok();
-        Ok(out)
-    }
-}
-
-pub struct AgentWaitTool {
-    bridge: Arc<dyn SubagentBridge>,
-}
-
-impl AgentWaitTool {
-    pub fn new(bridge: Arc<dyn SubagentBridge>) -> Self {
-        Self { bridge }
-    }
-}
-
-#[async_trait]
-impl Tool for AgentWaitTool {
-    fn toolset(&self) -> zenko_core::ToolSet {
-        zenko_core::ToolSet::Subagents
-    }
-
     fn spec(&self) -> ToolSpec {
         ToolSpec {
-            name: TOOL_AGENT_WAIT.into(),
-            description: "Event-driven zero-CPU await for one or more background subagents to complete and return their distilled summaries and diff stats.".into(),
+            name: TOOL_AGENT_CONTROL.into(),
+            description: "Inspect, message, await, or terminate spawned child subagents (`list`, `message`, `wait`, `kill`). Nuclear-family isolated; `message` live-steers or resumes idle children; `wait` is zero-CPU event-driven.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": AGENT_CONTROL_ACTIONS,
+                        "description": "Subagent lifecycle operation (`list`, `message`, `wait`, `kill`)."
+                    },
+                    "all": { "type": "boolean", "description": "List subagents across all sessions (`list`)." },
+                    "limit": { "type": "integer", "description": "Max records returned (`list`)." },
+                    "to": { "type": "string", "description": "Target agent/session ID (`message`)." },
+                    "message": { "type": "string", "description": "Instruction or steering update (`message`)." },
+                    "resume": { "type": "boolean", "description": "Resume completed/idle child on `message` (default true)." },
+                    "interrupt": { "type": "boolean", "description": "Interrupt running child and restart with `message`." },
                     "agent_ids": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Specific subagent IDs to await (empty = all running children of this session)."
+                        "description": "Subagent IDs to await (`wait`; empty = all running children)."
                     },
-                    "wait_all": {
-                        "type": "boolean",
-                        "description": "When true (default), waits for all listed agents; when false, returns as soon as any finishes."
-                    },
-                    "timeout_secs": {
-                        "type": "integer",
-                        "description": "Maximum seconds to wait."
-                    }
-                }
-            }),
-            risk: RiskLevel::Safe,
-        }
-    }
-
-    fn concurrency(&self) -> ToolConcurrency {
-        ToolConcurrency::Shared
-    }
-
-    fn exposure(&self) -> ToolExposure {
-        ToolExposure::Deferred
-    }
-
-    async fn execute(
-        &self,
-        ctx: &ToolContext,
-        args: Value,
-        _cancel: CancellationToken,
-    ) -> Result<ToolOutput> {
-        let agent_ids: Vec<String> = args
-            .get("agent_ids")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(String::from)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let wait_all = args
-            .get("wait_all")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        let timeout_secs = args
-            .get("timeout_secs")
-            .and_then(Value::as_u64)
-            .unwrap_or(SUBAGENT_DEFAULT_WAIT_SECS)
-            .clamp(1, SUBAGENT_MAX_WAIT_SECS);
-
-        let records = self
-            .bridge
-            .wait_agents(
-                &ctx.session_id,
-                &agent_ids,
-                wait_all,
-                Duration::from_secs(timeout_secs),
-            )
-            .await?;
-
-        let content = match records.is_empty() {
-            true => "No matching subagents to await.".to_string(),
-            false => records
-                .iter()
-                .map(|r| {
-                    let body = match (&r.structured_output, &r.summary) {
-                        (Some(v), _) => serde_json::to_string_pretty(v).unwrap_or_default(),
-                        (None, Some(s)) => s.clone(),
-                        (None, None) => "(still running)".to_string(),
-                    };
-                    let wt_info = match &r.worktree_branch {
-                        Some(br) => format!(" branch={br} changed={}", r.changed_files.len()),
-                        None => String::new(),
-                    };
-                    format!(
-                        "### {} [{}] status={}{wt_info}\n{}",
-                        r.id,
-                        r.role,
-                        r.status.as_str(),
-                        body
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n\n"),
-        };
-
-        let mut out = ToolOutput::ok(content);
-        out.metadata = serde_json::to_value(&records).ok();
-        Ok(out)
-    }
-}
-
-pub struct AgentKillTool {
-    bridge: Arc<dyn SubagentBridge>,
-}
-
-impl AgentKillTool {
-    pub fn new(bridge: Arc<dyn SubagentBridge>) -> Self {
-        Self { bridge }
-    }
-}
-
-#[async_trait]
-impl Tool for AgentKillTool {
-    fn toolset(&self) -> zenko_core::ToolSet {
-        zenko_core::ToolSet::Subagents
-    }
-
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: TOOL_AGENT_KILL.into(),
-            description: "Cascade-cancel a subagent and its descendants, terminate child background shell jobs, and optionally remove its git worktree.".into(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "agent_id": { "type": "string", "description": "Subagent ID to terminate." },
-                    "remove_worktree": { "type": "boolean", "description": "Remove the child's temporary git worktree & branch (default true)." }
+                    "wait_all": { "type": "boolean", "description": "Wait for all listed agents (`wait`, default true; false = first finished)." },
+                    "timeout_secs": { "type": "integer", "description": "Max seconds to wait (`wait`)." },
+                    "agent_id": { "type": "string", "description": "Target subagent ID (`kill`, or fallback for `message`/`wait`)." },
+                    "remove_worktree": { "type": "boolean", "description": "Remove temporary git worktree & branch on `kill` (default true)." }
                 },
-                "required": ["agent_id"]
+                "required": ["action"]
             }),
             risk: RiskLevel::Safe,
         }
-    }
-
-    fn concurrency_for_args(&self, args: &Value) -> ToolConcurrency {
-        let id = args
-            .get("agent_id")
-            .and_then(Value::as_str)
-            .unwrap_or("default");
-        ToolConcurrency::Keyed(ResourceLockKey::Agent(id.to_string()))
-    }
-
-    fn exposure(&self) -> ToolExposure {
-        ToolExposure::Deferred
     }
 
     async fn execute(
@@ -570,29 +332,185 @@ impl Tool for AgentKillTool {
         args: Value,
         _cancel: CancellationToken,
     ) -> Result<ToolOutput> {
-        let agent_id = args
-            .get("agent_id")
+        let action = args
+            .get("action")
             .and_then(Value::as_str)
-            .ok_or_else(|| ZenkoError::Tool("missing `agent_id`".into()))?;
-        let remove_wt = args
-            .get("remove_worktree")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        match self
-            .bridge
-            .kill_agent(&ctx.session_id, agent_id, remove_wt)
-            .await?
-        {
-            Some(rec) => {
-                let mut out = ToolOutput::ok(format!(
-                    "Terminated subagent `{}` (status={}, worktree_removed={remove_wt}).",
-                    rec.id,
-                    rec.status.as_str()
-                ));
-                out.metadata = serde_json::to_value(&rec).ok();
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "list".to_string());
+
+        match action.as_str() {
+            "list" => {
+                let all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
+                let limit = args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(SUBAGENT_LIST_DEFAULT_LIMIT as u64) as usize;
+                let parent_filter = match all {
+                    true => None,
+                    false => Some(ctx.session_id.as_str()),
+                };
+                let list = self.bridge.list_agents(parent_filter, limit)?;
+                let content = match list.is_empty() {
+                    true => "No subagents found.".to_string(),
+                    false => list
+                        .iter()
+                        .map(|r| {
+                            format!(
+                                "- {} [{}] status={} depth={} ws={} branch={} tokens={}",
+                                r.id,
+                                r.role,
+                                r.status.as_str(),
+                                r.depth,
+                                r.workspace_mode.as_str(),
+                                r.worktree_branch.as_deref().unwrap_or("-"),
+                                r.tokens_used
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                };
+                let mut out = ToolOutput::ok(content);
+                out.metadata = serde_json::to_value(&list).ok();
                 Ok(out)
             }
-            None => Ok(ToolOutput::err(format!("Subagent `{agent_id}` not found."))),
+            "message" => {
+                let to = args
+                    .get("to")
+                    .or_else(|| args.get("agent_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| ZenkoError::Tool("missing `to`".into()))?;
+                let message = args
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ZenkoError::Tool("missing `message`".into()))?;
+                let resume = args.get("resume").and_then(Value::as_bool).unwrap_or(true);
+                let interrupt = args
+                    .get("interrupt")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let mail = self
+                    .bridge
+                    .send_message(
+                        &ctx.session_id,
+                        to,
+                        message,
+                        AgentMessageOptions { resume, interrupt },
+                    )
+                    .await?;
+                let delivery = mail
+                    .delivery_action
+                    .map(AgentDeliveryAction::as_str)
+                    .unwrap_or("queued");
+                let mut out = ToolOutput::ok(format!(
+                    "Delivered message `{}` to `{}` (action={delivery}).",
+                    mail.id, mail.to_session_id
+                ));
+                out.metadata = serde_json::to_value(&mail).ok();
+                Ok(out)
+            }
+            "wait" => {
+                let mut agent_ids: Vec<String> = args
+                    .get("agent_ids")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(String::from)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if agent_ids.is_empty()
+                    && let Some(single) = args
+                        .get("agent_id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                {
+                    agent_ids.push(single.to_string());
+                }
+                let wait_all = args
+                    .get("wait_all")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let timeout_secs = args
+                    .get("timeout_secs")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(SUBAGENT_DEFAULT_WAIT_SECS)
+                    .clamp(1, SUBAGENT_MAX_WAIT_SECS);
+                let records = self
+                    .bridge
+                    .wait_agents(
+                        &ctx.session_id,
+                        &agent_ids,
+                        wait_all,
+                        Duration::from_secs(timeout_secs),
+                    )
+                    .await?;
+                let content = match records.is_empty() {
+                    true => "No matching subagents to await.".to_string(),
+                    false => records
+                        .iter()
+                        .map(|r| {
+                            let body = match (&r.structured_output, &r.summary) {
+                                (Some(v), _) => serde_json::to_string_pretty(v).unwrap_or_default(),
+                                (None, Some(s)) => s.clone(),
+                                (None, None) => "(still running)".to_string(),
+                            };
+                            let wt_info = match &r.worktree_branch {
+                                Some(br) => format!(" branch={br} changed={}", r.changed_files.len()),
+                                None => String::new(),
+                            };
+                            format!(
+                                "### {} [{}] status={}{wt_info}\n{}",
+                                r.id,
+                                r.role,
+                                r.status.as_str(),
+                                body
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n\n"),
+                };
+                let mut out = ToolOutput::ok(content);
+                out.metadata = serde_json::to_value(&records).ok();
+                Ok(out)
+            }
+            "kill" => {
+                let agent_id = args
+                    .get("agent_id")
+                    .or_else(|| args.get("to"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| ZenkoError::Tool("missing `agent_id`".into()))?;
+                let remove_wt = args
+                    .get("remove_worktree")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                match self
+                    .bridge
+                    .kill_agent(&ctx.session_id, agent_id, remove_wt)
+                    .await?
+                {
+                    Some(rec) => {
+                        let mut out = ToolOutput::ok(format!(
+                            "Terminated subagent `{}` (status={}, worktree_removed={remove_wt}).",
+                            rec.id,
+                            rec.status.as_str()
+                        ));
+                        out.metadata = serde_json::to_value(&rec).ok();
+                        Ok(out)
+                    }
+                    None => Ok(ToolOutput::err(format!("Subagent `{agent_id}` not found."))),
+                }
+            }
+            other => Err(ZenkoError::Tool(format!(
+                "Unknown `agent_control` action `{other}`. Expected one of: {}",
+                AGENT_CONTROL_ACTIONS.join(", ")
+            ))),
         }
     }
 }

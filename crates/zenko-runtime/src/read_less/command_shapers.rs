@@ -64,9 +64,9 @@ pub fn command_family_label(
         TOOL_WEB_FETCH | TOOL_WEB_SEARCH | TOOL_ZSEARCH | TOOL_ZSEARCH_RECALL | TOOL_ZBROWSER => {
             "web"
         }
-        TOOL_SPAWN_AGENT | TOOL_AGENT_WAIT => "agent",
+        TOOL_SPAWN_AGENT | TOOL_AGENT_WAIT | zenko_core::TOOL_AGENT_CONTROL => "agent",
         TOOL_SCRIPT_BLOCK => "script",
-        TOOL_JOB_READ => "job",
+        TOOL_JOB_READ | zenko_core::TOOL_JOB_TOOL => "job",
         _ => "shell",
     }
 }

@@ -970,6 +970,9 @@ pub fn effective_tool_risk(spec: &ToolSpec, args: &Value) -> RiskLevel {
     ) {
         (TOOL_LSP, true, _) => RiskLevel::Moderate,
         (TOOL_SCRIPT_BLOCK, _, true) => RiskLevel::Dangerous,
+        (zenko_core::TOOL_JOB_TOOL, _, _) if zenko_core::is_job_tool_args_mutating(args) => {
+            RiskLevel::Moderate
+        }
         _ => spec.risk,
     }
 }
@@ -983,6 +986,20 @@ fn evaluate_plan_mode_policy(spec: &ToolSpec, args: &Value) -> PolicyVerdict {
         return PolicyVerdict::Allow;
     }
     match name {
+        zenko_core::TOOL_JOB_TOOL => match zenko_core::is_job_tool_args_mutating(args) {
+            false => PolicyVerdict::Allow,
+            true => PolicyVerdict::Deny(
+                "Read-only Plan Mode only permits read-only `job_tool` actions (`list`, `read`, `wait`)."
+                    .into(),
+            ),
+        },
+        zenko_core::TOOL_AGENT_CONTROL => match zenko_core::is_agent_control_args_mutating(args) {
+            false => PolicyVerdict::Allow,
+            true => PolicyVerdict::Deny(
+                "Read-only Plan Mode blocks terminating subagents via `agent_control(action=\"kill\")`."
+                    .into(),
+            ),
+        },
         TOOL_MEMORY => {
             let action = args.get("action").and_then(Value::as_str).unwrap_or("");
             let dry_run_safe = matches!(action, "compress_doc" | "consolidate")

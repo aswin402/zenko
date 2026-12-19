@@ -671,6 +671,113 @@ pub async fn run_debug_bundle(
     Ok(())
 }
 
+pub async fn run_debug_eval_tools(
+    config_path: &Path,
+    model: Option<String>,
+    suite_raw: &str,
+    max_cost: Option<f64>,
+    dry_run: bool,
+    json_out: bool,
+) -> Result<()> {
+    let suite = zenko_runtime::ToolEvalSuite::parse(suite_raw).ok_or_else(|| {
+        anyhow::anyhow!(
+            "unknown eval suite `{suite_raw}` (expected: all, discovery, read_edit, batch, safety)"
+        )
+    })?;
+    let cfg = ZenkoConfig::load_or_default(config_path)?;
+    let (rt, _logs) = AgentRuntime::build(config_path.to_path_buf(), cfg)?;
+    let report =
+        zenko_runtime::run_live_tool_eval(&rt, suite, model, max_cost, dry_run).await?;
+
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
+    let cat = &report.catalog_audit;
+    println!(
+        "Zenko Tool System Eval ({} · model={} · {})",
+        report.suite,
+        report.model,
+        match report.dry_run {
+            true => "DRY-RUN",
+            false => "LIVE",
+        }
+    );
+    println!(
+        "\n1. Full Runtime Catalog Audit ({} registered tools, {} schema issues)",
+        cat.total_registered_tools,
+        cat.schema_issues.len()
+    );
+    println!(
+        "  {:<18} | {:>5} | {:>5} | {:>7} | {:>7} | {:>8} | {:>8} | {:>8}",
+        "Scope", "Eager", "Defer", "Tier-1", "Tier-2", "<defer>", "Schemas", "Turn-1"
+    );
+    for sc in &cat.scopes {
+        println!(
+            "  {:<18} | {:>5} | {:>5} | {:>7} | {:>7} | {:>8} | {:>8} | {:>8}",
+            sc.scope_label,
+            sc.eager_tools,
+            sc.deferred_tools,
+            sc.tier1_tokens,
+            sc.tier2_tokens,
+            sc.deferred_catalog_tokens,
+            sc.eager_schema_tokens,
+            sc.total_turn1_tokens,
+        );
+    }
+    println!(
+        "  Discovery ({} domains): Top-1={}/{} | Recall@3={:.1}% | MRR={:.3} | P50={}us | FP={}",
+        cat.discovery.cases_total,
+        cat.discovery.top1_hits,
+        cat.discovery.cases_total,
+        cat.discovery.recall_at_3 * 100.0,
+        cat.discovery.mrr,
+        cat.discovery.p50_us,
+        cat.discovery.fp_empty_violations,
+    );
+
+    println!(
+        "\n2. Tool-Calling Eval Cases ({}/{} passed · expected-tool {}/{} · forbidden {} · first-try valid {:.0}%)",
+        report.cases_passed,
+        report.cases_total,
+        report.expected_tool_hits,
+        report.cases_total,
+        report.forbidden_violations,
+        report.first_try_valid_ratio * 100.0,
+    );
+    for r in &report.results {
+        let status = match r.passed {
+            true => "PASS",
+            false => "FAIL",
+        };
+        let tools_str = match r.tools_called.is_empty() {
+            true => "none".to_string(),
+            false => r.tools_called.join(", "),
+        };
+        println!(
+            "  [{status}] {:<34} tools=[{tools_str}] err={} {}ms — {}",
+            r.id, r.tool_errors, r.duration_ms, r.detail
+        );
+    }
+    if !report.dry_run {
+        let cache_pct = match report.total_prompt_tokens {
+            0 => 0.0,
+            n => (report.total_cache_read_tokens as f64 / n as f64) * 100.0,
+        };
+        println!(
+            "\nTotals: {} prompt tok ({} cached · {:.1}%) · {} completion tok · ${:.4} · {}",
+            format_tokens(report.total_prompt_tokens),
+            format_tokens(report.total_cache_read_tokens),
+            cache_pct,
+            format_tokens(report.total_completion_tokens),
+            report.total_cost_usd,
+            format_latency(Duration::from_millis(report.elapsed_ms)),
+        );
+    }
+    Ok(())
+}
+
 fn file_size(path: &Path) -> u64 {
     std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }

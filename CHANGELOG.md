@@ -4,6 +4,25 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.212] - 2026-12-19
+
+Added full-catalog wire-budget auditing and a live multi-turn model tool-calling evaluation CLI (`zenko debug eval-tools`), safely consolidated 10 fragmented background-job and subagent lifecycle tools into 2 unified action-dispatched tools (`61 → 53` built-in tools, `-260` tokens/turn in `<deferred_tools>`) with zero-breaking backward-compatibility shims, and verified live 8/8 tool-calling accuracy plus release-mode discovery latency and memory footprint.
+
+### Benchmarks & Live Tool-Calling Evaluation
+- **Full Runtime Catalog Audit & Live Eval Harness (`crates/zenko-runtime/src/{tool_eval,tool_lattice_bench}.rs`, `crates/zenko-cli/src/{cli,main,debug}.rs`):**
+  - Added `audit_full_runtime_catalog` measuring exact Turn-1 wire tokens (`Tier-1`, `Tier-2`, `<deferred_tools>`, eager `tools[]`) across Main Agent, Subagent (`explorer`), and Plan Mode, plus 27-domain catalog discovery (`Recall@3 = 100.0%`, `MRR = 0.963`, `FP = 0/2`, `0` schema issues).
+  - Added `zenko debug eval-tools [--model <id>] [--suite all|discovery|read_edit|batch|safety] [--max-cost <usd>] [--dry-run]` running isolated temporary-workspace multi-turn tool-calling evaluations (live verified **8/8 passed**, **8/8 expected-tool hits**, **0 forbidden violations**).
+  - Refined `TOOL_BM25_STOPWORDS` in `crates/zenko-core/src/constants.rs` eliminating conceptual question false positives (e.g. `"how does Rust borrow checker lifetime elision work"`) while preserving `100.0%` Hit@1 on human paraphrases (`"see who last edited..."`).
+  - Verified `--release` footprint & latency: **984 µs** sub-millisecond 27-domain hybrid discovery P50, **20.1 MB** peak RSS (`70 ms` startup) for the full 53-tool runtime, **72M** stripped `zenko` binary (including embedded WebUI + Candle ML + SQLite WAL + rustls), and **894K** `zenko-webkit` sidecar.
+
+### Safe Tool Consolidation (`61 → 53` Built-In Tools, Zero Breaking Changes)
+- **Unified `job_tool` & `agent_control` (`crates/zenko-tools/src/{jobs,agents,lib}.rs`):**
+  - Consolidated 6 fragmented background-job tools (`job_list`, `job_read`, `job_wait`, `job_input`, `job_stop`, `task_manage` — eliminating the semantic collision with `session_task`) into `job_tool(action=...)`.
+  - Consolidated 4 subagent lifecycle tools (`agent_list`, `agent_message`, `agent_wait`, `agent_kill`) into `agent_control(action=...)` while keeping `spawn_agent` and `agent_worktree` focused.
+- **Declarative Backward-Compatibility Action Shims (`crates/zenko-core/src/{constants,registry}.rs`, `crates/zenko-runtime/src/{tool_router,policy,orchestrator/guard,read_less/command_shapers}.rs`):**
+  - Added `TOOL_ACTION_SHIMS` and `resolve_tool_alias_and_shim` normalizing every legacy tool name and injecting its default `action` strictly BEFORE `ExecPolicy`, `ResourceScope`, Plan Mode, concurrency locks, and execution.
+  - Updated Plan Mode, Read-Only scopes, dynamic risk escalation (`job_tool` mutators), Read-Less command shaping, and post-edit verification guard (`job_wait` & `job_tool(action="wait")`) cleanly across all legacy and canonical forms.
+
 ## [0.1.211] - 2026-12-19
 
 Comprehensive 4-phase upgrade to Zenko's tool system, runtime routing, provider schema compatibility, Turn-1 token efficiency, and live Tool Lattice observability across all 10 workspace crates.

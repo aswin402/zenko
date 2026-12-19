@@ -17,12 +17,12 @@ use crate::{
     MINIMALISM_BLOAT_HINT_NET_LOC_LITE, MINIMALISM_BLOAT_HINT_NET_LOC_ULTRA,
     MINIMALISM_BLOAT_HINT_NEW_FILES_FULL, MINIMALISM_BLOAT_HINT_NEW_FILES_LITE,
     MINIMALISM_BLOAT_HINT_NEW_FILES_ULTRA, SUBAGENT_ROLE_CUSTOM, SUBAGENT_ROLE_DRAFTER,
-    SUBAGENT_ROLE_EXPLORER, ShuntShellBinBehavior, TOOL_AGENT_KILL, TOOL_AGENT_LIST,
-    TOOL_AGENT_MESSAGE, TOOL_AGENT_WAIT, TOOL_AGENT_WORKTREE, TOOL_APPLY_PATCH,
+    SUBAGENT_ROLE_EXPLORER, ShuntShellBinBehavior, TOOL_AGENT_CONTROL, TOOL_AGENT_KILL,
+    TOOL_AGENT_LIST, TOOL_AGENT_MESSAGE, TOOL_AGENT_WAIT, TOOL_AGENT_WORKTREE, TOOL_APPLY_PATCH,
     TOOL_ASK_CLARIFICATION, TOOL_ASK_USER, TOOL_BATCH_TOOLS, TOOL_CHAT_GREETING,
     TOOL_CODE_MINIMALISM, TOOL_CODE_REFACTOR, TOOL_CODE_SEARCH, TOOL_CONTEXT_INSPECT, TOOL_CRON,
     TOOL_DESKTOP_OPEN, TOOL_GIT, TOOL_GLOB_FIND, TOOL_GOAL_LOOP, TOOL_HASH_EDIT, TOOL_HOST_ENV,
-    TOOL_JOB_INPUT, TOOL_JOB_STOP, TOOL_TASK_MANAGE, TOOL_WORKFLOW,
+    TOOL_JOB_INPUT, TOOL_JOB_STOP, TOOL_JOB_TOOL, TOOL_TASK_MANAGE, TOOL_WORKFLOW,
     TOOL_INVOKE_TOOL, TOOL_KNOWLEDGE_CATALOG, TOOL_LIST_DIR, TOOL_LSP, TOOL_MEMORY,
     TOOL_ORCHESTRATE_CONTROL,
     TOOL_PLAN_UPDATE, TOOL_PROJECT_BRAIN, TOOL_READ_FILE, TOOL_RECORD_BRAINSTORM,
@@ -376,6 +376,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_CONTEXT_INSPECT,
             TOOL_CODE_MINIMALISM,
             TOOL_SESSION_TASK,
+            TOOL_AGENT_CONTROL,
             TOOL_AGENT_LIST,
             TOOL_AGENT_MESSAGE,
         ],
@@ -437,6 +438,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_SESSION_TASK,
             TOOL_ZPOWERS,
             TOOL_SPAWN_AGENT,
+            TOOL_AGENT_CONTROL,
             TOOL_AGENT_LIST,
             TOOL_AGENT_MESSAGE,
             TOOL_AGENT_WAIT,
@@ -498,6 +500,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_CODE_SEARCH,
             TOOL_BATCH_TOOLS,
             TOOL_INVOKE_TOOL,
+            TOOL_AGENT_CONTROL,
             TOOL_AGENT_MESSAGE,
         ],
         denied_tools: &[
@@ -589,6 +592,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_RECORD_BRAINSTORM,
             TOOL_SESSION_TASK,
             TOOL_ZPOWERS,
+            TOOL_AGENT_CONTROL,
             TOOL_AGENT_LIST,
             TOOL_AGENT_MESSAGE,
         ],
@@ -642,6 +646,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_TOOL_SEARCH,
             TOOL_CONTEXT_INSPECT,
             TOOL_CODE_MINIMALISM,
+            TOOL_AGENT_CONTROL,
             TOOL_AGENT_LIST,
             TOOL_AGENT_MESSAGE,
         ],
@@ -4734,6 +4739,7 @@ pub fn is_scoped_tool_call_mutating(tool_name: &str, arguments: &serde_json::Val
                 .and_then(crate::WorktreeAction::parse)
                 != Some(crate::WorktreeAction::Diff)
         }
+        TOOL_AGENT_CONTROL => crate::is_agent_control_args_mutating(arguments),
         TOOL_AGENT_KILL => true,
         TOOL_CHAT_GREETING => arguments
             .get("action")
@@ -4757,6 +4763,7 @@ pub fn is_scoped_tool_call_mutating(tool_name: &str, arguments: &serde_json::Val
                     .and_then(serde_json::Value::as_str)
                     .is_some_and(|s| !s.trim().is_empty())
         }
+        TOOL_JOB_TOOL => crate::is_job_tool_args_mutating(arguments),
         TOOL_DESKTOP_OPEN | TOOL_JOB_INPUT | TOOL_JOB_STOP | TOOL_TASK_MANAGE => true,
         _ => false,
     }
@@ -4795,7 +4802,9 @@ pub fn resolve_tool_metadata(tool_name: &str) -> crate::ToolMetadata {
         TOOL_SHELL_EXEC
             | TOOL_SCRIPT_BLOCK
             | TOOL_ASK_USER
+            | TOOL_AGENT_CONTROL
             | TOOL_AGENT_WAIT
+            | TOOL_JOB_TOOL
             | crate::TOOL_JOB_WAIT
             | TOOL_GOAL_LOOP
             | TOOL_WORKFLOW

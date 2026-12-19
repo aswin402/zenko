@@ -197,7 +197,9 @@ pub fn classify_tool_category(tool_name: &str, arguments: &Value) -> ToolCategor
                 .and_then(Value::as_str)
                 .unwrap_or("");
             match (
-                tool_name == TOOL_JOB_WAIT || is_verification_command(cmd),
+                tool_name == TOOL_JOB_WAIT
+                    || tool_name == zenko_core::TOOL_JOB_TOOL
+                    || is_verification_command(cmd),
                 is_read_only_shell_command(cmd),
                 is_shell_mutation_command(cmd),
             ) {
@@ -682,6 +684,9 @@ impl ExecutionGuard {
     ) -> GuardVerdict {
         // Unwrap KV-cache-safe `invoke_tool` proxy so mutation, verification, and planning
         // guards observe the exact underlying deferred tool seamlessly.
+        let legacy_job_wait = tool_name.eq_ignore_ascii_case(TOOL_JOB_WAIT)
+            || peek_invoke_proxy_target(arguments)
+                .is_some_and(|(inner, _)| inner.eq_ignore_ascii_case(TOOL_JOB_WAIT));
         let (tool_name, arguments) = unwrap_invoke_tool_args(tool_name, arguments);
         let category = classify_tool_category(tool_name, arguments);
         self.advance_phase(category, is_error);
@@ -894,7 +899,14 @@ impl ExecutionGuard {
                         self.last_verification_failed = false;
                     }
                 }
-                TOOL_JOB_WAIT => {
+                TOOL_JOB_WAIT | zenko_core::TOOL_JOB_TOOL
+                    if legacy_job_wait
+                        || tool_name == TOOL_JOB_WAIT
+                        || arguments
+                            .get("action")
+                            .and_then(Value::as_str)
+                            .is_some_and(|a| a.eq_ignore_ascii_case("wait")) =>
+                {
                     let jid = arguments
                         .get("job_id")
                         .and_then(Value::as_str)

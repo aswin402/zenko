@@ -719,6 +719,22 @@ fn main() -> Result<()> {
                     DebugCmd::Bundle { output, limit } => {
                         debug::run_debug_bundle(&config_path, output, limit, json_out).await?
                     }
+                    DebugCmd::EvalTools {
+                        model,
+                        suite,
+                        max_cost,
+                        dry_run,
+                    } => {
+                        debug::run_debug_eval_tools(
+                            &config_path,
+                            model,
+                            &suite,
+                            max_cost,
+                            dry_run,
+                            json_out,
+                        )
+                        .await?
+                    }
                 }
                 Ok(EXIT_OK)
             }

@@ -426,4 +426,163 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn full_runtime_catalog_wire_budget_and_discovery_bench() {
+        let dir = std::env::temp_dir().join(format!(
+            "zenko_full_cat_bench_{}",
+            zenko_core::new_id()
+        ));
+        let ws = dir.join("ws");
+        let data = dir.join("data");
+        let hub = dir.join("hub");
+        std::fs::create_dir_all(&ws).expect("mkdir ws");
+        std::fs::create_dir_all(&data).expect("mkdir data");
+        std::fs::create_dir_all(&hub).expect("mkdir hub");
+
+        let mut cfg = zenko_core::ZenkoConfig::default();
+        cfg.general.workspace_dir = ws.display().to_string();
+        cfg.general.data_dir = data.display().to_string();
+        cfg.general.hub_dir = hub.display().to_string();
+
+        let (rt, _logs) =
+            crate::runtime::AgentRuntime::build(dir.join("zenko.toml"), cfg).expect("runtime");
+        let report = crate::tool_eval::audit_full_runtime_catalog(&rt).expect("audit");
+
+        println!(
+            "\n========== ZENKO FULL RUNTIME CATALOG BENCHMARK ({} TOOLS) ==========",
+            report.total_registered_tools
+        );
+        println!(
+            "{:<18} | {:>5} | {:>5} | {:>7} | {:>7} | {:>8} | {:>8} | {:>8}",
+            "Scope", "Eager", "Defer", "Tier-1", "Tier-2", "<defer>", "Schemas", "Turn-1"
+        );
+        println!("--------------------------------------------------------------------------------");
+        for sc in &report.scopes {
+            println!(
+                "{:<18} | {:>5} | {:>5} | {:>7} | {:>7} | {:>8} | {:>8} | {:>8}",
+                sc.scope_label,
+                sc.eager_tools,
+                sc.deferred_tools,
+                sc.tier1_tokens,
+                sc.tier2_tokens,
+                sc.deferred_catalog_tokens,
+                sc.eager_schema_tokens,
+                sc.total_turn1_tokens,
+            );
+        }
+        println!("--------------------------------------------------------------------------------");
+        println!(
+            "  Discovery ({} domains): Top-1={}/{} ({:.1}%) | Recall@3={}/{} ({:.1}%) | MRR={:.3} | P50={}us | FP_Empty={}/2",
+            report.discovery.cases_total,
+            report.discovery.top1_hits,
+            report.discovery.cases_total,
+            (report.discovery.top1_hits as f64 / report.discovery.cases_total.max(1) as f64) * 100.0,
+            report.discovery.top3_hits,
+            report.discovery.cases_total,
+            report.discovery.recall_at_3 * 100.0,
+            report.discovery.mrr,
+            report.discovery.p50_us,
+            report.discovery.fp_empty_violations,
+        );
+        for miss in &report.discovery.misses {
+            println!("  [MISS] {miss}");
+        }
+        println!("  Schema Issues: {}", report.schema_issues.len());
+        println!("================================================================================\n");
+
+        assert!(
+            report.schema_issues.is_empty(),
+            "zero schema issues allowed across full runtime catalog: {:?}",
+            report.schema_issues
+        );
+        assert_eq!(
+            report.discovery.fp_empty_violations, 0,
+            "zero conceptual non-tool false positives allowed"
+        );
+        assert!(
+            report.discovery.recall_at_3 >= 0.92,
+            "full-catalog Recall@3={:.2} < 0.92 (misses: {:?})",
+            report.discovery.recall_at_3,
+            report.discovery.misses
+        );
+        assert!(
+            report.discovery.mrr >= 0.85,
+            "full-catalog MRR={:.3} < 0.85",
+            report.discovery.mrr
+        );
+        // Subagent Tier-1 must be substantially lighter than Main Agent (policy gating!)
+        let main_sc = &report.scopes[0];
+        let sub_sc = &report.scopes[1];
+        assert!(
+            sub_sc.tier1_tokens + 600 < main_sc.tier1_tokens,
+            "subagent Tier-1 ({}) should save >600 tok vs main ({})",
+            sub_sc.tier1_tokens,
+            main_sc.tier1_tokens
+        );
+        assert!(
+            main_sc.eager_schema_tokens <= 7_600,
+            "main eager schema tokens regressed: {}",
+            main_sc.eager_schema_tokens
+        );
+
+        // Verify backward-compatible legacy shims (`job_*`, `task_manage`, `agent_*`) resolve
+        // cleanly to `job_tool`/`agent_control` AND honor strict Plan Mode read-only gating!
+        let job_spec = rt.tools.get(zenko_core::TOOL_JOB_TOOL).expect("job_tool").spec();
+        let agent_spec = rt
+            .tools
+            .get(zenko_core::TOOL_AGENT_CONTROL)
+            .expect("agent_control")
+            .spec();
+        let mut stop_args = json!({ "job_id": "j1" });
+        assert_eq!(
+            zenko_core::resolve_tool_alias_and_shim(zenko_core::TOOL_JOB_STOP, &mut stop_args),
+            zenko_core::TOOL_JOB_TOOL
+        );
+        assert_eq!(stop_args["action"], "stop");
+        assert!(matches!(
+            evaluate_policy(
+                PermissionMode::Plan,
+                &PolicyConfig::default(),
+                &job_spec,
+                &stop_args,
+                &HashSet::new()
+            ),
+            PolicyVerdict::Deny(_)
+        ));
+        let mut wait_args = json!({ "job_id": "j1" });
+        assert_eq!(
+            zenko_core::resolve_tool_alias_and_shim(zenko_core::TOOL_JOB_WAIT, &mut wait_args),
+            zenko_core::TOOL_JOB_TOOL
+        );
+        assert_eq!(wait_args["action"], "wait");
+        assert!(matches!(
+            evaluate_policy(
+                PermissionMode::Plan,
+                &PolicyConfig::default(),
+                &job_spec,
+                &wait_args,
+                &HashSet::new()
+            ),
+            PolicyVerdict::Allow
+        ));
+        let mut kill_args = json!({ "agent_id": "a1" });
+        assert_eq!(
+            zenko_core::resolve_tool_alias_and_shim(zenko_core::TOOL_AGENT_KILL, &mut kill_args),
+            zenko_core::TOOL_AGENT_CONTROL
+        );
+        assert_eq!(kill_args["action"], "kill");
+        assert!(matches!(
+            evaluate_policy(
+                PermissionMode::Plan,
+                &PolicyConfig::default(),
+                &agent_spec,
+                &kill_args,
+                &HashSet::new()
+            ),
+            PolicyVerdict::Deny(_)
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

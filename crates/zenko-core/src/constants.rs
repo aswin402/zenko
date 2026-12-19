@@ -2480,6 +2480,31 @@ pub const TOOL_NAME_ALIASES: &[(&str, &str)] = &[
     ("browser", TOOL_ZBROWSER),
     ("workflow", TOOL_WORKFLOW),
     (TOOL_WEB_SEARCH, TOOL_ZSEARCH),
+    (TOOL_JOB_LIST, TOOL_JOB_TOOL),
+    (TOOL_JOB_READ, TOOL_JOB_TOOL),
+    (TOOL_JOB_WAIT, TOOL_JOB_TOOL),
+    (TOOL_JOB_INPUT, TOOL_JOB_TOOL),
+    (TOOL_JOB_STOP, TOOL_JOB_TOOL),
+    (TOOL_TASK_MANAGE, TOOL_JOB_TOOL),
+    (TOOL_AGENT_LIST, TOOL_AGENT_CONTROL),
+    (TOOL_AGENT_MESSAGE, TOOL_AGENT_CONTROL),
+    (TOOL_AGENT_WAIT, TOOL_AGENT_CONTROL),
+    (TOOL_AGENT_KILL, TOOL_AGENT_CONTROL),
+];
+
+/// Declarative backward-compatibility action shims mapping legacy fragmented tool names
+/// to their unified canonical action-dispatched tool (`(legacy_name, canonical_name, default_action)`).
+pub const TOOL_ACTION_SHIMS: &[(&str, &str, Option<&str>)] = &[
+    (TOOL_JOB_LIST, TOOL_JOB_TOOL, Some("list")),
+    (TOOL_JOB_READ, TOOL_JOB_TOOL, Some("read")),
+    (TOOL_JOB_WAIT, TOOL_JOB_TOOL, Some("wait")),
+    (TOOL_JOB_INPUT, TOOL_JOB_TOOL, Some("input")),
+    (TOOL_JOB_STOP, TOOL_JOB_TOOL, Some("stop")),
+    (TOOL_TASK_MANAGE, TOOL_JOB_TOOL, None),
+    (TOOL_AGENT_LIST, TOOL_AGENT_CONTROL, Some("list")),
+    (TOOL_AGENT_MESSAGE, TOOL_AGENT_CONTROL, Some("message")),
+    (TOOL_AGENT_WAIT, TOOL_AGENT_CONTROL, Some("wait")),
+    (TOOL_AGENT_KILL, TOOL_AGENT_CONTROL, Some("kill")),
 ];
 
 /// Declarative list of tools excluded from speculative streaming read-only pre-execution
@@ -2534,6 +2559,65 @@ pub fn resolve_tool_name_alias(raw: &str) -> &str {
             false => None,
         })
         .unwrap_or(trimmed)
+}
+
+/// Resolves a legacy tool alias AND injects its default `action` argument (when absent)
+/// strictly BEFORE ExecPolicy, ResourceScope, concurrency classification, and execution.
+pub fn resolve_tool_alias_and_shim<'a>(raw: &'a str, args: &mut serde_json::Value) -> &'a str {
+    let trimmed = raw.trim();
+    if let Some((canonical, default_action)) = TOOL_ACTION_SHIMS
+        .iter()
+        .find_map(|&(legacy, canonical, act)| match trimmed.eq_ignore_ascii_case(legacy) {
+            true => Some((canonical, act)),
+            false => None,
+        })
+    {
+        if let Some(act) = default_action {
+            match args {
+                serde_json::Value::Object(map) => {
+                    map.entry("action".to_string())
+                        .or_insert_with(|| serde_json::Value::String(act.to_string()));
+                }
+                serde_json::Value::Null => {
+                    *args = serde_json::json!({ "action": act });
+                }
+                _ => {}
+            }
+        }
+        return canonical;
+    }
+    resolve_tool_name_alias(trimmed)
+}
+
+pub const TOOL_JOB_TOOL: &str = "job_tool";
+pub const JOB_TOOL_ACTIONS: &[&str] = &[
+    "list", "read", "wait", "input", "stop", "update", "restart", "delete", "prune",
+];
+pub const TOOL_AGENT_CONTROL: &str = "agent_control";
+pub const AGENT_CONTROL_ACTIONS: &[&str] = &["list", "message", "wait", "kill"];
+
+/// Returns `true` when `job_tool` arguments mutate or terminate a background job.
+pub fn is_job_tool_args_mutating(args: &serde_json::Value) -> bool {
+    match args
+        .get("action")
+        .and_then(serde_json::Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("list" | "read" | "wait") | None => false,
+        Some(_) => true,
+    }
+}
+
+/// Returns `true` when `agent_control` arguments terminate a subagent (`kill`).
+pub fn is_agent_control_args_mutating(args: &serde_json::Value) -> bool {
+    matches!(
+        args.get("action")
+            .and_then(serde_json::Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("kill")
+    )
 }
 pub const TOOL_PLAN_UPDATE: &str = "plan_update";
 pub const TOOL_SESSION_TASK: &str = "session_task";
@@ -2683,9 +2767,10 @@ pub const TOOL_BM25_MIN_PREFIX_LEN: usize = 3;
 pub const TOOL_BM25_MIN_SCORE: f64 = 1.5;
 /// Common English stopwords stripped from free-text `tool_search` queries when informative terms exist.
 pub const TOOL_BM25_STOPWORDS: &[&str] = &[
-    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "how", "in", "into", "is",
-    "it", "of", "on", "or", "that", "the", "this", "to", "use", "using", "with", "any", "about",
-    "we", "had", "our", "their", "up", "out", "can", "if",
+    "a", "an", "and", "are", "as", "at", "be", "by", "did", "do", "does", "for", "from", "how",
+    "in", "into", "is", "it", "of", "on", "or", "that", "the", "this", "to", "use", "using",
+    "what", "when", "where", "which", "why", "with", "work", "works", "working", "any",
+    "about", "we", "had", "our", "their", "up", "out", "can", "could", "should", "would", "if",
 ];
 
 // ── Tool-Lattice Inspired Cryptographic Approval, Capability Meet & Hybrid Search Constants ──
@@ -3074,6 +3159,7 @@ pub const READ_LESS_BUILD_PROGRESS_PREFIXES: &[&str] = &[
 /// line numbers and hash anchors are never modified).
 pub const READ_LESS_ELIGIBLE_TOOLS: &[&str] = &[
     TOOL_SHELL_EXEC,
+    TOOL_JOB_TOOL,
     TOOL_JOB_READ,
     TOOL_GIT,
     TOOL_WEB_FETCH,
@@ -3081,6 +3167,7 @@ pub const READ_LESS_ELIGIBLE_TOOLS: &[&str] = &[
     TOOL_GLOB_FIND,
     TOOL_SCRIPT_BLOCK,
     TOOL_SPAWN_AGENT,
+    TOOL_AGENT_CONTROL,
     TOOL_AGENT_WAIT,
 ];
 pub const READ_LESS_SCRUB_MIN_BYTES: usize = 256;
@@ -3239,11 +3326,13 @@ pub const DREAM_AUTO_COMPRESS_DOCS: &[(&str, usize)] = &[
 /// When a running session has active jobs, active subagents, or any of these tools in flight,
 /// `SendMode::Auto` deterministically routes incoming user guidance as live `Steer` instead of `Queue`.
 pub const ORCH_MONITORING_TOOLS: &[&str] = &[
+    TOOL_AGENT_CONTROL,
     TOOL_AGENT_KILL,
     TOOL_AGENT_LIST,
     TOOL_AGENT_MESSAGE,
     TOOL_AGENT_WAIT,
     TOOL_AGENT_WORKTREE,
+    TOOL_JOB_TOOL,
     TOOL_JOB_INPUT,
     TOOL_JOB_LIST,
     TOOL_JOB_READ,
@@ -3516,9 +3605,11 @@ pub const PLAN_MODE_SCOPED_TOOLS: &[&str] = &[
     TOOL_TOKEN_ECONOMY,
     TOOL_ZPOWERS,
     TOOL_ZBROWSER,
+    TOOL_JOB_TOOL,
+    TOOL_AGENT_CONTROL,
 ];
 pub const MUTATING_FILE_TOOLS: &[&str] = &[TOOL_WRITE_FILE, TOOL_HASH_EDIT, TOOL_APPLY_PATCH];
-pub const VERIFICATION_SHELL_TOOLS: &[&str] = &[TOOL_SHELL_EXEC, TOOL_JOB_WAIT];
+pub const VERIFICATION_SHELL_TOOLS: &[&str] = &[TOOL_SHELL_EXEC, TOOL_JOB_WAIT, TOOL_JOB_TOOL];
 
 /// Outer fallback router deadlines preventing hung MCP/LSP/custom tools from stalling waves indefinitely.
 pub const TOOL_ROUTER_STANDARD_TIMEOUT_SECS: u64 = 180;
@@ -3572,6 +3663,7 @@ pub const COMPACTION_PROTECTED_TOOLS: &[&str] = &[
     TOOL_SPAWN_AGENT,
     TOOL_DELEGATE_CODEX,
     TOOL_DELEGATE_GEMINI,
+    TOOL_AGENT_CONTROL,
     TOOL_AGENT_LIST,
     TOOL_AGENT_MESSAGE,
     TOOL_AGENT_WAIT,

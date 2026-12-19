@@ -89,10 +89,11 @@ pub(crate) fn classify_tool_call(
     effective_permission: PermissionMode,
     tc: &ToolCall,
 ) -> ToolConcurrency {
-    let eff_name = resolve_tool_name_alias(&tc.name);
+    let mut shimmed_args = tc.arguments.clone();
+    let eff_name = zenko_core::resolve_tool_alias_and_shim(&tc.name, &mut shimmed_args);
     // Unwrap `invoke_tool` so parallel `Shared` / disjoint `Keyed` deferred calls run concurrently!
     if eff_name == TOOL_INVOKE_TOOL
-        && let Some((target_name, target_args)) = peek_invoke_proxy_target(&tc.arguments)
+        && let Some((target_name, target_args)) = peek_invoke_proxy_target(&shimmed_args)
     {
         let inner = ToolCall::new(tc.id.clone(), target_name, target_args.clone());
         return classify_tool_call(rt, cfg, effective_permission, &inner);
@@ -100,7 +101,7 @@ pub(crate) fn classify_tool_call(
     // Refine pure read-only `batch_tools` (all inner calls Shared + Policy::Allow, no dataflow)
     // so read-only batches do not serialize as Global wave barriers.
     if eff_name == zenko_core::TOOL_BATCH_TOOLS
-        && let Some(calls) = tc.arguments.get("calls").and_then(Value::as_array)
+        && let Some(calls) = shimmed_args.get("calls").and_then(Value::as_array)
         && !calls.is_empty()
     {
         let has_dataflow = calls.iter().any(|c| {
@@ -109,7 +110,7 @@ pub(crate) fn classify_tool_call(
                 .is_some_and(|s| !s.trim().is_empty())
         });
         if !has_dataflow {
-            let targets = zenko_core::extract_batch_call_targets(&tc.arguments);
+            let targets = zenko_core::extract_batch_call_targets(&shimmed_args);
             if targets.len() == calls.len()
                 && targets.iter().all(|(inner_name, inner_args)| {
                     let inner =
@@ -125,7 +126,7 @@ pub(crate) fn classify_tool_call(
     let Some(tool) = rt.tools.get(eff_name) else {
         return ToolConcurrency::Global;
     };
-    let base = tool.concurrency_for_args(&tc.arguments);
+    let base = tool.concurrency_for_args(&shimmed_args);
     if base == ToolConcurrency::Global {
         return ToolConcurrency::Global;
     }
@@ -134,7 +135,7 @@ pub(crate) fn classify_tool_call(
         effective_permission,
         &cfg.policy,
         &tool.spec(),
-        &tc.arguments,
+        &shimmed_args,
         &allowed_set,
     ) {
         PolicyVerdict::Allow => base,
@@ -941,9 +942,10 @@ pub(crate) async fn dispatch_tool_call_with_options(
 
     let start_ts = Instant::now();
 
-    // Normalize common LLM tool-name aliases (`bash_exec` -> `shell_exec`) strictly BEFORE
-    // ExecPolicy, HITL approval, and sandbox gates so no security check is ever bypassed.
-    let canonical = resolve_tool_name_alias(&tc.name).to_string();
+    // Normalize common LLM tool-name aliases & backward-compatible action shims
+    // (`bash_exec` -> `shell_exec`, `job_stop` -> `job_tool(action="stop")`, etc.) strictly
+    // BEFORE ExecPolicy, HITL approval, and sandbox gates so no security check is ever bypassed.
+    let canonical = zenko_core::resolve_tool_alias_and_shim(&tc.name, &mut tc.arguments).to_string();
     if canonical != tc.name {
         tc.name = canonical;
     }
@@ -1000,10 +1002,13 @@ pub(crate) async fn dispatch_tool_call_with_options(
             });
         }
         match unwrap_invoke_proxy_args(&tc.arguments) {
-            Ok((target_name, target_args)) => {
+            Ok((target_name, mut target_args)) => {
+                let shimmed_target =
+                    zenko_core::resolve_tool_alias_and_shim(&target_name, &mut target_args)
+                        .to_string();
                 outer_invoke_args = Some(tc.arguments);
                 via_invoke_proxy = true;
-                tc.name = target_name;
+                tc.name = shimmed_target;
                 tc.arguments = target_args;
             }
             Err(err_msg) => {

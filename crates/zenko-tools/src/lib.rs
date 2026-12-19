@@ -264,12 +264,7 @@ impl ToolRegistry {
             reg.register(Arc::new(cli_agents::CliAgentTool::new(desc)));
         }
         if let Some(sup) = jobs {
-            reg.register(Arc::new(jobs::JobListTool::new(sup.clone())));
-            reg.register(Arc::new(jobs::JobReadTool::new(sup.clone())));
-            reg.register(Arc::new(jobs::JobWaitTool::new(sup.clone())));
-            reg.register(Arc::new(jobs::JobInputTool::new(sup.clone())));
-            reg.register(Arc::new(jobs::JobStopTool::new(sup.clone())));
-            reg.register(Arc::new(jobs::TaskManageTool::new(sup)));
+            reg.register(Arc::new(jobs::JobTool::new(sup)));
         }
         if let Some(bridge) = orchestrator {
             reg.register(Arc::new(orchestrator_tools::RecordBrainstormTool::new(
@@ -419,14 +414,12 @@ impl ToolRegistry {
         self.register(Arc::new(batch::InvokeToolProxy::new(bridge)));
     }
 
-    /// Registers Phase 5/5.5 async subagent orchestration tools (`spawn_agent`, `agent_list`,
-    /// `agent_message`, `agent_wait`, `agent_kill`, `agent_worktree`) backed by `SubagentBridge`.
+    /// Registers Phase 5/5.5 async subagent orchestration tools (`spawn_agent`, `agent_control`,
+    /// `agent_worktree`) backed by `SubagentBridge` (legacy `agent_list`/`agent_message`/
+    /// `agent_wait`/`agent_kill` resolve transparently via `TOOL_ACTION_SHIMS`).
     pub fn register_subagent_tools(&self, bridge: Arc<dyn SubagentBridge>) {
         self.register(Arc::new(agents::SpawnAgentTool::new(bridge.clone())));
-        self.register(Arc::new(agents::AgentListTool::new(bridge.clone())));
-        self.register(Arc::new(agents::AgentMessageTool::new(bridge.clone())));
-        self.register(Arc::new(agents::AgentWaitTool::new(bridge.clone())));
-        self.register(Arc::new(agents::AgentKillTool::new(bridge.clone())));
+        self.register(Arc::new(agents::AgentControlTool::new(bridge.clone())));
         self.register(Arc::new(agents::AgentWorktreeTool::new(bridge)));
     }
 

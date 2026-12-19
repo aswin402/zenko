@@ -1021,6 +1021,21 @@ pub(crate) enum DebugCmd {
         #[arg(short = 'n', long, default_value_t = 100)]
         limit: usize,
     },
+    /// Run Zenko's full-catalog wire-budget audit & live multi-turn model tool-calling eval
+    EvalTools {
+        /// Optional model override (e.g. `openai_codex::gpt-5.4` or `groq::...`)
+        #[arg(short, long)]
+        model: Option<String>,
+        /// Eval suite slice: all | discovery | read_edit | batch | safety
+        #[arg(short, long, default_value = "all")]
+        suite: String,
+        /// Per-case USD spend ceiling (optional)
+        #[arg(long)]
+        max_cost: Option<f64>,
+        /// Run deterministic catalog audit + workspace fixture checks without calling an LLM
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]
