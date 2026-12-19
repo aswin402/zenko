@@ -449,6 +449,10 @@ pub struct WebKitApi {
     pub webkit_web_context_clear_cache: Option<unsafe extern "C" fn(*mut c_void)>,
     pub webkit_user_content_manager_new: unsafe extern "C" fn() -> *mut c_void,
     pub webkit_user_content_manager_add_script: unsafe extern "C" fn(*mut c_void, *mut c_void),
+    pub webkit_user_content_manager_register_script_message_handler:
+        Option<unsafe extern "C" fn(*mut c_void, *const c_char) -> GBoolean>,
+    pub webkit_javascript_result_get_js_value:
+        Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
     pub webkit_user_content_manager_add_filter: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
     pub webkit_user_content_manager_remove_filter_by_id:
         Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
@@ -935,6 +939,14 @@ impl WebKitApi {
                     wk,
                     "webkit_user_content_manager_add_script",
                 )?,
+                webkit_user_content_manager_register_script_message_handler: load_opt_sym(
+                    wk,
+                    "webkit_user_content_manager_register_script_message_handler",
+                ),
+                webkit_javascript_result_get_js_value: load_opt_sym(
+                    wk,
+                    "webkit_javascript_result_get_js_value",
+                ),
                 webkit_user_content_manager_add_filter: load_opt_sym(
                     wk,
                     "webkit_user_content_manager_add_filter",

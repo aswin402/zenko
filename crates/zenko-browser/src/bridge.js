@@ -1,5 +1,5 @@
 (() => {
-  if (window.__zbrowser && window.__zbrowser.__v === 19) return;
+  if (window.__zbrowser && window.__zbrowser.__v === 20) return;
 
   // ─── Standard Browser Fidelity: Preserve Native Function Signatures on Own Wrappers ───
   const nativeFnMap = new WeakMap();
@@ -4730,6 +4730,92 @@
     }
   } catch (_) {}
 
+  // ─── Native GUI "Save Login in Zenko Vault?" Capture (zero logging / zero storage) ───
+  // Posts credentials directly to WebKit's native `zenkoVault` script message handler
+  // immediately before form navigation so raw passwords never touch stdout, console, or disk.
+  let lastTypedIdentity = '';
+  let lastVaultPostTs = 0;
+  function hasVaultBridge() {
+    try {
+      return Boolean(
+        window.webkit &&
+        window.webkit.messageHandlers &&
+        window.webkit.messageHandlers.zenkoVault &&
+        typeof window.webkit.messageHandlers.zenkoVault.postMessage === 'function'
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+  function isIdentityField(el) {
+    if (!el || el.tagName !== 'INPUT') return false;
+    const t = (el.type || 'text').toLowerCase();
+    if (t === 'password' || t === 'hidden' || t === 'checkbox' || t === 'radio' || t === 'submit' || t === 'button') {
+      return false;
+    }
+    const hint = (
+      (el.autocomplete || '') + ' ' + (el.name || '') + ' ' + (el.id || '') + ' ' + (el.placeholder || '')
+    ).toLowerCase();
+    return t === 'email' || hint.includes('user') || hint.includes('mail') || hint.includes('login') || hint.includes('account') || hint.includes('phone') || hint.includes('identifier');
+  }
+  function emitPendingVaultLogin(scopeEl) {
+    if (!hasVaultBridge()) return;
+    const now = Date.now();
+    if (now - lastVaultPostTs < 800) return;
+    try {
+      const root = (scopeEl && scopeEl.querySelectorAll) ? scopeEl : document;
+      const pwInputs = Array.from(root.querySelectorAll('input[type="password"]'));
+      const pwEl = pwInputs.find((el) => el && typeof el.value === 'string' && el.value.length > 0 && !el.disabled);
+      if (!pwEl) return;
+      const allInputs = Array.from(root.querySelectorAll('input'));
+      const idEl = allInputs.find((el) => isIdentityField(el) && typeof el.value === 'string' && el.value.trim().length > 0)
+        || allInputs.find((el) => {
+          const t = (el.type || 'text').toLowerCase();
+          return (t === 'text' || t === 'email' || t === 'tel') && typeof el.value === 'string' && el.value.trim().length > 0;
+        });
+      const username = (idEl ? idEl.value.trim() : '') || lastTypedIdentity;
+      if (!username) return;
+      const proto = String(location.protocol || '').toLowerCase();
+      if (proto !== 'https:' && proto !== 'http:') return;
+      lastVaultPostTs = now;
+      window.webkit.messageHandlers.zenkoVault.postMessage({
+        url: String(location.href || ''),
+        domain: String(location.hostname || '').toLowerCase(),
+        username,
+        password: pwEl.value,
+      });
+    } catch (_) {}
+  }
+  try {
+    document.addEventListener('input', (ev) => {
+      const t = ev && ev.target;
+      if (isIdentityField(t) && typeof t.value === 'string' && t.value.trim().length > 0) {
+        lastTypedIdentity = t.value.trim();
+      }
+    }, true);
+    document.addEventListener('submit', (ev) => {
+      emitPendingVaultLogin(ev && ev.target);
+    }, true);
+    document.addEventListener('click', (ev) => {
+      const t = ev && ev.target;
+      if (!t || !t.closest) return;
+      const btn = t.closest('button, input[type="submit"], [role="button"]');
+      if (!btn) return;
+      const form = btn.closest('form') || document;
+      const hasPw = form.querySelector && form.querySelector('input[type="password"]');
+      if (hasPw && hasPw.value) {
+        emitPendingVaultLogin(form);
+      }
+    }, true);
+    document.addEventListener('keydown', (ev) => {
+      if (!ev || ev.key !== 'Enter') return;
+      const t = ev.target;
+      if (t && t.tagName === 'INPUT' && (t.type || '').toLowerCase() === 'password' && t.value) {
+        emitPendingVaultLogin(t.closest ? (t.closest('form') || document) : document);
+      }
+    }, true);
+  } catch (_) {}
+
   function getMediaDiagnostics() {
     const mse = typeof MediaSource !== 'undefined' && typeof MediaSource.isTypeSupported === 'function'
       ? {
@@ -4771,7 +4857,7 @@
   }
 
   window.__zbrowser = {
-    __v: 19,
+    __v: 20,
     tree: snapshotTree,
     extract: extractMarkdown,
     extractStructured,
@@ -4791,6 +4877,7 @@
     trimMediaAndCaches,
     detectLoginForms,
     autofillCredentials,
+    hasVaultBridge,
     getMediaDiagnostics,
     setAgentVisibility,
     type: typeAction,

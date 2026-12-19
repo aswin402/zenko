@@ -783,3 +783,106 @@ pub async fn api_browser_logins_delete(
             .into_response(),
     }
 }
+
+#[derive(Deserialize)]
+pub struct BrowserInspectorQuery {
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+pub async fn api_browser_inspector(
+    State(state): State<WebState>,
+    axum::extract::Query(q): axum::extract::Query<BrowserInspectorQuery>,
+) -> Response {
+    let limit = q
+        .limit
+        .unwrap_or(zenko_core::ZBROWSER_INSPECTOR_DEFAULT_LIMIT);
+    let snap = state.runtime.browser.inspector_snapshot(limit).await;
+    Json(snap).into_response()
+}
+
+pub async fn api_browser_screenshot(State(state): State<WebState>) -> Response {
+    match state.runtime.browser.live_preview_screenshot().await {
+        Ok(Some(payload)) => Json(json!({ "ok": true, "running": true, "preview": payload })).into_response(),
+        Ok(None) => Json(json!({ "ok": true, "running": false, "preview": null })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct BrowserTakeoverReq {
+    pub paused: bool,
+}
+
+pub async fn api_browser_takeover(
+    State(state): State<WebState>,
+    Json(req): Json<BrowserTakeoverReq>,
+) -> Response {
+    match state.runtime.browser.set_human_takeover(req.paused).await {
+        Ok(val) => Json(val).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct BrowserTabRefReq {
+    pub tab: String,
+}
+
+pub async fn api_browser_tab_switch(
+    State(state): State<WebState>,
+    Json(req): Json<BrowserTabRefReq>,
+) -> Response {
+    match state
+        .runtime
+        .browser
+        .switch_tab_if_running(req.tab.trim())
+        .await
+    {
+        Ok(Some(tab)) => {
+            let status = state.runtime.browser.status().await;
+            Json(json!({ "ok": true, "running": true, "tab": tab, "status": status }))
+                .into_response()
+        }
+        Ok(None) => Json(json!({ "ok": false, "running": false })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn api_browser_tab_close(
+    State(state): State<WebState>,
+    Json(req): Json<BrowserTabRefReq>,
+) -> Response {
+    let tab_opt = {
+        let trimmed = req.tab.trim();
+        match trimmed.is_empty() {
+            true => None,
+            false => Some(trimmed),
+        }
+    };
+    match state.runtime.browser.close_tab_if_running(tab_opt).await {
+        Ok(Some(tabs)) => {
+            let status = state.runtime.browser.status().await;
+            Json(json!({ "ok": true, "running": true, "tabs": tabs, "status": status }))
+                .into_response()
+        }
+        Ok(None) => Json(json!({ "ok": false, "running": false })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}

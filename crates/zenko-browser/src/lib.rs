@@ -48,6 +48,7 @@ use zenko_core::{
     ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS, ZBROWSER_DEFAULT_PRIORITY_ORDER, ZBROWSER_DEFAULT_PROFILE,
     ZBROWSER_DEFAULT_WAIT_TIMEOUT_SECS, ZBROWSER_DOMAIN_ENGINE_HINTS,
     ZBROWSER_EVAL_JS_STMT_PREFIXES, ZBROWSER_HARD_MAX_CHARS, ZBROWSER_HEADLESS_FAST_ENGINES,
+    ZBROWSER_INSPECTOR_DEFAULT_LIMIT, ZBROWSER_INSPECTOR_MAX_LIMIT,
     ZBROWSER_MAX_ACTION_TIMEOUT_SECS, ZBROWSER_MAX_VIEWPORT, ZBROWSER_MIN_MAX_CHARS,
     ZBROWSER_MIN_VIEWPORT, ZBROWSER_PARALLEL_FANOUT_MAX_URLS, ZBROWSER_PROFILES_DIR_NAME,
     ZBROWSER_RECORDER_MAX_STEPS, ZBROWSER_RESOURCE_POLICY_AGENT_DEFAULT_PATTERNS, ZBROWSER_RESOURCE_POLICY_TEXT_ONLY_PATTERNS,
@@ -3756,6 +3757,207 @@ impl BrowserManager {
         report
     }
 
+    /// Non-spawning live snapshot for the Zenko WebUI Browser Inspector: returns active status,
+    /// tabs, human-takeover state, and scrubbed network/console rings without waking a hibernated browser.
+    pub async fn inspector_snapshot(&self, limit: usize) -> Value {
+        let clamped_limit = match limit {
+            0 => ZBROWSER_INSPECTOR_DEFAULT_LIMIT,
+            n => n.clamp(1, ZBROWSER_INSPECTOR_MAX_LIMIT),
+        };
+        let status = self.status().await;
+        if !status.running {
+            return json!({
+                "ok": true,
+                "running": false,
+                "status": status,
+                "paused_by_human": false,
+                "supports_visual_capture": false,
+                "network": { "inflight": 0, "total": 0, "entries": [] },
+                "console": { "total": 0, "entries": [] },
+            });
+        }
+        let (supports_visual, backend_paused, probe) = {
+            let mut guard = self.session.lock().await;
+            let Some(active) = guard.as_mut() else {
+                return json!({
+                    "ok": true,
+                    "running": false,
+                    "status": status,
+                    "paused_by_human": false,
+                    "supports_visual_capture": false,
+                    "network": { "inflight": 0, "total": 0, "entries": [] },
+                    "console": { "total": 0, "entries": [] },
+                });
+            };
+            if !active.backend.is_alive() {
+                *guard = None;
+                return json!({
+                    "ok": true,
+                    "running": false,
+                    "status": status,
+                    "paused_by_human": false,
+                    "supports_visual_capture": false,
+                    "network": { "inflight": 0, "total": 0, "entries": [] },
+                    "console": { "total": 0, "entries": [] },
+                });
+            }
+            let vis = active.backend.supports_visual_capture();
+            let paused = active.backend.is_human_takeover();
+            let expr = format!(
+                "(() => {{ const zb = window.__zbrowser; if (!zb) return null; return {{ paused: Boolean(zb.isPaused && zb.isPaused()), network: zb.network ? zb.network({{limit:{clamped_limit}}}) : {{inflight:0,total:0,entries:[]}}, console: zb.console ? zb.console({{limit:{clamped_limit}}}) : {{total:0,entries:[]}} }}; }})()"
+            );
+            let res = active.backend.eval_bridge(&expr, 5).await.ok();
+            (vis, paused, res)
+        };
+        let scrubbed = probe.map(|v| self.scrub_json_value(v)).unwrap_or(Value::Null);
+        let page_paused = scrubbed
+            .get("paused")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let network = scrubbed
+            .get("network")
+            .cloned()
+            .unwrap_or_else(|| json!({ "inflight": 0, "total": 0, "entries": [] }));
+        let console = scrubbed
+            .get("console")
+            .cloned()
+            .unwrap_or_else(|| json!({ "total": 0, "entries": [] }));
+        json!({
+            "ok": true,
+            "running": true,
+            "status": status,
+            "paused_by_human": backend_paused || page_paused,
+            "supports_visual_capture": supports_visual,
+            "network": network,
+            "console": console,
+        })
+    }
+
+    /// Non-spawning viewport PNG capture for the WebUI Live Browser Inspector.
+    /// Returns `Ok(None)` if the browser is hibernated (`0 MB` RAM preserved).
+    pub async fn live_preview_screenshot(&self) -> Result<Option<Value>> {
+        use base64::Engine as _;
+
+        let mut guard = self.session.lock().await;
+        let Some(active) = guard.as_mut() else {
+            return Ok(None);
+        };
+        if !active.backend.is_alive() {
+            *guard = None;
+            return Ok(None);
+        }
+        let backend_name = active.backend.backend_name().to_string();
+        if !active.backend.supports_visual_capture() {
+            return Ok(Some(json!({
+                "supported": false,
+                "backend": backend_name,
+            })));
+        }
+        let _ = active
+            .backend
+            .eval_bridge(
+                "window.__zbrowser && window.__zbrowser.hideOverlayForCapture && window.__zbrowser.hideOverlayForCapture()",
+                4,
+            )
+            .await;
+        let png_res = active.backend.capture_png(false).await;
+        let _ = active
+            .backend
+            .eval_bridge(
+                "window.__zbrowser && window.__zbrowser.restoreOverlayAfterCapture && window.__zbrowser.restoreOverlayAfterCapture()",
+                4,
+            )
+            .await;
+        let png = png_res?;
+        let tabs = active.backend.list_tabs().await.unwrap_or_default();
+        let active_tab = tabs.iter().find(|t| t.active).or_else(|| tabs.first());
+        let active_url = active_tab
+            .map(|t| self.scrub_output(&t.url))
+            .unwrap_or_default();
+        let active_title = active_tab
+            .map(|t| self.scrub_output(&t.title))
+            .unwrap_or_default();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
+        Ok(Some(json!({
+            "supported": true,
+            "backend": backend_name,
+            "mime": "image/png",
+            "bytes": png.len(),
+            "data_url": format!("data:image/png;base64,{encoded}"),
+            "url": active_url,
+            "title": active_title,
+        })))
+    }
+
+    /// Non-spawning 1-click Human Takeover Pause/Resume toggle for the WebUI Inspector.
+    pub async fn set_human_takeover(&self, paused: bool) -> Result<Value> {
+        let mut guard = self.session.lock().await;
+        let Some(active) = guard.as_mut() else {
+            return Ok(json!({
+                "ok": false,
+                "running": false,
+                "paused_by_human": false,
+            }));
+        };
+        if !active.backend.is_alive() {
+            *guard = None;
+            return Ok(json!({
+                "ok": false,
+                "running": false,
+                "paused_by_human": false,
+            }));
+        }
+        active.backend.set_human_takeover(paused);
+        let _ = active
+            .backend
+            .eval_bridge(
+                &format!(
+                    "window.__zbrowser && window.__zbrowser.setHumanTakeover && window.__zbrowser.setHumanTakeover({paused})"
+                ),
+                5,
+            )
+            .await;
+        active.last_used = Instant::now();
+        active.last_action = Some(match paused {
+            true => "human_takeover:paused".into(),
+            false => "human_takeover:resumed".into(),
+        });
+        drop(guard);
+        self.touch_activity();
+        Ok(json!({
+            "ok": true,
+            "running": true,
+            "paused_by_human": paused,
+        }))
+    }
+
+    /// Switches tabs only if a live session is already open (never wakes a hibernated browser).
+    pub async fn switch_tab_if_running(&self, tab_ref: &str) -> Result<Option<BrowserTabInfo>> {
+        let is_running = {
+            let mut guard = self.session.lock().await;
+            guard.as_mut().is_some_and(|a| a.backend.is_alive())
+        };
+        if !is_running {
+            return Ok(None);
+        }
+        self.switch_tab(tab_ref, None).await.map(Some)
+    }
+
+    /// Closes a tab only if a live session is already open (never wakes a hibernated browser).
+    pub async fn close_tab_if_running(
+        &self,
+        tab_ref: Option<&str>,
+    ) -> Result<Option<Vec<BrowserTabInfo>>> {
+        let is_running = {
+            let mut guard = self.session.lock().await;
+            guard.as_mut().is_some_and(|a| a.backend.is_alive())
+        };
+        if !is_running {
+            return Ok(None);
+        }
+        self.close_tab(tab_ref).await.map(Some)
+    }
+
     pub async fn frames(
         &self,
         op: &str,
@@ -5721,5 +5923,34 @@ document.addEventListener('pointerup', (e) => { window.__dragLog.up++; window.__
         assert!(zenko_core::ZBROWSER_FIREFOX_GUI_PREFS
             .iter()
             .any(|&(k, v)| k == "dom.ipc.processCount" && v == "4"));
+    }
+
+    #[tokio::test]
+    async fn inspector_and_takeover_are_non_spawning_when_browser_is_hibernated() {
+        let tmp = std::env::temp_dir().join(format!("zenko_insp_idle_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("mkdir");
+        let cfg = Arc::new(RwLock::new(BrowserConfig::default()));
+        let vault = Arc::new(SecretVault::open(tmp.join("vault.enc"), tmp.join("vault.key")));
+        let mgr = BrowserManager::new_with_hub(tmp.clone(), tmp.clone(), cfg, vault);
+
+        let snap = mgr.inspector_snapshot(0).await;
+        assert_eq!(snap["ok"], json!(true));
+        assert_eq!(snap["running"], json!(false));
+        assert_eq!(snap["paused_by_human"], json!(false));
+        assert_eq!(snap["network"]["entries"], json!([]));
+        assert_eq!(snap["console"]["entries"], json!([]));
+
+        let shot = mgr.live_preview_screenshot().await.expect("shot");
+        assert!(shot.is_none(), "preview must not launch hibernated browser");
+
+        let takeover = mgr.set_human_takeover(true).await.expect("takeover");
+        assert_eq!(takeover["running"], json!(false));
+
+        assert!(mgr.switch_tab_if_running("0").await.expect("switch").is_none());
+        assert!(mgr.close_tab_if_running(Some("0")).await.expect("close").is_none());
+        assert!(!mgr.status().await.running);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

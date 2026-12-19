@@ -4,6 +4,18 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.221] - 2026-12-20
+
+Browser Vault & Live WebUI Inspector release: native "Save Login in Zenko Vault?" GUI bar inside `zenko-webkit` with zero-pipe ChaCha20-Poly1305 encryption, plus a non-spawning Live Browser Inspector panel in Zenko WebUI.
+
+### Native "Save Login in Zenko Vault?" GUI Bar (`crates/zenko-browser/src/{bridge.js,bench.rs}`, `crates/zenko-webkit/src/{ffi,chrome,engine}.rs`, `crates/zenko-core/src/constants.rs`)
+- **Zero-Pipe WebKit Script Message Capture (`bridge.js` `__v: 20` → `zenkoVault`):** Capture-phase listeners detect human login form submissions (including 2-step username → password flows) and post credentials exclusively to WebKit2GTK's native `script-message-received::zenkoVault` handler before navigation — raw passwords never cross stdout/IPC pipes, logs, plaintext JSON, or LLM prompts.
+- **60/30/10 Native GTK3 Vault Prompt Bar (`box#zenko-vaultbar`):** Slides open below the header bar with **Save**, **Never**, and **×** (`Escape`) controls; skips domains saved in `browser_login_never.json` or already matching an existing `SecretVault` entry. Clicking **Save** encrypts directly into `<data_dir>/vault.enc` + `<data_dir>/vault.key` via `zenko_core::SecretVault` and writes only non-secret metadata to `browser_logins.json`.
+
+### Non-Spawning Live Browser Inspector in Zenko WebUI (`crates/zenko-browser/src/lib.rs`, `crates/zenko-webui/src/{lib.rs,api/mcp_lsp.rs}`, `webui/src/components/views/BrowserProfilePanel.tsx`)
+- **Non-Spawning Inspector & Control APIs:** Added `GET /api/browser/inspector`, `GET /api/browser/screenshot`, `POST /api/browser/takeover`, `POST /api/browser/tab/switch`, and `POST /api/browser/tab/close` backed by non-spawning `BrowserManager` methods (`inspector_snapshot`, `live_preview_screenshot`, `set_human_takeover`, `switch_tab_if_running`, `close_tab_if_running`) that preserve `0 MB` RAM hibernation when the browser is idle and scrub all network/console output through `SecretVault`.
+- **WebUI Live Inspector Panel (`BrowserProfilePanel.tsx`):** Added the **Live Inspector** tab in Settings → Browser following strict 60/30/10 theme tokens, displaying live status/engine/PSS RAM, 1-click **Pause / Resume Agent** takeover toggle, on-demand viewport screenshot preview, interactive tab focus/close controls, and reverse-chronological Network & Console logs with zero busy-polling.
+
 ## [0.1.220] - 2026-12-20
 
 Human Daily-Driver Polish release (Track A) for native Zenko Browser (`zenko-webkit`): zero-network 60/30/10 `zenko://home` Start Page, native `Ctrl+F` Find-in-Page bar, native GTK3 frecency URL Bar Autocomplete, `Ctrl+Shift+T` Reopen Closed Tab, live Downloads Progress Pill, and opt-in GUI Session Restore.

@@ -1725,7 +1725,7 @@ pub const ZBROWSER_READ_ONLY_ACTIONS: &[&str] = &[
     "devtools",
     "close",
 ];
-pub const ZBROWSER_BRIDGE_VERSION: u32 = 19;
+pub const ZBROWSER_BRIDGE_VERSION: u32 = 20;
 pub const ZBROWSER_BATCH_MAX_STEPS: usize = 16;
 pub const ZBROWSER_PARALLEL_FANOUT_MAX_URLS: usize = 6;
 pub const ZBROWSER_RECORDER_MAX_STEPS: usize = 32;
@@ -1759,6 +1759,12 @@ pub const ZBROWSER_DEFAULT_SEARCH_ENGINE: &str = "duckduckgo";
 pub const ZBROWSER_BOOKMARKS_FILENAME: &str = "browser_bookmarks.json";
 pub const ZBROWSER_HISTORY_FILENAME: &str = "browser_history.json";
 pub const ZBROWSER_SAVED_LOGINS_FILENAME: &str = "browser_logins.json";
+pub const ZBROWSER_LOGIN_NEVER_FILENAME: &str = "browser_login_never.json";
+pub const ZBROWSER_VAULT_ENC_FILENAME: &str = "vault.enc";
+pub const ZBROWSER_VAULT_KEY_FILENAME: &str = "vault.key";
+pub const ZBROWSER_VAULT_MSG_HANDLER: &str = "zenkoVault";
+pub const ZBROWSER_INSPECTOR_DEFAULT_LIMIT: usize = 40;
+pub const ZBROWSER_INSPECTOR_MAX_LIMIT: usize = 120;
 pub const ZBROWSER_LAST_SESSION_FILENAME: &str = "browser_last_session.json";
 pub const ZBROWSER_START_PAGE_URI: &str = "zenko://home";
 pub const ZBROWSER_CLOSED_TABS_MAX: usize = 16;

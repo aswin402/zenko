@@ -15,9 +15,10 @@
 
 use crate::chrome::{
     ChromeHandles, apply_theme_css, attach_minimal_chrome, focus_url_bar, hide_find_bar,
-    is_find_bar_visible, make_clean_tab_title, normalize_human_url_input_with_engine,
-    refresh_url_autocomplete, set_widget_name, show_find_bar, update_bookmark_star,
-    update_download_pill, update_header_progress, update_header_title,
+    hide_vault_prompt, is_find_bar_visible, is_vault_bar_visible, make_clean_tab_title,
+    normalize_human_url_input_with_engine, refresh_url_autocomplete, set_widget_name,
+    show_find_bar, show_vault_prompt, update_bookmark_star, update_download_pill,
+    update_header_progress, update_header_title,
 };
 use crate::start_page::{collect_url_autocomplete_entries, render_start_page_html};
 use crate::content_filter::{
@@ -54,9 +55,11 @@ use std::ptr;
 use std::rc::Rc;
 use std::sync::Mutex;
 use zenko_core::{
-    BrowserBookmark, BrowserThemeColors, ZBROWSER_BOOKMARKS_FILENAME, ZBROWSER_BRIDGE_VERSION,
-    ZBROWSER_CLOSED_TABS_MAX, ZBROWSER_LAST_SESSION_FILENAME, ZBROWSER_START_PAGE_URI,
-    ZBROWSER_WEBKIT_CROSS_ORIGIN_RECYCLE_PSS_MB,
+    BrowserBookmark, BrowserThemeColors, SavedLoginMeta, SecretVault, ZBROWSER_BOOKMARKS_FILENAME,
+    ZBROWSER_BRIDGE_VERSION, ZBROWSER_CLOSED_TABS_MAX, ZBROWSER_LAST_SESSION_FILENAME,
+    ZBROWSER_LOGIN_NEVER_FILENAME, ZBROWSER_SAVED_LOGINS_FILENAME, ZBROWSER_START_PAGE_URI,
+    ZBROWSER_VAULT_ENC_FILENAME, ZBROWSER_VAULT_KEY_FILENAME, ZBROWSER_VAULT_LOGIN_KEY_PREFIX,
+    ZBROWSER_VAULT_MSG_HANDLER, ZBROWSER_WEBKIT_CROSS_ORIGIN_RECYCLE_PSS_MB,
     ZBROWSER_WEBKIT_DEFAULT_DPI, ZBROWSER_WEBKIT_DEFAULT_USER_AGENT,
     ZBROWSER_WEBKIT_DISABLE_GPU_ENV, ZBROWSER_WEBKIT_DPI_PANGO_SCALE,
     ZBROWSER_WEBKIT_ENABLE_WEBGL_ENV, ZBROWSER_WEBKIT_GUI_RAM_LIMIT_MB,
@@ -117,6 +120,13 @@ struct TrackedDownload {
     state: String,
 }
 
+struct PendingVaultLogin {
+    url: String,
+    domain: String,
+    username: String,
+    password: String,
+}
+
 struct EngineState {
     api: WebKitApi,
     gui: bool,
@@ -160,6 +170,7 @@ struct EngineState {
     next_tab_seq: u64,
     next_dl_seq: u64,
     pending_dialog: Option<PendingScriptDialog>,
+    pending_vault_login: Option<PendingVaultLogin>,
     downloads: Vec<TrackedDownload>,
     closed_tabs: Vec<String>,
 }
@@ -384,6 +395,19 @@ fn on_chrome_nav_action(action: &'static str) {
             }
             "download_dismiss" => {
                 update_download_pill(&state.api, &state.chrome, None);
+                return;
+            }
+            "vault_save" => {
+                state.commit_pending_vault_login();
+                return;
+            }
+            "vault_never" => {
+                state.never_save_pending_vault_domain();
+                return;
+            }
+            "vault_dismiss" => {
+                state.pending_vault_login = None;
+                hide_vault_prompt(&state.api, &state.chrome);
                 return;
             }
             _ => {}
@@ -645,6 +669,10 @@ extern "C" fn on_window_key_press(
             "escape" => {
                 if is_find_bar_visible(&state.api, &state.chrome) {
                     state.close_find_bar();
+                    handled = true;
+                } else if is_vault_bar_visible(&state.api, &state.chrome) {
+                    state.pending_vault_login = None;
+                    hide_vault_prompt(&state.api, &state.chrome);
                     handled = true;
                 } else if let (Some(view), Some(stop_fn)) =
                     (state.active_view(), state.api.webkit_web_view_stop_loading)
@@ -1243,6 +1271,80 @@ extern "C" fn on_download_started(_ctx: *mut c_void, download: *mut c_void, _use
     });
 }
 
+extern "C" fn on_vault_script_message(
+    _ucm: *mut c_void,
+    js_result: *mut c_void,
+    _user_data: *mut c_void,
+) {
+    if js_result.is_null() {
+        return;
+    }
+    ENGINE.with(|cell| {
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return;
+        };
+        let Some(state) = borrow.as_mut() else {
+            return;
+        };
+        if !state.gui {
+            return;
+        }
+        let Some(get_val) = state.api.webkit_javascript_result_get_js_value else {
+            return;
+        };
+        let parsed: Option<Value> = unsafe {
+            let jsc_val = get_val(js_result);
+            if jsc_val.is_null() || (state.api.jsc_value_is_undefined)(jsc_val) != 0 {
+                None
+            } else {
+                let raw_ptr = (state.api.jsc_value_to_json)(jsc_val, 0);
+                if raw_ptr.is_null() {
+                    None
+                } else {
+                    let s = WebKitApi::cstr_to_string(raw_ptr);
+                    (state.api.g_free)(raw_ptr as *mut c_void);
+                    serde_json::from_str::<Value>(&s).ok()
+                }
+            }
+        };
+        let Some(obj) = parsed.as_ref().and_then(Value::as_object) else {
+            return;
+        };
+        let domain = obj
+            .get("domain")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let url = obj
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let username = obj
+            .get("username")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let password = obj
+            .get("password")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if domain.is_empty() || username.is_empty() || password.is_empty() {
+            return;
+        }
+        state.offer_vault_login_prompt(PendingVaultLogin {
+            url,
+            domain,
+            username,
+            password,
+        });
+    });
+}
+
 unsafe fn create_bridge_ucm(
     api: &WebKitApi,
     compiled_filter: *mut c_void,
@@ -1262,6 +1364,22 @@ unsafe fn create_bridge_ucm(
     unsafe {
         (api.webkit_user_content_manager_add_script)(ucm, script);
         (api.webkit_user_script_unref)(script);
+        if let Some(reg_fn) = api.webkit_user_content_manager_register_script_message_handler {
+            let h_name = WebKitApi::cstring(ZBROWSER_VAULT_MSG_HANDLER);
+            if reg_fn(ucm, h_name.as_ptr()) != 0 {
+                let sig = WebKitApi::cstring(&format!(
+                    "script-message-received::{ZBROWSER_VAULT_MSG_HANDLER}"
+                ));
+                (api.g_signal_connect_data)(
+                    ucm,
+                    sig.as_ptr(),
+                    on_vault_script_message as *const c_void,
+                    ptr::null_mut(),
+                    ptr::null(),
+                    0,
+                );
+            }
+        }
         if let Some(add_filter) = api.webkit_user_content_manager_add_filter {
             if !compiled_filter.is_null() {
                 add_filter(ucm, compiled_filter);
@@ -1467,6 +1585,132 @@ impl EngineState {
             .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
             .take(8)
             .collect()
+    }
+
+    fn is_vault_never_domain(&self, domain: &str) -> bool {
+        let path = self.data_dir.join(ZBROWSER_LOGIN_NEVER_FILENAME);
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return false;
+        };
+        serde_json::from_str::<Vec<String>>(&raw)
+            .unwrap_or_default()
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case(domain))
+    }
+
+    fn offer_vault_login_prompt(&mut self, cand: PendingVaultLogin) {
+        if self.is_vault_never_domain(&cand.domain) {
+            return;
+        }
+        // Skip nagging if this exact (domain, username, password) is already encrypted in SecretVault.
+        let meta_path = self.data_dir.join(ZBROWSER_SAVED_LOGINS_FILENAME);
+        let existing: Vec<SavedLoginMeta> = std::fs::read_to_string(&meta_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        if let Some(found) = existing
+            .iter()
+            .find(|m| m.domain.eq_ignore_ascii_case(&cand.domain) && m.username.eq_ignore_ascii_case(&cand.username))
+        {
+            let vault = SecretVault::open(
+                self.data_dir.join(ZBROWSER_VAULT_ENC_FILENAME),
+                self.data_dir.join(ZBROWSER_VAULT_KEY_FILENAME),
+            );
+            let key = format!("{ZBROWSER_VAULT_LOGIN_KEY_PREFIX}{}", found.id);
+            if let Ok(Some(stored)) = vault.get(&key)
+                && stored.as_str() == cand.password
+            {
+                return;
+            }
+        }
+        show_vault_prompt(&self.api, &self.chrome, &cand.domain, &cand.username);
+        self.pending_vault_login = Some(cand);
+    }
+
+    fn commit_pending_vault_login(&mut self) {
+        let Some(cand) = self.pending_vault_login.take() else {
+            hide_vault_prompt(&self.api, &self.chrome);
+            return;
+        };
+        hide_vault_prompt(&self.api, &self.chrome);
+        let _ = std::fs::create_dir_all(&self.data_dir);
+        let vault = SecretVault::open(
+            self.data_dir.join(ZBROWSER_VAULT_ENC_FILENAME),
+            self.data_dir.join(ZBROWSER_VAULT_KEY_FILENAME),
+        );
+        let meta_path = self.data_dir.join(ZBROWSER_SAVED_LOGINS_FILENAME);
+        let mut list: Vec<SavedLoginMeta> = std::fs::read_to_string(&meta_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let now = format!(
+            "{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+        );
+        let saved_ok = if let Some(ex) = list
+            .iter_mut()
+            .find(|m| m.domain.eq_ignore_ascii_case(&cand.domain) && m.username.eq_ignore_ascii_case(&cand.username))
+        {
+            let key = format!("{ZBROWSER_VAULT_LOGIN_KEY_PREFIX}{}", ex.id);
+            if vault.set(&key, &cand.password).is_ok() {
+                ex.url = cand.url.clone();
+                ex.remember_session = true;
+                ex.updated_at = now;
+                true
+            } else {
+                false
+            }
+        } else {
+            let id = format!("lg_{}", zenko_core::new_id());
+            let key = format!("{ZBROWSER_VAULT_LOGIN_KEY_PREFIX}{id}");
+            if vault.set(&key, &cand.password).is_ok() {
+                list.insert(
+                    0,
+                    SavedLoginMeta {
+                        id,
+                        domain: cand.domain.clone(),
+                        url: cand.url.clone(),
+                        username: cand.username.clone(),
+                        label: format!("{} ({})", cand.domain, cand.username),
+                        remember_session: true,
+                        updated_at: now,
+                    },
+                );
+                true
+            } else {
+                false
+            }
+        };
+        if saved_ok && let Ok(bytes) = serde_json::to_vec_pretty(&list) {
+            let _ = write_owner_only_atomic(&meta_path, &bytes);
+            send_json_event(json!({
+                "event": "vault_login_saved",
+                "domain": cand.domain,
+                "username": cand.username,
+            }));
+        }
+    }
+
+    fn never_save_pending_vault_domain(&mut self) {
+        let Some(cand) = self.pending_vault_login.take() else {
+            hide_vault_prompt(&self.api, &self.chrome);
+            return;
+        };
+        hide_vault_prompt(&self.api, &self.chrome);
+        let path = self.data_dir.join(ZBROWSER_LOGIN_NEVER_FILENAME);
+        let mut list: Vec<String> = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        if !list.iter().any(|d| d.eq_ignore_ascii_case(&cand.domain)) {
+            list.push(cand.domain);
+            if let Ok(bytes) = serde_json::to_vec_pretty(&list) {
+                let _ = write_owner_only_atomic(&path, &bytes);
+            }
+        }
     }
 
     fn sync_tab_bar_visibility(&self) {
@@ -3791,6 +4035,7 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         next_tab_seq: 0,
         next_dl_seq: 0,
         pending_dialog: None,
+        pending_vault_login: None,
         downloads: Vec::new(),
         closed_tabs: Vec::new(),
     };
@@ -3882,6 +4127,7 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
 
     ENGINE.with(|cell| {
         if let Some(mut st) = cell.borrow_mut().take() {
+            st.pending_vault_login = None;
             if st.gui {
                 st.save_session_urls();
             }

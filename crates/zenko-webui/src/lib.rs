@@ -576,6 +576,11 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/browser/config", put(api::api_update_browser_config))
         .route("/api/browser/action", post(api::api_browser_control))
         .route("/api/browser/doctor", get(api::api_browser_doctor))
+        .route("/api/browser/inspector", get(api::api_browser_inspector))
+        .route("/api/browser/screenshot", get(api::api_browser_screenshot))
+        .route("/api/browser/takeover", post(api::api_browser_takeover))
+        .route("/api/browser/tab/switch", post(api::api_browser_tab_switch))
+        .route("/api/browser/tab/close", post(api::api_browser_tab_close))
         .route(
             "/api/browser/bookmarks",
             get(api::api_browser_bookmarks_list).post(api::api_browser_bookmarks_add),

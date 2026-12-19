@@ -152,6 +152,8 @@ pub struct ChromeHandles {
     pub download_pill: *mut c_void,
     pub find_bar: *mut c_void,
     pub find_entry: *mut c_void,
+    pub vault_bar: *mut c_void,
+    pub vault_label: *mut c_void,
 }
 
 impl Default for ChromeHandles {
@@ -167,6 +169,8 @@ impl Default for ChromeHandles {
             download_pill: ptr::null_mut(),
             find_bar: ptr::null_mut(),
             find_entry: ptr::null_mut(),
+            vault_bar: ptr::null_mut(),
+            vault_label: ptr::null_mut(),
         }
     }
 }
@@ -505,6 +509,40 @@ box#zenko-findbar button#zenko-find-btn:hover {{
     background-color: {surface};
     color: {text};
 }}
+box#zenko-vaultbar {{
+    background-color: {surface};
+    border-bottom: 1px solid {border};
+    padding: 5px 12px;
+}}
+label#zenko-vault-label {{
+    color: {text};
+    font-size: 11.5px;
+}}
+box#zenko-vaultbar button#zenko-vault-save {{
+    background-color: {accent};
+    background-image: none;
+    color: #ffffff;
+    border: none;
+    border-radius: 6px;
+    padding: 3px 11px;
+    min-height: 22px;
+    font-size: 11px;
+    font-weight: 600;
+}}
+box#zenko-vaultbar button#zenko-vault-muted {{
+    background-color: transparent;
+    background-image: none;
+    color: {muted};
+    border: 1px solid {border};
+    border-radius: 6px;
+    padding: 3px 9px;
+    min-height: 22px;
+    font-size: 11px;
+}}
+box#zenko-vaultbar button#zenko-vault-muted:hover {{
+    color: {text};
+    border-color: {accent};
+}}
 label#zenko-status {{
     color: {muted};
     font-size: 10.5px;
@@ -781,6 +819,38 @@ pub fn update_download_pill(api: &WebKitApi, handles: &ChromeHandles, label: Opt
                 unsafe { hide_fn(handles.download_pill) };
             }
         }
+    }
+}
+
+pub fn is_vault_bar_visible(api: &WebKitApi, handles: &ChromeHandles) -> bool {
+    if handles.vault_bar.is_null() {
+        return false;
+    }
+    api.gtk_widget_get_visible
+        .map(|f| unsafe { f(handles.vault_bar) != 0 })
+        .unwrap_or(false)
+}
+
+pub fn show_vault_prompt(api: &WebKitApi, handles: &ChromeHandles, domain: &str, username: &str) {
+    if handles.vault_bar.is_null() {
+        return;
+    }
+    if !handles.vault_label.is_null()
+        && let Some(set_txt) = api.gtk_label_set_text
+    {
+        let msg = format!("Save login for {domain} ({username}) in Zenko AES-256 Vault?");
+        let c = WebKitApi::cstring(&msg);
+        unsafe { set_txt(handles.vault_label, c.as_ptr()) };
+    }
+    unsafe { (api.gtk_widget_show)(handles.vault_bar) };
+}
+
+pub fn hide_vault_prompt(api: &WebKitApi, handles: &ChromeHandles) {
+    if handles.vault_bar.is_null() {
+        return;
+    }
+    if let Some(hide_fn) = api.gtk_widget_hide {
+        unsafe { hide_fn(handles.vault_bar) };
     }
 }
 
@@ -1283,6 +1353,50 @@ pub fn attach_minimal_chrome(
             find_bar = fbar;
             find_entry = fentry;
         }
+
+        // Hidden-by-default 60/30/10 "Save Login in Zenko Vault?" prompt bar
+        let vbar = box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        set_widget_name(api, vbar, "zenko-vaultbar");
+        let vlbl_c = WebKitApi::cstring("Save login in Zenko Vault?");
+        let vault_label = (api.gtk_label_new)(vlbl_c.as_ptr());
+        set_widget_name(api, vault_label, "zenko-vault-label");
+        if let Some(ell) = api.gtk_label_set_ellipsize {
+            ell(vault_label, PANGO_ELLIPSIZE_END);
+        }
+        box_pack_start(vbar, vault_label, 1, 1, 2);
+
+        for (lbl_txt, wname, act, tip) in [
+            ("Save", "zenko-vault-save", "vault_save", "Encrypt & save login in Zenko Vault"),
+            ("Never", "zenko-vault-muted", "vault_never", "Never prompt for this domain"),
+            ("×", "zenko-vault-muted", "vault_dismiss", "Dismiss"),
+        ] {
+            let l = WebKitApi::cstring(lbl_txt);
+            let b = btn_new(l.as_ptr());
+            set_widget_name(api, b, wname);
+            set_tooltip(api, b, tip);
+            let vctx = Box::new(NavActionCtx {
+                on_action: on_nav_action,
+                action: act,
+            });
+            (api.g_signal_connect_data)(
+                b,
+                sig_clicked.as_ptr(),
+                on_nav_clicked as *const c_void,
+                Box::into_raw(vctx) as *mut c_void,
+                ptr::null(),
+                0,
+            );
+            box_pack_start(vbar, b, 0, 0, 0);
+        }
+        (api.gtk_widget_show_all)(vbar);
+        if let Some(hide_fn) = api.gtk_widget_hide {
+            hide_fn(vbar);
+        }
+        if let Some(no_show) = api.gtk_widget_set_no_show_all {
+            no_show(vbar, 1);
+        }
+        box_pack_start(content_box, vbar, 0, 0, 0);
+
         (api.gtk_container_add)(window, content_box);
 
         ChromeHandles {
@@ -1296,6 +1410,8 @@ pub fn attach_minimal_chrome(
             download_pill,
             find_bar,
             find_entry,
+            vault_bar: vbar,
+            vault_label,
         }
     }
 }
