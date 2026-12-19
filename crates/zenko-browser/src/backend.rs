@@ -26,6 +26,7 @@ pub struct LaunchSpec {
     pub cdp_url: Option<String>,
     pub proxy_url: Option<String>,
     pub profile_dir: PathBuf,
+    pub data_dir: PathBuf,
     pub downloads_dir: PathBuf,
     pub viewport_width: u32,
     pub viewport_height: u32,
@@ -33,6 +34,9 @@ pub struct LaunchSpec {
     pub block_trackers: bool,
     pub mute_audio: bool,
     pub no_focus_steal: bool,
+    pub search_engine: String,
+    pub remember_sessions: bool,
+    pub debug_logging: bool,
     pub flavor: CdpEngineFlavor,
     pub theme: BrowserThemeColors,
 }

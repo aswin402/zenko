@@ -739,6 +739,9 @@ fn main() -> Result<()> {
                     DebugCmd::BenchBrowser { live, backend } => {
                         debug::run_debug_bench_browser(live, backend.as_deref(), json_out).await?
                     }
+                    DebugCmd::BrowserDoctor => {
+                        debug::run_debug_browser_doctor(&config_path, json_out)?
+                    }
                 }
                 Ok(EXIT_OK)
             }

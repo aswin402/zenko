@@ -1264,6 +1264,24 @@ pub struct BrowserConfig {
     pub viewport_width: u32,
     #[serde(default = "default_browser_viewport_height")]
     pub viewport_height: u32,
+    /// Default free search engine used by Zenko Browser's address bar (`duckduckgo`, `brave`,
+    /// `startpage`, `qwant`, `ecosia`, `mojeek`, `wikipedia`, `google`).
+    #[serde(default = "default_browser_search_engine")]
+    pub search_engine: String,
+    /// Persist cookies, localStorage, and IndexedDB across restarts ("Remember Me" logins,
+    /// disables WebKit ITP on persistent profiles so cross-subdomain OAuth logins like YouTube stay signed in).
+    #[serde(default = "default_true")]
+    pub remember_sessions: bool,
+    /// Record visited URLs (with sensitive query tokens stripped) into shared human + AI history.
+    #[serde(default = "default_true")]
+    pub save_history: bool,
+    /// Preserve authentic native browser prototypes/fidelity (`fetch.toString()`, hardware media,
+    /// clean non-automated signatures) so mainstream sites don't reject Zenko Browser.
+    #[serde(default = "default_true")]
+    pub stealth_fidelity: bool,
+    /// Emit verbose WebKit/GStreamer/network debug diagnostics for troubleshooting.
+    #[serde(default)]
+    pub debug_logging: bool,
     /// Visual agent overlay customization (Border Beam, Bibata Cursor, Floating Menu, Page-Agent HUD).
     #[serde(default)]
     pub overlay: BrowserOverlayConfig,
@@ -1292,9 +1310,18 @@ impl Default for BrowserConfig {
             tab_suspend_secs: default_browser_tab_suspend_secs(),
             viewport_width: default_browser_viewport_width(),
             viewport_height: default_browser_viewport_height(),
+            search_engine: default_browser_search_engine(),
+            remember_sessions: true,
+            save_history: true,
+            stealth_fidelity: true,
+            debug_logging: false,
             overlay: BrowserOverlayConfig::default(),
         }
     }
+}
+
+fn default_browser_search_engine() -> String {
+    ZBROWSER_DEFAULT_SEARCH_ENGINE.to_string()
 }
 
 fn default_browser_backend() -> String {

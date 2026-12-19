@@ -575,6 +575,27 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/browser/status", get(api::api_browser_status))
         .route("/api/browser/config", put(api::api_update_browser_config))
         .route("/api/browser/action", post(api::api_browser_control))
+        .route("/api/browser/doctor", get(api::api_browser_doctor))
+        .route(
+            "/api/browser/bookmarks",
+            get(api::api_browser_bookmarks_list).post(api::api_browser_bookmarks_add),
+        )
+        .route(
+            "/api/browser/bookmarks/{id}",
+            delete(api::api_browser_bookmarks_delete),
+        )
+        .route(
+            "/api/browser/history",
+            get(api::api_browser_history_list).delete(api::api_browser_history_clear),
+        )
+        .route(
+            "/api/browser/logins",
+            get(api::api_browser_logins_list).post(api::api_browser_logins_save),
+        )
+        .route(
+            "/api/browser/logins/{id}",
+            delete(api::api_browser_logins_delete),
+        )
         // OpenAI-Compatible Agent-to-Agent API (protected by admin Bearer/cookie auth)
         .route("/v1/models", get(api::api_openai_models))
         .route(

@@ -18,7 +18,8 @@ mod protocol;
 use mimalloc::MiMalloc;
 use std::path::PathBuf;
 use zenko_core::{
-    BrowserThemeColors, ZBROWSER_DEFAULT_VIEWPORT_HEIGHT, ZBROWSER_DEFAULT_VIEWPORT_WIDTH,
+    BrowserThemeColors, ZBROWSER_DEFAULT_SEARCH_ENGINE, ZBROWSER_DEFAULT_VIEWPORT_HEIGHT,
+    ZBROWSER_DEFAULT_VIEWPORT_WIDTH,
 };
 
 #[global_allocator]
@@ -28,7 +29,11 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let mut gui = false;
     let mut profile_dir = PathBuf::from("/tmp/zenko_webkit_profile");
+    let mut data_dir: Option<PathBuf> = None;
     let mut downloads_dir: Option<PathBuf> = None;
+    let mut search_engine = ZBROWSER_DEFAULT_SEARCH_ENGINE.to_string();
+    let mut remember_sessions = true;
+    let mut debug_logging = false;
     let mut width = ZBROWSER_DEFAULT_VIEWPORT_WIDTH as i32;
     let mut height = ZBROWSER_DEFAULT_VIEWPORT_HEIGHT as i32;
     let mut block_images = false;
@@ -50,6 +55,18 @@ fn main() {
                     profile_dir = PathBuf::from(val);
                 }
             }
+            "--data-dir" => {
+                if let Some(val) = args.next() {
+                    data_dir = Some(PathBuf::from(val));
+                }
+            }
+            "--search-engine" => {
+                if let Some(val) = args.next() {
+                    search_engine = val;
+                }
+            }
+            "--no-remember-sessions" => remember_sessions = false,
+            "--debug-logging" => debug_logging = true,
             "--downloads-dir" => {
                 if let Some(val) = args.next() {
                     downloads_dir = Some(PathBuf::from(val));
@@ -124,6 +141,13 @@ fn main() {
     }
 
     let resolved_downloads = downloads_dir.unwrap_or_else(|| profile_dir.join("downloads"));
+    let resolved_data_dir = data_dir.unwrap_or_else(|| {
+        profile_dir
+            .parent()
+            .and_then(|p| p.parent())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| profile_dir.clone())
+    });
 
     #[cfg(target_os = "linux")]
     {
@@ -149,6 +173,7 @@ fn main() {
         if let Err(err) = engine::run_sidecar(engine::SidecarLaunchConfig {
             gui,
             profile_dir,
+            data_dir: resolved_data_dir,
             downloads_dir: resolved_downloads,
             width,
             height,
@@ -156,6 +181,9 @@ fn main() {
             block_trackers,
             mute_audio,
             no_focus_steal,
+            search_engine,
+            remember_sessions,
+            debug_logging,
             theme,
         }) {
             eprintln!("zenko-webkit error: {err}");
@@ -168,6 +196,7 @@ fn main() {
         let _ = (
             gui,
             profile_dir,
+            resolved_data_dir,
             resolved_downloads,
             width,
             height,
@@ -175,6 +204,9 @@ fn main() {
             block_trackers,
             mute_audio,
             no_focus_steal,
+            search_engine,
+            remember_sessions,
+            debug_logging,
             check_only,
             theme,
         );

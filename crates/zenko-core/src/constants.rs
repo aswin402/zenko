@@ -796,10 +796,11 @@ pub const ZBROWSER_WEBKIT_RAM_DIET_ENV: &[(&str, &str)] = &[
     ("WEBKIT_GST_DMABUF_SINK_DISABLED", "1"),
     ("GST_PLUGIN_FEATURE_RANK", ZBROWSER_WEBKIT_GST_VAAPI_RANK),
 ];
-/// Native desktop GUI environment for `zenko-webkit`: keeps GPU compositing, Gigacage, and full
-/// JSC JIT enabled for smooth 60fps interaction while bounding JIT reservation (`128 MiB`),
-/// allowing `1 GiB` JSC RAM headroom so heavy SPAs (Google Flow, YouTube, React) never enter
-/// emergency GC thrash, and using 2 parallel DFG/GC workers (`ZENKO_WEBKIT_DISABLE_GPU=1` opts out).
+/// Native desktop GUI environment for `zenko-webkit`: keeps GPU compositing, Gigacage, full
+/// JSC JIT, and native GStreamer GL/DMABuf media pipelines enabled for smooth 60fps interaction
+/// and uninterrupted YouTube adaptive-resolution (`480p -> 720p/1080p`) playback.
+/// Headless GStreamer overrides (`GST_GL_WINDOW=dummy`, `WEBKIT_GST_DMABUF_SINK_DISABLED=1`,
+/// VA-API rank suppression) remain strictly scoped to `ZBROWSER_WEBKIT_RAM_DIET_ENV`.
 pub const ZBROWSER_WEBKIT_GUI_ENV: &[(&str, &str)] = &[
     ("MALLOC_ARENA_MAX", "2"),
     ("NO_AT_BRIDGE", "1"),
@@ -813,9 +814,6 @@ pub const ZBROWSER_WEBKIT_GUI_ENV: &[(&str, &str)] = &[
     ("JSC_numberOfGCMarkers", "2"),
     ("GDK_SCALE", "1"),
     ("GDK_DPI_SCALE", "1"),
-    ("GST_GL_WINDOW", "dummy"),
-    ("WEBKIT_GST_DMABUF_SINK_DISABLED", "1"),
-    ("GST_PLUGIN_FEATURE_RANK", ZBROWSER_WEBKIT_GST_VAAPI_RANK),
 ];
 /// Declarative W3C -> X11/GDK keyboard descriptor table:
 /// `(alias, key, code, dom_key_code, gdk_keyval, x11_hw_keycode)`.
@@ -1678,6 +1676,9 @@ pub const ZBROWSER_ALL_ACTIONS: &[&str] = &[
     "page_agent",
     "devtools",
     "flow",
+    "bookmarks",
+    "credentials",
+    "history",
     "close",
 ];
 pub const ZBROWSER_READ_ONLY_ACTIONS: &[&str] = &[
@@ -1710,7 +1711,109 @@ pub const ZBROWSER_READ_ONLY_ACTIONS: &[&str] = &[
     "devtools",
     "close",
 ];
-pub const ZBROWSER_BRIDGE_VERSION: u32 = 17;
+pub const ZBROWSER_BRIDGE_VERSION: u32 = 18;
+pub const ZBROWSER_DEFAULT_SEARCH_ENGINE: &str = "duckduckgo";
+pub const ZBROWSER_BOOKMARKS_FILENAME: &str = "browser_bookmarks.json";
+pub const ZBROWSER_HISTORY_FILENAME: &str = "browser_history.json";
+pub const ZBROWSER_SAVED_LOGINS_FILENAME: &str = "browser_logins.json";
+pub const ZBROWSER_VAULT_LOGIN_KEY_PREFIX: &str = "zbrowser_login:";
+pub const ZBROWSER_HISTORY_MAX_ENTRIES: usize = 500;
+pub const ZBROWSER_BOOKMARK_OPS: &[&str] = &["list", "add", "remove", "open"];
+pub const ZBROWSER_CREDENTIAL_OPS: &[&str] = &["list", "save", "delete", "autofill"];
+pub const ZBROWSER_HISTORY_OPS: &[&str] = &["list", "search", "clear"];
+pub const ZBROWSER_HISTORY_SENSITIVE_QUERY_KEYS: &[&str] = &[
+    "token",
+    "access_token",
+    "id_token",
+    "refresh_token",
+    "code",
+    "api_key",
+    "apikey",
+    "key",
+    "secret",
+    "password",
+    "passwd",
+    "auth",
+    "session",
+];
+
+/// Declarative free search engine descriptor shared across Zenko Browser GUI address bar,
+/// WebUI Browser Settings, and CLI diagnostics (zero hardcoding).
+#[derive(Debug, Clone, Copy)]
+pub struct BrowserSearchEngineDescriptor {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub query_template: &'static str,
+    pub home_url: &'static str,
+    pub privacy_note: &'static str,
+}
+
+pub const ZBROWSER_SEARCH_ENGINES: &[BrowserSearchEngineDescriptor] = &[
+    BrowserSearchEngineDescriptor {
+        id: "duckduckgo",
+        label: "DuckDuckGo",
+        query_template: "https://duckduckgo.com/?q={query}",
+        home_url: "https://duckduckgo.com/",
+        privacy_note: "Free, private, zero tracking",
+    },
+    BrowserSearchEngineDescriptor {
+        id: "brave",
+        label: "Brave Search",
+        query_template: "https://search.brave.com/search?q={query}",
+        home_url: "https://search.brave.com/",
+        privacy_note: "Free independent index, private",
+    },
+    BrowserSearchEngineDescriptor {
+        id: "startpage",
+        label: "Startpage",
+        query_template: "https://www.startpage.com/sp/search?query={query}",
+        home_url: "https://www.startpage.com/",
+        privacy_note: "Free private Google-quality results",
+    },
+    BrowserSearchEngineDescriptor {
+        id: "qwant",
+        label: "Qwant",
+        query_template: "https://www.qwant.com/?q={query}",
+        home_url: "https://www.qwant.com/",
+        privacy_note: "Free EU privacy search engine",
+    },
+    BrowserSearchEngineDescriptor {
+        id: "ecosia",
+        label: "Ecosia",
+        query_template: "https://www.ecosia.org/search?q={query}",
+        home_url: "https://www.ecosia.org/",
+        privacy_note: "Free privacy-friendly search",
+    },
+    BrowserSearchEngineDescriptor {
+        id: "mojeek",
+        label: "Mojeek",
+        query_template: "https://www.mojeek.com/search?q={query}",
+        home_url: "https://www.mojeek.com/",
+        privacy_note: "Free independent crawler, zero tracking",
+    },
+    BrowserSearchEngineDescriptor {
+        id: "wikipedia",
+        label: "Wikipedia",
+        query_template: "https://en.wikipedia.org/w/index.php?search={query}",
+        home_url: "https://en.wikipedia.org/",
+        privacy_note: "Free open encyclopedia",
+    },
+    BrowserSearchEngineDescriptor {
+        id: "google",
+        label: "Google",
+        query_template: "https://www.google.com/search?q={query}",
+        home_url: "https://www.google.com/",
+        privacy_note: "Classic Google web search",
+    },
+];
+
+pub fn find_browser_search_engine(id: &str) -> &'static BrowserSearchEngineDescriptor {
+    let norm = id.trim().to_ascii_lowercase();
+    ZBROWSER_SEARCH_ENGINES
+        .iter()
+        .find(|e| e.id == norm)
+        .unwrap_or(&ZBROWSER_SEARCH_ENGINES[0])
+}
 pub const ZBROWSER_WATCHDOG_NO_CHANGE_THRESHOLD: u8 = 2;
 pub const ZBROWSER_WATCHDOG_REPEAT_THRESHOLD: u8 = 3;
 pub const ZBROWSER_WEBMCP_MAX_TOOLS: usize = 32;
@@ -2083,7 +2186,7 @@ pub const ZBROWSER_FIREFOX_GUI_PREFS: &[(&str, &str)] = &[
     ("browser.newtabpage.activity-stream.feeds.telemetry", "false"),
 ];
 /// Declarative Tier-1 browser directive (zero hardcoding in prompt builders; KV-cache frozen).
-pub const ZBROWSER_ENVIRONMENT_POLICY: &str = "browser_policy: Prefer `zsearch` / `zcrawl` / `web_fetch` for static pages. When a site requires JavaScript rendering, live interactive UI control, form filling, hover menus, drag-and-drop, cross-origin iframe/canvas coordinate clicks, JS alert/confirm dialogs, file uploads/downloads, PDF export, cookie inspection, DOM/CSS occlusion inspection, or visual screenshots, use `zbrowser` (starts lazily on Zenko's native `webkit` browser by default and auto-hibernates to 0 MB when idle). ALWAYS omit `backend` (use default `auto`: Zenko Browser `webkit` -> `firefox` BiDi -> `chrome`/`cdp`) unless the user explicitly asks for Firefox or Chrome or the default backend fails — Zenko Browser supports full GPU compositing & media in `mode=\"gui\"`. Use `page_agent(page_agent_op=\"observe\")` or `tree(axtree=true, wait_stable=true)` for ultra-compact Shadow DOM + iframe refs and W3C WebMCP tool discovery (`page_agent_op=\"tools\"|\"call_tool\"`), read the inline Change Observation (`Changes:` / `[NO_CHANGE_DETECTED]`) and Watchdog hints returned on every action before retrying, `diff` (`baseline`/`compare`) to verify exact UI mutations, `inspect` for bounding boxes/occlusion, `isolated=true` for clean Spaces, `state` (`save`/`load`/`list`) for portable session snapshots, `route` (`block`/`mock`/`list`/`clear`) for mocking/blocking, `dialog` for JS alerts/confirms, and `downloads` for files in `hub:artifacts/downloads/`. Never attempt to bypass CAPTCHAs or anti-bot walls — switch to visible GUI (`action=\"show\"` or `mode=\"gui\"`) and call `ask_user` so the human can sign in or complete verification directly.";
+pub const ZBROWSER_ENVIRONMENT_POLICY: &str = "browser_policy: Prefer `zsearch` / `zcrawl` / `web_fetch` for static pages. When a site requires JavaScript rendering, live interactive UI control, form filling, hover menus, drag-and-drop, cross-origin iframe/canvas coordinate clicks, JS alert/confirm dialogs, file uploads/downloads, PDF export, cookie inspection, DOM/CSS occlusion inspection, or visual screenshots, use `zbrowser` (starts lazily on Zenko's native `webkit` browser by default and auto-hibernates to 0 MB when idle). ALWAYS omit `backend` (use default `auto`: Zenko Browser `webkit` -> `firefox` BiDi -> `chrome`/`cdp`) unless the user explicitly asks for Firefox or Chrome or the default backend fails — Zenko Browser supports full GPU compositing & media in `mode=\"gui\"`. Use `page_agent(page_agent_op=\"observe\")` or `tree(axtree=true, wait_stable=true)` for ultra-compact Shadow DOM + iframe refs and W3C WebMCP tool discovery (`page_agent_op=\"tools\"|\"call_tool\"`), read the inline Change Observation (`Changes:` / `[NO_CHANGE_DETECTED]`) and Watchdog hints returned on every action before retrying, `diff` (`baseline`/`compare`) to verify exact UI mutations, `inspect` for bounding boxes/occlusion, `isolated=true` for clean Spaces, `state` (`save`/`load`/`list`) for portable session snapshots, `bookmarks` (`list`/`add`/`open`/`remove`), `history` (`list`/`search`), vault-encrypted `credentials` (`list`/`autofill` — never exposes raw passwords), `route` (`block`/`mock`/`list`/`clear`) for mocking/blocking, `dialog` for JS alerts/confirms, and `downloads` for files in `hub:artifacts/downloads/`. Never attempt to bypass CAPTCHAs or anti-bot walls — switch to visible GUI (`action=\"show\"` or `mode=\"gui\"`) and call `ask_user` so the human can sign in or complete verification directly.";
 
 /// Returns `true` when `zbrowser` args invoke a page-mutating / interactive action
 /// (blocks unintended remote mutations in Read-Only Plan Mode while permitting inspection).
@@ -2137,6 +2240,30 @@ pub fn is_zbrowser_args_mutating(args: &serde_json::Value) -> bool {
                 .map(|s| s.trim().to_ascii_lowercase())
                 .as_deref(),
             Some("save" | "replay")
+        ),
+        "bookmarks" => matches!(
+            args.get("bookmark_op")
+                .or_else(|| args.get("op"))
+                .and_then(serde_json::Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("add" | "remove" | "delete")
+        ),
+        "credentials" => matches!(
+            args.get("credential_op")
+                .or_else(|| args.get("op"))
+                .and_then(serde_json::Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("save" | "delete" | "remove" | "autofill" | "fill")
+        ),
+        "history" => matches!(
+            args.get("history_op")
+                .or_else(|| args.get("op"))
+                .and_then(serde_json::Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("clear")
         ),
         other => !ZBROWSER_READ_ONLY_ACTIONS.contains(&other),
     }

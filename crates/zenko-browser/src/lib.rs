@@ -12,6 +12,7 @@ pub mod discovery;
 pub mod flow;
 pub mod har;
 pub mod png_diff;
+pub mod profile_store;
 pub mod ssrf;
 pub mod webkit;
 
@@ -982,6 +983,7 @@ impl BrowserManager {
                         cdp_url: cdp_url.clone(),
                         proxy_url: proxy_url.clone(),
                         profile_dir: self.profile_dir_for(&profile),
+                        data_dir: self.data_dir.clone(),
                         downloads_dir: self.downloads_dir.clone(),
                         viewport_width: vw,
                         viewport_height: vh,
@@ -990,6 +992,9 @@ impl BrowserManager {
                         block_trackers: cfg.block_trackers,
                         mute_audio: mode == BrowserDisplayMode::Headless || cfg.mute_audio_in_gui,
                         no_focus_steal: cfg.no_focus_steal,
+                        search_engine: cfg.search_engine.clone(),
+                        remember_sessions: cfg.remember_sessions,
+                        debug_logging: cfg.debug_logging,
                         flavor,
                         theme: theme.clone(),
                     };
@@ -1379,9 +1384,13 @@ impl BrowserManager {
         active.ax_backend_nodes.clear();
         active.watchdog.reset();
         Self::record_known_url(active, &res.0);
+        let save_hist = cfg.save_history;
         let theme = self.current_theme();
         Self::sync_overlay_locked(active, cfg, &theme).await;
         drop(guard);
+        if save_hist {
+            profile_store::record_history_visit(&self.data_dir, &res.0, &res.1);
+        }
         self.touch_activity();
         Ok(res)
     }
@@ -3232,6 +3241,140 @@ impl BrowserManager {
     /// Scrubs active Vault secrets from external response payloads (e.g. direct-HTTP flow replay).
     pub fn scrub_text(&self, raw: &str) -> String {
         self.scrub_output(raw)
+    }
+
+    // ─── Shared Human + AI Bookmarks, History, Encrypted Logins & Doctor ─────
+
+    pub fn bookmarks_list(&self, query: &str) -> Vec<zenko_core::BrowserBookmark> {
+        profile_store::list_bookmarks(&self.data_dir, query)
+    }
+
+    pub fn bookmarks_add(
+        &self,
+        url: &str,
+        title: Option<&str>,
+        folder: Option<&str>,
+        tags: Vec<String>,
+    ) -> Result<zenko_core::BrowserBookmark> {
+        profile_store::add_bookmark(&self.data_dir, url, title, folder, tags)
+    }
+
+    pub fn bookmarks_remove(&self, id_or_url: &str) -> Result<bool> {
+        profile_store::remove_bookmark(&self.data_dir, id_or_url)
+    }
+
+    pub fn history_list(&self, query: &str, limit: usize) -> Vec<zenko_core::BrowserHistoryEntry> {
+        profile_store::search_history(&self.data_dir, query, limit)
+    }
+
+    pub fn history_clear(&self) -> Result<usize> {
+        profile_store::clear_history(&self.data_dir)
+    }
+
+    pub fn saved_logins_list(&self, query: &str) -> Vec<zenko_core::SavedLoginMeta> {
+        profile_store::list_saved_logins(&self.data_dir, query)
+    }
+
+    pub fn saved_logins_save(
+        &self,
+        domain_or_url: &str,
+        username: &str,
+        password: &str,
+        label: Option<&str>,
+        remember_session: bool,
+    ) -> Result<zenko_core::SavedLoginMeta> {
+        profile_store::save_encrypted_login(
+            &self.data_dir,
+            &self.vault,
+            domain_or_url,
+            username,
+            password,
+            label,
+            remember_session,
+        )
+    }
+
+    pub fn saved_logins_delete(&self, id_or_domain: &str) -> Result<bool> {
+        profile_store::delete_saved_login(&self.data_dir, &self.vault, id_or_domain)
+    }
+
+    /// Injects an AES-256-GCM encrypted saved login directly into the active browser page's
+    /// login inputs without EVER exposing the raw password to LLM outputs, logs, or metadata.
+    pub async fn autofill_saved_login(
+        &self,
+        id_or_domain: Option<&str>,
+        username_hint: Option<&str>,
+        submit: bool,
+        workspace: Option<&str>,
+    ) -> Result<Value> {
+        let lookup_key = match id_or_domain.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(k) => k.to_string(),
+            None => {
+                let info = self
+                    .call_bridge_method("info", json!({}), 6, workspace)
+                    .await
+                    .unwrap_or(Value::Null);
+                info.get("url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            }
+        };
+        if lookup_key.is_empty() {
+            return Err(ZenkoError::Tool(
+                "`credentials(autofill)` requires an active page URL or `name`/`url` domain".into(),
+            ));
+        }
+        let (meta, secret_pw) =
+            profile_store::resolve_login_secret(&self.data_dir, &self.vault, &lookup_key, username_hint)?;
+        let res = self
+            .call_bridge_method(
+                "autofillCredentials",
+                json!({
+                    "username": meta.username,
+                    "password": secret_pw,
+                    "submit": submit,
+                }),
+                ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
+                workspace,
+            )
+            .await?;
+        let mut out = self.scrub_json_value(res);
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("domain".into(), json!(meta.domain));
+            obj.insert("username".into(), json!(meta.username));
+            obj.insert("label".into(), json!(meta.label));
+            obj.insert("remember_session".into(), json!(meta.remember_session));
+        }
+        Ok(out)
+    }
+
+    /// Runs comprehensive browser health diagnostics (GStreamer codecs, WebKit2GTK, cookies DB,
+    /// search engines, bookmarks/history/vault counts, and live media/fidelity probe if running).
+    pub async fn doctor_report(&self) -> Value {
+        let cfg = self.current_config();
+        let mut report = profile_store::browser_doctor_report(&self.data_dir, &cfg);
+        let live_media = {
+            let mut guard = self.session.lock().await;
+            match guard.as_mut() {
+                Some(active) => {
+                    if active.backend.is_alive() {
+                        active
+                            .backend
+                            .eval_bridge("window.__zbrowser && window.__zbrowser.getMediaDiagnostics && window.__zbrowser.getMediaDiagnostics()", 5)
+                            .await
+                            .ok()
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            }
+        };
+        if let (Some(live), Some(obj)) = (live_media, report.as_object_mut()) {
+            obj.insert("live_media_diagnostics".into(), self.scrub_json_value(live));
+        }
+        report
     }
 
     pub async fn frames(

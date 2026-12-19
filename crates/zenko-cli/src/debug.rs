@@ -921,6 +921,65 @@ pub async fn run_debug_bench_browser(
     Ok(())
 }
 
+pub fn run_debug_browser_doctor(config_path: &Path, json_out: bool) -> Result<()> {
+    let cfg = ZenkoConfig::load_or_default(config_path)?;
+    let data_dir = cfg.resolved_data_dir();
+    let report = zenko_browser::profile_store::browser_doctor_report(&data_dir, &cfg.browser);
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    println!("Zenko Browser Doctor (bridge v{})", report["bridge_version"]);
+    println!(
+        "  Backend: {} (mode={}, available=[{}])",
+        report["configured_backend"].as_str().unwrap_or("auto"),
+        report["default_mode"].as_str().unwrap_or("headless"),
+        report["available_backends"]
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))
+            .unwrap_or_default()
+    );
+    println!(
+        "  Search Engine: {} ({})",
+        report["search_engine"]["label"].as_str().unwrap_or("DuckDuckGo"),
+        report["search_engine"]["privacy_note"].as_str().unwrap_or("")
+    );
+    println!(
+        "  Sessions & Privacy: remember_sessions={} · save_history={} · stealth_fidelity={} · debug_logging={} · cookies_db={} ({} bytes)",
+        report["remember_sessions"].as_bool().unwrap_or(true),
+        report["save_history"].as_bool().unwrap_or(true),
+        report["stealth_fidelity"].as_bool().unwrap_or(true),
+        report["debug_logging"].as_bool().unwrap_or(false),
+        report["cookies_db_exists"].as_bool().unwrap_or(false),
+        report["cookies_db_bytes"].as_u64().unwrap_or(0)
+    );
+    println!(
+        "  Profile Data: bookmarks={} · history={} · encrypted_logins={}",
+        report["bookmarks_count"].as_u64().unwrap_or(0),
+        report["history_count"].as_u64().unwrap_or(0),
+        report["saved_logins_count"].as_u64().unwrap_or(0)
+    );
+    let gst = &report["gstreamer_codecs"];
+    println!(
+        "  GStreamer Codecs: available={} · libav={} · h264={} · vp9={} · aac={} · opus={}",
+        gst["available"].as_bool().unwrap_or(false),
+        gst["libav"].as_bool().unwrap_or(false),
+        gst["h264"].as_bool().unwrap_or(false),
+        gst["vp9"].as_bool().unwrap_or(false),
+        gst["aac"].as_bool().unwrap_or(false),
+        gst["opus"].as_bool().unwrap_or(false),
+    );
+    if let Some(recs) = report["recommendations"].as_array()
+        && !recs.is_empty()
+    {
+        println!("  Recommendations:");
+        for r in recs.iter().filter_map(Value::as_str) {
+            println!("    - {r}");
+        }
+    }
+    Ok(())
+}
+
 fn file_size(path: &Path) -> u64 {
     std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }

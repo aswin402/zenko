@@ -19,10 +19,11 @@ use zenko_core::{
     HUB_SUBDIR_MEDIA_IMAGES, ResourceLockKey, Result, RiskLevel, TOOL_ZBROWSER, Tool,
     ToolAvailabilityContext, ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet,
     ToolSpec, WebExtractFormat, ZBROWSER_ALL_ACTIONS, ZBROWSER_AUDIT_MAX_FINDINGS,
-    ZBROWSER_AUDIT_MODES, ZBROWSER_BACKENDS, ZBROWSER_COLOR_SCHEMES, ZBROWSER_COOKIE_OPS,
-    ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ZBROWSER_DIALOG_OPS, ZBROWSER_DIFF_OPS,
-    ZBROWSER_DISPLAY_MODES, ZBROWSER_EMULATE_DEVICES, ZBROWSER_FLOW_OPS, ZBROWSER_FRAME_OPS,
-    ZBROWSER_MAX_ACTION_TIMEOUT_SECS, ZBROWSER_MOUSE_BUTTONS, ZBROWSER_PAGE_AGENT_OPS, ZBROWSER_PIXEL_DIFF_DEFAULT_TOLERANCE,
+    ZBROWSER_AUDIT_MODES, ZBROWSER_BACKENDS, ZBROWSER_BOOKMARK_OPS, ZBROWSER_COLOR_SCHEMES,
+    ZBROWSER_COOKIE_OPS, ZBROWSER_CREDENTIAL_OPS, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
+    ZBROWSER_DIALOG_OPS, ZBROWSER_DIFF_OPS, ZBROWSER_DISPLAY_MODES, ZBROWSER_EMULATE_DEVICES,
+    ZBROWSER_FLOW_OPS, ZBROWSER_FRAME_OPS, ZBROWSER_HISTORY_OPS, ZBROWSER_MAX_ACTION_TIMEOUT_SECS,
+    ZBROWSER_MOUSE_BUTTONS, ZBROWSER_PAGE_AGENT_OPS, ZBROWSER_PIXEL_DIFF_DEFAULT_TOLERANCE,
     ZBROWSER_RESOURCE_POLICIES, ZBROWSER_ROUTE_OPS, ZBROWSER_SCROLL_DIRECTIONS, ZBROWSER_STATE_OPS,
     ZBROWSER_VISION_MAX_IMAGE_BYTES, ZBROWSER_WAIT_MS_MAX, ZBROWSER_WAIT_MS_MIN,
     ZBROWSER_WCAG_AA_LARGE_RATIO, ZBROWSER_WCAG_AA_NORMAL_RATIO, ZCRAWL_EXTRACT_FORMATS,
@@ -139,6 +140,13 @@ impl Tool for ZBrowserTool {
             ("export_name", json!({ "type": "string", "description": "HAR export slug." })),
             ("name", json!({ "type": "string", "description": "State, flow, baseline, or accessible element name." })),
             ("state_op", json!({ "type": "string", "enum": ZBROWSER_STATE_OPS, "description": "Saved session state op." })),
+            ("bookmark_op", json!({ "type": "string", "enum": ZBROWSER_BOOKMARK_OPS, "description": "Bookmark op: list | add | remove | open." })),
+            ("credential_op", json!({ "type": "string", "enum": ZBROWSER_CREDENTIAL_OPS, "description": "Encrypted vault login op: list | save | delete | autofill (raw passwords never returned)." })),
+            ("history_op", json!({ "type": "string", "enum": ZBROWSER_HISTORY_OPS, "description": "Browsing history op: list | search | clear." })),
+            ("username", json!({ "type": "string", "description": "Login username/email for `credentials`." })),
+            ("password", json!({ "type": "string", "description": "Login password encrypted into SecretVault (`credentials(save)`)." })),
+            ("folder", json!({ "type": "string", "description": "Optional bookmark folder name." })),
+            ("remember_session", json!({ "type": "boolean", "description": "Remember persistent cookies/session on login." })),
             ("route_op", json!({ "type": "string", "enum": ZBROWSER_ROUTE_OPS, "description": "Network mock/block route op." })),
             ("pattern", json!({ "type": "string", "description": "URL glob pattern (`route`)." })),
             ("status_code", json!({ "type": "integer", "description": "Mock HTTP status (`route`)." })),
@@ -291,6 +299,11 @@ impl ZBrowserTool {
             }
             BrowserAction::Flow => {
                 Box::pin(self.handle_flow_action(ctx, args, max_chars, ws)).await
+            }
+            BrowserAction::Bookmarks
+            | BrowserAction::Credentials
+            | BrowserAction::History => {
+                Box::pin(self.handle_profile_action(action, args, ws)).await
             }
         }
     }
@@ -2042,6 +2055,254 @@ impl ZBrowserTool {
                 out.metadata = serde_json::to_value(&candidates).ok();
                 Ok(out)
             }
+        }
+    }
+
+    #[inline(never)]
+    async fn handle_profile_action(
+        &self,
+        action: BrowserAction,
+        args: &Value,
+        ws: Option<&str>,
+    ) -> Result<ToolOutput> {
+        match action {
+            BrowserAction::Bookmarks => {
+                let op = args
+                    .get("bookmark_op")
+                    .or_else(|| args.get("op"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("list")
+                    .trim()
+                    .to_ascii_lowercase();
+                match op.as_str() {
+                    "add" | "save" => {
+                        let raw_url = args.get("url").and_then(Value::as_str).map(str::trim);
+                        let (url, fallback_title) = match raw_url.filter(|s| !s.is_empty()) {
+                            Some(u) => (u.to_string(), None),
+                            None => {
+                                let info = self
+                                    .manager
+                                    .call_bridge_method("info", json!({}), 6, ws)
+                                    .await
+                                    .unwrap_or(Value::Null);
+                                (
+                                    info.get("url")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    info.get("title").and_then(Value::as_str).map(String::from),
+                                )
+                            }
+                        };
+                        let title = args
+                            .get("name")
+                            .or_else(|| args.get("label"))
+                            .and_then(Value::as_str)
+                            .or(fallback_title.as_deref());
+                        let folder = args.get("folder").and_then(Value::as_str);
+                        let bm = self.manager.bookmarks_add(&url, title, folder, Vec::new())?;
+                        let mut out = ToolOutput::ok(format!(
+                            "Bookmarked `{}` -> {} (id={})",
+                            bm.title, bm.url, bm.id
+                        ));
+                        out.metadata = serde_json::to_value(&bm).ok();
+                        Ok(out)
+                    }
+                    "remove" | "delete" => {
+                        let key = args
+                            .get("name")
+                            .or_else(|| args.get("url"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let removed = self.manager.bookmarks_remove(key)?;
+                        Ok(ToolOutput::ok(match removed {
+                            true => format!("Removed bookmark `{key}`."),
+                            false => format!("Bookmark `{key}` not found."),
+                        }))
+                    }
+                    "open" => {
+                        let q = args
+                            .get("query")
+                            .or_else(|| args.get("name"))
+                            .or_else(|| args.get("url"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let matches = self.manager.bookmarks_list(q);
+                        let bm = matches.first().ok_or_else(|| {
+                            ZenkoError::NotFound(format!("no bookmark matching `{q}`"))
+                        })?;
+                        let new_tab = args.get("new_tab").and_then(Value::as_bool).unwrap_or(false);
+                        let (final_url, title, tab) =
+                            self.manager.navigate(&bm.url, new_tab, ws, false).await?;
+                        let mut out = ToolOutput::ok(format!(
+                            "Opened bookmark `{}` -> {} ({}) in tab #{}.",
+                            bm.title, final_url, title, tab.index
+                        ));
+                        out.metadata = Some(json!({"bookmark": bm, "tab": tab}));
+                        Ok(out)
+                    }
+                    _ => {
+                        let q = args.get("query").and_then(Value::as_str).unwrap_or("");
+                        let list = self.manager.bookmarks_list(q);
+                        if list.is_empty() {
+                            return Ok(ToolOutput::ok("Bookmarks (0): none saved yet."));
+                        }
+                        let lines: Vec<String> = list
+                            .iter()
+                            .take(40)
+                            .map(|b| {
+                                let fld = match b.folder.is_empty() {
+                                    true => String::new(),
+                                    false => format!(" [{}]", b.folder),
+                                };
+                                format!("- `{}`{fld}: {} (id={})", b.title, b.url, b.id)
+                            })
+                            .collect();
+                        let mut out = ToolOutput::ok(format!(
+                            "Bookmarks ({}):\n{}",
+                            list.len(),
+                            lines.join("\n")
+                        ));
+                        out.metadata = serde_json::to_value(&list).ok();
+                        Ok(out)
+                    }
+                }
+            }
+            BrowserAction::Credentials => {
+                let op = args
+                    .get("credential_op")
+                    .or_else(|| args.get("op"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("list")
+                    .trim()
+                    .to_ascii_lowercase();
+                match op.as_str() {
+                    "save" => {
+                        let domain = args
+                            .get("url")
+                            .or_else(|| args.get("name"))
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| {
+                                ZenkoError::Tool(
+                                    "`credentials(save)` requires `url` (or domain in `name`)".into(),
+                                )
+                            })?;
+                        let username = args
+                            .get("username")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| {
+                                ZenkoError::Tool("`credentials(save)` requires `username`".into())
+                            })?;
+                        let password = args
+                            .get("password")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| {
+                                ZenkoError::Tool("`credentials(save)` requires `password`".into())
+                            })?;
+                        let label = args.get("label").and_then(Value::as_str);
+                        let remember = args
+                            .get("remember_session")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true);
+                        let meta = self.manager.saved_logins_save(
+                            domain, username, password, label, remember,
+                        )?;
+                        let mut out = ToolOutput::ok(format!(
+                            "Saved encrypted login for `{}` ({}, id={}) into Zenko's AES-256-GCM SecretVault.",
+                            meta.domain, meta.username, meta.id
+                        ));
+                        out.metadata = serde_json::to_value(&meta).ok();
+                        Ok(out)
+                    }
+                    "delete" | "remove" => {
+                        let key = args
+                            .get("name")
+                            .or_else(|| args.get("url"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let removed = self.manager.saved_logins_delete(key)?;
+                        Ok(ToolOutput::ok(match removed {
+                            true => format!("Deleted encrypted login `{key}` from SecretVault."),
+                            false => format!("No saved login found matching `{key}`."),
+                        }))
+                    }
+                    "autofill" | "fill" => {
+                        let key = args
+                            .get("name")
+                            .or_else(|| args.get("url"))
+                            .and_then(Value::as_str);
+                        let username = args.get("username").and_then(Value::as_str);
+                        let submit = args.get("submit").and_then(Value::as_bool).unwrap_or(false);
+                        let val = self
+                            .manager
+                            .autofill_saved_login(key, username, submit, ws)
+                            .await?;
+                        Ok(format_action_receipt("AutofillLogin", val))
+                    }
+                    _ => {
+                        let q = args
+                            .get("query")
+                            .or_else(|| args.get("url"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let list = self.manager.saved_logins_list(q);
+                        if list.is_empty() {
+                            return Ok(ToolOutput::ok(
+                                "Saved Logins (0): none stored in SecretVault yet. Save logins in WebUI Settings -> Browser or `credentials(credential_op=\"save\")`.",
+                            ));
+                        }
+                        let lines: Vec<String> = list
+                            .iter()
+                            .map(|m| {
+                                format!(
+                                    "- `{}`: user=`{}` (label=\"{}\", id={}, password=[ENCRYPTED_IN_VAULT])",
+                                    m.domain, m.username, m.label, m.id
+                                )
+                            })
+                            .collect();
+                        let mut out = ToolOutput::ok(format!(
+                            "Saved Encrypted Logins ({}):\n{}\n\nAutofill securely without exposing passwords via `zbrowser(action=\"credentials\", credential_op=\"autofill\", name=\"<domain_or_id>\", submit=true)`.",
+                            list.len(),
+                            lines.join("\n")
+                        ));
+                        out.metadata = serde_json::to_value(&list).ok();
+                        Ok(out)
+                    }
+                }
+            }
+            BrowserAction::History => {
+                let op = args
+                    .get("history_op")
+                    .or_else(|| args.get("op"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("list")
+                    .trim()
+                    .to_ascii_lowercase();
+                if op == "clear" {
+                    let count = self.manager.history_clear()?;
+                    return Ok(ToolOutput::ok(format!(
+                        "Cleared {count} browsing history entry(s)."
+                    )));
+                }
+                let q = args.get("query").and_then(Value::as_str).unwrap_or("");
+                let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(25) as usize;
+                let list = self.manager.history_list(q, limit);
+                if list.is_empty() {
+                    return Ok(ToolOutput::ok("Browsing History (0): no matching visits."));
+                }
+                let lines: Vec<String> = list
+                    .iter()
+                    .map(|e| format!("- {} ({}x) — {}", e.url, e.visit_count, e.title))
+                    .collect();
+                let mut out = ToolOutput::ok(format!(
+                    "Browsing History ({}):\n{}",
+                    list.len(),
+                    lines.join("\n")
+                ));
+                out.metadata = serde_json::to_value(&list).ok();
+                Ok(out)
+            }
+            _ => Err(ZenkoError::Tool("unexpected profile action".into())),
         }
     }
 }

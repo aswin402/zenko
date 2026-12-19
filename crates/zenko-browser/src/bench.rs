@@ -289,6 +289,9 @@ fn bench_b2_bridge_lazy_ipc() -> BrowserBenchWorkload {
         "iframe[cross-origin]",
         "[shadow]",
         "hitCache",
+        "markNativeLike",
+        "autofillCredentials",
+        "getMediaDiagnostics",
     ];
     let matched = required_markers
         .iter()

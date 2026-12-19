@@ -168,7 +168,9 @@ impl WebKitBackend {
             BrowserDisplayMode::Headless | BrowserDisplayMode::Attach => "headless",
         });
         cmd.arg("--profile-dir").arg(&spec.profile_dir);
+        cmd.arg("--data-dir").arg(&spec.data_dir);
         cmd.arg("--downloads-dir").arg(&spec.downloads_dir);
+        cmd.arg("--search-engine").arg(&spec.search_engine);
         cmd.arg("--width").arg(spec.viewport_width.to_string());
         cmd.arg("--height").arg(spec.viewport_height.to_string());
         cmd.arg("--theme-bg").arg(&spec.theme.bg);
@@ -191,6 +193,13 @@ impl WebKitBackend {
         }
         if spec.no_focus_steal {
             cmd.arg("--no-focus-steal");
+        }
+        if !spec.remember_sessions {
+            cmd.arg("--no-remember-sessions");
+        }
+        if spec.debug_logging {
+            cmd.arg("--debug-logging");
+            cmd.env("GST_DEBUG", "2");
         }
 
         // Explicitly strip legacy compositing-disable overrides that cause SIGSEGV (-11)

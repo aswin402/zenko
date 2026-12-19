@@ -50,6 +50,7 @@ pub const WEBKIT_LOAD_FINISHED: c_int = 3;
 pub const WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES: c_int = 0;
 pub const WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START: c_int = 0;
 pub const WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE: c_int = 1;
+pub const WEBKIT_COOKIE_POLICY_ACCEPT_ALWAYS: c_int = 0;
 pub const WEBKIT_WEBSITE_DATA_MEMORY_CACHE: c_uint = 1;
 pub const WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER: c_int = 0;
 pub const WEBKIT_CACHE_MODEL_WEB_BROWSER: c_int = 1;
@@ -342,6 +343,9 @@ pub struct WebKitApi {
         unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     pub webkit_cookie_manager_set_persistent_storage:
         unsafe extern "C" fn(*mut c_void, *const c_char, c_int),
+    pub webkit_cookie_manager_set_accept_policy: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    pub webkit_website_data_manager_set_itp_enabled:
+        Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
     pub webkit_cookie_manager_get_cookies: Option<
         unsafe extern "C" fn(
             *mut c_void,
@@ -457,6 +461,8 @@ pub struct WebKitApi {
         Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
     pub webkit_settings_set_enable_mediasource:
         Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
+    pub webkit_settings_set_enable_media_capabilities:
+        Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
     pub webkit_settings_set_enable_webgl:
         Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
     pub webkit_settings_set_enable_webaudio:
@@ -466,8 +472,6 @@ pub struct WebKitApi {
     pub webkit_settings_set_enable_encrypted_media:
         Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
     pub webkit_settings_set_enable_dns_prefetching:
-        Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
-    pub webkit_settings_set_enable_hyperlink_auditing:
         Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
     pub webkit_settings_set_enable_back_forward_navigation_gestures:
         Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
@@ -790,6 +794,14 @@ impl WebKitApi {
                     wk,
                     "webkit_cookie_manager_set_persistent_storage",
                 )?,
+                webkit_cookie_manager_set_accept_policy: load_opt_sym(
+                    wk,
+                    "webkit_cookie_manager_set_accept_policy",
+                ),
+                webkit_website_data_manager_set_itp_enabled: load_opt_sym(
+                    wk,
+                    "webkit_website_data_manager_set_itp_enabled",
+                ),
                 webkit_cookie_manager_get_cookies: load_opt_sym(
                     wk,
                     "webkit_cookie_manager_get_cookies",
@@ -917,6 +929,10 @@ impl WebKitApi {
                     wk,
                     "webkit_settings_set_enable_mediasource",
                 ),
+                webkit_settings_set_enable_media_capabilities: load_opt_sym(
+                    wk,
+                    "webkit_settings_set_enable_media_capabilities",
+                ),
                 webkit_settings_set_enable_webgl: load_opt_sym(
                     wk,
                     "webkit_settings_set_enable_webgl",
@@ -936,10 +952,6 @@ impl WebKitApi {
                 webkit_settings_set_enable_dns_prefetching: load_opt_sym(
                     wk,
                     "webkit_settings_set_enable_dns_prefetching",
-                ),
-                webkit_settings_set_enable_hyperlink_auditing: load_opt_sym(
-                    wk,
-                    "webkit_settings_set_enable_hyperlink_auditing",
                 ),
                 webkit_settings_set_enable_back_forward_navigation_gestures: load_opt_sym(
                     wk,

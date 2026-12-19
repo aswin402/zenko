@@ -75,6 +75,7 @@ import { TokenEconomyPanel } from './TokenEconomyPanel'
 import { ProvidersSettingsPanel } from './ProvidersSettingsPanel'
 import { ZModeSettingsPanel } from './ZModeSettingsPanel'
 import { BrowserBeamFrame, BrowserOverlayStudio } from './BrowserOverlayStudio'
+import { BrowserProfilePanel } from './BrowserProfilePanel'
 import { splitShellArgs, type SecondaryTabsVariant } from './shared'
 import { UiStacksMcpServers } from '@/components/uistacks'
 import {
@@ -505,6 +506,21 @@ export function SetupView({
   const [browserViewportHeight, setBrowserViewportHeight] = useState(
     String(config?.browser?.viewport_height ?? 800),
   )
+  const [browserSearchEngine, setBrowserSearchEngine] = useState(
+    config?.browser?.search_engine || 'duckduckgo',
+  )
+  const [browserRememberSessions, setBrowserRememberSessions] = useState(
+    config?.browser?.remember_sessions ?? true,
+  )
+  const [browserSaveHistory, setBrowserSaveHistory] = useState(
+    config?.browser?.save_history ?? true,
+  )
+  const [browserStealthFidelity, setBrowserStealthFidelity] = useState(
+    config?.browser?.stealth_fidelity ?? true,
+  )
+  const [browserDebugLogging, setBrowserDebugLogging] = useState(
+    config?.browser?.debug_logging ?? false,
+  )
   const [browserStatus, setBrowserStatus] = useState<BrowserStatusPayload | null>(null)
   const [browserOverlay, setBrowserOverlay] = useState<BrowserOverlayConfig>({
     chrome_style: config?.browser?.overlay?.chrome_style || 'minimal',
@@ -624,6 +640,11 @@ export function SetupView({
       setBrowserTabSuspendSecs(String(config.browser.tab_suspend_secs ?? 60))
       setBrowserViewportWidth(String(config.browser.viewport_width ?? 1280))
       setBrowserViewportHeight(String(config.browser.viewport_height ?? 800))
+      setBrowserSearchEngine(config.browser.search_engine || 'duckduckgo')
+      setBrowserRememberSessions(config.browser.remember_sessions ?? true)
+      setBrowserSaveHistory(config.browser.save_history ?? true)
+      setBrowserStealthFidelity(config.browser.stealth_fidelity ?? true)
+      setBrowserDebugLogging(config.browser.debug_logging ?? false)
       if (config.browser.overlay) {
         setBrowserOverlay((prev) => ({ ...prev, ...config.browser.overlay }))
       }
@@ -729,6 +750,11 @@ export function SetupView({
           tab_suspend_secs: Number.isFinite(parsedSuspend) && parsedSuspend >= 0 ? parsedSuspend : 60,
           viewport_width: Number.isFinite(parsedW) && parsedW >= 320 ? parsedW : 1280,
           viewport_height: Number.isFinite(parsedH) && parsedH >= 320 ? parsedH : 800,
+          search_engine: browserSearchEngine,
+          remember_sessions: browserRememberSessions,
+          save_history: browserSaveHistory,
+          stealth_fidelity: browserStealthFidelity,
+          debug_logging: browserDebugLogging,
           overlay: browserOverlay,
         }),
       })
@@ -1550,6 +1576,26 @@ export function SetupView({
           toggle: () => setBrowserAllowLocalhost((v: boolean) => !v),
         },
         {
+          label: 'Remember Me & persistent logins',
+          checked: browserRememberSessions,
+          toggle: () => setBrowserRememberSessions((v: boolean) => !v),
+        },
+        {
+          label: 'Save browsing history',
+          checked: browserSaveHistory,
+          toggle: () => setBrowserSaveHistory((v: boolean) => !v),
+        },
+        {
+          label: 'Standard browser fidelity (non-AI detection)',
+          checked: browserStealthFidelity,
+          toggle: () => setBrowserStealthFidelity((v: boolean) => !v),
+        },
+        {
+          label: 'Verbose media & network debug logging',
+          checked: browserDebugLogging,
+          toggle: () => setBrowserDebugLogging((v: boolean) => !v),
+        },
+        {
           label: 'Allow private LAN',
           checked: browserAllowPrivateLan,
           toggle: () => setBrowserAllowPrivateLan((v: boolean) => !v),
@@ -1909,6 +1955,12 @@ export function SetupView({
               </div>
             </SettingsPanel>
           </SettingsGroup>
+
+          <BrowserProfilePanel
+            searchEngine={browserSearchEngine}
+            onSearchEngineChange={setBrowserSearchEngine}
+            toast={toast}
+          />
         </div>
       )
     },

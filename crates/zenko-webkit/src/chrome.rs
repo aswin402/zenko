@@ -13,7 +13,10 @@ use libc::c_void;
 use serde_json::json;
 use std::path::PathBuf;
 use std::ptr;
-use zenko_core::{BrowserThemeColors, ZBROWSER_APP_ID, ZBROWSER_APP_NAME};
+use zenko_core::{
+    BrowserThemeColors, ZBROWSER_APP_ID, ZBROWSER_APP_NAME, ZBROWSER_DEFAULT_SEARCH_ENGINE,
+    find_browser_search_engine,
+};
 
 pub const ZENKO_BROWSER_ICON_PNG: &[u8] = include_bytes!("../../../assets/zenko-browser-icon.png");
 
@@ -141,6 +144,7 @@ pub struct ChromeHandles {
     pub window: *mut c_void,
     pub title_label: *mut c_void,
     pub url_entry: *mut c_void,
+    pub bookmark_btn: *mut c_void,
 }
 
 impl Default for ChromeHandles {
@@ -150,13 +154,20 @@ impl Default for ChromeHandles {
             window: ptr::null_mut(),
             title_label: ptr::null_mut(),
             url_entry: ptr::null_mut(),
+            bookmark_btn: ptr::null_mut(),
         }
     }
 }
 
-/// Normalizes human-typed address bar input into a navigable URL (zero regex).
-/// Accepts full URLs, `about:` pages, `localhost:PORT`, IP/domain shortcuts, or search queries.
+/// Normalizes human-typed address bar input using the default free search engine.
 pub fn normalize_human_url_input(raw: &str) -> Option<String> {
+    normalize_human_url_input_with_engine(raw, ZBROWSER_DEFAULT_SEARCH_ENGINE)
+}
+
+/// Normalizes human-typed address bar input into a navigable URL (zero regex).
+/// Accepts full URLs, `about:` pages, `localhost:PORT`, IP/domain shortcuts, or search queries
+/// routed to the user's configured free search engine (`duckduckgo`, `brave`, `startpage`, etc.).
+pub fn normalize_human_url_input_with_engine(raw: &str, search_engine_id: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -198,7 +209,8 @@ pub fn normalize_human_url_input(raw: &str) -> Option<String> {
             }
         }
     }
-    Some(format!("https://duckduckgo.com/?q={encoded}"))
+    let eng = find_browser_search_engine(search_engine_id);
+    Some(eng.query_template.replace("{query}", &encoded))
 }
 
 fn sanitize_css_color(raw: &str, fallback: &str) -> String {
@@ -385,6 +397,9 @@ entry#zenko-url-bar progress {{
     border-radius: 0;
     margin: 0 -8px -1px -8px;
 }}
+headerbar#zenko-topbar button#zenko-bookmark-active {{
+    color: {accent};
+}}
 label#zenko-status {{
     color: {muted};
     font-size: 10.5px;
@@ -559,6 +574,28 @@ pub fn focus_url_bar(api: &WebKitApi, handles: &ChromeHandles) {
     if let Some(sel) = api.gtk_editable_select_region {
         unsafe { sel(handles.url_entry, 0, -1) };
     }
+}
+
+pub fn update_bookmark_star(api: &WebKitApi, handles: &ChromeHandles, bookmarked: bool) {
+    if handles.bookmark_btn.is_null() {
+        return;
+    }
+    if let Some(set_lbl) = api.gtk_button_set_label {
+        let glyph = match bookmarked {
+            true => "★",
+            false => "☆",
+        };
+        let c = WebKitApi::cstring(glyph);
+        unsafe { set_lbl(handles.bookmark_btn, c.as_ptr()) };
+    }
+    set_widget_name(
+        api,
+        handles.bookmark_btn,
+        match bookmarked {
+            true => "zenko-bookmark-active",
+            false => "zenko-nav",
+        },
+    );
 }
 
 pub struct WindowActionCtx {
@@ -741,19 +778,24 @@ pub fn attach_minimal_chrome(
             box_pack_start(left_box, dot, 0, 0, 2);
         }
 
-        let nav_specs: [(&str, &'static str, &str); 5] = [
+        let nav_specs: [(&str, &'static str, &str); 6] = [
             ("‹", "back", "Back (Alt+Left)"),
             ("›", "forward", "Forward (Alt+Right)"),
             ("↻", "reload", "Reload (Ctrl+R)"),
             ("+", "new_tab", "New Tab (Ctrl+T)"),
+            ("☆", "bookmark", "Bookmark this page (Ctrl+D)"),
             ("</>", "devtools", "Toggle WebKit DevTools (F12)"),
         ];
         let sig_clicked = WebKitApi::cstring("clicked");
+        let mut bookmark_btn = ptr::null_mut();
         for (glyph, act, tip) in nav_specs {
             let lbl = WebKitApi::cstring(glyph);
             let b = btn_new(lbl.as_ptr());
             set_widget_name(api, b, "zenko-nav");
             set_tooltip(api, b, tip);
+            if act == "bookmark" {
+                bookmark_btn = b;
+            }
             let nctx = Box::new(NavActionCtx {
                 on_action: on_nav_action,
                 action: act,
@@ -900,6 +942,7 @@ pub fn attach_minimal_chrome(
             window,
             title_label,
             url_entry,
+            bookmark_btn,
         }
     }
 }
@@ -932,6 +975,14 @@ mod tests {
         assert_eq!(
             normalize_human_url_input("rust async runtime").as_deref(),
             Some("https://duckduckgo.com/?q=rust+async+runtime")
+        );
+        assert_eq!(
+            normalize_human_url_input_with_engine("rust async", "brave").as_deref(),
+            Some("https://search.brave.com/search?q=rust+async")
+        );
+        assert_eq!(
+            normalize_human_url_input_with_engine("rust async", "startpage").as_deref(),
+            Some("https://www.startpage.com/sp/search?query=rust+async")
         );
         assert!(normalize_human_url_input("   ").is_none());
     }

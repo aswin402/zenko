@@ -363,6 +363,11 @@ pub struct UpdateBrowserConfigReq {
     pub tab_suspend_secs: Option<u64>,
     pub viewport_width: Option<u32>,
     pub viewport_height: Option<u32>,
+    pub search_engine: Option<String>,
+    pub remember_sessions: Option<bool>,
+    pub save_history: Option<bool>,
+    pub stealth_fidelity: Option<bool>,
+    pub debug_logging: Option<bool>,
     pub overlay: Option<UpdateBrowserOverlayReq>,
 }
 
@@ -476,6 +481,22 @@ pub async fn api_update_browser_config(
                 zenko_core::ZBROWSER_MIN_VIEWPORT,
                 zenko_core::ZBROWSER_MAX_VIEWPORT,
             );
+        }
+        if let Some(ref se) = req.search_engine {
+            let desc = zenko_core::find_browser_search_engine(se);
+            cfg.browser.search_engine = desc.id.to_string();
+        }
+        if let Some(v) = req.remember_sessions {
+            cfg.browser.remember_sessions = v;
+        }
+        if let Some(v) = req.save_history {
+            cfg.browser.save_history = v;
+        }
+        if let Some(v) = req.stealth_fidelity {
+            cfg.browser.stealth_fidelity = v;
+        }
+        if let Some(v) = req.debug_logging {
+            cfg.browser.debug_logging = v;
         }
         if let Some(ref ov) = req.overlay {
             if let Some(ref cs) = ov.chrome_style
@@ -637,6 +658,115 @@ pub async fn api_browser_control(
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+
+pub async fn api_browser_doctor(State(state): State<WebState>) -> Response {
+    let report = state.runtime.browser.doctor_report().await;
+    Json(report).into_response()
+}
+
+pub async fn api_browser_bookmarks_list(State(state): State<WebState>) -> Response {
+    let list = state.runtime.browser.bookmarks_list("");
+    Json(json!({ "ok": true, "bookmarks": list })).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct AddBookmarkReq {
+    pub url: String,
+    pub title: Option<String>,
+    pub folder: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+pub async fn api_browser_bookmarks_add(
+    State(state): State<WebState>,
+    Json(req): Json<AddBookmarkReq>,
+) -> Response {
+    match state.runtime.browser.bookmarks_add(
+        &req.url,
+        req.title.as_deref(),
+        req.folder.as_deref(),
+        req.tags,
+    ) {
+        Ok(bm) => Json(json!({ "ok": true, "bookmark": bm })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn api_browser_bookmarks_delete(
+    State(state): State<WebState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    match state.runtime.browser.bookmarks_remove(&id) {
+        Ok(removed) => Json(json!({ "ok": true, "removed": removed })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn api_browser_history_list(State(state): State<WebState>) -> Response {
+    let list = state.runtime.browser.history_list("", 80);
+    Json(json!({ "ok": true, "history": list })).into_response()
+}
+
+pub async fn api_browser_history_clear(State(state): State<WebState>) -> Response {
+    match state.runtime.browser.history_clear() {
+        Ok(cleared) => Json(json!({ "ok": true, "cleared": cleared })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn api_browser_logins_list(State(state): State<WebState>) -> Response {
+    let list = state.runtime.browser.saved_logins_list("");
+    Json(json!({ "ok": true, "logins": list })).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct SaveLoginReq {
+    pub domain: String,
+    pub username: String,
+    pub password: String,
+    pub label: Option<String>,
+    pub remember_session: Option<bool>,
+}
+
+pub async fn api_browser_logins_save(
+    State(state): State<WebState>,
+    Json(req): Json<SaveLoginReq>,
+) -> Response {
+    match state.runtime.browser.saved_logins_save(
+        &req.domain,
+        &req.username,
+        &req.password,
+        req.label.as_deref(),
+        req.remember_session.unwrap_or(true),
+    ) {
+        Ok(meta) => Json(json!({ "ok": true, "login": meta })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn api_browser_logins_delete(
+    State(state): State<WebState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    match state.runtime.browser.saved_logins_delete(&id) {
+        Ok(removed) => Json(json!({ "ok": true, "removed": removed })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
         )
             .into_response(),
     }

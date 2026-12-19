@@ -4547,6 +4547,9 @@ pub enum BrowserAction {
     PageAgent,
     DevTools,
     Flow,
+    Bookmarks,
+    Credentials,
+    History,
     Close,
 }
 
@@ -4596,6 +4599,9 @@ impl BrowserAction {
             Self::PageAgent => "page_agent",
             Self::DevTools => "devtools",
             Self::Flow => "flow",
+            Self::Bookmarks => "bookmarks",
+            Self::Credentials => "credentials",
+            Self::History => "history",
             Self::Close => "close",
         }
     }
@@ -4645,10 +4651,57 @@ impl BrowserAction {
             "page_agent" | "pageagent" | "observe" => Some(Self::PageAgent),
             "devtools" | "inspector" | "debug_tools" => Some(Self::DevTools),
             "flow" | "api_flow" | "flows" => Some(Self::Flow),
+            "bookmarks" | "bookmark" => Some(Self::Bookmarks),
+            "credentials" | "credential" | "logins" | "passwords" => Some(Self::Credentials),
+            "history" => Some(Self::History),
             "close" | "stop" | "shutdown" => Some(Self::Close),
             _ => None,
         }
     }
+}
+
+/// Persistent human + AI bookmark entry stored in `browser_bookmarks.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserBookmark {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    #[serde(default)]
+    pub folder: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub created_at: String,
+}
+
+/// Persistent browsing history entry stored in `browser_history.json` (sensitive query tokens stripped).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserHistoryEntry {
+    pub url: String,
+    pub title: String,
+    pub visited_at: String,
+    #[serde(default = "default_one_u32")]
+    pub visit_count: u32,
+}
+
+fn default_one_u32() -> u32 {
+    1
+}
+
+/// Non-secret credential metadata stored in `browser_logins.json`.
+/// The actual password is NEVER stored in this struct or file — it lives exclusively in Zenko's
+/// AES-256-GCM `SecretVault` under `zbrowser_login:<id>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedLoginMeta {
+    pub id: String,
+    pub domain: String,
+    #[serde(default)]
+    pub url: String,
+    pub username: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default = "default_true_bool")]
+    pub remember_session: bool,
+    pub updated_at: String,
 }
 
 /// Active theme palette & chrome styling forwarded to native Zenko Browser & in-viewport overlay (60/30/10).

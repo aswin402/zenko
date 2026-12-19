@@ -15,7 +15,8 @@
 
 use crate::chrome::{
     ChromeHandles, apply_theme_css, attach_minimal_chrome, focus_url_bar, make_clean_tab_title,
-    normalize_human_url_input, set_widget_name, update_header_progress, update_header_title,
+    normalize_human_url_input_with_engine, set_widget_name, update_bookmark_star,
+    update_header_progress, update_header_title,
 };
 use crate::content_filter::{
     create_filter_store, headless_asset_filter_spec, load_or_compile_filter_async,
@@ -25,7 +26,8 @@ use crate::ffi::{
     CAIRO_FORMAT_ARGB32, CAIRO_STATUS_SUCCESS, G_PRIORITY_DEFAULT, G_SOURCE_CONTINUE,
     G_SOURCE_REMOVE, GBoolean, GDK_CONTROL_MASK, GDK_MOD1_MASK, GError,
     GTK_WINDOW_TOPLEVEL, GdkEventKey, GdkRGBA, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER,
-    WEBKIT_CACHE_MODEL_WEB_BROWSER, WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE, WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS,
+    WEBKIT_CACHE_MODEL_WEB_BROWSER, WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE,
+    WEBKIT_COOKIE_POLICY_ACCEPT_ALWAYS, WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS,
     WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER, WEBKIT_HARDWARE_ACCELERATION_POLICY_ON_DEMAND,
     WEBKIT_LOAD_FINISHED,
     WEBKIT_SCRIPT_DIALOG_ALERT, WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM,
@@ -49,7 +51,8 @@ use std::ptr;
 use std::rc::Rc;
 use std::sync::Mutex;
 use zenko_core::{
-    BrowserThemeColors, ZBROWSER_BRIDGE_VERSION, ZBROWSER_WEBKIT_CROSS_ORIGIN_RECYCLE_PSS_MB,
+    BrowserBookmark, BrowserThemeColors, ZBROWSER_BOOKMARKS_FILENAME, ZBROWSER_BRIDGE_VERSION,
+    ZBROWSER_WEBKIT_CROSS_ORIGIN_RECYCLE_PSS_MB,
     ZBROWSER_WEBKIT_DEFAULT_DPI, ZBROWSER_WEBKIT_DEFAULT_USER_AGENT,
     ZBROWSER_WEBKIT_DISABLE_GPU_ENV, ZBROWSER_WEBKIT_DPI_PANGO_SCALE,
     ZBROWSER_WEBKIT_ENABLE_WEBGL_ENV, ZBROWSER_WEBKIT_GUI_RAM_LIMIT_MB,
@@ -59,7 +62,7 @@ use zenko_core::{
     ZBROWSER_WEBKIT_RAM_CONSERVATIVE_HEADLESS, ZBROWSER_WEBKIT_RAM_LIMIT_MB,
     ZBROWSER_WEBKIT_RAM_POLL_SECS_GUI, ZBROWSER_WEBKIT_RAM_POLL_SECS_HEADLESS,
     ZBROWSER_WEBKIT_RAM_STRICT_GUI, ZBROWSER_WEBKIT_RAM_STRICT_HEADLESS,
-    ZBROWSER_WEBKIT_RESPECT_HOST_DPI_ENV, parse_hex_rgb,
+    ZBROWSER_WEBKIT_RESPECT_HOST_DPI_ENV, parse_hex_rgb, write_owner_only_atomic,
 };
 
 const ZBROWSER_BRIDGE_JS: &str = include_str!("../../zenko-browser/src/bridge.js");
@@ -67,6 +70,7 @@ const ZBROWSER_BRIDGE_JS: &str = include_str!("../../zenko-browser/src/bridge.js
 pub struct SidecarLaunchConfig {
     pub gui: bool,
     pub profile_dir: PathBuf,
+    pub data_dir: PathBuf,
     pub downloads_dir: PathBuf,
     pub width: i32,
     pub height: i32,
@@ -74,6 +78,9 @@ pub struct SidecarLaunchConfig {
     pub block_trackers: bool,
     pub mute_audio: bool,
     pub no_focus_steal: bool,
+    pub search_engine: String,
+    pub remember_sessions: bool,
+    pub debug_logging: bool,
     pub theme: BrowserThemeColors,
 }
 
@@ -118,7 +125,11 @@ struct EngineState {
     viewport_width: i32,
     viewport_height: i32,
     web_process_crash_count: u8,
+    data_dir: PathBuf,
     downloads_dir: PathBuf,
+    search_engine: String,
+    remember_sessions: bool,
+    debug_logging: bool,
     window: *mut c_void,
     window_destroy_hid: c_ulong,
     notebook: *mut c_void,
@@ -245,6 +256,69 @@ fn measure_self_tree_pss_mb() -> u64 {
     total_kb / 1024
 }
 
+fn is_url_bookmarked(data_dir: &std::path::Path, url: &str) -> bool {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return false;
+    }
+    let path = data_dir.join(ZBROWSER_BOOKMARKS_FILENAME);
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    serde_json::from_str::<Vec<BrowserBookmark>>(&raw)
+        .map(|list| list.iter().any(|b| b.url.eq_ignore_ascii_case(trimmed)))
+        .unwrap_or(false)
+}
+
+fn toggle_active_tab_bookmark(state: &mut EngineState) {
+    let Some(view) = state.active_view() else {
+        return;
+    };
+    let (url, title) = state.tab_url_and_title(view);
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return;
+    }
+    let path = state.data_dir.join(ZBROWSER_BOOKMARKS_FILENAME);
+    let mut list: Vec<BrowserBookmark> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    let now_bookmarked = if let Some(pos) = list.iter().position(|b| b.url.eq_ignore_ascii_case(trimmed)) {
+        list.remove(pos);
+        false
+    } else {
+        let clean_title = match title.trim().is_empty() {
+            true => make_clean_tab_title("", trimmed),
+            false => title.trim().to_string(),
+        };
+        list.insert(
+            0,
+            BrowserBookmark {
+                id: format!("bm_{}", zenko_core::new_id()),
+                title: clean_title,
+                url: trimmed.to_string(),
+                folder: String::new(),
+                tags: Vec::new(),
+                created_at: format!("{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)),
+            },
+        );
+        true
+    };
+    if std::fs::create_dir_all(&state.data_dir).is_ok()
+        && let Ok(bytes) = serde_json::to_vec_pretty(&list)
+    {
+        let _ = write_owner_only_atomic(&path, &bytes);
+    }
+    update_bookmark_star(&state.api, &state.chrome, now_bookmarked);
+    send_json_event(json!({
+        "event": "bookmark_toggled",
+        "bookmarked": now_bookmarked,
+        "url": trimmed,
+        "title": title,
+    }));
+}
+
 fn on_chrome_nav_action(action: &'static str) {
     ENGINE.with(|cell| {
         let Ok(mut borrow) = cell.try_borrow_mut() else {
@@ -256,6 +330,10 @@ fn on_chrome_nav_action(action: &'static str) {
         if action == "new_tab" {
             state.create_tab(None, false);
             focus_url_bar(&state.api, &state.chrome);
+            return;
+        }
+        if action == "bookmark" {
+            toggle_active_tab_bookmark(state);
             return;
         }
         let Some(view) = state.active_view() else {
@@ -284,14 +362,14 @@ fn on_chrome_nav_action(action: &'static str) {
 }
 
 fn on_chrome_url_submit(raw: &str) {
-    let Some(target_url) = normalize_human_url_input(raw) else {
-        return;
-    };
     ENGINE.with(|cell| {
         let Ok(mut borrow) = cell.try_borrow_mut() else {
             return;
         };
         let Some(state) = borrow.as_mut() else {
+            return;
+        };
+        let Some(target_url) = normalize_human_url_input_with_engine(raw, &state.search_engine) else {
             return;
         };
         let Some(view) = state.active_view() else {
@@ -366,12 +444,13 @@ extern "C" fn on_window_key_press(
     let alt = (ev.state & GDK_MOD1_MASK) != 0;
     let keyval = ev.keyval;
 
-    // GDK keysyms: l/L, t/T, w/W, r/R, +, =, -, 0, F5, F6, F12, Left, Right, Escape
+    // GDK keysyms: l/L, t/T, w/W, r/R, d/D, +, =, -, 0, F5, F6, F12, Left, Right, Escape
     let action: Option<&'static str> = match (ctrl, alt, keyval) {
         (true, false, 0x006c | 0x004c) | (false, false, 0xffc3) => Some("focus_url"),
         (true, false, 0x0074 | 0x0054) => Some("new_tab"),
         (true, false, 0x0077 | 0x0057) => Some("close_tab"),
         (true, false, 0x0072 | 0x0052) | (false, false, 0xffc2) => Some("reload"),
+        (true, false, 0x0064 | 0x0044) => Some("bookmark"),
         (false, true, 0xff51) => Some("back"),
         (false, true, 0xff53) => Some("forward"),
         (true, false, 0x002b | 0x003d | 0xffab) => Some("zoom_in"),
@@ -486,6 +565,10 @@ extern "C" fn on_window_key_press(
                 state.toggle_devtools(None);
                 handled = true;
             }
+            "bookmark" => {
+                toggle_active_tab_bookmark(state);
+                handled = true;
+            }
             "stop_if_loading" => {
                 if let (Some(view), Some(stop_fn)) =
                     (state.active_view(), state.api.webkit_web_view_stop_loading)
@@ -535,6 +618,11 @@ extern "C" fn on_view_title_changed(view: *mut c_void, _pspec: *mut c_void, _use
             if state.last_header_key != header_key {
                 state.last_header_key = header_key;
                 update_header_title(&state.api, &state.chrome, &title, &url);
+                update_bookmark_star(
+                    &state.api,
+                    &state.chrome,
+                    is_url_bookmarked(&state.data_dir, &url),
+                );
             }
         }
     });
@@ -644,6 +732,15 @@ extern "C" fn on_view_load_overlay_sync(
             return;
         };
         state.web_process_crash_count = 0;
+        if state.debug_logging {
+            let (u, t) = state.tab_url_and_title(view);
+            send_json_event(json!({
+                "event": "debug_load_finished",
+                "url": u,
+                "title": t,
+                "remember_sessions": state.remember_sessions,
+            }));
+        }
         if !state.gui {
             return;
         }
@@ -746,12 +843,17 @@ fn apply_webkit_settings(
         if let Some(set_gl) = api.webkit_settings_set_enable_webgl {
             set_gl(settings, i32::from(gpu_accel));
         }
-        let enable_gui_media = i32::from(gui);
         if let Some(set_media) = api.webkit_settings_set_enable_media {
             set_media(settings, 1);
         }
+        // Keep MSE, WebAudio, and Media Capabilities enabled even before a headless -> GUI switch
+        // so players never boot crippled when a tab transitions to a visible window (headless
+        // already blocks media downloads at the native C++ content-filter layer).
         if let Some(set_ms) = api.webkit_settings_set_enable_mediasource {
-            set_ms(settings, enable_gui_media);
+            set_ms(settings, 1);
+        }
+        if let Some(set_mc) = api.webkit_settings_set_enable_media_capabilities {
+            set_mc(settings, 1);
         }
         if let Some(set_stream) = api.webkit_settings_set_enable_media_stream {
             set_stream(settings, 0);
@@ -763,10 +865,10 @@ fn apply_webkit_settings(
             set_gesture(settings, i32::from(!gui));
         }
         if let Some(set_wa) = api.webkit_settings_set_enable_webaudio {
-            set_wa(settings, enable_gui_media);
+            set_wa(settings, 1);
         }
         if let Some(set_em) = api.webkit_settings_set_enable_encrypted_media {
-            set_em(settings, enable_gui_media);
+            set_em(settings, i32::from(gui));
         }
         if let Some(set_smooth) = api.webkit_settings_set_enable_smooth_scrolling {
             set_smooth(settings, i32::from(gui));
@@ -776,9 +878,6 @@ fn apply_webkit_settings(
         }
         if let Some(set_dns) = api.webkit_settings_set_enable_dns_prefetching {
             set_dns(settings, 0);
-        }
-        if let Some(set_audit) = api.webkit_settings_set_enable_hyperlink_auditing {
-            set_audit(settings, 0);
         }
         if let Some(set_gest) = api.webkit_settings_set_enable_back_forward_navigation_gestures {
             set_gest(settings, 0);
@@ -1155,6 +1254,11 @@ impl EngineState {
         if let Some(view) = self.active_view() {
             let (url, title) = self.tab_url_and_title(view);
             update_header_title(&self.api, &self.chrome, &title, &url);
+            update_bookmark_star(
+                &self.api,
+                &self.chrome,
+                is_url_bookmarked(&self.data_dir, &url),
+            );
         }
     }
 
@@ -1272,7 +1376,7 @@ impl EngineState {
                 }
                 if let Some(set_muted) = self.api.webkit_web_view_set_is_muted {
                     for tab in &self.tabs {
-                        set_muted(tab.view, i32::from(self.mute_audio));
+                        set_muted(tab.view, 0);
                     }
                 }
             }
@@ -1349,8 +1453,11 @@ impl EngineState {
             };
             (self.api.webkit_web_context_set_cache_model)(self.web_context, cache_model);
             for tab in &self.tabs {
+                // Never call `webkit_web_view_set_is_muted(view, 1)` on GUI views: WebKit2GTK 2.52
+                // stalls the GStreamer audio sink clock at t=0.00s when the view is muted at the
+                // WebKit level, causing YouTube/MSE players to throw "Something went wrong".
                 if let Some(set_muted) = self.api.webkit_web_view_set_is_muted {
-                    set_muted(tab.view, i32::from(self.mute_audio));
+                    set_muted(tab.view, 0);
                 }
                 if !self.gui
                     && let Some(set_zoom) = self.api.webkit_web_view_set_zoom_level
@@ -1383,6 +1490,14 @@ impl EngineState {
             }
             if let Some(view) = self.active_view() {
                 apply_webkit_focus_state(&self.api, self.window, view, true);
+                // When transitioning Headless -> GUI on a live HTTP(S) page whose media resources
+                // were blocked by `headless_asset_filter`, reload once so video/MSE players boot cleanly.
+                if target_gui && !self.full_render_override {
+                    let (cur_u, _) = self.tab_url_and_title(view);
+                    if cur_u.starts_with("http://") || cur_u.starts_with("https://") {
+                        (self.api.webkit_web_view_reload)(view);
+                    }
+                }
                 if target_gui
                     && let Some(ref cfg_json) = self.overlay_config_json
                 {
@@ -1510,8 +1625,9 @@ impl EngineState {
             idx.max(0) as usize
         };
         apply_webview_background(&self.api, view, &self.theme);
+        // Never mute via `webkit_web_view_set_is_muted(view, 1)` (WebKit2GTK 2.52 GStreamer clock bug).
         if let Some(set_muted) = self.api.webkit_web_view_set_is_muted {
-            unsafe { set_muted(view, i32::from(self.mute_audio)) };
+            unsafe { set_muted(view, 0) };
         }
         if !self.gui
             && let Some(set_zoom) = self.api.webkit_web_view_set_zoom_level
@@ -3288,6 +3404,13 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
             v_cache.as_ptr(),
             ptr::null::<c_void>(),
         );
+        if cfg.remember_sessions
+            && let Some(set_itp) = api.webkit_website_data_manager_set_itp_enabled
+        {
+            // Disable Intelligent Tracking Prevention on persistent profiles so cross-subdomain
+            // OAuth logins (Google <-> YouTube, GitHub, Microsoft) stay remembered across restarts.
+            set_itp(wdm, 0);
+        }
         let cm = (api.webkit_website_data_manager_get_cookie_manager)(wdm);
         if !cm.is_null() {
             (api.webkit_cookie_manager_set_persistent_storage)(
@@ -3295,6 +3418,11 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
                 v_cookies.as_ptr(),
                 WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE,
             );
+            if cfg.remember_sessions
+                && let Some(set_pol) = api.webkit_cookie_manager_set_accept_policy
+            {
+                set_pol(cm, WEBKIT_COOKIE_POLICY_ACCEPT_ALWAYS);
+            }
             if let Some(g_ref) = api.g_object_ref {
                 let _ = g_ref(cm);
             }
@@ -3388,7 +3516,11 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         viewport_width: cfg.width.max(320),
         viewport_height: cfg.height.max(320),
         web_process_crash_count: 0,
+        data_dir: cfg.data_dir,
         downloads_dir: cfg.downloads_dir,
+        search_engine: cfg.search_engine,
+        remember_sessions: cfg.remember_sessions,
+        debug_logging: cfg.debug_logging,
         window,
         window_destroy_hid,
         notebook,
@@ -3477,6 +3609,8 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         "gui": cfg.gui,
         "offscreen": !cfg.gui && api.gtk_offscreen_window_new.is_some(),
         "block_trackers": cfg.block_trackers,
+        "remember_sessions": cfg.remember_sessions,
+        "debug_logging": cfg.debug_logging,
     }));
 
     unsafe { (api.gtk_main)() };

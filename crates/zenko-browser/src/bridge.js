@@ -1,5 +1,30 @@
 (() => {
-  if (window.__zbrowser && window.__zbrowser.__v === 17) return;
+  if (window.__zbrowser && window.__zbrowser.__v === 18) return;
+
+  // ─── Standard Browser Fidelity: Preserve Native Function Signatures on Own Wrappers ───
+  const nativeFnMap = new WeakMap();
+  const origFnToString = Function.prototype.toString;
+  function markNativeLike(wrapped, orig) {
+    if (typeof wrapped !== 'function' || typeof orig !== 'function') return wrapped;
+    try {
+      nativeFnMap.set(wrapped, orig);
+      Object.defineProperty(wrapped, 'name', { value: orig.name || '', configurable: true });
+      Object.defineProperty(wrapped, 'length', { value: orig.length || 0, configurable: true });
+    } catch (_) {}
+    return wrapped;
+  }
+  try {
+    const wrappedToString = function toString() {
+      const orig = nativeFnMap.get(this);
+      return origFnToString.call(orig || this);
+    };
+    nativeFnMap.set(wrappedToString, origFnToString);
+    Object.defineProperty(Function.prototype, 'toString', {
+      value: wrappedToString,
+      writable: true,
+      configurable: true,
+    });
+  } catch (_) {}
 
   // ─── Stealth Fingerprint Hygiene (runs at DOCUMENT_START; zero regex) ───
   (() => {
@@ -38,18 +63,18 @@
       }
       if (typeof Permissions !== 'undefined' && Permissions.prototype && typeof Permissions.prototype.query === 'function') {
         const origPermQuery = Permissions.prototype.query;
-        Permissions.prototype.query = function (desc) {
+        Permissions.prototype.query = markNativeLike(function query(desc) {
           if (desc && desc.name === 'notifications') {
             const st = typeof Notification !== 'undefined' && Notification.permission ? Notification.permission : 'default';
             return Promise.resolve({ state: st === 'default' ? 'prompt' : st, onchange: null });
           }
           return origPermQuery.apply(this, arguments);
-        };
+        }, origPermQuery);
       }
       const patchWebGl = (ctor) => {
         if (!ctor || !ctor.prototype || !ctor.prototype.getParameter) return;
         const orig = ctor.prototype.getParameter;
-        ctor.prototype.getParameter = function (param) {
+        ctor.prototype.getParameter = markNativeLike(function getParameter(param) {
           const val = orig.apply(this, arguments);
           if (param === 37445 || param === 37446) {
             const low = String(val || '').toLowerCase();
@@ -57,41 +82,15 @@
             if (isSoftware) return param === 37445 ? 'Intel Inc.' : 'Intel Iris OpenGL Engine';
           }
           return val;
-        };
+        }, orig);
       };
       if (typeof WebGLRenderingContext !== 'undefined') patchWebGl(WebGLRenderingContext);
       if (typeof WebGL2RenderingContext !== 'undefined') patchWebGl(WebGL2RenderingContext);
     } catch (_) {}
   })();
 
-  // ─── Smart Media & Memory Diet (blocks only heavy unaccelerated AV1/HEVC/HDR; preserves H.264 & VP9 MSE) ───
-  const mediaDietState = { enabled: true };
-  function isHeavySoftwareCodecQuery(mimeStr) {
-    if (!mediaDietState.enabled || !mimeStr) return false;
-    const s = String(mimeStr).toLowerCase();
-    // Keep H.264, VP8, VP9, and standard adaptive resolution/framerate queries intact so YouTube's
-    // MSE/SABR player never fails mid-stream quality or ad transitions; only block heavy AV1/HDR.
-    const heavyTokens = ['av01', 'av1', 'hev1', 'hvc1', 'smpte2084'];
-    for (let i = 0; i < heavyTokens.length; i += 1) {
-      if (s.includes(heavyTokens[i])) return true;
-    }
-    return false;
-  }
-  (() => {
-    try {
-      if (typeof MediaSource !== 'undefined' && typeof MediaSource.isTypeSupported === 'function') {
-        const origMse = MediaSource.isTypeSupported.bind(MediaSource);
-        MediaSource.isTypeSupported = (type) => (isHeavySoftwareCodecQuery(type) ? false : origMse(type));
-      }
-      if (typeof HTMLMediaElement !== 'undefined' && HTMLMediaElement.prototype && typeof HTMLMediaElement.prototype.canPlayType === 'function') {
-        const origCan = HTMLMediaElement.prototype.canPlayType;
-        HTMLMediaElement.prototype.canPlayType = function (type) {
-          return isHeavySoftwareCodecQuery(type) ? '' : origCan.call(this, type);
-        };
-      }
-    } catch (_) {}
-  })();
-
+  // Native MSE & HTMLMediaElement codec negotiation is preserved untouched so YouTube/Twitch/
+  // streaming adaptive-bitrate switches (`480p -> 720p/1080p`) never fail due to spoofed codec answers.
   function trimMediaAndCaches() {
     let suppressed = 0;
     try {
@@ -474,7 +473,7 @@
   try {
     const origFetch = window.fetch;
     if (typeof origFetch === 'function') {
-      window.fetch = function (...args) {
+      window.fetch = markNativeLike(function fetch(...args) {
         const req = args[0];
         const init = args[1] || {};
         const url = typeof req === 'string' ? req : (req && req.url ? req.url : '');
@@ -539,7 +538,14 @@
             pushRing(netRing, entry);
             try {
               const ct = rawCt.toLowerCase();
-              if (ct.includes('json') || ct.includes('text/plain')) {
+              const lowUrl = String(url || '').toLowerCase();
+              const isMediaChunk = lowUrl.includes('googlevideo.com')
+                || lowUrl.includes('videoplayback')
+                || ct.includes('video/')
+                || ct.includes('audio/')
+                || ct.includes('octet-stream')
+                || (Number.isFinite(contentLen) && contentLen > 131072);
+              if (!isMediaChunk && ct.includes('json')) {
                 res.clone().text().then((txt) => {
                   if (entry.size < 0) entry.size = txt.length;
                   entry.preview = cleanText(txt, 240);
@@ -565,18 +571,18 @@
             throw err;
           }
         );
-      };
+      }, origFetch);
     }
   } catch (_) {}
 
   try {
     const origOpen = XMLHttpRequest.prototype.open;
     const origSend = XMLHttpRequest.prototype.send;
-    XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+    XMLHttpRequest.prototype.open = markNativeLike(function open(method, url, ...rest) {
       this.__zbMeta = { method: String(method || 'GET').toUpperCase(), url: String(url || '') };
       return origOpen.call(this, method, url, ...rest);
-    };
-    XMLHttpRequest.prototype.send = function (...args) {
+    }, origOpen);
+    XMLHttpRequest.prototype.send = markNativeLike(function send(...args) {
       const meta = this.__zbMeta || { method: 'GET', url: '' };
       const t0 = performance.now();
       inflight += 1;
@@ -611,7 +617,7 @@
       this.addEventListener('error', () => finish('network error'), { once: true });
       this.addEventListener('abort', () => finish('aborted'), { once: true });
       return origSend.apply(this, args);
-    };
+    }, origSend);
   } catch (_) {}
 
   try {
@@ -4580,8 +4586,149 @@
     };
   }
 
+  // ─── Encrypted Vault Login Autofill & Live Media/Fidelity Diagnostics ───
+  function findLoginInputs(doc) {
+    const root = doc || currentDoc();
+    const inputs = Array.from(root.querySelectorAll('input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="checkbox"]):not([type="radio"])'))
+      .filter((el) => el && el.isConnected && !el.disabled && isVisible(el, false));
+    let passInput = null;
+    let userInput = null;
+    for (let i = 0; i < inputs.length; i += 1) {
+      const el = inputs[i];
+      const t = (el.getAttribute('type') || 'text').toLowerCase();
+      const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+      const hint = ((el.getAttribute('name') || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('placeholder') || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+      if (!passInput && (t === 'password' || ac.includes('password'))) {
+        passInput = el;
+      } else if (
+        !userInput
+        && (t === 'email'
+          || ac.includes('username')
+          || ac.includes('email')
+          || hint.includes('email')
+          || hint.includes('user')
+          || hint.includes('login')
+          || hint.includes('identifier')
+          || hint.includes('account'))
+      ) {
+        userInput = el;
+      }
+    }
+    if (!userInput && passInput) {
+      const pIdx = inputs.indexOf(passInput);
+      if (pIdx > 0) userInput = inputs[pIdx - 1];
+    }
+    return { userInput, passInput };
+  }
+
+  function detectLoginForms() {
+    const doc = currentDoc();
+    const { userInput, passInput } = findLoginInputs(doc);
+    return {
+      ok: true,
+      url: location.href,
+      has_username: Boolean(userInput),
+      has_password: Boolean(passInput),
+      username_ref: userInput ? '@' + getStableRef(userInput) : null,
+      password_ref: passInput ? '@' + getStableRef(passInput) : null,
+    };
+  }
+
+  async function autofillCredentials(opts = {}) {
+    const blocked = checkHumanPaused('autofill_credentials');
+    if (blocked) return blocked;
+    const doc = currentDoc();
+    const { userInput, passInput } = findLoginInputs(doc);
+    if (!userInput && !passInput) {
+      return { ok: false, error: 'No visible username/email or password input found on current page' };
+    }
+    const username = String(opts.username || '');
+    const password = String(opts.password || '');
+    const filled = [];
+    const { observation } = await withChangeObservation(doc, async () => {
+      if (userInput && username) {
+        ensureInViewport(userInput);
+        try { userInput.focus({ preventScroll: true }); } catch (_) {}
+        setNativeValue(userInput, username, { clear: true });
+        filled.push('username');
+      }
+      if (passInput && password) {
+        ensureInViewport(passInput);
+        try { passInput.focus({ preventScroll: true }); } catch (_) {}
+        setNativeValue(passInput, password, { clear: true });
+        filled.push('password');
+      }
+      if (opts.submit && filled.length > 0) {
+        const anchor = passInput || userInput;
+        const form = anchor && (anchor.form || (anchor.closest && anchor.closest('form')));
+        if (form) {
+          const btn = form.querySelector('button[type="submit"], input[type="submit"], #identifierNext button, #passwordNext button');
+          if (typeof form.requestSubmit === 'function') {
+            try { form.requestSubmit(btn || undefined); } catch (_) { if (btn) btn.click(); }
+          } else if (btn) {
+            btn.click();
+          } else {
+            try { form.submit(); } catch (_) {}
+          }
+        } else if (anchor) {
+          anchor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+          anchor.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        }
+      }
+      return { _valueChanged: filled.length > 0 };
+    }, { settleMs: opts.submit ? 420 : 180 });
+    // NEVER return the password string in any field.
+    return {
+      ok: filled.length > 0,
+      filled,
+      submitted: Boolean(opts.submit && filled.length > 0),
+      url: location.href,
+      no_change_detected: observation.no_change_detected,
+      change_summary: observation.summary,
+    };
+  }
+
+  function getMediaDiagnostics() {
+    const mse = typeof MediaSource !== 'undefined' && typeof MediaSource.isTypeSupported === 'function'
+      ? {
+          h264: MediaSource.isTypeSupported('video/mp4; codecs="avc1.640028"'),
+          vp9: MediaSource.isTypeSupported('video/webm; codecs="vp9"'),
+          av1: MediaSource.isTypeSupported('video/mp4; codecs="av01.0.08M.08"'),
+          aac: MediaSource.isTypeSupported('audio/mp4; codecs="mp4a.40.2"'),
+          opus: MediaSource.isTypeSupported('audio/webm; codecs="opus"'),
+        }
+      : null;
+    const videos = Array.from(document.querySelectorAll('video')).slice(0, 4).map((v) => ({
+      readyState: v.readyState,
+      networkState: v.networkState,
+      paused: v.paused,
+      muted: v.muted,
+      currentTime: Number.isFinite(v.currentTime) ? Math.round(v.currentTime * 100) / 100 : 0,
+      duration: Number.isFinite(v.duration) ? Math.round(v.duration * 10) / 10 : null,
+      width: v.videoWidth || 0,
+      height: v.videoHeight || 0,
+      error: v.error ? { code: v.error.code, message: v.error.message || '' } : null,
+    }));
+    let fetchNativeLook = false;
+    try {
+      fetchNativeLook = Function.prototype.toString.call(window.fetch).includes('[native code]');
+    } catch (_) {}
+    return {
+      ok: true,
+      url: location.href,
+      ua: navigator.userAgent,
+      webdriver: Boolean(navigator.webdriver),
+      fetch_native_signature: fetchNativeLook,
+      cookies_enabled: Boolean(navigator.cookieEnabled),
+      mse,
+      videos,
+      console_error_count: consoleRing.filter((c) => c && c.level === 'error').length,
+      failed_request_count: netRing.filter((n) => n && (!n.ok || n.status >= 400)).length,
+    };
+  }
+
   window.__zbrowser = {
-    __v: 17,
+    __v: 18,
     tree: snapshotTree,
     extract: extractMarkdown,
     extractStructured,
@@ -4599,6 +4746,9 @@
     configureDialog,
     dialogLog: () => dialogRing.slice(),
     trimMediaAndCaches,
+    detectLoginForms,
+    autofillCredentials,
+    getMediaDiagnostics,
     type: typeAction,
     fillForm: fillFormAction,
     select: selectAction,

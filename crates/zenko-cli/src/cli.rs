@@ -1047,6 +1047,8 @@ pub(crate) enum DebugCmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// Inspect Zenko Browser health (WebKit2GTK, GStreamer H.264/VP9/AAC codecs, cookies DB, search engines, vault logins)
+    BrowserDoctor,
 }
 
 #[derive(Subcommand)]
