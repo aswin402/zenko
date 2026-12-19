@@ -14,8 +14,8 @@
 #![cfg(target_os = "linux")]
 
 use crate::chrome::{
-    ChromeHandles, apply_theme_css, attach_minimal_chrome, make_clean_tab_title, set_widget_name,
-    update_header_title,
+    ChromeHandles, apply_theme_css, attach_minimal_chrome, focus_url_bar, make_clean_tab_title,
+    normalize_human_url_input, set_widget_name, update_header_progress, update_header_title,
 };
 use crate::content_filter::{
     create_filter_store, headless_asset_filter_spec, load_or_compile_filter_async,
@@ -23,8 +23,8 @@ use crate::content_filter::{
 };
 use crate::ffi::{
     CAIRO_FORMAT_ARGB32, CAIRO_STATUS_SUCCESS, G_PRIORITY_DEFAULT, G_SOURCE_CONTINUE,
-    G_SOURCE_REMOVE, GBoolean, GError,
-    GTK_WINDOW_TOPLEVEL, GdkRGBA, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER,
+    G_SOURCE_REMOVE, GBoolean, GDK_CONTROL_MASK, GDK_MOD1_MASK, GError,
+    GTK_WINDOW_TOPLEVEL, GdkEventKey, GdkRGBA, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER,
     WEBKIT_CACHE_MODEL_WEB_BROWSER, WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE, WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS,
     WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER, WEBKIT_HARDWARE_ACCELERATION_POLICY_ON_DEMAND,
     WEBKIT_LOAD_FINISHED,
@@ -253,6 +253,11 @@ fn on_chrome_nav_action(action: &'static str) {
         let Some(state) = borrow.as_mut() else {
             return;
         };
+        if action == "new_tab" {
+            state.create_tab(None, false);
+            focus_url_bar(&state.api, &state.chrome);
+            return;
+        }
         let Some(view) = state.active_view() else {
             return;
         };
@@ -276,6 +281,225 @@ fn on_chrome_nav_action(action: &'static str) {
             }
         }
     });
+}
+
+fn on_chrome_url_submit(raw: &str) {
+    let Some(target_url) = normalize_human_url_input(raw) else {
+        return;
+    };
+    ENGINE.with(|cell| {
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return;
+        };
+        let Some(state) = borrow.as_mut() else {
+            return;
+        };
+        let Some(view) = state.active_view() else {
+            return;
+        };
+        let c_url = WebKitApi::cstring(&target_url);
+        unsafe {
+            (state.api.webkit_web_view_load_uri)(view, c_url.as_ptr());
+            if let Some(grab) = state.api.gtk_widget_grab_focus {
+                grab(view);
+            }
+        }
+    });
+}
+
+extern "C" fn on_view_progress_changed(view: *mut c_void, _pspec: *mut c_void, _user: *mut c_void) {
+    ENGINE.with(|cell| {
+        let Ok(borrow) = cell.try_borrow() else {
+            return;
+        };
+        let Some(state) = borrow.as_ref() else {
+            return;
+        };
+        if !state.gui || state.active_view() != Some(view) {
+            return;
+        }
+        if let Some(get_prog) = state.api.webkit_web_view_get_estimated_load_progress {
+            let p = unsafe { get_prog(view) };
+            update_header_progress(&state.api, &state.chrome, p);
+        }
+    });
+}
+
+extern "C" fn on_notebook_switch_page(
+    _notebook: *mut c_void,
+    _page: *mut c_void,
+    page_num: c_uint,
+    _user: *mut c_void,
+) {
+    ENGINE.with(|cell| {
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return;
+        };
+        let Some(state) = borrow.as_mut() else {
+            return;
+        };
+        let idx = page_num as usize;
+        if idx < state.tabs.len() && state.active_idx != idx {
+            state.active_idx = idx;
+            state.last_header_key.clear();
+            state.sync_active_header();
+            if let Some(view) = state.active_view()
+                && let Some(get_prog) = state.api.webkit_web_view_get_estimated_load_progress
+            {
+                let p = unsafe { get_prog(view) };
+                update_header_progress(&state.api, &state.chrome, p);
+            }
+        }
+    });
+}
+
+extern "C" fn on_window_key_press(
+    _window: *mut c_void,
+    event_ptr: *mut c_void,
+    _user: *mut c_void,
+) -> GBoolean {
+    if event_ptr.is_null() {
+        return 0;
+    }
+    let ev = unsafe { &*(event_ptr as *const GdkEventKey) };
+    let ctrl = (ev.state & GDK_CONTROL_MASK) != 0;
+    let alt = (ev.state & GDK_MOD1_MASK) != 0;
+    let keyval = ev.keyval;
+
+    // GDK keysyms: l/L, t/T, w/W, r/R, +, =, -, 0, F5, F6, F12, Left, Right, Escape
+    let action: Option<&'static str> = match (ctrl, alt, keyval) {
+        (true, false, 0x006c | 0x004c) | (false, false, 0xffc3) => Some("focus_url"),
+        (true, false, 0x0074 | 0x0054) => Some("new_tab"),
+        (true, false, 0x0077 | 0x0057) => Some("close_tab"),
+        (true, false, 0x0072 | 0x0052) | (false, false, 0xffc2) => Some("reload"),
+        (false, true, 0xff51) => Some("back"),
+        (false, true, 0xff53) => Some("forward"),
+        (true, false, 0x002b | 0x003d | 0xffab) => Some("zoom_in"),
+        (true, false, 0x002d | 0xffad) => Some("zoom_out"),
+        (true, false, 0x0030 | 0xffb0) => Some("zoom_reset"),
+        (false, false, 0xffc9) => Some("devtools"),
+        (false, false, 0xff1b) => Some("stop_if_loading"),
+        _ => None,
+    };
+    let Some(act) = action else {
+        return 0;
+    };
+
+    let mut handled = false;
+    ENGINE.with(|cell| {
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return;
+        };
+        let Some(state) = borrow.as_mut() else {
+            return;
+        };
+        if !state.gui {
+            return;
+        }
+        match act {
+            "focus_url" => {
+                focus_url_bar(&state.api, &state.chrome);
+                handled = true;
+            }
+            "new_tab" => {
+                state.create_tab(None, false);
+                focus_url_bar(&state.api, &state.chrome);
+                handled = true;
+            }
+            "close_tab" => {
+                if state.tabs.len() > 1 {
+                    let idx = state.active_idx.min(state.tabs.len().saturating_sub(1));
+                    let removed = state.tabs.remove(idx);
+                    unsafe {
+                        (state.api.gtk_notebook_remove_page)(state.notebook, idx as c_int);
+                        if !removed.ephemeral_context.is_null() {
+                            (state.api.g_object_unref)(removed.ephemeral_context);
+                        }
+                        if !removed.ephemeral_ucm.is_null() {
+                            (state.api.g_object_unref)(removed.ephemeral_ucm);
+                        }
+                        if !removed.ephemeral_cookie_manager.is_null() {
+                            (state.api.g_object_unref)(removed.ephemeral_cookie_manager);
+                        }
+                    }
+                    state.active_idx = idx.min(state.tabs.len().saturating_sub(1));
+                    unsafe {
+                        (state.api.gtk_notebook_set_current_page)(
+                            state.notebook,
+                            state.active_idx as c_int,
+                        );
+                    }
+                    state.last_header_key.clear();
+                    state.sync_tab_bar_visibility();
+                    state.sync_active_header();
+                } else if let Some(view) = state.active_view() {
+                    let blank = WebKitApi::cstring("about:blank");
+                    unsafe { (state.api.webkit_web_view_load_uri)(view, blank.as_ptr()) };
+                }
+                handled = true;
+            }
+            "reload" => {
+                if let Some(view) = state.active_view() {
+                    unsafe { (state.api.webkit_web_view_reload)(view) };
+                    handled = true;
+                }
+            }
+            "back" => {
+                if let Some(view) = state.active_view() {
+                    unsafe {
+                        if (state.api.webkit_web_view_can_go_back)(view) != 0 {
+                            (state.api.webkit_web_view_go_back)(view);
+                        }
+                    }
+                    handled = true;
+                }
+            }
+            "forward" => {
+                if let Some(view) = state.active_view() {
+                    unsafe {
+                        if (state.api.webkit_web_view_can_go_forward)(view) != 0 {
+                            (state.api.webkit_web_view_go_forward)(view);
+                        }
+                    }
+                    handled = true;
+                }
+            }
+            "zoom_in" | "zoom_out" | "zoom_reset" => {
+                if let (Some(view), Some(set_z)) =
+                    (state.active_view(), state.api.webkit_web_view_set_zoom_level)
+                {
+                    let cur = state
+                        .api
+                        .webkit_web_view_get_zoom_level
+                        .map(|f| unsafe { f(view) })
+                        .unwrap_or(1.0);
+                    let next = match act {
+                        "zoom_in" => (cur + 0.1).min(2.5),
+                        "zoom_out" => (cur - 0.1).max(0.5),
+                        _ => 1.0,
+                    };
+                    unsafe { set_z(view, next) };
+                    handled = true;
+                }
+            }
+            "devtools" => {
+                state.toggle_devtools(None);
+                handled = true;
+            }
+            "stop_if_loading" => {
+                if let (Some(view), Some(stop_fn)) =
+                    (state.active_view(), state.api.webkit_web_view_stop_loading)
+                    && unsafe { (state.api.webkit_web_view_is_loading)(view) != 0 }
+                {
+                    unsafe { stop_fn(view) };
+                    update_header_progress(&state.api, &state.chrome, 0.0);
+                    handled = true;
+                }
+            }
+            _ => {}
+        }
+    });
+    i32::from(handled)
 }
 
 extern "C" fn on_view_title_changed(view: *mut c_void, _pspec: *mut c_void, _user: *mut c_void) {
@@ -885,7 +1109,23 @@ fn create_container_window(
             if no_focus_steal && !steal_focus {
                 (api.gtk_window_set_focus_on_map)(window, 0);
             }
-            attach_minimal_chrome(api, window, theme, send_json_event, on_chrome_nav_action)
+            let sig_key = WebKitApi::cstring("key-press-event");
+            (api.g_signal_connect_data)(
+                window,
+                sig_key.as_ptr(),
+                on_window_key_press as *const c_void,
+                ptr::null_mut(),
+                ptr::null(),
+                0,
+            );
+            attach_minimal_chrome(
+                api,
+                window,
+                theme,
+                send_json_event,
+                on_chrome_nav_action,
+                on_chrome_url_submit,
+            )
         } else {
             ChromeHandles::default()
         };
@@ -1279,6 +1519,8 @@ impl EngineState {
             unsafe { set_zoom(view, 1.0) };
         }
         let sig_title = WebKitApi::cstring("notify::title");
+        let sig_uri = WebKitApi::cstring("notify::uri");
+        let sig_prog = WebKitApi::cstring("notify::estimated-load-progress");
         let sig_dialog = WebKitApi::cstring("script-dialog");
         let sig_load = WebKitApi::cstring("load-changed");
         let sig_term = WebKitApi::cstring("web-process-terminated");
@@ -1287,6 +1529,22 @@ impl EngineState {
                 view,
                 sig_title.as_ptr(),
                 on_view_title_changed as *const c_void,
+                ptr::null_mut(),
+                ptr::null(),
+                0,
+            );
+            (self.api.g_signal_connect_data)(
+                view,
+                sig_uri.as_ptr(),
+                on_view_title_changed as *const c_void,
+                ptr::null_mut(),
+                ptr::null(),
+                0,
+            );
+            (self.api.g_signal_connect_data)(
+                view,
+                sig_prog.as_ptr(),
+                on_view_progress_changed as *const c_void,
                 ptr::null_mut(),
                 ptr::null(),
                 0,
@@ -3087,6 +3345,15 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         if let Some(set_req) = api.gtk_widget_set_size_request {
             set_req(notebook, cfg.width.max(320), cfg.height.max(320));
         }
+        let sig_switch = WebKitApi::cstring("switch-page");
+        (api.g_signal_connect_data)(
+            notebook,
+            sig_switch.as_ptr(),
+            on_notebook_switch_page as *const c_void,
+            ptr::null_mut(),
+            ptr::null(),
+            0,
+        );
         (api.gtk_container_add)(window, notebook);
 
         (

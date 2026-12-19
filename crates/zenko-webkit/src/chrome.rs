@@ -138,16 +138,67 @@ fn apply_window_app_icon(api: &WebKitApi, window: *mut c_void) -> *mut c_void {
 
 pub struct ChromeHandles {
     pub css_provider: *mut c_void,
+    pub window: *mut c_void,
     pub title_label: *mut c_void,
+    pub url_entry: *mut c_void,
 }
 
 impl Default for ChromeHandles {
     fn default() -> Self {
         Self {
             css_provider: ptr::null_mut(),
+            window: ptr::null_mut(),
             title_label: ptr::null_mut(),
+            url_entry: ptr::null_mut(),
         }
     }
+}
+
+/// Normalizes human-typed address bar input into a navigable URL (zero regex).
+/// Accepts full URLs, `about:` pages, `localhost:PORT`, IP/domain shortcuts, or search queries.
+pub fn normalize_human_url_input(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("about:")
+    {
+        return Some(trimmed.to_string());
+    }
+    let has_ws = trimmed.chars().any(char::is_whitespace);
+    if !has_ws {
+        let host_part = trimmed.split(['/', '?', '#']).next().unwrap_or("");
+        let is_local = host_part.eq_ignore_ascii_case("localhost")
+            || host_part.to_ascii_lowercase().starts_with("localhost:")
+            || host_part.starts_with("127.")
+            || host_part.starts_with("[::1]");
+        if is_local {
+            return Some(format!("http://{trimmed}"));
+        }
+        if let Some((left, right)) = host_part.rsplit_once('.')
+            && !left.is_empty()
+            && right.len() >= 2
+            && right.chars().all(|c| c.is_ascii_alphanumeric() || c == ':')
+        {
+            return Some(format!("https://{trimmed}"));
+        }
+    }
+    let mut encoded = String::with_capacity(trimmed.len() + 16);
+    for b in trimmed.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(*b as char);
+            }
+            b' ' => encoded.push('+'),
+            other => {
+                encoded.push_str(&format!("%{other:02X}"));
+            }
+        }
+    }
+    Some(format!("https://duckduckgo.com/?q={encoded}"))
 }
 
 fn sanitize_css_color(raw: &str, fallback: &str) -> String {
@@ -306,6 +357,34 @@ label#zenko-title {{
     font-size: 12px;
     font-weight: 600;
 }}
+entry#zenko-url-bar {{
+    min-height: {btn_min_h};
+    min-width: 240px;
+    padding: 0 10px;
+    margin: 0 4px;
+    border-radius: 7px;
+    background-color: {surface};
+    background-image: none;
+    color: {text};
+    border: 1px solid {border};
+    box-shadow: none;
+    caret-color: {accent};
+    font-size: 11.5px;
+}}
+entry#zenko-url-bar:focus {{
+    border-color: {accent};
+    box-shadow: none;
+}}
+entry#zenko-url-bar selection {{
+    background-color: {accent};
+    color: {bg};
+}}
+entry#zenko-url-bar progress {{
+    background-color: transparent;
+    border-bottom: 2px solid {accent};
+    border-radius: 0;
+    margin: 0 -8px -1px -8px;
+}}
 label#zenko-status {{
     color: {muted};
     font-size: 10.5px;
@@ -421,16 +500,64 @@ pub fn make_clean_tab_title(title: &str, url: &str) -> String {
 }
 
 pub fn update_header_title(api: &WebKitApi, handles: &ChromeHandles, title: &str, url: &str) {
+    let clean = make_clean_tab_title(title, url);
+    if !handles.window.is_null() {
+        let win_title = match clean.as_str() {
+            "New Tab" => ZBROWSER_APP_NAME.to_string(),
+            other => format!("{other} — {ZBROWSER_APP_NAME}"),
+        };
+        let c = WebKitApi::cstring(&win_title);
+        unsafe { (api.gtk_window_set_title)(handles.window, c.as_ptr()) };
+    }
+    if !handles.url_entry.is_null()
+        && let Some(set_txt) = api.gtk_entry_set_text
+    {
+        let focused = api
+            .gtk_widget_has_focus
+            .map(|f| unsafe { f(handles.url_entry) != 0 })
+            .unwrap_or(false);
+        if !focused {
+            let display = match url.trim() {
+                "" | "about:blank" => "",
+                other => other,
+            };
+            let c = WebKitApi::cstring(display);
+            unsafe { set_txt(handles.url_entry, c.as_ptr()) };
+        }
+    }
     if !handles.title_label.is_null()
         && let Some(set_txt) = api.gtk_label_set_text
     {
-        let clean = make_clean_tab_title(title, url);
         let display = match clean.as_str() {
-            "New Tab" => "Zenko Browser".to_string(),
+            "New Tab" => ZBROWSER_APP_NAME.to_string(),
             other => other.to_string(),
         };
         let c = WebKitApi::cstring(&display);
         unsafe { set_txt(handles.title_label, c.as_ptr()) };
+    }
+}
+
+pub fn update_header_progress(api: &WebKitApi, handles: &ChromeHandles, progress: f64) {
+    if !handles.url_entry.is_null()
+        && let Some(set_prog) = api.gtk_entry_set_progress_fraction
+    {
+        let clamped = match progress {
+            p if !p.is_finite() || p <= 0.01 || p >= 0.99 => 0.0,
+            p => p.clamp(0.02, 0.98),
+        };
+        unsafe { set_prog(handles.url_entry, clamped) };
+    }
+}
+
+pub fn focus_url_bar(api: &WebKitApi, handles: &ChromeHandles) {
+    if handles.url_entry.is_null() {
+        return;
+    }
+    if let Some(grab) = api.gtk_widget_grab_focus {
+        unsafe { grab(handles.url_entry) };
+    }
+    if let Some(sel) = api.gtk_editable_select_region {
+        unsafe { sel(handles.url_entry, 0, -1) };
     }
 }
 
@@ -448,6 +575,23 @@ pub struct TakeoverCtx {
 pub struct NavActionCtx {
     pub on_action: fn(&'static str),
     pub action: &'static str,
+}
+
+pub struct UrlSubmitCtx {
+    pub api: WebKitApi,
+    pub on_url: fn(&str),
+}
+
+extern "C" fn on_url_entry_activate(entry: *mut c_void, user_data: *mut c_void) {
+    if entry.is_null() || user_data.is_null() {
+        return;
+    }
+    let ctx = unsafe { &*(user_data as *const UrlSubmitCtx) };
+    let Some(get_txt) = ctx.api.gtk_entry_get_text else {
+        return;
+    };
+    let raw = unsafe { WebKitApi::cstr_to_string(get_txt(entry)) };
+    (ctx.on_url)(&raw);
 }
 
 extern "C" fn on_minimize_clicked(_btn: *mut c_void, user_data: *mut c_void) {
@@ -543,6 +687,7 @@ pub fn attach_minimal_chrome(
     theme: &BrowserThemeColors,
     emit_event: fn(serde_json::Value),
     on_nav_action: fn(&'static str),
+    on_url_submit: fn(&str),
 ) -> ChromeHandles {
     set_widget_name(api, window, "zenko-window");
     let css_provider = install_global_css_provider(api, theme);
@@ -571,6 +716,7 @@ pub fn attach_minimal_chrome(
     else {
         return ChromeHandles {
             css_provider,
+            window,
             ..ChromeHandles::default()
         };
     };
@@ -582,7 +728,7 @@ pub fn attach_minimal_chrome(
         // Disable chunky default Adwaita buttons; use minimal themed controls below.
         hb_close(hb, 0);
 
-        // Left: Zenko Fox-Z app icon + minimal nav & DevTools buttons
+        // Left: Zenko Fox-Z app icon + minimal nav, new tab & DevTools buttons
         let left_box = box_new(GTK_ORIENTATION_HORIZONTAL, 2);
         if !app_icon_img.is_null() {
             set_widget_name(api, app_icon_img, "zenko-app-icon");
@@ -595,11 +741,12 @@ pub fn attach_minimal_chrome(
             box_pack_start(left_box, dot, 0, 0, 2);
         }
 
-        let nav_specs: [(&str, &'static str, &str); 4] = [
-            ("‹", "back", "Back"),
-            ("›", "forward", "Forward"),
-            ("↻", "reload", "Reload"),
-            ("</>", "devtools", "Toggle WebKit DevTools"),
+        let nav_specs: [(&str, &'static str, &str); 5] = [
+            ("‹", "back", "Back (Alt+Left)"),
+            ("›", "forward", "Forward (Alt+Right)"),
+            ("↻", "reload", "Reload (Ctrl+R)"),
+            ("+", "new_tab", "New Tab (Ctrl+T)"),
+            ("</>", "devtools", "Toggle WebKit DevTools (F12)"),
         ];
         let sig_clicked = WebKitApi::cstring("clicked");
         for (glyph, act, tip) in nav_specs {
@@ -623,18 +770,55 @@ pub fn attach_minimal_chrome(
         }
         hb_pack_start(hb, left_box);
 
-        // Center: crisp single-line page title + subtle status
+        // Center: editable themed URL bar (with live load progress) + subtle status pill
         let center_box = box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-        let t_c = WebKitApi::cstring("Zenko Browser");
-        let title_label = (api.gtk_label_new)(t_c.as_ptr());
-        set_widget_name(api, title_label, "zenko-title");
-        if let Some(ell) = api.gtk_label_set_ellipsize {
-            ell(title_label, PANGO_ELLIPSIZE_END);
+        if let Some(set_hexp) = api.gtk_widget_set_hexpand {
+            set_hexp(center_box, 1);
+        }
+        let mut title_label = ptr::null_mut();
+        let mut url_entry = ptr::null_mut();
+        if let Some(entry_new) = api.gtk_entry_new {
+            let entry = entry_new();
+            set_widget_name(api, entry, "zenko-url-bar");
+            set_tooltip(api, entry, "Enter URL or search (Ctrl+L)");
+            if let Some(set_ph) = api.gtk_entry_set_placeholder_text {
+                let ph = WebKitApi::cstring("Search or enter URL (Ctrl+L)");
+                set_ph(entry, ph.as_ptr());
+            }
+            if let Some(set_wc) = api.gtk_entry_set_width_chars {
+                set_wc(entry, 42);
+            }
+            if let Some(set_hexp) = api.gtk_widget_set_hexpand {
+                set_hexp(entry, 1);
+            }
+            let sig_act = WebKitApi::cstring("activate");
+            let uctx = Box::new(UrlSubmitCtx {
+                api: *api,
+                on_url: on_url_submit,
+            });
+            (api.g_signal_connect_data)(
+                entry,
+                sig_act.as_ptr(),
+                on_url_entry_activate as *const c_void,
+                Box::into_raw(uctx) as *mut c_void,
+                ptr::null(),
+                0,
+            );
+            box_pack_start(center_box, entry, 1, 1, 0);
+            url_entry = entry;
+        } else {
+            let t_c = WebKitApi::cstring("Zenko Browser");
+            let lbl = (api.gtk_label_new)(t_c.as_ptr());
+            set_widget_name(api, lbl, "zenko-title");
+            if let Some(ell) = api.gtk_label_set_ellipsize {
+                ell(lbl, PANGO_ELLIPSIZE_END);
+            }
+            box_pack_start(center_box, lbl, 0, 0, 0);
+            title_label = lbl;
         }
         let s_c = WebKitApi::cstring("· Zenko Active");
         let status_label = (api.gtk_label_new)(s_c.as_ptr());
         set_widget_name(api, status_label, "zenko-status");
-        box_pack_start(center_box, title_label, 0, 0, 0);
         box_pack_start(center_box, status_label, 0, 0, 0);
         if let Some(set_custom) = api.gtk_header_bar_set_custom_title {
             set_custom(hb, center_box);
@@ -713,7 +897,9 @@ pub fn attach_minimal_chrome(
 
         ChromeHandles {
             css_provider,
+            window,
             title_label,
+            url_entry,
         }
     }
 }
@@ -729,10 +915,24 @@ mod tests {
         theme.accent = "#ea5829".into();
         let css = build_zenko_gtk_css(&theme);
         assert!(css.contains("headerbar#zenko-topbar"));
+        assert!(css.contains("entry#zenko-url-bar"));
         assert!(css.contains("background-color: #101216;"));
         assert!(css.contains("#ea5829"));
         assert!(css.contains("button#zenko-win-close:hover"));
         assert_eq!(make_clean_tab_title("", "https://www.youtube.com/watch?v=1"), "www.youtube.com");
         assert_eq!(make_clean_tab_title("YouTube", "https://www.youtube.com"), "YouTube");
+        assert_eq!(
+            normalize_human_url_input("github.com/aswin402/zenko").as_deref(),
+            Some("https://github.com/aswin402/zenko")
+        );
+        assert_eq!(
+            normalize_human_url_input("localhost:3000/chat").as_deref(),
+            Some("http://localhost:3000/chat")
+        );
+        assert_eq!(
+            normalize_human_url_input("rust async runtime").as_deref(),
+            Some("https://duckduckgo.com/?q=rust+async+runtime")
+        );
+        assert!(normalize_human_url_input("   ").is_none());
     }
 }

@@ -5,6 +5,7 @@
 
 pub mod axtree;
 pub mod backend;
+pub mod bench;
 pub mod bidi;
 pub mod cdp;
 pub mod discovery;
@@ -48,7 +49,9 @@ use zenko_core::{
     ZBROWSER_MIN_VIEWPORT,
     ZBROWSER_PROFILES_DIR_NAME, ZBROWSER_RESOURCE_POLICY_AGENT_DEFAULT_PATTERNS,
     ZBROWSER_RESOURCE_POLICY_TEXT_ONLY_PATTERNS, ZBROWSER_SENSITIVE_ACTION_KEYWORDS,
-    ZBROWSER_SENSITIVE_COOKIE_TOKENS, ZBROWSER_TASTE_VIEWPORTS, ZenkoError,
+    ZBROWSER_SENSITIVE_COOKIE_TOKENS, ZBROWSER_TASTE_VIEWPORTS,
+    ZBROWSER_WATCHDOG_NO_CHANGE_THRESHOLD, ZBROWSER_WATCHDOG_REPEAT_THRESHOLD,
+    ZBROWSER_WATCHDOG_TRACKED_METHODS, ZenkoError,
     sanitize_untrusted_markup, scrub_secrets,
 };
 
@@ -69,6 +72,75 @@ struct TabRuntimeMeta {
     last_action: Option<String>,
 }
 
+/// Deterministic `browser-use`-inspired stuck-state & no-op action watchdog.
+/// Tracks consecutive zero-effect actions and repeated failing target signatures per session,
+/// emitting a targeted recovery hint instead of letting an agent loop blindly.
+#[derive(Debug, Default, Clone)]
+pub struct ActionWatchdog {
+    pub consecutive_no_change: u8,
+    pub repeated_sig_count: u8,
+    pub last_url: String,
+    pub last_action_sig: String,
+}
+
+impl ActionWatchdog {
+    pub fn reset(&mut self) {
+        self.consecutive_no_change = 0;
+        self.repeated_sig_count = 0;
+        self.last_action_sig.clear();
+    }
+
+    pub fn record_outcome(
+        &mut self,
+        method: &str,
+        target_sig: &str,
+        url: &str,
+        no_change: bool,
+        had_error: bool,
+    ) -> Option<String> {
+        let url_trimmed = url.trim();
+        let url_changed =
+            !url_trimmed.is_empty() && !self.last_url.is_empty() && self.last_url != url_trimmed;
+        if !url_trimmed.is_empty() {
+            self.last_url = url_trimmed.to_string();
+        }
+
+        if url_changed {
+            self.reset();
+            return None;
+        }
+
+        let sig = format!("{method}:{target_sig}");
+        if !sig.is_empty() && sig == self.last_action_sig {
+            self.repeated_sig_count = self.repeated_sig_count.saturating_add(1);
+        } else {
+            self.last_action_sig = sig;
+            self.repeated_sig_count = 1;
+        }
+
+        if no_change || had_error {
+            self.consecutive_no_change = self.consecutive_no_change.saturating_add(1);
+        } else {
+            self.consecutive_no_change = 0;
+            return None;
+        }
+
+        if self.consecutive_no_change >= ZBROWSER_WATCHDOG_NO_CHANGE_THRESHOLD
+            || self.repeated_sig_count >= ZBROWSER_WATCHDOG_REPEAT_THRESHOLD
+        {
+            let loc = match self.last_url.is_empty() {
+                true => "current page",
+                false => self.last_url.as_str(),
+            };
+            return Some(format!(
+                "Watchdog: {} consecutive action(s) produced zero DOM/URL progress on {loc} (last=`{method}`). Stop repeating the same target; instead check for occluding modals/cookie banners via `page_agent(page_agent_op=\"observe\")`, inspect iframes (`frame(frame_op=\"list\")`), scroll the container, try `compositor=true` / `force=true`, or capture `screenshot(annotated=true)`.",
+                self.consecutive_no_change.max(self.repeated_sig_count)
+            ));
+        }
+        None
+    }
+}
+
 struct ActiveSession {
     backend: Box<dyn BrowserBackend>,
     profile: String,
@@ -79,6 +151,7 @@ struct ActiveSession {
     ax_backend_nodes: HashMap<String, i64>,
     last_known_urls: Vec<String>,
     last_overlay_payload: Option<String>,
+    watchdog: ActionWatchdog,
 }
 
 /// Thread-safe, `0 MB` idle browser controller shared across `zbrowser`, `zsearch`, and WebUI.
@@ -1013,6 +1086,7 @@ impl BrowserManager {
                     ax_backend_nodes: HashMap::new(),
                     last_known_urls: initial_known_urls,
                     last_overlay_payload: initial_overlay_payload,
+                    watchdog: ActionWatchdog::default(),
                 });
             } else if let Some(active) = guard.as_mut() {
                 active.last_used = Instant::now();
@@ -1303,6 +1377,7 @@ impl BrowserManager {
             }
         };
         active.ax_backend_nodes.clear();
+        active.watchdog.reset();
         Self::record_known_url(active, &res.0);
         let theme = self.current_theme();
         Self::sync_overlay_locked(active, cfg, &theme).await;
@@ -1318,6 +1393,7 @@ impl BrowserManager {
         let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
         let res = active.backend.history_delta(-1).await?;
         active.ax_backend_nodes.clear();
+        active.watchdog.reset();
         if let Some(id) = tid {
             Self::record_tab_activity(active, &id, workspace, "back");
         }
@@ -1333,6 +1409,7 @@ impl BrowserManager {
         let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
         let res = active.backend.history_delta(1).await?;
         active.ax_backend_nodes.clear();
+        active.watchdog.reset();
         if let Some(id) = tid {
             Self::record_tab_activity(active, &id, workspace, "forward");
         }
@@ -1348,6 +1425,7 @@ impl BrowserManager {
         let tid = Self::ensure_workspace_tab_locked(active, workspace).await?;
         let res = active.backend.reload().await?;
         active.ax_backend_nodes.clear();
+        active.watchdog.reset();
         if let Some(id) = tid {
             Self::record_tab_activity(active, &id, workspace, "reload");
         }
@@ -1397,6 +1475,7 @@ impl BrowserManager {
 
         let mut tab = active.backend.switch_tab(&resolved_ref).await?;
         active.ax_backend_nodes.clear();
+        active.watchdog.reset();
         Self::restore_if_suspended(active, &mut tab).await?;
         Self::record_tab_activity(active, &tab.id, workspace, "switch_tab");
         if let Some(meta) = active.tab_meta.get(&tab.id) {
@@ -1532,12 +1611,13 @@ impl BrowserManager {
             obj.insert("gui".into(), json!(is_gui));
         }
         let arg_json = serde_json::to_string(&payload)?;
+        let target_sig = build_watchdog_target_sig(&payload);
         let expr = format!("window.__zbrowser.{method}({arg_json})");
         let eval_res = active
             .backend
             .eval_bridge(&expr, timeout_secs.max(ZBROWSER_DEFAULT_WAIT_TIMEOUT_SECS))
             .await;
-        let val = match eval_res {
+        let mut val = match eval_res {
             Ok(v) => v,
             Err(err)
                 if matches!(
@@ -1570,6 +1650,22 @@ impl BrowserManager {
                 return Err(err);
             }
         };
+        if ZBROWSER_WATCHDOG_TRACKED_METHODS.contains(&method) {
+            let had_error = val.get("ok").and_then(Value::as_bool) == Some(false);
+            let no_change = val
+                .get("no_change_detected")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let cur_url = val.get("url").and_then(Value::as_str).unwrap_or("");
+            if let Some(hint) =
+                active
+                    .watchdog
+                    .record_outcome(method, &target_sig, cur_url, no_change, had_error)
+                && let Some(obj) = val.as_object_mut()
+            {
+                obj.insert("watchdog_hint".into(), json!(hint));
+            }
+        }
         if let Some(id) = tid {
             Self::record_tab_activity(active, &id, workspace, method);
         }
@@ -1931,6 +2027,17 @@ impl BrowserManager {
                 Err(_) => Value::Null,
             },
         };
+        let ui_diff_txt = diff.get("text").and_then(Value::as_str).unwrap_or("");
+        let diff_url = diff.get("url").and_then(Value::as_str).unwrap_or("");
+        let no_change = pending_dialog.is_none()
+            && ui_diff_txt.contains("(no visible UI changes since last snapshot)");
+        let watchdog_hint = active.watchdog.record_outcome(
+            "click",
+            &format!("xy:{x:.0},{y:.0}"),
+            diff_url,
+            no_change,
+            false,
+        );
         if let Some(id) = tid {
             Self::record_tab_activity(
                 active,
@@ -1941,7 +2048,7 @@ impl BrowserManager {
         }
         drop(guard);
         self.touch_activity();
-        Ok(self.scrub_json_value(json!({
+        let mut receipt = json!({
             "ok": true,
             "compositor": true,
             "x": x,
@@ -1949,9 +2056,14 @@ impl BrowserManager {
             "button": button,
             "click_count": click_count,
             "pending_dialog": pending_dialog,
-            "url": diff.get("url").and_then(Value::as_str).unwrap_or(""),
-            "ui_diff": diff.get("text").and_then(Value::as_str).unwrap_or(""),
-        })))
+            "url": diff_url,
+            "no_change_detected": no_change,
+            "ui_diff": ui_diff_txt,
+        });
+        if let (Some(hint), Some(obj)) = (watchdog_hint, receipt.as_object_mut()) {
+            obj.insert("watchdog_hint".into(), json!(hint));
+        }
+        Ok(self.scrub_json_value(receipt))
     }
 
     pub async fn click_element_compositor(
@@ -2332,6 +2444,25 @@ impl BrowserManager {
                         .await?
                 }
             }
+            "tools" | "webmcp" | "list_tools" => {
+                active
+                    .backend
+                    .eval_bridge("window.__zbrowser.discoverWebMcpTools()", 8)
+                    .await?
+            }
+            "call_tool" | "invoke_tool" => {
+                if let Some(blocked) =
+                    Self::check_human_takeover_locked(active, "page_agent:call_tool").await
+                {
+                    blocked
+                } else {
+                    let arg = serde_json::to_string(&payload)?;
+                    active
+                        .backend
+                        .eval_bridge(&format!("window.__zbrowser.invokeWebMcpTool({arg})"), 20)
+                        .await?
+                }
+            }
             "status" => {
                 let info = active
                     .backend
@@ -2697,7 +2828,9 @@ impl BrowserManager {
                     .unwrap_or_default();
                 let supports_native_pre_nav_cookies = matches!(
                     active.backend.backend_name(),
-                    ZBROWSER_BACKEND_ID_CDP | ZBROWSER_BACKEND_ID_WEBKIT
+                    ZBROWSER_BACKEND_ID_CDP
+                        | ZBROWSER_BACKEND_ID_WEBKIT
+                        | ZBROWSER_BACKEND_ID_FIREFOX
                 );
                 let restored_cookies = match supports_native_pre_nav_cookies {
                     true => {
@@ -3296,6 +3429,29 @@ impl BrowserManager {
         let secrets = self.vault.all_values();
         scrub_value_recursive(val, &secrets)
     }
+}
+
+fn build_watchdog_target_sig(payload: &Value) -> String {
+    for key in ["ref", "selector", "name", "text", "placeholder", "direction"] {
+        if let Some(val) = payload
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return format!("{key}={}", &val[..val.floor_char_boundary(val.len().min(48))]);
+        }
+    }
+    if let Some(idx) = payload.get("index").and_then(Value::as_u64) {
+        return format!("index={idx}");
+    }
+    if let (Some(x), Some(y)) = (
+        payload.get("x").and_then(Value::as_f64),
+        payload.get("y").and_then(Value::as_f64),
+    ) {
+        return format!("xy={x:.0},{y:.0}");
+    }
+    String::new()
 }
 
 fn scrub_value_recursive(val: Value, secrets: &[String]) -> Value {
@@ -3919,6 +4075,10 @@ mod tests {
         assert!(is_zbrowser_args_mutating(&json!({"action": "cookies", "cookie_op": "clear"})));
         assert!(is_zbrowser_args_mutating(&json!({"action": "hover"})));
         assert!(is_zbrowser_args_mutating(&json!({"action": "upload_file"})));
+        assert!(!is_zbrowser_args_mutating(&json!({"action": "page_agent", "page_agent_op": "observe"})));
+        assert!(!is_zbrowser_args_mutating(&json!({"action": "page_agent", "page_agent_op": "tools"})));
+        assert!(is_zbrowser_args_mutating(&json!({"action": "page_agent", "page_agent_op": "act"})));
+        assert!(is_zbrowser_args_mutating(&json!({"action": "page_agent", "page_agent_op": "call_tool"})));
     }
 
     #[cfg(target_os = "linux")]

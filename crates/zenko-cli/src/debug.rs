@@ -861,6 +861,66 @@ pub fn run_debug_bench_context(json_out: bool) -> Result<()> {
     Ok(())
 }
 
+pub async fn run_debug_bench_browser(
+    live: bool,
+    backend: Option<&str>,
+    json_out: bool,
+) -> Result<()> {
+    let report = match live {
+        true => zenko_browser::bench::run_browser_benchmark_suite_with_live(backend).await,
+        false => zenko_browser::bench::run_browser_benchmark_suite(),
+    };
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
+    println!(
+        "Zenko Browser Engine Benchmark Arena ({}/{} PASS · total {:.2}ms · mode={})",
+        report.passed_count,
+        report.total_count,
+        report.total_elapsed_us as f64 / 1000.0,
+        match live {
+            true => "offline+live",
+            false => "offline",
+        }
+    );
+    println!();
+    println!(
+        "  {:<26} | {:>18} | {:>22} | {:>6} | {:>6} | {:>8} | {}",
+        "Workload", "Baseline", "Zenko", "Saved", "Recall", "Latency", "Detail"
+    );
+    println!("  {}", "-".repeat(126));
+    for w in &report.workloads {
+        let status = match w.passed {
+            true => "PASS",
+            false => "FAIL",
+        };
+        let lat_str = if w.latency_us >= 10_000 {
+            format!("{:>5.1}ms", w.latency_us as f64 / 1000.0)
+        } else {
+            format!("{:>6}us", w.latency_us)
+        };
+        println!(
+            "  {:<26} | {:>18} | {:>22} | {:>5.1}% | {:>5.1}% | {:>8} | [{status}] {}",
+            w.id,
+            w.baseline_metric,
+            w.zenko_metric,
+            w.savings_pct,
+            w.recall_pct,
+            lat_str,
+            w.detail
+        );
+    }
+    println!("  {}", "-".repeat(126));
+    println!(
+        "  Avg Recall: {:.1}% · Total Elapsed: {:.2}ms",
+        report.avg_recall_pct,
+        report.total_elapsed_us as f64 / 1000.0
+    );
+    Ok(())
+}
+
 fn file_size(path: &Path) -> u64 {
     std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }

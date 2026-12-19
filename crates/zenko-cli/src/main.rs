@@ -736,6 +736,9 @@ fn main() -> Result<()> {
                         .await?
                     }
                     DebugCmd::BenchContext => debug::run_debug_bench_context(json_out)?,
+                    DebugCmd::BenchBrowser { live, backend } => {
+                        debug::run_debug_bench_browser(live, backend.as_deref(), json_out).await?
+                    }
                 }
                 Ok(EXIT_OK)
             }

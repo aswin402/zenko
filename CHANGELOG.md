@@ -4,6 +4,29 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.216] - 2026-12-19
+
+Upgraded Zenko Browser across all engines (`zenko-webkit`, Chromium CDP, Firefox BiDi) with SOTA AI agent control (Agent-E scoped `MutationObserver` Change Observation, `browser-use`-inspired stuck-loop Watchdog, Shadow DOM + cross-origin iframe lineage, W3C WebMCP native page tool discovery & invocation, DOM-quiet `wait_idle`, zero-alloc AXTree compression), smooth human-first desktop GUI chrome (editable 60/30/10 URL bar with live loading progress, `+` new tab button, tab-click sync, and native desktop keyboard shortcuts), and a full Browser Benchmark Arena (`zenko debug bench-browser [--live]`).
+
+### SOTA AI Browser Control (`crates/zenko-browser/src/{bridge.js,axtree.rs,lib.rs}`, `crates/zenko-tools/src/browser_tool.rs`, `crates/zenko-core/src/constants.rs`)
+- **Agent-E Post-Action `MutationObserver` Change Observation & Adaptive Quiet-Window Settle (`bridge.js` `__v: 17`):**
+  - Wrapped `click`, `clickAt`, `type`, `fillForm`, `select`, `scroll`, and WebMCP `call_tool` in a scoped zero-idle-CPU `withChangeObservation()` observer that reports newly opened dialogs/alerts/validation errors, added interactive `@eN` controls, ARIA/disabled/open attribute transitions, inline failed `4xx`/`5xx` HTTP requests, newly emitted `console.error`s, JS dialogs, and explicit `[NO_CHANGE_DETECTED]` signals directly inside every action receipt.
+  - Replaced blind 320 ms post-click sleeps with adaptive network+DOM quiet-window settle (`smartSettle`), cutting live action latency by **71–74%** (`345 ms → 99 ms` on `zenko-webkit`; `332 ms → 86 ms` on Chromium CDP) without dropping async mutations or failed `fetch()` responses.
+- **Deterministic Stuck-Loop Watchdog (`ActionWatchdog` in `crates/zenko-browser/src/lib.rs`):**
+  - Tracks consecutive zero-effect / failing actions per browser session (resetting cleanly on navigation, tab switch, or productive DOM mutation) and injects an actionable recovery hint at 2 consecutive no-ops (`ZBROWSER_WATCHDOG_NO_CHANGE_THRESHOLD = 2`).
+- **W3C `WebMCP` Page Tool Discovery & Invocation (`page_agent_op="tools"|"call_tool"`):**
+  - Automatically discovers imperative `navigator.modelContext` / `document.modelContext` tools AND declarative HTML `<form toolname="...">` tools (synthesizing JSON Schemas from form controls), surfaces them in `pageAgentObserve()`, and invokes them deterministically with zero new top-level tool bloat (while properly classifying `tools` read-only vs `call_tool` mutating in `is_zbrowser_args_mutating`).
+- **Shadow DOM `[shadow]`, Cross-Origin `iframe[cross-origin]`, Hit-Test Cache & Zero-Alloc AXTree Compression:**
+  - Added Shadow-root-aware `<label for>` / `aria-labelledby` resolution, early hidden-subtree pruning in `walkDom`, quantized 4px `hitCache` in `isTopElement`, explicit `[shadow]` lineage tags, and consistent `iframe[cross-origin]` stubs across WebKit & Chromium (fixing WebKit silently dropping uncommitted/unreachable cross-origin iframes).
+  - Upgraded `waitFor(networkIdle=true)` to require a real 220 ms DOM mutation quiet window alongside `inflight === 0`, enabled Firefox BiDi pre-navigation native cookies in `state(load)`, and rewrote `compress_ax_tree_with_limit` with zero-allocation role borrowing and an indexed parent-name arena (**31–32% faster** in debug, **96.8% token compression**, **100% interactive recall**).
+
+### Smooth Human-First Zenko Browser GUI Chrome (`crates/zenko-webkit/src/{ffi,chrome,engine}.rs`)
+- **Interactive 60/30/10 URL Bar + Live Accent Loading Progress:** Added an editable theme-matched `GtkEntry` address bar (`entry#zenko-url-bar`) with built-in accent loading fraction (`notify::estimated-load-progress`), zero-regex URL/search normalization (`normalize_human_url_input`), zero focus-fight while typing, and live OS taskbar title syncing.
+- **Native Desktop Shortcuts & Tab-Click Sync:** Added `+` New Tab button, connected `GtkNotebook::switch-page` (fixing human tab-click active-index desync!) and `notify::uri`, and wired `Ctrl+L`/`F6` (focus URL), `Ctrl+T` (new tab), `Ctrl+W` (close tab safely), `Ctrl+R`/`F5` (reload), `Alt+Left/Right` (history), `Ctrl++`/`Ctrl+-`/`Ctrl+0` (smooth zoom), `F12` (DevTools), and `Escape` (stop load).
+
+### Browser Benchmark Arena (`crates/zenko-browser/src/bench.rs`, `crates/zenko-cli/src/{cli,debug,main}.rs`)
+- Added `zenko debug bench-browser [--live] [--backend webkit|cdp|firefox]` measuring AXTree distillation, lazy 1-RTT bridge IPC savings (`89.9%`), stuck-loop watchdog precision (`100%`), API flow discovery (`90%` noise filtered, `100%` recall), structural diff/glob throughput, and real end-to-end live SPA execution (`7/7` E2E checks passing on both `zenko-webkit` at `163 MB PSS` and Chromium CDP at `233 MB PSS`).
+
 ## [0.1.215] - 2026-12-19
 
 Fixed all browser performance, navigation-timeout, backend-selection, and host discovery bugs diagnosed from session `01MA5FXFRVDWMSEK1VWAH1DBH8`, eliminating GUI lag across Zenko Browser (`webkit`), Chrome/Chromium (`cdp`), and Firefox (`bidi`) while upgrading Firefox BiDi to full feature parity.

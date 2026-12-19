@@ -169,7 +169,7 @@ impl Tool for ZBrowserTool {
         }
         ToolSpec {
             name: TOOL_ZBROWSER.into(),
-            description: "Native multi-engine agent browser (`webkit` Zenko Browser -> `firefox` BiDi -> Chromium CDP; `headless`|`gui`|`attach`, auto-hibernates to 0 MB). Supports self-healing `@eN`/`axN` refs, semantic locators (`role`/`name`/`placeholder`), strict click occlusion guard (`force` override), native API `flow` discovery & direct-HTTP replay, live `resource_policy` (`text_only`/`agent_default`/`full_render`), `inspect(audit=true, audit_mode=\"taste_responsive\")` 4-breakpoint visual finish gate, native `HttpOnly` cookies & `state`, compositor click/drag_drop, `diff(visual=true)`, `emulate`, `frame`, `route`, `dialog`, `downloads`, HAR `network`, `screenshot`, `pdf`, `show`/`hide`.".into(),
+            description: "Native multi-engine agent browser (`webkit` Zenko Browser -> `firefox` BiDi -> Chromium CDP; `headless`|`gui`|`attach`, auto-hibernates to 0 MB). Supports self-healing `@eN`/`axN` refs, Shadow DOM & iframe lineage, Agent-E post-action Change Observation (`MutationObserver` + failed network/console deltas), stuck-loop watchdog hints, W3C WebMCP `page_agent(tools|call_tool)`, semantic locators (`role`/`name`/`placeholder`), strict click occlusion guard (`force` override), native API `flow` discovery & direct-HTTP replay, live `resource_policy` (`text_only`/`agent_default`/`full_render`), `inspect(audit=true, audit_mode=\"taste_responsive\")`, native `HttpOnly` cookies & `state`, compositor click/drag_drop, `diff(visual=true)`, `emulate`, `frame`, `route`, `dialog`, `downloads`, HAR `network`, `screenshot`, `pdf`, `show`/`hide`.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": Value::Object(props),
@@ -1744,6 +1744,9 @@ impl ZBrowserTool {
                     "viewportOnly": args.get("viewport_only").and_then(Value::as_bool).unwrap_or(false),
                     "enable": args.get("enable").and_then(Value::as_bool).unwrap_or(true),
                     "maxChars": max_chars,
+                    "name": args.get("name").and_then(Value::as_str),
+                    "params": args.get("params").cloned().unwrap_or_else(|| json!({})),
+                    "submit": args.get("submit").and_then(Value::as_bool).unwrap_or(true),
                     "steps": args.get("page_agent_steps").or_else(|| args.get("steps")).cloned().unwrap_or_else(|| json!([])),
                 });
                 let val = self.manager.page_agent(op, payload, ws).await?;
@@ -1756,13 +1759,55 @@ impl ZBrowserTool {
                     out.metadata = Some(val);
                     return Ok(out);
                 }
-                let text = val
-                    .get("summary")
-                    .and_then(Value::as_str)
-                    .map(String::from)
-                    .unwrap_or_else(|| {
-                        serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".into())
-                    });
+                let text = match op.trim().to_ascii_lowercase().as_str() {
+                    "tools" | "webmcp" | "list_tools" => {
+                        let tools = val
+                            .get("tools")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        match tools.is_empty() {
+                            true => format!(
+                                "WebMCP Tools (0) on {}: page exposes no `navigator.modelContext`/`document.modelContext` or `<form toolname>` tools.",
+                                val.get("url").and_then(Value::as_str).unwrap_or("")
+                            ),
+                            false => {
+                                let lines: Vec<String> = tools
+                                    .iter()
+                                    .map(|t| {
+                                        let tname = t.get("name").and_then(Value::as_str).unwrap_or("");
+                                        let src = t.get("source").and_then(Value::as_str).unwrap_or("");
+                                        let desc = t.get("description").and_then(Value::as_str).unwrap_or("");
+                                        format!("- `{tname}` [{src}]: {desc}")
+                                    })
+                                    .collect();
+                                format!(
+                                    "WebMCP Tools ({}) on {}:\n{}\n\nInvoke with `zbrowser(action=\"page_agent\", page_agent_op=\"call_tool\", name=\"<tool>\", params={{...}})`.",
+                                    tools.len(),
+                                    val.get("url").and_then(Value::as_str).unwrap_or(""),
+                                    lines.join("\n")
+                                )
+                            }
+                        }
+                    }
+                    "call_tool" | "invoke_tool" => {
+                        let tool_name = val.get("tool").and_then(Value::as_str).unwrap_or("tool");
+                        let cs = val.get("change_summary").and_then(Value::as_str).unwrap_or("");
+                        let body = serde_json::to_string_pretty(&val.get("result").cloned().unwrap_or_else(|| val.clone()))
+                            .unwrap_or_else(|_| "{}".into());
+                        match cs.is_empty() {
+                            true => format!("WebMCP `{tool_name}` result:\n{body}"),
+                            false => format!("WebMCP `{tool_name}` result:\n{cs}\n\n{body}"),
+                        }
+                    }
+                    _ => val
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                        .unwrap_or_else(|| {
+                            serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".into())
+                        }),
+                };
                 let mut out = ToolOutput::ok(text);
                 out.metadata = Some(val);
                 Ok(out)
@@ -2020,27 +2065,50 @@ fn sanitize_artifact_slug(raw: &str) -> String {
 
 fn format_action_receipt(label: &str, val: Value) -> ToolOutput {
     let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(true);
+    let watchdog_hint = val
+        .get("watchdog_hint")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
     if !ok {
         let err = val
             .get("error")
             .and_then(Value::as_str)
             .unwrap_or("browser action failed");
-        let mut out = ToolOutput::err(format!("{label} failed: {err}"));
+        let mut msg = format!("{label} failed: {err}");
+        if let Some(hint) = watchdog_hint {
+            msg.push_str("\n\n");
+            msg.push_str(hint);
+        }
+        let mut out = ToolOutput::err(msg);
         out.metadata = Some(val);
         return out;
     }
     let ui_diff = val.get("ui_diff").and_then(Value::as_str).unwrap_or("");
     let url = val.get("url").and_then(Value::as_str).unwrap_or("");
+    let change_summary = val
+        .get("change_summary")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
     let navigated = val
         .get("navigated")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let mut summary = match (navigated, ui_diff.is_empty()) {
-        (true, true) => format!("{label} triggered navigation -> {url}."),
-        (true, false) => format!("{label} triggered navigation -> {url}.\n\n{ui_diff}"),
-        (false, true) => format!("{label} succeeded (url={url})."),
-        (false, false) => format!("{label} succeeded.\n\n{ui_diff}"),
+    let mut summary = match navigated {
+        true => format!("{label} triggered navigation -> {url}."),
+        false => format!("{label} succeeded (url={url})."),
     };
+    if let Some(cs) = change_summary {
+        summary.push('\n');
+        summary.push_str(cs);
+    }
+    if let Some(hint) = watchdog_hint {
+        summary.push('\n');
+        summary.push_str(hint);
+    }
+    if !ui_diff.is_empty() {
+        summary.push_str("\n\n");
+        summary.push_str(ui_diff);
+    }
     if let Some(dlg) = val.get("pending_dialog").filter(|v| !v.is_null()) {
         let dtype = dlg.get("dialog_type").and_then(Value::as_str).unwrap_or("alert");
         let msg = dlg.get("message").and_then(Value::as_str).unwrap_or("");

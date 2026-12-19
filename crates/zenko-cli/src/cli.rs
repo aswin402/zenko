@@ -1038,6 +1038,15 @@ pub(crate) enum DebugCmd {
     },
     /// Run Zenko's 8-workload Context, KV-Cache & Security Benchmark Arena vs KeepAll baseline
     BenchContext,
+    /// Run Zenko's Browser Benchmark Arena (AXTree, Lazy 1-RTT IPC, Watchdog, Flow Discovery, optional --live SPA E2E)
+    BenchBrowser {
+        /// Launch a real browser engine against an in-process local SPA fixture (Shadow DOM, iframes, Change Observation, WebMCP)
+        #[arg(long)]
+        live: bool,
+        /// Optional browser backend override for `--live` (e.g. `webkit`, `cdp`, `firefox`)
+        #[arg(long)]
+        backend: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]

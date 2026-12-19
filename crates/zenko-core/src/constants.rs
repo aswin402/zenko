@@ -1710,12 +1710,27 @@ pub const ZBROWSER_READ_ONLY_ACTIONS: &[&str] = &[
     "devtools",
     "close",
 ];
-pub const ZBROWSER_BRIDGE_VERSION: u32 = 16;
+pub const ZBROWSER_BRIDGE_VERSION: u32 = 17;
+pub const ZBROWSER_WATCHDOG_NO_CHANGE_THRESHOLD: u8 = 2;
+pub const ZBROWSER_WATCHDOG_REPEAT_THRESHOLD: u8 = 3;
+pub const ZBROWSER_WEBMCP_MAX_TOOLS: usize = 32;
+pub const ZBROWSER_WATCHDOG_TRACKED_METHODS: &[&str] = &[
+    "click",
+    "clickAt",
+    "type",
+    "fillForm",
+    "select",
+    "scroll",
+    "press_key",
+    "pageAgentAct",
+];
 pub const ZBROWSER_SCROLL_DIRECTIONS: &[&str] = &["down", "up", "top", "bottom", "left", "right"];
 pub const ZBROWSER_PAGE_AGENT_OPS: &[&str] = &[
     "observe",
     "act",
     "highlight",
+    "tools",
+    "call_tool",
     "status",
     "pause",
     "resume",
@@ -2068,7 +2083,7 @@ pub const ZBROWSER_FIREFOX_GUI_PREFS: &[(&str, &str)] = &[
     ("browser.newtabpage.activity-stream.feeds.telemetry", "false"),
 ];
 /// Declarative Tier-1 browser directive (zero hardcoding in prompt builders; KV-cache frozen).
-pub const ZBROWSER_ENVIRONMENT_POLICY: &str = "browser_policy: Prefer `zsearch` / `zcrawl` / `web_fetch` for static pages. When a site requires JavaScript rendering, live interactive UI control, form filling, hover menus, drag-and-drop, cross-origin iframe/canvas coordinate clicks, JS alert/confirm dialogs, file uploads/downloads, PDF export, cookie inspection, DOM/CSS occlusion inspection, or visual screenshots, use `zbrowser` (starts lazily on Zenko's native `webkit` browser by default and auto-hibernates to 0 MB when idle). ALWAYS omit `backend` (use default `auto`: Zenko Browser `webkit` -> `firefox` BiDi -> `chrome`/`cdp`) unless the user explicitly asks for Firefox or Chrome or the default backend fails — Zenko Browser supports full GPU compositing & media in `mode=\"gui\"`. Use `page_agent(page_agent_op=\"observe\")` or `tree(axtree=true, wait_stable=true)` for ultra-compact refs, `diff` (`baseline`/`compare`) to verify exact UI mutations, `inspect` for bounding boxes/occlusion, `isolated=true` for clean Spaces, `state` (`save`/`load`/`list`) for portable session snapshots, `route` (`block`/`mock`/`list`/`clear`) for mocking/blocking, `dialog` for JS alerts/confirms, and `downloads` for files in `hub:artifacts/downloads/`. Never attempt to bypass CAPTCHAs or anti-bot walls — switch to visible GUI (`action=\"show\"` or `mode=\"gui\"`) and call `ask_user` so the human can sign in or complete verification directly.";
+pub const ZBROWSER_ENVIRONMENT_POLICY: &str = "browser_policy: Prefer `zsearch` / `zcrawl` / `web_fetch` for static pages. When a site requires JavaScript rendering, live interactive UI control, form filling, hover menus, drag-and-drop, cross-origin iframe/canvas coordinate clicks, JS alert/confirm dialogs, file uploads/downloads, PDF export, cookie inspection, DOM/CSS occlusion inspection, or visual screenshots, use `zbrowser` (starts lazily on Zenko's native `webkit` browser by default and auto-hibernates to 0 MB when idle). ALWAYS omit `backend` (use default `auto`: Zenko Browser `webkit` -> `firefox` BiDi -> `chrome`/`cdp`) unless the user explicitly asks for Firefox or Chrome or the default backend fails — Zenko Browser supports full GPU compositing & media in `mode=\"gui\"`. Use `page_agent(page_agent_op=\"observe\")` or `tree(axtree=true, wait_stable=true)` for ultra-compact Shadow DOM + iframe refs and W3C WebMCP tool discovery (`page_agent_op=\"tools\"|\"call_tool\"`), read the inline Change Observation (`Changes:` / `[NO_CHANGE_DETECTED]`) and Watchdog hints returned on every action before retrying, `diff` (`baseline`/`compare`) to verify exact UI mutations, `inspect` for bounding boxes/occlusion, `isolated=true` for clean Spaces, `state` (`save`/`load`/`list`) for portable session snapshots, `route` (`block`/`mock`/`list`/`clear`) for mocking/blocking, `dialog` for JS alerts/confirms, and `downloads` for files in `hub:artifacts/downloads/`. Never attempt to bypass CAPTCHAs or anti-bot walls — switch to visible GUI (`action=\"show\"` or `mode=\"gui\"`) and call `ask_user` so the human can sign in or complete verification directly.";
 
 /// Returns `true` when `zbrowser` args invoke a page-mutating / interactive action
 /// (blocks unintended remote mutations in Read-Only Plan Mode while permitting inspection).
@@ -2113,7 +2128,7 @@ pub fn is_zbrowser_args_mutating(args: &serde_json::Value) -> bool {
                 .and_then(serde_json::Value::as_str)
                 .map(|s| s.trim().to_ascii_lowercase())
                 .as_deref(),
-            Some("act" | "run" | "execute")
+            Some("act" | "run" | "execute" | "call_tool" | "invoke_tool")
         ),
         "flow" => matches!(
             args.get("flow_op")

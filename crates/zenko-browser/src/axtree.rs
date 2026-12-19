@@ -3,6 +3,7 @@
 
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use zenko_core::{
     ZBROWSER_AXTREE_INTERACTIVE_ROLES, ZBROWSER_AXTREE_MAX_DEPTH, ZBROWSER_AXTREE_MAX_NODES,
     ZBROWSER_AXTREE_NOISE_ROLES,
@@ -80,17 +81,18 @@ pub fn compress_ax_tree_with_limit(
         .map(|n| n.clamp(1, ZBROWSER_AXTREE_MAX_NODES))
         .unwrap_or(ZBROWSER_AXTREE_MAX_NODES);
     let mut by_id: HashMap<&str, &Value> = HashMap::with_capacity(nodes.len());
-    let mut child_ids: HashSet<&str> = HashSet::new();
+    let mut child_ids: HashSet<&str> = HashSet::with_capacity(nodes.len());
     for node in nodes {
         if let Some(id) = node.get("nodeId").and_then(Value::as_str) {
             // Chromium can emit duplicate `nodeId`s for `InlineTextBox` layout noise;
             // never overwrite an existing semantic node with an ignored/noise duplicate.
-            let role = ax_str(node, "role");
             let ignored = node
                 .get("ignored")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let is_layout_noise = ignored || ZBROWSER_AXTREE_NOISE_ROLES.contains(&role.as_str());
+            let is_layout_noise = ignored
+                || ax_str_ref(node, "role")
+                    .is_none_or(|r| ZBROWSER_AXTREE_NOISE_ROLES.contains(&r));
             if !by_id.contains_key(id) || !is_layout_noise {
                 by_id.insert(id, node);
             }
@@ -110,14 +112,18 @@ pub fn compress_ax_tree_with_limit(
 
     let query_lc = query.trim().to_ascii_lowercase();
     let role_lc = role_filter.trim().to_ascii_lowercase();
-    let mut lines: Vec<String> = Vec::new();
+    let mut lines: Vec<String> = Vec::with_capacity(line_cap.min(128));
     let mut total_kept = 0usize;
-    let mut visited: HashSet<&str> = HashSet::new();
+    let mut visited: HashSet<&str> = HashSet::with_capacity(nodes.len());
     let mut ax_backend_ids: serde_json::Map<String, Value> = serde_json::Map::new();
+    // Arena of parent accessible names indexed by `Option<usize>` so DFS child pushes are 8-byte copies (0 heap clones).
+    let mut parent_names: Vec<String> = Vec::with_capacity(64);
+    let mut line_buf = String::with_capacity(192);
 
     if let Some(rid) = root_id {
-        let mut stack: Vec<(&str, usize, String)> = vec![(rid, 0, String::new())];
-        while let Some((nid, depth, parent_name)) = stack.pop() {
+        let mut stack: Vec<(&str, usize, Option<usize>)> = Vec::with_capacity(128);
+        stack.push((rid, 0, None));
+        while let Some((nid, depth, parent_idx)) = stack.pop() {
             if total_kept >= ZBROWSER_AXTREE_MAX_NODES
                 || depth > ZBROWSER_AXTREE_MAX_DEPTH
                 || !visited.insert(nid)
@@ -131,95 +137,108 @@ pub fn compress_ax_tree_with_limit(
                 .get("ignored")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let role = ax_str(node, "role");
-            let name = compact_inline(&ax_str(node, "name"), 140);
-            let val = compact_inline(&ax_str(node, "value"), 80);
-
+            let role_ref = ax_str_ref(node, "role").unwrap_or("");
             let is_noise =
-                ignored || role.is_empty() || ZBROWSER_AXTREE_NOISE_ROLES.contains(&role.as_str());
-            // Retain every distinct visible text value at least once; only drop child `StaticText`
-            // when the parent accessible name already carries the exact text.
-            let is_dup_text =
-                role == "StaticText" && !name.is_empty() && parent_name.contains(name.as_str());
-            let next_depth = match is_noise {
-                true => depth,
-                false => depth + 1,
-            };
-            let next_parent_name = match !name.is_empty() && !is_noise {
-                true => name.clone(),
-                false => parent_name.clone(),
-            };
+                ignored || role_ref.is_empty() || ZBROWSER_AXTREE_NOISE_ROLES.contains(&role_ref);
 
-            if !is_noise && !is_dup_text && (!name.is_empty() || !val.is_empty() || is_interactive_role(&role))
-            {
-                let mut flags: Vec<String> = Vec::new();
-                if let Some(props) = node.get("properties").and_then(Value::as_array) {
-                    for prop in props {
-                        let pname = prop.get("name").and_then(Value::as_str).unwrap_or("");
-                        let pval = prop.get("value").and_then(|v| v.get("value"));
-                        match pname {
-                            "disabled" if pval == Some(&Value::Bool(true)) => {
-                                flags.push("(disabled)".into());
-                            }
-                            "checked" if pval == Some(&Value::String("true".into())) || pval == Some(&Value::Bool(true)) => {
-                                flags.push("(checked)".into());
-                            }
-                            "expanded" if pval == Some(&Value::Bool(true)) => {
-                                flags.push("(expanded)".into());
-                            }
-                            "selected" if pval == Some(&Value::Bool(true)) => {
-                                flags.push("(selected)".into());
-                            }
-                            "required" if pval == Some(&Value::Bool(true)) => {
-                                flags.push("(required)".into());
-                            }
-                            "readonly" if pval == Some(&Value::Bool(true)) => {
-                                flags.push("(readonly)".into());
-                            }
-                            "focused" if pval == Some(&Value::Bool(true)) => {
-                                flags.push("(focused)".into());
-                            }
-                            "invalid" if pval == Some(&Value::String("true".into())) || pval == Some(&Value::Bool(true)) => {
-                                flags.push("(invalid)".into());
-                            }
-                            "level" => {
-                                if let Some(lvl) = pval.and_then(Value::as_u64) {
-                                    flags.push(format!("h{lvl}"));
+            let (next_depth, next_parent_idx) = if is_noise {
+                (depth, parent_idx)
+            } else {
+                let name = compact_inline_field(node, "name", 140);
+                let val = compact_inline_field(node, "value", 80);
+                let parent_str = parent_idx
+                    .and_then(|idx| parent_names.get(idx))
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let is_dup_text =
+                    role_ref == "StaticText" && !name.is_empty() && parent_str.contains(name.as_str());
+
+                if !is_dup_text
+                    && (!name.is_empty() || !val.is_empty() || is_interactive_role(role_ref))
+                {
+                    let ax_idx = total_kept + 1;
+                    if let Some(bid) = node.get("backendDOMNodeId").and_then(Value::as_i64) {
+                        ax_backend_ids.insert(format!("ax{ax_idx}"), json!(bid));
+                    }
+                    line_buf.clear();
+                    for _ in 0..depth.min(6) {
+                        line_buf.push_str("  ");
+                    }
+                    let _ = write!(line_buf, "[ax{ax_idx}] {role_ref}");
+                    if !name.is_empty() {
+                        let _ = write!(line_buf, " \"{name}\"");
+                    }
+                    if !val.is_empty() && val != name {
+                        let _ = write!(line_buf, " val=\"{val}\"");
+                    }
+                    if let Some(props) = node.get("properties").and_then(Value::as_array) {
+                        for prop in props {
+                            let pname = prop.get("name").and_then(Value::as_str).unwrap_or("");
+                            let pval = prop.get("value").and_then(|v| v.get("value"));
+                            match pname {
+                                "disabled" if pval == Some(&Value::Bool(true)) => {
+                                    line_buf.push_str(" (disabled)");
                                 }
+                                "checked"
+                                    if pval == Some(&Value::String("true".into()))
+                                        || pval == Some(&Value::Bool(true)) =>
+                                {
+                                    line_buf.push_str(" (checked)");
+                                }
+                                "expanded" if pval == Some(&Value::Bool(true)) => {
+                                    line_buf.push_str(" (expanded)");
+                                }
+                                "selected" if pval == Some(&Value::Bool(true)) => {
+                                    line_buf.push_str(" (selected)");
+                                }
+                                "required" if pval == Some(&Value::Bool(true)) => {
+                                    line_buf.push_str(" (required)");
+                                }
+                                "readonly" if pval == Some(&Value::Bool(true)) => {
+                                    line_buf.push_str(" (readonly)");
+                                }
+                                "focused" if pval == Some(&Value::Bool(true)) => {
+                                    line_buf.push_str(" (focused)");
+                                }
+                                "invalid"
+                                    if pval == Some(&Value::String("true".into()))
+                                        || pval == Some(&Value::Bool(true)) =>
+                                {
+                                    line_buf.push_str(" (invalid)");
+                                }
+                                "level" => {
+                                    if let Some(lvl) = pval.and_then(Value::as_u64) {
+                                        let _ = write!(line_buf, " h{lvl}");
+                                    }
+                                }
+                                _ => {}
                             }
-                            _ => {}
                         }
                     }
-                }
-                let ax_ref = format!("ax{}", total_kept + 1);
-                if let Some(bid) = node.get("backendDOMNodeId").and_then(Value::as_i64) {
-                    ax_backend_ids.insert(ax_ref.clone(), json!(bid));
-                }
-                let indent = "  ".repeat(depth.min(6));
-                let mut parts = vec![format!("{indent}[{ax_ref}] {role}")];
-                if !name.is_empty() {
-                    parts.push(format!("\"{name}\""));
-                }
-                if !val.is_empty() && val != name {
-                    parts.push(format!("val=\"{val}\""));
-                }
-                for f in flags {
-                    parts.push(f);
-                }
-                let line = parts.join(" ");
-                total_kept += 1;
+                    total_kept += 1;
 
-                let role_ok = role_lc.is_empty() || role.to_ascii_lowercase().contains(&role_lc);
-                let query_ok =
-                    query_lc.is_empty() || line.to_ascii_lowercase().contains(&query_lc);
-                if role_ok && query_ok && lines.len() < line_cap {
-                    lines.push(line);
+                    let role_ok =
+                        role_lc.is_empty() || contains_ascii_ci(role_ref, &role_lc);
+                    let query_ok =
+                        query_lc.is_empty() || contains_ascii_ci(&line_buf, &query_lc);
+                    if role_ok && query_ok && lines.len() < line_cap {
+                        lines.push(line_buf.clone());
+                    }
                 }
-            }
+
+                let next_p = if !name.is_empty() {
+                    let idx = parent_names.len();
+                    parent_names.push(name);
+                    Some(idx)
+                } else {
+                    parent_idx
+                };
+                (depth + 1, next_p)
+            };
 
             if let Some(kids) = node.get("childIds").and_then(Value::as_array) {
                 for k in kids.iter().rev().filter_map(Value::as_str) {
-                    stack.push((k, next_depth, next_parent_name.clone()));
+                    stack.push((k, next_depth, next_parent_idx));
                 }
             }
         }
@@ -322,20 +341,41 @@ fn extract_body_lines(snapshot: &str) -> Vec<&str> {
         .collect()
 }
 
-fn ax_str(node: &Value, field: &str) -> String {
-    node.get(field)
-        .and_then(|f| f.get("value"))
-        .and_then(|v| match v {
-            Value::String(s) => Some(s.clone()),
-            Value::Number(n) => Some(n.to_string()),
-            _ => None,
-        })
-        .unwrap_or_default()
+fn ax_str_ref<'a>(node: &'a Value, field: &str) -> Option<&'a str> {
+    node.get(field)?.get("value")?.as_str()
+}
+
+fn compact_inline_field(node: &Value, field: &str, max_len: usize) -> String {
+    let Some(v) = node.get(field).and_then(|f| f.get("value")) else {
+        return String::new();
+    };
+    match v {
+        Value::String(s) => compact_inline(s, max_len),
+        Value::Number(n) => compact_inline(&n.to_string(), max_len),
+        _ => String::new(),
+    }
+}
+
+fn contains_ascii_ci(haystack: &str, lower_needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = lower_needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    if n.len() > h.len() {
+        return false;
+    }
+    h.windows(n.len()).any(|w| {
+        w.iter()
+            .zip(n.iter())
+            .all(|(hb, nb)| hb.to_ascii_lowercase() == *nb)
+    })
 }
 
 fn is_interactive_role(role: &str) -> bool {
-    let lower = role.to_ascii_lowercase();
-    ZBROWSER_AXTREE_INTERACTIVE_ROLES.contains(&lower.as_str())
+    ZBROWSER_AXTREE_INTERACTIVE_ROLES
+        .iter()
+        .any(|r| r.eq_ignore_ascii_case(role))
 }
 
 fn compact_inline(raw: &str, max_len: usize) -> String {
