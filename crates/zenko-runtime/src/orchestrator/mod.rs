@@ -27,8 +27,8 @@ pub use brainstorm::{
 };
 pub use guard::{
     GuardVerdict, PhaseGateDecision, ToolCategory, call_satisfies_plan_gate,
-    classify_tool_category, detect_text_doom_loop, hash_canonical_json,
-    is_read_only_shell_command, is_verification_command,
+    classify_tool_category, detect_midstream_marathon_thinking, detect_text_doom_loop,
+    hash_canonical_json, is_read_only_shell_command, is_verification_command,
 };
 pub use plan::{
     audit_plan_rubric, compute_ready_session_tasks, execution_plan_from_session_tasks,

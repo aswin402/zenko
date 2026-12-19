@@ -936,7 +936,11 @@ impl AgentRuntime {
             effective_system_prompt.push_str("\n\n");
             effective_system_prompt.push_str(&ms_block);
         }
-        if let Some(role_desc) = active_role {
+        // Shared Zone-0 KV Prefix Inheritance for Subagents (LMCache / LATTICE pattern):
+        // Render `<subagent_directive>` strictly in Tier-3 tail (`subagent_tail_directive`)
+        // instead of mutating Zone-0 `effective_system_prompt`, so parent and parallel child
+        // subagents share an identical frozen Tier-1/Tier-2 system prefix for KV cache hits!
+        let subagent_tail_directive: Option<String> = active_role.map(|role_desc| {
             let is_ro = role_desc.read_only || effective_custom_read_only;
             let custom_block = opts
                 .custom_directive
@@ -950,15 +954,21 @@ impl AgentRuntime {
                     )
                 })
                 .unwrap_or_default();
-            effective_system_prompt.push_str(&format!(
-                "\n\n<subagent_directive role=\"{}\" read_only=\"{is_ro}\">\n{}{custom_block}\n</subagent_directive>",
+            format!(
+                "<subagent_directive role=\"{}\" read_only=\"{is_ro}\">\n{}{custom_block}\n</subagent_directive>",
                 role_desc.id, role_desc.system_addendum
-            ));
-        }
+            )
+        });
         if let Some(ref schema) = opts.output_schema {
             effective_system_prompt.push_str("\n\n");
             effective_system_prompt.push_str(&format_output_schema_instruction(schema));
         }
+        // Cross-Turn Volatile-Token Hoisting: move dynamic timestamps/UUIDs/rotating tokens out
+        // of Tier-1/Tier-2 into Tier-3 `<runtime_volatile_bindings>` so KV prefix stays frozen.
+        let (stabilized_sys, hoisted_volatile_bindings) = self
+            .prefix_cache
+            .stabilize_system_prompt(&session_id, &effective_system_prompt);
+        effective_system_prompt = stabilized_sys;
         let session_ctrl = self.session_control(&session_id);
         let _active_scope_guard =
             ActiveSessionScopeGuard::enter(session_ctrl.clone(), session_scope.clone());
@@ -1157,9 +1167,10 @@ impl AgentRuntime {
                 remaining_iters <= zenko_core::ORCH_ITER_WRAPUP_REMAINING && !near_stage_b;
 
             // Stage A: Cache-safe, ROI-guarded selective microcompaction (clamped to ZMode proactive
-            // ceiling; holds active cut frozen unless marginal savings justify busting warm KV cache).
+            // ceiling; shields verified SSA cyclic working-set files and tiers old images safely).
+            let ssa_protected_paths = self.prefix_cache.protected_working_set(&session_id);
             let (mut messages, mc_stats) = match (cfg.context.enabled, defer_wrapup_mc) {
-                (true, false) => microcompact_messages_guarded(
+                (true, false) => crate::compaction::microcompact_messages_guarded_with_protected(
                     raw_messages,
                     proactive_window,
                     active_max_tokens,
@@ -1169,12 +1180,16 @@ impl AgentRuntime {
                     live_bpt,
                     last_microcompact_cut,
                     true,
+                    &ssa_protected_paths,
                 ),
-                (true, true) => microcompact_messages_at_pinned_cut(
-                    raw_messages,
-                    live_bpt,
-                    last_microcompact_cut,
-                ),
+                (true, true) => {
+                    crate::compaction::microcompact_messages_at_pinned_cut_with_protected(
+                        raw_messages,
+                        live_bpt,
+                        last_microcompact_cut,
+                        &ssa_protected_paths,
+                    )
+                }
                 (false, _) => (raw_messages, Default::default()),
             };
             last_iter_microcompacted = mc_stats.compacted_tools > 0;
@@ -1677,6 +1692,29 @@ impl AgentRuntime {
                     hint,
                 );
             }
+            if let Some(ref sub_dir) = subagent_tail_directive {
+                tail_builder.push(
+                    zenko_core::InstructionPrecedence::ActiveTaskState,
+                    "subagent_directive",
+                    true,
+                    sub_dir.clone(),
+                );
+            }
+            if !hoisted_volatile_bindings.is_empty() {
+                let binding_lines: Vec<String> = hoisted_volatile_bindings
+                    .iter()
+                    .map(|(slot, val)| format!("- {slot} = `{val}`"))
+                    .collect();
+                tail_builder.push(
+                    zenko_core::InstructionPrecedence::RuntimeSignals,
+                    "volatile_prefix_bindings",
+                    false,
+                    format!(
+                        "<runtime_volatile_bindings>\nDynamic runtime values hoisted from frozen prefix to preserve KV cache:\n{}\n</runtime_volatile_bindings>",
+                        binding_lines.join("\n")
+                    ),
+                );
+            }
             if !delta_micro_skills.is_empty() {
                 if let Some(delta_ms_block) = render_repo_micro_skills_block(&delta_micro_skills) {
                     tail_builder.push(
@@ -1783,6 +1821,7 @@ impl AgentRuntime {
                 served_provider,
                 served_model,
                 thinking_buf,
+                marathon_thinking_abort,
                 reasoning_items,
                 text_buf,
                 tool_calls,
@@ -1953,6 +1992,8 @@ impl AgentRuntime {
                 last_served_model = served_model.clone();
 
                 let mut thinking_buf = String::new();
+                let mut thinking_guard_next_check = zenko_core::THINKING_GUARD_MIN_CHARS;
+                let mut marathon_thinking_abort: Option<String> = None;
                 let mut reasoning_items: Vec<Value> = Vec::new();
                 let mut text_buf = String::new();
                 let mut tool_calls: Vec<ToolCall> = Vec::new();
@@ -2012,6 +2053,33 @@ impl AgentRuntime {
                                         turn_id: turn_id.clone(),
                                         text: t,
                                     });
+                                    if cfg.orchestrator.enabled
+                                        && cfg.orchestrator.loop_circuit_breaker
+                                        && text_buf.is_empty()
+                                        && tool_calls.is_empty()
+                                        && thinking_buf.len() >= thinking_guard_next_check
+                                    {
+                                        thinking_guard_next_check = thinking_buf
+                                            .len()
+                                            .saturating_add(zenko_core::THINKING_GUARD_CHECK_INTERVAL_BYTES);
+                                        if let Some(reason) =
+                                            crate::orchestrator::detect_midstream_marathon_thinking(
+                                                &thinking_buf,
+                                            )
+                                        {
+                                            last_orch_stage =
+                                                zenko_core::ORCH_STAGE_THINKING_GUARD.to_string();
+                                            self.emit(AgentEvent::OrchestratorUpdated {
+                                                session_id: session_id.clone(),
+                                                stage: zenko_core::ORCH_STAGE_THINKING_GUARD.into(),
+                                                tier: orch.triage.tier,
+                                                detail: reason.clone(),
+                                                model: Some(served_model.clone()),
+                                            });
+                                            marathon_thinking_abort = Some(reason);
+                                            break;
+                                        }
+                                    }
                                 }
                                 LlmDelta::ReasoningItem(ri) => {
                                     reasoning_items.push(ri);
@@ -2142,6 +2210,14 @@ impl AgentRuntime {
                     continue 'stream_retry;
                 }
 
+                if marathon_thinking_abort.is_some() && thinking_buf.len() > 2_048 {
+                    let head: String = thinking_buf.chars().take(600).collect();
+                    let raw_len = thinking_buf.len();
+                    thinking_buf = format!(
+                        "{head}\n... [marathon thinking aborted mid-stream at {raw_len} bytes to preserve context & token budget]"
+                    );
+                }
+
                 break 'stream_retry (
                     turn_id,
                     iter_started,
@@ -2152,6 +2228,7 @@ impl AgentRuntime {
                     served_provider,
                     served_model,
                     thinking_buf,
+                    marathon_thinking_abort,
                     reasoning_items,
                     text_buf,
                     tool_calls,
@@ -2311,7 +2388,8 @@ impl AgentRuntime {
 
             let doom_reason = match cfg.orchestrator.enabled && cfg.orchestrator.loop_circuit_breaker
             {
-                true => detect_text_doom_loop(&sanitized_text)
+                true => marathon_thinking_abort
+                    .or_else(|| detect_text_doom_loop(&sanitized_text))
                     .or_else(|| detect_text_doom_loop(&thinking_buf)),
                 false => None,
             };

@@ -42,7 +42,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -495,6 +495,8 @@ pub(crate) struct SessionControl {
     last_search_query: Mutex<Option<(String, Vec<String>)>>,
     last_succeeded_tool: Mutex<Option<String>>,
     tainted_by_untrusted_output: AtomicBool,
+    confidentiality_tier: AtomicU8,
+    quarantined_outputs: AtomicU64,
 }
 
 /// RAII guard binding the live `SessionToolScope` while a turn executes (restores previous scope on drop).
@@ -2899,6 +2901,185 @@ impl AgentRuntime {
         })
     }
 
+    /// Computes granular per-tool / per-file token attribution hogs, budget growth forecast,
+    /// SSA page-fault stats, hoisted volatile token count, and 2D IFC quarantine telemetry.
+    pub async fn inspect_token_attribution_and_forecast(
+        &self,
+        session_id: &str,
+        top_k: usize,
+        upcoming_turns: usize,
+    ) -> Result<zenko_core::ContextAttributionForecast> {
+        let breakdown = self.inspect_session_context(session_id).await?;
+        let branch = self.store.get_active_branch(session_id)?;
+        let ckpt_slice = slice_from_latest_checkpoint(&branch);
+        let bpt = self.prefix_cache.calibrated_bpt(session_id);
+
+        // Map tool_call_id -> (tool_name, target_label) so tool results attribute cleanly to files/commands.
+        let mut call_meta: HashMap<String, (String, String)> = HashMap::new();
+        let mut agg: HashMap<(String, String), (usize, usize)> = HashMap::new();
+        let mut user_exchanges = 0usize;
+
+        for ev in &ckpt_slice.kept_events {
+            match (ev.role, ev.kind) {
+                (EventRole::User, EventKind::Message) => {
+                    user_exchanges += 1;
+                    let txt = ev
+                        .content_json
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let toks = estimate_text_tokens_calibrated(txt, bpt);
+                    let e = agg
+                        .entry(("user_prompt".to_string(), "messages".to_string()))
+                        .or_insert((0, 0));
+                    e.0 += 1;
+                    e.1 += toks;
+                }
+                (EventRole::Assistant, EventKind::ToolCall) => {
+                    if let Some(calls) = ev.content_json.get("tool_calls").and_then(Value::as_array)
+                    {
+                        for tc in calls {
+                            let id = tc.get("id").and_then(Value::as_str).unwrap_or("");
+                            let name = tc.get("name").and_then(Value::as_str).unwrap_or("tool");
+                            let args = tc.get("arguments").unwrap_or(&Value::Null);
+                            let target = args
+                                .get("path")
+                                .or_else(|| args.get("file_path"))
+                                .or_else(|| args.get("tool"))
+                                .or_else(|| args.get("url"))
+                                .or_else(|| args.get("command"))
+                                .or_else(|| args.get("pattern"))
+                                .and_then(Value::as_str)
+                                .map(|s| compact_preview(s, 48))
+                                .unwrap_or_else(|| "default".to_string());
+                            if !id.is_empty() {
+                                call_meta.insert(id.to_string(), (name.to_string(), target));
+                            }
+                        }
+                    }
+                }
+                (EventRole::Tool, EventKind::ToolResult) => {
+                    let tid = ev
+                        .content_json
+                        .get("tool_call_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let (tool_name, target) = call_meta.get(tid).cloned().unwrap_or_else(|| {
+                        let name = ev
+                            .content_json
+                            .get("tool_name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("tool")
+                            .to_string();
+                        (name, "output".to_string())
+                    });
+                    let content = ev
+                        .content_json
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let toks = estimate_text_tokens_calibrated(content, bpt);
+                    let e = agg.entry((tool_name, target)).or_insert((0, 0));
+                    e.0 += 1;
+                    e.1 += toks;
+                }
+                _ => {}
+            }
+        }
+
+        let denom = breakdown.total_tokens.max(1) as f64;
+        let mut consumers: Vec<zenko_core::TokenAttributionEntry> = agg
+            .into_iter()
+            .map(|((tool_name, target), (calls, tokens))| {
+                let label = format!("{tool_name}({target})");
+                zenko_core::TokenAttributionEntry {
+                    label,
+                    tool_name,
+                    target,
+                    calls,
+                    tokens,
+                    share_pct: ((tokens as f64 / denom) * 1000.0).round() / 10.0,
+                }
+            })
+            .collect();
+        consumers.sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.label.cmp(&b.label)));
+        consumers.truncate(top_k.clamp(1, 25));
+
+        let usable = usable_input_window(
+            breakdown.proactive_compaction_window,
+            self.config().provider.max_tokens,
+        );
+        let stage_a_budget = ((usable as f64) * breakdown.microcompact_trigger_ratio) as usize;
+        let stage_b_budget = ((usable as f64) * breakdown.compaction_trigger_ratio) as usize;
+        let avg_per_exchange = (breakdown.history_tokens / user_exchanges.max(1)).max(250);
+        let projected = breakdown
+            .total_tokens
+            .saturating_add(avg_per_exchange.saturating_mul(upcoming_turns));
+        let turns_to_a = stage_a_budget
+            .saturating_sub(breakdown.total_tokens)
+            .div_ceil(avg_per_exchange);
+        let turns_to_b = stage_b_budget
+            .saturating_sub(breakdown.total_tokens)
+            .div_ceil(avg_per_exchange);
+        let (ssa_faults, ssa_refreshes, hoisted_volatile) =
+            self.prefix_cache.ssa_and_hoist_stats(session_id);
+
+        Ok(zenko_core::ContextAttributionForecast {
+            session_id: session_id.to_string(),
+            total_tokens: breakdown.total_tokens,
+            context_window: breakdown.context_window,
+            stage_a_budget_tokens: stage_a_budget,
+            stage_b_budget_tokens: stage_b_budget,
+            avg_tokens_per_exchange: avg_per_exchange,
+            projected_tokens_after_horizon: projected,
+            estimated_turns_until_stage_a: turns_to_a,
+            estimated_turns_until_stage_b: turns_to_b,
+            ssa_page_faults: ssa_faults,
+            ssa_external_refreshes: ssa_refreshes,
+            hoisted_volatile_tokens: hoisted_volatile,
+            quarantined_outputs: self.session_quarantined_count(session_id),
+            confidentiality_tier: self.session_confidentiality(session_id).as_str().to_string(),
+            top_consumers: consumers,
+        })
+    }
+
+    /// Queues an immediate focused Stage-B checkpoint compaction on `session_id` via `pending_control`.
+    pub async fn request_focused_compaction(
+        &self,
+        session_id: &str,
+        focus_query: Option<&str>,
+    ) -> Result<String> {
+        let ctrl = self.session_control(session_id);
+        let focus = focus_query
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        if let Ok(mut slot) = ctrl.pending_control.lock() {
+            let mut shift = slot.take().unwrap_or(PendingControlShift {
+                posture: None,
+                cognitive_tier: None,
+                reasoning_effort: None,
+                concise_mode: None,
+                minimalism_mode: None,
+                zmode: None,
+                compact_context: true,
+                compact_focus: focus.clone(),
+                rationale: Some("Focused compaction requested via `context_inspect`".into()),
+            });
+            shift.compact_context = true;
+            if focus.is_some() {
+                shift.compact_focus = focus.clone();
+            }
+            *slot = Some(shift);
+        }
+        Ok(match focus {
+            Some(q) => format!(
+                "Queued focused Stage-B context compaction for next iteration (preserving `{q}`)."
+            ),
+            None => "Queued Stage-B context compaction for next iteration.".to_string(),
+        })
+    }
+
     /// Runs the modular Context Retrieval Engine across Repo Project Brain, Personal Hub Wiki,
     /// OKF Knowledge Catalog, Scoped/Global SQLite Memories, and Progressive Skills.
     pub async fn retrieve_ranked_context(
@@ -3413,6 +3594,89 @@ impl AgentRuntime {
                 Ok(ToolOutput::ok(format!(
                     "Promoted ZPowers `{doc_name}` to tracked `{rel}`."
                 )))
+            }
+            zenko_core::ZPowersAction::Handoff => {
+                let branch = self.store.get_active_branch(&root_sid).unwrap_or_default();
+                let ckpt = slice_from_latest_checkpoint(&branch);
+                let goal = branch
+                    .iter()
+                    .find(|ev| ev.role == EventRole::User && ev.kind == EventKind::Message)
+                    .and_then(|ev| ev.content_json.get("text").and_then(Value::as_str))
+                    .map(|s| compact_preview(s, 360))
+                    .unwrap_or_else(|| title.clone());
+                let event_refs: Vec<&SessionEvent> = branch.iter().collect();
+                let ledger = crate::compaction::extract_compaction_file_ledger(
+                    &event_refs,
+                    ckpt.checkpoint.as_ref().map(|c| &c.file_ledger),
+                );
+                let tasks = self
+                    .store
+                    .list_session_tasks(&root_sid)
+                    .unwrap_or_default();
+                let zp_view = crate::zpowers::inspect_session_zpowers(
+                    &ws,
+                    &root_sid,
+                    zp_cfg.mode,
+                    false,
+                );
+                let mut md = format!(
+                    "# Zenko Structured Handoff Packet (`{root_sid}`)\n\
+                     - **Goal:** {goal}\n\
+                     - **ZPowers Phase:** `{}` (mode=`{}`)\n",
+                    zp_view.state.phase.as_str(),
+                    zp_view.state.mode.as_str()
+                );
+                if !ledger.files_modified.is_empty()
+                    || !ledger.files_created.is_empty()
+                    || !ledger.files_read.is_empty()
+                {
+                    md.push_str("\n## File Ledger\n");
+                    if !ledger.files_modified.is_empty() {
+                        md.push_str(&format!("- Modified: {}\n", ledger.files_modified.join(", ")));
+                    }
+                    if !ledger.files_created.is_empty() {
+                        md.push_str(&format!("- Created: {}\n", ledger.files_created.join(", ")));
+                    }
+                    if !ledger.files_read.is_empty() {
+                        md.push_str(&format!(
+                            "- Read ({}): {}\n",
+                            ledger.files_read.len(),
+                            ledger
+                                .files_read
+                                .iter()
+                                .take(12)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ));
+                    }
+                    if !ledger.artifacts.is_empty() {
+                        md.push_str(&format!("- Artifacts: {}\n", ledger.artifacts.join(", ")));
+                    }
+                }
+                if !tasks.is_empty() {
+                    md.push_str("\n## Session Tasks\n");
+                    for t in &tasks {
+                        md.push_str(&format!(
+                            "- [{}] {} — {}\n",
+                            t.status.as_str(),
+                            t.title,
+                            compact_preview(&t.description, 100)
+                        ));
+                    }
+                }
+                Ok(ToolOutput {
+                    content: md,
+                    is_error: false,
+                    diff: None,
+                    metadata: Some(json!({
+                        "session_id": root_sid,
+                        "goal": goal,
+                        "zpowers_phase": zp_view.state.phase.as_str(),
+                        "file_ledger": ledger,
+                        "tasks_count": tasks.len(),
+                    })),
+                })
             }
         }
     }
@@ -4290,6 +4554,19 @@ impl AgentRuntime {
         }
     }
 
+    pub(crate) fn offload_session_boilerplate(
+        &self,
+        session_id: &str,
+        tool_name: &str,
+        text: &str,
+    ) -> Option<(String, usize)> {
+        let ctrl = self.session_control(session_id);
+        ctrl.output_dedup
+            .lock()
+            .ok()
+            .and_then(|mut dedup| dedup.offload_repeating_boilerplate(tool_name, text))
+    }
+
     /// Atomically claims a nested DOX/repo-rule relative path for single-injection in this session.
     /// Returns `true` only the first time the scope is entered (bounded by `DOX_MAX_SCOPED_RULES_PER_SESSION`).
     pub(crate) fn claim_unloaded_scoped_rule(&self, session_id: &str, rel_path: &str) -> bool {
@@ -4788,6 +5065,34 @@ impl AgentRuntime {
     pub(crate) fn is_session_untrusted_tainted(&self, session_id: &str) -> bool {
         let ctrl = self.session_control(session_id);
         ctrl.tainted_by_untrusted_output.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn elevate_session_confidentiality(
+        &self,
+        session_id: &str,
+        tier: zenko_core::ConfidentialityTier,
+    ) {
+        let ctrl = self.session_control(session_id);
+        ctrl.confidentiality_tier
+            .fetch_max(tier as u8, Ordering::AcqRel);
+    }
+
+    pub(crate) fn session_confidentiality(
+        &self,
+        session_id: &str,
+    ) -> zenko_core::ConfidentialityTier {
+        let ctrl = self.session_control(session_id);
+        zenko_core::ConfidentialityTier::from_u8(ctrl.confidentiality_tier.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn record_quarantined_output(&self, session_id: &str) {
+        let ctrl = self.session_control(session_id);
+        ctrl.quarantined_outputs.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(crate) fn session_quarantined_count(&self, session_id: &str) -> u64 {
+        let ctrl = self.session_control(session_id);
+        ctrl.quarantined_outputs.load(Ordering::Acquire)
     }
 
     pub(crate) fn last_succeeded_tool(&self, session_id: &str) -> Option<String> {

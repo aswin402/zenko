@@ -7781,6 +7781,7 @@ pub enum ZPowersAction {
     WriteWalkthrough,
     FastTrack,
     Promote,
+    Handoff,
 }
 
 impl ZPowersAction {
@@ -7795,6 +7796,7 @@ impl ZPowersAction {
             "write_walkthrough" => Some(Self::WriteWalkthrough),
             "fast_track" => Some(Self::FastTrack),
             "promote" => Some(Self::Promote),
+            "handoff" | "export_handoff" => Some(Self::Handoff),
             _ => None,
         }
     }
@@ -10402,6 +10404,7 @@ pub enum ArchMapAction {
     SyncBrain,
     Validate,
     Render,
+    RepoMap,
 }
 
 impl ArchMapAction {
@@ -10412,6 +10415,7 @@ impl ArchMapAction {
             "sync_brain" | "sync" | "update_brain" => Some(Self::SyncBrain),
             "validate" | "check" | "lint" => Some(Self::Validate),
             "render" | "diagram" | "visualize" | "export" => Some(Self::Render),
+            "repo_map" | "repomap" | "symbols" => Some(Self::RepoMap),
             _ => None,
         }
     }
@@ -10423,12 +10427,44 @@ impl ArchMapAction {
             Self::SyncBrain => "sync_brain",
             Self::Validate => "validate",
             Self::Render => "render",
+            Self::RepoMap => "repo_map",
         }
     }
 
     pub fn is_mutating(self) -> bool {
         matches!(self, Self::SyncBrain | Self::Render)
     }
+}
+
+/// Per-tool / per-file token consumer inside an active session's live context window.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TokenAttributionEntry {
+    pub label: String,
+    pub tool_name: String,
+    pub target: String,
+    pub calls: usize,
+    pub tokens: usize,
+    pub share_pct: f64,
+}
+
+/// Granular token attribution & budget forecast returned by `context_inspect(action="attribution"|"forecast")`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ContextAttributionForecast {
+    pub session_id: String,
+    pub total_tokens: usize,
+    pub context_window: u64,
+    pub stage_a_budget_tokens: usize,
+    pub stage_b_budget_tokens: usize,
+    pub avg_tokens_per_exchange: usize,
+    pub projected_tokens_after_horizon: usize,
+    pub estimated_turns_until_stage_a: usize,
+    pub estimated_turns_until_stage_b: usize,
+    pub ssa_page_faults: u64,
+    pub ssa_external_refreshes: u64,
+    pub hoisted_volatile_tokens: u64,
+    pub quarantined_outputs: u64,
+    pub confidentiality_tier: String,
+    pub top_consumers: Vec<TokenAttributionEntry>,
 }
 
 pub fn is_arch_map_args_mutating(args: &serde_json::Value) -> bool {

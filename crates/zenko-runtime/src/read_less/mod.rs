@@ -59,6 +59,8 @@ pub enum ReadLessShape {
     Toon,
     Json,
     Csv,
+    MarkdownTable,
+    YamlTomlConfig,
     GlobList,
     TestOutput,
     BuildOrLog,
@@ -78,6 +80,8 @@ impl ReadLessShape {
             Self::Toon => "toon",
             Self::Json => "json",
             Self::Csv => "csv",
+            Self::MarkdownTable => "markdown_table",
+            Self::YamlTomlConfig => "config",
             Self::GlobList => "glob_list",
             Self::TestOutput => "test_output",
             Self::BuildOrLog => "build_log",
@@ -166,12 +170,14 @@ pub struct SessionOutputDedup {
     call_seq: u64,
     entries: HashMap<OutputFingerprint, DedupRecord>,
     lru: VecDeque<OutputFingerprint>,
+    boilerplate_blocks: HashMap<u64, usize>,
 }
 
 impl SessionOutputDedup {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.lru.clear();
+        self.boilerplate_blocks.clear();
         self.call_seq = 0;
     }
 
@@ -269,6 +275,72 @@ impl SessionOutputDedup {
         let key = OutputFingerprint::compute(tool_name, trimmed.as_bytes());
         if let Some(rec) = self.entries.get_mut(&key) {
             rec.prior_handle = Some(handle);
+        }
+    }
+
+    /// Post-crusher `EngramBoilerplateTable` (DeepSeek Engram pattern):
+    /// Detects repeating non-diagnostic `>= 4`-line static boilerplate blocks across turns
+    /// (e.g., recurring SDK banners, CI headers, CLI footers) in O(n) via FNV-1a window hashing
+    /// and collapses subsequent occurrences into compact `[engram_ref #k lines=L]` pointers.
+    pub fn offload_repeating_boilerplate(
+        &mut self,
+        tool_name: &str,
+        text: &str,
+    ) -> Option<(String, usize)> {
+        if !is_read_less_eligible(tool_name) || text.len() < 240 {
+            return None;
+        }
+        let lines: Vec<&str> = text.lines().collect();
+        if lines.len() < 6 {
+            return None;
+        }
+        const WIN: usize = 4;
+        let mut out: Vec<String> = Vec::with_capacity(lines.len());
+        let mut replaced_lines = 0usize;
+        let mut idx = 0usize;
+
+        while idx < lines.len() {
+            if idx + WIN <= lines.len() {
+                let slice = &lines[idx..idx + WIN];
+                let block_bytes: usize = slice.iter().map(|l| l.len()).sum();
+                let eligible = block_bytes >= 120
+                    && slice
+                        .iter()
+                        .all(|l| !l.trim().is_empty() && !is_failing_or_diag_line(l));
+                if eligible {
+                    let mut h = FNV1A_OFFSET_BASIS;
+                    for l in slice {
+                        for &b in l.trim().as_bytes() {
+                            h ^= b as u64;
+                            h = h.wrapping_mul(FNV1A_PRIME);
+                        }
+                        h ^= b'\n' as u64;
+                        h = h.wrapping_mul(FNV1A_PRIME);
+                    }
+                    if let Some(&ref_id) = self.boilerplate_blocks.get(&h) {
+                        out.push(format!("[engram_ref #{ref_id} lines={WIN} repeated boilerplate]"));
+                        replaced_lines += WIN;
+                        idx += WIN;
+                        continue;
+                    }
+                    if self.boilerplate_blocks.len() < 128 {
+                        let next_id = self.boilerplate_blocks.len() + 1;
+                        self.boilerplate_blocks.insert(h, next_id);
+                    }
+                }
+            }
+            out.push(lines[idx].to_string());
+            idx += 1;
+        }
+
+        if replaced_lines == 0 {
+            return None;
+        }
+        let compact = out.join("\n");
+        let saved_bytes = text.len().saturating_sub(compact.len());
+        match saved_bytes >= 80 {
+            true => Some((compact, saved_bytes.div_ceil(4))),
+            false => None,
         }
     }
 }
@@ -440,7 +512,11 @@ fn compress_by_detected_shape(
         })
         .or_else(|| shape_git_diff(text).map(|s| (ReadLessShape::GitDiff, s)))
         .or_else(|| try_compress_test_output(text).map(|s| (ReadLessShape::TestOutput, s)))
+        .or_else(|| try_compress_markdown_table(text).map(|s| (ReadLessShape::MarkdownTable, s)))
         .or_else(|| try_compress_csv(text).map(|s| (ReadLessShape::Csv, s)))
+        .or_else(|| {
+            try_compress_yaml_toml_config(text).map(|s| (ReadLessShape::YamlTomlConfig, s))
+        })
         .or_else(|| match tool_name == TOOL_GLOB_FIND {
             true => try_compress_glob_list(text).map(|s| (ReadLessShape::GlobList, s)),
             false => None,
@@ -458,6 +534,200 @@ fn compress_by_detected_shape(
             }
             _ => try_compress_build_or_log(text).map(|s| (ReadLessShape::BuildOrLog, s)),
         })
+}
+
+/// Zero-regex Markdown pipe-table compressor: strips column alignment padding, hoists constant
+/// columns, and preserves header + first/last boundary rows + diagnostic rows cleanly.
+fn try_compress_markdown_table(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() < 10 {
+        return None;
+    }
+    let sep_idx = lines.windows(2).position(|w| {
+        w[0].contains('|')
+            && w[1].contains('|')
+            && w[1].contains('-')
+            && w[1]
+                .chars()
+                .all(|c| c == '|' || c == '-' || c == ':' || c.is_whitespace())
+    })?;
+    let header_idx = sep_idx;
+    let data_start = sep_idx + 2;
+    let mut data_end = data_start;
+    while data_end < lines.len() && lines[data_end].contains('|') && !lines[data_end].trim().is_empty()
+    {
+        data_end += 1;
+    }
+    let row_count = data_end.saturating_sub(data_start);
+    if row_count < 8 {
+        return None;
+    }
+    let split_pipe = |line: &str| -> Vec<String> {
+        line.trim()
+            .trim_matches('|')
+            .split('|')
+            .map(|c| c.trim().to_string())
+            .collect()
+    };
+    let headers = split_pipe(lines[header_idx]);
+    if headers.len() < 2 {
+        return None;
+    }
+    let rows: Vec<Vec<String>> = lines[data_start..data_end]
+        .iter()
+        .map(|l| split_pipe(l))
+        .collect();
+
+    let mut out: Vec<String> = Vec::new();
+    for prefix in &lines[..header_idx] {
+        out.push((*prefix).to_string());
+    }
+    out.push(format!("| {} |", headers.join(" | ")));
+    out.push(format!(
+        "| {} |",
+        vec!["---"; headers.len()].join(" | ")
+    ));
+    let keep_head = 4usize.min(row_count);
+    let keep_tail = 3usize.min(row_count.saturating_sub(keep_head));
+    let tail_start = row_count.saturating_sub(keep_tail);
+    let mut omitted = 0usize;
+    for (i, row) in rows.iter().enumerate() {
+        let is_diag = is_failing_or_diag_line(lines[data_start + i])
+            || row.iter().any(|cell| {
+                cell.split(|c: char| !c.is_ascii_alphanumeric())
+                    .filter(|t| !t.is_empty())
+                    .any(|t| {
+                        let lower = t.to_ascii_lowercase();
+                        zenko_core::SMART_CRUSHER_ERROR_STATUS_VALUES.contains(&lower.as_str())
+                    })
+            });
+        if i < keep_head || i >= tail_start || is_diag {
+            if omitted > 0 {
+                out.push(format!("| ... (+{omitted} table rows omitted) |"));
+                omitted = 0;
+            }
+            out.push(format!("| {} |", row.join(" | ")));
+        } else {
+            omitted += 1;
+        }
+    }
+    if omitted > 0 {
+        out.push(format!("| ... (+{omitted} table rows omitted) |"));
+    }
+    for suffix in &lines[data_end..] {
+        out.push((*suffix).to_string());
+    }
+    let rendered = out.join("\n");
+    (rendered.len() < text.len()).then_some(rendered)
+}
+
+/// Zero-regex YAML / TOML / Kubernetes manifest compressor: preserves top-level keys, section
+/// headers, and diagnostic lines while collapsing repetitive list items (`- ...`) or repeated
+/// TOML array-of-tables blocks (`[[...]]`) beyond the boundary window.
+fn try_compress_yaml_toml_config(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() < 28 {
+        return None;
+    }
+    let mut yaml_kv = 0usize;
+    let mut toml_sec = 0usize;
+    for line in lines.iter().take(40) {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if t.starts_with("[[") && t.ends_with("]]") {
+            toml_sec += 1;
+        } else if t.starts_with('[') && t.ends_with(']') && !t.contains(' ') {
+            toml_sec += 1;
+        } else if let Some((k, _)) = t.split_once(':')
+            && !k.is_empty()
+            && !k.contains(' ')
+            && k.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        {
+            yaml_kv += 1;
+        }
+    }
+    let is_toml = toml_sec >= 3;
+    let is_yaml = yaml_kv >= 6;
+    if !is_toml && !is_yaml {
+        return None;
+    }
+
+    let mut out: Vec<String> = Vec::with_capacity(lines.len() / 2);
+    let mut repeated_blocks = 0usize;
+    let mut seen_header_counts: HashMap<String, usize> = HashMap::new();
+    let mut skipping_block = false;
+    let mut skipped_lines = 0usize;
+
+    for (idx, &line) in lines.iter().enumerate() {
+        let t = line.trim();
+        let in_boundary = idx < 10 || idx + 6 >= lines.len();
+        let is_diag = is_failing_or_diag_line(line);
+
+        if is_toml && t.starts_with("[[") && t.ends_with("]]") {
+            let c = seen_header_counts.entry(t.to_string()).or_insert(0);
+            *c += 1;
+            if *c > 4 && !in_boundary {
+                skipping_block = true;
+                repeated_blocks += 1;
+                skipped_lines += 1;
+                continue;
+            }
+            if skipping_block && skipped_lines > 0 {
+                out.push(format!(
+                    "# [+{repeated_blocks} repeated `{t}` config entries ({skipped_lines} lines) collapsed]"
+                ));
+                repeated_blocks = 0;
+                skipped_lines = 0;
+            }
+            skipping_block = false;
+        } else if is_yaml && t.starts_with("- ") {
+            let indent = line.len() - line.trim_start().len();
+            let key = format!("yaml_item:{indent}");
+            let c = seen_header_counts.entry(key).or_insert(0);
+            *c += 1;
+            if *c > 6 && !in_boundary && !is_diag {
+                skipping_block = true;
+                repeated_blocks += 1;
+                skipped_lines += 1;
+                continue;
+            }
+            if skipping_block && skipped_lines > 0 {
+                out.push(format!(
+                    "# [+{repeated_blocks} repeated YAML items ({skipped_lines} lines) collapsed]"
+                ));
+                repeated_blocks = 0;
+                skipped_lines = 0;
+            }
+            skipping_block = false;
+        } else if skipping_block {
+            let is_top_level = !line.starts_with(' ') && !line.starts_with('\t') && !t.is_empty();
+            if is_top_level || is_diag || in_boundary {
+                if skipped_lines > 0 {
+                    out.push(format!(
+                        "# [+{repeated_blocks} repeated config blocks ({skipped_lines} lines) collapsed]"
+                    ));
+                    repeated_blocks = 0;
+                    skipped_lines = 0;
+                }
+                skipping_block = false;
+            } else {
+                skipped_lines += 1;
+                continue;
+            }
+        }
+        out.push(line.to_string());
+    }
+    if skipped_lines > 0 {
+        out.push(format!(
+            "# [+{repeated_blocks} repeated config blocks ({skipped_lines} lines) collapsed]"
+        ));
+    }
+
+    let rendered = out.join("\n");
+    (rendered.len() + 64 < text.len()).then_some(rendered)
 }
 
 pub(crate) fn split_optional_exit_header(text: &str) -> (Option<&str>, &str) {
@@ -1166,5 +1436,44 @@ mod tests {
         for i in 0..16 {
             assert!(res.compressed.contains(&format!("worker-{i}")));
         }
+    }
+
+    #[test]
+    fn compresses_markdown_tables_yaml_configs_and_engram_boilerplate() {
+        // 1. Markdown pipe table
+        let mut md = String::from("| id | service | status | latency |\n| --- | --- | --- | --- |\n");
+        for i in 0..30 {
+            let status = if i == 15 { "ERROR_TIMEOUT" } else { "ok" };
+            md.push_str(&format!("| {i} | svc-{i} | {status} | {}ms |\n", 10 + i));
+        }
+        let md_res = try_compress_tool_output(TOOL_SHELL_EXEC, &md, 256).expect("md table");
+        assert_eq!(md_res.shape, ReadLessShape::MarkdownTable);
+        assert!(md_res.compressed.contains("ERROR_TIMEOUT"));
+        assert!(md_res.compressed.contains("table rows omitted"));
+
+        // 2. YAML config with repetitive list items
+        let mut yaml = String::from("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: zenko\nitems:\n");
+        for i in 0..40 {
+            yaml.push_str(&format!("  - name: entry-{i}\n    region: us-east-1\n    replicas: 2\n"));
+        }
+        let yaml_res = try_compress_tool_output(TOOL_SHELL_EXEC, &yaml, 256).expect("yaml config");
+        assert_eq!(yaml_res.shape, ReadLessShape::YamlTomlConfig);
+        assert!(yaml_res.compressed.contains("collapsed"));
+
+        // 3. Post-crusher EngramBoilerplateTable across two CI runs
+        let banner = "============================================================\n\
+                      ZENKO ENTERPRISE SDK CI RUNNER v4.2.0 ENVIRONMENT BOOTSTRAP\n\
+                      Loading cached toolchains and deterministic workspace guards\n\
+                      Starting isolated verification pipeline for target crate...\n";
+        let run1 = format!("{banner}test alpha ... ok\ntest beta ... ok\ntest gamma ... ok\nResult: 3 passed\n");
+        let run2 = format!("{banner}test delta ... ok\ntest eps ... ok\ntest zeta ... ok\nResult: 3 passed\n");
+        let mut dedup = SessionOutputDedup::default();
+        assert!(dedup.offload_repeating_boilerplate(TOOL_SHELL_EXEC, &run1).is_none());
+        let (offloaded, saved_tok) = dedup
+            .offload_repeating_boilerplate(TOOL_SHELL_EXEC, &run2)
+            .expect("repeating boilerplate should offload on run 2");
+        assert!(offloaded.contains("[engram_ref #1"));
+        assert!(offloaded.contains("test delta ... ok"));
+        assert!(saved_tok > 20);
     }
 }

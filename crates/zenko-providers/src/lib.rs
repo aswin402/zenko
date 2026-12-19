@@ -1,3 +1,4 @@
+pub mod anthropic;
 pub mod client;
 pub mod dialect;
 pub mod discovery;

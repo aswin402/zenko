@@ -372,14 +372,128 @@ impl Tool for MemoryTool {
                 }
             }
             "delete_entry" => {
-                let id = args
-                    .get("id")
+                // Single-ID delete (backward compatible) OR Cascade Semantic Forget by `query`/`topic`
+                // with suppression tombstone + SHA-256 erasure receipt.
+                if let Some(id) = args.get("id").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                    let deleted = self.store.delete_memory(id)?;
+                    return Ok(match deleted {
+                        true => ToolOutput::ok(format!("Deleted memory entry `{id}`.")),
+                        false => ToolOutput::err(format!("Memory entry `{id}` not found.")),
+                    });
+                }
+                let query = args
+                    .get("query")
+                    .or_else(|| args.get("topic"))
                     .and_then(Value::as_str)
-                    .ok_or_else(|| ZenkoError::Tool("missing `id`".into()))?;
-                let deleted = self.store.delete_memory(id)?;
-                Ok(match deleted {
-                    true => ToolOutput::ok(format!("Deleted memory entry `{id}`.")),
-                    false => ToolOutput::err(format!("Memory entry `{id}` not found.")),
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ZenkoError::Tool(
+                            "missing `id` (single delete) or `query` (cascade semantic forget)".into(),
+                        )
+                    })?;
+                let dry_run = args
+                    .get("dry_run")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let limit = args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(20)
+                    .clamp(1, 50) as usize;
+                let hits = self.store.search_memory_hybrid(
+                    query,
+                    Some(proj_scope.as_str()),
+                    true,
+                    Some(&ctx.workspace_dir),
+                    limit,
+                )?;
+                let mut matched_ids: Vec<String> = Vec::new();
+                let mut matched_titles: Vec<String> = Vec::new();
+                for h in &hits {
+                    if h.entry.kind == "suppression_tombstone" {
+                        continue;
+                    }
+                    matched_ids.push(h.entry.id.clone());
+                    matched_titles.push(format!("`{}` ({})", h.entry.id, h.entry.title));
+                }
+                if dry_run {
+                    return Ok(ToolOutput {
+                        content: format!(
+                            "Cascade forget dry-run for `{query}`: would erase {} memory entry(s) and record a suppression tombstone.\nMatches: {}",
+                            matched_ids.len(),
+                            match matched_titles.is_empty() {
+                                true => "none".to_string(),
+                                false => matched_titles.join(", "),
+                            }
+                        ),
+                        is_error: false,
+                        diff: None,
+                        metadata: Some(json!({
+                            "dry_run": true,
+                            "query": query,
+                            "matched_ids": matched_ids,
+                        })),
+                    });
+                }
+
+                let mut deleted_count = 0usize;
+                for mid in &matched_ids {
+                    if self.store.delete_memory(mid).unwrap_or(false) {
+                        deleted_count += 1;
+                    }
+                }
+                // Also scrub matching session scratchpad vars containing the forgotten topic.
+                let lower_q = query.to_ascii_lowercase();
+                let mut scrubbed_vars = 0usize;
+                if let Ok(vars) = self.store.list_session_vars(&ctx.session_id) {
+                    for v in vars {
+                        if v.key.to_ascii_lowercase().contains(&lower_q)
+                            || v.value.to_ascii_lowercase().contains(&lower_q)
+                        {
+                            let _ = self.store.delete_session_var(&ctx.session_id, &v.key);
+                            scrubbed_vars += 1;
+                        }
+                    }
+                }
+                // Record a lightweight suppression tombstone so future Dream/consolidation runs
+                // do not re-extract the forgotten topic.
+                use sha2::Digest as _;
+                let mut receipt_hasher = sha2::Sha256::new();
+                receipt_hasher.update(query.as_bytes());
+                for mid in &matched_ids {
+                    receipt_hasher.update(b"|");
+                    receipt_hasher.update(mid.as_bytes());
+                }
+                let receipt_hex = hex::encode(receipt_hasher.finalize());
+                let receipt_short = receipt_hex.get(..16).unwrap_or(&receipt_hex);
+                let secrets = self.known_secrets();
+                let _ = self.store.upsert_memory_dedup_with_secrets(
+                    &proj_scope,
+                    "suppression_tombstone",
+                    &format!("Suppressed forgotten topic ({receipt_short})"),
+                    &format!(
+                        "User/agent explicitly erased topic `{query}` (deleted {deleted_count} entries, {scrubbed_vars} session vars; receipt `{receipt_short}`). Do not re-extract or re-persist this topic during Dream consolidation."
+                    ),
+                    0.1,
+                    Some(&ctx.session_id),
+                    None,
+                    true,
+                    &secrets,
+                );
+                Ok(ToolOutput {
+                    content: format!(
+                        "Cascade semantic forget complete for `{query}`: deleted {deleted_count} memory entry(s), scrubbed {scrubbed_vars} session var(s), recorded suppression tombstone (receipt `{receipt_short}`)."
+                    ),
+                    is_error: false,
+                    diff: None,
+                    metadata: Some(json!({
+                        "action": "cascade_forget",
+                        "query": query,
+                        "deleted_entries": deleted_count,
+                        "scrubbed_session_vars": scrubbed_vars,
+                        "erasure_receipt": receipt_hex,
+                    })),
                 })
             }
             "patch_doc" => {

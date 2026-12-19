@@ -9,9 +9,11 @@
 //!   irregular arrays with deterministic signal scoring preserving:
 //!   1) Structural anchors: first 2 + last 2 items,
 //!   2) 100% of error / failed / `status >= 400` / `ok == false` items (bounded),
-//!   3) Statistical numeric outliers (`> 2σ` via single-pass Welford online variance),
+//!   3) Masking-resistant statistical anomalies (Iglewicz-Hoaglin MAD + Tukey outer IQR +
+//!      Page-Hinkley CUSUM numeric change points) + parameter-free Satopää Kneedle elbows,
 //!   4) Query-relevant keyword matches extracted from tool arguments,
-//!   while preserving `_total_items`, `_omitted_items`, `_item_keys`, `_kept_reasons`, and `_sample`.
+//!   while supporting JSON objects/arrays AND NDJSON/JSONL streams and preserving `_total_items`,
+//!   `_omitted_items`, `_item_keys`, `_kept_reasons`, and `_sample`.
 
 use super::split_optional_exit_header;
 use super::toon::{encode_toon_bounded, max_nested_array_len};
@@ -25,11 +27,37 @@ use zenko_core::{
     SMART_CRUSHER_MAX_KEPT_HIGH, SMART_CRUSHER_MAX_KEPT_ULTRA, SMART_CRUSHER_MAX_OUTLIER_ITEMS,
     SMART_CRUSHER_MAX_QUERY_TOKENS, SMART_CRUSHER_MIN_NUMERIC_SAMPLES,
     SMART_CRUSHER_MIN_QUERY_TOKEN_LEN, SMART_CRUSHER_NULL_ERROR_VALUES, SMART_CRUSHER_OK_KEYS,
-    SMART_CRUSHER_OUTLIER_SIGMA, SMART_CRUSHER_OUTLIER_SKIP_KEYS, SMART_CRUSHER_QUERY_ARG_KEYS,
+    SMART_CRUSHER_OUTLIER_SKIP_KEYS, SMART_CRUSHER_QUERY_ARG_KEYS,
     SMART_CRUSHER_QUERY_STOPWORDS, SMART_CRUSHER_STATUS_KEYS, SMART_CRUSHER_TABULAR_MAX_ITEMS,
     SMART_CRUSHER_TABULAR_MIN_SAVINGS_PCT, SMART_CRUSHER_TAIL_KEEP, SMART_CRUSHER_TOON_MAX_BYTES,
     SMART_CRUSHER_TOON_MIN_SAVINGS_VS_MINIFIED_PCT, ZMode,
 };
+
+/// Parameter-free Satopää Kneedle elbow cutoff (Satopää et al., ICDCS 2011):
+/// given non-negative scores sorted descending, selects `k*` maximizing `y(k) - x(k)`.
+pub(crate) fn satopaa_kneedle_cutoff(sorted_desc_scores: &[f64], min_keep: usize) -> usize {
+    let n = sorted_desc_scores.len();
+    if n <= min_keep {
+        return n;
+    }
+    let total: f64 = sorted_desc_scores.iter().map(|&s| s.max(0.0)).sum();
+    if total <= 1e-12 {
+        return min_keep.min(n);
+    }
+    let mut cum = 0.0_f64;
+    let mut best_k = min_keep;
+    let mut best_diff = f64::NEG_INFINITY;
+    let denom = (n - 1).max(1) as f64;
+    for (idx, &score) in sorted_desc_scores.iter().enumerate() {
+        cum += score.max(0.0);
+        let diff = (cum / total) - (idx as f64 / denom);
+        if diff > best_diff {
+            best_diff = diff;
+            best_k = idx + 1;
+        }
+    }
+    best_k.clamp(min_keep, n)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JsonCrushKind {
@@ -41,33 +69,6 @@ pub enum JsonCrushKind {
 pub struct JsonCrushOutput {
     pub kind: JsonCrushKind,
     pub rendered: String,
-}
-
-#[derive(Debug, Default, Clone, Copy)]
-struct WelfordStats {
-    n: usize,
-    mean: f64,
-    m2: f64,
-}
-
-impl WelfordStats {
-    fn push(&mut self, x: f64) {
-        if !x.is_finite() {
-            return;
-        }
-        self.n += 1;
-        let delta = x - self.mean;
-        self.mean += delta / (self.n as f64);
-        let delta2 = x - self.mean;
-        self.m2 += delta * delta2;
-    }
-
-    fn stddev(&self) -> f64 {
-        match self.n >= 2 {
-            true => (self.m2 / ((self.n - 1) as f64)).sqrt(),
-            false => 0.0,
-        }
-    }
 }
 
 /// Extracts lowercase ASCII query keywords from tool arguments (`query`, `command`, `url`, `filter`, etc.)
@@ -109,14 +110,48 @@ fn max_kept_for_zmode(zmode: ZMode) -> usize {
     }
 }
 
+/// Detects NDJSON / JSONL streams (`>= 3` consecutive JSON object lines).
+fn looks_like_jsonl(trimmed: &str) -> bool {
+    let mut obj_lines = 0usize;
+    let mut checked = 0usize;
+    for line in trimmed.lines().take(12) {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        checked += 1;
+        if t.starts_with('{') && t.ends_with('}') && serde_json::from_str::<Value>(t).is_ok() {
+            obj_lines += 1;
+        }
+    }
+    checked >= 3 && obj_lines == checked
+}
+
 fn parse_json_payload(text: &str) -> Option<(Option<&str>, usize, Value)> {
     let (header, body) = split_optional_exit_header(text);
     let trimmed = body.trim();
     if !matches!(trimmed.as_bytes().first(), Some(b'{' | b'[')) {
         return None;
     }
-    let parsed: Value = serde_json::from_str(trimmed).ok()?;
-    Some((header, trimmed.len(), parsed))
+    if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+        return Some((header, trimmed.len(), parsed));
+    }
+    if looks_like_jsonl(trimmed) {
+        let mut items = Vec::new();
+        for line in trimmed.lines() {
+            let t = line.trim();
+            if t.is_empty() {
+                continue;
+            }
+            if let Ok(v) = serde_json::from_str::<Value>(t) {
+                items.push(v);
+            }
+        }
+        if items.len() >= 3 {
+            return Some((header, trimmed.len(), Value::Array(items)));
+        }
+    }
+    None
 }
 
 /// Core Tier-1 TOON encoder operating directly on an already-parsed `Value` (zero double parsing).
@@ -277,65 +312,97 @@ fn value_is_error_signal(val: &Value, depth: usize) -> bool {
     false
 }
 
-/// Single-pass Welford outlier detector over top-level numeric fields of JSON object arrays.
-/// Returns indices ordered by highest z-score (`> SMART_CRUSHER_OUTLIER_SIGMA`).
+/// Masking-resistant statistical outlier & regime-shift detector over top-level numeric fields:
+/// 1. Iglewicz-Hoaglin Modified Z-score using Median + MAD (`|0.6745 * (x - med) / MAD| > 3.5`),
+/// 2. Tukey outer IQR fence (`x < Q1 - 3*IQR || x > Q3 + 3*IQR`),
+/// 3. Page-Hinkley CUSUM numeric change-point detector (catches mean shifts even without spikes).
+/// Unlike Welford `mean ± 2σ`, one extreme spike cannot mask moderate anomalies in the same series.
 fn find_numeric_outliers(items: &[Value]) -> Vec<(usize, f64)> {
-    let mut stats_by_key: BTreeMap<&str, WelfordStats> = BTreeMap::new();
-    for item in items {
+    let mut series_by_key: BTreeMap<&str, Vec<(usize, f64)>> = BTreeMap::new();
+    for (idx, item) in items.iter().enumerate() {
         let Some(obj) = item.as_object() else {
             continue;
         };
         for (k, v) in obj {
-            // Skip monotonically increasing IDs / indices / timestamps via declarative table
             if SMART_CRUSHER_OUTLIER_SKIP_KEYS
                 .iter()
                 .any(|sk| k.eq_ignore_ascii_case(sk))
             {
                 continue;
             }
-            if let Some(num) = v.as_f64() {
-                stats_by_key.entry(k.as_str()).or_default().push(num);
+            if let Some(num) = v.as_f64()
+                && num.is_finite()
+            {
+                series_by_key.entry(k.as_str()).or_default().push((idx, num));
             }
         }
     }
 
-    let active_stats: Vec<(&str, f64, f64)> = stats_by_key
-        .into_iter()
-        .filter_map(|(k, st)| {
-            if st.n < SMART_CRUSHER_MIN_NUMERIC_SAMPLES {
-                return None;
-            }
-            let sd = st.stddev();
-            match sd > 1e-9 {
-                true => Some((k, st.mean, sd)),
-                false => None,
-            }
-        })
-        .collect();
-    if active_stats.is_empty() {
-        return Vec::new();
-    }
-
-    let mut ranked: Vec<(usize, f64)> = Vec::new();
-    for (idx, item) in items.iter().enumerate() {
-        let Some(obj) = item.as_object() else {
+    let mut best_score_by_idx: BTreeMap<usize, f64> = BTreeMap::new();
+    for series in series_by_key.values() {
+        if series.len() < SMART_CRUSHER_MIN_NUMERIC_SAMPLES.max(5) {
             continue;
-        };
-        let mut best_z = 0.0f64;
-        for &(k, mean, sd) in &active_stats {
-            if let Some(num) = obj.get(k).and_then(Value::as_f64) {
-                let z = (num - mean).abs() / sd;
-                if z > best_z {
-                    best_z = z;
+        }
+        let mut sorted: Vec<f64> = series.iter().map(|&(_, v)| v).collect();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let n = sorted.len();
+        let median = sorted[n / 2];
+        let q1 = sorted[n / 4];
+        let q3 = sorted[(3 * n) / 4];
+        let iqr = (q3 - q1).max(0.0);
+        let lower_fence = q1 - 3.0 * iqr;
+        let upper_fence = q3 + 3.0 * iqr;
+
+        let mut abs_devs: Vec<f64> = sorted.iter().map(|&v| (v - median).abs()).collect();
+        abs_devs.sort_by(|a, b| a.total_cmp(b));
+        let mad = abs_devs[abs_devs.len() / 2];
+
+        for &(idx, v) in series {
+            let mut score = 0.0f64;
+            if mad > 1e-12 {
+                let mz = (0.6745 * (v - median).abs()) / mad;
+                if mz > 3.5 {
+                    score = score.max(mz);
+                }
+            } else if iqr > 1e-12 && (v < lower_fence || v > upper_fence) {
+                score = score.max(4.0 + (v - median).abs() / iqr);
+            } else if (v - median).abs() > 1e-9 && mad == 0.0 && iqr == 0.0 {
+                // Constant series with a single rare non-median spike (e.g. 99 zeros + one 42).
+                score = score.max(5.0);
+            }
+            if score > 0.0 {
+                let entry = best_score_by_idx.entry(idx).or_insert(0.0);
+                if score > *entry {
+                    *entry = score;
                 }
             }
         }
-        if best_z > SMART_CRUSHER_OUTLIER_SIGMA {
-            ranked.push((idx, best_z));
+
+        // Page-Hinkley CUSUM change-point detector (bidirectional cumulative deviation from median)
+        let scale = (mad * 1.4826).max(iqr / 1.349).max(1e-6);
+        let delta = 0.5 * scale;
+        let threshold = 4.5 * scale;
+        let mut pos_cusum = 0.0f64;
+        let mut neg_cusum = 0.0f64;
+        for &(idx, v) in series {
+            pos_cusum = (pos_cusum + (v - median) - delta).max(0.0);
+            neg_cusum = (neg_cusum + (median - v) - delta).max(0.0);
+            if pos_cusum > threshold || neg_cusum > threshold {
+                let entry = best_score_by_idx.entry(idx).or_insert(0.0);
+                *entry = entry.max(3.8);
+                pos_cusum = 0.0;
+                neg_cusum = 0.0;
+            }
         }
     }
 
+    let mut ranked: Vec<(usize, f64)> = best_score_by_idx.into_iter().collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    if ranked.len() > 2 {
+        let scores: Vec<f64> = ranked.iter().map(|&(_, s)| s).collect();
+        let knee = satopaa_kneedle_cutoff(&scores, 2).min(SMART_CRUSHER_MAX_OUTLIER_ITEMS);
+        ranked.truncate(knee);
+    }
     ranked
 }
 

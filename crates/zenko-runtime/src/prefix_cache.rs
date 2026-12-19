@@ -15,7 +15,7 @@
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
@@ -49,6 +49,20 @@ struct SessionPrefixState {
     calibrated_bpt: f64,
     chunk_refs: HashMap<(PathBuf, String), CachedFileChunk>,
     chunk_lru: VecDeque<(PathBuf, String)>,
+    /// Historical `(display_path -> content_sha256)` surviving Stage-A microcompaction so
+    /// re-reads distinguish true controller starvation faults from legitimate external edits.
+    historical_read_hashes: HashMap<String, String>,
+    /// Sliding ring of recently read paths for 1-step & 2-step Markov transition lookahead.
+    recent_read_paths: VecDeque<String>,
+    markov_transitions: HashMap<String, HashMap<String, u16>>,
+    /// Working-set file paths shielded from Stage-A microcompaction after a verified SSA fault.
+    protected_working_set: BTreeSet<String>,
+    ssa_page_faults: u64,
+    ssa_external_refreshes: u64,
+    /// Turn >= 2 Cross-Turn Token-Diff volatility hoister state.
+    prev_raw_system_tokens: Vec<String>,
+    diff_volatile_indices: BTreeSet<usize>,
+    hoisted_volatile_count: u64,
 }
 
 impl Default for SessionPrefixState {
@@ -59,11 +73,68 @@ impl Default for SessionPrefixState {
             calibrated_bpt: zenko_core::TOKEN_CALIBRATION_DEFAULT_BYTES_PER_TOK,
             chunk_refs: HashMap::new(),
             chunk_lru: VecDeque::new(),
+            historical_read_hashes: HashMap::new(),
+            recent_read_paths: VecDeque::new(),
+            markov_transitions: HashMap::new(),
+            protected_working_set: BTreeSet::new(),
+            ssa_page_faults: 0,
+            ssa_external_refreshes: 0,
+            prev_raw_system_tokens: Vec::new(),
+            diff_volatile_indices: BTreeSet::new(),
+            hoisted_volatile_count: 0,
         }
     }
 }
 
 impl SessionPrefixState {
+    fn record_markov_read(&mut self, display_path: &str) {
+        if let Some(prev) = self.recent_read_paths.back()
+            && prev != display_path
+        {
+            let entry = self
+                .markov_transitions
+                .entry(prev.clone())
+                .or_default()
+                .entry(display_path.to_string())
+                .or_insert(0);
+            *entry = entry.saturating_add(2);
+        }
+        // 2-step lookahead bridges over intervening 1-hit scan noise (`A -> [noise] -> B`).
+        if self.recent_read_paths.len() >= 2 {
+            let prev2 = &self.recent_read_paths[self.recent_read_paths.len() - 2];
+            if prev2 != display_path {
+                let entry = self
+                    .markov_transitions
+                    .entry(prev2.clone())
+                    .or_default()
+                    .entry(display_path.to_string())
+                    .or_insert(0);
+                *entry = entry.saturating_add(1);
+            }
+        }
+        self.recent_read_paths.push_back(display_path.to_string());
+        while self.recent_read_paths.len() > zenko_core::SSA_LOOKAHEAD_HISTORY_CAP {
+            self.recent_read_paths.pop_front();
+        }
+    }
+
+    fn top_markov_successors(&self, path: &str, limit: usize) -> Vec<String> {
+        let Some(next_map) = self.markov_transitions.get(path) else {
+            return Vec::new();
+        };
+        let total: u32 = next_map.values().map(|&c| c as u32).sum();
+        if total == 0 {
+            return Vec::new();
+        }
+        let mut ranked: Vec<(&String, u16)> = next_map.iter().map(|(k, &v)| (k, v)).collect();
+        ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        ranked
+            .into_iter()
+            .filter(|(_, c)| (*c as f64) / (total as f64) >= zenko_core::SSA_CYCLIC_PROTECT_MIN_SCORE)
+            .take(limit)
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
     fn clear_chunk_refs(&mut self) {
         self.chunk_refs.clear();
         self.chunk_lru.clear();
@@ -191,6 +262,13 @@ fn serialize_message_canonical(msg: &ChatMessage) -> Vec<u8> {
         buf.extend_from_slice(tc.name.as_bytes());
         buf.push(0x1E);
         buf.extend_from_slice(canonicalize_json(&tc.arguments).to_string().as_bytes());
+    }
+    for img in &msg.images {
+        buf.push(0x1C);
+        buf.extend_from_slice(img.mime_type.as_bytes());
+        buf.push(0x1E);
+        buf.extend_from_slice(&img.data_base64.len().to_le_bytes());
+        buf.extend_from_slice(sha256_short_hex(&img.data_base64).as_bytes());
     }
     buf
 }
@@ -502,11 +580,38 @@ impl SessionPrefixTracker {
             let saved_bytes = raw_output.len().saturating_sub(stub.len());
             let saved_tokens = saved_bytes / 4;
             state.touch_chunk(&key);
+            state.record_markov_read(&display_path);
             if saved_tokens > 0 {
                 return Some((stub, saved_tokens, content_sha256));
             }
             return None;
         }
+
+        // Verified SSA Page-Fault Discrimination:
+        // If `key` is NOT in live `chunk_refs` (evicted/compacted) yet `historical_read_hashes`
+        // matches the EXACT same `content_sha256`, this re-read is a true controller starvation
+        // fault — shield `display_path` + its top 2-step Markov successors from Stage-A eviction!
+        if !state.chunk_refs.contains_key(&key)
+            && let Some(prev_hash) = state.historical_read_hashes.get(&display_path)
+        {
+            if prev_hash == &content_sha256 {
+                state.ssa_page_faults = state.ssa_page_faults.saturating_add(1);
+                if state.protected_working_set.len() < 12 {
+                    state.protected_working_set.insert(display_path.clone());
+                    for succ in state.top_markov_successors(&display_path, 2) {
+                        if state.protected_working_set.len() < 12 {
+                            state.protected_working_set.insert(succ);
+                        }
+                    }
+                }
+            } else {
+                state.ssa_external_refreshes = state.ssa_external_refreshes.saturating_add(1);
+            }
+        }
+        state.record_markov_read(&display_path);
+        state
+            .historical_read_hashes
+            .insert(display_path, content_sha256.clone());
 
         state.insert_chunk(
             key,
@@ -519,6 +624,109 @@ impl SessionPrefixTracker {
         );
         guard.evict_if_needed();
         None
+    }
+
+    /// Returns paths currently protected in the session's verified cyclic working set.
+    pub fn protected_working_set(&self, session_id: &str) -> BTreeSet<String> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.sessions.get(session_id).map(|s| s.protected_working_set.clone()))
+            .unwrap_or_default()
+    }
+
+    /// Returns `(ssa_page_faults, ssa_external_refreshes, hoisted_volatile_count)` telemetry.
+    pub fn ssa_and_hoist_stats(&self, session_id: &str) -> (u64, u64, u64) {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| {
+                g.sessions.get(session_id).map(|s| {
+                    (
+                        s.ssa_page_faults,
+                        s.ssa_external_refreshes,
+                        s.hoisted_volatile_count,
+                    )
+                })
+            })
+            .unwrap_or((0, 0, 0))
+    }
+
+    /// Automatic zero-regex Cross-Turn Volatile-Token Hoisting (`PrefixCacheAligner`):
+    /// - Turn 1 Byte DFA hoists exact RFC-3339 timestamps & RFC-4122 UUIDs into stable slots
+    ///   while strictly preserving static Git SHAs and plain dates.
+    /// - Turn >= 2 Cross-Turn Token-Diff hoists any whitespace-token slot whose value mutated
+    ///   across turns so rotating build counters or dynamic headers never bust Zone-0 KV cache!
+    /// Returns `(stabilized_system_prompt, hoisted_slot_bindings_for_tier3_tail)`.
+    pub fn stabilize_system_prompt(
+        &self,
+        session_id: &str,
+        raw_system: &str,
+    ) -> (String, Vec<(String, String)>) {
+        let (dfa_text, mut hoisted) = hoist_volatile_dfa_tokens(raw_system);
+        let Ok(mut guard) = self.inner.lock() else {
+            return (dfa_text, hoisted);
+        };
+        guard.touch(session_id);
+        let state = guard.sessions.entry(session_id.to_string()).or_default();
+
+        let curr_tokens: Vec<String> = dfa_text.split_whitespace().map(String::from).collect();
+        if !state.prev_raw_system_tokens.is_empty()
+            && state.prev_raw_system_tokens.len() == curr_tokens.len()
+        {
+            for (idx, (prev_tok, curr_tok)) in state
+                .prev_raw_system_tokens
+                .iter()
+                .zip(curr_tokens.iter())
+                .enumerate()
+            {
+                if prev_tok != curr_tok {
+                    state.diff_volatile_indices.insert(idx);
+                }
+            }
+        }
+        state.prev_raw_system_tokens = curr_tokens;
+
+        let final_text = match state.diff_volatile_indices.is_empty() {
+            true => dfa_text,
+            false => {
+                let mut rebuilt = String::with_capacity(dfa_text.len());
+                let bytes = dfa_text.as_bytes();
+                let mut pos = 0usize;
+                let mut tok_idx = 0usize;
+                let mut diff_slot = 0usize;
+                while pos < bytes.len() {
+                    if bytes[pos].is_ascii_whitespace() {
+                        rebuilt.push(bytes[pos] as char);
+                        pos += 1;
+                        continue;
+                    }
+                    let start = pos;
+                    while pos < bytes.len() && !bytes[pos].is_ascii_whitespace() {
+                        pos += 1;
+                    }
+                    let tok = &dfa_text[start..pos];
+                    if state.diff_volatile_indices.contains(&tok_idx) {
+                        let slot = format!("<ZENKO_VOLATILE_DIFF_{diff_slot}>");
+                        diff_slot += 1;
+                        hoisted.push((slot.clone(), tok.to_string()));
+                        rebuilt.push_str(&slot);
+                    } else {
+                        rebuilt.push_str(tok);
+                    }
+                    tok_idx += 1;
+                }
+                rebuilt
+            }
+        };
+
+        if !hoisted.is_empty() {
+            state.hoisted_volatile_count = state
+                .hoisted_volatile_count
+                .saturating_add(hoisted.len() as u64);
+        }
+        guard.evict_if_needed();
+        (final_text, hoisted)
     }
 
     /// Invalidates any cached chunk references for a mutated file path.
@@ -548,6 +756,134 @@ impl SessionPrefixTracker {
             }
         }
     }
+}
+
+/// Pure single-pass zero-regex Byte DFA hoisting exact RFC-3339 timestamps (`YYYY-MM-DDTHH:MM:SS...`)
+/// and RFC-4122 UUIDs (`8-4-4-4-12` hex with hyphens) out of static prefixes into stable slots
+/// `<ZENKO_VOLATILE_k>` without ever touching static Git SHAs or plain dates (`2026-12-19`).
+fn hoist_volatile_dfa_tokens(raw: &str) -> (String, Vec<(String, String)>) {
+    let bytes = raw.as_bytes();
+    let n = bytes.len();
+    let mut out = String::with_capacity(n);
+    let mut hoisted: Vec<(String, String)> = Vec::new();
+    let mut i = 0usize;
+    let mut slot_seq = 0usize;
+
+    while i < n {
+        if let Some(len) = match_rfc3339_timestamp(bytes, i) {
+            let val = &raw[i..i + len];
+            let slot = format!("<ZENKO_VOLATILE_{slot_seq}>");
+            slot_seq += 1;
+            hoisted.push((slot.clone(), val.to_string()));
+            out.push_str(&slot);
+            i += len;
+            continue;
+        }
+        if let Some(len) = match_rfc4122_uuid(bytes, i) {
+            let val = &raw[i..i + len];
+            let slot = format!("<ZENKO_VOLATILE_{slot_seq}>");
+            slot_seq += 1;
+            hoisted.push((slot.clone(), val.to_string()));
+            out.push_str(&slot);
+            i += len;
+            continue;
+        }
+        let ch = raw[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    (out, hoisted)
+}
+
+fn match_rfc3339_timestamp(b: &[u8], i: usize) -> Option<usize> {
+    if i + 19 > b.len() {
+        return None;
+    }
+    if i > 0 && b[i - 1].is_ascii_alphanumeric() {
+        return None;
+    }
+    let is_d = |idx: usize| b[idx].is_ascii_digit();
+    let ok = is_d(i)
+        && is_d(i + 1)
+        && is_d(i + 2)
+        && is_d(i + 3)
+        && b[i + 4] == b'-'
+        && is_d(i + 5)
+        && is_d(i + 6)
+        && b[i + 7] == b'-'
+        && is_d(i + 8)
+        && is_d(i + 9)
+        && matches!(b[i + 10], b'T' | b't')
+        && is_d(i + 11)
+        && is_d(i + 12)
+        && b[i + 13] == b':'
+        && is_d(i + 14)
+        && is_d(i + 15)
+        && b[i + 16] == b':'
+        && is_d(i + 17)
+        && is_d(i + 18);
+    if !ok {
+        return None;
+    }
+    let month = (b[i + 5] - b'0') * 10 + (b[i + 6] - b'0');
+    let day = (b[i + 8] - b'0') * 10 + (b[i + 9] - b'0');
+    let hour = (b[i + 11] - b'0') * 10 + (b[i + 12] - b'0');
+    let min = (b[i + 14] - b'0') * 10 + (b[i + 15] - b'0');
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 {
+        return None;
+    }
+    let mut end = i + 19;
+    if end < b.len() && b[end] == b'.' {
+        let mut frac = end + 1;
+        while frac < b.len() && b[frac].is_ascii_digit() && frac - end <= 10 {
+            frac += 1;
+        }
+        if frac > end + 1 {
+            end = frac;
+        }
+    }
+    if end < b.len() && matches!(b[end], b'Z' | b'z') {
+        end += 1;
+    } else if end + 6 <= b.len()
+        && matches!(b[end], b'+' | b'-')
+        && b[end + 1].is_ascii_digit()
+        && b[end + 2].is_ascii_digit()
+        && b[end + 3] == b':'
+        && b[end + 4].is_ascii_digit()
+        && b[end + 5].is_ascii_digit()
+    {
+        end += 6;
+    }
+    Some(end - i)
+}
+
+fn match_rfc4122_uuid(b: &[u8], i: usize) -> Option<usize> {
+    if i + 36 > b.len() {
+        return None;
+    }
+    if i > 0 && b[i - 1].is_ascii_alphanumeric() {
+        return None;
+    }
+    if i + 36 < b.len() && b[i + 36].is_ascii_alphanumeric() {
+        return None;
+    }
+    for off in 0..36 {
+        let ch = b[i + off];
+        match off {
+            8 | 13 | 18 | 23 => {
+                if ch != b'-' {
+                    return None;
+                }
+            }
+            _ => {
+                if !ch.is_ascii_hexdigit() {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(36)
 }
 
 #[cfg(test)]
@@ -672,5 +1008,35 @@ mod tests {
             .is_none());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn volatile_hoister_stabilizes_rfc3339_uuid_and_cross_turn_counters_preserving_git_sha() {
+        let tracker = SessionPrefixTracker::new();
+        let git_sha = "fb707ae1234567890abcdef1234567890abcdef1";
+        let raw1 = format!(
+            "System commit={git_sha} ts=2026-12-19T12:00:00Z req=550e8400-e29b-41d4-a716-446655440000 build=41"
+        );
+        let (s1, h1) = tracker.stabilize_system_prompt("sv1", &raw1);
+        assert!(s1.contains(git_sha), "static Git SHA must never be hoisted");
+        assert!(s1.contains("<ZENKO_VOLATILE_0>"));
+        assert!(s1.contains("<ZENKO_VOLATILE_1>"));
+        assert_eq!(h1.len(), 2);
+
+        // Turn 2: `build=42` changed -> Cross-Turn Token-Diff automatically hoists it!
+        let raw2 = format!(
+            "System commit={git_sha} ts=2026-12-19T12:05:00Z req=660e8400-e29b-41d4-a716-446655440099 build=42"
+        );
+        let (s2, h2) = tracker.stabilize_system_prompt("sv1", &raw2);
+        assert!(s2.contains(git_sha));
+        assert!(s2.contains("<ZENKO_VOLATILE_DIFF_0>"));
+        assert!(h2.iter().any(|(_, v)| v == "build=42"));
+
+        // Turn 3: `build=43` produces byte-identical prefix to Turn 2!
+        let raw3 = format!(
+            "System commit={git_sha} ts=2026-12-19T12:10:00Z req=770e8400-e29b-41d4-a716-446655440077 build=43"
+        );
+        let (s3, _) = tracker.stabilize_system_prompt("sv1", &raw3);
+        assert_eq!(s2, s3, "Turn 2+ stabilized prefixes must remain byte-identical");
     }
 }

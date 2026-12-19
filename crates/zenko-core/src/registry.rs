@@ -33,7 +33,7 @@ use crate::{
     TOOL_DELEGATE_CODEX, TOOL_DELEGATE_GEMINI, TOOL_SPAWN_AGENT, TOOL_TOKEN_ECONOMY, TOOL_TOOL_SEARCH, TOOL_WEB_FETCH, TOOL_WEB_SEARCH,
     TOOL_WRITE_FILE, TOOL_ZBROWSER, TOOL_ZCRAWL, TOOL_ZPOWERS, TOOL_ZSEARCH, TOOL_ZSEARCH_RECALL,
     PROVIDER_ID_OPENAI_CODEX, ResearchVolatility, ToolSet,
-    VAULT_KEY_BRAVE_SEARCH, VAULT_KEY_CEREBRAS, VAULT_KEY_CLOUDFLARE, VAULT_KEY_COHERE,
+    VAULT_KEY_ANTHROPIC, VAULT_KEY_BRAVE_SEARCH, VAULT_KEY_CEREBRAS, VAULT_KEY_CLOUDFLARE, VAULT_KEY_COHERE,
     VAULT_KEY_CUSTOM_PROVIDER, VAULT_KEY_DEEPSEEK, VAULT_KEY_FIREWORKS, VAULT_KEY_GEMINI,
     VAULT_KEY_GROQ, VAULT_KEY_HUGGINGFACE, VAULT_KEY_MINIMAX, VAULT_KEY_MISTRAL, VAULT_KEY_NVIDIA,
     VAULT_KEY_OLLAMA, VAULT_KEY_OPENAI, VAULT_KEY_OPENAI_CODEX_OAUTH, VAULT_KEY_OPENCODE_ZEN,
@@ -73,6 +73,7 @@ pub enum ProviderDialect {
     MiniMax,
     OpenAiCompat,
     OpenAiResponses,
+    Anthropic,
 }
 
 /// Access/pricing tier classification shared across CLI, WebUI, and discovery.
@@ -1057,9 +1058,30 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
         dialect: ProviderDialect::OpenAiCompat,
     },
     ProviderDescriptor {
+        id: "anthropic",
+        label: "Anthropic (Direct)",
+        description: "Direct Anthropic Messages API (/v1/messages) with native extended thinking signatures and multi-breakpoint prompt caching.",
+        default_base_url: "https://api.anthropic.com/v1",
+        metadata_keys: &["anthropic"],
+        requires_api_key: true,
+        uses_oauth: false,
+        is_local_free: false,
+        vault_secret_key: VAULT_KEY_ANTHROPIC,
+        supports_prompt_caching: true,
+        supports_prompt_cache_key: false,
+        supports_tool_extra_content: false,
+        supports_sticky_routing: false,
+        supports_stream_options: false,
+        supports_reasoning_effort: true,
+        tier: ProviderTier::Paid,
+        free_quota: "",
+        signup_url: "https://console.anthropic.com/settings/keys",
+        dialect: ProviderDialect::Anthropic,
+    },
+    ProviderDescriptor {
         id: "deepseek",
         label: "DeepSeek",
-        description: "Direct DeepSeek reasoning and chat API with automatic prefix caching.",
+        description: "Direct DeepSeek reasoning and chat API with automatic prefix caching and turn-scoped reasoning.",
         default_base_url: "https://api.deepseek.com/v1",
         metadata_keys: &["deepseek"],
         requires_api_key: true,
@@ -1071,7 +1093,7 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
         supports_tool_extra_content: false,
         supports_sticky_routing: false,
         supports_stream_options: true,
-        supports_reasoning_effort: true,
+        supports_reasoning_effort: false,
         tier: ProviderTier::Paid,
         free_quota: "",
         signup_url: "https://platform.deepseek.com/api_keys",
@@ -1101,14 +1123,14 @@ pub const PROVIDER_REGISTRY: &[ProviderDescriptor] = &[
     ProviderDescriptor {
         id: "zai",
         label: "Z.AI (GLM)",
-        description: "Official Z.AI OpenAI-compatible endpoint for GLM coding and reasoning models.",
+        description: "Official Z.AI endpoint for GLM coding and reasoning models with preserved thinking & prefix caching.",
         default_base_url: "https://api.z.ai/api/paas/v4",
         metadata_keys: &["zai", "zhipuai"],
         requires_api_key: true,
         uses_oauth: false,
         is_local_free: false,
         vault_secret_key: VAULT_KEY_ZAI,
-        supports_prompt_caching: false,
+        supports_prompt_caching: true,
         supports_prompt_cache_key: false,
         supports_tool_extra_content: false,
         supports_sticky_routing: false,
@@ -3635,23 +3657,11 @@ pub fn find_mcp_poison_rule(kind: crate::McpPoisonKind) -> &'static McpPoisonRul
 }
 
 /// Shared zero-regex Unicode stealth classifier detecting Trojan Source Bidi overrides,
-/// Unicode Tag Block (`U+E0000..=U+E007F`), and invisible zero-width spoofing characters.
+/// Unicode Tag Block (`U+E0000..=U+E007F`), Variation Selectors Supplement (`U+E0100..=U+E01EF`),
+/// and invisible zero-width spoofing characters.
 pub fn detect_stealth_unicode_kind(text: &str) -> Option<&'static str> {
-    for (idx, ch) in text.char_indices() {
-        if crate::AUDIT_TROJAN_BIDI_CHARS.contains(&ch) {
-            return Some("Trojan Source Bidi override");
-        }
-        if (crate::SECURITY_UNICODE_TAG_START..=crate::SECURITY_UNICODE_TAG_END).contains(&ch) {
-            return Some("Unicode Tag Block stealth char");
-        }
-        if crate::SECURITY_INVISIBLE_UNICODE_CHARS.contains(&ch) {
-            return Some("invisible zero-width format char");
-        }
-        if ch == '\u{FEFF}' && idx > 0 {
-            return Some("embedded zero-width BOM char");
-        }
-    }
-    None
+    text.char_indices()
+        .find_map(|(idx, ch)| crate::classify_stealth_char(ch, idx))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

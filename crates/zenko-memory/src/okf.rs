@@ -19,8 +19,9 @@ use std::path::{Component, Path, PathBuf};
 use zenko_core::{
     CONTEXT_FRONTMATTER_STABLE_ID_KEY, MEMORY_RRF_K, OKF_DEFAULT_WRITE_DIR, OKF_DISCOVERY_DIRS,
     OKF_EXPIRING_SOON_DAYS,
-    OKF_FRONTMATTER_DELIM, OKF_KEY_AT, OKF_KEY_BY, OKF_KEY_DESCRIPTION, OKF_KEY_OWNER,
-    OKF_KEY_RESOURCE, OKF_KEY_SOURCES, OKF_KEY_STALE_AFTER, OKF_KEY_STATUS, OKF_KEY_SUMMARY,
+    OKF_FRONTMATTER_DELIM, OKF_KEY_AT, OKF_KEY_BY, OKF_KEY_DESCRIPTION, OKF_KEY_GENERATED,
+    OKF_KEY_GENERATED_AT, OKF_KEY_OWNER, OKF_KEY_RESOURCE, OKF_KEY_SOURCES, OKF_KEY_STALE_AFTER,
+    OKF_KEY_STATUS, OKF_KEY_SUMMARY,
     OKF_KEY_TAGS, OKF_KEY_TITLE, OKF_KEY_TYPE, OKF_KEY_VERIFIED, OKF_KEY_VERIFIED_AT,
     OKF_KEY_VERIFIED_BY, OKF_MAX_FILE_BYTES, OKF_MAX_FILES_SCAN, OKF_MAX_GRAPH_HOPS,
     OKF_MAX_LINKS_PER_DOC, OKF_MAX_SOURCES_PER_DOC, OKF_RECON_MAX_HITS, OKF_SUMMARY_PREVIEW_CHARS,
@@ -171,6 +172,7 @@ fn push_unique_capped(target: &mut Vec<String>, val: String, cap: usize) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FrontmatterSection {
     Root,
+    Generated,
     Verified,
     Sources,
     Tags,
@@ -372,6 +374,7 @@ pub fn parse_okf_document(
     let mut status = OkfDocStatus::Active;
     let mut owner: Option<String> = None;
     let mut tags: Vec<String> = Vec::new();
+    let mut generated_at: Option<String> = None;
     let mut verified_by: Option<String> = None;
     let mut verified_at: Option<String> = None;
     let mut stale_after: Option<String> = None;
@@ -435,6 +438,19 @@ pub fn parse_okf_document(
                     }
                 }
             },
+            FrontmatterSection::Generated => {
+                if let Some((k, v)) = trimmed.split_once(':') {
+                    let val = unquote_scalar(v);
+                    match k.trim().to_ascii_lowercase().as_str() {
+                        k if k == OKF_KEY_AT || k == OKF_KEY_GENERATED_AT => {
+                            if !val.is_empty() {
+                                generated_at = Some(val);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
             FrontmatterSection::Verified => {
                 if let Some((k, v)) = trimmed.split_once(':') {
                     let val = unquote_scalar(v);
@@ -493,6 +509,15 @@ pub fn parse_okf_document(
                             owner = Some(val);
                         }
                     }
+                    k if k == OKF_KEY_GENERATED_AT => {
+                        if !val.is_empty() {
+                            generated_at = Some(val);
+                        }
+                    }
+                    k if k == OKF_KEY_GENERATED => match val_trimmed.is_empty() {
+                        true => stack.push((indent, FrontmatterSection::Generated)),
+                        false => {}
+                    },
                     k if k == OKF_KEY_VERIFIED_BY => {
                         if !val.is_empty() {
                             verified_by = Some(val);
@@ -563,13 +588,38 @@ pub fn parse_okf_document(
         .filter(|linked_id| linked_id != &id)
         .collect();
 
+    // OKF v0.3 monotone epistemic invariant (`verified.at >= generated.at`):
+    // Any edit newer than the latest verification stamp auto-demotes prior reviews to `Unverified`.
+    let unverified_after_edit = match (
+        generated_at.as_deref().and_then(parse_okf_timestamp),
+        verified_at.as_deref().and_then(parse_okf_timestamp),
+    ) {
+        (Some(gen_dt), Some(ver_dt)) => gen_dt > ver_dt,
+        (Some(_), None) => verified_by.is_some(),
+        _ => false,
+    };
+    let effective_verified_by = match unverified_after_edit {
+        true => None,
+        false => verified_by.as_deref(),
+    };
+    let effective_verified_at = match unverified_after_edit {
+        true => None,
+        false => verified_at.as_deref(),
+    };
+    if unverified_after_edit && !summary.contains("[UNVERIFIED_AFTER_EDIT]") {
+        summary = match summary.is_empty() {
+            true => "[UNVERIFIED_AFTER_EDIT]".to_string(),
+            false => format!("[UNVERIFIED_AFTER_EDIT] {summary}"),
+        };
+    }
+
     let freshness = evaluate_freshness(stale_after.as_deref(), now);
     let (missing_sources, drifted_sources) =
-        evaluate_source_provenance(workspace_dir, &sources, verified_at.as_deref());
+        evaluate_source_provenance(workspace_dir, &sources, effective_verified_at);
     let trust_tier = evaluate_trust_tier(
         status,
-        verified_by.as_deref(),
-        verified_at.as_deref(),
+        effective_verified_by,
+        effective_verified_at,
         &missing_sources,
         &drifted_sources,
     );
@@ -1307,6 +1357,13 @@ Handles payment retries and links to [Broken](missing.md).
         let hits = search_okf_catalog(&base, "authentication pipeline", None, true, 5);
         assert!(!hits.is_empty());
         assert_eq!(hits[0].summary.id, "knowledge/auth");
+
+        // OKF v0.3 monotone epistemic invariant: generated.at > verified.at auto-demotes review!
+        let edited_doc = "---\ntype: concept\ntitle: Edited Spec\ngenerated:\n  by: agent:zenko\n  at: 2026-12-19T12:00:00Z\nverified:\n  by: human:aswin\n  at: 2026-12-10T10:00:00Z\n---\n\nUpdated body.\n";
+        let parsed = parse_okf_document(&base, "knowledge/edited.md", edited_doc, Utc::now())
+            .expect("parsed edited doc");
+        assert_eq!(parsed.trust_tier, OkfTrustTier::Unverified);
+        assert!(parsed.summary.contains("[UNVERIFIED_AFTER_EDIT]"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

@@ -1,6 +1,10 @@
 //! Unified multi-provider HTTP client supporting OpenRouter, MiniMax, OpenAI, DeepSeek,
 //! Gemini, Ollama, and custom OpenAI-compatible endpoints with live model discovery.
 
+use crate::anthropic::{
+    AnthropicSseAccumulator, build_anthropic_request_body, emit_anthropic_non_streaming_response,
+    process_anthropic_sse_line,
+};
 use crate::dialect::{
     apply_chat_headers, build_request_body_for_descriptor, resolve_dialect, verify_endpoint,
 };
@@ -84,6 +88,7 @@ impl UnifiedLlmProvider {
             ProviderDialect::MiniMax => "minimax",
             ProviderDialect::OpenRouter => "openrouter",
             ProviderDialect::OpenAiResponses => PROVIDER_ID_OPENAI_CODEX,
+            ProviderDialect::Anthropic => "anthropic",
             ProviderDialect::OpenAiCompat => "custom",
         };
         Self::for_provider(client, inferred_id, url_str, api_key)
@@ -333,9 +338,11 @@ impl UnifiedLlmProvider {
         }
 
         let is_responses_api = dialect == ProviderDialect::OpenAiResponses;
-        let endpoint = match is_responses_api {
-            true => format!("{base}/responses"),
-            false => format!("{base}/chat/completions"),
+        let is_anthropic_api = dialect == ProviderDialect::Anthropic;
+        let endpoint = match dialect {
+            ProviderDialect::OpenAiResponses => format!("{base}/responses"),
+            ProviderDialect::Anthropic => format!("{base}/messages"),
+            _ => format!("{base}/chat/completions"),
         };
         let has_images = req.messages.iter().any(|m| !m.images.is_empty());
         let is_streaming = is_responses_api || req.enable_streaming;
@@ -345,9 +352,12 @@ impl UnifiedLlmProvider {
         };
 
         let send_once = |payload_req: &ChatRequest, include_reasoning: bool| {
-            let body = match is_responses_api {
-                true => build_responses_request_body_with_reasoning(payload_req, include_reasoning),
-                false => build_request_body_for_descriptor(dialect, desc, payload_req),
+            let body = match dialect {
+                ProviderDialect::OpenAiResponses => {
+                    build_responses_request_body_with_reasoning(payload_req, include_reasoning)
+                }
+                ProviderDialect::Anthropic => build_anthropic_request_body(payload_req),
+                _ => build_request_body_for_descriptor(dialect, desc, payload_req),
             };
             let mut http_req = self
                 .client
@@ -357,7 +367,10 @@ impl UnifiedLlmProvider {
             if let Some(ref k) = key
                 && !k.trim().is_empty()
             {
-                http_req = http_req.bearer_auth(k.as_str());
+                http_req = match is_anthropic_api {
+                    true => http_req.header("x-api-key", k.as_str()),
+                    false => http_req.bearer_auth(k.as_str()),
+                };
             }
             http_req = apply_chat_headers(dialect, http_req, payload_req);
             http_req.json(&body).send()
@@ -483,7 +496,11 @@ impl UnifiedLlmProvider {
                 };
                 match parsed {
                     Ok(val) => {
-                        if let Err(e) = emit_non_streaming_response(&val, &tx).await {
+                        let emit_res = match is_anthropic_api {
+                            true => emit_anthropic_non_streaming_response(&val, &tx).await,
+                            false => emit_non_streaming_response(&val, &tx).await,
+                        };
+                        if let Err(e) = emit_res {
                             let _ = tx.send(Err(e)).await;
                         }
                     }
@@ -502,6 +519,7 @@ impl UnifiedLlmProvider {
             let mut decoder = SseByteLineDecoder::with_capacity(1024);
             let mut acc = SseAccumulator::default();
             let mut resp_acc = ResponsesSseAccumulator::default();
+            let mut anth_acc = AnthropicSseAccumulator::default();
 
             loop {
                 let next_chunk = tokio::select! {
@@ -533,15 +551,21 @@ impl UnifiedLlmProvider {
                             }
                         };
                         for line in lines {
-                            let step = match is_responses_api {
-                                true => process_responses_sse_line(&line, &mut resp_acc, &tx).await,
-                                false => process_sse_line(&line, &mut acc, &tx).await,
+                            let step = match (is_responses_api, is_anthropic_api) {
+                                (true, _) => {
+                                    process_responses_sse_line(&line, &mut resp_acc, &tx).await
+                                }
+                                (_, true) => {
+                                    process_anthropic_sse_line(&line, &mut anth_acc, &tx).await
+                                }
+                                _ => process_sse_line(&line, &mut acc, &tx).await,
                             };
                             match step {
                                 Ok(true) => {
-                                    let finish_reason = match is_responses_api {
-                                        true => resp_acc.finish_reason.take(),
-                                        false => acc.finish_reason.take(),
+                                    let finish_reason = match (is_responses_api, is_anthropic_api) {
+                                        (true, _) => resp_acc.finish_reason.take(),
+                                        (_, true) => anth_acc.finish_reason.take(),
+                                        _ => acc.finish_reason.take(),
                                     };
                                     let _ = tx.send(Ok(LlmDelta::Done { finish_reason })).await;
                                     return;
@@ -562,21 +586,30 @@ impl UnifiedLlmProvider {
                     }
                     None => {
                         if let Some(tail) = decoder.finish() {
-                            let tail_res = match is_responses_api {
-                                true => process_responses_sse_line(&tail, &mut resp_acc, &tx).await,
-                                false => process_sse_line(&tail, &mut acc, &tx).await,
+                            let tail_res = match (is_responses_api, is_anthropic_api) {
+                                (true, _) => {
+                                    process_responses_sse_line(&tail, &mut resp_acc, &tx).await
+                                }
+                                (_, true) => {
+                                    process_anthropic_sse_line(&tail, &mut anth_acc, &tx).await
+                                }
+                                _ => process_sse_line(&tail, &mut acc, &tx).await,
                             };
                             if let Err(e) = tail_res {
                                 let _ = tx.send(Err(e)).await;
                                 return;
                             }
                         }
-                        let finish_reason = match is_responses_api {
-                            true => {
+                        let finish_reason = match (is_responses_api, is_anthropic_api) {
+                            (true, _) => {
                                 resp_acc.flush_all(&tx).await;
                                 resp_acc.finish_reason.take()
                             }
-                            false => {
+                            (_, true) => {
+                                anth_acc.flush_all(&tx).await;
+                                anth_acc.finish_reason.take()
+                            }
+                            _ => {
                                 acc.flush_all(&tx).await;
                                 acc.finish_reason.take()
                             }
@@ -620,9 +653,15 @@ impl LlmProvider for UnifiedLlmProvider {
         let endpoint = verify_endpoint(dialect, &base);
         let mut req = self.client.get(&endpoint);
         if let Some(ref k) = key
-            && !k.trim().is_empty() {
-                req = req.bearer_auth(k.as_str());
-            }
+            && !k.trim().is_empty()
+        {
+            req = match dialect == ProviderDialect::Anthropic {
+                true => req
+                    .header("x-api-key", k.as_str())
+                    .header("anthropic-version", zenko_core::ANTHROPIC_API_VERSION),
+                false => req.bearer_auth(k.as_str()),
+            };
+        }
 
         let resp = req
             .send()

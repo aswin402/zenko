@@ -336,6 +336,26 @@ pub trait ContextBridge: Send + Sync {
     /// and spilled artifacts count for `session_id`.
     async fn inspect_session_context(&self, session_id: &str) -> Result<ContextBreakdown>;
 
+    /// Returns per-file/per-tool token attribution hogs, budget growth forecast, SSA fault counts,
+    /// volatile hoisting count, and live 2D IFC security telemetry for `session_id`.
+    async fn inspect_token_attribution_and_forecast(
+        &self,
+        _session_id: &str,
+        _top_k: usize,
+        _upcoming_turns: usize,
+    ) -> Result<crate::ContextAttributionForecast> {
+        Ok(crate::ContextAttributionForecast::default())
+    }
+
+    /// Queues an immediate focused Stage-B checkpoint compaction on `session_id` preserving `focus_query`.
+    async fn request_focused_compaction(
+        &self,
+        _session_id: &str,
+        _focus_query: Option<&str>,
+    ) -> Result<String> {
+        Ok("Focused compaction queued for next turn boundary.".into())
+    }
+
     /// Runs unified multi-source context retrieval across SQLite memories, repo Project Brain,
     /// personal Hub Wiki, OKF Knowledge Catalog, and Skills with explicit precedence + relevance scoring.
     async fn retrieve_ranked_context(

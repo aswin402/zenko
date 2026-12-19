@@ -111,6 +111,34 @@ impl ContextBridge for RuntimeContextBridge {
         rt.inspect_session_context(session_id).await
     }
 
+    async fn inspect_token_attribution_and_forecast(
+        &self,
+        session_id: &str,
+        top_k: usize,
+        upcoming_turns: usize,
+    ) -> Result<zenko_core::ContextAttributionForecast> {
+        let Some(rt) = self.upgrade() else {
+            return Err(ZenkoError::Config(
+                "runtime context bridge unavailable".into(),
+            ));
+        };
+        rt.inspect_token_attribution_and_forecast(session_id, top_k, upcoming_turns)
+            .await
+    }
+
+    async fn request_focused_compaction(
+        &self,
+        session_id: &str,
+        focus_query: Option<&str>,
+    ) -> Result<String> {
+        let Some(rt) = self.upgrade() else {
+            return Err(ZenkoError::Config(
+                "runtime context bridge unavailable".into(),
+            ));
+        };
+        rt.request_focused_compaction(session_id, focus_query).await
+    }
+
     async fn retrieve_ranked_context(
         &self,
         session_id: &str,

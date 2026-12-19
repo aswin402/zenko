@@ -10,15 +10,17 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use zenko_core::{
     BackgroundJobStatus, CODEX_PATCH_ADD_FILE, CODEX_PATCH_DELETE_FILE, CODEX_PATCH_MOVE_TO,
     CODEX_PATCH_UPDATE_FILE, DeliberationDepth, ExecutionPlan, ExecutionTier, IntentKind,
-    MUTATING_FILE_TOOLS, ORCH_ITER_WRAPUP_REMAINING, ORCH_LOOP_REPEAT_THRESHOLD,
-    ORCH_LOOP_WINDOW_SIZE, ORCH_MAX_CONSECUTIVE_ERRORS, ORCH_MAX_PIVOTS_BEFORE_ESCALATE,
+    LOOP_GUARD_HISTORY_RING_CAP, LOOP_GUARD_K_CYCLE_MAX_PERIOD, MUTATING_FILE_TOOLS,
+    ORCH_ITER_WRAPUP_REMAINING, ORCH_LOOP_REPEAT_THRESHOLD, ORCH_LOOP_WINDOW_SIZE,
+    ORCH_MAX_CONSECUTIVE_ERRORS, ORCH_MAX_PIVOTS_BEFORE_ESCALATE,
     ORCH_MAX_PLAN_CONTINUATION_NUDGES, ORCH_MAX_TOTAL_CONTINUATION_NUDGES,
     ORCH_NON_ERROR_REPEAT_THRESHOLD, ORCH_OSCILLATION_THRESHOLD, ORCH_STAGE_PHASE_GATE,
     ORCH_TEXT_DOOM_MIN_LINE_CHARS, ORCH_TEXT_DOOM_MIN_LINES, ORCH_TEXT_DOOM_REPEAT_THRESHOLD,
     OrchestratorPhase, PLANNING_TOOLS, READ_ONLY_FIND_MUTATING_FLAGS,
     READ_ONLY_GIT_TAG_MUTATING_FLAGS, READ_ONLY_GIT_TAG_VALUE_FLAGS,
     READ_ONLY_SED_MUTATING_FLAGS, READ_ONLY_SHELL_CMD_PREFIXES, READ_ONLY_TOOLS,
-    TODO_DRIFT_MAX_NUDGES, TODO_DRIFT_MUTATION_ITERS, TODO_DRIFT_STALE_ITERS, TOOL_APPLY_PATCH,
+    THINKING_GUARD_HARD_CHAR_CAP, THINKING_GUARD_MIN_CHARS, THINKING_GUARD_REPEAT_LINE_WINDOW,
+    THINKING_GUARD_REPEAT_MIN_HITS, TODO_DRIFT_MAX_NUDGES, TODO_DRIFT_MUTATION_ITERS, TODO_DRIFT_STALE_ITERS, TOOL_APPLY_PATCH,
     TOOL_BATCH_TOOLS, TOOL_CODE_REFACTOR, TOOL_GIT, TOOL_HASH_EDIT, TOOL_INVOKE_TOOL,
     TOOL_JOB_WAIT, TOOL_LSP, TOOL_PLAN_UPDATE, TOOL_PROJECT_BRAIN, TOOL_READ_FILE,
     TOOL_RECORD_BRAINSTORM, TOOL_SESSION_TASK, TOOL_SHELL_EXEC, TOOL_SPAWN_AGENT,
@@ -228,6 +230,7 @@ pub struct ExecutionGuard {
     phase_gate_nudges: usize,
     read_or_planned: bool,
     window: VecDeque<CallFingerprint>,
+    k_cycle_window: VecDeque<CallFingerprint>,
     consecutive_errors: usize,
     file_edit_counts: HashMap<String, usize>,
     read_files: BTreeSet<String>,
@@ -964,12 +967,17 @@ impl ExecutionGuard {
         if self.window.len() >= ORCH_LOOP_WINDOW_SIZE {
             self.window.pop_front();
         }
-        self.window.push_back(CallFingerprint {
+        let fp = CallFingerprint {
             tool_name: tool_name.to_string(),
             args_hash,
             out_hash,
             is_error,
-        });
+        };
+        self.window.push_back(fp.clone());
+        if self.k_cycle_window.len() >= LOOP_GUARD_HISTORY_RING_CAP {
+            self.k_cycle_window.pop_front();
+        }
+        self.k_cycle_window.push_back(fp);
 
         // 1. Repeated identical failing call detection (canonical JSON + digit-normalized stderr)
         if is_error {
@@ -1023,6 +1031,35 @@ impl ExecutionGuard {
                 );
                 return self.escalate_or_pivot(reason, hint);
             }
+        }
+
+        // 2b. Periodic `k`-cycle tool-sequence loop detector (`k = 2..=4`, e.g. `A->B->A->B`
+        // or `A->B->C->A->B->C` with identical canonical arguments and stagnant/failing outcomes).
+        if category != ToolCategory::Planning
+            && let Some(period) = detect_k_cycle_period(&self.k_cycle_window)
+        {
+            let cycle_tools: Vec<&str> = self
+                .k_cycle_window
+                .iter()
+                .rev()
+                .take(period)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .map(|c| c.tool_name.as_str())
+                .collect();
+            let seq = cycle_tools.join(" -> ");
+            self.k_cycle_window.clear();
+            self.window.clear();
+            let reason = format!(
+                "Periodic {period}-step tool cycle detected (`{seq}` repeated with identical args)"
+            );
+            let hint = format!(
+                "<orchestrator_hint type=\"k_cycle_loop\">\n\
+                 Loop detector triggered: {reason}. Break the repeating cycle immediately — inspect ground-truth state, change strategy, or consult the user via `ask_user` if blocked.\n\
+                 </orchestrator_hint>"
+            );
+            return self.escalate_or_pivot(reason, hint);
         }
 
         // 3. Oscillating file-edit detection (same file mutated repeatedly with errors or thrashing)
@@ -1420,6 +1457,114 @@ pub fn detect_text_doom_loop(text: &str) -> Option<String> {
             ));
         }
     }
+    None
+}
+
+/// Detects an exact periodic multi-tool cycle (`k = 2..=LOOP_GUARD_K_CYCLE_MAX_PERIOD`) at the
+/// tail of the canonical call ring buffer. Requires exact `(tool_name, args_hash)` equality across
+/// both repetitions AND either a stagnant identical output hash or an error inside the cycle so
+/// legitimate progressing check loops never false-positive.
+fn detect_k_cycle_period(ring: &VecDeque<CallFingerprint>) -> Option<usize> {
+    let n = ring.len();
+    for k in 2..=LOOP_GUARD_K_CYCLE_MAX_PERIOD {
+        if n < 2 * k {
+            continue;
+        }
+        let mut all_same_call = true;
+        let mut stagnant_or_error = false;
+        let mut distinct_calls = false;
+        let first = &ring[n - k];
+        for off in 0..k {
+            let cur = &ring[n - 1 - off];
+            let prev = &ring[n - 1 - k - off];
+            if cur.tool_name != prev.tool_name || cur.args_hash != prev.args_hash {
+                all_same_call = false;
+                break;
+            }
+            if cur.is_error || prev.is_error || cur.out_hash == prev.out_hash {
+                stagnant_or_error = true;
+            }
+            if cur.tool_name != first.tool_name || cur.args_hash != first.args_hash {
+                distinct_calls = true;
+            }
+        }
+        if all_same_call && distinct_calls && stagnant_or_error {
+            return Some(k);
+        }
+    }
+    None
+}
+
+/// Deterministic mid-stream marathon-thinking & repetition-collapse guard (zero regex, O(window)).
+/// Invoked periodically while `LlmDelta::Thinking` streams before any text/tool output arrives:
+/// 1. Enforces `THINKING_GUARD_HARD_CHAR_CAP` so runaway reasoning cannot burn entire `max_tokens`.
+/// 2. Detects tail line repetition (`>= THINKING_GUARD_REPEAT_MIN_HITS` within last 16 lines) OR
+///    24-byte shingle collapse (`< 22%` unique shingles over the trailing 2,048 bytes).
+pub fn detect_midstream_marathon_thinking(thinking: &str) -> Option<String> {
+    if thinking.len() < THINKING_GUARD_MIN_CHARS {
+        return None;
+    }
+    if thinking.len() >= THINKING_GUARD_HARD_CHAR_CAP {
+        return Some(format!(
+            "Mid-stream marathon thinking exceeded safety ceiling ({} chars) without emitting text or tool calls",
+            thinking.len()
+        ));
+    }
+
+    // 1. Tail line-hash repetition check across last N substantial reasoning lines
+    let mut recent_hashes: HashMap<u64, usize> = HashMap::with_capacity(THINKING_GUARD_REPEAT_LINE_WINDOW);
+    let mut inspected = 0usize;
+    for raw in thinking.lines().rev() {
+        let trimmed = raw.trim();
+        if trimmed.chars().count() < 20 {
+            continue;
+        }
+        inspected += 1;
+        let h = fingerprint_u64(&trimmed.to_ascii_lowercase());
+        let c = recent_hashes.entry(h).or_insert(0);
+        *c += 1;
+        if *c >= THINKING_GUARD_REPEAT_MIN_HITS {
+            return Some(format!(
+                "Mid-stream degenerate thinking loop detected ({c}x repeated reasoning line)"
+            ));
+        }
+        if inspected >= THINKING_GUARD_REPEAT_LINE_WINDOW {
+            break;
+        }
+    }
+
+    // 2. Trailing 2,048-byte shingle-collapse check (zero-alloc deterministic LZ77 analogue)
+    let tail_start = thinking.len().saturating_sub(2_048);
+    let mut aligned_start = tail_start;
+    while aligned_start < thinking.len() && !thinking.is_char_boundary(aligned_start) {
+        aligned_start += 1;
+    }
+    let tail = thinking[aligned_start..].as_bytes();
+    if tail.len() >= 1_024 {
+        let step = 8usize;
+        let win = 24usize;
+        let mut total_shingles = 0usize;
+        let mut unique_shingles: BTreeSet<u64> = BTreeSet::new();
+        let mut pos = 0usize;
+        while pos + win <= tail.len() {
+            let mut h = FNV1A_OFFSET_BASIS;
+            for &b in &tail[pos..pos + win] {
+                h ^= b.to_ascii_lowercase() as u64;
+                h = h.wrapping_mul(FNV1A_PRIME);
+            }
+            unique_shingles.insert(h);
+            total_shingles += 1;
+            pos += step;
+        }
+        if total_shingles >= 64 && unique_shingles.len() * 100 < total_shingles * 22 {
+            return Some(format!(
+                "Mid-stream thinking repetition collapse detected ({}/{} unique tail shingles)",
+                unique_shingles.len(),
+                total_shingles
+            ));
+        }
+    }
+
     None
 }
 
@@ -3368,5 +3513,53 @@ mod tests {
             strict.check_pre_tool_phase_gate(true, TOOL_APPLY_PATCH, &small_patch),
             PhaseGateDecision::Redirect { ref hint, .. } if hint.contains("zpowers_plan_first")
         ));
+    }
+
+    #[test]
+    fn k_cycle_loop_detector_catches_alternating_ab_ab_cycles() {
+        let mut guard = ExecutionGuard::new(
+            ExecutionTier::Standard,
+            IntentKind::Implement,
+            DeliberationDepth::Standard,
+        );
+        let a = json!({"path": "src/auth.rs"});
+        let b = json!({"command": "cargo test"});
+        assert!(matches!(
+            guard.record_tool_outcome(TOOL_READ_FILE, &a, false, "fn verify() {}", None),
+            GuardVerdict::Continue
+        ));
+        assert!(matches!(
+            guard.record_tool_outcome(TOOL_SHELL_EXEC, &b, true, "test failed: line 12", None),
+            GuardVerdict::Continue
+        ));
+        assert!(matches!(
+            guard.record_tool_outcome(TOOL_READ_FILE, &a, false, "fn verify() {}", None),
+            GuardVerdict::Continue
+        ));
+        let v = guard.record_tool_outcome(TOOL_SHELL_EXEC, &b, true, "test failed: line 12", None);
+        assert!(
+            matches!(v, GuardVerdict::Pivot { ref hint, .. } if hint.contains("k_cycle_loop")),
+            "expected k_cycle_loop pivot, got {v:?}"
+        );
+    }
+
+    #[test]
+    fn midstream_marathon_thinking_detects_repetition_and_hard_cap() {
+        let mut repetitive = String::new();
+        for _ in 0..80 {
+            repetitive.push_str(
+                "Wait let me double check the same configuration file again before deciding.\n",
+            );
+        }
+        assert!(detect_midstream_marathon_thinking(&repetitive).is_some());
+
+        let mut diverse = String::new();
+        for i in 0..90 {
+            diverse.push_str(&format!(
+                "Step {i}: inspect distinct module_{i}.rs symbol fn_alpha_{i} line {}.\n",
+                i * 17
+            ));
+        }
+        assert!(detect_midstream_marathon_thinking(&diverse).is_none());
     }
 }

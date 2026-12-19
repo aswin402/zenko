@@ -464,10 +464,27 @@ impl Tool for ContextInspectTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_CONTEXT_INSPECT.into(),
-            description: "Inspect live token budget breakdown (Tier 1/2 prompt sizes, KV cache hit %, checkpoints, artifacts), pass `query` for unified multi-source ranked context retrieval, OR set `include_audit=true` to run Zenko Shield's zero-LLM 8-domain security & harness-hygiene audit.".into(),
+            description: "Inspect live token budget breakdown (`summary`), per-file/per-tool top token hogs (`attribution`), compaction horizon forecast & security/SSA stats (`forecast`), queue query-focused compaction (`compact_focus`), pass `query` for unified multi-source ranked context retrieval, OR set `include_audit=true` to run Zenko Shield's 8-domain security audit.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": zenko_core::CONTEXT_INSPECT_ACTIONS,
+                        "description": "Optional mode: `summary` (default), `attribution` (top per-file/tool token consumers), `forecast` (compaction horizon + SSA/IFC stats), or `compact_focus` (queue focused compaction preserving `focus_query`)."
+                    },
+                    "top_k": {
+                        "type": "integer",
+                        "description": "Max top token consumers to list for `attribution` (default 10, max 25)."
+                    },
+                    "upcoming_turns": {
+                        "type": "integer",
+                        "description": "Forecast horizon in turns for `forecast` (default 5, max 30)."
+                    },
+                    "focus_query": {
+                        "type": "string",
+                        "description": "Optional preservation focus query for `compact_focus`."
+                    },
                     "query": {
                         "type": "string",
                         "description": "Optional topic/task query: when set, ranks relevant context across Project Brain, Hub Wiki, OKF, Memories & Skills with exact just-in-time load hints."
@@ -492,6 +509,98 @@ impl Tool for ContextInspectTool {
         args: Value,
         _cancel: CancellationToken,
     ) -> Result<ToolOutput> {
+        let mode = args
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("summary")
+            .trim()
+            .to_ascii_lowercase();
+        if mode == "compact_focus" {
+            let focus = args
+                .get("focus_query")
+                .or_else(|| args.get("query"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let msg = self
+                .bridge
+                .request_focused_compaction(&ctx.session_id, focus)
+                .await?;
+            return Ok(ToolOutput {
+                content: msg,
+                is_error: false,
+                diff: None,
+                metadata: Some(json!({ "action": "compact_focus", "focus_query": focus })),
+            });
+        }
+        if matches!(mode.as_str(), "attribution" | "forecast") {
+            let top_k = args
+                .get("top_k")
+                .and_then(Value::as_u64)
+                .map(|v| (v as usize).clamp(1, 25))
+                .unwrap_or(10);
+            let upcoming = args
+                .get("upcoming_turns")
+                .and_then(Value::as_u64)
+                .map(|v| (v as usize).clamp(1, 30))
+                .unwrap_or(5);
+            let rep = self
+                .bridge
+                .inspect_token_attribution_and_forecast(&ctx.session_id, top_k, upcoming)
+                .await?;
+            let mut lines = vec![format!(
+                "Context {} (`{}` · {} / {} tok · avg {} tok/exchange)",
+                match mode.as_str() {
+                    "forecast" => "Budget Forecast",
+                    _ => "Token Attribution",
+                },
+                rep.session_id,
+                rep.total_tokens,
+                rep.context_window,
+                rep.avg_tokens_per_exchange
+            )];
+            lines.push(format!(
+                "- Horizon (+{upcoming} turns): projected {} tok · Stage-A microcompact in ~{} turn(s) (cap {}) · Stage-B checkpoint in ~{} turn(s) (cap {})",
+                rep.projected_tokens_after_horizon,
+                rep.estimated_turns_until_stage_a,
+                rep.stage_a_budget_tokens,
+                rep.estimated_turns_until_stage_b,
+                rep.stage_b_budget_tokens
+            ));
+            lines.push(format!(
+                "- Runtime Telemetry: SSA faults={} · external refreshes={} · hoisted volatile tokens={} · 2D IFC tier=`{}` · quarantined outputs={}",
+                rep.ssa_page_faults,
+                rep.ssa_external_refreshes,
+                rep.hoisted_volatile_tokens,
+                rep.confidentiality_tier,
+                rep.quarantined_outputs
+            ));
+            if rep.top_consumers.is_empty() {
+                lines.push("- Top consumers: none yet".into());
+            } else {
+                lines.push(format!(
+                    "- Top {} context consumers (by active tokens):",
+                    rep.top_consumers.len()
+                ));
+                for (i, c) in rep.top_consumers.iter().enumerate() {
+                    lines.push(format!(
+                        "  {}. `{}` — {} tok ({:.1}% · {} call(s))",
+                        i + 1,
+                        c.label,
+                        c.tokens,
+                        c.share_pct,
+                        c.calls
+                    ));
+                }
+            }
+            return Ok(ToolOutput {
+                content: lines.join("\n"),
+                is_error: false,
+                diff: None,
+                metadata: serde_json::to_value(&rep).ok(),
+            });
+        }
+
         if args
             .get("include_audit")
             .and_then(Value::as_bool)

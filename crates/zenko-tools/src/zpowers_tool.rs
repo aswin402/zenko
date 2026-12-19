@@ -71,7 +71,7 @@ impl Tool for ZPowersTool {
             .and_then(Value::as_str)
             .and_then(ZPowersAction::parse);
         match action {
-            Some(ZPowersAction::Status) => ToolConcurrency::Shared,
+            Some(ZPowersAction::Status | ZPowersAction::Handoff) => ToolConcurrency::Shared,
             _ => ToolConcurrency::Global,
         }
     }
@@ -92,7 +92,7 @@ impl Tool for ZPowersTool {
         ToolSpec {
             name: TOOL_ZPOWERS.into(),
             description: format!(
-                "Manage ZPowers session docs (`.zenko/sessions/<id>/zpowers/`): `status`, `write_spec`, `write_plan` (syncs to `session_tasks`), `log_debug`, `run_review`, `record_review`, `write_walkthrough`, `fast_track`, or `promote` into `{}`.",
+                "Manage ZPowers session docs (`.zenko/sessions/<id>/zpowers/`): `status`, `handoff` (structured continuation bundle with goal, file ledger, tasks & decisions), `write_spec`, `write_plan` (syncs to `session_tasks`), `log_debug`, `run_review`, `record_review`, `write_walkthrough`, `fast_track`, or `promote` into `{}`.",
                 ZPOWERS_PROMOTE_ALLOWED_ROOTS.join("`/`")
             ),
             parameters: json!({

@@ -4,6 +4,39 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.213] - 2026-12-19
+
+Adopted the highest-ROI runtime security, loop protection, multi-provider wire hygiene, KV-cache compression, and power-action upgrades inspired by `aswin402/lattice` — while keeping Zenko's consolidated 53-tool catalog (16 eager) unchanged.
+
+### Runtime Security, Loop Guards & Provider Wire Upgrades (Batch A)
+- **Reverse-CAPTCHA Unicode/UTS #39 Sanitizer & 2D Product IFC (`crates/zenko-core/src/{security,constants,registry}.rs`, `crates/zenko-runtime/src/{tool_router,runtime/mod}.rs`):**
+  - Added zero-regex runtime security screening (`screen_untrusted_runtime_output`) stripping Unicode Tag Block (`U+E0000..=U+E007F`), Variation Selectors Supplement (`U+E0100..=U+E01EF`), Trojan Source Bidi controls, and zero-width splitters, folding UTS #39 Cyrillic/Greek/fullwidth homoglyphs, and decoding case-preserving Base64 smuggling payloads on live untrusted tool outputs (`web_fetch`, `zsearch`, `zcrawl`, `zbrowser`, `mcp__*`), quarantining indirect prompt injections automatically.
+  - Added 2D Product IFC (`ConfidentialityTier × UntrustedTaint`) outbound sink policy (`evaluate_ifc_sink_policy`): hard-denies literal vault/API/PEM secrets in outbound `web_fetch`/`shell_exec`/`mcp__*` arguments and escalates egress to explicit HITL approval when a session has read `Secret`-tier workspace files and ingested untrusted external content.
+- **Periodic `k`-Cycle Tool Loop & Mid-Stream Marathon-Thinking Guard (`crates/zenko-runtime/src/{orchestrator/guard,runtime/turn}.rs`):**
+  - Added exact periodic `k`-cycle (`k = 2..=4`) multi-tool loop detection (`A→B→A→B`, `A→B→C→A→B→C`) in `ExecutionGuard`.
+  - Added deterministic mid-stream marathon-thinking repetition/shingle-collapse guard (`detect_midstream_marathon_thinking`) aborting runaway thinking streams before they burn `max_tokens`, compacting the bloated buffer, and pivoting cleanly.
+- **Native Anthropic `/v1/messages` + DeepSeek, Z.ai GLM & Qwen Wire Hygiene (`crates/zenko-providers/src/{anthropic,dialect,sse,client,discovery}.rs`, `crates/zenko-core/src/registry.rs`):**
+  - Added direct `ProviderDialect::Anthropic` (`/v1/messages` with `x-api-key`, `anthropic-version`, 3-breakpoint `5m` ephemeral `cache_control`, opaque `thinking` signature / `redacted_thinking` replay, and automatic `temperature` omission under extended thinking).
+  - Updated DeepSeek to turn-scoped `reasoning_content` retention (stripping prior user turns), sampling param hygiene (omitting `temperature` on reasoning models), and native `thinking: { type: "enabled" }`.
+  - Updated Z.ai GLM with preserved-thinking (`thinking: { type: "enabled", clear_thinking: false }`) and prefix-cache support; upgraded `ThinkTagSplitter` to suppress whitespace-only Qwen `<think>\n\n</think>` scaffolds cleanly.
+
+### Multimodal Accounting, Volatile Hoisting, `Read-Less` & SSA Shield (Batch B)
+- **Cache-Safe Multimodal Token Accounting & Progressive Media Tiering (`crates/zenko-runtime/src/{compaction,prefix_cache}.rs`):**
+  - Included image tile token weights (`estimate_image_tokens`) in context budgets and canonical prefix hashing, and tiered historical raw base64 screenshots into compact `[zenko_media_stub ...]` refs strictly on quantized Stage-A cut boundaries.
+- **Automatic Cross-Turn Volatile-Token Hoisting & SSA Cyclic Working-Set Shield (`crates/zenko-runtime/src/{prefix_cache,compaction,runtime/turn}.rs`):**
+  - Added zero-regex Turn-1 Byte DFA (RFC-3339 timestamps & RFC-4122 UUIDs, preserving static Git SHAs) + Turn ≥ 2 Cross-Turn Token-Diff hoisting moving dynamic prefix tokens into Tier-3 `<runtime_volatile_bindings>`.
+  - Added verified SSA page-fault discrimination (distinguishing unmodified re-reads after compaction from external edits) + 2-step Markov transition lookahead shielding active cyclic working-set files from premature Stage-A microcompaction, paired with leaner ~35–45 token microcompaction stubs.
+- **`Read-Less` Structural Compressor Upgrades (`crates/zenko-runtime/src/read_less/{smart_crusher,mod}.rs`, `crates/zenko-runtime/src/tool_router.rs`):**
+  - Upgraded `SmartCrusher` with NDJSON/JSONL parsing, masking-resistant Iglewicz-Hoaglin MAD + Tukey IQR + Page-Hinkley CUSUM anomaly detection, and Satopää Kneedle elbow cutoffs.
+  - Added zero-regex Markdown pipe-table and YAML/TOML config compressors plus post-crusher `EngramBoilerplateTable` collapsing repeating multi-line SDK/CI boilerplate blocks across turns.
+
+### Power Actions on Existing Tools — 53 Tools Unchanged (Batch C)
+- **`context_inspect` (`crates/zenko-tools/src/context_tools.rs`, `crates/zenko-runtime/src/runtime/{mod,bridges}.rs`):** Added `action="attribution"` (per-file/per-tool top token consumers), `action="forecast"` (Stage-A/B horizon + SSA/hoisting/2D-IFC telemetry), and `action="compact_focus"` (query-focused Stage-B compaction).
+- **`memory_tool` (`crates/zenko-tools/src/memory_cron.rs`):** Upgraded `forget` / `delete_entry` with cascade semantic erasure by `query`/`topic`, session-var scrubbing, suppression tombstones, `dry_run` preview, and SHA-256 `erasure_receipt`.
+- **`knowledge_catalog` (`crates/zenko-memory/src/okf.rs`):** Added OKF v0.3 monotone `verified_at >= generated_at` auto-demotion flagging post-edit stale reviews as `Unverified` + `[UNVERIFIED_AFTER_EDIT]`.
+- **`arch_map` (`crates/zenko-tools/src/arch_map_tool.rs`):** Added read-only `action="repo_map"` generating a token-budgeted Personalized PageRank symbol-level repository map.
+- **`zpowers` & Subagents (`crates/zenko-tools/src/zpowers_tool.rs`, `crates/zenko-runtime/src/runtime/{mod,turn}.rs`):** Added read-only `zpowers(action="handoff")` structured continuation packet (goal, cumulative file ledger, tasks, phase), and moved `<subagent_directive>` into Tier-3 tail so parallel subagents share parent Zone-0 frozen KV prefixes.
+
 ## [0.1.212] - 2026-12-19
 
 Added full-catalog wire-budget auditing and a live multi-turn model tool-calling evaluation CLI (`zenko debug eval-tools`), safely consolidated 10 fragmented background-job and subagent lifecycle tools into 2 unified action-dispatched tools (`61 → 53` built-in tools, `-260` tokens/turn in `<deferred_tools>`) with zero-breaking backward-compatibility shims, and verified live 8/8 tool-calling accuracy plus release-mode discovery latency and memory footprint.

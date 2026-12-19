@@ -819,9 +819,15 @@ pub async fn discover_provider_models(
     let endpoint = format!("{}/models", base_url.trim_end_matches('/'));
     let mut req = client.get(&endpoint).timeout(Duration::from_secs(10));
     if let Some(k) = api_key
-        && !k.trim().is_empty() {
-            req = req.bearer_auth(k.trim());
-        }
+        && !k.trim().is_empty()
+    {
+        req = match desc.dialect == zenko_core::ProviderDialect::Anthropic {
+            true => req
+                .header("x-api-key", k.trim())
+                .header("anthropic-version", zenko_core::ANTHROPIC_API_VERSION),
+            false => req.bearer_auth(k.trim()),
+        };
+    }
 
     let live_res = req.send().await;
     let live_models = match live_res {

@@ -37,9 +37,14 @@ pub fn resolve_dialect(provider_id: &str, base_url: &str) -> ProviderDialect {
     match desc.dialect {
         ProviderDialect::OpenAiCompat if desc.id == "custom" => {
             let lower = base_url.to_ascii_lowercase();
-            match (lower.contains("openrouter.ai"), lower.contains("minimax")) {
-                (true, _) => ProviderDialect::OpenRouter,
-                (_, true) => ProviderDialect::MiniMax,
+            match (
+                lower.contains("openrouter.ai"),
+                lower.contains("minimax"),
+                lower.contains("api.anthropic.com"),
+            ) {
+                (true, _, _) => ProviderDialect::OpenRouter,
+                (_, true, _) => ProviderDialect::MiniMax,
+                (_, _, true) => ProviderDialect::Anthropic,
                 _ => ProviderDialect::OpenAiCompat,
             }
         }
@@ -120,7 +125,23 @@ fn build_request_body_with_caps(
         messages.push(sys_msg);
     }
 
-    for msg in &req.messages {
+    let is_deepseek = provider_id == Some("deepseek");
+    let is_zai = provider_id == Some("zai");
+    let model_lower = req.model.to_ascii_lowercase();
+    let is_deepseek_thinking = is_deepseek
+        && (model_lower.contains("reasoner")
+            || model_lower.contains("r1")
+            || model_lower.contains("thinking")
+            || req.reasoning_effort.is_some());
+    // DeepSeek-V3.2 turn-scoped reasoning invariant: retain `reasoning_content` strictly within
+    // the active user turn's tool-call loop (`idx > last_user_idx`), stripping prior turns so
+    // prefix cache stays lean and DeepSeek never rejects stale reasoning chains.
+    let last_user_idx = req
+        .messages
+        .iter()
+        .rposition(|m| m.role == EventRole::User);
+
+    for (msg_idx, msg) in req.messages.iter().enumerate() {
         match msg.role {
             EventRole::System => {
                 messages.push(json!({ "role": "system", "content": msg.content }));
@@ -209,8 +230,14 @@ fn build_request_body_with_caps(
                 }
 
                 // Preserve interleaved reasoning state across multi-turn tool calls
-                // (required by MiniMax M3/M2.7/M2.5 and DeepSeek reasoner).
+                // (required by MiniMax M3/M4 & Z.ai GLM; DeepSeek keeps reasoning strictly
+                // turn-scoped inside the active user turn after `last_user_idx`).
+                let allow_msg_reasoning = match is_deepseek {
+                    true => last_user_idx.is_none_or(|u_idx| msg_idx > u_idx),
+                    false => true,
+                };
                 if emit_reasoning_content
+                    && allow_msg_reasoning
                     && let Some(ref rc) = msg.reasoning_content
                     && !rc.trim().is_empty()
                 {
@@ -251,9 +278,13 @@ fn build_request_body_with_caps(
         "model": req.model,
         "messages": messages,
         "stream": req.enable_streaming,
-        "temperature": temperature,
         "max_tokens": req.max_tokens,
     });
+    if !is_deepseek_thinking
+        && let Some(obj) = body.as_object_mut()
+    {
+        obj.insert("temperature".into(), Value::from(temperature));
+    }
 
     if let Some(obj) = body.as_object_mut() {
         if req.enable_streaming && supports_stream_options {
@@ -382,7 +413,9 @@ fn build_request_body_with_caps(
                 // Separate thinking into dedicated reasoning_content / reasoning_details fields.
                 obj.insert("reasoning_split".into(), Value::Bool(true));
             }
-            ProviderDialect::OpenAiCompat | ProviderDialect::OpenAiResponses => {
+            ProviderDialect::OpenAiCompat
+            | ProviderDialect::OpenAiResponses
+            | ProviderDialect::Anthropic => {
                 // LMCache / vLLM / SGLang / OpenAI sticky prefix-routing key anchored on (SystemBase, ToolCatalog).
                 if req.enable_prompt_caching
                     && supports_prompt_caching
@@ -390,6 +423,18 @@ fn build_request_body_with_caps(
                     && !key.trim().is_empty()
                 {
                     obj.insert("prompt_cache_key".into(), Value::String(key.clone()));
+                }
+                if is_deepseek && req.reasoning_effort.is_some() && !model_lower.contains("reasoner")
+                {
+                    obj.insert("thinking".into(), json!({ "type": "enabled" }));
+                }
+                if is_zai {
+                    // Z.ai GLM-4.7/5/5.4 preserved thinking (`clear_thinking: false` preserves
+                    // prefix cache across turns and respects GLM-5+ forced-thinking invariant).
+                    obj.insert(
+                        "thinking".into(),
+                        json!({ "type": "enabled", "clear_thinking": false }),
+                    );
                 }
                 if supports_reasoning_effort && let Some(effort) = req.reasoning_effort {
                     obj.insert(
@@ -420,6 +465,9 @@ pub fn apply_chat_headers(
             }
             b
         }
+        ProviderDialect::Anthropic => {
+            req_builder.header("anthropic-version", zenko_core::ANTHROPIC_API_VERSION)
+        }
         ProviderDialect::MiniMax
         | ProviderDialect::OpenAiCompat
         | ProviderDialect::OpenAiResponses => req_builder,
@@ -430,7 +478,8 @@ pub fn apply_chat_headers(
 pub fn verify_endpoint(dialect: ProviderDialect, base_url: &str) -> String {
     match dialect {
         ProviderDialect::OpenRouter => format!("{base_url}/key"),
-        ProviderDialect::MiniMax
+        ProviderDialect::Anthropic
+        | ProviderDialect::MiniMax
         | ProviderDialect::OpenAiCompat
         | ProviderDialect::OpenAiResponses => format!("{base_url}/models"),
     }
@@ -819,5 +868,75 @@ mod tests {
         let or_desc = find_provider("openrouter");
         let or_body = build_request_body_for_descriptor(or_desc.dialect, or_desc, &req);
         assert!(or_body["messages"][2]["tool_calls"][0].get("extra_content").is_none());
+    }
+
+    #[test]
+    fn deepseek_turn_scoped_reasoning_and_zai_preserved_thinking() {
+        let mk_user = |text: &str| ChatMessage {
+            role: EventRole::User,
+            content: text.into(),
+            name: None,
+            tool_call_id: None,
+            tool_calls: vec![],
+            reasoning_content: None,
+            reasoning_items: vec![],
+            images: vec![],
+        };
+        let mut req = sample_request(0.4);
+        req.model = "deepseek-reasoner".into();
+        req.reasoning_effort = Some(zenko_core::ReasoningEffort::Medium);
+        req.messages = vec![
+            mk_user("Turn 1 question"),
+            ChatMessage {
+                role: EventRole::Assistant,
+                content: "Turn 1 answer".into(),
+                name: None,
+                tool_call_id: None,
+                tool_calls: vec![],
+                reasoning_content: Some("Old turn 1 thinking should be stripped".into()),
+                reasoning_items: vec![],
+                images: vec![],
+            },
+            mk_user("Turn 2 follow-up"),
+            ChatMessage {
+                role: EventRole::Assistant,
+                content: String::new(),
+                name: None,
+                tool_call_id: None,
+                tool_calls: vec![ToolCall::new("c1", "read_file", json!({"path": "a.rs"}))],
+                reasoning_content: Some("Active turn 2 thinking must be preserved".into()),
+                reasoning_items: vec![],
+                images: vec![],
+            },
+            ChatMessage {
+                role: EventRole::Tool,
+                content: "fn a() {}".into(),
+                name: Some("read_file".into()),
+                tool_call_id: Some("c1".into()),
+                tool_calls: vec![],
+                reasoning_content: None,
+                reasoning_items: vec![],
+                images: vec![],
+            },
+        ];
+
+        let ds = find_provider("deepseek");
+        let ds_body = build_request_body_for_descriptor(ds.dialect, ds, &req);
+        assert!(ds_body.get("temperature").is_none(), "DeepSeek thinking omits temperature");
+        assert!(ds_body.get("reasoning_effort").is_none(), "DeepSeek does not use OpenAI reasoning_effort");
+        assert!(
+            ds_body["messages"][2].get("reasoning_content").is_none(),
+            "Prior user-turn reasoning_content must be stripped on DeepSeek"
+        );
+        assert_eq!(
+            ds_body["messages"][4]["reasoning_content"],
+            Value::String("Active turn 2 thinking must be preserved".into())
+        );
+
+        let zai = find_provider("zai");
+        req.model = "glm-5".into();
+        let zai_body = build_request_body_for_descriptor(zai.dialect, zai, &req);
+        assert_eq!(zai_body["thinking"]["type"], "enabled");
+        assert_eq!(zai_body["thinking"]["clear_thinking"], false);
     }
 }

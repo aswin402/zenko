@@ -81,10 +81,15 @@ impl SseByteLineDecoder {
 }
 
 /// Deterministic zero-regex streaming splitter for inline `<think>...</think>` blocks.
-/// Safely handles tag boundaries split across arbitrary SSE chunk sizes.
+/// Safely handles tag boundaries split across arbitrary SSE chunk sizes and suppresses
+/// empty/whitespace-only `<think>\n\n</think>` scaffolds (Qwen3 / Qwen3.5 Jinja templates)
+/// so they never trigger blank thinking UI frames or leading blank lines in text output.
 #[derive(Default)]
 pub struct ThinkTagSplitter {
     in_think: bool,
+    seen_non_ws_in_think: bool,
+    think_leading_ws: String,
+    trim_leading_ws_after_empty_think: bool,
     pending: String,
 }
 
@@ -101,18 +106,34 @@ impl ThinkTagSplitter {
 
             if let Some(pos) = self.pending.find(target) {
                 if pos > 0 {
-                    out.push((self.in_think, self.pending[..pos].to_string()));
+                    let seg = self.pending[..pos].to_string();
+                    self.emit_segment(seg, &mut out);
                 }
                 self.pending.drain(..pos + target.len());
-                self.in_think = !self.in_think;
+                if self.in_think {
+                    // Closing `</think>`: if nothing non-whitespace appeared inside, discard
+                    // the buffered whitespace and trim immediate leading newlines after the tag.
+                    if !self.seen_non_ws_in_think {
+                        self.think_leading_ws.clear();
+                        self.trim_leading_ws_after_empty_think = true;
+                    }
+                    self.in_think = false;
+                    self.seen_non_ws_in_think = false;
+                } else {
+                    self.in_think = true;
+                    self.seen_non_ws_in_think = false;
+                    self.think_leading_ws.clear();
+                    self.trim_leading_ws_after_empty_think = false;
+                }
                 continue;
             }
 
             let keep = trailing_partial_tag_len(&self.pending, target);
             let emit_len = self.pending.len().saturating_sub(keep);
             if emit_len > 0 {
-                out.push((self.in_think, self.pending[..emit_len].to_string()));
+                let seg = self.pending[..emit_len].to_string();
                 self.pending.drain(..emit_len);
+                self.emit_segment(seg, &mut out);
             }
             break;
         }
@@ -120,11 +141,37 @@ impl ThinkTagSplitter {
         out
     }
 
-    pub fn flush(&mut self) -> Option<(bool, String)> {
-        match self.pending.is_empty() {
-            true => None,
-            false => Some((self.in_think, std::mem::take(&mut self.pending))),
+    fn emit_segment(&mut self, seg: String, out: &mut Vec<(bool, String)>) {
+        if self.in_think {
+            if self.seen_non_ws_in_think {
+                out.push((true, seg));
+            } else if seg.trim().is_empty() {
+                self.think_leading_ws.push_str(&seg);
+            } else {
+                self.seen_non_ws_in_think = true;
+                let mut combined = std::mem::take(&mut self.think_leading_ws);
+                combined.push_str(&seg);
+                out.push((true, combined));
+            }
+        } else if self.trim_leading_ws_after_empty_think {
+            let trimmed = seg.trim_start_matches(['\r', '\n']);
+            if !trimmed.is_empty() {
+                self.trim_leading_ws_after_empty_think = false;
+                out.push((false, trimmed.to_string()));
+            }
+        } else {
+            out.push((false, seg));
         }
+    }
+
+    pub fn flush(&mut self) -> Option<(bool, String)> {
+        if self.pending.is_empty() {
+            return None;
+        }
+        let seg = std::mem::take(&mut self.pending);
+        let mut out = Vec::new();
+        self.emit_segment(seg, &mut out);
+        out.into_iter().next()
     }
 }
 
@@ -722,5 +769,23 @@ mod tests {
             }
         }
         assert_eq!(remaining_ids, vec!["call_g1"]);
+    }
+
+    #[test]
+    fn think_tag_splitter_strips_empty_qwen_scaffold_and_keeps_real_thinking() {
+        let mut s = ThinkTagSplitter::default();
+        let mut out = s.push("<think>\n\n</think>\n\nHello Qwen!");
+        if let Some(tail) = s.flush() {
+            out.push(tail);
+        }
+        assert_eq!(out, vec![(false, "Hello Qwen!".to_string())]);
+
+        let mut s2 = ThinkTagSplitter::default();
+        let mut out2 = s2.push("<think>\nReal step 1\n</think>\nDone.");
+        if let Some(tail) = s2.flush() {
+            out2.push(tail);
+        }
+        assert!(out2.iter().any(|(is_t, txt)| *is_t && txt.contains("Real step 1")));
+        assert!(out2.iter().any(|(is_t, txt)| !*is_t && txt.contains("Done.")));
     }
 }

@@ -344,11 +344,12 @@ async fn authorize_and_invoke(
     cancel: &CancellationToken,
 ) -> Result<ToolOutput> {
     // Built-in zero-subprocess secret-leak pre-write guard (`Minimal+`, blocking)
+    let known_vault_secrets = rt.vault.all_values();
     if let Some(blocked) = crate::quality_hooks::check_pre_tool_secret_guard(
         &cfg.policy,
         &tc.name,
         &tc.arguments,
-        &rt.vault.all_values(),
+        &known_vault_secrets,
     ) {
         rt.emit(AgentEvent::OrchestratorUpdated {
             session_id: session_id.to_string(),
@@ -358,6 +359,40 @@ async fn authorize_and_invoke(
             model: None,
         });
         return Ok(ToolOutput::err(blocked));
+    }
+
+    // 2D Product IFC (`ConfidentialityTier x UntrustedTaint`) outbound egress guard:
+    // hard-blocks literal secret exfiltration and escalates secret+untrusted egress to HITL approval.
+    let ifc_verdict = zenko_core::evaluate_ifc_sink_policy(
+        &tc.name,
+        &tc.arguments,
+        rt.session_confidentiality(session_id),
+        rt.is_session_untrusted_tainted(session_id),
+        &known_vault_secrets,
+    );
+    let mut ifc_requires_approval = false;
+    match ifc_verdict {
+        zenko_core::IfcSinkVerdict::Deny(reason) => {
+            rt.emit(AgentEvent::OrchestratorUpdated {
+                session_id: session_id.to_string(),
+                stage: zenko_core::ORCH_STAGE_SECURITY_GUARD.into(),
+                tier: zenko_core::ExecutionTier::Standard,
+                detail: format!("2D IFC blocked `{}` outbound secret leak", tc.name),
+                model: None,
+            });
+            return Ok(ToolOutput::err(reason));
+        }
+        zenko_core::IfcSinkVerdict::RequireApproval(reason) => {
+            ifc_requires_approval = true;
+            rt.emit(AgentEvent::OrchestratorUpdated {
+                session_id: session_id.to_string(),
+                stage: zenko_core::ORCH_STAGE_SECURITY_GUARD.into(),
+                tier: zenko_core::ExecutionTier::Standard,
+                detail: reason,
+                model: None,
+            });
+        }
+        zenko_core::IfcSinkVerdict::Allow => {}
     }
 
     let hook_res = run_hooks(
@@ -416,6 +451,9 @@ async fn authorize_and_invoke(
                 }
                 _ => {}
             }
+        }
+        if ifc_requires_approval && !matches!(v, PolicyVerdict::Deny(_)) {
+            v = PolicyVerdict::AskUser;
         }
         v
     };
@@ -1314,10 +1352,52 @@ pub(crate) async fn dispatch_tool_call_with_options(
         let _ = rt.store.increment_tool_transition(&prev_tool, &tc.name);
     }
 
-    // Track untrusted external-content taint via unified `Tool::metadata()` so prompt injections
-    // in fetched web/crawl/MCP/vault outputs cannot poison subsequent online jargon learning.
+    // Elevate session confidentiality when sensitive workspace credential files or raw secrets
+    // enter context so 2D IFC guards subsequent outbound egress when combined with untrusted reads.
+    if !tool_output.is_error {
+        let touched_sensitive_path = tc
+            .arguments
+            .get("path")
+            .or_else(|| tc.arguments.get("file_path"))
+            .and_then(Value::as_str)
+            .is_some_and(zenko_core::is_sensitive_confidential_path);
+        let output_had_secret = !tool_output.content.is_empty()
+            && zenko_core::scrub_secrets(&tool_output.content, &rt.vault.all_values())
+                != tool_output.content;
+        if touched_sensitive_path || output_had_secret {
+            rt.elevate_session_confidentiality(
+                session_id,
+                zenko_core::ConfidentialityTier::Secret,
+            );
+        }
+    }
+
+    // Track untrusted external-content taint via unified `Tool::metadata()` and run zero-regex
+    // Reverse-CAPTCHA Unicode/UTS #39/Base64/prompt-injection screening on live untrusted outputs.
     if tool.metadata().produces_untrusted_content && !tool_output.is_error {
         rt.mark_session_untrusted_taint(session_id);
+        let sec_report = zenko_core::screen_untrusted_runtime_output(&tool_output.content);
+        if let Some(cleaned) = sec_report.cleaned_text {
+            tool_output.content = cleaned;
+        }
+        if sec_report.is_prompt_injection {
+            rt.record_quarantined_output(session_id);
+            tool_output.content = zenko_core::format_quarantined_output(
+                &tool_output.content,
+                &sec_report.matched_signals,
+            );
+            rt.emit(AgentEvent::OrchestratorUpdated {
+                session_id: session_id.to_string(),
+                stage: zenko_core::ORCH_STAGE_SECURITY_GUARD.into(),
+                tier: zenko_core::ExecutionTier::Standard,
+                detail: format!(
+                    "Quarantined indirect injection in `{}` output ({})",
+                    tc.name,
+                    sec_report.matched_signals.join(", ")
+                ),
+                model: None,
+            });
+        }
     }
 
     let edited_rel_paths = match !tool_output.is_error
@@ -1573,6 +1653,15 @@ pub(crate) async fn dispatch_tool_call_with_options(
                 Some(other) => Some(json!({ "data": other, "read_less": rl_meta })),
                 None => Some(json!({ "read_less": rl_meta })),
             };
+        }
+        // Post-crusher EngramBoilerplateTable: collapse repeating static SDK/CI header/footer
+        // blocks across turns strictly AFTER structural crushers so JSON/diff/test parsers never break.
+        if let Some((compact_text, saved_tok)) =
+            rt.offload_session_boilerplate(session_id, &tc.name, &tool_output.content)
+        {
+            let saved_bytes = tool_output.content.len().saturating_sub(compact_text.len());
+            tool_output.content = compact_text;
+            rt.record_read_less_savings(session_id, saved_bytes as u64, saved_tok);
         }
     }
 

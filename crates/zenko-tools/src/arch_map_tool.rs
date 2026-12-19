@@ -84,18 +84,31 @@ impl Tool for ArchMapTool {
         let themes: Vec<&str> = THEME_FAMILIES.iter().map(|t| t.id).collect();
         ToolSpec {
             name: TOOL_ARCH_MAP.into(),
-            description: "Native pure-Rust multi-language architecture intelligence & Archify diagram compiler (Rust, TypeScript/JS, Python, Go — zero regex, zero Node.js): `analyze` builds live dependency graph, Tarjan SCC circular dependencies, Robert C. Martin coupling hotspots & boundary drift; `diff_impact` computes git-diff transitive blast radius; `sync_brain` grounds `brain/architecture.md` & `brain/stack.md`; `validate` checks any `DiagramIr` (or auto-compiled codebase IR) against all 4 Archify gates (schema, zero-overlap geometry, on-disk `file:line` evidence, visual quality) with repair hints; `render` delivers a standalone interactive 60/30/10 HTML/SVG diagram to `hub:artifacts/diagrams/<slug>.html` plus a Mermaid summary.".into(),
+            description: "Native pure-Rust multi-language architecture intelligence & Archify diagram compiler (Rust, TypeScript/JS, Python, Go — zero regex, zero Node.js): `analyze` builds live dependency graph, Tarjan SCC circular dependencies, Robert C. Martin coupling hotspots & boundary drift; `repo_map` generates a token-budgeted Personalized PageRank symbol-level codebase map for fast Turn-1 orientation; `diff_impact` computes git-diff transitive blast radius; `sync_brain` grounds `brain/architecture.md` & `brain/stack.md`; `validate` checks any `DiagramIr` against all 4 Archify gates; `render` delivers a standalone interactive 60/30/10 HTML/SVG diagram to `hub:artifacts/diagrams/<slug>.html`.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
                         "enum": ARCH_MAP_ACTIONS,
-                        "description": "Operation: `analyze`, `diff_impact`, `sync_brain`, `validate`, or `render`"
+                        "description": "Operation: `analyze`, `repo_map`, `diff_impact`, `sync_brain`, `validate`, or `render`"
                     },
                     "scope": {
                         "type": "string",
                         "description": "Optional workspace-relative subdirectory to restrict scanning (e.g. `crates/` or `webui/src`)"
+                    },
+                    "focus_files": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional workspace-relative paths to personalize PageRank ranking in `repo_map`"
+                    },
+                    "token_budget": {
+                        "type": "integer",
+                        "description": format!(
+                            "Target token budget for `repo_map` symbol packing (default {}, max {})",
+                            zenko_core::REPO_MAP_DEFAULT_TOKEN_BUDGET,
+                            zenko_core::REPO_MAP_MAX_TOKEN_BUDGET
+                        )
                     },
                     "base_ref": {
                         "type": "string",
@@ -196,6 +209,48 @@ impl Tool for ArchMapTool {
                     is_error: false,
                     diff: None,
                     metadata: serde_json::to_value(&report).ok(),
+                })
+            }
+            ArchMapAction::RepoMap => {
+                let focus_files: Vec<String> = args
+                    .get("focus_files")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(|s| s.trim().trim_start_matches("./").to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let token_budget = args
+                    .get("token_budget")
+                    .and_then(Value::as_u64)
+                    .map(|v| (v as usize).clamp(300, zenko_core::REPO_MAP_MAX_TOKEN_BUDGET))
+                    .unwrap_or(zenko_core::REPO_MAP_DEFAULT_TOKEN_BUDGET);
+                let ws = ctx.workspace_dir.clone();
+                let (rendered, included_files, total_nodes) =
+                    tokio::task::spawn_blocking(move || {
+                        build_pagerank_repo_map(
+                            &ws,
+                            scope.as_deref(),
+                            max_files,
+                            &focus_files,
+                            token_budget,
+                        )
+                    })
+                    .await
+                    .map_err(|e| ZenkoError::Tool(format!("arch_map repo_map task failed: {e}")))??;
+                Ok(ToolOutput {
+                    content: rendered,
+                    is_error: false,
+                    diff: None,
+                    metadata: Some(json!({
+                        "action": "repo_map",
+                        "included_files": included_files,
+                        "total_graph_nodes": total_nodes,
+                        "token_budget": token_budget,
+                    })),
                 })
             }
             ArchMapAction::DiffImpact => {
@@ -463,6 +518,129 @@ impl Tool for ArchMapTool {
     }
 }
 
+/// Pure-Rust zero-regex Personalized PageRank Symbol Repository Map (`arch_map(action="repo_map")`):
+/// runs 15 deterministic power iterations over the workspace dependency graph (personalizing
+/// teleport weights toward `focus_files` when supplied), extracts structural symbol outlines via
+/// `outline::extract_outline`, and packs the highest-authority symbols cleanly within `token_budget`.
+fn build_pagerank_repo_map(
+    ws: &std::path::Path,
+    scope: Option<&str>,
+    max_files: usize,
+    focus_files: &[String],
+    token_budget: usize,
+) -> Result<(String, usize, usize)> {
+    let report = analyze_workspace_architecture(ws, scope, max_files)?;
+    let n = report.nodes.len();
+    if n == 0 {
+        return Ok(("No source files discovered for repo_map.".into(), 0, 0));
+    }
+
+    let id_to_idx: std::collections::HashMap<&str, usize> = report
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, node)| (node.id.as_str(), i))
+        .collect();
+    let mut outbound: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for edge in &report.edges {
+        if let (Some(&u), Some(&v)) = (
+            id_to_idx.get(edge.from.as_str()),
+            id_to_idx.get(edge.to.as_str()),
+        ) && u != v
+        {
+            outbound[u].push(v);
+        }
+    }
+
+    // Personalization vector `p`: boost focus_files 8x when supplied, else uniform + export density.
+    let mut personal = vec![0.0_f64; n];
+    for (i, node) in report.nodes.iter().enumerate() {
+        let is_focus = focus_files.iter().any(|f| {
+            node.path == *f || node.path.ends_with(f) || f.ends_with(&node.path)
+        });
+        let base = 1.0 + (node.exports_count.min(20) as f64) * 0.05;
+        personal[i] = match is_focus {
+            true => base * 8.0,
+            false => base,
+        };
+    }
+    let p_sum: f64 = personal.iter().sum::<f64>().max(1e-9);
+    for p in &mut personal {
+        *p /= p_sum;
+    }
+
+    let damping = 0.85_f64;
+    let mut rank = personal.clone();
+    for _ in 0..15 {
+        let mut next = vec![0.0_f64; n];
+        let mut dangling = 0.0_f64;
+        for i in 0..n {
+            if outbound[i].is_empty() {
+                dangling += rank[i];
+            } else {
+                let share = (damping * rank[i]) / (outbound[i].len() as f64);
+                for &dst in &outbound[i] {
+                    next[dst] += share;
+                }
+            }
+        }
+        for i in 0..n {
+            next[i] += (1.0 - damping + damping * dangling) * personal[i];
+        }
+        rank = next;
+    }
+
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| {
+        rank[b]
+            .total_cmp(&rank[a])
+            .then_with(|| report.nodes[a].path.cmp(&report.nodes[b].path))
+    });
+
+    let mut out = String::new();
+    let scope_lbl = scope.unwrap_or(".");
+    out.push_str(&format!(
+        "# PageRank Symbol Repo Map (`{scope_lbl}` · {n} modules · budget {token_budget} tok)\n"
+    ));
+    let mut used_tokens = out.len().div_ceil(4);
+    let mut included_files = 0usize;
+
+    for idx in order {
+        if used_tokens + 24 >= token_budget {
+            break;
+        }
+        let node = &report.nodes[idx];
+        let full_path = ws.join(&node.path);
+        let Ok(raw) = std::fs::read_to_string(&full_path) else {
+            continue;
+        };
+        let outline = crate::outline::extract_outline(&full_path, &raw, 12);
+        let mut block = format!(
+            "\n## `{}` (pr={:.3} · {} · {} LOC)\n",
+            node.path, rank[idx], node.subsystem, node.loc
+        );
+        if outline.entries.is_empty() {
+            block.push_str("  (no top-level symbols extracted)\n");
+        } else {
+            for ent in outline.entries.iter().take(10) {
+                block.push_str(&format!(
+                    "  - L{}: [{}] {}\n",
+                    ent.line, ent.kind, ent.signature
+                ));
+            }
+        }
+        let blk_toks = block.len().div_ceil(4);
+        if included_files > 0 && used_tokens + blk_toks > token_budget {
+            continue;
+        }
+        out.push_str(&block);
+        used_tokens += blk_toks;
+        included_files += 1;
+    }
+
+    Ok((out, included_files, n))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -568,6 +746,18 @@ mod tests {
         assert!(!render_out.is_error);
         assert!(render_out.content.contains("hub:artifacts/diagrams/sample-arch.html"));
         assert!(hub.join("artifacts/diagrams/sample-arch.html").is_file());
+
+        let rm_out = tool
+            .execute(
+                &ctx,
+                json!({"action": "repo_map", "token_budget": 1000}),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("repo_map");
+        assert!(!rm_out.is_error);
+        assert!(rm_out.content.contains("PageRank Symbol Repo Map"));
+        assert!(rm_out.content.contains("src/core.rs"));
 
         let _ = std::fs::remove_dir_all(root);
     }

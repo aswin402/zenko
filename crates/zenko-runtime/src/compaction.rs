@@ -21,6 +21,7 @@
 
 use chrono::Utc;
 use serde_json::Value;
+use sha2::Digest as _;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use zenko_core::{
     ARTIFACT_PATH_PREFIX, BRANCH_SUMMARY_MAX_CHARS, BRANCH_SUMMARY_MAX_EVENTS,
@@ -189,6 +190,16 @@ pub fn estimate_text_tokens_calibrated(text: &str, bytes_per_tok: f64) -> usize 
     bytes_to_tokens(text.len(), bytes_per_tok)
 }
 
+/// Estimates multimodal image tile tokens cleanly so vision attachments count accurately
+/// toward context budgets and Stage-A/Stage-B triggers instead of 0.
+pub fn estimate_image_tokens(img: &zenko_core::ImageAttachment) -> usize {
+    let approx_raw_bytes = (img.data_base64.len() * 3) / 4;
+    match approx_raw_bytes >= zenko_core::IMAGE_HIGH_RES_BYTES_THRESHOLD {
+        true => zenko_core::IMAGE_TOKEN_ESTIMATE_HIGH_RES,
+        false => zenko_core::IMAGE_TOKEN_ESTIMATE_LOW_RES,
+    }
+}
+
 pub fn message_raw_bytes(msg: &ChatMessage) -> usize {
     msg.content.len()
         + msg.reasoning_content.as_deref().map_or(0, str::len)
@@ -204,7 +215,8 @@ pub fn estimate_message_tokens(msg: &ChatMessage) -> usize {
 }
 
 pub fn estimate_message_tokens_calibrated(msg: &ChatMessage, bytes_per_tok: f64) -> usize {
-    bytes_to_tokens(message_raw_bytes(msg), bytes_per_tok) + 8
+    let image_toks: usize = msg.images.iter().map(estimate_image_tokens).sum();
+    bytes_to_tokens(message_raw_bytes(msg), bytes_per_tok) + image_toks + 8
 }
 
 pub fn estimate_messages_tokens(messages: &[ChatMessage]) -> usize {
@@ -650,7 +662,13 @@ fn estimate_unit_compactable_tokens(unit: &ExchangeUnit, bytes_per_tok: f64) -> 
                     saved += bytes_to_tokens(msg.content.len().saturating_sub(est_stub), bytes_per_tok);
                 }
             }
-            EventRole::User | EventRole::System => {}
+            EventRole::User => {
+                if !msg.images.is_empty() {
+                    let img_toks: usize = msg.images.iter().map(estimate_image_tokens).sum();
+                    saved += img_toks.saturating_sub(msg.images.len().saturating_mul(24));
+                }
+            }
+            EventRole::System => {}
         }
     }
     saved
@@ -696,6 +714,37 @@ pub fn microcompact_messages_guarded(
     bytes_per_tok: f64,
     prev_cut_units: usize,
     enforce_cache_roi: bool,
+) -> (Vec<ChatMessage>, MicrocompactStats) {
+    let empty_protected = BTreeSet::new();
+    microcompact_messages_guarded_with_protected(
+        messages,
+        context_window,
+        reserve_output_tokens,
+        prefix_tokens,
+        trigger_ratio,
+        stage_b_ratio,
+        bytes_per_tok,
+        prev_cut_units,
+        enforce_cache_roi,
+        &empty_protected,
+    )
+}
+
+/// Like `microcompact_messages_guarded`, additionally shielding verified SSA cyclic working-set
+/// paths (`protected_paths`) from premature Stage-A eviction and tiering historical images into
+/// compact cache-safe metadata stubs strictly on quantized cut boundaries.
+#[allow(clippy::too_many_arguments)]
+pub fn microcompact_messages_guarded_with_protected(
+    messages: Vec<ChatMessage>,
+    context_window: u64,
+    reserve_output_tokens: u32,
+    prefix_tokens: usize,
+    trigger_ratio: f64,
+    stage_b_ratio: f64,
+    bytes_per_tok: f64,
+    prev_cut_units: usize,
+    enforce_cache_roi: bool,
+    protected_paths: &BTreeSet<String>,
 ) -> (Vec<ChatMessage>, MicrocompactStats) {
     let ratio = trigger_ratio.clamp(0.25, 0.90);
     let usable = usable_input_window(context_window, reserve_output_tokens);
@@ -766,7 +815,18 @@ pub fn microcompact_messages_guarded(
         _ => candidate_cut,
     };
 
-    apply_microcompact_to_units(units, protected_start, held_cut, bytes_per_tok)
+    apply_microcompact_to_units(units, protected_start, held_cut, bytes_per_tok, protected_paths)
+}
+
+fn is_path_in_protected_working_set(target: &str, protected: &BTreeSet<String>) -> bool {
+    if target.is_empty() || protected.is_empty() {
+        return false;
+    }
+    let norm = target.trim().trim_start_matches("./");
+    protected.iter().any(|p| {
+        let pn = p.trim().trim_start_matches("./");
+        pn == norm || pn.ends_with(norm) || norm.ends_with(pn)
+    })
 }
 
 fn apply_microcompact_to_units(
@@ -774,6 +834,7 @@ fn apply_microcompact_to_units(
     protected_start: usize,
     fallback_cut: usize,
     bytes_per_tok: f64,
+    protected_paths: &BTreeSet<String>,
 ) -> (Vec<ChatMessage>, MicrocompactStats) {
     let mut stats = MicrocompactStats {
         cut_units: protected_start,
@@ -824,6 +885,11 @@ fn apply_microcompact_to_units(
                     else {
                         continue;
                     };
+                    if eff_label == TOOL_READ_FILE
+                        && is_path_in_protected_working_set(&target, protected_paths)
+                    {
+                        continue;
+                    }
                     let orig_bytes = msg.content.len();
                     let orig_lines = msg.content.lines().count();
                     let target_part = match target.is_empty() {
@@ -836,15 +902,16 @@ fn apply_microcompact_to_units(
                             .map(String::from)
                             .collect();
                     let handles = extract_all_artifact_handles(&msg.content);
+                    // Compact ~35-45 tok structural stubs (zero stale head/tail bleed)
                     let base_stub = match handles.as_slice() {
                         [] => format!(
-                            "[microcompacted `{eff_label}`{target_part} ({orig_lines} lines, {orig_bytes}B) — re-read if needed]"
+                            "[microcompacted `{eff_label}`{target_part} ({orig_lines}L, {orig_bytes}B)]"
                         ),
                         [single] => format!(
-                            "[microcompacted `{eff_label}`{target_part} ({orig_lines} lines, {orig_bytes}B) — inspect full output with `read_file` at `{single}`]"
+                            "[microcompacted `{eff_label}`{target_part} ({orig_lines}L) -> `read_file(\"{single}\")`]"
                         ),
                         many => format!(
-                            "[microcompacted `{eff_label}`{target_part} ({orig_lines} lines, {orig_bytes}B) — inspect full outputs with `read_file` at {}]",
+                            "[microcompacted `{eff_label}`{target_part} ({orig_lines}L) -> {}]",
                             many.iter()
                                 .map(|h| format!("`{h}`"))
                                 .collect::<Vec<_>>()
@@ -863,7 +930,35 @@ fn apply_microcompact_to_units(
                     stats.compacted_tools += 1;
                     stats.tokens_saved += saved;
                 }
-                EventRole::User | EventRole::System => {}
+                EventRole::User => {
+                    // Cache-safe progressive multimodal tiering: collapse historical raw base64
+                    // screenshots strictly on quantized cut boundaries into compact metadata stubs.
+                    if !msg.images.is_empty() {
+                        let mut stubs = Vec::with_capacity(msg.images.len());
+                        let mut img_toks_saved = 0usize;
+                        for img in &msg.images {
+                            let approx_bytes = (img.data_base64.len() * 3) / 4;
+                            img_toks_saved +=
+                                estimate_image_tokens(img).saturating_sub(24);
+                            let mut h = sha2::Sha256::new();
+                            sha2::Digest::update(&mut h, img.data_base64.as_bytes());
+                            let short_hash = hex::encode(sha2::Digest::finalize(h));
+                            let short = short_hash.get(..10).unwrap_or(&short_hash);
+                            stubs.push(format!(
+                                "{} mime={} bytes={} sha256={}]",
+                                zenko_core::MEDIA_STUB_MARKER, img.mime_type, approx_bytes, short
+                            ));
+                        }
+                        msg.images.clear();
+                        if !msg.content.is_empty() {
+                            msg.content.push('\n');
+                        }
+                        msg.content.push_str(&stubs.join("\n"));
+                        stats.compacted_tools += stubs.len();
+                        stats.tokens_saved += img_toks_saved;
+                    }
+                }
+                EventRole::System => {}
             }
         }
     }
@@ -884,6 +979,21 @@ pub fn microcompact_messages_at_pinned_cut(
     bytes_per_tok: f64,
     pinned_cut_units: usize,
 ) -> (Vec<ChatMessage>, MicrocompactStats) {
+    let empty_protected = BTreeSet::new();
+    microcompact_messages_at_pinned_cut_with_protected(
+        messages,
+        bytes_per_tok,
+        pinned_cut_units,
+        &empty_protected,
+    )
+}
+
+pub fn microcompact_messages_at_pinned_cut_with_protected(
+    messages: Vec<ChatMessage>,
+    bytes_per_tok: f64,
+    pinned_cut_units: usize,
+    protected_paths: &BTreeSet<String>,
+) -> (Vec<ChatMessage>, MicrocompactStats) {
     if pinned_cut_units == 0 {
         return (messages, MicrocompactStats::default());
     }
@@ -896,7 +1006,7 @@ pub fn microcompact_messages_at_pinned_cut(
             MicrocompactStats::default(),
         );
     }
-    apply_microcompact_to_units(units, cut, cut, bytes_per_tok)
+    apply_microcompact_to_units(units, cut, cut, bytes_per_tok, protected_paths)
 }
 
 // ─── Oh My Pi Cumulative File-Op Ledger & Hermes Turn-1 Goal Anchor ──────────
