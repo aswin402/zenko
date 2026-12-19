@@ -521,6 +521,9 @@ export function SetupView({
   const [browserDebugLogging, setBrowserDebugLogging] = useState(
     config?.browser?.debug_logging ?? false,
   )
+  const [browserHeadlessFastEngine, setBrowserHeadlessFastEngine] = useState(
+    config?.browser?.headless_fast_engine ?? false,
+  )
   const [browserStatus, setBrowserStatus] = useState<BrowserStatusPayload | null>(null)
   const [browserOverlay, setBrowserOverlay] = useState<BrowserOverlayConfig>({
     chrome_style: config?.browser?.overlay?.chrome_style || 'minimal',
@@ -645,6 +648,7 @@ export function SetupView({
       setBrowserSaveHistory(config.browser.save_history ?? true)
       setBrowserStealthFidelity(config.browser.stealth_fidelity ?? true)
       setBrowserDebugLogging(config.browser.debug_logging ?? false)
+      setBrowserHeadlessFastEngine(config.browser.headless_fast_engine ?? false)
       if (config.browser.overlay) {
         setBrowserOverlay((prev) => ({ ...prev, ...config.browser.overlay }))
       }
@@ -755,6 +759,7 @@ export function SetupView({
           save_history: browserSaveHistory,
           stealth_fidelity: browserStealthFidelity,
           debug_logging: browserDebugLogging,
+          headless_fast_engine: browserHeadlessFastEngine,
           overlay: browserOverlay,
         }),
       })
@@ -1589,6 +1594,11 @@ export function SetupView({
           label: 'Standard browser fidelity (non-AI detection)',
           checked: browserStealthFidelity,
           toggle: () => setBrowserStealthFidelity((v: boolean) => !v),
+        },
+        {
+          label: 'Fast zero-paint headless engine (Lightpanda / Moli / Obscura)',
+          checked: browserHeadlessFastEngine,
+          toggle: () => setBrowserHeadlessFastEngine((v: boolean) => !v),
         },
         {
           label: 'Verbose media & network debug logging',

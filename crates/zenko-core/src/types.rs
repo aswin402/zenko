@@ -4550,6 +4550,7 @@ pub enum BrowserAction {
     Bookmarks,
     Credentials,
     History,
+    Batch,
     Close,
 }
 
@@ -4602,6 +4603,7 @@ impl BrowserAction {
             Self::Bookmarks => "bookmarks",
             Self::Credentials => "credentials",
             Self::History => "history",
+            Self::Batch => "batch",
             Self::Close => "close",
         }
     }
@@ -4654,6 +4656,7 @@ impl BrowserAction {
             "bookmarks" | "bookmark" => Some(Self::Bookmarks),
             "credentials" | "credential" | "logins" | "passwords" => Some(Self::Credentials),
             "history" => Some(Self::History),
+            "batch" | "run_script" | "recipe" | "recipes" => Some(Self::Batch),
             "close" | "stop" | "shutdown" => Some(Self::Close),
             _ => None,
         }
@@ -4702,6 +4705,21 @@ pub struct SavedLoginMeta {
     #[serde(default = "default_true_bool")]
     pub remember_session: bool,
     pub updated_at: String,
+}
+
+/// Deterministic 0-token multi-step browser automation recipe stored in `browser_recipes.json`
+/// (inspired by Lightpanda PandaScript & Ego-Lite batched execution).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BrowserRecipe {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub steps: Vec<serde_json::Value>,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub run_count: u32,
 }
 
 /// Active theme palette & chrome styling forwarded to native Zenko Browser & in-viewport overlay (60/30/10).

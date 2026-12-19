@@ -7,7 +7,7 @@
 
 use crate::axtree::{compress_ax_tree, diff_snapshots, fingerprint_text, wildcard_match_ci};
 use crate::flow::discover_api_flows;
-use crate::{ActionWatchdog, BrowserManager};
+use crate::{ActionWatchdog, BrowserManager, classify_tier_escalation};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::{Arc, RwLock};
@@ -15,7 +15,10 @@ use std::time::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use zenko_core::{
-    BrowserBackendKind, BrowserConfig, BrowserDisplayMode, SecretVault, ZBROWSER_BRIDGE_VERSION,
+    BrowserAction, BrowserBackendKind, BrowserConfig, BrowserDisplayMode, SecretVault,
+    ZBROWSER_BACKEND_ID_LIGHTPANDA, ZBROWSER_BACKEND_ID_MOLI, ZBROWSER_BACKEND_ID_OBSCURA,
+    ZBROWSER_BACKEND_ID_WEBKIT, ZBROWSER_BRIDGE_VERSION, ZBROWSER_SEARCH_BANGS, find_browser_bang,
+    is_zbrowser_args_mutating,
 };
 
 const BRIDGE_JS_SOURCE: &str = include_str!("bridge.js");
@@ -41,7 +44,7 @@ pub struct BrowserBenchReport {
     pub workloads: Vec<BrowserBenchWorkload>,
 }
 
-/// Runs the deterministic offline 5-workload Browser Benchmark Arena (safe in CI & sandboxes).
+/// Runs the deterministic offline 6-workload Browser Benchmark Arena (safe in CI & sandboxes).
 pub fn run_browser_benchmark_suite() -> BrowserBenchReport {
     let suite_t0 = Instant::now();
     let workloads = vec![
@@ -50,6 +53,7 @@ pub fn run_browser_benchmark_suite() -> BrowserBenchReport {
         bench_b3_watchdog_stuck_loop(),
         bench_b4_flow_discovery_ranking(),
         bench_b5_diff_and_wildcard(),
+        bench_b6_batch_bang_and_routing(),
     ];
     let passed_count = workloads.iter().filter(|w| w.passed).count();
     let total_count = workloads.len();
@@ -292,6 +296,7 @@ fn bench_b2_bridge_lazy_ipc() -> BrowserBenchWorkload {
         "markNativeLike",
         "autofillCredentials",
         "getMediaDiagnostics",
+        "setAgentVisibility",
     ];
     let matched = required_markers
         .iter()
@@ -526,6 +531,98 @@ fn bench_b5_diff_and_wildcard() -> BrowserBenchWorkload {
     }
 }
 
+fn bench_b6_batch_bang_and_routing() -> BrowserBenchWorkload {
+    let t0 = Instant::now();
+    let mut checks_ok = 0usize;
+    let total_checks = 8usize;
+
+    // 1. Batched multi-step turn reduction: 6 separate LLM tool turns -> 1 `batch` call.
+    let single_turn_steps = 6usize;
+    let savings_pct = ((single_turn_steps - 1) as f64 / single_turn_steps as f64) * 100.0;
+    let ro_batch = json!({
+        "action": "batch",
+        "batch_steps": [
+            {"action": "navigate", "url": "https://example.com"},
+            {"action": "tree", "axtree": true}
+        ]
+    });
+    let rw_batch = json!({
+        "action": "batch",
+        "steps": [
+            {"action": "navigate", "url": "https://example.com"},
+            {"action": "click", "ref": "@e1"}
+        ]
+    });
+    if !is_zbrowser_args_mutating(&ro_batch) {
+        checks_ok += 1;
+    }
+    if is_zbrowser_args_mutating(&rw_batch) {
+        checks_ok += 1;
+    }
+
+    // 2. Tier-1 zero-paint -> Tier-2 visual/GUI escalation classifier precision.
+    if classify_tier_escalation(
+        ZBROWSER_BACKEND_ID_OBSCURA,
+        BrowserAction::Screenshot,
+        BrowserDisplayMode::Headless,
+    ) {
+        checks_ok += 1;
+    }
+    if !classify_tier_escalation(
+        ZBROWSER_BACKEND_ID_LIGHTPANDA,
+        BrowserAction::Tree,
+        BrowserDisplayMode::Headless,
+    ) {
+        checks_ok += 1;
+    }
+    if classify_tier_escalation(
+        ZBROWSER_BACKEND_ID_MOLI,
+        BrowserAction::Navigate,
+        BrowserDisplayMode::Gui,
+    ) {
+        checks_ok += 1;
+    }
+    if !classify_tier_escalation(
+        ZBROWSER_BACKEND_ID_WEBKIT,
+        BrowserAction::Screenshot,
+        BrowserDisplayMode::Gui,
+    ) {
+        checks_ok += 1;
+    }
+
+    // 3. Declarative Helium-style `!bang` shortcut resolution (zero regex).
+    let bangs_ok = ZBROWSER_SEARCH_BANGS.len() >= 18
+        && find_browser_bang("!yt").is_some_and(|b| b.tag == "yt")
+        && find_browser_bang("GH").is_some_and(|b| b.tag == "gh")
+        && find_browser_bang("!rs").is_some_and(|b| b.tag == "rs")
+        && find_browser_bang("!nonexistent").is_none();
+    if bangs_ok {
+        checks_ok += 1;
+    }
+    if BrowserAction::parse("batch") == Some(BrowserAction::Batch)
+        && BrowserAction::parse("recipe") == Some(BrowserAction::Batch)
+    {
+        checks_ok += 1;
+    }
+
+    let recall_pct = (checks_ok as f64 / total_checks as f64) * 100.0;
+    let passed = checks_ok == total_checks;
+
+    BrowserBenchWorkload {
+        id: "B6_Batch_Bang_Routing".into(),
+        passed,
+        baseline_metric: format!("{single_turn_steps} LLM turns"),
+        zenko_metric: "1 batch call".into(),
+        savings_pct,
+        recall_pct,
+        latency_us: t0.elapsed().as_micros(),
+        detail: format!(
+            "{checks_ok}/{total_checks} checks exact · 6->1 batch turn collapse · Tier-1->Tier-2 escalation · {} !bangs",
+            ZBROWSER_SEARCH_BANGS.len()
+        ),
+    }
+}
+
 const LIVE_SPA_FIXTURE_HTML: &str = r#"<!doctype html>
 <html lang="en">
 <head>
@@ -634,7 +731,7 @@ async fn bench_b6_live_engine_spa(backend_override: Option<&str>) -> BrowserBenc
     let t_total = Instant::now();
     let Ok((port, server_handle)) = spawn_fixture_http_server().await else {
         return BrowserBenchWorkload {
-            id: "B6_Live_Engine_SPA".into(),
+            id: "B7_Live_Engine_SPA".into(),
             passed: false,
             baseline_metric: "127.0.0.1 bind".into(),
             zenko_metric: "bind blocked".into(),
@@ -679,7 +776,7 @@ async fn bench_b6_live_engine_spa(backend_override: Option<&str>) -> BrowserBenc
         let _ = std::fs::remove_dir_all(&tmp_dir);
         let err_msg = open_res.err().map(|e| e.to_string()).unwrap_or_default();
         return BrowserBenchWorkload {
-            id: "B6_Live_Engine_SPA".into(),
+            id: "B7_Live_Engine_SPA".into(),
             passed: false,
             baseline_metric: "live launch".into(),
             zenko_metric: "launch error".into(),
@@ -850,7 +947,7 @@ async fn bench_b6_live_engine_spa(backend_override: Option<&str>) -> BrowserBenc
     };
 
     BrowserBenchWorkload {
-        id: "B6_Live_Engine_SPA".into(),
+        id: "B7_Live_Engine_SPA".into(),
         passed: checks_passed == total_checks,
         baseline_metric: format!("{raw_html_len} B HTML"),
         zenko_metric: format!("{obs_tree_len} B tree · {pss_mb} MB"),
@@ -871,7 +968,7 @@ mod tests {
     fn browser_benchmark_arena_offline_suite_passes_all_workloads() {
         let report = run_browser_benchmark_suite();
         assert_eq!(report.passed_count, report.total_count);
-        assert!(report.total_count >= 5);
+        assert!(report.total_count >= 6);
         assert!((report.avg_recall_pct - 100.0).abs() < 0.01);
         for w in &report.workloads {
             assert!(w.passed, "workload {} failed: {}", w.id, w.detail);

@@ -368,6 +368,7 @@ pub struct UpdateBrowserConfigReq {
     pub save_history: Option<bool>,
     pub stealth_fidelity: Option<bool>,
     pub debug_logging: Option<bool>,
+    pub headless_fast_engine: Option<bool>,
     pub overlay: Option<UpdateBrowserOverlayReq>,
 }
 
@@ -497,6 +498,9 @@ pub async fn api_update_browser_config(
         }
         if let Some(v) = req.debug_logging {
             cfg.browser.debug_logging = v;
+        }
+        if let Some(v) = req.headless_fast_engine {
+            cfg.browser.headless_fast_engine = v;
         }
         if let Some(ref ov) = req.overlay {
             if let Some(ref cs) = ov.chrome_style

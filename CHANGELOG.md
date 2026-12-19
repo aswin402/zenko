@@ -4,6 +4,20 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.218] - 2026-12-20
+
+Upgraded Zenko Browser with ideas distilled from Lightpanda, Moli, Obscura, FlashBrowse, Ego-Lite, Search Browser, and Helium: single-turn multi-step `batch` execution & 0-token deterministic recipe replay, hardened zero-paint `obscura` engine support with opt-in Tier-1 headless fast routing and cookie-preserving Tier-2 escalation, always-visible background agent tabs, bidirectional Shadow DOM hit-testing, per-tab PSS memory governor, and 18 Helium-style `!bang` URL shortcuts.
+
+### Multi-Step Batching, Deterministic Recipes & Tier-1 Fast Headless (`crates/zenko-tools/src/browser_tool.rs`, `crates/zenko-browser/src/{cdp,lib,profile_store,backend}.rs`, `crates/zenko-core/src/{constants,types,config}.rs`)
+- **Single-Turn Batched Execution & 0-Token Recipes (`zbrowser action="batch"`):** Inspired by Ego-Lite and Lightpanda PandaScript — executes up to 16 browser steps in a single tool call (`batch_steps`) with `stop_on_error`, human-takeover abort, zero nested-batch recursion, and persistent recipe storage (`browser_recipes.json`, stripping any raw `password` field) via `recipe_op="run|save|replay|list|delete"` — collapsing 6+ LLM turns into 1 (`83.3%` turn reduction) with zero new top-level tools.
+- **Hardened `obscura` Zero-Paint Engine & State-Preserving Tier-1 → Tier-2 Escalation:** Upgraded `spawn_obscura_process()` with `--workers 1`, `--quiet`, `--storage-dir <profile>/obscura_data`, `--stealth`, and policy-aligned `--allow-private-network` (guarded by Zenko's `ssrf.rs`). Added opt-in `[browser].headless_fast_engine` (`lightpanda` / `moli` / `obscura` ahead of full renderers in headless `auto` mode) and upgraded `open()` / `ensure_visual_backend()` to preserve both live cookies and open tab URLs across engine escalations while respecting `priority_order`.
+- **Per-Tab PSS Memory Governor (`enforce_pss_memory_governor_locked`):** Automatically suspends the oldest non-active, non-audio background tabs (preserving URL & title) and trims caches whenever real `/proc` PSS exceeds `280 MB` (headless) or `520 MB` (GUI).
+
+### Always-Visible Agent Tabs, Shadow Hit-Test Fix, `!bang` Shortcuts & Benchmark Arena (`crates/zenko-browser/src/{bridge.js,bench.rs}`, `crates/zenko-webkit/src/chrome.rs`)
+- **Always-Visible Background Agent Tabs & Shadow DOM Hit-Test Fix (`bridge.js` `__v: 19`):** Inspired by Search Browser — `setAgentVisibility()` preserves `document.visibilityState === "visible"` and `document.hidden === false` via `markNativeLike()` on offscreen tabs so animations & React effects never throttle. Fixed bidirectional `ShadowRoot.host` walking in `nodeContainsOrSharedLabel()` so zero-paint engines without `shadowRoot.elementFromPoint` detect Shadow DOM elements accurately.
+- **18 Helium-Style `!bang` URL Bar Shortcuts (`ZBROWSER_SEARCH_BANGS`):** Zero-regex leading (`!yt lo-fi`), trailing (`zenko !gh`), and bare (`!rs`) quick-jump routing across `!g`, `!ddg`, `!br`, `!sp`, `!qw`, `!ec`, `!mj`, `!w`, `!yt`, `!gh`, `!mdn`, `!rs`, `!crates`, `!npm`, `!so`, `!hn`, `!arxiv`, and `!rd` in Zenko Browser GUI.
+- **Browser Benchmark Arena (`B6_Batch_Bang_Routing` + `B7_Live_Engine_SPA`):** Added deterministic verification for 6→1 batch turn collapse, read/write plan-mode classification, Tier-1→Tier-2 escalation, and `!bang` resolution; updated `zenko debug browser-doctor` and WebUI Browser Settings (`headless_fast_engine` toggle).
+
 ## [0.1.217] - 2026-12-19
 
 Fixed YouTube & streaming media playback failures in Zenko Browser GUI, added 8 selectable free search engines, persistent "Remember Me" cross-subdomain logins, AES-256-GCM vault-encrypted saved credentials with safe AI autofill, shared human + AI bookmarks and sanitized browsing history, comprehensive browser diagnostics (`zenko debug browser-doctor`), and native browser prototype fidelity (`bridge.js` v18).

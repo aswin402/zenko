@@ -12,12 +12,13 @@ use chrono::Utc;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use zenko_core::{
-    BrowserBookmark, BrowserConfig, BrowserDisplayMode, BrowserHistoryEntry, Result,
-    SavedLoginMeta, SecretVault, ZBROWSER_BOOKMARKS_FILENAME, ZBROWSER_BRIDGE_VERSION,
-    ZBROWSER_HISTORY_FILENAME, ZBROWSER_HISTORY_MAX_ENTRIES,
-    ZBROWSER_HISTORY_SENSITIVE_QUERY_KEYS, ZBROWSER_SAVED_LOGINS_FILENAME,
-    ZBROWSER_SEARCH_ENGINES, ZBROWSER_VAULT_LOGIN_KEY_PREFIX, ZenkoError,
-    find_browser_search_engine, write_owner_only_atomic,
+    BrowserBookmark, BrowserConfig, BrowserDisplayMode, BrowserHistoryEntry, BrowserRecipe, Result,
+    SavedLoginMeta, SecretVault, ZBROWSER_BATCH_MAX_STEPS, ZBROWSER_BOOKMARKS_FILENAME,
+    ZBROWSER_BRIDGE_VERSION, ZBROWSER_HISTORY_FILENAME, ZBROWSER_HISTORY_MAX_ENTRIES,
+    ZBROWSER_HISTORY_SENSITIVE_QUERY_KEYS, ZBROWSER_RECIPES_FILENAME,
+    ZBROWSER_SAVED_LOGINS_FILENAME, ZBROWSER_SEARCH_BANGS, ZBROWSER_SEARCH_ENGINES,
+    ZBROWSER_VAULT_LOGIN_KEY_PREFIX, ZenkoError, find_browser_search_engine,
+    write_owner_only_atomic,
 };
 
 fn bookmarks_path(data_dir: &Path) -> PathBuf {
@@ -30,6 +31,10 @@ fn history_path(data_dir: &Path) -> PathBuf {
 
 fn logins_meta_path(data_dir: &Path) -> PathBuf {
     data_dir.join(ZBROWSER_SAVED_LOGINS_FILENAME)
+}
+
+fn recipes_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(ZBROWSER_RECIPES_FILENAME)
 }
 
 /// Extracts normalized lowercase host/domain from a URL or bare host string (zero regex).
@@ -442,6 +447,138 @@ pub fn resolve_login_secret(
     Ok((matched, secret.to_string()))
 }
 
+// ─── Deterministic Multi-Step Recipes (`browser_recipes.json`) ──────────────
+
+pub fn load_recipes(data_dir: &Path) -> Vec<BrowserRecipe> {
+    let path = recipes_path(data_dir);
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<BrowserRecipe>>(&raw).unwrap_or_default()
+}
+
+fn save_recipes(data_dir: &Path, list: &[BrowserRecipe]) -> Result<()> {
+    let bytes = serde_json::to_vec_pretty(list)?;
+    write_owner_only_atomic(&recipes_path(data_dir), &bytes)
+}
+
+pub fn list_recipes(data_dir: &Path, query: &str) -> Vec<BrowserRecipe> {
+    let q = query.trim().to_ascii_lowercase();
+    load_recipes(data_dir)
+        .into_iter()
+        .filter(|r| {
+            q.is_empty()
+                || r.name.to_ascii_lowercase().contains(&q)
+                || r.description.to_ascii_lowercase().contains(&q)
+        })
+        .collect()
+}
+
+pub fn get_recipe(data_dir: &Path, id_or_name: &str) -> Option<BrowserRecipe> {
+    let needle = id_or_name.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    load_recipes(data_dir)
+        .into_iter()
+        .find(|r| r.id.eq_ignore_ascii_case(&needle) || r.name.eq_ignore_ascii_case(&needle))
+}
+
+pub fn save_recipe(
+    data_dir: &Path,
+    name: &str,
+    description: Option<&str>,
+    steps: Vec<Value>,
+) -> Result<BrowserRecipe> {
+    let clean_name = name.trim();
+    if clean_name.is_empty() {
+        return Err(ZenkoError::Tool("recipe `name` cannot be empty".into()));
+    }
+    if steps.is_empty() {
+        return Err(ZenkoError::Tool(
+            "recipe requires at least one step in `batch_steps`".into(),
+        ));
+    }
+    if steps.len() > ZBROWSER_BATCH_MAX_STEPS {
+        return Err(ZenkoError::Tool(format!(
+            "recipe exceeds max {} steps (got {})",
+            ZBROWSER_BATCH_MAX_STEPS,
+            steps.len()
+        )));
+    }
+    // Strip raw passwords from any saved recipe step so recipes never persist secrets on disk.
+    let sanitized_steps: Vec<Value> = steps
+        .into_iter()
+        .map(|mut s| {
+            if let Some(obj) = s.as_object_mut() {
+                obj.remove("password");
+            }
+            s
+        })
+        .collect();
+    let clean_desc = description.map(str::trim).unwrap_or("").to_string();
+    let now = Utc::now().to_rfc3339();
+    let mut list = load_recipes(data_dir);
+    if let Some(existing) = list
+        .iter_mut()
+        .find(|r| r.name.eq_ignore_ascii_case(clean_name))
+    {
+        existing.description = clean_desc;
+        existing.steps = sanitized_steps;
+        existing.updated_at = now;
+        let out = existing.clone();
+        save_recipes(data_dir, &list)?;
+        return Ok(out);
+    }
+    let recipe = BrowserRecipe {
+        id: format!("rc_{}", zenko_core::new_id()),
+        name: clean_name.to_string(),
+        description: clean_desc,
+        steps: sanitized_steps,
+        created_at: now.clone(),
+        updated_at: now,
+        run_count: 0,
+    };
+    list.insert(0, recipe.clone());
+    save_recipes(data_dir, &list)?;
+    Ok(recipe)
+}
+
+pub fn record_recipe_run(data_dir: &Path, id_or_name: &str) {
+    let needle = id_or_name.trim();
+    if needle.is_empty() {
+        return;
+    }
+    let mut list = load_recipes(data_dir);
+    let mut changed = false;
+    for r in &mut list {
+        if r.id.eq_ignore_ascii_case(needle) || r.name.eq_ignore_ascii_case(needle) {
+            r.run_count = r.run_count.saturating_add(1);
+            r.updated_at = Utc::now().to_rfc3339();
+            changed = true;
+            break;
+        }
+    }
+    if changed {
+        let _ = save_recipes(data_dir, &list);
+    }
+}
+
+pub fn delete_recipe(data_dir: &Path, id_or_name: &str) -> Result<bool> {
+    let needle = id_or_name.trim();
+    if needle.is_empty() {
+        return Ok(false);
+    }
+    let mut list = load_recipes(data_dir);
+    let before = list.len();
+    list.retain(|r| !r.id.eq_ignore_ascii_case(needle) && !r.name.eq_ignore_ascii_case(needle));
+    let removed = list.len() != before;
+    if removed {
+        save_recipes(data_dir, &list)?;
+    }
+    Ok(removed)
+}
+
 // ─── Browser Doctor / Diagnostics ────────────────────────────────────────────
 
 /// Runs fast non-blocking host diagnostics for Zenko Browser (GStreamer codecs, WebKit2GTK
@@ -506,6 +643,7 @@ pub fn browser_doctor_report(data_dir: &Path, cfg: &BrowserConfig) -> Value {
         "save_history": cfg.save_history,
         "stealth_fidelity": cfg.stealth_fidelity,
         "debug_logging": cfg.debug_logging,
+        "headless_fast_engine": cfg.headless_fast_engine,
         "block_trackers": cfg.block_trackers,
         "mute_audio_in_gui": cfg.mute_audio_in_gui,
         "profile_dir": profile_dir.display().to_string(),
@@ -514,6 +652,8 @@ pub fn browser_doctor_report(data_dir: &Path, cfg: &BrowserConfig) -> Value {
         "bookmarks_count": load_bookmarks(data_dir).len(),
         "history_count": load_history(data_dir).len(),
         "saved_logins_count": load_login_metas(data_dir).len(),
+        "recipes_count": load_recipes(data_dir).len(),
+        "search_bangs_count": ZBROWSER_SEARCH_BANGS.len(),
         "gstreamer_codecs": gst_codecs,
         "recommendations": recommendations,
     })
@@ -594,6 +734,24 @@ mod tests {
 
         assert!(delete_saved_login(&tmp, &vault, &meta.id).expect("delete login"));
         assert!(list_saved_logins(&tmp, "").is_empty());
+
+        let rec = save_recipe(
+            &tmp,
+            "daily-check",
+            Some("Open docs and read tree"),
+            vec![
+                json!({"action": "navigate", "url": "https://example.com", "password": "SHOULD_BE_STRIPPED"}),
+                json!({"action": "tree", "axtree": true}),
+            ],
+        )
+        .expect("save recipe");
+        assert_eq!(rec.steps.len(), 2);
+        assert!(rec.steps[0].get("password").is_none());
+        assert_eq!(list_recipes(&tmp, "daily").len(), 1);
+        record_recipe_run(&tmp, "daily-check");
+        assert_eq!(get_recipe(&tmp, "daily-check").unwrap().run_count, 1);
+        assert!(delete_recipe(&tmp, &rec.id).expect("delete recipe"));
+        assert!(list_recipes(&tmp, "").is_empty());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

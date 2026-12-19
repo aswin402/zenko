@@ -945,19 +945,22 @@ pub fn run_debug_browser_doctor(config_path: &Path, json_out: bool) -> Result<()
         report["search_engine"]["privacy_note"].as_str().unwrap_or("")
     );
     println!(
-        "  Sessions & Privacy: remember_sessions={} · save_history={} · stealth_fidelity={} · debug_logging={} · cookies_db={} ({} bytes)",
+        "  Sessions & Privacy: remember_sessions={} · save_history={} · stealth_fidelity={} · fast_headless={} · debug_logging={} · cookies_db={} ({} bytes)",
         report["remember_sessions"].as_bool().unwrap_or(true),
         report["save_history"].as_bool().unwrap_or(true),
         report["stealth_fidelity"].as_bool().unwrap_or(true),
+        report["headless_fast_engine"].as_bool().unwrap_or(false),
         report["debug_logging"].as_bool().unwrap_or(false),
         report["cookies_db_exists"].as_bool().unwrap_or(false),
         report["cookies_db_bytes"].as_u64().unwrap_or(0)
     );
     println!(
-        "  Profile Data: bookmarks={} · history={} · encrypted_logins={}",
+        "  Profile Data: bookmarks={} · history={} · encrypted_logins={} · recipes={} · bangs={}",
         report["bookmarks_count"].as_u64().unwrap_or(0),
         report["history_count"].as_u64().unwrap_or(0),
-        report["saved_logins_count"].as_u64().unwrap_or(0)
+        report["saved_logins_count"].as_u64().unwrap_or(0),
+        report["recipes_count"].as_u64().unwrap_or(0),
+        report["search_bangs_count"].as_u64().unwrap_or(0)
     );
     let gst = &report["gstreamer_codecs"];
     println!(

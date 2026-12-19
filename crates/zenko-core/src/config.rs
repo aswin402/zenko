@@ -1282,6 +1282,13 @@ pub struct BrowserConfig {
     /// Emit verbose WebKit/GStreamer/network debug diagnostics for troubleshooting.
     #[serde(default)]
     pub debug_logging: bool,
+    /// When `backend = "auto"` and `mode = "headless"`, prioritize installed Tier-1 zero-paint
+    /// headless engines (`lightpanda`, `moli`, `obscura`) for ultra-low RAM (~30-60 MB) and
+    /// transparently escalate to `webkit`/`cdp` (preserving cookies & URL) when visual/GUI
+    /// actions (`screenshot`, `pdf`, `show`, `audit`) are requested. Opt-in (default `false`)
+    /// so default `auto` preserves 100% full-standards fidelity on `zenko-webkit`.
+    #[serde(default)]
+    pub headless_fast_engine: bool,
     /// Visual agent overlay customization (Border Beam, Bibata Cursor, Floating Menu, Page-Agent HUD).
     #[serde(default)]
     pub overlay: BrowserOverlayConfig,
@@ -1315,6 +1322,7 @@ impl Default for BrowserConfig {
             save_history: true,
             stealth_fidelity: true,
             debug_logging: false,
+            headless_fast_engine: false,
             overlay: BrowserOverlayConfig::default(),
         }
     }

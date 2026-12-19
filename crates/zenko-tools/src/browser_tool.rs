@@ -19,7 +19,8 @@ use zenko_core::{
     HUB_SUBDIR_MEDIA_IMAGES, ResourceLockKey, Result, RiskLevel, TOOL_ZBROWSER, Tool,
     ToolAvailabilityContext, ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet,
     ToolSpec, WebExtractFormat, ZBROWSER_ALL_ACTIONS, ZBROWSER_AUDIT_MAX_FINDINGS,
-    ZBROWSER_AUDIT_MODES, ZBROWSER_BACKENDS, ZBROWSER_BOOKMARK_OPS, ZBROWSER_COLOR_SCHEMES,
+    ZBROWSER_AUDIT_MODES, ZBROWSER_BACKENDS, ZBROWSER_BATCH_MAX_STEPS, ZBROWSER_BATCH_RECIPE_OPS,
+    ZBROWSER_BOOKMARK_OPS, ZBROWSER_COLOR_SCHEMES,
     ZBROWSER_COOKIE_OPS, ZBROWSER_CREDENTIAL_OPS, ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS,
     ZBROWSER_DIALOG_OPS, ZBROWSER_DIFF_OPS, ZBROWSER_DISPLAY_MODES, ZBROWSER_EMULATE_DEVICES,
     ZBROWSER_FLOW_OPS, ZBROWSER_FRAME_OPS, ZBROWSER_HISTORY_OPS, ZBROWSER_MAX_ACTION_TIMEOUT_SECS,
@@ -143,6 +144,10 @@ impl Tool for ZBrowserTool {
             ("bookmark_op", json!({ "type": "string", "enum": ZBROWSER_BOOKMARK_OPS, "description": "Bookmark op: list | add | remove | open." })),
             ("credential_op", json!({ "type": "string", "enum": ZBROWSER_CREDENTIAL_OPS, "description": "Encrypted vault login op: list | save | delete | autofill (raw passwords never returned)." })),
             ("history_op", json!({ "type": "string", "enum": ZBROWSER_HISTORY_OPS, "description": "Browsing history op: list | search | clear." })),
+            ("recipe_op", json!({ "type": "string", "enum": ZBROWSER_BATCH_RECIPE_OPS, "description": "Batch/recipe op: run | save | replay | list | delete." })),
+            ("batch_steps", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered action steps for single-turn `batch` execution or recipe save (max 16)." })),
+            ("stop_on_error", json!({ "type": "boolean", "description": "Abort `batch` immediately on first failing step (default true)." })),
+            ("description", json!({ "type": "string", "description": "Optional recipe description (`batch(recipe_op=\"save\")`)." })),
             ("username", json!({ "type": "string", "description": "Login username/email for `credentials`." })),
             ("password", json!({ "type": "string", "description": "Login password encrypted into SecretVault (`credentials(save)`)." })),
             ("folder", json!({ "type": "string", "description": "Optional bookmark folder name." })),
@@ -304,6 +309,9 @@ impl ZBrowserTool {
             | BrowserAction::Credentials
             | BrowserAction::History => {
                 Box::pin(self.handle_profile_action(action, args, ws)).await
+            }
+            BrowserAction::Batch => {
+                Box::pin(self.handle_batch_action(ctx, args, max_chars, ws)).await
             }
         }
     }
@@ -2305,6 +2313,283 @@ impl ZBrowserTool {
             _ => Err(ZenkoError::Tool("unexpected profile action".into())),
         }
     }
+
+    /// Ego-Lite / Lightpanda PandaScript-inspired single-turn batched multi-step execution
+    /// and deterministic 0-token recipe persistence (`browser_recipes.json`).
+    #[inline(never)]
+    async fn handle_batch_action(
+        &self,
+        ctx: &ToolContext,
+        args: &Value,
+        max_chars: usize,
+        ws: Option<&str>,
+    ) -> Result<ToolOutput> {
+        let op = args
+            .get("recipe_op")
+            .or_else(|| args.get("op"))
+            .and_then(Value::as_str)
+            .unwrap_or("run")
+            .trim()
+            .to_ascii_lowercase();
+
+        match op.as_str() {
+            "list" => {
+                let q = args.get("query").and_then(Value::as_str).unwrap_or("");
+                let list = self.manager.recipes_list(q);
+                if list.is_empty() {
+                    return Ok(ToolOutput::ok(
+                        "Saved Browser Recipes (0): save one with `zbrowser(action=\"batch\", recipe_op=\"save\", name=\"...\", batch_steps=[...])`.",
+                    ));
+                }
+                let lines: Vec<String> = list
+                    .iter()
+                    .map(|r| {
+                        format!(
+                            "- [{}] {} ({} step(s), {} run(s)) — {}",
+                            r.id, r.name, r.steps.len(), r.run_count, r.description
+                        )
+                    })
+                    .collect();
+                let mut out = ToolOutput::ok(format!(
+                    "Saved Browser Recipes ({}):\n{}",
+                    list.len(),
+                    lines.join("\n")
+                ));
+                out.metadata = serde_json::to_value(&list).ok();
+                return Ok(out);
+            }
+            "delete" | "remove" => {
+                let target = args
+                    .get("name")
+                    .or_else(|| args.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let removed = self.manager.recipes_delete(target)?;
+                return Ok(ToolOutput::ok(match removed {
+                    true => format!("Deleted browser recipe `{target}`."),
+                    false => format!("No browser recipe matched `{target}`."),
+                }));
+            }
+            "save" => {
+                let name = args.get("name").and_then(Value::as_str).unwrap_or("");
+                let desc = args.get("description").and_then(Value::as_str);
+                let steps = extract_batch_steps(args)?;
+                let saved = self.manager.recipes_save(name, desc, steps)?;
+                let mut out = ToolOutput::ok(format!(
+                    "Saved deterministic browser recipe `{}` (`{}`) with {} step(s). Replay anytime with `zbrowser(action=\"batch\", recipe_op=\"replay\", name=\"{}\")`.",
+                    saved.name,
+                    saved.id,
+                    saved.steps.len(),
+                    saved.name
+                ));
+                out.metadata = serde_json::to_value(&saved).ok();
+                return Ok(out);
+            }
+            _ => {}
+        }
+
+        let (recipe_label, steps): (Option<String>, Vec<Value>) = match op.as_str() {
+            "replay" => {
+                let target = args
+                    .get("name")
+                    .or_else(|| args.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let rec = self.manager.recipes_get(target).ok_or_else(|| {
+                    ZenkoError::NotFound(format!(
+                        "browser recipe `{target}` not found — list saved recipes with `zbrowser(action=\"batch\", recipe_op=\"list\")`"
+                    ))
+                })?;
+                self.manager.recipes_record_run(&rec.id);
+                (Some(rec.name), rec.steps)
+            }
+            _ => (None, extract_batch_steps(args)?),
+        };
+
+        if steps.len() > ZBROWSER_BATCH_MAX_STEPS {
+            return Err(ZenkoError::Tool(format!(
+                "`batch` exceeds max {} steps (got {})",
+                ZBROWSER_BATCH_MAX_STEPS,
+                steps.len()
+            )));
+        }
+
+        let stop_on_error = args
+            .get("stop_on_error")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let started = std::time::Instant::now();
+        let mut step_reports: Vec<Value> = Vec::with_capacity(steps.len());
+        let mut trace_lines: Vec<String> = Vec::with_capacity(steps.len());
+        let mut last_content = String::new();
+        let mut all_ok = true;
+        let mut executed = 0usize;
+
+        for (idx, raw_step) in steps.iter().enumerate() {
+            let mut step_args = raw_step.clone();
+            if let Some(obj) = step_args.as_object_mut() {
+                if !obj.contains_key("workspace")
+                    && let Some(w) = ws
+                {
+                    obj.insert("workspace".into(), json!(w));
+                }
+            } else {
+                return Err(ZenkoError::Tool(format!(
+                    "batch step #{} must be a JSON object with an `action` field",
+                    idx + 1
+                )));
+            }
+            let raw_act = step_args
+                .get("action")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    ZenkoError::Tool(format!("batch step #{} missing `action`", idx + 1))
+                })?;
+            let step_action = BrowserAction::parse(raw_act).ok_or_else(|| {
+                ZenkoError::Tool(format!(
+                    "batch step #{} has invalid action `{raw_act}`",
+                    idx + 1
+                ))
+            })?;
+            if step_action == BrowserAction::Batch {
+                return Err(ZenkoError::Tool(format!(
+                    "batch step #{}: nested `batch` calls are disallowed",
+                    idx + 1
+                )));
+            }
+
+            let step_t0 = std::time::Instant::now();
+            executed += 1;
+            match Box::pin(self.dispatch_action(ctx, step_action, &step_args, max_chars)).await {
+                Ok(out) => {
+                    let ms = step_t0.elapsed().as_millis() as u64;
+                    let ok = !out.is_error;
+                    let paused_by_human = out
+                        .metadata
+                        .as_ref()
+                        .and_then(|m| m.get("paused_by_human"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let first_line = out
+                        .content
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .chars()
+                        .take(160)
+                        .collect::<String>();
+                    trace_lines.push(format!(
+                        "  {}. [{}] {} ({}ms) — {}",
+                        idx + 1,
+                        match ok {
+                            true => "OK",
+                            false => "ERR",
+                        },
+                        step_action.as_str(),
+                        ms,
+                        first_line
+                    ));
+                    step_reports.push(json!({
+                        "step": idx + 1,
+                        "action": step_action.as_str(),
+                        "ok": ok,
+                        "ms": ms,
+                        "summary": first_line,
+                    }));
+                    last_content = out.content;
+                    if paused_by_human {
+                        all_ok = false;
+                        break;
+                    }
+                    if !ok {
+                        all_ok = false;
+                        if stop_on_error {
+                            break;
+                        }
+                    }
+                }
+                Err(err) => {
+                    let ms = step_t0.elapsed().as_millis() as u64;
+                    let msg = err.to_string();
+                    trace_lines.push(format!(
+                        "  {}. [ERR] {} ({}ms) — {}",
+                        idx + 1,
+                        step_action.as_str(),
+                        ms,
+                        msg
+                    ));
+                    step_reports.push(json!({
+                        "step": idx + 1,
+                        "action": step_action.as_str(),
+                        "ok": false,
+                        "ms": ms,
+                        "error": msg,
+                    }));
+                    last_content = msg;
+                    all_ok = false;
+                    if stop_on_error {
+                        break;
+                    }
+                }
+            }
+        }
+
+        let total_ms = started.elapsed().as_millis() as u64;
+        let header = match recipe_label.as_deref() {
+            Some(name) => format!(
+                "Browser recipe `{name}`: {executed}/{} step(s) in {total_ms}ms ({}).",
+                steps.len(),
+                match all_ok {
+                    true => "PASS",
+                    false => "STOPPED",
+                }
+            ),
+            None => format!(
+                "Browser batch: {executed}/{} step(s) in {total_ms}ms ({}).",
+                steps.len(),
+                match all_ok {
+                    true => "PASS",
+                    false => "STOPPED",
+                }
+            ),
+        };
+        let mut body = format!("{header}\n{}", trace_lines.join("\n"));
+        if !last_content.is_empty() {
+            body.push_str("\n\nFinal step output:\n");
+            body.push_str(&last_content);
+        }
+        let mut out = match all_ok {
+            true => ToolOutput::ok(body),
+            false => ToolOutput::err(body),
+        };
+        out.metadata = Some(json!({
+            "ok": all_ok,
+            "recipe": recipe_label,
+            "executed": executed,
+            "total": steps.len(),
+            "elapsed_ms": total_ms,
+            "steps": step_reports,
+        }));
+        Ok(out)
+    }
+}
+
+fn extract_batch_steps(args: &Value) -> Result<Vec<Value>> {
+    let arr = args
+        .get("batch_steps")
+        .and_then(Value::as_array)
+        .or_else(|| args.get("steps").and_then(Value::as_array))
+        .ok_or_else(|| {
+            ZenkoError::Tool(
+                "`batch` requires a non-empty `batch_steps` array of step objects (e.g. `[{\"action\":\"navigate\",\"url\":\"...\"},{\"action\":\"tree\",\"axtree\":true}]`).".into(),
+            )
+        })?;
+    if arr.is_empty() {
+        return Err(ZenkoError::Tool(
+            "`batch_steps` cannot be empty".into(),
+        ));
+    }
+    Ok(arr.clone())
 }
 
 fn sanitize_artifact_slug(raw: &str) -> String {

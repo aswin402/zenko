@@ -37,6 +37,8 @@ pub struct LaunchSpec {
     pub search_engine: String,
     pub remember_sessions: bool,
     pub debug_logging: bool,
+    pub allow_private_network: bool,
+    pub stealth_fidelity: bool,
     pub flavor: CdpEngineFlavor,
     pub theme: BrowserThemeColors,
 }

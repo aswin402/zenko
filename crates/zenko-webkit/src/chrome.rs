@@ -14,9 +14,11 @@ use serde_json::json;
 use std::path::PathBuf;
 use std::ptr;
 use zenko_core::{
-    BrowserThemeColors, ZBROWSER_APP_ID, ZBROWSER_APP_NAME, ZBROWSER_DEFAULT_SEARCH_ENGINE,
+    BrowserThemeColors, ZBROWSER_APP_ID, ZBROWSER_APP_NAME, find_browser_bang,
     find_browser_search_engine,
 };
+#[cfg(test)]
+use zenko_core::ZBROWSER_DEFAULT_SEARCH_ENGINE;
 
 pub const ZENKO_BROWSER_ICON_PNG: &[u8] = include_bytes!("../../../assets/zenko-browser-icon.png");
 
@@ -160,17 +162,70 @@ impl Default for ChromeHandles {
 }
 
 /// Normalizes human-typed address bar input using the default free search engine.
+#[cfg(test)]
 pub fn normalize_human_url_input(raw: &str) -> Option<String> {
     normalize_human_url_input_with_engine(raw, ZBROWSER_DEFAULT_SEARCH_ENGINE)
 }
 
+fn percent_encode_query(raw: &str) -> String {
+    let mut encoded = String::with_capacity(raw.len() + 16);
+    for b in raw.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(*b as char);
+            }
+            b' ' => encoded.push('+'),
+            other => {
+                encoded.push_str(&format!("%{other:02X}"));
+            }
+        }
+    }
+    encoded
+}
+
+/// Helium-inspired zero-regex `!bang` parser supporting leading (`!yt lo-fi`), trailing
+/// (`lo-fi !yt`), and bare (`!gh` -> `https://github.com/`) quick-jump shortcuts.
+fn resolve_bang_shortcut(trimmed: &str) -> Option<String> {
+    if !trimmed.contains('!') {
+        return None;
+    }
+    let parts: Vec<&str> = trimmed.split_whitespace().collect();
+    if parts.is_empty() {
+        return None;
+    }
+    if let Some(first) = parts.first().copied().filter(|s| s.starts_with('!') && s.len() > 1)
+        && let Some(bang) = find_browser_bang(first)
+    {
+        let rest = parts[1..].join(" ");
+        return Some(match rest.is_empty() {
+            true => bang.home_url.to_string(),
+            false => bang.query_template.replace("{query}", &percent_encode_query(&rest)),
+        });
+    }
+    if parts.len() >= 2
+        && let Some(last) = parts.last().copied().filter(|s| s.starts_with('!') && s.len() > 1)
+        && let Some(bang) = find_browser_bang(last)
+    {
+        let rest = parts[..parts.len() - 1].join(" ");
+        return Some(match rest.is_empty() {
+            true => bang.home_url.to_string(),
+            false => bang.query_template.replace("{query}", &percent_encode_query(&rest)),
+        });
+    }
+    None
+}
+
 /// Normalizes human-typed address bar input into a navigable URL (zero regex).
-/// Accepts full URLs, `about:` pages, `localhost:PORT`, IP/domain shortcuts, or search queries
-/// routed to the user's configured free search engine (`duckduckgo`, `brave`, `startpage`, etc.).
+/// Accepts full URLs, `about:` pages, `localhost:PORT`, IP/domain shortcuts, Helium-style `!bang`
+/// quick-jumps (`!yt`, `!gh`, `!w`, `!rs`, etc.), or search queries routed to the configured
+/// free search engine (`duckduckgo`, `brave`, `startpage`, etc.).
 pub fn normalize_human_url_input_with_engine(raw: &str, search_engine_id: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
+    }
+    if let Some(bang_url) = resolve_bang_shortcut(trimmed) {
+        return Some(bang_url);
     }
     let lower = trimmed.to_ascii_lowercase();
     if lower.starts_with("https://")
@@ -197,18 +252,7 @@ pub fn normalize_human_url_input_with_engine(raw: &str, search_engine_id: &str) 
             return Some(format!("https://{trimmed}"));
         }
     }
-    let mut encoded = String::with_capacity(trimmed.len() + 16);
-    for b in trimmed.as_bytes() {
-        match *b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                encoded.push(*b as char);
-            }
-            b' ' => encoded.push('+'),
-            other => {
-                encoded.push_str(&format!("%{other:02X}"));
-            }
-        }
-    }
+    let encoded = percent_encode_query(trimmed);
     let eng = find_browser_search_engine(search_engine_id);
     Some(eng.query_template.replace("{query}", &encoded))
 }
@@ -822,9 +866,9 @@ pub fn attach_minimal_chrome(
         if let Some(entry_new) = api.gtk_entry_new {
             let entry = entry_new();
             set_widget_name(api, entry, "zenko-url-bar");
-            set_tooltip(api, entry, "Enter URL or search (Ctrl+L)");
+            set_tooltip(api, entry, "Enter URL, search, or !bang (!yt, !gh, !w, !rs) — Ctrl+L");
             if let Some(set_ph) = api.gtk_entry_set_placeholder_text {
-                let ph = WebKitApi::cstring("Search or enter URL (Ctrl+L)");
+                let ph = WebKitApi::cstring("Search, URL, or !bang (!yt, !gh, !rs) — Ctrl+L");
                 set_ph(entry, ph.as_ptr());
             }
             if let Some(set_wc) = api.gtk_entry_set_width_chars {
@@ -983,6 +1027,18 @@ mod tests {
         assert_eq!(
             normalize_human_url_input_with_engine("rust async", "startpage").as_deref(),
             Some("https://www.startpage.com/sp/search?query=rust+async")
+        );
+        assert_eq!(
+            normalize_human_url_input("!yt lo-fi beats").as_deref(),
+            Some("https://www.youtube.com/results?search_query=lo-fi+beats")
+        );
+        assert_eq!(
+            normalize_human_url_input("zenko !gh").as_deref(),
+            Some("https://github.com/search?q=zenko")
+        );
+        assert_eq!(
+            normalize_human_url_input("!rs").as_deref(),
+            Some("https://doc.rust-lang.org/std/")
         );
         assert!(normalize_human_url_input("   ").is_none());
     }

@@ -547,7 +547,14 @@ impl CdpBackend {
                         )
                     })?;
                 let port = pick_free_local_port()?;
-                let mut child = spawn_obscura_process(&obs_bin, port, proxy_clean)?;
+                let mut child = spawn_obscura_process(
+                    &obs_bin,
+                    port,
+                    proxy_clean,
+                    &spec.profile_dir,
+                    spec.allow_private_network,
+                    spec.stealth_fidelity,
+                )?;
                 let stderr_tail = spawn_bounded_stderr_drain(child.stderr.take());
                 let base = format!("http://127.0.0.1:{port}");
                 let ws =
@@ -2093,14 +2100,33 @@ fn spawn_moli_process(binary: &PathBuf, port: u16, proxy_url: Option<&str>) -> R
         .map_err(|e| ZenkoError::Tool(format!("failed to launch `{}`: {e}", binary.display())))
 }
 
-fn spawn_obscura_process(binary: &PathBuf, port: u16, proxy_url: Option<&str>) -> Result<Child> {
+fn spawn_obscura_process(
+    binary: &PathBuf,
+    port: u16,
+    proxy_url: Option<&str>,
+    profile_dir: &std::path::Path,
+    allow_private_network: bool,
+    stealth_fidelity: bool,
+) -> Result<Child> {
+    let storage_dir = profile_dir.join("obscura_data");
+    let _ = std::fs::create_dir_all(&storage_dir);
     let mut cmd = Command::new(binary);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    cmd.args(["serve", "--port"]).arg(port.to_string());
+    cmd.args(["serve", "--port"])
+        .arg(port.to_string())
+        .args(["--workers", "1", "--quiet", "--storage-dir"])
+        .arg(&storage_dir);
+    if stealth_fidelity {
+        cmd.arg("--stealth");
+    }
+    if allow_private_network {
+        cmd.arg("--allow-private-network");
+    }
     if let Some(proxy) = proxy_url {
+        cmd.arg("--proxy").arg(proxy);
         cmd.env("http_proxy", proxy)
             .env("https_proxy", proxy)
             .env("all_proxy", proxy);

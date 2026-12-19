@@ -37,23 +37,22 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Notify};
 use zenko_core::{
-    BrowserBackendKind, BrowserConfig, BrowserDisplayMode, BrowserDownloadInfo, BrowserEmulateSpec,
-    BrowserRouteRule, BrowserRuntimeStatus, BrowserTabInfo, BrowserThemeColors,
-    HUB_SUBDIR_ARTIFACTS_DOWNLOADS, HUB_SUBDIR_ARTIFACTS_STATES, Result, SecretVault,
+    BrowserAction, BrowserBackendKind, BrowserConfig, BrowserDisplayMode, BrowserDownloadInfo,
+    BrowserEmulateSpec, BrowserRecipe, BrowserRouteRule, BrowserRuntimeStatus, BrowserTabInfo,
+    BrowserThemeColors, HUB_SUBDIR_ARTIFACTS_DOWNLOADS, HUB_SUBDIR_ARTIFACTS_STATES, Result,
+    SecretVault, ZBROWSER_AUTO_SUSPEND_PSS_GUI_MB, ZBROWSER_AUTO_SUSPEND_PSS_HEADLESS_MB,
     ZBROWSER_BACKEND_FAILURE_COOLDOWN_SECS, ZBROWSER_BACKEND_ID_CDP, ZBROWSER_BACKEND_ID_FIREFOX,
     ZBROWSER_BACKEND_ID_LIGHTPANDA, ZBROWSER_BACKEND_ID_MOLI, ZBROWSER_BACKEND_ID_OBSCURA,
     ZBROWSER_BACKEND_ID_WEBKIT, ZBROWSER_DEAD_CHANNEL_MARKERS,
     ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ZBROWSER_DEFAULT_MAX_CHARS,
     ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS, ZBROWSER_DEFAULT_PRIORITY_ORDER, ZBROWSER_DEFAULT_PROFILE,
     ZBROWSER_DEFAULT_WAIT_TIMEOUT_SECS, ZBROWSER_EVAL_JS_STMT_PREFIXES, ZBROWSER_HARD_MAX_CHARS,
-    ZBROWSER_MAX_ACTION_TIMEOUT_SECS, ZBROWSER_MAX_VIEWPORT, ZBROWSER_MIN_MAX_CHARS,
-    ZBROWSER_MIN_VIEWPORT,
-    ZBROWSER_PROFILES_DIR_NAME, ZBROWSER_RESOURCE_POLICY_AGENT_DEFAULT_PATTERNS,
-    ZBROWSER_RESOURCE_POLICY_TEXT_ONLY_PATTERNS, ZBROWSER_SENSITIVE_ACTION_KEYWORDS,
-    ZBROWSER_SENSITIVE_COOKIE_TOKENS, ZBROWSER_TASTE_VIEWPORTS,
+    ZBROWSER_HEADLESS_FAST_ENGINES, ZBROWSER_MAX_ACTION_TIMEOUT_SECS, ZBROWSER_MAX_VIEWPORT,
+    ZBROWSER_MIN_MAX_CHARS, ZBROWSER_MIN_VIEWPORT, ZBROWSER_PROFILES_DIR_NAME,
+    ZBROWSER_RESOURCE_POLICY_AGENT_DEFAULT_PATTERNS, ZBROWSER_RESOURCE_POLICY_TEXT_ONLY_PATTERNS,
+    ZBROWSER_SENSITIVE_ACTION_KEYWORDS, ZBROWSER_SENSITIVE_COOKIE_TOKENS, ZBROWSER_TASTE_VIEWPORTS,
     ZBROWSER_WATCHDOG_NO_CHANGE_THRESHOLD, ZBROWSER_WATCHDOG_REPEAT_THRESHOLD,
-    ZBROWSER_WATCHDOG_TRACKED_METHODS, ZenkoError,
-    sanitize_untrusted_markup, scrub_secrets,
+    ZBROWSER_WATCHDOG_TRACKED_METHODS, ZenkoError, sanitize_untrusted_markup, scrub_secrets,
 };
 
 #[derive(Debug, Clone)]
@@ -691,6 +690,80 @@ impl BrowserManager {
         suspended
     }
 
+    /// Per-tab PSS memory governor (inspired by Obscura / Lightpanda / Netzhaut memory discipline):
+    /// when total process-tree PSS exceeds the mode's budget and multiple tabs are open, suspends
+    /// the oldest non-active, non-audio-playing tab (preserving URL & title) and trims caches.
+    async fn enforce_pss_memory_governor_locked(active: &mut ActiveSession) -> usize {
+        let Some(pid) = active.backend.process_id() else {
+            return 0;
+        };
+        let Some((_, pss_mb, _)) = measure_process_tree_stats(pid) else {
+            return 0;
+        };
+        let budget_mb = match active.backend.mode() {
+            BrowserDisplayMode::Gui => ZBROWSER_AUTO_SUSPEND_PSS_GUI_MB,
+            _ => ZBROWSER_AUTO_SUSPEND_PSS_HEADLESS_MB,
+        };
+        if pss_mb <= budget_mb {
+            return 0;
+        }
+        let Ok(tabs) = active.backend.list_tabs().await else {
+            return 0;
+        };
+        let mut candidates: Vec<(Duration, BrowserTabInfo)> = tabs
+            .into_iter()
+            .filter(|tab| {
+                !tab.active
+                    && !tab.playing_audio
+                    && (tab.url.starts_with("http://") || tab.url.starts_with("https://"))
+                    && !active
+                        .tab_meta
+                        .get(&tab.id)
+                        .is_some_and(|m| m.suspended_url.is_some())
+            })
+            .map(|tab| {
+                let age = active
+                    .tab_meta
+                    .get(&tab.id)
+                    .map(|m| m.last_used.elapsed())
+                    .unwrap_or_else(|| active.last_used.elapsed());
+                (age, tab)
+            })
+            .collect();
+        if candidates.is_empty() {
+            return 0;
+        }
+        // Suspend oldest background tab(s) first (at most 2 per navigation to keep latency negligible).
+        candidates.sort_by(|a, b| b.0.cmp(&a.0));
+        let mut suspended = 0usize;
+        for (_, tab) in candidates.into_iter().take(2) {
+            if let Ok(true) = active.backend.suspend_tab_target(&tab.id).await {
+                let entry = active
+                    .tab_meta
+                    .entry(tab.id.clone())
+                    .or_insert_with(|| TabRuntimeMeta {
+                        workspace: ZBROWSER_DEFAULT_PROFILE.to_string(),
+                        isolated: tab.isolated,
+                        last_used: Instant::now(),
+                        suspended_url: None,
+                        suspended_title: None,
+                        last_action: None,
+                    });
+                entry.suspended_url = Some(tab.url);
+                entry.suspended_title = Some(tab.title);
+                entry.last_action = Some(format!("pss-governor suspended ({pss_mb}MB>{budget_mb}MB)"));
+                suspended += 1;
+            }
+        }
+        if suspended > 0 {
+            let _ = active.backend.trim_memory().await;
+            active.last_action = Some(format!(
+                "memory governor suspended {suspended} tab(s) ({pss_mb}MB>{budget_mb}MB)"
+            ));
+        }
+        suspended
+    }
+
     pub async fn status(&self) -> BrowserRuntimeStatus {
         let cfg = self.current_config();
         let default_mode = BrowserDisplayMode::parse(&cfg.default_mode).unwrap_or_default();
@@ -912,10 +985,16 @@ impl BrowserManager {
             };
 
             if needs_relaunch {
-                // Preserve open (and suspended!) HTTP(S) tab URLs across Headless <-> GUI, engine handoffs,
-                // AND unexpected sidecar crashes (falling back to `last_known_urls` when dead).
+                // Preserve open (and suspended!) HTTP(S) tab URLs AND live session cookies across
+                // Headless <-> GUI, Tier-1 -> Tier-2 engine handoffs, and sidecar crashes.
                 let mut carry_urls: Vec<String> = Vec::new();
+                let mut carry_cookies: Vec<Value> = Vec::new();
                 if let Some(mut prev) = guard.take() {
+                    if prev.backend.is_alive() {
+                        if let Ok(cks) = prev.backend.list_cookies().await {
+                            carry_cookies = cks;
+                        }
+                    }
                     if let Ok(tabs) = prev.backend.list_tabs().await {
                         for t in tabs {
                             let url = prev
@@ -995,6 +1074,8 @@ impl BrowserManager {
                         search_engine: cfg.search_engine.clone(),
                         remember_sessions: cfg.remember_sessions,
                         debug_logging: cfg.debug_logging,
+                        allow_private_network: cfg.allow_localhost || cfg.allow_private_lan,
+                        stealth_fidelity: cfg.stealth_fidelity,
                         flavor,
                         theme: theme.clone(),
                     };
@@ -1034,6 +1115,9 @@ impl BrowserManager {
                 }
 
                 let mut initial_known_urls: Vec<String> = Vec::new();
+                if !carry_cookies.is_empty() {
+                    let _ = backend.set_cookies(&carry_cookies).await;
+                }
                 if let Some(u) = initial_url.map(str::trim).filter(|s| !s.is_empty()) {
                     let (final_u, _) = match backend.navigate(u, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS).await {
                         Ok(pair) => pair,
@@ -1191,15 +1275,43 @@ impl BrowserManager {
         if needs_cdp {
             let cfg = self.current_config();
             let mode = BrowserDisplayMode::parse(&cfg.default_mode).unwrap_or_default();
-            if !cfg.cdp_url.trim().is_empty()
-                || discover_chromium_binary(&cfg.binary_path, mode).is_some()
-            {
-                let _ = self.set_backend(BrowserBackendKind::Cdp).await?;
-            } else if !require_pdf
-                && discover_webkit_sidecar().is_some()
-                && is_webkit_lib_installed()
-            {
-                let _ = self.set_backend(BrowserBackendKind::Webkit).await?;
+            // Respect user priority order (`webkit` -> `firefox` -> `helium` -> ... -> `cdp`)
+            // when escalating from a Tier-1 zero-paint engine (`lightpanda` / `moli` / `obscura`)
+            // so cookies and active URLs transfer seamlessly without bypassing Zenko Browser.
+            let target = resolve_priority_order(&cfg)
+                .into_iter()
+                .filter(|k| !is_zero_paint_kind(*k))
+                .find(|&k| {
+                    if require_pdf && !matches!(
+                        k,
+                        BrowserBackendKind::Webkit
+                            | BrowserBackendKind::Firefox
+                            | BrowserBackendKind::Cdp
+                            | BrowserBackendKind::Helium
+                            | BrowserBackendKind::Brave
+                            | BrowserBackendKind::Vivaldi
+                            | BrowserBackendKind::Edge
+                    ) {
+                        return false;
+                    }
+                    is_backend_available(k, mode, &cfg)
+                })
+                .or_else(|| {
+                    if !cfg.cdp_url.trim().is_empty()
+                        || discover_chromium_binary(&cfg.binary_path, mode).is_some()
+                    {
+                        Some(BrowserBackendKind::Cdp)
+                    } else if !require_pdf
+                        && discover_webkit_sidecar().is_some()
+                        && is_webkit_lib_installed()
+                    {
+                        Some(BrowserBackendKind::Webkit)
+                    } else {
+                        None
+                    }
+                });
+            if let Some(kind) = target {
+                let _ = self.set_backend(kind).await?;
             }
         }
         Ok(())
@@ -1384,6 +1496,7 @@ impl BrowserManager {
         active.ax_backend_nodes.clear();
         active.watchdog.reset();
         Self::record_known_url(active, &res.0);
+        let _ = Self::enforce_pss_memory_governor_locked(active).await;
         let save_hist = cfg.save_history;
         let theme = self.current_theme();
         Self::sync_overlay_locked(active, cfg, &theme).await;
@@ -3349,6 +3462,31 @@ impl BrowserManager {
         Ok(out)
     }
 
+    pub fn recipes_list(&self, query: &str) -> Vec<BrowserRecipe> {
+        profile_store::list_recipes(&self.data_dir, query)
+    }
+
+    pub fn recipes_get(&self, id_or_name: &str) -> Option<BrowserRecipe> {
+        profile_store::get_recipe(&self.data_dir, id_or_name)
+    }
+
+    pub fn recipes_save(
+        &self,
+        name: &str,
+        description: Option<&str>,
+        steps: Vec<Value>,
+    ) -> Result<BrowserRecipe> {
+        profile_store::save_recipe(&self.data_dir, name, description, steps)
+    }
+
+    pub fn recipes_record_run(&self, id_or_name: &str) {
+        profile_store::record_recipe_run(&self.data_dir, id_or_name);
+    }
+
+    pub fn recipes_delete(&self, id_or_name: &str) -> Result<bool> {
+        profile_store::delete_recipe(&self.data_dir, id_or_name)
+    }
+
     /// Runs comprehensive browser health diagnostics (GStreamer codecs, WebKit2GTK, cookies DB,
     /// search engines, bookmarks/history/vault counts, and live media/fidelity probe if running).
     pub async fn doctor_report(&self) -> Value {
@@ -3933,6 +4071,38 @@ fn backend_id_for(kind: BrowserBackendKind) -> &'static str {
     }
 }
 
+pub fn is_zero_paint_kind(kind: BrowserBackendKind) -> bool {
+    matches!(
+        kind,
+        BrowserBackendKind::Lightpanda | BrowserBackendKind::Moli | BrowserBackendKind::Obscura
+    )
+}
+
+/// Deterministic capability classifier deciding whether an active Tier-1 zero-paint backend
+/// (`lightpanda` / `moli` / `obscura`) must escalate to a Tier-2 full renderer (`webkit` / `cdp`).
+pub fn classify_tier_escalation(
+    active_backend_id: &str,
+    action: BrowserAction,
+    mode: BrowserDisplayMode,
+) -> bool {
+    let is_tier1 = matches!(
+        active_backend_id,
+        ZBROWSER_BACKEND_ID_LIGHTPANDA | ZBROWSER_BACKEND_ID_MOLI | ZBROWSER_BACKEND_ID_OBSCURA
+    );
+    if !is_tier1 {
+        return false;
+    }
+    mode == BrowserDisplayMode::Gui
+        || matches!(
+            action,
+            BrowserAction::Screenshot
+                | BrowserAction::Pdf
+                | BrowserAction::Show
+                | BrowserAction::DragDrop
+                | BrowserAction::DevTools
+        )
+}
+
 async fn launch_candidate_backend(
     kind: BrowserBackendKind,
     spec: LaunchSpec,
@@ -3984,7 +4154,21 @@ fn resolve_candidate_backends(
         return vec![requested];
     }
     let cooldown = Duration::from_secs(ZBROWSER_BACKEND_FAILURE_COOLDOWN_SECS);
-    let priority = resolve_priority_order(cfg);
+    let mut priority: Vec<BrowserBackendKind> = Vec::new();
+    // Tier-1 zero-paint / structure-first headless fast path (`lightpanda` / `moli` / `obscura`)
+    // runs ahead of full renderers in `auto` headless mode when enabled, cutting RAM 4-8x
+    // and auto-escalating seamlessly on visual/GUI operations.
+    if requested == BrowserBackendKind::Auto
+        && mode == BrowserDisplayMode::Headless
+        && cfg.headless_fast_engine
+    {
+        for raw in ZBROWSER_HEADLESS_FAST_ENGINES {
+            if let Some(k) = BrowserBackendKind::parse(raw) {
+                priority.push(k);
+            }
+        }
+    }
+    priority.extend(resolve_priority_order(cfg));
     let mut healthy: Vec<BrowserBackendKind> = Vec::new();
     let mut cooled: Vec<BrowserBackendKind> = Vec::new();
     for kind in priority {

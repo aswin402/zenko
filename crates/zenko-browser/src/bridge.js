@@ -1,5 +1,5 @@
 (() => {
-  if (window.__zbrowser && window.__zbrowser.__v === 18) return;
+  if (window.__zbrowser && window.__zbrowser.__v === 19) return;
 
   // ─── Standard Browser Fidelity: Preserve Native Function Signatures on Own Wrappers ───
   const nativeFnMap = new WeakMap();
@@ -708,7 +708,8 @@
           if (el.labels[i] === topEl || el.labels[i].contains(topEl)) return true;
         }
       }
-      // Walk up across ShadowRoot host boundaries to compare containment.
+      // Walk up across ShadowRoot host boundaries to compare containment in both directions
+      // (handles zero-paint engines whose ShadowRoot lacks `elementFromPoint`, returning the host).
       let cur = topEl;
       let hops = 0;
       while (cur && hops < 12) {
@@ -717,6 +718,17 @@
         if (parent === el) return true;
         cur = parent;
         hops += 1;
+      }
+      if (topEl !== doc.body && topEl !== doc.documentElement) {
+        let curEl = el;
+        let upHops = 0;
+        while (curEl && upHops < 12) {
+          if (curEl === topEl) return true;
+          const parent = curEl.parentNode || curEl.host || null;
+          if (parent === topEl) return true;
+          curEl = parent;
+          upHops += 1;
+        }
       }
     } catch (_) {}
     return false;
@@ -4688,6 +4700,36 @@
     };
   }
 
+  // ─── Search-Browser-Inspired Always-Visible Background Agent Tab Hook ───
+  // Prevents offscreen/background tabs from throttling React effects, CSS animations,
+  // and `requestAnimationFrame` while preserving native getter signatures via `markNativeLike`.
+  let agentVisibilityActive = false;
+  function setAgentVisibility(enabled) {
+    agentVisibilityActive = Boolean(enabled);
+    if (!agentVisibilityActive || typeof document === 'undefined') return agentVisibilityActive;
+    try {
+      const docProto = typeof Document !== 'undefined' && Document.prototype ? Document.prototype : Object.getPrototypeOf(document);
+      const origHiddenDesc = docProto && Object.getOwnPropertyDescriptor(docProto, 'hidden');
+      const origVisDesc = docProto && Object.getOwnPropertyDescriptor(docProto, 'visibilityState');
+      const hiddenGetter = function hidden() { return false; };
+      const visGetter = function visibilityState() { return 'visible'; };
+      if (origHiddenDesc && typeof origHiddenDesc.get === 'function') {
+        markNativeLike(hiddenGetter, origHiddenDesc.get);
+      }
+      if (origVisDesc && typeof origVisDesc.get === 'function') {
+        markNativeLike(visGetter, origVisDesc.get);
+      }
+      Object.defineProperty(document, 'hidden', { get: hiddenGetter, configurable: true });
+      Object.defineProperty(document, 'visibilityState', { get: visGetter, configurable: true });
+    } catch (_) {}
+    return agentVisibilityActive;
+  }
+  try {
+    if (typeof document !== 'undefined' && document.hidden) {
+      setAgentVisibility(true);
+    }
+  } catch (_) {}
+
   function getMediaDiagnostics() {
     const mse = typeof MediaSource !== 'undefined' && typeof MediaSource.isTypeSupported === 'function'
       ? {
@@ -4719,6 +4761,7 @@
       ua: navigator.userAgent,
       webdriver: Boolean(navigator.webdriver),
       fetch_native_signature: fetchNativeLook,
+      visibility_always_visible: agentVisibilityActive,
       cookies_enabled: Boolean(navigator.cookieEnabled),
       mse,
       videos,
@@ -4728,7 +4771,7 @@
   }
 
   window.__zbrowser = {
-    __v: 18,
+    __v: 19,
     tree: snapshotTree,
     extract: extractMarkdown,
     extractStructured,
@@ -4749,6 +4792,7 @@
     detectLoginForms,
     autofillCredentials,
     getMediaDiagnostics,
+    setAgentVisibility,
     type: typeAction,
     fillForm: fillFormAction,
     select: selectAction,
@@ -4782,6 +4826,7 @@
       readyState: document.readyState,
       inflight,
       human_takeover: isHumanPaused(),
+      visibility_always_visible: agentVisibilityActive,
     }),
   };
 
