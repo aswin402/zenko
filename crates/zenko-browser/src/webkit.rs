@@ -200,6 +200,9 @@ impl WebKitBackend {
         if !spec.remember_sessions {
             cmd.arg("--no-remember-sessions");
         }
+        if spec.restore_last_session {
+            cmd.arg("--restore-session");
+        }
         if spec.debug_logging {
             cmd.arg("--debug-logging");
             cmd.env("GST_DEBUG", "2");

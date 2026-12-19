@@ -14,6 +14,8 @@ mod ffi;
 #[cfg(target_os = "linux")]
 mod input;
 mod protocol;
+#[cfg(target_os = "linux")]
+mod start_page;
 
 use mimalloc::MiMalloc;
 use std::path::PathBuf;
@@ -33,6 +35,7 @@ fn main() {
     let mut downloads_dir: Option<PathBuf> = None;
     let mut search_engine = ZBROWSER_DEFAULT_SEARCH_ENGINE.to_string();
     let mut remember_sessions = true;
+    let mut restore_session = false;
     let mut debug_logging = false;
     let mut width = ZBROWSER_DEFAULT_VIEWPORT_WIDTH as i32;
     let mut height = ZBROWSER_DEFAULT_VIEWPORT_HEIGHT as i32;
@@ -66,6 +69,7 @@ fn main() {
                 }
             }
             "--no-remember-sessions" => remember_sessions = false,
+            "--restore-session" => restore_session = true,
             "--debug-logging" => debug_logging = true,
             "--downloads-dir" => {
                 if let Some(val) = args.next() {
@@ -183,6 +187,7 @@ fn main() {
             no_focus_steal,
             search_engine,
             remember_sessions,
+            restore_session,
             debug_logging,
             theme,
         }) {
@@ -206,6 +211,7 @@ fn main() {
             no_focus_steal,
             search_engine,
             remember_sessions,
+            restore_session,
             debug_logging,
             check_only,
             theme,

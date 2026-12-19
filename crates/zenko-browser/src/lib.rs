@@ -1075,6 +1075,7 @@ impl BrowserManager {
                         no_focus_steal: cfg.no_focus_steal,
                         search_engine: cfg.search_engine.clone(),
                         remember_sessions: cfg.remember_sessions,
+                        restore_last_session: cfg.restore_last_session,
                         debug_logging: cfg.debug_logging,
                         allow_private_network: cfg.allow_localhost || cfg.allow_private_lan,
                         stealth_fidelity: cfg.stealth_fidelity,

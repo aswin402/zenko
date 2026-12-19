@@ -4,6 +4,16 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.220] - 2026-12-20
+
+Human Daily-Driver Polish release (Track A) for native Zenko Browser (`zenko-webkit`): zero-network 60/30/10 `zenko://home` Start Page, native `Ctrl+F` Find-in-Page bar, native GTK3 frecency URL Bar Autocomplete, `Ctrl+Shift+T` Reopen Closed Tab, live Downloads Progress Pill, and opt-in GUI Session Restore.
+
+### Native Zenko Browser Daily-Driver UX (`crates/zenko-webkit/src/{start_page,chrome,engine,ffi,main}.rs`, `crates/zenko-core/src/{constants,config}.rs`, `webui/src/components/views/SetupView.tsx`)
+- **Zero-Network 60/30/10 `zenko://home` Start Page (`start_page.rs`):** Renders a fast, theme-matched start page on GUI New Tab (`Ctrl+T` / `+`) and `zenko://home` / `about:home` with a search bar wired to your configured free search engine, quick `!bang` chips (`!yt`, `!gh`, `!w`, `!rs`, `!mdn`, `!arxiv`), pinned Bookmarks grid, frecency-ranked Recent History, and Saved 0-Token Recipes (with deterministic byte-level HTML escaping).
+- **Native `Ctrl+F` Find-in-Page Bar (`WebKitFindController`):** Added a 60/30/10 inline find bar (`box#zenko-findbar`) below the header bar with live case-insensitive wrap-around search, `Enter` next match, `‹`/`›` step controls, and `Escape` highlight clear + dismiss.
+- **Native Frecency URL Bar Autocomplete (`GtkEntryCompletion` + `GtkListStore`):** Suggests bookmarks, frecency-ranked history (`visit_count` × recency decay), and all 18 `!bang` shortcuts directly inside `entry#zenko-url-bar` as you type, refreshing automatically on bookmark changes.
+- **`Ctrl+Shift+T` Reopen Closed Tab, Live Downloads Progress Pill & Opt-in Session Restore:** Added a 16-entry closed-tab history stack (`Ctrl+Shift+T` reopens closed HTTP(S) tabs), a live 60/30/10 downloads progress pill (`↓ file · KB` → `✓ file`) in the GTK header bar, and opt-in `[browser].restore_last_session` (`browser_last_session.json`) toggled in WebUI **Settings → Browser**.
+
 ## [0.1.219] - 2026-12-20
 
 Browser Speed & AI Power release (Track B): shared warm Xvfb display pooling & fast adaptive CDP startup polling, per-domain smart engine auto-routing, single-call parallel multi-tab fan-out extraction, and verified session auto-compilation into deterministic 0-token recipes.

@@ -527,6 +527,9 @@ export function SetupView({
   const [browserAutoDomainRouting, setBrowserAutoDomainRouting] = useState(
     config?.browser?.auto_domain_routing ?? true,
   )
+  const [browserRestoreLastSession, setBrowserRestoreLastSession] = useState(
+    config?.browser?.restore_last_session ?? false,
+  )
   const [browserStatus, setBrowserStatus] = useState<BrowserStatusPayload | null>(null)
   const [browserOverlay, setBrowserOverlay] = useState<BrowserOverlayConfig>({
     chrome_style: config?.browser?.overlay?.chrome_style || 'minimal',
@@ -653,6 +656,7 @@ export function SetupView({
       setBrowserDebugLogging(config.browser.debug_logging ?? false)
       setBrowserHeadlessFastEngine(config.browser.headless_fast_engine ?? false)
       setBrowserAutoDomainRouting(config.browser.auto_domain_routing ?? true)
+      setBrowserRestoreLastSession(config.browser.restore_last_session ?? false)
       if (config.browser.overlay) {
         setBrowserOverlay((prev) => ({ ...prev, ...config.browser.overlay }))
       }
@@ -765,6 +769,7 @@ export function SetupView({
           debug_logging: browserDebugLogging,
           headless_fast_engine: browserHeadlessFastEngine,
           auto_domain_routing: browserAutoDomainRouting,
+          restore_last_session: browserRestoreLastSession,
           overlay: browserOverlay,
         }),
       })
@@ -1609,6 +1614,11 @@ export function SetupView({
           label: 'Auto-route DRM & Chrome-first studios (Figma, Docs, Netflix)',
           checked: browserAutoDomainRouting,
           toggle: () => setBrowserAutoDomainRouting((v: boolean) => !v),
+        },
+        {
+          label: 'Restore open tabs on GUI relaunch',
+          checked: browserRestoreLastSession,
+          toggle: () => setBrowserRestoreLastSession((v: boolean) => !v),
         },
         {
           label: 'Verbose media & network debug logging',

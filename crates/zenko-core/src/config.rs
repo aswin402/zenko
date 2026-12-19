@@ -1296,6 +1296,9 @@ pub struct BrowserConfig {
     /// Optional user-defined per-domain engine overrides (`{"github.com": "obscura", "figma.com": "cdp"}`).
     #[serde(default)]
     pub domain_backends: std::collections::BTreeMap<String, String>,
+    /// Restore previously open HTTP(S) tabs automatically when opening Zenko Browser in GUI mode.
+    #[serde(default)]
+    pub restore_last_session: bool,
     /// Visual agent overlay customization (Border Beam, Bibata Cursor, Floating Menu, Page-Agent HUD).
     #[serde(default)]
     pub overlay: BrowserOverlayConfig,
@@ -1332,6 +1335,7 @@ impl Default for BrowserConfig {
             headless_fast_engine: false,
             auto_domain_routing: true,
             domain_backends: std::collections::BTreeMap::new(),
+            restore_last_session: false,
             overlay: BrowserOverlayConfig::default(),
         }
     }

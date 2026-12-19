@@ -36,6 +36,7 @@ pub struct LaunchSpec {
     pub no_focus_steal: bool,
     pub search_engine: String,
     pub remember_sessions: bool,
+    pub restore_last_session: bool,
     pub debug_logging: bool,
     pub allow_private_network: bool,
     pub stealth_fidelity: bool,

@@ -26,6 +26,7 @@ pub const G_SOURCE_CONTINUE: GBoolean = 1;
 pub const G_PRIORITY_DEFAULT: c_int = 0;
 pub const GTK_WINDOW_TOPLEVEL: c_int = 0;
 pub const GTK_ORIENTATION_HORIZONTAL: c_int = 0;
+pub const GTK_ORIENTATION_VERTICAL: c_int = 1;
 pub const GTK_STYLE_PROVIDER_PRIORITY_USER: c_uint = 800;
 pub const PANGO_ELLIPSIZE_END: c_int = 3;
 pub const GDK_MOTION_NOTIFY: c_int = 3;
@@ -61,6 +62,8 @@ pub const WEBKIT_SCRIPT_DIALOG_ALERT: c_int = 0;
 pub const WEBKIT_SCRIPT_DIALOG_CONFIRM: c_int = 1;
 pub const WEBKIT_SCRIPT_DIALOG_PROMPT: c_int = 2;
 pub const WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM: c_int = 3;
+pub const WEBKIT_FIND_OPTIONS_CASE_INSENSITIVE: u32 = 1 << 0;
+pub const WEBKIT_FIND_OPTIONS_WRAP_AROUND: u32 = 1 << 4;
 pub const CAIRO_FORMAT_ARGB32: c_int = 0;
 pub const CAIRO_STATUS_SUCCESS: c_int = 0;
 pub const GDK_INTERP_BILINEAR: c_int = 2;
@@ -137,6 +140,26 @@ pub struct GtkAllocation {
 }
 
 #[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct GtkTreeIter {
+    pub stamp: c_int,
+    pub user_data: *mut c_void,
+    pub user_data2: *mut c_void,
+    pub user_data3: *mut c_void,
+}
+
+impl Default for GtkTreeIter {
+    fn default() -> Self {
+        Self {
+            stamp: 0,
+            user_data: std::ptr::null_mut(),
+            user_data2: std::ptr::null_mut(),
+            user_data3: std::ptr::null_mut(),
+        }
+    }
+}
+
+#[repr(C)]
 pub struct GdkRGBA {
     pub red: f64,
     pub green: f64,
@@ -183,6 +206,7 @@ pub struct WebKitApi {
     pub g_object_ref: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
     pub g_object_ref_sink: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     pub g_object_unref: unsafe extern "C" fn(*mut c_void),
+    pub g_type_from_name: Option<unsafe extern "C" fn(*const c_char) -> GType>,
     // True C-variadic function pointer signatures to obey SysV x86_64 (`%al`) & AArch64 varargs ABI.
     pub g_object_set: Option<unsafe extern "C" fn(*mut c_void, *const c_char, ...)>,
     pub g_object_new: unsafe extern "C" fn(GType, *const c_char, ...) -> *mut c_void,
@@ -216,6 +240,9 @@ pub struct WebKitApi {
     pub gtk_widget_event: Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> GBoolean>,
     pub gtk_widget_show_all: unsafe extern "C" fn(*mut c_void),
     pub gtk_widget_show: unsafe extern "C" fn(*mut c_void),
+    pub gtk_widget_hide: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub gtk_widget_set_no_show_all: Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
+    pub gtk_widget_get_visible: Option<unsafe extern "C" fn(*mut c_void) -> GBoolean>,
     pub gtk_widget_destroy: unsafe extern "C" fn(*mut c_void),
     pub gtk_notebook_new: unsafe extern "C" fn() -> *mut c_void,
     pub gtk_notebook_set_show_tabs: unsafe extern "C" fn(*mut c_void, GBoolean),
@@ -266,6 +293,20 @@ pub struct WebKitApi {
     pub gtk_entry_set_placeholder_text: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
     pub gtk_entry_set_progress_fraction: Option<unsafe extern "C" fn(*mut c_void, f64)>,
     pub gtk_entry_set_width_chars: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    pub gtk_entry_set_completion: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
+    pub gtk_entry_completion_new: Option<unsafe extern "C" fn() -> *mut c_void>,
+    pub gtk_entry_completion_set_model: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
+    pub gtk_entry_completion_set_text_column: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    pub gtk_entry_completion_set_minimum_key_length:
+        Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    pub gtk_entry_completion_set_inline_completion:
+        Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
+    pub gtk_entry_completion_set_popup_completion:
+        Option<unsafe extern "C" fn(*mut c_void, GBoolean)>,
+    pub gtk_list_store_newv: Option<unsafe extern "C" fn(c_int, *mut GType) -> *mut c_void>,
+    pub gtk_list_store_clear: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub gtk_list_store_append: Option<unsafe extern "C" fn(*mut c_void, *mut GtkTreeIter)>,
+    pub gtk_list_store_set: Option<unsafe extern "C" fn(*mut c_void, *mut GtkTreeIter, ...)>,
     pub gtk_editable_select_region: Option<unsafe extern "C" fn(*mut c_void, c_int, c_int)>,
     pub gtk_settings_get_default: Option<unsafe extern "C" fn() -> *mut c_void>,
     pub gtk_settings_set_long_property:
@@ -505,6 +546,15 @@ pub struct WebKitApi {
     pub webkit_download_get_received_data_length: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
     pub webkit_web_view_get_type: unsafe extern "C" fn() -> GType,
     pub webkit_web_view_load_uri: unsafe extern "C" fn(*mut c_void, *const c_char),
+    pub webkit_web_view_load_html:
+        Option<unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char)>,
+    pub webkit_web_view_get_find_controller:
+        Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
+    pub webkit_find_controller_search:
+        Option<unsafe extern "C" fn(*mut c_void, *const c_char, u32, u32)>,
+    pub webkit_find_controller_search_next: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub webkit_find_controller_search_previous: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub webkit_find_controller_search_finish: Option<unsafe extern "C" fn(*mut c_void)>,
     pub webkit_web_view_is_loading: unsafe extern "C" fn(*mut c_void) -> GBoolean,
     pub webkit_web_view_get_uri: unsafe extern "C" fn(*mut c_void) -> *const c_char,
     pub webkit_web_view_get_title: unsafe extern "C" fn(*mut c_void) -> *const c_char,
@@ -620,6 +670,7 @@ impl WebKitApi {
                 g_object_ref: load_opt_sym(gobj, "g_object_ref"),
                 g_object_ref_sink: load_sym(gobj, "g_object_ref_sink")?,
                 g_object_unref: load_sym(gobj, "g_object_unref")?,
+                g_type_from_name: load_opt_sym(gobj, "g_type_from_name"),
                 g_object_set: load_opt_sym(gobj, "g_object_set"),
                 g_object_new: load_sym(gobj, "g_object_new")?,
                 g_signal_connect_data: load_sym(gobj, "g_signal_connect_data")?,
@@ -644,6 +695,9 @@ impl WebKitApi {
                 gtk_widget_event: load_opt_sym(gtk, "gtk_widget_event"),
                 gtk_widget_show_all: load_sym(gtk, "gtk_widget_show_all")?,
                 gtk_widget_show: load_sym(gtk, "gtk_widget_show")?,
+                gtk_widget_hide: load_opt_sym(gtk, "gtk_widget_hide"),
+                gtk_widget_set_no_show_all: load_opt_sym(gtk, "gtk_widget_set_no_show_all"),
+                gtk_widget_get_visible: load_opt_sym(gtk, "gtk_widget_get_visible"),
                 gtk_widget_destroy: load_sym(gtk, "gtk_widget_destroy")?,
                 gtk_notebook_new: load_sym(gtk, "gtk_notebook_new")?,
                 gtk_notebook_set_show_tabs: load_sym(gtk, "gtk_notebook_set_show_tabs")?,
@@ -706,6 +760,29 @@ impl WebKitApi {
                     "gtk_entry_set_progress_fraction",
                 ),
                 gtk_entry_set_width_chars: load_opt_sym(gtk, "gtk_entry_set_width_chars"),
+                gtk_entry_set_completion: load_opt_sym(gtk, "gtk_entry_set_completion"),
+                gtk_entry_completion_new: load_opt_sym(gtk, "gtk_entry_completion_new"),
+                gtk_entry_completion_set_model: load_opt_sym(gtk, "gtk_entry_completion_set_model"),
+                gtk_entry_completion_set_text_column: load_opt_sym(
+                    gtk,
+                    "gtk_entry_completion_set_text_column",
+                ),
+                gtk_entry_completion_set_minimum_key_length: load_opt_sym(
+                    gtk,
+                    "gtk_entry_completion_set_minimum_key_length",
+                ),
+                gtk_entry_completion_set_inline_completion: load_opt_sym(
+                    gtk,
+                    "gtk_entry_completion_set_inline_completion",
+                ),
+                gtk_entry_completion_set_popup_completion: load_opt_sym(
+                    gtk,
+                    "gtk_entry_completion_set_popup_completion",
+                ),
+                gtk_list_store_newv: load_opt_sym(gtk, "gtk_list_store_newv"),
+                gtk_list_store_clear: load_opt_sym(gtk, "gtk_list_store_clear"),
+                gtk_list_store_append: load_opt_sym(gtk, "gtk_list_store_append"),
+                gtk_list_store_set: load_opt_sym(gtk, "gtk_list_store_set"),
                 gtk_editable_select_region: load_opt_sym(gtk, "gtk_editable_select_region"),
                 gtk_settings_get_default: load_opt_sym(gtk, "gtk_settings_get_default"),
                 gtk_settings_set_long_property: load_opt_sym(gtk, "gtk_settings_set_long_property"),
@@ -1019,6 +1096,24 @@ impl WebKitApi {
                 ),
                 webkit_web_view_get_type: load_sym(wk, "webkit_web_view_get_type")?,
                 webkit_web_view_load_uri: load_sym(wk, "webkit_web_view_load_uri")?,
+                webkit_web_view_load_html: load_opt_sym(wk, "webkit_web_view_load_html"),
+                webkit_web_view_get_find_controller: load_opt_sym(
+                    wk,
+                    "webkit_web_view_get_find_controller",
+                ),
+                webkit_find_controller_search: load_opt_sym(wk, "webkit_find_controller_search"),
+                webkit_find_controller_search_next: load_opt_sym(
+                    wk,
+                    "webkit_find_controller_search_next",
+                ),
+                webkit_find_controller_search_previous: load_opt_sym(
+                    wk,
+                    "webkit_find_controller_search_previous",
+                ),
+                webkit_find_controller_search_finish: load_opt_sym(
+                    wk,
+                    "webkit_find_controller_search_finish",
+                ),
                 webkit_web_view_is_loading: load_sym(wk, "webkit_web_view_is_loading")?,
                 webkit_web_view_get_uri: load_sym(wk, "webkit_web_view_get_uri")?,
                 webkit_web_view_get_title: load_sym(wk, "webkit_web_view_get_title")?,

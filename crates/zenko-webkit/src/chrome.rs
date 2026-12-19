@@ -6,16 +6,16 @@
 #![cfg(target_os = "linux")]
 
 use crate::ffi::{
-    GDK_INTERP_BILINEAR, GTK_ORIENTATION_HORIZONTAL, GTK_STYLE_PROVIDER_PRIORITY_USER,
-    PANGO_ELLIPSIZE_END, WebKitApi,
+    GDK_INTERP_BILINEAR, GTK_ORIENTATION_HORIZONTAL, GTK_ORIENTATION_VERTICAL,
+    GTK_STYLE_PROVIDER_PRIORITY_USER, GtkTreeIter, PANGO_ELLIPSIZE_END, WebKitApi,
 };
-use libc::c_void;
+use libc::{c_int, c_void};
 use serde_json::json;
 use std::path::PathBuf;
 use std::ptr;
 use zenko_core::{
-    BrowserThemeColors, ZBROWSER_APP_ID, ZBROWSER_APP_NAME, find_browser_bang,
-    find_browser_search_engine,
+    BrowserThemeColors, ZBROWSER_APP_ID, ZBROWSER_APP_NAME, ZBROWSER_START_PAGE_URI,
+    find_browser_bang, find_browser_search_engine,
 };
 #[cfg(test)]
 use zenko_core::ZBROWSER_DEFAULT_SEARCH_ENGINE;
@@ -144,9 +144,14 @@ fn apply_window_app_icon(api: &WebKitApi, window: *mut c_void) -> *mut c_void {
 pub struct ChromeHandles {
     pub css_provider: *mut c_void,
     pub window: *mut c_void,
+    pub content_box: *mut c_void,
     pub title_label: *mut c_void,
     pub url_entry: *mut c_void,
+    pub url_completion_store: *mut c_void,
     pub bookmark_btn: *mut c_void,
+    pub download_pill: *mut c_void,
+    pub find_bar: *mut c_void,
+    pub find_entry: *mut c_void,
 }
 
 impl Default for ChromeHandles {
@@ -154,9 +159,14 @@ impl Default for ChromeHandles {
         Self {
             css_provider: ptr::null_mut(),
             window: ptr::null_mut(),
+            content_box: ptr::null_mut(),
             title_label: ptr::null_mut(),
             url_entry: ptr::null_mut(),
+            url_completion_store: ptr::null_mut(),
             bookmark_btn: ptr::null_mut(),
+            download_pill: ptr::null_mut(),
+            find_bar: ptr::null_mut(),
+            find_entry: ptr::null_mut(),
         }
     }
 }
@@ -228,6 +238,9 @@ pub fn normalize_human_url_input_with_engine(raw: &str, search_engine_id: &str) 
         return Some(bang_url);
     }
     let lower = trimmed.to_ascii_lowercase();
+    if lower == ZBROWSER_START_PAGE_URI || lower == "about:home" {
+        return Some(ZBROWSER_START_PAGE_URI.to_string());
+    }
     if lower.starts_with("https://")
         || lower.starts_with("http://")
         || lower.starts_with("about:")
@@ -444,6 +457,54 @@ entry#zenko-url-bar progress {{
 headerbar#zenko-topbar button#zenko-bookmark-active {{
     color: {accent};
 }}
+headerbar#zenko-topbar button#zenko-download-pill {{
+    background-color: {surface};
+    background-image: none;
+    color: {text};
+    border: 1px solid {border};
+    border-radius: 999px;
+    padding: 2px 9px;
+    min-height: 20px;
+    font-size: 10.5px;
+    margin-right: 4px;
+}}
+headerbar#zenko-topbar button#zenko-download-pill:hover {{
+    border-color: {accent};
+    color: {accent};
+}}
+box#zenko-findbar {{
+    background-color: {bg};
+    border-bottom: 1px solid {border};
+    padding: 4px 10px;
+}}
+entry#zenko-find-entry {{
+    min-height: 24px;
+    padding: 0 8px;
+    border-radius: 6px;
+    background-color: {surface};
+    background-image: none;
+    color: {text};
+    border: 1px solid {border};
+    caret-color: {accent};
+    font-size: 11.5px;
+}}
+entry#zenko-find-entry:focus {{
+    border-color: {accent};
+}}
+box#zenko-findbar button#zenko-find-btn {{
+    background-color: transparent;
+    background-image: none;
+    color: {muted};
+    border: none;
+    border-radius: 5px;
+    padding: 2px 7px;
+    min-height: 22px;
+    min-width: 24px;
+}}
+box#zenko-findbar button#zenko-find-btn:hover {{
+    background-color: {surface};
+    color: {text};
+}}
 label#zenko-status {{
     color: {muted};
     font-size: 10.5px;
@@ -577,7 +638,7 @@ pub fn update_header_title(api: &WebKitApi, handles: &ChromeHandles, title: &str
             .unwrap_or(false);
         if !focused {
             let display = match url.trim() {
-                "" | "about:blank" => "",
+                "" | "about:blank" | "about:home" | ZBROWSER_START_PAGE_URI => "",
                 other => other,
             };
             let c = WebKitApi::cstring(display);
@@ -640,6 +701,108 @@ pub fn update_bookmark_star(api: &WebKitApi, handles: &ChromeHandles, bookmarked
             false => "zenko-nav",
         },
     );
+}
+
+pub fn refresh_url_autocomplete(api: &WebKitApi, handles: &ChromeHandles, items: &[String]) {
+    if handles.url_completion_store.is_null() {
+        return;
+    }
+    let (Some(clear_fn), Some(append_fn), Some(set_fn)) = (
+        api.gtk_list_store_clear,
+        api.gtk_list_store_append,
+        api.gtk_list_store_set,
+    ) else {
+        return;
+    };
+    unsafe {
+        clear_fn(handles.url_completion_store);
+        for item in items {
+            let mut iter = GtkTreeIter::default();
+            append_fn(handles.url_completion_store, &mut iter);
+            let c = WebKitApi::cstring(item);
+            set_fn(
+                handles.url_completion_store,
+                &mut iter,
+                0 as c_int,
+                c.as_ptr(),
+                -1 as c_int,
+            );
+        }
+    }
+}
+
+pub fn is_find_bar_visible(api: &WebKitApi, handles: &ChromeHandles) -> bool {
+    if handles.find_bar.is_null() {
+        return false;
+    }
+    api.gtk_widget_get_visible
+        .map(|f| unsafe { f(handles.find_bar) != 0 })
+        .unwrap_or(false)
+}
+
+pub fn show_find_bar(api: &WebKitApi, handles: &ChromeHandles) {
+    if handles.find_bar.is_null() {
+        return;
+    }
+    unsafe { (api.gtk_widget_show)(handles.find_bar) };
+    if !handles.find_entry.is_null() {
+        if let Some(grab) = api.gtk_widget_grab_focus {
+            unsafe { grab(handles.find_entry) };
+        }
+        if let Some(sel) = api.gtk_editable_select_region {
+            unsafe { sel(handles.find_entry, 0, -1) };
+        }
+    }
+}
+
+pub fn hide_find_bar(api: &WebKitApi, handles: &ChromeHandles) {
+    if handles.find_bar.is_null() {
+        return;
+    }
+    if let Some(hide_fn) = api.gtk_widget_hide {
+        unsafe { hide_fn(handles.find_bar) };
+    }
+}
+
+pub fn update_download_pill(api: &WebKitApi, handles: &ChromeHandles, label: Option<&str>) {
+    if handles.download_pill.is_null() {
+        return;
+    }
+    match label {
+        Some(text) if !text.trim().is_empty() => {
+            if let Some(set_lbl) = api.gtk_button_set_label {
+                let c = WebKitApi::cstring(text);
+                unsafe { set_lbl(handles.download_pill, c.as_ptr()) };
+            }
+            unsafe { (api.gtk_widget_show)(handles.download_pill) };
+        }
+        _ => {
+            if let Some(hide_fn) = api.gtk_widget_hide {
+                unsafe { hide_fn(handles.download_pill) };
+            }
+        }
+    }
+}
+
+pub struct FindQueryCtx {
+    pub api: WebKitApi,
+    pub on_query: fn(&str),
+}
+
+extern "C" fn on_find_entry_changed(entry: *mut c_void, user_data: *mut c_void) {
+    if entry.is_null() || user_data.is_null() {
+        return;
+    }
+    let ctx = unsafe { &*(user_data as *const FindQueryCtx) };
+    let Some(get_txt) = ctx.api.gtk_entry_get_text else {
+        return;
+    };
+    let ptr = unsafe { get_txt(entry) };
+    let raw = match ptr.is_null() {
+        true => String::new(),
+        false => unsafe { std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned() },
+    };
+    (ctx.on_query)(&raw);
 }
 
 pub struct WindowActionCtx {
@@ -769,6 +932,7 @@ pub fn attach_minimal_chrome(
     emit_event: fn(serde_json::Value),
     on_nav_action: fn(&'static str),
     on_url_submit: fn(&str),
+    on_find_change: fn(&str),
 ) -> ChromeHandles {
     set_widget_name(api, window, "zenko-window");
     let css_provider = install_global_css_provider(api, theme);
@@ -863,6 +1027,7 @@ pub fn attach_minimal_chrome(
         }
         let mut title_label = ptr::null_mut();
         let mut url_entry = ptr::null_mut();
+        let mut url_completion_store = ptr::null_mut();
         if let Some(entry_new) = api.gtk_entry_new {
             let entry = entry_new();
             set_widget_name(api, entry, "zenko-url-bar");
@@ -876,6 +1041,44 @@ pub fn attach_minimal_chrome(
             }
             if let Some(set_hexp) = api.gtk_widget_set_hexpand {
                 set_hexp(entry, 1);
+            }
+            // Attach native GTK3 frecency autocomplete (`GtkEntryCompletion` + `GtkListStore`).
+            if let (
+                Some(type_from_name),
+                Some(store_newv),
+                Some(comp_new),
+                Some(comp_set_model),
+                Some(comp_set_col),
+                Some(entry_set_comp),
+            ) = (
+                api.g_type_from_name,
+                api.gtk_list_store_newv,
+                api.gtk_entry_completion_new,
+                api.gtk_entry_completion_set_model,
+                api.gtk_entry_completion_set_text_column,
+                api.gtk_entry_set_completion,
+            ) {
+                let gstr_c = WebKitApi::cstring("gchararray");
+                let mut gtype = type_from_name(gstr_c.as_ptr());
+                if gtype != 0 {
+                    let store = store_newv(1, &mut gtype);
+                    let comp = comp_new();
+                    if !store.is_null() && !comp.is_null() {
+                        comp_set_model(comp, store);
+                        comp_set_col(comp, 0);
+                        if let Some(min_k) = api.gtk_entry_completion_set_minimum_key_length {
+                            min_k(comp, 1);
+                        }
+                        if let Some(inl) = api.gtk_entry_completion_set_inline_completion {
+                            inl(comp, 0);
+                        }
+                        if let Some(pop) = api.gtk_entry_completion_set_popup_completion {
+                            pop(comp, 1);
+                        }
+                        entry_set_comp(entry, comp);
+                        url_completion_store = store;
+                    }
+                }
             }
             let sig_act = WebKitApi::cstring("activate");
             let uctx = Box::new(UrlSubmitCtx {
@@ -974,6 +1177,27 @@ pub fn attach_minimal_chrome(
             0,
         );
 
+        let dl_c = WebKitApi::cstring("↓");
+        let download_pill = btn_new(dl_c.as_ptr());
+        set_widget_name(api, download_pill, "zenko-download-pill");
+        set_tooltip(api, download_pill, "Active download in hub:artifacts/downloads (click to dismiss)");
+        if let Some(no_show) = api.gtk_widget_set_no_show_all {
+            no_show(download_pill, 1);
+        }
+        let dl_ctx = Box::new(NavActionCtx {
+            on_action: on_nav_action,
+            action: "download_dismiss",
+        });
+        (api.g_signal_connect_data)(
+            download_pill,
+            sig_clicked.as_ptr(),
+            on_nav_clicked as *const c_void,
+            Box::into_raw(dl_ctx) as *mut c_void,
+            ptr::null(),
+            0,
+        );
+
+        box_pack_start(win_box, download_pill, 0, 0, 2);
         box_pack_start(win_box, takeover_btn, 0, 0, 4);
         box_pack_start(win_box, min_btn, 0, 0, 0);
         box_pack_start(win_box, max_btn, 0, 0, 0);
@@ -981,12 +1205,97 @@ pub fn attach_minimal_chrome(
         hb_pack_end(hb, win_box);
         win_titlebar(window, hb);
 
+        // Vertical root container inside GUI window: [hidden Ctrl+F Find Bar, GtkNotebook]
+        let content_box = box_new(GTK_ORIENTATION_VERTICAL, 0);
+        let mut find_bar = ptr::null_mut();
+        let mut find_entry = ptr::null_mut();
+        if let Some(entry_new) = api.gtk_entry_new {
+            let fbar = box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+            set_widget_name(api, fbar, "zenko-findbar");
+            let fentry = entry_new();
+            set_widget_name(api, fentry, "zenko-find-entry");
+            if let Some(set_ph) = api.gtk_entry_set_placeholder_text {
+                let ph = WebKitApi::cstring("Find in page (Enter = next, Esc = close)");
+                set_ph(fentry, ph.as_ptr());
+            }
+            if let Some(set_wc) = api.gtk_entry_set_width_chars {
+                set_wc(fentry, 28);
+            }
+            let sig_changed = WebKitApi::cstring("changed");
+            let fctx = Box::new(FindQueryCtx {
+                api: *api,
+                on_query: on_find_change,
+            });
+            (api.g_signal_connect_data)(
+                fentry,
+                sig_changed.as_ptr(),
+                on_find_entry_changed as *const c_void,
+                Box::into_raw(fctx) as *mut c_void,
+                ptr::null(),
+                0,
+            );
+            let sig_act = WebKitApi::cstring("activate");
+            let next_act_ctx = Box::new(NavActionCtx {
+                on_action: on_nav_action,
+                action: "find_next",
+            });
+            (api.g_signal_connect_data)(
+                fentry,
+                sig_act.as_ptr(),
+                on_nav_clicked as *const c_void,
+                Box::into_raw(next_act_ctx) as *mut c_void,
+                ptr::null(),
+                0,
+            );
+            box_pack_start(fbar, fentry, 0, 0, 2);
+
+            for (glyph, act, tip) in [
+                ("‹", "find_prev", "Previous match"),
+                ("›", "find_next", "Next match"),
+                ("×", "find_close", "Close find bar (Esc)"),
+            ] {
+                let l = WebKitApi::cstring(glyph);
+                let b = btn_new(l.as_ptr());
+                set_widget_name(api, b, "zenko-find-btn");
+                set_tooltip(api, b, tip);
+                let bctx = Box::new(NavActionCtx {
+                    on_action: on_nav_action,
+                    action: act,
+                });
+                (api.g_signal_connect_data)(
+                    b,
+                    sig_clicked.as_ptr(),
+                    on_nav_clicked as *const c_void,
+                    Box::into_raw(bctx) as *mut c_void,
+                    ptr::null(),
+                    0,
+                );
+                box_pack_start(fbar, b, 0, 0, 0);
+            }
+            (api.gtk_widget_show_all)(fbar);
+            if let Some(hide_fn) = api.gtk_widget_hide {
+                hide_fn(fbar);
+            }
+            if let Some(no_show) = api.gtk_widget_set_no_show_all {
+                no_show(fbar, 1);
+            }
+            box_pack_start(content_box, fbar, 0, 0, 0);
+            find_bar = fbar;
+            find_entry = fentry;
+        }
+        (api.gtk_container_add)(window, content_box);
+
         ChromeHandles {
             css_provider,
             window,
+            content_box,
             title_label,
             url_entry,
+            url_completion_store,
             bookmark_btn,
+            download_pill,
+            find_bar,
+            find_entry,
         }
     }
 }

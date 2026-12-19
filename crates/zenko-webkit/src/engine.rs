@@ -14,20 +14,23 @@
 #![cfg(target_os = "linux")]
 
 use crate::chrome::{
-    ChromeHandles, apply_theme_css, attach_minimal_chrome, focus_url_bar, make_clean_tab_title,
-    normalize_human_url_input_with_engine, set_widget_name, update_bookmark_star,
-    update_header_progress, update_header_title,
+    ChromeHandles, apply_theme_css, attach_minimal_chrome, focus_url_bar, hide_find_bar,
+    is_find_bar_visible, make_clean_tab_title, normalize_human_url_input_with_engine,
+    refresh_url_autocomplete, set_widget_name, show_find_bar, update_bookmark_star,
+    update_download_pill, update_header_progress, update_header_title,
 };
+use crate::start_page::{collect_url_autocomplete_entries, render_start_page_html};
 use crate::content_filter::{
     create_filter_store, headless_asset_filter_spec, load_or_compile_filter_async,
     tracker_filter_spec,
 };
 use crate::ffi::{
     CAIRO_FORMAT_ARGB32, CAIRO_STATUS_SUCCESS, G_PRIORITY_DEFAULT, G_SOURCE_CONTINUE,
-    G_SOURCE_REMOVE, GBoolean, GDK_CONTROL_MASK, GDK_MOD1_MASK, GError,
+    G_SOURCE_REMOVE, GBoolean, GDK_CONTROL_MASK, GDK_MOD1_MASK, GDK_SHIFT_MASK, GError,
     GTK_WINDOW_TOPLEVEL, GdkEventKey, GdkRGBA, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER,
     WEBKIT_CACHE_MODEL_WEB_BROWSER, WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE,
-    WEBKIT_COOKIE_POLICY_ACCEPT_ALWAYS, WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS,
+    WEBKIT_COOKIE_POLICY_ACCEPT_ALWAYS, WEBKIT_FIND_OPTIONS_CASE_INSENSITIVE,
+    WEBKIT_FIND_OPTIONS_WRAP_AROUND, WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS,
     WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER, WEBKIT_HARDWARE_ACCELERATION_POLICY_ON_DEMAND,
     WEBKIT_LOAD_FINISHED,
     WEBKIT_SCRIPT_DIALOG_ALERT, WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM,
@@ -52,6 +55,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use zenko_core::{
     BrowserBookmark, BrowserThemeColors, ZBROWSER_BOOKMARKS_FILENAME, ZBROWSER_BRIDGE_VERSION,
+    ZBROWSER_CLOSED_TABS_MAX, ZBROWSER_LAST_SESSION_FILENAME, ZBROWSER_START_PAGE_URI,
     ZBROWSER_WEBKIT_CROSS_ORIGIN_RECYCLE_PSS_MB,
     ZBROWSER_WEBKIT_DEFAULT_DPI, ZBROWSER_WEBKIT_DEFAULT_USER_AGENT,
     ZBROWSER_WEBKIT_DISABLE_GPU_ENV, ZBROWSER_WEBKIT_DPI_PANGO_SCALE,
@@ -80,6 +84,7 @@ pub struct SidecarLaunchConfig {
     pub no_focus_steal: bool,
     pub search_engine: String,
     pub remember_sessions: bool,
+    pub restore_session: bool,
     pub debug_logging: bool,
     pub theme: BrowserThemeColors,
 }
@@ -129,6 +134,7 @@ struct EngineState {
     downloads_dir: PathBuf,
     search_engine: String,
     remember_sessions: bool,
+    restore_session: bool,
     debug_logging: bool,
     window: *mut c_void,
     window_destroy_hid: c_ulong,
@@ -155,6 +161,7 @@ struct EngineState {
     next_dl_seq: u64,
     pending_dialog: Option<PendingScriptDialog>,
     downloads: Vec<TrackedDownload>,
+    closed_tabs: Vec<String>,
 }
 
 static STDOUT_LOCK: Mutex<()> = Mutex::new(());
@@ -311,12 +318,35 @@ fn toggle_active_tab_bookmark(state: &mut EngineState) {
         let _ = write_owner_only_atomic(&path, &bytes);
     }
     update_bookmark_star(&state.api, &state.chrome, now_bookmarked);
+    state.refresh_autocomplete();
     send_json_event(json!({
         "event": "bookmark_toggled",
         "bookmarked": now_bookmarked,
         "url": trimmed,
         "title": title,
     }));
+}
+
+fn on_chrome_find_change(query: &str) {
+    ENGINE.with(|cell| {
+        let Ok(borrow) = cell.try_borrow() else {
+            return;
+        };
+        let Some(state) = borrow.as_ref() else {
+            return;
+        };
+        state.run_find_query(query);
+    });
+}
+
+fn format_download_size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", (bytes as f64) / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{} KB", bytes / 1024)
+    } else {
+        format!("{bytes} B")
+    }
 }
 
 fn on_chrome_nav_action(action: &'static str) {
@@ -327,14 +357,36 @@ fn on_chrome_nav_action(action: &'static str) {
         let Some(state) = borrow.as_mut() else {
             return;
         };
-        if action == "new_tab" {
-            state.create_tab(None, false);
-            focus_url_bar(&state.api, &state.chrome);
-            return;
-        }
-        if action == "bookmark" {
-            toggle_active_tab_bookmark(state);
-            return;
+        match action {
+            "new_tab" => {
+                state.create_tab(None, false);
+                if state.gui {
+                    state.load_start_page_on_active();
+                }
+                focus_url_bar(&state.api, &state.chrome);
+                return;
+            }
+            "bookmark" => {
+                toggle_active_tab_bookmark(state);
+                return;
+            }
+            "find_next" => {
+                state.find_step(true);
+                return;
+            }
+            "find_prev" => {
+                state.find_step(false);
+                return;
+            }
+            "find_close" => {
+                state.close_find_bar();
+                return;
+            }
+            "download_dismiss" => {
+                update_download_pill(&state.api, &state.chrome, None);
+                return;
+            }
+            _ => {}
         }
         let Some(view) = state.active_view() else {
             return;
@@ -372,6 +424,10 @@ fn on_chrome_url_submit(raw: &str) {
         let Some(target_url) = normalize_human_url_input_with_engine(raw, &state.search_engine) else {
             return;
         };
+        if target_url == ZBROWSER_START_PAGE_URI {
+            state.load_start_page_on_active();
+            return;
+        }
         let Some(view) = state.active_view() else {
             return;
         };
@@ -442,22 +498,25 @@ extern "C" fn on_window_key_press(
     let ev = unsafe { &*(event_ptr as *const GdkEventKey) };
     let ctrl = (ev.state & GDK_CONTROL_MASK) != 0;
     let alt = (ev.state & GDK_MOD1_MASK) != 0;
+    let shift = (ev.state & GDK_SHIFT_MASK) != 0;
     let keyval = ev.keyval;
 
-    // GDK keysyms: l/L, t/T, w/W, r/R, d/D, +, =, -, 0, F5, F6, F12, Left, Right, Escape
-    let action: Option<&'static str> = match (ctrl, alt, keyval) {
-        (true, false, 0x006c | 0x004c) | (false, false, 0xffc3) => Some("focus_url"),
-        (true, false, 0x0074 | 0x0054) => Some("new_tab"),
-        (true, false, 0x0077 | 0x0057) => Some("close_tab"),
-        (true, false, 0x0072 | 0x0052) | (false, false, 0xffc2) => Some("reload"),
-        (true, false, 0x0064 | 0x0044) => Some("bookmark"),
-        (false, true, 0xff51) => Some("back"),
-        (false, true, 0xff53) => Some("forward"),
-        (true, false, 0x002b | 0x003d | 0xffab) => Some("zoom_in"),
-        (true, false, 0x002d | 0xffad) => Some("zoom_out"),
-        (true, false, 0x0030 | 0xffb0) => Some("zoom_reset"),
-        (false, false, 0xffc9) => Some("devtools"),
-        (false, false, 0xff1b) => Some("stop_if_loading"),
+    // GDK keysyms: l/L, t/T, Shift+T, w/W, r/R, d/D, f/F, +, =, -, 0, F5, F6, F12, Left, Right, Escape
+    let action: Option<&'static str> = match (ctrl, alt, shift, keyval) {
+        (true, false, false, 0x006c | 0x004c) | (false, false, false, 0xffc3) => Some("focus_url"),
+        (true, false, true, 0x0074 | 0x0054) => Some("reopen_closed_tab"),
+        (true, false, false, 0x0074 | 0x0054) => Some("new_tab"),
+        (true, false, false, 0x0077 | 0x0057) => Some("close_tab"),
+        (true, false, false, 0x0072 | 0x0052) | (false, false, false, 0xffc2) => Some("reload"),
+        (true, false, false, 0x0064 | 0x0044) => Some("bookmark"),
+        (true, false, false, 0x0066 | 0x0046) => Some("find_open"),
+        (false, true, false, 0xff51) => Some("back"),
+        (false, true, false, 0xff53) => Some("forward"),
+        (true, false, _, 0x002b | 0x003d | 0xffab) => Some("zoom_in"),
+        (true, false, _, 0x002d | 0xffad) => Some("zoom_out"),
+        (true, false, false, 0x0030 | 0xffb0) => Some("zoom_reset"),
+        (false, false, false, 0xffc9) => Some("devtools"),
+        (false, false, false, 0xff1b) => Some("escape"),
         _ => None,
     };
     let Some(act) = action else {
@@ -482,10 +541,21 @@ extern "C" fn on_window_key_press(
             }
             "new_tab" => {
                 state.create_tab(None, false);
+                state.load_start_page_on_active();
                 focus_url_bar(&state.api, &state.chrome);
                 handled = true;
             }
+            "reopen_closed_tab" => {
+                if let Some(url) = state.closed_tabs.pop() {
+                    state.create_tab(Some(&url), false);
+                }
+                handled = true;
+            }
             "close_tab" => {
+                if let Some(view) = state.active_view() {
+                    let (cur_u, _) = state.tab_url_and_title(view);
+                    state.push_closed_tab(&cur_u);
+                }
                 if state.tabs.len() > 1 {
                     let idx = state.active_idx.min(state.tabs.len().saturating_sub(1));
                     let removed = state.tabs.remove(idx);
@@ -511,9 +581,8 @@ extern "C" fn on_window_key_press(
                     state.last_header_key.clear();
                     state.sync_tab_bar_visibility();
                     state.sync_active_header();
-                } else if let Some(view) = state.active_view() {
-                    let blank = WebKitApi::cstring("about:blank");
-                    unsafe { (state.api.webkit_web_view_load_uri)(view, blank.as_ptr()) };
+                } else {
+                    state.load_start_page_on_active();
                 }
                 handled = true;
             }
@@ -569,8 +638,15 @@ extern "C" fn on_window_key_press(
                 toggle_active_tab_bookmark(state);
                 handled = true;
             }
-            "stop_if_loading" => {
-                if let (Some(view), Some(stop_fn)) =
+            "find_open" => {
+                show_find_bar(&state.api, &state.chrome);
+                handled = true;
+            }
+            "escape" => {
+                if is_find_bar_visible(&state.api, &state.chrome) {
+                    state.close_find_bar();
+                    handled = true;
+                } else if let (Some(view), Some(stop_fn)) =
                     (state.active_view(), state.api.webkit_web_view_stop_loading)
                     && unsafe { (state.api.webkit_web_view_is_loading)(view) != 0 }
                 {
@@ -992,6 +1068,10 @@ extern "C" fn on_download_received_data(
             .unwrap_or(0);
         if let Some(entry) = state.downloads.iter_mut().find(|d| d.id == ctx.dl_id) {
             entry.received_bytes = bytes;
+            if state.gui {
+                let lbl = format!("↓ {} · {}", entry.filename, format_download_size(bytes));
+                update_download_pill(&state.api, &state.chrome, Some(&lbl));
+            }
         }
     });
 }
@@ -1016,6 +1096,10 @@ extern "C" fn on_download_finished(download: *mut c_void, user_data: *mut c_void
         if let Some(entry) = state.downloads.iter_mut().find(|d| d.id == ctx.dl_id) {
             entry.received_bytes = bytes;
             entry.state = "completed".into();
+            if state.gui {
+                let lbl = format!("✓ {} ({})", entry.filename, format_download_size(bytes));
+                update_download_pill(&state.api, &state.chrome, Some(&lbl));
+            }
         }
     });
 }
@@ -1038,6 +1122,10 @@ extern "C" fn on_download_failed(
         };
         if let Some(entry) = state.downloads.iter_mut().find(|d| d.id == ctx.dl_id) {
             entry.state = "failed".into();
+            if state.gui {
+                let lbl = format!("× {} failed", entry.filename);
+                update_download_pill(&state.api, &state.chrome, Some(&lbl));
+            }
         }
     });
 }
@@ -1103,6 +1191,10 @@ extern "C" fn on_download_started(_ctx: *mut c_void, download: *mut c_void, _use
             unsafe { set_dest(download, c_uri.as_ptr()) };
         }
         let dl_id = format!("wk-dl-{seq}");
+        if state.gui {
+            let lbl = format!("↓ {filename}");
+            update_download_pill(&state.api, &state.chrome, Some(&lbl));
+        }
         state.downloads.push(TrackedDownload {
             id: dl_id.clone(),
             url,
@@ -1224,6 +1316,7 @@ fn create_container_window(
                 send_json_event,
                 on_chrome_nav_action,
                 on_chrome_url_submit,
+                on_chrome_find_change,
             )
         } else {
             ChromeHandles::default()
@@ -1243,6 +1336,139 @@ fn create_container_window(
 }
 
 impl EngineState {
+    fn load_start_page_on_active(&self) {
+        let Some(view) = self.active_view() else {
+            return;
+        };
+        let Some(load_html) = self.api.webkit_web_view_load_html else {
+            return;
+        };
+        let html = render_start_page_html(&self.data_dir, &self.theme, &self.search_engine);
+        let c_html = WebKitApi::cstring(&html);
+        let c_base = WebKitApi::cstring(ZBROWSER_START_PAGE_URI);
+        unsafe { load_html(view, c_html.as_ptr(), c_base.as_ptr()) };
+    }
+
+    fn refresh_autocomplete(&self) {
+        if !self.gui || self.chrome.url_completion_store.is_null() {
+            return;
+        }
+        let items = collect_url_autocomplete_entries(&self.data_dir);
+        refresh_url_autocomplete(&self.api, &self.chrome, &items);
+    }
+
+    fn run_find_query(&self, query: &str) {
+        let Some(view) = self.active_view() else {
+            return;
+        };
+        let Some(get_fc) = self.api.webkit_web_view_get_find_controller else {
+            return;
+        };
+        let fc = unsafe { get_fc(view) };
+        if fc.is_null() {
+            return;
+        }
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            if let Some(finish) = self.api.webkit_find_controller_search_finish {
+                unsafe { finish(fc) };
+            }
+            return;
+        }
+        if let Some(search_fn) = self.api.webkit_find_controller_search {
+            let c_q = WebKitApi::cstring(trimmed);
+            unsafe {
+                search_fn(
+                    fc,
+                    c_q.as_ptr(),
+                    WEBKIT_FIND_OPTIONS_CASE_INSENSITIVE | WEBKIT_FIND_OPTIONS_WRAP_AROUND,
+                    500,
+                );
+            }
+        }
+    }
+
+    fn find_step(&self, forward: bool) {
+        let Some(view) = self.active_view() else {
+            return;
+        };
+        let Some(get_fc) = self.api.webkit_web_view_get_find_controller else {
+            return;
+        };
+        let fc = unsafe { get_fc(view) };
+        if fc.is_null() {
+            return;
+        }
+        match forward {
+            true => {
+                if let Some(f) = self.api.webkit_find_controller_search_next {
+                    unsafe { f(fc) };
+                }
+            }
+            false => {
+                if let Some(f) = self.api.webkit_find_controller_search_previous {
+                    unsafe { f(fc) };
+                }
+            }
+        }
+    }
+
+    fn close_find_bar(&self) {
+        if let Some(view) = self.active_view()
+            && let (Some(get_fc), Some(finish)) = (
+                self.api.webkit_web_view_get_find_controller,
+                self.api.webkit_find_controller_search_finish,
+            )
+        {
+            let fc = unsafe { get_fc(view) };
+            if !fc.is_null() {
+                unsafe { finish(fc) };
+            }
+            if let Some(grab) = self.api.gtk_widget_grab_focus {
+                unsafe { grab(view) };
+            }
+        }
+        hide_find_bar(&self.api, &self.chrome);
+    }
+
+    fn push_closed_tab(&mut self, url: &str) {
+        let u = url.trim();
+        if !(u.starts_with("http://") || u.starts_with("https://")) {
+            return;
+        }
+        if self.closed_tabs.len() >= ZBROWSER_CLOSED_TABS_MAX {
+            self.closed_tabs.remove(0);
+        }
+        self.closed_tabs.push(u.to_string());
+    }
+
+    fn save_session_urls(&self) {
+        let mut urls: Vec<String> = Vec::new();
+        for tab in &self.tabs {
+            let (u, _) = self.tab_url_and_title(tab.view);
+            if u.starts_with("http://") || u.starts_with("https://") {
+                urls.push(u);
+            }
+        }
+        let path = self.data_dir.join(ZBROWSER_LAST_SESSION_FILENAME);
+        if let Ok(bytes) = serde_json::to_vec_pretty(&urls) {
+            let _ = write_owner_only_atomic(&path, &bytes);
+        }
+    }
+
+    fn load_saved_session_urls(&self) -> Vec<String> {
+        let path = self.data_dir.join(ZBROWSER_LAST_SESSION_FILENAME);
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return Vec::new();
+        };
+        serde_json::from_str::<Vec<String>>(&raw)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+            .take(8)
+            .collect()
+    }
+
     fn sync_tab_bar_visibility(&self) {
         let show = self.gui && self.tabs.len() > 1;
         unsafe {
@@ -1406,7 +1632,11 @@ impl EngineState {
 
             // Hold a strong ref on the live notebook while moving it to the new window container.
             let _ = g_ref(self.notebook);
-            container_remove(old_window, self.notebook);
+            let old_parent = match self.chrome.content_box.is_null() {
+                true => old_window,
+                false => self.chrome.content_box,
+            };
+            container_remove(old_parent, self.notebook);
 
             let (new_window, new_chrome, new_destroy_hid) = create_container_window(
                 &self.api,
@@ -1421,7 +1651,13 @@ impl EngineState {
             if let Some(set_req) = self.api.gtk_widget_set_size_request {
                 set_req(self.notebook, self.viewport_width, self.viewport_height);
             }
-            (self.api.gtk_container_add)(new_window, self.notebook);
+            if !new_chrome.content_box.is_null()
+                && let Some(pack) = self.api.gtk_box_pack_start
+            {
+                pack(new_chrome.content_box, self.notebook, 1, 1, 0);
+            } else {
+                (self.api.gtk_container_add)(new_window, self.notebook);
+            }
             (self.api.g_object_unref)(self.notebook);
 
             if !self.chrome.css_provider.is_null() {
@@ -1435,6 +1671,9 @@ impl EngineState {
             self.window_destroy_hid = new_destroy_hid;
             self.chrome = new_chrome;
             self.gui = target_gui;
+            if self.gui {
+                self.refresh_autocomplete();
+            }
             self.last_header_key.clear();
             self.sync_headless_asset_filter();
 
@@ -3482,7 +3721,13 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
             ptr::null(),
             0,
         );
-        (api.gtk_container_add)(window, notebook);
+        if !chrome.content_box.is_null()
+            && let Some(pack) = api.gtk_box_pack_start
+        {
+            pack(chrome.content_box, notebook, 1, 1, 0);
+        } else {
+            (api.gtk_container_add)(window, notebook);
+        }
 
         (
             window,
@@ -3520,6 +3765,7 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         downloads_dir: cfg.downloads_dir,
         search_engine: cfg.search_engine,
         remember_sessions: cfg.remember_sessions,
+        restore_session: cfg.restore_session,
         debug_logging: cfg.debug_logging,
         window,
         window_destroy_hid,
@@ -3546,8 +3792,27 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         next_dl_seq: 0,
         pending_dialog: None,
         downloads: Vec::new(),
+        closed_tabs: Vec::new(),
     };
-    state.create_tab(None, false);
+    if state.gui && state.restore_session {
+        let restored = state.load_saved_session_urls();
+        if restored.is_empty() {
+            state.create_tab(None, false);
+            state.load_start_page_on_active();
+        } else {
+            for u in restored {
+                state.create_tab(Some(&u), false);
+            }
+        }
+    } else {
+        state.create_tab(None, false);
+        if state.gui {
+            state.load_start_page_on_active();
+        }
+    }
+    if state.gui {
+        state.refresh_autocomplete();
+    }
     unsafe { (api.gtk_widget_show_all)(state.window) };
     if let Some(view) = state.active_view() {
         apply_webkit_focus_state(&api, state.window, view, true);
@@ -3617,6 +3882,9 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
 
     ENGINE.with(|cell| {
         if let Some(mut st) = cell.borrow_mut().take() {
+            if st.gui {
+                st.save_session_urls();
+            }
             unsafe {
                 if let Some(dlg) = st.pending_dialog.take() {
                     if let Some(close_fn) = st.api.webkit_script_dialog_close {
