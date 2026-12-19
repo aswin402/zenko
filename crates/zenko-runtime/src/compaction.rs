@@ -30,11 +30,11 @@ use zenko_core::{
     COMPACTION_MAX_DETERMINISTIC_CHARS, COMPACTION_MAX_OUTPUT_RESERVE_DEN,
     COMPACTION_MAX_OUTPUT_RESERVE_NUM, COMPACTION_MAX_TRANSCRIPT_CHARS,
     COMPACTION_MIN_EVENTS_BETWEEN_CHECKPOINTS, COMPACTION_MIN_USABLE_INPUT_TOKENS,
-    COMPACTION_PROTECTED_TOOLS, ChatMessage, CompactionCheckpointPayload, CompactionFileLedger,
+    ChatMessage, CompactionCheckpointPayload, CompactionFileLedger,
     DEFAULT_COMPACTION_SNIPPET_CHARS, DEFAULT_COMPACTION_TRIGGER_RATIO, EventKind, EventRole,
     MICROCOMPACT_EPOCH_STEP, MICROCOMPACT_MIN_MARGINAL_TOKENS, MICROCOMPACT_MIN_TOOL_CHARS,
     MICROCOMPACT_MIN_WRITE_ARG_CHARS, MICROCOMPACT_PROTECT_RECENT_EXCHANGES,
-    MICROCOMPACTABLE_TOOLS, PROVIDER_CONTEXT_OVERFLOW_SIGNATURES, PROVIDER_RATE_LIMIT_SIGNATURES,
+    PROVIDER_CONTEXT_OVERFLOW_SIGNATURES, PROVIDER_RATE_LIMIT_SIGNATURES,
     SessionEvent, TOKEN_CALIBRATION_DEFAULT_BYTES_PER_TOK, TOKEN_CALIBRATION_EMA_ALPHA,
     TOKEN_CALIBRATION_MAX_BYTES_PER_TOK, TOKEN_CALIBRATION_MIN_BYTES_PER_TOK,
     TOKEN_CALIBRATION_MIN_SAMPLE_BYTES, TOOL_APPLY_PATCH, TOOL_BATCH_TOOLS, TOOL_CODE_REFACTOR,
@@ -439,19 +439,30 @@ pub struct MicrocompactStats {
     pub cut_units: usize,
 }
 
-fn extract_artifact_handle(content: &str) -> Option<&str> {
-    let idx = content.find(ARTIFACT_PATH_PREFIX)?;
-    let tail = &content[idx..];
-    let end = tail
-        .find(|c: char| {
-            c.is_whitespace() || matches!(c, '`' | '\'' | '"' | ')' | ']' | ',' | ';' | '}')
-        })
-        .unwrap_or(tail.len());
-    let candidate = &tail[..end];
-    match candidate.len() > ARTIFACT_PATH_PREFIX.len() {
-        true => Some(candidate),
-        false => None,
+fn extract_all_artifact_handles(content: &str) -> Vec<&str> {
+    let mut handles = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(rel) = content[cursor..].find(ARTIFACT_PATH_PREFIX) {
+        let start = cursor + rel;
+        let tail = &content[start..];
+        let end = tail
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, '`' | '\'' | '"' | ')' | ']' | ',' | ';' | '}')
+            })
+            .unwrap_or(tail.len());
+        let candidate = &tail[..end];
+        if candidate.len() > ARTIFACT_PATH_PREFIX.len()
+            && !handles.iter().any(|h| *h == candidate)
+        {
+            handles.push(candidate);
+        }
+        cursor = start + end.max(ARTIFACT_PATH_PREFIX.len());
     }
+    handles
+}
+
+fn extract_artifact_handle(content: &str) -> Option<&str> {
+    extract_all_artifact_handles(content).into_iter().next()
 }
 
 fn extract_scoped_repo_rules_blocks(content: &str) -> Vec<&str> {
@@ -494,13 +505,8 @@ fn classify_microcompact_target<'a>(
     match outer_name {
         TOOL_INVOKE_TOOL => {
             let (inner_name, inner_args) = zenko_core::peek_invoke_proxy_target(outer_args?)?;
-            if COMPACTION_PROTECTED_TOOLS.contains(&inner_name) {
-                return None;
-            }
-            // Allow all declared microcompactable tools AND dynamic `mcp__*` read payloads
-            let eligible = MICROCOMPACTABLE_TOOLS.contains(&inner_name)
-                || inner_name.starts_with(zenko_core::MCP_TOOL_PREFIX);
-            match eligible {
+            let meta = zenko_core::resolve_tool_metadata(inner_name);
+            match !meta.compaction_protected && meta.microcompactable {
                 true => Some((inner_name.to_string(), extract_tool_target_hint(Some(inner_args)))),
                 false => None,
             }
@@ -512,7 +518,7 @@ fn classify_microcompact_target<'a>(
             }
             let mut inner_names: Vec<&str> = Vec::with_capacity(targets.len());
             for (eff, _) in &targets {
-                if COMPACTION_PROTECTED_TOOLS.contains(eff) {
+                if zenko_core::resolve_tool_metadata(eff).compaction_protected {
                     return None;
                 }
                 inner_names.push(*eff);
@@ -522,12 +528,11 @@ fn classify_microcompact_target<'a>(
             Some((TOOL_BATCH_TOOLS.to_string(), compact_preview(&hint, 72)))
         }
         other => {
-            if COMPACTION_PROTECTED_TOOLS.contains(&other)
-                || !MICROCOMPACTABLE_TOOLS.contains(&other)
-            {
-                return None;
+            let meta = zenko_core::resolve_tool_metadata(other);
+            match !meta.compaction_protected && meta.microcompactable {
+                true => Some((other.to_string(), extract_tool_target_hint(outer_args))),
+                false => None,
             }
-            Some((other.to_string(), extract_tool_target_hint(outer_args)))
         }
     }
 }
@@ -830,12 +835,20 @@ fn apply_microcompact_to_units(
                             .into_iter()
                             .map(String::from)
                             .collect();
-                    let base_stub = match extract_artifact_handle(&msg.content) {
-                        Some(handle) => format!(
-                            "[microcompacted `{eff_label}`{target_part} ({orig_lines} lines, {orig_bytes}B) — inspect full output with `read_file` at `{handle}`]"
-                        ),
-                        None => format!(
+                    let handles = extract_all_artifact_handles(&msg.content);
+                    let base_stub = match handles.as_slice() {
+                        [] => format!(
                             "[microcompacted `{eff_label}`{target_part} ({orig_lines} lines, {orig_bytes}B) — re-read if needed]"
+                        ),
+                        [single] => format!(
+                            "[microcompacted `{eff_label}`{target_part} ({orig_lines} lines, {orig_bytes}B) — inspect full output with `read_file` at `{single}`]"
+                        ),
+                        many => format!(
+                            "[microcompacted `{eff_label}`{target_part} ({orig_lines} lines, {orig_bytes}B) — inspect full outputs with `read_file` at {}]",
+                            many.iter()
+                                .map(|h| format!("`{h}`"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
                         ),
                     };
                     let stub = match preserved_rules.is_empty() {
@@ -1075,10 +1088,10 @@ pub fn extract_compaction_file_ledger(
                 }
             }
             EventRole::Tool => {
-                if let Some(content) = ev.content_json.get("content").and_then(Value::as_str)
-                    && let Some(handle) = extract_artifact_handle(content)
-                {
-                    push_capped(&mut artifact_set, handle, COMPACTION_LEDGER_MAX_ARTIFACTS);
+                if let Some(content) = ev.content_json.get("content").and_then(Value::as_str) {
+                    for handle in extract_all_artifact_handles(content) {
+                        push_capped(&mut artifact_set, handle, COMPACTION_LEDGER_MAX_ARTIFACTS);
+                    }
                 }
             }
             EventRole::User | EventRole::System => {}
@@ -1901,6 +1914,26 @@ pub fn compact_messages_to_budget_calibrated(
         .skip(keep_from)
         .flat_map(|u| u.messages)
         .collect();
+    // Emergency overflow valve for oversized tool waves inside the protected tail (`keep_from..`):
+    // if the kept tail alone exceeds `available`, shrink its oversized tool messages in place so
+    // the provider request stays strictly under the context window instead of triggering HTTP 400.
+    if kept_tokens > available {
+        let tool_count = tail
+            .iter()
+            .filter(|m| m.role == EventRole::Tool)
+            .count()
+            .max(1);
+        let tail_budget = (available * 3) / 4;
+        let per_tool_chars = (((tail_budget as f64) * clamp_bytes_per_token(bytes_per_tok))
+            as usize
+            / (tool_count + 1))
+            .clamp(1_024, COMPACTION_EMERGENCY_SINGLE_MSG_MAX_CHARS);
+        for msg in &mut tail {
+            if msg.role == EventRole::Tool {
+                shrink_oversized_tool_message(msg, per_tool_chars);
+            }
+        }
+    }
     match tail.first_mut() {
         Some(first) if first.role == EventRole::User => {
             first.content = format!("{summary}\n\n{}", first.content);

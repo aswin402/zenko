@@ -32,6 +32,7 @@ import type {
   MinimalismAuditPayload,
   MissedSavingsOpportunity,
   TokenEconomyReport,
+  ToolLatticeReport,
 } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { SettingsBadge, SettingsSwitch } from './settingsPrimitives'
@@ -69,11 +70,12 @@ const MINIMALISM_LEVELS: readonly { id: CodeMinimalismMode; label: string }[] = 
   { id: 'ultra', label: 'Ultra' },
 ]
 
-type InspectorTab = 'skills' | 'tools' | 'filters' | 'audit'
+type InspectorTab = 'skills' | 'tools' | 'lattice' | 'filters' | 'audit'
 
 const INSPECTOR_TABS: ReadonlyArray<{ id: InspectorTab; label: string; icon: LucideIcon }> = [
   { id: 'skills', label: 'Skills', icon: Sparkles },
   { id: 'tools', label: 'Tools', icon: Wrench },
+  { id: 'lattice', label: 'Lattice', icon: Activity },
   { id: 'filters', label: 'Filters', icon: SlidersHorizontal },
   { id: 'audit', label: 'Audit', icon: ListChecks },
 ]
@@ -88,6 +90,7 @@ export function TokenEconomyPanel({
   onEconomyConfigChanged?: (zmodeCustomized?: boolean) => void
 }) {
   const [report, setReport] = useState<TokenEconomyReport | null>(null)
+  const [lattice, setLattice] = useState<ToolLatticeReport | null>(null)
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [newFact, setNewFact] = useState('')
@@ -105,8 +108,12 @@ export function TokenEconomyPanel({
   const refresh = useCallback(async () => {
     setLoading(true)
     try {
-      const data = await api<TokenEconomyReport>('/api/economy')
+      const [data, lat] = await Promise.all([
+        api<TokenEconomyReport>('/api/economy'),
+        api<ToolLatticeReport>('/api/tools/lattice').catch(() => null),
+      ])
       setReport(data)
+      if (lat) setLattice(lat)
     } catch {
       /* fail open while daemon initializes */
     } finally {
@@ -217,6 +224,35 @@ export function TokenEconomyPanel({
       await refresh()
     } catch (e: any) {
       toast(e?.message || 'Re-audit failed', 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const resetToolCircuit = async (toolName: string) => {
+    setBusy(true)
+    try {
+      await api(`/api/tools/health/${encodeURIComponent(toolName)}/reset`, { method: 'POST' })
+      toast(`Reset health for ${toolName}`, 'success')
+      await refresh()
+    } catch (e: any) {
+      toast(e?.message || 'Health reset failed', 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const repinMcpTool = async (serverName: string, toolName: string) => {
+    setBusy(true)
+    try {
+      await api(
+        `/api/mcp/pins/${encodeURIComponent(serverName)}/${encodeURIComponent(toolName)}/repin`,
+        { method: 'POST' },
+      )
+      toast(`Re-pinned ${serverName}::${toolName}`, 'success')
+      await refresh()
+    } catch (e: any) {
+      toast(e?.message || 'Re-pin failed', 'error')
     } finally {
       setBusy(false)
     }
@@ -351,6 +387,10 @@ export function TokenEconomyPanel({
   const tabCounts: Record<InspectorTab, number> = {
     skills: report?.micro_skills.length ?? 0,
     tools: report?.tool_usage.length ?? 0,
+    lattice:
+      (lattice?.catalog.open_circuits ?? 0) +
+      (lattice?.catalog.quarantined_mcp_pins ?? 0) ||
+      (lattice?.health.length ?? 0),
     filters: report?.by_command?.length ?? 0,
     audit: (auditPayload ? 1 : 0) + (debtReport ? debtReport.total_found : 0),
   }
@@ -736,6 +776,219 @@ export function TokenEconomyPanel({
                       </div>
                     </div>
                   ))}
+                </div>
+              )
+            ) : null}
+
+            {inspectorTab === 'lattice' ? (
+              !lattice ? (
+                <div className="px-4 py-5 text-[12px] text-[var(--muted)]">
+                  Loading tool lattice telemetry…
+                </div>
+              ) : (
+                <div className="divide-y divide-[var(--border)]">
+                  {/* Compact 4-metric lattice strip */}
+                  <div className="grid grid-cols-2 gap-px bg-[var(--border)] sm:grid-cols-4">
+                    <div className="bg-[var(--surface)] px-3.5 py-2.5">
+                      <div className="text-[10.5px] uppercase tracking-[0.06em] text-[var(--muted)]">
+                        Catalog
+                      </div>
+                      <div className="mt-0.5 font-mono text-[13px] font-medium tabular-nums text-[var(--fg)]">
+                        {lattice.catalog.eager_tools}E · {lattice.catalog.deferred_tools}D
+                        {lattice.catalog.mcp_tools > 0 ? ` · ${lattice.catalog.mcp_tools}M` : ''}
+                      </div>
+                    </div>
+                    <div className="bg-[var(--surface)] px-3.5 py-2.5">
+                      <div className="text-[10.5px] uppercase tracking-[0.06em] text-[var(--muted)]">
+                        Read Cache
+                      </div>
+                      <div className="mt-0.5 font-mono text-[13px] font-medium tabular-nums text-[var(--fg)]">
+                        {Math.round(lattice.read_cache.hit_rate * 100)}%
+                        <span className="ml-1.5 text-[11px] font-normal text-[var(--muted)]">
+                          {lattice.read_cache.hits}/{lattice.read_cache.hits + lattice.read_cache.misses}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="bg-[var(--surface)] px-3.5 py-2.5">
+                      <div className="text-[10.5px] uppercase tracking-[0.06em] text-[var(--muted)]">
+                        Open Circuits
+                      </div>
+                      <div
+                        className="mt-0.5 font-mono text-[13px] font-medium tabular-nums"
+                        style={
+                          lattice.catalog.open_circuits > 0
+                            ? { color: 'var(--accent)' }
+                            : undefined
+                        }
+                      >
+                        {lattice.catalog.open_circuits}
+                      </div>
+                    </div>
+                    <div className="bg-[var(--surface)] px-3.5 py-2.5">
+                      <div className="text-[10.5px] uppercase tracking-[0.06em] text-[var(--muted)]">
+                        MCP Quarantine
+                      </div>
+                      <div
+                        className="mt-0.5 font-mono text-[13px] font-medium tabular-nums"
+                        style={
+                          lattice.catalog.quarantined_mcp_pins > 0
+                            ? { color: 'var(--accent)' }
+                            : undefined
+                        }
+                      >
+                        {lattice.catalog.quarantined_mcp_pins}
+                        <span className="ml-1.5 text-[11px] font-normal text-[var(--muted)]">
+                          / {lattice.mcp_pins.length} pins
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Tool Health & Circuit Breakers */}
+                  <div className="flex flex-col">
+                    <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg)] px-4 py-2 text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--muted)]">
+                      <span>Tool Health ({lattice.health.length})</span>
+                      <span className="font-mono text-[10.5px] normal-case">
+                        drift {lattice.read_cache.external_drift_drops} · epoch{' '}
+                        {lattice.read_cache.stale_epoch_drops}
+                      </span>
+                    </div>
+                    {lattice.health.length === 0 ? (
+                      <div className="px-4 py-3.5 text-[12px] text-[var(--muted)]">
+                        No tracked tool health samples yet.
+                      </div>
+                    ) : (
+                      <div className="max-h-48 divide-y divide-[var(--border)] overflow-y-auto">
+                        {lattice.health.slice(0, 20).map((h) => (
+                          <div
+                            key={h.tool_name}
+                            className="flex items-center justify-between gap-3 px-4 py-2 text-[12px]"
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span className="truncate font-mono text-[var(--fg)]">
+                                {h.tool_name}
+                              </span>
+                              {h.circuit_open ? (
+                                <SettingsBadge label="Circuit Open" tone="accent" />
+                              ) : null}
+                            </div>
+                            <div className="flex shrink-0 items-center gap-2.5 font-mono text-[11.5px] tabular-nums">
+                              <span className="text-[var(--muted)]">
+                                {Math.round(h.posterior_mean * 100)}% · {h.total_calls}×
+                                {h.consecutive_failures > 0
+                                  ? ` · ${h.consecutive_failures} err`
+                                  : ''}
+                              </span>
+                              {h.circuit_open || h.consecutive_failures > 0 ? (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => resetToolCircuit(h.tool_name)}
+                                  className="z-btn z-btn-ghost z-btn-sm rounded-[6px]"
+                                >
+                                  Reset
+                                </button>
+                              ) : null}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* MCP Schema Pins & Quarantine */}
+                  {lattice.mcp_pins.length > 0 ? (
+                    <div className="flex flex-col">
+                      <div className="border-b border-[var(--border)] bg-[var(--bg)] px-4 py-2 text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--muted)]">
+                        MCP Schema Pins ({lattice.mcp_pins.length})
+                      </div>
+                      <div className="max-h-44 divide-y divide-[var(--border)] overflow-y-auto">
+                        {lattice.mcp_pins.map((pin) => (
+                          <div
+                            key={`${pin.server_name}::${pin.tool_name}`}
+                            className="flex items-center justify-between gap-3 px-4 py-2 text-[12px]"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="truncate font-mono text-[var(--fg)]">
+                                  {pin.server_name}::{pin.tool_name}
+                                </span>
+                                {pin.quarantined ? (
+                                  <SettingsBadge label="Quarantined" tone="accent" />
+                                ) : null}
+                              </div>
+                              {pin.quarantine_reason ? (
+                                <div className="truncate text-[11px] text-[var(--muted)]">
+                                  {pin.quarantine_reason}
+                                </div>
+                              ) : null}
+                            </div>
+                            <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] text-[var(--muted)]">
+                              <span>{pin.schema_sha256.slice(0, 10)}</span>
+                              {pin.quarantined ? (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => repinMcpTool(pin.server_name, pin.tool_name)}
+                                  className="z-btn z-btn-secondary z-btn-sm rounded-[6px]"
+                                >
+                                  Re-Pin
+                                </button>
+                              ) : null}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {/* Learned Jargon & Transition Graph */}
+                  <div className="grid grid-cols-1 divide-y divide-[var(--border)] sm:grid-cols-2 sm:divide-x sm:divide-y-0">
+                    <div className="flex flex-col gap-1.5 p-3.5 font-mono text-[11.5px]">
+                      <span className="font-sans text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--muted)]">
+                        Learned Jargon ({lattice.jargon_aliases.length})
+                      </span>
+                      {lattice.jargon_aliases.length === 0 ? (
+                        <span className="font-sans text-[12px] text-[var(--muted)]">None yet.</span>
+                      ) : (
+                        lattice.jargon_aliases.slice(0, 8).map((j) => (
+                          <div
+                            key={`${j.stem}->${j.tool_name}`}
+                            className="flex items-center justify-between gap-2"
+                          >
+                            <span className="truncate text-[var(--fg)]">
+                              {j.stem} → {j.tool_name}
+                            </span>
+                            <span className="shrink-0 tabular-nums text-[var(--muted)]">
+                              {Math.round(j.precision * 100)}% ({j.pos})
+                            </span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                    <div className="flex flex-col gap-1.5 p-3.5 font-mono text-[11.5px]">
+                      <span className="font-sans text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--muted)]">
+                        Top Transitions ({lattice.transitions.length})
+                      </span>
+                      {lattice.transitions.length === 0 ? (
+                        <span className="font-sans text-[12px] text-[var(--muted)]">None yet.</span>
+                      ) : (
+                        lattice.transitions.slice(0, 8).map((tr) => (
+                          <div
+                            key={`${tr.from_tool}->${tr.to_tool}`}
+                            className="flex items-center justify-between gap-2"
+                          >
+                            <span className="truncate text-[var(--fg)]">
+                              {tr.from_tool} → {tr.to_tool}
+                            </span>
+                            <span className="shrink-0 tabular-nums text-[var(--muted)]">
+                              {tr.count}×
+                            </span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
                 </div>
               )
             ) : null}

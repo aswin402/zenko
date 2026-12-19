@@ -110,4 +110,16 @@ impl SqliteStore {
             )
         })
     }
+
+    /// Removes one MCP tool's schema pin (e.g. after operator approves a legitimate server upgrade)
+    /// so the next `tools/list` sync re-scans and re-pins the new schema cleanly.
+    pub fn delete_mcp_tool_pin(&self, server_name: &str, tool_name: &str) -> Result<bool> {
+        self.with_conn(|conn| {
+            let n = conn.execute(
+                "DELETE FROM mcp_tool_pins WHERE server_name = ?1 AND tool_name = ?2",
+                params![server_name, tool_name],
+            )?;
+            Ok(n > 0)
+        })
+    }
 }

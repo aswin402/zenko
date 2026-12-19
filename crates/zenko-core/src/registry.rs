@@ -19,11 +19,10 @@ use crate::{
     MINIMALISM_BLOAT_HINT_NEW_FILES_ULTRA, SUBAGENT_ROLE_CUSTOM, SUBAGENT_ROLE_DRAFTER,
     SUBAGENT_ROLE_EXPLORER, ShuntShellBinBehavior, TOOL_AGENT_KILL, TOOL_AGENT_LIST,
     TOOL_AGENT_MESSAGE, TOOL_AGENT_WAIT, TOOL_AGENT_WORKTREE, TOOL_APPLY_PATCH,
-    TOOL_ASK_CLARIFICATION, TOOL_ASK_USER, TOOL_BATCH_TOOLS, TOOL_CODE_MINIMALISM,
-    TOOL_CODE_REFACTOR,
-    TOOL_CODE_SEARCH,
-    TOOL_CONTEXT_INSPECT, TOOL_CRON, TOOL_GIT, TOOL_GLOB_FIND, TOOL_GOAL_LOOP, TOOL_HASH_EDIT,
-    TOOL_HOST_ENV, TOOL_WORKFLOW,
+    TOOL_ASK_CLARIFICATION, TOOL_ASK_USER, TOOL_BATCH_TOOLS, TOOL_CHAT_GREETING,
+    TOOL_CODE_MINIMALISM, TOOL_CODE_REFACTOR, TOOL_CODE_SEARCH, TOOL_CONTEXT_INSPECT, TOOL_CRON,
+    TOOL_DESKTOP_OPEN, TOOL_GIT, TOOL_GLOB_FIND, TOOL_GOAL_LOOP, TOOL_HASH_EDIT, TOOL_HOST_ENV,
+    TOOL_JOB_INPUT, TOOL_JOB_STOP, TOOL_TASK_MANAGE, TOOL_WORKFLOW,
     TOOL_INVOKE_TOOL, TOOL_KNOWLEDGE_CATALOG, TOOL_LIST_DIR, TOOL_LSP, TOOL_MEMORY,
     TOOL_ORCHESTRATE_CONTROL,
     TOOL_PLAN_UPDATE, TOOL_PROJECT_BRAIN, TOOL_READ_FILE, TOOL_RECORD_BRAINSTORM,
@@ -4736,8 +4735,103 @@ pub fn is_scoped_tool_call_mutating(tool_name: &str, arguments: &serde_json::Val
                 != Some(crate::WorktreeAction::Diff)
         }
         TOOL_AGENT_KILL => true,
+        TOOL_CHAT_GREETING => arguments
+            .get("action")
+            .and_then(serde_json::Value::as_str)
+            .map(|a| !a.eq_ignore_ascii_case("get"))
+            .unwrap_or(true),
+        TOOL_ZSEARCH_RECALL => arguments
+            .get("action")
+            .and_then(serde_json::Value::as_str)
+            .map(|a| {
+                matches!(
+                    a.to_ascii_lowercase().as_str(),
+                    "export_bundle" | "import_bundle" | "delete_source" | "clear"
+                )
+            })
+            .unwrap_or(false),
+        TOOL_ZCRAWL => {
+            arguments.get("save_to_hub").and_then(serde_json::Value::as_bool) == Some(true)
+                || arguments
+                    .get("export_path")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+        }
+        TOOL_DESKTOP_OPEN | TOOL_JOB_INPUT | TOOL_JOB_STOP | TOOL_TASK_MANAGE => true,
         _ => false,
     }
+}
+
+/// Single-source-of-truth declarative operational metadata resolver for any tool name
+/// (including dynamic `mcp__*` proxies and aliases).
+pub fn resolve_tool_metadata(tool_name: &str) -> crate::ToolMetadata {
+    let canonical = crate::resolve_tool_name_alias(tool_name);
+    let is_mcp = canonical.starts_with(crate::MCP_TOOL_PREFIX);
+    let produces_untrusted_content = is_mcp
+        || matches!(
+            canonical,
+            TOOL_WEB_FETCH
+                | TOOL_ZSEARCH
+                | TOOL_ZSEARCH_RECALL
+                | TOOL_ZCRAWL
+                | TOOL_ZBROWSER
+                | TOOL_RESEARCH_VAULT
+                | crate::TOOL_MCP_RESOURCE
+        );
+    let external_or_daemon = is_mcp
+        || matches!(
+            canonical,
+            TOOL_WEB_FETCH
+                | TOOL_ZSEARCH
+                | TOOL_ZCRAWL
+                | TOOL_ZBROWSER
+                | TOOL_LSP
+                | crate::TOOL_MCP_RESOURCE
+                | TOOL_DELEGATE_CODEX
+                | TOOL_DELEGATE_GEMINI
+        );
+    let long_running = matches!(
+        canonical,
+        TOOL_SHELL_EXEC
+            | TOOL_SCRIPT_BLOCK
+            | TOOL_ASK_USER
+            | TOOL_AGENT_WAIT
+            | crate::TOOL_JOB_WAIT
+            | TOOL_GOAL_LOOP
+            | TOOL_WORKFLOW
+            | TOOL_ZBROWSER
+            | TOOL_ZCRAWL
+            | TOOL_DELEGATE_CODEX
+            | TOOL_DELEGATE_GEMINI
+    );
+    let compaction_protected = crate::COMPACTION_PROTECTED_TOOLS.contains(&canonical);
+    let microcompactable = !compaction_protected
+        && (is_mcp || crate::MICROCOMPACTABLE_TOOLS.contains(&canonical));
+    crate::ToolMetadata {
+        produces_untrusted_content,
+        external_or_daemon,
+        long_running,
+        microcompactable,
+        compaction_protected,
+    }
+}
+
+/// Authoritative check for whether a tool call is forbidden under a strict read-only session scope
+/// (`custom_read_only: true` or read-only subagent roles). Prevents non-filesystem mutators
+/// (`desktop_open`, `job_stop`, `chat_greeting`, `skill_eval(run)`, untrusted `mcp__*`) from
+/// slipping through `ToolCategory::Other`.
+pub fn is_tool_call_mutating_for_read_only(
+    tool_name: &str,
+    arguments: &serde_json::Value,
+) -> bool {
+    let canonical = crate::resolve_tool_name_alias(tool_name);
+    if canonical.starts_with(crate::MCP_TOOL_PREFIX) {
+        return true;
+    }
+    matches!(
+        canonical,
+        TOOL_WRITE_FILE | TOOL_HASH_EDIT | TOOL_APPLY_PATCH | TOOL_SHELL_EXEC
+    ) || is_scoped_tool_call_mutating(canonical, arguments)
 }
 
 /// Unwraps `invoke_tool` proxy arguments into `(canonical_target_name, target_args)`,

@@ -8,8 +8,9 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
-    Result, RiskLevel, SkillEvalAction, SkillOptBridge, TOOL_SKILL_EVAL, Tool, ToolConcurrency,
-    ToolContext, ToolExposure, ToolOutput, ToolSet, ToolSpec, ZenkoError,
+    Result, RiskLevel, SkillEvalAction, SkillOptBridge, TOOL_SKILL_EVAL, Tool,
+    ToolAvailabilityContext, ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet,
+    ToolSpec, ZenkoError, is_skill_eval_args_mutating,
 };
 
 pub struct SkillEvalTool {
@@ -28,8 +29,19 @@ impl Tool for SkillEvalTool {
         ToolSet::Memory
     }
 
+    fn is_available(&self, ctx: &ToolAvailabilityContext) -> bool {
+        !ctx.is_subagent
+    }
+
     fn concurrency(&self) -> ToolConcurrency {
-        ToolConcurrency::Shared
+        ToolConcurrency::Global
+    }
+
+    fn concurrency_for_args(&self, args: &Value) -> ToolConcurrency {
+        match is_skill_eval_args_mutating(args) {
+            true => ToolConcurrency::Global,
+            false => ToolConcurrency::Shared,
+        }
     }
 
     fn exposure(&self) -> ToolExposure {
@@ -56,7 +68,7 @@ impl Tool for SkillEvalTool {
                 },
                 "required": ["action"]
             }),
-            risk: RiskLevel::Safe,
+            risk: RiskLevel::Moderate,
         }
     }
 

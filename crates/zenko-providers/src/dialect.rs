@@ -1,9 +1,10 @@
 //! Declarative wire-dialect dispatch for OpenRouter, MiniMax, and OpenAI-compatible APIs.
 //! Pure `match` expressions over `ProviderDialect` — zero `if/else` ladders, zero hardcoded URLs.
 
+use crate::schema::{normalize_chat_tool_call_id, sanitize_tool_parameters};
 use reqwest::RequestBuilder;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use zenko_core::{
     ChatRequest, EventRole, MINIMAX_TEMP_MAX, MINIMAX_TEMP_MIN, PROVIDER_HTTP_REFERER,
     PROVIDER_X_TITLE, ProviderDescriptor, ProviderDialect, ToolSpec, find_provider,
@@ -49,7 +50,7 @@ pub fn resolve_dialect(provider_id: &str, base_url: &str) -> ProviderDialect {
 /// Builds the JSON payload for `/chat/completions` according to the active provider dialect
 /// using permissive capability flags (for backward-compatible callers and tests).
 pub fn build_request_body(dialect: ProviderDialect, req: &ChatRequest) -> Value {
-    build_request_body_with_caps(dialect, true, true, true, true, false, req)
+    build_request_body_with_caps(dialect, None, true, true, true, true, false, req)
 }
 
 /// Builds the JSON payload for `/chat/completions` honoring a provider's declared protocol
@@ -60,19 +61,24 @@ pub fn build_request_body_for_descriptor(
     desc: &ProviderDescriptor,
     req: &ChatRequest,
 ) -> Value {
+    let is_openrouter_gemini = dialect == ProviderDialect::OpenRouter
+        && req.model.to_ascii_lowercase().starts_with("google/gemini");
     build_request_body_with_caps(
         dialect,
+        Some(desc.id),
         desc.supports_stream_options,
         desc.supports_prompt_cache_key,
         desc.supports_reasoning_effort,
         desc.supports_tool_extra_content,
-        desc.id == zenko_core::PROVIDER_ID_GEMINI,
+        desc.id == zenko_core::PROVIDER_ID_GEMINI || is_openrouter_gemini,
         req,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_request_body_with_caps(
     dialect: ProviderDialect,
+    provider_id: Option<&str>,
     supports_stream_options: bool,
     supports_prompt_caching: bool,
     supports_reasoning_effort: bool,
@@ -80,6 +86,20 @@ fn build_request_body_with_caps(
     inject_gemini_thought_signature_fallback: bool,
     req: &ChatRequest,
 ) -> Value {
+    let strict_object_props = provider_id == Some(zenko_core::PROVIDER_ID_GEMINI)
+        || (dialect == ProviderDialect::OpenRouter
+            && req.model.to_ascii_lowercase().starts_with("google/gemini"));
+    // Only emit historical `reasoning_content` on dialects/providers known to accept it
+    // (avoiding HTTP 400 unknown-field rejections on strict Mistral/Cohere/Gemini/OpenAI validators).
+    let emit_reasoning_content = matches!(
+        dialect,
+        ProviderDialect::OpenRouter | ProviderDialect::MiniMax
+    ) || matches!(
+        provider_id,
+        None | Some("deepseek") | Some("ollama") | Some("zai") | Some("opencode_zen") | Some("custom")
+    );
+    let mut empty_id_queue: VecDeque<String> = VecDeque::new();
+    let mut empty_id_seq: usize = 0;
     let mut messages = Vec::with_capacity(req.messages.len() + 1);
 
     if !req.system_prompt.trim().is_empty() {
@@ -135,8 +155,21 @@ fn build_request_body_with_caps(
                             .tool_calls
                             .iter()
                             .map(|tc| {
+                                let norm_id = match tc.id.trim().is_empty() {
+                                    true => {
+                                        let id = normalize_chat_tool_call_id(
+                                            "",
+                                            provider_id,
+                                            empty_id_seq,
+                                        );
+                                        empty_id_seq = empty_id_seq.saturating_add(1);
+                                        empty_id_queue.push_back(id.clone());
+                                        id
+                                    }
+                                    false => normalize_chat_tool_call_id(&tc.id, provider_id, 0),
+                                };
                                 let mut call_obj = serde_json::Map::new();
-                                call_obj.insert("id".into(), Value::String(tc.id.clone()));
+                                call_obj.insert("id".into(), Value::String(norm_id));
                                 call_obj.insert("type".into(), Value::String("function".into()));
                                 call_obj.insert(
                                     "function".into(),
@@ -177,20 +210,28 @@ fn build_request_body_with_caps(
 
                 // Preserve interleaved reasoning state across multi-turn tool calls
                 // (required by MiniMax M3/M2.7/M2.5 and DeepSeek reasoner).
-                if let Some(ref rc) = msg.reasoning_content
-                    && !rc.trim().is_empty() {
-                        obj.insert("reasoning_content".into(), Value::String(rc.clone()));
-                    }
+                if emit_reasoning_content
+                    && let Some(ref rc) = msg.reasoning_content
+                    && !rc.trim().is_empty()
+                {
+                    obj.insert("reasoning_content".into(), Value::String(rc.clone()));
+                }
 
                 messages.push(Value::Object(obj));
             }
             EventRole::Tool => {
                 let mut obj = serde_json::Map::new();
                 obj.insert("role".into(), Value::String("tool".into()));
-                obj.insert(
-                    "tool_call_id".into(),
-                    Value::String(msg.tool_call_id.clone().unwrap_or_default()),
-                );
+                let raw_tid = msg.tool_call_id.as_deref().unwrap_or("");
+                let norm_tid = match raw_tid.trim().is_empty() {
+                    true => empty_id_queue.pop_front().unwrap_or_else(|| {
+                        let id = normalize_chat_tool_call_id("", provider_id, empty_id_seq);
+                        empty_id_seq = empty_id_seq.saturating_add(1);
+                        id
+                    }),
+                    false => normalize_chat_tool_call_id(raw_tid, provider_id, 0),
+                };
+                obj.insert("tool_call_id".into(), Value::String(norm_tid));
                 if let Some(ref tool_name) = msg.name
                     && !tool_name.trim().is_empty() {
                         obj.insert("name".into(), Value::String(tool_name.clone()));
@@ -236,7 +277,7 @@ fn build_request_body_with_caps(
                         "function": {
                             "name": t.name,
                             "description": t.description,
-                            "parameters": canonicalize_json_value(&t.parameters)
+                            "parameters": sanitize_tool_parameters(&t.parameters, strict_object_props)
                         }
                     });
                     if attach_tool_cache && idx == last_tool_idx
@@ -263,34 +304,42 @@ fn build_request_body_with_caps(
         }
 
         // OpenRouter/Anthropic multi-breakpoint KV caching: place a 3rd cache breakpoint on the
-        // penultimate stable user message (avoid converting `role: "tool"` content into array blocks
-        // which non-Anthropic upstreams behind OpenRouter can reject with HTTP 400).
+        // latest stable user OR text-bearing assistant message before the tail so long 10-24
+        // iteration agentic loops get incremental prefix hits (avoid converting `role: "tool"`
+        // content into array blocks which non-Anthropic upstreams behind OpenRouter can reject).
         if dialect == ProviderDialect::OpenRouter && req.enable_prompt_caching
             && let Some(arr) = obj.get_mut("messages").and_then(Value::as_array_mut)
-                && arr.len() >= 4 {
-                    let target_idx = arr
-                        .iter()
-                        .enumerate()
-                        .take(arr.len() - 1)
-                        .skip(1)
-                        .rev()
-                        .find(|(_, m)| m.get("role").and_then(Value::as_str) == Some("user"))
-                        .map(|(i, _)| i);
-                    if let Some(idx) = target_idx
-                        && let Some(mobj) = arr[idx].as_object_mut()
-                            && let Some(text) =
-                                mobj.get("content").and_then(Value::as_str).map(String::from)
-                            {
-                                mobj.insert(
-                                    "content".into(),
-                                    json!([{
-                                        "type": "text",
-                                        "text": text,
-                                        "cache_control": { "type": "ephemeral" }
-                                    }]),
-                                );
-                            }
-                }
+            && arr.len() >= 4
+        {
+            let target_idx = arr
+                .iter()
+                .enumerate()
+                .take(arr.len() - 1)
+                .skip(1)
+                .rev()
+                .find(|(_, m)| {
+                    let role = m.get("role").and_then(Value::as_str);
+                    let has_text = m
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty());
+                    has_text && matches!(role, Some("user") | Some("assistant"))
+                })
+                .map(|(i, _)| i);
+            if let Some(idx) = target_idx
+                && let Some(mobj) = arr[idx].as_object_mut()
+                && let Some(text) = mobj.get("content").and_then(Value::as_str).map(String::from)
+            {
+                mobj.insert(
+                    "content".into(),
+                    json!([{
+                        "type": "text",
+                        "text": text,
+                        "cache_control": { "type": "ephemeral" }
+                    }]),
+                );
+            }
+        }
 
         match dialect {
             ProviderDialect::OpenRouter => {

@@ -255,7 +255,11 @@ impl ToolRegistry {
         }
         reg.register(Arc::new(memory_cron::SessionSearchTool::new(store.clone())));
         reg.register(Arc::new(memory_cron::CronTool::new(store, cron_notify)));
-        reg.register(Arc::new(context_tools::SkillViewTool::new(snapshots)));
+        let skill_view = match deps.skills_cfg {
+            Some(ref sc) => context_tools::SkillViewTool::with_skills_cfg(snapshots, sc.clone()),
+            None => context_tools::SkillViewTool::new(snapshots),
+        };
+        reg.register(Arc::new(skill_view));
         for desc in CLI_AGENT_REGISTRY {
             reg.register(Arc::new(cli_agents::CliAgentTool::new(desc)));
         }
@@ -288,7 +292,8 @@ impl ToolRegistry {
     }
 
     /// Registers Phase 7/9/10 runtime-backed engineering, ZSearch metasearch (`zsearch`,
-    /// `zsearch_recall`, `web_search`), ZBrowser (`zbrowser`), LSP, and MCP resource tools.
+    /// `zsearch_recall`), ZCrawl (`zcrawl`), ZBrowser (`zbrowser`), Research Vault, LSP, and
+    /// MCP resource tools (`web_search` resolves transparently to `zsearch` via `TOOL_NAME_ALIASES`).
     #[allow(clippy::too_many_arguments)]
     pub fn register_phase7_tools(
         &self,
@@ -386,7 +391,7 @@ impl ToolRegistry {
         self.register(Arc::new(context_tools::ContextInspectTool::new(bridge)));
     }
 
-    /// Registers the deferred `zpowers` plan-first orchestration tool backed by `ZPowersBridge`.
+    /// Registers the `zpowers` plan-first orchestration tool backed by `ZPowersBridge`.
     pub fn register_zpowers_tool(&self, bridge: Arc<dyn ZPowersBridge>) {
         self.register(Arc::new(zpowers_tool::ZPowersTool::new(bridge)));
     }
@@ -639,6 +644,30 @@ impl ToolRegistry {
         )
     }
 
+/// Deterministic single-line brief extractor for `<deferred_tools>` (handles descriptions
+/// with no early period and clamps safely on a UTF-8 char boundary).
+fn compact_deferred_brief(desc: &str, max_chars: usize) -> String {
+    let first_line = desc.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let sentence = first_line
+        .split(". ")
+        .next()
+        .unwrap_or(first_line)
+        .trim()
+        .trim_end_matches('.');
+    if sentence.chars().count() <= max_chars {
+        return sentence.to_string();
+    }
+    let keep = max_chars.saturating_sub(1);
+    let mut out: String = sentence.chars().take(keep).collect();
+    if let Some(sp) = out.rfind(' ')
+        && sp >= keep / 2
+    {
+        out.truncate(sp);
+    }
+    out.push('…');
+    out
+}
+
     /// Formats a compact ToolSet-grouped `<deferred_tools>` Tier-2 catalog strictly filtered by
     /// `is_available(&avail)` and `allow(&spec)` so subagents and Plan Mode never see denied tools.
     pub fn deferred_catalog_text_filtered<F>(
@@ -664,6 +693,7 @@ impl ToolRegistry {
         F: Fn(&ToolSpec) -> bool,
     {
         let mut grouped: BTreeMap<ToolSet, Vec<String>> = BTreeMap::new();
+        let mut mcp_omitted: usize = 0;
         if let Ok(map) = self.tools.read() {
             for (name, tool) in map.iter() {
                 if effective_exposure(tool.as_ref(), name, demoted_tools) != ToolExposure::Deferred
@@ -675,20 +705,29 @@ impl ToolRegistry {
                 if !allow(&spec) {
                     continue;
                 }
-                let brief = spec
-                    .description
-                    .split('.')
-                    .next()
-                    .unwrap_or(&spec.description)
-                    .trim();
-                grouped
-                    .entry(tool.toolset())
-                    .or_default()
-                    .push(format!("  - `{name}`: {brief}"));
+                let set = tool.toolset();
+                let entry = grouped.entry(set).or_default();
+                if set == ToolSet::Mcp && entry.len() >= zenko_core::DEFERRED_CATALOG_MAX_MCP_TOOLS
+                {
+                    mcp_omitted += 1;
+                    continue;
+                }
+                let brief = Self::compact_deferred_brief(
+                    &spec.description,
+                    zenko_core::DEFERRED_CATALOG_MAX_BRIEF_CHARS,
+                );
+                entry.push(format!("  - `{name}`: {brief}"));
             }
         }
         if grouped.is_empty() {
             return None;
+        }
+        if mcp_omitted > 0
+            && let Some(mcp_items) = grouped.get_mut(&ToolSet::Mcp)
+        {
+            mcp_items.push(format!(
+                "  - ... (+{mcp_omitted} more MCP tools; discover via `{TOOL_TOOL_SEARCH}(toolset=\"mcp\", query=\"...\")`)"
+            ));
         }
         let mut sections = Vec::with_capacity(grouped.len());
         for (set, items) in grouped {
@@ -974,7 +1013,10 @@ impl ToolRegistry {
                     continue;
                 }
                 let matches_set = activate_all || toolset.is_some_and(|ts| tool.toolset() == ts);
-                let matches_name = names.iter().any(|n| n.eq_ignore_ascii_case(name));
+                let matches_name = names.iter().any(|n| {
+                    let canon = zenko_core::resolve_tool_name_alias(n.trim());
+                    n.eq_ignore_ascii_case(name) || canon.eq_ignore_ascii_case(name)
+                });
                 if !matches_set && !matches_name {
                     continue;
                 }
@@ -1245,5 +1287,72 @@ mod tests {
         assert_eq!(git_hits.first().map(|s| s.name.as_str()), Some("git_tool"));
         let arch_hits = reg.search_deferred_bm25("architecture diagram", 5);
         assert_eq!(arch_hits.first().map(|s| s.name.as_str()), Some("arch_map"));
+    }
+
+    #[test]
+    fn deferred_catalog_caps_long_descriptions_and_large_mcp_fleets() {
+        struct DynTool {
+            name: String,
+            desc: String,
+            set: ToolSet,
+        }
+        #[async_trait::async_trait]
+        impl Tool for DynTool {
+            fn toolset(&self) -> ToolSet {
+                self.set
+            }
+            fn exposure(&self) -> ToolExposure {
+                ToolExposure::Deferred
+            }
+            fn spec(&self) -> ToolSpec {
+                ToolSpec {
+                    name: self.name.clone(),
+                    description: self.desc.clone(),
+                    parameters: serde_json::json!({ "type": "object", "properties": {} }),
+                    risk: zenko_core::RiskLevel::Safe,
+                }
+            }
+            async fn execute(
+                &self,
+                _ctx: &zenko_core::ToolContext,
+                _args: serde_json::Value,
+                _cancel: tokio_util::sync::CancellationToken,
+            ) -> zenko_core::Result<zenko_core::ToolOutput> {
+                Ok(zenko_core::ToolOutput::ok("ok"))
+            }
+        }
+
+        let reg = ToolRegistry::empty();
+        // Long description with NO period must still be bounded cleanly.
+        let long_desc = "a ".repeat(200);
+        reg.register(Arc::new(DynTool {
+            name: "mcp__srv__tool_00".into(),
+            desc: long_desc,
+            set: ToolSet::Mcp,
+        }));
+        for i in 1..55 {
+            reg.register(Arc::new(DynTool {
+                name: format!("mcp__srv__tool_{i:02}"),
+                desc: format!("Synthetic MCP tool number {i} for catalog capping check."),
+                set: ToolSet::Mcp,
+            }));
+        }
+        let avail = ToolAvailabilityContext::default();
+        let catalog = reg
+            .deferred_catalog_text_filtered(&avail, |_| true)
+            .expect("catalog");
+        assert!(
+            catalog.contains("+15 more MCP tools"),
+            "expected MCP cap overflow marker in catalog:\n{catalog}"
+        );
+        let first_line = catalog
+            .lines()
+            .find(|l| l.contains("`mcp__srv__tool_00`"))
+            .expect("tool_00 line");
+        assert!(
+            first_line.len() <= zenko_core::DEFERRED_CATALOG_MAX_BRIEF_CHARS + 40,
+            "unpunctuated description must be clamped (len={}): {first_line}",
+            first_line.len()
+        );
     }
 }

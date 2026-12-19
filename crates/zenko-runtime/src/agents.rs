@@ -97,6 +97,14 @@ impl Drop for SlotReservation {
     }
 }
 
+#[derive(Debug, Clone)]
+struct SubagentLaunchScope {
+    custom_directive: Option<String>,
+    custom_read_only: Option<bool>,
+    custom_tool_subset: Vec<String>,
+    resource_scope: zenko_core::ResourceScope,
+}
+
 #[derive(Default)]
 pub struct SubagentSupervisor {
     state: Arc<Mutex<SupervisorState>>,
@@ -104,6 +112,9 @@ pub struct SubagentSupervisor {
     next_gen: AtomicU64,
     /// Keeps completed worktree handles so parent/user can inspect diff, merge, or discard after completion.
     worktrees: Mutex<HashMap<String, WorktreeHandle>>,
+    /// Preserves each subagent's narrowed capability lattice across `resume_subagent` / `interrupt`
+    /// so resuming a child can NEVER drop `custom_tool_subset`, `resource_scope`, or `custom_directive`.
+    scopes: Mutex<HashMap<String, SubagentLaunchScope>>,
 }
 
 impl SubagentSupervisor {
@@ -531,6 +542,17 @@ impl SubagentSupervisor {
     ) -> watch::Receiver<SubagentStatus> {
         let child_id_bg = record_bg.id.clone();
         let parent_sid_bg = record_bg.parent_session_id.clone();
+        if let Ok(mut scope_map) = self.scopes.lock() {
+            scope_map.insert(
+                child_id_bg.clone(),
+                SubagentLaunchScope {
+                    custom_directive: custom_directive.clone(),
+                    custom_read_only,
+                    custom_tool_subset: custom_tool_subset.clone(),
+                    resource_scope: resource_scope.clone(),
+                },
+            );
+        }
         let my_gen = self.next_gen.fetch_add(1, Ordering::SeqCst).saturating_add(1);
         let child_cancel = CancellationToken::new();
         let (status_tx, status_rx) = watch::channel(SubagentStatus::Running);
@@ -835,7 +857,33 @@ impl SubagentSupervisor {
         let max_cost_usd = clamp_subagent_cost(cfg.subagents.max_cost_usd, None);
 
         let persisted_schema = rec.output_schema.clone();
-        let parent_resource_scope = rt.effective_session_scope(&rec.parent_session_id).resource_scope;
+        let saved_scope = self
+            .scopes
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&rec.id).cloned());
+        let parent_live_scope = rt.effective_session_scope(&rec.parent_session_id);
+        let child_meet = crate::runtime::SessionToolScope::meet_child_request(
+            &parent_live_scope,
+            Some(role),
+            saved_scope
+                .as_ref()
+                .and_then(|s| s.custom_read_only)
+                .or(resumed_custom_read_only),
+            saved_scope
+                .as_ref()
+                .map(|s| s.custom_tool_subset.as_slice())
+                .unwrap_or(&[]),
+            saved_scope
+                .as_ref()
+                .map(|s| &s.resource_scope)
+                .unwrap_or(&zenko_core::ResourceScope::default()),
+        );
+        let effective_directive = saved_scope.and_then(|s| s.custom_directive);
+        let effective_perm = match child_meet.read_only {
+            true => PermissionMode::Plan,
+            false => PermissionMode::strictest(child_perm, child_meet.permission),
+        };
         let _ = self.launch_child_task(
             rt,
             slot,
@@ -844,16 +892,16 @@ impl SubagentSupervisor {
             resume_prompt,
             effective_ws,
             rec.model.clone(),
-            child_perm,
+            effective_perm,
             persisted_schema,
             wt_handle,
             true,
             max_duration_secs,
             max_cost_usd,
-            None,
-            resumed_custom_read_only,
-            Vec::new(),
-            parent_resource_scope,
+            effective_directive,
+            Some(child_meet.read_only),
+            child_meet.tool_subset,
+            child_meet.resource_scope,
         );
         Ok(())
     }

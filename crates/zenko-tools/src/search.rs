@@ -1,6 +1,6 @@
 use crate::fs_tools::line_hash;
 use crate::glob::CompiledGlob;
-use crate::jail::{format_display_rel_path, resolve_readable_path};
+use crate::jail::{format_display_rel_path, resolve_readable_path_for_session};
 use crate::trigram::{TrigramQueryPlan, query_trigram_candidates};
 use async_trait::async_trait;
 use grep_regex::RegexMatcherBuilder;
@@ -82,10 +82,11 @@ impl Tool for CodeSearchTool {
             .ok_or_else(|| ZenkoError::Tool("missing `pattern`".into()))?
             .to_string();
         let req_path = args.get("path").and_then(Value::as_str).unwrap_or(".");
-        let root = resolve_readable_path(
+        let root = resolve_readable_path_for_session(
             &ctx.workspace_dir,
             &ctx.hub_dir,
             &ctx.data_dir,
+            &ctx.session_id,
             req_path,
             true,
         )?;
@@ -180,12 +181,18 @@ impl Tool for CodeSearchTool {
                     return Err(ZenkoError::Cancelled);
                 }
                 let file_path = file_path_buf.as_path();
-                let rel_for_glob = file_path
+                let stripped = file_path
                     .strip_prefix(&root)
                     .or_else(|_| file_path.strip_prefix(&ws_root))
-                    .unwrap_or(file_path)
-                    .to_string_lossy()
-                    .replace('\\', "/");
+                    .ok()
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .filter(|s| !s.is_empty());
+                let rel_for_glob = stripped.unwrap_or_else(|| {
+                    file_path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| file_path.to_string_lossy().replace('\\', "/"))
+                });
                 if let Some(ref g) = compiled_glob
                     && !g.matches(&rel_for_glob)
                 {

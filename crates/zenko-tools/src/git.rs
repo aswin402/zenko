@@ -126,7 +126,10 @@ async fn exec_status(ws: &Path, cancel: CancellationToken) -> Result<ToolOutput>
         let bytes = line.as_bytes();
         let x = bytes[0] as char;
         let y = bytes[1] as char;
-        let path = line[3..].trim().to_string();
+        let Some(path_raw) = line.get(3..) else {
+            continue;
+        };
+        let path = path_raw.trim().to_string();
         match (x, y) {
             ('?', '?') => untracked.push(path),
             _ => {

@@ -246,7 +246,8 @@ impl Tool for KnowledgeGraphTool {
                     },
                     "scope": {
                         "type": "string",
-                        "description": "Storage scope for `upsert_concept`: `project` (default) or `global`"
+                        "enum": zenko_core::KNOWLEDGE_GRAPH_SCOPES,
+                        "description": "Storage scope for `upsert_concept` (default `project`)"
                     },
                     "limit": {
                         "type": "integer",

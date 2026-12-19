@@ -12,7 +12,7 @@ use crate::fs_tools::{
 };
 use crate::glob::CompiledGlob;
 use crate::jail::{
-    format_display_rel_path, resolve_readable_path, resolve_workspace_or_hub_path,
+    format_display_rel_path, resolve_readable_path_for_session, resolve_workspace_or_hub_path,
 };
 use crate::struct_code::{
     compute_structural_diff, extract_structural_pattern_anchor, format_structural_diff,
@@ -191,10 +191,11 @@ impl Tool for CodeRefactorTool {
 
         match action {
             CodeRefactorAction::Stats => {
-                let target = resolve_readable_path(
+                let target = resolve_readable_path_for_session(
                     &ctx.workspace_dir,
                     &ctx.hub_dir,
                     &ctx.data_dir,
+                    &ctx.session_id,
                     req_path,
                     true,
                 )?;
@@ -219,17 +220,19 @@ impl Tool for CodeRefactorTool {
                     .get("other_path")
                     .and_then(Value::as_str)
                     .ok_or_else(|| ZenkoError::Tool("`struct_diff` requires `other_path`".into()))?;
-                let left_abs = resolve_readable_path(
+                let left_abs = resolve_readable_path_for_session(
                     &ctx.workspace_dir,
                     &ctx.hub_dir,
                     &ctx.data_dir,
+                    &ctx.session_id,
                     left_req,
                     true,
                 )?;
-                let right_abs = resolve_readable_path(
+                let right_abs = resolve_readable_path_for_session(
                     &ctx.workspace_dir,
                     &ctx.hub_dir,
                     &ctx.data_dir,
+                    &ctx.session_id,
                     right_req,
                     true,
                 )?;
@@ -255,10 +258,11 @@ impl Tool for CodeRefactorTool {
                     .and_then(Value::as_str)
                     .ok_or_else(|| ZenkoError::Tool("`struct_search` requires `pattern`".into()))?
                     .to_string();
-                let root = resolve_readable_path(
+                let root = resolve_readable_path_for_session(
                     &ctx.workspace_dir,
                     &ctx.hub_dir,
                     &ctx.data_dir,
+                    &ctx.session_id,
                     req_path,
                     true,
                 )?;

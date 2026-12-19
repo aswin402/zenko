@@ -59,7 +59,14 @@ impl Tool for HostEnvTool {
     }
 
     fn concurrency(&self) -> ToolConcurrency {
-        ToolConcurrency::Shared
+        ToolConcurrency::Global
+    }
+
+    fn concurrency_for_args(&self, args: &Value) -> ToolConcurrency {
+        match zenko_core::is_host_env_args_mutating(args) {
+            true => ToolConcurrency::Global,
+            false => ToolConcurrency::Shared,
+        }
     }
 
     fn exposure(&self) -> ToolExposure {
@@ -90,7 +97,7 @@ impl Tool for HostEnvTool {
                         "description": "Host environment operation (default: `inspect`)"
                     },
                     "query": { "type": "string", "description": "Search filter for apps, dirs, or patterns" },
-                    "category": { "type": "string", "description": "App category (`music`, `image_viewer`, `video`, `browser`, `editor`, `terminal`, `file_manager`, `document`, `communication`, `graphics`, `utility`) or directory category" },
+                    "category": { "type": "string", "enum": zenko_core::HOST_APP_CATEGORIES, "description": "App or directory category" },
                     "alias": { "type": "string", "description": "Directory bookmark alias (e.g. `music`, `screenshots`, `invoices`)" },
                     "path": { "type": "string", "description": "Absolute path for `bookmark_dir`" },
                     "tags": { "type": "array", "items": { "type": "string" }, "description": "Semantic tags for `bookmark_dir`" },
@@ -100,7 +107,7 @@ impl Tool for HostEnvTool {
                     "pinned": { "type": "boolean", "description": "Pin or unpin preferred app (for `pin_app`, default true)" },
                     "intent_key": { "type": "string", "description": "Intent slug (e.g. `play-music`, `view-image`) for `record_pattern`/`forget_pattern`" },
                     "label": { "type": "string", "description": "Short pattern label for `record_pattern`" },
-                    "target_kind": { "type": "string", "description": "Target type (`audio`, `image`, `video`, `dir`, `url`, `file`)" },
+                    "target_kind": { "type": "string", "enum": zenko_core::HOST_TARGET_KINDS, "description": "Target type" },
                     "dir_alias": { "type": "string", "description": "Associated directory alias for `record_pattern`" },
                     "command_template": { "type": "array", "items": { "type": "string" }, "description": "Argv template using `{target}` placeholder for `record_pattern`" },
                     "notes": { "type": "string", "description": "Reusable multi-step control notes (e.g. companion CLI flags, IPC socket payload, playlist alias mapping) saved on `record_pattern`" },
@@ -469,7 +476,7 @@ impl Tool for DesktopOpenTool {
                 "properties": {
                     "target": { "type": "string", "description": "File path, directory path, relative path inside `dir_alias`, or http(s) URL to open" },
                     "app_id": { "type": "string", "description": "Optional app ID from `host_env(action=\"find_app\")` (e.g. `mpv`, `loupe`, `vlc`, `xdg-open`)" },
-                    "category": { "type": "string", "description": "Optional app category (`music`, `image_viewer`, `video`, `browser`, `editor`, `document`, `file_manager`) to auto-select the user's pinned/default app" },
+                    "category": { "type": "string", "enum": zenko_core::HOST_APP_CATEGORIES, "description": "Optional app category to auto-select the user's pinned/default app" },
                     "intent": { "type": "string", "description": "Optional recurring task intent slug (e.g. `play-music`, `view-image`, `open-screenshots`) used to recall & reinforce learned patterns" },
                     "dir_alias": { "type": "string", "description": "Optional semantic directory bookmark alias (e.g. `music`, `screenshots`, `downloads`) from `zenko://host/dirs/`" },
                     "extra_args": { "type": "array", "items": { "type": "string" }, "description": "Optional extra CLI flags passed directly as argv (e.g. `[\"--shuffle\"]`)" },

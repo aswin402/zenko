@@ -825,4 +825,137 @@ mod tests {
         assert_eq!(jargon_top1, jargon_total, "all 5 org-jargon queries must hit Top-1 after 1 verified example");
         assert_eq!(base_fp_after, 0, "zero false positives allowed after online learning");
     }
+
+    #[test]
+    fn real_zenko_catalog_discovery_and_budget_benchmark() {
+        let base = std::env::temp_dir().join(format!("zenko_real_bench_{}", zenko_core::new_id()));
+        let ws = base.join("ws");
+        let data = base.join("data");
+        let hub = base.join("hub");
+        let _ = std::fs::create_dir_all(&ws);
+        let _ = std::fs::create_dir_all(&data);
+        let _ = std::fs::create_dir_all(&hub);
+
+        let store = zenko_memory::SqliteStore::open(data.join("bench.db")).expect("db");
+        let snaps = Arc::new(zenko_memory::SnapshotManager::new(&data, &ws).with_hub_dir(&hub));
+        let vault = Arc::new(zenko_core::SecretVault::open(
+            data.join("vault.enc"),
+            data.join("vault.key"),
+        ));
+        let http = reqwest::Client::new();
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let reg = ToolRegistry::default_suite_with_deps(
+            http.clone(),
+            store.clone(),
+            snaps.clone(),
+            notify,
+            None,
+            None,
+            crate::RuntimeToolDeps {
+                vault: Some(vault.clone()),
+                ..Default::default()
+            },
+        );
+        let web_cfg = Arc::new(std::sync::RwLock::new(zenko_core::WebSearchConfig::default()));
+        let rv_cfg = Arc::new(std::sync::RwLock::new(zenko_core::ResearchVaultConfig::default()));
+        let browser = zenko_browser::BrowserManager::new_with_hub(
+            data.clone(),
+            hub.clone(),
+            Arc::new(std::sync::RwLock::new(zenko_core::BrowserConfig::default())),
+            vault.clone(),
+        );
+        let lsp = crate::lsp::LspPoolManager::new(Arc::new(std::sync::RwLock::new(
+            zenko_core::LspConfig::default(),
+        )));
+        let mcp = crate::mcp_client::McpClientManager::new(
+            Arc::new(std::sync::RwLock::new(Vec::new())),
+            store.clone(),
+            vault.clone(),
+            http.clone(),
+        );
+        reg.register_phase7_tools(http, store, web_cfg, rv_cfg, browser, vault, lsp, mcp);
+
+        let avail = ToolAvailabilityContext::default();
+        let eager_specs = reg.specs_for_session_filtered(true, &BTreeSet::new(), &avail, |_| true);
+        let eager_bytes: usize = eager_specs
+            .iter()
+            .map(|s| s.name.len() + s.description.len() + s.parameters.to_string().len())
+            .sum();
+        let approx_eager_tokens = (eager_bytes as f64 / 3.5).ceil() as usize;
+        assert!(
+            approx_eager_tokens <= 5_500,
+            "real default+phase7 eager tool schema budget regressed: {approx_eager_tokens} tok ({eager_bytes} B across {} eager tools)",
+            eager_specs.len()
+        );
+
+        let real_cases: &[(&str, &str)] = &[
+            ("git status diff blame commit", "git_tool"),
+            ("lsp goto definition hover references diagnostics", "lsp_tool"),
+            ("structural AST code refactor rename symbol", "code_refactor"),
+            ("module dependency architecture diagram", "arch_map"),
+            ("knowledge graph communities shortest path", "knowledge_graph"),
+            ("save recall long term memory entries", "memory_tool"),
+            ("search past chat session transcripts", "session_search"),
+            ("schedule recurring cron job heartbeat", "cron_tool"),
+            ("headless browser click screenshot dom", "zbrowser"),
+            ("crawl documentation pages structured extraction", "zcrawl"),
+            ("persistent research vault recall dossier", "research_vault"),
+            ("fetch web page url markdown", "web_fetch"),
+            ("project brain architecture adr decisions", "project_brain"),
+            ("save reusable shell script block", "script_block"),
+        ];
+
+        let mut top3_hits = 0usize;
+        let mut mrr_sum = 0.0f64;
+        let t0 = Instant::now();
+        for &(query, expected) in real_cases {
+            let hits = reg.search_deferred_bm25_filtered(query, 5, &avail, |_| true);
+            if let Some(pos) = hits.iter().position(|s| s.name == expected) {
+                if pos < 3 {
+                    top3_hits += 1;
+                }
+                mrr_sum += 1.0 / (pos + 1) as f64;
+            }
+        }
+        let elapsed = t0.elapsed();
+        let recall3 = top3_hits as f64 / real_cases.len() as f64;
+        let mrr = mrr_sum / real_cases.len() as f64;
+
+        // Verify exact alias resolution works through `select_deferred_by_scope` too!
+        let alias_hits = reg.select_deferred_by_scope_with_demotions(
+            None,
+            false,
+            &["web_search".to_string(), "git".to_string()],
+            None,
+            5,
+            &BTreeSet::new(),
+            &avail,
+            |_| true,
+        );
+        assert!(
+            alias_hits.iter().any(|s| s.name == "git_tool"),
+            "alias `git` must resolve to `git_tool` in real catalog"
+        );
+
+        // Verify zero false positives on conceptual non-tool coding question.
+        assert!(
+            reg.search_deferred_bm25_filtered("idempotency handling in Python", 5, &avail, |_| true)
+                .is_empty(),
+            "real catalog must reject non-tool conceptual query"
+        );
+
+        assert!(
+            recall3 >= 0.90,
+            "real catalog Recall@3={recall3:.2} ({top3_hits}/{}) < 0.90",
+            real_cases.len()
+        );
+        assert!(mrr >= 0.80, "real catalog MRR={mrr:.2} < 0.80");
+        assert!(
+            elapsed.as_millis() < 200,
+            "real catalog 14-query search took {}ms (> 200ms)",
+            elapsed.as_millis()
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

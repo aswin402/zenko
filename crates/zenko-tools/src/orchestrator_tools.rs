@@ -1007,26 +1007,18 @@ impl Tool for AskUserTool {
             .collect();
         ToolSpec {
             name: TOOL_ASK_USER.into(),
-            description: "Ask the user directly whenever you lack confidence, face meaningful ambiguity, or need missing data (URLs, paths, target environment, credentials/config, preferences, or sign-off). Available at any point in a task (start, mid-turn, or wrap-up). Supports five interactive WebUI elements: `option_list` (single/multi pick), `question_flow` (multi-step guided questions), `recommendation` (opinionated proposal with Accept/Alternatives), `data_input` (structured fields or freeform data), and `feedback` (wrap-up check-in/rating). Resolved answers persist into `.zenko/sessions/<id>/zpowers/decisions.md`.".into(),
+            description: "Ask the user when missing required data, facing ambiguity, or seeking sign-off (`option_list`, `question_flow`, `recommendation`, `data_input`, `feedback`). Answers persist to `.zenko/sessions/<id>/zpowers/decisions.md`.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "kind": {
-                        "type": "string",
-                        "enum": kind_enum,
-                        "description": "UI surface kind: `option_list`, `question_flow`, `recommendation`, `data_input`, or `feedback` (inferred automatically from supplied fields if omitted)."
-                    },
-                    "title": { "type": "string", "description": "Optional short card heading." },
-                    "question": { "type": "string", "description": "Clear, concise question or request for the user." },
-                    "context": { "type": "string", "description": "Brief rationale, tradeoff summary, or why this input is needed." },
-                    "selection_mode": {
-                        "type": "string",
-                        "enum": mode_enum,
-                        "description": "For `option_list`: `single` (commits on click) or `multi` (checkboxes + Confirm)."
-                    },
+                    "kind": { "type": "string", "enum": kind_enum, "description": "UI kind (inferred if omitted)." },
+                    "title": { "type": "string", "description": "Short heading." },
+                    "question": { "type": "string", "description": "Question or request." },
+                    "context": { "type": "string", "description": "Brief rationale or tradeoff." },
+                    "selection_mode": { "type": "string", "enum": mode_enum, "description": "For `option_list`: `single` or `multi`." },
                     "options": {
                         "type": "array",
-                        "description": "Choices for `option_list`, fallback alternatives for `recommendation`, or quick-pick reasons for `feedback`.",
+                        "description": "Choices for `option_list`, alternatives for `recommendation`, or reasons for `feedback`.",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -1040,7 +1032,7 @@ impl Tool for AskUserTool {
                     },
                     "steps": {
                         "type": "array",
-                        "description": "Sequential steps for `question_flow` (up to 5 steps).",
+                        "description": "Up to 5 sequential steps for `question_flow`.",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -1069,7 +1061,7 @@ impl Tool for AskUserTool {
                     },
                     "fields": {
                         "type": "array",
-                        "description": "Structured input fields for `data_input` (e.g. target URL, DB host, region, token name).",
+                        "description": "Structured input fields for `data_input`.",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -1086,7 +1078,7 @@ impl Tool for AskUserTool {
                     },
                     "recommendation": {
                         "type": "object",
-                        "description": "Structured opinionated proposal for `recommendation`.",
+                        "description": "Proposal for `recommendation`.",
                         "properties": {
                             "title": { "type": "string" },
                             "summary": { "type": "string" },
@@ -1098,10 +1090,9 @@ impl Tool for AskUserTool {
                             "alternatives_label": { "type": "string" }
                         }
                     },
-                    "allow_custom": { "type": "boolean", "description": "Show a custom freeform note/override input alongside structured choices." },
-                    "allow_auto_default": { "type": "boolean", "description": "Whether headless 24/7 mode may auto-apply defaults (set false for missing required facts/data)." }
-                },
-                "required": []
+                    "allow_custom": { "type": "boolean", "description": "Allow custom freeform input." },
+                    "allow_auto_default": { "type": "boolean", "description": "Allow headless auto-default (false for missing required facts)." }
+                }
             }),
             risk: RiskLevel::Safe,
         }
@@ -1361,20 +1352,16 @@ impl Tool for SessionTaskTool {
         ToolSpec {
             name: TOOL_SESSION_TASK.into(),
             description: format!(
-                "Manage the durable SQLite Session Task DAG (`batch`, `create`, `update`, `claim`, `list`, `ready`, `delete`, `clear`). Example: {}",
+                "Manage durable SQLite Session Task DAG (`batch`, `create`, `update`, `claim`, `list`, `ready`, `delete`, `clear`). Example: {}",
                 zenko_core::lookup_tool_input_example(TOOL_SESSION_TASK).unwrap_or("{}")
             ),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": action_enum,
-                        "description": "Task DAG operation (`batch` creates/updates multiple items in `tasks` in one call)."
-                    },
+                    "action": { "type": "string", "enum": action_enum, "description": "DAG operation (`batch` creates/updates multiple items in `tasks`)." },
                     "tasks": {
                         "type": "array",
-                        "description": "Batch of task items for `action=\"batch\"` (or bulk `create`/`update`). Items matching an existing `id` are patched in place; items with a new or omitted `id` are created.",
+                        "description": "Items for `batch`/`create`/`update` (matching `id` patches in place; new/omitted `id` creates).",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -1393,33 +1380,19 @@ impl Tool for SessionTaskTool {
                             }
                         }
                     },
-                    "replace_existing": {
-                        "type": "boolean",
-                        "description": "With `action=\"batch\"`, atomically replaces all existing session tasks with `tasks` in a single lock/broadcast (use when pivoting away from an obsolete plan)."
-                    },
-                    "id": { "type": "string", "description": "Task ID (optional on create; required on single update/claim/delete)." },
-                    "title": { "type": "string", "description": "Concise task title." },
-                    "description": { "type": "string", "description": "Optional detailed specification." },
-                    "active_label": { "type": "string", "description": "Optional live progress spinner label." },
-                    "status": {
-                        "type": "string",
-                        "enum": status_enum
-                    },
-                    "depends_on": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Upstream task IDs that must reach `done` before this task becomes ready."
-                    },
-                    "add_depends_on": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Additional upstream task IDs to append on update."
-                    },
-                    "owner_agent": { "type": "string", "description": "Assigned subagent or worker ID." },
-                    "verification_cmd": { "type": "string", "description": "Executable build/test check proving completion." },
-                    "verification_evidence": { "type": "string", "description": "Concise pass/fail output recorded upon verification." },
-                    "notes": { "type": "string", "description": "Optional execution or handoff notes." },
-                    "priority": { "type": "integer", "description": "Higher values sort first in the ready queue." }
+                    "replace_existing": { "type": "boolean", "description": "Atomically replace all session tasks on `batch`." },
+                    "id": { "type": "string", "description": "Task ID." },
+                    "title": { "type": "string" },
+                    "description": { "type": "string" },
+                    "active_label": { "type": "string", "description": "Live progress label." },
+                    "status": { "type": "string", "enum": status_enum },
+                    "depends_on": { "type": "array", "items": { "type": "string" }, "description": "Prerequisite task IDs." },
+                    "add_depends_on": { "type": "array", "items": { "type": "string" }, "description": "Append prerequisite IDs." },
+                    "owner_agent": { "type": "string" },
+                    "verification_cmd": { "type": "string", "description": "Build/test command proving completion." },
+                    "verification_evidence": { "type": "string", "description": "Verification pass/fail output." },
+                    "notes": { "type": "string" },
+                    "priority": { "type": "integer", "description": "Higher sorts first." }
                 },
                 "required": ["action"]
             }),

@@ -89,7 +89,7 @@ impl Tool for ChatGreetingTool {
                 },
                 "required": ["action"]
             }),
-            risk: RiskLevel::Safe,
+            risk: RiskLevel::Moderate,
         }
     }
 
@@ -97,8 +97,19 @@ impl Tool for ChatGreetingTool {
         ToolSet::Memory
     }
 
+    fn is_available(&self, ctx: &zenko_core::ToolAvailabilityContext) -> bool {
+        !ctx.is_subagent
+    }
+
     fn concurrency(&self) -> ToolConcurrency {
         ToolConcurrency::Global
+    }
+
+    fn concurrency_for_args(&self, args: &Value) -> ToolConcurrency {
+        match args.get("action").and_then(Value::as_str) {
+            Some(a) if a.eq_ignore_ascii_case("get") => ToolConcurrency::Shared,
+            _ => ToolConcurrency::Global,
+        }
     }
 
     fn exposure(&self) -> ToolExposure {

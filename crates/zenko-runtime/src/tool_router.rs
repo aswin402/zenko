@@ -5,7 +5,7 @@
 
 use crate::artifacts;
 use crate::policy::{
-    PolicyVerdict, evaluate_policy, evaluate_script_block_payload, run_hooks,
+    PolicyVerdict, effective_tool_risk, evaluate_policy, evaluate_script_block_payload, run_hooks,
 };
 use crate::read_less;
 use crate::runtime::{ActiveSessionScopeGuard, ActiveToolGuard, AgentRuntime, ExecutedToolCall};
@@ -60,7 +60,7 @@ pub(crate) fn emit_replayed_tool_events(
     let effective_risk = rt
         .tools
         .get(&display_name)
-        .map(|t| effective_tool_risk(&display_name, &t.spec(), display_args))
+        .map(|t| effective_tool_risk(&t.spec(), display_args))
         .unwrap_or(RiskLevel::Safe);
     let args_preview = format_prioritized_args_preview(display_args, 320);
     rt.emit(AgentEvent::ToolCallStarted {
@@ -96,6 +96,31 @@ pub(crate) fn classify_tool_call(
     {
         let inner = ToolCall::new(tc.id.clone(), target_name, target_args.clone());
         return classify_tool_call(rt, cfg, effective_permission, &inner);
+    }
+    // Refine pure read-only `batch_tools` (all inner calls Shared + Policy::Allow, no dataflow)
+    // so read-only batches do not serialize as Global wave barriers.
+    if eff_name == zenko_core::TOOL_BATCH_TOOLS
+        && let Some(calls) = tc.arguments.get("calls").and_then(Value::as_array)
+        && !calls.is_empty()
+    {
+        let has_dataflow = calls.iter().any(|c| {
+            c.get("as")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+        });
+        if !has_dataflow {
+            let targets = zenko_core::extract_batch_call_targets(&tc.arguments);
+            if targets.len() == calls.len()
+                && targets.iter().all(|(inner_name, inner_args)| {
+                    let inner =
+                        ToolCall::new(tc.id.clone(), (*inner_name).to_string(), (*inner_args).clone());
+                    classify_tool_call(rt, cfg, effective_permission, &inner)
+                        == ToolConcurrency::Shared
+                })
+            {
+                return ToolConcurrency::Shared;
+            }
+        }
     }
     let Some(tool) = rt.tools.get(eff_name) else {
         return ToolConcurrency::Global;
@@ -285,17 +310,18 @@ pub(crate) fn check_zenko_project_tamper_guard(
     None
 }
 
-fn effective_tool_risk(tool_name: &str, spec: &ToolSpec, arguments: &Value) -> RiskLevel {
-    let is_script_run = tool_name == TOOL_SCRIPT_BLOCK
-        && arguments
-            .get("action")
-            .and_then(Value::as_str)
-            .and_then(ScriptBlockAction::parse)
-            == Some(ScriptBlockAction::Run);
-    match (tool_name, is_lsp_tool_args_mutating(arguments), is_script_run) {
-        (TOOL_LSP, true, _) => RiskLevel::Moderate,
-        (TOOL_SCRIPT_BLOCK, _, true) => RiskLevel::Dangerous,
-        _ => spec.risk,
+fn append_schema_hint_if_validation_error(spec: &ToolSpec, out: &mut ToolOutput) {
+    if out.is_error
+        && is_argument_validation_error(&out.content)
+        && !out.content.contains("Parameters:")
+    {
+        let schema_hint = format_compact_schema_hint(spec);
+        if !schema_hint.is_empty() {
+            if !out.content.ends_with('\n') {
+                out.content.push('\n');
+            }
+            out.content.push_str(&schema_hint);
+        }
     }
 }
 
@@ -355,7 +381,7 @@ async fn authorize_and_invoke(
     }
 
     let allowed_set = rt.snapshot_always_allowed();
-    let effective_risk = effective_tool_risk(&tc.name, spec, &tc.arguments);
+    let effective_risk = effective_tool_risk(spec, &tc.arguments);
     let read_script_body = || -> Option<String> {
         if tc.name == TOOL_SCRIPT_BLOCK
             && tc
@@ -502,6 +528,7 @@ async fn authorize_and_invoke(
     }
 
     let scope_now = rt.effective_session_scope(session_id);
+    let mut advise_note = None;
     match crate::shunt::evaluate_shunt_pre_tool(
         cfg,
         &tool_ctx.workspace_dir,
@@ -551,44 +578,9 @@ async fn authorize_and_invoke(
             total_lines,
             note,
         } => {
-            let mut out = match tool
-                .execute(tool_ctx, tc.arguments.clone(), cancel.clone())
-                .await
-            {
-                Ok(out) => {
-                    let health_rec = rt.tool_health.record_outcome(&tc.name, !out.is_error);
-                    let _ = rt.store.upsert_tool_health(&health_rec);
-                    out
-                }
-                Err(ZenkoError::Cancelled) => return Err(ZenkoError::Cancelled),
-                Err(err) => {
-                    let health_rec = rt.tool_health.record_outcome(&tc.name, false);
-                    let _ = rt.store.upsert_tool_health(&health_rec);
-                    return Ok(format_tool_error_with_schema(spec, err));
-                }
-            };
-            if !out.is_error {
-                if !out.content.ends_with('\n') {
-                    out.content.push('\n');
-                }
-                out.content.push_str(&note);
-                let shunt_meta = json!({
-                    SHUNT_META_FIELD_ACTION: ShuntActionKind::Advise.as_str(),
-                    SHUNT_META_FIELD_SOURCE_KIND: source_kind.as_str(),
-                    "target_path": target_path,
-                    "total_lines": total_lines,
-                    SHUNT_META_FIELD_TOKENS_SAVED: 0,
-                });
-                out.metadata = match out.metadata {
-                    Some(Value::Object(mut map)) => {
-                        map.insert(SHUNT_META_KEY.into(), shunt_meta);
-                        Some(Value::Object(map))
-                    }
-                    Some(other) => Some(json!({ "data": other, SHUNT_META_KEY: shunt_meta })),
-                    None => Some(json!({ SHUNT_META_KEY: shunt_meta })),
-                };
-            }
-            return Ok(out);
+            // Fall through into the unified `WriteEpochReadCache` + `tool.execute` + health path
+            // below so `ShuntMode::Advise` never bypasses read caching or duplicates execution logic.
+            advise_note = Some((target_path, source_kind, total_lines, note));
         }
         crate::shunt::ShuntDecision::PassThrough => {}
     }
@@ -606,23 +598,48 @@ async fn authorize_and_invoke(
         true => Some(zenko_core::compute_tool_args_hash(&tc.name, &tc.arguments)),
         false => None,
     };
-    if let (Some(key), Some(epoch_snap)) = (cache_key.as_deref(), cache_epoch_snap)
-        && let Some(cached_out) = rt.read_cache.get(session_id, key, epoch_snap)
-    {
-        return Ok(cached_out);
+    let cached_hit = match (cache_key.as_deref(), cache_epoch_snap) {
+        (Some(key), Some(epoch_snap)) => rt.read_cache.get(session_id, key, epoch_snap),
+        _ => None,
+    };
+    if let Some(mut out) = cached_hit {
+        if let Some((target_path, source_kind, total_lines, note)) = advise_note.take() {
+            append_shunt_advise_note(&mut out, target_path, source_kind, total_lines, &note);
+        }
+        return Ok(out);
     }
     let cache_file_fp = match cache_eligible {
         true => resolve_cache_file_fingerprint(&tool_ctx.workspace_dir, &tc.name, &tc.arguments),
         false => None,
     };
 
-    let exec_res = tool
-        .execute(tool_ctx, tc.arguments.clone(), cancel.clone())
-        .await;
+    let tool_meta = tool.metadata();
+    let router_timeout_secs = match tool_meta.long_running {
+        true => zenko_core::TOOL_ROUTER_LONG_TIMEOUT_SECS,
+        false => zenko_core::TOOL_ROUTER_STANDARD_TIMEOUT_SECS,
+    };
+    let exec_res = match tokio::time::timeout(
+        std::time::Duration::from_secs(router_timeout_secs),
+        tool.execute(tool_ctx, tc.arguments.clone(), cancel.clone()),
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(_) => Err(ZenkoError::Tool(format!(
+            "Tool `{}` exceeded router deadline ({router_timeout_secs}s).",
+            tc.name
+        ))),
+    };
+
     match exec_res {
-        Ok(out) => {
-            let health_rec = rt.tool_health.record_outcome(&tc.name, !out.is_error);
-            let _ = rt.store.upsert_tool_health(&health_rec);
+        Ok(mut out) => {
+            // Only penalize `ToolHealthTracker` on `Ok(ToolOutput::err)` for external / network /
+            // daemon / MCP tools — normal TDD `cargo test` exit codes or missing-file paths in
+            // healthy local workspace tools must NOT open a tool circuit breaker!
+            if !out.is_error || tool_meta.external_or_daemon {
+                let health_rec = rt.tool_health.record_outcome(&tc.name, !out.is_error);
+                let _ = rt.store.upsert_tool_health(&health_rec);
+            }
             if !out.is_error
                 && let (Some(key), Some(epoch_snap)) = (cache_key, cache_epoch_snap)
             {
@@ -639,15 +656,56 @@ async fn authorize_and_invoke(
                     );
                 }
             }
+            append_schema_hint_if_validation_error(spec, &mut out);
+            if let Some((target_path, source_kind, total_lines, note)) = advise_note {
+                append_shunt_advise_note(&mut out, target_path, source_kind, total_lines, &note);
+            }
             Ok(out)
         }
         Err(ZenkoError::Cancelled) => Err(ZenkoError::Cancelled),
         Err(err) => {
-            let health_rec = rt.tool_health.record_outcome(&tc.name, false);
-            let _ = rt.store.upsert_tool_health(&health_rec);
+            let err_msg = err.to_string().to_ascii_lowercase();
+            let is_arg_validation_err = zenko_core::TOOL_PARAM_ERROR_CUES
+                .iter()
+                .any(|cue| err_msg.contains(cue));
+            if !is_arg_validation_err {
+                let health_rec = rt.tool_health.record_outcome(&tc.name, false);
+                let _ = rt.store.upsert_tool_health(&health_rec);
+            }
             Ok(format_tool_error_with_schema(spec, err))
         }
     }
+}
+
+fn append_shunt_advise_note(
+    out: &mut ToolOutput,
+    target_path: String,
+    source_kind: zenko_core::ShuntSourceKind,
+    total_lines: usize,
+    note: &str,
+) {
+    if out.is_error {
+        return;
+    }
+    if !out.content.ends_with('\n') {
+        out.content.push('\n');
+    }
+    out.content.push_str(note);
+    let shunt_meta = json!({
+        SHUNT_META_FIELD_ACTION: ShuntActionKind::Advise.as_str(),
+        SHUNT_META_FIELD_SOURCE_KIND: source_kind.as_str(),
+        "target_path": target_path,
+        "total_lines": total_lines,
+        SHUNT_META_FIELD_TOKENS_SAVED: 0,
+    });
+    out.metadata = match out.metadata.take() {
+        Some(Value::Object(mut map)) => {
+            map.insert(SHUNT_META_KEY.into(), shunt_meta);
+            Some(Value::Object(map))
+        }
+        Some(other) => Some(json!({ "data": other, SHUNT_META_KEY: shunt_meta })),
+        None => Some(json!({ SHUNT_META_KEY: shunt_meta })),
+    };
 }
 
 /// Captures a lightweight `stat()` `FileFingerprint` for single-path workspace read tools
@@ -1042,7 +1100,7 @@ pub(crate) async fn dispatch_tool_call_with_options(
         tc.arguments = coerced_args;
         was_coerced |= inner_coerced;
     }
-    let effective_risk = effective_tool_risk(&tc.name, &spec, &tc.arguments);
+    let effective_risk = effective_tool_risk(&spec, &tc.arguments);
     let args_preview = format_prioritized_args_preview(&tc.arguments, 320);
 
     // Enforce session role / read-only scope on the unwrapped target AFTER coercion
@@ -1200,14 +1258,9 @@ pub(crate) async fn dispatch_tool_call_with_options(
     if mutated_workspace {
         rt.record_workspace_mutation();
         rt.read_cache.bump_write_epoch(session_id);
-        if let Some(p) = tc
-            .arguments
-            .get("path")
-            .or_else(|| tc.arguments.get("file_path"))
-            .and_then(Value::as_str)
-        {
+        for p in extract_mutating_target_paths(&tc.name, &tc.arguments) {
             rt.prefix_cache
-                .invalidate_file(session_id, &tool_ctx.workspace_dir, p);
+                .invalidate_file(session_id, &tool_ctx.workspace_dir, &p);
         }
     } else if !is_shunt_redirected
         && tool.concurrency_for_args(&tc.arguments) != zenko_core::ToolConcurrency::Shared
@@ -1219,10 +1272,11 @@ pub(crate) async fn dispatch_tool_call_with_options(
 
     // Integrity-gated online OOV-IDF org-jargon learning: evaluate taint from PRIOR tool outputs
     // in this turn BEFORE marking the current tool's output as taint for subsequent calls.
+    let session_demoted = rt.economy_demoted_tools_for_session(session_id);
     if !tool_output.is_error
-        && rt.tools.is_deferred(&tc.name)
+        && rt.tools.is_deferred_or_demoted(&tc.name, &session_demoted)
         && tc.name != zenko_core::TOOL_TOOL_SEARCH
-        && let Some(last_q) = rt.take_last_search_query(session_id)
+        && let Some(last_q) = rt.take_last_search_query_for_tool(session_id, &tc.name)
     {
         let trust = match rt.is_session_untrusted_tainted(session_id) {
             true => zenko_tools::JargonOutcomeTrust::UntrustedTainted,
@@ -1255,13 +1309,9 @@ pub(crate) async fn dispatch_tool_call_with_options(
         let _ = rt.store.increment_tool_transition(&prev_tool, &tc.name);
     }
 
-    // Track untrusted external-content taint so prompt injections in fetched web/MCP pages
-    // cannot poison subsequent online jargon learning in the same turn.
-    let produces_untrusted_content = matches!(
-        tc.name.as_str(),
-        zenko_core::TOOL_WEB_FETCH | zenko_core::TOOL_ZSEARCH | zenko_core::TOOL_ZBROWSER
-    ) || tc.name.starts_with(zenko_core::MCP_TOOL_PREFIX);
-    if produces_untrusted_content && !tool_output.is_error {
+    // Track untrusted external-content taint via unified `Tool::metadata()` so prompt injections
+    // in fetched web/crawl/MCP/vault outputs cannot poison subsequent online jargon learning.
+    if tool.metadata().produces_untrusted_content && !tool_output.is_error {
         rt.mark_session_untrusted_taint(session_id);
     }
 
@@ -1414,6 +1464,7 @@ pub(crate) async fn dispatch_tool_call_with_options(
     }
 
     let mut shaped_this_call = false;
+    let mut raw_ccr_handle: Option<String> = None;
     if !raw_bypass && !is_shunt_redirected && !deduped_this_call && cfg.context.read_less {
         let active_zmode = rt.effective_zmode(session_id, cfg, &[]);
         let repo_scope = rt.resolve_repo_scope(Some(&tool_ctx.workspace_dir));
@@ -1440,6 +1491,9 @@ pub(crate) async fn dispatch_tool_call_with_options(
                 &tool_output.content,
             )
             .await;
+            if let Some(ref rec) = raw_ccr {
+                raw_ccr_handle = Some(rec.handle.clone());
+            }
             if let (Some(rec), Some(raw_src)) = (&raw_ccr, raw_for_dedup_handle.as_deref()) {
                 rt.attach_output_dedup_handle(session_id, &tc.name, raw_src, rec.handle.clone());
             }
@@ -1535,6 +1589,7 @@ pub(crate) async fn dispatch_tool_call_with_options(
         )
         .await
     {
+        raw_ccr_handle = Some(rec.handle.clone());
         tool_output.content.push_str(&format!(
             "\n\n[failure-tee: full raw error output ({} bytes) archived at `{}`]",
             rec.total_bytes, rec.handle
@@ -1551,29 +1606,40 @@ pub(crate) async fn dispatch_tool_call_with_options(
     }
 
     if cfg.context.artifact_spilling && tool_output.content.len() > tool_ctx.max_output_bytes {
-        let (spilled_content, spill_rec) = artifacts::spill_tool_output_if_oversized(
-            &tool_ctx.data_dir,
-            session_id,
-            &tc.id,
-            &tc.name,
-            tool_output.content,
-            tool_ctx.max_output_bytes,
-        )
-        .await;
-        tool_output.content = spilled_content;
-        if let Some(rec) = spill_rec {
-            if let Some(raw_src) = raw_for_dedup_handle.as_deref() {
-                rt.attach_output_dedup_handle(session_id, &tc.name, raw_src, rec.handle.clone());
-            }
-            let art_val = serde_json::to_value(&rec).unwrap_or(Value::Null);
-            tool_output.metadata = match tool_output.metadata {
-                Some(Value::Object(mut map)) => {
-                    map.insert("artifact".into(), art_val);
-                    Some(Value::Object(map))
+        if let Some(existing_handle) = raw_ccr_handle.as_deref() {
+            // Raw verbatim bytes are already safely archived at `existing_handle` — condense the
+            // oversized summary in memory instead of overwriting the raw artifact file on disk!
+            tool_output.content = artifacts::condense_oversized_with_existing_handle(
+                &tc.name,
+                tool_output.content,
+                tool_ctx.max_output_bytes,
+                existing_handle,
+            );
+        } else {
+            let (spilled_content, spill_rec) = artifacts::spill_tool_output_if_oversized(
+                &tool_ctx.data_dir,
+                session_id,
+                &tc.id,
+                &tc.name,
+                tool_output.content,
+                tool_ctx.max_output_bytes,
+            )
+            .await;
+            tool_output.content = spilled_content;
+            if let Some(rec) = spill_rec {
+                if let Some(raw_src) = raw_for_dedup_handle.as_deref() {
+                    rt.attach_output_dedup_handle(session_id, &tc.name, raw_src, rec.handle.clone());
                 }
-                Some(other) => Some(json!({ "data": other, "artifact": art_val })),
-                None => Some(json!({ "artifact": art_val })),
-            };
+                let art_val = serde_json::to_value(&rec).unwrap_or(Value::Null);
+                tool_output.metadata = match tool_output.metadata {
+                    Some(Value::Object(mut map)) => {
+                        map.insert("artifact".into(), art_val);
+                        Some(Value::Object(map))
+                    }
+                    Some(other) => Some(json!({ "data": other, "artifact": art_val })),
+                    None => Some(json!({ "artifact": art_val })),
+                };
+            }
         }
     }
 

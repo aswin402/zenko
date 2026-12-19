@@ -48,7 +48,6 @@ impl ContextBridge for RuntimeContextBridge {
         let health_multipliers = rt.tool_health.ranking_multipliers();
         let jargon_boosts = match query {
             Some(q) if !q.trim().is_empty() => {
-                rt.set_last_search_query(session_id, q);
                 let vocab = rt.tools.known_vocabulary();
                 rt.jargon_aligner.compute_boosts(q, &vocab)
             }
@@ -75,6 +74,9 @@ impl ContextBridge for RuntimeContextBridge {
             &overrides,
         );
         let selected_names: Vec<String> = matched.iter().map(|s| s.name.clone()).collect();
+        if let Some(q) = query.filter(|s| !s.trim().is_empty()) {
+            rt.set_last_search_query(session_id, q, &selected_names);
+        }
         let newly = rt.activate_deferred_tools(session_id, &selected_names);
         if !newly.is_empty() {
             rt.emit(AgentEvent::OrchestratorUpdated {

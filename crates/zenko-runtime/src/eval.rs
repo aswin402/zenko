@@ -397,6 +397,36 @@ pub fn run_self_improvement_eval(
             tr.false_triggered_negative_prompts.len()
         ));
     }
+    if let Ok(health_rows) = store.list_tool_health() {
+        for rec in health_rows
+            .iter()
+            .filter(|r| {
+                let mean = r.alpha / (r.alpha + r.beta).max(1e-9);
+                r.consecutive_failures >= zenko_core::TOOL_HEALTH_CIRCUIT_STRIKES
+                    && mean < zenko_core::TOOL_HEALTH_CIRCUIT_MIN_MEAN
+            })
+            .take(5)
+        {
+            recommendations.push(format!(
+                "Tool `{}` circuit breaker is OPEN ({} consecutive failures; reliability {:.0}%) — inspect connectivity or reset via Settings -> Token Economy -> Lattice.",
+                rec.tool_name,
+                rec.consecutive_failures,
+                (rec.alpha / (rec.alpha + rec.beta).max(1e-9)) * 100.0
+            ));
+        }
+    }
+    if let Ok(pins) = store.list_mcp_tool_pins(None) {
+        for pin in pins.iter().filter(|p| p.quarantined).take(5) {
+            recommendations.push(format!(
+                "MCP tool `{}::{}` is QUARANTINED ({}) — audit server changes or re-pin if upgraded legitimately.",
+                pin.server_name,
+                pin.tool_name,
+                pin.quarantine_reason
+                    .as_deref()
+                    .unwrap_or("schema hash drift")
+            ));
+        }
+    }
     if recommendations.is_empty() {
         recommendations.push(
             "All evaluated self-improvement signals are healthy with zero detected regressions.".into(),

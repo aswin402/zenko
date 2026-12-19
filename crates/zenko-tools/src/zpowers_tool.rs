@@ -92,87 +92,29 @@ impl Tool for ZPowersTool {
         ToolSpec {
             name: TOOL_ZPOWERS.into(),
             description: format!(
-                "Manage Zenko's native ZPowers session workspace (`.zenko/sessions/<id>/zpowers/`): inspect `status`, write `spec.md`/`plan.md` (bidirectionally synced to live `session_tasks` todos)/`walkthrough.md`, log systematic debugging strikes in `debug.md`, dispatch independent fresh-subagent two-stage reviews (`run_review`), record reviews (`record_review`), declare an auditable `fast_track` for tiny surgical edits, or `promote` a doc into tracked `{}` folders.",
+                "Manage ZPowers session docs (`.zenko/sessions/<id>/zpowers/`): `status`, `write_spec`, `write_plan` (syncs to `session_tasks`), `log_debug`, `run_review`, `record_review`, `write_walkthrough`, `fast_track`, or `promote` into `{}`.",
                 ZPOWERS_PROMOTE_ALLOWED_ROOTS.join("`/`")
             ),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": actions,
-                        "description": "ZPowers action to execute."
-                    },
-                    "title": {
-                        "type": "string",
-                        "description": "Optional heading for `write_spec`, `write_plan`, or `write_walkthrough`."
-                    },
-                    "content": {
-                        "type": "string",
-                        "description": "Markdown body for `write_spec` or `write_plan` (also accepted as fallback summary for `write_walkthrough`)."
-                    },
-                    "hypothesis": {
-                        "type": "string",
-                        "description": "Single falsifiable root-cause hypothesis for `log_debug`."
-                    },
-                    "evidence": {
-                        "type": "string",
-                        "description": "Observed error, repro output, or inspection evidence for `log_debug`."
-                    },
-                    "outcome": {
-                        "type": "string",
-                        "description": "Experiment outcome or next adjustment for `log_debug`."
-                    },
-                    "stage": {
-                        "type": "string",
-                        "enum": review_stages,
-                        "description": "Two-stage review phase for `record_review`: `spec` (compliance) or `quality` (architecture & minimalism)."
-                    },
-                    "verdict": {
-                        "type": "string",
-                        "enum": review_verdicts,
-                        "description": "Review verdict for `record_review`."
-                    },
-                    "summary": {
-                        "type": "string",
-                        "description": "Concise summary for `record_review` or `write_walkthrough`."
-                    },
-                    "findings": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Actionable review findings for `record_review`."
-                    },
-                    "files_changed": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Changed file paths for `write_walkthrough`."
-                    },
-                    "verification": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Fresh post-edit build/test commands & results for `write_walkthrough`."
-                    },
-                    "next_steps": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Optional caveats or follow-ups for `write_walkthrough`."
-                    },
-                    "reason": {
-                        "type": "string",
-                        "description": "Auditable 1-line rationale for `fast_track` bypassing the plan-first gate on tiny surgical edits."
-                    },
-                    "doc_name": {
-                        "type": "string",
-                        "description": "Source doc for `promote` (`spec.md`, `plan.md`, `debug.md`, `walkthrough.md`, or `reviews/<file>`)."
-                    },
-                    "dest_path": {
-                        "type": "string",
-                        "description": "Relative destination under `docs/` or `knowledge/` for `promote`."
-                    },
-                    "include_content": {
-                        "type": "boolean",
-                        "description": "When true on `status`, include full markdown bodies for existing ZPowers docs."
-                    }
+                    "action": { "type": "string", "enum": actions, "description": "ZPowers action." },
+                    "title": { "type": "string", "description": "Heading for spec/plan/walkthrough." },
+                    "content": { "type": "string", "description": "Markdown body for spec/plan/walkthrough." },
+                    "hypothesis": { "type": "string", "description": "Root-cause hypothesis (`log_debug`)." },
+                    "evidence": { "type": "string", "description": "Observed error/repro (`log_debug`)." },
+                    "outcome": { "type": "string", "description": "Experiment outcome (`log_debug`)." },
+                    "stage": { "type": "string", "enum": review_stages, "description": "Review phase (`spec` | `quality`)." },
+                    "verdict": { "type": "string", "enum": review_verdicts, "description": "Review verdict." },
+                    "summary": { "type": "string", "description": "Summary (`record_review` / `write_walkthrough`)." },
+                    "findings": { "type": "array", "items": { "type": "string" }, "description": "Review findings." },
+                    "files_changed": { "type": "array", "items": { "type": "string" }, "description": "Changed file paths." },
+                    "verification": { "type": "array", "items": { "type": "string" }, "description": "Post-edit verification commands/results." },
+                    "next_steps": { "type": "array", "items": { "type": "string" }, "description": "Optional follow-ups." },
+                    "reason": { "type": "string", "description": "1-line rationale (`fast_track`)." },
+                    "doc_name": { "type": "string", "description": "Source doc for `promote`." },
+                    "dest_path": { "type": "string", "description": "Relative target under `docs/` or `knowledge/`." },
+                    "include_content": { "type": "boolean", "description": "Include full doc bodies on `status`." }
                 },
                 "required": ["action"]
             }),

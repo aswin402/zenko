@@ -2,7 +2,7 @@
 //! and a pure-Rust deterministic 2-pointer / DP glob matcher — ZERO regex, zero shell calls,
 //! with `mtime` (newest-first, Claude Code style) and lexicographical `path` sorting.
 
-use crate::jail::{format_display_rel_path, resolve_readable_path};
+use crate::jail::{format_display_rel_path, resolve_readable_path_for_session};
 use async_trait::async_trait;
 use ignore::WalkBuilder;
 use serde_json::{Value, json};
@@ -65,10 +65,11 @@ impl Tool for GlobFindTool {
             .unwrap_or("**/*")
             .to_string();
         let req_path = args.get("path").and_then(Value::as_str).unwrap_or(".");
-        let root = resolve_readable_path(
+        let root = resolve_readable_path_for_session(
             &ctx.workspace_dir,
             &ctx.hub_dir,
             &ctx.data_dir,
+            &ctx.session_id,
             req_path,
             true,
         )?;

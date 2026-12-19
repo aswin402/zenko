@@ -36,10 +36,7 @@ impl Tool for SpawnAgentTool {
             .iter()
             .map(|r| Value::String(r.id.to_string()))
             .collect();
-        let role_help: Vec<String> = SUBAGENT_ROLE_REGISTRY
-            .iter()
-            .map(|r| format!("`{}` ({})", r.id, r.description))
-            .collect();
+        let role_ids: Vec<&str> = SUBAGENT_ROLE_REGISTRY.iter().map(|r| r.id).collect();
         let tier_enum: Vec<Value> = MODEL_ROUTING_ROLES
             .iter()
             .map(|&r| Value::String(r.to_string()))
@@ -47,88 +44,29 @@ impl Tool for SpawnAgentTool {
         ToolSpec {
             name: TOOL_SPAWN_AGENT.into(),
             description: format!(
-                "Delegate a focused subtask to an isolated child subagent with its own clean context window. Roles: {}. \
-                 Set `run_in_background: true` to fan out parallel workers and collect results via `agent_wait`. \
-                 Use `role: \"custom\"` (with `custom_directive`, `cognitive_tier`, `read_only`, and optional `tool_subset`) to compose bespoke specialists dynamically; `coder` defaults to an isolated git worktree.",
-                role_help.join("; ")
+                "Delegate a subtask to an isolated child subagent (`{}`). Set `run_in_background: true` for parallel fan-out + `agent_wait`; `coder` defaults to a git worktree; `custom` accepts `custom_directive`, `cognitive_tier`, `read_only`, and `tool_subset`.",
+                role_ids.join("`, `")
             ),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "role": {
-                        "type": "string",
-                        "enum": role_enum,
-                        "description": "Declarative role profile (`explorer`, `architect`, `coder`, `verifier`, `critic`, `researcher`, `drafter`, or dynamic `custom`)."
-                    },
-                    "goal": {
-                        "type": "string",
-                        "description": "Self-contained, concrete objective for the child agent."
-                    },
-                    "context": {
-                        "type": "string",
-                        "description": "Optional focused handoff notes (exact file paths, constraints, prior findings)."
-                    },
-                    "custom_directive": {
-                        "type": "string",
-                        "description": "Optional specialist persona/instructions authored by you (used with `role: \"custom\"` or to tailor any role)."
-                    },
-                    "cognitive_tier": {
-                        "type": "string",
-                        "enum": tier_enum,
-                        "description": "Optional category/intent model slot override (`fast`, `lead`, `plan`, `advisor`) without hardcoding model IDs."
-                    },
-                    "read_only": {
-                        "type": "boolean",
-                        "description": "When true, strictly clamps the child specialist to read-only tools."
-                    },
-                    "tool_subset": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Optional narrowed allowlist of tool names for surgical specialist focus."
-                    },
-                    "allowed_paths": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Optional workspace-relative path prefixes restricting child file/tool access (monotonically intersected with parent scope)."
-                    },
-                    "allowed_domains": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Optional lowercase host/domain suffixes restricting child URL access (monotonically intersected with parent scope)."
-                    },
-                    "run_in_background": {
-                        "type": "boolean",
-                        "description": "When true, returns immediately with the child agent ID so you can fan out parallel workers."
-                    },
-                    "workspace": {
-                        "type": "string",
-                        "enum": ["inherit", "worktree"],
-                        "description": "Workspace isolation mode (`worktree` creates an isolated git worktree branch)."
-                    },
-                    "output_schema": {
-                        "type": "object",
-                        "description": "Optional JSON Schema enforcing structured JSON output from the child."
-                    },
-                    "model": {
-                        "type": "string",
-                        "description": "Optional explicit model ID override (normally routed dynamically by role or `cognitive_tier`)."
-                    },
-                    "fork_context": {
-                        "type": "boolean",
-                        "description": "When true, injects a bounded digest of the parent's active branch into the child (subject to `[subagents].allow_fork_context`)."
-                    },
-                    "include_uncommitted": {
-                        "type": "boolean",
-                        "description": "When workspace is `worktree`, snapshots uncommitted parent changes non-invasively into the worktree."
-                    },
-                    "max_duration_secs": {
-                        "type": "integer",
-                        "description": "Optional wall-clock timeout ceiling in seconds (clamped to `[subagents].max_duration_secs`)."
-                    },
-                    "max_cost_usd": {
-                        "type": "number",
-                        "description": "Optional USD spend ceiling for this subagent (clamped to `[subagents].max_cost_usd`)."
-                    }
+                    "role": { "type": "string", "enum": role_enum, "description": "Role profile." },
+                    "goal": { "type": "string", "description": "Concrete self-contained objective." },
+                    "context": { "type": "string", "description": "Focused handoff notes (paths, constraints, findings)." },
+                    "custom_directive": { "type": "string", "description": "Custom specialist persona/instructions." },
+                    "cognitive_tier": { "type": "string", "enum": tier_enum, "description": "Model routing slot (`fast`, `lead`, `plan`, `advisor`)." },
+                    "read_only": { "type": "boolean", "description": "Clamp child to read-only tools." },
+                    "tool_subset": { "type": "array", "items": { "type": "string" }, "description": "Narrowed tool allowlist." },
+                    "allowed_paths": { "type": "array", "items": { "type": "string" }, "description": "Workspace-relative path prefixes (monotonically narrowed)." },
+                    "allowed_domains": { "type": "array", "items": { "type": "string" }, "description": "Lowercase host/domain suffixes (monotonically narrowed)." },
+                    "run_in_background": { "type": "boolean", "description": "Return child ID immediately for parallel fan-out." },
+                    "workspace": { "type": "string", "enum": ["inherit", "worktree"], "description": "Workspace isolation mode." },
+                    "output_schema": { "type": "object", "description": "JSON Schema for structured child output." },
+                    "model": { "type": "string", "description": "Explicit model ID override." },
+                    "fork_context": { "type": "boolean", "description": "Inject bounded parent branch digest." },
+                    "include_uncommitted": { "type": "boolean", "description": "Snapshot uncommitted changes into worktree." },
+                    "max_duration_secs": { "type": "integer", "description": "Wall-clock timeout cap (seconds)." },
+                    "max_cost_usd": { "type": "number", "description": "USD spend ceiling." }
                 },
                 "required": ["role", "goal"]
             }),
@@ -712,7 +650,10 @@ impl Tool for AgentWorktreeTool {
             .and_then(Value::as_str)
             .and_then(WorktreeAction::parse);
         match parsed {
-            Some(WorktreeAction::Diff | WorktreeAction::Prune) => ToolConcurrency::Shared,
+            Some(WorktreeAction::Diff) => ToolConcurrency::Shared,
+            Some(WorktreeAction::Merge | WorktreeAction::Prune) => {
+                ToolConcurrency::Keyed(ResourceLockKey::Git)
+            }
             _ => {
                 let id = args
                     .get("agent_id")

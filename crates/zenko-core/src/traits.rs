@@ -103,6 +103,13 @@ pub trait Tool: Send + Sync {
         self.concurrency()
     }
 
+    /// Declarative operational metadata (taint source, external health tracking, timeout tier,
+    /// and Stage-A compaction eligibility). Defaults to `resolve_tool_metadata(&spec.name)` so
+    /// built-in and dynamic MCP tools share a single authoritative policy table.
+    fn metadata(&self) -> crate::ToolMetadata {
+        crate::resolve_tool_metadata(&self.spec().name)
+    }
+
     async fn execute(
         &self,
         ctx: &ToolContext,

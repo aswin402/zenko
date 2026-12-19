@@ -618,6 +618,7 @@ impl AgentRuntime {
 
         let effective_permission = opts.permission_override.unwrap_or(session.permission_mode);
         self.reset_session_untrusted_taint(&session_id);
+        self.clear_last_search_query(&session_id);
         let initial_branch = self
             .store
             .get_active_branch(&session_id)
@@ -827,8 +828,15 @@ impl AgentRuntime {
             &session_scope.availability,
             |spec| session_scope.permits_spec(spec),
         );
-        let mut effective_demoted_tools = economy_pruned_tools.clone();
-        if cfg.context.deferred_tool_loading {
+        let mut effective_demoted_tools = match cfg.context.freeze_tool_schemas {
+            true => self
+                .frozen_tool_demotions_for(&session_id)
+                .unwrap_or_else(|| economy_pruned_tools.clone()),
+            false => economy_pruned_tools.clone(),
+        };
+        let has_frozen_demotions =
+            cfg.context.freeze_tool_schemas && self.frozen_tool_demotions_for(&session_id).is_some();
+        if cfg.context.deferred_tool_loading && !has_frozen_demotions {
             let remaining_eager_specs: Vec<ToolSpec> = unpruned_eager_specs
                 .iter()
                 .filter(|s| !effective_demoted_tools.contains(&s.name))
@@ -840,7 +848,7 @@ impl AgentRuntime {
                 .unwrap_or_default();
             let budget_demotions = crate::adaptive_loop::compute_knapsack_tool_demotions_with_usage(
                 &remaining_eager_specs,
-                &BTreeSet::new(),
+                &persisted_deferred,
                 &repo_tool_usage,
                 booster_profile.schema_budget_tokens,
                 |spec| estimate_tool_specs_tokens(std::slice::from_ref(spec)),
@@ -863,6 +871,9 @@ impl AgentRuntime {
                     ),
                     model: Some(model.clone()),
                 });
+            }
+            if cfg.context.freeze_tool_schemas {
+                self.set_frozen_tool_demotions(&session_id, effective_demoted_tools.clone());
             }
         }
         // Publish active demotions onto `session_scope` BEFORE entering `ActiveSessionScopeGuard`
@@ -1965,6 +1976,10 @@ impl AgentRuntime {
                     >,
                 > = futures_util::stream::FuturesUnordered::new();
                 let mut spec_done: HashMap<usize, ExecutedToolCall> = HashMap::new();
+                // Causal Read-After-Write barrier: once ANY non-Shared (Keyed/Global/excluded)
+                // tool call streams in, stop speculatively pre-executing subsequent calls in this
+                // wave so reads can NEVER observe stale pre-write state.
+                let mut seen_non_shared_in_wave = false;
                 let mut mid_stream_err: Option<ZenkoError> = None;
 
                 loop {
@@ -2012,15 +2027,16 @@ impl AgentRuntime {
                                 LlmDelta::ToolCallComplete(tc) => {
                                     let tc_idx = tool_calls.len();
                                     tool_calls.push(tc.clone());
-                                    if let Some((canon_tc, was_coerced)) = self
-                                        .check_streaming_preexec_eligible(
-                                            cfg,
-                                            effective_permission,
-                                            &session_scope,
-                                            phase_gating_active,
-                                            &orch.guard,
-                                            tc,
-                                        )
+                                    if !seen_non_shared_in_wave
+                                        && let Some((canon_tc, was_coerced)) = self
+                                            .check_streaming_preexec_eligible(
+                                                cfg,
+                                                effective_permission,
+                                                &session_scope,
+                                                phase_gating_active,
+                                                &orch.guard,
+                                                tc,
+                                            )
                                     {
                                         let sem = Arc::clone(&spec_sem);
                                         let sid = session_id.clone();
@@ -2049,6 +2065,8 @@ impl AgentRuntime {
                                                 .await;
                                             (tc_idx, res)
                                         }));
+                                    } else {
+                                        seen_non_shared_in_wave = true;
                                     }
                                 }
                                 LlmDelta::Usage(u) => {
@@ -3029,8 +3047,17 @@ impl AgentRuntime {
                 if done.was_coerced {
                     turn_json_coercions = turn_json_coercions.saturating_add(1);
                 }
+                let batch_had_partial_failure = eff_tool_name == TOOL_BATCH_TOOLS
+                    && done
+                        .output
+                        .metadata
+                        .as_ref()
+                        .and_then(|m| m.get("failed"))
+                        .and_then(Value::as_u64)
+                        .is_some_and(|n| n > 0);
+                let effective_is_error = done.output.is_error || batch_had_partial_failure;
                 if !was_phase_redirect {
-                    match done.output.is_error {
+                    match effective_is_error {
                         true => {
                             turn_tool_errors = turn_tool_errors.saturating_add(1);
                             *turn_tool_error_counts
@@ -3192,7 +3219,7 @@ impl AgentRuntime {
                     match orch.guard.record_tool_outcome(
                         &done.tool_name,
                         &done.arguments,
-                        done.output.is_error,
+                        effective_is_error,
                         &done.output.content,
                         done.output.metadata.as_ref(),
                     ) {
@@ -3246,9 +3273,8 @@ impl AgentRuntime {
                                     &cfg.orchestrator.zpowers,
                                 );
                             }
-                            if done.tool_name == TOOL_SHELL_EXEC {
-                                let cmd = done
-                                    .arguments
+                            if eff_tool_name == TOOL_SHELL_EXEC {
+                                let cmd = eff_tool_args
                                     .get("command")
                                     .and_then(Value::as_str)
                                     .unwrap_or("");
@@ -3378,6 +3404,11 @@ impl AgentRuntime {
                     "diff": done.output.diff,
                     "duration_ms": done.duration_ms,
                 });
+                if eff_tool_name != done.tool_name
+                    && let Some(obj) = tool_payload.as_object_mut()
+                {
+                    obj.insert("effective_tool".into(), json!(eff_tool_name));
+                }
                 if let Some(rl_meta) = done.output.metadata.as_ref().and_then(|m| m.get("read_less"))
                     && let Some(obj) = tool_payload.as_object_mut()
                 {

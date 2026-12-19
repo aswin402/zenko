@@ -60,8 +60,10 @@ pub fn build_responses_request_body_with_reasoning(
     }
 
     let mut input_items: Vec<Value> = Vec::with_capacity(req.messages.len());
+    let mut empty_id_queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    let mut empty_id_seq: usize = 0;
 
-    for (msg_idx, msg) in req.messages.iter().enumerate() {
+    for msg in &req.messages {
         match msg.role {
             EventRole::System => {
                 if !msg.content.trim().is_empty() {
@@ -111,8 +113,16 @@ pub fn build_responses_request_body_with_reasoning(
                         "content": [{ "type": "output_text", "text": msg.content }]
                     }));
                 }
-                for (tc_idx, tc) in msg.tool_calls.iter().enumerate() {
-                    let call_id = normalize_responses_call_id(&tc.id, msg_idx * 100 + tc_idx);
+                for tc in &msg.tool_calls {
+                    let call_id = match tc.id.trim().is_empty() {
+                        true => {
+                            let id = normalize_responses_call_id("", empty_id_seq);
+                            empty_id_seq = empty_id_seq.saturating_add(1);
+                            empty_id_queue.push_back(id.clone());
+                            id
+                        }
+                        false => normalize_responses_call_id(&tc.id, 0),
+                    };
                     input_items.push(json!({
                         "type": "function_call",
                         "call_id": call_id,
@@ -123,7 +133,14 @@ pub fn build_responses_request_body_with_reasoning(
             }
             EventRole::Tool => {
                 let raw_id = msg.tool_call_id.as_deref().unwrap_or("");
-                let call_id = normalize_responses_call_id(raw_id, msg_idx);
+                let call_id = match raw_id.trim().is_empty() {
+                    true => empty_id_queue.pop_front().unwrap_or_else(|| {
+                        let id = normalize_responses_call_id("", empty_id_seq);
+                        empty_id_seq = empty_id_seq.saturating_add(1);
+                        id
+                    }),
+                    false => normalize_responses_call_id(raw_id, 0),
+                };
                 input_items.push(json!({
                     "type": "function_call_output",
                     "call_id": call_id,
@@ -133,7 +150,9 @@ pub fn build_responses_request_body_with_reasoning(
         }
     }
 
-    if !req.tools.is_empty() && !req.disable_tool_calls {
+    // Keep `instructions` byte-identical across tool turns and wrap-up synthesis (`disable_tool_calls: true`)
+    // so OpenAI's prompt cache prefix NEVER busts at peak context length on the final synthesis call.
+    if !req.tools.is_empty() {
         instruction_parts.push(OPENAI_RESPONSES_COMMENTARY_HINT);
     }
 
@@ -165,7 +184,7 @@ pub fn build_responses_request_body_with_reasoning(
                         "type": "function",
                         "name": t.name,
                         "description": t.description,
-                        "parameters": canonicalize_json_value(&t.parameters),
+                        "parameters": crate::schema::sanitize_tool_parameters(&t.parameters, false),
                         "strict": false
                     })
                 })
@@ -819,11 +838,29 @@ mod tests {
         assert!(stripped.get("include").is_none());
         assert_eq!(stripped["input"][1]["type"], "function_call");
 
-        // Commentary hint is omitted when tools are disabled.
+        // Wrap-up synthesis (`disable_tool_calls: true` with frozen `tools[]`) keeps `instructions`
+        // byte-identical to normal tool turns so OpenAI's KV cache does not bust at peak context!
+        let mut wrapup_req = req.clone();
+        wrapup_req.disable_tool_calls = true;
+        let wrapup_body = build_responses_request_body(&wrapup_req);
+        assert_eq!(wrapup_body["instructions"], body["instructions"]);
+        assert_eq!(wrapup_body["tool_choice"], "none");
+
+        // Commentary hint IS omitted when the request actually carries zero tools.
         let mut no_tools_req = req.clone();
-        no_tools_req.disable_tool_calls = true;
+        no_tools_req.tools.clear();
         let no_tools_body = build_responses_request_body(&no_tools_req);
         assert_eq!(no_tools_body["instructions"], "Be concise.");
+
+        // Empty historical tool call IDs pair identically between `function_call` and `function_call_output`.
+        let mut empty_id_req = req.clone();
+        empty_id_req.messages[1].tool_calls[0].id.clear();
+        empty_id_req.messages[2].tool_call_id = Some(String::new());
+        let empty_id_body = build_responses_request_body(&empty_id_req);
+        assert_eq!(
+            empty_id_body["input"][2]["call_id"],
+            empty_id_body["input"][3]["call_id"]
+        );
     }
 
     #[tokio::test]

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
-    EventKind, EventRole, IPC_METHOD_STATUS, JobSupervisor, LOG_ALL_FILE, LOG_CATEGORIES,
+    EventKind, EventRole, IPC_METHOD_STATUS, LOG_ALL_FILE, LOG_CATEGORIES,
     LOG_CRASH_FILE, LOG_DIR_NAME, LOG_SESSIONS_SUBDIR, LOG_WIRE_SUBDIR, LogFilter,
     NOTE_KIND_BRAINSTORM_SPEC, NOTE_KIND_CLARIFICATION_DECISION, NOTE_KIND_DEFERRED_TOOLS,
     NOTE_KIND_EXECUTION_PLAN, PermissionMode, SecretVault, ToolContext, ZenkoConfig,
@@ -24,10 +24,8 @@ use zenko_core::{
 };
 use zenko_memory::{SnapshotManager, SqliteStore};
 use zenko_runtime::{
-    ClarificationHub, LocalJobSupervisor, inspect_shell_policy, orchestrator::triage,
-    wire_debug_enabled,
+    AgentRuntime, inspect_shell_policy, orchestrator::triage, wire_debug_enabled,
 };
-use zenko_tools::ToolRegistry;
 
 pub async fn run_trace(config_path: &Path, session_id: &str, json_out: bool) -> Result<()> {
     let cfg = ZenkoConfig::load_or_default(config_path)?;
@@ -291,46 +289,15 @@ pub async fn run_debug_tool(
     workspace: Option<PathBuf>,
     json_out: bool,
 ) -> Result<()> {
-    let cfg = ZenkoConfig::load_or_default(config_path)?;
+    let mut cfg = ZenkoConfig::load_or_default(config_path)?;
+    if let Some(ws) = workspace {
+        cfg.general.workspace_dir = ws.display().to_string();
+    }
     let data_dir = cfg.resolved_data_dir();
     let hub_dir = cfg.ensure_hub_layout().unwrap_or_else(|_| cfg.resolved_hub_dir());
-    let workspace_dir = workspace.unwrap_or_else(|| cfg.resolved_workspace_dir());
-    let store = SqliteStore::open(cfg.db_path())?;
-    let snapshots = Arc::new(SnapshotManager::new(&data_dir, &workspace_dir).with_hub_dir(&hub_dir));
-    let http = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .build()?;
-    let (ev_tx, _) = tokio::sync::broadcast::channel(16);
-    let jobs = LocalJobSupervisor::new(&data_dir, store.clone(), ev_tx.clone(), None);
-    let clarifications = ClarificationHub::new(store.clone(), ev_tx);
-    let vault = Arc::new(zenko_core::SecretVault::open(cfg.vault_path(), cfg.vault_key_path()));
-    let web_search_cfg = Arc::new(std::sync::RwLock::new(cfg.web_search.clone()));
-    let browser_cfg = Arc::new(std::sync::RwLock::new(cfg.browser.clone()));
-    let browser = zenko_browser::BrowserManager::new_with_hub(
-        data_dir.clone(),
-        hub_dir.clone(),
-        browser_cfg,
-        vault.clone(),
-    );
-    let lsp_cfg = Arc::new(std::sync::RwLock::new(cfg.lsp.clone()));
-    let mcp_cfg = Arc::new(std::sync::RwLock::new(cfg.mcp_servers.clone()));
-    let lsp_pool = zenko_tools::lsp::LspPoolManager::new(lsp_cfg);
-    let mcp_clients = zenko_tools::mcp_client::McpClientManager::new(
-        mcp_cfg,
-        store.clone(),
-        vault.clone(),
-        http.clone(),
-    );
-    let registry = ToolRegistry::default_suite(
-        http.clone(),
-        store.clone(),
-        snapshots,
-        Arc::new(Notify::new()),
-        Some(jobs as Arc<dyn JobSupervisor>),
-        Some(clarifications as Arc<dyn zenko_core::OrchestratorBridge>),
-    );
-    let research_vault_cfg = Arc::new(std::sync::RwLock::new(cfg.research_vault.clone()));
-    registry.register_phase7_tools(http, store, web_search_cfg, research_vault_cfg, browser, vault, lsp_pool, mcp_clients);
+    let workspace_dir = cfg.resolved_workspace_dir();
+    let (runtime, _logs) = AgentRuntime::build(config_path.to_path_buf(), cfg.clone())?;
+    let registry = &runtime.tools;
 
     if tool_name == "list" {
         let specs = registry.specs();

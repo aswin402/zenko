@@ -168,6 +168,38 @@ impl ToolHealthTracker {
             })
             .unwrap_or_default()
     }
+
+    /// Resets a tool's Bayesian health posterior & circuit-breaker strikes back to the healthy prior.
+    pub fn reset(&self, tool_name: &str) -> ToolHealthRecord {
+        let fresh = ToolHealthState::default();
+        if let Ok(mut map) = self.states.write() {
+            map.insert(tool_name.to_string(), fresh);
+        }
+        ToolHealthRecord {
+            tool_name: tool_name.to_string(),
+            alpha: fresh.alpha,
+            beta: fresh.beta,
+            consecutive_failures: 0,
+            total_calls: 0,
+            updated_at: Utc::now(),
+        }
+    }
+
+    /// Lists all tracked tool health states ordered with open circuits first, then lowest reliability.
+    pub fn list_snapshots(&self) -> Vec<(String, ToolHealthState)> {
+        let mut items: Vec<(String, ToolHealthState)> = self
+            .states
+            .read()
+            .map(|map| map.iter().map(|(k, &v)| (k.clone(), v)).collect())
+            .unwrap_or_default();
+        items.sort_by(|(a_name, a), (b_name, b)| {
+            b.is_circuit_open()
+                .cmp(&a.is_circuit_open())
+                .then_with(|| a.posterior_mean().total_cmp(&b.posterior_mean()))
+                .then_with(|| a_name.cmp(b_name))
+        });
+        items
+    }
 }
 
 #[cfg(test)]

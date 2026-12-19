@@ -4,6 +4,7 @@ pub mod discovery;
 pub mod native_voice;
 pub mod oauth;
 pub mod responses;
+pub mod schema;
 pub mod sse;
 pub mod voice;
 

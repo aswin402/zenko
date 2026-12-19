@@ -2473,6 +2473,12 @@ pub const TOOL_NAME_ALIASES: &[(&str, &str)] = &[
     ("glob", TOOL_GLOB_FIND),
     ("find_files", TOOL_GLOB_FIND),
     ("ls", TOOL_LIST_DIR),
+    ("git", TOOL_GIT),
+    ("lsp", TOOL_LSP),
+    ("memory", TOOL_MEMORY),
+    ("cron", TOOL_CRON),
+    ("browser", TOOL_ZBROWSER),
+    ("workflow", TOOL_WORKFLOW),
     (TOOL_WEB_SEARCH, TOOL_ZSEARCH),
 ];
 
@@ -3514,6 +3520,10 @@ pub const PLAN_MODE_SCOPED_TOOLS: &[&str] = &[
 pub const MUTATING_FILE_TOOLS: &[&str] = &[TOOL_WRITE_FILE, TOOL_HASH_EDIT, TOOL_APPLY_PATCH];
 pub const VERIFICATION_SHELL_TOOLS: &[&str] = &[TOOL_SHELL_EXEC, TOOL_JOB_WAIT];
 
+/// Outer fallback router deadlines preventing hung MCP/LSP/custom tools from stalling waves indefinitely.
+pub const TOOL_ROUTER_STANDARD_TIMEOUT_SECS: u64 = 180;
+pub const TOOL_ROUTER_LONG_TIMEOUT_SECS: u64 = 900;
+
 /// Bulky ephemeral tools eligible for Stage-A lossless microcompaction once outside the recent tail.
 pub const MICROCOMPACTABLE_TOOLS: &[&str] = &[
     TOOL_READ_FILE,
@@ -3522,6 +3532,7 @@ pub const MICROCOMPACTABLE_TOOLS: &[&str] = &[
     TOOL_GLOB_FIND,
     TOOL_LIST_DIR,
     TOOL_GIT,
+    TOOL_LSP,
     TOOL_SHELL_EXEC,
     TOOL_WEB_FETCH,
     TOOL_WEB_SEARCH,
@@ -3895,6 +3906,7 @@ pub const ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS: &[&str] = &[
 // Provider protocol constants
 pub const PROVIDER_ID_OPENAI_CODEX: &str = "openai_codex";
 pub const PROVIDER_ID_GEMINI: &str = "gemini";
+pub const PROVIDER_ID_MISTRAL: &str = "mistral";
 /// Official Google Gemini 2.5+/3 OpenAI-compat fallback sentinel injected ONLY on historical
 /// assistant tool calls that originated from another provider (e.g. cross-provider failover or
 /// mid-session model switches) so Gemini's multi-turn `thought_signature` validator never 400s.
@@ -4527,17 +4539,17 @@ pub const MODEL_RELIABILITY_LOW_PASS_RATE: f64 = 0.72;
 pub const MODEL_RELIABILITY_DEFAULT_LIMIT: usize = 32;
 pub const MODEL_BOOSTER_ESCALATE_STRIKE_THRESHOLD: u32 = 2;
 pub const MODEL_BOOSTER_DIET_CORE_TOOLS: &[&str] = &[
-    "read_file",
-    "write_file",
-    "hash_edit",
-    "apply_patch",
-    "code_search",
-    "glob_find",
-    "shell_exec",
-    "session_task",
-    "tool_search",
-    "invoke_tool",
-    "batch_tools",
+    TOOL_READ_FILE,
+    TOOL_WRITE_FILE,
+    TOOL_HASH_EDIT,
+    TOOL_APPLY_PATCH,
+    TOOL_CODE_SEARCH,
+    TOOL_GLOB_FIND,
+    TOOL_SHELL_EXEC,
+    TOOL_SESSION_TASK,
+    TOOL_TOOL_SEARCH,
+    TOOL_INVOKE_TOOL,
+    TOOL_BATCH_TOOLS,
 ];
 // Unified Goldilocks Schema Budget (continuous Beta-Binomial friction + utility-density knapsack)
 pub const TOOL_BUDGET_CONTEXT_FRACTION: f64 = 0.12;
@@ -5976,3 +5988,37 @@ pub const BING_CK_A_MARKER: &str = "bing.com/ck/a";
 pub const NPM_PACKAGE_URL_PREFIX: &str = "https://www.npmjs.com/package/";
 pub const DOI_URL_PREFIX: &str = "https://doi.org/";
 pub const PYPI_PROJECT_URL_PREFIX: &str = "https://pypi.org/project/";
+
+/// Bounds keeping `<deferred_tools>` Tier-2 catalog compact even with large MCP fleets.
+pub const DEFERRED_CATALOG_MAX_BRIEF_CHARS: usize = 110;
+pub const DEFERRED_CATALOG_MAX_MCP_TOOLS: usize = 40;
+
+/// Centralized schema enum tables shared across tool definitions (zero hardcoding).
+pub const HOST_APP_CATEGORIES: &[&str] = &[
+    "music",
+    "image_viewer",
+    "video",
+    "browser",
+    "editor",
+    "terminal",
+    "file_manager",
+    "document",
+    "communication",
+    "graphics",
+    "utility",
+];
+pub const HOST_TARGET_KINDS: &[&str] = &["audio", "image", "video", "dir", "url", "file"];
+pub const RESEARCH_SOURCE_TIERS: &[&str] = &[
+    "official_docs",
+    "source_repo",
+    "paper_spec",
+    "release_notes",
+    "tech_blog",
+    "news",
+    "community",
+    "general",
+];
+pub const RESEARCH_SOURCE_ROLES: &[&str] = &["primary", "benchmark", "changelog", "reference"];
+pub const CRON_TARGET_CHANNELS: &[&str] = &["webui", "telegram", "cli"];
+pub const SESSION_SEARCH_CHANNELS: &[&str] = &["webui", "telegram", "cli", "cron"];
+pub const KNOWLEDGE_GRAPH_SCOPES: &[&str] = &["project", "global"];

@@ -6,6 +6,7 @@
 
 use crate::jail::resolve_workspace_or_hub_path;
 use crate::sandbox::{ShellSandboxPolicy, install_sandbox_on_command};
+use crate::shell::sanitize_binary_shell_output;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -20,7 +21,7 @@ use zenko_core::{
     SCRIPT_BLOCK_DEFAULT_DESC, SCRIPT_BLOCK_DESC_PREFIX, SCRIPT_BLOCK_EXT,
     SCRIPT_BLOCK_HEADER_SCAN_LINES, SCRIPT_BLOCK_MAX_ARGS, SCRIPT_BLOCK_MAX_BYTES,
     SCRIPT_BLOCK_MAX_LIST, SCRIPT_BLOCK_SLUG_MAX_CHARS, SCRIPT_BLOCKS_DIR_NAME, SHELL_BIN_UNIX,
-    SHELL_MAX_TIMEOUT_SECS, ScriptBlockAction, TOOL_SCRIPT_BLOCK, Tool, ToolConcurrency,
+    SHELL_MAX_TIMEOUT_SECS, SHELL_MIN_OUTPUT_BYTES, ScriptBlockAction, TOOL_SCRIPT_BLOCK, Tool, ToolConcurrency,
     ToolContext, ToolExposure, ToolOutput, ToolSet, ToolSpec, ZenkoError, write_owner_only_atomic,
 };
 
@@ -413,6 +414,10 @@ impl Tool for ScriptBlockTool {
                     .stderr(Stdio::piped())
                     .kill_on_drop(true)
                     .env_clear();
+                #[cfg(unix)]
+                {
+                    cmd.process_group(0);
+                }
                 for key in SAFE_SHELL_ENV_KEYS {
                     if let Ok(val) = std::env::var(key) {
                         cmd.env(key, val);
@@ -444,15 +449,26 @@ impl Tool for ScriptBlockTool {
                 };
 
                 let code = output.status.code().unwrap_or(-1);
-                let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
-                let stderr = String::from_utf8_lossy(&output.stderr);
+                let stdout_raw = String::from_utf8_lossy(&output.stdout);
+                let stderr_raw = String::from_utf8_lossy(&output.stderr);
+                let stdout = sanitize_binary_shell_output(&stdout_raw);
+                let stderr = sanitize_binary_shell_output(&stderr_raw);
+                let mut combined = stdout.into_owned();
                 if !stderr.is_empty() {
                     if !combined.is_empty() && !combined.ends_with('\n') {
                         combined.push('\n');
                     }
                     combined.push_str(&stderr);
                 }
-                let text = format!("exit_code: {code}\n{combined}");
+                let mut text = format!("exit_code: {code}\n{combined}");
+                let limit = ctx.max_output_bytes.max(SHELL_MIN_OUTPUT_BYTES);
+                if text.len() > limit {
+                    let truncated = &text[..text.floor_char_boundary(limit)];
+                    text = format!(
+                        "{truncated}\n\n[output truncated at {limit} bytes; full length {} bytes]",
+                        text.len()
+                    );
+                }
                 Ok(match code == 0 {
                     true => ToolOutput::ok(text),
                     false => ToolOutput::err(text),

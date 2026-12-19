@@ -13,8 +13,9 @@
 
 use crate::constants::{
     ARTIFACT_PATH_PREFIX, CODEX_PATCH_ADD_FILE, CODEX_PATCH_MOVE_TO, CODEX_PATCH_UPDATE_FILE,
-    HUB_PATH_PREFIX, PATCH_TARGET_LINE_PREFIXES, TOOL_APPLY_PATCH, TOOL_RESOURCE_PATH_ARG_KEYS,
-    TOOL_RESOURCE_URL_ARG_KEYS, TOOL_SCOPE_BOTTOM_SENTINEL,
+    HUB_PATH_PREFIX, PATCH_TARGET_LINE_PREFIXES, TOOL_APPLY_PATCH, TOOL_CODE_SEARCH,
+    TOOL_GLOB_FIND, TOOL_LIST_DIR, TOOL_RESOURCE_PATH_ARG_KEYS, TOOL_RESOURCE_URL_ARG_KEYS,
+    TOOL_SCOPE_BOTTOM_SENTINEL, TOOL_SCRIPT_BLOCK, TOOL_SHELL_EXEC,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -86,9 +87,35 @@ impl ResourceScope {
                 self.allowed_paths
             ));
         }
-        // Internal read-only artifact handles remain accessible unless scope is denied-all.
-        if trimmed.starts_with(ARTIFACT_PATH_PREFIX) || trimmed.starts_with(HUB_PATH_PREFIX) {
+        // Internal read-only spilled artifact handles remain accessible unless scope is denied-all.
+        if trimmed.starts_with(ARTIFACT_PATH_PREFIX) {
             return Ok(());
+        }
+        // `hub:` paths are only permitted under narrowed `allowed_paths` if explicitly allowlisted.
+        if let Some(hub_rel) = trimmed.strip_prefix(HUB_PATH_PREFIX) {
+            let Some(norm_hub_rel) = normalize_relative_path(hub_rel) else {
+                return Err(format!(
+                    "Hub path `{raw_path}` denied: unsafe or empty hub path under narrowed `allowed_paths`."
+                ));
+            };
+            let hub_allowed = self.allowed_paths.iter().any(|p| {
+                p.trim()
+                    .strip_prefix(HUB_PATH_PREFIX)
+                    .and_then(|pref| match pref.trim() {
+                        "" | "." | "./" => Some(String::new()),
+                        other => normalize_relative_path(other),
+                    })
+                    .is_some_and(|prefix| {
+                        prefix.is_empty() || path_within_prefix(&norm_hub_rel, &prefix)
+                    })
+            });
+            return match hub_allowed {
+                true => Ok(()),
+                false => Err(format!(
+                    "Hub path `{raw_path}` is outside this session's scoped `allowed_paths` ({:?}).",
+                    self.allowed_paths
+                )),
+            };
         }
         let Some(norm) = normalize_relative_path(trimmed) else {
             return Err(format!(
@@ -143,8 +170,30 @@ impl ResourceScope {
         if self.is_unrestricted() {
             return Ok(());
         }
+        let canonical = crate::resolve_tool_name_alias(tool_name);
+        // Arbitrary shell or script execution cannot be statically confined to narrowed
+        // path or domain subsets — block them whenever either resource scope is narrowed.
+        if canonical == TOOL_SHELL_EXEC
+            || (canonical == TOOL_SCRIPT_BLOCK
+                && args
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .and_then(crate::ScriptBlockAction::parse)
+                    .is_none_or(|a| matches!(a, crate::ScriptBlockAction::Run)))
+        {
+            return Err(format!(
+                "Tool `{canonical}` denied under narrowed resource scope (`allowed_paths`={:?}, `allowed_domains`={:?}): arbitrary shell/script commands bypass path and domain confinement.",
+                self.allowed_paths, self.allowed_domains
+            ));
+        }
         if !self.allowed_paths.is_empty() {
-            for candidate in extract_candidate_paths(tool_name, args) {
+            let candidates = extract_candidate_paths(canonical, args);
+            if candidates.is_empty()
+                && matches!(canonical, TOOL_CODE_SEARCH | TOOL_GLOB_FIND | TOOL_LIST_DIR)
+            {
+                self.permits_path(".")?;
+            }
+            for candidate in candidates {
                 self.permits_path(&candidate)?;
             }
         }
@@ -498,5 +547,38 @@ mod tests {
                 .permits_tool_args("read_file", &json!({ "path": "crates/zenko-webui/../zenko-core/src/lib.rs" }))
                 .is_err()
         );
+
+        // Omitted-path search tools must NOT escape narrowed allowed_paths to workspace root `.`
+        assert!(
+            parent
+                .permits_tool_args("code_search", &json!({ "pattern": "secret" }))
+                .is_err()
+        );
+        assert!(
+            parent
+                .permits_tool_args("glob_find", &json!({ "pattern": "**/*" }))
+                .is_err()
+        );
+        assert!(parent.permits_tool_args("list_dir", &json!({})).is_err());
+        assert!(
+            parent
+                .permits_tool_args("code_search", &json!({ "pattern": "foo", "path": "crates/zenko-webui/src" }))
+                .is_ok()
+        );
+
+        // Shell and script_block(run) must be denied under narrowed resource scopes
+        assert!(
+            parent
+                .permits_tool_args("shell_exec", &json!({ "command": "cat Cargo.toml", "cwd": "crates/zenko-core" }))
+                .is_err()
+        );
+        assert!(
+            parent
+                .permits_tool_args("script_block", &json!({ "action": "run", "name": "probe" }))
+                .is_err()
+        );
+
+        // Unallowlisted `hub:` paths are denied under narrowed allowed_paths
+        assert!(parent.permits_path("hub:secrets/notes.md").is_err());
     }
 }

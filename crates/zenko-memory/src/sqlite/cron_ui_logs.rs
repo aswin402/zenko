@@ -294,11 +294,16 @@ impl SqliteStore {
                 }
             }
 
-            // 3. Top tools from tool events via native SQLite json_extract (zero regex)
+            // 3. Top tools from tool events via native SQLite json_extract (unwraps `invoke_tool`
+            //    to `effective_tool` when recorded so deferred/MCP tools appear by real name).
             let mut top_tools = Vec::new();
             {
                 let mut stmt = conn.prepare(
-                    "SELECT COALESCE(json_extract(content_json, '$.tool_name'), 'tool') AS tname,
+                    "SELECT COALESCE(
+                                NULLIF(json_extract(content_json, '$.effective_tool'), ''),
+                                json_extract(content_json, '$.tool_name'),
+                                'tool'
+                            ) AS tname,
                             COUNT(*) AS cnt,
                             SUM(CASE WHEN COALESCE(json_extract(content_json, '$.is_error'), 0) != 0 THEN 1 ELSE 0 END) AS errs,
                             COALESCE(AVG(CAST(COALESCE(json_extract(content_json, '$.duration_ms'), 0) AS REAL)), 0.0) AS avg_ms

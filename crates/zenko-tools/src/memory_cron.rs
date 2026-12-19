@@ -894,10 +894,11 @@ impl Tool for MemoryTool {
                     .get("path")
                     .and_then(Value::as_str)
                     .ok_or_else(|| ZenkoError::Tool("`mount_resource` requires `path`".into()))?;
-                let resolved = crate::jail::resolve_readable_path(
+                let resolved = crate::jail::resolve_readable_path_for_session(
                     &ctx.workspace_dir,
                     &ctx.hub_dir,
                     &ctx.data_dir,
+                    &ctx.session_id,
                     raw_path,
                     true,
                 )?;
@@ -1048,7 +1049,7 @@ impl Tool for SessionSearchTool {
                     "around_event_id": { "type": "string", "description": "Optional event_id from a prior hit to expand ±window surrounding turns" },
                     "window": { "type": "integer", "description": "Turns before/after `around_event_id` (default 3, max 8)" },
                     "since": { "type": "string", "description": "Optional time window: e.g. '24h', '7d', '30d', or '2026-11-01'" },
-                    "channel": { "type": "string", "description": "Optional channel filter: webui | telegram | cli | cron" },
+                    "channel": { "type": "string", "enum": zenko_core::SESSION_SEARCH_CHANNELS, "description": "Optional channel filter" },
                     "workspace": { "type": "string", "enum": ["current", "all"], "description": "Scope to current git repo/workspace (default) or search all workspaces" },
                     "session_id": { "type": "string", "description": "Optional specific session ID to search inside" },
                     "role": { "type": "string", "enum": ["user", "assistant", "tool", "system"], "description": "Optional role filter" },
@@ -1250,7 +1251,7 @@ impl Tool for CronTool {
                     "script_path": { "type": "string", "description": "Script filename/subpath inside ~/zenko_hub/scripts/ (required when kind=script)" },
                     "workflow_slug": { "type": "string", "description": "Workflow slug under `zenko://workflows/` (required when kind=workflow)" },
                     "enabled": { "type": "boolean", "description": "Enable/pause toggle for update or toggle" },
-                    "target_channel": { "type": "string", "description": "webui | telegram | cli" }
+                    "target_channel": { "type": "string", "enum": zenko_core::CRON_TARGET_CHANNELS, "description": "Delivery channel" }
                 },
                 "required": ["action"]
             }),

@@ -631,41 +631,57 @@ impl BrowserManager {
                 let (tabs, suspended_tab_count, workspaces) = Self::decorate_tabs(raw_tabs, active);
                 Self::remember_tabs_urls(active, &tabs);
                 let active_tab = tabs.iter().find(|t| t.active).or_else(|| tabs.first());
-                let (rss_mb, pss_mb, renderer_count) = match active
-                    .backend
-                    .process_id()
-                    .and_then(measure_process_tree_stats)
-                {
-                    Some((rss, pss, renderers)) => (Some(rss), Some(pss), Some(renderers)),
-                    None => (None, None, None),
-                };
+                let active_url = active_tab.map(|t| t.url.clone());
+                let active_title = active_tab.map(|t| t.title.clone());
+                let backend_name = active.backend.backend_name().to_string();
+                let mode = active.backend.mode();
+                let profile = active.profile.clone();
+                let binary_path = active.backend.binary_path().map(String::from);
+                let cdp_endpoint = active.backend.cdp_endpoint().map(String::from);
+                let last_action = active.last_action.clone();
+                let idle_secs = active.last_used.elapsed().as_secs();
+                let proc_pid = active.backend.process_id();
                 let pending_dialog = active.backend.pending_dialog().await;
                 let downloads_count = active.backend.list_downloads().await.len();
                 let active_routes_count = active.backend.list_routes().await.len();
+                drop(guard);
+                let (rss_mb, pss_mb, renderer_count) = match proc_pid {
+                    Some(pid) => match tokio::task::spawn_blocking(move || {
+                        measure_process_tree_stats(pid)
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                    {
+                        Some((rss, pss, renderers)) => (Some(rss), Some(pss), Some(renderers)),
+                        None => (None, None, None),
+                    },
+                    None => (None, None, None),
+                };
                 return BrowserRuntimeStatus {
                     enabled: cfg.enabled,
                     running: true,
-                    backend: active.backend.backend_name().to_string(),
+                    backend: backend_name,
                     configured_backend: configured.as_str().to_string(),
                     available_backends: available,
-                    mode: active.backend.mode(),
-                    profile: active.profile.clone(),
-                    binary_path: active.backend.binary_path().map(String::from),
-                    cdp_endpoint: active.backend.cdp_endpoint().map(String::from),
+                    mode,
+                    profile,
+                    binary_path,
+                    cdp_endpoint,
                     tab_count: tabs.len(),
                     suspended_tab_count,
-                    active_url: active_tab.map(|t| t.url.clone()),
-                    active_title: active_tab.map(|t| t.title.clone()),
+                    active_url,
+                    active_title,
                     tabs,
                     workspaces,
                     rss_mb,
                     pss_mb,
                     renderer_count,
-                    last_action: active.last_action.clone(),
+                    last_action,
                     pending_dialog,
                     downloads_count,
                     active_routes_count,
-                    idle_secs: active.last_used.elapsed().as_secs(),
+                    idle_secs,
                     idle_timeout_secs: cfg.idle_timeout_secs,
                 };
             }
@@ -2504,19 +2520,19 @@ impl BrowserManager {
     ) -> Result<Value> {
         let norm = op.trim().to_ascii_lowercase();
         let slug = Self::sanitize_profile_name(raw_name, ZBROWSER_DEFAULT_PROFILE);
-        std::fs::create_dir_all(&self.states_dir)?;
+        tokio::fs::create_dir_all(&self.states_dir).await?;
 
         match norm.as_str() {
             "list" => {
                 let mut entries: Vec<Value> = Vec::new();
-                if let Ok(rd) = std::fs::read_dir(&self.states_dir) {
-                    for dent in rd.flatten() {
+                if let Ok(mut rd) = tokio::fs::read_dir(&self.states_dir).await {
+                    while let Ok(Some(dent)) = rd.next_entry().await {
                         let p = dent.path();
                         if p.extension().and_then(|e| e.to_str()) == Some("json")
                             && let Some(fname) = p.file_name().and_then(|n| n.to_str())
                         {
                             let stem = fname.trim_end_matches(".json");
-                            let bytes = dent.metadata().map(|m| m.len()).unwrap_or(0);
+                            let bytes = dent.metadata().await.map(|m| m.len()).unwrap_or(0);
                             entries.push(json!({
                                 "name": stem,
                                 "hub_path": format!("hub:{HUB_SUBDIR_ARTIFACTS_STATES}/{fname}"),
@@ -2548,8 +2564,16 @@ impl BrowserManager {
                     )
                     .await
                     .unwrap_or_else(|_| json!({}));
-                let url = storage.get("url").and_then(Value::as_str).unwrap_or("");
-                let origin = storage.get("origin").and_then(Value::as_str).unwrap_or("");
+                let url = storage
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let origin = storage
+                    .get("origin")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
                 let ls_len = storage
                     .get("local_storage")
                     .and_then(Value::as_object)
@@ -2560,6 +2584,7 @@ impl BrowserManager {
                     .and_then(Value::as_object)
                     .map(|m| m.len())
                     .unwrap_or(0);
+                let cookies_count = cookies.len();
                 let payload = json!({
                     "version": 1,
                     "name": slug,
@@ -2569,15 +2594,18 @@ impl BrowserManager {
                     "local_storage": storage.get("local_storage").cloned().unwrap_or_else(|| json!({})),
                     "session_storage": storage.get("session_storage").cloned().unwrap_or_else(|| json!({})),
                 });
-                let file_path = self.states_dir.join(format!("{slug}.json"));
-                zenko_core::write_owner_only_atomic(
-                    &file_path,
-                    serde_json::to_string_pretty(&payload)?.as_bytes(),
-                )?;
                 if let Some(id) = tid {
                     Self::record_tab_activity(active, &id, workspace, &format!("state:save {slug}"));
                 }
+                // Release the browser session mutex before performing disk persistence.
                 drop(guard);
+                let file_path = self.states_dir.join(format!("{slug}.json"));
+                let bytes = serde_json::to_vec_pretty(&payload)?;
+                tokio::task::spawn_blocking(move || {
+                    zenko_core::write_owner_only_atomic(&file_path, &bytes)
+                })
+                .await
+                .map_err(|e| ZenkoError::Tool(format!("browser state write join error: {e}")))??;
                 self.touch_activity();
                 Ok(json!({
                     "ok": true,
@@ -2586,20 +2614,23 @@ impl BrowserManager {
                     "hub_path": format!("hub:{HUB_SUBDIR_ARTIFACTS_STATES}/{slug}.json"),
                     "url": url,
                     "origin": origin,
-                    "cookies_count": cookies.len(),
+                    "cookies_count": cookies_count,
                     "local_storage_keys": ls_len,
                     "session_storage_keys": ss_len,
                 }))
             }
             "load" | "restore" => {
                 let file_path = self.states_dir.join(format!("{slug}.json"));
-                if !file_path.is_file() {
-                    return Err(ZenkoError::NotFound(format!(
-                        "saved browser state `{slug}` not found at {}",
-                        file_path.display()
-                    )));
-                }
-                let raw = std::fs::read_to_string(&file_path)?;
+                let raw = match tokio::fs::read_to_string(&file_path).await {
+                    Ok(s) => s,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        return Err(ZenkoError::NotFound(format!(
+                            "saved browser state `{slug}` not found at {}",
+                            file_path.display()
+                        )));
+                    }
+                    Err(e) => return Err(e.into()),
+                };
                 let parsed: Value = serde_json::from_str(&raw)
                     .map_err(|e| ZenkoError::Tool(format!("corrupt state file `{slug}`: {e}")))?;
                 let saved_url = parsed
@@ -2783,7 +2814,10 @@ impl BrowserManager {
         let (png, url, title, _) = self.screenshot(false, full_page, workspace).await?;
         match op.trim().to_ascii_lowercase().as_str() {
             "baseline" | "save" | "record" => {
-                let decoded = decode_png_rgba(&png)?;
+                let png_for_decode = png.clone();
+                let decoded = tokio::task::spawn_blocking(move || decode_png_rgba(&png_for_decode))
+                    .await
+                    .map_err(|e| ZenkoError::Tool(format!("PNG decode join error: {e}")))??;
                 let mut map = self.visual_baselines.lock().await;
                 map.insert(name.clone(), png.clone());
                 Ok((
@@ -2811,7 +2845,11 @@ impl BrowserManager {
                         "visual baseline `{name}` not found -- record it first with `diff(visual=true, diff_op=\"baseline\", name=\"{name}\")`"
                     ))
                 })?;
-                let (report, diff_png) = diff_png_bytes(&before, &png, tolerance)?;
+                let (report, diff_png) = tokio::task::spawn_blocking(move || {
+                    diff_png_bytes(&before, &png, tolerance)
+                })
+                .await
+                .map_err(|e| ZenkoError::Tool(format!("PNG diff join error: {e}")))??;
                 Ok((
                     json!({
                         "ok": true,

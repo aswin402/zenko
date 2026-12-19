@@ -997,39 +997,27 @@ impl Tool for ZSearchTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_ZSEARCH.into(),
-            description: "Native parallel metasearch + Readability, PDF & YouTube caption reader with Weighted RRF, word-boundary decoy filtering, source-tier authority (`primary`/`community`/`academic`), depth presets (`quick`/`standard`/`deep`), `similar_to_url` peer discovery, honest evidence telemetry (`unique_domains`/`thin_evidence`/`failed_engines`), and SQLite FTS5 caching. Zero-key fan-out across 27 engines (Bing Web, DuckDuckGo + Instant Answers, Reddit, Bluesky, Polymarket, YouTube + captions, Wikipedia, Wikidata, GitHub, GitLab, Docker Hub, MDN, crates.io, PyPI, npm, StackOverflow, arXiv, OpenAlex, HuggingFace Papers, Semantic Scholar, CrossRef, PubMed, HN, Google/Bing News RSS, Yahoo Finance; plus optional SearXNG/Brave/Tavily). Set `read_top=2..3` to concurrently extract top pages/transcripts in one call.".into(),
+            description: "Parallel zero-key metasearch + HTML/PDF/YouTube caption reader with weighted RRF fusion, domain fencing, `source_tier` (`primary`/`community`/`academic`), `depth` presets, `similar_to_url` discovery, and FTS5 caching. Set `read_top=2..3` to extract top pages in one call.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "Search query string (optional when `similar_to_url` is set)." },
-                    "similar_to_url": { "type": "string", "description": "Seed HTTP/HTTPS URL for Wigolo-style `find_similar` discovery (derives conceptual query and excludes the seed host)." },
-                    "category": {
-                        "type": "string",
-                        "enum": ZSEARCH_CATEGORIES,
-                        "description": "Category router: `auto` (default), `general`, `it`, `science`, `news`, `finance`, or `videos` (YouTube + captions)."
-                    },
-                    "source_tier": {
-                        "type": "string",
-                        "enum": ZSEARCH_SOURCE_TIERS,
-                        "description": "Optional source routing/authority mode: `all` (default), `primary` (boosts official docs/specs/repos, demotes blog farms), `community` (Reddit/HN/Bluesky/YouTube/Polymarket pulse), or `academic` (arXiv/OpenAlex/Semantic Scholar/PubMed/CrossRef)."
-                    },
-                    "depth": {
-                        "type": "string",
-                        "enum": ZSEARCH_DEPTHS,
-                        "description": "Search thoroughness preset: `quick` (fast, 3 engines, no read_top), `standard` (default), or `deep` (max parallel engines + automatic `read_top=2`)."
-                    },
+                    "query": { "type": "string", "description": "Search query (optional if `similar_to_url` set)." },
+                    "similar_to_url": { "type": "string", "description": "Seed URL for peer discovery (excludes seed host)." },
+                    "category": { "type": "string", "enum": ZSEARCH_CATEGORIES, "description": "Domain router (default `auto`)." },
+                    "source_tier": { "type": "string", "enum": ZSEARCH_SOURCE_TIERS, "description": "Authority routing (`all`, `primary`, `community`, `academic`)." },
+                    "depth": { "type": "string", "enum": ZSEARCH_DEPTHS, "description": "Thoroughness (`quick`, `standard`, `deep` with `read_top=2`)." },
                     "limit": { "type": "integer", "description": "Max fused results (default 8, cap 20)." },
-                    "read_top": { "type": "integer", "description": "Concurrently fetch (HTML, PDF, or YouTube captions), Readability-clean, cache in FTS5, and pack BM25 excerpts from top N results (0..5, default 0)." },
-                    "recency": { "type": "string", "enum": ["day", "week", "month", "year"], "description": "Optional freshness window." },
-                    "pageno": { "type": "integer", "description": "Optional pagination page number (1..5, default 1)." },
-                    "language": { "type": "string", "description": "Optional ISO language code (e.g. `en`, `de`, `all`)." },
-                    "safesearch": { "type": "integer", "enum": ZSEARCH_SEARXNG_SAFESEARCH_LEVELS, "description": "Optional content filter level for SearXNG (`0`=off, `1`=moderate, `2`=strict)." },
-                    "allowed_domains": { "type": "array", "items": { "type": "string" }, "description": "Optional domain allowlist." },
-                    "blocked_domains": { "type": "array", "items": { "type": "string" }, "description": "Optional domain denylist." },
-                    "engines": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit engine IDs (e.g. [\"reddit\", \"bluesky\", \"polymarket\", \"youtube\", \"github\", \"openalex\"])." },
-                    "min_score": { "type": "number", "description": "Optional normalized relevance cutoff 0.0..=1.0 relative to the top fused result." },
-                    "max_chars": { "type": "integer", "description": "Output character budget (800..24000, default 9000)." },
-                    "fresh": { "type": "boolean", "description": "Bypass cached query results and fetch live." }
+                    "read_top": { "type": "integer", "description": "Extract top N pages/PDFs/captions concurrently (0..5)." },
+                    "recency": { "type": "string", "enum": ["day", "week", "month", "year"], "description": "Freshness window." },
+                    "pageno": { "type": "integer", "description": "Pagination page (1..5)." },
+                    "language": { "type": "string", "description": "ISO language code (e.g. `en`, `all`)." },
+                    "safesearch": { "type": "integer", "enum": ZSEARCH_SEARXNG_SAFESEARCH_LEVELS, "description": "SearXNG filter (0=off, 1=moderate, 2=strict)." },
+                    "allowed_domains": { "type": "array", "items": { "type": "string" }, "description": "Domain allowlist." },
+                    "blocked_domains": { "type": "array", "items": { "type": "string" }, "description": "Domain denylist." },
+                    "engines": { "type": "array", "items": { "type": "string" }, "description": "Explicit engine IDs." },
+                    "min_score": { "type": "number", "description": "Normalized relevance cutoff 0.0..=1.0." },
+                    "max_chars": { "type": "integer", "description": "Output budget (800..24000, default 9000)." },
+                    "fresh": { "type": "boolean", "description": "Bypass cache and fetch live." }
                 }
             }),
             risk: RiskLevel::Safe,
@@ -1211,7 +1199,14 @@ impl Tool for ZSearchRecallTool {
     }
 
     fn concurrency(&self) -> ToolConcurrency {
-        ToolConcurrency::Shared
+        ToolConcurrency::Global
+    }
+
+    fn concurrency_for_args(&self, args: &Value) -> ToolConcurrency {
+        match zenko_core::is_scoped_tool_call_mutating(TOOL_ZSEARCH_RECALL, args) {
+            true => ToolConcurrency::Global,
+            false => ToolConcurrency::Shared,
+        }
     }
 
     fn exposure(&self) -> ToolExposure {

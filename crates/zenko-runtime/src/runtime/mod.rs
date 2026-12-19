@@ -414,6 +414,12 @@ impl SessionToolScope {
             ));
         }
         self.resource_scope.permits_tool_args(tool_name, args)?;
+        let is_mutating_for_ro = matches!(
+            orchestrator::classify_tool_category(tool_name, args),
+            orchestrator::ToolCategory::Mutation
+        ) || zenko_core::is_tool_call_mutating_for_read_only(
+            tool_name, args,
+        );
         match (
             self.role_id.as_deref().and_then(find_subagent_role),
             self.custom_read_only,
@@ -421,11 +427,7 @@ impl SessionToolScope {
             (Some(role_desc), _) => {
                 let mutating_mem = tool_name == TOOL_MEMORY
                     && zenko_core::is_scoped_tool_call_mutating(TOOL_MEMORY, args);
-                let blocked_by_ro = (role_desc.read_only || self.custom_read_only)
-                    && matches!(
-                        orchestrator::classify_tool_category(tool_name, args),
-                        orchestrator::ToolCategory::Mutation
-                    );
+                let blocked_by_ro = (role_desc.read_only || self.custom_read_only) && is_mutating_for_ro;
                 match !role_desc.permits_tool(tool_name) || mutating_mem || blocked_by_ro {
                     true => Err(format!(
                         "Subagent role `{}` policy denied tool `{}`.",
@@ -434,11 +436,11 @@ impl SessionToolScope {
                     false => Ok(()),
                 }
             }
-            (None, true) => match orchestrator::classify_tool_category(tool_name, args) {
-                orchestrator::ToolCategory::Mutation => Err(format!(
+            (None, true) => match is_mutating_for_ro {
+                true => Err(format!(
                     "Read-only session scope denied mutating tool `{tool_name}`."
                 )),
-                _ => Ok(()),
+                false => Ok(()),
             },
             (None, false) => Ok(()),
         }
@@ -490,7 +492,7 @@ pub(crate) struct SessionControl {
     output_dedup: Mutex<crate::read_less::SessionOutputDedup>,
     loaded_scoped_rules: Mutex<BTreeSet<String>>,
     last_microcompact_cut: AtomicUsize,
-    last_search_query: Mutex<Option<String>>,
+    last_search_query: Mutex<Option<(String, Vec<String>)>>,
     last_succeeded_tool: Mutex<Option<String>>,
     tainted_by_untrusted_output: AtomicBool,
 }
@@ -628,6 +630,10 @@ pub struct AgentRuntime {
     /// LMCache / CacheBlend prefix lock: freezes each session's initial micro-skill set so
     /// mid-session micro-skill promotions route to Tier-3 tail without busting Tier-1 KV cache.
     frozen_micro_skills: Mutex<HashMap<String, Vec<zenko_core::RepoMicroSkill>>>,
+    /// Per-session KV-cache lock for Goldilocks knapsack + Token Economy tool demotions so
+    /// turn-end telemetry updates never mutate Chunk 0 (`<deferred_tools>`) or Chunk 1 (`tools[]`)
+    /// mid-session when `freeze_tool_schemas` is enabled.
+    frozen_tool_demotions: Mutex<HashMap<String, BTreeSet<String>>>,
     /// Tier-3 volatile delta notices surfaced cleanly when memory changes mid-session.
     memory_deltas: Mutex<HashMap<String, Vec<String>>>,
     cron_notify: Arc<Notify>,
@@ -869,6 +875,7 @@ impl AgentRuntime {
             activated_deferred: Mutex::new(HashMap::new()),
             frozen_snapshots: Mutex::new(HashMap::new()),
             frozen_micro_skills: Mutex::new(HashMap::new()),
+            frozen_tool_demotions: Mutex::new(HashMap::new()),
             memory_deltas: Mutex::new(HashMap::new()),
             cron_notify,
             dream_notify: Arc::new(Notify::new()),
@@ -1036,6 +1043,120 @@ impl AgentRuntime {
         let servers = self.mcp_clients.list_status().await;
         self.emit(AgentEvent::McpServersUpdated { servers });
         Ok(status)
+    }
+
+    /// Builds a live Tool Lattice & Health telemetry report surfacing the read cache, Bayesian
+    /// tool circuit breakers, learned jargon aliases, transition graph, and MCP schema pins.
+    pub fn tool_lattice_report(&self) -> Result<zenko_core::ToolLatticeReport> {
+        let avail = self.effective_session_scope("").availability;
+        let (eager_tools, deferred_tools) =
+            self.tools
+                .exposure_counts_with_demotions(&BTreeSet::new(), &avail, |_| true);
+        let all_specs = self.tools.specs();
+        let mcp_tools = all_specs
+            .iter()
+            .filter(|s| s.name.starts_with(zenko_core::MCP_TOOL_PREFIX))
+            .count();
+
+        let health_rows = self.tool_health.list_snapshots();
+        let health: Vec<zenko_core::ToolLatticeHealthItem> = health_rows
+            .into_iter()
+            .map(|(tool_name, st)| zenko_core::ToolLatticeHealthItem {
+                tool_name,
+                alpha: st.alpha,
+                beta: st.beta,
+                posterior_mean: st.posterior_mean(),
+                ranking_multiplier: st.ranking_multiplier(),
+                consecutive_failures: st.consecutive_failures,
+                total_calls: st.total_calls,
+                circuit_open: st.is_circuit_open(),
+            })
+            .collect();
+        let open_circuits = health.iter().filter(|h| h.circuit_open).count();
+
+        let rc = self.read_cache.stats();
+        let rc_total = rc.hits.saturating_add(rc.misses);
+        let hit_rate = match rc_total {
+            0 => 0.0,
+            n => rc.hits as f64 / n as f64,
+        };
+        let read_cache = zenko_core::ToolLatticeReadCacheStats {
+            hits: rc.hits,
+            misses: rc.misses,
+            hit_rate,
+            stale_epoch_drops: rc.stale_epoch_drops,
+            external_drift_drops: rc.external_drift_drops,
+            aba_aborted_stores: rc.aba_aborted_stores,
+            invalidations: rc.invalidations,
+        };
+
+        let jargon_aliases: Vec<zenko_core::ToolLatticeJargonItem> = self
+            .jargon_aligner
+            .list_aliases(24)
+            .into_iter()
+            .map(|rec| {
+                let total = rec.pos.saturating_add(rec.neg);
+                let precision = match total {
+                    0 => 0.0,
+                    n => rec.pos as f64 / n as f64,
+                };
+                zenko_core::ToolLatticeJargonItem {
+                    stem: rec.stem,
+                    tool_name: rec.tool_name,
+                    pos: rec.pos,
+                    neg: rec.neg,
+                    precision,
+                }
+            })
+            .collect();
+        let transitions = self.tool_graph.top_edges(24);
+        let mcp_pins = self.store.list_mcp_tool_pins(None).unwrap_or_default();
+        let quarantined_mcp_pins = mcp_pins.iter().filter(|p| p.quarantined).count();
+
+        Ok(zenko_core::ToolLatticeReport {
+            catalog: zenko_core::ToolLatticeCatalogSummary {
+                total_tools: all_specs.len(),
+                eager_tools,
+                deferred_tools,
+                mcp_tools,
+                open_circuits,
+                quarantined_mcp_pins,
+            },
+            read_cache,
+            health,
+            jargon_aliases,
+            transitions,
+            mcp_pins,
+        })
+    }
+
+    /// Resets a tool's circuit breaker and Bayesian health state back to the healthy prior.
+    pub fn reset_tool_health(&self, tool_name: &str) -> Result<zenko_core::ToolHealthRecord> {
+        let trimmed = tool_name.trim();
+        if trimmed.is_empty() {
+            return Err(ZenkoError::Config("tool name cannot be empty".into()));
+        }
+        let rec = self.tool_health.reset(trimmed);
+        self.store.upsert_tool_health(&rec)?;
+        Ok(rec)
+    }
+
+    /// Clears a quarantined MCP tool's stored SHA-256 schema pin and immediately re-syncs its
+    /// server so legitimately upgraded schemas are re-scanned (still blocking hostile payloads)
+    /// and re-pinned cleanly.
+    pub async fn repin_mcp_tool(&self, server_name: &str, tool_name: &str) -> Result<bool> {
+        let srv = server_name.trim();
+        let tool = tool_name.trim();
+        if srv.is_empty() || tool.is_empty() {
+            return Err(ZenkoError::Config(
+                "MCP server_name and tool_name cannot be empty".into(),
+            ));
+        }
+        let removed = self.store.delete_mcp_tool_pin(srv, tool)?;
+        if removed {
+            let _ = self.sync_mcp_server(srv).await;
+        }
+        Ok(removed)
     }
 
     /// Adds or replaces an external MCP server in `zenko.toml`, disconnects any stale live session
@@ -1809,6 +1930,10 @@ impl AgentRuntime {
         if let Ok(mut ms) = self.frozen_micro_skills.lock() {
             ms.remove(session_id);
         }
+        if let Ok(mut td) = self.frozen_tool_demotions.lock() {
+            td.remove(session_id);
+        }
+        self.read_cache.clear_session(session_id);
         self.prefix_cache.clear_session(session_id);
         if let Ok(mut deltas) = self.memory_deltas.lock() {
             deltas.remove(session_id);
@@ -1831,13 +1956,25 @@ impl AgentRuntime {
                 && cached_ws == workspace_dir {
                     return Ok(snap.clone());
                 }
+        let scope = self.effective_session_scope(session_id);
+        let policy_flags = zenko_memory::SnapshotPolicyFlags {
+            zpowers_enabled: scope.availability.zpowers_enabled && !scope.availability.is_subagent,
+            ask_user_enabled: !scope.availability.is_subagent,
+            web_search_enabled: scope.availability.web_search_enabled,
+        };
         let loaded = match workspace_dir == self.snapshots.workspace_dir() {
-            true => self
-                .snapshots
-                .load_snapshot_with_skill_options(cfg.context.auto_repo_rules, &cfg.skills)?,
+            true => self.snapshots.load_snapshot_with_policy_flags(
+                cfg.context.auto_repo_rules,
+                &cfg.skills,
+                policy_flags,
+            )?,
             false => SnapshotManager::new(cfg.resolved_data_dir(), workspace_dir)
                 .with_hub_dir(cfg.resolved_hub_dir())
-                .load_snapshot_with_skill_options(cfg.context.auto_repo_rules, &cfg.skills)?,
+                .load_snapshot_with_policy_flags(
+                    cfg.context.auto_repo_rules,
+                    &cfg.skills,
+                    policy_flags,
+                )?,
         };
         let arc = Arc::new(loaded);
         if let Ok(mut map) = self.frozen_snapshots.lock() {
@@ -2550,6 +2687,12 @@ impl AgentRuntime {
             true => self.store.list_pruned_tools(&repo_scope).unwrap_or_default(),
             false => BTreeSet::new(),
         };
+        let effective_demotions = self
+            .frozen_tool_demotions
+            .lock()
+            .ok()
+            .and_then(|m| m.get(session_id).cloned())
+            .unwrap_or_else(|| economy_pruned_tools.clone());
         let active_micro_skills = match cfg.economy.enabled && cfg.economy.auto_micro_skills {
             true => self
                 .frozen_micro_skills
@@ -2568,19 +2711,19 @@ impl AgentRuntime {
         let active_specs = self.tools.specs_for_session_with_demotions(
             cfg.context.deferred_tool_loading,
             &activated,
-            &economy_pruned_tools,
+            &effective_demotions,
             &scope.availability,
             |spec| scope.permits_spec(spec),
         );
         let (eager_tools_count, deferred_available_count) =
             self.tools.exposure_counts_with_demotions(
-                &economy_pruned_tools,
+                &effective_demotions,
                 &scope.availability,
                 |spec| scope.permits_spec(spec),
             );
         let deferred_catalog = match cfg.context.deferred_tool_loading {
             true => self.tools.deferred_catalog_text_with_demotions(
-                &economy_pruned_tools,
+                &effective_demotions,
                 &scope.availability,
                 |spec| scope.permits_spec(spec),
             ),
@@ -4235,6 +4378,7 @@ impl AgentRuntime {
         let report = self.checkpoints.rewind(&cp_cfg, req).await?;
         self.clear_session_output_dedup(&report.session_id);
         self.clear_session_scoped_rules(&report.session_id);
+        self.read_cache.clear_session(&report.session_id);
         if matches!(
             req.mode,
             zenko_core::RewindMode::CodeAndConversation | zenko_core::RewindMode::CodeOnly
@@ -4578,19 +4722,55 @@ impl AgentRuntime {
         }
     }
 
-    pub(crate) fn set_last_search_query(&self, session_id: &str, query: &str) {
+    pub(crate) fn set_last_search_query(
+        &self,
+        session_id: &str,
+        query: &str,
+        candidates: &[String],
+    ) {
         let ctrl = self.session_control(session_id);
         if let Ok(mut slot) = ctrl.last_search_query.lock() {
-            *slot = Some(query.to_string());
+            *slot = Some((query.to_string(), candidates.to_vec()));
         }
     }
 
-    pub(crate) fn take_last_search_query(&self, session_id: &str) -> Option<String> {
+    pub(crate) fn clear_last_search_query(&self, session_id: &str) {
         let ctrl = self.session_control(session_id);
-        ctrl.last_search_query
+        if let Ok(mut slot) = ctrl.last_search_query.lock() {
+            *slot = None;
+        }
+    }
+
+    /// Consumes the pending `tool_search` query (single-use `slot.take()`) ONLY when `tool_name`
+    /// was surfaced by that search (or when candidate list is empty), preventing cross-turn or
+    /// unrelated-tool poisoning of `JargonAligner`.
+    pub(crate) fn take_last_search_query_for_tool(
+        &self,
+        session_id: &str,
+        tool_name: &str,
+    ) -> Option<String> {
+        let ctrl = self.session_control(session_id);
+        let mut slot = ctrl.last_search_query.lock().ok()?;
+        let matches_candidate = slot
+            .as_ref()
+            .is_some_and(|(_, cands)| cands.is_empty() || cands.iter().any(|c| c == tool_name));
+        match matches_candidate {
+            true => slot.take().map(|(q, _)| q),
+            false => None,
+        }
+    }
+
+    pub(crate) fn frozen_tool_demotions_for(&self, session_id: &str) -> Option<BTreeSet<String>> {
+        self.frozen_tool_demotions
             .lock()
             .ok()
-            .and_then(|slot| slot.clone())
+            .and_then(|map| map.get(session_id).cloned())
+    }
+
+    pub(crate) fn set_frozen_tool_demotions(&self, session_id: &str, demotions: BTreeSet<String>) {
+        if let Ok(mut map) = self.frozen_tool_demotions.lock() {
+            map.insert(session_id.to_string(), demotions);
+        }
     }
 
     pub(crate) fn mark_session_untrusted_taint(&self, session_id: &str) {

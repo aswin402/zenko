@@ -4074,6 +4074,69 @@ export interface PersonaGreetingSnapshot {
   allow_agent: boolean
 }
 
+export interface ToolLatticeHealthItem {
+  tool_name: string
+  alpha: number
+  beta: number
+  posterior_mean: number
+  ranking_multiplier: number
+  consecutive_failures: number
+  total_calls: number
+  circuit_open: boolean
+}
+
+export interface ToolLatticeReadCacheStats {
+  hits: number
+  misses: number
+  hit_rate: number
+  stale_epoch_drops: number
+  external_drift_drops: number
+  aba_aborted_stores: number
+  invalidations: number
+}
+
+export interface ToolLatticeCatalogSummary {
+  total_tools: number
+  eager_tools: number
+  deferred_tools: number
+  mcp_tools: number
+  open_circuits: number
+  quarantined_mcp_pins: number
+}
+
+export interface ToolLatticeJargonItem {
+  stem: string
+  tool_name: string
+  pos: number
+  neg: number
+  precision: number
+}
+
+export interface ToolLatticeTransitionItem {
+  from_tool: string
+  to_tool: string
+  count: number
+}
+
+export interface McpToolPinRecord {
+  server_name: string
+  tool_name: string
+  schema_sha256: string
+  first_seen_at: string
+  last_seen_at: string
+  quarantined: boolean
+  quarantine_reason?: string | null
+}
+
+export interface ToolLatticeReport {
+  catalog: ToolLatticeCatalogSummary
+  read_cache: ToolLatticeReadCacheStats
+  health: ToolLatticeHealthItem[]
+  jargon_aliases: ToolLatticeJargonItem[]
+  transitions: ToolLatticeTransitionItem[]
+  mcp_pins: McpToolPinRecord[]
+}
+
 export type ActiveView =
   | 'chat'
   | 'telemetry'

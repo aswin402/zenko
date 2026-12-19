@@ -314,3 +314,50 @@ pub async fn api_economy_evolve(
             .into_response(),
     }
 }
+
+// ─── Tool Lattice Telemetry & Controls ────────────────────────────────────────
+
+pub async fn api_get_tool_lattice(State(state): State<WebState>) -> Response {
+    match state.runtime.tool_lattice_report() {
+        Ok(report) => Json(report).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn api_reset_tool_health(
+    State(state): State<WebState>,
+    Path(name): Path<String>,
+) -> Response {
+    match state.runtime.reset_tool_health(&name) {
+        Ok(record) => Json(json!({ "ok": true, "record": record })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn api_repin_mcp_tool(
+    State(state): State<WebState>,
+    Path((server, tool)): Path<(String, String)>,
+) -> Response {
+    match state.runtime.repin_mcp_tool(&server, &tool).await {
+        Ok(removed) => Json(json!({
+            "ok": true,
+            "removed": removed,
+            "server": server,
+            "tool": tool,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}

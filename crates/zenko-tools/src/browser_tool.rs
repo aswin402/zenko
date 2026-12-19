@@ -59,115 +59,111 @@ impl Tool for ZBrowserTool {
     }
 
     fn spec(&self) -> ToolSpec {
-        let s = json!({ "type": "string" });
-        let b = json!({ "type": "boolean" });
-        let i = json!({ "type": "integer" });
-        let n = json!({ "type": "number" });
         let mut props = serde_json::Map::new();
         for (k, v) in [
             ("action", json!({ "type": "string", "enum": ZBROWSER_ALL_ACTIONS, "description": "Action to run." })),
-            ("url", s.clone()),
+            ("url", json!({ "type": "string", "description": "Target HTTP/HTTPS URL." })),
             ("mode", json!({ "type": "string", "enum": ZBROWSER_DISPLAY_MODES, "description": "headless|gui|attach." })),
             ("backend", json!({ "type": "string", "enum": ZBROWSER_BACKENDS, "description": "Engine override (default auto)." })),
-            ("profile", s.clone()),
-            ("workspace", s.clone()),
-            ("isolated", b.clone()),
-            ("cdp_url", s.clone()),
-            ("new_tab", b.clone()),
+            ("profile", json!({ "type": "string", "description": "Persistent browser profile slug." })),
+            ("workspace", json!({ "type": "string", "description": "Named tab workspace slug." })),
+            ("isolated", json!({ "type": "boolean", "description": "Use ephemeral incognito profile." })),
+            ("cdp_url", json!({ "type": "string", "description": "Existing Chrome DevTools WS/HTTP URL (`attach`)." })),
+            ("new_tab", json!({ "type": "boolean", "description": "Open URL in a fresh tab." })),
             ("tab", json!({ "type": "string", "description": "Tab index/id/URL." })),
-            ("min_idle_secs", i.clone()),
+            ("min_idle_secs", json!({ "type": "integer", "description": "Idle threshold for tab suspension (seconds)." })),
             ("ref", json!({ "type": "string", "description": "Element ref `@eN` or `axN`." })),
             ("index", json!({ "type": "integer", "description": "Element index `[N]`." })),
             ("selector", json!({ "type": "string", "description": "CSS selector." })),
-            ("x", n.clone()),
-            ("y", n.clone()),
-            ("to_x", n.clone()),
-            ("to_y", n.clone()),
-            ("from_ref", s.clone()),
-            ("from_index", i.clone()),
-            ("from_selector", s.clone()),
-            ("to_ref", s.clone()),
-            ("to_index", i.clone()),
-            ("to_selector", s.clone()),
-            ("steps", i.clone()),
-            ("button", json!({ "type": "string", "enum": ZBROWSER_MOUSE_BUTTONS })),
-            ("double_click", b.clone()),
-            ("compositor", b.clone()),
+            ("x", json!({ "type": "number", "description": "Viewport X coordinate (px)." })),
+            ("y", json!({ "type": "number", "description": "Viewport Y coordinate (px)." })),
+            ("to_x", json!({ "type": "number", "description": "Drag destination X (px)." })),
+            ("to_y", json!({ "type": "number", "description": "Drag destination Y (px)." })),
+            ("from_ref", json!({ "type": "string", "description": "Drag source element ref." })),
+            ("from_index", json!({ "type": "integer", "description": "Drag source element index." })),
+            ("from_selector", json!({ "type": "string", "description": "Drag source CSS selector." })),
+            ("to_ref", json!({ "type": "string", "description": "Drag target element ref." })),
+            ("to_index", json!({ "type": "integer", "description": "Drag target element index." })),
+            ("to_selector", json!({ "type": "string", "description": "Drag target CSS selector." })),
+            ("steps", json!({ "type": "integer", "description": "Interpolated drag motion steps." })),
+            ("button", json!({ "type": "string", "enum": ZBROWSER_MOUSE_BUTTONS, "description": "Mouse button." })),
+            ("double_click", json!({ "type": "boolean", "description": "Emit double-click." })),
+            ("compositor", json!({ "type": "boolean", "description": "Dispatch native OS/compositor input event." })),
             ("force", json!({ "type": "boolean", "description": "Override strict click actionability/occlusion guard." })),
-            ("text", s.clone()),
-            ("label", s.clone()),
+            ("text", json!({ "type": "string", "description": "Input text, visible text locator, or wait substring." })),
+            ("label", json!({ "type": "string", "description": "Semantic locator: form label text." })),
             ("placeholder", json!({ "type": "string", "description": "Semantic locator: match input placeholder." })),
             ("exact", json!({ "type": "boolean", "description": "Exact semantic locator text/name match." })),
-            ("value", s.clone()),
+            ("value", json!({ "type": "string", "description": "Option value (`select_option`) or field value." })),
             ("fields", json!({ "type": "array", "items": { "type": "object" }, "description": "Form fields for fill_form." })),
             ("file_paths", json!({ "type": "array", "items": { "type": "string" }, "description": "Jailed files for upload_file." })),
-            ("cookie_op", json!({ "type": "string", "enum": ZBROWSER_COOKIE_OPS })),
-            ("reveal", b.clone()),
-            ("dialog_op", json!({ "type": "string", "enum": ZBROWSER_DIALOG_OPS })),
-            ("prompt_text", s.clone()),
+            ("cookie_op", json!({ "type": "string", "enum": ZBROWSER_COOKIE_OPS, "description": "Cookie operation." })),
+            ("reveal", json!({ "type": "boolean", "description": "Unmask redacted cookie values." })),
+            ("dialog_op", json!({ "type": "string", "enum": ZBROWSER_DIALOG_OPS, "description": "Alert/confirm/prompt action." })),
+            ("prompt_text", json!({ "type": "string", "description": "Reply text for JS prompt dialog." })),
             ("cdp_method", json!({ "type": "string", "description": "Raw CDP Domain.method." })),
-            ("cdp_params", json!({ "type": "object" })),
-            ("page_agent_op", json!({ "type": "string", "enum": ZBROWSER_PAGE_AGENT_OPS })),
-            ("page_agent_steps", json!({ "type": "array", "items": { "type": "object" } })),
-            ("devtools_op", json!({ "type": "string", "enum": ["open", "close", "toggle"] })),
-            ("enable", b.clone()),
-            ("clear", b.clone()),
-            ("submit", b.clone()),
+            ("cdp_params", json!({ "type": "object", "description": "JSON params for `cdp_method`." })),
+            ("page_agent_op", json!({ "type": "string", "enum": ZBROWSER_PAGE_AGENT_OPS, "description": "In-page multi-step macro op." })),
+            ("page_agent_steps", json!({ "type": "array", "items": { "type": "object" }, "description": "Steps for `page_agent` run." })),
+            ("devtools_op", json!({ "type": "string", "enum": ["open", "close", "toggle"], "description": "DevTools panel op." })),
+            ("enable", json!({ "type": "boolean", "description": "Enable/disable toggle." })),
+            ("clear", json!({ "type": "boolean", "description": "Clear input before typing or flush log ring." })),
+            ("submit", json!({ "type": "boolean", "description": "Press Enter/submit after typing." })),
             ("confirm_sensitive", json!({ "type": "boolean", "description": "True only after user confirms." })),
-            ("diff", b.clone()),
-            ("axtree", b.clone()),
-            ("wait_stable", b.clone()),
-            ("diff_op", json!({ "type": "string", "enum": ZBROWSER_DIFF_OPS })),
-            ("visual", b.clone()),
-            ("tolerance", i.clone()),
-            ("audit", b.clone()),
+            ("diff", json!({ "type": "boolean", "description": "Return delta vs prior snapshot (`inspect`)." })),
+            ("axtree", json!({ "type": "boolean", "description": "Include compressed accessibility tree (`inspect`)." })),
+            ("wait_stable", json!({ "type": "boolean", "description": "Wait for DOM idle before inspecting." })),
+            ("diff_op", json!({ "type": "string", "enum": ZBROWSER_DIFF_OPS, "description": "Baseline/compare op for `diff`." })),
+            ("visual", json!({ "type": "boolean", "description": "Use pixel PNG diff (`diff`)." })),
+            ("tolerance", json!({ "type": "integer", "description": "Per-channel pixel diff tolerance (0..255)." })),
+            ("audit", json!({ "type": "boolean", "description": "Run visual/layout audit (`inspect`)." })),
             ("audit_mode", json!({ "type": "string", "enum": ZBROWSER_AUDIT_MODES, "description": "layout | taste | taste_responsive (4-breakpoint visual finish gate)." })),
             ("resource_policy", json!({ "type": "string", "enum": ZBROWSER_RESOURCE_POLICIES, "description": "Live network diet: agent_default | text_only | full_render." })),
             ("flow_op", json!({ "type": "string", "enum": ZBROWSER_FLOW_OPS, "description": "API flow op: discover | save | list | replay." })),
             ("params", json!({ "type": "object", "description": "Query param overrides for `flow(flow_op=\"replay\")`." })),
             ("use_cookies", json!({ "type": "boolean", "description": "Attach live matching-origin browser cookies in-memory during flow replay." })),
-            ("virtual_scroll", b.clone()),
-            ("device", json!({ "type": "string", "enum": ZBROWSER_EMULATE_DEVICES })),
-            ("device_scale_factor", n.clone()),
-            ("mobile", b.clone()),
-            ("timezone", s.clone()),
-            ("locale", s.clone()),
-            ("latitude", n.clone()),
-            ("longitude", n.clone()),
-            ("accuracy", n.clone()),
-            ("color_scheme", json!({ "type": "string", "enum": ZBROWSER_COLOR_SCHEMES })),
-            ("reduced_motion", b.clone()),
-            ("reset", b.clone()),
-            ("frame_op", json!({ "type": "string", "enum": ZBROWSER_FRAME_OPS })),
-            ("frame", s.clone()),
+            ("virtual_scroll", json!({ "type": "boolean", "description": "Incremental scroll harvest for virtualized lists (`extract`)." })),
+            ("device", json!({ "type": "string", "enum": ZBROWSER_EMULATE_DEVICES, "description": "Device emulation preset." })),
+            ("device_scale_factor", json!({ "type": "number", "description": "Emulated DPR (e.g. 2.0)." })),
+            ("mobile", json!({ "type": "boolean", "description": "Emulate mobile touch/UA." })),
+            ("timezone", json!({ "type": "string", "description": "IANA timezone ID (`emulate`)." })),
+            ("locale", json!({ "type": "string", "description": "BCP-47 locale (`emulate`)." })),
+            ("latitude", json!({ "type": "number", "description": "Mock geolocation latitude." })),
+            ("longitude", json!({ "type": "number", "description": "Mock geolocation longitude." })),
+            ("accuracy", json!({ "type": "number", "description": "Mock geolocation accuracy (m)." })),
+            ("color_scheme", json!({ "type": "string", "enum": ZBROWSER_COLOR_SCHEMES, "description": "Preferred color scheme." })),
+            ("reduced_motion", json!({ "type": "boolean", "description": "Emulate prefers-reduced-motion." })),
+            ("reset", json!({ "type": "boolean", "description": "Reset emulation overrides." })),
+            ("frame_op", json!({ "type": "string", "enum": ZBROWSER_FRAME_OPS, "description": "Iframe op." })),
+            ("frame", json!({ "type": "string", "description": "Iframe index, name, or URL substring." })),
             ("export_name", json!({ "type": "string", "description": "HAR export slug." })),
-            ("name", s.clone()),
-            ("state_op", json!({ "type": "string", "enum": ZBROWSER_STATE_OPS })),
-            ("route_op", json!({ "type": "string", "enum": ZBROWSER_ROUTE_OPS })),
-            ("pattern", s.clone()),
-            ("status_code", i.clone()),
-            ("content_type", s.clone()),
-            ("body", s.clone()),
-            ("query", s.clone()),
-            ("role", s.clone()),
-            ("viewport_only", b.clone()),
-            ("direction", json!({ "type": "string", "enum": ZBROWSER_SCROLL_DIRECTIONS })),
-            ("amount", i.clone()),
-            ("key", s.clone()),
-            ("url_contains", s.clone()),
-            ("network_idle", b.clone()),
-            ("gone", b.clone()),
+            ("name", json!({ "type": "string", "description": "State, flow, baseline, or accessible element name." })),
+            ("state_op", json!({ "type": "string", "enum": ZBROWSER_STATE_OPS, "description": "Saved session state op." })),
+            ("route_op", json!({ "type": "string", "enum": ZBROWSER_ROUTE_OPS, "description": "Network mock/block route op." })),
+            ("pattern", json!({ "type": "string", "description": "URL glob pattern (`route`)." })),
+            ("status_code", json!({ "type": "integer", "description": "Mock HTTP status (`route`)." })),
+            ("content_type", json!({ "type": "string", "description": "Mock response Content-Type (`route`)." })),
+            ("body", json!({ "type": "string", "description": "Mock response body (`route`)." })),
+            ("query", json!({ "type": "string", "description": "Filter substring (`network`/`inspect`/`find`)." })),
+            ("role", json!({ "type": "string", "description": "ARIA role for semantic locator." })),
+            ("viewport_only", json!({ "type": "boolean", "description": "Limit `inspect` to visible viewport elements." })),
+            ("direction", json!({ "type": "string", "enum": ZBROWSER_SCROLL_DIRECTIONS, "description": "Scroll direction." })),
+            ("amount", json!({ "type": "integer", "description": "Scroll pixels." })),
+            ("key", json!({ "type": "string", "description": "Keyboard key/chord (`press`, e.g. `Enter`, `Control+a`)." })),
+            ("url_contains", json!({ "type": "string", "description": "URL substring to wait for (`wait`)." })),
+            ("network_idle", json!({ "type": "boolean", "description": "Wait for network idle (`wait`)." })),
+            ("gone", json!({ "type": "boolean", "description": "Wait for element/text to disappear (`wait`)." })),
             ("wait_ms", json!({ "type": "integer", "description": "Delay ms (100..15000); never shell sleep." })),
-            ("timeout_ms", i.clone()),
-            ("annotated", b.clone()),
-            ("full_page", b.clone()),
-            ("level", json!({ "type": "string", "enum": ["error", "warn", "log"] })),
-            ("limit", i.clone()),
+            ("timeout_ms", json!({ "type": "integer", "description": "Wait timeout ms." })),
+            ("annotated", json!({ "type": "boolean", "description": "Draw Set-of-Mark ref badges on screenshot." })),
+            ("full_page", json!({ "type": "boolean", "description": "Capture full scrollable page." })),
+            ("level", json!({ "type": "string", "enum": ["error", "warn", "log"], "description": "Console log level filter." })),
+            ("limit", json!({ "type": "integer", "description": "Max entries returned." })),
             ("expression", json!({ "type": "string", "description": "JS expression for eval_js." })),
-            ("format", json!({ "type": "string", "enum": ZCRAWL_EXTRACT_FORMATS })),
+            ("format", json!({ "type": "string", "enum": ZCRAWL_EXTRACT_FORMATS, "description": "Extract output format." })),
             ("max_chars", json!({ "type": "integer", "description": "Char cap (800..24000)." })),
-            ("viewport_width", i.clone()),
-            ("viewport_height", i),
+            ("viewport_width", json!({ "type": "integer", "description": "Viewport width (px)." })),
+            ("viewport_height", json!({ "type": "integer", "description": "Viewport height (px)." })),
         ] {
             props.insert(k.into(), v);
         }
@@ -832,14 +828,14 @@ impl ZBrowserTool {
             let mut diff_hub_path: Option<String> = None;
             if let Some(png_bytes) = diff_png {
                 let dir = ctx.hub_dir.join(HUB_SUBDIR_MEDIA_IMAGES);
-                std::fs::create_dir_all(&dir)?;
+                tokio::fs::create_dir_all(&dir).await?;
                 let slug = sanitize_artifact_slug(name);
                 let fname = format!(
                     "zbrowser_diff_{slug}_{}.png",
                     Utc::now().format("%Y%m%dT%H%M%S%.3fZ")
                 );
                 let fpath = dir.join(&fname);
-                std::fs::write(&fpath, &png_bytes)?;
+                tokio::fs::write(&fpath, &png_bytes).await?;
                 let hub_ref = format!("hub:{HUB_SUBDIR_MEDIA_IMAGES}/{fname}");
                 if let Some(obj) = val.as_object_mut() {
                     obj.insert("diff_hub_path".into(), json!(hub_ref));
@@ -1192,10 +1188,11 @@ impl ZBrowserTool {
                 }
                 let mut resolved_paths: Vec<String> = Vec::with_capacity(raw_paths.len());
                 for raw in &raw_paths {
-                    let jailed = crate::jail::resolve_readable_path(
+                    let jailed = crate::jail::resolve_readable_path_for_session(
                         &ctx.workspace_dir,
                         &ctx.hub_dir,
                         &ctx.data_dir,
+                        &ctx.session_id,
                         raw,
                         true,
                     )?;
@@ -1456,11 +1453,11 @@ impl ZBrowserTool {
                         .export_network_har(filter, limit.max(60), clear, ws)
                         .await?;
                     let dir = ctx.hub_dir.join(HUB_SUBDIR_ARTIFACTS_TRACES);
-                    std::fs::create_dir_all(&dir)?;
+                    tokio::fs::create_dir_all(&dir).await?;
                     let fname = format!("{slug}.har");
                     let fpath = dir.join(&fname);
                     let pretty = serde_json::to_string_pretty(&har)?;
-                    std::fs::write(&fpath, pretty)?;
+                    tokio::fs::write(&fpath, pretty).await?;
                     let hub_ref = format!("hub:{HUB_SUBDIR_ARTIFACTS_TRACES}/{fname}");
                     let mut out = ToolOutput::ok(format!(
                         "Exported HAR 1.2 network trace ({count} entries, page={page_url}) -> `{hub_ref}` ({}).",
@@ -1609,10 +1606,10 @@ impl ZBrowserTool {
                 let (png, url, title, visual_summary) =
                     self.manager.screenshot(annotated, full_page, ws).await?;
                 let dir = ctx.hub_dir.join(HUB_SUBDIR_MEDIA_IMAGES);
-                std::fs::create_dir_all(&dir)?;
+                tokio::fs::create_dir_all(&dir).await?;
                 let filename = format!("zbrowser_{}.png", Utc::now().format("%Y%m%dT%H%M%S%.3fZ"));
                 let file_path = dir.join(&filename);
-                std::fs::write(&file_path, &png)?;
+                tokio::fs::write(&file_path, &png).await?;
                 let hub_ref = format!("hub:{HUB_SUBDIR_MEDIA_IMAGES}/{filename}");
                 let mut text = format!(
                     "Captured {} screenshot ({} bytes) -> `{}` ({})\nURL: {} ({})",
@@ -1648,10 +1645,10 @@ impl ZBrowserTool {
             BrowserAction::Pdf => {
                 let (pdf, url, title) = self.manager.export_pdf(ws).await?;
                 let dir = ctx.hub_dir.join(HUB_SUBDIR_ARTIFACTS);
-                std::fs::create_dir_all(&dir)?;
+                tokio::fs::create_dir_all(&dir).await?;
                 let filename = format!("zbrowser_{}.pdf", Utc::now().format("%Y%m%dT%H%M%S%.3fZ"));
                 let file_path = dir.join(&filename);
-                std::fs::write(&file_path, &pdf)?;
+                tokio::fs::write(&file_path, &pdf).await?;
                 let hub_ref = format!("hub:{HUB_SUBDIR_ARTIFACTS}/{filename}");
                 let mut out = ToolOutput::ok(format!(
                     "Exported PDF ({} bytes) -> `{}` ({})\nURL: {} ({})",

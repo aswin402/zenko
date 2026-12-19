@@ -182,6 +182,25 @@ pub async fn spill_tool_output_if_oversized(
     }
 }
 
+/// Condenses an already-shaped output that still exceeds `max_output_bytes` WITHOUT overwriting
+/// the verbatim raw artifact already saved at `existing_handle` (preventing CCR raw-file clobber).
+pub fn condense_oversized_with_existing_handle(
+    tool_name: &str,
+    content: String,
+    max_output_bytes: usize,
+    existing_handle: &str,
+) -> String {
+    let limit = max_output_bytes.max(SHELL_MIN_OUTPUT_BYTES);
+    if content.len() <= limit {
+        return content;
+    }
+    let total_bytes = content.len();
+    let (preview, total_lines, _) = format_head_tail_preview(&content, limit);
+    format!(
+        "{preview}\n\n[condensed oversized `{tool_name}` summary ({total_lines} lines, {total_bytes} bytes); verbatim raw output preserved at `{existing_handle}` — inspect targeted slices with `read_file` or search with `code_search`]"
+    )
+}
+
 /// Persists raw verbatim tool output bytes atomically (`0600`) for Read-Less CCR
 /// (Context Compression Recovery) so any line of a compressed output stays 100% recoverable
 /// via `read_file` or `code_search` on the returned `artifact:<session>/<call>.txt` handle.

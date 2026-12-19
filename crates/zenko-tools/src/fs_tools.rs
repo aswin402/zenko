@@ -1,7 +1,7 @@
 use crate::codex_patch::{CodexPatchFileOp, CodexUpdateHunk, parse_auto_patch};
 use crate::jail::{
     atomic_write_jailed, open_jailed_read_file, read_jailed_string_bounded, remove_jailed_file,
-    resolve_readable_path, resolve_workspace_or_hub_path, select_jail_root,
+    resolve_readable_path_for_session, resolve_workspace_or_hub_path, select_jail_root,
 };
 use crate::outline::{extract_outline, find_outline_symbol_spans, format_outline_report};
 use async_trait::async_trait;
@@ -540,10 +540,11 @@ impl Tool for ReadFileTool {
             return Ok(out);
         }
 
-        let path = resolve_readable_path(
+        let path = resolve_readable_path_for_session(
             &ctx.workspace_dir,
             &ctx.hub_dir,
             &ctx.data_dir,
+            &ctx.session_id,
             req_path,
             true,
         )?;
@@ -778,7 +779,6 @@ impl Tool for ReadFileTool {
             }
             if !raw_line.ends_with(b"\n") && n == FS_MAX_SINGLE_READ_LINE_BYTES {
                 truncated_line = true;
-                let mut discard = [0u8; 4096];
                 loop {
                     let buf = reader.fill_buf().await?;
                     if buf.is_empty() {
@@ -791,10 +791,9 @@ impl Tool for ReadFileTool {
                         reader.consume(pos + 1);
                         break;
                     }
-                    let len = buf.len().min(discard.len());
-                    discard[..len].copy_from_slice(&buf[..len]);
+                    let len = buf.len();
                     if let Some(ref mut hasher) = full_hasher {
-                        hasher.update(&discard[..len]);
+                        hasher.update(buf);
                     }
                     reader.consume(len);
                 }
@@ -1365,7 +1364,9 @@ impl Tool for HashEditTool {
             msg.push_str("\nUpdated lines:\n");
             msg.push_str(&post_preview);
         }
-        Ok(ToolOutput::ok_with_diff(msg, diff))
+        let mut out = ToolOutput::ok_with_diff(msg, diff);
+        out.metadata = Some(json!({ "edited_files": [req_path] }));
+        Ok(out)
     }
 }
 
@@ -2501,7 +2502,9 @@ impl Tool for WriteFileTool {
         atomic_write_in_ctx(ctx, &path, &final_content).await?;
         record_fresh_file_state(ctx, &path, &final_content);
         let diff = unified_diff(req_path, &old, &final_content);
-        Ok(ToolOutput::ok_with_diff(summary, diff))
+        let mut out = ToolOutput::ok_with_diff(summary, diff);
+        out.metadata = Some(json!({ "edited_files": [req_path] }));
+        Ok(out)
     }
 }
 
@@ -2588,10 +2591,11 @@ impl Tool for ListDirTool {
             out.metadata = serde_json::to_value(&node).ok();
             return Ok(out);
         }
-        let path = resolve_readable_path(
+        let path = resolve_readable_path_for_session(
             &ctx.workspace_dir,
             &ctx.hub_dir,
             &ctx.data_dir,
+            &ctx.session_id,
             req_path,
             true,
         )?;

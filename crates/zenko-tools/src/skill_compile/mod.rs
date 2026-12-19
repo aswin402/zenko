@@ -14,7 +14,7 @@
 
 use crate::doc_extract::try_extract_local_document;
 use crate::html_md::{html_to_readable_markdown, prune_to_fit_markdown, should_parse_as_html};
-use crate::jail::resolve_readable_path;
+use crate::jail::resolve_readable_path_for_session;
 use crate::web::{parse_http_url, verify_url_safe};
 use crate::zcrawl::llms_txt::probe_llms_txt;
 use crate::zsearch::extract::read_capped_bytes;
@@ -573,10 +573,11 @@ impl SkillCompileTool {
 
         let mut ingestors: Vec<Box<dyn SkillSourceIngestor>> = Vec::new();
         if let Some(raw_dir) = opt_str(args, "local_path") {
-            let resolved = resolve_readable_path(
+            let resolved = resolve_readable_path_for_session(
                 &ctx.workspace_dir,
                 &ctx.hub_dir,
                 &ctx.data_dir,
+                &ctx.session_id,
                 raw_dir,
                 true,
             )?;
@@ -586,10 +587,11 @@ impl SkillCompileTool {
             }));
         }
         if let Some(raw_doc) = opt_str(args, "document_path") {
-            let resolved = resolve_readable_path(
+            let resolved = resolve_readable_path_for_session(
                 &ctx.workspace_dir,
                 &ctx.hub_dir,
                 &ctx.data_dir,
+                &ctx.session_id,
                 raw_doc,
                 true,
             )?;
@@ -877,10 +879,11 @@ impl SkillCompileTool {
                         src.git_head.is_some() && live.is_some() && src.git_head != live
                     }
                     SkillSourceKind::LocalDocument => {
-                        let jailed = crate::jail::resolve_readable_path(
+                        let jailed = crate::jail::resolve_readable_path_for_session(
                             &ctx.workspace_dir,
                             &ctx.hub_dir,
                             &ctx.data_dir,
+                            &ctx.session_id,
                             &src.locator,
                             true,
                         )
@@ -1026,10 +1029,11 @@ impl SkillCompileTool {
         args: &Value,
     ) -> Result<ToolOutput> {
         let target_dir = match opt_str(args, "local_path") {
-            Some(raw) => resolve_readable_path(
+            Some(raw) => resolve_readable_path_for_session(
                 &ctx.workspace_dir,
                 &ctx.hub_dir,
                 &ctx.data_dir,
+                &ctx.session_id,
                 raw,
                 true,
             )?,

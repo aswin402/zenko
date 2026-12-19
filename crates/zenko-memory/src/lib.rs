@@ -62,7 +62,9 @@ pub use skill_splitter::{
     AppliedSkillOpsOutcome, apply_bounded_skill_edit_ops, parse_h2_sections,
     plan_hub_and_spoke_split, upsert_protected_learned_block,
 };
-pub use snapshot::{SkillDoc, SnapshotManager, WorkspaceSnapshot, estimate_tokens};
+pub use snapshot::{
+    SkillDoc, SnapshotManager, SnapshotPolicyFlags, WorkspaceSnapshot, estimate_tokens,
+};
 pub use sqlite::{SqliteDashboardMetrics, SqliteStore};
 pub use starter_packs::{
     all_starter_pack_skill_templates, auto_active_starter_skills, auto_active_starter_workflows,

@@ -291,6 +291,38 @@ impl JargonAligner {
     pub fn learned_term_count(&self) -> usize {
         self.inner.read().map(|g| g.aliases.len()).unwrap_or(0)
     }
+
+    /// Returns top learned OOV-IDF jargon aliases ordered by verified positive support.
+    pub fn list_aliases(&self, limit: usize) -> Vec<ToolJargonAliasRecord> {
+        let now = Utc::now();
+        let mut out: Vec<ToolJargonAliasRecord> = self
+            .inner
+            .read()
+            .map(|g| {
+                g.aliases
+                    .iter()
+                    .flat_map(|(stem, tools)| {
+                        tools.iter().map(move |(tool_name, c)| ToolJargonAliasRecord {
+                            stem: stem.clone(),
+                            tool_name: tool_name.clone(),
+                            pos: c.pos,
+                            neg: c.neg,
+                            updated_at: now,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.sort_by(|a, b| {
+            b.pos
+                .cmp(&a.pos)
+                .then_with(|| a.neg.cmp(&b.neg))
+                .then_with(|| a.stem.cmp(&b.stem))
+                .then_with(|| a.tool_name.cmp(&b.tool_name))
+        });
+        out.truncate(limit);
+        out
+    }
 }
 
 #[cfg(test)]

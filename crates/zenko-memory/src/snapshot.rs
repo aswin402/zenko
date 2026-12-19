@@ -56,6 +56,25 @@ pub struct SkillDoc {
     pub file_path: Option<String>,
 }
 
+/// Declarative Tier-1 environment policy flags so disabled features and subagents never pay
+/// prompt tokens for unavailable tool suites (`zpowers`, `ask_user`, `zsearch`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnapshotPolicyFlags {
+    pub zpowers_enabled: bool,
+    pub ask_user_enabled: bool,
+    pub web_search_enabled: bool,
+}
+
+impl Default for SnapshotPolicyFlags {
+    fn default() -> Self {
+        Self {
+            zpowers_enabled: true,
+            ask_user_enabled: true,
+            web_search_enabled: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceSnapshot {
     pub soul_md: String,
@@ -1481,6 +1500,21 @@ impl SnapshotManager {
         auto_repo_rules: bool,
         skills_cfg: &SkillsConfig,
     ) -> Result<WorkspaceSnapshot> {
+        self.load_snapshot_with_policy_flags(
+            auto_repo_rules,
+            skills_cfg,
+            SnapshotPolicyFlags::default(),
+        )
+    }
+
+    /// Assembles a frozen 3-Tier KV-cache-optimal prompt honoring both `SkillsConfig` and
+    /// `SnapshotPolicyFlags` (omitting disabled or subagent-inaccessible policy blocks).
+    pub fn load_snapshot_with_policy_flags(
+        &self,
+        auto_repo_rules: bool,
+        skills_cfg: &SkillsConfig,
+        policy_flags: SnapshotPolicyFlags,
+    ) -> Result<WorkspaceSnapshot> {
         self.ensure_defaults()?;
         let soul_md = self.read_doc("SOUL.md")?;
         let user_md = self.read_doc("USER.md")?;
@@ -1524,14 +1558,20 @@ impl SnapshotManager {
              sovereign_orchestration: You decide how to tackle every request directly in natural language (zero /commands). Answer simple asks immediately; for complex, ambiguous, or high-impact work, use `ask_user` (missing user data, low-confidence decisions, multi-step flows, recommendations, or feedback), `session_task` (durable DAG tracking), `spawn_agent` (parallel `explorer`, `architect`, `coder`, `verifier`, `critic`, `researcher`, `drafter`, or bespoke `custom` specialists), and deferred orchestration tools (`record_brainstorm`, `plan_update`, `orchestrate_control`) via `invoke_tool(tool, args)`.\n\
              minicode_tools: Use `read_file(mode=\"outline\")` or one-shot `read_file(symbol=\"...\")` to inspect exact symbol spans before slicing `ranges`, multi-hunk `hash_edit(edits=[...])` or atomic `apply_patch` (single-file, multi-file, Codex patch, or standard unified diff) and `write_file(append=true)` for O(delta) edits, `code_search` (`file_glob`/`fixed_strings`/`output_mode`/`with_hashes`) for surgical recon, `batch_tools` to fan out multi-file reads/searches or short-circuit pipelines in one turn, and `tool_search` (`query`/`toolset`/`names`/`list_toolsets`) to inspect lossless schemas + domain policies and invoke deferred tools via `invoke_tool(tool, args)`.\n",
         );
-        tier1.push_str(zenko_core::ZPOWERS_ENVIRONMENT_POLICY);
-        tier1.push('\n');
-        tier1.push_str(zenko_core::ASK_USER_ENVIRONMENT_POLICY);
-        tier1.push('\n');
+        if policy_flags.zpowers_enabled {
+            tier1.push_str(zenko_core::ZPOWERS_ENVIRONMENT_POLICY);
+            tier1.push('\n');
+        }
+        if policy_flags.ask_user_enabled {
+            tier1.push_str(zenko_core::ASK_USER_ENVIRONMENT_POLICY);
+            tier1.push('\n');
+        }
         tier1.push_str(zenko_core::EPISTEMIC_GROUNDING_POLICY);
         tier1.push('\n');
-        tier1.push_str(zenko_core::ZSEARCH_ENVIRONMENT_POLICY);
-        tier1.push('\n');
+        if policy_flags.web_search_enabled {
+            tier1.push_str(zenko_core::ZSEARCH_ENVIRONMENT_POLICY);
+            tier1.push('\n');
+        }
         tier1.push_str(zenko_core::CONTEXT_FS_ENVIRONMENT_POLICY);
         tier1.push('\n');
         tier1.push_str(zenko_core::SPECIALIZED_DOMAINS_INDEX_POLICY);
@@ -3273,6 +3313,51 @@ mod tests {
             .approve_skill("poison-draft", 5)
             .expect_err("approve_skill must reject poisoned draft");
         assert!(matches!(approve_err, ZenkoError::PolicyDenied(_)));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn policy_flags_omit_unavailable_tier1_policies_for_subagents_and_disabled_features() {
+        let base = std::env::temp_dir().join(format!("zenko_pol_flags_{}", zenko_core::new_id()));
+        let ws = base.join("ws");
+        let data = base.join("data");
+        std::fs::create_dir_all(&ws).expect("mkdir ws");
+        std::fs::create_dir_all(&data).expect("mkdir data");
+        let mgr = SnapshotManager::new(&data, &ws);
+
+        let full = mgr
+            .load_snapshot_with_policy_flags(
+                false,
+                &SkillsConfig::default(),
+                SnapshotPolicyFlags::default(),
+            )
+            .expect("full snap");
+        let subagent = mgr
+            .load_snapshot_with_policy_flags(
+                false,
+                &SkillsConfig::default(),
+                SnapshotPolicyFlags {
+                    zpowers_enabled: false,
+                    ask_user_enabled: false,
+                    web_search_enabled: false,
+                },
+            )
+            .expect("subagent snap");
+
+        assert!(full.tier1_prompt.contains("zpowers_workflow:"));
+        assert!(full.tier1_prompt.contains("ask_user_epistemic_policy:"));
+        assert!(full.tier1_prompt.contains("web_research_policy:"));
+
+        assert!(!subagent.tier1_prompt.contains("zpowers_workflow:"));
+        assert!(!subagent.tier1_prompt.contains("ask_user_epistemic_policy:"));
+        assert!(!subagent.tier1_prompt.contains("web_research_policy:"));
+        assert!(
+            subagent.tier1_tokens + 700 < full.tier1_tokens,
+            "gating disabled policies must save >700 Tier-1 tokens (full={}, gated={})",
+            full.tier1_tokens,
+            subagent.tier1_tokens
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }

@@ -263,21 +263,26 @@ impl Tool for ToolSearchTool {
     }
 
     fn spec(&self) -> ToolSpec {
+        let mut toolset_enum: Vec<Value> = ToolSet::ALL
+            .iter()
+            .map(|t| Value::String(t.as_str().to_string()))
+            .collect();
+        toolset_enum.push(Value::String("all".into()));
         ToolSpec {
             name: TOOL_TOOL_SEARCH.into(),
-            description: "Search Zenko's INTERNAL deferred & MCP tool catalog ONLY (never for web search, programming docs, or workspace code — use `zsearch`, `code_search`, or `shell_exec` for those). Returns complete parameter schemas, domain policies, and `invoke_tool` call examples without mutating `tools[]`. Search by `query` (BM25 tool capability), `toolset` (`git`, `subagents`, `web`, `memory`, `code_intel`, `execution`, `automation`, `mcp`, `all`), exact `names`, or `action=\"list_toolsets\"`.".into(),
+            description: "Search Zenko's INTERNAL deferred & MCP tool catalog ONLY (never for web search, programming docs, or workspace code — use `zsearch`, `code_search`, or `shell_exec` for those). Returns complete parameter schemas, domain policies, and `invoke_tool` call examples without mutating `tools[]`.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["search", "list_toolsets"], "description": "`search` (default) to find/activate deferred tools, or `list_toolsets` to inspect all permitted ToolSets" },
-                    "query": { "type": "string", "description": "Keywords describing the capability or tool name needed (e.g. 'git diff', 'lsp definition', 'web search')" },
-                    "toolset": { "type": "string", "description": "Declarative ToolSet domain to activate (`core_fs`, `code_intel`, `execution`, `git`, `web`, `memory`, `orchestration`, `subagents`, `automation`, `mcp`, or `all`)" },
+                    "action": { "type": "string", "enum": ["search", "list_toolsets"], "description": "`search` (default) or `list_toolsets`" },
+                    "query": { "type": "string", "description": "Keywords describing tool capability or name" },
+                    "toolset": { "type": "string", "enum": toolset_enum, "description": "ToolSet domain to inspect (`all` for every permitted domain)" },
                     "names": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Exact deferred tool name(s) to activate in one call"
+                        "description": "Exact deferred tool name(s) or aliases"
                     },
-                    "limit": { "type": "integer", "description": "Max tools to activate for keyword search (default 5, max 12)" }
+                    "limit": { "type": "integer", "description": "Max tools to return (default 5, max 12)" }
                 }
             }),
             risk: RiskLevel::Safe,

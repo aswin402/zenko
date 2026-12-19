@@ -163,8 +163,8 @@ impl Tool for ResearchVaultTool {
                             "properties": {
                                 "url": { "type": "string" },
                                 "title": { "type": "string" },
-                                "source_tier": { "type": "string", "enum": ["official_docs", "source_repo", "paper_spec", "release_notes", "tech_blog", "news", "community", "general"] },
-                                "role": { "type": "string", "enum": ["primary", "benchmark", "changelog", "reference"] },
+                                "source_tier": { "type": "string", "enum": zenko_core::RESEARCH_SOURCE_TIERS },
+                                "role": { "type": "string", "enum": zenko_core::RESEARCH_SOURCE_ROLES },
                                 "pinned": { "type": "boolean" }
                             },
                             "required": ["url"]
@@ -174,8 +174,8 @@ impl Tool for ResearchVaultTool {
                     "selector": { "type": "string", "description": "Optional CSS selector scoping for `diff` or `watch` (e.g. `main`, `article`, `.pricing-table`)." },
                     "watch_op": { "type": "string", "enum": RESEARCH_WATCH_OPS, "description": "Sub-operation for `action=\"watch\"`: `add`, `check` (default), `list`, or `remove`." },
                     "name": { "type": "string", "description": "Optional human-friendly slug/label for `diff` or `watch`." },
-                    "source_tier": { "type": "string", "description": "Optional source tier override for `add_source`." },
-                    "role": { "type": "string", "description": "Optional source role for `add_source`." },
+                    "source_tier": { "type": "string", "enum": zenko_core::RESEARCH_SOURCE_TIERS, "description": "Optional source tier override for `add_source`." },
+                    "role": { "type": "string", "enum": zenko_core::RESEARCH_SOURCE_ROLES, "description": "Optional source role for `add_source`." },
                     "tags": { "type": "array", "items": { "type": "string" } },
                     "pinned": { "type": "boolean", "description": "Pin/unpin flag for `upsert`, `update`, `add_source`, `pin`." },
                     "archived": { "type": "boolean", "description": "Archive/unarchive flag for `archive` (default `true`) or filter for `list`." },

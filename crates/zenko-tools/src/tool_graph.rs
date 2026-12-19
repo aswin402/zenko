@@ -106,6 +106,35 @@ impl ToolTransitionGraph {
             .map(|m| m.values().map(HashMap::len).sum())
             .unwrap_or(0)
     }
+
+    /// Returns the highest-frequency co-invocation tool transitions for telemetry inspection.
+    pub fn top_edges(&self, limit: usize) -> Vec<ToolTransitionRecord> {
+        let now = chrono::Utc::now();
+        let mut rows: Vec<ToolTransitionRecord> = self
+            .edges
+            .read()
+            .map(|m| {
+                m.iter()
+                    .flat_map(|(from_tool, inner)| {
+                        inner.iter().map(move |(to_tool, &count)| ToolTransitionRecord {
+                            from_tool: from_tool.clone(),
+                            to_tool: to_tool.clone(),
+                            count,
+                            updated_at: now,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        rows.sort_by(|a, b| {
+            b.count
+                .cmp(&a.count)
+                .then_with(|| a.from_tool.cmp(&b.from_tool))
+                .then_with(|| a.to_tool.cmp(&b.to_tool))
+        });
+        rows.truncate(limit);
+        rows
+    }
 }
 
 #[cfg(test)]

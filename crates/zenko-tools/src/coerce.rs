@@ -143,30 +143,23 @@ fn balance_and_clean_json(input: &str) -> String {
             }
             (false, _, 'T' | 'F' | 'N') => {
                 // Deterministically repair Python boolean/null literals (`True`/`False`/`None`)
-                // when emitted outside strings at token boundaries.
-                let prev_ident = i > 0 && (chars[i - 1].is_ascii_alphanumeric() || chars[i - 1] == '_');
-                let matched_py = if prev_ident {
-                    None
-                } else if chars.get(i..i + 4) == Some(&['T', 'r', 'u', 'e'])
-                    && !chars
-                        .get(i + 4)
-                        .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_')
-                {
-                    Some(("true", 4usize))
-                } else if chars.get(i..i + 5) == Some(&['F', 'a', 'l', 's', 'e'])
-                    && !chars
-                        .get(i + 5)
-                        .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_')
-                {
-                    Some(("false", 5usize))
-                } else if chars.get(i..i + 4) == Some(&['N', 'o', 'n', 'e'])
-                    && !chars
-                        .get(i + 4)
-                        .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_')
-                {
-                    Some(("null", 4usize))
-                } else {
-                    None
+                // when emitted outside strings at token boundaries (declarative table, zero ladder).
+                const PYTHON_LITERAL_RULES: &[(&[char], &str)] = &[
+                    (&['T', 'r', 'u', 'e'], "true"),
+                    (&['F', 'a', 'l', 's', 'e'], "false"),
+                    (&['N', 'o', 'n', 'e'], "null"),
+                ];
+                let prev_ident =
+                    i > 0 && (chars[i - 1].is_ascii_alphanumeric() || chars[i - 1] == '_');
+                let matched_py = match prev_ident {
+                    true => None,
+                    false => PYTHON_LITERAL_RULES.iter().find_map(|&(pat, repl)| {
+                        let end = i + pat.len();
+                        let next_ident = chars
+                            .get(end)
+                            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_');
+                        (chars.get(i..end) == Some(pat) && !next_ident).then_some((repl, pat.len()))
+                    }),
                 };
                 match matched_py {
                     Some((replacement, advance)) => {

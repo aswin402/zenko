@@ -11,7 +11,7 @@ use crate::fs_tools::{
     read_jailed_string_async, record_fresh_file_state, remove_jailed_in_ctx,
     unified_diff,
 };
-use crate::jail::resolve_readable_path;
+use crate::jail::resolve_readable_path_for_session;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -910,10 +910,11 @@ impl Tool for LspTool {
                 .trim();
             let sess = match (args.get("path").and_then(Value::as_str), explicit_server) {
                 (Some(req_path), _) => {
-                    let abs = resolve_readable_path(
+                    let abs = resolve_readable_path_for_session(
                         &ctx.workspace_dir,
                         &ctx.hub_dir,
                         &ctx.data_dir,
+                        &ctx.session_id,
                         req_path,
                         true,
                     )?;
@@ -956,10 +957,11 @@ impl Tool for LspTool {
             .get("path")
             .and_then(Value::as_str)
             .ok_or_else(|| ZenkoError::Tool(format!("`path` is required for `lsp_tool(action=\"{}\")`", action.as_str())))?;
-        let abs_path = resolve_readable_path(
+        let abs_path = resolve_readable_path_for_session(
             &ctx.workspace_dir,
             &ctx.hub_dir,
             &ctx.data_dir,
+            &ctx.session_id,
             req_path,
             true,
         )?;

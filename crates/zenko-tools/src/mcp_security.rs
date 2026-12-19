@@ -68,8 +68,12 @@ pub fn sanitize_mcp_input_schema(schema: &Value) -> Value {
 
 fn sanitize_schema_inner(val: &Value, depth: usize, nodes: &mut usize) -> Value {
     if depth >= SECURITY_SCAN_MAX_JSON_DEPTH || *nodes >= SECURITY_SCAN_MAX_JSON_NODES {
-        // Fail closed: never return unsanitized deep subtrees verbatim.
-        return Value::String("[BLOCKED: schema complexity limit exceeded]".into());
+        // Fail closed while remaining a structurally valid JSON Schema node so providers never
+        // reject the enclosing tool definition with HTTP 400.
+        return serde_json::json!({
+            "type": "object",
+            "description": "[BLOCKED: schema complexity limit exceeded]"
+        });
     }
     *nodes += 1;
     match val {

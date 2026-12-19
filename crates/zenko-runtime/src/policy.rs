@@ -936,21 +936,7 @@ pub fn evaluate_policy(
         }
     }
 
-    let script_block_run = spec.name == TOOL_SCRIPT_BLOCK
-        && args
-            .get("action")
-            .and_then(Value::as_str)
-            .and_then(ScriptBlockAction::parse)
-            == Some(ScriptBlockAction::Run);
-    let effective_risk = match (
-        spec.name.as_str(),
-        is_lsp_tool_args_mutating(args),
-        script_block_run,
-    ) {
-        (TOOL_LSP, true, _) => RiskLevel::Moderate,
-        (TOOL_SCRIPT_BLOCK, _, true) => RiskLevel::Dangerous,
-        _ => spec.risk,
-    };
+    let effective_risk = effective_tool_risk(spec, args);
 
     match mode {
         // Plan Mode is strictly rank-0 read-only: overrides even `always_allowed`!
@@ -965,6 +951,26 @@ pub fn evaluate_policy(
             RiskLevel::Safe => PolicyVerdict::Allow,
             RiskLevel::Moderate | RiskLevel::Dangerous => PolicyVerdict::AskUser,
         },
+    }
+}
+
+/// Single-source-of-truth dynamic risk escalation for tools whose risk depends on arguments
+/// (`lsp_tool` mutating actions, `script_block(action="run")`).
+pub fn effective_tool_risk(spec: &ToolSpec, args: &Value) -> RiskLevel {
+    let script_block_run = spec.name == TOOL_SCRIPT_BLOCK
+        && args
+            .get("action")
+            .and_then(Value::as_str)
+            .and_then(ScriptBlockAction::parse)
+            == Some(ScriptBlockAction::Run);
+    match (
+        spec.name.as_str(),
+        is_lsp_tool_args_mutating(args),
+        script_block_run,
+    ) {
+        (TOOL_LSP, true, _) => RiskLevel::Moderate,
+        (TOOL_SCRIPT_BLOCK, _, true) => RiskLevel::Dangerous,
+        _ => spec.risk,
     }
 }
 

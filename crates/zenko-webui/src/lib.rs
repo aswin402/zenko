@@ -152,6 +152,15 @@ pub fn build_router(state: WebState) -> Router {
             delete(api::api_oauth_openai_codex_logout),
         )
         .route("/api/eval/run", get(api::api_eval_run).post(api::api_eval_run))
+        .route("/api/tools/lattice", get(api::api_get_tool_lattice))
+        .route(
+            "/api/tools/health/{name}/reset",
+            post(api::api_reset_tool_health),
+        )
+        .route(
+            "/api/mcp/pins/{server}/{tool}/repin",
+            post(api::api_repin_mcp_tool),
+        )
         .route("/api/audit", get(api::api_audit_run).post(api::api_audit_run))
         .route("/api/packs/export", post(api::api_export_pack))
         .route("/api/packs/import", post(api::api_import_pack))

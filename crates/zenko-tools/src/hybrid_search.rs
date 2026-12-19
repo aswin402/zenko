@@ -77,43 +77,38 @@ pub(crate) struct ParsedSearchQuery {
     pub(crate) negated_any_mutation: bool,
 }
 
+/// Declarative ASCII inflection suffix rules: `(suffix, min_stem_len, disallow_trailing_double_s)`.
+const STEM_SUFFIX_RULES: &[(&str, usize, bool)] = &[
+    ("ations", 3, false),
+    ("ation", 3, false),
+    ("ing", 3, false),
+    ("ied", 3, false),
+    ("ies", 3, false),
+    ("ed", 3, false),
+    ("es", 4, false),
+    ("s", 3, true),
+];
+
 /// Lightweight deterministic ASCII suffix stemmer (zero regex, zero external crates).
 /// Normalizes common English verb/noun inflections (`sending -> send`, `deleting -> delet`,
 /// `merging -> merg`, `pods -> pod`, `migrations -> migrat`, `refunds -> refund`).
 pub(crate) fn light_stem(token: &str) -> String {
     let lower = token.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
-    if bytes.len() <= 3 {
+    if lower.len() <= 3 {
         return lower;
     }
-    let trimmed = if let Some(base) = lower.strip_suffix("ations") {
-        if base.len() >= 3 { base } else { lower.as_str() }
-    } else if let Some(base) = lower.strip_suffix("ation") {
-        if base.len() >= 3 { base } else { lower.as_str() }
-    } else if let Some(base) = lower.strip_suffix("ing") {
-        if base.len() >= 3 { base } else { lower.as_str() }
-    } else if let Some(base) = lower.strip_suffix("ied") {
-        if base.len() >= 3 { base } else { lower.as_str() }
-    } else if let Some(base) = lower.strip_suffix("ies") {
-        if base.len() >= 3 { base } else { lower.as_str() }
-    } else if let Some(base) = lower.strip_suffix("ed") {
-        if base.len() >= 3 { base } else { lower.as_str() }
-    } else if let Some(base) = lower.strip_suffix("es") {
-        if base.len() >= 4 { base } else { lower.as_str() }
-    } else if let Some(base) = lower.strip_suffix('s') {
-        if base.len() >= 3 && !base.ends_with('s') {
-            base
-        } else {
-            lower.as_str()
-        }
-    } else {
-        lower.as_str()
-    };
+    let trimmed = STEM_SUFFIX_RULES
+        .iter()
+        .find_map(|&(suffix, min_len, no_double_s)| {
+            let base = lower.strip_suffix(suffix)?;
+            let valid = base.len() >= min_len && (!no_double_s || !base.ends_with('s'));
+            valid.then_some(base)
+        })
+        .unwrap_or(lower.as_str());
     // Trim trailing 'e' on longer stems so `delete`/`deleting` and `merge`/`merging` unify cleanly.
-    if trimmed.len() >= 5 && trimmed.ends_with('e') {
-        trimmed[..trimmed.len() - 1].to_string()
-    } else {
-        trimmed.to_string()
+    match trimmed.len() >= 5 && trimmed.ends_with('e') {
+        true => trimmed[..trimmed.len() - 1].to_string(),
+        false => trimmed.to_string(),
     }
 }
 

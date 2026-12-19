@@ -99,7 +99,14 @@ impl Tool for TokenEconomyTool {
     }
 
     fn concurrency(&self) -> ToolConcurrency {
-        ToolConcurrency::Shared
+        ToolConcurrency::Global
+    }
+
+    fn concurrency_for_args(&self, args: &Value) -> ToolConcurrency {
+        match zenko_core::is_economy_args_mutating(args) {
+            true => ToolConcurrency::Global,
+            false => ToolConcurrency::Shared,
+        }
     }
 
     async fn execute(

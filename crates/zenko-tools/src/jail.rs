@@ -22,7 +22,57 @@ pub fn format_display_rel_path(
     }
 }
 
-/// Resolves a read-only path across three jailed roots:
+/// Sanitizes a session ID into the exact single-segment directory name used by `artifacts::persist_raw_ccr_artifact`.
+pub fn sanitize_artifact_session_segment(session_id: &str) -> String {
+    let clean: String = session_id
+        .chars()
+        .map(|c| match c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+            true => c,
+            false => '_',
+        })
+        .take(96)
+        .collect();
+    match clean.is_empty() {
+        true => "unknown".to_string(),
+        false => clean,
+    }
+}
+
+/// Resolves a read-only path across three jailed roots with strict per-session isolation on
+/// `artifact:<session_id>/<file>` handles (preventing cross-session or cross-subagent reads).
+pub fn resolve_readable_path_for_session(
+    workspace_root: &Path,
+    hub_root: &Path,
+    data_dir: &Path,
+    session_id: &str,
+    requested: &str,
+    must_exist: bool,
+) -> Result<PathBuf> {
+    let trimmed = requested.trim();
+    if let Some(sub) = trimmed.strip_prefix(ARTIFACT_PATH_PREFIX) {
+        let rel = sub.trim_start_matches(['/', '\\']);
+        if rel.is_empty() {
+            return Err(ZenkoError::Tool(
+                "Empty `artifact:` path; specify `artifact:<session_id>/<file>`.".into(),
+            ));
+        }
+        let caller_seg = session_id.trim();
+        if !caller_seg.is_empty() {
+            let expected_seg = sanitize_artifact_session_segment(caller_seg);
+            let requested_seg = rel.split(['/', '\\']).next().unwrap_or("");
+            if requested_seg != expected_seg {
+                return Err(ZenkoError::PolicyDenied(format!(
+                    "Cross-session artifact read denied: `{trimmed}` does not belong to active session `{expected_seg}`."
+                )));
+            }
+        }
+        let artifacts_root = data_dir.join(ARTIFACTS_DIR_NAME);
+        return resolve_jailed_path(&artifacts_root, rel, must_exist);
+    }
+    resolve_workspace_or_hub_path(workspace_root, hub_root, requested, must_exist)
+}
+
+/// Resolves a read-only path across three jailed roots (legacy wrapper without session filter):
 /// - `artifact:<session>/<file>` strictly inside `<data_dir>/artifacts/` (read-only spilled outputs)
 /// - `hub:<subpath>` strictly inside `hub_root` (`~/zenko_hub/`)
 /// - Everything else strictly inside `workspace_root`
@@ -35,17 +85,7 @@ pub fn resolve_readable_path(
     requested: &str,
     must_exist: bool,
 ) -> Result<PathBuf> {
-    let trimmed = requested.trim();
-    if let Some(sub) = trimmed.strip_prefix(ARTIFACT_PATH_PREFIX) {
-        let rel = sub.trim_start_matches(['/', '\\']);
-        let target = match rel.is_empty() {
-            true => ".",
-            false => rel,
-        };
-        let artifacts_root = data_dir.join(ARTIFACTS_DIR_NAME);
-        return resolve_jailed_path(&artifacts_root, target, must_exist);
-    }
-    resolve_workspace_or_hub_path(workspace_root, hub_root, requested, must_exist)
+    resolve_readable_path_for_session(workspace_root, hub_root, data_dir, "", requested, must_exist)
 }
 
 /// Resolves a path strictly inside either `workspace_root` OR `hub_root` (`~/zenko_hub/`):
@@ -689,6 +729,12 @@ mod tests {
         std::fs::write(art_dir.join("c1.txt"), "hello").expect("write art");
         let art_ok = resolve_readable_path(&dir, &hub, &data, "artifact:s1/c1.txt", true);
         assert!(art_ok.is_ok());
+        assert!(resolve_readable_path_for_session(&dir, &hub, &data, "s1", "artifact:s1/c1.txt", true).is_ok());
+        assert!(
+            resolve_readable_path_for_session(&dir, &hub, &data, "s2", "artifact:s1/c1.txt", true)
+                .is_err(),
+            "cross-session artifact read must be denied"
+        );
         assert!(resolve_readable_path(&dir, &hub, &data, "artifact:../../etc/passwd", false).is_err());
 
         #[cfg(unix)]

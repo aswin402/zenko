@@ -4,6 +4,47 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.211] - 2026-12-19
+
+Comprehensive 4-phase upgrade to Zenko's tool system, runtime routing, provider schema compatibility, Turn-1 token efficiency, and live Tool Lattice observability across all 10 workspace crates.
+
+### Security, Isolation & Data Integrity (Phase 1)
+- **ResourceScope & Subagent Hardening (`crates/zenko-core/src/{resource_scope,registry}.rs`, `crates/zenko-runtime/src/agents.rs`):**
+  - Closed omitted-path scope escapes on `code_search`/`glob_find`/`list_dir` under narrowed `allowed_paths`, blocked `shell_exec` and `script_block(action="run")` under narrowed path/domain scopes, and blocked unallowlisted `hub:` escapes.
+  - Added authoritative `is_tool_call_mutating_for_read_only` closing non-filesystem mutator gaps under strict read-only session scopes (`desktop_open`, `job_input`/`job_stop`, `task_manage`, `chat_greeting`, `skill_eval`, `zcrawl` exports, untrusted `mcp__*`), plus `!ctx.is_subagent` guards on `SkillEvalTool` and `ChatGreetingTool`.
+  - Preserved and monotonically intersected `custom_tool_subset`, `resource_scope`, `custom_read_only`, and `custom_directive` across `resume_subagent` via `SubagentLaunchScope`.
+  - Enforced per-session `artifact:<sid>/<file>` isolation (`resolve_readable_path_for_session`) across `read_file`, `code_search`, `glob_find`, `lsp_tool`, `code_refactor`, `memory_tool`, `zbrowser`, and `skill_compile`, preventing cross-session/subagent artifact reads.
+- **Runtime Cache, Router & Execution Correctness (`crates/zenko-runtime/src/{artifacts,tool_router,compaction,runtime/{mod,bridges,turn}}.rs`):**
+  - Fixed Read-Less CCR raw artifact clobber (`condense_oversized_with_existing_handle`), unified `ShuntDecision::Advise` through `WriteEpochReadCache`, and cleared session read-cache entries on checkpoint rewind / deferred reset.
+  - Added `frozen_tool_demotions` so Goldilocks knapsack and Token Economy demotions remain 100% KV-cache frozen across turns; fixed speculative streaming Read-After-Write ordering via `seen_non_shared_in_wave` barrier.
+  - Fixed `JargonAligner` cross-turn poisoning with single-use candidate-gated `take_last_search_query_for_tool` cleared at turn start.
+  - Prevented healthy local workspace tool errors (e.g. TDD `cargo test`) from opening `ToolHealthTracker` circuit breakers, added outer router timeout ceilings (`180s` standard / `900s` long-running), fixed `batch_tools` partial-failure propagation into loop/escalation guards, and expanded Stage-A microcompaction + protected tail shrinking to direct `mcp__*` outputs and multi-handle batches.
+- **Provider Schema & Wire Compatibility (`crates/zenko-providers/src/{schema,dialect,responses}.rs`):**
+  - Added centralized `sanitize_tool_parameters` & `normalize_chat_tool_call_id` fixing propertyless `"type":"object"` for Gemini/Vertex, empty `"required":[]`, Mistral 9-char alnum tool call IDs, OpenRouter Gemini `thought_signature` fallback, OpenRouter 3rd `cache_control` breakpoint, OpenAI Responses wrap-up KV-cache preservation, and empty-ID pairing (`empty_id_queue`).
+  - Hardened `ScriptBlockTool` (`process_group(0)`, binary sanitization, output cap), `AgentWorktreeTool` (`ResourceLockKey::Git` on merge/prune), and `mcp_security` over-deep schema fallback (valid JSON Schema object).
+
+### Unified Metadata, Dead Code Removal & Async Hygiene (Phase 2)
+- **Single-Source-of-Truth Tool Metadata & Risk (`crates/zenko-core/src/{types,traits,registry}.rs`, `crates/zenko-runtime/src/{policy,tool_router,compaction}.rs`):**
+  - Introduced `ToolMetadata` (`produces_untrusted_content`, `external_or_daemon`, `long_running`, `microcompactable`, `compaction_protected`) + `Tool::metadata()` + `resolve_tool_metadata`, eliminating duplicated tool lists across `tool_router.rs` and `compaction.rs`.
+  - Consolidated `effective_tool_risk` in `policy.rs`, unified validation-error schema hints for `Ok(ToolOutput::err(...))`, added uniform `edited_files` metadata on `hash_edit`/`write_file`, and removed 605 lines of dead unregistered `WebSearchTool` code from `web_search.rs` while preserving all shared `zsearch` parsers.
+- **Zero-Ladder Cleanup & Async Offloading (`crates/zenko-tools/src/{hybrid_search,coerce,git,fs_tools,browser_tool}.rs`, `crates/zenko-browser/src/lib.rs`):**
+  - Replaced `if/else` ladders in `light_stem` and Python literal coercion with declarative tables, fixed unchecked slice indexing in `git.rs`, removed the 4 KiB stack array held across `.await` in `ReadFileTool`, and offloaded sync disk I/O, `/proc` stats, and PNG decode/diff work in `browser_tool.rs` and `zenko-browser` to `tokio::fs` and `spawn_blocking`.
+
+### Token Diet & Schema Cleanliness (Phase 3)
+- **Feature-Gated Tier-1 Policies & Bounded `<deferred_tools>` (`crates/zenko-memory/src/snapshot.rs`, `crates/zenko-tools/src/lib.rs`, `crates/zenko-core/src/constants.rs`):**
+  - Added `SnapshotPolicyFlags` wired into `frozen_snapshot_for_session` so subagents and disabled-feature configs omit unavailable `zpowers`/`ask_user`/`zsearch` Tier-1 policies (verified >700 Tier-1 tokens saved for subagents).
+  - Bounded `<deferred_tools>` descriptions (`DEFERRED_CATALOG_MAX_BRIEF_CHARS = 110`) and capped MCP fleet listing (`DEFERRED_CATALOG_MAX_MCP_TOOLS = 40`) with `tool_search` overflow pointers.
+- **Lean Eager Schemas, Enum Constraints & Canonical Aliases (`crates/zenko-tools/src/{orchestrator_tools,agents,zsearch/mod,zpowers_tool,context_tools,memory_cron,host_tools,research_vault_tool,knowledge_graph_tool,browser_tool}.rs`):**
+  - Trimmed bloated eager tool descriptions (`ask_user`, `spawn_agent`, `zsearch`, `session_task`, `zpowers`), removed `ask_user`'s empty `required: []`, added centralized enum constraints (`tool_search`, `session_search`, `cron_tool`, `host_env`, `desktop_open`, `research_vault`, `knowledge_graph`), documented all `zbrowser` properties, and added common deferred tool aliases (`git`, `lsp`, `memory`, `cron`, `browser`, `workflow`) in `TOOL_NAME_ALIASES`.
+
+### Real-Catalog Benchmarks, Debug Parity & Lattice Observability (Phase 4)
+- **Real-Catalog Benchmark & Full CLI Debug Parity (`crates/zenko-tools/src/search_bench.rs`, `crates/zenko-cli/src/debug.rs`):**
+  - Added `real_zenko_catalog_discovery_and_budget_benchmark` validating real eager schema budget, Recall@3, MRR, alias resolution, zero conceptual false positives, and latency against Zenko's actual registered tool catalog.
+  - Upgraded `zenko debug tool` to initialize `AgentRuntime::build(...)` so CLI debugging covers all built-in and hydrated MCP tools.
+- **Live Tool Lattice API, Eval Integration & WebUI Inspector (`crates/zenko-runtime/src/{eval,runtime/{mod,turn}}.rs`, `crates/zenko-memory/src/sqlite/{cron_ui_logs,mcp_pins}.rs`, `crates/zenko-webui/src/{lib,api/economy}.rs`, `webui/src/components/views/TokenEconomyPanel.tsx`):**
+  - Unwrapped `invoke_tool` via `effective_tool` for Dashboard tool analytics and synced `/api/sessions/{id}/context` with `frozen_tool_demotions`.
+  - Exposed `GET /api/tools/lattice`, `POST /api/tools/health/{name}/reset`, and `POST /api/mcp/pins/{server}/{tool}/repin`, surfaced open circuits and quarantined MCP pins in `run_self_improvement_eval`, and added a 60/30/10 Swiss-editorial **Lattice** inspector tab inside Settings → Token Economy with one-click circuit reset and MCP re-pin controls.
+
 ## [0.1.210] - 2026-12-19
 
 Folded end-of-turn Execution Plans, Brainstorm Specs, Changed Files manifests, Plan Approvals, and Answered Clarifications (`ask_user`) into Agent Activity by default with full Appearance Studio placement & trace customization, fixed the `AiElementsPlan` step-index wrap bug, and introduced a theme-native ChatGPT-style **Prompt / Canvas Card** Markdown component with one-click Copy, Fullscreen Reader Modal, deterministic zero-regex prompt-handoff promotion, and 6 customizable variants.

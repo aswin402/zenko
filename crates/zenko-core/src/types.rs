@@ -518,6 +518,75 @@ pub struct ToolSpec {
     pub risk: RiskLevel,
 }
 
+/// Declarative operational metadata for a tool, unifying taint tracking, circuit-breaker scope,
+/// router deadline tier, and Stage-A compaction eligibility in one single source of truth.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolMetadata {
+    /// Output may originate from untrusted external web/MCP/crawl/vault sources (taints online learning).
+    pub produces_untrusted_content: bool,
+    /// Backed by an external network/daemon/MCP/LSP dependency whose `ToolOutput::err` indicates
+    /// tool/infrastructure health degradation (unlike local TDD `shell_exec` exit codes).
+    pub external_or_daemon: bool,
+    /// Uses the extended router fallback timeout (`TOOL_ROUTER_LONG_TIMEOUT_SECS`) instead of standard.
+    pub long_running: bool,
+    /// Eligible for Stage-A lossless microcompaction once outside the recent tail.
+    pub microcompactable: bool,
+    /// High-signal state/planning tool strictly exempt from Stage-A microcompaction.
+    pub compaction_protected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolLatticeHealthItem {
+    pub tool_name: String,
+    pub alpha: f64,
+    pub beta: f64,
+    pub posterior_mean: f64,
+    pub ranking_multiplier: f64,
+    pub consecutive_failures: u32,
+    pub total_calls: u64,
+    pub circuit_open: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ToolLatticeReadCacheStats {
+    pub hits: u64,
+    pub misses: u64,
+    pub hit_rate: f64,
+    pub stale_epoch_drops: u64,
+    pub external_drift_drops: u64,
+    pub aba_aborted_stores: u64,
+    pub invalidations: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ToolLatticeCatalogSummary {
+    pub total_tools: usize,
+    pub eager_tools: usize,
+    pub deferred_tools: usize,
+    pub mcp_tools: usize,
+    pub open_circuits: usize,
+    pub quarantined_mcp_pins: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolLatticeJargonItem {
+    pub stem: String,
+    pub tool_name: String,
+    pub pos: u32,
+    pub neg: u32,
+    pub precision: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolLatticeReport {
+    pub catalog: ToolLatticeCatalogSummary,
+    pub read_cache: ToolLatticeReadCacheStats,
+    pub health: Vec<ToolLatticeHealthItem>,
+    pub jargon_aliases: Vec<ToolLatticeJargonItem>,
+    pub transitions: Vec<ToolTransitionRecord>,
+    pub mcp_pins: Vec<McpToolPinRecord>,
+}
+
 /// Metadata returned when an oversized tool output is spilled atomically to `~/.zenko/artifacts/`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArtifactSpillRecord {
