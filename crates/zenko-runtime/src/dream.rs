@@ -28,13 +28,15 @@ use zenko_core::{
     DREAM_MAX_TRANSCRIPT_CHARS, DREAM_MAX_UNDERPERFORMING_SKILL_EXCERPTS, DREAM_MIN_SESSION_EVENTS,
     DREAM_UNDERPERFORMING_SKILL_EXCERPT_CHARS, DreamRunRecord, DreamStatus, EventKind, EventRole,
     ExecutionTier, LlmDelta, LlmProvider, LogChannel, LogDirection, LogStatusTone,
-    MEMORY_SCOPE_GLOBAL, MemoryKind, NOTE_KIND_BRAINSTORM_SPEC, NOTE_KIND_CLARIFICATION_DECISION,
+    MEMORY_SCOPE_GLOBAL, MEMORY_STOPWORDS, MemoryKind, NOTE_KIND_BRAINSTORM_SPEC,
+    NOTE_KIND_CLARIFICATION_DECISION,
     NOTE_KIND_EXECUTION_PLAN, NOTE_KIND_FRICTION_SIGNAL, ORCH_STAGE_DREAM, PROJECT_MEMORY_DOC_NAME,
     RESEARCH_VAULT_DREAM_MAX_PINNED_REFRESH, RESEARCH_VAULT_DREAM_MAX_TOPICS_PER_RUN,
     RESEARCH_VAULT_LIST_MAX_LIMIT, ResearchClaim, ResearchClaimStatus, ResearchSourceInput,
     ResearchSourceRole, ResearchTopicUpsertInput, ResearchVolatility, Result, Session,
     SessionEvent, SessionRolloutSummary, SkillAuthor, SkillHealthStatus, SkillLintSeverity,
-    SkillStatus, UsageStats, WorkflowSource, WorkflowSpec, WorkflowStage, WorkflowStageKind,
+    SkillStatus, TOMBSTONE_TOPIC_PREFIX, UsageStats, WorkflowSource, WorkflowSpec, WorkflowStage,
+    WorkflowStageKind,
     WorkflowStatus, compact_preview, format_hono_entry, new_id, scrub_secrets,
 };
 use zenko_memory::{
@@ -982,16 +984,40 @@ async fn execute_dream_stages(
         return Ok(None);
     };
 
-    // Stage 2: Deterministic ID archival + contradiction resolution + scoped upsert + doc patching
+    // Stage 2: Load active suppression tombstones so explicitly forgotten topics are never
+    // resurrected into SQLite memories, MEMORY.md/USER.md/PROJECT_MEMORY.md, or proposed skills.
+    let active_tombstones = runtime
+        .store
+        .list_suppression_tombstones(200)
+        .unwrap_or_default();
+    let tombstone_ids: std::collections::HashSet<&str> = active_tombstones
+        .iter()
+        .map(|t| t.id.as_str())
+        .collect();
+    let suppressed_topics: Vec<String> = active_tombstones
+        .iter()
+        .filter_map(|t| extract_tombstone_topic(&t.content))
+        .collect();
+
+    // Deterministic ID archival + contradiction resolution + scoped upsert + doc patching
     for obsolete_id in parsed.archive_ids.into_iter().take(16) {
         let trimmed = obsolete_id.trim();
-        if !trimmed.is_empty() && runtime.store.archive_memory(trimmed).unwrap_or(false) {
+        if !trimmed.is_empty()
+            && !tombstone_ids.contains(trimmed)
+            && runtime.store.archive_memory(trimmed).unwrap_or(false)
+        {
             rec.memories_archived += 1;
         }
     }
 
     for mem in parsed.memories.into_iter().take(16) {
         if mem.title.trim().is_empty() || mem.content.trim().is_empty() {
+            continue;
+        }
+        if text_matches_suppressed_topics(
+            &format!("{} {}", mem.title, mem.content),
+            &suppressed_topics,
+        ) {
             continue;
         }
         let kind = MemoryKind::from_str_loose(&mem.kind);
@@ -1077,7 +1103,9 @@ async fn execute_dream_stages(
                 PROJECT_MEMORY_DOC_NAME => PROJECT_MEMORY_DOC_NAME,
                 _ => continue,
             };
-            if patch.new_text.trim().is_empty() {
+            if patch.new_text.trim().is_empty()
+                || text_matches_suppressed_topics(&patch.new_text, &suppressed_topics)
+            {
                 continue;
             }
             let target_ws = patch
@@ -1130,6 +1158,10 @@ async fn execute_dream_stages(
             if slug.is_empty()
                 || prop.content.trim().is_empty()
                 || existing_slugs.contains(&slug.to_ascii_lowercase())
+                || text_matches_suppressed_topics(
+                    &format!("{} {} {}", prop.name, prop.description, prop.content),
+                    &suppressed_topics,
+                )
             {
                 continue;
             }
@@ -1525,6 +1557,61 @@ fn build_session_digest(
     out
 }
 
+/// Deterministically extracts the backtick-quoted erased topic from a `suppression_tombstone`
+/// entry without regexes.
+pub fn extract_tombstone_topic(content: &str) -> Option<String> {
+    let (_, rest) = content.split_once(TOMBSTONE_TOPIC_PREFIX)?;
+    let (topic, _) = rest.split_once('`')?;
+    let trimmed = topic.trim();
+    match trimmed.is_empty() {
+        true => None,
+        false => Some(trimmed.to_string()),
+    }
+}
+
+fn normalized_content_tokens(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+        .filter_map(|raw| {
+            let tok = raw.trim_matches(|c: char| c == '_' || c == '-').to_ascii_lowercase();
+            match tok.len() >= 3 && !MEMORY_STOPWORDS.contains(&tok.as_str()) {
+                true => Some(tok),
+                false => None,
+            }
+        })
+        .collect()
+}
+
+/// Returns `true` when candidate Dream memory/doc/skill text overlaps an active erasure
+/// suppression tombstone (exact case-insensitive substring OR `>= 60%` content-token overlap).
+pub fn text_matches_suppressed_topics(text: &str, suppressed_topics: &[String]) -> bool {
+    if suppressed_topics.is_empty() || text.trim().is_empty() {
+        return false;
+    }
+    let lower_text = text.to_ascii_lowercase();
+    let text_tokens: std::collections::HashSet<String> =
+        normalized_content_tokens(&lower_text).into_iter().collect();
+    for topic in suppressed_topics {
+        let lower_topic = topic.trim().to_ascii_lowercase();
+        if lower_topic.is_empty() {
+            continue;
+        }
+        if lower_text.contains(&lower_topic) {
+            return true;
+        }
+        let topic_tokens = normalized_content_tokens(&lower_topic);
+        if topic_tokens.len() >= 2 {
+            let hits = topic_tokens
+                .iter()
+                .filter(|t| text_tokens.contains(t.as_str()))
+                .count();
+            if hits * 5 >= topic_tokens.len() * 3 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Deterministic zero-regex JSON object extractor supporting raw JSON or fenced ```json blocks.
 fn parse_dream_json(raw: &str) -> Option<DreamExtractionPayload> {
     let trimmed = raw.trim();
@@ -1609,6 +1696,76 @@ mod tests {
         assert!(compressed.contains("./crates/zenko-core/src/config.rs"));
         assert!(compressed.contains("let _ = \"please note that\";"));
         assert!(!mgr.list_doc_history(Some("MEMORY.md")).expect("hist").is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn suppression_tombstone_blocks_dream_resurrection_and_survives_hygiene() {
+        let content = format!(
+            "User/agent explicitly {}legacy stripe webhook secret` (deleted 2 entries, 1 session vars; receipt `abc123`). Do not re-extract.",
+            TOMBSTONE_TOPIC_PREFIX
+        );
+        let extracted = extract_tombstone_topic(&content).expect("topic extracted");
+        assert_eq!(extracted, "legacy stripe webhook secret");
+
+        let suppressed = vec![extracted];
+        // Direct phrase match
+        assert!(text_matches_suppressed_topics(
+            "Remember the legacy stripe webhook secret in staging",
+            &suppressed
+        ));
+        // Paraphrased >=60% content-token overlap match
+        assert!(text_matches_suppressed_topics(
+            "Stripe webhook legacy rotation notes for prod",
+            &suppressed
+        ));
+        // Unrelated topic passes cleanly
+        assert!(!text_matches_suppressed_topics(
+            "SQLite WAL busy timeout configured to 5000ms",
+            &suppressed
+        ));
+
+        // Verify SQLite persists tombstone kind verbatim, hides it from normal search,
+        // and protects it from Stage-0 memory hygiene archival.
+        let dir = std::env::temp_dir().join(format!("zenko_tombstone_{}", zenko_core::new_id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let store = zenko_memory::SqliteStore::open(&dir.join("test.db")).expect("db");
+        let up = store
+            .upsert_memory_dedup(
+                "project:demo",
+                zenko_core::MEMORY_KIND_SUPPRESSION_TOMBSTONE,
+                "Suppressed forgotten topic (abc123)",
+                &content,
+                0.1,
+                None,
+                None,
+                true,
+            )
+            .expect("upsert tombstone");
+        assert_eq!(up.entry.kind, zenko_core::MEMORY_KIND_SUPPRESSION_TOMBSTONE);
+
+        let tombs = store.list_suppression_tombstones(50).expect("list tombs");
+        assert_eq!(tombs.len(), 1);
+        assert_eq!(
+            extract_tombstone_topic(&tombs[0].content).as_deref(),
+            Some("legacy stripe webhook secret")
+        );
+
+        let normal_hits = store
+            .search_memory_hybrid("stripe webhook", Some("project:demo"), true, None, 10)
+            .expect("search");
+        assert!(
+            normal_hits.is_empty(),
+            "tombstones must never pollute normal search hits"
+        );
+
+        let hygiene = store.run_memory_hygiene(None).expect("hygiene");
+        assert_eq!(hygiene.entries_archived, 0);
+        assert_eq!(
+            store.list_suppression_tombstones(50).expect("after hygiene").len(),
+            1
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

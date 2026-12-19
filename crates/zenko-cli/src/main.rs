@@ -735,6 +735,7 @@ fn main() -> Result<()> {
                         )
                         .await?
                     }
+                    DebugCmd::BenchContext => debug::run_debug_bench_context(json_out)?,
                 }
                 Ok(EXIT_OK)
             }

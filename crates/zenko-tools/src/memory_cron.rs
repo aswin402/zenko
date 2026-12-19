@@ -411,7 +411,7 @@ impl Tool for MemoryTool {
                 let mut matched_ids: Vec<String> = Vec::new();
                 let mut matched_titles: Vec<String> = Vec::new();
                 for h in &hits {
-                    if h.entry.kind == "suppression_tombstone" {
+                    if h.entry.kind == zenko_core::MEMORY_KIND_SUPPRESSION_TOMBSTONE {
                         continue;
                     }
                     matched_ids.push(h.entry.id.clone());
@@ -470,10 +470,11 @@ impl Tool for MemoryTool {
                 let secrets = self.known_secrets();
                 let _ = self.store.upsert_memory_dedup_with_secrets(
                     &proj_scope,
-                    "suppression_tombstone",
+                    zenko_core::MEMORY_KIND_SUPPRESSION_TOMBSTONE,
                     &format!("Suppressed forgotten topic ({receipt_short})"),
                     &format!(
-                        "User/agent explicitly erased topic `{query}` (deleted {deleted_count} entries, {scrubbed_vars} session vars; receipt `{receipt_short}`). Do not re-extract or re-persist this topic during Dream consolidation."
+                        "User/agent explicitly {}{query}` (deleted {deleted_count} entries, {scrubbed_vars} session vars; receipt `{receipt_short}`). Do not re-extract or re-persist this topic during Dream consolidation.",
+                        zenko_core::TOMBSTONE_TOPIC_PREFIX
                     ),
                     0.1,
                     Some(&ctx.session_id),

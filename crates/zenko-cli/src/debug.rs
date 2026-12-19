@@ -778,6 +778,89 @@ pub async fn run_debug_eval_tools(
     Ok(())
 }
 
+pub fn run_debug_bench_context(json_out: bool) -> Result<()> {
+    let report = zenko_runtime::run_context_benchmark_suite();
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
+    println!(
+        "Zenko Context, KV-Cache & Security Benchmark Arena ({}/{} PASS · total {:.2}ms)",
+        report.passed_count,
+        report.total_count,
+        report.total_elapsed_us as f64 / 1000.0
+    );
+    println!();
+    println!(
+        "  {:<30} | {:>8} | {:>8} | {:>6} | {:>11} | {:>7} | {:>6} | {:>7} | {}",
+        "Workload",
+        "Base Tok",
+        "Zenko",
+        "Saved",
+        "KV Hit B->Z",
+        "CostSav",
+        "Recall",
+        "Latency",
+        "Detail"
+    );
+    println!("  {}", "-".repeat(126));
+    for w in &report.workloads {
+        let status = match w.passed {
+            true => "PASS",
+            false => "FAIL",
+        };
+        let kv_col = match w.baseline_cache_hit_pct > 0.0 || w.zenko_cache_hit_pct > 0.0 {
+            true => format!("{:>3.0}%->{:>3.0}%", w.baseline_cache_hit_pct, w.zenko_cache_hit_pct),
+            false => "     -     ".to_string(),
+        };
+        let tok_base = match w.baseline_tokens > 0 {
+            true => format_tokens(w.baseline_tokens as u64),
+            false => "-".into(),
+        };
+        let tok_opt = match w.baseline_tokens > 0 {
+            true => format_tokens(w.zenko_tokens as u64),
+            false => "-".into(),
+        };
+        let tok_sav = match w.baseline_tokens > 0 {
+            true => format!("{:>5.1}%", w.token_savings_pct),
+            false => "  -   ".into(),
+        };
+        let cost_sav = match w.baseline_cost_usd > 0.0 {
+            true => format!("{:>6.1}%", w.cost_savings_pct),
+            false => "   -   ".into(),
+        };
+        println!(
+            "  {:<30} | {:>8} | {:>8} | {:>6} | {:>11} | {:>7} | {:>5.1}% | {:>5}us | [{status}] {}",
+            w.id,
+            tok_base,
+            tok_opt,
+            tok_sav,
+            kv_col,
+            cost_sav,
+            w.recall_pct,
+            w.latency_us,
+            w.recall_detail
+        );
+    }
+    println!("  {}", "-".repeat(126));
+    println!(
+        "  Totals: {} -> {} tokens ({:.1}% saved) · Est. Cost ${:.4} -> ${:.4} ({:.1}% saved) · KV Hit {:.1}% -> {:.1}% · Recall {:.1}% · P50 {}us / P95 {}us",
+        format_tokens(report.total_baseline_tokens as u64),
+        format_tokens(report.total_zenko_tokens as u64),
+        report.overall_token_savings_pct,
+        report.total_baseline_cost_usd,
+        report.total_zenko_cost_usd,
+        report.overall_cost_savings_pct,
+        report.avg_baseline_cache_hit_pct,
+        report.avg_zenko_cache_hit_pct,
+        report.avg_recall_pct,
+        report.p50_latency_us,
+        report.p95_latency_us,
+    );
+    Ok(())
+}
+
 fn file_size(path: &Path) -> u64 {
     std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }

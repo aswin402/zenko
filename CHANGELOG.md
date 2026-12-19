@@ -4,6 +4,27 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.214] - 2026-12-19
+
+Closed every remaining automatic LATTICE capability gap (Dream suppression-tombstone enforcement, pricing-adaptive Ski-Rental Stage-A ROI, automatic edited-file `[zenko_delta_ref]` hunks, and live Causal `Failure → Fix` lesson distillation + error-trace collapse), built Zenko's 8-workload Context, KV-Cache & Security Benchmark Arena (`zenko debug bench-context`), and fixed three mathematical edge-case bugs uncovered directly by the new benchmark suite.
+
+### Automatic Context, Memory & Caching Upgrades
+- **End-to-End Dream `suppression_tombstone` Enforcement (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-memory/src/sqlite/memories.rs`, `crates/zenko-tools/src/memory_cron.rs`, `crates/zenko-runtime/src/dream.rs`):**
+  - Promoted `MemoryKind::SuppressionTombstone` (`suppression_tombstone`) as a first-class non-decaying memory kind (fixing silent coercion to `fact`), shielded tombstones from Stage-0 dormant hygiene archival and normal search noise, added `SqliteStore::list_suppression_tombstones`, and enforced deterministic zero-regex topic suppression (substring + ≥60% content-token overlap) across Dream Stage-2 memories, `MEMORY.md`/`USER.md`/`PROJECT_MEMORY.md` doc patches, proposed skills, and `archive_ids`.
+- **Pricing-Adaptive Ski-Rental Microcompaction ROI (`crates/zenko-core/src/registry.rs`, `crates/zenko-runtime/src/{compaction,runtime/turn}.rs`):**
+  - Added declarative `ProviderDescriptor::cache_read_price_ratio()` and `ski_rental_roi_satisfied_with_floor()` / `microcompact_messages_ski_rental()` replacing the fixed `2×` heuristic: uncached local/free providers (`P_buy = 0`, e.g. Ollama) sweep immediately, while prompt-cached providers evaluate exact algebraic break-even against post-compaction re-prefill tail tokens (`T_after = T_before - S`) with a window-proportional marginal floor (`min(8_000, max(usable / 12, 1_000))`).
+- **Automatic Edited-File Delta-Aliasing (`crates/zenko-runtime/src/prefix_cache.rs`):**
+  - Added bounded live-prefix file snapshots (max 8 files × 32 KiB) and a zero-dependency `O(N log N)` Patience-style unique-anchor line differ inside `check_or_record_read_chunk`: small post-edit re-reads (`≤ 25%` lines changed, `≥ 50%` byte savings) now automatically emit compact lossless `[zenko_delta_ref]` unified hunks instead of re-stuffing unchanged file bodies.
+- **Live Intra-Turn Causal `Failure → Fix` Distillation & Resolved Error Collapse (`crates/zenko-runtime/src/{prefix_cache,compaction,runtime/turn}.rs`):**
+  - Automatically tracks failing verification commands → workspace edits → verification pass inside `SessionPrefixTracker`, distilling verified 1-line lessons into Tier-3 `<verified_fix_lessons>` (zero prefix bust) and collapsing obsolete failing error traces into compact `[resolved_failure ...]` stubs during Stage-A microcompaction.
+
+### Benchmark Arena & Engine Fixes Uncovered by Benchmarking
+- **Context, KV-Cache & Security Benchmark Arena (`crates/zenko-runtime/src/context_bench.rs`, `crates/zenko-cli/src/{cli,debug,main}.rs`):**
+  - Added `zenko debug bench-context` (plus `--json`) running 8 deterministic multi-turn workloads (`W1`–`W8`: Read-Less log spills, JSONL/MD/YAML MAD+Kneedle anomalies, Engram CI boilerplate, volatile prefix KV-cache hoisting, Chunk-Ref + Delta-Ref + SSA loop, multimodal vision tiering, 10-vector Reverse-CAPTCHA + 2D IFC + tombstone security suite, and `k`-cycle / marathon-thinking / Failure→Fix / Ski-Rental guards) head-to-head against a raw `KeepAll` baseline.
+  - Verified `--release` results: **8/8 PASS** in **22.03 ms** total (`P50 = 1.01 ms`), **72.0% token reduction** (`175.1k → 49.1k`), **76.0% est. cost reduction** (`$0.3644 → $0.0874`), **KV-Cache hit `66.7% → 93.0%`** (`0% → 89%` under volatile prefixes), **100.0% recall** across all 8 workloads (**10/10** security & IFC checks with 0 false positives), **526/526 tests passing**, **463 µs** tool discovery P50, `72M` stripped binary, **20.0 MB** peak RSS (`10 ms` cold startup).
+- **Satopää Kneedle Lorenz Lift Fix (`crates/zenko-runtime/src/read_less/smart_crusher.rs`):**
+  - Fixed `satopaa_kneedle_cutoff` rank normalization from `idx / (n - 1)` to true Lorenz lift `y(k) - k/n` with a flat-distribution guard (`best_diff > 0.08`), restoring 100% recall on equal-severity latency spike clusters (`9/10 → 10/10` on `W2`).
+
 ## [0.1.213] - 2026-12-19
 
 Adopted the highest-ROI runtime security, loop protection, multi-provider wire hygiene, KV-cache compression, and power-action upgrades inspired by `aswin402/lattice` — while keeping Zenko's consolidated 53-tool catalog (16 eager) unchanged.

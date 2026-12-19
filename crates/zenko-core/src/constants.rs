@@ -6208,3 +6208,18 @@ pub const OKF_KEY_GENERATED: &str = "generated";
 pub const OKF_KEY_GENERATED_AT: &str = "generated_at";
 pub const REPO_MAP_DEFAULT_TOKEN_BUDGET: usize = 1_800;
 pub const REPO_MAP_MAX_TOKEN_BUDGET: usize = 6_000;
+
+/// Suppression tombstones, pricing-adaptive Ski-Rental ROI, edited-file Delta-Aliasing,
+/// and Causal `Failure -> Fix` lesson distillation constants (v0.1.214).
+pub const MEMORY_KIND_SUPPRESSION_TOMBSTONE: &str = "suppression_tombstone";
+pub const TOMBSTONE_TOPIC_PREFIX: &str = "erased topic `";
+pub const PREFIX_DELTA_REF_MARKER: &str = "[zenko_delta_ref";
+pub const PREFIX_DELTA_REF_MIN_BYTES: usize = 600;
+pub const PREFIX_DELTA_REF_MAX_STORED_BYTES: usize = 32_768;
+pub const PREFIX_DELTA_REF_MAX_FILES: usize = 8;
+pub const PREFIX_DELTA_REF_MAX_CHANGED_PCT: usize = 25;
+pub const FAILURE_FIX_MAX_LESSONS: usize = 8;
+pub const SKI_RENTAL_MIN_MULTIPLIER: f64 = 0.25;
+pub const SKI_RENTAL_MAX_MULTIPLIER: f64 = 4.0;
+pub const SKI_RENTAL_DEFAULT_CACHE_READ_RATIO: f64 = 0.10;
+pub const SKI_RENTAL_DEFAULT_REMAINING_TURNS: usize = 4;

@@ -119,6 +119,26 @@ pub struct ProviderDescriptor {
     pub dialect: ProviderDialect,
 }
 
+impl ProviderDescriptor {
+    /// Effective cached-read / uncached-input price ratio (`1.0` when prompt caching is unsupported).
+    /// Drives pricing-adaptive Ski-Rental microcompaction ROI without provider-specific ladders.
+    pub fn cache_read_price_ratio(&self) -> f64 {
+        if !self.supports_prompt_caching {
+            return 1.0;
+        }
+        match self.dialect {
+            ProviderDialect::Anthropic | ProviderDialect::OpenRouter => {
+                crate::SKI_RENTAL_DEFAULT_CACHE_READ_RATIO
+            }
+            ProviderDialect::OpenAiResponses => 0.25,
+            ProviderDialect::MiniMax | ProviderDialect::OpenAiCompat => match self.id {
+                "openai" | "openai-codex" => 0.25,
+                _ => crate::SKI_RENTAL_DEFAULT_CACHE_READ_RATIO,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct GatewayDescriptor {
     pub id: &'static str,

@@ -1204,6 +1204,7 @@ pub enum MemoryKind {
     Fact,
     Lesson,
     Case,
+    SuppressionTombstone,
 }
 
 impl MemoryKind {
@@ -1216,6 +1217,7 @@ impl MemoryKind {
             Self::Fact => "fact",
             Self::Lesson => "lesson",
             Self::Case => "case",
+            Self::SuppressionTombstone => crate::MEMORY_KIND_SUPPRESSION_TOMBSTONE,
         }
     }
 
@@ -1227,6 +1229,7 @@ impl MemoryKind {
             "reference" | "pointer" | "link" => Self::Reference,
             "lesson" | "episode" | "bug" | "pattern" | "patterns" => Self::Lesson,
             "case" | "cases" | "troubleshooting" | "runbook" => Self::Case,
+            "suppression_tombstone" | "tombstone" | "erasure" => Self::SuppressionTombstone,
             "event" | "events" | "milestone" => Self::Fact,
             _ => Self::Fact,
         }
@@ -1235,6 +1238,7 @@ impl MemoryKind {
     /// Declarative Ebbinghaus decay half-life in days (user preferences, feedback & verified cases decay slowest).
     pub fn half_life_days(self) -> f64 {
         match self {
+            Self::SuppressionTombstone => 3650.0,
             Self::User | Self::Feedback => 120.0,
             Self::Case => 90.0,
             Self::Reference => 60.0,

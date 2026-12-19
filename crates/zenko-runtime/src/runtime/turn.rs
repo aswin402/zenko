@@ -1166,11 +1166,21 @@ impl AgentRuntime {
             let defer_wrapup_mc =
                 remaining_iters <= zenko_core::ORCH_ITER_WRAPUP_REMAINING && !near_stage_b;
 
-            // Stage A: Cache-safe, ROI-guarded selective microcompaction (clamped to ZMode proactive
-            // ceiling; shields verified SSA cyclic working-set files and tiers old images safely).
+            // Stage A: Cache-safe, pricing-adaptive Ski-Rental selective microcompaction (clamped
+            // to ZMode proactive ceiling; shields verified SSA cyclic working-set files, collapses
+            // resolved failure traces, and tiers old images safely).
             let ssa_protected_paths = self.prefix_cache.protected_working_set(&session_id);
+            let resolved_fail_ids = self.prefix_cache.resolved_failure_call_ids(&session_id);
+            let active_provider_desc = zenko_core::find_provider(&last_served_provider);
+            let ski_policy = crate::compaction::SkiRentalCachePolicy {
+                supports_prompt_caching: active_provider_desc.supports_prompt_caching,
+                cache_read_ratio: active_provider_desc.cache_read_price_ratio(),
+                expected_remaining_turns: remaining_iters
+                    .max(1)
+                    .min(zenko_core::SKI_RENTAL_DEFAULT_REMAINING_TURNS * 3),
+            };
             let (mut messages, mc_stats) = match (cfg.context.enabled, defer_wrapup_mc) {
-                (true, false) => crate::compaction::microcompact_messages_guarded_with_protected(
+                (true, false) => crate::compaction::microcompact_messages_ski_rental(
                     raw_messages,
                     proactive_window,
                     active_max_tokens,
@@ -1180,14 +1190,17 @@ impl AgentRuntime {
                     live_bpt,
                     last_microcompact_cut,
                     true,
+                    ski_policy,
                     &ssa_protected_paths,
+                    &resolved_fail_ids,
                 ),
                 (true, true) => {
-                    crate::compaction::microcompact_messages_at_pinned_cut_with_protected(
+                    crate::compaction::microcompact_messages_at_pinned_cut_ext(
                         raw_messages,
                         live_bpt,
                         last_microcompact_cut,
                         &ssa_protected_paths,
+                        &resolved_fail_ids,
                     )
                 }
                 (false, _) => (raw_messages, Default::default()),
@@ -1729,6 +1742,18 @@ impl AgentRuntime {
                     );
                 }
                 delta_micro_skills.clear();
+            }
+            let fix_lessons = self.prefix_cache.verified_fix_lessons(&session_id);
+            if !fix_lessons.is_empty() {
+                tail_builder.push(
+                    zenko_core::InstructionPrecedence::RuntimeSignals,
+                    "verified_fix_lessons",
+                    false,
+                    format!(
+                        "<verified_fix_lessons>\nVerified causal Failure -> Fix lessons from this session (do not regress):\n- {}\n</verified_fix_lessons>",
+                        fix_lessons.join("\n- ")
+                    ),
+                );
             }
             let mem_deltas = self.drain_memory_deltas(&session_id);
             if !mem_deltas.is_empty() {
@@ -3259,6 +3284,45 @@ impl AgentRuntime {
                         done.output.is_error,
                         &done.output.content,
                     );
+                    if eff_tool_name == TOOL_SHELL_EXEC {
+                        let cmd = eff_tool_args
+                            .get("command")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        if crate::orchestrator::is_verification_command(cmd) {
+                            match done.output.is_error {
+                                true => self.prefix_cache.record_verification_failure(
+                                    &session_id,
+                                    cmd,
+                                    &done.tool_call_id,
+                                    &done.output.content,
+                                ),
+                                false => {
+                                    let _ =
+                                        self.prefix_cache.record_verification_pass(&session_id, cmd);
+                                }
+                            }
+                        }
+                    } else if !done.output.is_error
+                        && (zenko_core::MUTATING_FILE_TOOLS.contains(&eff_tool_name)
+                            || eff_tool_name == zenko_core::TOOL_CODE_REFACTOR)
+                    {
+                        let mut touched: Vec<String> = Vec::new();
+                        for key in ["path", "file_path", "target"] {
+                            if let Some(p) = eff_tool_args
+                                .get(key)
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                touched.push(p.to_string());
+                            }
+                        }
+                        if !touched.is_empty() {
+                            self.prefix_cache
+                                .record_post_failure_mutation(&session_id, &touched);
+                        }
+                    }
                     workflow_trace.record_tool_outcome(
                         eff_tool_name,
                         eff_tool_args,

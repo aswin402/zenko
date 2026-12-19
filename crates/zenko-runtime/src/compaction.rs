@@ -730,6 +730,72 @@ pub fn microcompact_messages_guarded(
     )
 }
 
+/// Provider-aware Ski-Rental prompt-cache economics policy driving adaptive Stage-A ROI gating.
+#[derive(Debug, Clone, Copy)]
+pub struct SkiRentalCachePolicy {
+    pub supports_prompt_caching: bool,
+    /// Ratio `cache_read_price / uncached_input_price` in `(0.0, 1.0]` (`1.0` = uncached).
+    pub cache_read_ratio: f64,
+    /// Estimated remaining LLM turns in the active session/request.
+    pub expected_remaining_turns: usize,
+}
+
+impl Default for SkiRentalCachePolicy {
+    fn default() -> Self {
+        Self {
+            supports_prompt_caching: true,
+            cache_read_ratio: 0.25,
+            expected_remaining_turns: 6,
+        }
+    }
+}
+
+/// Evaluates exact Ski-Rental KV-cache break-even economics for advancing a Stage-A cut:
+/// - Uncached providers (`!supports_prompt_caching || cache_read_ratio >= 0.99`) incur zero
+///   cache-bust fee (`P_buy = 0`), so any savings `>= MICROCOMPACT_MIN_MARGINAL_TOKENS` sweeps
+///   immediately.
+/// - Cached providers compare `Cost(Keep) = H * c * T_before` against
+///   `Cost(Compact) = (1 + (H - 1) * c) * T_after` where `T_after = T_before - marginal_savings`
+///   is the actual post-compaction tail re-prefilled after deleting `marginal_savings` tokens.
+///   Algebraically, `Cost(Compact) <= Cost(Keep)` iff `marginal_savings * ((c * H) / (1 - c)) >= T_after`.
+pub fn ski_rental_roi_satisfied(
+    policy: SkiRentalCachePolicy,
+    marginal_savings: usize,
+    reprefill_tail_tokens: usize,
+) -> bool {
+    ski_rental_roi_satisfied_with_floor(
+        policy,
+        marginal_savings,
+        reprefill_tail_tokens,
+        1_000,
+    )
+}
+
+pub fn ski_rental_roi_satisfied_with_floor(
+    policy: SkiRentalCachePolicy,
+    marginal_savings: usize,
+    reprefill_tail_tokens: usize,
+    min_marginal_tokens: usize,
+) -> bool {
+    let floor = match !policy.supports_prompt_caching || policy.cache_read_ratio >= 0.99 {
+        true => (min_marginal_tokens / 2).max(500),
+        false => min_marginal_tokens.max(500),
+    };
+    if marginal_savings < floor {
+        return false;
+    }
+    if !policy.supports_prompt_caching || policy.cache_read_ratio >= 0.99 {
+        return true;
+    }
+    let c = policy.cache_read_ratio.clamp(0.05, 0.95);
+    let h = policy.expected_remaining_turns.clamp(1, 24) as f64;
+    let mult = ((c * h) / (1.0 - c)).clamp(
+        zenko_core::SKI_RENTAL_MIN_MULTIPLIER,
+        zenko_core::SKI_RENTAL_MAX_MULTIPLIER,
+    );
+    (marginal_savings as f64) * mult >= (reprefill_tail_tokens as f64)
+}
+
 /// Like `microcompact_messages_guarded`, additionally shielding verified SSA cyclic working-set
 /// paths (`protected_paths`) from premature Stage-A eviction and tiering historical images into
 /// compact cache-safe metadata stubs strictly on quantized cut boundaries.
@@ -745,6 +811,40 @@ pub fn microcompact_messages_guarded_with_protected(
     prev_cut_units: usize,
     enforce_cache_roi: bool,
     protected_paths: &BTreeSet<String>,
+) -> (Vec<ChatMessage>, MicrocompactStats) {
+    let empty_resolved = BTreeSet::new();
+    microcompact_messages_ski_rental(
+        messages,
+        context_window,
+        reserve_output_tokens,
+        prefix_tokens,
+        trigger_ratio,
+        stage_b_ratio,
+        bytes_per_tok,
+        prev_cut_units,
+        enforce_cache_roi,
+        SkiRentalCachePolicy::default(),
+        protected_paths,
+        &empty_resolved,
+    )
+}
+
+/// Pricing-adaptive Ski-Rental Stage-A microcompaction with SSA cyclic working-set protection
+/// and resolved-failure error-trace collapse.
+#[allow(clippy::too_many_arguments)]
+pub fn microcompact_messages_ski_rental(
+    messages: Vec<ChatMessage>,
+    context_window: u64,
+    reserve_output_tokens: u32,
+    prefix_tokens: usize,
+    trigger_ratio: f64,
+    stage_b_ratio: f64,
+    bytes_per_tok: f64,
+    prev_cut_units: usize,
+    enforce_cache_roi: bool,
+    ski_policy: SkiRentalCachePolicy,
+    protected_paths: &BTreeSet<String>,
+    resolved_failure_call_ids: &BTreeSet<String>,
 ) -> (Vec<ChatMessage>, MicrocompactStats) {
     let ratio = trigger_ratio.clamp(0.25, 0.90);
     let usable = usable_input_window(context_window, reserve_output_tokens);
@@ -804,8 +904,14 @@ pub fn microcompact_messages_guarded_with_protected(
                 .skip(held_cut)
                 .map(|u| u.est_tokens)
                 .sum();
-            let good_roi = marginal_savings >= MICROCOMPACT_MIN_MARGINAL_TOKENS
-                && marginal_savings.saturating_mul(2) >= busted_tail_tokens;
+            let reprefill_tail_tokens = busted_tail_tokens.saturating_sub(marginal_savings);
+            let min_marginal = MICROCOMPACT_MIN_MARGINAL_TOKENS.min((usable / 12).max(1_000));
+            let good_roi = ski_rental_roi_satisfied_with_floor(
+                ski_policy,
+                marginal_savings,
+                reprefill_tail_tokens,
+                min_marginal,
+            );
             match near_stage_b || good_roi {
                 true => candidate_cut,
                 false => held_cut,
@@ -815,7 +921,14 @@ pub fn microcompact_messages_guarded_with_protected(
         _ => candidate_cut,
     };
 
-    apply_microcompact_to_units(units, protected_start, held_cut, bytes_per_tok, protected_paths)
+    apply_microcompact_to_units_ext(
+        units,
+        protected_start,
+        held_cut,
+        bytes_per_tok,
+        protected_paths,
+        resolved_failure_call_ids,
+    )
 }
 
 fn is_path_in_protected_working_set(target: &str, protected: &BTreeSet<String>) -> bool {
@@ -829,12 +942,13 @@ fn is_path_in_protected_working_set(target: &str, protected: &BTreeSet<String>) 
     })
 }
 
-fn apply_microcompact_to_units(
+fn apply_microcompact_to_units_ext(
     mut units: Vec<ExchangeUnit>,
     protected_start: usize,
     fallback_cut: usize,
     bytes_per_tok: f64,
     protected_paths: &BTreeSet<String>,
+    resolved_failure_call_ids: &BTreeSet<String>,
 ) -> (Vec<ChatMessage>, MicrocompactStats) {
     let mut stats = MicrocompactStats {
         cut_units: protected_start,
@@ -877,6 +991,38 @@ fn apply_microcompact_to_units(
                         .as_deref()
                         .or_else(|| meta.map(|(n, _)| n.as_str()))
                         .unwrap_or("");
+                    let is_resolved_fail = msg
+                        .tool_call_id
+                        .as_deref()
+                        .is_some_and(|id| resolved_failure_call_ids.contains(id));
+                    if is_resolved_fail
+                        && msg.content.len() >= 160
+                        && !msg.content.starts_with("[resolved_failure")
+                    {
+                        let orig_bytes = msg.content.len();
+                        let orig_lines = msg.content.lines().count();
+                        let cmd_target = meta
+                            .and_then(|(_, a)| a.get("command").and_then(Value::as_str))
+                            .map(|c| compact_preview(c.trim(), 60))
+                            .unwrap_or_default();
+                        let target_part = match cmd_target.is_empty() {
+                            true => String::new(),
+                            false => format!(" `{cmd_target}`"),
+                        };
+                        let stub = format!(
+                            "[resolved_failure `{outer_name}`{target_part} ({orig_lines}L, {orig_bytes}B) -> verified fixed; see <verified_fix_lessons>]"
+                        );
+                        if stub.len() < orig_bytes {
+                            let saved = bytes_to_tokens(
+                                orig_bytes.saturating_sub(stub.len()),
+                                bytes_per_tok,
+                            );
+                            msg.content = stub;
+                            stats.compacted_tools += 1;
+                            stats.tokens_saved += saved;
+                            continue;
+                        }
+                    }
                     if msg.content.len() < MICROCOMPACT_MIN_TOOL_CHARS {
                         continue;
                     }
@@ -994,6 +1140,23 @@ pub fn microcompact_messages_at_pinned_cut_with_protected(
     pinned_cut_units: usize,
     protected_paths: &BTreeSet<String>,
 ) -> (Vec<ChatMessage>, MicrocompactStats) {
+    let empty_resolved = BTreeSet::new();
+    microcompact_messages_at_pinned_cut_ext(
+        messages,
+        bytes_per_tok,
+        pinned_cut_units,
+        protected_paths,
+        &empty_resolved,
+    )
+}
+
+pub fn microcompact_messages_at_pinned_cut_ext(
+    messages: Vec<ChatMessage>,
+    bytes_per_tok: f64,
+    pinned_cut_units: usize,
+    protected_paths: &BTreeSet<String>,
+    resolved_failure_call_ids: &BTreeSet<String>,
+) -> (Vec<ChatMessage>, MicrocompactStats) {
     if pinned_cut_units == 0 {
         return (messages, MicrocompactStats::default());
     }
@@ -1006,7 +1169,14 @@ pub fn microcompact_messages_at_pinned_cut_with_protected(
             MicrocompactStats::default(),
         );
     }
-    apply_microcompact_to_units(units, cut, cut, bytes_per_tok, protected_paths)
+    apply_microcompact_to_units_ext(
+        units,
+        cut,
+        cut,
+        bytes_per_tok,
+        protected_paths,
+        resolved_failure_call_ids,
+    )
 }
 
 // ─── Oh My Pi Cumulative File-Op Ledger & Hermes Turn-1 Goal Anchor ──────────
@@ -2979,5 +3149,35 @@ mod tests {
             "LLM API error (400 Bad Request): invalid tool schema".into(),
         );
         assert!(!is_transient_stream_read_error(&bad_req));
+    }
+
+    #[test]
+    fn ski_rental_roi_adapts_to_provider_cache_discount_and_uncached_sweep() {
+        // Uncached local/free provider (e.g. Ollama): P_buy = 0 -> sweeps immediately even when
+        // marginal savings < busted tail!
+        let uncached = SkiRentalCachePolicy {
+            supports_prompt_caching: false,
+            cache_read_ratio: 1.0,
+            expected_remaining_turns: 2,
+        };
+        assert!(ski_rental_roi_satisfied(uncached, 1_600, 12_000));
+
+        // 90% cache discount near end of turn (H=2): high cache-bust penalty -> holds warm prefix!
+        let deep_cache_late = SkiRentalCachePolicy {
+            supports_prompt_caching: true,
+            cache_read_ratio: 0.10,
+            expected_remaining_turns: 2,
+        };
+        assert!(!ski_rental_roi_satisfied(deep_cache_late, 2_000, 4_000));
+        // Massive savings still breaks even.
+        assert!(ski_rental_roi_satisfied(deep_cache_late, 16_000, 4_000));
+
+        // 75% cache discount with long horizon (H=12): amortizes bust over 12 turns -> compacts!
+        let long_horizon = SkiRentalCachePolicy {
+            supports_prompt_caching: true,
+            cache_read_ratio: 0.25,
+            expected_remaining_turns: 12,
+        };
+        assert!(ski_rental_roi_satisfied(long_horizon, 2_000, 6_000));
     }
 }

@@ -34,7 +34,9 @@ use zenko_core::{
 };
 
 /// Parameter-free Satopää Kneedle elbow cutoff (Satopää et al., ICDCS 2011):
-/// given non-negative scores sorted descending, selects `k*` maximizing `y(k) - x(k)`.
+/// given non-negative scores sorted descending, selects `k*` maximizing Lorenz lift
+/// `y(k) - k/n`. When the score distribution is near-uniform (no sharp elbow, `best_diff <= 0.08`),
+/// retains all candidates so equal-severity spikes are never arbitrarily truncated.
 pub(crate) fn satopaa_kneedle_cutoff(sorted_desc_scores: &[f64], min_keep: usize) -> usize {
     let n = sorted_desc_scores.len();
     if n <= min_keep {
@@ -45,18 +47,21 @@ pub(crate) fn satopaa_kneedle_cutoff(sorted_desc_scores: &[f64], min_keep: usize
         return min_keep.min(n);
     }
     let mut cum = 0.0_f64;
-    let mut best_k = min_keep;
-    let mut best_diff = f64::NEG_INFINITY;
-    let denom = (n - 1).max(1) as f64;
+    let mut best_k = n;
+    let mut best_diff = 0.0_f64;
+    let n_f = n as f64;
     for (idx, &score) in sorted_desc_scores.iter().enumerate() {
         cum += score.max(0.0);
-        let diff = (cum / total) - (idx as f64 / denom);
+        let diff = (cum / total) - ((idx + 1) as f64 / n_f);
         if diff > best_diff {
             best_diff = diff;
             best_k = idx + 1;
         }
     }
-    best_k.clamp(min_keep, n)
+    match best_diff > 0.08 {
+        true => best_k.clamp(min_keep, n),
+        false => n,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -402,6 +407,8 @@ fn find_numeric_outliers(items: &[Value]) -> Vec<(usize, f64)> {
         let scores: Vec<f64> = ranked.iter().map(|&(_, s)| s).collect();
         let knee = satopaa_kneedle_cutoff(&scores, 2).min(SMART_CRUSHER_MAX_OUTLIER_ITEMS);
         ranked.truncate(knee);
+    } else {
+        ranked.truncate(SMART_CRUSHER_MAX_OUTLIER_ITEMS);
     }
     ranked
 }

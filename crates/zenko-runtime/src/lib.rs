@@ -7,6 +7,7 @@ pub mod audit_sarif;
 pub mod case_miner;
 pub mod checkpoint;
 pub mod compaction;
+pub mod context_bench;
 pub mod context_engine;
 pub mod dream;
 pub mod economy;
@@ -52,18 +53,22 @@ pub use artifacts::{
 };
 pub use checkpoint::CheckpointManager;
 pub use compaction::{
-    CheckpointPlan, CheckpointSlice, MicrocompactStats, StrategicBoundaryKind,
-    build_abandoned_branch_summary, build_compaction_prompt, build_deterministic_checkpoint,
-    calibrate_bytes_per_token, compact_messages_to_budget, compact_messages_to_budget_calibrated,
-    effective_compaction_window, estimate_messages_tokens, estimate_messages_tokens_calibrated,
-    estimate_text_tokens, estimate_text_tokens_calibrated, estimate_tool_specs_tokens,
-    estimate_tool_specs_tokens_calibrated, evaluate_strategic_phase_compaction,
-    extract_compaction_file_ledger, is_provider_context_overflow_error, message_raw_bytes,
-    microcompact_messages, microcompact_messages_at_pinned_cut, microcompact_messages_calibrated,
-    microcompact_messages_guarded,
-    plan_checkpoint_split,
-    plan_checkpoint_split_calibrated, prepend_checkpoint_to_messages, sanitize_message_tool_pairs,
+    CheckpointPlan, CheckpointSlice, MicrocompactStats, SkiRentalCachePolicy,
+    StrategicBoundaryKind, build_abandoned_branch_summary, build_compaction_prompt,
+    build_deterministic_checkpoint, calibrate_bytes_per_token, compact_messages_to_budget,
+    compact_messages_to_budget_calibrated, effective_compaction_window, estimate_messages_tokens,
+    estimate_messages_tokens_calibrated, estimate_text_tokens, estimate_text_tokens_calibrated,
+    estimate_tool_specs_tokens, estimate_tool_specs_tokens_calibrated,
+    evaluate_strategic_phase_compaction, extract_compaction_file_ledger,
+    is_provider_context_overflow_error, message_raw_bytes, microcompact_messages,
+    microcompact_messages_at_pinned_cut, microcompact_messages_at_pinned_cut_ext,
+    microcompact_messages_calibrated, microcompact_messages_guarded,
+    microcompact_messages_ski_rental, plan_checkpoint_split, plan_checkpoint_split_calibrated,
+    prepend_checkpoint_to_messages, sanitize_message_tool_pairs, ski_rental_roi_satisfied,
     slice_from_latest_checkpoint, tool_specs_raw_bytes, usable_input_window,
+};
+pub use context_bench::{
+    ContextBenchReport, ContextBenchWorkloadResult, run_context_benchmark_suite,
 };
 pub use context_engine::{
     AssembledTailContext, TailContextBlock, TailContextBuilder, compute_context_score,

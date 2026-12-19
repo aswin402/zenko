@@ -522,6 +522,7 @@ impl SqliteStore {
             let now = Utc::now();
             return Ok(rows
                 .into_iter()
+                .filter(|entry| entry.kind != MEMORY_KIND_SUPPRESSION_TOMBSTONE)
                 .map(|entry| {
                     let stale_paths = workspace_dir
                         .map(|ws| find_missing_workspace_paths(ws, &entry.content))
@@ -635,7 +636,7 @@ impl SqliteStore {
                     }
                 };
                 for row in collected {
-                    if !scope_matches(&row.scope) {
+                    if row.kind == MEMORY_KIND_SUPPRESSION_TOMBSTONE || !scope_matches(&row.scope) {
                         continue;
                     }
                     if require_overlap {
@@ -717,6 +718,9 @@ impl SqliteStore {
 
             let mut backfill: Vec<(String, u16, u8, Vec<u8>)> = Vec::new();
             for (entry, maybe_blob) in scanned {
+                if entry.kind == MEMORY_KIND_SUPPRESSION_TOMBSTONE {
+                    continue;
+                }
                 let tq_vec = match maybe_blob.as_deref().and_then(TurboQuantVector::from_bytes) {
                     Some(v) if (v.dim as usize) == tq_codec.dim() => v,
                     _ => {
@@ -854,6 +858,24 @@ impl SqliteStore {
         self.list_memories_scoped(None, true, false, limit)
     }
 
+    /// Lists active erasure suppression tombstones (`kind = 'suppression_tombstone'`) so
+    /// Dream consolidation and hygiene never resurrect explicitly forgotten topics.
+    pub fn list_suppression_tombstones(&self, limit: usize) -> Result<Vec<MemoryEntry>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, scope, kind, title, content, salience, access_count, last_accessed_at, updated_at, content_simhash, source_session_id, source_event_id, archived, created_at, category, owner_scope
+                 FROM memory_entries
+                 WHERE archived = 0 AND kind = ?1
+                 ORDER BY created_at DESC LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(
+                params![MEMORY_KIND_SUPPRESSION_TOMBSTONE, limit.clamp(1, 500) as i64],
+                row_to_memory,
+            )?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })
+    }
+
     pub fn list_memories_scoped(
         &self,
         project_scope: Option<&str>,
@@ -907,17 +929,26 @@ impl SqliteStore {
         let cutoff = (now - Duration::days(MEMORY_ARCHIVE_INACTIVE_DAYS)).to_rfc3339();
 
         // Pass 1: Dedicated oldest-first archival of dormant low-salience memories
+        // (suppression tombstones are explicitly exempted so erasure guarantees never expire).
         let dormant_ids: Vec<String> = self.with_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id FROM memory_entries
                  WHERE archived = 0
+                   AND kind != ?3
                    AND access_count = 0
                    AND salience <= ?1
                    AND COALESCE(last_accessed_at, updated_at, created_at) < ?2
                  ORDER BY created_at ASC
                  LIMIT 500",
             )?;
-            let rows = stmt.query_map(params![MEMORY_ARCHIVE_MAX_SALIENCE, cutoff], |r| r.get(0))?;
+            let rows = stmt.query_map(
+                params![
+                    MEMORY_ARCHIVE_MAX_SALIENCE,
+                    cutoff,
+                    MEMORY_KIND_SUPPRESSION_TOMBSTONE
+                ],
+                |r| r.get(0),
+            )?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
         })?;
         for id in dormant_ids {
@@ -940,6 +971,9 @@ impl SqliteStore {
 
         let mut kept: Vec<(String, String, u64, String)> = Vec::new();
         for e in entries {
+            if e.kind == MEMORY_KIND_SUPPRESSION_TOMBSTONE {
+                continue;
+            }
             if let Some(ws) = workspace_dir
                 && !find_missing_workspace_paths(ws, &e.content).is_empty() {
                     report.stale_flagged += 1;

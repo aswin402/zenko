@@ -1036,6 +1036,8 @@ pub(crate) enum DebugCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Run Zenko's 8-workload Context, KV-Cache & Security Benchmark Arena vs KeepAll baseline
+    BenchContext,
 }
 
 #[derive(Subcommand)]
