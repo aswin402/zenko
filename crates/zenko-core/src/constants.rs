@@ -1542,7 +1542,9 @@ pub const ZBROWSER_MAX_TABS: usize = 12;
 pub const ZBROWSER_MAX_NETWORK_RING: usize = 60;
 pub const ZBROWSER_MAX_CONSOLE_RING: usize = 60;
 pub const ZBROWSER_CDP_STARTUP_TIMEOUT_MS: u64 = 12_000;
-pub const ZBROWSER_CDP_POLL_INTERVAL_MS: u64 = 35;
+pub const ZBROWSER_CDP_POLL_INTERVAL_MS: u64 = 12;
+pub const ZBROWSER_CDP_SLOW_POLL_INTERVAL_MS: u64 = 35;
+pub const ZBROWSER_CDP_FAST_POLL_PROBES: u32 = 25;
 /// Bounded tail buffer for child browser stderr diagnostics captured during startup.
 pub const ZBROWSER_STDERR_TAIL_MAX_BYTES: usize = 600;
 pub const ZBROWSER_SPA_MIN_HTML_BYTES: usize = 6_000;
@@ -1725,8 +1727,34 @@ pub const ZBROWSER_READ_ONLY_ACTIONS: &[&str] = &[
 ];
 pub const ZBROWSER_BRIDGE_VERSION: u32 = 19;
 pub const ZBROWSER_BATCH_MAX_STEPS: usize = 16;
+pub const ZBROWSER_PARALLEL_FANOUT_MAX_URLS: usize = 6;
+pub const ZBROWSER_RECORDER_MAX_STEPS: usize = 32;
 pub const ZBROWSER_RECIPES_FILENAME: &str = "browser_recipes.json";
-pub const ZBROWSER_BATCH_RECIPE_OPS: &[&str] = &["run", "save", "replay", "list", "delete"];
+pub const ZBROWSER_BATCH_RECIPE_OPS: &[&str] = &[
+    "run",
+    "save",
+    "replay",
+    "list",
+    "delete",
+    "compile_recent",
+];
+/// Declarative per-domain engine hints used when `[browser].auto_domain_routing = true`
+/// and `backend = "auto"`: heavy Chrome-first web studios & Widevine DRM streaming domains
+/// route automatically to Chromium/Helium (`cdp`) when available, preserving cookies & URL.
+pub const ZBROWSER_DOMAIN_ENGINE_HINTS: &[(&str, &str)] = &[
+    ("labs.google", ZBROWSER_BACKEND_CDP),
+    ("flow.google", ZBROWSER_BACKEND_CDP),
+    ("docs.google.com", ZBROWSER_BACKEND_CDP),
+    ("sheets.google.com", ZBROWSER_BACKEND_CDP),
+    ("slides.google.com", ZBROWSER_BACKEND_CDP),
+    ("meet.google.com", ZBROWSER_BACKEND_CDP),
+    ("figma.com", ZBROWSER_BACKEND_CDP),
+    ("canva.com", ZBROWSER_BACKEND_CDP),
+    ("netflix.com", ZBROWSER_BACKEND_CDP),
+    ("open.spotify.com", ZBROWSER_BACKEND_CDP),
+    ("primevideo.com", ZBROWSER_BACKEND_CDP),
+    ("disneyplus.com", ZBROWSER_BACKEND_CDP),
+];
 pub const ZBROWSER_DEFAULT_SEARCH_ENGINE: &str = "duckduckgo";
 pub const ZBROWSER_BOOKMARKS_FILENAME: &str = "browser_bookmarks.json";
 pub const ZBROWSER_HISTORY_FILENAME: &str = "browser_history.json";
@@ -2323,7 +2351,7 @@ pub fn is_zbrowser_args_mutating(args: &serde_json::Value) -> bool {
                 .map(|s| s.trim().to_ascii_lowercase());
             match op.as_deref() {
                 Some("list") => false,
-                Some("save" | "delete" | "remove" | "replay") => true,
+                Some("save" | "delete" | "remove" | "replay" | "compile_recent") => true,
                 _ => args
                     .get("batch_steps")
                     .or_else(|| args.get("steps"))

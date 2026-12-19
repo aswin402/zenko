@@ -7,7 +7,7 @@
 
 use crate::axtree::{compress_ax_tree, diff_snapshots, fingerprint_text, wildcard_match_ci};
 use crate::flow::discover_api_flows;
-use crate::{ActionWatchdog, BrowserManager, classify_tier_escalation};
+use crate::{ActionWatchdog, BrowserManager, classify_tier_escalation, resolve_domain_hint_kind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::{Arc, RwLock};
@@ -534,7 +534,7 @@ fn bench_b5_diff_and_wildcard() -> BrowserBenchWorkload {
 fn bench_b6_batch_bang_and_routing() -> BrowserBenchWorkload {
     let t0 = Instant::now();
     let mut checks_ok = 0usize;
-    let total_checks = 8usize;
+    let total_checks = 11usize;
 
     // 1. Batched multi-step turn reduction: 6 separate LLM tool turns -> 1 `batch` call.
     let single_turn_steps = 6usize;
@@ -553,10 +553,19 @@ fn bench_b6_batch_bang_and_routing() -> BrowserBenchWorkload {
             {"action": "click", "ref": "@e1"}
         ]
     });
-    if !is_zbrowser_args_mutating(&ro_batch) {
+    let fanout_batch = json!({
+        "action": "batch",
+        "parallel_urls": ["https://example.com/a", "https://example.com/b"]
+    });
+    let compile_batch = json!({
+        "action": "batch",
+        "recipe_op": "compile_recent",
+        "name": "daily-check"
+    });
+    if !is_zbrowser_args_mutating(&ro_batch) && !is_zbrowser_args_mutating(&fanout_batch) {
         checks_ok += 1;
     }
-    if is_zbrowser_args_mutating(&rw_batch) {
+    if is_zbrowser_args_mutating(&rw_batch) && is_zbrowser_args_mutating(&compile_batch) {
         checks_ok += 1;
     }
 
@@ -605,6 +614,25 @@ fn bench_b6_batch_bang_and_routing() -> BrowserBenchWorkload {
         checks_ok += 1;
     }
 
+    // 4. Per-domain smart engine auto-router (user override + built-in DRM/Studio hints).
+    let mut routing_cfg = BrowserConfig::default();
+    routing_cfg
+        .domain_backends
+        .insert("github.com".into(), "obscura".into());
+    if resolve_domain_hint_kind("https://www.figma.com/file/abc", &routing_cfg)
+        == Some(BrowserBackendKind::Cdp)
+    {
+        checks_ok += 1;
+    }
+    if resolve_domain_hint_kind("https://api.github.com/repos", &routing_cfg)
+        == Some(BrowserBackendKind::Obscura)
+    {
+        checks_ok += 1;
+    }
+    if resolve_domain_hint_kind("https://example.com/docs", &routing_cfg).is_none() {
+        checks_ok += 1;
+    }
+
     let recall_pct = (checks_ok as f64 / total_checks as f64) * 100.0;
     let passed = checks_ok == total_checks;
 
@@ -617,7 +645,7 @@ fn bench_b6_batch_bang_and_routing() -> BrowserBenchWorkload {
         recall_pct,
         latency_us: t0.elapsed().as_micros(),
         detail: format!(
-            "{checks_ok}/{total_checks} checks exact · 6->1 batch turn collapse · Tier-1->Tier-2 escalation · {} !bangs",
+            "{checks_ok}/{total_checks} checks exact · batch+fanout+compile_recent · domain+Tier-1->Tier-2 routing · {} !bangs",
             ZBROWSER_SEARCH_BANGS.len()
         ),
     }

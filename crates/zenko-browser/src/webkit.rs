@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
@@ -89,12 +89,20 @@ impl SidecarRpc {
     }
 }
 
+struct SharedXvfb {
+    child: Child,
+    display: String,
+    width: u32,
+    height: u32,
+}
+
+static SHARED_XVFB: OnceLock<Mutex<Option<SharedXvfb>>> = OnceLock::new();
+
 pub struct WebKitBackend {
     mode: BrowserDisplayMode,
     sidecar_path: PathBuf,
     rpc: SidecarRpc,
     child: Arc<std::sync::Mutex<Option<Child>>>,
-    xvfb: Option<Child>,
     using_xvfb: bool,
     routes: Vec<BrowserRouteRule>,
     human_takeover: Arc<AtomicBool>,
@@ -109,10 +117,6 @@ impl Drop for WebKitBackend {
         {
             let _ = c.start_kill();
             let _ = c.try_wait();
-        }
-        if let Some(mut x) = self.xvfb.take() {
-            let _ = x.start_kill();
-            let _ = x.try_wait();
         }
     }
 }
@@ -141,21 +145,20 @@ impl WebKitBackend {
         // - On pure-Wayland (no XWayland) or displayless servers/CI, Headless falls back cleanly
         //   to private `Xvfb` (`LIBGL_ALWAYS_SOFTWARE=1`), while GUI uses native Wayland.
         let x11_display = detect_x11_display();
-        let (xvfb, x11_target, wayland_fallback) = match (spec.mode, x11_display) {
-            (BrowserDisplayMode::Headless, Some(disp)) => (None, Some(disp), None),
+        let (using_xvfb, x11_target, wayland_fallback) = match (spec.mode, x11_display) {
+            (BrowserDisplayMode::Headless, Some(disp)) => (false, Some(disp), None),
             (BrowserDisplayMode::Headless, None) => {
-                let (proc, disp) = spawn_xvfb(
+                let disp = acquire_shared_xvfb(
                     spec.viewport_width.max(zenko_core::ZBROWSER_XVFB_MIN_WIDTH),
                     spec.viewport_height.max(zenko_core::ZBROWSER_XVFB_MIN_HEIGHT),
                 )
                 .await?;
-                (Some(proc), Some(disp), None)
+                (true, Some(disp), None)
             }
-            (BrowserDisplayMode::Gui, Some(disp)) => (None, Some(disp), None),
-            (BrowserDisplayMode::Gui, None) => (None, None, detect_desktop_display()),
+            (BrowserDisplayMode::Gui, Some(disp)) => (false, Some(disp), None),
+            (BrowserDisplayMode::Gui, None) => (false, None, detect_desktop_display()),
             (BrowserDisplayMode::Attach, _) => unreachable!(),
         };
-        let using_xvfb = xvfb.is_some();
 
         let mut cmd = Command::new(&sidecar_path);
         cmd.stdin(Stdio::piped())
@@ -433,7 +436,6 @@ impl WebKitBackend {
                 _reader_task: reader_task,
             },
             child: child_slot,
-            xvfb,
             using_xvfb,
             routes: Vec::new(),
             human_takeover,
@@ -520,6 +522,30 @@ async fn read_stderr_brief(stderr: Option<tokio::process::ChildStderr>) -> Strin
     buf.trim().to_string()
 }
 
+/// Acquires or reuses a process-wide warm `Xvfb` display in 0ms on launches #2+, avoiding
+/// repeated Xvfb startup/teardown overhead while keeping `kill_on_drop(true)` process hygiene.
+async fn acquire_shared_xvfb(width: u32, height: u32) -> Result<String> {
+    let slot = SHARED_XVFB.get_or_init(|| Mutex::new(None));
+    let mut guard = slot.lock().await;
+    if let Some(existing) = guard.as_mut() {
+        let alive = matches!(existing.child.try_wait(), Ok(None));
+        if alive && existing.width >= width && existing.height >= height {
+            return Ok(existing.display.clone());
+        }
+        let _ = existing.child.start_kill();
+        let _ = existing.child.try_wait();
+        *guard = None;
+    }
+    let (child, display) = spawn_xvfb(width, height).await?;
+    *guard = Some(SharedXvfb {
+        child,
+        display: display.clone(),
+        width,
+        height,
+    });
+    Ok(display)
+}
+
 async fn spawn_xvfb(width: u32, height: u32) -> Result<(Child, String)> {
     let xvfb_bin = discover_xvfb_binary().ok_or_else(|| {
         ZenkoError::Tool(
@@ -588,7 +614,7 @@ impl BrowserBackend for WebKitBackend {
     }
 
     fn is_alive(&mut self) -> bool {
-        let alive = match self.child.lock() {
+        match self.child.lock() {
             Ok(mut guard) => match guard.as_mut() {
                 Some(c) => match c.try_wait() {
                     Ok(None) => true,
@@ -600,14 +626,7 @@ impl BrowserBackend for WebKitBackend {
                 None => false,
             },
             Err(_) => false,
-        };
-        if !alive
-            && let Some(mut x) = self.xvfb.take()
-        {
-            let _ = x.start_kill();
-            let _ = x.try_wait();
         }
-        alive
     }
 
     fn process_id(&self) -> Option<u32> {
@@ -1366,10 +1385,6 @@ impl BrowserBackend for WebKitBackend {
             let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
             let _ = child.kill().await;
             let _ = child.wait().await;
-        }
-        if let Some(mut xvfb) = self.xvfb.take() {
-            let _ = xvfb.kill().await;
-            let _ = xvfb.wait().await;
         }
         Ok(())
     }

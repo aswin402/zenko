@@ -4,6 +4,19 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.219] - 2026-12-20
+
+Browser Speed & AI Power release (Track B): shared warm Xvfb display pooling & fast adaptive CDP startup polling, per-domain smart engine auto-routing, single-call parallel multi-tab fan-out extraction, and verified session auto-compilation into deterministic 0-token recipes.
+
+### Startup Speed & Resource Efficiency (`crates/zenko-browser/src/{webkit,cdp}.rs`, `crates/zenko-core/src/constants.rs`)
+- **Warm Shared Xvfb Pool (`acquire_shared_xvfb`):** Reuses a single process-wide `Xvfb` display across headless `zenko-webkit` launches (0 ms display allocation on launches #2+, automatic liveness verification & `kill_on_drop` cleanup).
+- **Fast Adaptive CDP Polling (`ZBROWSER_CDP_POLL_INTERVAL_MS = 12ms`):** Polls newly spawned CDP engines (`chromium`, `helium`, `brave`, `obscura`, `moli`, `lightpanda`, `firefox`) at 12 ms for the first 25 probes before relaxing to 35 ms, cutting wasted cold-start latency.
+
+### Per-Domain Smart Engine Routing & AI Superpowers (`crates/zenko-browser/src/{lib,bench,profile_store}.rs`, `crates/zenko-tools/src/browser_tool.rs`, `crates/zenko-core/src/config.rs`, `webui/src/components/views/SetupView.tsx`)
+- **Per-Domain Smart Engine Auto-Router (`[browser].auto_domain_routing` & `domain_backends`):** Zero-regex longest-suffix domain router (`resolve_domain_preferred_backend`) automatically routes DRM / Chrome-first studios (`figma.com`, `labs.google`, `flow.google`, `docs/sheets/slides/meet.google.com`, `canva.com`, `netflix.com`, `open.spotify.com`, `primevideo.com`, `disneyplus.com`) to installed Chromium/Helium/Firefox engines when `backend = "auto"`, with user `[browser.domain_backends]` overrides taking top precedence and carrying over live cookies & URLs seamlessly.
+- **Parallel Multi-Tab Fan-Out (`zbrowser action="batch", parallel_urls=[...]`):** Validates up to 6 URLs via SSRF guard upfront, loads them across isolated browser tabs in 1 tool call, extracts clean markdown/text per page, and closes temporary worker tabs immediately afterward.
+- **Verified Session Auto-Recipe Compiler (`recipe_op="compile_recent"`):** Records verified non-noop interactive actions per session (stripping raw passwords and collapsing consecutive duplicates) and compiles them on demand into persistent 0-token `BrowserRecipe` entries in `browser_recipes.json`.
+
 ## [0.1.218] - 2026-12-20
 
 Upgraded Zenko Browser with ideas distilled from Lightpanda, Moli, Obscura, FlashBrowse, Ego-Lite, Search Browser, and Helium: single-turn multi-step `batch` execution & 0-token deterministic recipe replay, hardened zero-paint `obscura` engine support with opt-in Tier-1 headless fast routing and cookie-preserving Tier-2 escalation, always-visible background agent tabs, bidirectional Shadow DOM hit-testing, per-tab PSS memory governor, and 18 Helium-style `!bang` URL shortcuts.

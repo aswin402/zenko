@@ -46,10 +46,11 @@ use zenko_core::{
     ZBROWSER_BACKEND_ID_WEBKIT, ZBROWSER_DEAD_CHANNEL_MARKERS,
     ZBROWSER_DEFAULT_ACTION_TIMEOUT_SECS, ZBROWSER_DEFAULT_MAX_CHARS,
     ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS, ZBROWSER_DEFAULT_PRIORITY_ORDER, ZBROWSER_DEFAULT_PROFILE,
-    ZBROWSER_DEFAULT_WAIT_TIMEOUT_SECS, ZBROWSER_EVAL_JS_STMT_PREFIXES, ZBROWSER_HARD_MAX_CHARS,
-    ZBROWSER_HEADLESS_FAST_ENGINES, ZBROWSER_MAX_ACTION_TIMEOUT_SECS, ZBROWSER_MAX_VIEWPORT,
-    ZBROWSER_MIN_MAX_CHARS, ZBROWSER_MIN_VIEWPORT, ZBROWSER_PROFILES_DIR_NAME,
-    ZBROWSER_RESOURCE_POLICY_AGENT_DEFAULT_PATTERNS, ZBROWSER_RESOURCE_POLICY_TEXT_ONLY_PATTERNS,
+    ZBROWSER_DEFAULT_WAIT_TIMEOUT_SECS, ZBROWSER_DOMAIN_ENGINE_HINTS,
+    ZBROWSER_EVAL_JS_STMT_PREFIXES, ZBROWSER_HARD_MAX_CHARS, ZBROWSER_HEADLESS_FAST_ENGINES,
+    ZBROWSER_MAX_ACTION_TIMEOUT_SECS, ZBROWSER_MAX_VIEWPORT, ZBROWSER_MIN_MAX_CHARS,
+    ZBROWSER_MIN_VIEWPORT, ZBROWSER_PARALLEL_FANOUT_MAX_URLS, ZBROWSER_PROFILES_DIR_NAME,
+    ZBROWSER_RECORDER_MAX_STEPS, ZBROWSER_RESOURCE_POLICY_AGENT_DEFAULT_PATTERNS, ZBROWSER_RESOURCE_POLICY_TEXT_ONLY_PATTERNS,
     ZBROWSER_SENSITIVE_ACTION_KEYWORDS, ZBROWSER_SENSITIVE_COOKIE_TOKENS, ZBROWSER_TASTE_VIEWPORTS,
     ZBROWSER_WATCHDOG_NO_CHANGE_THRESHOLD, ZBROWSER_WATCHDOG_REPEAT_THRESHOLD,
     ZBROWSER_WATCHDOG_TRACKED_METHODS, ZenkoError, sanitize_untrusted_markup, scrub_secrets,
@@ -152,6 +153,7 @@ struct ActiveSession {
     last_known_urls: Vec<String>,
     last_overlay_payload: Option<String>,
     watchdog: ActionWatchdog,
+    recorded_steps: VecDeque<Value>,
 }
 
 /// Thread-safe, `0 MB` idle browser controller shared across `zbrowser`, `zsearch`, and WebUI.
@@ -1176,6 +1178,7 @@ impl BrowserManager {
                     last_known_urls: initial_known_urls,
                     last_overlay_payload: initial_overlay_payload,
                     watchdog: ActionWatchdog::default(),
+                    recorded_steps: VecDeque::with_capacity(ZBROWSER_RECORDER_MAX_STEPS),
                 });
             } else if let Some(active) = guard.as_mut() {
                 active.last_used = Instant::now();
@@ -1326,6 +1329,39 @@ impl BrowserManager {
     ) -> Result<(String, String, BrowserTabInfo)> {
         let cfg = self.current_config();
         let validated = validate_browser_url(url, &cfg).await?;
+
+        // Per-domain smart engine auto-routing when `backend = "auto"`: transparently routes
+        // user-configured domains or DRM/Chrome-first studio domains (e.g. Figma, Google Flow,
+        // Netflix, Spotify) to the best installed engine while preserving cookies & URLs.
+        if BrowserBackendKind::parse(&cfg.backend) == Some(BrowserBackendKind::Auto) {
+            let active_info = {
+                let guard = self.session.lock().await;
+                guard.as_ref().map(|a| {
+                    (
+                        a.backend.mode(),
+                        a.backend.backend_name().to_string(),
+                    )
+                })
+            };
+            let mode = active_info
+                .as_ref()
+                .map(|(m, _)| *m)
+                .or_else(|| BrowserDisplayMode::parse(&cfg.default_mode))
+                .unwrap_or_default();
+            if let Some(preferred) =
+                resolve_domain_preferred_backend(&validated.normalized, &cfg, mode)
+            {
+                let want_id = backend_id_for(preferred);
+                let already_on_preferred = active_info
+                    .as_ref()
+                    .is_some_and(|(_, cur_id)| cur_id == want_id);
+                if !already_on_preferred {
+                    let _ = self
+                        .open(Some(mode), Some(preferred), None, None, None, None)
+                        .await;
+                }
+            }
+        }
 
         let mut recovery_mode: Option<BrowserDisplayMode> = None;
         for attempt in 0..2 {
@@ -1496,6 +1532,13 @@ impl BrowserManager {
         active.ax_backend_nodes.clear();
         active.watchdog.reset();
         Self::record_known_url(active, &res.0);
+        Self::push_recorded_step(
+            active,
+            json!({
+                "action": "navigate",
+                "url": res.0,
+            }),
+        );
         let _ = Self::enforce_pss_memory_governor_locked(active).await;
         let save_hist = cfg.save_history;
         let theme = self.current_theme();
@@ -1779,6 +1822,12 @@ impl BrowserManager {
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let cur_url = val.get("url").and_then(Value::as_str).unwrap_or("");
+            if !had_error
+                && !no_change
+                && let Some(step) = build_recorded_step_from_bridge(method, &payload)
+            {
+                Self::push_recorded_step(active, step);
+            }
             if let Some(hint) =
                 active
                     .watchdog
@@ -3487,6 +3536,197 @@ impl BrowserManager {
         profile_store::delete_recipe(&self.data_dir, id_or_name)
     }
 
+    fn push_recorded_step(active: &mut ActiveSession, mut step: Value) {
+        if let Some(obj) = step.as_object_mut() {
+            obj.remove("password");
+            obj.remove("gui");
+        }
+        // Collapse consecutive identical navigate steps so compiled recipes stay tight.
+        if active.recorded_steps.back().is_some_and(|prev| prev == &step) {
+            return;
+        }
+        if active.recorded_steps.len() >= ZBROWSER_RECORDER_MAX_STEPS {
+            active.recorded_steps.pop_front();
+        }
+        active.recorded_steps.push_back(step);
+    }
+
+    /// Lightpanda PandaScript-inspired auto-compiler: converts the active session's verified,
+    /// non-noop action trace into a deterministic 0-token `BrowserRecipe` on disk (stripping secrets).
+    pub async fn compile_recent_recipe(
+        &self,
+        name: &str,
+        description: Option<&str>,
+    ) -> Result<BrowserRecipe> {
+        let steps: Vec<Value> = {
+            let guard = self.session.lock().await;
+            let active = guard.as_ref().ok_or_else(|| {
+                ZenkoError::Tool(
+                    "no active browser session with recorded steps to compile".into(),
+                )
+            })?;
+            active
+                .recorded_steps
+                .iter()
+                .rev()
+                .take(zenko_core::ZBROWSER_BATCH_MAX_STEPS)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect()
+        };
+        if steps.is_empty() {
+            return Err(ZenkoError::Tool(
+                "no verified browser actions recorded yet in this session".into(),
+            ));
+        }
+        profile_store::save_recipe(&self.data_dir, name, description, steps)
+    }
+
+    /// Parallel multi-tab fan-out extractor: validates all URLs upfront via SSRF guard, opens
+    /// up to `ZBROWSER_PARALLEL_FANOUT_MAX_URLS` tabs rapidly so the browser engine loads them
+    /// concurrently, extracts compact title/markdown per page, and closes temporary worker tabs.
+    pub async fn parallel_fanout_extract(
+        &self,
+        raw_urls: &[String],
+        max_chars_per_page: usize,
+        format: &str,
+    ) -> Result<Value> {
+        if raw_urls.is_empty() {
+            return Err(ZenkoError::Tool(
+                "`parallel_urls` cannot be empty".into(),
+            ));
+        }
+        let cfg = self.current_config();
+        let bounded: Vec<&str> = raw_urls
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .take(ZBROWSER_PARALLEL_FANOUT_MAX_URLS)
+            .collect();
+        if bounded.is_empty() {
+            return Err(ZenkoError::Tool(
+                "`parallel_urls` contained no valid URLs".into(),
+            ));
+        }
+        let mut validated_urls: Vec<String> = Vec::with_capacity(bounded.len());
+        for u in &bounded {
+            let v = validate_browser_url(u, &cfg).await?;
+            validated_urls.push(v.normalized);
+        }
+
+        self.ensure_running().await?;
+        let started = Instant::now();
+        let per_page_chars = max_chars_per_page.clamp(400, 6_000);
+        let extract_fmt = match format.trim().to_ascii_lowercase().as_str() {
+            "text" | "plain" => "text",
+            _ => "markdown",
+        };
+        let mut guard = self.session.lock().await;
+        let active = guard
+            .as_mut()
+            .ok_or_else(|| ZenkoError::Tool("browser closed".into()))?;
+        let prev_active_tab = active
+            .backend
+            .list_tabs()
+            .await
+            .ok()
+            .and_then(|tabs| tabs.into_iter().find(|t| t.active).map(|t| t.id));
+
+        let mut opened: Vec<(String, String)> = Vec::with_capacity(validated_urls.len());
+        let mut results: Vec<Value> = Vec::with_capacity(validated_urls.len());
+        for u in &validated_urls {
+            match active.backend.open_tab(u).await {
+                Ok(tab) => opened.push((tab.id, u.clone())),
+                Err(err) => results.push(json!({
+                    "url": u,
+                    "ok": false,
+                    "error": err.to_string(),
+                })),
+            }
+        }
+
+        let extract_arg = serde_json::to_string(&json!({
+            "format": extract_fmt,
+            "maxChars": per_page_chars,
+        }))?;
+        let extract_expr = format!("window.__zbrowser.extract({extract_arg})");
+
+        for (tab_id, orig_url) in &opened {
+            let sw = active.backend.switch_tab(tab_id).await;
+            if let Err(err) = sw {
+                results.push(json!({
+                    "url": orig_url,
+                    "ok": false,
+                    "error": err.to_string(),
+                }));
+                continue;
+            }
+            let _ = active.backend.wait_settle_and_url(12).await;
+            match active.backend.eval_bridge(&extract_expr, 12).await {
+                Ok(val) => {
+                    let title = val
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let final_url = val
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .unwrap_or(orig_url)
+                        .to_string();
+                    let content = val
+                        .get("markdown")
+                        .or_else(|| val.get("text"))
+                        .or_else(|| val.get("content"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    results.push(json!({
+                        "url": final_url,
+                        "title": title,
+                        "ok": true,
+                        "chars": content.len(),
+                        "content": content,
+                    }));
+                }
+                Err(err) => results.push(json!({
+                    "url": orig_url,
+                    "ok": false,
+                    "error": err.to_string(),
+                })),
+            }
+        }
+
+        // Clean up temporary fan-out tabs & restore the caller's original tab so RAM stays lean.
+        for (tab_id, _) in opened.iter().rev() {
+            let _ = active.backend.close_tab(Some(tab_id)).await;
+        }
+        if let Some(prev_id) = prev_active_tab {
+            let _ = active.backend.switch_tab(&prev_id).await;
+        }
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let ok_count = results
+            .iter()
+            .filter(|r| r.get("ok").and_then(Value::as_bool) == Some(true))
+            .count();
+        active.last_action = Some(format!(
+            "parallel fan-out {ok_count}/{} page(s) in {elapsed_ms}ms",
+            validated_urls.len()
+        ));
+        drop(guard);
+        self.touch_activity();
+        Ok(self.scrub_json_value(json!({
+            "ok": ok_count > 0,
+            "fetched": ok_count,
+            "total": validated_urls.len(),
+            "elapsed_ms": elapsed_ms,
+            "pages": results,
+        })))
+    }
+
     /// Runs comprehensive browser health diagnostics (GStreamer codecs, WebKit2GTK, cookies DB,
     /// search engines, bookmarks/history/vault counts, and live media/fidelity probe if running).
     pub async fn doctor_report(&self) -> Value {
@@ -4101,6 +4341,98 @@ pub fn classify_tier_escalation(
                 | BrowserAction::DragDrop
                 | BrowserAction::DevTools
         )
+}
+
+fn domain_suffix_match(host: &str, domain: &str) -> bool {
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let d = domain.trim().trim_start_matches('.').to_ascii_lowercase();
+    !h.is_empty() && !d.is_empty() && (h == d || h.ends_with(&format!(".{d}")))
+}
+
+/// Pure deterministic per-domain engine hint lookup (longest suffix match, zero regex).
+/// Checks user `[browser].domain_backends` first, then `ZBROWSER_DOMAIN_ENGINE_HINTS`
+/// when `cfg.auto_domain_routing = true`.
+pub fn resolve_domain_hint_kind(url: &str, cfg: &BrowserConfig) -> Option<BrowserBackendKind> {
+    let host = profile_store::extract_domain(url);
+    if host.is_empty() {
+        return None;
+    }
+    let mut best_user: Option<(usize, BrowserBackendKind)> = None;
+    for (dom, raw_be) in &cfg.domain_backends {
+        if domain_suffix_match(&host, dom)
+            && let Some(kind) = BrowserBackendKind::parse(raw_be)
+            && kind != BrowserBackendKind::Auto
+        {
+            let score = dom.trim().len();
+            if best_user.is_none_or(|(prev, _)| score > prev) {
+                best_user = Some((score, kind));
+            }
+        }
+    }
+    if let Some((_, kind)) = best_user {
+        return Some(kind);
+    }
+    if !cfg.auto_domain_routing {
+        return None;
+    }
+    let mut best_hint: Option<(usize, BrowserBackendKind)> = None;
+    for &(dom, raw_be) in ZBROWSER_DOMAIN_ENGINE_HINTS {
+        if domain_suffix_match(&host, dom)
+            && let Some(kind) = BrowserBackendKind::parse(raw_be)
+        {
+            let score = dom.len();
+            if best_hint.is_none_or(|(prev, _)| score > prev) {
+                best_hint = Some((score, kind));
+            }
+        }
+    }
+    best_hint.map(|(_, k)| k)
+}
+
+/// Resolves an installed, available per-domain preferred engine for `url` in `mode`.
+/// If the domain hints `cdp` (Chromium/Blink), prefers any installed Chromium-family browser
+/// in user priority order (`helium` -> `brave` -> `vivaldi` -> `edge` -> `cdp`).
+pub fn resolve_domain_preferred_backend(
+    url: &str,
+    cfg: &BrowserConfig,
+    mode: BrowserDisplayMode,
+) -> Option<BrowserBackendKind> {
+    let hinted = resolve_domain_hint_kind(url, cfg)?;
+    if is_backend_available(hinted, mode, cfg) {
+        return Some(hinted);
+    }
+    if hinted == BrowserBackendKind::Cdp {
+        for cand in [
+            BrowserBackendKind::Helium,
+            BrowserBackendKind::Brave,
+            BrowserBackendKind::Vivaldi,
+            BrowserBackendKind::Edge,
+            BrowserBackendKind::Cdp,
+            BrowserBackendKind::Firefox,
+        ] {
+            if is_backend_available(cand, mode, cfg) {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+fn build_recorded_step_from_bridge(method: &str, payload: &Value) -> Option<Value> {
+    let action_name = match method {
+        "click" => "click",
+        "type" => "type",
+        "fillForm" => "fill_form",
+        "select" => "select",
+        "scroll" => "scroll",
+        "waitFor" => "wait_for",
+        _ => return None,
+    };
+    let mut map = payload.as_object()?.clone();
+    map.remove("gui");
+    map.remove("password");
+    map.insert("action".into(), json!(action_name));
+    Some(Value::Object(map))
 }
 
 async fn launch_candidate_backend(

@@ -524,6 +524,9 @@ export function SetupView({
   const [browserHeadlessFastEngine, setBrowserHeadlessFastEngine] = useState(
     config?.browser?.headless_fast_engine ?? false,
   )
+  const [browserAutoDomainRouting, setBrowserAutoDomainRouting] = useState(
+    config?.browser?.auto_domain_routing ?? true,
+  )
   const [browserStatus, setBrowserStatus] = useState<BrowserStatusPayload | null>(null)
   const [browserOverlay, setBrowserOverlay] = useState<BrowserOverlayConfig>({
     chrome_style: config?.browser?.overlay?.chrome_style || 'minimal',
@@ -649,6 +652,7 @@ export function SetupView({
       setBrowserStealthFidelity(config.browser.stealth_fidelity ?? true)
       setBrowserDebugLogging(config.browser.debug_logging ?? false)
       setBrowserHeadlessFastEngine(config.browser.headless_fast_engine ?? false)
+      setBrowserAutoDomainRouting(config.browser.auto_domain_routing ?? true)
       if (config.browser.overlay) {
         setBrowserOverlay((prev) => ({ ...prev, ...config.browser.overlay }))
       }
@@ -760,6 +764,7 @@ export function SetupView({
           stealth_fidelity: browserStealthFidelity,
           debug_logging: browserDebugLogging,
           headless_fast_engine: browserHeadlessFastEngine,
+          auto_domain_routing: browserAutoDomainRouting,
           overlay: browserOverlay,
         }),
       })
@@ -1599,6 +1604,11 @@ export function SetupView({
           label: 'Fast zero-paint headless engine (Lightpanda / Moli / Obscura)',
           checked: browserHeadlessFastEngine,
           toggle: () => setBrowserHeadlessFastEngine((v: boolean) => !v),
+        },
+        {
+          label: 'Auto-route DRM & Chrome-first studios (Figma, Docs, Netflix)',
+          checked: browserAutoDomainRouting,
+          toggle: () => setBrowserAutoDomainRouting((v: boolean) => !v),
         },
         {
           label: 'Verbose media & network debug logging',

@@ -644,6 +644,8 @@ pub fn browser_doctor_report(data_dir: &Path, cfg: &BrowserConfig) -> Value {
         "stealth_fidelity": cfg.stealth_fidelity,
         "debug_logging": cfg.debug_logging,
         "headless_fast_engine": cfg.headless_fast_engine,
+        "auto_domain_routing": cfg.auto_domain_routing,
+        "domain_hints_count": zenko_core::ZBROWSER_DOMAIN_ENGINE_HINTS.len(),
         "block_trackers": cfg.block_trackers,
         "mute_audio_in_gui": cfg.mute_audio_in_gui,
         "profile_dir": profile_dir.display().to_string(),

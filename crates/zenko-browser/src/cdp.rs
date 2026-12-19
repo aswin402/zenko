@@ -29,7 +29,8 @@ use zenko_core::{
     BrowserFrameInfo, BrowserRouteRule, BrowserTabInfo, HUB_SUBDIR_ARTIFACTS_DOWNLOADS, Result,
     ZBROWSER_BACKEND_ID_CDP, ZBROWSER_BACKEND_ID_LIGHTPANDA, ZBROWSER_BACKEND_ID_MOLI,
     ZBROWSER_BACKEND_ID_OBSCURA, ZBROWSER_BLOCKED_ASSET_PATTERNS, ZBROWSER_BRIDGE_MISSING_SENTINEL,
-    ZBROWSER_BRIDGE_VERSION, ZBROWSER_CDP_POLL_INTERVAL_MS, ZBROWSER_CDP_STARTUP_TIMEOUT_MS,
+    ZBROWSER_BRIDGE_VERSION, ZBROWSER_CDP_FAST_POLL_PROBES, ZBROWSER_CDP_POLL_INTERVAL_MS,
+    ZBROWSER_CDP_SLOW_POLL_INTERVAL_MS, ZBROWSER_CDP_STARTUP_TIMEOUT_MS,
     ZBROWSER_CHROMIUM_GUI_GPU_FLAGS, ZBROWSER_CHROMIUM_GUI_HEAP_FLAGS,
     ZBROWSER_CHROMIUM_HEADLESS_HEAP_FLAGS, ZBROWSER_DENIED_CDP_METHODS, ZBROWSER_GUI_AUTOPLAY_FLAG,
     ZBROWSER_HEADLESS_AUDIO_FLAG, ZBROWSER_IGNORED_URL_PREFIXES, ZBROWSER_LOW_RAM_FLAGS,
@@ -2206,6 +2207,7 @@ async fn wait_for_fast_cdp_ws(
 ) -> Result<String> {
     let version_url = format!("{base_url}/json/version");
     let deadline = Instant::now() + Duration::from_millis(ZBROWSER_CDP_STARTUP_TIMEOUT_MS);
+    let mut probe = 0u32;
     while Instant::now() < deadline {
         if let Ok(Some(status)) = child.try_wait() {
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -2227,7 +2229,12 @@ async fn wait_for_fast_cdp_ws(
         {
             return Ok(format!("ws://127.0.0.1:{port}/"));
         }
-        tokio::time::sleep(Duration::from_millis(ZBROWSER_CDP_POLL_INTERVAL_MS)).await;
+        probe = probe.saturating_add(1);
+        let delay = match probe <= ZBROWSER_CDP_FAST_POLL_PROBES {
+            true => ZBROWSER_CDP_POLL_INTERVAL_MS,
+            false => ZBROWSER_CDP_SLOW_POLL_INTERVAL_MS,
+        };
+        tokio::time::sleep(Duration::from_millis(delay)).await;
     }
     let suffix = format_stderr_suffix(stderr_tail);
     Err(ZenkoError::Tool(format!(
@@ -2244,6 +2251,7 @@ async fn wait_for_cdp_ws(
 ) -> Result<String> {
     let version_url = format!("{base_url}/json/version");
     let deadline = Instant::now() + Duration::from_millis(ZBROWSER_CDP_STARTUP_TIMEOUT_MS);
+    let mut probe = 0u32;
     while Instant::now() < deadline {
         if let Some(c) = child.as_deref_mut()
             && let Ok(Some(status)) = c.try_wait()
@@ -2261,7 +2269,12 @@ async fn wait_for_cdp_ws(
         {
             return Ok(ws.to_string());
         }
-        tokio::time::sleep(Duration::from_millis(ZBROWSER_CDP_POLL_INTERVAL_MS)).await;
+        probe = probe.saturating_add(1);
+        let delay = match probe <= ZBROWSER_CDP_FAST_POLL_PROBES {
+            true => ZBROWSER_CDP_POLL_INTERVAL_MS,
+            false => ZBROWSER_CDP_SLOW_POLL_INTERVAL_MS,
+        };
+        tokio::time::sleep(Duration::from_millis(delay)).await;
     }
     let suffix = format_stderr_suffix(stderr_tail);
     Err(ZenkoError::Tool(format!(

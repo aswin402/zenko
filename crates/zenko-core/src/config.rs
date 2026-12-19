@@ -1289,6 +1289,13 @@ pub struct BrowserConfig {
     /// so default `auto` preserves 100% full-standards fidelity on `zenko-webkit`.
     #[serde(default)]
     pub headless_fast_engine: bool,
+    /// Automatically route known DRM / Chrome-first studio domains (e.g. Figma, Google Flow/Docs,
+    /// Netflix, Spotify) to an installed Chromium/Helium engine when `backend = "auto"`.
+    #[serde(default = "default_true")]
+    pub auto_domain_routing: bool,
+    /// Optional user-defined per-domain engine overrides (`{"github.com": "obscura", "figma.com": "cdp"}`).
+    #[serde(default)]
+    pub domain_backends: std::collections::BTreeMap<String, String>,
     /// Visual agent overlay customization (Border Beam, Bibata Cursor, Floating Menu, Page-Agent HUD).
     #[serde(default)]
     pub overlay: BrowserOverlayConfig,
@@ -1323,6 +1330,8 @@ impl Default for BrowserConfig {
             stealth_fidelity: true,
             debug_logging: false,
             headless_fast_engine: false,
+            auto_domain_routing: true,
+            domain_backends: std::collections::BTreeMap::new(),
             overlay: BrowserOverlayConfig::default(),
         }
     }

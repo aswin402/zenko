@@ -144,8 +144,9 @@ impl Tool for ZBrowserTool {
             ("bookmark_op", json!({ "type": "string", "enum": ZBROWSER_BOOKMARK_OPS, "description": "Bookmark op: list | add | remove | open." })),
             ("credential_op", json!({ "type": "string", "enum": ZBROWSER_CREDENTIAL_OPS, "description": "Encrypted vault login op: list | save | delete | autofill (raw passwords never returned)." })),
             ("history_op", json!({ "type": "string", "enum": ZBROWSER_HISTORY_OPS, "description": "Browsing history op: list | search | clear." })),
-            ("recipe_op", json!({ "type": "string", "enum": ZBROWSER_BATCH_RECIPE_OPS, "description": "Batch/recipe op: run | save | replay | list | delete." })),
+            ("recipe_op", json!({ "type": "string", "enum": ZBROWSER_BATCH_RECIPE_OPS, "description": "Batch/recipe op: run | save | replay | list | delete | compile_recent." })),
             ("batch_steps", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered action steps for single-turn `batch` execution or recipe save (max 16)." })),
+            ("parallel_urls", json!({ "type": "array", "items": { "type": "string" }, "description": "Up to 6 HTTP/HTTPS URLs to open and extract concurrently in 1 `batch` call." })),
             ("stop_on_error", json!({ "type": "boolean", "description": "Abort `batch` immediately on first failing step (default true)." })),
             ("description", json!({ "type": "string", "description": "Optional recipe description (`batch(recipe_op=\"save\")`)." })),
             ("username", json!({ "type": "string", "description": "Login username/email for `credentials`." })),
@@ -2385,7 +2386,65 @@ impl ZBrowserTool {
                 out.metadata = serde_json::to_value(&saved).ok();
                 return Ok(out);
             }
+            "compile_recent" => {
+                let name = args.get("name").and_then(Value::as_str).unwrap_or("");
+                let desc = args.get("description").and_then(Value::as_str);
+                let saved = self.manager.compile_recent_recipe(name, desc).await?;
+                let mut out = ToolOutput::ok(format!(
+                    "Compiled {} verified session step(s) into deterministic 0-token recipe `{}` (`{}`). Replay anytime with `zbrowser(action=\"batch\", recipe_op=\"replay\", name=\"{}\")`.",
+                    saved.steps.len(),
+                    saved.name,
+                    saved.id,
+                    saved.name
+                ));
+                out.metadata = serde_json::to_value(&saved).ok();
+                return Ok(out);
+            }
             _ => {}
+        }
+
+        // Parallel multi-tab fan-out extraction (`parallel_urls: [...]`) in 1 tool call.
+        if op == "run"
+            && let Some(urls_arr) = args.get("parallel_urls").and_then(Value::as_array)
+            && !urls_arr.is_empty()
+        {
+            let urls: Vec<String> = urls_arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect();
+            let fmt = args
+                .get("format")
+                .and_then(Value::as_str)
+                .unwrap_or("markdown");
+            let per_page = (max_chars / urls.len().max(1)).clamp(600, 4_000);
+            let res = self
+                .manager
+                .parallel_fanout_extract(&urls, per_page, fmt)
+                .await?;
+            let fetched = res.get("fetched").and_then(Value::as_u64).unwrap_or(0);
+            let total = res.get("total").and_then(Value::as_u64).unwrap_or(0);
+            let ms = res.get("elapsed_ms").and_then(Value::as_u64).unwrap_or(0);
+            let mut blocks: Vec<String> = Vec::new();
+            if let Some(pages) = res.get("pages").and_then(Value::as_array) {
+                for (i, p) in pages.iter().enumerate() {
+                    let u = p.get("url").and_then(Value::as_str).unwrap_or("");
+                    if p.get("ok").and_then(Value::as_bool) == Some(true) {
+                        let title = p.get("title").and_then(Value::as_str).unwrap_or("");
+                        let content = p.get("content").and_then(Value::as_str).unwrap_or("");
+                        blocks.push(format!("### {}. {} ({})\n{}", i + 1, title, u, content));
+                    } else {
+                        let err = p.get("error").and_then(Value::as_str).unwrap_or("failed");
+                        blocks.push(format!("### {}. {} — ERROR: {}", i + 1, u, err));
+                    }
+                }
+            }
+            let mut out = ToolOutput::ok(format!(
+                "Parallel browser fan-out: {fetched}/{total} page(s) in {ms}ms.\n\n{}",
+                blocks.join("\n\n")
+            ));
+            out.metadata = Some(res);
+            return Ok(out);
         }
 
         let (recipe_label, steps): (Option<String>, Vec<Value>) = match op.as_str() {
