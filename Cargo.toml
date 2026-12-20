@@ -4,8 +4,6 @@ members = [
     "crates/zenko-core",
     "crates/zenko-memory",
     "crates/zenko-providers",
-    "crates/zenko-browser",
-    "crates/zenko-webkit",
     "crates/zenko-tools",
     "crates/zenko-runtime",
     "crates/zenko-gateways",
@@ -15,7 +13,7 @@ members = [
 default-members = ["crates/zenko-cli"]
 
 [workspace.package]
-version = "0.1.222"
+version = "0.1.223"
 edition = "2024"
 license = "MIT"
 authors = ["Aswin <aswin402>"]
@@ -27,7 +25,8 @@ rust-version = "1.88"
 zenko-core = { path = "crates/zenko-core" }
 zenko-memory = { path = "crates/zenko-memory" }
 zenko-providers = { path = "crates/zenko-providers" }
-zenko-browser = { path = "crates/zenko-browser" }
+zenko-browser-core = { path = "../zenko-browser/crates/zenko-browser-core" }
+zenko-browser = { path = "../zenko-browser/crates/zenko-browser" }
 zenko-tools = { path = "crates/zenko-tools" }
 zenko-runtime = { path = "crates/zenko-runtime" }
 zenko-gateways = { path = "crates/zenko-gateways" }

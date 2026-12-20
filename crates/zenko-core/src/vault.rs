@@ -260,6 +260,27 @@ impl SecretVault {
     }
 }
 
+impl zenko_browser_core::BrowserSecretStore for SecretVault {
+    fn get_secret(&self, name: &str) -> zenko_browser_core::Result<Option<Zeroizing<String>>> {
+        self.get(name)
+            .map_err(|e| zenko_browser_core::BrowserError::Vault(e.to_string()))
+    }
+
+    fn set_secret(&self, name: &str, value: &str) -> zenko_browser_core::Result<()> {
+        self.set(name, value)
+            .map_err(|e| zenko_browser_core::BrowserError::Vault(e.to_string()))
+    }
+
+    fn remove_secret(&self, name: &str) -> zenko_browser_core::Result<bool> {
+        self.remove(name)
+            .map_err(|e| zenko_browser_core::BrowserError::Vault(e.to_string()))
+    }
+
+    fn all_secret_values(&self) -> Vec<String> {
+        self.all_values()
+    }
+}
+
 /// Atomically writes `bytes` into a unique sibling temp file created directly with `0o600`
 /// permissions (preventing any world-readable TOCTOU window), then renames into `target`.
 pub fn write_owner_only_atomic(target: &Path, bytes: &[u8]) -> Result<()> {

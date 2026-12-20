@@ -4385,7 +4385,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-browser"
-version = "0.1.222"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4401,12 +4401,28 @@ dependencies = [
  "tokio-util",
  "tracing",
  "url",
- "zenko-core",
+ "zenko-browser-core",
+]
+
+[[package]]
+name = "zenko-browser-core"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chacha20poly1305",
+ "dirs",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "toml",
+ "ulid",
+ "zeroize",
 ]
 
 [[package]]
 name = "zenko-cli"
-version = "0.1.222"
+version = "0.1.223"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4433,7 +4449,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-core"
-version = "0.1.222"
+version = "0.1.223"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4452,12 +4468,13 @@ dependencies = [
  "tokio-util",
  "toml",
  "ulid",
+ "zenko-browser-core",
  "zeroize",
 ]
 
 [[package]]
 name = "zenko-gateways"
-version = "0.1.222"
+version = "0.1.223"
 dependencies = [
  "chrono",
  "hex",
@@ -4477,7 +4494,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-memory"
-version = "0.1.222"
+version = "0.1.223"
 dependencies = [
  "chrono",
  "hex",
@@ -4492,7 +4509,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-providers"
-version = "0.1.222"
+version = "0.1.223"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4521,7 +4538,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-runtime"
-version = "0.1.222"
+version = "0.1.223"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4550,7 +4567,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-tools"
-version = "0.1.222"
+version = "0.1.223"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4575,20 +4592,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "zenko-webkit"
-version = "0.1.222"
-dependencies = [
- "base64 0.22.1",
- "libc",
- "mimalloc",
- "serde",
- "serde_json",
- "zenko-core",
-]
-
-[[package]]
 name = "zenko-webui"
-version = "0.1.222"
+version = "0.1.223"
 dependencies = [
  "axum",
  "base64 0.22.1",

@@ -762,6 +762,7 @@ impl AgentRuntime {
             vault.clone(),
         );
         if let Ok(active_ui) = store.get_active_ui_profile() {
+            use zenko_core::BrowserThemeFromUi as _;
             browser.set_theme_colors(zenko_core::BrowserThemeColors::from_ui(&active_ui.config));
         }
         let lsp = LspPoolManager::new(lsp_cfg.clone());

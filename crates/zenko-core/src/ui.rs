@@ -2593,6 +2593,28 @@ impl BrowserSlotConfig {
     }
 }
 
+/// Extension trait bridging Zenko's `UiCustomization` into `zenko_browser_core::BrowserThemeColors`
+/// without coupling `zenko-browser-core` to Zenko's WebUI theme types.
+pub trait BrowserThemeFromUi {
+    fn from_ui(ui: &UiCustomization) -> crate::BrowserThemeColors;
+}
+
+impl BrowserThemeFromUi for crate::BrowserThemeColors {
+    fn from_ui(ui: &UiCustomization) -> crate::BrowserThemeColors {
+        crate::BrowserThemeColors {
+            bg: ui.colors.background.clone(),
+            surface: ui.colors.surface.clone(),
+            border: ui.colors.border.clone(),
+            text: ui.colors.foreground.clone(),
+            muted: ui.colors.muted.clone(),
+            accent: ui.colors.accent.clone(),
+            mode: ui.mode.as_str().to_string(),
+            chrome_style: ui.components.browser.chrome_style.clone(),
+            window_controls: ui.components.browser.window_controls.clone(),
+        }
+    }
+}
+
 fn default_browser_chrome_style() -> String { crate::ZBROWSER_DEFAULT_CHROME_STYLE.into() }
 fn default_browser_window_controls() -> String { crate::ZBROWSER_DEFAULT_WINDOW_CONTROLS.into() }
 fn default_browser_beam_style() -> String { crate::ZBROWSER_DEFAULT_BEAM_STYLE.into() }

@@ -209,6 +209,28 @@ build_webui() {
 cmd="${1:-build}"
 shift || true
 
+build_external_browser_bins() {
+  local profile="$1"
+  shift || true
+  local browser_repo="${ZENKO_BROWSER_DIR:-${ROOT_DIR}/../zenko-browser}"
+  if [[ ! -f "${browser_repo}/Cargo.toml" ]]; then
+    return 0
+  fi
+  local dest_dir="${TARGET_DIR}/${profile}"
+  mkdir -p "${dest_dir}"
+  echo "[zenko-build] Building standalone zenko-browser + zenko-webkit (${profile}) from ${browser_repo}..."
+  if [[ "${profile}" == "release" ]]; then
+    (cd "${browser_repo}" && ./scripts/build.sh release "$@")
+  else
+    (cd "${browser_repo}" && ./scripts/build.sh build "$@")
+  fi
+  for bin in zenko-browser zenko-webkit; do
+    if [[ -f "${browser_repo}/target/${profile}/${bin}" ]]; then
+      cp -f "${browser_repo}/target/${profile}/${bin}" "${dest_dir}/${bin}"
+    fi
+  done
+}
+
 case "${cmd}" in
   webui)
     build_webui
@@ -278,20 +300,22 @@ case "${cmd}" in
     preflight_disk_guard
     build_webui
     if using_forge && [[ "${ZENKO_BUILD_LLVM}" == "1" ]]; then
-      cargo_run build --llvm -p zenko-cli -p zenko-webkit "$@"
+      cargo_run build --llvm -p zenko-cli "$@"
     else
-      cargo_run build -p zenko-cli -p zenko-webkit "$@"
+      cargo_run build -p zenko-cli "$@"
     fi
+    build_external_browser_bins debug "$@"
     sweep_stale_artifacts
     ;;
   --release|release)
     preflight_disk_guard
     build_webui
     if using_forge; then
-      cargo_run build --llvm --release -p zenko-cli -p zenko-webkit "$@"
+      cargo_run build --llvm --release -p zenko-cli "$@"
     else
-      cargo_run build --release -p zenko-cli -p zenko-webkit "$@"
+      cargo_run build --release -p zenko-cli "$@"
     fi
+    build_external_browser_bins release "$@"
     # Reclaim debug artifacts after producing a release build to keep storage minimal.
     rm -rf "${TARGET_DIR}/debug" 2>/dev/null || true
     sweep_stale_artifacts
@@ -311,10 +335,11 @@ case "${cmd}" in
       build_webui
     fi
     if using_forge && [[ "${ZENKO_BUILD_LLVM}" == "1" ]]; then
-      cargo_run build --llvm -p zenko-cli -p zenko-webkit
+      cargo_run build --llvm -p zenko-cli
     else
-      cargo_run build -p zenko-cli -p zenko-webkit
+      cargo_run build -p zenko-cli
     fi
+    build_external_browser_bins debug
     exec "${TARGET_DIR}/debug/zenko" web "$@"
     ;;
   setup)

@@ -45,4 +45,18 @@ pub enum ZenkoError {
     Json(#[from] serde_json::Error),
 }
 
+impl From<zenko_browser_core::BrowserError> for ZenkoError {
+    fn from(err: zenko_browser_core::BrowserError) -> Self {
+        match err {
+            zenko_browser_core::BrowserError::Config(m) => Self::Config(m),
+            zenko_browser_core::BrowserError::Tool(m) => Self::Tool(m),
+            zenko_browser_core::BrowserError::PolicyDenied(m) => Self::PolicyDenied(m),
+            zenko_browser_core::BrowserError::Vault(m) => Self::Vault(m),
+            zenko_browser_core::BrowserError::NotFound(m) => Self::NotFound(m),
+            zenko_browser_core::BrowserError::Io(e) => Self::Io(e),
+            zenko_browser_core::BrowserError::Json(e) => Self::Json(e),
+        }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, ZenkoError>;

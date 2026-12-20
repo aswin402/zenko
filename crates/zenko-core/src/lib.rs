@@ -27,3 +27,5 @@ pub use traits::*;
 pub use types::*;
 pub use ui::*;
 pub use vault::{SecretVault, VaultStats, write_owner_only_atomic};
+pub use zenko_browser_core::error::BrowserError;
+pub use zenko_browser_core::vault::{BrowserSecretStore, BrowserVault};

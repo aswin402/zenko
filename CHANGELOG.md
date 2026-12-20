@@ -4,6 +4,15 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.223] - 2026-12-20
+
+Extracted Zenko Browser into its own standalone Rust project & workspace (`../zenko-browser`: `zenko-browser-core`, `zenko-browser`, `zenko-webkit`) while keeping every tool, WebUI setting, Live Browser Inspector, encrypted vault, and `zenko browser` CLI command seamlessly wired into Zenko.
+
+### Standalone Browser Project Extraction & Seamless Agent Wiring (`Cargo.toml`, `crates/zenko-core/src/{lib,constants,types,registry,config,error,vault,ui}.rs`, `scripts/build.sh`, `AGENTS.md`)
+- **Zero-Duplication Crate Split (`../zenko-browser`):** Moved `zenko-browser` and `zenko-webkit` out of Zenko's workspace into `/home/aswin/programming/vscode/zenko-browser` alongside a new zero-agent-dependency `zenko-browser-core` crate (all `ZBROWSER_*` constants, declarative registries, types, `BrowserConfig`, `BrowserError`, deterministic `scrub_secrets`, and `BrowserSecretStore` + ChaCha20-Poly1305 `BrowserVault`).
+- **Seamless Zero-Breakage Re-Exports & Vault Bridge (`zenko-core`):** Re-exported `zenko_browser_core::{constants,types,registry,config}` inside `zenko-core`, implemented `From<BrowserError> for ZenkoError`, `BrowserSecretStore for SecretVault`, and `BrowserThemeFromUi for BrowserThemeColors` so `zenko-tools`, `zenko-runtime`, `zenko-webui`, and `zenko-cli` stay 100% wired with zero breaking changes.
+- **Automatic Binary Discovery & Build Sync (`scripts/build.sh`):** Updated `just build`, `just release`, and `just dev` to build and sync `zenko-browser` + `zenko-webkit` from `../zenko-browser` into `target/{debug,release}`, while `discovery.rs` also resolves sibling `../zenko-browser/target/{release,debug}/` and `~/.local/bin/` automatically.
+
 ## [0.1.222] - 2026-12-20
 
 Standalone Installable Desktop Zenko Browser release (Stage 1): ships `zenko-browser` as a first-class Linux desktop browser with single-instance URL forwarding, an owner-only UNIX domain socket (`zenko-browser.sock`) for live Zenko Agent attachment without closing or clobbering the user's window, and `zenko browser` CLI management (`open`, `install`, `uninstall`, `status`, `doctor`).
