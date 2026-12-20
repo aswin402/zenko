@@ -3300,4 +3300,33 @@ mod tests {
             .as_str()
             .is_some_and(|s| s.starts_with("[microcompacted `apply_patch`")));
     }
+
+    #[test]
+    fn stage_a_masks_heavy_metadata_and_subagent_outputs_while_protecting_tasks_and_plans() {
+        for tool in [
+            zenko_core::TOOL_TOOL_SEARCH,
+            zenko_core::TOOL_ARCH_MAP,
+            zenko_core::TOOL_KNOWLEDGE_GRAPH,
+            zenko_core::TOOL_SESSION_SEARCH,
+            zenko_core::TOOL_SPAWN_AGENT,
+            zenko_core::TOOL_DELEGATE_CODEX,
+            zenko_core::TOOL_DELEGATE_GEMINI,
+        ] {
+            assert!(
+                classify_microcompact_target(tool, None).is_some(),
+                "expected `{tool}` to be Stage-A observation-maskable"
+            );
+        }
+        for protected in [
+            zenko_core::TOOL_SESSION_TASK,
+            zenko_core::TOOL_PLAN_UPDATE,
+            zenko_core::TOOL_MEMORY,
+            zenko_core::TOOL_PROJECT_BRAIN,
+        ] {
+            assert!(
+                classify_microcompact_target(protected, None).is_none(),
+                "expected `{protected}` to remain strictly compaction-protected"
+            );
+        }
+    }
 }

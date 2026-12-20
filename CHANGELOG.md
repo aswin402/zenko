@@ -4,6 +4,23 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.230] - 2026-12-21
+
+Shipped **Stage 3 of Zenko's unified LLM + SLM Tool Execution & Context Efficiency Upgrade**: upgraded `batch_tools` into a topological DAG wave-parallel Code-Mode engine with zero-regex JSON-path projection and per-variable 2D IFC taint conservation, added fair round-robin multi-server MCP catalog anti-starvation + query-prioritized bounded `tool_search` schema rendering, and expanded Stage-A observation masking & normalized near-duplicate output deduplication.
+
+### Topological DAG Code-Mode `batch_tools` (`crates/zenko-tools/src/batch.rs`, `crates/zenko-runtime/src/runtime/bridges.rs`, `crates/zenko-core/src/constants.rs`)
+- **Wave-Parallel Dataflow Scheduling (`compute_batch_dag_waves`):** Replaced sequential fallback whenever a batch used `as` / `${var}` chaining with deterministic topological DAG level partitioning so independent producer steps run concurrently through the 3-state lock-partitioned scheduler while downstream consumers wait strictly for their producer wave(s) (`stop_on_error: true` retains strict sequential short-circuiting).
+- **Zero-Regex JSON-Path Projection (`extract_json_path`):** Added `"json:<path>"` extraction (`data.id`, `items[0..5].name`, `users[*].email`, `$.meta.tag`) across both step `extract` specs and inline `${var.json:<path>}` template expressions.
+- **Per-Variable 2D IFC Taint Conservation (`RuntimeBatchBridge::execute_batch`):** Tracks `(ConfidentialityTier, untrusted)` provenance per bound `${var}` and joins referenced producer taints onto the session before dispatching downstream consumer steps.
+
+### Fair Multi-Server MCP Catalog & Query-Prioritized Bounded `tool_search` (`crates/zenko-tools/src/{lib,coerce,context_tools}.rs`, `crates/zenko-core/src/constants.rs`)
+- **Fair Round-Robin MCP Catalog Anti-Starvation (`deferred_catalog_text_with_options`):** Allocates the 40-slot MCP catalog budget round-robin across `mcp__<server>__*` buckets instead of slicing alphabetically, reporting per-server remainders (`+N more MCP tools across srv1(+X), srv2(+Y)`) when multiple servers overflow.
+- **Bounded Query-Prioritized `tool_search` Schemas (`format_tool_search_schema_doc_for_query`):** Preserves 100% lossless schemas for tools with `<= 24` properties, while bounding giant `> 24`-property external MCP tools by promoting required and query-matched parameters into the detailed section and compacting overflow optional flags into `optional flags: ... (+N more optional params)`.
+
+### Stage-A Observation Masking & Normalized Near-Duplicate Output Dedup (`crates/zenko-core/src/constants.rs`, `crates/zenko-runtime/src/{read_less/mod,tool_router}.rs`)
+- **Stage-A Heavy Metadata & Subagent Masking:** Moved `tool_search`, `arch_map`, `knowledge_graph`, `session_search`, `spawn_agent`, `delegate_codex`, and `delegate_gemini` into `MICROCOMPACTABLE_TOOLS` so aged multi-KB lookup/delegation blobs compact automatically while keeping `session_task`, `plan_update`, `memory_tool`, and `project_brain` strictly protected.
+- **Normalized Near-Duplicate Output Dedup (`normalize_for_dedup`, `is_output_dedup_eligible`):** Collapses volatile ISO-8601 timestamps (`<TS>`), UUIDs (`<UUID>`), `0x...` hex pointers (`<HEX>`), and durations (`<DUR>`) during session output fingerprinting and expands coverage to `READ_LESS_DEDUP_EXTRA_TOOLS` (`list_dir`, `zsearch_recall`, `zcrawl`, `zbrowser`, `arch_map`, `knowledge_graph`, `code_refactor`, `session_search`) while keeping `read_file` strictly exempt.
+
 ## [0.1.229] - 2026-12-21
 
 Shipped **Stage 2 of Zenko's unified LLM + SLM Tool Reliability Upgrade**: eligibility-checked `strict: true` JSON Schema constrained decoding, provider-native `output_schema` structured decoding (`response_format` / `text.format` / Ollama & vLLM XGrammar/llguidance) with 1-shot automatic HTTP 400/422 fallback, and nearest-anchor hash recovery hints for failed `apply_patch` / Codex hunks.

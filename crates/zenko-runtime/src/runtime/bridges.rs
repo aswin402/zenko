@@ -250,11 +250,50 @@ impl ToolBatchBridge for RuntimeBatchBridge {
         let cfg = rt.config();
         let scope = rt.effective_session_scope(&ctx.session_id);
         let total = req.calls.len();
-        let sequential = req.stop_on_error || zenko_tools::batch::batch_uses_dataflow(&req.calls);
+        let known_vault_secrets = rt.vault.all_values();
+        let mut bound_vars: HashMap<String, String> = HashMap::new();
+        let mut bound_taints: HashMap<String, (zenko_core::ConfidentialityTier, bool)> =
+            HashMap::new();
 
-        if sequential {
+        // Helper closure: propagate joined (Confidentiality, Untrusted) IFC taint from any
+        // `${var}` referenced by a downstream step before execution (Code-Mode IFC conservation).
+        let propagate_var_taints = |raw_args: &Value,
+                                    taints: &HashMap<String, (zenko_core::ConfidentialityTier, bool)>| {
+            let mut max_conf = zenko_core::ConfidentialityTier::Public;
+            let mut any_untrusted = false;
+            for var_name in zenko_tools::batch::referenced_template_vars(raw_args) {
+                if let Some(&(c, u)) = taints.get(&var_name) {
+                    if c == zenko_core::ConfidentialityTier::Secret {
+                        max_conf = zenko_core::ConfidentialityTier::Secret;
+                    }
+                    any_untrusted |= u;
+                }
+            }
+            if max_conf == zenko_core::ConfidentialityTier::Secret {
+                rt.elevate_session_confidentiality(&ctx.session_id, max_conf);
+            }
+            if any_untrusted {
+                rt.mark_session_untrusted_taint(&ctx.session_id);
+            }
+        };
+
+        let compute_step_taint = |tool_name: &str, raw_output: &str| -> (zenko_core::ConfidentialityTier, bool) {
+            let is_non_conf = zenko_core::IFC_NON_CONFIDENTIAL_BUILTIN_TOOLS.contains(&tool_name);
+            let conf = match !is_non_conf
+                && (zenko_core::contains_high_confidence_secret(raw_output, &known_vault_secrets)
+                    || rt.session_confidentiality(&ctx.session_id)
+                        == zenko_core::ConfidentialityTier::Secret)
+            {
+                true => zenko_core::ConfidentialityTier::Secret,
+                false => zenko_core::ConfidentialityTier::Public,
+            };
+            let untrusted = zenko_core::resolve_tool_metadata(tool_name).produces_untrusted_content
+                || rt.is_session_untrusted_tainted(&ctx.session_id);
+            (conf, untrusted)
+        };
+
+        if req.stop_on_error {
             let mut outcomes = Vec::with_capacity(total);
-            let mut bound_vars: HashMap<String, String> = HashMap::new();
             let mut halted = false;
             for (idx, item) in req.calls.into_iter().enumerate() {
                 if cancel.is_cancelled() {
@@ -281,6 +320,7 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                     continue;
                 }
                 let tool_name = zenko_core::resolve_tool_name_alias(&item.tool).to_string();
+                propagate_var_taints(&item.args, &bound_taints);
                 let interpolated =
                     zenko_tools::batch::interpolate_args_templates(item.args, &bound_vars);
                 let (coerced_args, was_coerced) =
@@ -310,9 +350,7 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                         shunt_tokens_saved: 0,
                         ccr_recovery: false,
                     });
-                    if req.stop_on_error {
-                        halted = true;
-                    }
+                    halted = true;
                     continue;
                 }
                 let exec = rt
@@ -331,7 +369,7 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                         &cancel,
                     )
                     .await?;
-                if exec.output.is_error && req.stop_on_error {
+                if exec.output.is_error {
                     halted = true;
                 }
                 let raw_output_preview = match exec.tool_name.as_str() == TOOL_SHELL_EXEC {
@@ -378,6 +416,7 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                     .and_then(|m| m.get("ccr_recovery"))
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let step_taint = compute_step_taint(&exec.tool_name, &exec.output.content);
                 let projected = match exec.output.is_error {
                     true => exec.output.content,
                     false => zenko_tools::batch::extract_step_output(
@@ -389,6 +428,7 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                     && let Some(ref var_name) = item.bind_as
                 {
                     bound_vars.insert(var_name.clone(), projected.clone());
+                    bound_taints.insert(var_name.clone(), step_taint);
                 }
                 outcomes.push(BatchToolStepOutcome {
                     index: idx,
@@ -411,47 +451,65 @@ impl ToolBatchBridge for RuntimeBatchBridge {
             return Ok(outcomes);
         }
 
-        // Wave-parallel mode (zero dataflow dependencies): split scope-denied items immediately,
-        // run permitted calls through the deterministic 3-state wave scheduler.
-        let mut allowed: Vec<(usize, ToolCall, Option<String>, bool)> = Vec::with_capacity(total);
-        let mut coerced_call_ids: std::collections::HashSet<String> =
-            std::collections::HashSet::new();
+        // Topological DAG Wave-Parallel Code-Mode: independent steps run in parallel waves
+        // via the 3-state lock-partitioned scheduler even when downstream steps consume `${var}`!
+        let dag_waves = zenko_tools::batch::compute_batch_dag_waves(&req.calls);
+        let mut items_by_idx: Vec<Option<zenko_core::BatchToolCallItem>> =
+            req.calls.into_iter().map(Some).collect();
         let mut slots: Vec<Option<BatchToolStepOutcome>> = vec![None; total];
-        for (idx, item) in req.calls.into_iter().enumerate() {
-            let tool_name = zenko_core::resolve_tool_name_alias(&item.tool).to_string();
-            let (coerced_args, was_coerced) =
-                rt.coerce_tool_call_args_tracked(&tool_name, item.args);
-            let call_id = format!("batch_{}_{}", idx, new_id());
-            if was_coerced {
-                coerced_call_ids.insert(call_id.clone());
-            }
-            let tc = ToolCall::new(call_id, tool_name, coerced_args);
-            if let Err(denied) = scope.permits_invocation(&tc.name, &tc.arguments) {
-                slots[idx] = Some(BatchToolStepOutcome {
-                    index: idx,
-                    tool: tc.name,
-                    is_error: true,
-                    skipped: false,
-                    quiet: false,
-                    bound_var: None,
-                    duration_ms: 0,
-                    content: denied,
-                    diff: None,
-                    shell_command: None,
-                    raw_output_preview: None,
-                    read_less_tokens_saved: 0,
-                    output_dedup_tokens_saved: 0,
-                    shunt_tokens_saved: 0,
-                    ccr_recovery: false,
-                });
-            } else {
-                allowed.push((idx, tc, item.extract, item.quiet));
-            }
-        }
 
-        if !allowed.is_empty() {
+        for wave_indices in dag_waves {
+            if cancel.is_cancelled() {
+                return Err(ZenkoError::Cancelled);
+            }
+            let mut allowed: Vec<(usize, ToolCall, Option<String>, Option<String>, bool)> =
+                Vec::with_capacity(wave_indices.len());
+            let mut coerced_call_ids: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+
+            for idx in wave_indices {
+                let Some(item) = items_by_idx[idx].take() else {
+                    continue;
+                };
+                let tool_name = zenko_core::resolve_tool_name_alias(&item.tool).to_string();
+                propagate_var_taints(&item.args, &bound_taints);
+                let interpolated =
+                    zenko_tools::batch::interpolate_args_templates(item.args, &bound_vars);
+                let (coerced_args, was_coerced) =
+                    rt.coerce_tool_call_args_tracked(&tool_name, interpolated);
+                let call_id = format!("batch_{}_{}", idx, new_id());
+                if was_coerced {
+                    coerced_call_ids.insert(call_id.clone());
+                }
+                let tc = ToolCall::new(call_id, tool_name, coerced_args);
+                if let Err(denied) = scope.permits_invocation(&tc.name, &tc.arguments) {
+                    slots[idx] = Some(BatchToolStepOutcome {
+                        index: idx,
+                        tool: tc.name,
+                        is_error: true,
+                        skipped: false,
+                        quiet: false,
+                        bound_var: None,
+                        duration_ms: 0,
+                        content: denied,
+                        diff: None,
+                        shell_command: None,
+                        raw_output_preview: None,
+                        read_less_tokens_saved: 0,
+                        output_dedup_tokens_saved: 0,
+                        shunt_tokens_saved: 0,
+                        ccr_recovery: false,
+                    });
+                } else {
+                    allowed.push((idx, tc, item.extract, item.bind_as, item.quiet));
+                }
+            }
+
+            if allowed.is_empty() {
+                continue;
+            }
             let calls_only: Vec<ToolCall> =
-                allowed.iter().map(|(_, tc, _, _)| tc.clone()).collect();
+                allowed.iter().map(|(_, tc, _, _, _)| tc.clone()).collect();
             let coerced_ids = Arc::new(coerced_call_ids);
             let executed = execute_tool_waves(
                 calls_only,
@@ -485,7 +543,7 @@ impl ToolBatchBridge for RuntimeBatchBridge {
             )
             .await?;
 
-            for ((idx, tc, extract_opt, quiet), exec) in allowed.into_iter().zip(executed) {
+            for ((idx, tc, extract_opt, bind_as, quiet), exec) in allowed.into_iter().zip(executed) {
                 let shell_command = match exec.tool_name.as_str() == TOOL_SHELL_EXEC {
                     true => tc
                         .arguments
@@ -538,6 +596,7 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                     .and_then(|m| m.get("ccr_recovery"))
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let step_taint = compute_step_taint(&exec.tool_name, &exec.output.content);
                 let projected = match exec.output.is_error {
                     true => exec.output.content,
                     false => zenko_tools::batch::extract_step_output(
@@ -545,13 +604,19 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                         extract_opt.as_deref(),
                     ),
                 };
+                if !exec.output.is_error
+                    && let Some(ref var_name) = bind_as
+                {
+                    bound_vars.insert(var_name.clone(), projected.clone());
+                    bound_taints.insert(var_name.clone(), step_taint);
+                }
                 slots[idx] = Some(BatchToolStepOutcome {
                     index: idx,
                     tool: exec.tool_name,
                     is_error: exec.output.is_error,
                     skipped: false,
                     quiet,
-                    bound_var: None,
+                    bound_var: bind_as,
                     duration_ms: exec.duration_ms,
                     content: projected,
                     diff: exec.output.diff,

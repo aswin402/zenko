@@ -194,8 +194,9 @@ impl SessionOutputDedup {
         }
     }
 
-    /// Checks whether `raw` matches a recent identical output from `tool_name` in this session.
-    /// Records the fingerprint when unseen/stale; returns `Some(OutputDedupHit)` on an active hit.
+    /// Checks whether `raw` matches a recent identical or timing-only near-duplicate output from
+    /// `tool_name` in this session. Records the normalized fingerprint when unseen/stale; returns
+    /// `Some(OutputDedupHit)` on an active hit.
     pub fn check_or_record(
         &mut self,
         tool_name: &str,
@@ -204,7 +205,7 @@ impl SessionOutputDedup {
     ) -> Option<OutputDedupHit> {
         self.call_seq = self.call_seq.saturating_add(1);
         if is_error
-            || !is_read_less_eligible(tool_name)
+            || !is_output_dedup_eligible(tool_name)
             || raw.len() < READ_LESS_DEDUP_MIN_BYTES
             || raw.contains("[dedup:")
             || raw.contains("[read-less:")
@@ -218,7 +219,8 @@ impl SessionOutputDedup {
         if trimmed.len() < READ_LESS_DEDUP_MIN_BYTES {
             return None;
         }
-        let key = OutputFingerprint::compute(tool_name, trimmed.as_bytes());
+        let normalized = normalize_for_dedup(trimmed);
+        let key = OutputFingerprint::compute(tool_name, &normalized);
         let now_seq = self.call_seq;
 
         if let Some(existing) = self.entries.get_mut(&key) {
@@ -267,12 +269,13 @@ impl SessionOutputDedup {
 
     /// Associates a persisted `artifact:` handle with an already-recorded raw output fingerprint.
     pub fn attach_artifact_handle(&mut self, tool_name: &str, raw: &str, handle: String) {
-        if !is_read_less_eligible(tool_name) || raw.len() < READ_LESS_DEDUP_MIN_BYTES {
+        if !is_output_dedup_eligible(tool_name) || raw.len() < READ_LESS_DEDUP_MIN_BYTES {
             return;
         }
         let cleaned = strip_ansi_escapes(raw);
         let trimmed = cleaned.trim();
-        let key = OutputFingerprint::compute(tool_name, trimmed.as_bytes());
+        let normalized = normalize_for_dedup(trimmed);
+        let key = OutputFingerprint::compute(tool_name, &normalized);
         if let Some(rec) = self.entries.get_mut(&key) {
             rec.prior_handle = Some(handle);
         }
@@ -345,10 +348,100 @@ impl SessionOutputDedup {
     }
 }
 
-/// Returns `true` strictly for noisy/ephemeral tools eligible for Read-Less compression & dedup.
+/// Returns `true` strictly for noisy/ephemeral tools eligible for Read-Less compression.
 /// Never matches `read_file`, `hash_edit`, `apply_patch`, `write_file`, `code_search`, or `lsp_tool`.
 pub fn is_read_less_eligible(tool_name: &str) -> bool {
     READ_LESS_ELIGIBLE_TOOLS.contains(&tool_name) || tool_name.starts_with(MCP_TOOL_PREFIX)
+}
+
+/// Returns `true` for tools eligible for normalized session output deduplication (includes
+/// `READ_LESS_ELIGIBLE_TOOLS`, `mcp__*`, and `READ_LESS_DEDUP_EXTRA_TOOLS`, while strictly
+/// excluding `read_file`, `code_search`, `lsp_tool`, and file mutations).
+pub fn is_output_dedup_eligible(tool_name: &str) -> bool {
+    is_read_less_eligible(tool_name) || zenko_core::READ_LESS_DEDUP_EXTRA_TOOLS.contains(&tool_name)
+}
+
+/// Deterministic zero-regex normalizer for near-duplicate output fingerprinting: replaces volatile
+/// ISO timestamps, UUIDs, hex pointers (`0x...`), and durations (`4.21s`, `350ms`, `120us`, `45ns`)
+/// with fixed sentinel tokens while preserving all structural text, paths, and identifiers.
+fn normalize_for_dedup(raw: &str) -> Vec<u8> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        // 1. ISO-8601 timestamp `YYYY-MM-DDTHH:MM:SS...` (20+ chars)
+        if i + 19 <= bytes.len()
+            && bytes[i].is_ascii_digit()
+            && bytes[i + 4] == b'-'
+            && bytes[i + 7] == b'-'
+            && matches!(bytes[i + 10], b'T' | b' ')
+            && bytes[i + 13] == b':'
+            && bytes[i + 16] == b':'
+            && bytes[i..i + 4].iter().all(u8::is_ascii_digit)
+        {
+            i += 19;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_digit()
+                    || matches!(bytes[i], b'.' | b'Z' | b'+' | b'-' | b':'))
+            {
+                i += 1;
+            }
+            out.extend_from_slice(b"<TS>");
+            continue;
+        }
+        // 2. Canonical UUID `8-4-4-4-12` hex
+        if i + 36 <= bytes.len()
+            && bytes[i + 8] == b'-'
+            && bytes[i + 13] == b'-'
+            && bytes[i + 18] == b'-'
+            && bytes[i + 23] == b'-'
+            && bytes[i..i + 36]
+                .iter()
+                .enumerate()
+                .all(|(k, &b)| matches!(k, 8 | 13 | 18 | 23) || b.is_ascii_hexdigit())
+        {
+            i += 36;
+            out.extend_from_slice(b"<UUID>");
+            continue;
+        }
+        // 3. Hex pointer `0x[0-9a-fA-F]{4,}`
+        if i + 6 <= bytes.len()
+            && bytes[i] == b'0'
+            && matches!(bytes[i + 1], b'x' | b'X')
+            && bytes[i + 2..i + 6].iter().all(u8::is_ascii_hexdigit)
+        {
+            i += 2;
+            while i < bytes.len() && bytes[i].is_ascii_hexdigit() {
+                i += 1;
+            }
+            out.extend_from_slice(b"<HEX>");
+            continue;
+        }
+        // 4. Volatile durations (`12.34s`, `450ms`, `120us`, `45ns`) bounded by non-ident chars
+        let prev_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        if prev_ok && bytes[i].is_ascii_digit() {
+            let mut j = i;
+            while j < bytes.len() && (bytes[j].is_ascii_digit() || bytes[j] == b'.') {
+                j += 1;
+            }
+            let unit_len = match (bytes.get(j), bytes.get(j + 1)) {
+                (Some(b'm' | b'u' | b'n'), Some(b's')) => 2usize,
+                (Some(b's'), _) => 1usize,
+                _ => 0usize,
+            };
+            let after_unit = j + unit_len;
+            let next_ok = after_unit >= bytes.len()
+                || !(bytes[after_unit].is_ascii_alphanumeric() || bytes[after_unit] == b'_');
+            if unit_len > 0 && next_ok {
+                i = after_unit;
+                out.extend_from_slice(b"<DUR>");
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
 }
 
 /// Convenience entry point without command args or custom filter context (`ZMode::Balanced`).
@@ -1475,5 +1568,56 @@ mod tests {
         assert!(offloaded.contains("[engram_ref #1"));
         assert!(offloaded.contains("test delta ... ok"));
         assert!(saved_tok > 20);
+    }
+
+    #[test]
+    fn normalized_output_dedup_collapses_timing_uuid_hex_variants_and_covers_extra_tools() {
+        assert!(is_output_dedup_eligible(zenko_core::TOOL_LIST_DIR));
+        assert!(is_output_dedup_eligible(zenko_core::TOOL_ZBROWSER));
+        assert!(is_output_dedup_eligible(zenko_core::TOOL_ARCH_MAP));
+        assert!(!is_output_dedup_eligible(TOOL_READ_FILE));
+
+        let mut dedup = SessionOutputDedup::default();
+        let make_run = |ts: &str, uuid: &str, ptr: &str, dur: &str, status: &str| {
+            format!(
+                "timestamp={ts} trace={uuid} frame={ptr} elapsed={dur} status={status}\n{}",
+                "workspace/crates/zenko-runtime/src/tool_router.rs: verified cleanly\n".repeat(12)
+            )
+        };
+        let run1 = make_run(
+            "2026-12-21T02:10:01.123Z",
+            "550e8400-e29b-41d4-a716-446655440000",
+            "0x7fff1234abcd",
+            "4.21s",
+            "ok",
+        );
+        let run2_volatile_only = make_run(
+            "2026-12-21T02:11:49.987+05:30",
+            "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+            "0x0000deadbeef",
+            "5.89s",
+            "ok",
+        );
+        let run3_different_content = make_run(
+            "2026-12-21T02:12:00.000Z",
+            "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+            "0x0000deadbeef",
+            "120ms",
+            "FAILED",
+        );
+
+        assert!(dedup.check_or_record(zenko_core::TOOL_LIST_DIR, &run1, false).is_none());
+        let hit = dedup
+            .check_or_record(zenko_core::TOOL_LIST_DIR, &run2_volatile_only, false)
+            .expect("timing/UUID/hex-only variance must dedup cleanly");
+        assert_eq!(hit.calls_ago, 1);
+        assert!(hit.bytes_saved > 400);
+
+        assert!(
+            dedup
+                .check_or_record(zenko_core::TOOL_LIST_DIR, &run3_different_content, false)
+                .is_none(),
+            "genuinely different structural content must NEVER falsely dedup"
+        );
     }
 }

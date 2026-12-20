@@ -34,6 +34,78 @@ pub fn batch_uses_dataflow(calls: &[BatchToolCallItem]) -> bool {
         .any(|c| c.bind_as.is_some() || json_contains_template(&c.args))
 }
 
+/// Extracts every root variable name referenced via `${var}` or `${var.*}` inside `val` (zero regex).
+pub fn referenced_template_vars(val: &Value) -> HashSet<String> {
+    let mut out = HashSet::new();
+    collect_template_vars(val, &mut out);
+    out
+}
+
+fn collect_template_vars(val: &Value, out: &mut HashSet<String>) {
+    match val {
+        Value::String(s) => {
+            let mut rest = s.as_str();
+            while let Some(open) = rest.find("${") {
+                let after = &rest[open + 2..];
+                let Some(close) = after.find('}') else {
+                    break;
+                };
+                let expr = after[..close].trim();
+                let root = expr.split('.').next().unwrap_or(expr).trim();
+                if !root.is_empty() {
+                    out.insert(root.to_string());
+                }
+                rest = &after[close + 1..];
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                collect_template_vars(v, out);
+            }
+        }
+        Value::Object(map) => {
+            for v in map.values() {
+                collect_template_vars(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Partitions `calls` into deterministic topological DAG execution waves based on `as`/`${var}`
+/// dependencies: independent steps execute concurrently in the same wave while dependent steps
+/// wait strictly for their producer wave(s) to finish.
+pub fn compute_batch_dag_waves(calls: &[BatchToolCallItem]) -> Vec<Vec<usize>> {
+    if calls.is_empty() {
+        return Vec::new();
+    }
+    let mut producer_of: HashMap<&str, usize> = HashMap::new();
+    let mut levels: Vec<usize> = vec![0; calls.len()];
+    let mut max_level = 0usize;
+
+    for (idx, item) in calls.iter().enumerate() {
+        let mut level = 0usize;
+        for var_name in referenced_template_vars(&item.args) {
+            if let Some(&prod_idx) = producer_of.get(var_name.as_str())
+                && prod_idx < idx
+            {
+                level = level.max(levels[prod_idx] + 1);
+            }
+        }
+        levels[idx] = level;
+        max_level = max_level.max(level);
+        if let Some(ref bind) = item.bind_as {
+            producer_of.insert(bind.as_str(), idx);
+        }
+    }
+
+    let mut waves: Vec<Vec<usize>> = vec![Vec::new(); max_level + 1];
+    for (idx, lv) in levels.into_iter().enumerate() {
+        waves[lv].push(idx);
+    }
+    waves.into_iter().filter(|w| !w.is_empty()).collect()
+}
+
 fn json_contains_template(val: &Value) -> bool {
     match val {
         Value::String(s) => s.contains("${"),
@@ -99,6 +171,7 @@ pub fn extract_step_output(raw: &str, expr: Option<&str>) -> String {
                     let start = all.len().saturating_sub(n);
                     all[start..].join("\n")
                 }
+                "json" => extract_json_path(raw, arg.trim()),
                 _ => raw.to_string(),
             },
             None => raw.to_string(),
@@ -238,6 +311,9 @@ fn resolve_template_expr(expr: &str, vars: &HashMap<String, String>) -> Option<S
                 .to_string(),
         ),
         _ => {
+            if let Some(jpath) = sel.strip_prefix("json:") {
+                return Some(extract_json_path(val, jpath.trim()));
+            }
             let idx_str = sel
                 .strip_prefix("line[")
                 .or_else(|| sel.strip_prefix("paths["))
@@ -252,6 +328,145 @@ fn resolve_template_expr(expr: &str, vars: &HashMap<String, String>) -> Option<S
                     .to_string(),
             )
         }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum JsonPathSeg {
+    Key(String),
+    Index(usize),
+    Slice(usize, usize),
+    Wildcard,
+}
+
+fn parse_json_path_segments(path_expr: &str) -> Vec<JsonPathSeg> {
+    let trimmed = path_expr.trim().trim_start_matches('$').trim_start_matches('.');
+    let mut segs = Vec::new();
+    let chars: Vec<char> = trimmed.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        match chars[i] {
+            '.' => i += 1,
+            '[' => {
+                i += 1;
+                let start = i;
+                while i < chars.len() && chars[i] != ']' {
+                    i += 1;
+                }
+                let inner: String = chars[start..i].iter().collect();
+                let clean = inner.trim();
+                if clean == "*" {
+                    segs.push(JsonPathSeg::Wildcard);
+                } else if let Some((a, b)) = clean.split_once("..") {
+                    let lo = a.trim().parse::<usize>().unwrap_or(0);
+                    let hi = b.trim().parse::<usize>().unwrap_or(lo.saturating_add(100));
+                    segs.push(JsonPathSeg::Slice(lo, hi.min(lo.saturating_add(100))));
+                } else if let Ok(idx) = clean.parse::<usize>() {
+                    segs.push(JsonPathSeg::Index(idx));
+                } else {
+                    let unquoted = clean.trim_matches(|c| matches!(c, '"' | '\''));
+                    if !unquoted.is_empty() {
+                        segs.push(JsonPathSeg::Key(unquoted.to_string()));
+                    }
+                }
+                if i < chars.len() && chars[i] == ']' {
+                    i += 1;
+                }
+            }
+            _ => {
+                let start = i;
+                while i < chars.len() && chars[i] != '.' && chars[i] != '[' {
+                    i += 1;
+                }
+                let key: String = chars[start..i].iter().collect();
+                let clean = key.trim();
+                if !clean.is_empty() {
+                    segs.push(JsonPathSeg::Key(clean.to_string()));
+                }
+            }
+        }
+    }
+    segs
+}
+
+fn eval_json_path_segments<'a>(
+    roots: Vec<&'a Value>,
+    segs: &[JsonPathSeg],
+) -> Vec<&'a Value> {
+    let mut cur = roots;
+    for seg in segs {
+        let mut next = Vec::new();
+        for node in cur {
+            match (seg, node) {
+                (JsonPathSeg::Key(k), Value::Object(map)) => {
+                    if let Some(child) = map.get(k) {
+                        next.push(child);
+                    }
+                }
+                (JsonPathSeg::Index(idx), Value::Array(arr)) => {
+                    if let Some(child) = arr.get(*idx) {
+                        next.push(child);
+                    }
+                }
+                (JsonPathSeg::Slice(lo, hi), Value::Array(arr)) => {
+                    let end = (*hi).min(arr.len());
+                    if *lo < end {
+                        for child in &arr[*lo..end] {
+                            next.push(child);
+                        }
+                    }
+                }
+                (JsonPathSeg::Wildcard, Value::Array(arr)) => {
+                    for child in arr.iter().take(100) {
+                        next.push(child);
+                    }
+                }
+                _ => {}
+            }
+        }
+        cur = next;
+        if cur.is_empty() {
+            break;
+        }
+    }
+    cur
+}
+
+/// Deterministic zero-regex JSON-path projector (`data.id`, `items[0..5].name`, `users[*].email`).
+pub fn extract_json_path(raw: &str, path_expr: &str) -> String {
+    let Some(root) = crate::coerce::repair_json_value(raw) else {
+        return format!("[extract `json:{path_expr}`: output is not valid JSON]");
+    };
+    let segs = parse_json_path_segments(path_expr);
+    let matches = match segs.is_empty() {
+        true => vec![&root],
+        false => eval_json_path_segments(vec![&root], &segs),
+    };
+    if matches.is_empty() {
+        return format!("[extract `json:{path_expr}` matched 0 values]");
+    }
+    let format_scalar = |v: &Value| -> String {
+        match v {
+            Value::String(s) => s.clone(),
+            Value::Number(n) => n.to_string(),
+            Value::Bool(b) => b.to_string(),
+            Value::Null => "null".to_string(),
+            other => serde_json::to_string(other).unwrap_or_default(),
+        }
+    };
+    if matches.len() == 1 {
+        return format_scalar(matches[0]);
+    }
+    let all_scalars = matches
+        .iter()
+        .all(|v| matches!(v, Value::String(_) | Value::Number(_) | Value::Bool(_) | Value::Null));
+    match all_scalars {
+        true => matches
+            .into_iter()
+            .map(format_scalar)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        false => serde_json::to_string(&matches).unwrap_or_default(),
     }
 }
 
@@ -808,5 +1023,67 @@ mod tests {
             "expected salvaged url inside forwarded args, got: {}",
             proxy_salvage.content
         );
+    }
+
+    #[test]
+    fn dag_waves_run_independent_producers_in_parallel_and_json_path_extracts_cleanly() {
+        let calls = vec![
+            BatchToolCallItem {
+                tool: "read_file".into(),
+                args: json!({ "path": "a.json" }),
+                bind_as: Some("a".into()),
+                quiet: true,
+                extract: Some("json:items[0..2].id".into()),
+            },
+            BatchToolCallItem {
+                tool: "read_file".into(),
+                args: json!({ "path": "b.json" }),
+                bind_as: Some("b".into()),
+                quiet: true,
+                extract: None,
+            },
+            BatchToolCallItem {
+                tool: "shell_exec".into(),
+                args: json!({ "command": "echo ${a} ${b.json:meta.tag}" }),
+                bind_as: Some("c".into()),
+                quiet: false,
+                extract: None,
+            },
+            BatchToolCallItem {
+                tool: "glob_find".into(),
+                args: json!({ "pattern": "*.rs" }),
+                bind_as: None,
+                quiet: false,
+                extract: None,
+            },
+            BatchToolCallItem {
+                tool: "write_file".into(),
+                args: json!({ "path": "out.txt", "content": "${c}" }),
+                bind_as: None,
+                quiet: false,
+                extract: None,
+            },
+        ];
+        // Independent producers [0, 1] AND independent step [3] all execute concurrently in Wave 0;
+        // consumer [2] waits for Wave 0 in Wave 1; downstream consumer [4] runs in Wave 2.
+        let waves = compute_batch_dag_waves(&calls);
+        assert_eq!(waves, vec![vec![0, 1, 3], vec![2], vec![4]]);
+
+        let payload = r#"{"meta":{"tag":"v1"},"items":[{"id":10,"name":"alpha"},{"id":20,"name":"beta"},{"id":30,"name":"gamma"}]}"#;
+        assert_eq!(extract_step_output(payload, Some("json:items[0..2].id")), "10\n20");
+        assert_eq!(extract_json_path(payload, "items[*].name"), "alpha\nbeta\ngamma");
+        assert_eq!(extract_json_path(payload, "$.meta.tag"), "v1");
+
+        let mut vars = HashMap::new();
+        vars.insert("resp".into(), payload.to_string());
+        let resolved = interpolate_args_templates(
+            json!({
+                "tag": "${resp.json:meta.tag}",
+                "second_name": "${resp.json:items[1].name}"
+            }),
+            &vars,
+        );
+        assert_eq!(resolved["tag"], "v1");
+        assert_eq!(resolved["second_name"], "beta");
     }
 }

@@ -3,7 +3,7 @@
 //! - `tool_search`: Zero-regex deterministic BM25 deferred tool schema loader
 //! - `context_inspect`: Live per-tier token budget, cache hit %, checkpoint & artifact report
 
-use crate::coerce::format_tool_search_schema_doc;
+use crate::coerce::format_tool_search_schema_doc_for_query;
 use async_trait::async_trait;
 use chrono::Utc;
 use serde_json::{Value, json};
@@ -410,7 +410,7 @@ impl Tool for ToolSearchTool {
                 {
                     domain_policies.push(dp.policy.to_string());
                 }
-                let schema_doc = format_tool_search_schema_doc(t);
+                let schema_doc = format_tool_search_schema_doc_for_query(t, query);
                 format!(
                     "- `{}` [{}]: {}\n{schema_doc}",
                     t.name,

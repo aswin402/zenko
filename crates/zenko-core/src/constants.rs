@@ -2258,7 +2258,10 @@ pub const BATCH_EXTRACTS: &[&str] = &[
     "contains:<text>",
     "head:<n>",
     "tail:<n>",
+    "json:<path>",
 ];
+pub const TOOL_SEARCH_SCHEMA_MAX_DETAILED_PROPS: usize = 24;
+pub const TOOL_SEARCH_SCHEMA_MAX_INLINE_OPTIONAL_FLAGS: usize = 24;
 pub const BATCH_MAX_VAR_BYTES: usize = 64 * 1024;
 
 // Native English Concise Mode, Read-Less Structural Compressor & Reusable Script Blocks (v5)
@@ -2344,6 +2347,18 @@ pub const READ_LESS_ELIGIBLE_TOOLS: &[&str] = &[
     TOOL_SPAWN_AGENT,
     TOOL_AGENT_CONTROL,
     TOOL_AGENT_WAIT,
+];
+/// Additional deterministic inspection/web/graph tools eligible for normalized near-duplicate
+/// output deduplication (strictly excluding `read_file`, `code_search`, `lsp_tool`, and mutations).
+pub const READ_LESS_DEDUP_EXTRA_TOOLS: &[&str] = &[
+    TOOL_LIST_DIR,
+    TOOL_ZSEARCH_RECALL,
+    TOOL_ZCRAWL,
+    TOOL_ZBROWSER,
+    TOOL_ARCH_MAP,
+    TOOL_KNOWLEDGE_GRAPH,
+    TOOL_CODE_REFACTOR,
+    TOOL_SESSION_SEARCH,
 ];
 pub const READ_LESS_SCRUB_MIN_BYTES: usize = 256;
 pub const READ_LESS_SCRUB_MIN_SAVED_BYTES: usize = 64;
@@ -2810,6 +2825,13 @@ pub const MICROCOMPACTABLE_TOOLS: &[&str] = &[
     TOOL_JOB_READ,
     TOOL_SCRIPT_BLOCK,
     TOOL_KNOWLEDGE_CATALOG,
+    TOOL_TOOL_SEARCH,
+    TOOL_ARCH_MAP,
+    TOOL_KNOWLEDGE_GRAPH,
+    TOOL_SESSION_SEARCH,
+    TOOL_SPAWN_AGENT,
+    TOOL_DELEGATE_CODEX,
+    TOOL_DELEGATE_GEMINI,
 ];
 /// High-signal state/planning tools strictly exempt from microcompaction (prevents working-memory amnesia).
 pub const COMPACTION_PROTECTED_TOOLS: &[&str] = &[
@@ -2827,17 +2849,10 @@ pub const COMPACTION_PROTECTED_TOOLS: &[&str] = &[
     TOOL_SKILL_MANAGE,
     TOOL_SKILL_COMPILE,
     TOOL_SKILL_EVAL,
-    TOOL_ARCH_MAP,
-    TOOL_KNOWLEDGE_GRAPH,
     TOOL_GOAL_LOOP,
     TOOL_WORKFLOW,
     TOOL_HOST_ENV,
-    TOOL_TOOL_SEARCH,
     TOOL_CONTEXT_INSPECT,
-    TOOL_SESSION_SEARCH,
-    TOOL_SPAWN_AGENT,
-    TOOL_DELEGATE_CODEX,
-    TOOL_DELEGATE_GEMINI,
     TOOL_AGENT_CONTROL,
     TOOL_AGENT_LIST,
     TOOL_AGENT_MESSAGE,

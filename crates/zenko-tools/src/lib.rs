@@ -704,7 +704,7 @@ fn compact_deferred_brief(desc: &str, max_chars: usize) -> String {
         F: Fn(&ToolSpec) -> bool,
     {
         let mut grouped: BTreeMap<ToolSet, Vec<String>> = BTreeMap::new();
-        let mut mcp_omitted: usize = 0;
+        let mut mcp_by_server: BTreeMap<String, Vec<String>> = BTreeMap::new();
         if let Ok(map) = self.tools.read() {
             for (name, tool) in map.iter() {
                 if effective_exposure(tool.as_ref(), name, demoted_tools) != ToolExposure::Deferred
@@ -717,36 +717,79 @@ fn compact_deferred_brief(desc: &str, max_chars: usize) -> String {
                     continue;
                 }
                 let set = tool.toolset();
-                let entry = grouped.entry(set).or_default();
-                if set == ToolSet::Mcp && entry.len() >= zenko_core::DEFERRED_CATALOG_MAX_MCP_TOOLS
-                {
-                    mcp_omitted += 1;
-                    continue;
-                }
-                match compact_names_only {
-                    true => entry.push(name.clone()),
+                let formatted = match compact_names_only {
+                    true => name.clone(),
                     false => {
                         let brief = Self::compact_deferred_brief(
                             &spec.description,
                             zenko_core::DEFERRED_CATALOG_MAX_BRIEF_CHARS,
                         );
-                        entry.push(format!("  - `{name}`: {brief}"));
+                        format!("  - `{name}`: {brief}")
                     }
+                };
+                match set == ToolSet::Mcp {
+                    true => {
+                        let server = extract_mcp_server_bucket(name);
+                        mcp_by_server.entry(server).or_default().push(formatted);
+                    }
+                    false => grouped.entry(set).or_default().push(formatted),
                 }
             }
         }
+        // Fair round-robin MCP slot allocation across servers so one large MCP server never
+        // starves other configured servers alphabetically.
+        if !mcp_by_server.is_empty() {
+            let cap = zenko_core::DEFERRED_CATALOG_MAX_MCP_TOOLS;
+            let servers: Vec<String> = mcp_by_server.keys().cloned().collect();
+            let mut cursors: BTreeMap<String, usize> =
+                servers.iter().map(|s| (s.clone(), 0usize)).collect();
+            let mut picked: Vec<String> = Vec::new();
+            while picked.len() < cap {
+                let mut advanced = false;
+                for srv in &servers {
+                    if picked.len() >= cap {
+                        break;
+                    }
+                    let cur = cursors.get(srv).copied().unwrap_or(0);
+                    if let Some(items) = mcp_by_server.get(srv)
+                        && cur < items.len()
+                    {
+                        picked.push(items[cur].clone());
+                        cursors.insert(srv.clone(), cur + 1);
+                        advanced = true;
+                    }
+                }
+                if !advanced {
+                    break;
+                }
+            }
+            let mut omitted_total: usize = 0;
+            let mut omitted_servers: Vec<String> = Vec::new();
+            for srv in &servers {
+                let total_len = mcp_by_server.get(srv).map_or(0, Vec::len);
+                let taken = cursors.get(srv).copied().unwrap_or(0);
+                let rem = total_len.saturating_sub(taken);
+                if rem > 0 {
+                    omitted_total += rem;
+                    omitted_servers.push(format!("{srv}(+{rem})"));
+                }
+            }
+            if omitted_total > 0 {
+                let srv_suffix = match omitted_servers.len() > 1 {
+                    true => format!(" across {}", omitted_servers.join(", ")),
+                    false => String::new(),
+                };
+                match compact_names_only {
+                    true => picked.push(format!("+{omitted_total} more{srv_suffix}")),
+                    false => picked.push(format!(
+                        "  - ... (+{omitted_total} more MCP tools{srv_suffix}; discover via `{TOOL_TOOL_SEARCH}(toolset=\"mcp\", query=\"...\")`)"
+                    )),
+                }
+            }
+            grouped.insert(ToolSet::Mcp, picked);
+        }
         if grouped.is_empty() {
             return None;
-        }
-        if mcp_omitted > 0
-            && let Some(mcp_items) = grouped.get_mut(&ToolSet::Mcp)
-        {
-            match compact_names_only {
-                true => mcp_items.push(format!("+{mcp_omitted} more")),
-                false => mcp_items.push(format!(
-                    "  - ... (+{mcp_omitted} more MCP tools; discover via `{TOOL_TOOL_SEARCH}(toolset=\"mcp\", query=\"...\")`)"
-                )),
-            }
         }
         let mut sections = Vec::with_capacity(grouped.len());
         for (set, items) in grouped {
@@ -1082,6 +1125,16 @@ fn effective_exposure(
     }
 }
 
+fn extract_mcp_server_bucket(tool_name: &str) -> String {
+    tool_name
+        .strip_prefix(zenko_core::MCP_TOOL_PREFIX)
+        .and_then(|rest| rest.split("__").next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("mcp")
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1403,6 +1456,87 @@ mod tests {
             "compact name-only catalog ({} B) should be <50% of detailed catalog ({} B)",
             compact.len(),
             catalog.len()
+        );
+    }
+
+    #[test]
+    fn deferred_catalog_round_robins_multiple_mcp_servers_without_starvation() {
+        struct DynMcpTool {
+            name: String,
+        }
+        #[async_trait::async_trait]
+        impl Tool for DynMcpTool {
+            fn toolset(&self) -> ToolSet {
+                ToolSet::Mcp
+            }
+            fn exposure(&self) -> ToolExposure {
+                ToolExposure::Deferred
+            }
+            fn spec(&self) -> ToolSpec {
+                ToolSpec {
+                    name: self.name.clone(),
+                    description: format!("MCP action {}", self.name),
+                    parameters: serde_json::json!({ "type": "object", "properties": {} }),
+                    risk: zenko_core::RiskLevel::Safe,
+                }
+            }
+            async fn execute(
+                &self,
+                _ctx: &zenko_core::ToolContext,
+                _args: serde_json::Value,
+                _cancel: tokio_util::sync::CancellationToken,
+            ) -> zenko_core::Result<zenko_core::ToolOutput> {
+                Ok(zenko_core::ToolOutput::ok("ok"))
+            }
+        }
+
+        let reg = ToolRegistry::empty();
+        // Server `alpha` has 45 tools (> cap of 40) while `github` and `zendesk` have 5 each.
+        // Round-robin allocation MUST prevent `alpha` from starving `github` or `zendesk`.
+        for i in 0..45 {
+            reg.register(Arc::new(DynMcpTool {
+                name: format!("mcp__alpha__tool_{i:02}"),
+            }));
+        }
+        for i in 0..5 {
+            reg.register(Arc::new(DynMcpTool {
+                name: format!("mcp__github__tool_{i:02}"),
+            }));
+            reg.register(Arc::new(DynMcpTool {
+                name: format!("mcp__zendesk__tool_{i:02}"),
+            }));
+        }
+
+        let avail = ToolAvailabilityContext::default();
+        let catalog = reg
+            .deferred_catalog_text_filtered(&avail, |_| true)
+            .expect("catalog");
+        assert!(
+            catalog.contains("`mcp__zendesk__tool_00`") && catalog.contains("`mcp__zendesk__tool_04`"),
+            "all 5 zendesk tools must appear without alphabetical starvation:\n{catalog}"
+        );
+        assert!(
+            catalog.contains("`mcp__github__tool_00`") && catalog.contains("`mcp__github__tool_04`"),
+            "all 5 github tools must appear without alphabetical starvation:\n{catalog}"
+        );
+        assert!(
+            catalog.contains("+15 more MCP tools"),
+            "overflow count must equal 55 - 40 = 15:\n{catalog}"
+        );
+
+        // Register a second oversized server (`beta`, 30 tools) so multiple servers overflow
+        // and verify per-server breakdown suffix appears cleanly.
+        for i in 0..30 {
+            reg.register(Arc::new(DynMcpTool {
+                name: format!("mcp__beta__tool_{i:02}"),
+            }));
+        }
+        let multi_overflow = reg
+            .deferred_catalog_text_filtered(&avail, |_| true)
+            .expect("multi overflow");
+        assert!(
+            multi_overflow.contains("across alpha(+") && multi_overflow.contains("beta(+"),
+            "multi-server overflow must list per-server remainder counts:\n{multi_overflow}"
         );
     }
 }

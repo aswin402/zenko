@@ -623,11 +623,16 @@ fn sample_value_for_prop(name: &str, prop: &Value) -> Value {
     }
 }
 
-/// Formats a **lossless**, compact, typed schema document for `tool_search` results — exposing
-/// ALL properties (zero silent `+N more` truncation), nested object/array item shapes, full enum
-/// lists, concise parameter descriptions, and a deterministic 1-line `invoke_tool` call example
-/// while keeping the provider's top-level `tools[]` array 100% KV-cache-frozen.
+/// Formats a compact, typed schema document for `tool_search` results — lossless for standard
+/// tools (`<= TOOL_SEARCH_SCHEMA_MAX_DETAILED_PROPS`) and query-prioritized bounded rendering for
+/// oversized external MCP schemas (e.g. 50–100 properties) while keeping `tools[]` KV-cache-frozen.
 pub fn format_tool_search_schema_doc(spec: &ToolSpec) -> String {
+    format_tool_search_schema_doc_for_query(spec, None)
+}
+
+/// Like `format_tool_search_schema_doc`, prioritizing optional properties whose names or
+/// descriptions match `query` tokens when rendering oversized schemas (`> 24` properties).
+pub fn format_tool_search_schema_doc_for_query(spec: &ToolSpec, query: Option<&str>) -> String {
     let Some(props) = spec.parameters.get("properties").and_then(Value::as_object) else {
         return format!(
             "  Example: `{TOOL_INVOKE_TOOL}({{\"tool\":\"{}\",\"args\":{{}}}})`",
@@ -647,22 +652,49 @@ pub fn format_tool_search_schema_doc(spec: &ToolSpec) -> String {
         .and_then(Value::as_array)
         .map(|arr| arr.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
+    let query_tokens: Vec<String> = query
+        .map(split_ident_tokens)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| t.len() >= 2)
+        .collect();
 
-    let mut ordered: Vec<(&str, &Value, bool)> = props
+    let mut ordered: Vec<(&str, &Value, bool, usize)> = props
         .iter()
-        .map(|(k, v)| (k.as_str(), v, required.contains(k.as_str())))
+        .map(|(k, v)| {
+            let is_req = required.contains(k.as_str());
+            let q_hits = match query_tokens.is_empty() {
+                true => 0usize,
+                false => {
+                    let k_low = k.to_ascii_lowercase();
+                    let d_low = v
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    query_tokens
+                        .iter()
+                        .filter(|qt| k_low.contains(qt.as_str()) || d_low.contains(qt.as_str()))
+                        .count()
+                }
+            };
+            (k.as_str(), v, is_req, q_hits)
+        })
         .collect();
     ordered.sort_by(|a, b| {
         b.2.cmp(&a.2)
+            .then_with(|| b.3.cmp(&a.3))
             .then_with(|| prop_priority_rank(a.0).cmp(&prop_priority_rank(b.0)))
             .then_with(|| a.0.cmp(b.0))
     });
 
-    let mut lines: Vec<String> = Vec::with_capacity(ordered.len() + 2);
+    let is_oversized = ordered.len() > zenko_core::TOOL_SEARCH_SCHEMA_MAX_DETAILED_PROPS;
+    let mut lines: Vec<String> = Vec::with_capacity(ordered.len().min(32) + 2);
     let mut bare_optional: Vec<String> = Vec::new();
     let mut example_args = Map::new();
+    let mut detailed_optional_shown = 0usize;
 
-    for &(name, prop, is_req) in &ordered {
+    for &(name, prop, is_req, _) in &ordered {
         if is_req || (example_args.is_empty() && name == "action") {
             example_args.insert(name.to_string(), sample_value_for_prop(name, prop));
         }
@@ -689,11 +721,16 @@ pub fn format_tool_search_schema_doc(spec: &ToolSpec) -> String {
             .map(|d| truncate_schema_desc(d, TOOL_SEARCH_SCHEMA_MAX_DESC_CHARS))
             .filter(|d| !d.is_empty());
 
-        // Pack undocumented bare optional flags onto a single compact line so 100-prop tools
-        // like `zbrowser` stay lossless without vertical spam.
-        if !is_req && desc.is_none() && enum_hint.is_empty() && !ty.contains('{') {
+        let demote_to_compact_flag = !is_req
+            && ((desc.is_none() && enum_hint.is_empty() && !ty.contains('{'))
+                || (is_oversized
+                    && detailed_optional_shown >= zenko_core::TOOL_SEARCH_SCHEMA_MAX_DETAILED_PROPS));
+        if demote_to_compact_flag {
             bare_optional.push(format!("{name}:{ty}"));
         } else {
+            if !is_req {
+                detailed_optional_shown += 1;
+            }
             let desc_suffix = match desc {
                 Some(d) => format!(" — {d}"),
                 None => String::new(),
@@ -702,13 +739,22 @@ pub fn format_tool_search_schema_doc(spec: &ToolSpec) -> String {
         }
     }
     if !bare_optional.is_empty() {
-        lines.push(format!("    - optional flags: {}", bare_optional.join(", ")));
+        let cap = zenko_core::TOOL_SEARCH_SCHEMA_MAX_INLINE_OPTIONAL_FLAGS;
+        if is_oversized && bare_optional.len() > cap {
+            let omitted = bare_optional.len() - cap;
+            lines.push(format!(
+                "    - optional flags: {} (+{omitted} more optional params)",
+                bare_optional[..cap].join(", ")
+            ));
+        } else {
+            lines.push(format!("    - optional flags: {}", bare_optional.join(", ")));
+        }
     }
     let example_json = match zenko_core::lookup_tool_input_example(&spec.name) {
         Some(curated_args) => format!(r#"{{"tool":"{}","args":{curated_args}}}"#, spec.name),
         None => {
             if example_args.is_empty()
-                && let Some(&(first_name, first_prop, _)) = ordered.first()
+                && let Some(&(first_name, first_prop, _, _)) = ordered.first()
             {
                 example_args.insert(
                     first_name.to_string(),
@@ -1357,5 +1403,53 @@ mod tests {
         assert!(err.contains("invalid value `bogus`"), "{err}");
         assert!(err.contains("expected integer"), "{err}");
         assert!(err.contains("did you mean `limit`"), "{err}");
+    }
+
+    #[test]
+    fn tool_search_schema_doc_bounds_giant_mcp_tools_and_prioritizes_query_matches() {
+        let mut props = serde_json::Map::new();
+        props.insert(
+            "repo".into(),
+            json!({ "type": "string", "description": "Repository slug" }),
+        );
+        for i in 0..55 {
+            props.insert(
+                format!("opt_field_{i:02}"),
+                json!({ "type": "string", "description": format!("Optional config parameter {i}") }),
+            );
+        }
+        props.insert(
+            "z_webhook_secret".into(),
+            json!({ "type": "string", "description": "Signing secret for webhook verification" }),
+        );
+        let giant_spec = ToolSpec {
+            name: "mcp__github__configure_repo".into(),
+            description: "Configure repository settings".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": props,
+                "required": ["repo"]
+            }),
+            risk: RiskLevel::Safe,
+        };
+
+        let doc = format_tool_search_schema_doc_for_query(&giant_spec, Some("webhook signing"));
+        assert!(doc.contains("`repo*`"), "required prop must appear: {doc}");
+        assert!(
+            doc.contains("`z_webhook_secret`"),
+            "query-matching optional prop must be promoted into detailed section: {doc}"
+        );
+        assert!(
+            doc.contains("optional flags:") && doc.contains("more optional params"),
+            "oversized MCP tool must compact overflow optional flags: {doc}"
+        );
+        let detailed_lines = doc
+            .lines()
+            .filter(|l| l.trim_start().starts_with("- `"))
+            .count();
+        assert!(
+            detailed_lines <= zenko_core::TOOL_SEARCH_SCHEMA_MAX_DETAILED_PROPS + 2,
+            "detailed property lines ({detailed_lines}) must stay bounded:\n{doc}"
+        );
     }
 }

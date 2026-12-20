@@ -1534,7 +1534,7 @@ pub(crate) async fn dispatch_tool_call_with_options(
         && !is_shunt_redirected
         && cfg.context.read_less
         && !tool_output.is_error
-        && read_less::is_read_less_eligible(&tc.name)
+        && read_less::is_output_dedup_eligible(&tc.name)
     {
         true => Some(tool_output.content.clone()),
         false => None,
