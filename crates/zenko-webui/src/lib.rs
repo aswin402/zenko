@@ -220,6 +220,7 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/voice/tts", post(api::api_voice_tts))
         .route("/api/voice/tts/stream", post(api::api_voice_tts_stream))
         .route("/api/voice/stt", post(api::api_voice_stt))
+        .route(zenko_core::VOICE_LIVE_WS_PATH, get(api::api_voice_stt_live_ws))
         .route("/api/voice/local/status", get(api::api_voice_local_status))
         .route("/api/voice/local/control", post(api::api_voice_local_control))
         .route(

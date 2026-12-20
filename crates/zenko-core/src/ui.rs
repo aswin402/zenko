@@ -1633,6 +1633,10 @@ pub struct ChatPageSlotConfig {
     pub chatcn_show_voice_mic: bool,
     #[serde(default = "default_prompt_voice_mic_variant")]
     pub prompt_voice_mic_variant: String,
+    #[serde(default = "default_prompt_voice_flow_style")]
+    pub prompt_voice_flow_style: String,
+    #[serde(default = "default_true_ui")]
+    pub prompt_voice_mode_toggle: bool,
     #[serde(default = "default_agent_phase_vocabulary")]
     pub agent_phase_vocabulary: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -2012,6 +2016,8 @@ impl Default for ChatPageSlotConfig {
             composer_autocomplete_hint: default_composer_autocomplete_hint(),
             chatcn_show_voice_mic: true,
             prompt_voice_mic_variant: default_prompt_voice_mic_variant(),
+            prompt_voice_flow_style: default_prompt_voice_flow_style(),
+            prompt_voice_mode_toggle: true,
             agent_phase_vocabulary: default_agent_phase_vocabulary(),
             agent_phase_custom_words: BTreeMap::new(),
             worked_for_label_preset: default_worked_for_label_preset(),
@@ -2414,6 +2420,7 @@ fn default_composer_autocomplete_style() -> String { "muted_ghost".into() }
 fn default_composer_autocomplete_opacity() -> u8 { 48 }
 fn default_composer_autocomplete_hint() -> String { "tab_pill".into() }
 fn default_prompt_voice_mic_variant() -> String { "morph_voice_pill".into() }
+fn default_prompt_voice_flow_style() -> String { "minimal_strip".into() }
 fn default_worked_for_label_preset() -> String { "worked_for".into() }
 fn default_agent_activity_label_preset() -> String { "agent_activity".into() }
 fn default_scroll_to_bottom_style() -> String { "floating_circle".into() }

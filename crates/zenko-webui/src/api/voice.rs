@@ -6,9 +6,10 @@ use tokio::io::AsyncWriteExt as _;
 use zenko_core::{
     VAULT_KEY_CARTESIA_VOICE, VAULT_KEY_DEEPGRAM_VOICE, VAULT_KEY_ELEVENLABS_VOICE,
     VAULT_KEY_GEMINI_VOICE, VAULT_KEY_GROQ_VOICE, VAULT_KEY_OPENAI, VAULT_KEY_SARVAM_VOICE,
-    VAULT_KEY_VOICE_CUSTOM, VOICE_EDGE_VOICES, VOICE_KOKORO_VOICES, VOICE_LOCAL_MODEL_CATALOG,
-    VOICE_MAX_MODEL_DOWNLOAD_BYTES, VOICE_STT_PROVIDER_REGISTRY, VOICE_TTS_PLAYBACK_PROFILES,
-    VOICE_TTS_PROVIDER_REGISTRY, VOICE_TTS_STREAM_CONTENT_TYPE, find_voice_local_model,
+    VAULT_KEY_VOICE_CUSTOM, VOICE_EDGE_VOICES, VOICE_INPUT_MODE_REGISTRY, VOICE_KOKORO_VOICES,
+    VOICE_LOCAL_MODEL_CATALOG, VOICE_MAX_MODEL_DOWNLOAD_BYTES, VOICE_STT_LIVE_PROFILES,
+    VOICE_STT_PROVIDER_REGISTRY, VOICE_TTS_PLAYBACK_PROFILES, VOICE_TTS_PROVIDER_REGISTRY,
+    VOICE_TTS_STREAM_CONTENT_TYPE, find_voice_local_model, normalize_voice_input_mode,
 };
 use zenko_providers::{
     SttRequest, TtsRequest, VoiceApiKeys, is_local_voice_model_installed, native_voice_status,
@@ -16,11 +17,11 @@ use zenko_providers::{
     unload_native_voice_models,
 };
 
-fn voice_models_root(cfg: &zenko_core::ZenkoConfig) -> PathBuf {
+pub(super) fn voice_models_root(cfg: &zenko_core::ZenkoConfig) -> PathBuf {
     cfg.resolved_data_dir().join("models").join("voice")
 }
 
-fn load_voice_keys(state: &WebState) -> VoiceApiKeys {
+pub(super) fn load_voice_keys(state: &WebState) -> VoiceApiKeys {
     VoiceApiKeys {
         groq: state.runtime.vault.get(VAULT_KEY_GROQ_VOICE).ok().flatten(),
         gemini: state.runtime.vault.get(VAULT_KEY_GEMINI_VOICE).ok().flatten(),
@@ -129,12 +130,15 @@ fn normalize_tts_provider_id(raw: &str) -> String {
 pub async fn api_get_voice_config(State(state): State<WebState>) -> Response {
     let mut cfg = state.runtime.config();
     cfg.voice.tts_provider = normalize_tts_provider_id(&cfg.voice.tts_provider);
+    cfg.voice.stt_input_mode = normalize_voice_input_mode(&cfg.voice.stt_input_mode).to_string();
     let (keys, key_previews) = voice_keys_snapshot(&state);
     Json(json!({
         "config": cfg.voice,
         "tts_providers": VOICE_TTS_PROVIDER_REGISTRY,
         "tts_playback_profiles": VOICE_TTS_PLAYBACK_PROFILES,
         "stt_providers": VOICE_STT_PROVIDER_REGISTRY,
+        "stt_live_profiles": VOICE_STT_LIVE_PROFILES,
+        "input_modes": VOICE_INPUT_MODE_REGISTRY,
         "edge_voices": VOICE_EDGE_VOICES,
         "kokoro_voices": VOICE_KOKORO_VOICES,
         "local_models": build_local_models_status(&cfg),
@@ -159,6 +163,8 @@ pub struct VoiceConfigPatch {
     pub stt_language: Option<String>,
     pub stt_model: Option<String>,
     pub stt_local_url: Option<String>,
+    pub stt_input_mode: Option<String>,
+    pub stt_clean_fillers: Option<bool>,
     pub auto_send_after_dictation: Option<bool>,
     pub active_local_tts_model: Option<String>,
     pub active_local_stt_model: Option<String>,
@@ -259,6 +265,12 @@ pub async fn api_update_voice_config(
         }
         if let Some(v) = patch.stt_local_url.as_deref().map(str::trim) {
             cfg.voice.stt_local_url = v.to_string();
+        }
+        if let Some(v) = patch.stt_input_mode.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            cfg.voice.stt_input_mode = normalize_voice_input_mode(v).to_string();
+        }
+        if let Some(v) = patch.stt_clean_fillers {
+            cfg.voice.stt_clean_fillers = v;
         }
         if let Some(v) = patch.auto_send_after_dictation {
             cfg.voice.auto_send_after_dictation = v;

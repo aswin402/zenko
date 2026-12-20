@@ -1169,7 +1169,12 @@ pub fn detect_ngram_repeat_trim(generated: &[u32]) -> Option<usize> {
     None
 }
 
-fn run_whisper_segment(stt: &mut CachedSttEngine, mel_seg: &Tensor, speech_secs: f32) -> Result<String> {
+fn run_whisper_segment(
+    stt: &mut CachedSttEngine,
+    mel_seg: &Tensor,
+    speech_secs: f32,
+    streaming_tight_budget: bool,
+) -> Result<String> {
     stt.backend.reset_kv_cache();
     let audio_features = stt
         .backend
@@ -1177,7 +1182,16 @@ fn run_whisper_segment(stt: &mut CachedSttEngine, mel_seg: &Tensor, speech_secs:
         .map_err(|e| ZenkoError::Provider(format!("Whisper encoder failed: {e}")))?;
 
     let max_positions = stt.backend.config().max_target_positions;
-    let duration_budget = ((speech_secs * 10.0).ceil() as usize).clamp(32, VOICE_WHISPER_MAX_DECODE_TOKENS);
+    let tokens_per_sec = match streaming_tight_budget {
+        true => 7.5_f32,
+        false => 10.0_f32,
+    };
+    let min_tokens = match streaming_tight_budget {
+        true => 16usize,
+        false => 32usize,
+    };
+    let duration_budget =
+        ((speech_secs * tokens_per_sec).ceil() as usize).clamp(min_tokens, VOICE_WHISPER_MAX_DECODE_TOKENS);
     let sample_len = (max_positions / 2).min(duration_budget);
     let mut tokens: Vec<u32> = vec![stt.sot_token, stt.transcribe_token, stt.no_timestamps_token];
     let prompt_len = tokens.len();
@@ -1538,6 +1552,139 @@ pub async fn synthesize_native_tts(
     Ok(result)
 }
 
+fn transcribe_pcm_16k_blocking(
+    models_root: &Path,
+    model_id_clean: &str,
+    pcm_16k: &[f32],
+    idle_unload_secs: u64,
+    streaming_tight_budget: bool,
+) -> Result<(SttResult, Instant)> {
+    let trimmed = trim_pcm_silence(pcm_16k);
+    if trimmed.is_empty() {
+        return Ok((
+            SttResult {
+                text: String::new(),
+                provider: "native_rust".into(),
+                language: "en".into(),
+            },
+            Instant::now(),
+        ));
+    }
+
+    let mut guard = stt_cache_cell()
+        .lock()
+        .map_err(|_| ZenkoError::Provider("native STT cache lock poisoned".into()))?;
+    evict_stale_stt(&mut guard, idle_unload_secs);
+
+    let needs_load = match guard.as_ref() {
+        Some(existing) => existing.model_id != model_id_clean,
+        None => true,
+    };
+    if needs_load {
+        *guard = None;
+        set_stt_snapshot(None);
+        let loaded = load_whisper_engine(models_root, model_id_clean)?;
+        set_stt_snapshot(Some(loaded.model_id.clone()));
+        *guard = Some(loaded);
+    }
+
+    let stt = guard
+        .as_mut()
+        .ok_or_else(|| ZenkoError::Provider("native STT engine failed to initialize".into()))?;
+    let now = Instant::now();
+    stt.last_used = now;
+
+    let num_mel_bins = stt.backend.config().num_mel_bins;
+    let mel_frames = compact_whisper_mel_frames(trimmed.len());
+    let mel_vec = compute_whisper_mel_fast(
+        trimmed,
+        &stt.mel_filters,
+        &stt.mel_filter_spans,
+        num_mel_bins,
+        mel_frames,
+    );
+    if mel_frames == 0 {
+        if idle_unload_secs == 0 {
+            *guard = None;
+            set_stt_snapshot(None);
+        }
+        return Ok((
+            SttResult {
+                text: String::new(),
+                provider: "native_rust".into(),
+                language: "en".into(),
+            },
+            now,
+        ));
+    }
+
+    let mel = Tensor::from_vec(mel_vec, (1, num_mel_bins, mel_frames), &Device::Cpu)
+        .map_err(|e| ZenkoError::Provider(format!("Whisper mel tensor failed: {e}")))?;
+
+    let total_speech_secs = (trimmed.len() as f32) / (VOICE_WHISPER_SAMPLE_RATE as f32);
+    let mut seek = 0usize;
+    let mut parts: Vec<String> = Vec::new();
+    while seek < mel_frames {
+        let seg_len = (mel_frames - seek).min(whisper_mod::N_FRAMES);
+        if seg_len < 16 {
+            break;
+        }
+        let mel_seg = mel
+            .narrow(2, seek, seg_len)
+            .map_err(|e| ZenkoError::Provider(format!("Whisper mel narrow failed: {e}")))?;
+        let seg_secs = ((seg_len as f32) / 100.0).min(total_speech_secs.max(1.0));
+        let chunk_text = run_whisper_segment(stt, &mel_seg, seg_secs, streaming_tight_budget)?;
+        if !chunk_text.is_empty() {
+            parts.push(chunk_text);
+        }
+        seek += seg_len;
+    }
+
+    if idle_unload_secs == 0 {
+        *guard = None;
+        set_stt_snapshot(None);
+    }
+
+    Ok((
+        SttResult {
+            text: parts.join(" ").trim().to_string(),
+            provider: "native_rust".into(),
+            language: "en".into(),
+        },
+        now,
+    ))
+}
+
+/// Transcribes pre-decoded 16 kHz mono `f32` PCM speech purely in-process using Candle Whisper
+/// with zero WAV/base64 overhead (used by Zenko's real-time Voice Flow WebSocket engine).
+pub async fn transcribe_native_pcm_16k(
+    models_root: PathBuf,
+    model_id: String,
+    pcm_16k: Vec<f32>,
+    idle_unload_secs: u64,
+    streaming_tight_budget: bool,
+) -> Result<SttResult> {
+    let model_id_clean = match model_id.trim().is_empty() {
+        true => "whisper-tiny-en-q4".to_string(),
+        false => model_id.trim().to_string(),
+    };
+
+    let (result, used_at) = tokio::task::spawn_blocking(move || {
+        transcribe_pcm_16k_blocking(
+            &models_root,
+            &model_id_clean,
+            &pcm_16k,
+            idle_unload_secs,
+            streaming_tight_budget,
+        )
+    })
+    .await
+    .map_err(|e| ZenkoError::Provider(format!("native STT worker panicked: {e}")))??;
+
+    schedule_idle_reap(false, idle_unload_secs, used_at);
+    Ok(result)
+}
+
 /// Transcribes English WAV speech purely in-process using Candle Whisper (`tiny.en` / `base.en`).
 pub async fn transcribe_native_stt(
     models_root: PathBuf,
@@ -1552,100 +1699,13 @@ pub async fn transcribe_native_stt(
 
     let (result, used_at) = tokio::task::spawn_blocking(move || -> Result<(SttResult, Instant)> {
         let pcm_16k = decode_wav_pcm_16k_mono(&audio_bytes)?;
-        let trimmed = trim_pcm_silence(&pcm_16k);
-        if trimmed.is_empty() {
-            return Ok((
-                SttResult {
-                    text: String::new(),
-                    provider: "native_rust".into(),
-                    language: "en".into(),
-                },
-                Instant::now(),
-            ));
-        }
-
-        let mut guard = stt_cache_cell()
-            .lock()
-            .map_err(|_| ZenkoError::Provider("native STT cache lock poisoned".into()))?;
-        evict_stale_stt(&mut guard, idle_unload_secs);
-
-        let needs_load = match guard.as_ref() {
-            Some(existing) => existing.model_id != model_id_clean,
-            None => true,
-        };
-        if needs_load {
-            *guard = None;
-            set_stt_snapshot(None);
-            let loaded = load_whisper_engine(&models_root, &model_id_clean)?;
-            set_stt_snapshot(Some(loaded.model_id.clone()));
-            *guard = Some(loaded);
-        }
-
-        let stt = guard
-            .as_mut()
-            .ok_or_else(|| ZenkoError::Provider("native STT engine failed to initialize".into()))?;
-        let now = Instant::now();
-        stt.last_used = now;
-
-        let num_mel_bins = stt.backend.config().num_mel_bins;
-        let mel_frames = compact_whisper_mel_frames(trimmed.len());
-        let mel_vec = compute_whisper_mel_fast(
-            trimmed,
-            &stt.mel_filters,
-            &stt.mel_filter_spans,
-            num_mel_bins,
-            mel_frames,
-        );
-        if mel_frames == 0 {
-            if idle_unload_secs == 0 {
-                *guard = None;
-                set_stt_snapshot(None);
-            }
-            return Ok((
-                SttResult {
-                    text: String::new(),
-                    provider: "native_rust".into(),
-                    language: "en".into(),
-                },
-                now,
-            ));
-        }
-
-        let mel = Tensor::from_vec(mel_vec, (1, num_mel_bins, mel_frames), &Device::Cpu)
-            .map_err(|e| ZenkoError::Provider(format!("Whisper mel tensor failed: {e}")))?;
-
-        let total_speech_secs = (trimmed.len() as f32) / (VOICE_WHISPER_SAMPLE_RATE as f32);
-        let mut seek = 0usize;
-        let mut parts: Vec<String> = Vec::new();
-        while seek < mel_frames {
-            let seg_len = (mel_frames - seek).min(whisper_mod::N_FRAMES);
-            if seg_len < 16 {
-                break;
-            }
-            let mel_seg = mel
-                .narrow(2, seek, seg_len)
-                .map_err(|e| ZenkoError::Provider(format!("Whisper mel narrow failed: {e}")))?;
-            let seg_secs = ((seg_len as f32) / 100.0).min(total_speech_secs.max(1.0));
-            let chunk_text = run_whisper_segment(stt, &mel_seg, seg_secs)?;
-            if !chunk_text.is_empty() {
-                parts.push(chunk_text);
-            }
-            seek += seg_len;
-        }
-
-        if idle_unload_secs == 0 {
-            *guard = None;
-            set_stt_snapshot(None);
-        }
-
-        Ok((
-            SttResult {
-                text: parts.join(" ").trim().to_string(),
-                provider: "native_rust".into(),
-                language: "en".into(),
-            },
-            now,
-        ))
+        transcribe_pcm_16k_blocking(
+            &models_root,
+            &model_id_clean,
+            &pcm_16k,
+            idle_unload_secs,
+            false,
+        )
     })
     .await
     .map_err(|e| ZenkoError::Provider(format!("native STT worker panicked: {e}")))??;

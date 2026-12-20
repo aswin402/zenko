@@ -13,13 +13,17 @@ import {
   DEFAULT_LOCAL_VOICE_MODELS,
   DEFAULT_STT_PROVIDERS,
   DEFAULT_VOICE_CONFIG,
+  DEFAULT_VOICE_INPUT_MODES,
   ONLINE_STT_MODELS,
   VOICE_RAM_POLICY_OPTIONS,
   formatVoiceBytes,
+  normalizeVoiceInputMode,
   publishVoiceConfig,
   transcribeAudioBlob,
   type VoiceBootstrapPayload,
   type VoiceConfigState,
+  type VoiceInputMode,
+  type VoiceInputModeDescriptor,
   type VoiceLocalModelInfo,
   type VoiceNativeStatus,
   type VoiceProviderInfo,
@@ -103,6 +107,7 @@ export function SttSettingsPanel({
 }) {
   const [cfg, setCfg] = useState<VoiceConfigState>(DEFAULT_VOICE_CONFIG)
   const [providers, setProviders] = useState<VoiceProviderInfo[]>(DEFAULT_STT_PROVIDERS)
+  const [inputModes, setInputModes] = useState<VoiceInputModeDescriptor[]>(DEFAULT_VOICE_INPUT_MODES)
   const [models, setModels] = useState<VoiceLocalModelInfo[]>(() =>
     DEFAULT_LOCAL_VOICE_MODELS.filter((m) => m.kind === 'stt'),
   )
@@ -138,6 +143,9 @@ export function SttSettingsPanel({
       }
       if (Array.isArray(res.stt_providers) && res.stt_providers.length > 0) {
         setProviders(res.stt_providers)
+      }
+      if (Array.isArray(res.input_modes) && res.input_modes.length > 0) {
+        setInputModes(res.input_modes)
       }
       if (Array.isArray(res.local_models) && res.local_models.length > 0) {
         setModels(res.local_models.filter((m) => m.kind === 'stt'))
@@ -426,10 +434,59 @@ export function SttSettingsPanel({
             </div>
           </div>
 
+          <div className="border-t border-[var(--border)] px-4 py-3.5">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="flex flex-col gap-0.5">
+                <span className="text-[12px] font-medium text-[var(--fg)]">Dictation Mode</span>
+                <span className="text-[11px] text-[var(--muted)]">
+                  Choose live voice-to-words streaming or classic clip recording in the Prompt Input Shell.
+                </span>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {inputModes.map((mode) => {
+                const active = normalizeVoiceInputMode(cfg.stt_input_mode) === mode.id
+                return (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void patch({ stt_input_mode: mode.id as VoiceInputMode })}
+                    className={cn(
+                      'flex cursor-pointer flex-col items-start gap-1 rounded-[var(--radius-sm)] border p-3 text-left transition-colors',
+                      active
+                        ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_8%,var(--card))]'
+                        : 'border-[var(--border)] bg-[var(--surface)]/60 hover:bg-[var(--card)]',
+                    )}
+                  >
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span className="text-[12.5px] font-medium text-[var(--fg)]">{mode.label}</span>
+                      <SettingsBadge label={mode.badge} tone={active ? 'accent' : 'neutral'} />
+                    </div>
+                    <span className="text-[11px] leading-relaxed text-[var(--muted)]">
+                      {mode.description}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          <div className="border-t border-[var(--border)]">
+            <SettingsToggleRow
+              title="Clean hesitation fillers (um, uh, erm)"
+              hint="Deterministically strips standalone filler sounds in Voice Flow without touching real words."
+              checked={cfg.stt_clean_fillers !== false}
+              onToggle={() =>
+                void patch({ stt_clean_fillers: !(cfg.stt_clean_fillers !== false) })
+              }
+            />
+          </div>
+
           <div className="border-t border-[var(--border)]">
             <SettingsToggleRow
               title="Auto-send after dictation"
-              hint="Submit the transcribed message automatically when recording stops."
+              hint="Submit the transcribed message automatically when dictation stops."
               checked={cfg.auto_send_after_dictation}
               onToggle={() =>
                 void patch({ auto_send_after_dictation: !cfg.auto_send_after_dictation })

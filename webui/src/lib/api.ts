@@ -369,6 +369,8 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     composer_autocomplete_hint: 'tab_pill',
     chatcn_show_voice_mic: true,
     prompt_voice_mic_variant: 'morph_voice_pill',
+    prompt_voice_flow_style: 'minimal_strip',
+    prompt_voice_mode_toggle: true,
     agent_phase_vocabulary: 'zenko_default',
     agent_phase_custom_words: {},
     worked_for_label_preset: 'worked_for',

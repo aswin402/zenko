@@ -1,5 +1,6 @@
 'use client'
 
+import type { MouseEvent } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { Check, CircleStop, Loader2, Mic, Square, X } from 'lucide-react'
 import { Tooltip } from '@/components/ui/chatcn/tooltip'
@@ -10,6 +11,8 @@ import {
   useVoiceRecorder,
   type VoiceRecorderController,
 } from '@/components/chat/voice/useVoiceRecorder'
+import type { VoiceFlowController } from '@/components/chat/voice/useVoiceFlow'
+import type { VoiceInputMode } from '@/lib/voice'
 import type { ComposerDeckVoiceVariant } from '@/components/chat/voice/VoiceComposerDeck'
 
 export {
@@ -171,6 +174,9 @@ export function VoiceMicButton({
   disabled = false,
   previewRecording = false,
   recorder: externalRecorder,
+  liveFlow,
+  voiceMode = 'recorder',
+  onToggleMode,
   onTranscript,
   onNotify,
 }: {
@@ -179,6 +185,9 @@ export function VoiceMicButton({
   disabled?: boolean
   previewRecording?: boolean
   recorder?: VoiceRecorderController
+  liveFlow?: VoiceFlowController
+  voiceMode?: VoiceInputMode
+  onToggleMode?: () => void
   onTranscript?: (text: string, autoSend: boolean) => void
   onNotify?: (msg: string, tone?: 'info' | 'success' | 'error') => void
 }) {
@@ -187,27 +196,63 @@ export function VoiceMicButton({
   const spec = VOICE_VARIANT_TABLE[normalizedVariant]
 
   const internalRecorder = useVoiceRecorder({
-    disabled: disabled || Boolean(externalRecorder) || previewRecording,
+    disabled: disabled || Boolean(externalRecorder) || previewRecording || (voiceMode === 'live_flow' && Boolean(liveFlow)),
     enableReview: spec.enableReview,
     onTranscript: onTranscript ?? (() => {}),
     onNotify,
   })
   const rec = externalRecorder ?? internalRecorder
+  const usingLiveFlow = voiceMode === 'live_flow' && Boolean(liveFlow)
 
-  const isRecording = rec.phase === 'recording' || rec.phase === 'paused' || previewRecording
-  const isTranscribing = rec.phase === 'transcribing'
-  const isReview = rec.phase === 'review'
-  const isSent = rec.phase === 'sent' && !previewRecording
+  const isRecording =
+    previewRecording ||
+    (usingLiveFlow && liveFlow
+      ? liveFlow.phase === 'listening'
+      : rec.phase === 'recording' || rec.phase === 'paused')
+  const isTranscribing =
+    !previewRecording &&
+    (usingLiveFlow && liveFlow
+      ? liveFlow.phase === 'connecting' || liveFlow.phase === 'flushing'
+      : rec.phase === 'transcribing')
+  const isReview = !usingLiveFlow && rec.phase === 'review'
+  const isSent = !usingLiveFlow && rec.phase === 'sent' && !previewRecording
   const isActive = isRecording || isReview
+  const activeBins = usingLiveFlow && liveFlow ? liveFlow.bins : rec.bins
+  const activeProviderLabel = usingLiveFlow && liveFlow ? liveFlow.providerLabel : rec.providerLabel
 
-  const elapsedMs = previewRecording ? 4000 : rec.elapsedMs
+  const handleToggle = () => {
+    if (previewRecording) return
+    if (usingLiveFlow && liveFlow) liveFlow.toggle()
+    else rec.toggle()
+  }
+  const handleDiscard = () => {
+    if (usingLiveFlow && liveFlow) liveFlow.stop(true)
+    else rec.discard()
+  }
+  const handleContextMenu = (e: MouseEvent) => {
+    if (!onToggleMode || isActive || isTranscribing) return
+    e.preventDefault()
+    onToggleMode()
+  }
+
+  const elapsedMs = previewRecording
+    ? 4000
+    : usingLiveFlow && liveFlow
+      ? liveFlow.elapsedMs
+      : rec.elapsedMs
   const tipLabel = isTranscribing
-    ? `Transcribing via ${rec.providerLabel}…`
+    ? usingLiveFlow
+      ? `Finalizing Voice Flow (${activeProviderLabel})…`
+      : `Transcribing via ${activeProviderLabel}…`
     : isReview
       ? 'Transcribe recorded voice note'
       : isRecording
-        ? 'Stop voice recording'
-        : `Voice dictation (${rec.providerLabel})`
+        ? usingLiveFlow
+          ? 'Stop Voice Flow'
+          : 'Stop voice recording'
+        : usingLiveFlow
+          ? `Voice Flow — live words (${activeProviderLabel})${onToggleMode ? ' · Right-click for Recorder' : ''}`
+          : `Voice Recorder (${activeProviderLabel})${onToggleMode ? ' · Right-click for Voice Flow' : ''}`
 
   // Variant: ChatCN Dictation Button (`chatcn.dev/r/dictation-button.json`)
   if (normalizedVariant === 'chatcn_dictation_button') {
@@ -215,6 +260,7 @@ export function VoiceMicButton({
       <div
         data-slot="prompt-voice-mic"
         data-mic-variant="chatcn_dictation_button"
+        data-voice-mode={voiceMode}
         data-recording={isRecording ? 'true' : undefined}
         className="inline-flex shrink-0 items-center"
       >
@@ -224,10 +270,8 @@ export function VoiceMicButton({
             disabled={disabled || isTranscribing}
             aria-label={tipLabel}
             aria-pressed={isRecording}
-            onClick={() => {
-              if (previewRecording) return
-              rec.toggle()
-            }}
+            onClick={handleToggle}
+            onContextMenu={handleContextMenu}
             className={cn(
               'relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 outline-none transition-all disabled:cursor-not-allowed disabled:opacity-50',
               isRecording ? spec.activeClass : spec.idleClass,
@@ -268,14 +312,15 @@ export function VoiceMicButton({
     const morphBars = previewRecording
       ? MORPH_PREVIEW_WAVE
       : Array.from({ length: MORPH_BAR_COUNT }, (_, i) => {
-          const idx = Math.floor((i / MORPH_BAR_COUNT) * rec.bins.length)
-          return rec.bins[idx] ?? MORPH_PREVIEW_WAVE[i]
+          const idx = Math.floor((i / MORPH_BAR_COUNT) * activeBins.length)
+          return activeBins[idx] ?? MORPH_PREVIEW_WAVE[i]
         })
 
     return (
       <div
         data-slot="prompt-voice-mic"
         data-mic-variant={normalizedVariant}
+        data-voice-mode={voiceMode}
         data-recording={isRecording ? 'true' : undefined}
         className="inline-flex shrink-0 items-center gap-1"
       >
@@ -287,10 +332,8 @@ export function VoiceMicButton({
             aria-label={tipLabel}
             aria-pressed={isRecording}
             transition={{ layout: { duration: reduce ? 0 : 0.35 } }}
-            onClick={() => {
-              if (previewRecording) return
-              rec.toggle()
-            }}
+            onClick={handleToggle}
+            onContextMenu={handleContextMenu}
             className={cn(
               'inline-flex shrink-0 cursor-pointer items-center justify-center outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-50',
               isRecording ? spec.activeClass : spec.idleClass,
@@ -346,7 +389,7 @@ export function VoiceMicButton({
             <button
               type="button"
               aria-label="Discard recording"
-              onClick={rec.discard}
+              onClick={handleDiscard}
               className="grid size-7 shrink-0 cursor-pointer place-items-center rounded-full text-[var(--muted)] transition-colors hover:bg-chatcn-fill-hover hover:text-[var(--fg)]"
             >
               <X className="size-3.5" />
@@ -359,11 +402,12 @@ export function VoiceMicButton({
 
   // Breeze Murmur (`@breeze/murmur`): serene acoustic murmur pill with concentric soft halo & cosine waveform
   if (normalizedVariant === 'breeze_murmur') {
-    const murmurBars = deterministicWaveArray(elapsedMs, 9)
+    const murmurBars = deterministicWaveArray(9, elapsedMs / 400)
     return (
       <div
         className="inline-flex items-center gap-1"
         data-slot="breeze-murmur"
+        data-voice-mode={voiceMode}
         data-recording={isRecording ? 'true' : undefined}
       >
         <Tooltip content={tipLabel}>
@@ -376,10 +420,8 @@ export function VoiceMicButton({
             data-slot="prompt-voice-mic"
             data-mic-variant="breeze_murmur"
             data-recording={isRecording ? 'true' : undefined}
-            onClick={() => {
-              if (previewRecording) return
-              rec.toggle()
-            }}
+            onClick={handleToggle}
+            onContextMenu={handleContextMenu}
             transition={{ type: 'spring', stiffness: 420, damping: 32 }}
             className={cn(
               'relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 overflow-hidden transition-colors outline-none disabled:cursor-not-allowed disabled:opacity-50',
@@ -455,7 +497,7 @@ export function VoiceMicButton({
             <button
               type="button"
               aria-label="Discard recording"
-              onClick={rec.discard}
+              onClick={handleDiscard}
               className="grid size-7 shrink-0 cursor-pointer place-items-center rounded-full text-[var(--muted)] transition-colors hover:bg-chatcn-fill-hover hover:text-[var(--fg)]"
             >
               <X className="size-3.5" />
@@ -478,11 +520,10 @@ export function VoiceMicButton({
           aria-pressed={isActive}
           data-slot="prompt-voice-mic"
           data-mic-variant={normalizedVariant}
+          data-voice-mode={voiceMode}
           data-recording={isActive ? 'true' : undefined}
-          onClick={() => {
-            if (previewRecording) return
-            rec.toggle()
-          }}
+          onClick={handleToggle}
+          onContextMenu={handleContextMenu}
           className={cn(
             'inline-flex shrink-0 cursor-pointer items-center justify-center transition-all outline-none disabled:cursor-not-allowed disabled:opacity-50',
             isActive ? spec.activeClass : spec.idleClass,
@@ -518,11 +559,10 @@ export function VoiceMicButton({
         aria-pressed={isRecording}
         data-slot="prompt-voice-mic"
         data-mic-variant={normalizedVariant}
+        data-voice-mode={voiceMode}
         data-recording={isRecording ? 'true' : undefined}
-        onClick={() => {
-          if (previewRecording) return
-          rec.toggle()
-        }}
+        onClick={handleToggle}
+        onContextMenu={handleContextMenu}
         className={cn(
           'inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 transition-all outline-none disabled:cursor-not-allowed disabled:opacity-50',
           isRecording ? spec.activeClass : spec.idleClass,

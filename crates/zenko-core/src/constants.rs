@@ -1168,6 +1168,25 @@ pub const VOICE_KOKORO_INTER_CHUNK_PAUSE_MS: u16 = 83;
 pub const VOICE_TTS_STREAM_MAGIC: [u8; 4] = *b"ZKTS";
 pub const VOICE_TTS_STREAM_VERSION: u8 = 1;
 pub const VOICE_TTS_STREAM_CONTENT_TYPE: &str = "application/vnd.zenko.tts-stream";
+/// Native Rust Voice Flow (real-time streaming voice-to-words WebSocket + VAD + LocalAgreement-2).
+pub const VOICE_LIVE_WS_PATH: &str = "/api/voice/stt/live";
+pub const VOICE_DEEPGRAM_LIVE_WS_URL: &str = "wss://api.deepgram.com/v1/listen";
+pub const VOICE_INPUT_MODE_RECORDER: &str = "recorder";
+pub const VOICE_INPUT_MODE_LIVE_FLOW: &str = "live_flow";
+pub const VOICE_LIVE_SAMPLE_RATE: u32 = 16_000;
+pub const VOICE_LIVE_FRAME_SAMPLES: usize = 1_600;
+pub const VOICE_LIVE_PREROLL_SAMPLES: usize = 4_800;
+pub const VOICE_LIVE_MIN_SPEECH_SAMPLES: usize = 7_200;
+pub const VOICE_LIVE_STEP_SAMPLES_LOCAL: usize = 9_600;
+pub const VOICE_LIVE_STEP_SAMPLES_CLOUD: usize = 12_800;
+pub const VOICE_LIVE_MAX_WINDOW_SAMPLES: usize = 192_000;
+pub const VOICE_LIVE_ROLLOVER_KEEP_SAMPLES: usize = 32_000;
+pub const VOICE_LIVE_ENDPOINT_SILENCE_MS: u32 = 650;
+pub const VOICE_LIVE_VAD_MIN_RMS: f32 = 0.011;
+pub const VOICE_LIVE_VAD_NOISE_MULT: f32 = 2.6;
+pub const VOICE_LIVE_VAD_NOISE_EMA_ALPHA: f32 = 0.06;
+pub const VOICE_LIVE_VAD_MAX_ZCR: f32 = 0.45;
+pub const VOICE_LIVE_FILLER_WORDS: &[&str] = &["um", "uh", "umm", "uhh", "er", "erm", "hmm", "hm"];
 pub const VOICE_TTS_STREAM_CHANNEL_CAPACITY: usize = 4;
 pub const VOICE_TTS_STREAM_FLAG_FINAL: u16 = 1;
 /// Adaptive Read Aloud scheduling & bounded cache constants (zero extra local RAM).

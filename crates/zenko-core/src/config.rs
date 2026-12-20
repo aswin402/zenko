@@ -1522,6 +1522,12 @@ pub struct VoiceConfig {
     pub stt_model: String,
     #[serde(default = "default_voice_local_stt_url")]
     pub stt_local_url: String,
+    /// Dictation workflow mode: `"live_flow"` (Voice Flow live words) or `"recorder"` (Voice Recorder clip).
+    #[serde(default = "default_voice_stt_input_mode")]
+    pub stt_input_mode: String,
+    /// Deterministic zero-regex cleanup of standalone hesitation fillers (`um`, `uh`, `erm`) in Voice Flow.
+    #[serde(default = "default_true")]
+    pub stt_clean_fillers: bool,
     #[serde(default)]
     pub auto_send_after_dictation: bool,
     #[serde(default = "default_voice_local_tts_model_id")]
@@ -1550,6 +1556,8 @@ impl Default for VoiceConfig {
             stt_language: default_voice_stt_language(),
             stt_model: default_voice_stt_model(),
             stt_local_url: default_voice_local_stt_url(),
+            stt_input_mode: default_voice_stt_input_mode(),
+            stt_clean_fillers: true,
             auto_send_after_dictation: false,
             active_local_tts_model: default_voice_local_tts_model_id(),
             active_local_stt_model: default_voice_local_stt_model_id(),
@@ -1569,6 +1577,7 @@ fn default_voice_stt_provider() -> String { "browser".into() }
 fn default_voice_stt_language() -> String { "auto".into() }
 fn default_voice_stt_model() -> String { "whisper-large-v3-turbo".into() }
 fn default_voice_local_stt_url() -> String { VOICE_DEFAULT_LOCAL_STT_URL.into() }
+fn default_voice_stt_input_mode() -> String { VOICE_INPUT_MODE_LIVE_FLOW.into() }
 fn default_voice_local_tts_model_id() -> String { "kokoro-82m-candle".into() }
 fn default_voice_local_stt_model_id() -> String { "whisper-tiny-en-q4".into() }
 fn default_voice_idle_unload_secs() -> u64 { VOICE_NATIVE_IDLE_UNLOAD_SECS }

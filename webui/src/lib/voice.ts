@@ -1,5 +1,15 @@
 import { api } from '@/lib/api'
 
+export type VoiceInputMode = 'live_flow' | 'recorder'
+
+export interface VoiceInputModeDescriptor {
+  id: VoiceInputMode
+  label: string
+  short_label: string
+  badge: string
+  description: string
+}
+
 export interface VoiceConfigState {
   tts_provider: string
   tts_voice_en: string
@@ -12,11 +22,51 @@ export interface VoiceConfigState {
   stt_language: string
   stt_model: string
   stt_local_url: string
+  stt_input_mode?: VoiceInputMode
+  stt_clean_fillers?: boolean
   auto_send_after_dictation: boolean
   active_local_tts_model: string
   active_local_stt_model: string
   tts_idle_unload_secs?: number
   stt_idle_unload_secs?: number
+}
+
+export const DEFAULT_VOICE_INPUT_MODES: VoiceInputModeDescriptor[] = [
+  {
+    id: 'live_flow',
+    label: 'Voice Flow',
+    short_label: 'Flow',
+    badge: 'Live Words · Rust WS',
+    description:
+      'Stream words live into the prompt input as you speak via Zenko native Rust PCM16 WebSocket, adaptive VAD, and LocalAgreement-2.',
+  },
+  {
+    id: 'recorder',
+    label: 'Voice Recorder',
+    short_label: 'Record',
+    badge: 'Clip · Waveform',
+    description:
+      'Record a full voice clip with reactive waveform bars and optional scrubbable review before transcribing.',
+  },
+]
+
+export function normalizeVoiceInputMode(raw?: string): VoiceInputMode {
+  return raw === 'recorder' ? 'recorder' : 'live_flow'
+}
+
+export function buildVoiceLiveWsUrl(params: {
+  provider?: string
+  language?: string
+  cleanFillers?: boolean
+}): string {
+  const proto = typeof window !== 'undefined' && window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  const host = typeof window !== 'undefined' ? window.location.host : '127.0.0.1:7777'
+  const qs = new URLSearchParams()
+  if (params.provider) qs.set('provider', params.provider)
+  if (params.language) qs.set('language', params.language)
+  if (params.cleanFillers !== undefined) qs.set('clean_fillers', String(params.cleanFillers))
+  const suffix = qs.toString()
+  return `${proto}//${host}/api/voice/stt/live${suffix ? `?${suffix}` : ''}`
 }
 
 export const VOICE_RAM_POLICY_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
@@ -509,6 +559,7 @@ export interface VoiceBootstrapPayload {
   tts_providers: VoiceProviderInfo[]
   tts_playback_profiles?: VoiceTtsPlaybackProfile[]
   stt_providers: VoiceProviderInfo[]
+  input_modes?: VoiceInputModeDescriptor[]
   edge_voices: VoiceEdgeVoiceInfo[]
   kokoro_voices?: VoiceEdgeVoiceInfo[]
   local_models: VoiceLocalModelInfo[]
@@ -544,6 +595,8 @@ export const DEFAULT_VOICE_CONFIG: VoiceConfigState = {
   stt_language: 'auto',
   stt_model: 'whisper-large-v3-turbo',
   stt_local_url: 'http://127.0.0.1:8880/v1/audio/transcriptions',
+  stt_input_mode: 'live_flow',
+  stt_clean_fillers: true,
   auto_send_after_dictation: false,
   active_local_tts_model: 'kokoro-82m-candle',
   active_local_stt_model: 'whisper-tiny-en-q4',
@@ -616,6 +669,24 @@ export async function loadVoiceConfig(force = false): Promise<VoiceConfigState> 
       inflightVoicePromise = null
     })
   return inflightVoicePromise
+}
+
+export async function patchVoiceConfigQuick(
+  patch: Partial<VoiceConfigState>,
+): Promise<VoiceConfigState> {
+  const optimistic: VoiceConfigState = { ...getCachedVoiceConfig(), ...patch }
+  publishVoiceConfig(optimistic)
+  try {
+    const res = await api<VoiceBootstrapPayload>('/api/voice/config', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    })
+    const confirmed = res?.config || optimistic
+    publishVoiceConfig(confirmed)
+    return confirmed
+  } catch {
+    return optimistic
+  }
 }
 
 export function hasTamilScript(text: string): boolean {

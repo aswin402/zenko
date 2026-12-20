@@ -27,6 +27,7 @@ import { cn } from '@/lib/utils'
 import { CHAT_WIDTH_CLASS, resolveChatColumnMaxWidthStyle } from '@/components/chat/ChatStream'
 import { ModelPicker } from '@/components/chat/ModelPicker'
 import { ZModeControl } from '@/components/chat/ZModeControl'
+import { AnimatePresence } from 'motion/react'
 import {
   VoiceComposerDeck,
   VoiceMicButton,
@@ -34,6 +35,16 @@ import {
   useVoiceRecorder,
   voiceVariantEnablesReview,
 } from '@/components/chat/VoiceMicButton'
+import { useVoiceFlow } from '@/components/chat/voice/useVoiceFlow'
+import {
+  VoiceFlowStrip,
+  VoiceModeQuickSwitch,
+} from '@/components/chat/voice/VoiceFlowStrip'
+import {
+  normalizeVoiceInputMode,
+  patchVoiceConfigQuick,
+  type VoiceInputMode,
+} from '@/lib/voice'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/chatcn/popover'
 import { Tooltip } from '@/components/ui/chatcn/tooltip'
 import { InlineChip } from '@/components/ui/chatcn/inline-chip'
@@ -803,29 +814,67 @@ export const PromptComposer = memo(function PromptComposer({
   const showContextMeter = chatSlot?.chatcn_show_context_meter !== false
   const showVoiceMic = chatSlot?.chatcn_show_voice_mic !== false
   const voiceMicVariant = chatSlot?.prompt_voice_mic_variant || 'ghost_icon'
+  const voiceFlowStyle = chatSlot?.prompt_voice_flow_style || 'minimal_strip'
+  const showVoiceModeToggle = chatSlot?.prompt_voice_mode_toggle !== false
   const voiceMicChrome = resolveComponentChrome(chatSlot, 'prompt_voice_mic')
   const latestValueRef = useRef(value)
   latestValueRef.current = value
+  const appendSpokenWords = useCallback(
+    (spoken: string) => {
+      const clean = spoken.trim()
+      if (!clean) return
+      const current = latestValueRef.current
+      const next = current.trim() ? `${current.trimEnd()} ${clean}` : clean
+      latestValueRef.current = next
+      onChange(next)
+    },
+    [onChange],
+  )
   const voiceRecorder = useVoiceRecorder({
     disabled: !showVoiceMic,
     enableReview: voiceVariantEnablesReview(voiceMicVariant),
     onNotify,
     onTranscript: (spoken, autoSend) => {
-      const current = latestValueRef.current
-      const next = current.trim() ? `${current.trimEnd()} ${spoken}` : spoken
-      onChange(next)
+      appendSpokenWords(spoken)
       if (autoSend) {
         window.setTimeout(() => onSend(), 40)
       }
     },
   })
+  const voiceFlow = useVoiceFlow({
+    disabled: !showVoiceMic,
+    onCommitDelta: appendSpokenWords,
+    onAutoSend: () => onSend(),
+    onNotify,
+  })
+  const voiceInputMode: VoiceInputMode = normalizeVoiceInputMode(voiceFlow.voiceCfg.stt_input_mode)
+  const handleSwitchVoiceMode = useCallback(
+    (next: VoiceInputMode) => {
+      if (next === voiceInputMode) return
+      if (voiceFlow.isActive) voiceFlow.stop(false)
+      if (voiceRecorder.phase === 'recording' || voiceRecorder.phase === 'paused') {
+        voiceRecorder.stop(true)
+      }
+      void patchVoiceConfigQuick({ stt_input_mode: next })
+    },
+    [voiceFlow, voiceInputMode, voiceRecorder],
+  )
   const showVoiceDeck =
     showVoiceMic &&
+    voiceInputMode === 'recorder' &&
     isComposerDeckVoiceVariant(voiceMicVariant) &&
     (voiceRecorder.phase === 'recording' ||
       voiceRecorder.phase === 'paused' ||
       voiceRecorder.phase === 'review' ||
       voiceRecorder.phase === 'transcribing')
+  const showVoiceFlowStrip = showVoiceMic && voiceFlow.isActive
+  const liveVoiceGhostText = voiceFlow.isActive
+    ? voiceFlow.interimText
+      ? value && !/\s$/.test(value)
+        ? ` ${voiceFlow.interimText}`
+        : voiceFlow.interimText
+      : ''
+    : ''
   const showInlineChips = chatSlot?.chatcn_show_inline_chips !== false
   const thinkingSelectorStyle = composerStyle.thinking_selector_style || 'chatcn_reasoning_effort'
   const modelPickerStyle = composerStyle.model_picker_style || 'chatcn_model_picker'
@@ -1090,11 +1139,25 @@ export const PromptComposer = memo(function PromptComposer({
           ) : null
 
           const voiceMicNode = showVoiceMic ? (
-            <VoiceMicButton
-              variant={voiceMicVariant}
-              recorder={voiceRecorder}
-              className={voiceMicChrome}
-            />
+            <div className="inline-flex shrink-0 items-center gap-1">
+              {showVoiceModeToggle ? (
+                <VoiceModeQuickSwitch
+                  mode={voiceInputMode}
+                  disabled={voiceFlow.isActive || voiceRecorder.phase !== 'idle'}
+                  onChangeMode={handleSwitchVoiceMode}
+                />
+              ) : null}
+              <VoiceMicButton
+                variant={voiceMicVariant}
+                recorder={voiceRecorder}
+                liveFlow={voiceFlow}
+                voiceMode={voiceInputMode}
+                onToggleMode={() =>
+                  handleSwitchVoiceMode(voiceInputMode === 'live_flow' ? 'recorder' : 'live_flow')
+                }
+                className={voiceMicChrome}
+              />
+            </div>
           ) : null
 
           const customShellClass =
@@ -1256,16 +1319,33 @@ export const PromptComposer = memo(function PromptComposer({
                   isEasyUiPromptInput && 'pl-1.5',
                 )}
                 className={cn(rawComposerVariant === 'hero' && 'text-[15.5px] leading-relaxed')}
-                ghostText={autocompleteEnabled ? ghostState.text : ''}
-                ghostSource={ghostState.source}
+                ghostText={
+                  voiceFlow.isActive
+                    ? liveVoiceGhostText
+                    : autocompleteEnabled
+                      ? ghostState.text
+                      : ''
+                }
+                ghostSource={voiceFlow.isActive ? undefined : ghostState.source}
                 ghostStyle={autocompleteStyle}
-                ghostOpacity={autocompleteOpacity}
-                ghostHintBadge={autocompleteHint}
+                ghostOpacity={voiceFlow.isActive ? 62 : autocompleteOpacity}
+                ghostHintBadge={voiceFlow.isActive ? 'hidden' : autocompleteHint}
                 ghostBadgeChrome={autocompleteChrome}
                 onAcceptGhostFull={acceptGhostFull}
                 onAcceptGhostWord={acceptGhostWord}
                 onDismissGhost={dismissGhost}
               />
+              <AnimatePresence initial={false}>
+                {showVoiceFlowStrip ? (
+                  <VoiceFlowStrip
+                    key="voice-flow-strip"
+                    flow={voiceFlow}
+                    styleVariant={voiceFlowStyle}
+                    chromeClassName={voiceMicChrome}
+                    onSwitchToRecorder={() => handleSwitchVoiceMode('recorder')}
+                  />
+                ) : null}
+              </AnimatePresence>
             </div>
           )}
 

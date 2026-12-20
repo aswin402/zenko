@@ -9,7 +9,9 @@ use crate::{
     CodeMinimalismMode, ConciseMode, MINIMALISM_BLOAT_HINT_NET_LOC_FULL,
     VAULT_KEY_CARTESIA_VOICE, VAULT_KEY_DEEPGRAM_VOICE, VAULT_KEY_ELEVENLABS_VOICE,
     VAULT_KEY_GEMINI_VOICE, VAULT_KEY_GROQ_VOICE, VAULT_KEY_SARVAM_VOICE,
-    VAULT_KEY_VOICE_CUSTOM, VOICE_TTS_CHUNK_CHARS_GROQ,
+    VAULT_KEY_VOICE_CUSTOM, VOICE_INPUT_MODE_LIVE_FLOW, VOICE_INPUT_MODE_RECORDER,
+    VOICE_LIVE_ENDPOINT_SILENCE_MS, VOICE_LIVE_FRAME_SAMPLES, VOICE_LIVE_MAX_WINDOW_SAMPLES,
+    VOICE_LIVE_STEP_SAMPLES_CLOUD, VOICE_LIVE_STEP_SAMPLES_LOCAL, VOICE_TTS_CHUNK_CHARS_GROQ,
     VOICE_TTS_CHUNK_CHARS_LOCAL_HTTP, VOICE_TTS_CHUNK_CHARS_LOCAL_STREAM,
     VOICE_TTS_CHUNK_CHARS_OPENAI, VOICE_TTS_CHUNK_CHARS_SARVAM, VOICE_TTS_CHUNK_CHARS_STANDARD,
     VOICE_TTS_CLOUD_CONCURRENCY, VOICE_TTS_CLOUD_FAST_CONCURRENCY, VOICE_TTS_CLOUD_PREFETCH,
@@ -4160,6 +4162,126 @@ pub const VOICE_STT_PROVIDER_REGISTRY: &[VoiceProviderDescriptor] = &[
     },
 ];
 
+/// Declarative descriptor for Composer Speech-to-Text input modes (`Voice Flow` vs `Voice Recorder`).
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct VoiceInputModeDescriptor {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub short_label: &'static str,
+    pub badge: &'static str,
+    pub description: &'static str,
+}
+
+pub const VOICE_INPUT_MODE_REGISTRY: &[VoiceInputModeDescriptor] = &[
+    VoiceInputModeDescriptor {
+        id: VOICE_INPUT_MODE_LIVE_FLOW,
+        label: "Voice Flow",
+        short_label: "Flow",
+        badge: "Live Words · Rust WS",
+        description: "Stream words live into the prompt input as you speak via Zenko's native Rust PCM16 WebSocket, adaptive VAD, and LocalAgreement-2 stabilizer.",
+    },
+    VoiceInputModeDescriptor {
+        id: VOICE_INPUT_MODE_RECORDER,
+        label: "Voice Recorder",
+        short_label: "Record",
+        badge: "Clip · Waveform",
+        description: "Record a full voice clip with reactive waveform bars (and optional scrubbable review) before transcribing into the prompt.",
+    },
+];
+
+/// Canonicalizes a persisted or client-supplied voice input mode ID without `if/else` ladders.
+pub fn normalize_voice_input_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "recorder" | "clip" | "dictation_recorder" => VOICE_INPUT_MODE_RECORDER,
+        _ => VOICE_INPUT_MODE_LIVE_FLOW,
+    }
+}
+
+/// Declarative transport strategy for Zenko's live Voice Flow WebSocket engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceSttLiveTransport {
+    /// Direct in-process Rust Candle Whisper inference over raw 16kHz PCM16 ring buffer.
+    NativePcmWindow,
+    /// Server-side `tokio-tungstenite` bidirectional WebSocket proxy to Deepgram Nova-3.
+    DeepgramWs,
+    /// Rust VAD + in-memory WAV windowing + LocalAgreement-2 over HTTP STT provider.
+    CloudWavWindow,
+    /// Browser-side `SpeechRecognition` live interim API.
+    BrowserSpeech,
+}
+
+/// Per-provider streaming cadence & memory bounds for Voice Flow.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct VoiceSttLiveProfile {
+    pub provider_id: &'static str,
+    pub transport: VoiceSttLiveTransport,
+    pub step_samples: usize,
+    pub max_window_samples: usize,
+    pub endpoint_silence_ms: u32,
+}
+
+pub const VOICE_STT_LIVE_PROFILES: &[VoiceSttLiveProfile] = &[
+    VoiceSttLiveProfile {
+        provider_id: "native_rust",
+        transport: VoiceSttLiveTransport::NativePcmWindow,
+        step_samples: VOICE_LIVE_STEP_SAMPLES_LOCAL,
+        max_window_samples: VOICE_LIVE_MAX_WINDOW_SAMPLES,
+        endpoint_silence_ms: VOICE_LIVE_ENDPOINT_SILENCE_MS,
+    },
+    VoiceSttLiveProfile {
+        provider_id: "deepgram",
+        transport: VoiceSttLiveTransport::DeepgramWs,
+        step_samples: VOICE_LIVE_FRAME_SAMPLES,
+        max_window_samples: VOICE_LIVE_MAX_WINDOW_SAMPLES,
+        endpoint_silence_ms: 300,
+    },
+    VoiceSttLiveProfile {
+        provider_id: "groq",
+        transport: VoiceSttLiveTransport::CloudWavWindow,
+        step_samples: VOICE_LIVE_STEP_SAMPLES_CLOUD,
+        max_window_samples: VOICE_LIVE_MAX_WINDOW_SAMPLES,
+        endpoint_silence_ms: VOICE_LIVE_ENDPOINT_SILENCE_MS,
+    },
+    VoiceSttLiveProfile {
+        provider_id: "sarvam",
+        transport: VoiceSttLiveTransport::CloudWavWindow,
+        step_samples: VOICE_LIVE_STEP_SAMPLES_CLOUD,
+        max_window_samples: VOICE_LIVE_MAX_WINDOW_SAMPLES,
+        endpoint_silence_ms: VOICE_LIVE_ENDPOINT_SILENCE_MS,
+    },
+    VoiceSttLiveProfile {
+        provider_id: "openai",
+        transport: VoiceSttLiveTransport::CloudWavWindow,
+        step_samples: VOICE_LIVE_STEP_SAMPLES_CLOUD,
+        max_window_samples: VOICE_LIVE_MAX_WINDOW_SAMPLES,
+        endpoint_silence_ms: VOICE_LIVE_ENDPOINT_SILENCE_MS,
+    },
+    VoiceSttLiveProfile {
+        provider_id: "local_server",
+        transport: VoiceSttLiveTransport::CloudWavWindow,
+        step_samples: VOICE_LIVE_STEP_SAMPLES_LOCAL,
+        max_window_samples: VOICE_LIVE_MAX_WINDOW_SAMPLES,
+        endpoint_silence_ms: VOICE_LIVE_ENDPOINT_SILENCE_MS,
+    },
+    VoiceSttLiveProfile {
+        provider_id: "browser",
+        transport: VoiceSttLiveTransport::BrowserSpeech,
+        step_samples: VOICE_LIVE_FRAME_SAMPLES,
+        max_window_samples: VOICE_LIVE_MAX_WINDOW_SAMPLES,
+        endpoint_silence_ms: VOICE_LIVE_ENDPOINT_SILENCE_MS,
+    },
+];
+
+pub fn find_voice_stt_live_profile(provider_id: &str) -> VoiceSttLiveProfile {
+    let needle = provider_id.trim();
+    VOICE_STT_LIVE_PROFILES
+        .iter()
+        .copied()
+        .find(|p| p.provider_id == needle)
+        .unwrap_or(VOICE_STT_LIVE_PROFILES[0])
+}
+
 pub const VOICE_EDGE_VOICES: &[VoiceEdgeVoiceDescriptor] = &[
     VoiceEdgeVoiceDescriptor { id: "en-US-AriaNeural", label: "Aria (US English)", lang: "en", gender: "Female" },
     VoiceEdgeVoiceDescriptor { id: "en-US-GuyNeural", label: "Guy (US English)", lang: "en", gender: "Male" },
@@ -5043,6 +5165,24 @@ mod tests {
             (find_voice_tts_playback_profile("groq").chunk_chars as usize)
                 <= crate::VOICE_GROQ_TTS_MAX_CHARS
         );
+
+        for p in VOICE_STT_PROVIDER_REGISTRY {
+            let live = find_voice_stt_live_profile(p.id);
+            assert_eq!(live.provider_id, p.id);
+            assert!(live.step_samples >= VOICE_LIVE_FRAME_SAMPLES);
+            assert!(live.max_window_samples <= VOICE_LIVE_MAX_WINDOW_SAMPLES);
+        }
+        assert_eq!(
+            find_voice_stt_live_profile("native_rust").transport,
+            VoiceSttLiveTransport::NativePcmWindow
+        );
+        assert_eq!(
+            find_voice_stt_live_profile("deepgram").transport,
+            VoiceSttLiveTransport::DeepgramWs
+        );
+        assert_eq!(normalize_voice_input_mode("recorder"), VOICE_INPUT_MODE_RECORDER);
+        assert_eq!(normalize_voice_input_mode("live_flow"), VOICE_INPUT_MODE_LIVE_FLOW);
+        assert_eq!(normalize_voice_input_mode(""), VOICE_INPUT_MODE_LIVE_FLOW);
     }
 
     #[test]

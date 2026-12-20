@@ -1933,6 +1933,8 @@ export interface ComponentSlots {
       | 'assistant_ui_composer_voice'
       | 'tweenly_ai_recorder'
       | 'breeze_murmur'
+    prompt_voice_flow_style?: 'minimal_strip' | 'pulse_pill' | 'waveform_bar' | 'mono_hud'
+    prompt_voice_mode_toggle?: boolean
     agent_phase_vocabulary?:
       | 'zenko_default'
       | 'atelier_craft'

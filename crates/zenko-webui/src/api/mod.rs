@@ -65,6 +65,7 @@ mod suggest;
 mod tasks_checkpoints;
 mod ui_models;
 mod voice;
+mod voice_live;
 
 pub use agents::*;
 pub use attachments::*;
@@ -82,3 +83,4 @@ pub use suggest::*;
 pub use tasks_checkpoints::*;
 pub use ui_models::*;
 pub use voice::*;
+pub use voice_live::*;

@@ -4,6 +4,20 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.225] - 2026-12-20
+
+Shipped **Voice Flow** — Zenko's native Rust real-time streaming voice-to-words engine over binary 16 kHz PCM16 WebSockets (`/api/voice/stt/live`), selectable alongside classic **Voice Recorder** right inside the Prompt Input Shell, Settings, and Appearance Studio.
+
+### Native Rust Voice Flow Streaming Engine (`crates/zenko-core/src/{constants,config,registry,ui,studio_schema/mod,studio_schema/tree}.rs`, `crates/zenko-providers/src/{native_voice,live_stt,lib}.rs`, `crates/zenko-webui/src/{lib,api/mod,api/voice,api/voice_live}.rs`)
+- **Zero-Overhead Binary PCM16 WebSocket (`/api/voice/stt/live`):** Streams raw 16 kHz mono Int16 PCM frames (`1600` samples = `100 ms` = `3.2 KB`/frame) directly from a browser `AudioWorklet` into Rust with zero base64 encoding and zero WAV container round-trips.
+- **Direct In-Process Candle Whisper Fast Path (`transcribe_native_pcm_16k`):** Feeds live 16 kHz `f32` slices straight into Zenko's 16×25 Radix-2 FFT + compact `audio_ctx` Candle Whisper engine with tight proportional token budgets and coalesced concurrency-1 execution so local RAM never spikes.
+- **Adaptive Noise-Floor VAD & `LocalAgreement-2` Stabilizer (`live_stt.rs`):** Single-pass PCM16 decoder with RMS energy + Zero-Crossing Rate hiss rejection, EMA ambient noise-floor tracking, 300 ms circular pre-roll ring buffer (zero clipped onset consonants), 650 ms pause endpointing, 12 s bounded window rollover with 2 s overlap deduplication, deterministic zero-regex hesitation filler cleanup (`um`, `uh`, `erm`), and word-level Longest Common Prefix (`LocalAgreement-2`) stabilization.
+- **Universal Provider Coverage & Server-Side Deepgram WS Proxy:** Supports **Built-in Rust Whisper**, **Deepgram Nova-3** (true `<300 ms` bidirectional `tokio-tungstenite` TLS WebSocket with encrypted Vault API key kept strictly in Rust), **Groq Whisper Turbo**, **Sarvam Tamil/Tanglish**, **OpenAI**, **Custom Endpoint**, and **Browser Live** fallback.
+
+### Prompt Input Shell, Settings & Appearance Studio Integration (`webui/src/{lib/voice,lib/types,lib/api}.ts`, `webui/src/components/chat/{PromptComposer,VoiceMicButton,voice/useVoiceFlow,voice/VoiceFlowStrip}.tsx`, `webui/src/components/views/{SttSettingsPanel,ChatCnStudioPreviews}.tsx`)
+- **Dual-Mode Prompt Input Shell (`Voice Flow` ⇄ `Voice Recorder`):** Added a sleek 60/30/10 1-click **Flow / Rec** mode switch (plus right-click toggle on all 11 mic button styles) so users can stream words live directly into the editable textarea (committed words locked solid + unconfirmed tail rendered as inline muted ghost text) OR switch to classic clip recording & waveform review at any time.
+- **4 Customizable Voice Flow Live Strip Styles:** Added `minimal_strip`, `pulse_pill`, `waveform_bar`, and `mono_hud` in Appearance Studio (`Voice Flow & Recorder`) alongside Dictation Mode & filler-cleanup toggles in Settings → Speech-to-Text.
+
 ## [0.1.224] - 2026-12-20
 
 Fixed `Autonomous` permission mode false-positive approval prompts (root-caused from live session `01MA9EJGBHZ5P1CB90F1WY5PFK`) by hardening 2D Product IFC secret detection, egress classification, and per-session `AlwaysAllow` memory, and removed the dead non-persisted `Message Feedback` footer controls.

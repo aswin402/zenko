@@ -1075,6 +1075,13 @@ pub(crate) const OPT_PROMPT_VOICE_MIC_VARIANT: &[StudioOption] = &[
     StudioOption { value: "breeze_murmur", label: "Breeze Murmur", hint: "@breeze/murmur serene breathing acoustic murmur pill with soft harmonic ripple rings & live cosine waveform" },
 ];
 
+pub(crate) const OPT_PROMPT_VOICE_FLOW_STYLE: &[StudioOption] = &[
+    StudioOption { value: "minimal_strip", label: "Minimal Live Strip (Default)", hint: "Hairline docked live status row with VAD pulse, mini spectrum, latency & quick Recorder toggle" },
+    StudioOption { value: "pulse_pill", label: "Floating Pulse Pill", hint: "Compact rounded live voice capsule with breathing accent dot & timer while words stream into the input" },
+    StudioOption { value: "waveform_bar", label: "Reactive Waveform Bar", hint: "16-bar live acoustic meter with speaking indicator, provider badge & instant stop" },
+    StudioOption { value: "mono_hud", label: "Monospace Telemetry HUD", hint: "Crisp terminal-grade status line (`FLOW · 16kHz · VAD · ms`) for engineering workspaces" },
+];
+
 pub(crate) const OPT_CHATCN_AGENT_CARD_VARIANT: &[StudioOption] = &[
     StudioOption { value: "card", label: "Profile Card", hint: "Rich card with monogram, model, status badge & tool chips" },
     StudioOption { value: "row", label: "Compact Row", hint: "Single horizontal strip for rosters and handoffs" },

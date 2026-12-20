@@ -1720,14 +1720,25 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
             StudioSubComponent {
                 id: "prompt_voice_mic",
                 group: "Composer & Controls",
-                label: "Voice Dictation & Recorder",
-                description: "Speech-to-text microphone trigger and full-composer voice recorder deck supporting Native Rust Whisper, Browser Live, Groq, Sarvam, Deepgram, and OpenAI.",
+                label: "Voice Flow & Recorder",
+                description: "Real-time Voice Flow (live voice-to-words via native Rust WebSocket + VAD + LocalAgreement-2) and full Voice Recorder styles across Built-in Rust Whisper, Deepgram Nova-3, Groq, Sarvam, OpenAI, and Browser.",
                 preview: "prompt_voice_mic",
                 controls: &[
                     toggle_ctrl(
                         "components.chat_page.chatcn_show_voice_mic",
-                        "Show Voice Mic Button",
-                        "Display the speech-to-text microphone button in the prompt composer.",
+                        "Show Voice Control",
+                        "Display the speech-to-text microphone trigger in the prompt composer.",
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.prompt_voice_mode_toggle",
+                        "Show Flow / Recorder Quick Switch",
+                        "Display a compact 1-click switch to flip between Voice Flow (live words) and Voice Recorder inside the composer.",
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.prompt_voice_flow_style",
+                        "Voice Flow Live Strip Style",
+                        "Visual style of the docked live status bar while Voice Flow streams words directly into the prompt input.",
+                        OPT_PROMPT_VOICE_FLOW_STYLE,
                     ),
                     cards_ctrl(
                         "components.chat_page.prompt_voice_mic_variant",
