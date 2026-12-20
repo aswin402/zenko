@@ -671,24 +671,6 @@ export async function loadVoiceConfig(force = false): Promise<VoiceConfigState> 
   return inflightVoicePromise
 }
 
-export async function patchVoiceConfigQuick(
-  patch: Partial<VoiceConfigState>,
-): Promise<VoiceConfigState> {
-  const optimistic: VoiceConfigState = { ...getCachedVoiceConfig(), ...patch }
-  publishVoiceConfig(optimistic)
-  try {
-    const res = await api<VoiceBootstrapPayload>('/api/voice/config', {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    })
-    const confirmed = res?.config || optimistic
-    publishVoiceConfig(confirmed)
-    return confirmed
-  } catch {
-    return optimistic
-  }
-}
-
 export function hasTamilScript(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i)

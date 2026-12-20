@@ -1635,7 +1635,7 @@ pub struct ChatPageSlotConfig {
     pub prompt_voice_mic_variant: String,
     #[serde(default = "default_prompt_voice_flow_style")]
     pub prompt_voice_flow_style: String,
-    #[serde(default = "default_true_ui")]
+    #[serde(default)]
     pub prompt_voice_mode_toggle: bool,
     #[serde(default = "default_agent_phase_vocabulary")]
     pub agent_phase_vocabulary: String,
@@ -2017,7 +2017,7 @@ impl Default for ChatPageSlotConfig {
             chatcn_show_voice_mic: true,
             prompt_voice_mic_variant: default_prompt_voice_mic_variant(),
             prompt_voice_flow_style: default_prompt_voice_flow_style(),
-            prompt_voice_mode_toggle: true,
+            prompt_voice_mode_toggle: false,
             agent_phase_vocabulary: default_agent_phase_vocabulary(),
             agent_phase_custom_words: BTreeMap::new(),
             worked_for_label_preset: default_worked_for_label_preset(),

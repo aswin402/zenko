@@ -81,10 +81,7 @@ import {
   deterministicWaveArray,
   isComposerDeckVoiceVariant,
 } from '@/components/chat/VoiceMicButton'
-import {
-  VoiceFlowStrip,
-  VoiceModeQuickSwitch,
-} from '@/components/chat/voice/VoiceFlowStrip'
+import { VoiceFlowStrip } from '@/components/chat/voice/VoiceFlowStrip'
 import { ComposerRimLoader } from '@/components/chat/ComposerRimLoader'
 import { SmoothCaretTextarea } from '@/components/chat/SmoothCaretTextarea'
 import { ModelPicker } from '@/components/chat/ModelPicker'
@@ -2895,7 +2892,6 @@ export function renderChatCnStudioPreview(
     prompt_voice_mic: () => {
       const micVariant = chatSlot.prompt_voice_mic_variant || 'ghost_icon'
       const flowStyle = chatSlot.prompt_voice_flow_style || 'minimal_strip'
-      const showModeSwitch = chatSlot.prompt_voice_mode_toggle !== false
       const micChrome = resolveComponentChrome(chatSlot, 'prompt_voice_mic')
       const micVisible = chatSlot.chatcn_show_voice_mic !== false
       const isDeck = isComposerDeckVoiceVariant(micVariant)
@@ -3032,17 +3028,10 @@ export function renderChatCnStudioPreview(
                   flow={sampleFlow}
                   styleVariant={flowStyle}
                   chromeClassName={micChrome}
-                  onSwitchToRecorder={() => {}}
                 />
               </div>
 
               <div className="flex flex-wrap items-center gap-4">
-                {showModeSwitch ? (
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-[10.5px] text-[var(--muted)]">Switch:</span>
-                    <VoiceModeQuickSwitch mode="live_flow" onChangeMode={() => {}} />
-                  </div>
-                ) : null}
                 <div className="flex items-center gap-2">
                   <span className="font-mono text-[10.5px] text-[var(--muted)]">Idle:</span>
                   <VoiceMicButton

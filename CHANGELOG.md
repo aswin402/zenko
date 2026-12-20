@@ -4,6 +4,13 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.226] - 2026-12-20
+
+Cleaned up the Prompt Input Shell voice toolbar by removing the inline `Flow | Rec` quick switcher so only the single themed microphone button is shown, while **Voice Flow** vs **Voice Recorder** mode selection stays cleanly in **Settings → Speech-to-Text**.
+
+### Clean Single-Mic Prompt Input Shell (`webui/src/components/chat/{PromptComposer,VoiceMicButton,voice/VoiceFlowStrip}.tsx`, `webui/src/components/views/ChatCnStudioPreviews.tsx`, `crates/zenko-core/src/{studio_schema/tree,ui}.rs`)
+- **Removed Inline `Flow | Rec` Pill & Switch Buttons:** Removed `VoiceModeQuickSwitch`, inline `Recorder` switch buttons inside `VoiceFlowStrip`, right-click mode toggle on `VoiceMicButton`, and the `prompt_voice_mode_toggle` Studio control so the composer shows only the normal single mic button driven by the active Dictation Mode selected in Settings → Speech-to-Text.
+
 ## [0.1.225] - 2026-12-20
 
 Shipped **Voice Flow** — Zenko's native Rust real-time streaming voice-to-words engine over binary 16 kHz PCM16 WebSockets (`/api/voice/stt/live`), selectable alongside classic **Voice Recorder** right inside the Prompt Input Shell, Settings, and Appearance Studio.

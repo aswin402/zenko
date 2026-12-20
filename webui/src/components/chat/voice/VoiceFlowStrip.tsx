@@ -1,12 +1,11 @@
 'use client'
 
 import { motion, useReducedMotion } from 'motion/react'
-import { Activity, Check, Loader2, Mic, Square, X } from 'lucide-react'
+import { Activity, Check, Loader2, Square, X } from 'lucide-react'
 import { Tooltip } from '@/components/ui/chatcn/tooltip'
 import { cn } from '@/lib/utils'
 import { formatVoiceClock } from '@/components/chat/voice/useVoiceRecorder'
 import type { VoiceFlowController } from '@/components/chat/voice/useVoiceFlow'
-import type { VoiceInputMode } from '@/lib/voice'
 
 export type VoiceFlowStripStyle = 'minimal_strip' | 'pulse_pill' | 'waveform_bar' | 'mono_hud'
 
@@ -29,68 +28,6 @@ const TRANSPORT_SHORT_LABELS: Record<string, string> = {
 }
 
 /**
- * Ultra-minimal 60/30/10 1-click quick toggle between **Voice Flow** (live words)
- * and **Voice Recorder** (clip + waveform) inside the Prompt Input Shell toolbar.
- */
-export function VoiceModeQuickSwitch({
-  mode,
-  disabled = false,
-  onChangeMode,
-  className,
-}: {
-  mode: VoiceInputMode
-  disabled?: boolean
-  onChangeMode: (next: VoiceInputMode) => void
-  className?: string
-}) {
-  return (
-    <div
-      data-slot="voice-mode-switch"
-      role="group"
-      aria-label="Voice input mode"
-      className={cn(
-        'inline-flex h-7 shrink-0 items-center rounded-full border border-[var(--border)]/80 bg-[var(--surface)]/80 p-0.5 text-[10.5px] font-medium',
-        disabled && 'pointer-events-none opacity-50',
-        className,
-      )}
-    >
-      <Tooltip content="Voice Flow — stream live words straight into your prompt as you speak">
-        <button
-          type="button"
-          aria-pressed={mode === 'live_flow'}
-          onClick={() => onChangeMode('live_flow')}
-          className={cn(
-            'inline-flex h-6 cursor-pointer items-center gap-1 rounded-full px-2 transition-colors',
-            mode === 'live_flow'
-              ? 'bg-[var(--card)] text-[var(--fg)] shadow-[0_0_0_1px_color-mix(in_srgb,var(--accent)_40%,var(--border))]'
-              : 'text-[var(--muted)] hover:text-[var(--fg)]',
-          )}
-        >
-          <Activity className={cn('size-3', mode === 'live_flow' && 'text-[var(--accent)]')} />
-          <span>Flow</span>
-        </button>
-      </Tooltip>
-      <Tooltip content="Voice Recorder — record audio clip with waveform before transcribing">
-        <button
-          type="button"
-          aria-pressed={mode === 'recorder'}
-          onClick={() => onChangeMode('recorder')}
-          className={cn(
-            'inline-flex h-6 cursor-pointer items-center gap-1 rounded-full px-2 transition-colors',
-            mode === 'recorder'
-              ? 'bg-[var(--card)] text-[var(--fg)] shadow-[0_0_0_1px_color-mix(in_srgb,var(--accent)_40%,var(--border))]'
-              : 'text-[var(--muted)] hover:text-[var(--fg)]',
-          )}
-        >
-          <Mic className={cn('size-3', mode === 'recorder' && 'text-[var(--accent)]')} />
-          <span>Rec</span>
-        </button>
-      </Tooltip>
-    </div>
-  )
-}
-
-/**
  * Compact 60/30/10 docked status bar rendered inside the Prompt Input Shell while
  * **Voice Flow** streams live words straight into the visible textarea.
  */
@@ -99,7 +36,6 @@ export function VoiceFlowStrip({
   styleVariant = 'minimal_strip',
   chromeClassName,
   className,
-  onSwitchToRecorder,
 }: {
   flow: Pick<
     VoiceFlowController,
@@ -116,7 +52,6 @@ export function VoiceFlowStrip({
   styleVariant?: VoiceFlowStripStyle | string
   chromeClassName?: string
   className?: string
-  onSwitchToRecorder?: () => void
 }) {
   const reduce = useReducedMotion() ?? false
   const variant = normalizeVoiceFlowStyle(styleVariant)
@@ -246,15 +181,6 @@ export function VoiceFlowStrip({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          {onSwitchToRecorder ? (
-            <button
-              type="button"
-              onClick={onSwitchToRecorder}
-              className="cursor-pointer text-[10px] text-[var(--muted)] underline-offset-2 hover:text-[var(--fg)] hover:underline"
-            >
-              [REC]
-            </button>
-          ) : null}
           <button
             type="button"
             onClick={() => flow.stop(false)}
@@ -367,18 +293,6 @@ export function VoiceFlowStrip({
         <span className="font-mono text-[10.5px] tabular-nums text-[var(--muted)]">
           {formatVoiceClock(flow.elapsedMs)}
         </span>
-        {onSwitchToRecorder ? (
-          <Tooltip content="Switch to Voice Recorder mode">
-            <button
-              type="button"
-              onClick={onSwitchToRecorder}
-              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] px-2 text-[10px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
-            >
-              <Mic className="size-2.5" />
-              <span className="hidden sm:inline">Recorder</span>
-            </button>
-          </Tooltip>
-        ) : null}
         <Tooltip content="Cancel without flushing">
           <button
             type="button"

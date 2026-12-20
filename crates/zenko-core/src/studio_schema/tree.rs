@@ -1729,11 +1729,6 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Show Voice Control",
                         "Display the speech-to-text microphone trigger in the prompt composer.",
                     ),
-                    toggle_ctrl(
-                        "components.chat_page.prompt_voice_mode_toggle",
-                        "Show Flow / Recorder Quick Switch",
-                        "Display a compact 1-click switch to flip between Voice Flow (live words) and Voice Recorder inside the composer.",
-                    ),
                     cards_ctrl(
                         "components.chat_page.prompt_voice_flow_style",
                         "Voice Flow Live Strip Style",

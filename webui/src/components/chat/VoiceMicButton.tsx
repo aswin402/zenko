@@ -1,6 +1,5 @@
 'use client'
 
-import type { MouseEvent } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { Check, CircleStop, Loader2, Mic, Square, X } from 'lucide-react'
 import { Tooltip } from '@/components/ui/chatcn/tooltip'
@@ -176,7 +175,6 @@ export function VoiceMicButton({
   recorder: externalRecorder,
   liveFlow,
   voiceMode = 'recorder',
-  onToggleMode,
   onTranscript,
   onNotify,
 }: {
@@ -187,7 +185,6 @@ export function VoiceMicButton({
   recorder?: VoiceRecorderController
   liveFlow?: VoiceFlowController
   voiceMode?: VoiceInputMode
-  onToggleMode?: () => void
   onTranscript?: (text: string, autoSend: boolean) => void
   onNotify?: (msg: string, tone?: 'info' | 'success' | 'error') => void
 }) {
@@ -229,11 +226,6 @@ export function VoiceMicButton({
     if (usingLiveFlow && liveFlow) liveFlow.stop(true)
     else rec.discard()
   }
-  const handleContextMenu = (e: MouseEvent) => {
-    if (!onToggleMode || isActive || isTranscribing) return
-    e.preventDefault()
-    onToggleMode()
-  }
 
   const elapsedMs = previewRecording
     ? 4000
@@ -251,8 +243,8 @@ export function VoiceMicButton({
           ? 'Stop Voice Flow'
           : 'Stop voice recording'
         : usingLiveFlow
-          ? `Voice Flow — live words (${activeProviderLabel})${onToggleMode ? ' · Right-click for Recorder' : ''}`
-          : `Voice Recorder (${activeProviderLabel})${onToggleMode ? ' · Right-click for Voice Flow' : ''}`
+          ? `Voice Flow (${activeProviderLabel})`
+          : `Voice Recorder (${activeProviderLabel})`
 
   // Variant: ChatCN Dictation Button (`chatcn.dev/r/dictation-button.json`)
   if (normalizedVariant === 'chatcn_dictation_button') {
@@ -271,7 +263,6 @@ export function VoiceMicButton({
             aria-label={tipLabel}
             aria-pressed={isRecording}
             onClick={handleToggle}
-            onContextMenu={handleContextMenu}
             className={cn(
               'relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 outline-none transition-all disabled:cursor-not-allowed disabled:opacity-50',
               isRecording ? spec.activeClass : spec.idleClass,
@@ -333,7 +324,6 @@ export function VoiceMicButton({
             aria-pressed={isRecording}
             transition={{ layout: { duration: reduce ? 0 : 0.35 } }}
             onClick={handleToggle}
-            onContextMenu={handleContextMenu}
             className={cn(
               'inline-flex shrink-0 cursor-pointer items-center justify-center outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-50',
               isRecording ? spec.activeClass : spec.idleClass,
@@ -421,7 +411,6 @@ export function VoiceMicButton({
             data-mic-variant="breeze_murmur"
             data-recording={isRecording ? 'true' : undefined}
             onClick={handleToggle}
-            onContextMenu={handleContextMenu}
             transition={{ type: 'spring', stiffness: 420, damping: 32 }}
             className={cn(
               'relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 overflow-hidden transition-colors outline-none disabled:cursor-not-allowed disabled:opacity-50',
@@ -523,7 +512,6 @@ export function VoiceMicButton({
           data-voice-mode={voiceMode}
           data-recording={isActive ? 'true' : undefined}
           onClick={handleToggle}
-          onContextMenu={handleContextMenu}
           className={cn(
             'inline-flex shrink-0 cursor-pointer items-center justify-center transition-all outline-none disabled:cursor-not-allowed disabled:opacity-50',
             isActive ? spec.activeClass : spec.idleClass,
@@ -562,7 +550,6 @@ export function VoiceMicButton({
         data-voice-mode={voiceMode}
         data-recording={isRecording ? 'true' : undefined}
         onClick={handleToggle}
-        onContextMenu={handleContextMenu}
         className={cn(
           'inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 transition-all outline-none disabled:cursor-not-allowed disabled:opacity-50',
           isRecording ? spec.activeClass : spec.idleClass,
