@@ -18,8 +18,9 @@ use zenko_core::{
     ZBROWSER_LIGHTPANDA_BINARIES, ZBROWSER_MOLI_BINARIES, ZBROWSER_OBSCURA_BINARIES,
     ZBROWSER_PLAYWRIGHT_CACHE_REL, ZBROWSER_SAFARI_MACOS_PATHS, ZBROWSER_VIVALDI_BINARIES,
     ZBROWSER_VIVALDI_MACOS_PATHS, ZBROWSER_WAYLAND_SOCKET_CANDIDATES,
-    ZBROWSER_WEBKIT_SIDECAR_BINARY, ZBROWSER_WEBKIT_SO_CANDIDATES, ZBROWSER_X11_DISPLAY_CANDIDATES,
-    ZBROWSER_XVFB_BINARY, expand_tilde,
+    ZBROWSER_DESKTOP_BINARY, ZBROWSER_IPC_SOCKET_NAME, ZBROWSER_WEBKIT_SIDECAR_BINARY,
+    ZBROWSER_WEBKIT_SO_CANDIDATES, ZBROWSER_X11_DISPLAY_CANDIDATES, ZBROWSER_XVFB_BINARY,
+    expand_tilde,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -458,6 +459,42 @@ pub fn is_webkit_ready(mode: BrowserDisplayMode) -> bool {
         }
         BrowserDisplayMode::Attach => false,
     }
+}
+
+/// Discovers the standalone desktop `zenko-browser` binary next to the current executable,
+/// in `~/.local/bin`, or on `PATH` (falling back to `zenko-webkit`).
+pub fn discover_desktop_browser_binary() -> Option<PathBuf> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join(ZBROWSER_DESKTOP_BINARY);
+        if is_executable_file(&sibling) {
+            return Some(sibling);
+        }
+        if dir.file_name().and_then(|n| n.to_str()) == Some("deps")
+            && let Some(parent) = dir.parent()
+        {
+            let up = parent.join(ZBROWSER_DESKTOP_BINARY);
+            if is_executable_file(&up) {
+                return Some(up);
+            }
+        }
+    }
+    if let Some(home) = dirs::home_dir() {
+        let local_bin = home.join(".local").join("bin").join(ZBROWSER_DESKTOP_BINARY);
+        if is_executable_file(&local_bin) {
+            return Some(local_bin);
+        }
+    }
+    find_in_path(ZBROWSER_DESKTOP_BINARY).or_else(discover_webkit_sidecar)
+}
+
+/// Returns the standalone desktop browser UNIX socket path if present on disk.
+pub fn browser_ipc_socket_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(ZBROWSER_IPC_SOCKET_NAME)
 }
 
 /// Discovers the native `zenko-webkit` Linux sidecar binary next to the current executable,

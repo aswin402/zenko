@@ -57,6 +57,12 @@ pub trait BrowserBackend: Send + Sync {
         None
     }
 
+    /// Returns `true` when attached to an external user-owned desktop browser window
+    /// (so agent opens new tabs instead of clobbering active tabs and detaches without closing).
+    fn is_attached_external(&self) -> bool {
+        false
+    }
+
     /// Whether this engine paints pixels (false for zero-paint engines like Lightpanda / Moli).
     fn supports_visual_capture(&self) -> bool {
         true

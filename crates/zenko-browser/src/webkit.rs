@@ -7,8 +7,8 @@
 
 use crate::backend::{BrowserBackend, LaunchSpec};
 use crate::discovery::{
-    DesktopDisplayTarget, detect_desktop_display, detect_x11_display, discover_webkit_sidecar,
-    discover_xvfb_binary,
+    DesktopDisplayTarget, browser_ipc_socket_path, detect_desktop_display, detect_x11_display,
+    discover_desktop_browser_binary, discover_webkit_sidecar, discover_xvfb_binary,
 };
 use async_trait::async_trait;
 use base64::Engine;
@@ -19,20 +19,42 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, oneshot};
 use zenko_core::{
     BrowserDialogInfo, BrowserDisplayMode, BrowserDownloadInfo, BrowserEmulateSpec,
     BrowserFrameInfo, BrowserRouteRule, BrowserTabInfo, BrowserThemeColors,
-    HUB_SUBDIR_ARTIFACTS_DOWNLOADS, Result, ZBROWSER_BACKEND_ID_WEBKIT, ZBROWSER_MAX_TABS,
-    ZBROWSER_UPLOAD_MAX_FILE_BYTES, ZBROWSER_UPLOAD_MIME_TYPES, ZBROWSER_WEBKIT_GUI_ENV,
-    ZBROWSER_WEBKIT_RAM_DIET_ENV, ZBROWSER_WEBKIT_RESPECT_HOST_DPI_ENV,
-    ZBROWSER_WEBKIT_STARTUP_TIMEOUT_MS, ZenkoError,
+    HUB_SUBDIR_ARTIFACTS_DOWNLOADS, Result, ZBROWSER_BACKEND_ID_WEBKIT,
+    ZBROWSER_IPC_CONNECT_TIMEOUT_MS, ZBROWSER_MAX_TABS, ZBROWSER_UPLOAD_MAX_FILE_BYTES,
+    ZBROWSER_UPLOAD_MIME_TYPES, ZBROWSER_WEBKIT_GUI_ENV, ZBROWSER_WEBKIT_RAM_DIET_ENV,
+    ZBROWSER_WEBKIT_RESPECT_HOST_DPI_ENV, ZBROWSER_WEBKIT_STARTUP_TIMEOUT_MS, ZenkoError,
 };
 
+enum RpcWriter {
+    Child(ChildStdin),
+    #[cfg(unix)]
+    Unix(tokio::net::unix::OwnedWriteHalf),
+}
+
+impl RpcWriter {
+    async fn write_frame(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        match self {
+            Self::Child(s) => {
+                s.write_all(bytes).await?;
+                s.flush().await
+            }
+            #[cfg(unix)]
+            Self::Unix(s) => {
+                s.write_all(bytes).await?;
+                s.flush().await
+            }
+        }
+    }
+}
+
 struct SidecarRpc {
-    stdin: Mutex<ChildStdin>,
+    writer: Mutex<RpcWriter>,
     next_id: AtomicU64,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
@@ -61,15 +83,14 @@ impl SidecarRpc {
             "params": params,
         }))?;
         {
-            let mut stdin = self.stdin.lock().await;
-            if let Err(e) = stdin.write_all(format!("{line}\n").as_bytes()).await {
+            let mut writer = self.writer.lock().await;
+            if let Err(e) = writer.write_frame(format!("{line}\n").as_bytes()).await {
                 self.pending.lock().await.remove(&id);
                 let tail = self.stderr_summary().await;
                 return Err(ZenkoError::Tool(format!(
                     "zenko-webkit write failed: {e}{tail}"
                 )));
             }
-            let _ = stdin.flush().await;
         }
         match tokio::time::timeout(Duration::from_secs(timeout_secs.max(2)), rx).await {
             Ok(Ok(res)) => res,
@@ -103,10 +124,114 @@ pub struct WebKitBackend {
     sidecar_path: PathBuf,
     rpc: SidecarRpc,
     child: Arc<std::sync::Mutex<Option<Child>>>,
+    attached_external: bool,
+    remote_pid: Option<u32>,
+    connected: Arc<AtomicBool>,
     using_xvfb: bool,
     routes: Vec<BrowserRouteRule>,
     human_takeover: Arc<AtomicBool>,
     human_takeover_dirty: Arc<AtomicBool>,
+}
+
+fn spawn_rpc_reader_task<R>(
+    mut lines: tokio::io::Lines<R>,
+    pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>,
+    human_takeover: Arc<AtomicBool>,
+    human_takeover_dirty: Arc<AtomicBool>,
+    stderr_tail: Arc<Mutex<VecDeque<String>>>,
+    child_reaper: Arc<std::sync::Mutex<Option<Child>>>,
+    connected: Arc<AtomicBool>,
+) -> tokio::task::JoinHandle<()>
+where
+    R: AsyncBufRead + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(val) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            match val.get("event").and_then(Value::as_str) {
+                Some("human_takeover_toggled") => {
+                    let paused = val
+                        .get("human_control")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    human_takeover.store(paused, Ordering::Relaxed);
+                    human_takeover_dirty.store(true, Ordering::Relaxed);
+                    continue;
+                }
+                Some("web_process_terminated") => {
+                    let reason = val
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown");
+                    let reloaded = val
+                        .get("auto_reloaded")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let mut guard = stderr_tail.lock().await;
+                    if guard.len() >= 10 {
+                        guard.pop_front();
+                    }
+                    guard.push_back(format!(
+                        "web_process_terminated(reason={reason}, auto_reloaded={reloaded})"
+                    ));
+                    continue;
+                }
+                _ => {}
+            }
+            let Some(id) = val.get("id").and_then(Value::as_u64) else {
+                continue;
+            };
+            let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            let result = match ok {
+                true => Ok(val.get("result").cloned().unwrap_or(Value::Null)),
+                false => {
+                    let msg = val
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("zenko-webkit RPC error");
+                    Err(ZenkoError::Tool(msg.to_string()))
+                }
+            };
+            if let Some(tx) = pending.lock().await.remove(&id) {
+                let _ = tx.send(result);
+            }
+        }
+        connected.store(false, Ordering::Relaxed);
+        let tail = {
+            let g = stderr_tail.lock().await;
+            if g.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " (stderr: {})",
+                    g.iter().cloned().collect::<Vec<_>>().join(" | ")
+                )
+            }
+        };
+        let mut map = pending.lock().await;
+        for (_, tx) in map.drain() {
+            let _ = tx.send(Err(ZenkoError::Tool(format!(
+                "zenko-webkit sidecar disconnected{tail}"
+            ))));
+        }
+        drop(map);
+        // Reap an exited owned sidecar promptly on EOF so no `<defunct>` zombie lingers.
+        let maybe_child = child_reaper.lock().ok().and_then(|mut g| g.take());
+        if let Some(mut c) = maybe_child {
+            let reaped =
+                tokio::time::timeout(Duration::from_millis(800), c.wait())
+                    .await
+                    .is_ok();
+            if !reaped
+                && let Ok(mut g) = child_reaper.lock()
+                && g.is_none()
+            {
+                *g = Some(c);
+            }
+        }
+    })
 }
 
 impl Drop for WebKitBackend {
@@ -122,10 +247,83 @@ impl Drop for WebKitBackend {
 }
 
 impl WebKitBackend {
+    /// Attempts to attach live to an already-running standalone desktop `zenko-browser`
+    /// listening on `<data_dir>/zenko-browser.sock` without spawning a duplicate window.
+    #[cfg(unix)]
+    async fn try_attach_standalone_socket(spec: &LaunchSpec) -> Option<Self> {
+        let sock_path = browser_ipc_socket_path(&spec.data_dir);
+        if !sock_path.exists() {
+            return None;
+        }
+        let connect_timeout = Duration::from_millis(ZBROWSER_IPC_CONNECT_TIMEOUT_MS);
+        let stream = tokio::time::timeout(
+            connect_timeout,
+            tokio::net::UnixStream::connect(&sock_path),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        let (read_half, write_half) = stream.into_split();
+        let mut lines = BufReader::new(read_half).lines();
+        let ready_line = tokio::time::timeout(connect_timeout, lines.next_line())
+            .await
+            .ok()?
+            .ok()??;
+        let parsed: Value = serde_json::from_str(&ready_line).ok()?;
+        if parsed.get("ready").and_then(Value::as_bool) != Some(true) {
+            return None;
+        }
+        let remote_pid = parsed.get("pid").and_then(Value::as_u64).map(|p| p as u32);
+        let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let stderr_tail: Arc<Mutex<VecDeque<String>>> =
+            Arc::new(Mutex::new(VecDeque::with_capacity(12)));
+        let human_takeover = Arc::new(AtomicBool::new(false));
+        let human_takeover_dirty = Arc::new(AtomicBool::new(false));
+        let connected = Arc::new(AtomicBool::new(true));
+        let child_slot: Arc<std::sync::Mutex<Option<Child>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let reader_task = spawn_rpc_reader_task(
+            lines,
+            pending.clone(),
+            human_takeover.clone(),
+            human_takeover_dirty.clone(),
+            stderr_tail.clone(),
+            child_slot.clone(),
+            connected.clone(),
+        );
+        let bin_path = discover_desktop_browser_binary().unwrap_or(sock_path);
+        Some(Self {
+            mode: BrowserDisplayMode::Gui,
+            sidecar_path: bin_path,
+            rpc: SidecarRpc {
+                writer: Mutex::new(RpcWriter::Unix(write_half)),
+                next_id: AtomicU64::new(1),
+                pending,
+                stderr_tail,
+                _reader_task: reader_task,
+            },
+            child: child_slot,
+            attached_external: true,
+            remote_pid,
+            connected,
+            using_xvfb: false,
+            routes: Vec::new(),
+            human_takeover,
+            human_takeover_dirty,
+        })
+    }
+
     pub async fn launch(spec: LaunchSpec) -> Result<Self> {
+        #[cfg(unix)]
+        if matches!(spec.mode, BrowserDisplayMode::Gui | BrowserDisplayMode::Attach)
+            && let Some(attached) = Self::try_attach_standalone_socket(&spec).await
+        {
+            return Ok(attached);
+        }
         if spec.mode == BrowserDisplayMode::Attach {
             return Err(ZenkoError::Tool(
-                "`attach` mode requires the `cdp` backend (external Chrome DevTools URL); WebKit2GTK does not expose a CDP port.".into(),
+                "no live standalone `zenko-browser` desktop session found on UNIX socket; launch `zenko browser open` or use `cdp` backend for external Chrome DevTools.".into(),
             ));
         }
         let sidecar_path = discover_webkit_sidecar().ok_or_else(|| {
@@ -338,107 +536,33 @@ impl WebKitBackend {
             Arc::new(Mutex::new(HashMap::new()));
         let human_takeover = Arc::new(AtomicBool::new(false));
         let human_takeover_dirty = Arc::new(AtomicBool::new(false));
+        let connected = Arc::new(AtomicBool::new(true));
         let child_slot: Arc<std::sync::Mutex<Option<Child>>> =
             Arc::new(std::sync::Mutex::new(Some(child)));
-        let pending_reader = pending.clone();
-        let takeover_reader = human_takeover.clone();
-        let takeover_dirty_reader = human_takeover_dirty.clone();
-        let tail_reader = stderr_tail.clone();
-        let child_reaper = child_slot.clone();
-        let reader_task = tokio::spawn(async move {
-            while let Ok(Some(line)) = lines.next_line().await {
-                let Ok(val) = serde_json::from_str::<Value>(&line) else {
-                    continue;
-                };
-                match val.get("event").and_then(Value::as_str) {
-                    Some("human_takeover_toggled") => {
-                        let paused = val
-                            .get("human_control")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        takeover_reader.store(paused, Ordering::Relaxed);
-                        takeover_dirty_reader.store(true, Ordering::Relaxed);
-                        continue;
-                    }
-                    Some("web_process_terminated") => {
-                        let reason = val
-                            .get("reason")
-                            .and_then(Value::as_str)
-                            .unwrap_or("unknown");
-                        let reloaded = val
-                            .get("auto_reloaded")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        let mut guard = tail_reader.lock().await;
-                        if guard.len() >= 10 {
-                            guard.pop_front();
-                        }
-                        guard.push_back(format!(
-                            "web_process_terminated(reason={reason}, auto_reloaded={reloaded})"
-                        ));
-                        continue;
-                    }
-                    _ => {}
-                }
-                let Some(id) = val.get("id").and_then(Value::as_u64) else {
-                    continue;
-                };
-                let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
-                let result = match ok {
-                    true => Ok(val.get("result").cloned().unwrap_or(Value::Null)),
-                    false => {
-                        let msg = val
-                            .get("error")
-                            .and_then(Value::as_str)
-                            .unwrap_or("zenko-webkit RPC error");
-                        Err(ZenkoError::Tool(msg.to_string()))
-                    }
-                };
-                if let Some(tx) = pending_reader.lock().await.remove(&id) {
-                    let _ = tx.send(result);
-                }
-            }
-            let tail = {
-                let g = tail_reader.lock().await;
-                if g.is_empty() {
-                    String::new()
-                } else {
-                    format!(" (stderr: {})", g.iter().cloned().collect::<Vec<_>>().join(" | "))
-                }
-            };
-            let mut map = pending_reader.lock().await;
-            for (_, tx) in map.drain() {
-                let _ = tx.send(Err(ZenkoError::Tool(format!(
-                    "zenko-webkit sidecar disconnected{tail}"
-                ))));
-            }
-            drop(map);
-            // Reap the exited sidecar promptly on stdout EOF (e.g. user closed GUI window)
-            // so no `[zenko-webkit] <defunct>` zombie lingers while the host stays idle.
-            let maybe_child = child_reaper.lock().ok().and_then(|mut g| g.take());
-            if let Some(mut c) = maybe_child {
-                let reaped =
-                    tokio::time::timeout(Duration::from_millis(800), c.wait()).await.is_ok();
-                if !reaped
-                    && let Ok(mut g) = child_reaper.lock()
-                    && g.is_none()
-                {
-                    *g = Some(c);
-                }
-            }
-        });
+        let reader_task = spawn_rpc_reader_task(
+            lines,
+            pending.clone(),
+            human_takeover.clone(),
+            human_takeover_dirty.clone(),
+            stderr_tail.clone(),
+            child_slot.clone(),
+            connected.clone(),
+        );
 
         Ok(Self {
             mode: spec.mode,
             sidecar_path,
             rpc: SidecarRpc {
-                stdin: Mutex::new(stdin),
+                writer: Mutex::new(RpcWriter::Child(stdin)),
                 next_id: AtomicU64::new(1),
                 pending,
                 stderr_tail,
                 _reader_task: reader_task,
             },
             child: child_slot,
+            attached_external: false,
+            remote_pid: None,
+            connected,
             using_xvfb,
             routes: Vec::new(),
             human_takeover,
@@ -489,6 +613,87 @@ impl WebKitBackend {
                 .await;
         }
     }
+}
+
+/// Probes a running standalone desktop `zenko-browser` UNIX socket without spawning anything.
+#[cfg(unix)]
+pub async fn probe_standalone_browser_socket(data_dir: &Path) -> Value {
+    let sock_path = browser_ipc_socket_path(data_dir);
+    let socket_str = sock_path.display().to_string();
+    if !sock_path.exists() {
+        return json!({
+            "running": false,
+            "socket_path": socket_str,
+        });
+    }
+    let timeout = Duration::from_millis(ZBROWSER_IPC_CONNECT_TIMEOUT_MS);
+    let Ok(Ok(stream)) =
+        tokio::time::timeout(timeout, tokio::net::UnixStream::connect(&sock_path)).await
+    else {
+        return json!({
+            "running": false,
+            "stale_socket": true,
+            "socket_path": socket_str,
+        });
+    };
+    let (read_half, mut write_half) = stream.into_split();
+    let mut lines = BufReader::new(read_half).lines();
+    let Ok(Ok(Some(hs_line))) = tokio::time::timeout(timeout, lines.next_line()).await else {
+        return json!({
+            "running": false,
+            "socket_path": socket_str,
+        });
+    };
+    let hs: Value = serde_json::from_str(&hs_line).unwrap_or(Value::Null);
+    if hs.get("ready").and_then(Value::as_bool) != Some(true) {
+        return json!({
+            "running": false,
+            "socket_path": socket_str,
+        });
+    }
+    let req = "{\"id\":1,\"method\":\"list_tabs\",\"params\":{}}\n";
+    let tabs = if write_half.write_all(req.as_bytes()).await.is_ok()
+        && write_half.flush().await.is_ok()
+    {
+        let mut found_tabs = Value::Array(Vec::new());
+        for _ in 0..6 {
+            match tokio::time::timeout(timeout, lines.next_line()).await {
+                Ok(Ok(Some(line))) => {
+                    if let Ok(v) = serde_json::from_str::<Value>(&line)
+                        && v.get("id").and_then(Value::as_u64) == Some(1)
+                    {
+                        found_tabs = v
+                            .get("result")
+                            .and_then(|r| r.get("tabs"))
+                            .cloned()
+                            .unwrap_or_else(|| json!([]));
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+        found_tabs
+    } else {
+        json!([])
+    };
+    json!({
+        "running": true,
+        "socket_path": socket_str,
+        "pid": hs.get("pid").cloned().unwrap_or(Value::Null),
+        "backend": hs.get("backend").cloned().unwrap_or_else(|| json!(ZBROWSER_BACKEND_ID_WEBKIT)),
+        "gui": hs.get("gui").and_then(Value::as_bool).unwrap_or(true),
+        "standalone": hs.get("standalone").and_then(Value::as_bool).unwrap_or(true),
+        "tabs": tabs,
+    })
+}
+
+#[cfg(not(unix))]
+pub async fn probe_standalone_browser_socket(data_dir: &Path) -> Value {
+    json!({
+        "running": false,
+        "socket_path": browser_ipc_socket_path(data_dir).display().to_string(),
+    })
 }
 
 /// Resolves an upload file's MIME type via O(log K) binary search over the centralized
@@ -617,6 +822,12 @@ impl BrowserBackend for WebKitBackend {
     }
 
     fn is_alive(&mut self) -> bool {
+        if self.attached_external {
+            return self.connected.load(Ordering::Relaxed);
+        }
+        if !self.connected.load(Ordering::Relaxed) {
+            return false;
+        }
         match self.child.lock() {
             Ok(mut guard) => match guard.as_mut() {
                 Some(c) => match c.try_wait() {
@@ -633,10 +844,17 @@ impl BrowserBackend for WebKitBackend {
     }
 
     fn process_id(&self) -> Option<u32> {
+        if self.attached_external {
+            return self.remote_pid;
+        }
         self.child
             .lock()
             .ok()
             .and_then(|g| g.as_ref().and_then(Child::id))
+    }
+
+    fn is_attached_external(&self) -> bool {
+        self.attached_external
     }
 
     fn prefers_compositor_click(&self) -> bool {
@@ -1011,6 +1229,9 @@ impl BrowserBackend for WebKitBackend {
         mode: BrowserDisplayMode,
         mute_audio: bool,
     ) -> Result<bool> {
+        if self.attached_external {
+            return Ok(mode == BrowserDisplayMode::Gui);
+        }
         if mode == BrowserDisplayMode::Attach || self.using_xvfb {
             return Ok(false);
         }
@@ -1382,6 +1603,13 @@ impl BrowserBackend for WebKitBackend {
     }
 
     async fn shutdown(&mut self) -> Result<()> {
+        if self.attached_external {
+            // Safely detach from a user's running standalone desktop browser without closing it.
+            let _ = self.rpc.call("detach", json!({}), 2).await;
+            self.connected.store(false, Ordering::Relaxed);
+            self.rpc._reader_task.abort();
+            return Ok(());
+        }
         let _ = self.rpc.call("shutdown", json!({}), 3).await;
         let maybe_child = self.child.lock().ok().and_then(|mut g| g.take());
         if let Some(mut child) = maybe_child {

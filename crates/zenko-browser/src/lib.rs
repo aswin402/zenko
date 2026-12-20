@@ -1123,7 +1123,25 @@ impl BrowserManager {
                     let _ = backend.set_cookies(&carry_cookies).await;
                 }
                 if let Some(u) = initial_url.map(str::trim).filter(|s| !s.is_empty()) {
-                    let (final_u, _) = match backend.navigate(u, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS).await {
+                    // When attached to a user's live standalone desktop browser, open a new tab
+                    // if their active tab already holds an HTTP(S) page so we never clobber it.
+                    let open_in_new_tab = if backend.is_attached_external() {
+                        backend
+                            .list_tabs()
+                            .await
+                            .ok()
+                            .and_then(|tabs| tabs.into_iter().find(|t| t.active))
+                            .is_some_and(|t| {
+                                t.url.starts_with("http://") || t.url.starts_with("https://")
+                            })
+                    } else {
+                        false
+                    };
+                    let nav_res = match open_in_new_tab {
+                        true => backend.open_tab(u).await.map(|t| (t.url, t.title)),
+                        false => backend.navigate(u, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS).await,
+                    };
+                    let (final_u, _) = match nav_res {
                         Ok(pair) => pair,
                         Err(nav_err) => {
                             if is_dead_channel_error(&nav_err)
@@ -1145,13 +1163,20 @@ impl BrowserManager {
                     };
                     initial_known_urls.push(keep);
                 } else if let Some(first) = carry_urls.first() {
-                    let _ = backend
-                        .navigate(first, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS)
-                        .await;
-                    initial_known_urls.push(first.clone());
-                    for extra in carry_urls.iter().skip(1) {
-                        let _ = backend.open_tab(extra).await;
-                        initial_known_urls.push(extra.clone());
+                    if backend.is_attached_external() {
+                        for extra in &carry_urls {
+                            let _ = backend.open_tab(extra).await;
+                            initial_known_urls.push(extra.clone());
+                        }
+                    } else {
+                        let _ = backend
+                            .navigate(first, ZBROWSER_DEFAULT_NAV_TIMEOUT_SECS)
+                            .await;
+                        initial_known_urls.push(first.clone());
+                        for extra in carry_urls.iter().skip(1) {
+                            let _ = backend.open_tab(extra).await;
+                            initial_known_urls.push(extra.clone());
+                        }
                     }
                 }
                 if mode == BrowserDisplayMode::Gui {

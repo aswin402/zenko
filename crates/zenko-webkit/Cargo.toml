@@ -6,11 +6,19 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Ultra-light native Linux WebKit2GTK-4.1 sidecar binary for Zenko ZBrowser"
+description = "Ultra-light native Linux WebKit2GTK-4.1 standalone desktop browser & Zenko sidecar"
+
+[lib]
+name = "zenko_webkit"
+path = "src/lib.rs"
 
 [[bin]]
 name = "zenko-webkit"
 path = "src/main.rs"
+
+[[bin]]
+name = "zenko-browser"
+path = "src/bin/zenko_browser.rs"
 
 [dependencies]
 zenko-core.workspace = true

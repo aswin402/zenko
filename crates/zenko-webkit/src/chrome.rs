@@ -10,31 +10,73 @@ use crate::ffi::{
     GTK_STYLE_PROVIDER_PRIORITY_USER, GtkTreeIter, PANGO_ELLIPSIZE_END, WebKitApi,
 };
 use libc::{c_int, c_void};
-use serde_json::json;
-use std::path::PathBuf;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 use std::ptr;
 use zenko_core::{
-    BrowserThemeColors, ZBROWSER_APP_ID, ZBROWSER_APP_NAME, ZBROWSER_START_PAGE_URI,
-    find_browser_bang, find_browser_search_engine,
+    BrowserThemeColors, ZBROWSER_APP_ID, ZBROWSER_APP_NAME, ZBROWSER_DESKTOP_BINARY,
+    ZBROWSER_DESKTOP_CATEGORIES, ZBROWSER_DESKTOP_COMMENT, ZBROWSER_DESKTOP_GENERIC_NAME,
+    ZBROWSER_DESKTOP_MIME_TYPES, ZBROWSER_START_PAGE_URI, find_browser_bang,
+    find_browser_search_engine,
 };
 #[cfg(test)]
 use zenko_core::ZBROWSER_DEFAULT_SEARCH_ENGINE;
 
 pub const ZENKO_BROWSER_ICON_PNG: &[u8] = include_bytes!("../../../assets/zenko-browser-icon.png");
 
-/// Writes the embedded Zenko Browser icon & `.desktop` entry into the user's XDG data dir
-/// (`~/.local/share/{icons/hicolor/256x256/apps,applications}/`) so Wayland compositors
-/// (KDE/GNOME/Hyprland) and X11 docks display the Zenko Fox-Z app icon automatically.
-pub fn install_xdg_app_icon_and_desktop() {
-    let base = std::env::var_os("XDG_DATA_HOME")
+fn xdg_data_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME")
                 .filter(|v| !v.is_empty())
                 .map(|h| PathBuf::from(h).join(".local").join("share"))
-        });
-    let Some(xdg_data) = base else {
+        })
+}
+
+fn user_local_bin_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(|h| PathBuf::from(h).join(".local").join("bin"))
+}
+
+/// Builds a freedesktop.org `.desktop` entry for standalone desktop Zenko Browser.
+pub fn build_standalone_desktop_entry(exec_bin: &Path, icon_path: &Path) -> String {
+    let exec_str = exec_bin.display();
+    let icon_str = icon_path.display();
+    format!(
+        "[Desktop Entry]\n\
+Version=1.0\n\
+Type=Application\n\
+Name={ZBROWSER_APP_NAME}\n\
+GenericName={ZBROWSER_DESKTOP_GENERIC_NAME}\n\
+Comment={ZBROWSER_DESKTOP_COMMENT}\n\
+Exec=\"{exec_str}\" %U\n\
+Icon={icon_str}\n\
+Terminal=false\n\
+StartupNotify=true\n\
+StartupWMClass={ZBROWSER_APP_ID}\n\
+Categories={ZBROWSER_DESKTOP_CATEGORIES}\n\
+MimeType={ZBROWSER_DESKTOP_MIME_TYPES}\n\
+Actions=new-window;private-window;\n\
+\n\
+[Desktop Action new-window]\n\
+Name=New Window\n\
+Exec=\"{exec_str}\" --new-window\n\
+\n\
+[Desktop Action private-window]\n\
+Name=New Private Window\n\
+Exec=\"{exec_str}\" --private\n"
+    )
+}
+
+/// Writes the embedded Zenko Browser icon & `.desktop` entry into the user's XDG data dir
+/// (`~/.local/share/{icons/hicolor/256x256/apps,applications}/`) so Wayland compositors
+/// (KDE/GNOME/Hyprland) and X11 docks display the Zenko Fox-Z app icon automatically.
+/// Non-destructive: preserves an already-installed visible standalone `.desktop` entry.
+pub fn install_xdg_app_icon_and_desktop() {
+    let Some(xdg_data) = xdg_data_home() else {
         return;
     };
     let icon_dir = xdg_data.join("icons").join("hicolor").join("256x256").join("apps");
@@ -48,8 +90,15 @@ pub fn install_xdg_app_icon_and_desktop() {
 
     let apps_dir = xdg_data.join("applications");
     let desktop_path = apps_dir.join(format!("{ZBROWSER_APP_ID}.desktop"));
+    // Never downgrade a full launcher-visible standalone desktop installation back to NoDisplay.
+    if let Ok(existing) = std::fs::read_to_string(&desktop_path)
+        && existing.contains("Exec=")
+        && !existing.contains("NoDisplay=true")
+    {
+        return;
+    }
     let desktop_body = format!(
-        "[Desktop Entry]\nType=Application\nName={ZBROWSER_APP_NAME}\nIcon={icon_path}\nStartupWMClass={ZBROWSER_APP_ID}\nCategories=Network;WebBrowser;\nNoDisplay=true\n",
+        "[Desktop Entry]\nType=Application\nName={ZBROWSER_APP_NAME}\nIcon={icon_path}\nStartupWMClass={ZBROWSER_APP_ID}\nCategories={ZBROWSER_DESKTOP_CATEGORIES}\nNoDisplay=true\n",
         icon_path = icon_path.display()
     );
     let needs_desktop = std::fs::read_to_string(&desktop_path)
@@ -58,6 +107,117 @@ pub fn install_xdg_app_icon_and_desktop() {
     if needs_desktop && std::fs::create_dir_all(&apps_dir).is_ok() {
         let _ = std::fs::write(&desktop_path, desktop_body);
     }
+}
+
+/// Installs `zenko-browser` as a first-class standalone desktop browser for the current user:
+/// copies/links the binary to `~/.local/bin/zenko-browser`, installs the 256×256 hicolor icon,
+/// registers `~/.local/share/applications/zenko-browser.desktop` with `http`/`https` MIME types,
+/// and optionally sets Zenko Browser as the system default browser (`--set-default`).
+pub fn install_standalone_desktop_app(
+    source_bin: &Path,
+    set_default: bool,
+) -> Result<Value, String> {
+    let xdg_data = xdg_data_home()
+        .ok_or_else(|| "cannot resolve XDG_DATA_HOME / HOME for desktop install".to_string())?;
+    let bin_dir = user_local_bin_dir()
+        .ok_or_else(|| "cannot resolve ~/.local/bin for binary install".to_string())?;
+    std::fs::create_dir_all(&bin_dir)
+        .map_err(|e| format!("failed to create {}: {e}", bin_dir.display()))?;
+
+    let installed_bin = bin_dir.join(ZBROWSER_DESKTOP_BINARY);
+    let src_canon = std::fs::canonicalize(source_bin).unwrap_or_else(|_| source_bin.to_path_buf());
+    let dst_canon = std::fs::canonicalize(&installed_bin).ok();
+    if dst_canon.as_ref() != Some(&src_canon) {
+        let tmp_bin = bin_dir.join(format!(".{ZBROWSER_DESKTOP_BINARY}.tmp.{}", std::process::id()));
+        std::fs::copy(&src_canon, &tmp_bin)
+            .map_err(|e| format!("failed to copy {}: {e}", src_canon.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp_bin, std::fs::Permissions::from_mode(0o755));
+        }
+        std::fs::rename(&tmp_bin, &installed_bin)
+            .map_err(|e| format!("failed to install {}: {e}", installed_bin.display()))?;
+    }
+
+    let icon_dir = xdg_data.join("icons").join("hicolor").join("256x256").join("apps");
+    std::fs::create_dir_all(&icon_dir)
+        .map_err(|e| format!("failed to create {}: {e}", icon_dir.display()))?;
+    let icon_path = icon_dir.join(format!("{ZBROWSER_APP_ID}.png"));
+    std::fs::write(&icon_path, ZENKO_BROWSER_ICON_PNG)
+        .map_err(|e| format!("failed to write {}: {e}", icon_path.display()))?;
+
+    let apps_dir = xdg_data.join("applications");
+    std::fs::create_dir_all(&apps_dir)
+        .map_err(|e| format!("failed to create {}: {e}", apps_dir.display()))?;
+    let desktop_path = apps_dir.join(format!("{ZBROWSER_APP_ID}.desktop"));
+    let desktop_body = build_standalone_desktop_entry(&installed_bin, &icon_path);
+    std::fs::write(&desktop_path, desktop_body)
+        .map_err(|e| format!("failed to write {}: {e}", desktop_path.display()))?;
+
+    // Best-effort refresh of XDG desktop & icon caches (ignore if tools absent).
+    let _ = std::process::Command::new("update-desktop-database")
+        .arg(&apps_dir)
+        .output();
+    let _ = std::process::Command::new("gtk-update-icon-cache")
+        .args(["-f", "-t"])
+        .arg(xdg_data.join("icons").join("hicolor"))
+        .output();
+
+    let default_set = if set_default {
+        let desktop_id = format!("{ZBROWSER_APP_ID}.desktop");
+        std::process::Command::new("xdg-settings")
+            .args(["set", "default-web-browser", &desktop_id])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    } else {
+        false
+    };
+
+    Ok(json!({
+        "ok": true,
+        "binary_path": installed_bin.display().to_string(),
+        "desktop_file": desktop_path.display().to_string(),
+        "icon_path": icon_path.display().to_string(),
+        "set_default_requested": set_default,
+        "set_default_applied": default_set,
+    }))
+}
+
+/// Removes the user's standalone desktop installation (`zenko-browser` binary, icon, `.desktop`)
+/// without deleting any bookmarks, history, cookies, or SecretVault credentials.
+pub fn uninstall_standalone_desktop_app() -> Result<Value, String> {
+    let mut removed = Vec::new();
+    if let Some(bin_dir) = user_local_bin_dir() {
+        let bin_path = bin_dir.join(ZBROWSER_DESKTOP_BINARY);
+        if bin_path.exists() && std::fs::remove_file(&bin_path).is_ok() {
+            removed.push(bin_path.display().to_string());
+        }
+    }
+    if let Some(xdg_data) = xdg_data_home() {
+        let apps_dir = xdg_data.join("applications");
+        let desktop_path = apps_dir.join(format!("{ZBROWSER_APP_ID}.desktop"));
+        if desktop_path.exists() && std::fs::remove_file(&desktop_path).is_ok() {
+            removed.push(desktop_path.display().to_string());
+        }
+        let icon_path = xdg_data
+            .join("icons")
+            .join("hicolor")
+            .join("256x256")
+            .join("apps")
+            .join(format!("{ZBROWSER_APP_ID}.png"));
+        if icon_path.exists() && std::fs::remove_file(&icon_path).is_ok() {
+            removed.push(icon_path.display().to_string());
+        }
+        let _ = std::process::Command::new("update-desktop-database")
+            .arg(&apps_dir)
+            .output();
+    }
+    Ok(json!({
+        "ok": true,
+        "removed": removed,
+    }))
 }
 
 /// Decodes the embedded PNG into a newly-referenced `GdkPixbuf*` (caller must `g_object_unref`).
@@ -1466,5 +1626,15 @@ mod tests {
             Some("https://doc.rust-lang.org/std/")
         );
         assert!(normalize_human_url_input("   ").is_none());
+
+        let desktop = build_standalone_desktop_entry(
+            Path::new("/home/user/.local/bin/zenko-browser"),
+            Path::new("/home/user/.local/share/icons/hicolor/256x256/apps/zenko-browser.png"),
+        );
+        assert!(desktop.contains("Name=Zenko Browser"));
+        assert!(desktop.contains("Exec=\"/home/user/.local/bin/zenko-browser\" %U"));
+        assert!(desktop.contains("x-scheme-handler/https;"));
+        assert!(desktop.contains("[Desktop Action private-window]"));
+        assert!(!desktop.contains("NoDisplay=true"));
     }
 }

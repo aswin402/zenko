@@ -49,11 +49,10 @@ use base64::Engine;
 use libc::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
 use serde_json::{Value, json};
 use std::cell::RefCell;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead};
 use std::path::PathBuf;
 use std::ptr;
 use std::rc::Rc;
-use std::sync::Mutex;
 use zenko_core::{
     BrowserBookmark, BrowserThemeColors, SavedLoginMeta, SecretVault, ZBROWSER_BOOKMARKS_FILENAME,
     ZBROWSER_BRIDGE_VERSION, ZBROWSER_CLOSED_TABS_MAX, ZBROWSER_LAST_SESSION_FILENAME,
@@ -76,9 +75,12 @@ const ZBROWSER_BRIDGE_JS: &str = include_str!("../../zenko-browser/src/bridge.js
 
 pub struct SidecarLaunchConfig {
     pub gui: bool,
+    pub standalone: bool,
     pub profile_dir: PathBuf,
     pub data_dir: PathBuf,
     pub downloads_dir: PathBuf,
+    pub ipc_socket_path: Option<PathBuf>,
+    pub initial_urls: Vec<String>,
     pub width: i32,
     pub height: i32,
     pub block_images: bool,
@@ -130,6 +132,7 @@ struct PendingVaultLogin {
 struct EngineState {
     api: WebKitApi,
     gui: bool,
+    standalone: bool,
     full_render_override: bool,
     webgl: bool,
     disable_gpu: bool,
@@ -175,25 +178,16 @@ struct EngineState {
     closed_tabs: Vec<String>,
 }
 
-static STDOUT_LOCK: Mutex<()> = Mutex::new(());
-
 fn send_json_line(val: &Value) {
-    let _guard = STDOUT_LOCK.lock();
-    let mut out = io::stdout().lock();
-    if let Ok(line) = serde_json::to_string(val) {
-        let _ = writeln!(out, "{line}");
-        let _ = out.flush();
-    }
+    crate::ipc::send_stdout_line(val);
 }
 
 fn send_json_event(val: Value) {
-    send_json_line(&val);
+    crate::ipc::broadcast_event(val);
 }
 
 fn send_response(resp: RpcResponse) {
-    if let Ok(val) = serde_json::to_value(resp) {
-        send_json_line(&val);
-    }
+    crate::ipc::send_rpc_response(resp);
 }
 
 thread_local! {
@@ -3723,9 +3717,92 @@ fn handle_rpc(state: &mut EngineState, req: RpcRequest) {
                 json!({ "before_pss_mb": before, "after_pss_mb": after }),
             ));
         }
+        "ping" => {
+            send_response(RpcResponse::ok(
+                id,
+                json!({
+                    "ok": true,
+                    "pid": std::process::id(),
+                    "backend": zenko_core::ZBROWSER_BACKEND_ID_WEBKIT,
+                    "gui": state.gui,
+                    "standalone": state.standalone,
+                    "tab_count": state.tabs.len(),
+                }),
+            ));
+        }
+        "focus_window" => {
+            if state.gui
+                && let Some(present) = state.api.gtk_window_present
+            {
+                unsafe { present(state.window) };
+            }
+            send_response(RpcResponse::ok(id, json!({ "focused": state.gui })));
+        }
+        "open_url" => {
+            let raw = params
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let resolved = if raw.is_empty() || raw.eq_ignore_ascii_case(ZBROWSER_START_PAGE_URI) {
+                None
+            } else {
+                normalize_human_url_input_with_engine(raw, &state.search_engine)
+                    .or_else(|| Some(raw.to_string()))
+            };
+            let idx = match resolved.as_deref() {
+                Some(u) => state.create_tab(Some(u), false),
+                None => {
+                    let i = state.create_tab(None, false);
+                    state.load_start_page_on_active();
+                    i
+                }
+            };
+            let tab_id = state.tabs.get(idx).map(|t| t.id.clone()).unwrap_or_default();
+            if state.gui
+                && let Some(present) = state.api.gtk_window_present
+            {
+                unsafe { present(state.window) };
+            }
+            send_response(RpcResponse::ok(
+                id,
+                json!({
+                    "ok": true,
+                    "tab_id": tab_id,
+                    "url": resolved.unwrap_or_else(|| ZBROWSER_START_PAGE_URI.to_string()),
+                }),
+            ));
+        }
+        "detach" => {
+            state.overlay_config_json = None;
+            if let Some(view) = state.active_view() {
+                fire_and_forget_js(
+                    state.api,
+                    view,
+                    "if (window.__zbrowser) { window.__zbrowser.configureOverlay && window.__zbrowser.configureOverlay({active:false}); window.__zbrowser.hideBanner && window.__zbrowser.hideBanner(); }",
+                );
+            }
+            send_response(RpcResponse::ok(id, json!({ "detached": true })));
+        }
         "shutdown" => {
-            send_response(RpcResponse::ok(id, json!({ "shutdown": true })));
-            unsafe { (state.api.gtk_main_quit)() };
+            let force = params.get("force").and_then(Value::as_bool).unwrap_or(false);
+            if state.standalone && crate::ipc::is_socket_request_id(id) && !force {
+                state.overlay_config_json = None;
+                if let Some(view) = state.active_view() {
+                    fire_and_forget_js(
+                        state.api,
+                        view,
+                        "if (window.__zbrowser) { window.__zbrowser.configureOverlay && window.__zbrowser.configureOverlay({active:false}); window.__zbrowser.hideBanner && window.__zbrowser.hideBanner(); }",
+                    );
+                }
+                send_response(RpcResponse::ok(
+                    id,
+                    json!({ "shutdown": false, "detached": true }),
+                ));
+            } else {
+                send_response(RpcResponse::ok(id, json!({ "shutdown": true })));
+                unsafe { (state.api.gtk_main_quit)() };
+            }
         }
         other => {
             send_response(RpcResponse::err(
@@ -3995,6 +4072,7 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
     let mut state = EngineState {
         api,
         gui: cfg.gui,
+        standalone: cfg.standalone,
         full_render_override: false,
         webgl,
         disable_gpu,
@@ -4039,7 +4117,20 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
         downloads: Vec::new(),
         closed_tabs: Vec::new(),
     };
-    if state.gui && state.restore_session {
+    let initial_urls = cfg.initial_urls;
+    if !initial_urls.is_empty() {
+        for raw in &initial_urls {
+            if let Some(u) = normalize_human_url_input_with_engine(raw, &state.search_engine) {
+                state.create_tab(Some(&u), false);
+            }
+        }
+        if state.tabs.is_empty() {
+            state.create_tab(None, false);
+            if state.gui {
+                state.load_start_page_on_active();
+            }
+        }
+    } else if state.gui && state.restore_session {
         let restored = state.load_saved_session_urls();
         if restored.is_empty() {
             state.create_tab(None, false);
@@ -4089,41 +4180,64 @@ pub fn run_sidecar(cfg: SidecarLaunchConfig) -> Result<(), String> {
     }
 
     let idle_fn = api.g_idle_add;
-    std::thread::spawn(move || {
-        let stdin = io::stdin();
-        for line_res in stdin.lock().lines() {
-            let Ok(line) = line_res else {
-                break;
-            };
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            match serde_json::from_str::<RpcRequest>(trimmed) {
-                Ok(req) => {
-                    let ev = Box::new(IncomingEvent::Rpc(req));
-                    unsafe { idle_fn(on_idle_dispatch, Box::into_raw(ev) as *mut c_void) };
-                }
-                Err(e) => {
-                    send_response(RpcResponse::err(0, format!("invalid RPC JSON: {e}")));
-                }
-            }
-        }
-        let eof = Box::new(IncomingEvent::Eof);
-        unsafe { idle_fn(on_idle_dispatch, Box::into_raw(eof) as *mut c_void) };
-    });
-
-    send_json_line(&json!({
+    let ready_payload = json!({
         "ready": true,
         "backend": zenko_core::ZBROWSER_BACKEND_ID_WEBKIT,
         "gui": cfg.gui,
+        "standalone": cfg.standalone,
+        "pid": std::process::id(),
         "offscreen": !cfg.gui && api.gtk_offscreen_window_new.is_some(),
         "block_trackers": cfg.block_trackers,
         "remember_sessions": cfg.remember_sessions,
         "debug_logging": cfg.debug_logging,
-    }));
+    });
+
+    crate::ipc::set_stdout_rpc_enabled(!cfg.standalone);
+
+    if let Some(ref sock_path) = cfg.ipc_socket_path {
+        if let Err(err) = crate::ipc::start_ipc_socket_server(
+            sock_path,
+            ready_payload.clone(),
+            move |req| {
+                let ev = Box::new(IncomingEvent::Rpc(req));
+                unsafe { idle_fn(on_idle_dispatch, Box::into_raw(ev) as *mut c_void) };
+            },
+        ) {
+            eprintln!("zenko-browser IPC socket warning: {err}");
+        }
+    }
+
+    if !cfg.standalone {
+        std::thread::spawn(move || {
+            let stdin = io::stdin();
+            for line_res in stdin.lock().lines() {
+                let Ok(line) = line_res else {
+                    break;
+                };
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                match serde_json::from_str::<RpcRequest>(trimmed) {
+                    Ok(req) => {
+                        let ev = Box::new(IncomingEvent::Rpc(req));
+                        unsafe { idle_fn(on_idle_dispatch, Box::into_raw(ev) as *mut c_void) };
+                    }
+                    Err(e) => {
+                        send_response(RpcResponse::err(0, format!("invalid RPC JSON: {e}")));
+                    }
+                }
+            }
+            let eof = Box::new(IncomingEvent::Eof);
+            unsafe { idle_fn(on_idle_dispatch, Box::into_raw(eof) as *mut c_void) };
+        });
+
+        send_json_line(&ready_payload);
+    }
 
     unsafe { (api.gtk_main)() };
+
+    crate::ipc::cleanup_bound_socket();
 
     ENGINE.with(|cell| {
         if let Some(mut st) = cell.borrow_mut().take() {

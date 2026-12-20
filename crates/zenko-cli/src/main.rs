@@ -1229,6 +1229,33 @@ fn main() -> Result<()> {
                     Ok(EXIT_OK)
                 }
             },
+            Commands::Browser { action } => match action.unwrap_or(BrowserCmd::Status) {
+                BrowserCmd::Open {
+                    urls,
+                    private,
+                    new_window,
+                } => {
+                    commands::run_browser_open(&config_path, urls, private, new_window, json_out)
+                        .await?;
+                    Ok(EXIT_OK)
+                }
+                BrowserCmd::Install { set_default } => {
+                    commands::run_browser_install(set_default, json_out).await?;
+                    Ok(EXIT_OK)
+                }
+                BrowserCmd::Uninstall => {
+                    commands::run_browser_uninstall(json_out).await?;
+                    Ok(EXIT_OK)
+                }
+                BrowserCmd::Status => {
+                    commands::run_browser_status(&config_path, json_out).await?;
+                    Ok(EXIT_OK)
+                }
+                BrowserCmd::Doctor => {
+                    commands::run_browser_doctor(&config_path, json_out).await?;
+                    Ok(EXIT_OK)
+                }
+            },
         }
     });
 

@@ -301,6 +301,9 @@ case "${cmd}" in
     if [[ -f "${TARGET_DIR}/release/zenko-webkit" ]]; then
       echo "[zenko-build] Sidecar binary: ${TARGET_DIR}/release/zenko-webkit ($(du -sh "${TARGET_DIR}/release/zenko-webkit" | awk '{print $1}'))"
     fi
+    if [[ -f "${TARGET_DIR}/release/zenko-browser" ]]; then
+      echo "[zenko-build] Desktop browser: ${TARGET_DIR}/release/zenko-browser ($(du -sh "${TARGET_DIR}/release/zenko-browser" | awk '{print $1}'))"
+    fi
     ;;
   dev)
     preflight_disk_guard

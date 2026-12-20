@@ -4,6 +4,19 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.222] - 2026-12-20
+
+Standalone Installable Desktop Zenko Browser release (Stage 1): ships `zenko-browser` as a first-class Linux desktop browser with single-instance URL forwarding, an owner-only UNIX domain socket (`zenko-browser.sock`) for live Zenko Agent attachment without closing or clobbering the user's window, and `zenko browser` CLI management (`open`, `install`, `uninstall`, `status`, `doctor`).
+
+### Standalone Desktop `zenko-browser` Binary & Owner-Only UNIX Socket IPC (`crates/zenko-webkit/src/{lib,ipc,chrome,engine,main,bin/zenko_browser}.rs`, `crates/zenko-core/src/constants.rs`)
+- **Dedicated `zenko-browser` Desktop Binary (`crates/zenko-webkit/Cargo.toml`):** Refactored `zenko-webkit` into a shared library crate (`libzenko_webkit`) backing both `zenko-webkit` (stdin/stdout sidecar RPC) and `zenko-browser` (standalone desktop GUI browser sharing `~/.zenko` bookmarks, frecency history, persistent profile, ChaCha20-Poly1305 `SecretVault`, and search engine config — with `--private` ephemeral isolation and `--new-window`).
+- **Owner-Only UNIX Socket IPC & Single-Instance Forwarding (`ipc.rs`):** Binds `<data_dir>/zenko-browser.sock` with `0o600` owner-only permissions (cleaning up stale sockets safely and unlinking on exit), routes multi-client NDJSON replies deterministically via high-bit dispatch IDs, broadcasts async events (`human_takeover_toggled`, `vault_login_saved`, `web_process_terminated`), and forwards desktop URL clicks (`open_url` + `focus_window`) to the active window in milliseconds.
+- **Native XDG Desktop Installer (`chrome.rs`):** Added `--install-desktop [--set-default]` and `--uninstall-desktop` installing `~/.local/bin/zenko-browser`, the 256×256 hicolor icon, and launcher-visible `~/.local/share/applications/zenko-browser.desktop` with `http`/`https` MIME handlers and `New Window` / `New Private Window` dock actions (preserving visible desktop entries non-destructively when sidecar runs).
+
+### Live Zenko Agent Attachment, Safe Detach & `zenko browser` CLI (`crates/zenko-browser/src/{backend,discovery,webkit,lib}.rs`, `crates/zenko-cli/src/{cli,main,commands/browser}.rs`, `scripts/build.sh`)
+- **Automatic Live Attachment & Zero-Clobber Detach (`WebKitBackend`):** When Zenko opens a GUI/Attach browser session and a standalone `zenko-browser` is already open on `<data_dir>/zenko-browser.sock`, Zenko attaches live in milliseconds instead of spawning a duplicate window — opening agent URLs in a new tab if the user's active tab holds a webpage, reporting real remote PID/PSS telemetry, and safely detaching (`detach` RPC) on close/hibernation so the user's personal desktop window stays open untouched.
+- **New `zenko browser` CLI Subcommand:** Added `zenko browser open [urls...] [--private] [--new-window]`, `zenko browser install [--set-default]`, `zenko browser uninstall`, `zenko browser status`, and `zenko browser doctor` (all supporting `--json`).
+
 ## [0.1.221] - 2026-12-20
 
 Browser Vault & Live WebUI Inspector release: native "Save Login in Zenko Vault?" GUI bar inside `zenko-webkit` with zero-pipe ChaCha20-Poly1305 encryption, plus a non-spawning Live Browser Inspector panel in Zenko WebUI.

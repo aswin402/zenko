@@ -386,6 +386,11 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         action: Option<HostCmd>,
     },
+    /// Launch, install, or inspect standalone desktop Zenko Browser (`zenko-browser`)
+    Browser {
+        #[command(subcommand)]
+        action: Option<BrowserCmd>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1300,4 +1305,31 @@ pub(crate) enum WorkflowsCmd {
         #[arg(short = 'n', long, default_value_t = zenko_core::WORKFLOW_RUN_DEFAULT_LIMIT)]
         limit: usize,
     },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum BrowserCmd {
+    /// Launch standalone desktop Zenko Browser (or open URLs in the already-running instance)
+    Open {
+        /// Optional URLs or !bang search queries to open in tabs
+        urls: Vec<String>,
+        /// Open an ephemeral private window (no saved cookies/history/IPC socket)
+        #[arg(long)]
+        private: bool,
+        /// Open a separate desktop window instead of reusing an existing instance
+        #[arg(long)]
+        new_window: bool,
+    },
+    /// Install `zenko-browser` into ~/.local/bin + XDG desktop launcher & hicolor icon
+    Install {
+        /// Also register Zenko Browser as the system default web browser (`xdg-settings`)
+        #[arg(long)]
+        set_default: bool,
+    },
+    /// Remove desktop launcher entry, icon, and ~/.local/bin/zenko-browser (keeps bookmarks & vault)
+    Uninstall,
+    /// Show desktop install status and inspect any live standalone Zenko Browser instance
+    Status,
+    /// Run browser codec, profile, and standalone IPC diagnostics
+    Doctor,
 }

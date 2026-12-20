@@ -1765,6 +1765,15 @@ pub const ZBROWSER_VAULT_KEY_FILENAME: &str = "vault.key";
 pub const ZBROWSER_VAULT_MSG_HANDLER: &str = "zenkoVault";
 pub const ZBROWSER_INSPECTOR_DEFAULT_LIMIT: usize = 40;
 pub const ZBROWSER_INSPECTOR_MAX_LIMIT: usize = 120;
+pub const ZBROWSER_DESKTOP_BINARY: &str = "zenko-browser";
+pub const ZBROWSER_IPC_SOCKET_NAME: &str = "zenko-browser.sock";
+pub const ZBROWSER_DESKTOP_GENERIC_NAME: &str = "AI-Native Web Browser";
+pub const ZBROWSER_DESKTOP_COMMENT: &str = "Ultra-light native Linux web browser powered by Zenko";
+pub const ZBROWSER_DESKTOP_MIME_TYPES: &str =
+    "text/html;text/xml;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;";
+pub const ZBROWSER_DESKTOP_CATEGORIES: &str = "Network;WebBrowser;";
+pub const ZBROWSER_IPC_CONNECT_TIMEOUT_MS: u64 = 1_500;
+pub const ZBROWSER_IPC_DISPATCH_ID_BASE: u64 = 1u64 << 40;
 pub const ZBROWSER_LAST_SESSION_FILENAME: &str = "browser_last_session.json";
 pub const ZBROWSER_START_PAGE_URI: &str = "zenko://home";
 pub const ZBROWSER_CLOSED_TABS_MAX: usize = 16;
