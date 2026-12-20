@@ -183,6 +183,45 @@ pub fn is_short_trivial_turn(
         && nonempty_lines <= SHORT_TASK_MAX_NONEMPTY_LINES
 }
 
+/// Returns `true` strictly on Turn 1 of a fresh session when the prompt is a short,
+/// pure-chat greeting or question with zero attachments, zero open tasks, zero URLs/code/flags,
+/// and zero action/domain cues (`CHAT_FAST_PATH_ACTION_CUES`).
+/// Never triggers after Turn 1 so an established KV tool-schema prefix is never busted.
+pub fn is_fresh_conversational_turn(
+    prompt: &str,
+    triage: &TriageReport,
+    permission_mode: PermissionMode,
+    is_fresh_session: bool,
+    has_attachments: bool,
+    has_open_tasks: bool,
+) -> bool {
+    if !is_fresh_session
+        || has_attachments
+        || has_open_tasks
+        || !is_short_trivial_turn(prompt, triage, permission_mode)
+    {
+        return false;
+    }
+    let trimmed = prompt.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.is_empty()
+        || trimmed.contains('`')
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("--")
+        || lower.contains("http://")
+        || lower.contains("https://")
+        || lower.contains("www.")
+    {
+        return false;
+    }
+    let words = tokenize_words(trimmed);
+    !words.is_empty()
+        && !words
+            .iter()
+            .any(|w| zenko_core::CHAT_FAST_PATH_ACTION_CUES.contains(&w.as_str()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,5 +306,78 @@ mod tests {
             &plan_mode,
             PermissionMode::Plan
         ));
+
+        // Fresh Turn-1 pure-chat fast path: triggers only on Turn 1 pure greetings/Q&A,
+        // never after Turn 1 (preserves KV tool prefix) and never on action/domain prompts.
+        for chat_prompt in ["hi", "hello!", "Do you know my name", "thanks a lot"] {
+            let rep = classify_turn(&TriageInput {
+                prompt: chat_prompt,
+                prior_turn_errors: 0,
+                permission_mode: PermissionMode::Autonomous,
+                has_fast_model: true,
+                has_plan_model: true,
+            });
+            assert!(
+                is_fresh_conversational_turn(
+                    chat_prompt,
+                    &rep,
+                    PermissionMode::Autonomous,
+                    true,
+                    false,
+                    false
+                ),
+                "expected fresh chat fast path for `{chat_prompt}`"
+            );
+            assert!(
+                !is_fresh_conversational_turn(
+                    chat_prompt,
+                    &rep,
+                    PermissionMode::Autonomous,
+                    false,
+                    false,
+                    false
+                ),
+                "must NOT trigger after Turn 1 (would bust warm tool prefix)"
+            );
+            assert!(
+                !is_fresh_conversational_turn(
+                    chat_prompt,
+                    &rep,
+                    PermissionMode::Autonomous,
+                    true,
+                    true,
+                    false
+                ),
+                "must NOT trigger when attachments are present"
+            );
+        }
+        for tool_prompt in [
+            "check our tools",
+            "read Cargo.toml",
+            "remember my email",
+            "what is the weather today",
+            "run `cargo test`",
+            "open https://example.com",
+            "இதை சரி செய்",
+        ] {
+            let rep = classify_turn(&TriageInput {
+                prompt: tool_prompt,
+                prior_turn_errors: 0,
+                permission_mode: PermissionMode::Autonomous,
+                has_fast_model: true,
+                has_plan_model: true,
+            });
+            assert!(
+                !is_fresh_conversational_turn(
+                    tool_prompt,
+                    &rep,
+                    PermissionMode::Autonomous,
+                    true,
+                    false,
+                    false
+                ),
+                "prompt `{tool_prompt}` must keep tools enabled on Turn 1"
+            );
+        }
     }
 }

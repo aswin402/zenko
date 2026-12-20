@@ -1007,18 +1007,17 @@ impl Tool for AskUserTool {
             .collect();
         ToolSpec {
             name: TOOL_ASK_USER.into(),
-            description: "Ask the user when missing required data, facing ambiguity, or seeking sign-off (`option_list`, `question_flow`, `recommendation`, `data_input`, `feedback`). Answers persist to `.zenko/sessions/<id>/zpowers/decisions.md`.".into(),
+            description: "Ask the user for missing data, ambiguity resolution, or sign-off (`option_list`, `question_flow`, `recommendation`, `data_input`, `feedback`).".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": kind_enum, "description": "UI kind (inferred if omitted)." },
-                    "title": { "type": "string", "description": "Short heading." },
-                    "question": { "type": "string", "description": "Question or request." },
-                    "context": { "type": "string", "description": "Brief rationale or tradeoff." },
-                    "selection_mode": { "type": "string", "enum": mode_enum, "description": "For `option_list`: `single` or `multi`." },
+                    "kind": { "type": "string", "enum": kind_enum },
+                    "title": { "type": "string" },
+                    "question": { "type": "string" },
+                    "context": { "type": "string" },
+                    "selection_mode": { "type": "string", "enum": mode_enum },
                     "options": {
                         "type": "array",
-                        "description": "Choices for `option_list`, alternatives for `recommendation`, or reasons for `feedback`.",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -1032,7 +1031,6 @@ impl Tool for AskUserTool {
                     },
                     "steps": {
                         "type": "array",
-                        "description": "Up to 5 sequential steps for `question_flow`.",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -1061,7 +1059,6 @@ impl Tool for AskUserTool {
                     },
                     "fields": {
                         "type": "array",
-                        "description": "Structured input fields for `data_input`.",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -1078,7 +1075,6 @@ impl Tool for AskUserTool {
                     },
                     "recommendation": {
                         "type": "object",
-                        "description": "Proposal for `recommendation`.",
                         "properties": {
                             "title": { "type": "string" },
                             "summary": { "type": "string" },
@@ -1090,8 +1086,8 @@ impl Tool for AskUserTool {
                             "alternatives_label": { "type": "string" }
                         }
                     },
-                    "allow_custom": { "type": "boolean", "description": "Allow custom freeform input." },
-                    "allow_auto_default": { "type": "boolean", "description": "Allow headless auto-default (false for missing required facts)." }
+                    "allow_custom": { "type": "boolean" },
+                    "allow_auto_default": { "type": "boolean" }
                 }
             }),
             risk: RiskLevel::Safe,
@@ -1352,16 +1348,15 @@ impl Tool for SessionTaskTool {
         ToolSpec {
             name: TOOL_SESSION_TASK.into(),
             description: format!(
-                "Manage durable SQLite Session Task DAG (`batch`, `create`, `update`, `claim`, `list`, `ready`, `delete`, `clear`). Example: {}",
+                "Manage SQLite Session Task DAG. Example: {}",
                 zenko_core::lookup_tool_input_example(TOOL_SESSION_TASK).unwrap_or("{}")
             ),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": action_enum, "description": "DAG operation (`batch` creates/updates multiple items in `tasks`)." },
+                    "action": { "type": "string", "enum": action_enum },
                     "tasks": {
                         "type": "array",
-                        "description": "Items for `batch`/`create`/`update` (matching `id` patches in place; new/omitted `id` creates).",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -1380,19 +1375,19 @@ impl Tool for SessionTaskTool {
                             }
                         }
                     },
-                    "replace_existing": { "type": "boolean", "description": "Atomically replace all session tasks on `batch`." },
-                    "id": { "type": "string", "description": "Task ID." },
+                    "replace_existing": { "type": "boolean" },
+                    "id": { "type": "string" },
                     "title": { "type": "string" },
                     "description": { "type": "string" },
-                    "active_label": { "type": "string", "description": "Live progress label." },
+                    "active_label": { "type": "string" },
                     "status": { "type": "string", "enum": status_enum },
-                    "depends_on": { "type": "array", "items": { "type": "string" }, "description": "Prerequisite task IDs." },
-                    "add_depends_on": { "type": "array", "items": { "type": "string" }, "description": "Append prerequisite IDs." },
+                    "depends_on": { "type": "array", "items": { "type": "string" } },
+                    "add_depends_on": { "type": "array", "items": { "type": "string" } },
                     "owner_agent": { "type": "string" },
-                    "verification_cmd": { "type": "string", "description": "Build/test command proving completion." },
-                    "verification_evidence": { "type": "string", "description": "Verification pass/fail output." },
+                    "verification_cmd": { "type": "string" },
+                    "verification_evidence": { "type": "string" },
                     "notes": { "type": "string" },
-                    "priority": { "type": "integer", "description": "Higher sorts first." }
+                    "priority": { "type": "integer" }
                 },
                 "required": ["action"]
             }),

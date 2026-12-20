@@ -33,18 +33,18 @@ impl Tool for GlobFindTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_GLOB_FIND.into(),
-            description: "Fast `.gitignore`-respecting wildcard file discovery (`*`, `**`, `?`, `[a-z]`, `{a,b}`). Defaults to sorting by modification time (most recently edited files first).".into(),
+            description: "Fast `.gitignore`-respecting wildcard file discovery sorted by mtime or path.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "pattern": { "type": "string", "description": "Glob pattern (e.g. `**/*.rs`, `src/**/*.{ts,tsx}`, `Cargo.toml`). Defaults to `**/*`." },
-                    "path": { "type": "string", "description": "Base directory inside workspace or `hub:` (default '.')." },
-                    "sort": { "type": "string", "enum": ["mtime", "path"], "description": "Result order: `mtime` (newest first, default) or `path` (lexicographical)." },
-                    "file_type": { "type": "string", "enum": ["file", "dir", "any"], "description": "Match only files (default), directories, or both." },
-                    "max_depth": { "type": "integer", "description": "Optional max directory depth." },
-                    "include_hidden": { "type": "boolean", "description": "Include hidden dotfiles/directories (default false)." },
-                    "respect_gitignore": { "type": "boolean", "description": "Respect `.gitignore` rules (default true)." },
-                    "max_results": { "type": "integer", "description": "Maximum paths to return (default 100, cap 500)." }
+                    "pattern": { "type": "string" },
+                    "path": { "type": "string" },
+                    "sort": { "type": "string", "enum": ["mtime", "path"] },
+                    "file_type": { "type": "string", "enum": ["file", "dir", "any"] },
+                    "max_depth": { "type": "integer" },
+                    "include_hidden": { "type": "boolean" },
+                    "respect_gitignore": { "type": "boolean" },
+                    "max_results": { "type": "integer" }
                 }
             }),
             risk: RiskLevel::Safe,

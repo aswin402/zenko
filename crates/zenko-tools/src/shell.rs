@@ -290,22 +290,22 @@ impl Tool for ShellExecTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_SHELL_EXEC.into(),
-            description: "Execute a shell command inside the workspace (or jailed `cwd`) with OS-native Landlock write sandboxing, sanitized env vars (zero secrets), timeout, output bounds, live background demotion, and optional persistent Unix PTY terminal sessions (`session` + `pty_action` preserving `cd`, `export`, virtualenvs, and TTY REPLs across turns).".into(),
+            description: "Run a sandboxed shell command (or persistent PTY via `session`+`pty_action`) with optional background handoff.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "command": { "type": "string", "description": "Shell command to run (required for stateless exec and `pty_action=\"exec\"`)" },
-                    "cwd": { "type": "string", "description": "Optional working directory relative to workspace (or `hub:...`), strictly jailed inside workspace/hub" },
-                    "session": { "type": "string", "description": "Optional persistent PTY session name (e.g. `dev`, `py`) to preserve `cd`, `export`, virtualenvs, and TTY state across turns" },
-                    "pty_action": { "type": "string", "enum": PTY_ACTIONS, "description": "Persistent PTY operation when `session` is used: `exec` (default), `send` (raw interactive stdin), `close`, or `list`" },
-                    "input": { "type": "string", "description": "Raw stdin text for `pty_action=\"send\"` (include `\\n` if pressing Enter)" },
-                    "wait_ms": { "type": "integer", "description": "Milliseconds to collect PTY output after `pty_action=\"send\"` (default 350, max 10000)" },
-                    "kind": { "type": "string", "enum": ["shell", "build", "dev", "debug", "script", "cron", "browser", "subagent"], "description": "Optional ZenkoTasks category (auto-inferred from command if omitted)" },
-                    "label": { "type": "string", "description": "Optional human-readable task label" },
-                    "timeout_secs": { "type": "integer", "description": "Optional foreground timeout override in seconds" },
-                    "run_in_background": { "type": "boolean", "description": "Run asynchronously as a managed ZenkoTask; streams output to ~/.zenko/tasks/<kind>/ and returns task_id immediately" },
-                    "auto_background_after_secs": { "type": "integer", "description": "Optional seconds to wait before seamlessly handing off a long-running command to ZenkoTasks instead of killing it" },
-                    "raw": { "type": "boolean", "description": "Optional bypass flag: return uncompressed raw output (skips Read-Less & custom filters while remaining tracked in the economy ledger)" }
+                    "command": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "session": { "type": "string", "description": "Persistent PTY session name." },
+                    "pty_action": { "type": "string", "enum": PTY_ACTIONS },
+                    "input": { "type": "string", "description": "Stdin for `pty_action=\"send\"`." },
+                    "wait_ms": { "type": "integer" },
+                    "kind": { "type": "string", "enum": ["shell", "build", "dev", "debug", "script", "cron", "browser", "subagent"] },
+                    "label": { "type": "string" },
+                    "timeout_secs": { "type": "integer" },
+                    "run_in_background": { "type": "boolean" },
+                    "auto_background_after_secs": { "type": "integer" },
+                    "raw": { "type": "boolean" }
                 }
             }),
             risk: RiskLevel::Dangerous,

@@ -685,6 +685,23 @@ fn compact_deferred_brief(desc: &str, max_chars: usize) -> String {
     where
         F: Fn(&ToolSpec) -> bool,
     {
+        self.deferred_catalog_text_with_options(demoted_tools, avail, false, allow)
+    }
+
+    /// Formats `<deferred_tools>` in either detailed mode (`compact_names_only = false`) or
+    /// ultra-compact ToolSet-grouped name-only index mode (`compact_names_only = true`), which
+    /// trims ~70% of Tier-2 catalog tokens while keeping every permitted tool discoverable via
+    /// `tool_search` and 1-hop callable via `invoke_tool(tool, args)`.
+    pub fn deferred_catalog_text_with_options<F>(
+        &self,
+        demoted_tools: &BTreeSet<String>,
+        avail: &ToolAvailabilityContext,
+        compact_names_only: bool,
+        allow: F,
+    ) -> Option<String>
+    where
+        F: Fn(&ToolSpec) -> bool,
+    {
         let mut grouped: BTreeMap<ToolSet, Vec<String>> = BTreeMap::new();
         let mut mcp_omitted: usize = 0;
         if let Ok(map) = self.tools.read() {
@@ -705,11 +722,16 @@ fn compact_deferred_brief(desc: &str, max_chars: usize) -> String {
                     mcp_omitted += 1;
                     continue;
                 }
-                let brief = Self::compact_deferred_brief(
-                    &spec.description,
-                    zenko_core::DEFERRED_CATALOG_MAX_BRIEF_CHARS,
-                );
-                entry.push(format!("  - `{name}`: {brief}"));
+                match compact_names_only {
+                    true => entry.push(name.clone()),
+                    false => {
+                        let brief = Self::compact_deferred_brief(
+                            &spec.description,
+                            zenko_core::DEFERRED_CATALOG_MAX_BRIEF_CHARS,
+                        );
+                        entry.push(format!("  - `{name}`: {brief}"));
+                    }
+                }
             }
         }
         if grouped.is_empty() {
@@ -718,20 +740,36 @@ fn compact_deferred_brief(desc: &str, max_chars: usize) -> String {
         if mcp_omitted > 0
             && let Some(mcp_items) = grouped.get_mut(&ToolSet::Mcp)
         {
-            mcp_items.push(format!(
-                "  - ... (+{mcp_omitted} more MCP tools; discover via `{TOOL_TOOL_SEARCH}(toolset=\"mcp\", query=\"...\")`)"
-            ));
+            match compact_names_only {
+                true => mcp_items.push(format!("+{mcp_omitted} more")),
+                false => mcp_items.push(format!(
+                    "  - ... (+{mcp_omitted} more MCP tools; discover via `{TOOL_TOOL_SEARCH}(toolset=\"mcp\", query=\"...\")`)"
+                )),
+            }
         }
         let mut sections = Vec::with_capacity(grouped.len());
         for (set, items) in grouped {
             let desc = find_toolset_descriptor(set);
-            sections.push(format!("[{}] {}\n{}", desc.slug, desc.label, items.join("\n")));
+            match compact_names_only {
+                true => sections.push(format!("[{}] {}", desc.slug, items.join(", "))),
+                false => sections.push(format!(
+                    "[{}] {}\n{}",
+                    desc.slug,
+                    desc.label,
+                    items.join("\n")
+                )),
+            }
         }
+        let header = match compact_names_only {
+            true => format!(
+                "Deferred tools by ToolSet — call `{TOOL_TOOL_SEARCH}` for schemas or `{TOOL_INVOKE_TOOL}(tool, args)` / `batch_tools` to run directly with zero cache drift:"
+            ),
+            false => format!(
+                "Additional specialized tools grouped by ToolSet (inspect schemas via `{TOOL_TOOL_SEARCH}` with `query`, `toolset`, or `names`; execute any listed tool via `{TOOL_INVOKE_TOOL}(tool, args)` or `batch_tools` to keep KV prompt cache 100% frozen):"
+            ),
+        };
         Some(format!(
-            "<deferred_tools>\n\
-             Additional specialized tools grouped by ToolSet (inspect schemas via `{TOOL_TOOL_SEARCH}` with `query`, `toolset`, or `names`; execute any listed tool via `{TOOL_INVOKE_TOOL}(tool, args)` or `batch_tools` to keep KV prompt cache 100% frozen):\n\
-             {}\n\
-             </deferred_tools>",
+            "<deferred_tools>\n{header}\n{}\n</deferred_tools>",
             sections.join("\n")
         ))
     }
@@ -1346,6 +1384,24 @@ mod tests {
             first_line.len() <= zenko_core::DEFERRED_CATALOG_MAX_BRIEF_CHARS + 40,
             "unpunctuated description must be clamped (len={}): {first_line}",
             first_line.len()
+        );
+
+        let compact = reg
+            .deferred_catalog_text_with_options(&BTreeSet::new(), &avail, true, |_| true)
+            .expect("compact catalog");
+        assert!(
+            compact.contains("[mcp] mcp__srv__tool_00, mcp__srv__tool_01"),
+            "compact catalog should group tool names inline per ToolSet:\n{compact}"
+        );
+        assert!(
+            compact.contains("+15 more"),
+            "compact catalog should preserve MCP overflow marker:\n{compact}"
+        );
+        assert!(
+            compact.len() * 2 < catalog.len(),
+            "compact name-only catalog ({} B) should be <50% of detailed catalog ({} B)",
+            compact.len(),
+            catalog.len()
         );
     }
 }

@@ -815,12 +815,39 @@ impl AgentRuntime {
         let mut workflow_trace = crate::workflow_miner::TurnWorkflowTrace::new();
         let mut adaptive_loop = crate::adaptive_loop::AdaptiveLoopState::new();
         let task_kind = orch.triage.tier.as_str().to_string();
-        let mut booster_profile = crate::adaptive_loop::evaluate_model_booster_profile(
+        let active_concise_mode = self.effective_concise_mode(&session_id, cfg, &initial_branch);
+        let style_yield = match self.has_explicit_concise_override(&session_id, &initial_branch) {
+            true => None,
+            false => snapshot.custom_prose_style_source.as_deref(),
+        };
+        let mut active_minimalism_mode =
+            self.effective_minimalism_mode(&session_id, cfg, &initial_branch);
+        let mut active_zmode = self.effective_zmode(&session_id, cfg, &initial_branch);
+        let is_fresh_session = parent_for_user.is_none()
+            && abandoned_branch_summary.is_none()
+            && latest_rewind_summary.is_none()
+            && initial_branch
+                .iter()
+                .all(|ev| head_id.as_deref() == Some(ev.id.as_str()) || ev.role == EventRole::System);
+        let fresh_chat_fast_path = active_role.is_none()
+            && opts.output_schema.is_none()
+            && !effective_custom_read_only
+            && custom_tool_subset.is_empty()
+            && crate::orchestrator::triage::is_fresh_conversational_turn(
+                user_text,
+                &orch.triage,
+                effective_permission,
+                is_fresh_session,
+                !opts.attachments.is_empty(),
+                has_open_tasks,
+            );
+        let mut booster_profile = crate::adaptive_loop::evaluate_model_booster_profile_for_zmode(
             &self.store,
             &last_served_provider,
             &last_served_model,
             &task_kind,
             context_window,
+            active_zmode,
         );
         let unpruned_eager_specs = self.tools.specs_for_session_filtered(
             cfg.context.deferred_tool_loading,
@@ -836,7 +863,7 @@ impl AgentRuntime {
         };
         let has_frozen_demotions =
             cfg.context.freeze_tool_schemas && self.frozen_tool_demotions_for(&session_id).is_some();
-        if cfg.context.deferred_tool_loading && !has_frozen_demotions {
+        if cfg.context.deferred_tool_loading && !has_frozen_demotions && !fresh_chat_fast_path {
             let remaining_eager_specs: Vec<ToolSpec> = unpruned_eager_specs
                 .iter()
                 .filter(|s| !effective_demoted_tools.contains(&s.name))
@@ -879,33 +906,28 @@ impl AgentRuntime {
         // Publish active demotions onto `session_scope` BEFORE entering `ActiveSessionScopeGuard`
         // so `tool_search` & `list_toolsets` always discover every budget-demoted tool seamlessly.
         session_scope.demoted_tools = effective_demoted_tools.clone();
-        let eager_tool_costs: Vec<(String, u32)> = unpruned_eager_specs
-            .iter()
-            .map(|s| {
-                (
-                    s.name.clone(),
-                    estimate_tool_specs_tokens(std::slice::from_ref(s)) as u32,
-                )
-            })
-            .collect();
-        let unpruned_eager_tokens = estimate_tool_specs_tokens(&unpruned_eager_specs);
+        let eager_tool_costs: Vec<(String, u32)> = match fresh_chat_fast_path {
+            true => Vec::new(),
+            false => unpruned_eager_specs
+                .iter()
+                .map(|s| {
+                    (
+                        s.name.clone(),
+                        estimate_tool_specs_tokens(std::slice::from_ref(s)) as u32,
+                    )
+                })
+                .collect(),
+        };
 
-        let deferred_catalog = match cfg.context.deferred_tool_loading {
-            true => self.tools.deferred_catalog_text_with_demotions(
+        let deferred_catalog = match cfg.context.deferred_tool_loading && !fresh_chat_fast_path {
+            true => self.tools.deferred_catalog_text_with_options(
                 &effective_demoted_tools,
                 &session_scope.availability,
+                zenko_core::find_zmode(active_zmode).compact_deferred_catalog,
                 |spec| session_scope.permits_spec(spec),
             ),
             false => None,
         };
-        let active_concise_mode = self.effective_concise_mode(&session_id, cfg, &initial_branch);
-        let style_yield = match self.has_explicit_concise_override(&session_id, &initial_branch) {
-            true => None,
-            false => snapshot.custom_prose_style_source.as_deref(),
-        };
-        let mut active_minimalism_mode =
-            self.effective_minimalism_mode(&session_id, cfg, &initial_branch);
-        let mut active_zmode = self.effective_zmode(&session_id, cfg, &initial_branch);
         let mut effective_system_prompt = snapshot.compose_system_prompt(deferred_catalog.as_deref());
         if let Some(concise_block) = render_concise_prompt_block(
             active_concise_mode,
@@ -1024,7 +1046,7 @@ impl AgentRuntime {
             });
         }
 
-        let mut turn_reminders: HashMap<String, Vec<String>> = HashMap::new();
+        let mut turn_reminders = self.snapshot_anchored_reminders(&session_id);
         let mut turn_excluded_routes: Vec<(String, String)> = Vec::new();
         let mut route_drop_counts: HashMap<(String, String), usize> = HashMap::new();
         for iter_idx in 0..max_iters {
@@ -1119,21 +1141,26 @@ impl AgentRuntime {
                 true => BTreeSet::new(),
                 false => self.activated_deferred_for(&session_id),
             };
-            let active_tool_specs = self.tools.specs_for_session_with_demotions(
-                cfg.context.deferred_tool_loading,
-                &active_deferred,
-                &effective_demoted_tools,
-                &session_scope.availability,
-                |spec| session_scope.permits_spec(spec),
-            );
+            let active_tool_specs = match fresh_chat_fast_path {
+                true => Vec::new(),
+                false => self.tools.specs_for_session_with_demotions(
+                    cfg.context.deferred_tool_loading,
+                    &active_deferred,
+                    &effective_demoted_tools,
+                    &session_scope.availability,
+                    |spec| session_scope.permits_spec(spec),
+                ),
+            };
             last_active_tool_specs = active_tool_specs.clone();
             let live_bpt = self.prefix_cache.calibrated_bpt(&session_id);
             let active_specs_tokens =
                 estimate_tool_specs_tokens_calibrated(&active_tool_specs, live_bpt);
             let iter_sys_tokens = estimate_text_tokens_calibrated(&effective_system_prompt, live_bpt);
-            if iter_idx == 0 && !economy_pruned_tools.is_empty() {
+            if !fresh_chat_fast_path && iter_idx == 0 && !effective_demoted_tools.is_empty() {
+                let calibrated_unpruned =
+                    estimate_tool_specs_tokens_calibrated(&unpruned_eager_specs, live_bpt);
                 economy_trace.pruned_tokens_saved_per_iter =
-                    unpruned_eager_tokens.saturating_sub(active_specs_tokens);
+                    calibrated_unpruned.saturating_sub(active_specs_tokens);
             }
             let prefix_tokens = iter_sys_tokens + active_specs_tokens;
 
@@ -1395,7 +1422,8 @@ impl AgentRuntime {
                         }
                     }
                 }
-                if orch.triage.tier != zenko_core::ExecutionTier::Instant
+                if !fresh_chat_fast_path
+                    && orch.triage.tier != zenko_core::ExecutionTier::Instant
                     && active_role.is_none()
                 {
                     let live_skills = self.live_skills_for_workspace(&tool_ctx.workspace_dir, cfg);
@@ -1682,7 +1710,8 @@ impl AgentRuntime {
                     );
                 }
             }
-            if iter_idx == 0
+            if !fresh_chat_fast_path
+                && iter_idx == 0
                 && !compacted_now
                 && let Some(zp_recall) = crate::zpowers::build_zpowers_recall_block(
                     &zpowers_ws,
@@ -1806,6 +1835,11 @@ impl AgentRuntime {
                         .find(|ev| ev.role != EventRole::System)
                         .map(|ev| ev.id.clone())
                     {
+                        self.record_anchored_reminder(
+                            &session_id,
+                            &anchor_id,
+                            assembled.rendered.clone(),
+                        );
                         turn_reminders
                             .entry(anchor_id)
                             .or_default()
@@ -2662,6 +2696,7 @@ impl AgentRuntime {
                             output: ToolOutput::err(denied),
                             duration_ms: 0,
                             was_coerced,
+                            via_invoke_proxy: false,
                         },
                     ));
                     continue;
@@ -2823,6 +2858,7 @@ impl AgentRuntime {
                                     output: ToolOutput::err(tool_err),
                                     duration_ms: 0,
                                     was_coerced,
+                                    via_invoke_proxy: false,
                                 },
                             ));
                         }
@@ -3664,7 +3700,8 @@ impl AgentRuntime {
                             })
                         }),
                     (false, name, false)
-                        if self.tools.is_deferred(name)
+                        if !done.via_invoke_proxy
+                            && self.tools.is_deferred(name)
                             && persisted_deferred.insert(name.to_string()) =>
                     {
                         Some(json!({
@@ -4277,7 +4314,7 @@ impl AgentRuntime {
         }
 
         if cfg.economy.enabled && session.parent_session_id.is_none() {
-            let econ_update = crate::economy::after_turn_update(
+            let mut econ_update = crate::economy::after_turn_update(
                 &self.store,
                 &cfg.economy,
                 &session_id,
@@ -4286,6 +4323,7 @@ impl AgentRuntime {
                 tool_calls_count,
                 ended_with_final_text,
             );
+            econ_update.pruned_deferred_to_next_session = cfg.context.freeze_tool_schemas;
             if let Some(detail) = econ_update.summary_line() {
                 self.emit(AgentEvent::OrchestratorUpdated {
                     session_id: session_id.clone(),

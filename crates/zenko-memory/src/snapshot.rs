@@ -1701,7 +1701,7 @@ impl SnapshotManager {
         });
         if !active_skills.is_empty() {
             let header = format!(
-                "\n\n<available_skills>\nProgressive skill catalog — BEFORE planning or editing, check whether any skill below matches the user's task (including `zpowers-*` playbooks and domain skills) and invoke `{TOOL_SKILL_VIEW}(slug)` (with optional `file_path` for reference subfiles) to load and follow its exact procedure:\n"
+                "\n\n<available_skills>\nOn-demand skill catalog — only invoke `{TOOL_SKILL_VIEW}(slug)` (with optional `file_path`) when a complex multi-step workflow genuinely requires a playbook below; skip for straightforward lookups, Q&A, or single-step edits:\n"
             );
             tier2.push_str(&header);
             let budget_tokens = skills_cfg.catalog_max_tokens;

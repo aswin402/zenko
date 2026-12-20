@@ -449,23 +449,18 @@ impl Tool for ReadFileTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_READ_FILE.into(),
-            description: "Read a workspace, `hub:`, `artifact:`, or unified virtual `zenko://` context URI (`zenko://memories`, `zenko://skills/<slug>`, `zenko://brain/<id>`, `zenko://wiki/<id>`, `zenko://research/<slug>`, `zenko://knowledge/<id>`, `zenko://sessions/<id>`). Supports hash-anchored `lines`, multi-range slices, targeted `symbol`/`symbols`, `mode=\"outline\"`, and zero-LLM progressive `mode=\"l0\"` (abstract) / `mode=\"l1\"` (overview) / `mode=\"l2\"` (full).".into(),
+            description: "Read workspace, `hub:`, `artifact:`, or `zenko://` context URI (`lines`, `outline`, `symbol`/`symbols`, `ranges`, or `l0`/`l1`/`l2`).".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Relative workspace, `hub:`, `artifact:`, or `zenko://...` virtual context URI" },
-                    "mode": { "type": "string", "enum": READ_FILE_MODES, "description": "`lines` (default) for hash-anchored line content, `outline` for structural symbol map, or `l0`/`l1`/`l2` for progressive context tiers" },
-                    "symbol": { "type": "string", "description": "One-shot targeted structural symbol name (function, struct, class, section) returning ONLY that symbol's hash-anchored lines" },
-                    "symbols": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": format!("Optional list of up to {READ_FILE_MAX_SYMBOL_QUERIES} targeted symbol names to read in a single call")
-                    },
-                    "start_line": { "type": "integer", "description": "1-based start line (default 1)" },
-                    "end_line": { "type": "integer", "description": format!("1-based inclusive end line (default start_line + {DEFAULT_READ_FILE_LINE_WINDOW})") },
+                    "path": { "type": "string", "description": "Workspace, `hub:`, `artifact:`, or `zenko://...` path." },
+                    "mode": { "type": "string", "enum": READ_FILE_MODES },
+                    "symbol": { "type": "string", "description": "Single symbol name." },
+                    "symbols": { "type": "array", "items": { "type": "string" } },
+                    "start_line": { "type": "integer" },
+                    "end_line": { "type": "integer" },
                     "ranges": {
                         "type": "array",
-                        "description": format!("Optional list of up to {READ_FILE_MAX_RANGES} `{{start_line, end_line}}` slices to read multiple sections in one call"),
                         "items": {
                             "type": "object",
                             "properties": {
@@ -475,9 +470,9 @@ impl Tool for ReadFileTool {
                             "required": ["start_line"]
                         }
                     },
-                    "max_symbols": { "type": "integer", "description": format!("Optional symbol cap when `mode=\"outline\"` (default {OUTLINE_MAX_ENTRIES})") },
-                    "raw": { "type": "boolean", "description": "Optional Shunt bypass: read raw lines directly even when the file exceeds the Shunt large-file threshold or is a structured document (`.pdf`, `.ipynb`, `.docx`, `.pptx`, `.xlsx`, `.epub`)" },
-                    "extract_document": { "type": "boolean", "description": "Set true to extract structured Markdown from OpenAPI `.json`/`.yaml` specifications as well as binary documents (`.pdf`, `.ipynb`, `.docx`, `.pptx`, `.xlsx`, `.epub` are auto-extracted unless `raw=true`)" }
+                    "max_symbols": { "type": "integer" },
+                    "raw": { "type": "boolean" },
+                    "extract_document": { "type": "boolean" }
                 },
                 "required": ["path"]
             }),
@@ -1174,26 +1169,21 @@ impl Tool for HashEditTool {
         ToolSpec {
             name: TOOL_HASH_EDIT.into(),
             description: format!(
-                "Apply atomic hashline edits (`replace`, `insert_after`, `insert_before`, `delete`) anchored by 3-char hashes from `read_file`; returns fresh lines inline on hash mismatch. Example: {}",
+                "Atomic 3-char hashline edits (`replace`, `insert_after`, `insert_before`, `delete`). Example: {}",
                 zenko_core::lookup_tool_input_example(TOOL_HASH_EDIT).unwrap_or("{}")
             ),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Workspace or `hub:` file path" },
-                    "op": {
-                        "type": "string",
-                        "enum": HASH_EDIT_OPS,
-                        "description": "Edit operation for single-hunk mode: `replace` (default), `insert_after`, `insert_before`, or `delete`"
-                    },
-                    "start_line": { "type": "integer", "description": "1-based start/anchor line (single-hunk mode)" },
-                    "start_hash": { "type": "string", "description": "3-char hash of start_line (single-hunk mode)" },
-                    "end_line": { "type": "integer", "description": "1-based inclusive end line (defaults to start_line)" },
-                    "end_hash": { "type": "string", "description": "3-char hash of end_line (defaults to start_hash when single line)" },
-                    "replacement": { "type": "string", "description": "Replacement or inserted text (optional for `delete`)" },
+                    "path": { "type": "string" },
+                    "op": { "type": "string", "enum": HASH_EDIT_OPS },
+                    "start_line": { "type": "integer" },
+                    "start_hash": { "type": "string" },
+                    "end_line": { "type": "integer" },
+                    "end_hash": { "type": "string" },
+                    "replacement": { "type": "string" },
                     "edits": {
                         "type": "array",
-                        "description": "Multi-hunk atomic edits applied bottom-up in one write (non-conflicting line anchors/spans)",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -2138,20 +2128,19 @@ impl Tool for ApplyPatchTool {
         ToolSpec {
             name: TOOL_APPLY_PATCH.into(),
             description: format!(
-                "Atomically apply single-file (`path`+`old_text`/`new_text` or `edits[]`), multi-file (`files[]`), or unified/Codex `patch` edits with two-phase validation and tolerant seeking. Example: {}",
+                "Atomic single-file (`path`+`old_text`/`new_text` or `edits[]`), multi-file (`files[]`), or unified/Codex `patch` edits. Example: {}",
                 zenko_core::lookup_tool_input_example(TOOL_APPLY_PATCH).unwrap_or("{}")
             ),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Workspace or `hub:` file path (single-file mode)" },
-                    "old_text": { "type": "string", "description": "Existing block to locate (single-file mode)" },
-                    "new_text": { "type": "string", "description": "Replacement block (single-file mode)" },
-                    "replace_all": { "type": "boolean", "description": "Replace every non-overlapping match instead of requiring uniqueness (default false)" },
-                    "expected_occurrences": { "type": "integer", "description": "Optional exact expected match count guard" },
+                    "path": { "type": "string" },
+                    "old_text": { "type": "string" },
+                    "new_text": { "type": "string" },
+                    "replace_all": { "type": "boolean" },
+                    "expected_occurrences": { "type": "integer" },
                     "edits": {
                         "type": "array",
-                        "description": "Atomic sequential list of `{old_text, new_text, replace_all?, expected_occurrences?}` edits (single-file mode)",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -2165,7 +2154,6 @@ impl Tool for ApplyPatchTool {
                     },
                     "files": {
                         "type": "array",
-                        "description": "Two-phase atomic multi-file transaction (`create`, `update`, `move`, `delete`) across up to 24 jailed files",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -2195,10 +2183,7 @@ impl Tool for ApplyPatchTool {
                             "required": ["path"]
                         }
                     },
-                    "patch": {
-                        "type": "string",
-                        "description": "Multi-file patch block (raw or fenced): accepts EITHER Codex (`*** Begin Patch ... *** End Patch`) OR standard POSIX/Git unified diff (`--- a/file` / `+++ b/file` / `@@ ... @@`)"
-                    }
+                    "patch": { "type": "string", "description": "Codex or unified diff patch block." }
                 }
             }),
             risk: RiskLevel::Moderate,
@@ -2413,20 +2398,14 @@ impl Tool for WriteFileTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_WRITE_FILE.into(),
-            description: "Create, overwrite, or atomically append (`append: true`) to a file inside the workspace through kernel-confined `O_NOFOLLOW` writes. Protects against blind overwrites of existing unread files (pass `overwrite: true` to replace intentionally) and blocks silent clobbers when a previously read file changed externally on disk.".into(),
+            description: "Create, overwrite (`overwrite: true`), or append (`append: true`) a workspace/`hub:` file with freshness checks.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string" },
                     "content": { "type": "string" },
-                    "overwrite": {
-                        "type": "boolean",
-                        "description": "Explicitly allow overwriting an existing file that has not been read in this session (default false)"
-                    },
-                    "append": {
-                        "type": "boolean",
-                        "description": "Atomically append `content` to the end of the file (creating it if missing) without rewriting prior contents (default false)"
-                    }
+                    "overwrite": { "type": "boolean" },
+                    "append": { "type": "boolean" }
                 },
                 "required": ["path", "content"]
             }),

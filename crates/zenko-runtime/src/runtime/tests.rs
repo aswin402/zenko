@@ -4449,3 +4449,197 @@ async fn autonomous_mode_does_not_false_trigger_ifc_approvals_on_prose_or_local_
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn anchored_reminders_preserve_kv_prefix_and_zmode_ultra_slashes_tool_tokens() {
+    let dir = std::env::temp_dir().join(format!("zenko_kv_zmode_bench_{}", zenko_core::new_id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let mut cfg = ZenkoConfig::default();
+    cfg.general.data_dir = dir.join("data").display().to_string();
+    cfg.general.hub_dir = dir.join("hub").display().to_string();
+    cfg.general.workspace_dir = dir.display().to_string();
+    cfg.context.zmode = zenko_core::ZMode::Ultra;
+    let (rt, _logs) = AgentRuntime::build(dir.join("zenko.toml"), cfg.clone()).expect("build runtime");
+    let rt = Arc::new(rt);
+
+    let sess = rt
+        .store
+        .create_session("kv-zmode", "webui", None, None, PermissionMode::Autonomous)
+        .expect("create session");
+
+    // 1. Anchored Tier-3 reminders persist on SessionControl so Turn 2 keeps Turn 1's exact
+    //    serialized message bytes -> PrefixCacheEngine reports FullHit (no history_diverged!).
+    let u1 = rt
+        .store
+        .append_event(
+            &sess.id,
+            None,
+            EventRole::User,
+            EventKind::Message,
+            json!({ "text": "hello" }),
+            &UsageStats::default(),
+        )
+        .expect("u1");
+    rt.record_anchored_reminder(&sess.id, &u1.id, "<zpowers_recall>state</zpowers_recall>".into());
+    let branch_t1 = rt.store.get_active_branch(&sess.id).expect("b1");
+    let refs_t1: Vec<&SessionEvent> = branch_t1.iter().collect();
+    let rem_t1 = rt.snapshot_anchored_reminders(&sess.id);
+    let msgs_t1 = events_to_chat_messages_with_reminders(&refs_t1, "gpt-6.2-sol", &rem_t1);
+
+    let sys = "system prompt";
+    let tools: Vec<ToolSpec> = Vec::new();
+    let d1 = rt.prefix_cache.evaluate_and_record(&sess.id, sys, &tools, &msgs_t1, false);
+    assert_eq!(d1.drift_reason, zenko_core::PrefixDriftReason::FirstTurn);
+
+    let a1 = rt
+        .store
+        .append_event(
+            &sess.id,
+            Some(&u1.id),
+            EventRole::Assistant,
+            EventKind::Message,
+            json!({ "text": "hi there" }),
+            &UsageStats::default(),
+        )
+        .expect("a1");
+    let _u2 = rt
+        .store
+        .append_event(
+            &sess.id,
+            Some(&a1.id),
+            EventRole::User,
+            EventKind::Message,
+            json!({ "text": "second turn" }),
+            &UsageStats::default(),
+        )
+        .expect("u2");
+    let branch_t2 = rt.store.get_active_branch(&sess.id).expect("b2");
+    let refs_t2: Vec<&SessionEvent> = branch_t2.iter().collect();
+    let rem_t2 = rt.snapshot_anchored_reminders(&sess.id);
+    let msgs_t2 = events_to_chat_messages_with_reminders(&refs_t2, "gpt-6.2-sol", &rem_t2);
+    let d2 = rt.prefix_cache.evaluate_and_record(&sess.id, sys, &tools, &msgs_t2, false);
+    assert_eq!(
+        d2.drift_reason,
+        zenko_core::PrefixDriftReason::FullHit,
+        "Turn 2 must keep Turn 1 anchored reminder intact and hit KV prefix cache cleanly"
+    );
+
+    // 2. Measure compressed eager tool schemas & ZMode::Ultra Goldilocks budget + compact catalog
+    let avail = ToolAvailabilityContext {
+        has_mcp_servers: false,
+        has_skills: true,
+        is_subagent: false,
+        zpowers_enabled: true,
+        web_search_enabled: true,
+        browser_enabled: true,
+        read_only: false,
+    };
+    let all_eager = rt
+        .tools
+        .specs_for_session_filtered(true, &BTreeSet::new(), &avail, |_| true);
+    let all_eager_tokens = estimate_tool_specs_tokens(&all_eager);
+    let ultra_budget = crate::adaptive_loop::compute_goldilocks_schema_budget_for_zmode(
+        200_000,
+        0.0,
+        zenko_core::ZMode::Ultra,
+    );
+    let ultra_demotions = crate::adaptive_loop::compute_knapsack_tool_demotions(
+        &all_eager,
+        &BTreeSet::new(),
+        ultra_budget,
+        |s| estimate_tool_specs_tokens(std::slice::from_ref(s)),
+    );
+    let ultra_active = rt.tools.specs_for_session_with_demotions(
+        true,
+        &BTreeSet::new(),
+        &ultra_demotions,
+        &avail,
+        |_| true,
+    );
+    let ultra_tokens = estimate_tool_specs_tokens(&ultra_active);
+    let detailed_deferred = rt
+        .tools
+        .deferred_catalog_text_with_options(&ultra_demotions, &avail, false, |_| true)
+        .expect("detailed catalog");
+    let compact_deferred = rt
+        .tools
+        .deferred_catalog_text_with_options(&ultra_demotions, &avail, true, |_| true)
+        .expect("compact catalog");
+    let detailed_def_toks = estimate_text_tokens(&detailed_deferred);
+    let compact_def_toks = estimate_text_tokens(&compact_deferred);
+
+    let mut per_tool: Vec<(String, usize)> = all_eager
+        .iter()
+        .map(|s| (s.name.clone(), estimate_tool_specs_tokens(std::slice::from_ref(s))))
+        .collect();
+    per_tool.sort_by(|a, b| b.1.cmp(&a.1));
+    println!(
+        "[v0.1.227 BENCH] all_eager={} tools ({} tok) | ultra_active={} tools ({} tok, demoted={}) | deferred_catalog: detailed={} tok -> compact={} tok",
+        all_eager.len(),
+        all_eager_tokens,
+        ultra_active.len(),
+        ultra_tokens,
+        ultra_demotions.len(),
+        detailed_def_toks,
+        compact_def_toks
+    );
+    println!("[v0.1.227 BENCH] per-tool tokens: {:?}", per_tool);
+    println!(
+        "[v0.1.227 BENCH] ultra active tools: {:?}",
+        ultra_active.iter().map(|s| s.name.as_str()).collect::<Vec<_>>()
+    );
+    assert!(
+        all_eager_tokens < 4_600,
+        "compressed full eager schemas ({all_eager_tokens} tok) should be far below legacy ~6,400 tok"
+    );
+    assert!(
+        ultra_tokens <= ultra_budget + 250,
+        "ZMode::Ultra active schemas ({ultra_tokens} tok) must fit near Ultra budget ({ultra_budget} tok)"
+    );
+    assert!(
+        compact_def_toks * 2 < detailed_def_toks,
+        "compact deferred catalog ({compact_def_toks} tok) must save >50% vs detailed ({detailed_def_toks} tok)"
+    );
+
+    // 3. `invoke_tool` executes a deferred/demoted tool with `via_invoke_proxy = true` so
+    //    frozen `tools[]` never activates extra schemas mid-session.
+    let tool_ctx = ToolContext {
+        session_id: sess.id.clone(),
+        workspace_dir: dir.clone(),
+        data_dir: dir.join("data"),
+        hub_dir: dir.join("hub"),
+        shell_timeout_secs: 10,
+        auto_background_after_secs: 0,
+        max_output_bytes: 16_384,
+        headless_no_wait: true,
+        demote_bg: Arc::new(Notify::new()),
+        file_state: Some(rt.file_state.clone() as Arc<dyn FileStateBridge>),
+    };
+    let invoked = rt
+        .execute_single_tool_call(
+            &cfg,
+            &sess.id,
+            PermissionMode::Autonomous,
+            &tool_ctx,
+            true,
+            ToolCall {
+                id: "tc_inv".into(),
+                name: zenko_core::TOOL_INVOKE_TOOL.into(),
+                arguments: json!({
+                    "tool": zenko_core::TOOL_LIST_DIR,
+                    "args": { "path": "." }
+                }),
+                extra_content: None,
+            },
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("invoke_tool");
+    assert!(!invoked.output.is_error, "invoke_tool err: {}", invoked.output.content);
+    assert!(
+        invoked.via_invoke_proxy,
+        "invoke_tool must tag via_invoke_proxy=true so frozen schemas stay untouched"
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}

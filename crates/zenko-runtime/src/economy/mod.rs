@@ -308,6 +308,9 @@ pub fn maybe_emit_bloat_hint(
 #[derive(Debug, Default)]
 pub struct EconomyTurnUpdate {
     pub newly_pruned_tools: Vec<String>,
+    /// True when `freeze_tool_schemas` keeps current session tools frozen so newly pruned
+    /// tools take effect starting on the next session.
+    pub pruned_deferred_to_next_session: bool,
     pub reaudited_tools: usize,
     pub mined_micro_skills: usize,
     pub retired_micro_skills: usize,
@@ -326,10 +329,11 @@ impl EconomyTurnUpdate {
             parts.push(format!("{} retired", self.retired_micro_skills));
         }
         if !self.newly_pruned_tools.is_empty() {
-            parts.push(format!(
-                "soft-pruned {}",
-                self.newly_pruned_tools.join(", ")
-            ));
+            let label = match self.pruned_deferred_to_next_session {
+                true => "next-session soft-prune",
+                false => "soft-pruned",
+            };
+            parts.push(format!("{label} {}", self.newly_pruned_tools.join(", ")));
         }
         if self.reaudited_tools > 0 {
             parts.push(format!("re-audited {} tool(s)", self.reaudited_tools));

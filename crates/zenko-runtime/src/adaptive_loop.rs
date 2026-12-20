@@ -256,6 +256,21 @@ pub fn compute_empirical_tool_utility(
     prior * mult
 }
 
+/// Computes the ZMode-aware Goldilocks upfront tool-schema token budget, cleanly capping
+/// `compute_goldilocks_schema_budget` by `find_zmode(zmode).tool_schema_budget_cap` so `High`
+/// and `Ultra` ZModes deliver genuinely compact upfront tool bundles.
+pub fn compute_goldilocks_schema_budget_for_zmode(
+    context_window: u64,
+    friction: f64,
+    zmode: zenko_core::ZMode,
+) -> usize {
+    let base = compute_goldilocks_schema_budget(context_window, friction);
+    let cap = zenko_core::find_zmode(zmode)
+        .tool_schema_budget_cap
+        .max(zenko_core::TOOL_BUDGET_MIN_TOKENS);
+    base.min(cap)
+}
+
 /// Evaluates the unified continuous Goldilocks tool-budget & scaffolding profile from context
 /// capacity and empirical SQLite `model_reliability` telemetry.
 pub fn evaluate_model_booster_profile(
@@ -265,10 +280,30 @@ pub fn evaluate_model_booster_profile(
     task_kind: &str,
     context_window: u64,
 ) -> ModelBoosterProfile {
+    evaluate_model_booster_profile_for_zmode(
+        store,
+        provider_kind,
+        model_id,
+        task_kind,
+        context_window,
+        zenko_core::ZMode::Lite,
+    )
+}
+
+/// ZMode-aware variant of `evaluate_model_booster_profile`.
+pub fn evaluate_model_booster_profile_for_zmode(
+    store: &SqliteStore,
+    provider_kind: &str,
+    model_id: &str,
+    task_kind: &str,
+    context_window: u64,
+    zmode: zenko_core::ZMode,
+) -> ModelBoosterProfile {
     let empirical_high_friction = store.is_model_high_friction(provider_kind, model_id, task_kind);
     let friction_score =
         compute_beta_binomial_friction(store, provider_kind, model_id, task_kind);
-    let schema_budget_tokens = compute_goldilocks_schema_budget(context_window, friction_score);
+    let schema_budget_tokens =
+        compute_goldilocks_schema_budget_for_zmode(context_window, friction_score, zmode);
     let compact_rails = should_use_compact_model_rails(model_id, context_window)
         || empirical_high_friction
         || friction_score >= zenko_core::TOOL_BUDGET_SCAFFOLD_FRICTION_THRESHOLD;
@@ -755,6 +790,15 @@ mod tests {
         assert!(!emp_demoted.contains("tool_pinned"), "manually pinned tool must never demote");
         assert!(!emp_demoted.contains("tool_beta"), "active empirical tool must win budget slot");
         assert!(emp_demoted.contains("tool_alpha"), "dormant tool must yield budget slot");
+
+        // ZMode-aware Goldilocks budget: monotonic tightening (Ultra <= High <= Balanced <= Lite)
+        let b_lite = compute_goldilocks_schema_budget_for_zmode(200_000, 0.0, zenko_core::ZMode::Lite);
+        let b_bal = compute_goldilocks_schema_budget_for_zmode(200_000, 0.0, zenko_core::ZMode::Balanced);
+        let b_high = compute_goldilocks_schema_budget_for_zmode(200_000, 0.0, zenko_core::ZMode::High);
+        let b_ultra = compute_goldilocks_schema_budget_for_zmode(200_000, 0.0, zenko_core::ZMode::Ultra);
+        assert!(b_ultra <= b_high && b_high <= b_bal && b_bal <= b_lite);
+        assert_eq!(b_ultra, zenko_core::ZMODE_ULTRA_TOOL_SCHEMA_BUDGET_CAP);
+        assert_eq!(b_lite, zenko_core::ZMODE_LITE_TOOL_SCHEMA_BUDGET_CAP);
 
         let _ = std::fs::remove_dir_all(dir);
     }

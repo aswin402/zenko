@@ -92,29 +92,29 @@ impl Tool for ZPowersTool {
         ToolSpec {
             name: TOOL_ZPOWERS.into(),
             description: format!(
-                "Manage ZPowers session docs (`.zenko/sessions/<id>/zpowers/`): `status`, `handoff` (structured continuation bundle with goal, file ledger, tasks & decisions), `write_spec`, `write_plan` (syncs to `session_tasks`), `log_debug`, `run_review`, `record_review`, `write_walkthrough`, `fast_track`, or `promote` into `{}`.",
+                "Manage ZPowers session docs (`status`, `handoff`, `write_spec`, `write_plan`, `log_debug`, `run_review`, `record_review`, `write_walkthrough`, `fast_track`, `promote` -> `{}`).",
                 ZPOWERS_PROMOTE_ALLOWED_ROOTS.join("`/`")
             ),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": actions, "description": "ZPowers action." },
-                    "title": { "type": "string", "description": "Heading for spec/plan/walkthrough." },
-                    "content": { "type": "string", "description": "Markdown body for spec/plan/walkthrough." },
-                    "hypothesis": { "type": "string", "description": "Root-cause hypothesis (`log_debug`)." },
-                    "evidence": { "type": "string", "description": "Observed error/repro (`log_debug`)." },
-                    "outcome": { "type": "string", "description": "Experiment outcome (`log_debug`)." },
-                    "stage": { "type": "string", "enum": review_stages, "description": "Review phase (`spec` | `quality`)." },
-                    "verdict": { "type": "string", "enum": review_verdicts, "description": "Review verdict." },
-                    "summary": { "type": "string", "description": "Summary (`record_review` / `write_walkthrough`)." },
-                    "findings": { "type": "array", "items": { "type": "string" }, "description": "Review findings." },
-                    "files_changed": { "type": "array", "items": { "type": "string" }, "description": "Changed file paths." },
-                    "verification": { "type": "array", "items": { "type": "string" }, "description": "Post-edit verification commands/results." },
-                    "next_steps": { "type": "array", "items": { "type": "string" }, "description": "Optional follow-ups." },
-                    "reason": { "type": "string", "description": "1-line rationale (`fast_track`)." },
-                    "doc_name": { "type": "string", "description": "Source doc for `promote`." },
-                    "dest_path": { "type": "string", "description": "Relative target under `docs/` or `knowledge/`." },
-                    "include_content": { "type": "boolean", "description": "Include full doc bodies on `status`." }
+                    "action": { "type": "string", "enum": actions },
+                    "title": { "type": "string" },
+                    "content": { "type": "string" },
+                    "hypothesis": { "type": "string" },
+                    "evidence": { "type": "string" },
+                    "outcome": { "type": "string" },
+                    "stage": { "type": "string", "enum": review_stages },
+                    "verdict": { "type": "string", "enum": review_verdicts },
+                    "summary": { "type": "string" },
+                    "findings": { "type": "array", "items": { "type": "string" } },
+                    "files_changed": { "type": "array", "items": { "type": "string" } },
+                    "verification": { "type": "array", "items": { "type": "string" } },
+                    "next_steps": { "type": "array", "items": { "type": "string" } },
+                    "reason": { "type": "string" },
+                    "doc_name": { "type": "string" },
+                    "dest_path": { "type": "string" },
+                    "include_content": { "type": "boolean" }
                 },
                 "required": ["action"]
             }),

@@ -47,18 +47,18 @@ impl Tool for CodeSearchTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_CODE_SEARCH.into(),
-            description: "Ultra-fast native Rust search across workspace or `hub:` files (respects .gitignore and skips build/vendor/binary artifacts). Supports regex or exact `fixed_strings`, zero-regex `file_glob` filtering, `output_mode` (`matches`, `files_only`, `count`), `context_lines`, and optional `with_hashes` (`line:hash|`) for immediate `hash_edit`.".into(),
+            description: "Fast `.gitignore`-aware regex/literal search across workspace or `hub:` files.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "pattern": { "type": "string", "description": "Regex or literal pattern to search" },
-                    "path": { "type": "string", "description": "Subdirectory or file to search (default '.')" },
-                    "file_glob": { "type": "string", "description": "Optional glob filter (e.g. `**/*.rs`, `webui/src/**/*.{ts,tsx}`)" },
-                    "fixed_strings": { "type": "boolean", "description": "Treat `pattern` as exact literal text instead of regex (default false)" },
-                    "output_mode": { "type": "string", "enum": ["matches", "files_only", "count"], "description": "Result format: `matches` (default), `files_only`, or per-file `count`" },
-                    "context_lines": { "type": "integer", "description": "Optional surrounding context lines (0..=5, default 0)" },
-                    "with_hashes": { "type": "boolean", "description": "Include 3-char `hash_edit` anchors in lossless file-grouped output (`path:\\n  line:hash| text`, default false)" },
-                    "max_results": { "type": "integer", "description": "Maximum lines/files returned (default 60, cap 200)" }
+                    "pattern": { "type": "string" },
+                    "path": { "type": "string" },
+                    "file_glob": { "type": "string" },
+                    "fixed_strings": { "type": "boolean" },
+                    "output_mode": { "type": "string", "enum": ["matches", "files_only", "count"] },
+                    "context_lines": { "type": "integer" },
+                    "with_hashes": { "type": "boolean" },
+                    "max_results": { "type": "integer" }
                 },
                 "required": ["pattern"]
             }),

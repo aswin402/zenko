@@ -3329,28 +3329,29 @@ pub const ECONOMY_TOOL_FAIL_MARKERS: &[&str] = &[
     "js required",
 ];
 
-/// Core operational tools permanently protected from experience-driven tool pruning.
+/// Core operational tools permanently protected from experience-driven tool pruning
+/// (aligned strictly with the Orthogonal Core `MODEL_BOOSTER_DIET_CORE_TOOLS`).
 pub const ECONOMY_PROTECTED_CORE_TOOLS: &[&str] = &[
     TOOL_READ_FILE,
-    TOOL_HASH_EDIT,
     TOOL_APPLY_PATCH,
     TOOL_WRITE_FILE,
-    TOOL_LIST_DIR,
     TOOL_CODE_SEARCH,
-    TOOL_GLOB_FIND,
     TOOL_SHELL_EXEC,
     TOOL_TOOL_SEARCH,
     TOOL_INVOKE_TOOL,
     TOOL_BATCH_TOOLS,
-    TOOL_ASK_CLARIFICATION,
-    TOOL_ASK_USER,
-    TOOL_ORCHESTRATE_CONTROL,
-    TOOL_TOKEN_ECONOMY,
-    TOOL_CODE_MINIMALISM,
-    TOOL_ZSEARCH,
-    TOOL_ZCRAWL,
-    TOOL_ZBROWSER,
 ];
+
+/// Shell builtins/trivial utilities excluded from fail->fix micro-skill mining.
+pub const ECONOMY_SHELL_NON_SKILL_BINS: &[&str] = &[
+    "echo", "printf", "true", "false", "test", "[", "cd", "pwd", "export", "unset", "set",
+    "sleep", "read", "shift", "exit", "return", "for", "while", "until", "if", "then", "else",
+    "elif", "fi", "case", "esac", "do", "done", "select", "function", "local", "declare",
+];
+
+/// Bounded number of anchored `<system_reminder>` blocks kept per live session in `SessionControl`
+/// so multi-turn histories reproduce byte-identically for KV prompt cache hits.
+pub const PREFIX_ANCHORED_REMINDERS_MAX_PER_SESSION: usize = 64;
 
 /// Declarative shell wrapper prefixes skipped when extracting the primary executable command.
 pub const ECONOMY_SHELL_WRAPPERS: &[&str] = &["env", "time", "nice", "timeout", "command", "nohup"];
@@ -3773,21 +3774,42 @@ pub const MODEL_BOOSTER_ESCALATE_STRIKE_THRESHOLD: u32 = 2;
 pub const MODEL_BOOSTER_DIET_CORE_TOOLS: &[&str] = &[
     TOOL_READ_FILE,
     TOOL_WRITE_FILE,
-    TOOL_HASH_EDIT,
     TOOL_APPLY_PATCH,
     TOOL_CODE_SEARCH,
-    TOOL_GLOB_FIND,
     TOOL_SHELL_EXEC,
-    TOOL_SESSION_TASK,
     TOOL_TOOL_SEARCH,
     TOOL_INVOKE_TOOL,
     TOOL_BATCH_TOOLS,
 ];
-// Unified Goldilocks Schema Budget (continuous Beta-Binomial friction + utility-density knapsack)
-pub const TOOL_BUDGET_CONTEXT_FRACTION: f64 = 0.12;
+// Unified Goldilocks Schema Budget (continuous Beta-Binomial friction + utility-density knapsack + ZMode caps)
+pub const TOOL_BUDGET_CONTEXT_FRACTION: f64 = 0.10;
 pub const TOOL_BUDGET_FRICTION_DAMPING: f64 = 0.55;
-pub const TOOL_BUDGET_MIN_TOKENS: usize = 4_200;
-pub const TOOL_BUDGET_MAX_TOKENS: usize = 9_500;
+pub const TOOL_BUDGET_MIN_TOKENS: usize = 1_800;
+pub const TOOL_BUDGET_MAX_TOKENS: usize = 6_400;
+pub const ZMODE_LITE_TOOL_SCHEMA_BUDGET_CAP: usize = 6_400;
+pub const ZMODE_BALANCED_TOOL_SCHEMA_BUDGET_CAP: usize = 3_600;
+pub const ZMODE_HIGH_TOOL_SCHEMA_BUDGET_CAP: usize = 2_600;
+pub const ZMODE_ULTRA_TOOL_SCHEMA_BUDGET_CAP: usize = 2_000;
+pub const ZMODE_LITE_SKILL_CATALOG_MAX_TOKENS: usize = 1_200;
+pub const ZMODE_BALANCED_SKILL_CATALOG_MAX_TOKENS: usize = 650;
+pub const ZMODE_HIGH_SKILL_CATALOG_MAX_TOKENS: usize = 380;
+pub const ZMODE_ULTRA_SKILL_CATALOG_MAX_TOKENS: usize = 240;
+/// Declarative action/domain cues that disqualify a fresh Turn-1 prompt from the zero-tool
+/// conversational fast path so coding, search, browser, memory, and inspection prompts always
+/// receive tools immediately.
+pub const CHAT_FAST_PATH_ACTION_CUES: &[&str] = &[
+    "read", "write", "edit", "fix", "patch", "run", "exec", "build", "test", "check", "search",
+    "find", "grep", "browse", "open", "fetch", "crawl", "git", "commit", "push", "pull",
+    "install", "deploy", "create", "delete", "remove", "refactor", "debug", "inspect", "list",
+    "show", "tool", "tools", "schema", "schemas", "skill", "skills", "memory", "memories",
+    "browser", "file", "files", "code", "repo", "crate", "crates", "server", "api", "benchmark",
+    "analyze", "audit", "plan", "task", "tasks", "todo", "status", "diff", "log", "logs",
+    "error", "bug", "bugs", "crash", "context", "token", "tokens", "config", "settings",
+    "download", "upload", "screenshot", "website", "url", "http", "https", "rust", "cargo",
+    "forge", "npm", "webui", "update", "upgrade", "implement", "add", "change", "rename",
+    "remember", "memorize", "forget", "save", "store", "remind", "schedule", "cron",
+    "weather", "news", "price", "latest", "today", "current", "time", "date",
+];
 pub const TOOL_BUDGET_PRIOR_TURNS: f64 = 2.0;
 pub const TOOL_BUDGET_PRIOR_CALLS: f64 = 6.0;
 pub const TOOL_BUDGET_SCAFFOLD_FRICTION_THRESHOLD: f64 = 0.25;

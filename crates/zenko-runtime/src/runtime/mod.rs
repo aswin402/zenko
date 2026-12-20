@@ -498,6 +498,9 @@ pub(crate) struct SessionControl {
     confidentiality_tier: AtomicU8,
     quarantined_outputs: AtomicU64,
     ifc_approved_tools: Mutex<HashSet<String>>,
+    /// Session-persisted `<system_reminder>` blocks anchored by event ID so multi-turn prompt
+    /// histories remain byte-identical across consecutive user turns (zero `HistoryDiverged` drift).
+    anchored_reminders: Mutex<HashMap<String, Vec<String>>>,
 }
 
 /// RAII guard binding the live `SessionToolScope` while a turn executes (restores previous scope on drop).
@@ -561,6 +564,7 @@ pub(crate) struct ExecutedToolCall {
     pub(crate) output: ToolOutput,
     pub(crate) duration_ms: u64,
     pub(crate) was_coerced: bool,
+    pub(crate) via_invoke_proxy: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1966,17 +1970,28 @@ impl AgentRuntime {
             ask_user_enabled: !scope.availability.is_subagent,
             web_search_enabled: scope.availability.web_search_enabled,
         };
+        let active_zmode = self.effective_zmode(
+            session_id,
+            cfg,
+            &self.store.get_active_branch(session_id).unwrap_or_default(),
+        );
+        let zmode_skill_cap = zenko_core::find_zmode(active_zmode).skill_catalog_max_tokens;
+        let mut effective_skills_cfg = cfg.skills.clone();
+        effective_skills_cfg.catalog_max_tokens = match cfg.skills.catalog_max_tokens {
+            0 => zmode_skill_cap,
+            cap => cap.min(zmode_skill_cap),
+        };
         let loaded = match workspace_dir == self.snapshots.workspace_dir() {
             true => self.snapshots.load_snapshot_with_policy_flags(
                 cfg.context.auto_repo_rules,
-                &cfg.skills,
+                &effective_skills_cfg,
                 policy_flags,
             )?,
             false => SnapshotManager::new(cfg.resolved_data_dir(), workspace_dir)
                 .with_hub_dir(cfg.resolved_hub_dir())
                 .load_snapshot_with_policy_flags(
                     cfg.context.auto_repo_rules,
-                    &cfg.skills,
+                    &effective_skills_cfg,
                     policy_flags,
                 )?,
         };
@@ -2725,14 +2740,6 @@ impl AgentRuntime {
                 &scope.availability,
                 |spec| scope.permits_spec(spec),
             );
-        let deferred_catalog = match cfg.context.deferred_tool_loading {
-            true => self.tools.deferred_catalog_text_with_demotions(
-                &effective_demotions,
-                &scope.availability,
-                |spec| scope.permits_spec(spec),
-            ),
-            false => None,
-        };
         let active_concise_mode = self.effective_concise_mode(session_id, &cfg, &branch);
         let style_yield = match self.has_explicit_concise_override(session_id, &branch) {
             true => None,
@@ -2740,6 +2747,15 @@ impl AgentRuntime {
         };
         let active_minimalism_mode = self.effective_minimalism_mode(session_id, &cfg, &branch);
         let active_zmode = self.effective_zmode(session_id, &cfg, &branch);
+        let deferred_catalog = match cfg.context.deferred_tool_loading {
+            true => self.tools.deferred_catalog_text_with_options(
+                &effective_demotions,
+                &scope.availability,
+                zenko_core::find_zmode(active_zmode).compact_deferred_catalog,
+                |spec| scope.permits_spec(spec),
+            ),
+            false => None,
+        };
         let mut effective_sys = snapshot.compose_system_prompt(deferred_catalog.as_deref());
         if let Some(concise_block) = render_concise_prompt_block(
             active_concise_mode,
@@ -2779,7 +2795,12 @@ impl AgentRuntime {
             self.effective_output_budget(cfg.provider.max_tokens, &active_model, false);
 
         let ckpt_slice = slice_from_latest_checkpoint(&branch);
-        let mut raw_messages = events_to_chat_messages_refs(&ckpt_slice.kept_events, &active_model);
+        let anchored_reminders = self.snapshot_anchored_reminders(session_id);
+        let mut raw_messages = events_to_chat_messages_with_reminders(
+            &ckpt_slice.kept_events,
+            &active_model,
+            &anchored_reminders,
+        );
         if let Some(ref ckpt) = ckpt_slice.checkpoint {
             prepend_checkpoint_to_messages(&mut raw_messages, ckpt);
         }
@@ -5102,6 +5123,38 @@ impl AgentRuntime {
             .is_some_and(|set| set.contains(tool_name))
     }
 
+    pub(crate) fn snapshot_anchored_reminders(
+        &self,
+        session_id: &str,
+    ) -> HashMap<String, Vec<String>> {
+        let ctrl = self.session_control(session_id);
+        ctrl.anchored_reminders
+            .lock()
+            .ok()
+            .map(|m| m.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn record_anchored_reminder(
+        &self,
+        session_id: &str,
+        anchor_event_id: &str,
+        reminder: String,
+    ) {
+        let ctrl = self.session_control(session_id);
+        if let Ok(mut map) = ctrl.anchored_reminders.lock() {
+            if map.len() >= zenko_core::PREFIX_ANCHORED_REMINDERS_MAX_PER_SESSION
+                && !map.contains_key(anchor_event_id)
+                && let Some(oldest_key) = map.keys().min().cloned()
+            {
+                map.remove(&oldest_key);
+            }
+            map.entry(anchor_event_id.to_string())
+                .or_default()
+                .push(reminder);
+        }
+    }
+
     pub(crate) fn record_quarantined_output(&self, session_id: &str) {
         let ctrl = self.session_control(session_id);
         ctrl.quarantined_outputs.fetch_add(1, Ordering::AcqRel);
@@ -5713,10 +5766,6 @@ fn append_cache_safe_reminder(messages: &mut Vec<ChatMessage>, reminder: String)
             });
         }
     }
-}
-
-fn events_to_chat_messages_refs(events: &[&SessionEvent], active_model: &str) -> Vec<ChatMessage> {
-    events_to_chat_messages_with_reminders(events, active_model, &HashMap::new())
 }
 
 fn events_to_chat_messages_with_reminders(

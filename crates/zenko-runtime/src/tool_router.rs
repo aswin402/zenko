@@ -1039,6 +1039,7 @@ pub(crate) async fn dispatch_tool_call_with_options(
                 output,
                 duration_ms,
                 was_coerced: true,
+                via_invoke_proxy: false,
             });
         }
         match unwrap_invoke_proxy_args(&tc.arguments) {
@@ -1084,6 +1085,7 @@ pub(crate) async fn dispatch_tool_call_with_options(
                     output,
                     duration_ms,
                     was_coerced,
+                    via_invoke_proxy: false,
                 });
             }
         }
@@ -1108,6 +1110,7 @@ pub(crate) async fn dispatch_tool_call_with_options(
                     output,
                     duration_ms,
                     was_coerced: coerced,
+                    via_invoke_proxy: true,
                 }
             }
             _ => ExecutedToolCall {
@@ -1117,6 +1120,7 @@ pub(crate) async fn dispatch_tool_call_with_options(
                 output,
                 duration_ms,
                 was_coerced: coerced,
+                via_invoke_proxy: false,
             },
         }
     };

@@ -51,9 +51,13 @@ use crate::{
     ZMODE_BALANCED_READ_LESS_MIN_BYTES, ZMODE_HIGH_COMPACTION_RATIO,
     ZMODE_HIGH_COMPACTION_WINDOW_CAP, ZMODE_HIGH_MICROCOMPACT_RATIO, ZMODE_HIGH_P90_MULTIPLIER,
     ZMODE_HIGH_PRUNE_MIN_PROMPTS, ZMODE_HIGH_PRUNE_MIN_SESSIONS, ZMODE_HIGH_READ_LESS_MIN_BYTES,
+    ZMODE_BALANCED_SKILL_CATALOG_MAX_TOKENS, ZMODE_BALANCED_TOOL_SCHEMA_BUDGET_CAP,
+    ZMODE_HIGH_SKILL_CATALOG_MAX_TOKENS, ZMODE_HIGH_TOOL_SCHEMA_BUDGET_CAP,
     ZMODE_LITE_COMPACTION_RATIO, ZMODE_LITE_COMPACTION_WINDOW_CAP, ZMODE_LITE_MICROCOMPACT_RATIO,
     ZMODE_LITE_P90_MULTIPLIER, ZMODE_LITE_PRUNE_MIN_PROMPTS, ZMODE_LITE_PRUNE_MIN_SESSIONS,
-    ZMODE_LITE_READ_LESS_MIN_BYTES, ZMODE_ULTRA_COMPACTION_RATIO,
+    ZMODE_LITE_READ_LESS_MIN_BYTES, ZMODE_LITE_SKILL_CATALOG_MAX_TOKENS,
+    ZMODE_LITE_TOOL_SCHEMA_BUDGET_CAP, ZMODE_ULTRA_COMPACTION_RATIO,
+    ZMODE_ULTRA_SKILL_CATALOG_MAX_TOKENS, ZMODE_ULTRA_TOOL_SCHEMA_BUDGET_CAP,
     ZMODE_ULTRA_COMPACTION_WINDOW_CAP, ZMODE_ULTRA_MICROCOMPACT_RATIO, ZMODE_ULTRA_P90_MULTIPLIER,
     ZMODE_ULTRA_PRUNE_MIN_PROMPTS, ZMODE_ULTRA_PRUNE_MIN_SESSIONS,
     ZMODE_ULTRA_READ_LESS_MIN_BYTES, ZSEARCH_ARXIV_API_URL, ZSEARCH_BING_NEWS_RSS_URL,
@@ -2781,6 +2785,14 @@ pub struct ZModeDescriptor {
     pub tool_prune_min_sessions: u32,
     pub p90_loop_guard: bool,
     pub p90_multiplier: f64,
+    /// Upper cap on upfront eager tool-schema tokens under this ZMode (excess optional tools
+    /// seamlessly demote into the lossless 1-hop `invoke_tool` catalog).
+    pub tool_schema_budget_cap: usize,
+    /// When true, `<deferred_tools>` renders compact ToolSet name-only lines (~240 tok vs ~1,800 tok)
+    /// while `tool_search` continues serving full hybrid BM25+semantic schemas on demand.
+    pub compact_deferred_catalog: bool,
+    /// Tier-2 `<available_skills>` token ceiling for this ZMode.
+    pub skill_catalog_max_tokens: usize,
 }
 
 pub const ZMODE_REGISTRY: &[ZModeDescriptor] = &[
@@ -2804,6 +2816,9 @@ pub const ZMODE_REGISTRY: &[ZModeDescriptor] = &[
         tool_prune_min_sessions: ZMODE_LITE_PRUNE_MIN_SESSIONS,
         p90_loop_guard: true,
         p90_multiplier: ZMODE_LITE_P90_MULTIPLIER,
+        tool_schema_budget_cap: ZMODE_LITE_TOOL_SCHEMA_BUDGET_CAP,
+        compact_deferred_catalog: false,
+        skill_catalog_max_tokens: ZMODE_LITE_SKILL_CATALOG_MAX_TOKENS,
     },
     ZModeDescriptor {
         mode: crate::types::ZMode::Balanced,
@@ -2825,6 +2840,9 @@ pub const ZMODE_REGISTRY: &[ZModeDescriptor] = &[
         tool_prune_min_sessions: ZMODE_BALANCED_PRUNE_MIN_SESSIONS,
         p90_loop_guard: true,
         p90_multiplier: ZMODE_BALANCED_P90_MULTIPLIER,
+        tool_schema_budget_cap: ZMODE_BALANCED_TOOL_SCHEMA_BUDGET_CAP,
+        compact_deferred_catalog: true,
+        skill_catalog_max_tokens: ZMODE_BALANCED_SKILL_CATALOG_MAX_TOKENS,
     },
     ZModeDescriptor {
         mode: crate::types::ZMode::High,
@@ -2846,6 +2864,9 @@ pub const ZMODE_REGISTRY: &[ZModeDescriptor] = &[
         tool_prune_min_sessions: ZMODE_HIGH_PRUNE_MIN_SESSIONS,
         p90_loop_guard: true,
         p90_multiplier: ZMODE_HIGH_P90_MULTIPLIER,
+        tool_schema_budget_cap: ZMODE_HIGH_TOOL_SCHEMA_BUDGET_CAP,
+        compact_deferred_catalog: true,
+        skill_catalog_max_tokens: ZMODE_HIGH_SKILL_CATALOG_MAX_TOKENS,
     },
     ZModeDescriptor {
         mode: crate::types::ZMode::Ultra,
@@ -2867,6 +2888,9 @@ pub const ZMODE_REGISTRY: &[ZModeDescriptor] = &[
         tool_prune_min_sessions: ZMODE_ULTRA_PRUNE_MIN_SESSIONS,
         p90_loop_guard: true,
         p90_multiplier: ZMODE_ULTRA_P90_MULTIPLIER,
+        tool_schema_budget_cap: ZMODE_ULTRA_TOOL_SCHEMA_BUDGET_CAP,
+        compact_deferred_catalog: true,
+        skill_catalog_max_tokens: ZMODE_ULTRA_SKILL_CATALOG_MAX_TOKENS,
     },
 ];
 

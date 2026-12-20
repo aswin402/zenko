@@ -4,9 +4,9 @@
 use std::collections::BTreeSet;
 use zenko_core::{
     ECONOMY_CMD_PREVIEW_CHARS, ECONOMY_CONTRADICTION_MARKERS, ECONOMY_LEARNABLE_FAIL_MARKERS,
-    ECONOMY_SHELL_MAX_ADDED_FLAGS, ECONOMY_SHELL_WRAPPERS, ECONOMY_TOOL_FAIL_MARKERS,
-    ECONOMY_TOOL_TRACE_LOOKAHEAD, FNV1A_OFFSET_BASIS, FNV1A_PRIME, MicroSkillStatus,
-    RepoMicroSkill,
+    ECONOMY_SHELL_MAX_ADDED_FLAGS, ECONOMY_SHELL_NON_SKILL_BINS, ECONOMY_SHELL_WRAPPERS,
+    ECONOMY_TOOL_FAIL_MARKERS, ECONOMY_TOOL_TRACE_LOOKAHEAD, FNV1A_OFFSET_BASIS, FNV1A_PRIME,
+    MicroSkillStatus, RepoMicroSkill,
 };
 
 #[derive(Debug, Clone)]
@@ -67,6 +67,33 @@ fn is_env_assignment_token(tok: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+fn is_valid_shell_bin_token(bin: &str) -> bool {
+    let bytes = bin.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && bytes.len() <= 32
+        && bytes
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'+'))
+        && !ECONOMY_SHELL_NON_SKILL_BINS
+            .iter()
+            .any(|&skip| bin.eq_ignore_ascii_case(skip))
+}
+
+fn is_valid_shell_subcommand_token(sub: &str) -> bool {
+    let bytes = sub.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && bytes.len() <= 24
+        && bytes
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
 /// Splits the first shell command segment (stopping before `&&`, `||`, `;`, `|`, `\n`) and
 /// extracts a canonical executable + subcommand head (e.g., `pytest`, `python -m pytest`,
 /// `cargo test`, `just verify`, `npm run build`) with zero regex.
@@ -124,24 +151,19 @@ pub fn extract_command_head(raw_cmd: &str) -> Option<String> {
         .rsplit('/')
         .next()
         .unwrap_or(bin_raw);
-    if bin.is_empty() {
+    if !is_valid_shell_bin_token(bin) {
         return None;
     }
 
     // Preserve meaningful 2-3 token invocations (`python -m pytest`, `npm run build`, `cargo test`, `just verify`)
     let head = match (tokens.get(1).copied(), tokens.get(2).copied()) {
-        (Some("-m"), Some(module)) if !module.starts_with('-') => {
+        (Some("-m"), Some(module)) if is_valid_shell_subcommand_token(module) => {
             format!("{bin} -m {module}")
         }
-        (Some("run"), Some(script)) if !script.starts_with('-') => {
+        (Some("run"), Some(script)) if is_valid_shell_subcommand_token(script) => {
             format!("{bin} run {script}")
         }
-        (Some(sub), _)
-            if !sub.starts_with('-')
-                && !sub.contains('/')
-                && !sub.contains('.')
-                && sub.len() <= 24 =>
-        {
+        (Some(sub), _) if is_valid_shell_subcommand_token(sub) => {
             format!("{bin} {sub}")
         }
         _ => bin.to_string(),
@@ -458,6 +480,11 @@ mod tests {
             extract_command_head("timeout 30s /usr/bin/just verify").as_deref(),
             Some("just verify")
         );
+        // Reject corrupted user-agent fragments, shell builtins, and punctuation garbage
+        assert_eq!(extract_command_head("(X11; Linux x86_64)"), None);
+        assert_eq!(extract_command_head("echo \"=== test ===\""), None);
+        assert_eq!(extract_command_head("for f in *.rs; do echo $f; done"), None);
+        assert_eq!(extract_command_head("cd /tmp && ls"), None);
     }
 
     #[test]

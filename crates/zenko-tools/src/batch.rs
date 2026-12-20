@@ -285,7 +285,7 @@ impl Tool for BatchToolsTool {
         ToolSpec {
             name: TOOL_BATCH_TOOLS.into(),
             description: format!(
-                "Run 1..=12 tool calls in one turn (wave-parallel, `stop_on_error` sequential, or `as`/`extract`/`quiet`/`${{var}}` dataflow chaining) with full policy enforcement. Example: {}",
+                "Run 1..=12 tool calls in parallel or sequentially (`stop_on_error`, `as`/`${{var}}` chaining). Example: {}",
                 zenko_core::lookup_tool_input_example(TOOL_BATCH_TOOLS).unwrap_or("{}")
             ),
             parameters: json!({
@@ -293,27 +293,20 @@ impl Tool for BatchToolsTool {
                 "properties": {
                     "calls": {
                         "type": "array",
-                        "description": "Ordered list of tool invocations (1..=12). Cannot recursively call `batch_tools` (single-level `invoke_tool` wrappers are unwrapped automatically).",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "tool": { "type": "string", "description": "Registered tool name (eager, deferred, or `mcp__*`)" },
-                                "args": { "type": "object", "description": "JSON arguments object (supports `${var}`, `${var.first_line}`, `${var.last_line}`, `${var.line[i]}`, `${var.count}` templates from earlier `as` bindings)" },
-                                "as": { "type": "string", "description": "Optional variable name binding this step's extracted output for downstream `${var}` templates" },
-                                "extract": { "type": "string", "description": format!("Optional output filter before binding/display: {}", BATCH_EXTRACTS.join(", ")) },
-                                "quiet": { "type": "boolean", "description": "Suppress returning bulky raw step output to context while keeping its `as` binding live for later steps (default false)" }
+                                "tool": { "type": "string" },
+                                "args": { "type": "object" },
+                                "as": { "type": "string" },
+                                "extract": { "type": "string", "description": BATCH_EXTRACTS.join("|") },
+                                "quiet": { "type": "boolean" }
                             },
                             "required": ["tool"]
                         }
                     },
-                    "stop_on_error": {
-                        "type": "boolean",
-                        "description": "When true, runs sequentially and halts remaining calls on the first error (default false; automatically sequential when dataflow `as`/`${...}` bindings are used)."
-                    },
-                    "max_chars_per_call": {
-                        "type": "integer",
-                        "description": "Maximum characters kept per inner call output (default 4000, max 16000) to prevent context bloat."
-                    }
+                    "stop_on_error": { "type": "boolean" },
+                    "max_chars_per_call": { "type": "integer" }
                 },
                 "required": ["calls"]
             }),
