@@ -566,9 +566,58 @@ pub fn microcompact_messages(
     )
 }
 
+fn compact_single_write_field(
+    map: &mut serde_json::Map<String, Value>,
+    eff_name: &str,
+    field_key: &str,
+    path_label: &str,
+    bytes_per_tok: f64,
+) -> usize {
+    let Some(raw) = map
+        .get(field_key)
+        .and_then(Value::as_str)
+        .filter(|s| s.len() >= MICROCOMPACT_MIN_WRITE_ARG_CHARS && !s.starts_with("[microcompacted "))
+    else {
+        return 0;
+    };
+    let orig_len = raw.len();
+    let orig_lines = raw.lines().count();
+    let stub = format!(
+        "[microcompacted `{eff_name}` payload for `{path_label}` ({orig_lines} lines, {orig_len}B) — use `read_file` if needed]"
+    );
+    if stub.len() >= orig_len {
+        return 0;
+    }
+    let saved = bytes_to_tokens(orig_len.saturating_sub(stub.len()), bytes_per_tok);
+    map.insert(field_key.to_string(), Value::String(stub));
+    saved
+}
+
+fn compact_edits_array(
+    edits_val: &mut Value,
+    eff_name: &str,
+    field_keys: &[&str],
+    path_label: &str,
+    bytes_per_tok: f64,
+) -> usize {
+    let Some(items) = edits_val.as_array_mut() else {
+        return 0;
+    };
+    let mut saved = 0usize;
+    for item in items {
+        if let Some(obj) = item.as_object_mut() {
+            for &key in field_keys {
+                saved += compact_single_write_field(obj, eff_name, key, path_label, bytes_per_tok);
+            }
+        }
+    }
+    saved
+}
+
 /// Collapses oversized historical `write_file` / `apply_patch` / `hash_edit` assistant tool-call
-/// body payloads (`content`, `patch`, `new_str`) once they age behind `protected_start`, so
-/// writing 50KB–80KB files does not stay permanently glued inside prompt history.
+/// body payloads (`content`, `patch`, `old_text`/`new_text`, `replacement`, `edits[]`, `files[]`)
+/// once they age behind `protected_start`, so writing 50KB–80KB files does not stay permanently
+/// glued inside prompt history.
 fn compact_historical_write_call(tc: &mut zenko_core::ToolCall, bytes_per_tok: f64) -> usize {
     let (eff_name, target_obj) = match tc.name.as_str() {
         TOOL_INVOKE_TOOL => {
@@ -591,25 +640,6 @@ fn compact_historical_write_call(tc: &mut zenko_core::ToolCall, bytes_per_tok: f
     let Some(map) = target_obj else {
         return 0;
     };
-    let field_key = match eff_name.as_str() {
-        TOOL_WRITE_FILE => "content",
-        TOOL_APPLY_PATCH => "patch",
-        TOOL_HASH_EDIT => "new_str",
-        _ => return 0,
-    };
-    let Some(orig_len) = map
-        .get(field_key)
-        .and_then(Value::as_str)
-        .filter(|s| s.len() >= MICROCOMPACT_MIN_WRITE_ARG_CHARS && !s.starts_with("[microcompacted "))
-        .map(str::len)
-    else {
-        return 0;
-    };
-    let orig_lines = map
-        .get(field_key)
-        .and_then(Value::as_str)
-        .map(|s| s.lines().count())
-        .unwrap_or(0);
     let path_label = map
         .get("path")
         .or_else(|| map.get("file_path"))
@@ -618,14 +648,73 @@ fn compact_historical_write_call(tc: &mut zenko_core::ToolCall, bytes_per_tok: f
         .filter(|s| !s.is_empty())
         .unwrap_or("file")
         .to_string();
-    let stub = format!(
-        "[microcompacted `{eff_name}` payload for `{path_label}` ({orig_lines} lines, {orig_len}B) — use `read_file` if needed]"
-    );
-    if stub.len() >= orig_len {
-        return 0;
+
+    let mut saved = 0usize;
+    match eff_name.as_str() {
+        TOOL_WRITE_FILE => {
+            saved += compact_single_write_field(map, &eff_name, "content", &path_label, bytes_per_tok);
+        }
+        TOOL_HASH_EDIT => {
+            for key in ["replacement", "new_str"] {
+                saved += compact_single_write_field(map, &eff_name, key, &path_label, bytes_per_tok);
+            }
+            if let Some(edits) = map.get_mut("edits") {
+                saved += compact_edits_array(
+                    edits,
+                    &eff_name,
+                    &["replacement", "new_str"],
+                    &path_label,
+                    bytes_per_tok,
+                );
+            }
+        }
+        TOOL_APPLY_PATCH => {
+            for key in ["patch", "input", "new_text", "old_text"] {
+                saved += compact_single_write_field(map, &eff_name, key, &path_label, bytes_per_tok);
+            }
+            if let Some(edits) = map.get_mut("edits") {
+                saved += compact_edits_array(
+                    edits,
+                    &eff_name,
+                    &["new_text", "old_text"],
+                    &path_label,
+                    bytes_per_tok,
+                );
+            }
+            if let Some(files) = map.get_mut("files").and_then(Value::as_array_mut) {
+                for f in files {
+                    if let Some(fobj) = f.as_object_mut() {
+                        let fpath = fobj
+                            .get("path")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(path_label.as_str())
+                            .to_string();
+                        for key in ["content", "new_text", "old_text"] {
+                            saved += compact_single_write_field(
+                                fobj,
+                                &eff_name,
+                                key,
+                                &fpath,
+                                bytes_per_tok,
+                            );
+                        }
+                        if let Some(fedits) = fobj.get_mut("edits") {
+                            saved += compact_edits_array(
+                                fedits,
+                                &eff_name,
+                                &["new_text", "old_text"],
+                                &fpath,
+                                bytes_per_tok,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        _ => return 0,
     }
-    let saved = bytes_to_tokens(orig_len.saturating_sub(stub.len()), bytes_per_tok);
-    map.insert(field_key.to_string(), Value::String(stub));
     saved
 }
 
@@ -3179,5 +3268,36 @@ mod tests {
             expected_remaining_turns: 12,
         };
         assert!(ski_rental_roi_satisfied(long_horizon, 2_000, 6_000));
+    }
+
+    #[test]
+    fn microcompacts_hash_edit_replacement_and_structured_apply_patch_payloads() {
+        let big_body = "fn line() -> usize { 42 }\n".repeat(200);
+        let mut hash_tc = zenko_core::ToolCall::new(
+            "tc_h1",
+            TOOL_HASH_EDIT,
+            serde_json::json!({
+                "path": "src/lib.rs",
+                "edits": [{ "start_hash": "12:abc", "replacement": big_body }]
+            }),
+        );
+        let saved_hash = compact_historical_write_call(&mut hash_tc, 4.0);
+        assert!(saved_hash > 200, "hash_edit edits[].replacement must compact: saved={saved_hash}");
+        assert!(hash_tc.arguments["edits"][0]["replacement"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("[microcompacted `hash_edit`")));
+
+        let mut patch_tc = zenko_core::ToolCall::new(
+            "tc_p1",
+            TOOL_APPLY_PATCH,
+            serde_json::json!({
+                "files": [{ "path": "src/a.rs", "content": big_body }]
+            }),
+        );
+        let saved_patch = compact_historical_write_call(&mut patch_tc, 4.0);
+        assert!(saved_patch > 200, "apply_patch files[].content must compact: saved={saved_patch}");
+        assert!(patch_tc.arguments["files"][0]["content"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("[microcompacted `apply_patch`")));
     }
 }

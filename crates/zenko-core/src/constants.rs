@@ -1666,8 +1666,20 @@ pub const TOOL_PARAM_KEY_ALIASES: &[(&str, &str)] = &[
     ("cmd", "command"),
     ("old_string", "old_text"),
     ("new_string", "new_text"),
+    ("old_str", "old_text"),
+    ("new_str", "new_text"),
+    ("search_string", "old_text"),
+    ("replace_string", "new_text"),
+    ("input", "patch"),
     ("task_id", "id"),
 ];
+
+/// Universal router-level meta-keys permitted on tool payloads even when omitted from individual
+/// tool schemas (e.g. `raw: true` to bypass Read-Less / Shunt compression).
+pub const TOOL_VALIDATOR_ALLOWED_META_KEYS: &[&str] = &["raw"];
+
+/// Max tool calls extracted from a single text-embedded polyglot fallback payload.
+pub const POLYGLOT_TOOL_CALL_MAX_EXTRACTED: usize = 12;
 
 /// Accepted inner payload container keys for `invoke_tool` and `batch_tools` steps.
 pub const PROXY_ARG_CONTAINER_KEYS: &[&str] =
@@ -1945,6 +1957,8 @@ pub const TOOL_HEALTH_MAX_EVIDENCE_WEIGHT: f64 = 40.0;
 pub const TOOL_HEALTH_CIRCUIT_STRIKES: u32 = 3;
 pub const TOOL_HEALTH_CIRCUIT_MIN_MEAN: f64 = 0.35;
 pub const TOOL_HEALTH_CIRCUIT_OPEN_MULT: f64 = 0.25;
+pub const TOOL_HEALTH_HALF_OPEN_MULT: f64 = 0.65;
+pub const TOOL_HEALTH_HALF_OPEN_COOLDOWN_SECS: i64 = 180;
 pub const TOOL_HEALTH_CLOSED_BASE_MULT: f64 = 0.75;
 
 pub const TOOL_READ_CACHE_TTL_SECS: u64 = 15;
@@ -2302,7 +2316,7 @@ pub const READ_LESS_ELIGIBLE_TOOLS: &[&str] = &[
     TOOL_JOB_READ,
     TOOL_GIT,
     TOOL_WEB_FETCH,
-    TOOL_WEB_SEARCH,
+    TOOL_ZSEARCH,
     TOOL_GLOB_FIND,
     TOOL_SCRIPT_BLOCK,
     TOOL_SPAWN_AGENT,
@@ -3750,6 +3764,38 @@ pub const FAILURE_DIAGNOSTIC_PRIORITY_MARKERS: &[&str] = &[
     "traceback",
     "exit code",
     "status:",
+];
+/// Specificity weights for root-cause diagnostic line extraction (higher score wins over generic wrappers).
+pub const FAILURE_DIAGNOSTIC_SPECIFIC_MARKERS: &[(&str, i32)] = &[
+    ("error[e", 5),
+    ("panicked at", 5),
+    ("mismatched types", 5),
+    ("typeerror:", 5),
+    ("syntaxerror:", 5),
+    ("referenceerror:", 5),
+    ("nameerror:", 5),
+    ("valueerror:", 5),
+    ("keyerror:", 5),
+    ("importerror:", 5),
+    ("modulenotfounderror:", 5),
+    ("cannot find", 4),
+    ("assertion", 4),
+    ("undefined", 4),
+    ("error[", 4),
+    ("error:", 2),
+    ("failed", 2),
+    ("exception", 2),
+    ("traceback", 1),
+    ("exit code", 1),
+    ("status:", 1),
+];
+/// Generic outer build-wrapper summary lines down-ranked so root diagnostics win fingerprinting.
+pub const FAILURE_DIAGNOSTIC_WRAPPER_MARKERS: &[&str] = &[
+    "could not compile",
+    "aborting due to",
+    "process didn't exit successfully",
+    "for more information about this error",
+    "command failed with exit",
 ];
 pub const CONTEXT_OUTCOME_MIN_SAMPLES: u64 = 2;
 pub const CONTEXT_OUTCOME_MIN_UTILITY: f64 = 0.55;

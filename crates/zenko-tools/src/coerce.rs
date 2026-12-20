@@ -12,7 +12,8 @@ use zenko_core::{
     TOOL_COERCE_MAX_JSON_REPAIR_BYTES, TOOL_FUZZY_EDIT_WEIGHT, TOOL_FUZZY_MIN_SCORE,
     TOOL_FUZZY_SUBSTR_BONUS, TOOL_FUZZY_TOKEN_WEIGHT, TOOL_INVOKE_TOOL, TOOL_PARAM_KEY_ALIASES,
     TOOL_SCHEMA_HINT_MAX_ENUM_OPTIONAL, TOOL_SCHEMA_HINT_MAX_ENUM_REQUIRED,
-    TOOL_SCHEMA_HINT_MAX_PROPS, TOOL_SEARCH_SCHEMA_MAX_DESC_CHARS, ToolSpec,
+    TOOL_SCHEMA_HINT_MAX_PROPS, TOOL_SEARCH_SCHEMA_MAX_DESC_CHARS,
+    TOOL_VALIDATOR_ALLOWED_META_KEYS, ToolSpec,
 };
 
 /// Repairs provider `_raw` malformed JSON payloads (when present) and recursively coerces
@@ -25,9 +26,20 @@ pub fn coerce_and_repair_args(args: Value, schema: &Value) -> Value {
 /// Same as `coerce_and_repair_args`, additionally returning `true` if malformed JSON repair,
 /// key-casing normalization, or schema type/enum coercion actually modified the payload.
 pub fn coerce_and_repair_args_tracked(args: Value, schema: &Value) -> (Value, bool) {
+    coerce_and_repair_args_for_tool(args, schema, false)
+}
+
+/// Like `coerce_and_repair_args_tracked`, additionally enabling safety-stratified optional
+/// numeric bound clamping strictly for `is_read_only` tools (never clamping required or mutating
+/// parameters).
+pub fn coerce_and_repair_args_for_tool(
+    args: Value,
+    schema: &Value,
+    is_read_only: bool,
+) -> (Value, bool) {
     let original = args.clone();
     let repaired = recover_raw_json_object(args);
-    let coerced = coerce_value_to_schema(repaired, schema, 0);
+    let coerced = coerce_value_to_schema(repaired, schema, 0, is_read_only);
     let changed = coerced != original;
     (coerced, changed)
 }
@@ -202,7 +214,7 @@ fn schema_primary_type(schema: &Value) -> Option<&str> {
     }
 }
 
-fn coerce_value_to_schema(val: Value, schema: &Value, depth: usize) -> Value {
+fn coerce_value_to_schema(val: Value, schema: &Value, depth: usize, is_read_only: bool) -> Value {
     if depth >= TOOL_COERCE_MAX_DEPTH {
         return val;
     }
@@ -211,8 +223,8 @@ fn coerce_value_to_schema(val: Value, schema: &Value, depth: usize) -> Value {
     }
 
     match schema_primary_type(schema) {
-        Some("object") => coerce_object(val, schema, depth),
-        Some("array") => coerce_array(val, schema, depth),
+        Some("object") => coerce_object(val, schema, depth, is_read_only),
+        Some("array") => coerce_array(val, schema, depth, is_read_only),
         Some("integer") => coerce_integer(val),
         Some("number") => coerce_number(val),
         Some("boolean") => coerce_boolean(val),
@@ -229,7 +241,43 @@ fn schema_allows_null(schema: &Value) -> bool {
     }
 }
 
-fn coerce_object(val: Value, schema: &Value, depth: usize) -> Value {
+fn clamp_optional_read_only_number(val: Value, prop_schema: &Value) -> Value {
+    let Value::Number(ref n) = val else {
+        return val;
+    };
+    let min_v = prop_schema.get("minimum").and_then(Value::as_f64);
+    let max_v = prop_schema.get("maximum").and_then(Value::as_f64);
+    if min_v.is_none() && max_v.is_none() {
+        return val;
+    }
+    let Some(cur) = n.as_f64() else {
+        return val;
+    };
+    let mut clamped = cur;
+    if let Some(lo) = min_v
+        && clamped < lo
+    {
+        clamped = lo;
+    }
+    if let Some(hi) = max_v
+        && clamped > hi
+    {
+        clamped = hi;
+    }
+    if (clamped - cur).abs() < f64::EPSILON {
+        return val;
+    }
+    match schema_primary_type(prop_schema) {
+        Some("integer") => float_to_exact_i64(clamped.round())
+            .map(|i| Value::Number(Number::from(i)))
+            .unwrap_or(val),
+        _ => Number::from_f64(clamped)
+            .map(Value::Number)
+            .unwrap_or(val),
+    }
+}
+
+fn coerce_object(val: Value, schema: &Value, depth: usize, is_read_only: bool) -> Value {
     let map = match val {
         Value::Object(m) => m,
         Value::String(ref raw) => match repair_json_value(raw) {
@@ -253,10 +301,11 @@ fn coerce_object(val: Value, schema: &Value, depth: usize) -> Value {
 
     for (raw_key, raw_val) in map {
         let canonical_key = resolve_schema_property_key(&raw_key, props, &existing_keys);
+        let is_req = required.contains(canonical_key.as_str());
         // Strip explicit JSON `null` for optional non-nullable schema fields (common across
         // models that serialize untouched schema slots as `null`).
         if raw_val.is_null()
-            && !required.contains(canonical_key.as_str())
+            && !is_req
             && props
                 .get(&canonical_key)
                 .is_some_and(|ps| !schema_allows_null(ps))
@@ -264,7 +313,13 @@ fn coerce_object(val: Value, schema: &Value, depth: usize) -> Value {
             continue;
         }
         let coerced = match props.get(&canonical_key) {
-            Some(prop_schema) => coerce_value_to_schema(raw_val, prop_schema, depth + 1),
+            Some(prop_schema) => {
+                let c = coerce_value_to_schema(raw_val, prop_schema, depth + 1, is_read_only);
+                match is_read_only && !is_req {
+                    true => clamp_optional_read_only_number(c, prop_schema),
+                    false => c,
+                }
+            }
             None => raw_val,
         };
         out.insert(canonical_key, coerced);
@@ -329,7 +384,7 @@ fn camel_to_snake(input: &str) -> String {
     out
 }
 
-fn coerce_array(val: Value, schema: &Value, depth: usize) -> Value {
+fn coerce_array(val: Value, schema: &Value, depth: usize, is_read_only: bool) -> Value {
     let items_schema = schema.get("items");
     let raw_items = match val {
         Value::Array(arr) => arr,
@@ -349,11 +404,18 @@ fn coerce_array(val: Value, schema: &Value, depth: usize) -> Value {
     let coerced = match items_schema {
         Some(item_sch) => raw_items
             .into_iter()
-            .map(|item| coerce_value_to_schema(item, item_sch, depth + 1))
+            .map(|item| coerce_value_to_schema(item, item_sch, depth + 1, is_read_only))
             .collect(),
         None => raw_items,
     };
     Value::Array(coerced)
+}
+
+fn unwrap_singleton_array(val: Value) -> Value {
+    match val {
+        Value::Array(mut arr) if arr.len() == 1 => arr.pop().unwrap_or(Value::Null),
+        other => other,
+    }
 }
 
 fn float_to_exact_i64(f: f64) -> Option<i64> {
@@ -368,6 +430,7 @@ fn float_to_exact_i64(f: f64) -> Option<i64> {
 }
 
 fn coerce_integer(val: Value) -> Value {
+    let val = unwrap_singleton_array(val);
     match val {
         Value::Number(ref n) => match (n.as_i64(), n.as_u64(), n.as_f64().and_then(float_to_exact_i64)) {
             (Some(_), _, _) | (_, Some(_), _) => val,
@@ -396,6 +459,7 @@ fn coerce_integer(val: Value) -> Value {
 }
 
 fn coerce_number(val: Value) -> Value {
+    let val = unwrap_singleton_array(val);
     match val {
         Value::Number(_) => val,
         Value::String(ref s) => match s.trim().parse::<f64>().ok().and_then(Number::from_f64) {
@@ -411,6 +475,7 @@ fn coerce_number(val: Value) -> Value {
 }
 
 fn coerce_boolean(val: Value) -> Value {
+    let val = unwrap_singleton_array(val);
     match val {
         Value::Bool(_) => val,
         Value::String(ref s) => match s.trim().to_ascii_lowercase().as_str() {
@@ -443,6 +508,7 @@ fn normalize_enum_ident(raw: &str) -> String {
 }
 
 fn coerce_string(val: Value, schema: &Value) -> Value {
+    let val = unwrap_singleton_array(val);
     let raw = match val {
         Value::String(s) => s,
         Value::Number(n) => n.to_string(),
@@ -734,6 +800,148 @@ pub fn format_compact_schema_hint(spec: &ToolSpec) -> String {
     match zenko_core::lookup_tool_input_example(&spec.name) {
         Some(example) => format!("{base}\nExample: `{}`({example})", spec.name),
         None => base,
+    }
+}
+
+/// Pre-execution deterministic JSON Schema validator (runs AFTER `coerce_and_repair_args_for_tool`
+/// and BEFORE ExecPolicy / HITL approvals / `tool.execute()`).
+///
+/// Catches missing required fields, type mismatches, invalid enum values, and unknown/misspelled
+/// parameter keys with nearest-parameter Damerau-Levenshtein suggestions and compact schema hints.
+pub fn validate_tool_arguments(spec: &ToolSpec, args: &Value) -> std::result::Result<(), String> {
+    let schema = &spec.parameters;
+    let Some(map) = args.as_object() else {
+        return match schema_primary_type(schema) {
+            Some("object") => {
+                let hint = format_compact_schema_hint(spec);
+                Err(format!(
+                    "Schema validation failed for `{}`: expected JSON object arguments, got {}.\n{hint}",
+                    spec.name,
+                    json_value_kind(args)
+                ))
+            }
+            _ => Ok(()),
+        };
+    };
+
+    let props = schema.get("properties").and_then(Value::as_object);
+    let mut issues: Vec<String> = Vec::new();
+
+    // 1. Required fields
+    if let Some(req_arr) = schema.get("required").and_then(Value::as_array) {
+        for req_key in req_arr.iter().filter_map(Value::as_str) {
+            let prop_schema = props.and_then(|p| p.get(req_key));
+            let allow_null = prop_schema.is_some_and(schema_allows_null);
+            match map.get(req_key) {
+                None => issues.push(format!("missing required parameter `{req_key}`")),
+                Some(Value::Null) if !allow_null => {
+                    issues.push(format!("required parameter `{req_key}` cannot be null"))
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // 2. Declared property types, enum membership & unknown/misspelled top-level keys
+    if let Some(props_map) = props
+        && !props_map.is_empty()
+    {
+        let allow_additional =
+            schema.get("additionalProperties") == Some(&Value::Bool(true));
+        let prop_names: Vec<&str> = props_map.keys().map(String::as_str).collect();
+
+        for (k, v) in map {
+            match props_map.get(k) {
+                Some(prop_schema) => {
+                    if v.is_null() {
+                        if !schema_allows_null(prop_schema) {
+                            issues.push(format!("parameter `{k}` cannot be null"));
+                        }
+                        continue;
+                    }
+                    if let Some(expected_ty) = schema_primary_type(prop_schema)
+                        && !value_matches_schema_type(v, expected_ty)
+                    {
+                        issues.push(format!(
+                            "parameter `{k}` expected {expected_ty}, got {}",
+                            json_value_kind(v)
+                        ));
+                        continue;
+                    }
+                    if let Some(variants) = prop_schema.get("enum").and_then(Value::as_array)
+                        && let Some(actual_str) = v.as_str()
+                    {
+                        let str_variants: Vec<&str> =
+                            variants.iter().filter_map(Value::as_str).collect();
+                        if !str_variants.is_empty() && !str_variants.contains(&actual_str) {
+                            let shown: Vec<&str> = str_variants.iter().take(10).copied().collect();
+                            let suffix = match str_variants.len() > 10 {
+                                true => format!(" (+{} more)", str_variants.len() - 10),
+                                false => String::new(),
+                            };
+                            issues.push(format!(
+                                "parameter `{k}` has invalid value `{actual_str}`; allowed: [{}]{suffix}",
+                                shown.join(", ")
+                            ));
+                        }
+                    }
+                }
+                None if !allow_additional
+                    && !TOOL_VALIDATOR_ALLOWED_META_KEYS.contains(&k.as_str()) =>
+                {
+                    let suggestion = suggest_similar_tools(k, &prop_names, 2);
+                    match suggestion.is_empty() {
+                        true => issues.push(format!("unknown parameter `{k}`")),
+                        false => issues.push(format!(
+                            "unknown parameter `{k}` (did you mean `{}`?)",
+                            suggestion.join("` or `")
+                        )),
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+
+    if issues.is_empty() {
+        return Ok(());
+    }
+    let hint = format_compact_schema_hint(spec);
+    let body = format!(
+        "Schema validation failed for `{}`:\n- {}",
+        spec.name,
+        issues.join("\n- ")
+    );
+    match hint.is_empty() {
+        true => Err(body),
+        false => Err(format!("{body}\n{hint}")),
+    }
+}
+
+fn json_value_kind(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(n) if n.is_i64() || n.is_u64() => "integer",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+fn value_matches_schema_type(v: &Value, expected: &str) -> bool {
+    match expected {
+        "string" => v.is_string(),
+        "integer" => v.as_i64().is_some()
+            || v.as_u64().is_some()
+            || v.as_f64().and_then(float_to_exact_i64).is_some(),
+        "number" => v.is_number(),
+        "boolean" => v.is_boolean(),
+        "array" => v.is_array(),
+        "object" => v.is_object(),
+        "null" => v.is_null(),
+        _ => true,
     }
 }
 
@@ -1098,5 +1306,56 @@ mod tests {
             compact_hint.contains(r#"Example: `git_tool`({"action":"log","limit":5})"#),
             "compact hint must append curated example: {compact_hint}"
         );
+    }
+
+    #[test]
+    fn singleton_unwrap_safety_stratified_clamping_and_pre_exec_validator() {
+        let spec = ToolSpec {
+            name: "read_file".into(),
+            description: "Read file lines".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "mode": { "type": "string", "enum": ["full", "outline", "l0"] },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+                },
+                "required": ["path"]
+            }),
+            risk: RiskLevel::Safe,
+        };
+
+        // Singleton-array unwrapping + safety-stratified clamping on optional read_only param
+        let (coerced_ro, changed) = coerce_and_repair_args_for_tool(
+            json!({ "path": ["src/main.rs"], "limit": [999] }),
+            &spec.parameters,
+            true,
+        );
+        assert!(changed);
+        assert_eq!(coerced_ro["path"], json!("src/main.rs"));
+        assert_eq!(coerced_ro["limit"], json!(200));
+        assert!(validate_tool_arguments(&spec, &coerced_ro).is_ok());
+
+        // Non-read-only tool MUST NOT silently clamp numeric bounds
+        let (coerced_mut, _) = coerce_and_repair_args_for_tool(
+            json!({ "path": "src/main.rs", "limit": 999 }),
+            &spec.parameters,
+            false,
+        );
+        assert_eq!(coerced_mut["limit"], json!(999));
+
+        // Router meta-key `raw: true` passes validator cleanly
+        assert!(validate_tool_arguments(&spec, &json!({ "path": "a.rs", "raw": true })).is_ok());
+
+        // Missing required param, bad enum, wrong type, and misspelled unknown key produce crisp feedback
+        let err = validate_tool_arguments(
+            &spec,
+            &json!({ "mode": "bogus", "limit": "not_a_number", "limt": 10 }),
+        )
+        .expect_err("must reject invalid schema args");
+        assert!(err.contains("missing required parameter `path`"), "{err}");
+        assert!(err.contains("invalid value `bogus`"), "{err}");
+        assert!(err.contains("expected integer"), "{err}");
+        assert!(err.contains("did you mean `limit`"), "{err}");
     }
 }

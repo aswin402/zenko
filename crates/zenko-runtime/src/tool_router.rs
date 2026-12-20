@@ -1143,9 +1143,14 @@ pub(crate) async fn dispatch_tool_call_with_options(
 
     // Stage 2: Schema-guided zero-regex argument coercion & priority-ordered preview.
     let spec = tool.spec();
+    let is_read_only_tool = tool.concurrency() == ToolConcurrency::Shared;
     if !opts.pre_coerced || via_invoke_proxy {
         let (coerced_args, inner_coerced) =
-            coerce_and_repair_args_tracked(tc.arguments, &spec.parameters);
+            zenko_tools::coerce::coerce_and_repair_args_for_tool(
+                tc.arguments,
+                &spec.parameters,
+                is_read_only_tool,
+            );
         tc.arguments = coerced_args;
         was_coerced |= inner_coerced;
     }
@@ -1226,6 +1231,42 @@ pub(crate) async fn dispatch_tool_call_with_options(
             output,
             duration_ms,
             true,
+        ));
+    }
+
+    // Stage 2.5: Pre-execution strict JSON Schema validation (catches missing required params,
+    // type/enum mismatches, and misspelled unknown keys BEFORE HITL approvals or tool execution).
+    if let Err(schema_err) = zenko_tools::coerce::validate_tool_arguments(&spec, &tc.arguments) {
+        if !opts.suppress_events {
+            rt.emit(AgentEvent::ToolCallStarted {
+                session_id: session_id.to_string(),
+                call_id: tc.id.clone(),
+                tool_name: tc.name.clone(),
+                args_preview,
+                risk: effective_risk,
+            });
+        }
+        let output = ToolOutput::err(schema_err);
+        let duration_ms = start_ts.elapsed().as_millis() as u64;
+        if !opts.suppress_events {
+            rt.emit(AgentEvent::ToolCallFinished {
+                session_id: session_id.to_string(),
+                call_id: tc.id.clone(),
+                tool_name: tc.name.clone(),
+                is_error: true,
+                output_preview: truncate_preview(&output.content, 240),
+                diff: None,
+                duration_ms,
+            });
+        }
+        return Ok(finalize_result(
+            tc.id,
+            tc.name,
+            tc.arguments,
+            outer_invoke_args,
+            output,
+            duration_ms,
+            was_coerced,
         ));
     }
 

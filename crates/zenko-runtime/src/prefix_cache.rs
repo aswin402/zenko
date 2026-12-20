@@ -90,6 +90,9 @@ struct SessionPrefixState {
     active_failures: HashMap<String, ActiveFailureTrace>,
     verified_fix_lessons: Vec<String>,
     resolved_failure_call_ids: BTreeSet<String>,
+    /// Monotonic per-session execution step counter so cross-turn `[zenko_chunk_ref]` and
+    /// `[zenko_delta_ref]` hits survive per-turn `iter_idx` resets.
+    monotonic_step: usize,
 }
 
 impl Default for SessionPrefixState {
@@ -115,6 +118,7 @@ impl Default for SessionPrefixState {
             active_failures: HashMap::new(),
             verified_fix_lessons: Vec::new(),
             resolved_failure_call_ids: BTreeSet::new(),
+            monotonic_step: 0,
         }
     }
 }
@@ -550,6 +554,21 @@ impl SessionPrefixTracker {
         state.last_eval = Some(eval.clone());
         guard.evict_if_needed();
         eval
+    }
+
+    /// Advances and returns the session's monotonic execution step counter (1-based).
+    /// Keeps `[zenko_chunk_ref]` and `[zenko_delta_ref]` dedup active across user turns while
+    /// preventing false same-wave deduplication inside a parallel tool batch.
+    pub fn advance_session_step(&self, session_id: &str) -> usize {
+        let Ok(mut guard) = self.inner.lock() else {
+            return 1;
+        };
+        guard.touch(session_id);
+        let state = guard.sessions.entry(session_id.to_string()).or_default();
+        state.monotonic_step = state.monotonic_step.saturating_add(1);
+        let step = state.monotonic_step;
+        guard.evict_if_needed();
+        step
     }
 
     /// Returns the most recent prefix-cache evaluation for `session_id` (used by `context_inspect`).
@@ -1557,6 +1576,24 @@ mod tests {
         assert!(lesson.contains("engine.rs"));
         assert!(tracker.resolved_failure_call_ids("sd1").contains("call_fail_1"));
         assert_eq!(tracker.verified_fix_lessons("sd1").len(), 1);
+
+        // Monotonic per-session step counter ensures cross-turn chunk dedup survives Turn 2 iter_idx reset
+        let step1 = tracker.advance_session_step("cross_turn");
+        let step2 = tracker.advance_session_step("cross_turn");
+        assert!(step2 > step1);
+        assert!(tracker
+            .check_or_record_read_chunk("cross_turn", &base, TOOL_READ_FILE, &args, &edited, step1)
+            .is_none());
+        // Same-wave parallel call at `step1` must NOT dedup against itself
+        assert!(tracker
+            .check_or_record_read_chunk("cross_turn", &base, TOOL_READ_FILE, &args, &edited, step1)
+            .is_none());
+        // Next turn at `step2` hits `[zenko_chunk_ref]` cleanly
+        let (cross_stub, cross_saved, _) = tracker
+            .check_or_record_read_chunk("cross_turn", &base, TOOL_READ_FILE, &args, &edited, step2)
+            .expect("cross-turn unchanged read must hit chunk_ref");
+        assert!(cross_stub.contains("[zenko_chunk_ref:"));
+        assert!(cross_saved > 0);
 
         let _ = std::fs::remove_dir_all(&base);
     }

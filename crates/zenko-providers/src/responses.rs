@@ -294,7 +294,7 @@ fn parse_tool_args_or_wrap(raw: &str) -> Value {
     if trimmed.is_empty() {
         return json!({});
     }
-    serde_json::from_str::<Value>(trimmed).unwrap_or_else(|_| json!({ "raw": trimmed }))
+    serde_json::from_str::<Value>(trimmed).unwrap_or_else(|_| json!({ "_raw": trimmed }))
 }
 
 fn extract_reasoning_item_text(item: &Value) -> String {
@@ -1003,5 +1003,12 @@ mod tests {
             }
         }
         assert_eq!(solo_text, "Direct reply.");
+    }
+
+    #[test]
+    fn malformed_responses_tool_args_wrap_under_underscore_raw_for_coercion() {
+        let wrapped = parse_tool_args_or_wrap("{\"path\":\"src/main.rs\",");
+        assert_eq!(wrapped["_raw"], json!("{\"path\":\"src/main.rs\","));
+        assert!(wrapped.get("raw").is_none());
     }
 }

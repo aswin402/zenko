@@ -32,6 +32,7 @@ pub mod minimalism;
 pub mod okf_tool;
 pub mod orchestrator_tools;
 pub mod outline;
+pub mod polyglot;
 pub mod pty;
 pub mod read_cache;
 pub mod refactor_tool;

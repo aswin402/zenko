@@ -1053,6 +1053,7 @@ impl AgentRuntime {
             if cancel.is_cancelled() {
                 return Err(ZenkoError::Cancelled);
             }
+            let session_step = self.prefix_cache.advance_session_step(&session_id);
 
             if iter_idx > 0 {
                 if let Some(shift) = self.take_pending_control(&session_id) {
@@ -1883,7 +1884,7 @@ impl AgentRuntime {
                 marathon_thinking_abort,
                 reasoning_items,
                 text_buf,
-                tool_calls,
+                mut tool_calls,
                 mut usage,
                 finish_reason,
                 spec_cancel,
@@ -2357,7 +2358,45 @@ impl AgentRuntime {
                 _ => 0,
             };
 
-            let raw_tool_leak = has_leaked_tool_markup(&text_buf);
+            // Universal Polyglot Tool-Call Recovery: when SLMs or reasoning models emit structured
+            // tool markup (`<tool_call>`, `<function=...>`, `<invoke name=...>`, `[TOOL_CALLS]`,
+            // `<|tool_call_start|>`) in text instead of native tool-call slots, recover executable
+            // calls for registered tools in-place instead of burning retry turns.
+            let mut recovered_polyglot_text: Option<String> = None;
+            if tool_calls.is_empty() && !active_tool_specs.is_empty() && !budget_exceeded {
+                let extracted = zenko_tools::polyglot::extract_polyglot_tool_calls(&text_buf);
+                if !extracted.calls.is_empty() {
+                    let valid_calls: Vec<ToolCall> = extracted
+                        .calls
+                        .into_iter()
+                        .filter(|tc| {
+                            let mut probe_args = tc.arguments.clone();
+                            let canon = zenko_core::resolve_tool_alias_and_shim(
+                                &tc.name,
+                                &mut probe_args,
+                            );
+                            self.tools.get(canon).is_some()
+                        })
+                        .collect();
+                    if !valid_calls.is_empty() {
+                        let count = valid_calls.len();
+                        tool_calls = valid_calls;
+                        recovered_polyglot_text = Some(extracted.cleaned_text);
+                        turn_json_coercions = turn_json_coercions.saturating_add(count as u32);
+                        self.emit(AgentEvent::OrchestratorUpdated {
+                            session_id: session_id.clone(),
+                            stage: ORCH_STAGE_MODEL_BOOSTER.into(),
+                            tier: orch.triage.tier,
+                            detail: format!(
+                                "Recovered {count} polyglot text-embedded tool call(s) deterministically"
+                            ),
+                            model: None,
+                        });
+                    }
+                }
+            }
+
+            let raw_tool_leak = recovered_polyglot_text.is_none() && has_leaked_tool_markup(&text_buf);
             let was_truncated = finish_reason.as_deref() == Some("length")
                 || (tool_calls.is_empty() && text_buf.trim().is_empty())
                 || (tool_calls.is_empty() && raw_tool_leak);
@@ -2404,9 +2443,10 @@ impl AgentRuntime {
                 continue;
             }
 
-            let sanitized_text = match raw_tool_leak {
-                true => strip_leaked_tool_markup(&text_buf),
-                false => text_buf.clone(),
+            let sanitized_text = match (recovered_polyglot_text, raw_tool_leak) {
+                (Some(cleaned), _) => cleaned,
+                (None, true) => strip_leaked_tool_markup(&text_buf),
+                (None, false) => text_buf.clone(),
             };
 
             let mut assistant_payload = json!({
@@ -3155,7 +3195,7 @@ impl AgentRuntime {
                             eff_tool_name,
                             eff_tool_args,
                             &done.output.content,
-                            iter_idx,
+                            session_step,
                         )
                 {
                     done.output.content = stub;
@@ -3254,12 +3294,13 @@ impl AgentRuntime {
                                         let (esc_provider, esc_bare_model) =
                                             self.resolve_route_target(&model, None);
                                         booster_profile =
-                                            crate::adaptive_loop::evaluate_model_booster_profile(
+                                            crate::adaptive_loop::evaluate_model_booster_profile_for_zmode(
                                                 &self.store,
                                                 esc_provider.id,
                                                 esc_bare_model,
                                                 &task_kind,
                                                 context_window,
+                                                active_zmode,
                                             );
                                         turn_booster_escalations =
                                             turn_booster_escalations.saturating_add(1);

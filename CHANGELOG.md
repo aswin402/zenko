@@ -4,6 +4,22 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.228] - 2026-12-21
+
+Shipped **Stage 1 of Zenko's unified LLM + SLM Tool Reliability & Self-Healing Upgrade**: fixed 5 silent tool/cache/compaction bugs, added pre-execution strict JSON Schema validation + `tool-lattice` safety-stratified coercion, added a zero-regex Universal Polyglot Tool-Call Fallback Parser, and added time-based half-open circuit-breaker recovery.
+
+### 5 Live Tool, Cache & Compaction Bug Fixes (`crates/zenko-providers/src/{responses,anthropic}.rs`, `crates/zenko-runtime/src/{prefix_cache,compaction,adaptive_loop,runtime/turn}.rs`, `crates/zenko-core/src/constants.rs`)
+- **Provider Malformed-JSON `_raw` Recovery Parity:** Fixed `responses.rs` (`"raw"` → `"_raw"`) and `anthropic.rs` (preserving raw malformed `input_json_delta` under `"_raw"` instead of dropping to `{}`) so `coerce.rs` auto-repair and `diagnose_unrecovered_raw_args` now work uniformly across OpenAI Chat, OpenAI Responses/Codex, and Anthropic Messages.
+- **Cross-Turn `[zenko_chunk_ref]` / `[zenko_delta_ref]` Dedup Fix:** Added monotonic per-session `advance_session_step` on `SessionPrefixTracker` so cross-turn unchanged/slightly-edited file re-reads keep deduplicating cleanly across user turns (no longer broken by per-turn `iter_idx` resetting to `0`).
+- **Stage-A Microcompaction for `hash_edit` & Structured `apply_patch`:** Expanded `compact_historical_write_call` to compact `hash_edit` (`replacement`, `edits[].replacement`) and structured `apply_patch` (`patch`, `input`, `old_text`/`new_text`, `edits[]`, `files[]`), preventing multi-KB historical edits from staying pinned in prompt history.
+- **Mid-Turn Escalation `ZMode` & Root-Cause Diagnostic Scoring:** Preserved active `ZMode` on Strike-2/3 upward model escalation in `turn.rs`, replaced dead `TOOL_WEB_SEARCH` with `TOOL_ZSEARCH` in `READ_LESS_ELIGIBLE_TOOLS`, and added specificity-weighted diagnostic line scoring (`FAILURE_DIAGNOSTIC_SPECIFIC_MARKERS` vs. `FAILURE_DIAGNOSTIC_WRAPPER_MARKERS`) so root errors (`error[E0308]`) beat generic `error: could not compile` wrappers in `FailureAsi` and SQLite `Case` recall.
+
+### Pre-Execution Strict Schema Validator, Safety-Stratified Coercion & Polyglot Fallback (`crates/zenko-tools/src/{coerce,polyglot,tool_health,lib}.rs`, `crates/zenko-runtime/src/{tool_router,runtime/turn}.rs`)
+- **Pre-Execution JSON Schema Validation (`validate_tool_arguments`):** Validates root object type, required parameters, declared types, enum membership, and unknown/misspelled keys (with Damerau-Levenshtein `did you mean` suggestions + compact schema hints) *before* ExecPolicy, HITL approvals, or `tool.execute()`, while cleanly allowing universal router meta-keys (`raw`).
+- **`tool-lattice` Coercion Upgrades (`coerce_and_repair_args_for_tool`):** Added singleton-array unwrapping (`[2500] -> 2500`), edit parameter aliases (`old_str`, `new_str`, `search_string`, `replace_string`, `input -> patch`), and safety-stratified `[minimum, maximum]` clamping strictly for optional parameters on read-only tools.
+- **Universal Polyglot Tool-Call Parser (`polyglot.rs`):** Deterministic zero-regex fallback recovering `<tool_call>` (Qwen/Hermes JSON), `<function=...><parameter=...>` (Qwen3-Coder), `<minimax:tool_call>` / `]<]minimax[>[` / `<invoke name="...">` (MiniMax/XML), `[TOOL_CALLS]` (Mistral), and `<|tool_call_start|>[...]` (LFM Pythonic) strictly outside markdown fenced code blocks and only for registered tools — executing valid calls in-place instead of burning retry turns.
+- **Time-Based Half-Open Circuit Breaker (`tool_health.rs`):** Added `TOOL_HEALTH_HALF_OPEN_COOLDOWN_SECS = 180` (`0.65×` half-open ranking multiplier after cooldown) so transiently tripped tools probe and self-heal automatically without requiring a restart.
+
 ## [0.1.227] - 2026-12-20
 
 Overhauled Zenko's tool-schema budget, KV prompt-cache stability, Tier-2 catalog compactness, and economy/micro-skill hygiene — diagnosed from live session telemetry (`01MA7M0BVD9DJDSK1SASHV2H3Y`, where 5 turns burned `206,513` prompt tokens with `0%` KV cache reuse and `5,978` eager tool schema tokens even in `ZMode::Ultra`).

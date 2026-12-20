@@ -113,27 +113,56 @@ fn extract_target_label(args: &Value) -> String {
     "tool".to_string()
 }
 
+fn score_diagnostic_line(lower: &str) -> i32 {
+    let specific = zenko_core::FAILURE_DIAGNOSTIC_SPECIFIC_MARKERS
+        .iter()
+        .filter(|(m, _)| lower.contains(m))
+        .map(|(_, w)| *w)
+        .max()
+        .unwrap_or(0);
+    let base = match specific > 0 {
+        true => specific,
+        false => match FAILURE_DIAGNOSTIC_PRIORITY_MARKERS
+            .iter()
+            .any(|m| lower.contains(m))
+        {
+            true => 1,
+            false => 0,
+        },
+    };
+    if base == 0 {
+        return 0;
+    }
+    let is_wrapper = zenko_core::FAILURE_DIAGNOSTIC_WRAPPER_MARKERS
+        .iter()
+        .any(|m| lower.contains(m));
+    match is_wrapper {
+        true => (base - 2).max(1),
+        false => base,
+    }
+}
+
 pub fn extract_failure_asi(tool_name: &str, args: &Value, output: &str) -> Option<FailureAsi> {
     let mut fallback: Option<&str> = None;
-    let mut best: Option<&str> = None;
+    let mut best: Option<(&str, i32)> = None;
     for raw in output.lines() {
         let trimmed = raw.trim();
         if trimmed.len() < CASE_MINER_MIN_SYMPTOM_CHARS {
             continue;
         }
         let lower = trimmed.to_ascii_lowercase();
-        if FAILURE_DIAGNOSTIC_PRIORITY_MARKERS
-            .iter()
-            .any(|m| lower.contains(m))
-        {
-            best = Some(trimmed);
-            break;
+        let score = score_diagnostic_line(&lower);
+        if score > 0 && best.is_none_or(|(_, prev)| score > prev) {
+            best = Some((trimmed, score));
+            if score >= 5 {
+                break;
+            }
         }
         if fallback.is_none() {
             fallback = Some(trimmed);
         }
     }
-    let line = best.or(fallback)?;
+    let line = best.map(|(s, _)| s).or(fallback)?;
     let diagnostic_line = compact_preview(line, CASE_MINER_MAX_SYMPTOM_CHARS);
     let target_label = extract_target_label(args);
     let signature_hash = fingerprint_diagnostic(tool_name, &target_label, &diagnostic_line);
@@ -799,6 +828,20 @@ mod tests {
         assert!(b_ultra <= b_high && b_high <= b_bal && b_bal <= b_lite);
         assert_eq!(b_ultra, zenko_core::ZMODE_ULTRA_TOOL_SCHEMA_BUDGET_CAP);
         assert_eq!(b_lite, zenko_core::ZMODE_LITE_TOOL_SCHEMA_BUDGET_CAP);
+
+        // Diagnostic specificity: root `error[E0308]` beats earlier generic wrapper `error: could not compile`
+        let cargo_out = "error: could not compile `zenko-runtime` due to 1 previous error\nerror[E0308]: mismatched types in src/turn.rs:42\n";
+        let asi = extract_failure_asi(
+            zenko_core::TOOL_SHELL_EXEC,
+            &json!({ "command": "cargo check" }),
+            cargo_out,
+        )
+        .expect("asi");
+        assert!(
+            asi.diagnostic_line.contains("error[E0308]"),
+            "root diagnostic must beat wrapper line: {}",
+            asi.diagnostic_line
+        );
 
         let _ = std::fs::remove_dir_all(dir);
     }

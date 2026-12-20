@@ -303,7 +303,8 @@ impl AnthropicSseAccumulator {
             "tool_use" if !blk.name.is_empty() => {
                 let args: Value = match blk.json_buf.trim().is_empty() {
                     true => json!({}),
-                    false => serde_json::from_str(&blk.json_buf).unwrap_or_else(|_| json!({})),
+                    false => serde_json::from_str(&blk.json_buf)
+                        .unwrap_or_else(|_| json!({ "_raw": blk.json_buf.trim() })),
                 };
                 let _ = tx
                     .send(Ok(LlmDelta::ToolCallComplete(ToolCall::new(
@@ -672,5 +673,23 @@ mod tests {
         assert_eq!(msgs[2]["role"], "user");
         assert_eq!(msgs[2]["content"][0]["type"], "tool_result");
         assert_eq!(msgs[2]["content"][1]["type"], "text");
+    }
+
+    #[tokio::test]
+    async fn malformed_anthropic_tool_json_preserves_underscore_raw_for_repair() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let blk = AnthropicBlockState {
+            kind: "tool_use".into(),
+            id: "toolu_bad".into(),
+            name: "read_file".into(),
+            json_buf: "{\"path\":\"Cargo.toml\",".into(),
+            ..Default::default()
+        };
+        AnthropicSseAccumulator::emit_completed_block(blk, &tx).await;
+        drop(tx);
+        let Some(Ok(LlmDelta::ToolCallComplete(tc))) = rx.recv().await else {
+            panic!("expected ToolCallComplete");
+        };
+        assert_eq!(tc.arguments["_raw"], json!("{\"path\":\"Cargo.toml\","));
     }
 }
