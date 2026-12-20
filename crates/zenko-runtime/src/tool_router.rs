@@ -383,14 +383,16 @@ async fn authorize_and_invoke(
             return Ok(ToolOutput::err(reason));
         }
         zenko_core::IfcSinkVerdict::RequireApproval(reason) => {
-            ifc_requires_approval = true;
-            rt.emit(AgentEvent::OrchestratorUpdated {
-                session_id: session_id.to_string(),
-                stage: zenko_core::ORCH_STAGE_SECURITY_GUARD.into(),
-                tier: zenko_core::ExecutionTier::Standard,
-                detail: reason,
-                model: None,
-            });
+            if !rt.is_session_ifc_tool_approved(session_id, &tc.name) {
+                ifc_requires_approval = true;
+                rt.emit(AgentEvent::OrchestratorUpdated {
+                    session_id: session_id.to_string(),
+                    stage: zenko_core::ORCH_STAGE_SECURITY_GUARD.into(),
+                    tier: zenko_core::ExecutionTier::Standard,
+                    detail: reason,
+                    model: None,
+                });
+            }
         }
         zenko_core::IfcSinkVerdict::Allow => {}
     }
@@ -1352,9 +1354,11 @@ pub(crate) async fn dispatch_tool_call_with_options(
         let _ = rt.store.increment_tool_transition(&prev_tool, &tc.name);
     }
 
-    // Elevate session confidentiality when sensitive workspace credential files or raw secrets
-    // enter context so 2D IFC guards subsequent outbound egress when combined with untrusted reads.
-    if !tool_output.is_error {
+    // Elevate session confidentiality when sensitive workspace credential files or high-confidence
+    // raw secrets enter context so 2D IFC guards subsequent outbound egress when combined with untrusted reads.
+    if !tool_output.is_error
+        && !zenko_core::IFC_NON_CONFIDENTIAL_BUILTIN_TOOLS.contains(&tc.name.as_str())
+    {
         let touched_sensitive_path = tc
             .arguments
             .get("path")
@@ -1362,8 +1366,10 @@ pub(crate) async fn dispatch_tool_call_with_options(
             .and_then(Value::as_str)
             .is_some_and(zenko_core::is_sensitive_confidential_path);
         let output_had_secret = !tool_output.content.is_empty()
-            && zenko_core::scrub_secrets(&tool_output.content, &rt.vault.all_values())
-                != tool_output.content;
+            && zenko_core::contains_high_confidence_secret(
+                &tool_output.content,
+                &rt.vault.all_values(),
+            );
         if touched_sensitive_path || output_had_secret {
             rt.elevate_session_confidentiality(
                 session_id,

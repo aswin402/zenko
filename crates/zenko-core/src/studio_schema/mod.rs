@@ -1024,13 +1024,6 @@ pub(crate) const OPT_CHATCN_TRACE_DENSITY: &[StudioOption] = &[
     StudioOption { value: "compact", label: "Compact", hint: "Tighter vertical density for long agent tool runs" },
 ];
 
-pub(crate) const OPT_CHATCN_FEEDBACK_MODE: &[StudioOption] = &[
-    StudioOption { value: "chips", label: "ChatCN Inline Chips", hint: "Quick reason pills expand inline after thumbs down" },
-    StudioOption { value: "popover", label: "ChatCN Popover Form", hint: "Structured reason checklist + note inside a floating popover" },
-    StudioOption { value: "uistacks_feedback", label: "UIStacks Feedback Bar", hint: "UIStacks spring thumbs capsule with instant inline status pill" },
-    StudioOption { value: "uistacks_feedback_form", label: "UIStacks Feedback Form", hint: "UIStacks structured reason chips + detail textarea card" },
-];
-
 pub(crate) const OPT_CHATCN_COST_VARIANT: &[StudioOption] = &[
     StudioOption { value: "message", label: "Inline Message", hint: "Quiet tabular cost readout tucked in turn metadata" },
     StudioOption { value: "run", label: "Run Breakdown", hint: "Expandable run-level token & cost breakdown pill" },

@@ -43,10 +43,8 @@ export {
 
 export {
   UiStacksAttachment,
-  UiStacksChatFeedbackForm,
   UiStacksChatSearch,
   UiStacksCitation,
-  UiStacksFeedback,
   UiStacksMentionPrompt,
   UiStacksPromptAttachments,
   UiStacksPromptComposerDocked,

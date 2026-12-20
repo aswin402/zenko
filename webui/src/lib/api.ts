@@ -194,8 +194,6 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     chatcn_specialized_tools: true,
     chatcn_trace_grouping: false,
     chatcn_trace_density: 'default',
-    chatcn_show_feedback: true,
-    chatcn_feedback_mode: 'chips',
     chatcn_show_read_aloud: true,
     chatcn_show_cost_display: false,
     chatcn_cost_variant: 'message',

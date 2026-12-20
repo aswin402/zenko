@@ -1819,7 +1819,7 @@ impl Default for ChatPageSlotConfig {
             chatcn_specialized_tools: true,
             chatcn_trace_grouping: false,
             chatcn_trace_density: default_chatcn_trace_density(),
-            chatcn_show_feedback: true,
+            chatcn_show_feedback: false,
             chatcn_feedback_mode: default_chatcn_feedback_mode(),
             chatcn_show_read_aloud: true,
             chatcn_show_cost_display: false,

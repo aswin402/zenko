@@ -3,12 +3,17 @@
 //! and common API key prefixes before any log or diagnostic payload is written to disk.
 
 use crate::constants::{
-    MEMORY_INJECTION_BLOCKED_TAGS, REDACTED_PLACEHOLDER, SECRET_TOKEN_PREFIXES,
+    IFC_AUTH_HEADER_NAMES, MEMORY_INJECTION_BLOCKED_TAGS, REDACTED_PLACEHOLDER,
+    SECRET_TOKEN_PREFIXES,
 };
 use serde_json::Value;
 
 fn is_token_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'+' | b'/' | b'=')
+}
+
+fn is_word_boundary_before(bytes: &[u8], start: usize) -> bool {
+    start == 0 || (!bytes[start - 1].is_ascii_alphanumeric() && !matches!(bytes[start - 1], b'-' | b'_'))
 }
 
 fn consume_token(bytes: &[u8], start: usize) -> usize {
@@ -22,6 +27,44 @@ fn consume_token(bytes: &[u8], start: usize) -> usize {
 fn match_ascii_ci(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.len() >= needle.len()
         && haystack[..needle.len()].eq_ignore_ascii_case(needle)
+}
+
+fn ends_with_ascii_ci(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.len() >= needle.len()
+        && haystack[haystack.len() - needle.len()..].eq_ignore_ascii_case(needle)
+}
+
+/// Checks backward from `start` for an HTTP `Authorization:` or `Proxy-Authorization:` header
+/// prefix (supporting optional quotes in JSON/log payloads).
+fn preceded_by_auth_header(bytes: &[u8], start: usize) -> bool {
+    let mut pos = start;
+    while pos > 0 && matches!(bytes[pos - 1], b' ' | b'\t' | b'"' | b'\'') {
+        pos -= 1;
+    }
+    if pos == 0 || bytes[pos - 1] != b':' {
+        return false;
+    }
+    pos -= 1;
+    while pos > 0 && matches!(bytes[pos - 1], b' ' | b'\t' | b'"' | b'\'') {
+        pos -= 1;
+    }
+    let prefix = &bytes[..pos];
+    IFC_AUTH_HEADER_NAMES.iter().any(|hdr| {
+        ends_with_ascii_ci(prefix, hdr)
+            && is_word_boundary_before(bytes, pos.saturating_sub(hdr.len()))
+    })
+}
+
+/// Returns true when a candidate token slice has high-entropy / credential structure rather than
+/// being an ordinary lowercase English word (e.g. `"deterministic"` or `"authentication"`).
+fn looks_like_credential_token(tok: &[u8]) -> bool {
+    let has_digit = tok.iter().any(u8::is_ascii_digit);
+    let has_upper = tok.iter().any(u8::is_ascii_uppercase);
+    let has_lower = tok.iter().any(u8::is_ascii_lowercase);
+    let has_punct = tok
+        .iter()
+        .any(|b| matches!(b, b'.' | b'_' | b'-' | b'+' | b'/' | b'=' | b':'));
+    tok.len() >= 20 || has_digit || (has_upper && has_lower) || has_punct
 }
 
 /// Checks for Telegram bot token pattern `bot<digits>:<alnum_token>` starting at `bytes[i..]`.
@@ -47,7 +90,31 @@ fn match_telegram_bot_token(bytes: &[u8], start: usize) -> Option<usize> {
     }
 }
 
-const AUTH_SCHEME_PREFIXES: &[&[u8]] = &[b"bearer", b"token", b"basic"];
+#[derive(Clone, Copy)]
+enum AuthSchemeContext {
+    HeaderOrCredentialShape,
+    HeaderOnly,
+}
+
+struct AuthSchemeRule {
+    scheme: &'static [u8],
+    context: AuthSchemeContext,
+}
+
+const AUTH_SCHEME_RULES: &[AuthSchemeRule] = &[
+    AuthSchemeRule {
+        scheme: b"bearer",
+        context: AuthSchemeContext::HeaderOrCredentialShape,
+    },
+    AuthSchemeRule {
+        scheme: b"token",
+        context: AuthSchemeContext::HeaderOnly,
+    },
+    AuthSchemeRule {
+        scheme: b"basic",
+        context: AuthSchemeContext::HeaderOnly,
+    },
+];
 const SECRET_HEADER_PREFIXES: &[&[u8]] = &[
     b"api-subscription-key:",
     b"x-api-key:",
@@ -55,17 +122,28 @@ const SECRET_HEADER_PREFIXES: &[&[u8]] = &[
 ];
 
 fn match_auth_scheme_token(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+    if !is_word_boundary_before(bytes, start) {
+        return None;
+    }
     let rest = &bytes[start..];
-    for scheme in AUTH_SCHEME_PREFIXES {
-        if match_ascii_ci(rest, scheme) {
-            let mut pos = start + scheme.len();
+    let in_auth_header = preceded_by_auth_header(bytes, start);
+    for rule in AUTH_SCHEME_RULES {
+        if match_ascii_ci(rest, rule.scheme) {
+            let mut pos = start + rule.scheme.len();
             let ws_start = pos;
             while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t') {
                 pos += 1;
             }
             if pos > ws_start {
                 let tok_end = consume_token(bytes, pos);
-                if tok_end.saturating_sub(pos) >= 8 {
+                let tok = &bytes[pos..tok_end];
+                let qualifies = match rule.context {
+                    AuthSchemeContext::HeaderOnly => in_auth_header,
+                    AuthSchemeContext::HeaderOrCredentialShape => {
+                        in_auth_header || looks_like_credential_token(tok)
+                    }
+                };
+                if qualifies && tok.len() >= 8 {
                     return Some((pos, tok_end));
                 }
             }
@@ -75,6 +153,9 @@ fn match_auth_scheme_token(bytes: &[u8], start: usize) -> Option<(usize, usize)>
 }
 
 fn match_secret_header_value(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+    if !is_word_boundary_before(bytes, start) {
+        return None;
+    }
     let rest = &bytes[start..];
     for hdr in SECRET_HEADER_PREFIXES {
         if match_ascii_ci(rest, hdr) {
@@ -170,7 +251,7 @@ pub fn scrub_secrets(input: &str, known_secrets: &[String]) -> String {
             .iter()
             .find(|pref| rest.starts_with(pref.as_bytes()));
         if let Some(pref) = matched_prefix {
-            let at_boundary = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+            let at_boundary = is_word_boundary_before(bytes, i);
             let tok_end = consume_token(bytes, i);
             if at_boundary && tok_end.saturating_sub(i) >= pref.len() + 8 {
                 out.push_str(REDACTED_PLACEHOLDER);
@@ -185,6 +266,49 @@ pub fn scrub_secrets(input: &str, known_secrets: &[String]) -> String {
     }
 
     out
+}
+
+/// Zero-allocation deterministic secret detector used by 2D Product IFC to elevate
+/// `ConfidentialityTier` and screen outbound arguments without false-positiving on plain prose
+/// (e.g. `"0-token deterministic"` or `"basic authentication"`).
+pub fn contains_high_confidence_secret(input: &str, known_secrets: &[String]) -> bool {
+    if input.is_empty() {
+        return false;
+    }
+    if known_secrets.iter().any(|s| {
+        let trimmed = s.trim();
+        trimmed.len() >= 6 && input.contains(trimmed)
+    }) {
+        return true;
+    }
+
+    let bytes = input.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let rest = &bytes[i..];
+
+        if match_pem_private_key(input, i).is_some()
+            || match_auth_scheme_token(bytes, i).is_some()
+            || match_secret_header_value(bytes, i).is_some()
+            || match_telegram_bot_token(bytes, i).is_some()
+        {
+            return true;
+        }
+
+        if let Some(pref) = SECRET_TOKEN_PREFIXES
+            .iter()
+            .find(|pref| rest.starts_with(pref.as_bytes()))
+            && is_word_boundary_before(bytes, i)
+            && consume_token(bytes, i).saturating_sub(i) >= pref.len() + 8
+        {
+            return true;
+        }
+
+        let ch = input[i..].chars().next().unwrap_or(' ');
+        i += ch.len_utf8();
+    }
+
+    false
 }
 
 const SECRET_JSON_KEY_SUBSTRINGS: &[&str] = &[
@@ -343,5 +467,43 @@ mod tests {
         assert!(!sanitized.contains("< system>"));
         assert!(!sanitized.contains("< /system>"));
         assert!(sanitized.contains("[system]"));
+    }
+
+    #[test]
+    fn ignores_plain_english_token_and_basic_prose_while_catching_real_secrets() {
+        let prose_samples = [
+            "0-token deterministic execution and 0-token recorded recipes in CHANGELOG.md",
+            "Token reduction saves context budget across basic authentication tutorials",
+            "Basic smoke test for bearer authentication flows without credentials",
+            "Bearer token description in documentation",
+        ];
+        for sample in prose_samples {
+            assert_eq!(
+                scrub_secrets(sample, &[]),
+                sample,
+                "plain prose must never be redacted: {sample}"
+            );
+            assert!(
+                !contains_high_confidence_secret(sample, &[]),
+                "plain prose must not elevate confidentiality: {sample}"
+            );
+        }
+
+        let real_secrets = [
+            "Authorization: Token deepgram_tok_12345678",
+            "Proxy-Authorization: Basic dXNlcjpwYXNzMTIzNA==",
+            "\"Authorization\": \"Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig\"",
+            "Bearer supersecret1234",
+            "x-api-key: prod_key_998877",
+            "key=sk-or-v1-abcdef1234567890",
+            "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN\n-----END PRIVATE KEY-----",
+        ];
+        for secret in real_secrets {
+            assert!(
+                contains_high_confidence_secret(secret, &[]),
+                "real secret must be detected: {secret}"
+            );
+            assert_ne!(scrub_secrets(secret, &[]), secret);
+        }
     }
 }

@@ -4,6 +4,18 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.224] - 2026-12-20
+
+Fixed `Autonomous` permission mode false-positive approval prompts (root-caused from live session `01MA9EJGBHZ5P1CB90F1WY5PFK`) by hardening 2D Product IFC secret detection, egress classification, and per-session `AlwaysAllow` memory, and removed the dead non-persisted `Message Feedback` footer controls.
+
+### Precision 2D Product IFC & Autonomous Mode Fix (`crates/zenko-core/src/{constants,redact,security,lib}.rs`, `crates/zenko-runtime/src/{runtime/mod,tool_router,runtime/tests}.rs`)
+- **Zero-False-Positive Secret Detection (`redact.rs`):** Hardened `match_auth_scheme_token` with strict preceding word boundaries (`is_word_boundary_before`), `Authorization:` / `Proxy-Authorization:` header context requirements for generic `Token` / `Basic` schemes, and credential-shape validation (`looks_like_credential_token`) for standalone `Bearer` tokens — eliminating false redactions and `ConfidentialityTier::Secret` poisoning on ordinary prose like `"0-token deterministic"` in `CHANGELOG.md` or `"basic authentication"` in docs. Added a zero-allocation `contains_high_confidence_secret` scanner for runtime IFC screening.
+- **Granular Outbound Egress Classification (`security.rs`, `constants.rs`):** Added declarative `is_ifc_call_egress_capable` + `is_shell_command_egress_capable` and exhaustive `BrowserAction` dispatch so Stage 2 2D IFC (`Secret + Untrusted`) ONLY escalates genuine network/external egress (`curl`, `git push/fetch`, `web_fetch`, `zbrowser(navigate/click/type/eval_js/open+url)`, interpreters, `/dev/tcp`) while allowing local read-only inspection (`zbrowser(tree/screenshot/status/extract)`, `shell_exec("ls / cargo test / git status / zenko browser --help")`) cleanly — keeping Stage 1 literal secret exfiltration hard-deny unconditionally active.
+- **Built-In Catalog Exemption & Per-Session IFC `AlwaysAllow` (`runtime/mod.rs`, `tool_router.rs`):** Exempted internal catalog/skill tools (`IFC_NON_CONFIDENTIAL_BUILTIN_TOOLS`) from heuristic confidentiality elevation and wired `SessionControl::ifc_approved_tools` into `resolve_approval` so approving a tool with `AlwaysAllow` actually suppresses repeat IFC nagging within the session instead of re-prompting infinitely.
+
+### Dead Message Feedback UI Cleanup (`crates/zenko-core/src/{studio_schema/mod,studio_schema/tree,ui}.rs`, `webui/src/components/{chat/ChatStream,views/ChatCnStudioPreviews,uistacks/extensions,uistacks/index}.tsx`, `webui/src/lib/api.ts`)
+- **Removed Ephemeral Thumbs-Up/Down Controls:** Audited and removed `MessageFeedback`, `UiStacksFeedback`, `UiStacksChatFeedbackForm`, `chatcn_message_feedback` Studio entry/preview, and deleted unused `webui/src/components/ui/chatcn/message-feedback.tsx` (zero backend endpoints or SQLite persistence; users give direct natural-language feedback in chat). Preserved backward-compatible `#[serde(default)]` UI profile deserialization and kept agent-driven interactive `ask_user(kind="feedback")` intact.
+
 ## [0.1.223] - 2026-12-20
 
 Extracted Zenko Browser into its own standalone Rust project & workspace (`../zenko-browser`: `zenko-browser-core`, `zenko-browser`, `zenko-webkit`) while keeping every tool, WebUI setting, Live Browser Inspector, encrypted vault, and `zenko browser` CLI command seamlessly wired into Zenko.

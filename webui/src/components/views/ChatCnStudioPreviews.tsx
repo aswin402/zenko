@@ -127,11 +127,7 @@ import { ToolTimeline as AuiToolTimeline } from '@/components/assistant-ui/eleme
 import { TransitionsReasoningStream } from '@/components/transitions/TransitionsPack'
 import { AgentActivity as BeuiAgentActivity } from '@/components/beui-kit/components/agents/agent-activity'
 import { ShadcnTrace } from '@/components/ui/shadcn-variants'
-import {
-  UiStacksChatFeedbackForm,
-  UiStacksConnectorsStrip,
-  UiStacksFeedback,
-} from '@/components/uistacks'
+import { UiStacksConnectorsStrip } from '@/components/uistacks'
 import { AgentAvatar, UserAvatar } from '@/components/beui/ZenkoAvatars'
 import { resolveComponentChrome } from '@/lib/chrome'
 import {
@@ -159,7 +155,6 @@ import {
   MessageActionCopy,
   MessageActions,
 } from '@/components/ui/chatcn/message-actions'
-import { MessageFeedback } from '@/components/ui/chatcn/message-feedback'
 import { ReadAloud, ReadAloudPlayer } from '@/components/ui/chatcn/read-aloud'
 import {
   ScrollToBottomButton,
@@ -2507,33 +2502,6 @@ export function renderChatCnStudioPreview(
         </div>
       </ChatCnPreviewStage>
     ),
-    chatcn_message_feedback: () => {
-      const fbMode = chatSlot.chatcn_feedback_mode || 'chips'
-      const fbChrome = resolveComponentChrome(chatSlot, 'chatcn_message_feedback', {
-        padIfStyled: 'px-1 py-0.5',
-      })
-      return (
-        <ChatCnPreviewStage ui={ui}>
-          <div className="flex flex-col gap-2.5">
-            <span className="chatcn-text-13 text-chatcn-fg-muted">
-              Feedback mode: <span className="font-mono text-[var(--accent)]">{fbMode}</span>
-            </span>
-            <div className="flex flex-wrap items-center gap-2">
-              {fbMode === 'uistacks_feedback' ? (
-                <UiStacksFeedback className={fbChrome} />
-              ) : fbMode === 'uistacks_feedback_form' ? (
-                <UiStacksChatFeedbackForm className={fbChrome} />
-              ) : (
-                <MessageFeedback
-                  reasonMode={(fbMode === 'popover' ? 'popover' : 'chips')}
-                  className={fbChrome}
-                />
-              )}
-            </div>
-          </div>
-        </ChatCnPreviewStage>
-      )
-    },
     chatcn_read_aloud: () => {
       const raVar = chatSlot.chatcn_read_aloud_variant || 'icon_button'
       const raChrome = resolveComponentChrome(chatSlot, 'chatcn_read_aloud')
@@ -3532,7 +3500,6 @@ export function renderChatCnStudioPreview(
     'chatcn_turn_header',
     'chatcn_turn_meta',
     'chatcn_message_actions',
-    'chatcn_message_feedback',
     'chatcn_empty_state',
     'chatcn_suggestions',
     'composer_rim_loader',

@@ -5271,6 +5271,57 @@ pub const IFC_OUTBOUND_EGRESS_TOOLS: &[&str] = &[
     TOOL_SCRIPT_BLOCK,
 ];
 
+/// Built-in Zenko catalog/orchestration tools whose outputs are internal metadata or workspace
+/// documentation and must not heuristically elevate session confidentiality to `Secret`.
+pub const IFC_NON_CONFIDENTIAL_BUILTIN_TOOLS: &[&str] = &[
+    TOOL_SKILL_VIEW,
+    TOOL_TOOL_SEARCH,
+    TOOL_SESSION_TASK,
+    TOOL_ZPOWERS,
+    TOOL_KNOWLEDGE_CATALOG,
+];
+
+/// HTTP authorization header names required as context for generic auth schemes (`Token`, `Basic`).
+pub const IFC_AUTH_HEADER_NAMES: &[&[u8]] = &[b"authorization", b"proxy-authorization"];
+
+/// Shell command wrappers skipped when resolving the executable binary for 2D IFC egress checks.
+pub const IFC_SHELL_WRAPPER_BINS: &[&str] = &[
+    "env", "command", "nohup", "time", "nice", "timeout", "sudo", "doas",
+];
+
+/// Shell binaries capable of initiating outbound network connections or arbitrary socket scripts
+/// for Stage 2 2D IFC (`Secret + Untrusted`) egress classification.
+pub const IFC_SHELL_NETWORK_EGRESS_BINS: &[&str] = &[
+    "curl", "wget", "http", "xh", "fetch", "aria2c", "nc", "ncat", "netcat", "socat", "telnet",
+    "ftp", "sftp", "scp", "rsync", "ssh", "rclone", "sendmail", "mail", "mutt", "dig", "nslookup",
+    "host", "ping", "traceroute", "mtr", "nmap", "openssl", "websocat", "wscat", "gh", "glab",
+    "aws", "gcloud", "az", "doctl", "flyctl", "vercel", "netlify", "heroku", "wrangler",
+    "supabase", "firebase", "kubectl", "helm", "docker", "podman", "npm", "npx", "pnpm", "yarn",
+    "bun", "bunx", "pip", "pip3", "uv", "poetry", "gem", "composer", "go", "python", "python3",
+    "node", "deno", "ruby", "perl", "php", "lua", "awk", "gawk", "sh", "bash", "zsh", "dash",
+    "fish", "pwsh", "eval", "exec", "source", ".",
+];
+
+/// `git` subcommands that perform network egress.
+pub const IFC_GIT_NETWORK_SUBCOMMANDS: &[&str] = &[
+    "push",
+    "fetch",
+    "pull",
+    "clone",
+    "ls-remote",
+    "send-email",
+    "submodule",
+    "remote",
+];
+
+/// `cargo` / `forge` subcommands that perform registry/network egress.
+pub const IFC_CARGO_NETWORK_SUBCOMMANDS: &[&str] = &[
+    "publish", "login", "install", "add", "update", "search", "owner", "yank",
+];
+
+/// Bash virtual filesystem network redirection prefixes.
+pub const IFC_SHELL_NETWORK_DEV_PATHS: &[&str] = &["/dev/tcp/", "/dev/udp/"];
+
 /// Sensitive file path fragments that elevate session `ConfidentialityTier` to `Secret` when read.
 pub const IFC_SENSITIVE_PATH_FRAGMENTS: &[&str] = &[
     ".env",

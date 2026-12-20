@@ -497,6 +497,7 @@ pub(crate) struct SessionControl {
     tainted_by_untrusted_output: AtomicBool,
     confidentiality_tier: AtomicU8,
     quarantined_outputs: AtomicU64,
+    ifc_approved_tools: Mutex<HashSet<String>>,
 }
 
 /// RAII guard binding the live `SessionToolScope` while a turn executes (restores previous scope on drop).
@@ -5086,6 +5087,21 @@ impl AgentRuntime {
         zenko_core::ConfidentialityTier::from_u8(ctrl.confidentiality_tier.load(Ordering::Acquire))
     }
 
+    pub(crate) fn approve_session_ifc_tool(&self, session_id: &str, tool_name: &str) {
+        let ctrl = self.session_control(session_id);
+        if let Ok(mut set) = ctrl.ifc_approved_tools.lock() {
+            set.insert(tool_name.to_string());
+        }
+    }
+
+    pub(crate) fn is_session_ifc_tool_approved(&self, session_id: &str, tool_name: &str) -> bool {
+        let ctrl = self.session_control(session_id);
+        ctrl.ifc_approved_tools
+            .lock()
+            .ok()
+            .is_some_and(|set| set.contains(tool_name))
+    }
+
     pub(crate) fn record_quarantined_output(&self, session_id: &str) {
         let ctrl = self.session_control(session_id);
         ctrl.quarantined_outputs.fetch_add(1, Ordering::AcqRel);
@@ -5493,10 +5509,12 @@ impl AgentRuntime {
             .store
             .resolve_approval(approval_id, decision, resolved_by)?;
         if let Some(ref r) = rec {
-            if decision == ApprovalDecision::AlwaysAllow
-                && let Ok(mut set) = self.always_allowed.write() {
+            if decision == ApprovalDecision::AlwaysAllow {
+                if let Ok(mut set) = self.always_allowed.write() {
                     set.insert(r.tool_name.clone());
                 }
+                self.approve_session_ifc_tool(&r.session_id, &r.tool_name);
+            }
             if let Ok(mut map) = self.pending_approvals.lock()
                 && let Some((_, tx)) = map.remove(approval_id) {
                     let _ = tx.send(decision);

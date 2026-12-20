@@ -18,7 +18,9 @@ pub use config::*;
 pub use constants::*;
 pub use error::{Result, ZenkoError};
 pub use logger::*;
-pub use redact::{sanitize_untrusted_markup, scrub_json, scrub_secrets};
+pub use redact::{
+    contains_high_confidence_secret, sanitize_untrusted_markup, scrub_json, scrub_secrets,
+};
 pub use registry::*;
 pub use resource_scope::*;
 pub use security::*;

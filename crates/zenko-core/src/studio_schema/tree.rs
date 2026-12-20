@@ -678,27 +678,6 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 ],
             },
             StudioSubComponent {
-                id: "chatcn_message_feedback",
-                group: "Messages & Conversation",
-                label: "Message Feedback",
-                description: "Thumbs up / thumbs down quality feedback control with optional reason chips or popover.",
-                preview: "chatcn_message_feedback",
-                controls: &[
-                    toggle_ctrl(
-                        "components.chat_page.chatcn_show_feedback",
-                        "Enable Feedback Controls",
-                        "Show thumbs up/down feedback buttons in assistant message actions.",
-                    ),
-                    cards_ctrl(
-                        "components.chat_page.chatcn_feedback_mode",
-                        "Reason Picker Mode",
-                        "Inline quick-pick chips or a structured popover form on thumbs down.",
-                        OPT_CHATCN_FEEDBACK_MODE,
-                    ),
-                    surface_chrome("components.chat_page.component_chrome.chatcn_message_feedback"),
-                ],
-            },
-            StudioSubComponent {
                 id: "chatcn_read_aloud",
                 group: "Messages & Conversation",
                 label: "Read Aloud",

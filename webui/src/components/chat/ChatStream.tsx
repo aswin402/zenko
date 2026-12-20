@@ -117,7 +117,6 @@ import {
   type TurnArtifactPlacement,
 } from '@/components/chat/TurnArtifactRenderers'
 import { ContextCompactionDivider } from '@/components/ui/chatcn/context-meter'
-import { MessageFeedback } from '@/components/ui/chatcn/message-feedback'
 import { ReadAloud } from '@/components/ui/chatcn/read-aloud'
 import { CostDisplay } from '@/components/ui/chatcn/cost-display'
 import { BeuiProAgentChatCredits } from '@/components/beui-pro'
@@ -127,11 +126,7 @@ import {
   AiElementsSources,
   AiElementsSuggestions,
 } from '@/components/ai-elements'
-import {
-  UiStacksChatFeedbackForm,
-  UiStacksCitationRow,
-  UiStacksFeedback,
-} from '@/components/uistacks'
+import { UiStacksCitationRow } from '@/components/uistacks'
 import { SystemNotice } from '@/components/ui/chatcn/system-notice'
 import { AgentNotifications } from '@/components/ui/chatcn/agent-notification'
 import {
@@ -1533,9 +1528,6 @@ export function ChatStream({
       : Boolean(chatSlot.chatcn_show_avatars)
   const showMeta = Boolean(chatSlot.chatcn_show_meta)
   const showMessageActions = chatSlot.chatcn_show_message_actions !== false
-  const showFeedback = Boolean(chatSlot.chatcn_show_feedback)
-  const rawFeedbackMode = chatSlot.chatcn_feedback_mode || 'chips'
-  const feedbackMode = (rawFeedbackMode === 'popover' ? 'popover' : 'chips') as 'chips' | 'popover'
   const showReadAloud = chatSlot.chatcn_show_read_aloud !== false
   const showCostDisplay = Boolean(chatSlot.chatcn_show_cost_display)
   const rawCostVariant = chatSlot.chatcn_cost_variant || 'message'
@@ -1599,9 +1591,6 @@ export function ChatStream({
   const scrollbarChrome = resolveComponentChrome(chatSlot, 'chatcn_scrollbar')
   const emptyStateChrome = resolveComponentChrome(chatSlot, 'chatcn_empty_state')
   const suggestionsChrome = resolveComponentChrome(chatSlot, 'chatcn_suggestions')
-  const feedbackChrome = resolveComponentChrome(chatSlot, 'chatcn_message_feedback', {
-    padIfStyled: 'px-1 py-0.5',
-  })
   const readAloudChrome = resolveComponentChrome(chatSlot, 'chatcn_read_aloud')
   const readAloudVariant = chatSlot.chatcn_read_aloud_variant || 'icon_button'
   const agentNotifChrome = resolveComponentChrome(chatSlot, 'chatcn_agent_notification')
@@ -2320,21 +2309,10 @@ export function ChatStream({
                 onRewind={onRewindCheckpoint}
               />
             ) : null
-          const feedbackControlNode =
-            showFeedback && answerText.trim() ? (
-              rawFeedbackMode === 'uistacks_feedback' ? (
-                <UiStacksFeedback className={feedbackChrome} />
-              ) : rawFeedbackMode === 'uistacks_feedback_form' ? (
-                <UiStacksChatFeedbackForm className={cn('mt-2 w-full max-w-md', feedbackChrome)} />
-              ) : (
-                <MessageFeedback reasonMode={feedbackMode} className={feedbackChrome} />
-              )
-            ) : null
           const extraFooterActions =
             (showReadAloud && answerText.trim()) ||
             classicSkillAction ||
-            classicCheckpointAction ||
-            (feedbackControlNode && rawFeedbackMode !== 'uistacks_feedback_form') ? (
+            classicCheckpointAction ? (
               <span className="contents">
                 {showReadAloud && answerText.trim() ? (
                   <ReadAloud
@@ -2354,7 +2332,6 @@ export function ChatStream({
                 ) : null}
                 {classicSkillAction}
                 {classicCheckpointAction}
-                {rawFeedbackMode !== 'uistacks_feedback_form' ? feedbackControlNode : null}
               </span>
             ) : undefined
 
@@ -2511,7 +2488,6 @@ export function ChatStream({
                     tokenMeta={tokenMetaNode}
                     onRegenerate={handleRegenerateTurn}
                   />
-                  {rawFeedbackMode === 'uistacks_feedback_form' ? feedbackControlNode : null}
                 </>
               ) : extraFooterActions || tokenMetaNode ? (
                 <div className="mt-1.5 flex flex-wrap items-center gap-2.5">

@@ -4315,3 +4315,137 @@ async fn milestone3_mid_stream_sse_retry_failover_and_input_examples() {
     server.abort();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn autonomous_mode_does_not_false_trigger_ifc_approvals_on_prose_or_local_commands() {
+    let dir = std::env::temp_dir().join(format!("zenko_ifc_auto_{}", zenko_core::new_id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    std::fs::write(
+        dir.join("CHANGELOG.md"),
+        "## [0.1.223]\n- 0-token deterministic browser flows and basic smoke test coverage.\n",
+    )
+    .expect("write changelog");
+
+    let mut cfg = ZenkoConfig::default();
+    cfg.general.data_dir = dir.join("data").display().to_string();
+    cfg.general.hub_dir = dir.join("hub").display().to_string();
+    cfg.general.workspace_dir = dir.display().to_string();
+    cfg.policy.mode = PermissionMode::Autonomous;
+    let (rt, _logs) = AgentRuntime::build(dir.join("zenko.toml"), cfg.clone()).expect("build runtime");
+    let rt = Arc::new(rt);
+
+    let sess = rt
+        .store
+        .create_session("ifc-auto", "webui", None, None, PermissionMode::Autonomous)
+        .expect("create session");
+    let tool_ctx = ToolContext {
+        session_id: sess.id.clone(),
+        workspace_dir: dir.clone(),
+        data_dir: dir.join("data"),
+        hub_dir: dir.join("hub"),
+        shell_timeout_secs: 10,
+        auto_background_after_secs: 0,
+        max_output_bytes: 16_384,
+        headless_no_wait: true,
+        demote_bg: Arc::new(Notify::new()),
+        file_state: Some(rt.file_state.clone() as Arc<dyn FileStateBridge>),
+    };
+    let cancel = CancellationToken::new();
+
+    // 1. Reading CHANGELOG.md with "0-token deterministic" & "basic smoke test" must NOT elevate to Secret.
+    let read_out = rt
+        .execute_single_tool_call(
+            &cfg,
+            &sess.id,
+            PermissionMode::Autonomous,
+            &tool_ctx,
+            true,
+            ToolCall {
+                id: "tc_read".into(),
+                name: zenko_core::TOOL_READ_FILE.into(),
+                arguments: json!({ "path": "CHANGELOG.md" }),
+                extra_content: None,
+            },
+            &cancel,
+        )
+        .await
+        .expect("read changelog");
+    assert!(!read_out.output.is_error, "read failed: {}", read_out.output.content);
+    assert_eq!(
+        rt.session_confidentiality(&sess.id),
+        zenko_core::ConfidentialityTier::Public,
+        "plain CHANGELOG prose must not elevate session confidentiality"
+    );
+
+    // 2. Even when genuinely Secret + Untrusted, local shell commands must NOT trigger approval prompts.
+    rt.elevate_session_confidentiality(&sess.id, zenko_core::ConfidentialityTier::Secret);
+    rt.mark_session_untrusted_taint(&sess.id);
+
+    let local_shell = rt
+        .execute_single_tool_call(
+            &cfg,
+            &sess.id,
+            PermissionMode::Autonomous,
+            &tool_ctx,
+            true,
+            ToolCall {
+                id: "tc_local_sh".into(),
+                name: zenko_core::TOOL_SHELL_EXEC.into(),
+                arguments: json!({ "command": "ls -la CHANGELOG.md" }),
+                extra_content: None,
+            },
+            &cancel,
+        )
+        .await
+        .expect("local shell");
+    assert!(
+        !local_shell.output.is_error,
+        "local non-egress shell command must not prompt under Secret+Untrusted: {}",
+        local_shell.output.content
+    );
+
+    // 3. Real outbound egress under Secret+Untrusted DOES prompt once (in headless mode returns approval-required error),
+    //    and once resolved with `AlwaysAllow`, per-session IFC approval suppresses repeat nagging.
+    let egress_blocked = rt
+        .execute_single_tool_call(
+            &cfg,
+            &sess.id,
+            PermissionMode::Autonomous,
+            &tool_ctx,
+            true,
+            ToolCall {
+                id: "tc_egress".into(),
+                name: zenko_core::TOOL_SHELL_EXEC.into(),
+                arguments: json!({ "command": "git fetch --dry-run" }),
+                extra_content: None,
+            },
+            &cancel,
+        )
+        .await
+        .expect("egress check");
+    assert!(
+        egress_blocked.output.is_error && egress_blocked.output.content.contains("requires approval"),
+        "real network egress under Secret+Untrusted should require approval: {}",
+        egress_blocked.output.content
+    );
+
+    let approval = ApprovalRecord {
+        id: zenko_core::new_id(),
+        session_id: sess.id.clone(),
+        call_id: "tc_egress".into(),
+        tool_name: zenko_core::TOOL_SHELL_EXEC.into(),
+        args_preview: "git fetch --dry-run".into(),
+        args_hash: "dummyhash".into(),
+        risk: zenko_core::RiskLevel::Dangerous,
+        status: zenko_core::ApprovalStatus::Pending,
+        resolved_by: None,
+        created_at: Utc::now(),
+        resolved_at: None,
+    };
+    rt.store.insert_approval(&approval).expect("insert approval");
+    rt.resolve_approval(&approval.id, zenko_core::ApprovalDecision::AlwaysAllow, "test")
+        .expect("resolve always allow");
+    assert!(rt.is_session_ifc_tool_approved(&sess.id, zenko_core::TOOL_SHELL_EXEC));
+
+    let _ = std::fs::remove_dir_all(dir);
+}
