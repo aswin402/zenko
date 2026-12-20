@@ -1546,9 +1546,13 @@ fn apply_single_patch_to_buffer(
     let pattern_lines: Vec<&str> = edit.old_text.lines().collect();
     let matches = seek_sequence_all(&file_lines, &pattern_lines);
     if matches.is_empty() {
-        return Err(format!(
+        let base = format!(
             "Could not locate target block for {edit_label} in `{req_path}` even with tolerant seeking."
-        ));
+        );
+        return match format_nearest_patch_recovery_hint(&file_lines, &pattern_lines) {
+            Some(hint) => Err(format!("{base}\n{hint}")),
+            None => Err(base),
+        };
     }
     let count = matches.len();
     let one_based: Vec<usize> = matches.iter().map(|&idx| idx + 1).collect();
@@ -1628,9 +1632,13 @@ fn apply_codex_hunk_to_buffer(
     let pattern_refs: Vec<&str> = hunk.old_lines.iter().map(String::as_str).collect();
     let mut matches = seek_sequence_all(&file_lines, &pattern_refs);
     if matches.is_empty() {
-        return Err(format!(
+        let base = format!(
             "Codex patch hunk #{hunk_idx} in `{req_path}` could not locate target lines."
-        ));
+        );
+        return match format_nearest_patch_recovery_hint(&file_lines, &pattern_refs) {
+            Some(hint) => Err(format!("{base}\n{hint}")),
+            None => Err(base),
+        };
     }
     let chosen_idx = match (matches.len(), hunk.is_eof, hunk.context_header.as_deref()) {
         (1, _, _) => matches[0],
@@ -2306,6 +2314,80 @@ fn normalized_line_similarity(a: &str, b: &str) -> f64 {
         std::mem::swap(&mut prev, &mut curr);
     }
     1.0 - (prev[bc.len()] as f64 / max_len as f64)
+}
+
+/// Deterministic zero-regex nearest-anchor locator for failed `apply_patch` / Codex hunks.
+/// Returns a hash-anchored snippet (`line:hash| text`) around the closest matching block so
+/// both SLMs and LLMs can self-correct in 1 turn without burning an extra `read_file` round-trip.
+fn format_nearest_patch_recovery_hint(
+    file_lines: &[&str],
+    pattern_lines: &[&str],
+) -> Option<String> {
+    if file_lines.is_empty()
+        || file_lines.len() > zenko_core::PATCH_RECOVERY_MAX_FILE_LINES
+    {
+        return None;
+    }
+    let anchors: Vec<(usize, &str)> = pattern_lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+        .take(3)
+        .map(|(i, l)| (i, *l))
+        .collect();
+    if anchors.is_empty() || anchors.iter().any(|(_, l)| l.len() > 240) {
+        return None;
+    }
+
+    let mut best_line: Option<usize> = None;
+    let mut best_score = 0.0f64;
+    let first_offset = anchors[0].0;
+
+    for start_idx in 0..file_lines.len() {
+        let mut sum = 0.0f64;
+        let mut count = 0usize;
+        for &(rel_idx, pat) in &anchors {
+            let target_idx = start_idx.saturating_add(rel_idx.saturating_sub(first_offset));
+            if let Some(&cand) = file_lines.get(target_idx) {
+                if cand.len() <= 240 {
+                    sum += normalized_line_similarity(cand, pat);
+                }
+                count += 1;
+            }
+        }
+        if count == 0 {
+            continue;
+        }
+        let avg = sum / count as f64;
+        if avg > best_score {
+            best_score = avg;
+            best_line = Some(start_idx);
+            if avg >= 0.99 {
+                break;
+            }
+        }
+    }
+
+    let center_zero = best_line?;
+    if best_score < zenko_core::PATCH_RECOVERY_MIN_SIMILARITY {
+        return None;
+    }
+    let radius = zenko_core::PATCH_RECOVERY_CONTEXT_RADIUS;
+    let lo = center_zero.saturating_sub(radius);
+    let hi = (center_zero + pattern_lines.len().min(10) + radius).min(file_lines.len());
+    let mut out = format!(
+        "Closest matching lines around L{} (similarity {:.0}%):\n",
+        center_zero + 1,
+        best_score * 100.0
+    );
+    for (idx, line) in file_lines.iter().enumerate().take(hi).skip(lo) {
+        let h = line_hash(line);
+        out.push_str(&format!("{}:{h}| {line}\n", idx + 1));
+    }
+    out.push_str(
+        "Retry `apply_patch` using the exact lines above or target exact anchors with `hash_edit` (no extra `read_file` needed).",
+    );
+    Some(out)
 }
 
 /// Finds all non-overlapping tolerant line sequence matches at the tightest matching stage:
@@ -3180,6 +3262,27 @@ mod tests {
             .expect("noop");
         assert!(noop.is_error, "no-op edit must error: {}", noop.content);
         assert!(noop.content.contains("no-op edit"), "msg={}", noop.content);
+
+        // Missed block returns nearest hash-anchored recovery snippet so model fixes in 1 turn
+        let miss = ApplyPatchTool
+            .execute(
+                &ctx,
+                json!({
+                    "path": "ledger.py",
+                    "old_text": "            self.balances[dst] += amount_typo",
+                    "new_text": "            self.balances[dst] += cents"
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("miss");
+        assert!(miss.is_error);
+        assert!(
+            miss.content.contains("Closest matching lines around L4")
+                && miss.content.contains("self.balances[dst] += cents"),
+            "miss error must include nearest hash-anchored recovery snippet: {}",
+            miss.content
+        );
 
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -145,6 +145,17 @@ impl ProviderDescriptor {
             },
         }
     }
+
+    /// Whether this provider supports OpenAI-style `strict: true` tool schema constrained decoding.
+    pub fn supports_strict_tool_schemas(&self) -> bool {
+        crate::PROVIDERS_WITH_STRICT_TOOLS.contains(&self.id)
+    }
+
+    /// Whether this provider supports native JSON Schema structured output decoding
+    /// (`response_format: { type: "json_schema" }` or Responses `text.format`).
+    pub fn supports_structured_output_schema(&self) -> bool {
+        crate::PROVIDERS_WITH_STRUCTURED_OUTPUT.contains(&self.id)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]

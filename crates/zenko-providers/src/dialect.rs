@@ -1,7 +1,9 @@
 //! Declarative wire-dialect dispatch for OpenRouter, MiniMax, and OpenAI-compatible APIs.
 //! Pure `match` expressions over `ProviderDialect` — zero `if/else` ladders, zero hardcoded URLs.
 
-use crate::schema::{normalize_chat_tool_call_id, sanitize_tool_parameters};
+use crate::schema::{
+    compile_strict_json_schema, normalize_chat_tool_call_id, sanitize_tool_parameters,
+};
 use reqwest::RequestBuilder;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
@@ -55,7 +57,7 @@ pub fn resolve_dialect(provider_id: &str, base_url: &str) -> ProviderDialect {
 /// Builds the JSON payload for `/chat/completions` according to the active provider dialect
 /// using permissive capability flags (for backward-compatible callers and tests).
 pub fn build_request_body(dialect: ProviderDialect, req: &ChatRequest) -> Value {
-    build_request_body_with_caps(dialect, None, true, true, true, true, false, req)
+    build_request_body_with_caps(dialect, None, true, true, true, true, false, false, true, req)
 }
 
 /// Builds the JSON payload for `/chat/completions` honoring a provider's declared protocol
@@ -76,6 +78,8 @@ pub fn build_request_body_for_descriptor(
         desc.supports_reasoning_effort,
         desc.supports_tool_extra_content,
         desc.id == zenko_core::PROVIDER_ID_GEMINI || is_openrouter_gemini,
+        desc.supports_strict_tool_schemas(),
+        desc.supports_structured_output_schema(),
         req,
     )
 }
@@ -89,6 +93,8 @@ fn build_request_body_with_caps(
     supports_reasoning_effort: bool,
     supports_tool_extra_content: bool,
     inject_gemini_thought_signature_fallback: bool,
+    supports_strict_tools: bool,
+    supports_structured_output: bool,
     req: &ChatRequest,
 ) -> Value {
     let strict_object_props = provider_id == Some(zenko_core::PROVIDER_ID_GEMINI)
@@ -303,13 +309,30 @@ fn build_request_body_with_caps(
                 .into_iter()
                 .enumerate()
                 .map(|(idx, t)| {
+                    let (params, strict_flag) =
+                        match supports_strict_tools && !req.disable_strict_schemas {
+                            true => match compile_strict_json_schema(&t.parameters) {
+                                Some(strict_s) => (strict_s, Some(true)),
+                                None => (
+                                    sanitize_tool_parameters(&t.parameters, strict_object_props),
+                                    None,
+                                ),
+                            },
+                            false => (
+                                sanitize_tool_parameters(&t.parameters, strict_object_props),
+                                None,
+                            ),
+                        };
+                    let mut func_obj = serde_json::Map::new();
+                    func_obj.insert("name".into(), Value::String(t.name.clone()));
+                    func_obj.insert("description".into(), Value::String(t.description.clone()));
+                    func_obj.insert("parameters".into(), params);
+                    if let Some(s) = strict_flag {
+                        func_obj.insert("strict".into(), Value::Bool(s));
+                    }
                     let mut tool_val = json!({
                         "type": "function",
-                        "function": {
-                            "name": t.name,
-                            "description": t.description,
-                            "parameters": sanitize_tool_parameters(&t.parameters, strict_object_props)
-                        }
+                        "function": Value::Object(func_obj),
                     });
                     if attach_tool_cache && idx == last_tool_idx
                         && let Some(m) = tool_val.as_object_mut() {
@@ -332,6 +355,34 @@ fn build_request_body_with_caps(
                 (_, false) => "auto",
             };
             obj.insert("tool_choice".into(), Value::String(tool_choice.into()));
+        }
+
+        // Native provider constrained decoding (`response_format: { type: "json_schema" }`)
+        // activates OpenAI / Ollama / vLLM / SGLang XGrammar & llguidance decoding on final
+        // structured responses without interfering with mid-loop tool-calling turns.
+        if supports_structured_output
+            && !req.disable_strict_schemas
+            && (req.tools.is_empty() || req.disable_tool_calls)
+            && let Some(ref out_schema) = req.output_schema
+        {
+            let (compiled, is_strict) = match compile_strict_json_schema(out_schema) {
+                Some(strict_s) => (strict_s, true),
+                None => (
+                    sanitize_tool_parameters(out_schema, strict_object_props),
+                    false,
+                ),
+            };
+            obj.insert(
+                "response_format".into(),
+                json!({
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": zenko_core::STRUCTURED_OUTPUT_SCHEMA_NAME,
+                        "strict": is_strict,
+                        "schema": compiled,
+                    }
+                }),
+            );
         }
 
         // OpenRouter/Anthropic multi-breakpoint KV caching: place a 3rd cache breakpoint on the
@@ -533,6 +584,8 @@ mod tests {
             provider_sort: "price".into(),
             reasoning_effort: Some(zenko_core::ReasoningEffort::High),
             prompt_cache_key: None,
+            output_schema: None,
+            disable_strict_schemas: false,
         }
     }
 

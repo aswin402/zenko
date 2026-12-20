@@ -656,6 +656,8 @@ mod tests {
             provider_sort: String::new(),
             reasoning_effort: Some(ReasoningEffort::Medium),
             prompt_cache_key: None,
+            output_schema: None,
+            disable_strict_schemas: false,
         };
 
         let body = build_anthropic_request_body(&req);

@@ -1034,6 +1034,14 @@ pub struct ChatRequest {
     /// OpenAI / vLLM / SGLang + LMCache backends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_cache_key: Option<String>,
+    /// Optional JSON Schema for provider-native constrained decoding (`response_format` /
+    /// `text.format` / Ollama/vLLM grammar) when emitting final structured output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<serde_json::Value>,
+    /// Internal 1-shot fallback flag set by the HTTP client when an upstream rejects `strict: true`
+    /// or `response_format` with HTTP 400/422.
+    #[serde(default)]
+    pub disable_strict_schemas: bool,
 }
 
 fn default_req_true() -> bool {

@@ -28,6 +28,198 @@ const STRIPPED_SCHEMA_KEYWORDS: &[&str] = &[
     "default",
 ];
 
+/// Keywords stripped during strict JSON Schema compilation (`strict: true` on OpenAI / XGrammar /
+/// `llguidance`) because strict finite-state grammar compilers reject unsupported validation bounds.
+const STRICT_STRIPPED_KEYWORDS: &[&str] = &[
+    "$schema",
+    "$id",
+    "$comment",
+    "$defs",
+    "definitions",
+    "examples",
+    "default",
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "minLength",
+    "maxLength",
+    "minItems",
+    "maxItems",
+    "uniqueItems",
+    "pattern",
+    "format",
+];
+
+/// Combinators/references that disqualify a schema from strict grammar compilation.
+const STRICT_UNSUPPORTED_KEYWORDS: &[&str] = &[
+    "oneOf",
+    "not",
+    "patternProperties",
+    "$ref",
+    "if",
+    "then",
+    "else",
+    "dependentRequired",
+    "dependentSchemas",
+];
+
+/// Compiles a JSON Schema into the OpenAI / XGrammar / `llguidance` `strict: true` subset:
+/// - Every object node MUST have non-empty `properties` (freeform dict schemas return `None`)
+/// - Every object node gets `"additionalProperties": false`
+/// - Every object node lists 100% of its `properties` keys in sorted `"required"`
+/// - Originally optional properties become nullable (`["T", "null"]` or `anyOf: [prop, {type: "null"}]`)
+/// - Enforces bounded depth (`STRICT_SCHEMA_MAX_DEPTH`) and property count (`STRICT_SCHEMA_MAX_PROPS`)
+///   so grammar compilation latency stays sub-10ms.
+pub fn compile_strict_json_schema(schema: &Value) -> Option<Value> {
+    let mut total_props = 0usize;
+    let compiled = compile_strict_node(schema, 0, &mut total_props)?;
+    match compiled.get("type").and_then(Value::as_str) == Some("object") {
+        true => Some(compiled),
+        false => None,
+    }
+}
+
+fn compile_strict_node(val: &Value, depth: usize, total_props: &mut usize) -> Option<Value> {
+    if depth > zenko_core::STRICT_SCHEMA_MAX_DEPTH {
+        return None;
+    }
+    let map = val.as_object()?;
+    for &bad in STRICT_UNSUPPORTED_KEYWORDS {
+        if map.contains_key(bad) {
+            return None;
+        }
+    }
+    if map.get("additionalProperties") == Some(&Value::Bool(true)) {
+        return None;
+    }
+
+    let primary_type = match map.get("type") {
+        Some(Value::String(t)) => Some(t.as_str()),
+        Some(Value::Array(arr)) => arr.iter().filter_map(Value::as_str).find(|t| *t != "null"),
+        _ => match (map.get("properties"), map.get("items")) {
+            (Some(_), _) => Some("object"),
+            (_, Some(_)) => Some("array"),
+            _ => None,
+        },
+    }?;
+
+    let mut sorted: BTreeMap<String, Value> = BTreeMap::new();
+    match primary_type {
+        "object" => {
+            let props = map.get("properties").and_then(Value::as_object)?;
+            if props.is_empty() {
+                return None;
+            }
+            *total_props = total_props.saturating_add(props.len());
+            if *total_props > zenko_core::STRICT_SCHEMA_MAX_PROPS {
+                return None;
+            }
+            let orig_required: std::collections::HashSet<&str> = map
+                .get("required")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+
+            let mut compiled_props: BTreeMap<String, Value> = BTreeMap::new();
+            let mut all_required: Vec<Value> = Vec::with_capacity(props.len());
+            let mut keys: Vec<&String> = props.keys().collect();
+            keys.sort();
+
+            for pk in keys {
+                let pv = props.get(pk)?;
+                let child = compile_strict_node(pv, depth + 1, total_props)?;
+                let final_child = match orig_required.contains(pk.as_str()) {
+                    true => child,
+                    false => make_strict_nullable(child),
+                };
+                compiled_props.insert(pk.clone(), final_child);
+                all_required.push(Value::String(pk.clone()));
+            }
+
+            let mut props_obj = Map::with_capacity(compiled_props.len());
+            for (k, v) in compiled_props {
+                props_obj.insert(k, v);
+            }
+            sorted.insert("type".into(), Value::String("object".into()));
+            if let Some(desc) = map.get("description").and_then(Value::as_str) {
+                sorted.insert("description".into(), Value::String(desc.to_string()));
+            }
+            sorted.insert("properties".into(), Value::Object(props_obj));
+            sorted.insert("required".into(), Value::Array(all_required));
+            sorted.insert("additionalProperties".into(), Value::Bool(false));
+        }
+        "array" => {
+            let items = map.get("items")?;
+            let compiled_items = compile_strict_node(items, depth + 1, total_props)?;
+            sorted.insert("type".into(), Value::String("array".into()));
+            if let Some(desc) = map.get("description").and_then(Value::as_str) {
+                sorted.insert("description".into(), Value::String(desc.to_string()));
+            }
+            sorted.insert("items".into(), compiled_items);
+        }
+        "string" | "integer" | "number" | "boolean" => {
+            sorted.insert("type".into(), Value::String(primary_type.into()));
+            for (k, v) in map {
+                if STRICT_STRIPPED_KEYWORDS.contains(&k.as_str()) || k == "type" {
+                    continue;
+                }
+                match k.as_str() {
+                    "const" => {
+                        sorted
+                            .entry("enum".into())
+                            .or_insert_with(|| Value::Array(vec![v.clone()]));
+                    }
+                    "description" | "enum" => {
+                        sorted.insert(k.clone(), v.clone());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => return None,
+    }
+
+    let mut out = Map::with_capacity(sorted.len());
+    for (k, v) in sorted {
+        out.insert(k, v);
+    }
+    Some(Value::Object(out))
+}
+
+fn make_strict_nullable(mut node: Value) -> Value {
+    let Some(obj) = node.as_object_mut() else {
+        return node;
+    };
+    let ty = obj
+        .get("type")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    match ty.as_deref() {
+        Some("string" | "integer" | "number" | "boolean") => {
+            if let Some(t) = ty {
+                obj.insert("type".into(), json!([t, "null"]));
+            }
+            if let Some(Value::Array(arr)) = obj.get_mut("enum")
+                && !arr.iter().any(Value::is_null)
+            {
+                arr.push(Value::Null);
+            }
+            node
+        }
+        _ => {
+            let desc = obj.remove("description");
+            let mut wrapper = Map::new();
+            wrapper.insert("anyOf".into(), json!([node, { "type": "null" }]));
+            if let Some(d) = desc {
+                wrapper.insert("description".into(), d);
+            }
+            Value::Object(wrapper)
+        }
+    }
+}
+
 fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf29ce484222325;
     for &b in bytes {
@@ -265,5 +457,54 @@ mod tests {
             or_a.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_')
         );
+    }
+
+    #[test]
+    fn strict_json_schema_compiler_transforms_eligible_schemas_and_skips_freeform_dicts() {
+        let eligible = json!({
+            "type": "object",
+            "properties": {
+                "path": { "type": "string", "minLength": 1 },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
+                "mode": { "type": "string", "enum": ["full", "outline"] },
+                "edits": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "old_text": { "type": "string" },
+                            "new_text": { "type": "string" }
+                        },
+                        "required": ["old_text"]
+                    }
+                }
+            },
+            "required": ["path"]
+        });
+        let compiled = compile_strict_json_schema(&eligible).expect("eligible strict schema");
+        assert_eq!(compiled["additionalProperties"], json!(false));
+        assert_eq!(compiled["required"], json!(["edits", "limit", "mode", "path"]));
+        assert_eq!(compiled["properties"]["path"]["type"], json!("string"));
+        assert!(compiled["properties"]["path"].get("minLength").is_none());
+        assert_eq!(compiled["properties"]["limit"]["type"], json!(["integer", "null"]));
+        assert!(compiled["properties"]["limit"].get("maximum").is_none());
+        assert_eq!(compiled["properties"]["mode"]["type"], json!(["string", "null"]));
+        assert_eq!(compiled["properties"]["mode"]["enum"], json!(["full", "outline", null]));
+        assert!(compiled["properties"]["edits"]["anyOf"].is_array());
+        let nested_item = &compiled["properties"]["edits"]["anyOf"][0]["items"];
+        assert_eq!(nested_item["additionalProperties"], json!(false));
+        assert_eq!(nested_item["required"], json!(["new_text", "old_text"]));
+        assert_eq!(nested_item["properties"]["new_text"]["type"], json!(["string", "null"]));
+
+        // Freeform arbitrary-key object (like `invoke_tool.args`) MUST return None cleanly.
+        let freeform = json!({
+            "type": "object",
+            "properties": {
+                "tool": { "type": "string" },
+                "args": { "type": "object" }
+            },
+            "required": ["tool"]
+        });
+        assert!(compile_strict_json_schema(&freeform).is_none());
     }
 }

@@ -4,6 +4,18 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.229] - 2026-12-21
+
+Shipped **Stage 2 of Zenko's unified LLM + SLM Tool Reliability Upgrade**: eligibility-checked `strict: true` JSON Schema constrained decoding, provider-native `output_schema` structured decoding (`response_format` / `text.format` / Ollama & vLLM XGrammar/llguidance) with 1-shot automatic HTTP 400/422 fallback, and nearest-anchor hash recovery hints for failed `apply_patch` / Codex hunks.
+
+### Strict JSON Schema Compiler & Native Structured Output Decoding (`crates/zenko-core/src/{constants,registry,types}.rs`, `crates/zenko-providers/src/{schema,responses,dialect,client}.rs`, `crates/zenko-runtime/src/{runtime/turn,runtime/mod,dream}.rs`)
+- **Eligibility-Checked `compile_strict_json_schema` (`schema.rs`):** Automatically compiles bounded, non-freeform tool and output schemas into the OpenAI / XGrammar / `llguidance` `strict: true` subset (`additionalProperties: false`, 100% sorted `required`, nullable optional primitives/enums `["T", "null"]` and `anyOf` nested objects/arrays, unsupported validation bounds stripped), while cleanly returning `None` (`strict: false`) for freeform dictionary tools (`invoke_tool`, `batch_tools`, `spawn_agent`).
+- **Provider-Native Constrained Decoding (`responses.rs`, `dialect.rs`):** Enabled `strict: true` on eligible function tools for OpenAI (`openai`) and OpenAI Codex (`openai_codex`), and wired `ChatRequest::output_schema` into native `text.format` (Responses API) and `response_format: { type: "json_schema" }` (OpenAI, OpenRouter, Ollama, vLLM/Custom, xAI, Fireworks, Together, Groq, Mistral) during final structured responses (`tools.is_empty() || disable_tool_calls`).
+- **Zero-Risk 1-Shot HTTP 400/422 Fallback (`client.rs`):** Unified bad-request recovery automatically retries once with `disable_strict_schemas: true` and `output_schema: None` if any upstream model/proxy rejects `strict`, `additionalProperties`, `response_format`, `json_schema`, or `text.format`.
+
+### Nearest-Anchor Patch Recovery for SLMs & LLMs (`crates/zenko-tools/src/fs_tools.rs`)
+- **Zero-Regex Nearest-Anchor Hash Snippets (`format_nearest_patch_recovery_hint`):** When `apply_patch` or a Codex diff hunk fails to locate its target block, deterministically locates the closest matching region (`normalized_line_similarity >= 0.45`) and returns hash-anchored lines (`line:hash| text`) right inside the error message so models self-correct in 1 turn instead of burning an extra `read_file` round-trip.
+
 ## [0.1.228] - 2026-12-21
 
 Shipped **Stage 1 of Zenko's unified LLM + SLM Tool Reliability & Self-Healing Upgrade**: fixed 5 silent tool/cache/compaction bugs, added pre-execution strict JSON Schema validation + `tool-lattice` safety-stratified coercion, added a zero-regex Universal Polyglot Tool-Call Fallback Parser, and added time-based half-open circuit-breaker recovery.

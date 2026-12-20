@@ -180,12 +180,19 @@ pub fn build_responses_request_body_with_reasoning(
             let tools: Vec<Value> = sorted_tools
                 .into_iter()
                 .map(|t| {
+                    let (params, is_strict) = match req.disable_strict_schemas {
+                        true => (crate::schema::sanitize_tool_parameters(&t.parameters, false), false),
+                        false => match crate::schema::compile_strict_json_schema(&t.parameters) {
+                            Some(strict_schema) => (strict_schema, true),
+                            None => (crate::schema::sanitize_tool_parameters(&t.parameters, false), false),
+                        },
+                    };
                     json!({
                         "type": "function",
                         "name": t.name,
                         "description": t.description,
-                        "parameters": crate::schema::sanitize_tool_parameters(&t.parameters, false),
-                        "strict": false
+                        "parameters": params,
+                        "strict": is_strict
                     })
                 })
                 .collect();
@@ -217,6 +224,27 @@ pub fn build_responses_request_body_with_reasoning(
                 Value::Array(vec![Value::String(
                     OPENAI_RESPONSES_INCLUDE_ENCRYPTED_REASONING.into(),
                 )]),
+            );
+        }
+
+        if !req.disable_strict_schemas
+            && (req.tools.is_empty() || req.disable_tool_calls)
+            && let Some(ref out_schema) = req.output_schema
+        {
+            let (compiled, is_strict) = match crate::schema::compile_strict_json_schema(out_schema) {
+                Some(strict_s) => (strict_s, true),
+                None => (crate::schema::sanitize_tool_parameters(out_schema, false), false),
+            };
+            obj.insert(
+                "text".into(),
+                json!({
+                    "format": {
+                        "type": "json_schema",
+                        "name": zenko_core::STRUCTURED_OUTPUT_SCHEMA_NAME,
+                        "strict": is_strict,
+                        "schema": compiled,
+                    }
+                }),
             );
         }
 
@@ -779,6 +807,8 @@ mod tests {
             provider_sort: String::new(),
             reasoning_effort: Some(ReasoningEffort::Medium),
             prompt_cache_key: Some("zenko:s1".into()),
+            output_schema: None,
+            disable_strict_schemas: false,
         };
 
         let body = build_responses_request_body(&req);
@@ -1010,5 +1040,71 @@ mod tests {
         let wrapped = parse_tool_args_or_wrap("{\"path\":\"src/main.rs\",");
         assert_eq!(wrapped["_raw"], json!("{\"path\":\"src/main.rs\","));
         assert!(wrapped.get("raw").is_none());
+    }
+
+    #[test]
+    fn responses_emits_strict_for_eligible_tools_and_native_text_format_for_output_schema() {
+        let req = ChatRequest {
+            session_id: "s_strict".into(),
+            model: "gpt-6.2-sol".into(),
+            fallbacks: vec![],
+            system_prompt: "Be concise.".into(),
+            messages: vec![ChatMessage {
+                role: EventRole::User,
+                content: "summarize".into(),
+                tool_calls: vec![],
+                tool_call_id: None,
+                name: None,
+                reasoning_content: None,
+                reasoning_items: vec![],
+                images: vec![],
+            }],
+            tools: vec![
+                ToolSpec {
+                    name: "read_file".into(),
+                    description: "Read file".into(),
+                    parameters: json!({
+                        "type": "object",
+                        "properties": { "path": { "type": "string" }, "limit": { "type": "integer" } },
+                        "required": ["path"]
+                    }),
+                    risk: RiskLevel::Safe,
+                },
+                ToolSpec {
+                    name: "invoke_tool".into(),
+                    description: "Invoke deferred tool".into(),
+                    parameters: json!({
+                        "type": "object",
+                        "properties": { "tool": { "type": "string" }, "args": { "type": "object" } },
+                        "required": ["tool"]
+                    }),
+                    risk: RiskLevel::Safe,
+                },
+            ],
+            disable_tool_calls: true,
+            temperature: 0.1,
+            max_tokens: 1024,
+            enable_streaming: true,
+            enable_prompt_caching: true,
+            sticky_session_routing: false,
+            provider_sort: String::new(),
+            reasoning_effort: None,
+            prompt_cache_key: None,
+            output_schema: Some(json!({
+                "type": "object",
+                "properties": { "verdict": { "type": "string" } },
+                "required": ["verdict"]
+            })),
+            disable_strict_schemas: false,
+        };
+        let body = build_responses_request_body(&req);
+        let tools = body["tools"].as_array().expect("tools");
+        let invoke = tools.iter().find(|t| t["name"] == "invoke_tool").expect("invoke");
+        let read = tools.iter().find(|t| t["name"] == "read_file").expect("read");
+        assert_eq!(invoke["strict"], json!(false));
+        assert_eq!(read["strict"], json!(true));
+        assert_eq!(read["parameters"]["additionalProperties"], json!(false));
+        assert_eq!(body["text"]["format"]["type"], json!("json_schema"));
+        assert_eq!(body["text"]["format"]["strict"], json!(true));
     }
 }

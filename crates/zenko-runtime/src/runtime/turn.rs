@@ -1952,6 +1952,8 @@ impl AgentRuntime {
                         provider_sort: cfg.provider.provider_sort.clone(),
                         reasoning_effort: effective_effort,
                         prompt_cache_key: Some(prefix_eval.prompt_cache_key),
+                        output_schema: opts.output_schema.clone(),
+                        disable_strict_schemas: false,
                     };
 
                     let wire_req_meta = match wire_debug_enabled() {
@@ -4054,6 +4056,8 @@ impl AgentRuntime {
                     provider_sort: cfg.provider.provider_sort.clone(),
                     reasoning_effort: effective_effort,
                     prompt_cache_key: last_prompt_cache_key.clone(),
+                    output_schema: opts.output_schema.clone(),
+                    disable_strict_schemas: false,
                 };
                 match self
                     .stream_chat_with_fallbacks_excluding(

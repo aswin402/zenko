@@ -3909,6 +3909,8 @@ impl AgentRuntime {
             provider_sort: cfg.provider.provider_sort.clone(),
             reasoning_effort: None,
             prompt_cache_key: None,
+            output_schema: None,
+            disable_strict_schemas: false,
         };
 
         let out = tokio::time::timeout(Duration::from_secs(10), async {
@@ -4094,6 +4096,8 @@ impl AgentRuntime {
             provider_sort: cfg.provider.provider_sort.clone(),
             reasoning_effort: None,
             prompt_cache_key: None,
+            output_schema: None,
+            disable_strict_schemas: false,
         };
 
         let cancel = CancellationToken::new();
@@ -4207,6 +4211,8 @@ impl AgentRuntime {
             provider_sort: cfg.provider.provider_sort.clone(),
             reasoning_effort: None,
             prompt_cache_key: None,
+            output_schema: None,
+            disable_strict_schemas: false,
         };
 
         let llm_attempt = tokio::time::timeout(Duration::from_secs(45), async {

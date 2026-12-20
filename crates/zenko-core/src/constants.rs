@@ -1677,6 +1677,28 @@ pub const TOOL_PARAM_KEY_ALIASES: &[(&str, &str)] = &[
 /// Universal router-level meta-keys permitted on tool payloads even when omitted from individual
 /// tool schemas (e.g. `raw: true` to bypass Read-Less / Shunt compression).
 pub const TOOL_VALIDATOR_ALLOWED_META_KEYS: &[&str] = &["raw"];
+/// Providers supporting OpenAI/XGrammar `strict: true` function tool schema compilation natively.
+pub const PROVIDERS_WITH_STRICT_TOOLS: &[&str] = &["openai", PROVIDER_ID_OPENAI_CODEX];
+/// Providers supporting native constrained JSON Schema decoding (`response_format` / `text.format`).
+pub const PROVIDERS_WITH_STRUCTURED_OUTPUT: &[&str] = &[
+    "openai",
+    PROVIDER_ID_OPENAI_CODEX,
+    "openrouter",
+    "ollama",
+    "custom",
+    "xai",
+    "fireworks",
+    "together",
+    "groq",
+    "mistral",
+];
+pub const STRICT_SCHEMA_MAX_DEPTH: usize = 6;
+pub const STRICT_SCHEMA_MAX_PROPS: usize = 32;
+pub const STRUCTURED_OUTPUT_SCHEMA_NAME: &str = "zenko_structured_output";
+/// Nearest-anchor recovery bounds for `apply_patch` / Codex hunk misses (zero-regex line scan).
+pub const PATCH_RECOVERY_MIN_SIMILARITY: f64 = 0.45;
+pub const PATCH_RECOVERY_MAX_FILE_LINES: usize = 4_000;
+pub const PATCH_RECOVERY_CONTEXT_RADIUS: usize = 4;
 
 /// Max tool calls extracted from a single text-embedded polyglot fallback payload.
 pub const POLYGLOT_TOOL_CALL_MAX_EXTRACTED: usize = 12;

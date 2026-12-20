@@ -424,27 +424,41 @@ impl UnifiedLlmProvider {
             };
         }
 
-        // Graceful 1-shot fallback when a non-reasoning Responses model rejects `reasoning.summary`.
-        if is_responses_api
-            && matches!(
-                resp.status(),
-                StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
-            )
-        {
+        // Graceful 1-shot fallback when an upstream rejects `strict: true` / `response_format` /
+        // `text.format` OR when a non-reasoning Responses model rejects `reasoning.summary`.
+        if matches!(
+            resp.status(),
+            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+        ) {
             let status = resp.status();
             let err_body = read_bounded_error_text(resp, Some(&cancel)).await;
             if cancel.is_cancelled() {
                 return Err(ZenkoError::Cancelled);
             }
             let lower = err_body.to_ascii_lowercase();
-            if lower.contains("reasoning")
-                || lower.contains("summary")
-                || lower.contains("encrypted_content")
-                || lower.contains("include")
-            {
+            let schema_rejected = !req.disable_strict_schemas
+                && (!req.tools.is_empty() || req.output_schema.is_some())
+                && (lower.contains("strict")
+                    || lower.contains("additionalproperties")
+                    || lower.contains("response_format")
+                    || lower.contains("json_schema")
+                    || lower.contains("text.format")
+                    || lower.contains("structured output"));
+            let reasoning_rejected = is_responses_api
+                && (lower.contains("reasoning")
+                    || lower.contains("summary")
+                    || lower.contains("encrypted_content")
+                    || lower.contains("include"));
+            if schema_rejected || reasoning_rejected {
+                let mut relaxed_req = req.clone();
+                if schema_rejected {
+                    relaxed_req.disable_strict_schemas = true;
+                    relaxed_req.output_schema = None;
+                }
+                let next_include_reasoning = !reasoning_rejected;
                 resp = tokio::select! {
                     _ = cancel.cancelled() => return Err(ZenkoError::Cancelled),
-                    res = tokio::time::timeout(ttfb_timeout, send_once(&req, false)) => match res {
+                    res = tokio::time::timeout(ttfb_timeout, send_once(&relaxed_req, next_include_reasoning)) => match res {
                         Ok(inner) => inner.map_err(|e| ZenkoError::Provider(format!("HTTP request failed: {e}")))?,
                         Err(_) => return Err(ZenkoError::Provider(format!(
                             "HTTP request timed out waiting for {provider_label} response headers ({}s)",
