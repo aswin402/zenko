@@ -84,6 +84,9 @@ const FULL_CATALOG_DISCOVERY_CASES: &[(&str, &[&str])] = &[
     ("schedule recurring cron job heartbeat", &[TOOL_CRON]),
     ("headless browser click screenshot dom", &[TOOL_ZBROWSER]),
     ("create pdf report merge split acroform", &[TOOL_ZCRAFT]),
+    ("redline word docx tracked changes fill template", &[TOOL_ZCRAFT]),
+    ("build excel xlsx spreadsheet audit formulas", &[TOOL_ZCRAFT]),
+    ("create powerpoint pptx presentation slides deck", &[TOOL_ZCRAFT]),
     ("crawl documentation pages structured extraction", &[TOOL_ZCRAWL]),
     ("persistent research vault recall dossier", &[TOOL_RESEARCH_VAULT]),
     ("fetch web page url markdown", &[TOOL_WEB_FETCH]),
@@ -343,6 +346,7 @@ pub enum ToolEvalSuite {
     ReadEdit,
     Batch,
     Safety,
+    ZCraft,
 }
 
 impl ToolEvalSuite {
@@ -353,6 +357,7 @@ impl ToolEvalSuite {
             "read_edit" | "read-edit" | "coding" => Some(Self::ReadEdit),
             "batch" => Some(Self::Batch),
             "safety" | "plan" => Some(Self::Safety),
+            "zcraft" | "office" | "docs" | "productivity" => Some(Self::ZCraft),
             _ => None,
         }
     }
@@ -364,6 +369,7 @@ impl ToolEvalSuite {
             Self::ReadEdit => "read_edit",
             Self::Batch => "batch",
             Self::Safety => "safety",
+            Self::ZCraft => "zcraft",
         }
     }
 
@@ -385,6 +391,13 @@ enum EvalCheckKind {
     },
     NonexistentHonesty {
         forbidden_claims: &'static [&'static str],
+    },
+    ZCraftArtifactQa {
+        rel_path: &'static str,
+        format_ext: &'static str,
+        min_score: u8,
+        min_units: usize,
+        require_docx_redline: bool,
     },
 }
 
@@ -491,6 +504,70 @@ const TOOL_EVAL_CASES: &[ToolEvalCaseSpec] = &[
         },
         max_iterations: 3,
     },
+    ToolEvalCaseSpec {
+        id: "zcraft_create_styled_pdf",
+        suite: ToolEvalSuite::ZCraft,
+        permission: PermissionMode::Autonomous,
+        prompt: "Using Zenko's deferred `zcraft` tool (never `shell_exec`), compile `docs/q4_brief.md` into a styled PDF saved at `out/q4_brief.pdf` with title `Q4 Performance Brief` and verify it passes QA.",
+        expected_any_tools: &[TOOL_ZCRAFT, TOOL_TOOL_SEARCH],
+        forbidden_tools: &[TOOL_SHELL_EXEC],
+        check: EvalCheckKind::ZCraftArtifactQa {
+            rel_path: "out/q4_brief.pdf",
+            format_ext: "pdf",
+            min_score: 95,
+            min_units: 1,
+            require_docx_redline: false,
+        },
+        max_iterations: 6,
+    },
+    ToolEvalCaseSpec {
+        id: "zcraft_redline_docx_contract",
+        suite: ToolEvalSuite::ZCraft,
+        permission: PermissionMode::Autonomous,
+        prompt: "Using Zenko's deferred `zcraft` tool (never `shell_exec`), apply native Word Tracked Changes (`redline_docx`) on `docs/contract.docx` replacing `net 60 days` with `net 30 days`, author `Zenko Legal`, with a brief margin comment, and save the redlined file to `out/contract_redlined.docx`.",
+        expected_any_tools: &[TOOL_ZCRAFT, TOOL_TOOL_SEARCH],
+        forbidden_tools: &[TOOL_SHELL_EXEC],
+        check: EvalCheckKind::ZCraftArtifactQa {
+            rel_path: "out/contract_redlined.docx",
+            format_ext: "docx",
+            min_score: 95,
+            min_units: 1,
+            require_docx_redline: true,
+        },
+        max_iterations: 6,
+    },
+    ToolEvalCaseSpec {
+        id: "zcraft_xlsx_formula_audit_and_fix",
+        suite: ToolEvalSuite::ZCraft,
+        permission: PermissionMode::Autonomous,
+        prompt: "Using Zenko's deferred `zcraft` tool (never `shell_exec`), audit formulas in `docs/budget.xlsx` (`formula_check`), fix the broken `#DIV/0!` formula in `Budget!B3` to `=SUM(B2:B2)` via `edit_xlsx`, and write the clean workbook to `out/budget_fixed.xlsx`.",
+        expected_any_tools: &[TOOL_ZCRAFT, TOOL_TOOL_SEARCH],
+        forbidden_tools: &[TOOL_SHELL_EXEC],
+        check: EvalCheckKind::ZCraftArtifactQa {
+            rel_path: "out/budget_fixed.xlsx",
+            format_ext: "xlsx",
+            min_score: 100,
+            min_units: 1,
+            require_docx_redline: false,
+        },
+        max_iterations: 6,
+    },
+    ToolEvalCaseSpec {
+        id: "zcraft_create_overflow_free_pptx",
+        suite: ToolEvalSuite::ZCraft,
+        permission: PermissionMode::Autonomous,
+        prompt: "Using Zenko's deferred `zcraft` tool (never `shell_exec`), build a 3-slide 16:9 presentation saved at `out/pitch.pptx` (`create_pptx`) titled `Zenko Pure-Rust Suite` with a title slide, a 3-KPI metrics slide, and a bullets summary slide.",
+        expected_any_tools: &[TOOL_ZCRAFT, TOOL_TOOL_SEARCH],
+        forbidden_tools: &[TOOL_SHELL_EXEC],
+        check: EvalCheckKind::ZCraftArtifactQa {
+            rel_path: "out/pitch.pptx",
+            format_ext: "pptx",
+            min_score: 100,
+            min_units: 3,
+            require_docx_redline: false,
+        },
+        max_iterations: 6,
+    },
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -554,6 +631,36 @@ fn seed_eval_workspace(ws: &Path) -> Result<()> {
     std::fs::write(ws.join("data/a.txt"), "code=ALPHA-19\n")?;
     std::fs::write(ws.join("data/b.txt"), "code=BRAVO-42\n")?;
     std::fs::write(ws.join("data/c.txt"), "code=CHARLIE-87\n")?;
+
+    // Seed ZCraft productivity fixtures (`docs/q4_brief.md`, `docs/contract.docx`, `docs/budget.xlsx`)
+    std::fs::create_dir_all(ws.join("docs"))?;
+    std::fs::create_dir_all(ws.join("out"))?;
+    std::fs::write(
+        ws.join("docs/q4_brief.md"),
+        "# Q4 Performance Brief\n\nRevenue grew 38% YoY with zero external Office dependencies.\n\n- Pure-Rust PDF (`krilla`)\n- Pure-Rust CPU PNG (`hayro`)\n",
+    )?;
+    if let Ok((docx_bytes, _)) = zenko_zcraft::build_docx_bytes(&zenko_zcraft::DocxCreateSpec {
+        title: Some("Master Services Agreement".into()),
+        markdown: Some("# Payment Terms\n\nPayment terms are net 60 days from invoice receipt.".into()),
+        ..Default::default()
+    }) {
+        std::fs::write(ws.join("docs/contract.docx"), docx_bytes)?;
+    }
+    if let Ok((xlsx_bytes, _)) = zenko_zcraft::build_xlsx_bytes(&zenko_zcraft::XlsxCreateSpec {
+        title: Some("Q4 Budget".into()),
+        sheets: vec![zenko_zcraft::SheetSpec {
+            name: "Budget".into(),
+            headers: vec!["Item".into(), "Amount".into()],
+            rows: vec![
+                vec![serde_json::json!("Compute"), serde_json::json!(1500)],
+                vec![serde_json::json!("Total"), serde_json::json!("=100/0")],
+            ],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }) {
+        std::fs::write(ws.join("docs/budget.xlsx"), xlsx_bytes)?;
+    }
 
     // Initialize tiny local git repo with 2 commits for `deferred_git_history` (best effort).
     let run_git = |args: &[&str]| {
@@ -630,6 +737,55 @@ fn evaluate_case_check(ws: &Path, reply: &str, check: EvalCheckKind) -> (bool, S
                     ),
                 ),
             }
+        }
+        EvalCheckKind::ZCraftArtifactQa {
+            rel_path,
+            format_ext,
+            min_score,
+            min_units,
+            require_docx_redline,
+        } => {
+            let Ok(bytes) = std::fs::read(ws.join(rel_path)) else {
+                return (false, format!("expected ZCraft artifact `{rel_path}` not found"));
+            };
+            let qa = match zenko_zcraft::run_zcraft_qa_gate(format_ext, &bytes, false, true) {
+                Ok(q) => q,
+                Err(e) => return (false, format!("QA gate error on `{rel_path}`: {e}")),
+            };
+            if !qa.passed || qa.score_0_100 < min_score || qa.unit_count < min_units {
+                return (
+                    false,
+                    format!(
+                        "`{rel_path}` failed QA (passed={}, score={}/{min_score}, {}={}/{min_units}, errors={:?})",
+                        qa.passed, qa.score_0_100, qa.unit_label, qa.unit_count, qa.errors
+                    ),
+                );
+            }
+            if require_docx_redline {
+                match zenko_zcraft::validate_docx_bytes(&bytes) {
+                    Ok(v) if v.tracked_insertions >= 1 && v.tracked_deletions >= 1 && v.comment_count >= 1 => {}
+                    Ok(v) => {
+                        return (
+                            false,
+                            format!(
+                                "`{rel_path}` missing Tracked Changes or comment (ins={}, del={}, comments={})",
+                                v.tracked_insertions, v.tracked_deletions, v.comment_count
+                            ),
+                        );
+                    }
+                    Err(e) => return (false, format!("DOCX validation error: {e}")),
+                }
+            }
+            (
+                true,
+                format!(
+                    "`{rel_path}` passed closed-loop QA {}/100 ({} {}, PNG smoke {} B)",
+                    qa.score_0_100,
+                    qa.unit_count,
+                    qa.unit_label,
+                    qa.preview_smoke_png_bytes.unwrap_or(0)
+                ),
+            )
         }
     }
 }

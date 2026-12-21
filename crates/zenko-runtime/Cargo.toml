@@ -27,6 +27,7 @@ zenko-core.workspace = true
 zenko-memory.workspace = true
 zenko-providers.workspace = true
 zenko-tools.workspace = true
+zenko-zcraft.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

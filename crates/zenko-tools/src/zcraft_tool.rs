@@ -333,12 +333,27 @@ async fn resolve_markdown_and_blocks(
         .get("markdown")
         .and_then(Value::as_str)
         .map(ToOwned::to_owned);
-    if let Some(md_file) = args
+    let md_file_opt = args
         .get("markdown_file")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    {
+        .or_else(|| {
+            if markdown.is_none() {
+                args.get("path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| {
+                        let low = s.to_ascii_lowercase();
+                        low.ends_with(".md")
+                            || low.ends_with(".markdown")
+                            || low.ends_with(".txt")
+                    })
+            } else {
+                None
+            }
+        });
+    if let Some(md_file) = md_file_opt {
         let md_path = resolve_input(ctx, md_file)?;
         let md_bytes = read_bounded_bytes(&md_path).await?;
         let text = String::from_utf8_lossy(&md_bytes).into_owned();

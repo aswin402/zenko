@@ -3350,6 +3350,7 @@ pub const ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS: &[&str] = &[
     TOOL_KNOWLEDGE_CATALOG,
     TOOL_HOST_ENV,
     TOOL_DESKTOP_OPEN,
+    TOOL_ZCRAFT,
 ];
 
 // Provider protocol constants

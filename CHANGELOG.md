@@ -4,6 +4,15 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.241] - 2026-12-21
+
+Added **Zenko ZCraft Productivity Evaluation Suite (`--suite zcraft`)** and multi-format PDF/DOCX/XLSX/PPTX discovery benchmarks inside `zenko debug eval-tools` and `zenko-runtime`.
+
+### Live ZCraft Tool-Calling Eval Suite & Multi-Format Discovery (`crates/zenko-runtime/src/tool_eval.rs`, `crates/zenko-cli/src/cli.rs`)
+- **Expanded Full-Catalog Discovery (31 Domains):** Added dedicated DOCX Tracked Changes, XLSX formula auditing, and PPTX presentation deck discovery queries alongside PDF creation/AcroForms, verifying `zcraft` surfaces cleanly with zero sibling collisions and zero black-hole tools.
+- **`zenko debug eval-tools --suite zcraft`:** Added 4 isolated multi-turn ZCraft tasks (`zcraft_create_styled_pdf`, `zcraft_redline_docx_contract`, `zcraft_xlsx_formula_audit_and_fix`, `zcraft_create_overflow_free_pptx`) with seeded `.md`/`.docx`/`.xlsx` fixtures and deterministic `ZCraftArtifactQa` verification (checking closed-loop QA scores, Tracked Changes + comments, zero `#DIV/0!` errors, zero slide overflows, and Page-1 PNG smoke rasterization).
+- **Zero-Friction ZCraft Execution (`ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS` & Markdown `path` Fallback):** Exempted `TOOL_ZCRAFT` from ZPowers' source-code plan-first redirect gate (preserving strict Plan Mode & Read-Only Subagent enforcement) and accepted `.md`/`.txt` `path` as a fallback for `markdown_file` in `create_pdf`/`create_docx`/`create_pptx` — lifting live real-model `eval-tools --suite zcraft` from **83% → 100% first-try valid (`err=0` across all 4 formats)** while cutting prompt tokens by **41%** (`250.3k → 147.8k`) and wall time by **36%** (`99.3s → 63.2s`).
+
 ## [0.1.240] - 2026-12-21
 
 Completed **Stage 5 (Final) of Zenko ZCraft** — adding zip-bomb-safe recursive archive digestion, a unified closed-loop 0–100 QA gate across PDF/DOCX/XLSX/PPTX, and live 60/30/10 embedded WebUI artifact preview, QA, and download cards.
