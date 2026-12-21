@@ -11,8 +11,10 @@
 //! - Zero-regex stack template engine (`template`) & lossless Word `.docx` + Tracked Changes (`word`)
 //! - Pure-Rust Excel `.xlsx` / `.csv` engine with 35+ formula evaluator & cycle/error linter (`sheets`)
 //! - Pure-Rust PowerPoint `.pptx` engine with TrueType font-metric overflow solver & SlideMaster preservation (`slides`)
+//! - Zip-bomb-safe recursive archive digester (`archive`) & unified closed-loop QA gate (`qa`)
 //! - Linear-memory Myers/Patience document diffing (`diff`)
 
+pub mod archive;
 pub mod constants;
 pub mod diff;
 pub mod error;
@@ -20,10 +22,16 @@ pub mod fonts;
 pub mod ir;
 pub mod ooxml;
 pub mod pdf;
+pub mod qa;
 pub mod sheets;
 pub mod slides;
 pub mod template;
 pub mod word;
+
+pub use archive::{
+    ArchiveDigestReport, ArchiveMemberDigest, MAX_ARCHIVE_DEPTH, MAX_ARCHIVE_FILES,
+    MAX_ARCHIVE_TOTAL_BYTES, digest_zip_archive_bytes,
+};
 
 pub use constants::{DEFAULT_THEME_ID, DOCUMENT_THEMES, PAGE_SIZE_PRESETS, resolve_page_size, resolve_theme};
 pub use diff::{DiffEntry, DiffKind, DocumentDiffReport, diff_document_texts};
@@ -39,6 +47,7 @@ pub use pdf::{
     inspect_pdf_bytes, list_pdf_forms_bytes, merge_pdf_bytes, render_pdf_pages_to_png,
     split_pdf_bytes, validate_pdf_bytes, watermark_pdf_bytes,
 };
+pub use qa::{ZCraftQaReport, run_zcraft_qa_gate};
 pub use sheets::{
     CellCoord, CellData, CellFormulaDiag, CellValue, ConditionalRuleSpec, FormulaCheckReport,
     FormulaErrorKind, SheetGrid, SheetSpec, WorkbookModel, XlsxBuildReceipt, XlsxCellPatch,
@@ -949,5 +958,101 @@ fn main() { println!("zcraft"); }
         assert_eq!(final_archive.read_entry("ppt/charts/chart1.xml").unwrap(), sentinel_chart.as_slice());
         assert_eq!(final_archive.read_entry("ppt/media/logo.png").unwrap(), sentinel_media.as_slice());
         assert_eq!(final_archive.read_entry("ppt/slides/slide2.xml").unwrap(), slide2_before.as_slice());
+    }
+
+    #[test]
+    fn stage5_recursive_archive_digest_and_unified_closed_loop_qa_gate() {
+        // Build one of every Office/PDF format and pack into a nested ZIP bundle!
+        let (pdf_bytes, _) = build_pdf_bytes(&PdfCreateSpec {
+            title: Some("Q4 Summary".into()),
+            markdown: Some("# Q4\n\nAll targets met.".into()),
+            ..Default::default()
+        })
+        .expect("pdf");
+        let (docx_bytes, _) = build_docx_bytes(&DocxCreateSpec {
+            title: Some("MSA".into()),
+            markdown: Some("# Terms\n\nNet 30 days.".into()),
+            ..Default::default()
+        })
+        .expect("docx");
+        let (xlsx_bytes, _) = build_xlsx_bytes(&XlsxCreateSpec {
+            title: Some("Model".into()),
+            sheets: vec![SheetSpec {
+                name: "Data".into(),
+                headers: vec!["Item".into(), "Val".into()],
+                rows: vec![vec![json!("A"), json!(42)], vec![json!("Sum"), json!("=SUM(B2:B2)")]],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .expect("xlsx");
+        let (pptx_bytes, _) = build_pptx_bytes(&PptxCreateSpec {
+            title: Some("Board Deck".into()),
+            slides: vec![SlideSpec {
+                layout: Some(SlideLayoutKind::Title),
+                title: "Q4 Board Deck".into(),
+                subtitle: Some("Pure Rust".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .expect("pptx");
+
+        // 1. Unified Closed-Loop QA Gate with Page-1 PNG smoke verification on all 4 formats!
+        for (ext, buf) in [
+            ("pdf", pdf_bytes.as_slice()),
+            ("docx", docx_bytes.as_slice()),
+            ("xlsx", xlsx_bytes.as_slice()),
+            ("pptx", pptx_bytes.as_slice()),
+        ] {
+            let qa = run_zcraft_qa_gate(ext, buf, ext == "pdf", true).expect("qa gate");
+            assert!(qa.passed, "{ext} QA failed: {:?}", qa.errors);
+            let min_score = if ext == "pdf" { 95 } else { 100 };
+            assert!(
+                qa.score_0_100 >= min_score,
+                "{ext} expected >= {min_score}/100 score, got {}",
+                qa.score_0_100
+            );
+            assert!(qa.preview_smoke_png_bytes.unwrap_or(0) > 100, "{ext} missing PNG smoke bytes");
+        }
+
+        // Verify broken formula workbook fails QA gate with actionable next_actions
+        let (bad_xlsx, _) = build_xlsx_bytes(&XlsxCreateSpec {
+            sheets: vec![SheetSpec {
+                name: "Broken".into(),
+                headers: vec!["Expr".into()],
+                rows: vec![vec![json!("=10/0")]],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .expect("bad xlsx");
+        let bad_qa = run_zcraft_qa_gate("xlsx", &bad_xlsx, false, false).expect("bad qa");
+        assert!(!bad_qa.passed);
+        assert!(bad_qa.score_0_100 < 70);
+        assert!(!bad_qa.next_actions.is_empty());
+
+        // 2. Recursive nested ZIP archive digest (outer.zip -> inner.zip -> docs)
+        let mut inner = OoxmlArchive::new();
+        inner.write_entry("financials/model.xlsx", &xlsx_bytes).unwrap();
+        inner.write_entry("deck/board.pptx", &pptx_bytes).unwrap();
+        let inner_zip = inner.to_bytes().unwrap();
+
+        let mut outer = OoxmlArchive::new();
+        outer.write_entry("report.pdf", &pdf_bytes).unwrap();
+        outer.write_entry("contract.docx", &docx_bytes).unwrap();
+        outer.write_entry("notes.md", b"# Bundle Notes\n\nIncludes nested archive.").unwrap();
+        outer.write_entry("nested/pack.zip", &inner_zip).unwrap();
+        let outer_zip = outer.to_bytes().unwrap();
+
+        let digest = digest_zip_archive_bytes(&outer_zip, None).expect("digest archive");
+        assert_eq!(digest.nested_archives, 1);
+        assert_eq!(digest.max_depth_reached, 1);
+        assert_eq!(digest.total_files, 5);
+        assert!(!digest.truncated);
+        assert!(digest.entries.iter().any(|e| e.format == "pdf" && e.path == "report.pdf"));
+        assert!(digest.entries.iter().any(|e| e.format == "docx" && e.path == "contract.docx"));
+        assert!(digest.entries.iter().any(|e| e.format == "xlsx" && e.path == "nested/pack.zip::financials/model.xlsx"));
+        assert!(digest.entries.iter().any(|e| e.format == "pptx" && e.path == "nested/pack.zip::deck/board.pptx"));
     }
 }

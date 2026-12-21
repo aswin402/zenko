@@ -10062,6 +10062,7 @@ pub fn is_arch_map_args_mutating(args: &serde_json::Value) -> bool {
 #[serde(rename_all = "snake_case")]
 pub enum ZCraftAction {
     Inspect,
+    DigestArchive,
     CreatePdf,
     CreateDocx,
     EditDocx,
@@ -10087,6 +10088,7 @@ impl ZCraftAction {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "inspect" | "info" | "open" | "read" => Some(Self::Inspect),
+            "digest_archive" | "archive" | "unzip_inspect" | "zip" => Some(Self::DigestArchive),
             "create_pdf" | "pdf" | "build_pdf" => Some(Self::CreatePdf),
             "create_docx" | "docx" | "build_docx" => Some(Self::CreateDocx),
             "edit_docx" | "patch_docx" | "replace_text" => Some(Self::EditDocx),
@@ -10108,7 +10110,7 @@ impl ZCraftAction {
             "list_forms" | "forms" | "list_pdf_fields" => Some(Self::ListForms),
             "fill_form" | "fill_pdf_form" => Some(Self::FillForm),
             "preview" | "render" | "screenshot" | "rasterize" => Some(Self::Preview),
-            "verify" | "validate" | "check" | "pdf_a" => Some(Self::Verify),
+            "verify" | "validate" | "check" | "pdf_a" | "qa" | "qa_gate" => Some(Self::Verify),
             "diff" | "compare" => Some(Self::Diff),
             _ => None,
         }
@@ -10117,6 +10119,7 @@ impl ZCraftAction {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Inspect => "inspect",
+            Self::DigestArchive => "digest_archive",
             Self::CreatePdf => "create_pdf",
             Self::CreateDocx => "create_docx",
             Self::EditDocx => "edit_docx",
@@ -10142,6 +10145,7 @@ impl ZCraftAction {
     pub fn is_mutating(self) -> bool {
         match self {
             Self::Inspect
+            | Self::DigestArchive
             | Self::FormulaCheck
             | Self::ListForms
             | Self::Preview

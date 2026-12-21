@@ -8,15 +8,16 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 use zenko_zcraft::{
-    CellAlign, DetailLevel, DocxCreateSpec, DocxEditRequest, DocxRedlineRequest, PdfCreateSpec,
-    PptxCreateSpec, PptxEditRequest, SheetSpec, SlideLayoutKind, SlideMetric, SlideSpec,
-    SlideTableSpec, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest, ZCraftBlock, build_docx_bytes,
-    build_pdf_bytes, build_pptx_bytes, build_xlsx_bytes, csv_to_xlsx_bytes, diff_document_texts,
-    docx_to_markdown, docx_to_pdf_bytes, edit_docx_bytes, edit_pptx_bytes, edit_xlsx_bytes,
-    evaluate_workbook_formulas, fill_docx_template_bytes, fill_pdf_forms, fill_pptx_template_bytes,
-    inspect_docx_bytes, inspect_pdf_bytes, inspect_pptx_bytes, inspect_xlsx_bytes,
-    list_pdf_forms_bytes, merge_pdf_bytes, parse_csv, parse_xlsx_workbook, pptx_to_markdown,
-    pptx_to_pdf_bytes, redline_docx_bytes, render_pdf_pages_to_png, split_pdf_bytes,
+    CellAlign, DetailLevel, DocxCreateSpec, DocxEditRequest, DocxRedlineRequest, OoxmlArchive,
+    PdfCreateSpec, PptxCreateSpec, PptxEditRequest, SheetSpec, SlideLayoutKind, SlideMetric,
+    SlideSpec, SlideTableSpec, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest, ZCraftBlock,
+    build_docx_bytes, build_pdf_bytes, build_pptx_bytes, build_xlsx_bytes, csv_to_xlsx_bytes,
+    diff_document_texts, digest_zip_archive_bytes, docx_to_markdown, docx_to_pdf_bytes,
+    edit_docx_bytes, edit_pptx_bytes, edit_xlsx_bytes, evaluate_workbook_formulas,
+    fill_docx_template_bytes, fill_pdf_forms, fill_pptx_template_bytes, inspect_docx_bytes,
+    inspect_pdf_bytes, inspect_pptx_bytes, inspect_xlsx_bytes, list_pdf_forms_bytes,
+    merge_pdf_bytes, parse_csv, parse_xlsx_workbook, pptx_to_markdown, pptx_to_pdf_bytes,
+    redline_docx_bytes, render_pdf_pages_to_png, run_zcraft_qa_gate, split_pdf_bytes,
     validate_docx_bytes, validate_pdf_bytes, validate_pptx_bytes, validate_xlsx_bytes,
     watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
 };
@@ -85,6 +86,16 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                         );
                     }
                     v
+                }
+                "zip" => {
+                    let digest = digest_zip_archive_bytes(&bytes, None)
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    json!({
+                        "format": "zip",
+                        "path": file.display().to_string(),
+                        "total_files": digest.total_files,
+                        "digest": digest,
+                    })
                 }
                 "csv" => {
                     let rows = parse_csv(&String::from_utf8_lossy(&bytes));
@@ -653,10 +664,17 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
             }
             print_value(&json!({ "rendered": files }), json_out);
         }
-        ZCraftCmd::Verify { input, pdf_a } => {
+        ZCraftCmd::Verify {
+            input,
+            pdf_a,
+            render_smoke,
+        } => {
             let src = std::fs::read(&input)
                 .with_context(|| format!("failed to read `{}`", input.display()))?;
-            let val = match ext_lower(&input).as_str() {
+            let ext = ext_lower(&input);
+            let qa = run_zcraft_qa_gate(&ext, &src, pdf_a, render_smoke)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let report = match ext.as_str() {
                 "docx" => serde_json::to_value(
                     validate_docx_bytes(&src).map_err(|e| anyhow::anyhow!("{e}"))?,
                 )?,
@@ -670,7 +688,21 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                     validate_pdf_bytes(&src, pdf_a).map_err(|e| anyhow::anyhow!("{e}"))?,
                 )?,
             };
-            print_value(&val, json_out);
+            print_value(&json!({ "qa": qa, "report": report }), json_out);
+        }
+        ZCraftCmd::DigestArchive { input, max_depth } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let digest = digest_zip_archive_bytes(&src, Some(max_depth))
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            print_value(
+                &json!({
+                    "input": input.display().to_string(),
+                    "total_files": digest.total_files,
+                    "digest": digest,
+                }),
+                json_out,
+            );
         }
         ZCraftCmd::Diff { file_a, file_b } => {
             let text_a = read_plain_for_diff(&file_a)?;
@@ -997,6 +1029,26 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let pptx_to_pdf_ms = t21.elapsed().as_secs_f64() * 1000.0;
 
+    // Stage 5 Recursive Archive Digest + Unified Closed-Loop QA Gate benchmarks
+    let mut bundle = OoxmlArchive::new();
+    bundle.write_entry("report.pdf", &pdf_bytes).map_err(|e| anyhow::anyhow!("{e}"))?;
+    bundle.write_entry("contract.docx", &redlined_docx).map_err(|e| anyhow::anyhow!("{e}"))?;
+    bundle.write_entry("model.xlsx", &edited_xlsx).map_err(|e| anyhow::anyhow!("{e}"))?;
+    bundle.write_entry("deck.pptx", &edited_pptx).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let bundle_bytes = bundle.to_bytes().map_err(|e| anyhow::anyhow!("{e}"))?;
+
+    let t22 = Instant::now();
+    let archive_digest = digest_zip_archive_bytes(&bundle_bytes, Some(3))
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let digest_archive_ms = t22.elapsed().as_secs_f64() * 1000.0;
+
+    let t23 = Instant::now();
+    let qa_pdf = run_zcraft_qa_gate("pdf", &pdf_bytes, true, false).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let qa_docx = run_zcraft_qa_gate("docx", &redlined_docx, false, false).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let qa_xlsx = run_zcraft_qa_gate("xlsx", &edited_xlsx, false, false).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let qa_pptx = run_zcraft_qa_gate("pptx", &edited_pptx, false, false).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let qa_gate_all4_ms = t23.elapsed().as_secs_f64() * 1000.0;
+
     let summary = json!({
         "pdf": {
             "pages_created": create_rcpt.pages,
@@ -1033,6 +1085,16 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             "pdf_pages": pptx_pdf_rcpt.pages,
             "valid": pptx_val.valid,
         },
+        "stage5": {
+            "archive_files_digested": archive_digest.total_files,
+            "qa_scores": {
+                "pdf": qa_pdf.score_0_100,
+                "docx": qa_docx.score_0_100,
+                "xlsx": qa_xlsx.score_0_100,
+                "pptx": qa_pptx.score_0_100,
+            },
+            "all_qa_passed": qa_pdf.passed && qa_docx.passed && qa_xlsx.passed && qa_pptx.passed,
+        },
         "timings_ms": {
             "create_pdf": round2(create_pdf_ms),
             "inspect_pdf": round2(inspect_pdf_ms),
@@ -1056,6 +1118,8 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             "edit_pptx": round2(edit_pptx_ms),
             "validate_pptx": round2(validate_pptx_ms),
             "pptx_to_pdf": round2(pptx_to_pdf_ms),
+            "digest_archive_4docs": round2(digest_archive_ms),
+            "qa_gate_all4": round2(qa_gate_all4_ms),
         }
     });
     print_value(&summary, json_out);

@@ -333,8 +333,11 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/tasks/{id}/restart", post(api::api_restart_job))
         .route("/api/jobs/{id}/stop", post(api::api_stop_job))
         .route("/api/tasks/{id}/stop", post(api::api_stop_job))
-        // Zenko Hub (`~/zenko_hub/` creations browser)
+        // Zenko Hub (`~/zenko_hub/` creations browser) & ZCraft live artifact preview/download/QA
         .route("/api/hub", get(api::api_list_hub))
+        .route("/api/zcraft/file", get(api::api_zcraft_file))
+        .route("/api/zcraft/preview", get(api::api_zcraft_preview))
+        .route("/api/zcraft/qa", get(api::api_zcraft_qa))
         // Component Customization Engine
         .route("/api/ui/active", put(api::api_update_active_ui))
         .route("/api/ui/preset/{preset_id}", post(api::api_apply_ui_preset))
@@ -992,6 +995,89 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("sandbox; default-src 'none'")
         );
+
+        // Regression test: /api/zcraft/{file,preview,qa} blocks traversal, forces attachment, and renders PNG
+        let bad_zcraft = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/zcraft/file?path=../../../etc/passwd")
+                    .body(Body::empty())
+                    .expect("bad zcraft req"),
+            )
+            .await
+            .expect("bad zcraft resp");
+        assert_eq!(bad_zcraft.status(), StatusCode::FORBIDDEN);
+
+        let ws_dir = std::path::PathBuf::from(&rt.config().general.workspace_dir);
+        std::fs::create_dir_all(&ws_dir).expect("mkdir ws");
+        let (sample_pdf, _) = zenko_zcraft::build_pdf_bytes(&zenko_zcraft::PdfCreateSpec {
+            title: Some("WebUI ZCraft Smoke".into()),
+            markdown: Some("# Verified\n\nLive preview card check.".into()),
+            ..Default::default()
+        })
+        .expect("build sample pdf");
+        std::fs::write(ws_dir.join("zcraft_smoke.pdf"), &sample_pdf).expect("write pdf");
+
+        let dl_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/zcraft/file?path=zcraft_smoke.pdf")
+                    .body(Body::empty())
+                    .expect("dl req"),
+            )
+            .await
+            .expect("dl resp");
+        assert_eq!(dl_resp.status(), StatusCode::OK);
+        assert!(
+            dl_resp
+                .headers()
+                .get(header::CONTENT_DISPOSITION)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .starts_with("attachment;"),
+            "ZCraft file route must force attachment download"
+        );
+        assert_eq!(
+            dl_resp
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some("sandbox; default-src 'none'")
+        );
+
+        let prev_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/zcraft/preview?path=zcraft_smoke.pdf&page=1&dpi=96")
+                    .body(Body::empty())
+                    .expect("prev req"),
+            )
+            .await
+            .expect("prev resp");
+        assert_eq!(prev_resp.status(), StatusCode::OK);
+        assert_eq!(
+            prev_resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("image/png")
+        );
+        let prev_bytes = axum::body::to_bytes(prev_resp.into_body(), 4 * 1024 * 1024)
+            .await
+            .expect("read png");
+        assert!(prev_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let qa_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/zcraft/qa?path=zcraft_smoke.pdf")
+                    .body(Body::empty())
+                    .expect("qa req"),
+            )
+            .await
+            .expect("qa resp");
+        assert_eq!(qa_resp.status(), StatusCode::OK);
 
         // Regression test: Host guard blocks DNS rebinding and Sec-Fetch-Site blocks cross-site POST
         let bad_host = app

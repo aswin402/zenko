@@ -34,13 +34,14 @@ use zenko_zcraft::{
     PdfCreateSpec, PptxCreateSpec, PptxEditRequest, SheetSpec, SlideSpec, XlsxCellPatch,
     XlsxCreateSpec, XlsxEditRequest, ZCraftBlock, ZCraftDoc, ZCraftError, build_docx_bytes,
     build_pdf_bytes, build_pptx_bytes, build_xlsx_bytes, csv_to_xlsx_bytes, diff_document_texts,
-    docx_to_markdown, docx_to_pdf_bytes, edit_docx_bytes, edit_pptx_bytes, edit_xlsx_bytes,
-    evaluate_workbook_formulas, fill_docx_template_bytes, fill_pdf_forms, fill_pptx_template_bytes,
-    inspect_docx_bytes, inspect_pdf_bytes, inspect_pptx_bytes, inspect_xlsx_bytes,
-    list_pdf_forms_bytes, merge_pdf_bytes, parse_csv, parse_xlsx_workbook, pptx_to_markdown,
-    pptx_to_pdf_bytes, redline_docx_bytes, render_pdf_pages_to_png, split_pdf_bytes,
-    validate_docx_bytes, validate_pdf_bytes, validate_pptx_bytes, validate_xlsx_bytes,
-    watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
+    digest_zip_archive_bytes, docx_to_markdown, docx_to_pdf_bytes, edit_docx_bytes,
+    edit_pptx_bytes, edit_xlsx_bytes, evaluate_workbook_formulas, fill_docx_template_bytes,
+    fill_pdf_forms, fill_pptx_template_bytes, inspect_docx_bytes, inspect_pdf_bytes,
+    inspect_pptx_bytes, inspect_xlsx_bytes, list_pdf_forms_bytes, merge_pdf_bytes, parse_csv,
+    parse_xlsx_workbook, pptx_to_markdown, pptx_to_pdf_bytes, redline_docx_bytes,
+    render_pdf_pages_to_png, run_zcraft_qa_gate, split_pdf_bytes, validate_docx_bytes,
+    validate_pdf_bytes, validate_pptx_bytes, validate_xlsx_bytes, watermark_pdf_bytes, xlsx_to_csv,
+    xlsx_to_markdown, xlsx_to_pdf_bytes,
 };
 
 pub struct ZCraftTool;
@@ -101,6 +102,7 @@ impl Tool for ZCraftTool {
 
         let result = match action {
             ZCraftAction::Inspect => handle_inspect(ctx, &args).await,
+            ZCraftAction::DigestArchive => handle_digest_archive(ctx, &args).await,
             ZCraftAction::CreatePdf => handle_create_pdf(ctx, &args).await,
             ZCraftAction::CreateDocx => handle_create_docx(ctx, &args).await,
             ZCraftAction::EditDocx => handle_edit_docx(ctx, &args).await,
@@ -137,7 +139,7 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
             json!({
                 "type": "string",
                 "enum": ZCRAFT_ACTIONS,
-                "description": "Operation: `inspect`, `create_pdf`, `create_docx`, `edit_docx`, `redline_docx`, `fill_template`, `create_xlsx`, `edit_xlsx`, `formula_check`, `create_pptx`, `edit_pptx`, `convert`, `merge_pdf`, `split_pdf`, `watermark_pdf`, `list_forms`, `fill_form`, `preview`, `verify`, or `diff`"
+                "description": "Operation: `inspect`, `digest_archive`, `create_pdf`, `create_docx`, `edit_docx`, `redline_docx`, `fill_template`, `create_xlsx`, `edit_xlsx`, `formula_check`, `create_pptx`, `edit_pptx`, `convert`, `merge_pdf`, `split_pdf`, `watermark_pdf`, `list_forms`, `fill_form`, `preview`, `verify`, or `diff`"
             }),
         ),
         ("path", json!({ "type": "string", "description": "Input document path (workspace-relative, `hub:...`, or `artifact:...`)" })),
@@ -185,6 +187,8 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
     props.insert("dpi".into(), json!({ "type": "number", "description": "Rasterization DPI for `preview` (72..300, default 144)" }));
     props.insert("values".into(), json!({ "type": "object", "description": "Key-value map of AcroForm field names to values for `fill_form`" }));
     props.insert("pdf_a".into(), json!({ "type": "boolean", "description": "Enable strict PDF/A checks in `verify` (default false)" }));
+    props.insert("render_smoke".into(), json!({ "type": "boolean", "description": "Run Page-1 PNG smoke rasterization inside `verify` closed-loop QA gate (default false)" }));
+    props.insert("max_depth".into(), json!({ "type": "integer", "description": "Max nested ZIP recursion depth for `digest_archive` (1..3, default 3)" }));
     json!({
         "type": "object",
         "properties": Value::Object(props),
@@ -434,6 +438,15 @@ async fn handle_inspect(
                 }
                 Ok(val)
             }
+            "zip" => {
+                let digest = digest_zip_archive_bytes(&bytes, None)?;
+                Ok(json!({
+                    "format": "zip",
+                    "path": display,
+                    "total_files": digest.total_files,
+                    "digest": digest,
+                }))
+            }
             _ => {
                 let doc = load_document_ir(&resolved, &bytes, display)?;
                 Ok(doc.to_view_json(detail))
@@ -445,6 +458,40 @@ async fn handle_inspect(
 
     Ok(ToolOutput::ok(
         serde_json::to_string_pretty(&view).unwrap_or_default(),
+    ))
+}
+
+async fn handle_digest_archive(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_path = req_str(
+        args,
+        "path",
+        "Pass `path` pointing to a `.zip` archive to recursively inspect.",
+    )?;
+    let resolved = resolve_input(ctx, raw_path)?;
+    let display = format_display_rel_path(&resolved, &ctx.workspace_dir, &ctx.hub_dir, raw_path);
+    let max_depth = args.get("max_depth").and_then(Value::as_u64).map(|d| d as usize);
+    let bytes = read_bounded_bytes(&resolved).await?;
+
+    let digest =
+        tokio::task::spawn_blocking(move || digest_zip_archive_bytes(&bytes, max_depth))
+            .await
+            .map_err(|e| {
+                ZCraftError::io(
+                    format!("archive digest worker failed: {e}"),
+                    "Retry digest_archive.",
+                )
+            })??;
+
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "path": display,
+            "total_files": digest.total_files,
+            "digest": digest,
+        }))
+        .unwrap_or_default(),
     ))
 }
 
@@ -1409,29 +1456,34 @@ async fn handle_verify(
     let display_in = format_display_rel_path(&in_path, &ctx.workspace_dir, &ctx.hub_dir, raw_in);
     let ext = ext_lower(&in_path);
     let check_pdf_a = args.get("pdf_a").and_then(Value::as_bool).unwrap_or(false);
+    let render_smoke = args
+        .get("render_smoke")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let src_bytes = read_bounded_bytes(&in_path).await?;
 
-    let report_val = tokio::task::spawn_blocking(move || match ext.as_str() {
-        "pdf" => {
-            let r = validate_pdf_bytes(&src_bytes, check_pdf_a)?;
-            Ok::<Value, ZCraftError>(serde_json::to_value(r).unwrap_or_default())
-        }
-        "docx" => {
-            let r = validate_docx_bytes(&src_bytes)?;
-            Ok(serde_json::to_value(r).unwrap_or_default())
-        }
-        "xlsx" => {
-            let r = validate_xlsx_bytes(&src_bytes)?;
-            Ok(serde_json::to_value(r).unwrap_or_default())
-        }
-        "pptx" => {
-            let r = validate_pptx_bytes(&src_bytes)?;
-            Ok(serde_json::to_value(r).unwrap_or_default())
-        }
-        other => Err(ZCraftError::invalid_arg(
-            format!("verify supports `.pdf`, `.docx`, `.xlsx`, and `.pptx` (got `.{other}`)"),
-            "Pass a `.pdf`, `.docx`, `.xlsx`, or `.pptx` file to verify.",
-        )),
+    let (qa_val, report_val) = tokio::task::spawn_blocking(move || {
+        let qa = run_zcraft_qa_gate(&ext, &src_bytes, check_pdf_a, render_smoke)?;
+        let report = match ext.as_str() {
+            "pdf" => serde_json::to_value(validate_pdf_bytes(&src_bytes, check_pdf_a)?)
+                .unwrap_or_default(),
+            "docx" => {
+                serde_json::to_value(validate_docx_bytes(&src_bytes)?).unwrap_or_default()
+            }
+            "xlsx" => {
+                serde_json::to_value(validate_xlsx_bytes(&src_bytes)?).unwrap_or_default()
+            }
+            "pptx" => {
+                serde_json::to_value(validate_pptx_bytes(&src_bytes)?).unwrap_or_default()
+            }
+            other => {
+                return Err(ZCraftError::invalid_arg(
+                    format!("verify supports `.pdf`, `.docx`, `.xlsx`, and `.pptx` (got `.{other}`)"),
+                    "Pass a `.pdf`, `.docx`, `.xlsx`, or `.pptx` file to verify.",
+                ));
+            }
+        };
+        Ok::<(Value, Value), ZCraftError>((serde_json::to_value(qa).unwrap_or_default(), report))
     })
     .await
     .map_err(|e| ZCraftError::validation(format!("verify worker failed: {e}"), "Retry verify."))??;
@@ -1439,6 +1491,7 @@ async fn handle_verify(
     Ok(ToolOutput::ok(
         serde_json::to_string_pretty(&json!({
             "path": display_in,
+            "qa": qa_val,
             "report": report_val,
         }))
         .unwrap_or_default(),
@@ -1948,6 +2001,67 @@ mod tests {
             .unwrap();
         assert!(!preview.is_error, "pptx preview failed: {}", preview.content);
         assert_eq!(preview.metadata.unwrap()["vision_attached"], json!(true));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn zcraft_tool_stage5_archive_digest_and_closed_loop_qa_gate() {
+        let base = std::env::temp_dir().join(format!("zenko_zcraft_s5_{}", zenko_core::new_id()));
+        let ws = base.join("ws");
+        let hub = base.join("hub");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&hub).unwrap();
+        let ctx = test_ctx(&ws, &hub);
+        let tool = ZCraftTool::new();
+
+        // Create a PDF + XLSX, pack into a ZIP, and run digest_archive + verify(render_smoke=true)!
+        let _ = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_pdf",
+                    "output": "brief.pdf",
+                    "title": "Stage 5 Brief",
+                    "markdown": "# Summary\n\nClosed-loop QA verified."
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+
+        let qa = tool
+            .execute(
+                &ctx,
+                json!({ "action": "verify", "path": "brief.pdf", "render_smoke": true }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!qa.is_error, "verify failed: {}", qa.content);
+        assert!(qa.content.contains("\"passed\": true"));
+        assert!(qa.content.contains("\"preview_smoke_png_bytes\""));
+
+        let mut bundle = zenko_zcraft::OoxmlArchive::new();
+        bundle
+            .write_entry("docs/brief.pdf", &std::fs::read(ws.join("brief.pdf")).unwrap())
+            .unwrap();
+        bundle
+            .write_entry("readme.md", b"# Pack\n\nAll files verified.")
+            .unwrap();
+        std::fs::write(ws.join("bundle.zip"), bundle.to_bytes().unwrap()).unwrap();
+
+        let digested = tool
+            .execute(
+                &ctx,
+                json!({ "action": "digest_archive", "path": "bundle.zip" }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!digested.is_error, "digest_archive failed: {}", digested.content);
+        assert!(digested.content.contains("\"total_files\": 2"));
+        assert!(digested.content.contains("docs/brief.pdf"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

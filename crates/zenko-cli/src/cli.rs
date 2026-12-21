@@ -1646,13 +1646,24 @@ pub(crate) enum ZCraftCmd {
         #[arg(short, long, default_value = ".")]
         out_dir: PathBuf,
     },
-    /// Validate PDF (optional PDF/A), DOCX OOXML, XLSX formulas, or PPTX structure & font-metric overflow/overlap
+    /// Validate PDF (optional PDF/A), DOCX OOXML, XLSX formulas, or PPTX structure & font-metric overflow/overlap via closed-loop QA gate
     Verify {
         /// Source PDF, DOCX, XLSX, or PPTX path
         input: PathBuf,
         /// Enforce strict PDF/A checks for PDFs
         #[arg(long)]
         pdf_a: bool,
+        /// Also run Page-1 pure-Rust PNG render smoke check
+        #[arg(long)]
+        render_smoke: bool,
+    },
+    /// Zip-bomb-safe recursive archive digester inspecting PDF, DOCX, XLSX, PPTX, CSV & text inside nested `.zip` bundles
+    DigestArchive {
+        /// Path to `.zip` archive
+        input: PathBuf,
+        /// Max nested archive depth (`1..=3`, default `3`)
+        #[arg(long, default_value_t = 3)]
+        max_depth: usize,
     },
     /// Compute structured paragraph & inline word diff between two documents
     Diff {
@@ -1661,6 +1672,6 @@ pub(crate) enum ZCraftCmd {
         /// Second file
         file_b: PathBuf,
     },
-    /// Run built-in deterministic Stage 1 + 2 + 3 + 4 ZCraft PDF, DOCX, XLSX & PPTX latency benchmark
+    /// Run built-in deterministic full-suite ZCraft PDF, DOCX, XLSX, PPTX, Archive & QA latency benchmark
     Bench,
 }

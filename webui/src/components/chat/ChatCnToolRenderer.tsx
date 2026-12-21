@@ -27,6 +27,7 @@ import {
   BrainstormSpecCard,
   ChangedFilesManifestBody,
 } from '@/components/chat/ZenkoActivityBadges'
+import { ZCraftArtifactCard } from '@/components/chat/ZCraftArtifactCard'
 import { resolveComponentChrome } from '@/lib/chrome'
 import { HANDOFF_VARIANT_CLASS } from '@/lib/variant-styles'
 import { cn } from '@/lib/utils'
@@ -311,6 +312,7 @@ const TOOL_TITLE_TABLE: Readonly<Record<string, string>> = {
   research_vault: 'Research vault',
   skill_manage: 'Skill manager',
   ask_user: 'Asked user',
+  zcraft: 'ZCraft document',
   execution_plan: 'Execution plan',
   brainstorm_spec: 'Design spec',
   plan_approved: 'Plan approved',
@@ -348,6 +350,7 @@ const TOOL_ICON_TABLE: Readonly<Record<string, ReactNode>> = {
   zbrowser: <GlobeIcon className="size-3.5" />,
   code_exec: <FileCodeIcon className="size-3.5" />,
   python_exec: <FileCodeIcon className="size-3.5" />,
+  zcraft: <FileTextIcon className="size-3.5" />,
 }
 
 export function extractChatCnToolDetail(tool: NormalizedToolStep): string | undefined {
@@ -691,6 +694,7 @@ type SpecializedKind =
   | 'brainstorm_spec'
   | 'plan_approved'
   | 'changed_files'
+  | 'zcraft_artifact'
 
 const SPECIALIZED_KIND_MAP: Readonly<Record<string, SpecializedKind>> = {
   read_file: 'file_read',
@@ -760,6 +764,7 @@ const SPECIALIZED_KIND_MAP: Readonly<Record<string, SpecializedKind>> = {
   brainstorm_spec: 'brainstorm_spec',
   plan_approved: 'plan_approved',
   changed_files: 'changed_files',
+  zcraft: 'zcraft_artifact',
 }
 
 const BROWSER_ACTION_MAP: Readonly<Record<string, BrowserActionKind>> = {
@@ -1365,6 +1370,9 @@ const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => Rea
     if (files.length === 0) return null
     return <ChangedFilesManifestBody files={files} chatSlot={chatSlot} className="mt-0" />
   },
+  zcraft_artifact: ({ tool, args, base }) => (
+    <ZCraftArtifactCard tool={tool} args={args} className={base.className} />
+  ),
 }
 
 /**

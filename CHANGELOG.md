@@ -4,6 +4,21 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.240] - 2026-12-21
+
+Completed **Stage 5 (Final) of Zenko ZCraft** — adding zip-bomb-safe recursive archive digestion, a unified closed-loop 0–100 QA gate across PDF/DOCX/XLSX/PPTX, and live 60/30/10 embedded WebUI artifact preview, QA, and download cards.
+
+### Zip-Bomb-Safe Recursive Archive Digester & Unified Closed-Loop QA Gate (`crates/zenko-zcraft/src/{archive.rs,qa.rs}`)
+- **Recursive Archive Digester (`archive.rs`):** Safely inspects `.zip` bundles recursively (capped at depth 3, 128 files, 32 MiB uncompressed, 100:1 expansion ratio, path-traversal denied) and automatically routes nested `.pdf`, `.docx`, `.xlsx`, `.pptx`, `.csv`, and text/Markdown files through ZCraft's native inspectors.
+- **Closed-Loop 0–100 QA Gate (`qa.rs`):** Unified deterministic scorer across PDF, DOCX, XLSX, and PPTX reporting `passed`, `score_0_100`, `structural_ok`, `content_ok`, `layout_or_formula_ok`, optional Page-1 `hayro` PNG render smoke check, and actionable `next_actions` instructions for autonomous self-correction.
+
+### Live WebUI ZCraft Preview/Download/QA API & 60/30/10 Artifact Cards (`crates/zenko-webui/src/api/zcraft.rs`, `webui/src/components/chat/{ZCraftArtifactCard.tsx,ChatCnToolRenderer.tsx}`)
+- **Protected WebUI Routes (`/api/zcraft/{file,preview,qa}`):** Added canonical workspace/hub path-jailed file downloads (`X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox; default-src 'none'`, forced `Content-Disposition: attachment`), pure-Rust on-demand CPU PNG page/slide rasterization (`krilla` + `hayro`, zero LibreOffice/Poppler), and live QA scoring—verified with anti-traversal & anti-XSS router tests.
+- **Interactive Chat Artifact Cards (`ZCraftArtifactCard.tsx`):** Strictly inherits Zenko's active 60/30/10 global theme variables with format badges, size/unit/formula/overflow/QA pills, multi-page inline pure-Rust PNG previewer with Prev/Next navigation, one-click QA verification, and direct download.
+
+### Deferred `zcraft` Tool & `zenko zcraft` CLI Completion (`crates/zenko-core/`, `crates/zenko-tools/src/zcraft_tool.rs`, `crates/zenko-cli/src/{cli,zcraft_cmd}.rs`)
+- **Stage 5 Actions & Subcommands:** Added read-only `digest_archive` (and auto-`.zip` support in `inspect`), upgraded `verify` with unified closed-loop `qa` reports and optional `render_smoke`, added `zenko zcraft digest-archive`, and expanded `zenko zcraft bench` to benchmark the entire PDF/DOCX/XLSX/PPTX/Archive/QA suite end-to-end.
+
 ## [0.1.239] - 2026-12-21
 
 Shipped **Stage 4 of Zenko ZCraft (`crates/zenko-zcraft/src/slides/`)** — a 100% pure-Rust, zero-extra-crate PowerPoint (`.pptx`) engine with a deterministic TrueType font-metric bounding-box overflow solver, AABB shape overlap detector, lossless SlideMaster/Theme/Chart/Media preservation, and pure-Rust PPTX→PDF→PNG previews.

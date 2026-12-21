@@ -5263,6 +5263,10 @@ mod tests {
         ));
         assert!(!is_scoped_tool_call_mutating(
             TOOL_ZCRAFT,
+            &serde_json::json!({ "action": "digest_archive", "path": "bundle.zip" })
+        ));
+        assert!(!is_scoped_tool_call_mutating(
+            TOOL_ZCRAFT,
             &serde_json::json!({ "action": "preview", "path": "a.pdf" })
         ));
         assert!(!is_scoped_tool_call_mutating(
