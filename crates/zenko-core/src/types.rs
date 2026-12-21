@@ -1723,6 +1723,12 @@ pub const HUB_CATEGORIES: &[HubCategoryMeta] = &[
         subdir: crate::constants::HUB_SUBDIR_ARTIFACTS,
         description: "Reports, exports, and spilled large command outputs",
     },
+    HubCategoryMeta {
+        id: "zcraft",
+        label: "ZCraft",
+        subdir: crate::constants::HUB_SUBDIR_ZCRAFT,
+        description: "Generated PDFs, Word docs, Excel workbooks, PowerPoint decks & exports",
+    },
 ];
 
 /// Declarative token-prefix rules for deterministic, zero-regex `TaskKind` inference.

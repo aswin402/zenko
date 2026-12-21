@@ -14,12 +14,20 @@ import {
   Eye,
   EyeOff,
   FileText,
+  FolderPlus,
   Layers,
   Loader2,
   ShieldCheck,
   Table2,
 } from 'lucide-react'
 import type { NormalizedToolStep } from '@/components/chat/ChatElements'
+
+interface ZCraftCopyDestination {
+  id: string
+  label: string
+  kind: string
+  path: string
+}
 
 interface ZCraftQaPayload {
   format: string
@@ -122,8 +130,10 @@ export function ZCraftArtifactCard({
         : null
 
   const action = typeof args.action === 'string' ? args.action : 'zcraft'
+  const vaultPath = typeof out.vault_path === 'string' && out.vault_path ? out.vault_path : ''
   const artifactPath =
     (typeof out.output === 'string' && out.output) ||
+    vaultPath ||
     (typeof out.source === 'string' && out.source) ||
     (typeof out.path === 'string' && out.path) ||
     (typeof args.output === 'string' && args.output) ||
@@ -161,10 +171,54 @@ export function ZCraftArtifactCard({
   const [imgError, setImgError] = useState<string | null>(null)
   const [liveQa, setLiveQa] = useState<ZCraftQaPayload | null>(embeddedQa)
   const [qaLoading, setQaLoading] = useState(false)
+  const [copyOpen, setCopyOpen] = useState(false)
+  const [destinations, setDestinations] = useState<ZCraftCopyDestination[]>([])
+  const [copyStatus, setCopyStatus] = useState<string | null>(null)
+  const [copyBusy, setCopyBusy] = useState(false)
 
   const encodedPath = encodeURIComponent(artifactPath)
   const previewUrl = `/api/zcraft/preview?path=${encodedPath}&page=${page}&dpi=120`
   const downloadUrl = `/api/zcraft/file?path=${encodedPath}`
+
+  const toggleCopyMenu = async () => {
+    const next = !copyOpen
+    setCopyOpen(next)
+    if (next && destinations.length === 0) {
+      try {
+        const resp = await fetch('/api/zcraft/destinations')
+        if (resp.ok) {
+          const data = (await resp.json()) as { destinations?: ZCraftCopyDestination[] }
+          if (Array.isArray(data.destinations)) setDestinations(data.destinations)
+        }
+      } catch {
+        // Fallback silently if offline
+      }
+    }
+  }
+
+  const handleSaveCopy = async (targetId: string) => {
+    if (!artifactPath || copyBusy) return
+    setCopyBusy(true)
+    setCopyStatus(null)
+    try {
+      const resp = await fetch('/api/zcraft/copy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source: artifactPath, target_id: targetId }),
+      })
+      const data = (await resp.json()) as { ok?: boolean; display_path?: string; error?: string }
+      if (resp.ok && data.ok) {
+        setCopyStatus(`Saved copy to ${data.display_path ?? targetId}`)
+        setCopyOpen(false)
+      } else {
+        setCopyStatus(data.error ?? 'Failed to save copy')
+      }
+    } catch {
+      setCopyStatus('Failed to save copy')
+    } finally {
+      setCopyBusy(false)
+    }
+  }
 
   const runLiveQa = async () => {
     if (!artifactPath || qaLoading) return
@@ -198,6 +252,9 @@ export function ZCraftArtifactCard({
   }
   if (typeof out.total_files === 'number') {
     telemetryPills.push(`${out.total_files} files`)
+  }
+  if (vaultPath) {
+    telemetryPills.push('Vault ✓')
   }
 
   return (
@@ -277,6 +334,22 @@ export function ZCraftArtifactCard({
           ) : null}
 
           {canDownload ? (
+            <button
+              type="button"
+              onClick={() => void toggleCopyMenu()}
+              disabled={copyBusy}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--fg)] transition-colors hover:border-[var(--accent)] disabled:opacity-50"
+            >
+              {copyBusy ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <FolderPlus className="size-3.5" />
+              )}
+              <span>Save copy</span>
+            </button>
+          ) : null}
+
+          {canDownload ? (
             <a
               href={downloadUrl}
               download={displayName}
@@ -288,6 +361,35 @@ export function ZCraftArtifactCard({
           ) : null}
         </div>
       </div>
+
+      {copyOpen && canDownload ? (
+        <div className="border-t border-[var(--border)] bg-[var(--bg)] px-3 py-2">
+          <div className="mb-1.5 text-[11px] font-medium text-[var(--muted)]">
+            Save a copy of <span className="font-mono text-[var(--fg)]">{displayName}</span> to:
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {destinations.map((dest) => (
+              <button
+                key={dest.id}
+                type="button"
+                disabled={copyBusy}
+                onClick={() => void handleSaveCopy(dest.id)}
+                title={dest.path}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[11px] text-[var(--fg)] transition-colors hover:border-[var(--accent)] disabled:opacity-50"
+              >
+                <FolderPlus className="size-3 text-[var(--accent)]" />
+                <span>{dest.label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {copyStatus ? (
+        <div className="border-t border-[var(--border)] px-3 py-1.5 font-mono text-[11px] text-[var(--muted)]">
+          {copyStatus}
+        </div>
+      ) : null}
 
       {tool.status === 'error' && tool.content ? (
         <div className="border-t border-[var(--border)] px-3 py-2 font-mono text-[11px] text-[var(--muted)]">

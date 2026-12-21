@@ -333,11 +333,13 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/tasks/{id}/restart", post(api::api_restart_job))
         .route("/api/jobs/{id}/stop", post(api::api_stop_job))
         .route("/api/tasks/{id}/stop", post(api::api_stop_job))
-        // Zenko Hub (`~/zenko_hub/` creations browser) & ZCraft live artifact preview/download/QA
+        // Zenko Hub (`~/zenko_hub/` creations browser) & ZCraft live artifact preview/download/QA/copy
         .route("/api/hub", get(api::api_list_hub))
         .route("/api/zcraft/file", get(api::api_zcraft_file))
         .route("/api/zcraft/preview", get(api::api_zcraft_preview))
         .route("/api/zcraft/qa", get(api::api_zcraft_qa))
+        .route("/api/zcraft/destinations", get(api::api_zcraft_destinations))
+        .route("/api/zcraft/copy", post(api::api_zcraft_copy))
         // Component Customization Engine
         .route("/api/ui/active", put(api::api_update_active_ui))
         .route("/api/ui/preset/{preset_id}", post(api::api_apply_ui_preset))
@@ -1078,6 +1080,57 @@ mod tests {
             .await
             .expect("qa resp");
         assert_eq!(qa_resp.status(), StatusCode::OK);
+
+        let dest_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/zcraft/destinations")
+                    .body(Body::empty())
+                    .expect("dest req"),
+            )
+            .await
+            .expect("dest resp");
+        assert_eq!(dest_resp.status(), StatusCode::OK);
+
+        let copy_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zcraft/copy")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"source":"zcraft_smoke.pdf","target_id":"zcraft_vault","filename":"copied_smoke.pdf"}"#,
+                    ))
+                    .expect("copy req"),
+            )
+            .await
+            .expect("copy resp");
+        assert_eq!(copy_resp.status(), StatusCode::OK);
+        assert!(
+            rt.config()
+                .resolved_hub_dir()
+                .join(zenko_core::HUB_SUBDIR_ZCRAFT)
+                .join("copied_smoke.pdf")
+                .is_file()
+        );
+
+        let bad_copy_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zcraft/copy")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"source":"zcraft_smoke.pdf","target_id":"zcraft_vault","filename":"../escape.pdf"}"#,
+                    ))
+                    .expect("bad copy req"),
+            )
+            .await
+            .expect("bad copy resp");
+        assert_eq!(bad_copy_resp.status(), StatusCode::BAD_REQUEST);
 
         // Regression test: Host guard blocks DNS rebinding and Sec-Fetch-Site blocks cross-site POST
         let bad_host = app

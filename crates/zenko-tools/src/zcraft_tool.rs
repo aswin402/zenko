@@ -24,9 +24,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
-    DOC_EXTRACT_MAX_OUTPUT_CHARS, HUB_SUBDIR_MEDIA_IMAGES, Result, RiskLevel, TOOL_ZCRAFT, Tool,
-    ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet, ToolSpec, ZCRAFT_ACTIONS,
-    ZCRAFT_VISION_MAX_IMAGE_BYTES, ZCraftAction, ZenkoError, is_zcraft_args_mutating,
+    DOC_EXTRACT_MAX_OUTPUT_CHARS, HUB_SUBDIR_MEDIA_IMAGES, HUB_SUBDIR_ZCRAFT, Result, RiskLevel,
+    TOOL_ZCRAFT, Tool, ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet, ToolSpec,
+    ZCRAFT_ACTIONS, ZCRAFT_VISION_MAX_IMAGE_BYTES, ZCraftAction, ZenkoError,
+    is_zcraft_args_mutating,
 };
 use zenko_zcraft::constants::{DOCUMENT_THEMES, MAX_DOC_FILE_BYTES, PAGE_SIZE_PRESETS};
 use zenko_zcraft::{
@@ -189,6 +190,7 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
     props.insert("pdf_a".into(), json!({ "type": "boolean", "description": "Enable strict PDF/A checks in `verify` (default false)" }));
     props.insert("render_smoke".into(), json!({ "type": "boolean", "description": "Run Page-1 PNG smoke rasterization inside `verify` closed-loop QA gate (default false)" }));
     props.insert("max_depth".into(), json!({ "type": "integer", "description": "Max nested ZIP recursion depth for `digest_archive` (1..3, default 3)" }));
+    props.insert("save_to_vault".into(), json!({ "type": "boolean", "description": "Mirror generated/edited output into Zenko's ZCraft vault (`hub:zcraft/`, default true)" }));
     json!({
         "type": "object",
         "properties": Value::Object(props),
@@ -253,6 +255,102 @@ async fn write_output_bytes(path: &Path, bytes: &[u8]) -> std::result::Result<()
     }
     tokio::fs::write(path, bytes).await?;
     Ok(())
+}
+
+fn slugify_filename_stem(raw: &str, fallback: &str) -> String {
+    let mut out = String::new();
+    let mut prev_sep = false;
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_sep = false;
+        } else if !prev_sep && !out.is_empty() {
+            out.push('_');
+            prev_sep = true;
+        }
+        if out.len() >= 48 {
+            break;
+        }
+    }
+    let clean = out.trim_matches('_');
+    if clean.is_empty() {
+        fallback.to_string()
+    } else {
+        clean.to_string()
+    }
+}
+
+/// Resolves explicit `output` or defaults to `hub:zcraft/<slug>_<ts>.<ext>` when omitted on create actions.
+fn resolve_create_output_arg(args: &Value, default_stem: &str, ext: &str) -> String {
+    if let Some(raw) = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return raw.to_string();
+    }
+    let title_hint = args
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or(default_stem);
+    let stem = slugify_filename_stem(title_hint, default_stem);
+    let ts = Utc::now().format("%Y%m%d_%H%M%S");
+    format!("hub:{HUB_SUBDIR_ZCRAFT}/{stem}_{ts}.{ext}")
+}
+
+/// Persists `bytes` to `out_path` and (unless `save_to_vault == false`) ensures an archived copy
+/// exists inside Zenko's dedicated ZCraft vault (`hub:zcraft/<filename>`). Returns the vault
+/// `hub:zcraft/...` reference when stored.
+async fn write_output_with_vault(
+    ctx: &ToolContext,
+    args: &Value,
+    out_path: &Path,
+    bytes: &[u8],
+) -> std::result::Result<Option<String>, ZCraftError> {
+    write_output_bytes(out_path, bytes).await?;
+    let save_to_vault = args
+        .get("save_to_vault")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let vault_dir = ctx.hub_dir.join(HUB_SUBDIR_ZCRAFT);
+    let file_name = out_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or("document.bin");
+
+    // If the primary output is already inside `hub:zcraft/`, return its canonical `hub:zcraft/...` ref!
+    if out_path.starts_with(&vault_dir) {
+        let rel = out_path
+            .strip_prefix(&vault_dir)
+            .unwrap_or_else(|_| Path::new(file_name));
+        return Ok(Some(format!(
+            "hub:{HUB_SUBDIR_ZCRAFT}/{}",
+            rel.display()
+        )));
+    }
+    if !save_to_vault {
+        return Ok(None);
+    }
+
+    let safe_name: String = file_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let vault_target = vault_dir.join(&safe_name);
+    if tokio::fs::create_dir_all(&vault_dir).await.is_ok()
+        && tokio::fs::write(&vault_target, bytes).await.is_ok()
+    {
+        return Ok(Some(format!("hub:{HUB_SUBDIR_ZCRAFT}/{safe_name}")));
+    }
+    Ok(None)
 }
 
 fn req_str<'a>(args: &'a Value, key: &str, hint: &str) -> std::result::Result<&'a str, ZCraftError> {
@@ -514,13 +612,9 @@ async fn handle_create_pdf(
     ctx: &ToolContext,
     args: &Value,
 ) -> std::result::Result<ToolOutput, ZCraftError> {
-    let raw_out = req_str(
-        args,
-        "output",
-        "Pass `output` (e.g. `report.pdf` or `hub:artifacts/report.pdf`).",
-    )?;
-    let out_path = resolve_output(ctx, raw_out)?;
-    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let raw_out = resolve_create_output_arg(args, "document", "pdf");
+    let out_path = resolve_output(ctx, &raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
     let (markdown, blocks) = resolve_markdown_and_blocks(ctx, args).await?;
 
     if blocks.is_empty()
@@ -555,11 +649,12 @@ async fn handle_create_pdf(
         .await
         .map_err(|e| ZCraftError::layout(format!("PDF build worker failed: {e}"), "Retry create_pdf."))??;
 
-    write_output_bytes(&out_path, &pdf_bytes).await?;
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &pdf_bytes).await?;
     Ok(ToolOutput::ok(
         serde_json::to_string_pretty(&json!({
             "success": true,
             "output": display_out,
+            "vault_path": vault_path,
             "receipt": receipt,
         }))
         .unwrap_or_default(),
@@ -570,13 +665,9 @@ async fn handle_create_docx(
     ctx: &ToolContext,
     args: &Value,
 ) -> std::result::Result<ToolOutput, ZCraftError> {
-    let raw_out = req_str(
-        args,
-        "output",
-        "Pass `output` (e.g. `proposal.docx` or `hub:artifacts/proposal.docx`).",
-    )?;
-    let out_path = resolve_output(ctx, raw_out)?;
-    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let raw_out = resolve_create_output_arg(args, "document", "docx");
+    let out_path = resolve_output(ctx, &raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
     let (markdown, blocks) = resolve_markdown_and_blocks(ctx, args).await?;
 
     if blocks.is_empty()
@@ -609,11 +700,12 @@ async fn handle_create_docx(
         .await
         .map_err(|e| ZCraftError::layout(format!("DOCX build worker failed: {e}"), "Retry create_docx."))??;
 
-    write_output_bytes(&out_path, &docx_bytes).await?;
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &docx_bytes).await?;
     Ok(ToolOutput::ok(
         serde_json::to_string_pretty(&json!({
             "success": true,
             "output": display_out,
+            "vault_path": vault_path,
             "receipt": receipt,
         }))
         .unwrap_or_default(),
@@ -651,11 +743,12 @@ async fn handle_edit_docx(
         .await
         .map_err(|e| ZCraftError::io(format!("edit_docx worker failed: {e}"), "Retry edit_docx."))??;
 
-    write_output_bytes(&out_path, &updated).await?;
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &updated).await?;
     Ok(ToolOutput::ok(
         serde_json::to_string_pretty(&json!({
             "success": true,
             "output": display_out,
+            "vault_path": vault_path,
             "receipt": receipt,
         }))
         .unwrap_or_default(),
@@ -702,11 +795,12 @@ async fn handle_redline_docx(
             .await
             .map_err(|e| ZCraftError::io(format!("redline worker failed: {e}"), "Retry redline_docx."))??;
 
-    write_output_bytes(&out_path, &updated).await?;
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &updated).await?;
     Ok(ToolOutput::ok(
         serde_json::to_string_pretty(&json!({
             "success": true,
             "output": display_out,
+            "vault_path": vault_path,
             "receipt": receipt,
         }))
         .unwrap_or_default(),
@@ -748,11 +842,12 @@ async fn handle_fill_template(
     .await
     .map_err(|e| ZCraftError::io(format!("template worker failed: {e}"), "Retry fill_template."))??;
 
-    write_output_bytes(&out_path, &filled).await?;
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &filled).await?;
     Ok(ToolOutput::ok(
         serde_json::to_string_pretty(&json!({
             "success": true,
             "output": display_out,
+            "vault_path": vault_path,
             "receipt": receipt_json,
         }))
         .unwrap_or_default(),
@@ -763,13 +858,9 @@ async fn handle_create_xlsx(
     ctx: &ToolContext,
     args: &Value,
 ) -> std::result::Result<ToolOutput, ZCraftError> {
-    let raw_out = req_str(
-        args,
-        "output",
-        "Pass `output` (e.g. `model.xlsx` or `hub:artifacts/model.xlsx`).",
-    )?;
-    let out_path = resolve_output(ctx, raw_out)?;
-    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let raw_out = resolve_create_output_arg(args, "workbook", "xlsx");
+    let out_path = resolve_output(ctx, &raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
 
     let sheets_val = args.get("sheets").ok_or_else(|| {
         ZCraftError::invalid_arg(
@@ -795,11 +886,12 @@ async fn handle_create_xlsx(
         .await
         .map_err(|e| ZCraftError::layout(format!("XLSX build worker failed: {e}"), "Retry create_xlsx."))??;
 
-    write_output_bytes(&out_path, &xlsx_bytes).await?;
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &xlsx_bytes).await?;
     Ok(ToolOutput::ok(
         serde_json::to_string_pretty(&json!({
             "success": true,
             "output": display_out,
+            "vault_path": vault_path,
             "receipt": receipt,
         }))
         .unwrap_or_default(),
@@ -860,11 +952,12 @@ async fn handle_edit_xlsx(
         .await
         .map_err(|e| ZCraftError::io(format!("edit_xlsx worker failed: {e}"), "Retry edit_xlsx."))??;
 
-    write_output_bytes(&out_path, &updated).await?;
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &updated).await?;
     Ok(ToolOutput::ok(
         serde_json::to_string_pretty(&json!({
             "success": true,
             "output": display_out,
+            "vault_path": vault_path,
             "receipt": receipt,
         }))
         .unwrap_or_default(),
@@ -904,13 +997,9 @@ async fn handle_create_pptx(
     ctx: &ToolContext,
     args: &Value,
 ) -> std::result::Result<ToolOutput, ZCraftError> {
-    let raw_out = req_str(
-        args,
-        "output",
-        "Pass `output` (e.g. `deck.pptx` or `hub:artifacts/deck.pptx`).",
-    )?;
-    let out_path = resolve_output(ctx, raw_out)?;
-    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let raw_out = resolve_create_output_arg(args, "presentation", "pptx");
+    let out_path = resolve_output(ctx, &raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
 
     let slides: Vec<SlideSpec> = match args.get("slides") {
         Some(v) if !v.is_null() => serde_json::from_value(v.clone()).map_err(|e| {
@@ -938,11 +1027,12 @@ async fn handle_create_pptx(
         .await
         .map_err(|e| ZCraftError::layout(format!("PPTX build worker failed: {e}"), "Retry create_pptx."))??;
 
-    write_output_bytes(&out_path, &pptx_bytes).await?;
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &pptx_bytes).await?;
     Ok(ToolOutput::ok(
         serde_json::to_string_pretty(&json!({
             "success": true,
             "output": display_out,
+            "vault_path": vault_path,
             "receipt": receipt,
         }))
         .unwrap_or_default(),
@@ -1004,11 +1094,12 @@ async fn handle_edit_pptx(
         .await
         .map_err(|e| ZCraftError::io(format!("edit_pptx worker failed: {e}"), "Retry edit_pptx."))??;
 
-    write_output_bytes(&out_path, &updated).await?;
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &updated).await?;
     Ok(ToolOutput::ok(
         serde_json::to_string_pretty(&json!({
             "success": true,
             "output": display_out,
+            "vault_path": vault_path,
             "receipt": receipt,
         }))
         .unwrap_or_default(),
@@ -1150,11 +1241,12 @@ async fn handle_convert(
     .await
     .map_err(|e| ZCraftError::io(format!("convert worker failed: {e}"), "Retry convert."))??;
 
-    write_output_bytes(&out_path, &out_bytes).await?;
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &out_bytes).await?;
     Ok(ToolOutput::ok(
         serde_json::to_string_pretty(&json!({
             "success": true,
             "output": display_out,
+            "vault_path": vault_path,
             "bytes": out_bytes.len(),
             "detail": detail,
         }))
@@ -1202,11 +1294,12 @@ async fn handle_merge_pdf(
     .await
     .map_err(|e| ZCraftError::io(format!("merge worker failed: {e}"), "Retry merge_pdf."))??;
 
-    write_output_bytes(&out_path, &merged).await?;
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &merged).await?;
     Ok(ToolOutput::ok(
         serde_json::to_string_pretty(&json!({
             "success": true,
             "output": display_out,
+            "vault_path": vault_path,
             "receipt": receipt,
         }))
         .unwrap_or_default(),
@@ -1230,11 +1323,12 @@ async fn handle_split_pdf(
             .await
             .map_err(|e| ZCraftError::io(format!("split worker failed: {e}"), "Retry split_pdf."))??;
 
-    write_output_bytes(&out_path, &split_bytes).await?;
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &split_bytes).await?;
     Ok(ToolOutput::ok(
         serde_json::to_string_pretty(&json!({
             "success": true,
             "output": display_out,
+            "vault_path": vault_path,
             "receipt": receipt,
         }))
         .unwrap_or_default(),
@@ -1270,11 +1364,12 @@ async fn handle_watermark_pdf(
     .await
     .map_err(|e| ZCraftError::io(format!("watermark worker failed: {e}"), "Retry watermark_pdf."))??;
 
-    write_output_bytes(&out_path, &wm_bytes).await?;
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &wm_bytes).await?;
     Ok(ToolOutput::ok(
         serde_json::to_string_pretty(&json!({
             "success": true,
             "output": display_out,
+            "vault_path": vault_path,
             "receipt": receipt,
         }))
         .unwrap_or_default(),
@@ -1346,11 +1441,12 @@ async fn handle_fill_form(
             .await
             .map_err(|e| ZCraftError::form(format!("fill_form worker failed: {e}"), "Retry fill_form."))??;
 
-    write_output_bytes(&out_path, &filled_bytes).await?;
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &filled_bytes).await?;
     Ok(ToolOutput::ok(
         serde_json::to_string_pretty(&json!({
             "success": true,
             "output": display_out,
+            "vault_path": vault_path,
             "filled_count": filled_count,
             "missing_fields": missing_fields,
         }))
@@ -1598,6 +1694,27 @@ mod tests {
             .unwrap();
         assert!(!created.is_error, "create failed: {}", created.content);
         assert!(ws.join("brief.pdf").is_file());
+        assert!(
+            hub.join("zcraft").join("brief.pdf").is_file(),
+            "mutating ZCraft output must auto-mirror to hub:zcraft/"
+        );
+        assert!(created.content.contains("hub:zcraft/brief.pdf"));
+
+        // Verify omitted `output` defaults cleanly into `hub:zcraft/<slug>_<ts>.pdf`
+        let auto_vault = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_pdf",
+                    "title": "Auto Vault Note",
+                    "markdown": "# Stored in Vault\n\nDefault destination test."
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!auto_vault.is_error, "auto_vault failed: {}", auto_vault.content);
+        assert!(auto_vault.content.contains("hub:zcraft/auto_vault_note_"));
 
         // 2. Preview -> PNG auto-attached for multimodal vision
         let preview = tool

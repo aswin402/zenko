@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { History, Plus, Trash2 } from 'lucide-react'
+import { Download, Eye, History, Plus, Trash2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import type {
   CronJob,
@@ -58,6 +58,7 @@ export function AutomationView({
   const [policy, setPolicy] = useState<any>(null)
   const [hubEntries, setHubEntries] = useState<HubEntry[]>([])
   const [hubCat, setHubCat] = useState<string>('all')
+  const [hubPreviewPath, setHubPreviewPath] = useState<string | null>(null)
   const [name, setName] = useState('')
   const [expr, setExpr] = useState('0 9 * * *')
   const [kind, setKind] = useState<'cron' | 'heartbeat' | 'script'>('cron')
@@ -356,23 +357,73 @@ export function AutomationView({
           ) : (
             <CompactScrollArea autoHeight viewportClassName="max-h-48 pr-2.5">
               <div className="flex flex-col gap-1">
-                {hubEntries.slice(0, 30).map((e, i) => (
-                  <div
-                    key={`${e.category}-${e.rel_path}-${i}`}
-                    className="flex items-center justify-between rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 font-mono text-[11.5px]"
-                  >
-                    <div className="min-w-0 truncate">
-                      <span className="mr-2 uppercase text-[var(--muted)]">{e.category}</span>
-                      <span className="text-[var(--fg)]">{e.rel_path}</span>
+                {hubEntries.slice(0, 40).map((e, i) => {
+                  const hubRel = `hub:${e.category}/${e.rel_path}`
+                  const ext = e.rel_path.split('.').pop()?.toLowerCase() ?? ''
+                  const isPreviewable = !e.is_dir && ['pdf', 'docx', 'xlsx', 'pptx'].includes(ext)
+                  return (
+                    <div
+                      key={`${e.category}-${e.rel_path}-${i}`}
+                      className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 font-mono text-[11.5px]"
+                    >
+                      <div className="min-w-0 truncate">
+                        <span className="mr-2 uppercase text-[var(--muted)]">{e.category}</span>
+                        <span className="text-[var(--fg)]">{e.rel_path}</span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <span className="text-[10.5px] text-[var(--muted)]">
+                          {e.is_dir ? 'dir' : `${e.size_bytes}B`}
+                        </span>
+                        {isPreviewable ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setHubPreviewPath((cur) => (cur === hubRel ? null : hubRel))
+                            }
+                            title="Preview page 1"
+                            className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[10.5px] text-[var(--fg)] hover:border-[var(--accent)]"
+                          >
+                            <Eye className="size-3 text-[var(--accent)]" />
+                            <span>Preview</span>
+                          </button>
+                        ) : null}
+                        {!e.is_dir ? (
+                          <a
+                            href={`/api/zcraft/file?path=${encodeURIComponent(hubRel)}`}
+                            download={e.rel_path.split('/').pop() || 'file'}
+                            title="Download file"
+                            className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[10.5px] text-[var(--fg)] hover:border-[var(--accent)]"
+                          >
+                            <Download className="size-3 text-[var(--accent)]" />
+                            <span>Download</span>
+                          </a>
+                        ) : null}
+                      </div>
                     </div>
-                    <span className="shrink-0 text-[10.5px] text-[var(--muted)]">
-                      {e.is_dir ? 'dir' : `${e.size_bytes}B`}
-                    </span>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             </CompactScrollArea>
           )}
+          {hubPreviewPath ? (
+            <div className="mt-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] p-2.5">
+              <div className="mb-2 flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
+                <span className="truncate">{hubPreviewPath} · Page 1</span>
+                <button
+                  type="button"
+                  onClick={() => setHubPreviewPath(null)}
+                  className="rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[10.5px] text-[var(--fg)] hover:border-[var(--accent)]"
+                >
+                  Close
+                </button>
+              </div>
+              <img
+                src={`/api/zcraft/preview?path=${encodeURIComponent(hubPreviewPath)}&page=1&dpi=110`}
+                alt={hubPreviewPath}
+                className="mx-auto max-h-[420px] w-auto rounded border border-[var(--border)] object-contain"
+              />
+            </div>
+          ) : null}
         </div>
 
         {/* Phase 8: Bounded 24/7 Autonomous Verify-Until-Green Goal Loops */}

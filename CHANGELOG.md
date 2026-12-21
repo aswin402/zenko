@@ -4,6 +4,18 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.242] - 2026-12-21
+
+Added **Zenko ZCraft Vault (`~/zenko_hub/zcraft/`)** automatic output archiving plus one-click WebUI **Save Copy To…**, **Download**, and **Hub Preview** workflows.
+
+### Dedicated ZCraft Vault Directory & Auto-Archiving (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-tools/src/zcraft_tool.rs`)
+- **`~/zenko_hub/zcraft/` (`HUB_SUBDIR_ZCRAFT`):** Added `zcraft` to `HUB_REQUIRED_SUBDIRS` and `HUB_CATEGORIES` so Zenko automatically provisions `~/zenko_hub/zcraft/` on startup and exposes a first-class **ZCraft** category tab in Zenko Hub.
+- **Default Vault Routing & Auto-Mirroring:** Omitted `output` arguments on `create_pdf`/`create_docx`/`create_xlsx`/`create_pptx` now automatically generate clean timestamped filenames inside `hub:zcraft/`, and all mutating `zcraft` outputs automatically mirror a copy to `hub:zcraft/` (opt-out via `save_to_vault: false`), returning `vault_path` in the receipt.
+
+### WebUI "Save Copy To…" & Hub Live Preview/Download (`crates/zenko-webui/src/{api/zcraft.rs,lib.rs}`, `webui/src/components/{chat/ZCraftArtifactCard.tsx,views/AutomationView.tsx}`)
+- **Safe Copy API (`GET /api/zcraft/destinations`, `POST /api/zcraft/copy`):** Lists server-verified destinations (Zenko ZCraft Vault, Active Workspace, Hub Artifacts, and existing `host_env` directory bookmarks such as Desktop/Documents/Downloads) and copies jailed ZCraft files with strict traversal & symlink-escape denial.
+- **Chat Card & Zenko Hub Controls:** Added **Save copy** destination picker and `Vault ✓` badge to `ZCraftArtifactCard`, plus direct **Preview** and **Download** controls on files inside the Zenko Hub browser (`AutomationView`).
+
 ## [0.1.241] - 2026-12-21
 
 Added **Zenko ZCraft Productivity Evaluation Suite (`--suite zcraft`)** and multi-format PDF/DOCX/XLSX/PPTX discovery benchmarks inside `zenko debug eval-tools` and `zenko-runtime`.
