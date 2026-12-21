@@ -30,24 +30,23 @@ use zenko_core::{
     is_zcraft_args_mutating,
 };
 use zenko_zcraft::constants::{
-    BATCH_MODE_NAMES, DOCUMENT_THEMES, MAX_DOC_FILE_BYTES, PAGE_SIZE_PRESETS,
+    BATCH_MODE_NAMES, DOCUMENT_THEMES, INGEST_OUTPUT_MODES, MAX_DOC_FILE_BYTES, PAGE_SIZE_PRESETS,
     SLIDE_TRANSITION_NAMES, is_convertible_to_md_ext, is_extended_ingest_ext,
 };
 use zenko_zcraft::{
     BatchMode, DetailLevel, DocumentFormat, DocxCreateSpec, DocxEditRequest, DocxRedlineRequest,
-    PdfCreateSpec, PptxCreateSpec, PptxEditRequest, SheetSpec, SlideSpec, XlsxCellPatch,
-    XlsxCreateSpec, XlsxEditRequest, ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock, ZCraftDoc,
-    ZCraftError, build_docx_bytes, build_pdf_bytes, build_pptx_bytes, build_xlsx_bytes,
+    PdfCreateSpec, PdfSpatialOptions, PptxCreateSpec, PptxEditRequest, SheetSpec, SlideSpec,
+    XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest, ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock,
+    ZCraftDoc, ZCraftError, build_docx_bytes, build_pdf_bytes, build_pptx_bytes, build_xlsx_bytes,
     convert_bytes_to_markdown, csv_to_xlsx_bytes, diff_document_texts, digest_zip_archive_bytes,
-    docx_to_markdown,
-    docx_to_pdf_bytes, dump_document_blueprint, edit_docx_bytes, edit_pptx_bytes, edit_xlsx_bytes,
-    evaluate_workbook_formulas, execute_zcraft_batch, fill_docx_template_bytes, fill_pdf_forms,
-    fill_pptx_template_bytes, inspect_docx_bytes, inspect_pdf_bytes, inspect_pptx_bytes,
-    inspect_xlsx_bytes, list_pdf_forms_bytes, merge_pdf_bytes, parse_csv, parse_xlsx_workbook,
-    pptx_to_markdown, pptx_to_pdf_bytes, redline_docx_bytes, render_pdf_pages_to_png,
-    run_zcraft_qa_gate, split_pdf_bytes, validate_docx_bytes, validate_pdf_bytes,
-    validate_pptx_bytes, validate_xlsx_bytes, watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown,
-    xlsx_to_pdf_bytes,
+    docx_to_markdown, docx_to_pdf_bytes, dump_document_blueprint, edit_docx_bytes, edit_pptx_bytes,
+    edit_xlsx_bytes, evaluate_workbook_formulas, execute_zcraft_batch, extract_pdf_spatial,
+    fill_docx_template_bytes, fill_pdf_forms, fill_pptx_template_bytes, inspect_docx_bytes,
+    inspect_pdf_bytes, inspect_pptx_bytes, inspect_xlsx_bytes, list_pdf_forms_bytes,
+    merge_pdf_bytes, parse_csv, parse_xlsx_workbook, pptx_to_markdown, pptx_to_pdf_bytes,
+    redline_docx_bytes, render_pdf_pages_to_png, run_zcraft_qa_gate, split_pdf_bytes,
+    validate_docx_bytes, validate_pdf_bytes, validate_pptx_bytes, validate_xlsx_bytes,
+    watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
 };
 
 pub struct ZCraftTool;
@@ -205,6 +204,9 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
     props.insert("default_transition".into(), json!({ "type": "string", "enum": SLIDE_TRANSITION_NAMES, "description": "Optional default PowerPoint slide transition for `create_pptx` (e.g. `fade` or Office 365 `morph`)" }));
     props.insert("offset_chars".into(), json!({ "type": "integer", "description": "Starting character offset for bounded chunked reading in `to_markdown` (default 0)" }));
     props.insert("max_chars".into(), json!({ "type": "integer", "description": "Max characters to return per call in `to_markdown` (default 48000)" }));
+    props.insert("output_mode".into(), json!({ "type": "string", "enum": INGEST_OUTPUT_MODES, "description": "Output format for `to_markdown`: `markdown` (default), `chunks` (heading-aware grounded RAG chunks with page & bbox), or `json` (full spatial blocks + OCR telemetry)" }));
+    props.insert("strip_artifacts".into(), json!({ "type": "boolean", "description": "Strip repeating PDF headers, footers & page numbers in spatial `to_markdown` (default true)" }));
+    props.insert("chunk_max_chars".into(), json!({ "type": "integer", "description": "Target max characters per semantic RAG chunk when `output_mode` is `chunks` or `json` (default 1600)" }));
     json!({
         "type": "object",
         "properties": Value::Object(props),
@@ -510,6 +512,27 @@ async fn handle_inspect(
 
     let view = tokio::task::spawn_blocking(move || {
         match ext_lower(&resolved).as_str() {
+            "pdf" => {
+                let doc = inspect_pdf_bytes(&bytes, Some(display))?;
+                let mut val = doc.to_view_json(detail);
+                if let (Some(obj), Ok(spatial)) = (
+                    val.as_object_mut(),
+                    extract_pdf_spatial(&bytes, &PdfSpatialOptions::default()),
+                ) {
+                    obj.insert(
+                        "spatial_telemetry".into(),
+                        json!({
+                            "body_font_pt": spatial.body_font_pt,
+                            "artifacts_stripped": spatial.artifacts_stripped,
+                            "tables_reconstructed": spatial.tables_reconstructed,
+                            "multi_column_pages": spatial.multi_column_pages,
+                            "needs_vision_ocr_pages": spatial.needs_vision_ocr_pages,
+                            "rag_chunk_count": spatial.chunks.len(),
+                        }),
+                    );
+                }
+                Ok(val)
+            }
             "docx" => {
                 let summary = inspect_docx_bytes(&bytes, Some(display))?;
                 let mut val = summary.doc.to_view_json(detail);
@@ -1263,10 +1286,19 @@ async fn handle_convert(
                 Ok((md.into_bytes(), json!({ "bytes": len })))
             }
             ("pdf", "md" | "markdown" | "txt") => {
-                let doc = inspect_pdf_bytes(&src_bytes, None)?;
-                let text = doc.plain_text();
-                let len = text.len();
-                Ok((text.into_bytes(), json!({ "bytes": len, "pages": doc.metadata.page_count })))
+                let spatial = extract_pdf_spatial(&src_bytes, &PdfSpatialOptions::default())?;
+                let len = spatial.markdown.len();
+                Ok((
+                    spatial.markdown.into_bytes(),
+                    json!({
+                        "bytes": len,
+                        "pages": spatial.page_count,
+                        "tables_reconstructed": spatial.tables_reconstructed,
+                        "artifacts_stripped": spatial.artifacts_stripped,
+                        "multi_column_pages": spatial.multi_column_pages,
+                        "needs_vision_ocr_pages": spatial.needs_vision_ocr_pages,
+                    }),
+                ))
             }
             (from, "md" | "markdown" | "txt") if is_convertible_to_md_ext(from) => {
                 let res = convert_bytes_to_markdown(from, &src_bytes, 0, Some(usize::MAX))?;
@@ -1696,6 +1728,33 @@ async fn handle_diff(
     ))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IngestOutputMode {
+    Markdown,
+    Chunks,
+    Json,
+}
+
+impl IngestOutputMode {
+    fn parse(raw: Option<&str>) -> Self {
+        match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+            Some("chunks") => Self::Chunks,
+            Some("json") => Self::Json,
+            _ => Self::Markdown,
+        }
+    }
+}
+
+fn slice_utf8_chars(text: &str, offset: usize, max: Option<usize>) -> (String, usize, bool, Option<usize>) {
+    let total = text.chars().count();
+    let limit = max.unwrap_or(48_000).max(1);
+    let sliced: String = text.chars().skip(offset).take(limit).collect();
+    let returned = sliced.chars().count();
+    let truncated = offset.saturating_add(returned) < total;
+    let next = truncated.then_some(offset.saturating_add(returned));
+    (sliced, total, truncated, next)
+}
+
 async fn handle_to_markdown(
     ctx: &ToolContext,
     args: &Value,
@@ -1707,6 +1766,7 @@ async fn handle_to_markdown(
     )?;
     let in_path = resolve_input(ctx, raw_in)?;
     let display_in = format_display_rel_path(&in_path, &ctx.workspace_dir, &ctx.hub_dir, raw_in);
+    let ext = ext_lower(&in_path);
     let src_bytes = read_bounded_bytes(&in_path).await?;
     let offset_chars = args
         .get("offset_chars")
@@ -1716,6 +1776,114 @@ async fn handle_to_markdown(
         .get("max_chars")
         .and_then(Value::as_u64)
         .map(|v| v as usize);
+    let output_mode = IngestOutputMode::parse(args.get("output_mode").and_then(Value::as_str));
+    let strip_artifacts = args
+        .get("strip_artifacts")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let chunk_max_chars = args
+        .get("chunk_max_chars")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
+
+    if ext == "pdf"
+        && (output_mode != IngestOutputMode::Markdown
+            || !strip_artifacts
+            || chunk_max_chars.is_some())
+    {
+        let opts = PdfSpatialOptions {
+            strip_artifacts,
+            chunk_max_chars: chunk_max_chars
+                .unwrap_or(zenko_zcraft::constants::PDF_RAG_DEFAULT_CHUNK_CHARS),
+            ..Default::default()
+        };
+        let report = tokio::task::spawn_blocking(move || extract_pdf_spatial(&src_bytes, &opts))
+            .await
+            .map_err(|e| {
+                ZCraftError::io(
+                    format!("spatial PDF worker failed: {e}"),
+                    "Retry to_markdown.",
+                )
+            })??;
+        let ocr_hint = (!report.needs_vision_ocr_pages.is_empty()).then_some(
+            "Scanned or garbled pages detected: call `zcraft` action `preview` on `needs_vision_ocr_pages` to inspect via multimodal Vision LLM.",
+        );
+        let payload = match output_mode {
+            IngestOutputMode::Chunks => json!({
+                "action": "to_markdown",
+                "output_mode": "chunks",
+                "path": display_in,
+                "converter": "pdf_spatial",
+                "format": "pdf",
+                "page_count": report.page_count,
+                "body_font_pt": report.body_font_pt,
+                "artifacts_stripped": report.artifacts_stripped,
+                "tables_reconstructed": report.tables_reconstructed,
+                "multi_column_pages": report.multi_column_pages,
+                "needs_vision_ocr_pages": report.needs_vision_ocr_pages,
+                "vision_ocr_hint": ocr_hint,
+                "chunk_count": report.chunks.len(),
+                "chunks": report.chunks,
+            }),
+            IngestOutputMode::Json => {
+                let (md, total_chars, truncated, next_offset) =
+                    slice_utf8_chars(&report.markdown, offset_chars, max_chars);
+                json!({
+                    "action": "to_markdown",
+                    "output_mode": "json",
+                    "path": display_in,
+                    "converter": "pdf_spatial",
+                    "format": "pdf",
+                    "page_count": report.page_count,
+                    "body_font_pt": report.body_font_pt,
+                    "artifacts_stripped": report.artifacts_stripped,
+                    "tables_reconstructed": report.tables_reconstructed,
+                    "multi_column_pages": report.multi_column_pages,
+                    "needs_vision_ocr_pages": report.needs_vision_ocr_pages,
+                    "vision_ocr_hint": ocr_hint,
+                    "total_chars": total_chars,
+                    "truncated": truncated,
+                    "next_offset_chars": next_offset,
+                    "block_count": report.blocks.len(),
+                    "blocks": report.blocks,
+                    "chunk_count": report.chunks.len(),
+                    "chunks": report.chunks,
+                    "markdown": md,
+                })
+            }
+            IngestOutputMode::Markdown => {
+                let (md, total_chars, truncated, next_offset) =
+                    slice_utf8_chars(&report.markdown, offset_chars, max_chars);
+                let returned_chars = md.chars().count();
+                json!({
+                    "action": "to_markdown",
+                    "output_mode": "markdown",
+                    "path": display_in,
+                    "converter": "pdf_spatial",
+                    "format": "pdf",
+                    "total_chars": total_chars,
+                    "offset_chars": offset_chars,
+                    "returned_chars": returned_chars,
+                    "truncated": truncated,
+                    "next_offset_chars": next_offset,
+                    "metadata": {
+                        "page_count": report.page_count,
+                        "body_font_pt": report.body_font_pt,
+                        "artifacts_stripped": report.artifacts_stripped,
+                        "tables_reconstructed": report.tables_reconstructed,
+                        "multi_column_pages": report.multi_column_pages,
+                        "needs_vision_ocr_pages": report.needs_vision_ocr_pages,
+                        "rag_chunks": report.chunks.len(),
+                        "vision_ocr_hint": ocr_hint,
+                    },
+                    "markdown": md,
+                })
+            }
+        };
+        return Ok(ToolOutput::ok(
+            serde_json::to_string_pretty(&payload).unwrap_or_default(),
+        ));
+    }
 
     let fname = display_in.clone();
     let res = tokio::task::spawn_blocking(move || {
@@ -2713,6 +2881,84 @@ mod tests {
         assert!(!chunk.is_error);
         assert!(chunk.content.contains("\"truncated\": true"));
         assert!(chunk.content.contains("\"next_offset_chars\": 256"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn zcraft_tool_wave1_spatial_pdf_chunks_and_ocr_flag() {
+        let base = std::env::temp_dir().join(format!("zenko_zcraft_w1_{}", zenko_core::new_id()));
+        let ws = base.join("ws");
+        let hub = base.join("hub");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&hub).unwrap();
+        let ctx = test_ctx(&ws, &hub);
+        let tool = ZCraftTool::new();
+
+        // 1. Create a structured PDF with headings + table
+        let created = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_pdf",
+                    "output": "spatial_doc.pdf",
+                    "title": "Spatial PDF Test",
+                    "header_text": "ZENKO INTERNAL",
+                    "markdown": "# Section One\n\nFirst paragraph about pure-Rust PDF layout.\n\n## Metrics\n\n| Metric | Value |\n| --- | --- |\n| Speed | 4ms |\n| RAM | 2MB |"
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!created.is_error, "create_pdf failed: {}", created.content);
+
+        // 2. Inspect attaches `spatial_telemetry`
+        let inspected = tool
+            .execute(
+                &ctx,
+                json!({ "action": "inspect", "path": "spatial_doc.pdf", "detail_level": "summary" }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!inspected.is_error, "inspect failed: {}", inspected.content);
+        assert!(inspected.content.contains("\"spatial_telemetry\""));
+        assert!(inspected.content.contains("\"needs_vision_ocr_pages\""));
+
+        // 3. `to_markdown` with `output_mode: "chunks"` returns grounded RAG chunks
+        let chunks = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "to_markdown",
+                    "path": "spatial_doc.pdf",
+                    "output_mode": "chunks",
+                    "chunk_max_chars": 800
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!chunks.is_error, "to_markdown chunks failed: {}", chunks.content);
+        assert!(chunks.content.contains("\"output_mode\": \"chunks\""));
+        assert!(chunks.content.contains("\"chunks\": ["));
+        assert!(chunks.content.contains("\"bbox\""));
+
+        // 4. `to_markdown` with `output_mode: "json"` returns spatial blocks + markdown
+        let json_out = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "to_markdown",
+                    "path": "spatial_doc.pdf",
+                    "output_mode": "json"
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!json_out.is_error, "to_markdown json failed: {}", json_out.content);
+        assert!(json_out.content.contains("\"blocks\": ["));
 
         let _ = std::fs::remove_dir_all(&base);
     }

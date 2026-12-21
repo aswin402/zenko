@@ -14,7 +14,7 @@ use crate::archive::digest_zip_archive_bytes;
 use crate::constants::lookup_exif_ifd0_tag;
 use crate::error::{ZCraftError, ZCraftResult};
 use crate::ooxml::{OoxmlArchive, XmlEvent, decode_xml_entities, scan_xml_events};
-use crate::pdf::inspect_pdf_bytes;
+use crate::pdf::{PdfSpatialOptions, extract_pdf_spatial, inspect_pdf_bytes};
 use crate::sheets::{parse_csv, xlsx_to_markdown};
 use crate::slides::pptx_to_markdown;
 use crate::word::docx_to_markdown;
@@ -153,12 +153,45 @@ impl DocumentConverter for PdfConverter {
         if let Some(ref a) = doc.metadata.author {
             metadata.insert("author".into(), a.clone());
         }
+        let markdown = match extract_pdf_spatial(bytes, &PdfSpatialOptions::default()) {
+            Ok(spatial) => {
+                metadata.insert("body_font_pt".into(), format!("{:.1}", spatial.body_font_pt));
+                metadata.insert("artifacts_stripped".into(), spatial.artifacts_stripped.to_string());
+                metadata.insert(
+                    "tables_reconstructed".into(),
+                    spatial.tables_reconstructed.to_string(),
+                );
+                metadata.insert("rag_chunks".into(), spatial.chunks.len().to_string());
+                if !spatial.multi_column_pages.is_empty() {
+                    let cols: Vec<String> = spatial
+                        .multi_column_pages
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect();
+                    metadata.insert("multi_column_pages".into(), cols.join(","));
+                }
+                if !spatial.needs_vision_ocr_pages.is_empty() {
+                    let ocr: Vec<String> = spatial
+                        .needs_vision_ocr_pages
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect();
+                    metadata.insert("needs_vision_ocr_pages".into(), ocr.join(","));
+                }
+                if spatial.markdown.trim().is_empty() {
+                    doc.plain_text()
+                } else {
+                    spatial.markdown
+                }
+            }
+            Err(_) => doc.plain_text(),
+        };
         Ok(RawConversion {
             converter: self.id(),
             format: "pdf".into(),
             title: doc.metadata.title.clone(),
             metadata,
-            markdown: doc.plain_text(),
+            markdown,
         })
     }
 }

@@ -310,6 +310,23 @@ pub const MONO_REGULAR_CANDIDATES: &[&str] = &[
 
 pub const BATCH_MODE_NAMES: &[&str] = &["atomic", "best_effort", "stop_on_error"];
 pub const SLIDE_TRANSITION_NAMES: &[&str] = &["fade", "push", "wipe", "morph", "cut", "split"];
+pub const INGEST_OUTPUT_MODES: &[&str] = &["markdown", "chunks", "json"];
+
+// ── Spatial PDF Layout & RAG Chunking Thresholds (Marker-Inspired) ───────────
+
+pub const PDF_HEADER_BAND_RATIO: f32 = 0.11;
+pub const PDF_FOOTER_BAND_RATIO: f32 = 0.11;
+pub const PDF_REPEAT_ARTIFACT_MIN_RATIO: f32 = 0.50;
+pub const PDF_HEADING_H1_RATIO: f32 = 1.45;
+pub const PDF_HEADING_H2_RATIO: f32 = 1.20;
+pub const PDF_HEADING_H3_RATIO: f32 = 1.08;
+pub const PDF_XYCUT_MIN_GUTTER_RATIO: f32 = 0.035;
+pub const PDF_XYCUT_MIN_PROSE_COL_CHARS: f32 = 18.0;
+pub const PDF_XYCUT_MIN_PROSE_COL_WORDS: f32 = 2.5;
+pub const PDF_SCANNED_MAX_PRINTABLE_CHARS: usize = 30;
+pub const PDF_GARBLED_TEXT_MAX_RATIO: f32 = 0.25;
+pub const PDF_RAG_DEFAULT_CHUNK_CHARS: usize = 1_600;
+pub const PDF_RAG_MIN_CHUNK_CHARS: usize = 256;
 pub const OOXML_REQUIRED_DEFAULT_EXTS: &[&str] = &["rels", "xml"];
 pub const OOXML_MEDIA_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "svg"];
 

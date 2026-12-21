@@ -4,6 +4,16 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.248] - 2026-12-21
+
+Shipped **Zenko ZCraft Wave 1** — a pure-Rust, Marker-inspired **Spatial PDF Layout Engine** (`xy_cut`, repeating header/footer stripping, font-size heading inference, coordinate-cluster GFM table reconstruction, scanned-page VLM escalation detection, and heading-aware grounded RAG chunks) with zero ML weights, zero Python, and zero new crates.
+
+### Marker-Inspired Pure-Rust Spatial PDF Engine (`crates/zenko-zcraft/src/pdf/spatial.rs`, `ingest.rs`, `crates/zenko-tools/src/zcraft_tool.rs`, `crates/zenko-cli/src/{cli,zcraft_cmd}.rs`)
+- **2D Matrix Span Extractor & Recursive XY-Cut (`extract_pdf_spatial`, `xy_cut_regions`):** Parses PDF content streams (`q`/`Q`/`cm`/`BT`/`ET`/`Tm`/`Td`/`TD`/`T*`/`Tf`/`Tj`/`TJ`) into exact `(x, y, w, h, font_size)` spans and applies projection-profile Recursive XY-Cut with prose-vs-table discrimination so multi-column PDFs read strictly column-by-column without breaking tabular grids.
+- **Statistical Artifact Stripper & Font-Size Heading Histogram:** Detects digit-normalized repeating headers, footers, and page numbers (`Page N / M`) across top/bottom 11% page bands and strips them cleanly; computes document-wide weighted modal body font size to infer `#` / `##` / `###` Markdown heading levels deterministically.
+- **Coordinate-Cluster Table Reconstructor & Scanned-Page Detector:** Clusters aligned multi-column X-intervals across consecutive rows into clean GFM Markdown tables; detects image-only scanned pages (supporting both inline and indirect `/Resources` XObjects + inline `BI` images) and garbled CMap streams via `needs_vision_ocr_pages` so agents selectively invoke `zcraft preview` for Vision LLM OCR.
+- **Grounded RAG Chunks & Tool/CLI Integration (`output_mode: markdown | chunks | json`):** Emits heading-aware `PdfRagChunk` payloads carrying `heading_path`, `page_start..page_end`, `bbox`, `token_est`, and `markdown`; attached `spatial_telemetry` to PDF `inspect`, upgraded `convert` (`.pdf -> .md`), added `--output-mode` / `--no-strip-artifacts` / `--chunk-max-chars` on `zenko zcraft to-markdown`, and added `spatial_pdf_xycut_rag` to `zenko zcraft bench`.
+
 ## [0.1.247] - 2026-12-21
 
 Hardened **Zenko ZCraft Upgrades A–D** with strict zero-hardcoding centralization, declarative tables, typed state machines, and upgraded algorithms.

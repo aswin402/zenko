@@ -1668,13 +1668,22 @@ pub(crate) enum ZCraftCmd {
         #[arg(long, default_value_t = 3)]
         max_depth: usize,
     },
-    /// Convert any supported file (PDF, DOCX, XLSX, PPTX, CSV, ZIP, EPUB, IPYNB, HTML, RSS/Atom, EML, image EXIF) into clean bounded Markdown
+    /// Convert any supported file (PDF, DOCX, XLSX, PPTX, CSV, ZIP, EPUB, IPYNB, HTML, RSS/Atom, EML, image EXIF) into clean bounded Markdown or grounded RAG chunks
     ToMarkdown {
         /// Source file path
         input: PathBuf,
-        /// Optional output `.md` path (prints JSON or Markdown to stdout when omitted)
+        /// Optional output `.md` or `.json` path (prints to stdout when omitted)
         #[arg(short, long)]
         output: Option<PathBuf>,
+        /// Output mode (`markdown` | `chunks` | `json`)
+        #[arg(long, default_value = "markdown")]
+        output_mode: String,
+        /// Keep repeating PDF headers, footers & page numbers instead of stripping them
+        #[arg(long)]
+        no_strip_artifacts: bool,
+        /// Target max characters per semantic RAG chunk (`chunks` / `json` modes)
+        #[arg(long)]
+        chunk_max_chars: Option<usize>,
         /// Starting character offset for bounded chunked reading
         #[arg(long, default_value_t = 0)]
         offset_chars: usize,

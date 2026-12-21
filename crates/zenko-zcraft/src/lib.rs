@@ -48,7 +48,7 @@ pub use charts::{
     parse_chart_space_xml, render_chart_space_xml,
 };
 pub use constants::{
-    BATCH_MODE_NAMES, DEFAULT_THEME_ID, DOCUMENT_THEMES, PAGE_SIZE_PRESETS,
+    BATCH_MODE_NAMES, DEFAULT_THEME_ID, DOCUMENT_THEMES, INGEST_OUTPUT_MODES, PAGE_SIZE_PRESETS,
     SLIDE_TRANSITION_NAMES, is_convertible_to_md_ext, is_extended_ingest_ext, lookup_exif_ifd0_tag,
     lookup_svg_named_color, resolve_page_size, resolve_theme,
 };
@@ -66,10 +66,11 @@ pub use ir::{
 pub use ooxml::{OoxmlArchive, XmlEvent, decode_xml_entities, escape_xml, scan_xml_events};
 pub use ooxml_schema::{OoxmlFaultKind, OoxmlSchemaFault, OoxmlSchemaReport, audit_ooxml_schema};
 pub use pdf::{
-    FormFieldInfo, PdfBuildReceipt, PdfCreateSpec, PdfMergeReceipt, PdfSplitReceipt,
-    PdfValidationReport, PdfWatermarkReceipt, RenderedPagePng, build_pdf_bytes, fill_pdf_forms,
-    inspect_pdf_bytes, list_pdf_forms_bytes, merge_pdf_bytes, render_pdf_pages_to_png,
-    split_pdf_bytes, validate_pdf_bytes, watermark_pdf_bytes,
+    FormFieldInfo, PdfBBox, PdfBuildReceipt, PdfCreateSpec, PdfMergeReceipt, PdfRagChunk,
+    PdfSpatialBlock, PdfSpatialOptions, PdfSpatialReport, PdfSplitReceipt, PdfValidationReport,
+    PdfWatermarkReceipt, RenderedPagePng, SpatialBlockKind, build_pdf_bytes, extract_pdf_spatial,
+    fill_pdf_forms, inspect_pdf_bytes, list_pdf_forms_bytes, merge_pdf_bytes,
+    render_pdf_pages_to_png, split_pdf_bytes, validate_pdf_bytes, watermark_pdf_bytes,
 };
 pub use qa::{ZCraftQaReport, run_zcraft_qa_gate};
 pub use sheets::{
@@ -1616,5 +1617,149 @@ fn main() { println!("zcraft"); }
         assert!(lookup_svg_named_color("crimson").is_some());
         assert!(is_extended_ingest_ext("epub"));
         assert!(is_convertible_to_md_ext("ipynb"));
+    }
+
+    #[test]
+    fn wave1_spatial_pdf_xycut_artifacts_tables_scanned_and_rag_chunks() {
+        // Build a synthetic 3-page PDF using lopdf directly to test EVERY Marker-inspired spatial algorithm:
+        // - Page 1: Running header ("ACME Q4 REPORT"), 20pt H1 Title, 2-column body (intentionally interleaved
+        //   out-of-order in raw PDF stream to prove XY-Cut recovers true left-then-right reading order!),
+        //   plus footer ("Page 1 / 3").
+        // - Page 2: Running header, 14pt H2 Table Section, 3x3 aligned tabular spans, footer ("Page 2 / 3").
+        // - Page 3: Pure scanned image XObject with 0 text -> must trigger `needs_vision_ocr_pages: [3]`!
+        let mut doc = LopdfDoc::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(Dictionary::from_iter([
+            (b"Type".to_vec(), Object::Name(b"Font".to_vec())),
+            (b"Subtype".to_vec(), Object::Name(b"Type1".to_vec())),
+            (b"BaseFont".to_vec(), Object::Name(b"Helvetica".to_vec())),
+        ]));
+        let img_id = doc.add_object(Stream::new(
+            Dictionary::from_iter([
+                (b"Type".to_vec(), Object::Name(b"XObject".to_vec())),
+                (b"Subtype".to_vec(), Object::Name(b"Image".to_vec())),
+                (b"Width".to_vec(), Object::Integer(2)),
+                (b"Height".to_vec(), Object::Integer(2)),
+                (b"ColorSpace".to_vec(), Object::Name(b"DeviceRGB".to_vec())),
+                (b"BitsPerComponent".to_vec(), Object::Integer(8)),
+            ]),
+            vec![0u8; 12],
+        ));
+        let resources_id = doc.add_object(Dictionary::from_iter([
+            (
+                b"Font".to_vec(),
+                Object::Dictionary(Dictionary::from_iter([(b"F1".to_vec(), Object::Reference(font_id))])),
+            ),
+            (
+                b"XObject".to_vec(),
+                Object::Dictionary(Dictionary::from_iter([(b"Im1".to_vec(), Object::Reference(img_id))])),
+            ),
+        ]));
+
+        // Page 1: Interleave left & right column lines in raw stream!
+        let p1_stream = concat!(
+            "BT /F1 9 Tf 1 0 0 1 54 765 Tm (ACME Q4 REPORT) Tj ET\n",
+            "BT /F1 20 Tf 1 0 0 1 54 700 Tm (Quarterly Engineering Review) Tj ET\n",
+            "BT /F1 10 Tf 1 0 0 1 54 640 Tm (LEFT_COL_LINE_1 Alpha system) Tj ET\n",
+            "BT /F1 10 Tf 1 0 0 1 330 640 Tm (RIGHT_COL_LINE_1 Beta metrics) Tj ET\n",
+            "BT /F1 10 Tf 1 0 0 1 54 622 Tm (LEFT_COL_LINE_2 stays together) Tj ET\n",
+            "BT /F1 10 Tf 1 0 0 1 330 622 Tm (RIGHT_COL_LINE_2 stays together) Tj ET\n",
+            "BT /F1 10 Tf 1 0 0 1 54 604 Tm (LEFT_COL_LINE_3 ends column one) Tj ET\n",
+            "BT /F1 10 Tf 1 0 0 1 330 604 Tm (RIGHT_COL_LINE_3 ends column two) Tj ET\n",
+            "BT /F1 9 Tf 1 0 0 1 260 28 Tm (Page 1 / 3) Tj ET\n"
+        );
+        // Page 2: Repeating header/footer + H2 + 3-column table!
+        let p2_stream = concat!(
+            "BT /F1 9 Tf 1 0 0 1 54 765 Tm (ACME Q4 REPORT) Tj ET\n",
+            "BT /F1 14 Tf 1 0 0 1 54 700 Tm (Performance Summary) Tj ET\n",
+            "BT /F1 10 Tf 1 0 0 1 54 650 Tm (Metric) Tj ET\n",
+            "BT /F1 10 Tf 1 0 0 1 240 650 Tm (Target) Tj ET\n",
+            "BT /F1 10 Tf 1 0 0 1 400 650 Tm (Actual) Tj ET\n",
+            "BT /F1 10 Tf 1 0 0 1 54 630 Tm (Latency) Tj ET\n",
+            "BT /F1 10 Tf 1 0 0 1 240 630 Tm (50ms) Tj ET\n",
+            "BT /F1 10 Tf 1 0 0 1 400 630 Tm (12ms) Tj ET\n",
+            "BT /F1 10 Tf 1 0 0 1 54 610 Tm (Accuracy) Tj ET\n",
+            "BT /F1 10 Tf 1 0 0 1 240 610 Tm (95%) Tj ET\n",
+            "BT /F1 10 Tf 1 0 0 1 400 610 Tm (99%) Tj ET\n",
+            "BT /F1 9 Tf 1 0 0 1 260 28 Tm (Page 2 / 3) Tj ET\n"
+        );
+        // Page 3: Pure scanned image XObject (0 text!)
+        let p3_stream = "q 400 0 0 400 100 200 cm /Im1 Do Q\n";
+
+        let mut kids = Vec::new();
+        for s in [p1_stream, p2_stream, p3_stream] {
+            let cid = doc.add_object(Stream::new(Dictionary::new(), s.as_bytes().to_vec()));
+            let pid = doc.add_object(Dictionary::from_iter([
+                (b"Type".to_vec(), Object::Name(b"Page".to_vec())),
+                (b"Parent".to_vec(), Object::Reference(pages_id)),
+                (
+                    b"MediaBox".to_vec(),
+                    Object::Array(vec![
+                        Object::Integer(0),
+                        Object::Integer(0),
+                        Object::Integer(612),
+                        Object::Integer(792),
+                    ]),
+                ),
+                (b"Resources".to_vec(), Object::Reference(resources_id)),
+                (b"Contents".to_vec(), Object::Reference(cid)),
+            ]));
+            kids.push(Object::Reference(pid));
+        }
+
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(Dictionary::from_iter([
+                (b"Type".to_vec(), Object::Name(b"Pages".to_vec())),
+                (b"Kids".to_vec(), Object::Array(kids)),
+                (b"Count".to_vec(), Object::Integer(3)),
+            ])),
+        );
+        let catalog_id = doc.add_object(Dictionary::from_iter([
+            (b"Type".to_vec(), Object::Name(b"Catalog".to_vec())),
+            (b"Pages".to_vec(), Object::Reference(pages_id)),
+        ]));
+        doc.trailer.set(b"Root", Object::Reference(catalog_id));
+        let mut pdf_bytes = Vec::new();
+        doc.save_to(&mut pdf_bytes).unwrap();
+
+        let report = extract_pdf_spatial(&pdf_bytes, &PdfSpatialOptions::default())
+            .expect("spatial pdf extraction");
+
+        // 1. Multi-column XY-Cut reading order: ALL LEFT_COL lines must precede RIGHT_COL lines!
+        assert_eq!(report.multi_column_pages, vec![1]);
+        let left3 = report.markdown.find("LEFT_COL_LINE_3").expect("left3");
+        let right1 = report.markdown.find("RIGHT_COL_LINE_1").expect("right1");
+        assert!(
+            left3 < right1,
+            "XY-Cut must finish left column before right column!\n{}",
+            report.markdown
+        );
+
+        // 2. Running header ("ACME Q4 REPORT") & page numbers ("Page N / 3") stripped cleanly!
+        assert!(report.artifacts_stripped >= 4, "artifacts={}", report.artifacts_stripped);
+        assert!(!report.markdown.contains("ACME Q4 REPORT"));
+        assert!(!report.markdown.contains("Page 1 / 3"));
+
+        // 3. Font-size heading hierarchy inferred (`# Quarterly Engineering Review`, `## Performance Summary`)
+        assert!(report.markdown.contains("# Quarterly Engineering Review"));
+        assert!(report.markdown.contains("## Performance Summary"));
+
+        // 4. Coordinate-cluster table reconstructed as clean GFM table!
+        assert_eq!(report.tables_reconstructed, 1);
+        assert!(report.markdown.contains("| Metric | Target | Actual |"));
+        assert!(report.markdown.contains("| Latency | 50ms | 12ms |"));
+
+        // 5. Scanned image-only Page 3 flagged for Vision LLM escalation!
+        assert_eq!(report.needs_vision_ocr_pages, vec![3]);
+
+        // 6. Heading-aware grounded RAG chunks emitted cleanly!
+        assert!(report.chunks.len() >= 2);
+        assert!(report
+            .chunks
+            .iter()
+            .any(|c| c.heading_path.iter().any(|h| h.contains("Performance Summary"))
+                && c.page_start == 2
+                && c.bbox.w > 100.0));
     }
 }

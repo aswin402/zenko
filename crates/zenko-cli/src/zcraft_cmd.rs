@@ -10,18 +10,19 @@ use std::time::Instant;
 use zenko_zcraft::{
     BatchMode, CellAlign, ChartKind, ChartSeries, ChartSpec, DataValidationSpec, DetailLevel,
     DocxCreateSpec, DocxEditRequest, DocxRedlineRequest, OoxmlArchive, PdfCreateSpec,
-    PptxCreateSpec, PptxEditRequest, SheetSpec, SlideLayoutKind, SlideMetric, SlideSpec,
-    SlideTableSpec, SlideTransitionKind, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest,
+    PdfSpatialOptions, PptxCreateSpec, PptxEditRequest, SheetSpec, SlideLayoutKind, SlideMetric,
+    SlideSpec, SlideTableSpec, SlideTransitionKind, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest,
     ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock, build_docx_bytes, build_pdf_bytes,
     build_pptx_bytes, build_xlsx_bytes, convert_bytes_to_markdown, csv_to_xlsx_bytes,
-    diff_document_texts, digest_zip_archive_bytes, docx_to_markdown, docx_to_pdf_bytes, dump_document_blueprint,
-    edit_docx_bytes, edit_pptx_bytes, edit_xlsx_bytes, evaluate_workbook_formulas,
-    execute_zcraft_batch, fill_docx_template_bytes, fill_pdf_forms, fill_pptx_template_bytes,
-    inspect_docx_bytes, inspect_pdf_bytes, inspect_pptx_bytes, inspect_xlsx_bytes,
-    list_pdf_forms_bytes, merge_pdf_bytes, parse_csv, parse_xlsx_workbook, pptx_to_markdown,
-    pptx_to_pdf_bytes, redline_docx_bytes, render_pdf_pages_to_png, run_zcraft_qa_gate,
-    split_pdf_bytes, validate_docx_bytes, validate_pdf_bytes, validate_pptx_bytes,
-    validate_xlsx_bytes, watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
+    diff_document_texts, digest_zip_archive_bytes, docx_to_markdown, docx_to_pdf_bytes,
+    dump_document_blueprint, edit_docx_bytes, edit_pptx_bytes, edit_xlsx_bytes,
+    evaluate_workbook_formulas, execute_zcraft_batch, extract_pdf_spatial,
+    fill_docx_template_bytes, fill_pdf_forms, fill_pptx_template_bytes, inspect_docx_bytes,
+    inspect_pdf_bytes, inspect_pptx_bytes, inspect_xlsx_bytes, list_pdf_forms_bytes,
+    merge_pdf_bytes, parse_csv, parse_xlsx_workbook, pptx_to_markdown, pptx_to_pdf_bytes,
+    redline_docx_bytes, render_pdf_pages_to_png, run_zcraft_qa_gate, split_pdf_bytes,
+    validate_docx_bytes, validate_pdf_bytes, validate_pptx_bytes, validate_xlsx_bytes,
+    watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
 };
 
 pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
@@ -113,7 +114,24 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 _ => {
                     let doc = inspect_pdf_bytes(&bytes, Some(file.display().to_string()))
                         .map_err(|e| anyhow::anyhow!("{e}"))?;
-                    doc.to_view_json(lvl)
+                    let mut v = doc.to_view_json(lvl);
+                    if let (Some(obj), Ok(spatial)) = (
+                        v.as_object_mut(),
+                        extract_pdf_spatial(&bytes, &PdfSpatialOptions::default()),
+                    ) {
+                        obj.insert(
+                            "spatial_telemetry".into(),
+                            json!({
+                                "body_font_pt": spatial.body_font_pt,
+                                "artifacts_stripped": spatial.artifacts_stripped,
+                                "tables_reconstructed": spatial.tables_reconstructed,
+                                "multi_column_pages": spatial.multi_column_pages,
+                                "needs_vision_ocr_pages": spatial.needs_vision_ocr_pages,
+                                "rag_chunk_count": spatial.chunks.len(),
+                            }),
+                        );
+                    }
+                    v
                 }
             };
             print_value(&view, json_out);
@@ -711,33 +729,86 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
         ZCraftCmd::ToMarkdown {
             input,
             output,
+            output_mode,
+            no_strip_artifacts,
+            chunk_max_chars,
             offset_chars,
             max_chars,
         } => {
             let src = std::fs::read(&input)
                 .with_context(|| format!("failed to read `{}`", input.display()))?;
             let fname = input.display().to_string();
-            let res = convert_bytes_to_markdown(&fname, &src, offset_chars, max_chars)
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-            if let Some(out_path) = output {
-                write_parent_and_file(&out_path, res.markdown.as_bytes())?;
-                print_value(
-                    &json!({
+            let mode = output_mode.trim().to_ascii_lowercase();
+            if ext_lower(&input) == "pdf" && (mode == "chunks" || mode == "json" || no_strip_artifacts || chunk_max_chars.is_some()) {
+                let opts = PdfSpatialOptions {
+                    strip_artifacts: !no_strip_artifacts,
+                    chunk_max_chars: chunk_max_chars
+                        .unwrap_or(zenko_zcraft::constants::PDF_RAG_DEFAULT_CHUNK_CHARS),
+                    ..Default::default()
+                };
+                let report =
+                    extract_pdf_spatial(&src, &opts).map_err(|e| anyhow::anyhow!("{e}"))?;
+                let val = match mode.as_str() {
+                    "chunks" => json!({
                         "input": fname,
-                        "output": out_path.display().to_string(),
-                        "converter": res.converter,
-                        "format": res.format,
-                        "total_chars": res.total_chars,
-                        "returned_chars": res.returned_chars,
-                        "truncated": res.truncated,
-                        "metadata": res.metadata,
+                        "output_mode": "chunks",
+                        "page_count": report.page_count,
+                        "body_font_pt": report.body_font_pt,
+                        "artifacts_stripped": report.artifacts_stripped,
+                        "tables_reconstructed": report.tables_reconstructed,
+                        "multi_column_pages": report.multi_column_pages,
+                        "needs_vision_ocr_pages": report.needs_vision_ocr_pages,
+                        "chunks": report.chunks,
                     }),
-                    json_out,
-                );
-            } else if json_out {
-                print_value(&serde_json::to_value(&res)?, true);
+                    "json" => serde_json::to_value(&report)?,
+                    _ => json!({
+                        "input": fname,
+                        "output_mode": "markdown",
+                        "markdown": report.markdown,
+                        "artifacts_stripped": report.artifacts_stripped,
+                        "tables_reconstructed": report.tables_reconstructed,
+                        "needs_vision_ocr_pages": report.needs_vision_ocr_pages,
+                    }),
+                };
+                if let Some(out_path) = output {
+                    let data = if mode == "markdown" {
+                        report.markdown.into_bytes()
+                    } else {
+                        serde_json::to_vec_pretty(&val)?
+                    };
+                    write_parent_and_file(&out_path, &data)?;
+                    print_value(
+                        &json!({ "input": fname, "output": out_path.display().to_string(), "output_mode": mode }),
+                        json_out,
+                    );
+                } else if mode == "markdown" && !json_out {
+                    println!("{}", report.markdown);
+                } else {
+                    print_value(&val, true);
+                }
             } else {
-                println!("{}", res.markdown);
+                let res = convert_bytes_to_markdown(&fname, &src, offset_chars, max_chars)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                if let Some(out_path) = output {
+                    write_parent_and_file(&out_path, res.markdown.as_bytes())?;
+                    print_value(
+                        &json!({
+                            "input": fname,
+                            "output": out_path.display().to_string(),
+                            "converter": res.converter,
+                            "format": res.format,
+                            "total_chars": res.total_chars,
+                            "returned_chars": res.returned_chars,
+                            "truncated": res.truncated,
+                            "metadata": res.metadata,
+                        }),
+                        json_out,
+                    );
+                } else if json_out {
+                    print_value(&serde_json::to_value(&res)?, true);
+                } else {
+                    println!("{}", res.markdown);
+                }
             }
         }
         ZCraftCmd::Dump { input, output } => {
@@ -1267,24 +1338,75 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let ingest_multi_ms = t29.elapsed().as_secs_f64() * 1000.0;
 
-    let summary = json!({
-        "pdf": {
+    // Wave 1: Marker-inspired pure-Rust Spatial PDF Layout, XY-Cut, Artifact Stripping & RAG Chunking benchmark
+    let t30 = Instant::now();
+    let spatial_pdf = extract_pdf_spatial(&pdf_bytes, &PdfSpatialOptions::default())
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let spatial_pdf_ms = t30.elapsed().as_secs_f64() * 1000.0;
+
+    let mut timings = serde_json::Map::new();
+    for (k, v) in [
+        ("create_pdf", create_pdf_ms),
+        ("inspect_pdf", inspect_pdf_ms),
+        ("render_png_144dpi", render_png_ms),
+        ("merge_2x", merge_ms),
+        ("split_1_2", split_ms),
+        ("validate_pdf_a", validate_pdf_ms),
+        ("create_docx", create_docx_ms),
+        ("fill_docx_template", fill_template_ms),
+        ("redline_docx", redline_docx_ms),
+        ("validate_docx", validate_docx_ms),
+        ("docx_to_pdf", docx_to_pdf_ms),
+        ("create_xlsx", create_xlsx_ms),
+        ("edit_xlsx_recalc", edit_xlsx_recalc_ms),
+        ("formula_check", formula_check_ms),
+        ("validate_xlsx", validate_xlsx_ms),
+        ("xlsx_to_csv", xlsx_to_csv_ms),
+        ("xlsx_to_pdf", xlsx_to_pdf_ms),
+        ("create_pptx", create_pptx_ms),
+        ("fill_pptx_template", fill_pptx_template_ms),
+        ("edit_pptx", edit_pptx_ms),
+        ("validate_pptx", validate_pptx_ms),
+        ("pptx_to_pdf", pptx_to_pdf_ms),
+        ("digest_archive_4docs", digest_archive_ms),
+        ("qa_gate_all4", qa_gate_all4_ms),
+        ("dump_all3_blueprints", dump_all3_ms),
+        ("atomic_batch_docx", atomic_batch_docx_ms),
+        ("charted_xlsx_with_dv", charted_xlsx_ms),
+        ("charted_pptx_with_morph", charted_pptx_ms),
+        ("svg_to_native_pptx", svg_to_pptx_ms),
+        ("ingest_4formats_to_md", ingest_multi_ms),
+        ("spatial_pdf_xycut_rag", spatial_pdf_ms),
+    ] {
+        timings.insert(k.to_string(), json!(round2(v)));
+    }
+
+    let mut summary = serde_json::Map::new();
+    summary.insert(
+        "pdf".into(),
+        json!({
             "pages_created": create_rcpt.pages,
             "pdf_bytes": create_rcpt.bytes,
             "inspected_pages": doc.metadata.page_count,
             "preview_png_bytes": pngs.first().map_or(0, |p| p.byte_len),
             "merged_pages": merge_rcpt.total_pages,
             "pdf_a_valid": pdf_report.valid,
-        },
-        "docx": {
+        }),
+    );
+    summary.insert(
+        "docx".into(),
+        json!({
             "docx_bytes": docx_rcpt.bytes,
             "redlined_paragraphs": rl_rcpt.paragraphs_redlined,
             "tracked_insertions": docx_val.tracked_insertions,
             "tracked_deletions": docx_val.tracked_deletions,
             "comments": docx_val.comment_count,
             "valid": docx_val.valid,
-        },
-        "xlsx": {
+        }),
+    );
+    summary.insert(
+        "xlsx".into(),
+        json!({
             "xlsx_bytes": xlsx_rcpt.bytes,
             "sheets": xlsx_rcpt.sheet_count,
             "formulas": f_report.formula_count,
@@ -1293,8 +1415,11 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             "csv_bytes": csv_str.len(),
             "pdf_pages": xlsx_pdf_rcpt.pages,
             "valid": xlsx_val.valid,
-        },
-        "pptx": {
+        }),
+    );
+    summary.insert(
+        "pptx".into(),
+        json!({
             "pptx_bytes": pptx_rcpt.bytes,
             "slides": pptx_rcpt.slide_count,
             "zero_overflows": pptx_val.layout_audit.zero_overflows,
@@ -1302,8 +1427,11 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             "untouched_parts_preserved": pptx_edit_rcpt.untouched_parts_preserved,
             "pdf_pages": pptx_pdf_rcpt.pages,
             "valid": pptx_val.valid,
-        },
-        "stage5": {
+        }),
+    );
+    summary.insert(
+        "stage5".into(),
+        json!({
             "archive_files_digested": archive_digest.total_files,
             "qa_scores": {
                 "pdf": qa_pdf.score_0_100,
@@ -1312,8 +1440,11 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
                 "pptx": qa_pptx.score_0_100,
             },
             "all_qa_passed": qa_pdf.passed && qa_docx.passed && qa_xlsx.passed && qa_pptx.passed,
-        },
-        "upgrade_a": {
+        }),
+    );
+    summary.insert(
+        "upgrade_a".into(),
+        json!({
             "blueprint_nodes": {
                 "docx": docx_bp.nodes.len(),
                 "xlsx": xlsx_bp.nodes.len(),
@@ -1324,19 +1455,28 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
                 && pptx_bp.schema_report.schema_valid,
             "atomic_batch_committed": batch_rcpt.committed,
             "atomic_batch_qa_score": batch_rcpt.qa_score_0_100,
-        },
-        "upgrade_b": {
+        }),
+    );
+    summary.insert(
+        "upgrade_b".into(),
+        json!({
             "xlsx_charts": charted_xlsx_rcpt.chart_count,
             "xlsx_validations": charted_xlsx_rcpt.validation_count,
             "xlsx_valid": charted_xlsx_valid,
             "pptx_charts": charted_pptx_rcpt.chart_count,
             "pptx_valid": charted_pptx_valid,
-        },
-        "upgrade_c": {
+        }),
+    );
+    summary.insert(
+        "upgrade_c".into(),
+        json!({
             "svg_elements_compiled": svg_pptx_rcpt.svg_elements_compiled,
             "svg_pptx_valid": svg_pptx_valid,
-        },
-        "upgrade_d": {
+        }),
+    );
+    summary.insert(
+        "upgrade_d".into(),
+        json!({
             "converters_verified": [
                 ing_html.converter,
                 ing_ipynb.converter,
@@ -1344,41 +1484,21 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
                 ing_png.as_ref().map_or("none", |p| p.converter.as_str()),
             ],
             "png_width_px": ing_png.as_ref().and_then(|p| p.metadata.get("width_px")).cloned(),
-        },
-        "timings_ms": {
-            "create_pdf": round2(create_pdf_ms),
-            "inspect_pdf": round2(inspect_pdf_ms),
-            "render_png_144dpi": round2(render_png_ms),
-            "merge_2x": round2(merge_ms),
-            "split_1_2": round2(split_ms),
-            "validate_pdf_a": round2(validate_pdf_ms),
-            "create_docx": round2(create_docx_ms),
-            "fill_docx_template": round2(fill_template_ms),
-            "redline_docx": round2(redline_docx_ms),
-            "validate_docx": round2(validate_docx_ms),
-            "docx_to_pdf": round2(docx_to_pdf_ms),
-            "create_xlsx": round2(create_xlsx_ms),
-            "edit_xlsx_recalc": round2(edit_xlsx_recalc_ms),
-            "formula_check": round2(formula_check_ms),
-            "validate_xlsx": round2(validate_xlsx_ms),
-            "xlsx_to_csv": round2(xlsx_to_csv_ms),
-            "xlsx_to_pdf": round2(xlsx_to_pdf_ms),
-            "create_pptx": round2(create_pptx_ms),
-            "fill_pptx_template": round2(fill_pptx_template_ms),
-            "edit_pptx": round2(edit_pptx_ms),
-            "validate_pptx": round2(validate_pptx_ms),
-            "pptx_to_pdf": round2(pptx_to_pdf_ms),
-            "digest_archive_4docs": round2(digest_archive_ms),
-            "qa_gate_all4": round2(qa_gate_all4_ms),
-            "dump_all3_blueprints": round2(dump_all3_ms),
-            "atomic_batch_docx": round2(atomic_batch_docx_ms),
-            "charted_xlsx_with_dv": round2(charted_xlsx_ms),
-            "charted_pptx_with_morph": round2(charted_pptx_ms),
-            "svg_to_native_pptx": round2(svg_to_pptx_ms),
-            "ingest_4formats_to_md": round2(ingest_multi_ms),
-        }
-    });
-    print_value(&summary, json_out);
+        }),
+    );
+    summary.insert(
+        "wave1_spatial_pdf".into(),
+        json!({
+            "pages": spatial_pdf.page_count,
+            "body_font_pt": spatial_pdf.body_font_pt,
+            "artifacts_stripped": spatial_pdf.artifacts_stripped,
+            "tables_reconstructed": spatial_pdf.tables_reconstructed,
+            "rag_chunks": spatial_pdf.chunks.len(),
+            "needs_vision_ocr_pages": spatial_pdf.needs_vision_ocr_pages,
+        }),
+    );
+    summary.insert("timings_ms".into(), serde_json::Value::Object(timings));
+    print_value(&serde_json::Value::Object(summary), json_out);
     Ok(())
 }
 

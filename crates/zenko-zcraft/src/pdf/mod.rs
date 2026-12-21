@@ -7,6 +7,7 @@
 pub mod layout;
 pub mod ops;
 pub mod render;
+pub mod spatial;
 pub mod validate;
 
 pub use layout::{PdfBuildReceipt, PdfCreateSpec, build_pdf_bytes};
@@ -15,4 +16,8 @@ pub use ops::{
     inspect_pdf_bytes, list_pdf_forms_bytes, merge_pdf_bytes, split_pdf_bytes, watermark_pdf_bytes,
 };
 pub use render::{RenderedPagePng, render_pdf_pages_to_png};
+pub use spatial::{
+    PdfBBox, PdfRagChunk, PdfSpatialBlock, PdfSpatialOptions, PdfSpatialReport, SpatialBlockKind,
+    extract_pdf_spatial,
+};
 pub use validate::{PdfValidationReport, validate_pdf_bytes};
