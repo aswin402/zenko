@@ -4,6 +4,7 @@
 use crate::error::ZCraftResult;
 use crate::fonts::FontBundle;
 use crate::ooxml::{OoxmlArchive, XmlEvent, scan_xml_events};
+use crate::ooxml_schema::{OoxmlSchemaFault, audit_ooxml_schema};
 use crate::slides::inspect::parse_pptx_from_archive;
 use crate::slides::layout_solver::{SlideLayoutAudit, audit_deck_layout};
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,8 @@ pub struct PptxValidationReport {
     pub entry_count: usize,
     pub layout_audit: SlideLayoutAudit,
     pub unresolved_placeholders: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schema_faults: Vec<OoxmlSchemaFault>,
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
 }
@@ -84,12 +87,18 @@ pub fn validate_pptx_bytes(bytes: &[u8]) -> ZCraftResult<PptxValidationReport> {
         ));
     }
 
+    let schema_report = audit_ooxml_schema(&archive, "pptx");
+    for f in &schema_report.faults {
+        errors.push(format!("[{}] {} ({}): {}", f.part, f.path, format!("{:?}", f.kind), f.description));
+    }
+
     Ok(PptxValidationReport {
         valid: errors.is_empty(),
         slide_count,
         entry_count: archive.entry_names().len(),
         layout_audit,
         unresolved_placeholders: unresolved,
+        schema_faults: schema_report.faults,
         errors,
         warnings,
     })

@@ -4,6 +4,19 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.243] - 2026-12-21
+
+Shipped **Zenko ZCraft Upgrade A** — deeper ECMA-376 OPC/OOXML schema integrity auditing, round-trip portable JSON blueprint exporting (`dump`), and atomic multi-operation transactions with byte-identical rollback (`batch`).
+
+### Deeper ECMA-376 OPC/OOXML Schema Integrity Linter (`crates/zenko-zcraft/src/ooxml_schema.rs`, `crates/zenko-zcraft/src/{word,sheets,slides}/validate.rs`)
+- **Zero-Repair-Dialog Structural Auditing (`audit_ooxml_schema`):** Walks every `.rels` manifest and `[Content_Types].xml` across `.docx`, `.xlsx`, and `.pptx` to catch dangling internal OPC relationship targets, duplicate `Relationship Id`s, missing required `rels`/`xml`/media `<Default>` entries, dangling `<Override PartName>` entries, duplicate Word comment IDs, duplicate Excel `sheetId`s / case-insensitive sheet names, and duplicate PowerPoint `sldId` / per-slide shape IDs.
+- **Unified Validator Integration:** Exposed `schema_faults` on `DocxValidationReport`, `XlsxValidationReport`, and `PptxValidationReport` so both `verify` and atomic `batch` block corrupted packages automatically.
+
+### Portable JSON Blueprint `dump` & Atomic Multi-Op `batch` (`crates/zenko-zcraft/src/{dump,batch}.rs`, `crates/zenko-core`, `crates/zenko-tools`, `crates/zenko-cli`, `webui/`)
+- **Round-Trip Blueprint Exporter (`dump`):** Strips volatile internal XML IDs and emits a replayable `create_*` JSON spec (`replay_spec`) plus an addressable selector table (`p[N]`, `table[T].r[R].c[C]`, `Sheet!A1`, `slide[N].title|shape[K]`) and OPC schema report across `.docx`, `.xlsx`, and `.pptx`.
+- **Atomic Transactions (`batch`):** Runs ordered multi-op edits (`edit_docx`, `redline_docx`, `fill_template`, `edit_xlsx`, `assert_formulas_clean`, `edit_pptx`, `assert_layout_clean`) in memory under `atomic`, `stop_on_error`, or `best_effort` mode — rolling back **byte-for-byte identically** on any failed op or OPC schema fault, and auto-mirroring committed outputs to `hub:zcraft/`.
+- **CLI, Tool & WebUI Wiring:** Added `dump` (read-only) and `batch` (mutating) to `ZCraftAction`, `zcraft` tool schema/handlers, `zenko zcraft dump|batch|bench`, and `ZCraftArtifactCard`.
+
 ## [0.1.242] - 2026-12-21
 
 Added **Zenko ZCraft Vault (`~/zenko_hub/zcraft/`)** automatic output archiving plus one-click WebUI **Save Copy To…**, **Download**, and **Hub Preview** workflows.

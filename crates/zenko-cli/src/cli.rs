@@ -1665,6 +1665,34 @@ pub(crate) enum ZCraftCmd {
         #[arg(long, default_value_t = 3)]
         max_depth: usize,
     },
+    /// Export a `.docx`, `.xlsx`, or `.pptx` into a portable replayable JSON blueprint + addressable node selector map
+    Dump {
+        /// Source DOCX, XLSX, or PPTX path
+        input: PathBuf,
+        /// Optional output JSON file path (prints to stdout when omitted)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Run an atomic multi-operation transaction against a `.docx`, `.xlsx`, or `.pptx` with OPC schema verification & rollback
+    Batch {
+        /// Source DOCX, XLSX, or PPTX path
+        input: PathBuf,
+        /// Output path (defaults to overwriting input when committed)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Inline JSON array of batch operations
+        #[arg(long)]
+        ops_json: Option<String>,
+        /// Path to a JSON file containing the batch operations array
+        #[arg(long)]
+        ops_file: Option<PathBuf>,
+        /// Rollback mode (`atomic` | `best_effort` | `stop_on_error`)
+        #[arg(long, default_value = "atomic")]
+        mode: String,
+        /// Skip ECMA-376 OPC/OOXML schema verification before commit
+        #[arg(long)]
+        no_verify_schema: bool,
+    },
     /// Compute structured paragraph & inline word diff between two documents
     Diff {
         /// First file

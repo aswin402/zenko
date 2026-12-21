@@ -12,15 +12,20 @@
 //! - Pure-Rust Excel `.xlsx` / `.csv` engine with 35+ formula evaluator & cycle/error linter (`sheets`)
 //! - Pure-Rust PowerPoint `.pptx` engine with TrueType font-metric overflow solver & SlideMaster preservation (`slides`)
 //! - Zip-bomb-safe recursive archive digester (`archive`) & unified closed-loop QA gate (`qa`)
+//! - Deeper ECMA-376 OPC/OOXML schema integrity linter (`ooxml_schema`)
+//! - Round-trip portable JSON blueprint exporter (`dump`) & atomic multi-op transactions (`batch`)
 //! - Linear-memory Myers/Patience document diffing (`diff`)
 
 pub mod archive;
+pub mod batch;
 pub mod constants;
 pub mod diff;
+pub mod dump;
 pub mod error;
 pub mod fonts;
 pub mod ir;
 pub mod ooxml;
+pub mod ooxml_schema;
 pub mod pdf;
 pub mod qa;
 pub mod sheets;
@@ -32,15 +37,20 @@ pub use archive::{
     ArchiveDigestReport, ArchiveMemberDigest, MAX_ARCHIVE_DEPTH, MAX_ARCHIVE_FILES,
     MAX_ARCHIVE_TOTAL_BYTES, digest_zip_archive_bytes,
 };
-
+pub use batch::{
+    BatchMode, ZCraftBatchOp, ZCraftBatchOpResult, ZCraftBatchReceipt, ZCraftBatchRequest,
+    execute_zcraft_batch,
+};
 pub use constants::{DEFAULT_THEME_ID, DOCUMENT_THEMES, PAGE_SIZE_PRESETS, resolve_page_size, resolve_theme};
 pub use diff::{DiffEntry, DiffKind, DocumentDiffReport, diff_document_texts};
+pub use dump::{ZCraftBlueprint, ZCraftNodeIndexEntry, dump_document_blueprint};
 pub use error::{ErrorCategory, ZCraftError, ZCraftErrorReport, ZCraftResult};
 pub use ir::{
     CellAlign, DetailLevel, DocumentFormat, NodeSelector, PageSummary, ZCraftBlock, ZCraftDoc,
     ZCraftMetadata, parse_markdown_to_blocks, parse_node_selector, parse_page_ranges,
 };
 pub use ooxml::{OoxmlArchive, XmlEvent, decode_xml_entities, escape_xml, scan_xml_events};
+pub use ooxml_schema::{OoxmlFaultKind, OoxmlSchemaFault, OoxmlSchemaReport, audit_ooxml_schema};
 pub use pdf::{
     FormFieldInfo, PdfBuildReceipt, PdfCreateSpec, PdfMergeReceipt, PdfSplitReceipt,
     PdfValidationReport, PdfWatermarkReceipt, RenderedPagePng, build_pdf_bytes, fill_pdf_forms,
@@ -893,7 +903,7 @@ fn main() { println!("zcraft"); }
         let sentinel_chart = b"<c:chartSpace><c:title>Executive Chart</c:title></c:chartSpace>".to_vec();
         let sentinel_media = vec![0x89, 0x50, 0x4E, 0x47, 0xCA, 0xFE, 0xBA, 0xBE];
         archive.write_entry("ppt/charts/chart1.xml", &sentinel_chart).unwrap();
-        archive.write_entry("ppt/media/logo.png", &sentinel_media).unwrap();
+        archive.write_entry("ppt/media/logo.bin", &sentinel_media).unwrap();
 
         let s1_xml = archive.read_entry_utf8("ppt/slides/slide1.xml").unwrap();
         let split_title = s1_xml.replace(
@@ -956,7 +966,7 @@ fn main() { println!("zcraft"); }
         assert_eq!(final_archive.read_entry("ppt/slideMasters/slideMaster1.xml").unwrap(), master_before.as_slice());
         assert_eq!(final_archive.read_entry("ppt/theme/theme1.xml").unwrap(), theme_before.as_slice());
         assert_eq!(final_archive.read_entry("ppt/charts/chart1.xml").unwrap(), sentinel_chart.as_slice());
-        assert_eq!(final_archive.read_entry("ppt/media/logo.png").unwrap(), sentinel_media.as_slice());
+        assert_eq!(final_archive.read_entry("ppt/media/logo.bin").unwrap(), sentinel_media.as_slice());
         assert_eq!(final_archive.read_entry("ppt/slides/slide2.xml").unwrap(), slide2_before.as_slice());
     }
 
@@ -1054,5 +1064,173 @@ fn main() { println!("zcraft"); }
         assert!(digest.entries.iter().any(|e| e.format == "docx" && e.path == "contract.docx"));
         assert!(digest.entries.iter().any(|e| e.format == "xlsx" && e.path == "nested/pack.zip::financials/model.xlsx"));
         assert!(digest.entries.iter().any(|e| e.format == "pptx" && e.path == "nested/pack.zip::deck/board.pptx"));
+    }
+
+    #[test]
+    fn upgrade_a_ooxml_schema_linter_dump_blueprint_and_atomic_batch_rollback() {
+        // 1. Round-trip portable JSON blueprint `dump` across DOCX, XLSX, and PPTX
+        let (docx_bytes, _) = build_docx_bytes(&DocxCreateSpec {
+            title: Some("Client Agreement".into()),
+            author: Some("Zenko Legal".into()),
+            markdown: Some("# Terms\n\nPrepared for {{client}} under Net 30.\n\n| Clause | Owner |\n| --- | --- |\n| SLA | Zenko |".into()),
+            ..Default::default()
+        })
+        .expect("docx");
+        let docx_bp = dump_document_blueprint("docx", &docx_bytes).expect("dump docx");
+        assert!(docx_bp.schema_report.schema_valid, "faults: {:?}", docx_bp.schema_report.faults);
+        assert!(docx_bp.nodes.iter().any(|n| n.selector == "p[0]"));
+        assert!(docx_bp.nodes.iter().any(|n| n.selector == "table[0].r[1].c[0]"));
+        let replayed_docx_spec: DocxCreateSpec =
+            serde_json::from_value(docx_bp.replay_spec).expect("deserialize docx replay_spec");
+        let (replayed_docx, _) = build_docx_bytes(&replayed_docx_spec).expect("replay docx");
+        assert!(validate_docx_bytes(&replayed_docx).unwrap().valid);
+
+        let (xlsx_bytes, _) = build_xlsx_bytes(&XlsxCreateSpec {
+            title: Some("Budget".into()),
+            sheets: vec![SheetSpec {
+                name: "Budget".into(),
+                headers: vec!["Item".into(), "Cost".into()],
+                rows: vec![
+                    vec![json!("Compute"), json!(400)],
+                    vec![json!("Storage"), json!(100)],
+                    vec![json!("Total"), json!("=SUM(B2:B3)")],
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .expect("xlsx");
+        let xlsx_bp = dump_document_blueprint("xlsx", &xlsx_bytes).expect("dump xlsx");
+        assert!(xlsx_bp.schema_report.schema_valid);
+        assert!(xlsx_bp.nodes.iter().any(|n| n.selector == "Budget!B4" && n.kind == "formula"));
+        let replayed_xlsx_spec: XlsxCreateSpec =
+            serde_json::from_value(xlsx_bp.replay_spec).expect("deserialize xlsx replay_spec");
+        let (replayed_xlsx, _) = build_xlsx_bytes(&replayed_xlsx_spec).expect("replay xlsx");
+        assert!(validate_xlsx_bytes(&replayed_xlsx).unwrap().valid);
+
+        let (pptx_bytes, _) = build_pptx_bytes(&PptxCreateSpec {
+            title: Some("Launch Deck".into()),
+            slides: vec![SlideSpec {
+                layout: Some(SlideLayoutKind::Bullets),
+                title: "Milestones".into(),
+                bullets: vec!["Alpha shipped".into(), "GA ready".into()],
+                notes: Some("Highlight deterministic QA.".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .expect("pptx");
+        let pptx_bp = dump_document_blueprint("pptx", &pptx_bytes).expect("dump pptx");
+        assert!(pptx_bp.schema_report.schema_valid);
+        assert!(pptx_bp.nodes.iter().any(|n| n.selector == "slide[0].title"));
+        let replayed_pptx_spec: PptxCreateSpec =
+            serde_json::from_value(pptx_bp.replay_spec).expect("deserialize pptx replay_spec");
+        let (replayed_pptx, _) = build_pptx_bytes(&replayed_pptx_spec).expect("replay pptx");
+        assert!(validate_pptx_bytes(&replayed_pptx).unwrap().valid);
+
+        // 2. Atomic multi-op DOCX batch (fill_template + edit_docx + redline_docx) commits cleanly
+        let (committed_docx, docx_batch_rcpt) = execute_zcraft_batch(
+            "docx",
+            &docx_bytes,
+            &ZCraftBatchRequest {
+                mode: BatchMode::Atomic,
+                verify_schema: true,
+                ops: vec![
+                    ZCraftBatchOp::FillTemplate {
+                        variables: json!({ "client": "Hyperion Corp" }),
+                    },
+                    ZCraftBatchOp::EditDocx(DocxEditRequest {
+                        append_paragraph: Some("Governed by New York law.".into()),
+                        ..Default::default()
+                    }),
+                    ZCraftBatchOp::RedlineDocx(DocxRedlineRequest {
+                        selector: None,
+                        find: Some("Net 30".into()),
+                        replace: "Net 15".into(),
+                        author: "Zenko Counsel".into(),
+                        timestamp_iso: None,
+                        comment: Some("Accelerated billing terms.".into()),
+                    }),
+                ],
+            },
+        )
+        .expect("atomic docx batch");
+        assert!(docx_batch_rcpt.committed);
+        assert!(!docx_batch_rcpt.rolled_back);
+        assert_eq!(docx_batch_rcpt.ops_succeeded, 3);
+        assert_eq!(docx_batch_rcpt.ops_failed, 0);
+        assert!(docx_batch_rcpt.schema_faults.is_empty());
+        assert_eq!(docx_batch_rcpt.qa_score_0_100, 100);
+        let inspected_docx = inspect_docx_bytes(&committed_docx, None).unwrap();
+        assert!(inspected_docx.doc.plain_text().contains("Hyperion Corp"));
+        assert!(inspected_docx.doc.plain_text().contains("Governed by New York law."));
+        assert_eq!(
+            inspected_docx.tracked_insertions + inspected_docx.tracked_deletions,
+            2
+        );
+
+        // 3. Atomic XLSX batch rolls back BYTE-FOR-BYTE when `assert_formulas_clean` catches `#DIV/0!`
+        let (rolled_xlsx, xlsx_batch_rcpt) = execute_zcraft_batch(
+            "xlsx",
+            &xlsx_bytes,
+            &ZCraftBatchRequest {
+                mode: BatchMode::Atomic,
+                verify_schema: true,
+                ops: vec![
+                    ZCraftBatchOp::EditXlsx(XlsxEditRequest {
+                        cell_updates: vec![XlsxCellPatch {
+                            cell: "Budget!B2".into(),
+                            sheet: None,
+                            value: json!(900),
+                        }],
+                        ..Default::default()
+                    }),
+                    ZCraftBatchOp::EditXlsx(XlsxEditRequest {
+                        cell_updates: vec![XlsxCellPatch {
+                            cell: "Budget!B3".into(),
+                            sheet: None,
+                            value: json!("=1/0"),
+                        }],
+                        ..Default::default()
+                    }),
+                    ZCraftBatchOp::AssertFormulasClean,
+                ],
+            },
+        )
+        .expect("atomic xlsx rollback batch");
+        assert!(!xlsx_batch_rcpt.committed);
+        assert!(xlsx_batch_rcpt.rolled_back);
+        assert_eq!(xlsx_batch_rcpt.ops_succeeded, 2);
+        assert_eq!(xlsx_batch_rcpt.ops_failed, 1);
+        assert_eq!(
+            rolled_xlsx, xlsx_bytes,
+            "Atomic batch rollback MUST preserve original bytes byte-for-byte!"
+        );
+
+        // 4. OPC/OOXML schema integrity linter catches dangling .rels targets + missing PNG Content-Types Default
+        let mut corrupt_arch = OoxmlArchive::from_bytes(&docx_bytes).unwrap();
+        let rels = corrupt_arch.read_entry_utf8("word/_rels/document.xml.rels").unwrap();
+        let poisoned_rels = rels.replace(
+            "</Relationships>",
+            r#"<Relationship Id="rId999" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/missing_logo.png"/></Relationships>"#,
+        );
+        corrupt_arch
+            .write_entry("word/_rels/document.xml.rels", poisoned_rels.as_bytes())
+            .unwrap();
+        corrupt_arch
+            .write_entry("word/media/orphan.png", &[0x89, 0x50, 0x4E, 0x47])
+            .unwrap();
+        let corrupt_bytes = corrupt_arch.to_bytes().unwrap();
+
+        let corrupt_val = validate_docx_bytes(&corrupt_bytes).unwrap();
+        assert!(!corrupt_val.valid);
+        assert!(corrupt_val
+            .schema_faults
+            .iter()
+            .any(|f| f.kind == OoxmlFaultKind::DanglingRelationship));
+        assert!(corrupt_val
+            .schema_faults
+            .iter()
+            .any(|f| f.kind == OoxmlFaultKind::MissingContentTypeDefault));
     }
 }

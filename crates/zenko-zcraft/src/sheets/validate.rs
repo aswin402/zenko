@@ -2,6 +2,7 @@
 
 use crate::error::ZCraftResult;
 use crate::ooxml::{OoxmlArchive, XmlEvent, scan_xml_events};
+use crate::ooxml_schema::{OoxmlSchemaFault, audit_ooxml_schema};
 use crate::sheets::formula::{FormulaCheckReport, evaluate_workbook_formulas};
 use crate::sheets::inspect::parse_xlsx_from_archive;
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,8 @@ pub struct XlsxValidationReport {
     pub entry_count: usize,
     pub formula_report: FormulaCheckReport,
     pub unresolved_placeholders: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schema_faults: Vec<OoxmlSchemaFault>,
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
 }
@@ -79,12 +82,18 @@ pub fn validate_xlsx_bytes(bytes: &[u8]) -> ZCraftResult<XlsxValidationReport> {
         ));
     }
 
+    let schema_report = audit_ooxml_schema(&archive, "xlsx");
+    for f in &schema_report.faults {
+        errors.push(format!("[{}] {} ({}): {}", f.part, f.path, format!("{:?}", f.kind), f.description));
+    }
+
     Ok(XlsxValidationReport {
         valid: errors.is_empty(),
         sheet_count,
         entry_count: archive.entry_names().len(),
         formula_report,
         unresolved_placeholders: unresolved,
+        schema_faults: schema_report.faults,
         errors,
         warnings,
     })

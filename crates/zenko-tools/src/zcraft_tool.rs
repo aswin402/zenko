@@ -31,18 +31,19 @@ use zenko_core::{
 };
 use zenko_zcraft::constants::{DOCUMENT_THEMES, MAX_DOC_FILE_BYTES, PAGE_SIZE_PRESETS};
 use zenko_zcraft::{
-    DetailLevel, DocumentFormat, DocxCreateSpec, DocxEditRequest, DocxRedlineRequest,
+    BatchMode, DetailLevel, DocumentFormat, DocxCreateSpec, DocxEditRequest, DocxRedlineRequest,
     PdfCreateSpec, PptxCreateSpec, PptxEditRequest, SheetSpec, SlideSpec, XlsxCellPatch,
-    XlsxCreateSpec, XlsxEditRequest, ZCraftBlock, ZCraftDoc, ZCraftError, build_docx_bytes,
-    build_pdf_bytes, build_pptx_bytes, build_xlsx_bytes, csv_to_xlsx_bytes, diff_document_texts,
-    digest_zip_archive_bytes, docx_to_markdown, docx_to_pdf_bytes, edit_docx_bytes,
-    edit_pptx_bytes, edit_xlsx_bytes, evaluate_workbook_formulas, fill_docx_template_bytes,
-    fill_pdf_forms, fill_pptx_template_bytes, inspect_docx_bytes, inspect_pdf_bytes,
-    inspect_pptx_bytes, inspect_xlsx_bytes, list_pdf_forms_bytes, merge_pdf_bytes, parse_csv,
-    parse_xlsx_workbook, pptx_to_markdown, pptx_to_pdf_bytes, redline_docx_bytes,
-    render_pdf_pages_to_png, run_zcraft_qa_gate, split_pdf_bytes, validate_docx_bytes,
-    validate_pdf_bytes, validate_pptx_bytes, validate_xlsx_bytes, watermark_pdf_bytes, xlsx_to_csv,
-    xlsx_to_markdown, xlsx_to_pdf_bytes,
+    XlsxCreateSpec, XlsxEditRequest, ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock, ZCraftDoc,
+    ZCraftError, build_docx_bytes, build_pdf_bytes, build_pptx_bytes, build_xlsx_bytes,
+    csv_to_xlsx_bytes, diff_document_texts, digest_zip_archive_bytes, docx_to_markdown,
+    docx_to_pdf_bytes, dump_document_blueprint, edit_docx_bytes, edit_pptx_bytes, edit_xlsx_bytes,
+    evaluate_workbook_formulas, execute_zcraft_batch, fill_docx_template_bytes, fill_pdf_forms,
+    fill_pptx_template_bytes, inspect_docx_bytes, inspect_pdf_bytes, inspect_pptx_bytes,
+    inspect_xlsx_bytes, list_pdf_forms_bytes, merge_pdf_bytes, parse_csv, parse_xlsx_workbook,
+    pptx_to_markdown, pptx_to_pdf_bytes, redline_docx_bytes, render_pdf_pages_to_png,
+    run_zcraft_qa_gate, split_pdf_bytes, validate_docx_bytes, validate_pdf_bytes,
+    validate_pptx_bytes, validate_xlsx_bytes, watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown,
+    xlsx_to_pdf_bytes,
 };
 
 pub struct ZCraftTool;
@@ -103,6 +104,8 @@ impl Tool for ZCraftTool {
 
         let result = match action {
             ZCraftAction::Inspect => handle_inspect(ctx, &args).await,
+            ZCraftAction::Dump => handle_dump(ctx, &args).await,
+            ZCraftAction::Batch => handle_batch(ctx, &args).await,
             ZCraftAction::DigestArchive => handle_digest_archive(ctx, &args).await,
             ZCraftAction::CreatePdf => handle_create_pdf(ctx, &args).await,
             ZCraftAction::CreateDocx => handle_create_docx(ctx, &args).await,
@@ -140,7 +143,7 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
             json!({
                 "type": "string",
                 "enum": ZCRAFT_ACTIONS,
-                "description": "Operation: `inspect`, `digest_archive`, `create_pdf`, `create_docx`, `edit_docx`, `redline_docx`, `fill_template`, `create_xlsx`, `edit_xlsx`, `formula_check`, `create_pptx`, `edit_pptx`, `convert`, `merge_pdf`, `split_pdf`, `watermark_pdf`, `list_forms`, `fill_form`, `preview`, `verify`, or `diff`"
+                "description": "Operation: `inspect`, `dump`, `batch`, `digest_archive`, `create_pdf`, `create_docx`, `edit_docx`, `redline_docx`, `fill_template`, `create_xlsx`, `edit_xlsx`, `formula_check`, `create_pptx`, `edit_pptx`, `convert`, `merge_pdf`, `split_pdf`, `watermark_pdf`, `list_forms`, `fill_form`, `preview`, `verify`, or `diff`"
             }),
         ),
         ("path", json!({ "type": "string", "description": "Input document path (workspace-relative, `hub:...`, or `artifact:...`)" })),
@@ -191,6 +194,9 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
     props.insert("render_smoke".into(), json!({ "type": "boolean", "description": "Run Page-1 PNG smoke rasterization inside `verify` closed-loop QA gate (default false)" }));
     props.insert("max_depth".into(), json!({ "type": "integer", "description": "Max nested ZIP recursion depth for `digest_archive` (1..3, default 3)" }));
     props.insert("save_to_vault".into(), json!({ "type": "boolean", "description": "Mirror generated/edited output into Zenko's ZCraft vault (`hub:zcraft/`, default true)" }));
+    props.insert("ops".into(), json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered operation list for atomic `batch`: `[{ op: \"edit_docx\"|\"redline_docx\"|\"fill_template\"|\"edit_xlsx\"|\"assert_formulas_clean\"|\"edit_pptx\"|\"assert_layout_clean\", ... }]`" }));
+    props.insert("batch_mode".into(), json!({ "type": "string", "enum": ["atomic", "best_effort", "stop_on_error"], "description": "Rollback policy for `batch` (default `atomic`: byte-identical rollback on any op or OPC schema failure)" }));
+    props.insert("verify_schema".into(), json!({ "type": "boolean", "description": "Verify ECMA-376 OPC/OOXML schema integrity before committing `batch` (default true)" }));
     json!({
         "type": "object",
         "properties": Value::Object(props),
@@ -1648,6 +1654,109 @@ async fn handle_diff(
     ))
 }
 
+async fn handle_dump(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(
+        args,
+        "path",
+        "Pass `path` pointing to a `.docx`, `.xlsx`, or `.pptx` file to export its portable JSON blueprint.",
+    )?;
+    let in_path = resolve_input(ctx, raw_in)?;
+    let display_in = format_display_rel_path(&in_path, &ctx.workspace_dir, &ctx.hub_dir, raw_in);
+    let ext = ext_lower(&in_path);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let blueprint = tokio::task::spawn_blocking(move || dump_document_blueprint(&ext, &src_bytes))
+        .await
+        .map_err(|e| ZCraftError::io(format!("dump worker failed: {e}"), "Retry dump."))??;
+
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "action": "dump",
+            "path": display_in,
+            "format": blueprint.format,
+            "node_count": blueprint.nodes.len(),
+            "schema_report": blueprint.schema_report,
+            "nodes": blueprint.nodes,
+            "replay_spec": blueprint.replay_spec,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_batch(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(
+        args,
+        "path",
+        "Pass `path` pointing to a `.docx`, `.xlsx`, or `.pptx` file for atomic `batch` editing.",
+    )?;
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw_in);
+    let in_path = resolve_input(ctx, raw_in)?;
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let ext = ext_lower(&in_path);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let ops_val = args.get("ops").ok_or_else(|| {
+        ZCraftError::invalid_arg(
+            "missing required parameter `ops` for `batch`",
+            "Pass `ops` as a non-empty array of tagged batch operations (`edit_docx`, `redline_docx`, `fill_template`, `edit_xlsx`, `assert_formulas_clean`, `edit_pptx`, `assert_layout_clean`).",
+        )
+    })?;
+    let ops: Vec<ZCraftBatchOp> = serde_json::from_value(ops_val.clone()).map_err(|e| {
+        ZCraftError::invalid_arg(
+            format!("invalid `ops` array for `batch`: {e}"),
+            "Ensure each entry in `ops` specifies a valid `op` tag and matching fields.",
+        )
+    })?;
+    let mode = BatchMode::parse(args.get("batch_mode").and_then(Value::as_str));
+    let verify_schema = args
+        .get("verify_schema")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let req = ZCraftBatchRequest {
+        mode,
+        verify_schema,
+        ops,
+    };
+
+    let (result_bytes, receipt) =
+        tokio::task::spawn_blocking(move || execute_zcraft_batch(&ext, &src_bytes, &req))
+            .await
+            .map_err(|e| ZCraftError::io(format!("batch worker failed: {e}"), "Retry batch."))??;
+
+    let vault_path = if receipt.committed {
+        write_output_with_vault(ctx, args, &out_path, &result_bytes).await?
+    } else {
+        None
+    };
+
+    let mut payload = json!({
+        "action": "batch",
+        "output": display_out,
+        "committed": receipt.committed,
+        "rolled_back": receipt.rolled_back,
+        "receipt": receipt,
+    });
+    if let (Some(obj), Some(vp)) = (payload.as_object_mut(), vault_path) {
+        obj.insert("vault_path".into(), json!(vp));
+    }
+
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&payload).unwrap_or_default(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2194,6 +2303,117 @@ mod tests {
         assert!(!digested.is_error, "digest_archive failed: {}", digested.content);
         assert!(digested.content.contains("\"total_files\": 2"));
         assert!(digested.content.contains("docs/brief.pdf"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn zcraft_tool_upgrade_a_dump_blueprint_and_atomic_batch() {
+        let base = std::env::temp_dir().join(format!("zenko_zcraft_ua_{}", zenko_core::new_id()));
+        let ws = base.join("ws");
+        let hub = base.join("hub");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&hub).unwrap();
+        let ctx = test_ctx(&ws, &hub);
+        let tool = ZCraftTool::new();
+
+        // 1. Create a DOCX template and export its portable JSON blueprint via `dump`
+        let created = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_docx",
+                    "output": "agreement.docx",
+                    "title": "Service Agreement",
+                    "markdown": "# Terms\n\nPrepared for {{client}} on Net 30 terms."
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!created.is_error, "create_docx failed: {}", created.content);
+
+        let dumped = tool
+            .execute(
+                &ctx,
+                json!({ "action": "dump", "path": "agreement.docx" }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!dumped.is_error, "dump failed: {}", dumped.content);
+        assert!(dumped.content.contains("\"schema_valid\": true"));
+        assert!(dumped.content.contains("\"replay_spec\""));
+
+        // 2. Commit an atomic 3-op DOCX batch and verify vault mirror
+        let committed = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "batch",
+                    "path": "agreement.docx",
+                    "output": "agreement_final.docx",
+                    "batch_mode": "atomic",
+                    "ops": [
+                        { "op": "fill_template", "variables": { "client": "Orion Robotics" } },
+                        { "op": "edit_docx", "append_paragraph": "All invoices payable in USD." },
+                        {
+                            "op": "redline_docx",
+                            "find": "Net 30",
+                            "replace": "Net 15",
+                            "author": "Zenko Legal",
+                            "comment": "Updated payment cadence"
+                        }
+                    ]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!committed.is_error, "batch commit failed: {}", committed.content);
+        assert!(committed.content.contains("\"committed\": true"));
+        assert!(ws.join("agreement_final.docx").is_file());
+        assert!(hub.join("zcraft").join("agreement_final.docx").is_file());
+
+        // 3. Create XLSX and verify atomic rollback leaves file on disk byte-for-byte identical
+        let _ = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_xlsx",
+                    "output": "model.xlsx",
+                    "sheets": [{
+                        "name": "Model",
+                        "headers": ["Metric", "Value"],
+                        "rows": [["Base", 100], ["Total", "=SUM(B2:B2)"]]
+                    }]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let before_bytes = std::fs::read(ws.join("model.xlsx")).unwrap();
+
+        let rolled = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "batch",
+                    "path": "model.xlsx",
+                    "batch_mode": "atomic",
+                    "ops": [
+                        { "op": "edit_xlsx", "cell_updates": [{ "cell": "Model!B2", "value": "=10/0" }] },
+                        { "op": "assert_formulas_clean" }
+                    ]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!rolled.is_error, "batch rollback call errored: {}", rolled.content);
+        assert!(rolled.content.contains("\"committed\": false"));
+        assert!(rolled.content.contains("\"rolled_back\": true"));
+        assert_eq!(std::fs::read(ws.join("model.xlsx")).unwrap(), before_bytes);
 
         let _ = std::fs::remove_dir_all(&base);
     }

@@ -8,18 +8,19 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 use zenko_zcraft::{
-    CellAlign, DetailLevel, DocxCreateSpec, DocxEditRequest, DocxRedlineRequest, OoxmlArchive,
-    PdfCreateSpec, PptxCreateSpec, PptxEditRequest, SheetSpec, SlideLayoutKind, SlideMetric,
-    SlideSpec, SlideTableSpec, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest, ZCraftBlock,
-    build_docx_bytes, build_pdf_bytes, build_pptx_bytes, build_xlsx_bytes, csv_to_xlsx_bytes,
-    diff_document_texts, digest_zip_archive_bytes, docx_to_markdown, docx_to_pdf_bytes,
+    BatchMode, CellAlign, DetailLevel, DocxCreateSpec, DocxEditRequest, DocxRedlineRequest,
+    OoxmlArchive, PdfCreateSpec, PptxCreateSpec, PptxEditRequest, SheetSpec, SlideLayoutKind,
+    SlideMetric, SlideSpec, SlideTableSpec, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest,
+    ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock, build_docx_bytes, build_pdf_bytes,
+    build_pptx_bytes, build_xlsx_bytes, csv_to_xlsx_bytes, diff_document_texts,
+    digest_zip_archive_bytes, docx_to_markdown, docx_to_pdf_bytes, dump_document_blueprint,
     edit_docx_bytes, edit_pptx_bytes, edit_xlsx_bytes, evaluate_workbook_formulas,
-    fill_docx_template_bytes, fill_pdf_forms, fill_pptx_template_bytes, inspect_docx_bytes,
-    inspect_pdf_bytes, inspect_pptx_bytes, inspect_xlsx_bytes, list_pdf_forms_bytes,
-    merge_pdf_bytes, parse_csv, parse_xlsx_workbook, pptx_to_markdown, pptx_to_pdf_bytes,
-    redline_docx_bytes, render_pdf_pages_to_png, run_zcraft_qa_gate, split_pdf_bytes,
-    validate_docx_bytes, validate_pdf_bytes, validate_pptx_bytes, validate_xlsx_bytes,
-    watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
+    execute_zcraft_batch, fill_docx_template_bytes, fill_pdf_forms, fill_pptx_template_bytes,
+    inspect_docx_bytes, inspect_pdf_bytes, inspect_pptx_bytes, inspect_xlsx_bytes,
+    list_pdf_forms_bytes, merge_pdf_bytes, parse_csv, parse_xlsx_workbook, pptx_to_markdown,
+    pptx_to_pdf_bytes, redline_docx_bytes, render_pdf_pages_to_png, run_zcraft_qa_gate,
+    split_pdf_bytes, validate_docx_bytes, validate_pdf_bytes, validate_pptx_bytes,
+    validate_xlsx_bytes, watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
 };
 
 pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
@@ -704,6 +705,68 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 json_out,
             );
         }
+        ZCraftCmd::Dump { input, output } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let bp = dump_document_blueprint(&ext_lower(&input), &src)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let val = serde_json::to_value(&bp)?;
+            if let Some(out_path) = output {
+                let pretty = serde_json::to_vec_pretty(&val)?;
+                write_parent_and_file(&out_path, &pretty)?;
+                print_value(
+                    &json!({
+                        "input": input.display().to_string(),
+                        "output": out_path.display().to_string(),
+                        "format": bp.format,
+                        "node_count": bp.nodes.len(),
+                        "schema_valid": bp.schema_report.schema_valid,
+                    }),
+                    json_out,
+                );
+            } else {
+                print_value(&val, json_out);
+            }
+        }
+        ZCraftCmd::Batch {
+            input,
+            output,
+            ops_json,
+            ops_file,
+            mode,
+            no_verify_schema,
+        } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let raw_ops = match (ops_file, ops_json) {
+                (Some(p), _) => std::fs::read_to_string(&p)
+                    .with_context(|| format!("failed to read `{}`", p.display()))?,
+                (None, Some(s)) => s,
+                (None, None) => anyhow::bail!("pass either `--ops-json` or `--ops-file`"),
+            };
+            let ops: Vec<ZCraftBatchOp> =
+                serde_json::from_str(&raw_ops).context("invalid batch operations JSON array")?;
+            let req = ZCraftBatchRequest {
+                mode: BatchMode::parse(Some(&mode)),
+                verify_schema: !no_verify_schema,
+                ops,
+            };
+            let (result_bytes, receipt) = execute_zcraft_batch(&ext_lower(&input), &src, &req)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let target = output.unwrap_or(input);
+            if receipt.committed {
+                write_parent_and_file(&target, &result_bytes)?;
+            }
+            print_value(
+                &json!({
+                    "output": target.display().to_string(),
+                    "committed": receipt.committed,
+                    "rolled_back": receipt.rolled_back,
+                    "receipt": receipt,
+                }),
+                json_out,
+            );
+        }
         ZCraftCmd::Diff { file_a, file_b } => {
             let text_a = read_plain_for_diff(&file_a)?;
             let text_b = read_plain_for_diff(&file_b)?;
@@ -1049,6 +1112,34 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
     let qa_pptx = run_zcraft_qa_gate("pptx", &edited_pptx, false, false).map_err(|e| anyhow::anyhow!("{e}"))?;
     let qa_gate_all4_ms = t23.elapsed().as_secs_f64() * 1000.0;
 
+    // Upgrade A: Portable JSON Blueprint `dump` + Atomic Multi-Op `batch` benchmarks
+    let t24 = Instant::now();
+    let docx_bp = dump_document_blueprint("docx", &redlined_docx).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let xlsx_bp = dump_document_blueprint("xlsx", &edited_xlsx).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let pptx_bp = dump_document_blueprint("pptx", &edited_pptx).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let dump_all3_ms = t24.elapsed().as_secs_f64() * 1000.0;
+
+    let t25 = Instant::now();
+    let (_batched_docx, batch_rcpt) = execute_zcraft_batch(
+        "docx",
+        &docx_bytes,
+        &ZCraftBatchRequest {
+            mode: BatchMode::Atomic,
+            verify_schema: true,
+            ops: vec![
+                ZCraftBatchOp::FillTemplate {
+                    variables: json!({ "version": "2.1", "client": "Acme Labs" }),
+                },
+                ZCraftBatchOp::EditDocx(DocxEditRequest {
+                    append_paragraph: Some("Atomic batch verified.".into()),
+                    ..Default::default()
+                }),
+            ],
+        },
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let atomic_batch_docx_ms = t25.elapsed().as_secs_f64() * 1000.0;
+
     let summary = json!({
         "pdf": {
             "pages_created": create_rcpt.pages,
@@ -1095,6 +1186,18 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             },
             "all_qa_passed": qa_pdf.passed && qa_docx.passed && qa_xlsx.passed && qa_pptx.passed,
         },
+        "upgrade_a": {
+            "blueprint_nodes": {
+                "docx": docx_bp.nodes.len(),
+                "xlsx": xlsx_bp.nodes.len(),
+                "pptx": pptx_bp.nodes.len(),
+            },
+            "all_schemas_valid": docx_bp.schema_report.schema_valid
+                && xlsx_bp.schema_report.schema_valid
+                && pptx_bp.schema_report.schema_valid,
+            "atomic_batch_committed": batch_rcpt.committed,
+            "atomic_batch_qa_score": batch_rcpt.qa_score_0_100,
+        },
         "timings_ms": {
             "create_pdf": round2(create_pdf_ms),
             "inspect_pdf": round2(inspect_pdf_ms),
@@ -1120,6 +1223,8 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             "pptx_to_pdf": round2(pptx_to_pdf_ms),
             "digest_archive_4docs": round2(digest_archive_ms),
             "qa_gate_all4": round2(qa_gate_all4_ms),
+            "dump_all3_blueprints": round2(dump_all3_ms),
+            "atomic_batch_docx": round2(atomic_batch_docx_ms),
         }
     });
     print_value(&summary, json_out);

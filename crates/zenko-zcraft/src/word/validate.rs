@@ -2,6 +2,7 @@
 
 use crate::error::ZCraftResult;
 use crate::ooxml::{OoxmlArchive, XmlEvent, scan_xml_events};
+use crate::ooxml_schema::{OoxmlSchemaFault, audit_ooxml_schema};
 use crate::word::inspect::inspect_docx_bytes;
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +16,8 @@ pub struct DocxValidationReport {
     pub tracked_deletions: usize,
     pub comment_count: usize,
     pub unresolved_placeholders: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schema_faults: Vec<OoxmlSchemaFault>,
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
 }
@@ -68,6 +71,11 @@ pub fn validate_docx_bytes(bytes: &[u8]) -> ZCraftResult<DocxValidationReport> {
         warnings.push("Document body contains 0 paragraphs and 0 tables.".to_string());
     }
 
+    let schema_report = audit_ooxml_schema(&archive, "docx");
+    for f in &schema_report.faults {
+        errors.push(format!("[{}] {} ({}): {}", f.part, f.path, format!("{:?}", f.kind), f.description));
+    }
+
     Ok(DocxValidationReport {
         valid: errors.is_empty(),
         entry_count: archive.entry_names().len(),
@@ -77,6 +85,7 @@ pub fn validate_docx_bytes(bytes: &[u8]) -> ZCraftResult<DocxValidationReport> {
         tracked_deletions: summary.tracked_deletions,
         comment_count: summary.comment_count,
         unresolved_placeholders: unresolved,
+        schema_faults: schema_report.faults,
         errors,
         warnings,
     })
