@@ -10,10 +10,13 @@ use super::*;
 use std::path::{Path as StdPath, PathBuf};
 use zenko_zcraft::constants::MAX_DOC_FILE_BYTES;
 use zenko_zcraft::{
-    ImagePageInput, PdfCreateSpec, build_pdf_bytes, compress_pdf_bytes, convert_bytes_to_markdown,
-    csv_to_xlsx_bytes, docx_to_pdf_bytes, images_to_pdf_bytes, inspect_pdf_bytes,
-    organize_pdf_bytes, pptx_to_pdf_bytes, render_pdf_pages_to_png, run_zcraft_qa_gate,
-    sanitize_pdf_bytes, xlsx_to_pdf_bytes,
+    ImagePageInput, PdfCreateSpec, PdfProtectRequest, PdfStampRequest, PptxPdfExportMode,
+    build_pdf_bytes, compress_pdf_bytes, convert_bytes_to_markdown, csv_to_xlsx_bytes,
+    docx_to_pdf_bytes, images_to_pdf_bytes, inspect_docx_bytes, inspect_pdf_bytes,
+    inspect_pptx_bytes, inspect_xlsx_bytes, list_pdf_annotations_bytes, list_pdf_bookmarks_bytes,
+    list_pdf_forms_bytes, organize_pdf_bytes, pptx_to_pdf_bytes, pptx_to_pdf_with_mode,
+    protect_pdf_bytes, read_xlsx_range_bytes, redact_pdf_bytes, render_pdf_pages_to_png,
+    run_zcraft_qa_gate, sanitize_pdf_bytes, stamp_pdf_bytes, xlsx_to_pdf_bytes,
 };
 
 #[derive(Deserialize, Default)]
@@ -25,6 +28,10 @@ pub struct ZCraftFileQuery {
     pub dpi: Option<f32>,
     #[serde(default)]
     pub pdf_a: Option<bool>,
+    #[serde(default)]
+    pub sheet: Option<String>,
+    #[serde(default)]
+    pub range: Option<String>,
 }
 
 fn resolve_jailed_zcraft_path(
@@ -259,6 +266,174 @@ pub async fn api_zcraft_preview(
         Err(join_err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": format!("preview worker failed: {join_err}") })),
+        )
+            .into_response(),
+    }
+}
+
+/// `GET /api/zcraft/inspect?path=<path>&sheet=<optional>&range=<optional>`
+/// Returns rich document metadata, page/sheet/slide count, live extracted Markdown snippet,
+/// and targeted formatted Excel ranges for the WebUI ZCraft Document Workbench.
+pub async fn api_zcraft_inspect(
+    State(state): State<WebState>,
+    Query(q): Query<ZCraftFileQuery>,
+) -> Response {
+    let (path, file_name) = match resolve_jailed_zcraft_path(&state, &q.path) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let bytes = match read_jailed_bytes(&path).await {
+        Ok(b) => b,
+        Err(e) => return e.into_response(),
+    };
+    let ext = ext_lower(&path);
+    let requested_sheet = q.sheet.clone();
+    let requested_range = q.range.clone();
+    let byte_len = bytes.len();
+
+    let inspected = tokio::task::spawn_blocking(move || {
+        const WORKBENCH_MD_CAP: usize = 24_000;
+        let md_res = convert_bytes_to_markdown(&file_name, &bytes, 0, Some(WORKBENCH_MD_CAP)).ok();
+        let markdown = md_res.as_ref().map(|m| m.markdown.clone()).unwrap_or_default();
+        let markdown_truncated = md_res.as_ref().is_some_and(|m| m.truncated);
+
+        match ext.as_str() {
+            "pdf" => {
+                let doc = inspect_pdf_bytes(&bytes, Some(file_name.clone()))?;
+                let annotations_count = list_pdf_annotations_bytes(&bytes).map(|v| v.len()).unwrap_or(0);
+                let bookmarks_count = list_pdf_bookmarks_bytes(&bytes).map(|v| v.len()).unwrap_or(0);
+                let forms_count = list_pdf_forms_bytes(&bytes).map(|v| v.len()).unwrap_or(0);
+                Ok::<Value, zenko_zcraft::ZCraftError>(json!({
+                    "format": "pdf",
+                    "file_name": file_name,
+                    "bytes": byte_len,
+                    "page_count": doc.metadata.page_count.max(1),
+                    "can_preview": true,
+                    "title": doc.metadata.title,
+                    "author": doc.metadata.author,
+                    "markdown": markdown,
+                    "markdown_truncated": markdown_truncated,
+                    "details": {
+                        "annotations": annotations_count,
+                        "bookmarks": bookmarks_count,
+                        "form_fields": forms_count,
+                    },
+                }))
+            }
+            "docx" => {
+                let summary = inspect_docx_bytes(&bytes, Some(file_name.clone()))?;
+                let est_pages = (summary.paragraph_count / 24).max(1);
+                Ok(json!({
+                    "format": "docx",
+                    "file_name": file_name,
+                    "bytes": byte_len,
+                    "page_count": summary.doc.metadata.page_count.max(est_pages as u32),
+                    "can_preview": true,
+                    "title": summary.doc.metadata.title,
+                    "author": summary.doc.metadata.author,
+                    "markdown": markdown,
+                    "markdown_truncated": markdown_truncated,
+                    "details": {
+                        "paragraphs": summary.paragraph_count,
+                        "tables": summary.table_count,
+                        "tracked_insertions": summary.tracked_insertions,
+                        "tracked_deletions": summary.tracked_deletions,
+                        "comments": summary.comment_count,
+                        "media": summary.media_count,
+                    },
+                }))
+            }
+            "xlsx" => {
+                let summary = inspect_xlsx_bytes(&bytes, Some(file_name.clone()))?;
+                let active_sheet = requested_sheet
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .or_else(|| summary.sheets.first().map(|s| s.name.clone()));
+                let slice_spec = match (&active_sheet, requested_range.as_deref().map(str::trim).filter(|s| !s.is_empty())) {
+                    (Some(sh), Some(rng)) => format!("{sh}!{rng}"),
+                    (Some(sh), None) => format!("{sh}!A1:L40"),
+                    (None, Some(rng)) => rng.to_string(),
+                    (None, None) => "A1:L40".to_string(),
+                };
+                let range_slice = read_xlsx_range_bytes(&bytes, &slice_spec).ok();
+                Ok(json!({
+                    "format": "xlsx",
+                    "file_name": file_name,
+                    "bytes": byte_len,
+                    "page_count": summary.sheets.len().max(1),
+                    "can_preview": true,
+                    "title": summary.doc.metadata.title,
+                    "author": summary.doc.metadata.author,
+                    "markdown": markdown,
+                    "markdown_truncated": markdown_truncated,
+                    "sheets": summary.sheets,
+                    "active_sheet": active_sheet,
+                    "range_slice": range_slice,
+                    "details": {
+                        "sheet_count": summary.sheets.len(),
+                        "formulas": summary.total_formulas,
+                        "charts": summary.chart_count,
+                    },
+                }))
+            }
+            "pptx" => {
+                let summary = inspect_pptx_bytes(&bytes, Some(file_name.clone()))?;
+                Ok(json!({
+                    "format": "pptx",
+                    "file_name": file_name,
+                    "bytes": byte_len,
+                    "page_count": summary.slides.len().max(1),
+                    "can_preview": true,
+                    "title": summary.doc.metadata.title,
+                    "author": summary.doc.metadata.author,
+                    "markdown": markdown,
+                    "markdown_truncated": markdown_truncated,
+                    "slides": summary.slides,
+                    "details": {
+                        "slide_count": summary.slides.len(),
+                        "charts": summary.chart_count,
+                        "media": summary.media_count,
+                    },
+                }))
+            }
+            other => {
+                let text_body = if !markdown.is_empty() {
+                    markdown
+                } else {
+                    String::from_utf8_lossy(&bytes)
+                        .chars()
+                        .take(WORKBENCH_MD_CAP)
+                        .collect()
+                };
+                Ok(json!({
+                    "format": other,
+                    "file_name": file_name,
+                    "bytes": byte_len,
+                    "page_count": 1,
+                    "can_preview": false,
+                    "title": md_res.as_ref().and_then(|m| m.title.clone()),
+                    "author": Value::Null,
+                    "markdown": text_body,
+                    "markdown_truncated": markdown_truncated,
+                    "details": md_res.map(|m| m.metadata).unwrap_or_default(),
+                }))
+            }
+        }
+    })
+    .await;
+
+    match inspected {
+        Ok(Ok(val)) => (StatusCode::OK, Json(val)).into_response(),
+        Ok(Err(err)) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+        Err(join_err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("inspect worker failed: {join_err}") })),
         )
             .into_response(),
     }
@@ -503,6 +678,12 @@ pub async fn api_zcraft_copy(
 pub struct ZCraftQuickOpRequest {
     pub path: String,
     pub op: String,
+    #[serde(default)]
+    pub prefix: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub terms: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -510,6 +691,11 @@ enum QuickOpKind {
     Compress,
     Rotate90,
     Sanitize,
+    BatesStamp,
+    ProtectPdf,
+    RedactPdf,
+    NotesPages,
+    Handouts4,
     ToMarkdown,
     ToPdf,
 }
@@ -520,6 +706,11 @@ impl QuickOpKind {
             "compress" => Some(Self::Compress),
             "rotate_90" => Some(Self::Rotate90),
             "sanitize" => Some(Self::Sanitize),
+            "bates_stamp" => Some(Self::BatesStamp),
+            "protect_pdf" => Some(Self::ProtectPdf),
+            "redact_pdf" => Some(Self::RedactPdf),
+            "notes_pages" => Some(Self::NotesPages),
+            "handouts_4" => Some(Self::Handouts4),
             "to_markdown" => Some(Self::ToMarkdown),
             "to_pdf" => Some(Self::ToPdf),
             _ => None,
@@ -528,8 +719,9 @@ impl QuickOpKind {
 }
 
 /// `POST /api/zcraft/quick-op`
-/// Pure-Rust one-click ZCraft Vault operations (`compress`, `rotate_90`, `sanitize`, `to_markdown`, `to_pdf`)
-/// jailed to workspace/hub inputs and saving output cleanly into `hub:zcraft/`.
+/// Pure-Rust one-click ZCraft Vault operations (`compress`, `rotate_90`, `sanitize`,
+/// `bates_stamp`, `protect_pdf`, `redact_pdf`, `notes_pages`, `handouts_4`, `to_markdown`,
+/// `to_pdf`) jailed to workspace/hub inputs and saving output cleanly into `hub:zcraft/`.
 pub async fn api_zcraft_quick_op(
     State(state): State<WebState>,
     Json(req): Json<ZCraftQuickOpRequest>,
@@ -565,6 +757,9 @@ pub async fn api_zcraft_quick_op(
     );
 
     let fname_for_md = raw_name.clone();
+    let req_prefix = req.prefix.clone();
+    let req_password = req.password.clone();
+    let req_terms = req.terms.clone();
     let result = tokio::task::spawn_blocking(move || match op {
         QuickOpKind::Compress => {
             if ext != "pdf" {
@@ -616,6 +811,135 @@ pub async fn api_zcraft_quick_op(
                     "Sanitized ({} metadata keys removed)",
                     rcpt.info_keys_removed
                 ),
+                serde_json::to_value(rcpt).unwrap_or_default(),
+            ))
+        }
+        QuickOpKind::BatesStamp => {
+            if ext != "pdf" {
+                return Err(zenko_zcraft::ZCraftError::invalid_arg(
+                    "`bates_stamp` requires a `.pdf` file",
+                    "Select a PDF document.",
+                ));
+            }
+            let prefix = req_prefix
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("EXH-")
+                .to_string();
+            let (out, rcpt) = stamp_pdf_bytes(
+                &bytes,
+                &PdfStampRequest {
+                    bates_prefix: Some(prefix),
+                    bates_start: 1,
+                    bates_digits: 4,
+                    footer_text: Some("{{bates}}  ·  Page {{page}} / {{total}}".into()),
+                    ..Default::default()
+                },
+            )?;
+            Ok((
+                out,
+                format!("{stem}_stamped.pdf"),
+                format!(
+                    "Stamped {} page(s) ({})",
+                    rcpt.pages_stamped,
+                    rcpt.bates_range.as_deref().unwrap_or("done")
+                ),
+                serde_json::to_value(rcpt).unwrap_or_default(),
+            ))
+        }
+        QuickOpKind::ProtectPdf => {
+            if ext != "pdf" {
+                return Err(zenko_zcraft::ZCraftError::invalid_arg(
+                    "`protect_pdf` requires a `.pdf` file",
+                    "Select a PDF document.",
+                ));
+            }
+            let pwd = req_password
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    zenko_zcraft::ZCraftError::invalid_arg(
+                        "`protect_pdf` requires a non-empty `password`",
+                        "Provide an encryption password.",
+                    )
+                })?
+                .to_string();
+            let (out, rcpt) = protect_pdf_bytes(
+                &bytes,
+                &PdfProtectRequest {
+                    user_password: pwd.clone(),
+                    owner_password: pwd,
+                    allow_print: true,
+                    allow_copy: true,
+                    allow_modify: false,
+                    allow_annotate: true,
+                },
+            )?;
+            Ok((
+                out,
+                format!("{stem}_protected.pdf"),
+                format!("Encrypted ({})", rcpt.algorithm),
+                serde_json::to_value(rcpt).unwrap_or_default(),
+            ))
+        }
+        QuickOpKind::RedactPdf => {
+            if ext != "pdf" {
+                return Err(zenko_zcraft::ZCraftError::invalid_arg(
+                    "`redact_pdf` requires a `.pdf` file",
+                    "Select a PDF document.",
+                ));
+            }
+            let terms: Vec<String> = req_terms
+                .unwrap_or_default()
+                .into_iter()
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .collect();
+            if terms.is_empty() {
+                return Err(zenko_zcraft::ZCraftError::invalid_arg(
+                    "`redact_pdf` requires at least one non-empty term in `terms`",
+                    "Provide one or more literal strings to scrub.",
+                ));
+            }
+            let (out, rcpt) = redact_pdf_bytes(&bytes, &terms, Some("[REDACTED]"), true)?;
+            Ok((
+                out,
+                format!("{stem}_redacted.pdf"),
+                format!("Redacted {} occurrence(s)", rcpt.occurrences_redacted),
+                serde_json::to_value(rcpt).unwrap_or_default(),
+            ))
+        }
+        QuickOpKind::NotesPages => {
+            if ext != "pptx" {
+                return Err(zenko_zcraft::ZCraftError::invalid_arg(
+                    "`notes_pages` requires a `.pptx` presentation",
+                    "Select a PowerPoint deck.",
+                ));
+            }
+            let (out, rcpt) =
+                pptx_to_pdf_with_mode(&bytes, None, PptxPdfExportMode::NotesPages)?;
+            Ok((
+                out,
+                format!("{stem}_notes.pdf"),
+                format!("Exported Speaker Notes PDF ({} pages)", rcpt.pages),
+                serde_json::to_value(rcpt).unwrap_or_default(),
+            ))
+        }
+        QuickOpKind::Handouts4 => {
+            if ext != "pptx" {
+                return Err(zenko_zcraft::ZCraftError::invalid_arg(
+                    "`handouts_4` requires a `.pptx` presentation",
+                    "Select a PowerPoint deck.",
+                ));
+            }
+            let (out, rcpt) =
+                pptx_to_pdf_with_mode(&bytes, None, PptxPdfExportMode::Handouts4)?;
+            Ok((
+                out,
+                format!("{stem}_handouts_4up.pdf"),
+                format!("Exported 4-up Handouts PDF ({} pages)", rcpt.pages),
                 serde_json::to_value(rcpt).unwrap_or_default(),
             ))
         }

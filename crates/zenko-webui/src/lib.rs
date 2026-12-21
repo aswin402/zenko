@@ -333,9 +333,10 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/tasks/{id}/restart", post(api::api_restart_job))
         .route("/api/jobs/{id}/stop", post(api::api_stop_job))
         .route("/api/tasks/{id}/stop", post(api::api_stop_job))
-        // Zenko Hub (`~/zenko_hub/` creations browser) & ZCraft live artifact preview/download/QA/copy
+        // Zenko Hub (`~/zenko_hub/` creations browser) & ZCraft live artifact preview/inspect/download/QA/copy
         .route("/api/hub", get(api::api_list_hub))
         .route("/api/zcraft/file", get(api::api_zcraft_file))
+        .route("/api/zcraft/inspect", get(api::api_zcraft_inspect))
         .route("/api/zcraft/preview", get(api::api_zcraft_preview))
         .route("/api/zcraft/qa", get(api::api_zcraft_qa))
         .route("/api/zcraft/destinations", get(api::api_zcraft_destinations))
@@ -1154,6 +1155,107 @@ mod tests {
                 .resolved_hub_dir()
                 .join(zenko_core::HUB_SUBDIR_ZCRAFT)
                 .join("zcraft_smoke_compressed.pdf")
+                .is_file()
+        );
+
+        // Regression test: GET /api/zcraft/inspect + expanded quick-ops (bates_stamp, protect_pdf, redact_pdf)
+        let inspect_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/zcraft/inspect?path=zcraft_smoke.pdf")
+                    .body(Body::empty())
+                    .expect("inspect req"),
+            )
+            .await
+            .expect("inspect resp");
+        assert_eq!(inspect_ok.status(), StatusCode::OK);
+        let inspect_body = axum::body::to_bytes(inspect_ok.into_body(), 1024 * 1024)
+            .await
+            .expect("inspect body");
+        let inspect_json: serde_json::Value =
+            serde_json::from_slice(&inspect_body).expect("inspect json");
+        assert_eq!(inspect_json["format"], "pdf");
+        assert_eq!(inspect_json["can_preview"], true);
+
+        let inspect_bad = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/zcraft/inspect?path=../../../etc/passwd")
+                    .body(Body::empty())
+                    .expect("inspect bad req"),
+            )
+            .await
+            .expect("inspect bad resp");
+        assert_eq!(inspect_bad.status(), StatusCode::FORBIDDEN);
+
+        let quick_stamp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zcraft/quick-op")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"path":"zcraft_smoke.pdf","op":"bates_stamp","prefix":"DOC-"}"#,
+                    ))
+                    .expect("quick stamp req"),
+            )
+            .await
+            .expect("quick stamp resp");
+        assert_eq!(quick_stamp.status(), StatusCode::OK);
+        assert!(
+            rt.config()
+                .resolved_hub_dir()
+                .join(zenko_core::HUB_SUBDIR_ZCRAFT)
+                .join("zcraft_smoke_stamped.pdf")
+                .is_file()
+        );
+
+        let quick_protect = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zcraft/quick-op")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"path":"zcraft_smoke.pdf","op":"protect_pdf","password":"zenko-secret"}"#,
+                    ))
+                    .expect("quick protect req"),
+            )
+            .await
+            .expect("quick protect resp");
+        assert_eq!(quick_protect.status(), StatusCode::OK);
+        assert!(
+            rt.config()
+                .resolved_hub_dir()
+                .join(zenko_core::HUB_SUBDIR_ZCRAFT)
+                .join("zcraft_smoke_protected.pdf")
+                .is_file()
+        );
+
+        let quick_redact = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zcraft/quick-op")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"path":"zcraft_smoke.pdf","op":"redact_pdf","terms":["Smoke"]}"#,
+                    ))
+                    .expect("quick redact req"),
+            )
+            .await
+            .expect("quick redact resp");
+        assert_eq!(quick_redact.status(), StatusCode::OK);
+        assert!(
+            rt.config()
+                .resolved_hub_dir()
+                .join(zenko_core::HUB_SUBDIR_ZCRAFT)
+                .join("zcraft_smoke_redacted.pdf")
                 .is_file()
         );
 

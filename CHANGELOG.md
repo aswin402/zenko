@@ -4,6 +4,15 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.256] - 2026-12-21
+
+Shipped the **WebUI ZCraft Document Workbench** inside Zenko Hub — a clean 60/30/10 local document viewer & action studio with multi-page PNG page flipping, live Markdown/Excel sheet inspection, QA scoring, and one-click pure-Rust PDF/Office actions.
+
+### WebUI ZCraft Workbench & Expanded API (`crates/zenko-webui/src/{api/zcraft.rs,lib.rs}`, `crates/zenko-zcraft/src/constants.rs`, `webui/src/components/{hub/ZCraftWorkbenchDrawer.tsx,views/AutomationView.tsx}`)
+- **Jailed Live Document Inspection (`GET /api/zcraft/inspect`):** Inspects any workspace/hub document (PDF, DOCX, XLSX, PPTX, ODS, ODT, RTF, LaTeX, CSV, Markdown, HTML, EPUB, IPYNB, EML, Images) returning format telemetry, page/sheet/slide count, live extracted Markdown snippet (24k char cap), and formatted Excel sheet ranges (`read_xlsx_range_bytes`) with strict path-jail enforcement.
+- **Expanded One-Click Quick Actions (`POST /api/zcraft/quick-op`):** Extended centralized `PDF_QUICK_OPS` with `bates_stamp` (custom prefix + Bates/page footer), `protect_pdf` (PDF 2.0 AES-256 encryption), `redact_pdf` (destructive literal PII scrub), `notes_pages` (PowerPoint Speaker Notes PDF), and `handouts_4` (4-slides-per-page Letter handout grid PDF), all writing safely into `hub:zcraft/`.
+- **60/30/10 ZCraft Workbench Drawer (`ZCraftWorkbenchDrawer.tsx`, `AutomationView.tsx`):** Upgraded Zenko Hub with a focused Workbench opened from any supported Hub file featuring: multi-page PNG page flipper (`110`/`150` DPI), live Markdown viewer with one-click Copy, multi-sheet Excel grid switcher, live QA score badge (`/api/zcraft/qa`), **Save Copy To…** destination picker (`/api/zcraft/destinations` + `/api/zcraft/copy`), declarative format-aware action bar with inline parameter inputs (zero `window.prompt`), and one-click **Open Output** switching.
+
 ## [0.1.255] - 2026-12-21
 
 Shipped **Native Pure-Rust Raster Image Embedding** for Zenko ZCraft Word (`.docx`) and PowerPoint (`.pptx`) plus live `PPTX -> PDF/PNG` embedded picture rendering — zero extra crates, zero LibreOffice, and full workspace/hub path-jail enforcement.
