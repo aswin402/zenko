@@ -1341,9 +1341,9 @@ pub(crate) enum BrowserCmd {
 
 #[derive(Subcommand)]
 pub(crate) enum ZCraftCmd {
-    /// Inspect PDF or DOCX metadata, structure, tracked changes, and extracted text
+    /// Inspect PDF, DOCX, or XLSX/CSV metadata, structure, sheets, formulas, tracked changes, and extracted text
     Inspect {
-        /// Path to PDF or DOCX file
+        /// Path to PDF, DOCX, XLSX, or CSV file
         file: PathBuf,
         /// Detail level (`metadata_only` | `summary` | `full`)
         #[arg(long, default_value = "summary")]
@@ -1472,18 +1472,69 @@ pub(crate) enum ZCraftCmd {
         #[arg(long)]
         vars_json: String,
     },
-    /// Convert documents purely in Rust (`docx->pdf|md`, `md->pdf|docx`, `pdf->md|txt`)
+    /// Create a styled pure-Rust Excel `.xlsx` workbook from CSV or JSON sheet specs
+    CreateXlsx {
+        /// Output XLSX path
+        output: PathBuf,
+        /// Optional CSV file to import as a styled worksheet
+        #[arg(long)]
+        from_csv: Option<PathBuf>,
+        /// Optional JSON array of sheet specs (`[{name, headers, rows, column_formats, ...}]`)
+        #[arg(long)]
+        sheets_json: Option<String>,
+        /// Optional workbook title
+        #[arg(long)]
+        title: Option<String>,
+        /// Optional workbook author
+        #[arg(long)]
+        author: Option<String>,
+        /// Optional worksheet name when importing `--from-csv`
+        #[arg(long, default_value = "Data")]
+        sheet_name: String,
+        /// 60/30/10 theme (`vermilion_print` | `obsidian_vermilion` | `executive_slate` | `minimal_mono`)
+        #[arg(long, default_value = "vermilion_print")]
+        theme: String,
+    },
+    /// Surgically edit an `.xlsx` workbook (recalculating formulas while preserving charts/styles byte-for-byte)
+    EditXlsx {
+        /// Source XLSX path
+        input: PathBuf,
+        /// Output XLSX path (defaults to overwriting input)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Repeatable cell assignment `Sheet1!B2=2500` or `B4==SUM(B2:B3)`
+        #[arg(long = "set")]
+        set_cells: Vec<String>,
+        /// Optional JSON array of cell patch objects `[{"cell":"Sheet1!B2","value":2500}]`
+        #[arg(long)]
+        updates_json: Option<String>,
+        /// Optional JSON map of sheet name -> rows to append
+        #[arg(long)]
+        append_json: Option<String>,
+        /// Optional new worksheet name(s) to add
+        #[arg(long = "add-sheet")]
+        add_sheets: Vec<String>,
+    },
+    /// Evaluate all formulas in an `.xlsx` workbook and audit for errors (`#DIV/0!`, `#REF!`, `#NAME?`) or circular cycles
+    FormulaCheck {
+        /// Source XLSX path
+        input: PathBuf,
+    },
+    /// Convert documents purely in Rust (`docx->pdf|md`, `xlsx->csv|pdf|md`, `csv->xlsx|pdf|md`, `md->pdf|docx`, `pdf->md|txt`)
     Convert {
         /// Source file path
         input: PathBuf,
         /// Output file path (target format inferred from extension)
         output: PathBuf,
-        /// Optional theme for PDF/DOCX targets
+        /// Optional theme for PDF/DOCX/XLSX targets
         #[arg(long, default_value = "vermilion_print")]
         theme: String,
         /// Optional page size for PDF/DOCX targets
         #[arg(long, default_value = "letter")]
         page_size: String,
+        /// Optional worksheet name for `xlsx->csv` or `csv->xlsx`
+        #[arg(long)]
+        sheet_name: Option<String>,
     },
     /// Merge multiple PDF files into one PDF
     Merge {
@@ -1526,9 +1577,9 @@ pub(crate) enum ZCraftCmd {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
-    /// Rasterize PDF or DOCX page(s) to PNG using pure-Rust CPU `hayro` (zero Poppler/LibreOffice)
+    /// Rasterize PDF, DOCX, or XLSX page(s) to PNG using pure-Rust CPU `hayro` (zero Poppler/LibreOffice)
     Preview {
-        /// Source PDF or DOCX path
+        /// Source PDF, DOCX, or XLSX path
         input: PathBuf,
         /// Optional 1-based page range (default `1`)
         #[arg(long)]
@@ -1540,9 +1591,9 @@ pub(crate) enum ZCraftCmd {
         #[arg(short, long, default_value = ".")]
         out_dir: PathBuf,
     },
-    /// Validate PDF (optional PDF/A) or DOCX OOXML structure and unresolved placeholders
+    /// Validate PDF (optional PDF/A), DOCX OOXML, or XLSX structure & formulas
     Verify {
-        /// Source PDF or DOCX path
+        /// Source PDF, DOCX, or XLSX path
         input: PathBuf,
         /// Enforce strict PDF/A checks for PDFs
         #[arg(long)]
@@ -1555,6 +1606,6 @@ pub(crate) enum ZCraftCmd {
         /// Second file
         file_b: PathBuf,
     },
-    /// Run built-in deterministic Stage 1 + Stage 2 ZCraft PDF & DOCX latency benchmark
+    /// Run built-in deterministic Stage 1 + Stage 2 + Stage 3 ZCraft PDF, DOCX & XLSX latency benchmark
     Bench,
 }

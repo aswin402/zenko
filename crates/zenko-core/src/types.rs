@@ -10067,6 +10067,9 @@ pub enum ZCraftAction {
     EditDocx,
     RedlineDocx,
     FillTemplate,
+    CreateXlsx,
+    EditXlsx,
+    FormulaCheck,
     Convert,
     MergePdf,
     SplitPdf,
@@ -10087,6 +10090,13 @@ impl ZCraftAction {
             "edit_docx" | "patch_docx" | "replace_text" => Some(Self::EditDocx),
             "redline_docx" | "redline" | "track_changes" => Some(Self::RedlineDocx),
             "fill_template" | "template" => Some(Self::FillTemplate),
+            "create_xlsx" | "xlsx" | "build_xlsx" | "create_sheet" | "spreadsheet" => {
+                Some(Self::CreateXlsx)
+            }
+            "edit_xlsx" | "patch_xlsx" | "update_cells" => Some(Self::EditXlsx),
+            "formula_check" | "check_formulas" | "audit_formulas" | "recalc" => {
+                Some(Self::FormulaCheck)
+            }
             "convert" | "export" => Some(Self::Convert),
             "merge_pdf" | "merge" => Some(Self::MergePdf),
             "split_pdf" | "split" | "extract_pages" => Some(Self::SplitPdf),
@@ -10108,6 +10118,9 @@ impl ZCraftAction {
             Self::EditDocx => "edit_docx",
             Self::RedlineDocx => "redline_docx",
             Self::FillTemplate => "fill_template",
+            Self::CreateXlsx => "create_xlsx",
+            Self::EditXlsx => "edit_xlsx",
+            Self::FormulaCheck => "formula_check",
             Self::Convert => "convert",
             Self::MergePdf => "merge_pdf",
             Self::SplitPdf => "split_pdf",
@@ -10122,12 +10135,19 @@ impl ZCraftAction {
 
     pub fn is_mutating(self) -> bool {
         match self {
-            Self::Inspect | Self::ListForms | Self::Preview | Self::Verify | Self::Diff => false,
+            Self::Inspect
+            | Self::FormulaCheck
+            | Self::ListForms
+            | Self::Preview
+            | Self::Verify
+            | Self::Diff => false,
             Self::CreatePdf
             | Self::CreateDocx
             | Self::EditDocx
             | Self::RedlineDocx
             | Self::FillTemplate
+            | Self::CreateXlsx
+            | Self::EditXlsx
             | Self::Convert
             | Self::MergePdf
             | Self::SplitPdf

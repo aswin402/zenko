@@ -1,6 +1,6 @@
 //! Zenko ZCraft — 100% pure-Rust, zero-dependency Office & PDF productivity engine.
 //!
-//! Stage 1 delivers:
+//! Capabilities:
 //! - Unified addressable IR (`ir::ZCraftDoc`, `NodeSelector`, zero-regex Markdown parser)
 //! - Zip-bomb-safe lossless OOXML container + zero-regex XML FSM (`ooxml::OoxmlArchive`)
 //! - Exact TrueType/OpenType glyph measurement & cross-platform font discovery (`fonts::FontBundle`)
@@ -8,6 +8,8 @@
 //! - Structural PDF engine (`pdf::ops`: inspect, merge, split, watermark, AcroForm list & fill)
 //! - Pure-Rust CPU PDF -> PNG rasterizer (`pdf::render`, built on `hayro`)
 //! - Deterministic structural & PDF/A validator (`pdf::validate`)
+//! - Zero-regex stack template engine (`template`) & lossless Word `.docx` + Tracked Changes (`word`)
+//! - Pure-Rust Excel `.xlsx` / `.csv` engine with 35+ formula evaluator & cycle/error linter (`sheets`)
 //! - Linear-memory Myers/Patience document diffing (`diff`)
 
 pub mod constants;
@@ -17,6 +19,7 @@ pub mod fonts;
 pub mod ir;
 pub mod ooxml;
 pub mod pdf;
+pub mod sheets;
 pub mod template;
 pub mod word;
 
@@ -34,6 +37,14 @@ pub use pdf::{
     inspect_pdf_bytes, list_pdf_forms_bytes, merge_pdf_bytes, render_pdf_pages_to_png,
     split_pdf_bytes, validate_pdf_bytes, watermark_pdf_bytes,
 };
+pub use sheets::{
+    CellCoord, CellData, CellFormulaDiag, CellValue, ConditionalRuleSpec, FormulaCheckReport,
+    FormulaErrorKind, SheetGrid, SheetSpec, WorkbookModel, XlsxBuildReceipt, XlsxCellPatch,
+    XlsxCreateSpec, XlsxEditReceipt, XlsxEditRequest, XlsxInspectSummary, XlsxValidationReport,
+    build_xlsx_bytes, csv_to_xlsx_bytes, edit_xlsx_bytes, evaluate_workbook_formulas, format_a1,
+    inspect_xlsx_bytes, parse_a1, parse_csv, parse_sheet_cell_ref, parse_xlsx_workbook,
+    validate_xlsx_bytes, write_csv, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
+};
 pub use template::{TemplateRenderResult, render_template};
 pub use word::{
     DocxBuildReceipt, DocxCreateSpec, DocxEditReceipt, DocxEditRequest, DocxInspectSummary,
@@ -46,6 +57,7 @@ pub use word::{
 mod tests {
     use super::*;
     use lopdf::{Dictionary, Document as LopdfDoc, Object, Stream, StringFormat};
+    use serde_json::json;
     use std::collections::BTreeMap;
 
     #[test]
@@ -460,5 +472,237 @@ fn main() { println!("zcraft"); }
             .read_entry_utf8("word/comments.xml")
             .unwrap()
             .contains("Shortened payment terms per CFO approval."));
+    }
+
+    #[test]
+    fn sheets_a1_coords_and_rfc4180_csv_roundtrip() {
+        assert_eq!(format_a1(0, 0), "A1");
+        assert_eq!(format_a1(1, 26), "AA2");
+        assert_eq!(parse_a1("$B$12").unwrap(), CellCoord::new(11, 1));
+        assert_eq!(parse_a1("AA2").unwrap(), CellCoord::new(1, 26));
+        assert!(parse_a1("A0").is_err());
+
+        let (sheet, coord) = parse_sheet_cell_ref("'Q1 Sales'!$C$10").unwrap();
+        assert_eq!(sheet.as_deref(), Some("Q1 Sales"));
+        assert_eq!(coord, CellCoord::new(9, 2));
+
+        let csv_in = "Name,Note,Amount\r\n\"Acme, Inc.\",\"Line 1\n\"\"Quoted\"\"\",1250.5\r\nBeta,Plain,300\r\n";
+        let rows = parse_csv(csv_in);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1][0], "Acme, Inc.");
+        assert_eq!(rows[1][1], "Line 1\n\"Quoted\"");
+        assert_eq!(rows[1][2], "1250.5");
+
+        let serialized = write_csv(&rows);
+        assert_eq!(parse_csv(&serialized), rows);
+    }
+
+    #[test]
+    fn sheets_formula_engine_cross_sheet_financial_lookups_and_cycle_detection() {
+        let spec = XlsxCreateSpec {
+            title: Some("Financial Model".into()),
+            author: Some("Zenko".into()),
+            theme: Some("vermilion_print".into()),
+            sheets: vec![
+                SheetSpec {
+                    name: "Sales".into(),
+                    headers: vec!["SKU".into(), "Region".into(), "Revenue".into(), "Margin".into()],
+                    rows: vec![
+                        vec![json!("A10"), json!("North"), json!(1000), json!(0.40)],
+                        vec![json!("B20"), json!("South"), json!(1500), json!(0.45)],
+                        vec![json!("C30"), json!("North"), json!(2500), json!(0.50)],
+                    ],
+                    column_formats: vec!["general".into(), "general".into(), "currency".into(), "percent".into()],
+                    conditional_rules: vec![ConditionalRuleSpec {
+                        range: "C2:C4".into(),
+                        operator: "greater_than".into(),
+                        threshold: "1200".into(),
+                    }],
+                    ..Default::default()
+                },
+                SheetSpec {
+                    name: "Summary".into(),
+                    headers: vec!["Metric".into(), "Value".into()],
+                    rows: vec![
+                        vec![json!("Total Revenue"), json!("=SUM(Sales!C2:C4)")],
+                        vec![json!("Avg Revenue"), json!("=AVERAGE(Sales!C2:C4)")],
+                        vec![json!("North Revenue"), json!("=SUMIF(Sales!B2:B4, \"North\", Sales!C2:C4)")],
+                        vec![json!("North Count"), json!("=COUNTIF(Sales!B2:B4, \"North\")")],
+                        vec![json!("B20 Lookup"), json!("=VLOOKUP(\"B20\", Sales!A2:D4, 3, FALSE)")],
+                        vec![json!("C30 XLookup"), json!("=XLOOKUP(\"C30\", Sales!A2:A4, Sales!D2:D4)")],
+                        vec![json!("IndexMatch"), json!("=INDEX(Sales!C2:C4, MATCH(\"A10\", Sales!A2:A4, 0))")],
+                        vec![json!("Status"), json!("=IF(B2>=4000, \"BEAT\", \"MISS\")")],
+                        vec![json!("NPV 10%"), json!("=ROUND(NPV(0.1, 1000, 1500, 2500), 2)")],
+                        vec![json!("PMT"), json!("=ROUND(PMT(0.05, 12, -10000), 2)")],
+                    ],
+                    ..Default::default()
+                },
+            ],
+        };
+
+        let (xlsx_bytes, rcpt) = build_xlsx_bytes(&spec).expect("build xlsx");
+        assert_eq!(rcpt.sheet_count, 2);
+        assert!(
+            rcpt.formula_report.zero_errors,
+            "formula errors: {:?}",
+            rcpt.formula_report.errors
+        );
+        assert_eq!(rcpt.formula_report.formula_count, 10);
+
+        let eval = &rcpt.formula_report.evaluated_cells;
+        assert_eq!(eval.get("Summary!B2"), Some(&CellValue::Number(5000.0)));
+        assert_eq!(eval.get("Summary!B4"), Some(&CellValue::Number(3500.0)));
+        assert_eq!(eval.get("Summary!B5"), Some(&CellValue::Number(2.0)));
+        assert_eq!(eval.get("Summary!B6"), Some(&CellValue::Number(1500.0)));
+        assert_eq!(eval.get("Summary!B7"), Some(&CellValue::Number(0.5)));
+        assert_eq!(eval.get("Summary!B8"), Some(&CellValue::Number(1000.0)));
+        assert_eq!(eval.get("Summary!B9"), Some(&CellValue::Text("BEAT".into())));
+        // NPV(0.1, 1000, 1500, 2500) = 1000/1.1 + 1500/1.21 + 2500/1.331 = 4027.05
+        assert_eq!(eval.get("Summary!B10"), Some(&CellValue::Number(4027.05)));
+        // PMT(0.05, 12, -10000) = 1128.25
+        assert_eq!(eval.get("Summary!B11"), Some(&CellValue::Number(1128.25)));
+
+        // Validate clean workbook
+        let val = validate_xlsx_bytes(&xlsx_bytes).expect("validate xlsx");
+        assert!(val.valid, "validation errors: {:?}", val.errors);
+        assert_eq!(val.formula_report.error_count, 0);
+
+        // Plant errors & a circular cycle: #DIV/0!, #NAME?, #REF!, and A1 <-> B1 cycle
+        let (bad_bytes, bad_rcpt) = build_xlsx_bytes(&XlsxCreateSpec {
+            sheets: vec![SheetSpec {
+                name: "Errors".into(),
+                headers: Vec::new(),
+                rows: vec![vec![
+                    json!("=B1+1"),
+                    json!("=A1+1"),
+                    json!("=10/0"),
+                    json!("=UNKNOWNFUNC(1)"),
+                    json!("=MissingSheet!A1"),
+                ]],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .expect("build bad xlsx");
+        assert!(!bad_rcpt.formula_report.zero_errors);
+        assert!(bad_rcpt.formula_report.cycle_count >= 1);
+        assert!(bad_rcpt.formula_report.error_count >= 4);
+
+        let bad_val = validate_xlsx_bytes(&bad_bytes).expect("validate bad xlsx");
+        assert!(!bad_val.valid);
+        assert!(bad_val
+            .formula_report
+            .errors
+            .iter()
+            .any(|d| d.error_kind == Some(FormulaErrorKind::Cycle)));
+        assert!(bad_val
+            .formula_report
+            .errors
+            .iter()
+            .any(|d| d.error_kind == Some(FormulaErrorKind::DivZero)));
+        assert!(bad_val
+            .formula_report
+            .errors
+            .iter()
+            .any(|d| d.error_kind == Some(FormulaErrorKind::Name)));
+        assert!(bad_val
+            .formula_report
+            .errors
+            .iter()
+            .any(|d| d.error_kind == Some(FormulaErrorKind::Ref)));
+    }
+
+    #[test]
+    fn sheets_surgical_edit_recalculates_preserves_charts_and_converts_to_csv_md_pdf_png() {
+        let (base_bytes, _) = build_xlsx_bytes(&XlsxCreateSpec {
+            title: Some("Q4 Ledger".into()),
+            author: Some("Zenko".into()),
+            theme: Some("obsidian_vermilion".into()),
+            sheets: vec![
+                SheetSpec {
+                    name: "Ledger".into(),
+                    headers: vec!["Item".into(), "Amount".into()],
+                    rows: vec![
+                        vec![json!("Core"), json!(200)],
+                        vec![json!("Add-on"), json!(300)],
+                        vec![json!("Total"), json!("=SUM(B2:B3)")],
+                    ],
+                    ..Default::default()
+                },
+                SheetSpec {
+                    name: "Archive".into(),
+                    headers: vec!["Quarter".into(), "Note".into()],
+                    rows: vec![vec![json!("Q3"), json!("Locked")]],
+                    ..Default::default()
+                },
+            ],
+        })
+        .expect("build base xlsx");
+
+        // Inject a synthetic untouched Excel chart part to prove byte-for-byte preservation!
+        let mut archive = OoxmlArchive::from_bytes(&base_bytes).expect("open xlsx");
+        let sentinel_chart = b"<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:title>Preserved</c:title></c:chartSpace>".to_vec();
+        archive
+            .write_entry("xl/charts/chart1.xml", &sentinel_chart)
+            .expect("inject chart");
+        let untouched_sheet2_before = archive.read_entry("xl/worksheets/sheet2.xml").unwrap().to_vec();
+        let seeded_bytes = archive.to_bytes().unwrap();
+
+        // Surgically edit Ledger!B2 from 200 -> 700, keeping Archive + chart1.xml completely untouched!
+        let (edited_bytes, edit_rcpt) = edit_xlsx_bytes(
+            &seeded_bytes,
+            &XlsxEditRequest {
+                cell_updates: vec![XlsxCellPatch {
+                    cell: "Ledger!B2".into(),
+                    sheet: None,
+                    value: json!(700),
+                }],
+                ..Default::default()
+            },
+        )
+        .expect("edit xlsx");
+
+        assert_eq!(edit_rcpt.cells_updated, 1);
+        assert!(edit_rcpt.formula_report.zero_errors);
+        assert_eq!(
+            edit_rcpt.formula_report.evaluated_cells.get("Ledger!B4"),
+            Some(&CellValue::Number(1000.0))
+        );
+        assert!(edit_rcpt.untouched_parts_preserved >= 2);
+
+        // Verify byte-for-byte untouched preservation of chart1.xml and Archive sheet2.xml!
+        let after_archive = OoxmlArchive::from_bytes(&edited_bytes).unwrap();
+        assert_eq!(
+            after_archive.read_entry("xl/charts/chart1.xml").unwrap(),
+            sentinel_chart.as_slice(),
+            "untouched chart XML must survive surgical edit byte-for-byte!"
+        );
+        assert_eq!(
+            after_archive.read_entry("xl/worksheets/sheet2.xml").unwrap(),
+            untouched_sheet2_before.as_slice(),
+            "untouched worksheet must survive surgical edit byte-for-byte!"
+        );
+
+        let inspected = inspect_xlsx_bytes(&edited_bytes, Some("ledger.xlsx".into())).unwrap();
+        assert_eq!(inspected.chart_count, 1);
+        assert_eq!(inspected.total_formulas, 1);
+        assert!(inspected.doc.plain_text().contains("1000"));
+
+        // CSV round-trip
+        let csv_out = xlsx_to_csv(&edited_bytes, Some("Ledger")).expect("xlsx->csv");
+        assert!(csv_out.contains("Total,1000"));
+        let (from_csv_bytes, csv_rcpt) =
+            csv_to_xlsx_bytes(&csv_out, Some("Imported"), None).expect("csv->xlsx");
+        assert_eq!(csv_rcpt.sheet_count, 1);
+        assert!(validate_xlsx_bytes(&from_csv_bytes).unwrap().valid);
+
+        // Markdown & Pure-Rust PDF -> hayro PNG preview
+        let md = xlsx_to_markdown(&edited_bytes).expect("xlsx->md");
+        assert!(md.contains("| Total | 1000 |"));
+        let (pdf_bytes, pdf_rcpt) =
+            xlsx_to_pdf_bytes(&edited_bytes, Some("vermilion_print"), None).expect("xlsx->pdf");
+        assert!(pdf_rcpt.pages >= 1);
+        let pngs = render_pdf_pages_to_png(pdf_bytes, Some("1"), Some(96.0)).expect("hayro png");
+        assert!(pngs[0].png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 }

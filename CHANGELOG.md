@@ -4,6 +4,20 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.238] - 2026-12-21
+
+Shipped **Stage 3 of Zenko ZCraft (`crates/zenko-zcraft/src/sheets/`)** — a 100% pure-Rust, zero-extra-crate Excel (`.xlsx`) & RFC-4180 CSV engine with an embedded 35+ function Excel formula evaluator, deterministic cycle/error linter, lossless chart/style-preserving surgical editor, and pure-Rust XLSX→PDF→PNG visual previews.
+
+### Pure-Rust ZCraft Sheets (`.xlsx` / `.csv`) & Formula Engine (`crates/zenko-zcraft/src/sheets/{mod,model,formula,create,inspect,surgical,validate}.rs`)
+- **Coordinate Algebra & RFC-4180 CSV FSM (`sheets/model.rs`):** Built deterministic A1 / `$B$4` / `'Q1 Sales'!A1:D10` coordinate parsing/formatting, typed cell values (`Empty`, `Number`, `Text`, `Bool`, `Error`), and a zero-regex RFC-4180 CSV parser/writer supporting quoted fields, escaped quotes, and embedded commas/newlines.
+- **Pure-Rust 35+ Function Excel Formula Evaluator & Dependency-Graph Cycle/Error Linter (`sheets/formula.rs`):** Built a recursive-descent Excel formula parser & evaluator with cross-sheet references and memoized dependency-graph traversal supporting aggregation (`SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `COUNTA`, `MEDIAN`, `PRODUCT`, `STDEV`), conditional aggregation (`SUMIF`, `COUNTIF`, `AVERAGEIF`), logic (`IF`, `IFS`, `AND`, `OR`, `NOT`, `IFERROR`), lookups (`VLOOKUP`, `HLOOKUP`, `XLOOKUP`, `INDEX`, `MATCH`), financial math (`NPV`, `IRR`, `PMT`, `FV`, `PV`), numeric (`ROUND`, `ABS`, `SQRT`, `POWER`, `MOD`), and text functions (`LEN`, `LOWER`, `UPPER`, `TRIM`, `LEFT`, `RIGHT`, `MID`, `CONCAT`), flagging `#DIV/0!`, `#REF!`, `#NAME?`, `#VALUE!`, `#N/A`, `#NUM!`, stale formula caches, and circular reference chains (`#CYCLE!`).
+- **ECMA-376 Styled `.xlsx` Compiler (`sheets/create.rs`):** Generates multi-sheet `.xlsx` workbooks directly over `OoxmlArchive` with strict 60/30/10 themes, pre-evaluated formula caches (`<f>` + `<v>`), deterministic auto-column width sizing, frozen top headers (`ySplit="1"`), `<autoFilter>`, zebra stripes, currency/percent/integer number formats, and native OOXML `<conditionalFormatting>` rules.
+- **Lossless Surgical `.xlsx` Editor & Converters (`sheets/inspect.rs`, `sheets/surgical.rs`, `sheets/validate.rs`):** Patches cell updates, appended rows, and newly added sheets while recalculating all cross-sheet formulas and preserving untouched worksheets, charts, drawings, styles, and media parts **byte-for-byte**; provides pure-Rust CSV ↔ XLSX, XLSX → Markdown, XLSX → PDF (`krilla`) → PNG (`hayro`), and deterministic OOXML + formula QA validation.
+
+### Deferred `zcraft` Tool & `zenko zcraft` CLI Expansion (`crates/zenko-core/`, `crates/zenko-tools/src/zcraft_tool.rs`, `crates/zenko-cli/src/{cli,zcraft_cmd}.rs`)
+- **Stage 3 Actions on Single Deferred `zcraft` Tool:** Added `create_xlsx`, `edit_xlsx`, and read-only `formula_check` (gated properly in Plan Mode & read-only subagents), extended `inspect`/`convert`/`preview`/`verify`/`diff` for `.xlsx`/`.csv`, and wired pure-Rust `XLSX -> krilla PDF -> hayro PNG` previews with automatic `vision_attached: true` while keeping `0` eager wire overhead, `0` sibling collisions, and `0` black-hole tools.
+- **CLI Subcommands (`zenko zcraft`):** Added `create-xlsx`, `edit-xlsx`, `formula-check`, expanded `inspect`/`convert`/`preview`/`verify`/`diff` for `.xlsx`/`.csv`, and added Stage 3 spreadsheet timings to `zenko zcraft bench`.
+
 ## [0.1.237] - 2026-12-21
 
 Shipped **Stage 2 of Zenko ZCraft (`crates/zenko-zcraft`)** — a 100% pure-Rust, zero-dependency Word (`.docx`) surgical editing, Tracked Changes redlining, zero-regex template, and pure-Rust DOCX→PDF/PNG engine.

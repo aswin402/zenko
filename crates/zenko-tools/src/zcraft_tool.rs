@@ -1,15 +1,17 @@
 //! Deferred `zcraft` Tool — 100% Pure-Rust Office & PDF Productivity Suite.
 //!
-//! Stage 1 + Stage 2 capabilities (zero Python/Node/LibreOffice/Poppler):
-//! - `inspect`: PDF & DOCX structural inspection (metadata, pages, tracked changes, comments, outline, text)
-//! - `create_pdf` / `create_docx`: High-craft styled multi-page PDF (`krilla`) & ECMA-376 DOCX creation
+//! Stage 1 + Stage 2 + Stage 3 capabilities (zero Python/Node/LibreOffice/Poppler):
+//! - `inspect`: PDF, DOCX & XLSX/CSV structural inspection (metadata, pages, sheets, formulas, tracked changes, comments)
+//! - `create_pdf` / `create_docx` / `create_xlsx`: Styled multi-page PDF (`krilla`), ECMA-376 DOCX & XLSX creation
 //! - `edit_docx`: Lossless path-addressed (`p[N]`, `table[T].r[R].c[C]`) & cross-run coalesced DOCX editing
 //! - `redline_docx`: Native Word Tracked Changes (`<w:ins>`/`<w:del>`) + `<w:comment>` redlining
 //! - `fill_template`: Lossless DOCX zero-regex FSM template engine (`{{var}}`, `{{#if}}`, `{{#each}}`)
-//! - `convert`: Pure-Rust cross-format conversion (DOCX->PDF/MD, MD->PDF/DOCX, PDF->MD/TXT)
+//! - `edit_xlsx`: Lossless surgical XLSX editing preserving untouched sheets, charts, styles & media byte-for-byte + formula recalculation
+//! - `formula_check`: Deterministic Excel formula evaluator & cycle/`#DIV/0!`/`#REF!`/`#NAME?` linter (35+ functions)
+//! - `convert`: Pure-Rust cross-format conversion (DOCX/XLSX/CSV/MD/PDF)
 //! - `merge_pdf` / `split_pdf` / `watermark_pdf` / `list_forms` / `fill_form`: Structural PDF & AcroForms
-//! - `preview`: Pure-Rust CPU PNG rasterization (`hayro`, including DOCX -> krilla PDF -> hayro PNG!)
-//! - `verify`: Deterministic structural, OOXML tag-balance, unresolved-placeholder & PDF/A linter
+//! - `preview`: Pure-Rust CPU PNG rasterization (`hayro`, including DOCX/XLSX -> krilla PDF -> hayro PNG!)
+//! - `verify`: Deterministic structural, OOXML tag-balance, formula-error, unresolved-placeholder & PDF/A linter
 //! - `diff`: Linear-memory Myers paragraph + inline word diff
 
 use crate::doc_extract::try_extract_local_document;
@@ -30,11 +32,14 @@ use zenko_core::{
 use zenko_zcraft::constants::{DOCUMENT_THEMES, MAX_DOC_FILE_BYTES, PAGE_SIZE_PRESETS};
 use zenko_zcraft::{
     DetailLevel, DocumentFormat, DocxCreateSpec, DocxEditRequest, DocxRedlineRequest,
-    PdfCreateSpec, ZCraftBlock, ZCraftDoc, ZCraftError, build_docx_bytes, build_pdf_bytes,
-    diff_document_texts, docx_to_markdown, docx_to_pdf_bytes, edit_docx_bytes,
-    fill_docx_template_bytes, fill_pdf_forms, inspect_docx_bytes, inspect_pdf_bytes,
-    list_pdf_forms_bytes, merge_pdf_bytes, redline_docx_bytes, render_pdf_pages_to_png,
-    split_pdf_bytes, validate_docx_bytes, validate_pdf_bytes, watermark_pdf_bytes,
+    PdfCreateSpec, SheetSpec, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest, ZCraftBlock,
+    ZCraftDoc, ZCraftError, build_docx_bytes, build_pdf_bytes, build_xlsx_bytes, csv_to_xlsx_bytes,
+    diff_document_texts, docx_to_markdown, docx_to_pdf_bytes, edit_docx_bytes, edit_xlsx_bytes,
+    evaluate_workbook_formulas, fill_docx_template_bytes, fill_pdf_forms, inspect_docx_bytes,
+    inspect_pdf_bytes, inspect_xlsx_bytes, list_pdf_forms_bytes, merge_pdf_bytes, parse_csv,
+    parse_xlsx_workbook, redline_docx_bytes, render_pdf_pages_to_png, split_pdf_bytes,
+    validate_docx_bytes, validate_pdf_bytes, validate_xlsx_bytes, watermark_pdf_bytes, xlsx_to_csv,
+    xlsx_to_markdown, xlsx_to_pdf_bytes,
 };
 
 pub struct ZCraftTool;
@@ -73,21 +78,21 @@ impl Tool for ZCraftTool {
         let page_sizes: Vec<&str> = PAGE_SIZE_PRESETS.iter().map(|p| p.id).collect();
         ToolSpec {
             name: TOOL_ZCRAFT.into(),
-            description: "Pure-Rust PDF & DOCX productivity suite (ZCraft): create styled PDFs/DOCX from Markdown/blocks, surgically edit or redline DOCX with Tracked Changes & comments, fill templates, convert DOCX/PDF/MD, merge/split/watermark PDFs, fill AcroForms, rasterize PNG previews, validate, and diff.".into(),
+            description: "Pure-Rust PDF, DOCX & XLSX/CSV productivity suite (ZCraft): create styled PDFs/DOCX/XLSX, surgically edit or redline DOCX, edit & audit Excel formulas, fill templates & AcroForms, convert formats, merge/split/watermark PDFs, rasterize PNG previews, validate, and diff.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
                         "enum": ZCRAFT_ACTIONS,
-                        "description": "Operation: `inspect`, `create_pdf`, `create_docx`, `edit_docx`, `redline_docx`, `fill_template`, `convert`, `merge_pdf`, `split_pdf`, `watermark_pdf`, `list_forms`, `fill_form`, `preview`, `verify`, or `diff`"
+                        "description": "Operation: `inspect`, `create_pdf`, `create_docx`, `edit_docx`, `redline_docx`, `fill_template`, `create_xlsx`, `edit_xlsx`, `formula_check`, `convert`, `merge_pdf`, `split_pdf`, `watermark_pdf`, `list_forms`, `fill_form`, `preview`, `verify`, or `diff`"
                     },
                     "path": { "type": "string", "description": "Input document path (workspace-relative, `hub:...`, or `artifact:...`)" },
                     "output": { "type": "string", "description": "Output file path (workspace-relative or `hub:...`) for mutating actions" },
                     "inputs": { "type": "array", "items": { "type": "string" }, "description": "Ordered input PDF paths for `merge_pdf` (2..32 files)" },
                     "path_b": { "type": "string", "description": "Second document path for `diff`" },
                     "detail_level": { "type": "string", "enum": ["metadata_only", "summary", "full"], "description": "Verbosity for `inspect` (default `summary`)" },
-                    "title": { "type": "string", "description": "Document title for `create_pdf` / `create_docx`" },
+                    "title": { "type": "string", "description": "Document title for `create_pdf` / `create_docx` / `create_xlsx`" },
                     "subtitle": { "type": "string", "description": "Optional subtitle" },
                     "author": { "type": "string", "description": "Author name for metadata or `redline_docx` Tracked Changes" },
                     "subject": { "type": "string", "description": "Optional subject metadata" },
@@ -100,6 +105,11 @@ impl Tool for ZCraftTool {
                     "markdown": { "type": "string", "description": "Markdown body for `create_pdf` / `create_docx`" },
                     "markdown_file": { "type": "string", "description": "Optional path to a Markdown file to compile" },
                     "blocks": { "type": "array", "items": { "type": "object" }, "description": "Structured ZCraft blocks (`heading`, `paragraph`, `bullet_list`, `ordered_list`, `table`, `callout`, `code_block`, `key_value`, `image`, `divider`, `page_break`)" },
+                    "sheets": { "type": "array", "items": { "type": "object" }, "description": "Worksheet specs for `create_xlsx`: `[{ name, headers, rows, freeze_header?, auto_filter?, column_formats?, conditional_rules? }]`" },
+                    "cell_updates": { "type": "array", "items": { "type": "object" }, "description": "Cell patches for `edit_xlsx`: `[{ cell: \"Sheet1!B4\", sheet?, value }]` (supports numbers, strings, booleans, and `=...` formulas)" },
+                    "append_rows": { "type": "object", "description": "Map of sheet name -> array of rows to append in `edit_xlsx`" },
+                    "add_sheets": { "type": "array", "items": { "type": "string" }, "description": "Optional new worksheet names to add in `edit_xlsx`" },
+                    "sheet_name": { "type": "string", "description": "Optional worksheet name for `convert` (`xlsx->csv` or `csv->xlsx`)" },
                     "selector": { "type": "string", "description": "Addressable DOCX node selector (`p[N]` or `table[T].r[R].c[C]`) for `edit_docx` / `redline_docx`" },
                     "text": { "type": "string", "description": "New text for selector-based `edit_docx`" },
                     "append_paragraph": { "type": "string", "description": "Paragraph text to append to end of DOCX in `edit_docx`" },
@@ -107,7 +117,7 @@ impl Tool for ZCraftTool {
                     "replace": { "type": "string", "description": "Replacement text in `edit_docx` / `redline_docx`" },
                     "comment": { "type": "string", "description": "Optional Word margin comment attached to `redline_docx` changes" },
                     "variables": { "type": "object", "description": "Structured JSON variable map for `fill_template`" },
-                    "target_format": { "type": "string", "enum": ["pdf", "docx", "md", "txt"], "description": "Target format for `convert` (inferred from `output` extension if omitted)" },
+                    "target_format": { "type": "string", "enum": ["pdf", "docx", "xlsx", "csv", "md", "txt"], "description": "Target format for `convert` (inferred from `output` extension if omitted)" },
                     "pages": { "type": "string", "description": "1-based page range like `1`, `1-3`, or `1-3,5` (for `split_pdf`, `watermark_pdf`, `preview`)" },
                     "dpi": { "type": "number", "description": "Rasterization DPI for `preview` (72..300, default 144)" },
                     "values": { "type": "object", "description": "Key-value map of AcroForm field names to values for `fill_form`" },
@@ -140,6 +150,9 @@ impl Tool for ZCraftTool {
             ZCraftAction::EditDocx => handle_edit_docx(ctx, &args).await,
             ZCraftAction::RedlineDocx => handle_redline_docx(ctx, &args).await,
             ZCraftAction::FillTemplate => handle_fill_template(ctx, &args).await,
+            ZCraftAction::CreateXlsx => handle_create_xlsx(ctx, &args).await,
+            ZCraftAction::EditXlsx => handle_edit_xlsx(ctx, &args).await,
+            ZCraftAction::FormulaCheck => handle_formula_check(ctx, &args).await,
             ZCraftAction::Convert => handle_convert(ctx, &args).await,
             ZCraftAction::MergePdf => handle_merge_pdf(ctx, &args).await,
             ZCraftAction::SplitPdf => handle_split_pdf(ctx, &args).await,
@@ -241,6 +254,25 @@ fn load_document_ir(
     match ext.as_str() {
         "pdf" => inspect_pdf_bytes(bytes, Some(display_path)),
         "docx" => Ok(inspect_docx_bytes(bytes, Some(display_path))?.doc),
+        "xlsx" => Ok(inspect_xlsx_bytes(bytes, Some(display_path))?.doc),
+        "csv" => {
+            let text = String::from_utf8_lossy(bytes);
+            let rows = parse_csv(&text);
+            let mut doc = ZCraftDoc::new(DocumentFormat::Csv);
+            doc.path = Some(display_path);
+            doc.metadata.byte_size = bytes.len() as u64;
+            doc.metadata.page_count = 1;
+            if let Some((first, rest)) = rows.split_first() {
+                doc.blocks.push(ZCraftBlock::Table {
+                    caption: None,
+                    headers: first.clone(),
+                    rows: rest.to_vec(),
+                    alignments: Vec::new(),
+                });
+            }
+            doc.raw_text = Some(text.into_owned());
+            Ok(doc)
+        }
         _ => {
             if let Ok(Some(extracted)) =
                 try_extract_local_document(path, bytes, DOC_EXTRACT_MAX_OUTPUT_CHARS)
@@ -324,28 +356,48 @@ async fn handle_inspect(
     let detail = DetailLevel::parse(args.get("detail_level").and_then(Value::as_str));
 
     let view = tokio::task::spawn_blocking(move || {
-        if ext_lower(&resolved) == "docx" {
-            let summary = inspect_docx_bytes(&bytes, Some(display))?;
-            let mut val = summary.doc.to_view_json(detail);
-            if let Some(obj) = val.as_object_mut() {
-                obj.insert(
-                    "docx_telemetry".into(),
-                    json!({
-                        "paragraph_count": summary.paragraph_count,
-                        "table_count": summary.table_count,
-                        "tracked_insertions": summary.tracked_insertions,
-                        "tracked_deletions": summary.tracked_deletions,
-                        "comment_count": summary.comment_count,
-                        "header_parts": summary.header_parts,
-                        "footer_parts": summary.footer_parts,
-                        "media_count": summary.media_count,
-                    }),
-                );
+        match ext_lower(&resolved).as_str() {
+            "docx" => {
+                let summary = inspect_docx_bytes(&bytes, Some(display))?;
+                let mut val = summary.doc.to_view_json(detail);
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert(
+                        "docx_telemetry".into(),
+                        json!({
+                            "paragraph_count": summary.paragraph_count,
+                            "table_count": summary.table_count,
+                            "tracked_insertions": summary.tracked_insertions,
+                            "tracked_deletions": summary.tracked_deletions,
+                            "comment_count": summary.comment_count,
+                            "header_parts": summary.header_parts,
+                            "footer_parts": summary.footer_parts,
+                            "media_count": summary.media_count,
+                        }),
+                    );
+                }
+                Ok::<Value, ZCraftError>(val)
             }
-            return Ok::<Value, ZCraftError>(val);
+            "xlsx" => {
+                let summary = inspect_xlsx_bytes(&bytes, Some(display))?;
+                let mut val = summary.doc.to_view_json(detail);
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert(
+                        "xlsx_telemetry".into(),
+                        json!({
+                            "sheets": summary.sheets,
+                            "total_formulas": summary.total_formulas,
+                            "chart_count": summary.chart_count,
+                            "media_count": summary.media_count,
+                        }),
+                    );
+                }
+                Ok(val)
+            }
+            _ => {
+                let doc = load_document_ir(&resolved, &bytes, display)?;
+                Ok(doc.to_view_json(detail))
+            }
         }
-        let doc = load_document_ir(&resolved, &bytes, display)?;
-        Ok(doc.to_view_json(detail))
     })
     .await
     .map_err(|e| ZCraftError::io(format!("worker join failed: {e}"), "Retry inspect."))??;
@@ -591,6 +643,147 @@ async fn handle_fill_template(
     ))
 }
 
+async fn handle_create_xlsx(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_out = req_str(
+        args,
+        "output",
+        "Pass `output` (e.g. `model.xlsx` or `hub:artifacts/model.xlsx`).",
+    )?;
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+
+    let sheets_val = args.get("sheets").ok_or_else(|| {
+        ZCraftError::invalid_arg(
+            "missing required `sheets` array for `create_xlsx`",
+            "Pass `sheets: [{ \"name\": \"Summary\", \"headers\": [...], \"rows\": [...] }]`.",
+        )
+    })?;
+    let sheets: Vec<SheetSpec> = serde_json::from_value(sheets_val.clone()).map_err(|e| {
+        ZCraftError::invalid_arg(
+            format!("invalid `sheets` specification: {e}"),
+            "Each sheet requires `name` plus optional `headers`, `rows`, `freeze_header`, `auto_filter`, `column_formats`, `conditional_rules`.",
+        )
+    })?;
+
+    let spec = XlsxCreateSpec {
+        title: args.get("title").and_then(Value::as_str).map(ToOwned::to_owned),
+        author: args.get("author").and_then(Value::as_str).map(ToOwned::to_owned),
+        theme: args.get("theme").and_then(Value::as_str).map(ToOwned::to_owned),
+        sheets,
+    };
+
+    let (xlsx_bytes, receipt) = tokio::task::spawn_blocking(move || build_xlsx_bytes(&spec))
+        .await
+        .map_err(|e| ZCraftError::layout(format!("XLSX build worker failed: {e}"), "Retry create_xlsx."))??;
+
+    write_output_bytes(&out_path, &xlsx_bytes).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_edit_xlsx(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(args, "path", "Pass `path` to the `.xlsx` workbook to edit.")?;
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw_in);
+    let in_path = resolve_input(ctx, raw_in)?;
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let cell_updates: Vec<XlsxCellPatch> = match args.get("cell_updates") {
+        Some(v) if !v.is_null() => serde_json::from_value(v.clone()).map_err(|e| {
+            ZCraftError::invalid_arg(
+                format!("invalid `cell_updates` array: {e}"),
+                "Each patch must include `{ \"cell\": \"Sheet1!B2\", \"value\": ... }`.",
+            )
+        })?,
+        _ => Vec::new(),
+    };
+    let append_rows: BTreeMap<String, Vec<Vec<Value>>> = match args.get("append_rows") {
+        Some(v) if !v.is_null() => serde_json::from_value(v.clone()).map_err(|e| {
+            ZCraftError::invalid_arg(
+                format!("invalid `append_rows` map: {e}"),
+                "Map worksheet names to arrays of row arrays.",
+            )
+        })?,
+        _ => BTreeMap::new(),
+    };
+    let add_sheets: Vec<String> = match args.get("add_sheets") {
+        Some(v) if !v.is_null() => serde_json::from_value(v.clone()).map_err(|e| {
+            ZCraftError::invalid_arg(
+                format!("invalid `add_sheets` array: {e}"),
+                "Pass an array of worksheet name strings.",
+            )
+        })?,
+        _ => Vec::new(),
+    };
+
+    let req = XlsxEditRequest {
+        cell_updates,
+        append_rows,
+        add_sheets,
+    };
+
+    let (updated, receipt) = tokio::task::spawn_blocking(move || edit_xlsx_bytes(&src_bytes, &req))
+        .await
+        .map_err(|e| ZCraftError::io(format!("edit_xlsx worker failed: {e}"), "Retry edit_xlsx."))??;
+
+    write_output_bytes(&out_path, &updated).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_formula_check(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(
+        args,
+        "path",
+        "Pass `path` to an `.xlsx` workbook to audit formulas.",
+    )?;
+    let in_path = resolve_input(ctx, raw_in)?;
+    let display = format_display_rel_path(&in_path, &ctx.workspace_dir, &ctx.hub_dir, raw_in);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let report = tokio::task::spawn_blocking(move || {
+        let mut wb = parse_xlsx_workbook(&src_bytes)?;
+        Ok::<_, ZCraftError>(evaluate_workbook_formulas(&mut wb, false))
+    })
+    .await
+    .map_err(|e| ZCraftError::validation(format!("formula_check worker failed: {e}"), "Retry formula_check."))??;
+
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "path": display,
+            "report": report,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
 async fn handle_convert(
     ctx: &ToolContext,
     args: &Value,
@@ -612,6 +805,10 @@ async fn handle_convert(
         .get("page_size")
         .and_then(Value::as_str)
         .map(ToOwned::to_owned);
+    let sheet_name = args
+        .get("sheet_name")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
     let src_bytes = read_bounded_bytes(&in_path).await?;
 
     let (out_bytes, detail) = tokio::task::spawn_blocking(move || {
@@ -623,6 +820,43 @@ async fn handle_convert(
             }
             ("docx", "md" | "markdown" | "txt") => {
                 let md = docx_to_markdown(&src_bytes)?;
+                let len = md.len();
+                Ok((md.into_bytes(), json!({ "bytes": len })))
+            }
+            ("xlsx", "csv") => {
+                let csv = xlsx_to_csv(&src_bytes, sheet_name.as_deref())?;
+                let len = csv.len();
+                Ok((csv.into_bytes(), json!({ "bytes": len })))
+            }
+            ("xlsx", "md" | "markdown" | "txt") => {
+                let md = xlsx_to_markdown(&src_bytes)?;
+                let len = md.len();
+                Ok((md.into_bytes(), json!({ "bytes": len })))
+            }
+            ("xlsx", "pdf") => {
+                let (pdf, rcpt) =
+                    xlsx_to_pdf_bytes(&src_bytes, theme.as_deref(), page_size.as_deref())?;
+                Ok((pdf, json!({ "receipt": rcpt })))
+            }
+            ("csv", "xlsx") => {
+                let csv_text = String::from_utf8_lossy(&src_bytes);
+                let (xlsx, rcpt) =
+                    csv_to_xlsx_bytes(&csv_text, sheet_name.as_deref(), theme.as_deref())?;
+                Ok((xlsx, json!({ "receipt": rcpt })))
+            }
+            ("csv", "pdf") => {
+                let csv_text = String::from_utf8_lossy(&src_bytes);
+                let (xlsx, _) =
+                    csv_to_xlsx_bytes(&csv_text, sheet_name.as_deref(), theme.as_deref())?;
+                let (pdf, rcpt) =
+                    xlsx_to_pdf_bytes(&xlsx, theme.as_deref(), page_size.as_deref())?;
+                Ok((pdf, json!({ "receipt": rcpt })))
+            }
+            ("csv", "md" | "markdown") => {
+                let csv_text = String::from_utf8_lossy(&src_bytes);
+                let (xlsx, _) =
+                    csv_to_xlsx_bytes(&csv_text, sheet_name.as_deref(), theme.as_deref())?;
+                let md = xlsx_to_markdown(&xlsx)?;
                 let len = md.len();
                 Ok((md.into_bytes(), json!({ "bytes": len })))
             }
@@ -658,7 +892,7 @@ async fn handle_convert(
             }
             (from, to) => Err(ZCraftError::invalid_arg(
                 format!("unsupported pure-Rust conversion `{from}` -> `{to}`"),
-                "Supported conversions: `docx->pdf`, `docx->md`, `md->pdf`, `md->docx`, `pdf->md|txt`.",
+                "Supported conversions: `docx->pdf|md`, `xlsx->csv|pdf|md`, `csv->xlsx|pdf|md`, `md->pdf|docx`, `pdf->md|txt`.",
             )),
         }
     })
@@ -880,7 +1114,7 @@ async fn handle_preview(
     let raw_in = req_str(
         args,
         "path",
-        "Pass `path` to a PDF or DOCX document to rasterize.",
+        "Pass `path` to a PDF, DOCX, or XLSX document to rasterize.",
     )?;
     let in_path = resolve_input(ctx, raw_in)?;
     let display_in = format_display_rel_path(&in_path, &ctx.workspace_dir, &ctx.hub_dir, raw_in);
@@ -888,19 +1122,29 @@ async fn handle_preview(
     let pages = args.get("pages").and_then(Value::as_str).map(ToOwned::to_owned);
     let dpi = args.get("dpi").and_then(Value::as_f64).map(|d| d as f32);
     let theme = args.get("theme").and_then(Value::as_str).map(ToOwned::to_owned);
+    let page_size = args
+        .get("page_size")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
     let src_bytes = read_bounded_bytes(&in_path).await?;
 
     let (rendered, pipeline) = tokio::task::spawn_blocking(move || {
         let (pdf_bytes, pipe) = match ext.as_str() {
             "pdf" => (src_bytes, "hayro_pure_rust_cpu"),
             "docx" => {
-                let (pdf, _) = docx_to_pdf_bytes(&src_bytes, theme.as_deref(), None)?;
+                let (pdf, _) =
+                    docx_to_pdf_bytes(&src_bytes, theme.as_deref(), page_size.as_deref())?;
                 (pdf, "docx_krilla_hayro_pure_rust")
+            }
+            "xlsx" => {
+                let (pdf, _) =
+                    xlsx_to_pdf_bytes(&src_bytes, theme.as_deref(), page_size.as_deref())?;
+                (pdf, "xlsx_krilla_hayro_pure_rust")
             }
             other => {
                 return Err(ZCraftError::invalid_arg(
-                    format!("preview supports `.pdf` and `.docx` (got `.{other}`)"),
-                    "Convert or pass a `.pdf` or `.docx` path.",
+                    format!("preview supports `.pdf`, `.docx`, and `.xlsx` (got `.{other}`)"),
+                    "Convert or pass a `.pdf`, `.docx`, or `.xlsx` path.",
                 ));
             }
         };
@@ -966,7 +1210,7 @@ async fn handle_verify(
     let raw_in = req_str(
         args,
         "path",
-        "Pass `path` to a PDF or DOCX document to validate.",
+        "Pass `path` to a PDF, DOCX, or XLSX document to validate.",
     )?;
     let in_path = resolve_input(ctx, raw_in)?;
     let display_in = format_display_rel_path(&in_path, &ctx.workspace_dir, &ctx.hub_dir, raw_in);
@@ -983,9 +1227,13 @@ async fn handle_verify(
             let r = validate_docx_bytes(&src_bytes)?;
             Ok(serde_json::to_value(r).unwrap_or_default())
         }
+        "xlsx" => {
+            let r = validate_xlsx_bytes(&src_bytes)?;
+            Ok(serde_json::to_value(r).unwrap_or_default())
+        }
         other => Err(ZCraftError::invalid_arg(
-            format!("verify supports `.pdf` and `.docx` (got `.{other}`)"),
-            "Pass a `.pdf` or `.docx` file to verify.",
+            format!("verify supports `.pdf`, `.docx`, and `.xlsx` (got `.{other}`)"),
+            "Pass a `.pdf`, `.docx`, or `.xlsx` file to verify.",
         )),
     })
     .await
@@ -1228,6 +1476,145 @@ mod tests {
             .unwrap();
         assert!(!converted.is_error, "convert failed: {}", converted.content);
         assert!(ws.join("msa.pdf").is_file());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn zcraft_tool_xlsx_create_edit_formula_check_convert_and_preview() {
+        let base = std::env::temp_dir().join(format!("zenko_zcraft_xlsx_{}", zenko_core::new_id()));
+        let ws = base.join("ws");
+        let hub = base.join("hub");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&hub).unwrap();
+        let ctx = test_ctx(&ws, &hub);
+        let tool = ZCraftTool::new();
+
+        // 1. Create styled multi-sheet Excel workbook with cross-sheet formulas
+        let created = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_xlsx",
+                    "output": "q4.xlsx",
+                    "title": "Q4 Budget",
+                    "theme": "vermilion_print",
+                    "sheets": [
+                        {
+                            "name": "Items",
+                            "headers": ["Category", "Spend"],
+                            "rows": [
+                                ["Compute", 1200],
+                                ["Storage", 300]
+                            ],
+                            "column_formats": ["general", "currency"]
+                        },
+                        {
+                            "name": "Summary",
+                            "headers": ["Metric", "Value"],
+                            "rows": [
+                                ["Total", "=SUM(Items!B2:B3)"],
+                                ["Status", "=IF(B2<=2000, \"OK\", \"OVER\")"]
+                            ]
+                        }
+                    ]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!created.is_error, "create_xlsx failed: {}", created.content);
+        assert!(created.content.contains("\"zero_errors\": true"));
+
+        // 2. Surgically edit Items!B2 -> 2500 and verify Summary recalculates!
+        let edited = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "edit_xlsx",
+                    "path": "q4.xlsx",
+                    "cell_updates": [
+                        { "cell": "Items!B2", "value": 2500 }
+                    ]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!edited.is_error, "edit_xlsx failed: {}", edited.content);
+        assert!(edited.content.contains("2800"));
+        assert!(edited.content.contains("\"OVER\""));
+
+        // 3. Audit formulas with read-only `formula_check`
+        let audited = tool
+            .execute(
+                &ctx,
+                json!({ "action": "formula_check", "path": "q4.xlsx" }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!audited.is_error, "formula_check failed: {}", audited.content);
+        assert!(audited.content.contains("\"zero_errors\": true"));
+
+        // 4. Verify + Inspect XLSX
+        let verified = tool
+            .execute(
+                &ctx,
+                json!({ "action": "verify", "path": "q4.xlsx" }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!verified.is_error);
+        assert!(verified.content.contains("\"valid\": true"));
+
+        let inspected = tool
+            .execute(
+                &ctx,
+                json!({ "action": "inspect", "path": "q4.xlsx" }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!inspected.is_error);
+        assert!(inspected.content.contains("\"xlsx_telemetry\""));
+
+        // 5. Convert XLSX -> CSV -> XLSX & XLSX -> PDF
+        let to_csv = tool
+            .execute(
+                &ctx,
+                json!({ "action": "convert", "path": "q4.xlsx", "output": "summary.csv", "sheet_name": "Summary" }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!to_csv.is_error, "xlsx->csv failed: {}", to_csv.content);
+        let csv_body = std::fs::read_to_string(ws.join("summary.csv")).unwrap();
+        assert!(csv_body.contains("Total,2800"));
+
+        let to_pdf = tool
+            .execute(
+                &ctx,
+                json!({ "action": "convert", "path": "q4.xlsx", "output": "q4.pdf" }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!to_pdf.is_error, "xlsx->pdf failed: {}", to_pdf.content);
+        assert!(ws.join("q4.pdf").is_file());
+
+        // 6. Pure-Rust XLSX -> PDF -> hayro PNG preview with auto-vision!
+        let preview = tool
+            .execute(
+                &ctx,
+                json!({ "action": "preview", "path": "q4.xlsx", "pages": "1", "dpi": 96 }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!preview.is_error, "xlsx preview failed: {}", preview.content);
+        assert_eq!(preview.metadata.unwrap()["vision_attached"], json!(true));
 
         let _ = std::fs::remove_dir_all(&base);
     }

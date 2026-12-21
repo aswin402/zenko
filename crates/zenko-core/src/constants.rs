@@ -5394,7 +5394,7 @@ pub const MEMORY_SUPERSEDE_CONTRADICTION_MARKERS: &[&str] = &[
 
 // ─── Native Pure-Rust Office & PDF Suite (Zenko ZCraft) Constants ───────────
 
-pub const ZCRAFT_ENVIRONMENT_POLICY: &str = "zcraft_policy: Zenko ZCraft (`zcraft`) is a 100% pure-Rust document & PDF/DOCX engine (zero Python, Node.js, LibreOffice, or Poppler). Use `zcraft` for styled PDF & Word DOCX creation (`create_pdf`, `create_docx` from Markdown/blocks with strict 60/30/10 themes), lossless surgical DOCX editing (`edit_docx` via `p[N]` / `table[T].r[R].c[C]` or cross-run `find`/`replace`), native Word Tracked Changes & comments (`redline_docx`), lossless template filling (`fill_template`), pure-Rust conversion (`convert`: DOCX->PDF/MD, MD->PDF/DOCX, PDF->MD/TXT), structural PDF ops (`merge_pdf`, `split_pdf`, `watermark_pdf`), AcroForms (`list_forms`, `fill_form`), pure-Rust CPU PNG previews (`preview` on PDF or DOCX, auto-attached for multimodal QA), deterministic validation (`verify`), and diffing (`diff`).";
+pub const ZCRAFT_ENVIRONMENT_POLICY: &str = "zcraft_policy: Zenko ZCraft (`zcraft`) is a 100% pure-Rust document & Office suite for PDF, DOCX, and XLSX/CSV (zero Python, Node.js, LibreOffice, or Poppler). Use `zcraft` for styled PDF & DOCX creation (`create_pdf`, `create_docx` with 60/30/10 themes), lossless surgical DOCX editing (`edit_docx`), native Tracked Changes & comments (`redline_docx`), lossless template filling (`fill_template`), styled multi-sheet Excel `.xlsx` creation & surgical recalculating edits preserving charts/styles byte-for-byte (`create_xlsx`, `edit_xlsx`), deterministic Excel formula & cycle auditing (`formula_check` across 35+ functions), pure-Rust conversion (`convert`: DOCX/XLSX/CSV/MD/PDF), structural PDF ops (`merge_pdf`, `split_pdf`, `watermark_pdf`), AcroForms (`list_forms`, `fill_form`), pure-Rust CPU PNG previews (`preview` on PDF/DOCX/XLSX, auto-attached for multimodal QA), deterministic validation (`verify`), and diffing (`diff`).";
 
 pub const ZCRAFT_ACTIONS: &[&str] = &[
     "inspect",
@@ -5403,6 +5403,9 @@ pub const ZCRAFT_ACTIONS: &[&str] = &[
     "edit_docx",
     "redline_docx",
     "fill_template",
+    "create_xlsx",
+    "edit_xlsx",
+    "formula_check",
     "convert",
     "merge_pdf",
     "split_pdf",

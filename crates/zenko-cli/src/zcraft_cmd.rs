@@ -1,4 +1,4 @@
-//! CLI handler for `zenko zcraft` — Pure-Rust PDF & DOCX productivity subcommands.
+//! CLI handler for `zenko zcraft` — Pure-Rust PDF, DOCX & XLSX/CSV productivity subcommands.
 
 use crate::cli::ZCraftCmd;
 use anyhow::{Context, Result};
@@ -9,11 +9,14 @@ use std::path::Path;
 use std::time::Instant;
 use zenko_zcraft::{
     CellAlign, DetailLevel, DocxCreateSpec, DocxEditRequest, DocxRedlineRequest, PdfCreateSpec,
-    ZCraftBlock, build_docx_bytes, build_pdf_bytes, diff_document_texts, docx_to_markdown,
-    docx_to_pdf_bytes, edit_docx_bytes, fill_docx_template_bytes, fill_pdf_forms,
-    inspect_docx_bytes, inspect_pdf_bytes, list_pdf_forms_bytes, merge_pdf_bytes,
+    SheetSpec, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest, ZCraftBlock, build_docx_bytes,
+    build_pdf_bytes, build_xlsx_bytes, csv_to_xlsx_bytes, diff_document_texts, docx_to_markdown,
+    docx_to_pdf_bytes, edit_docx_bytes, edit_xlsx_bytes, evaluate_workbook_formulas,
+    fill_docx_template_bytes, fill_pdf_forms, inspect_docx_bytes, inspect_pdf_bytes,
+    inspect_xlsx_bytes, list_pdf_forms_bytes, merge_pdf_bytes, parse_csv, parse_xlsx_workbook,
     redline_docx_bytes, render_pdf_pages_to_png, split_pdf_bytes, validate_docx_bytes,
-    validate_pdf_bytes, watermark_pdf_bytes,
+    validate_pdf_bytes, validate_xlsx_bytes, watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown,
+    xlsx_to_pdf_bytes,
 };
 
 pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
@@ -43,6 +46,34 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                         );
                     }
                     v
+                }
+                "xlsx" => {
+                    let s = inspect_xlsx_bytes(&bytes, Some(file.display().to_string()))
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    let mut v = s.doc.to_view_json(lvl);
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert(
+                            "xlsx_telemetry".into(),
+                            json!({
+                                "sheets": s.sheets,
+                                "total_formulas": s.total_formulas,
+                                "chart_count": s.chart_count,
+                                "media_count": s.media_count,
+                            }),
+                        );
+                    }
+                    v
+                }
+                "csv" => {
+                    let rows = parse_csv(&String::from_utf8_lossy(&bytes));
+                    let col_count = rows.iter().map(Vec::len).max().unwrap_or(0);
+                    json!({
+                        "format": "csv",
+                        "path": file.display().to_string(),
+                        "rows": rows.len(),
+                        "cols": col_count,
+                        "preview": rows.iter().take(10).collect::<Vec<_>>(),
+                    })
                 }
                 _ => {
                     let doc = inspect_pdf_bytes(&bytes, Some(file.display().to_string()))
@@ -191,11 +222,100 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 json_out,
             );
         }
+        ZCraftCmd::CreateXlsx {
+            output,
+            from_csv,
+            sheets_json,
+            title,
+            author,
+            sheet_name,
+            theme,
+        } => {
+            let (bytes, receipt) = if let Some(csv_path) = from_csv {
+                let csv_text = std::fs::read_to_string(&csv_path)
+                    .with_context(|| format!("failed to read `{}`", csv_path.display()))?;
+                csv_to_xlsx_bytes(&csv_text, Some(&sheet_name), Some(&theme))
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
+            } else if let Some(raw_json) = sheets_json {
+                let sheets: Vec<SheetSpec> = serde_json::from_str(&raw_json)
+                    .context("invalid JSON array passed to --sheets-json")?;
+                let spec = XlsxCreateSpec {
+                    title,
+                    author,
+                    theme: Some(theme),
+                    sheets,
+                };
+                build_xlsx_bytes(&spec).map_err(|e| anyhow::anyhow!("{e}"))?
+            } else {
+                anyhow::bail!("pass either `--from-csv <file>` or `--sheets-json <json>`");
+            };
+            write_parent_and_file(&output, &bytes)?;
+            print_value(
+                &json!({ "output": output.display().to_string(), "receipt": receipt }),
+                json_out,
+            );
+        }
+        ZCraftCmd::EditXlsx {
+            input,
+            output,
+            set_cells,
+            updates_json,
+            append_json,
+            add_sheets,
+        } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let mut cell_updates: Vec<XlsxCellPatch> = match updates_json {
+                Some(raw) => serde_json::from_str(&raw)
+                    .context("invalid JSON array passed to --updates-json")?,
+                None => Vec::new(),
+            };
+            for spec in set_cells {
+                let Some((cell, raw_val)) = spec.split_once('=') else {
+                    anyhow::bail!("invalid `--set` argument `{spec}` (expected `CELL=VALUE`, e.g. `Sheet1!B2=2500`)");
+                };
+                let val = serde_json::Value::String(raw_val.to_string());
+                cell_updates.push(XlsxCellPatch {
+                    cell: cell.trim().to_string(),
+                    sheet: None,
+                    value: val,
+                });
+            }
+            let append_rows: BTreeMap<String, Vec<Vec<serde_json::Value>>> = match append_json {
+                Some(raw) => serde_json::from_str(&raw)
+                    .context("invalid JSON map passed to --append-json")?,
+                None => BTreeMap::new(),
+            };
+            let req = XlsxEditRequest {
+                cell_updates,
+                append_rows,
+                add_sheets,
+            };
+            let (updated, receipt) =
+                edit_xlsx_bytes(&src, &req).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let target = output.unwrap_or(input);
+            write_parent_and_file(&target, &updated)?;
+            print_value(
+                &json!({ "output": target.display().to_string(), "receipt": receipt }),
+                json_out,
+            );
+        }
+        ZCraftCmd::FormulaCheck { input } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let mut wb = parse_xlsx_workbook(&src).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let report = evaluate_workbook_formulas(&mut wb, false);
+            print_value(
+                &json!({ "input": input.display().to_string(), "report": report }),
+                json_out,
+            );
+        }
         ZCraftCmd::Convert {
             input,
             output,
             theme,
             page_size,
+            sheet_name,
         } => {
             let src = std::fs::read(&input)
                 .with_context(|| format!("failed to read `{}`", input.display()))?;
@@ -208,6 +328,37 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 ("docx", "md" | "markdown" | "txt") => docx_to_markdown(&src)
                     .map_err(|e| anyhow::anyhow!("{e}"))?
                     .into_bytes(),
+                ("xlsx", "csv") => xlsx_to_csv(&src, sheet_name.as_deref())
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
+                    .into_bytes(),
+                ("xlsx", "md" | "markdown" | "txt") => xlsx_to_markdown(&src)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
+                    .into_bytes(),
+                ("xlsx", "pdf") => xlsx_to_pdf_bytes(&src, Some(&theme), Some(&page_size))
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
+                    .0,
+                ("csv", "xlsx") => {
+                    let csv = String::from_utf8_lossy(&src);
+                    csv_to_xlsx_bytes(&csv, sheet_name.as_deref(), Some(&theme))
+                        .map_err(|e| anyhow::anyhow!("{e}"))?
+                        .0
+                }
+                ("csv", "pdf") => {
+                    let csv = String::from_utf8_lossy(&src);
+                    let (xlsx, _) = csv_to_xlsx_bytes(&csv, sheet_name.as_deref(), Some(&theme))
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    xlsx_to_pdf_bytes(&xlsx, Some(&theme), Some(&page_size))
+                        .map_err(|e| anyhow::anyhow!("{e}"))?
+                        .0
+                }
+                ("csv", "md" | "markdown") => {
+                    let csv = String::from_utf8_lossy(&src);
+                    let (xlsx, _) = csv_to_xlsx_bytes(&csv, sheet_name.as_deref(), Some(&theme))
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    xlsx_to_markdown(&xlsx)
+                        .map_err(|e| anyhow::anyhow!("{e}"))?
+                        .into_bytes()
+                }
                 ("md" | "markdown" | "txt", "pdf") => build_pdf_bytes(&PdfCreateSpec {
                     theme: Some(theme),
                     page_size: Some(page_size),
@@ -340,6 +491,9 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 "docx" => docx_to_pdf_bytes(&src, None, None)
                     .map_err(|e| anyhow::anyhow!("{e}"))?
                     .0,
+                "xlsx" => xlsx_to_pdf_bytes(&src, None, None)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
+                    .0,
                 _ => src,
             };
             let stem = input
@@ -369,6 +523,9 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
             let val = match ext_lower(&input).as_str() {
                 "docx" => serde_json::to_value(
                     validate_docx_bytes(&src).map_err(|e| anyhow::anyhow!("{e}"))?,
+                )?,
+                "xlsx" => serde_json::to_value(
+                    validate_xlsx_bytes(&src).map_err(|e| anyhow::anyhow!("{e}"))?,
                 )?,
                 _ => serde_json::to_value(
                     validate_pdf_bytes(&src, pdf_a).map_err(|e| anyhow::anyhow!("{e}"))?,
@@ -417,6 +574,10 @@ fn read_plain_for_diff(path: &Path) -> Result<String> {
             .map_err(|e| anyhow::anyhow!("{e}"))?
             .plain_text()),
         "docx" => Ok(inspect_docx_bytes(&bytes, Some(path.display().to_string()))
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .doc
+            .plain_text()),
+        "xlsx" => Ok(inspect_xlsx_bytes(&bytes, Some(path.display().to_string()))
             .map_err(|e| anyhow::anyhow!("{e}"))?
             .doc
             .plain_text()),
@@ -537,6 +698,88 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let docx_to_pdf_ms = t10.elapsed().as_secs_f64() * 1000.0;
 
+    // Stage 3 XLSX + Formula benchmarks
+    let xlsx_rows: Vec<Vec<serde_json::Value>> = (1..=40)
+        .map(|i| {
+            vec![
+                json!(format!("SKU-{i:03}")),
+                json!(if i % 2 == 0 { "North" } else { "South" }),
+                json!((i as f64) * 125.0),
+                json!(0.35 + ((i % 5) as f64) * 0.03),
+            ]
+        })
+        .collect();
+    let xlsx_spec = XlsxCreateSpec {
+        title: Some("Zenko ZCraft Sheets Benchmark".into()),
+        author: Some("Zenko".into()),
+        theme: Some("vermilion_print".into()),
+        sheets: vec![
+            SheetSpec {
+                name: "Sales".into(),
+                headers: vec!["SKU".into(), "Region".into(), "Revenue".into(), "Margin".into()],
+                rows: xlsx_rows,
+                column_formats: vec![
+                    "general".into(),
+                    "general".into(),
+                    "currency".into(),
+                    "percent".into(),
+                ],
+                ..Default::default()
+            },
+            SheetSpec {
+                name: "Summary".into(),
+                headers: vec!["Metric".into(), "Value".into()],
+                rows: vec![
+                    vec![json!("Total Revenue"), json!("=SUM(Sales!C2:C41)")],
+                    vec![json!("North Revenue"), json!("=SUMIF(Sales!B2:B41, \"North\", Sales!C2:C41)")],
+                    vec![json!("Avg Margin"), json!("=AVERAGE(Sales!D2:D41)")],
+                    vec![json!("Top Lookup"), json!("=VLOOKUP(\"SKU-040\", Sales!A2:D41, 3, FALSE)")],
+                    vec![json!("NPV 8%"), json!("=ROUND(NPV(0.08, 1000, 1500, 2200), 2)")],
+                ],
+                ..Default::default()
+            },
+        ],
+    };
+
+    let t11 = Instant::now();
+    let (xlsx_bytes, xlsx_rcpt) =
+        build_xlsx_bytes(&xlsx_spec).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let create_xlsx_ms = t11.elapsed().as_secs_f64() * 1000.0;
+
+    let t12 = Instant::now();
+    let (edited_xlsx, xlsx_edit_rcpt) = edit_xlsx_bytes(
+        &xlsx_bytes,
+        &XlsxEditRequest {
+            cell_updates: vec![XlsxCellPatch {
+                cell: "Sales!C2".into(),
+                sheet: None,
+                value: json!(9999.0),
+            }],
+            ..Default::default()
+        },
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let edit_xlsx_recalc_ms = t12.elapsed().as_secs_f64() * 1000.0;
+
+    let t13 = Instant::now();
+    let mut parsed_wb = parse_xlsx_workbook(&edited_xlsx).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let f_report = evaluate_workbook_formulas(&mut parsed_wb, false);
+    let formula_check_ms = t13.elapsed().as_secs_f64() * 1000.0;
+
+    let t14 = Instant::now();
+    let xlsx_val = validate_xlsx_bytes(&edited_xlsx).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let validate_xlsx_ms = t14.elapsed().as_secs_f64() * 1000.0;
+
+    let t15 = Instant::now();
+    let csv_str = xlsx_to_csv(&edited_xlsx, Some("Summary")).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let xlsx_to_csv_ms = t15.elapsed().as_secs_f64() * 1000.0;
+
+    let t16 = Instant::now();
+    let (_xlsx_pdf, xlsx_pdf_rcpt) =
+        xlsx_to_pdf_bytes(&edited_xlsx, Some("vermilion_print"), Some("a4_landscape"))
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let xlsx_to_pdf_ms = t16.elapsed().as_secs_f64() * 1000.0;
+
     let summary = json!({
         "pdf": {
             "pages_created": create_rcpt.pages,
@@ -554,6 +797,16 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             "comments": docx_val.comment_count,
             "valid": docx_val.valid,
         },
+        "xlsx": {
+            "xlsx_bytes": xlsx_rcpt.bytes,
+            "sheets": xlsx_rcpt.sheet_count,
+            "formulas": f_report.formula_count,
+            "zero_formula_errors": f_report.zero_errors,
+            "untouched_parts_preserved": xlsx_edit_rcpt.untouched_parts_preserved,
+            "csv_bytes": csv_str.len(),
+            "pdf_pages": xlsx_pdf_rcpt.pages,
+            "valid": xlsx_val.valid,
+        },
         "timings_ms": {
             "create_pdf": round2(create_pdf_ms),
             "inspect_pdf": round2(inspect_pdf_ms),
@@ -566,6 +819,12 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             "redline_docx": round2(redline_docx_ms),
             "validate_docx": round2(validate_docx_ms),
             "docx_to_pdf": round2(docx_to_pdf_ms),
+            "create_xlsx": round2(create_xlsx_ms),
+            "edit_xlsx_recalc": round2(edit_xlsx_recalc_ms),
+            "formula_check": round2(formula_check_ms),
+            "validate_xlsx": round2(validate_xlsx_ms),
+            "xlsx_to_csv": round2(xlsx_to_csv_ms),
+            "xlsx_to_pdf": round2(xlsx_to_pdf_ms),
         }
     });
     print_value(&summary, json_out);
