@@ -1605,6 +1605,9 @@ pub(crate) enum ZCraftCmd {
         /// Optional default slide transition (`fade` | `push` | `wipe` | `morph` | `cut` | `split`)
         #[arg(long)]
         transition: Option<String>,
+        /// Optional default entrance animation (`appear` | `fade` | `fly_in` | `wipe`)
+        #[arg(long)]
+        animation: Option<String>,
         /// Optional JSON object string of template variables (`{{var}}`, `{{#if}}`, `{{#each}}`)
         #[arg(long)]
         vars_json: Option<String>,
@@ -1638,6 +1641,23 @@ pub(crate) enum ZCraftCmd {
         #[arg(long)]
         add_slides_json: Option<String>,
     },
+    /// Losslessly reorder, duplicate, and/or delete slides in a `.pptx` deck preserving SlideMasters & media
+    OrganizePptx {
+        /// Source PPTX path
+        input: PathBuf,
+        /// Output PPTX path (defaults to overwriting input)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Comma-separated 1-based slide order (e.g. `4,1,2`)
+        #[arg(long)]
+        order: Option<String>,
+        /// Comma-separated 1-based slide indices to duplicate (e.g. `2`)
+        #[arg(long)]
+        duplicate: Option<String>,
+        /// Comma-separated 1-based slide indices to delete (e.g. `3`)
+        #[arg(long)]
+        delete: Option<String>,
+    },
     /// Convert documents purely in Rust (`docx/xlsx/pptx/csv/md/pdf`)
     Convert {
         /// Source file path
@@ -1653,6 +1673,9 @@ pub(crate) enum ZCraftCmd {
         /// Optional worksheet name for `xlsx->csv` or `csv->xlsx`
         #[arg(long)]
         sheet_name: Option<String>,
+        /// Optional PPTX->PDF export layout (`slides` | `notes_pages` | `handouts_2` | `handouts_3` | `handouts_4` | `handouts_6`)
+        #[arg(long, default_value = "slides")]
+        export_mode: String,
     },
     /// Merge multiple PDF files into one PDF
     Merge {

@@ -13,9 +13,10 @@ use crate::slides::layout_solver::{
     SlideLayoutAudit, SlideOverflowDiag, check_shape_overlaps, fit_paragraphs_to_box,
 };
 use crate::slides::model::{
-    ParsedShape, PptxCreateSpec, SlideAspect, SlideBox, SlideLayoutKind, SlideSpec, SlideTableSpec,
-    SlideTransitionKind, pt_to_emu,
+    ParsedShape, PptxCreateSpec, SlideAnimationKind, SlideAspect, SlideBox, SlideLayoutKind,
+    SlideSpec, SlideTableSpec, SlideTransitionKind, pt_to_emu,
 };
+use crate::pdf::inline::{InlineStyle, parse_inline_spans};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -24,6 +25,7 @@ pub struct PptxBuildReceipt {
     pub slide_count: usize,
     pub chart_count: usize,
     pub svg_elements_compiled: usize,
+    pub animations_count: usize,
     pub aspect: String,
     pub theme: String,
     pub notes_slides: usize,
@@ -198,6 +200,7 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
     let mut notes_indices: Vec<usize> = Vec::new();
     let mut next_chart_num = 1usize;
     let mut total_svg_elements = 0usize;
+    let mut total_animations = 0usize;
     let mut total_auto_fitted = 0usize;
     let mut all_overflows: Vec<SlideOverflowDiag> = Vec::new();
     let mut all_overlaps = Vec::new();
@@ -214,6 +217,7 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
             n
         });
         let effective_transition = slide_spec.transition.or(spec.default_transition);
+        let effective_animation = slide_spec.animation.or(spec.default_animation);
 
         let rendered = render_slide_xml(
             idx,
@@ -226,9 +230,11 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
             spec.slide_numbers,
             chart_num.is_some(),
             effective_transition,
+            effective_animation,
         );
         total_auto_fitted += rendered.auto_fitted;
         total_svg_elements += rendered.svg_elements;
+        total_animations += rendered.animations_count;
         all_overflows.extend(rendered.overflows);
         all_overlaps.extend(check_shape_overlaps(idx, &rendered.audit_shapes));
 
@@ -314,6 +320,7 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
             slide_count,
             chart_count,
             svg_elements_compiled: total_svg_elements,
+            animations_count: total_animations,
             aspect: aspect.as_str().to_string(),
             theme: theme.id.to_string(),
             notes_slides: notes_indices.len(),
@@ -326,6 +333,7 @@ pub(crate) struct RenderedSlideXml {
     pub xml: String,
     pub auto_fitted: usize,
     pub svg_elements: usize,
+    pub animations_count: usize,
     pub overflows: Vec<SlideOverflowDiag>,
     pub audit_shapes: Vec<ParsedShape>,
 }
@@ -339,6 +347,7 @@ struct SlideCanvas<'a> {
     overflows: Vec<SlideOverflowDiag>,
     auto_fitted: usize,
     svg_elements: usize,
+    anim_targets: Vec<(u32, usize)>,
     next_id: u32,
 }
 
@@ -353,6 +362,7 @@ impl<'a> SlideCanvas<'a> {
             overflows: Vec::new(),
             auto_fitted: 0,
             svg_elements: 0,
+            anim_targets: Vec::new(),
             next_id: 2,
         }
     }
@@ -462,12 +472,20 @@ impl<'a> SlideCanvas<'a> {
             &display_paras,
             fit.fitted_font_pt,
             color,
+            self.theme.accent,
             fill,
             border,
             align,
             bold,
             is_mono,
         ));
+        if matches!(
+            name,
+            "Body" | "LeftBody" | "RightBody" | "CodePanel" | "Quote" | "Takeaways"
+        ) || name.starts_with("MetricCard")
+        {
+            self.anim_targets.push((id, display_paras.len()));
+        }
         self.audit_shapes.push(ParsedShape {
             shape_id: id,
             name: name.to_string(),
@@ -534,6 +552,7 @@ pub(crate) fn render_slide_xml(
     slide_numbers: bool,
     has_chart: bool,
     transition: Option<SlideTransitionKind>,
+    animation: Option<SlideAnimationKind>,
 ) -> RenderedSlideXml {
     let (sw, sh) = aspect.size_pt();
     let layout = spec.resolved_layout(slide_index);
@@ -1010,6 +1029,12 @@ pub(crate) fn render_slide_xml(
     }
 
     let transition_xml = transition.map(render_transition_xml).unwrap_or_default();
+    let (timing_xml, animations_count) = match animation {
+        Some(anim) if !canvas.anim_targets.is_empty() => {
+            render_timing_xml(anim, &canvas.anim_targets, spec.animate_by_paragraph)
+        }
+        _ => (String::new(), 0),
+    };
     let bg_hex = hex_rgb(theme.page_bg);
     let xml = format!(
         concat!(
@@ -1025,21 +1050,112 @@ pub(crate) fn render_slide_xml(
             r#"{shapes_xml}"#,
             r#"</p:spTree></p:cSld>"#,
             r#"<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>"#,
-            r#"{transition_xml}"#,
+            r#"{transition_xml}{timing_xml}"#,
             r#"</p:sld>"#
         ),
         bg_hex = bg_hex,
         shapes_xml = canvas.shapes_xml,
-        transition_xml = transition_xml
+        transition_xml = transition_xml,
+        timing_xml = timing_xml
     );
 
     RenderedSlideXml {
         xml,
         auto_fitted: canvas.auto_fitted,
         svg_elements: canvas.svg_elements,
+        animations_count,
         overflows: canvas.overflows,
         audit_shapes: canvas.audit_shapes,
     }
+}
+
+/// Emits standards-compliant ECMA-376 `<p:timing>` entrance animations targeting content shapes
+/// (or individual paragraphs when `by_paragraph == true`).
+fn render_timing_xml(
+    anim: SlideAnimationKind,
+    targets: &[(u32, usize)],
+    by_paragraph: bool,
+) -> (String, usize) {
+    let (preset_id, preset_subtype) = anim.ecma_preset();
+    let dur_ms = match anim {
+        SlideAnimationKind::Appear => "1",
+        SlideAnimationKind::Fade => "500",
+        SlideAnimationKind::FlyIn | SlideAnimationKind::Wipe => "600",
+    };
+
+    let mut next_tn_id = 3u32;
+    let mut steps_xml = String::new();
+    let mut anim_count = 0usize;
+
+    let mut push_step = |spid: u32, para_idx: Option<usize>| {
+        let par1 = next_tn_id;
+        let par2 = next_tn_id + 1;
+        let par3 = next_tn_id + 2;
+        let set_id = next_tn_id + 3;
+        let eff_id = next_tn_id + 4;
+        next_tn_id += 5;
+        anim_count += 1;
+
+        let tgt_xml = match para_idx {
+            Some(pi) => format!(
+                r#"<p:spTgt spid="{spid}"><p:txEl><p:pRg st="{pi}" end="{pi}"/></p:txEl></p:spTgt>"#
+            ),
+            None => format!(r#"<p:spTgt spid="{spid}"/>"#),
+        };
+        let eff_xml = match anim {
+            SlideAnimationKind::Appear => String::new(),
+            SlideAnimationKind::Fade => format!(
+                r#"<p:animEffect transition="in" filter="fade"><p:cBhvr><p:cTn id="{eff_id}" dur="{dur_ms}"/><p:tgtEl>{tgt_xml}</p:tgtEl></p:cBhvr></p:animEffect>"#
+            ),
+            SlideAnimationKind::FlyIn => format!(
+                r#"<p:animEffect transition="in" filter="slide(fromBottom)"><p:cBhvr><p:cTn id="{eff_id}" dur="{dur_ms}"/><p:tgtEl>{tgt_xml}</p:tgtEl></p:cBhvr></p:animEffect>"#
+            ),
+            SlideAnimationKind::Wipe => format!(
+                r#"<p:animEffect transition="in" filter="wipe(right)"><p:cBhvr><p:cTn id="{eff_id}" dur="{dur_ms}"/><p:tgtEl>{tgt_xml}</p:tgtEl></p:cBhvr></p:animEffect>"#
+            ),
+        };
+
+        steps_xml.push_str(&format!(
+            concat!(
+                r#"<p:par><p:cTn id="{par1}" fill="hold"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst><p:childTnLst>"#,
+                r#"<p:par><p:cTn id="{par2}" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>"#,
+                r#"<p:par><p:cTn id="{par3}" presetID="{preset_id}" presetClass="entr" presetSubtype="{preset_subtype}" fill="hold" nodeType="clickEffect"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>"#,
+                r#"<p:set><p:cBhvr><p:cTn id="{set_id}" dur="1" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst></p:cTn><p:tgtEl>{tgt_xml}</p:tgtEl><p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="visible"/></p:to></p:set>"#,
+                r#"{eff_xml}"#,
+                r#"</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>"#
+            ),
+            par1 = par1,
+            par2 = par2,
+            par3 = par3,
+            preset_id = preset_id,
+            preset_subtype = preset_subtype,
+            set_id = set_id,
+            tgt_xml = tgt_xml,
+            eff_xml = eff_xml,
+        ));
+    };
+
+    for &(spid, para_count) in targets {
+        if by_paragraph && para_count > 1 {
+            for pi in 0..para_count {
+                push_step(spid, Some(pi));
+            }
+        } else {
+            push_step(spid, None);
+        }
+    }
+
+    let xml = format!(
+        concat!(
+            r#"<p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst>"#,
+            r#"<p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst>{steps_xml}</p:childTnLst></p:cTn>"#,
+            r#"<p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst>"#,
+            r#"<p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst>"#,
+            r#"</p:seq></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>"#
+        ),
+        steps_xml = steps_xml,
+    );
+    (xml, anim_count)
 }
 
 fn render_rect_xml(
@@ -1084,6 +1200,7 @@ fn render_shape_xml(
     paragraphs: &[String],
     font_pt: f32,
     color: Rgb8,
+    accent: Rgb8,
     fill: Option<Rgb8>,
     border: Option<Rgb8>,
     align: &str,
@@ -1096,6 +1213,7 @@ fn render_shape_xml(
     let cy = pt_to_emu(bounds.h);
     let sz_hundredths = (font_pt * 100.0).round() as u32;
     let color_hex = hex_rgb(color);
+    let accent_hex = hex_rgb(accent);
     let font_face = if is_mono {
         "Liberation Mono"
     } else {
@@ -1114,21 +1232,71 @@ fn render_shape_xml(
 
     let mut paras_xml = String::new();
     for p in paragraphs {
-        paras_xml.push_str(&format!(
-            concat!(
-                r#"<a:p><a:pPr algn="{align}"><a:spcAft><a:spcPts val="600"/></a:spcAft></a:pPr>"#,
-                r#"<a:r><a:rPr lang="en-US" sz="{sz}"{bold_attr} dirty="0">"#,
-                r#"<a:solidFill><a:srgbClr val="{color_hex}"/></a:solidFill>"#,
-                r#"<a:latin typeface="{font_face}"/></a:rPr>"#,
-                r#"<a:t>{text}</a:t></a:r></a:p>"#
-            ),
-            align = align,
-            sz = sz_hundredths,
-            bold_attr = bold_attr,
-            color_hex = color_hex,
-            font_face = font_face,
-            text = escape_xml(p),
-        ));
+        if is_mono {
+            paras_xml.push_str(&format!(
+                concat!(
+                    r#"<a:p><a:pPr algn="{align}"><a:spcAft><a:spcPts val="600"/></a:spcAft></a:pPr>"#,
+                    r#"<a:r><a:rPr lang="en-US" sz="{sz}"{bold_attr} dirty="0">"#,
+                    r#"<a:solidFill><a:srgbClr val="{color_hex}"/></a:solidFill>"#,
+                    r#"<a:latin typeface="{font_face}"/></a:rPr>"#,
+                    r#"<a:t>{text}</a:t></a:r></a:p>"#
+                ),
+                align = align,
+                sz = sz_hundredths,
+                bold_attr = bold_attr,
+                color_hex = color_hex,
+                font_face = font_face,
+                text = escape_xml(p),
+            ));
+        } else {
+            let spans = parse_inline_spans(
+                p,
+                InlineStyle {
+                    bold,
+                    ..Default::default()
+                },
+            );
+            let mut runs_xml = String::new();
+            for sp in spans {
+                let b_a = if sp.style.bold { r#" b="1""# } else { "" };
+                let i_a = if sp.style.italic { r#" i="1""# } else { "" };
+                let u_a = if sp.style.link_url.is_some() {
+                    r#" u="sng""#
+                } else {
+                    ""
+                };
+                let s_a = if sp.style.strike {
+                    r#" strike="sngStrike""#
+                } else {
+                    ""
+                };
+                let r_face = if sp.style.code {
+                    "Liberation Mono"
+                } else {
+                    font_face
+                };
+                let r_color = if sp.style.code || sp.style.link_url.is_some() {
+                    accent_hex.as_str()
+                } else {
+                    color_hex.as_str()
+                };
+                let r_sz = if sp.style.code {
+                    sz_hundredths.saturating_sub(150).max(800)
+                } else {
+                    sz_hundredths
+                };
+                runs_xml.push_str(&format!(
+                    r#"<a:r><a:rPr lang="en-US" sz="{r_sz}"{b_a}{i_a}{u_a}{s_a} dirty="0"><a:solidFill><a:srgbClr val="{r_color}"/></a:solidFill><a:latin typeface="{r_face}"/></a:rPr><a:t>{}</a:t></a:r>"#,
+                    escape_xml(&sp.text)
+                ));
+            }
+            if runs_xml.is_empty() {
+                runs_xml.push_str(r#"<a:endParaRPr lang="en-US"/>"#);
+            }
+            paras_xml.push_str(&format!(
+                r#"<a:p><a:pPr algn="{align}"><a:spcAft><a:spcPts val="600"/></a:spcAft></a:pPr>{runs_xml}</a:p>"#
+            ));
+        }
     }
     if paras_xml.is_empty() {
         paras_xml.push_str(r#"<a:p><a:endParaRPr lang="en-US"/></a:p>"#);

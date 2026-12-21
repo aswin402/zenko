@@ -323,6 +323,15 @@ pub const MONO_REGULAR_CANDIDATES: &[&str] = &[
 
 pub const BATCH_MODE_NAMES: &[&str] = &["atomic", "best_effort", "stop_on_error"];
 pub const SLIDE_TRANSITION_NAMES: &[&str] = &["fade", "push", "wipe", "morph", "cut", "split"];
+pub const SLIDE_ANIMATION_KINDS: &[&str] = &["appear", "fade", "fly_in", "wipe"];
+pub const PPTX_PDF_EXPORT_MODES: &[&str] = &[
+    "slides",
+    "notes_pages",
+    "handouts_2",
+    "handouts_3",
+    "handouts_4",
+    "handouts_6",
+];
 pub const INGEST_OUTPUT_MODES: &[&str] = &["markdown", "chunks", "json"];
 pub const PDF_ORIENTATIONS: &[&str] = &["portrait", "landscape"];
 pub const PDF_VALID_ROTATIONS: &[i64] = &[0, 90, 180, 270];

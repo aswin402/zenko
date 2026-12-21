@@ -13,25 +13,25 @@ use zenko_zcraft::{
     MailMergeRequest, OoxmlArchive, PdfAnnotationKind, PdfAnnotationSpec, PdfBookmarkSpec,
     PdfCreateSpec, PdfFormFieldKind, PdfFormFieldSpec, PdfPageLabelRange, PdfPageLabelStyle,
     PdfProtectRequest, PdfSpatialOptions, PdfStampRequest, PptxCreateSpec, PptxEditRequest,
-    SheetSpec, SlideLayoutKind, SlideMetric, SlideSpec, SlideTableSpec, SlideTransitionKind,
-    XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest, XlsxFilterSpec, XlsxPivotRequest, XlsxSortSpec,
-    XlsxTransformRequest, ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock,
-    add_pdf_form_fields_bytes, annotate_pdf_bytes, build_docx_bytes, build_pdf_bytes,
-    build_pptx_bytes, build_xlsx_bytes, compress_pdf_bytes, convert_bytes_to_markdown,
-    csv_to_merge_records, csv_to_xlsx_bytes, diff_document_texts, digest_zip_archive_bytes,
-    docx_to_markdown, docx_to_pdf_bytes, dump_document_blueprint, edit_docx_bytes, edit_pptx_bytes,
-    edit_xlsx_bytes, evaluate_workbook_formulas, execute_zcraft_batch, extract_pdf_spatial,
-    fill_docx_template_bytes, fill_pdf_forms, fill_pptx_template_bytes, images_to_pdf_bytes,
-    inspect_docx_bytes, inspect_pdf_bytes, inspect_pptx_bytes, inspect_xlsx_bytes,
-    list_pdf_annotations_bytes, list_pdf_bookmarks_bytes, list_pdf_forms_bytes,
-    mail_merge_docx_bytes, merge_pdf_bytes, organize_pdf_bytes, parse_csv, parse_xlsx_workbook,
-    pivot_xlsx_bytes, pptx_to_markdown, pptx_to_pdf_bytes, protect_pdf_bytes,
-    read_xlsx_range_bytes, redact_pdf_bytes, redline_docx_bytes, render_pdf_pages_to_png,
-    review_docx_bytes, run_zcraft_qa_gate, sanitize_pdf_bytes, search_pdf_bytes,
-    set_pdf_bookmarks_bytes, set_pdf_page_labels_bytes, split_pdf_bytes, stamp_pdf_bytes,
-    transform_xlsx_bytes, unlock_pdf_bytes, validate_docx_bytes, validate_pdf_bytes,
-    validate_pptx_bytes, validate_xlsx_bytes, watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown,
-    xlsx_to_pdf_bytes,
+    PptxOrganizeRequest, PptxPdfExportMode, SheetSpec, SlideAnimationKind, SlideLayoutKind,
+    SlideMetric, SlideSpec, SlideTableSpec, SlideTransitionKind, XlsxCellPatch, XlsxCreateSpec,
+    XlsxEditRequest, XlsxFilterSpec, XlsxPivotRequest, XlsxSortSpec, XlsxTransformRequest,
+    ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock, add_pdf_form_fields_bytes, annotate_pdf_bytes,
+    build_docx_bytes, build_pdf_bytes, build_pptx_bytes, build_xlsx_bytes, compress_pdf_bytes,
+    convert_bytes_to_markdown, csv_to_merge_records, csv_to_xlsx_bytes, diff_document_texts,
+    digest_zip_archive_bytes, docx_to_markdown, docx_to_pdf_bytes, dump_document_blueprint,
+    edit_docx_bytes, edit_pptx_bytes, edit_xlsx_bytes, evaluate_workbook_formulas,
+    execute_zcraft_batch, extract_pdf_spatial, fill_docx_template_bytes, fill_pdf_forms,
+    fill_pptx_template_bytes, images_to_pdf_bytes, inspect_docx_bytes, inspect_pdf_bytes,
+    inspect_pptx_bytes, inspect_xlsx_bytes, list_pdf_annotations_bytes, list_pdf_bookmarks_bytes,
+    list_pdf_forms_bytes, mail_merge_docx_bytes, merge_pdf_bytes, organize_pdf_bytes,
+    organize_pptx_bytes, parse_csv, parse_xlsx_workbook, pivot_xlsx_bytes, pptx_to_markdown,
+    pptx_to_pdf_bytes, pptx_to_pdf_with_mode, protect_pdf_bytes, read_xlsx_range_bytes,
+    redact_pdf_bytes, redline_docx_bytes, render_pdf_pages_to_png, review_docx_bytes,
+    run_zcraft_qa_gate, sanitize_pdf_bytes, search_pdf_bytes, set_pdf_bookmarks_bytes,
+    set_pdf_page_labels_bytes, split_pdf_bytes, stamp_pdf_bytes, transform_xlsx_bytes,
+    unlock_pdf_bytes, validate_docx_bytes, validate_pdf_bytes, validate_pptx_bytes,
+    validate_xlsx_bytes, watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
 };
 
 pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
@@ -417,6 +417,7 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
             theme,
             no_slide_numbers,
             transition,
+            animation,
             vars_json,
         } => {
             let markdown = match from_md {
@@ -444,6 +445,7 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 aspect: Some(aspect),
                 slide_numbers: !no_slide_numbers,
                 default_transition: zenko_zcraft::SlideTransitionKind::parse(transition.as_deref()),
+                default_animation: SlideAnimationKind::parse(animation.as_deref()),
                 markdown,
                 slides,
                 variables,
@@ -503,17 +505,58 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 json_out,
             );
         }
+        ZCraftCmd::OrganizePptx {
+            input,
+            output,
+            order,
+            duplicate,
+            delete,
+        } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let parse_csv_usize = |opt: Option<String>| -> Result<Vec<usize>> {
+                match opt {
+                    Some(raw) => raw
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.parse::<usize>().with_context(|| format!("invalid slide index `{s}`")))
+                        .collect(),
+                    None => Ok(Vec::new()),
+                }
+            };
+            let slide_order = match order {
+                Some(raw) => Some(parse_csv_usize(Some(raw))?),
+                None => None,
+            };
+            let req = PptxOrganizeRequest {
+                slide_order,
+                duplicate_slides: parse_csv_usize(duplicate)?,
+                delete_slides: parse_csv_usize(delete)?,
+            };
+            let (out_bytes, receipt) =
+                organize_pptx_bytes(&src, &req).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let target = output.unwrap_or(input);
+            write_parent_and_file(&target, &out_bytes)?;
+            print_value(
+                &json!({ "output": target.display().to_string(), "receipt": receipt }),
+                json_out,
+            );
+        }
         ZCraftCmd::Convert {
             input,
             output,
             theme,
             page_size,
             sheet_name,
+            export_mode,
         } => {
             let src = std::fs::read(&input)
                 .with_context(|| format!("failed to read `{}`", input.display()))?;
             let src_ext = ext_lower(&input);
             let dst_ext = ext_lower(&output);
+            let pptx_mode = PptxPdfExportMode::parse(Some(&export_mode))
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
             let bytes = match (src_ext.as_str(), dst_ext.as_str()) {
                 ("docx", "pdf") => docx_to_pdf_bytes(&src, Some(&theme), Some(&page_size))
                     .map_err(|e| anyhow::anyhow!("{e}"))?
@@ -578,7 +621,7 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 })
                 .map_err(|e| anyhow::anyhow!("{e}"))?
                 .0,
-                ("pptx", "pdf") => pptx_to_pdf_bytes(&src, Some(&theme))
+                ("pptx", "pdf") => pptx_to_pdf_with_mode(&src, Some(&theme), pptx_mode)
                     .map_err(|e| anyhow::anyhow!("{e}"))?
                     .0,
                 ("pptx", "md" | "markdown" | "txt") => pptx_to_markdown(&src)
@@ -2070,6 +2113,60 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
     .map_err(|e| anyhow::anyhow!("{e}"))?;
     let wave6_word_ms = t35.elapsed().as_secs_f64() * 1000.0;
 
+    // Wave 7 (`deckcraft`-inspired): rich inline slide runs + <p:timing> animations + organize_pptx + notes/handouts PDF
+    let t36 = Instant::now();
+    let (w7_deck, w7_build_rcpt) = build_pptx_bytes(&PptxCreateSpec {
+        title: Some("Wave 7 Bench Deck".into()),
+        default_animation: Some(SlideAnimationKind::Fade),
+        slides: vec![
+            SlideSpec {
+                layout: Some(SlideLayoutKind::Title),
+                title: "Wave 7 Deck".into(),
+                subtitle: Some("Pure Rust **DeckCraft**".into()),
+                notes: Some("Intro notes.".into()),
+                ..Default::default()
+            },
+            SlideSpec {
+                layout: Some(SlideLayoutKind::Bullets),
+                title: "Highlights".into(),
+                bullets: vec!["**Inline** runs".into(), "`<p:timing>` builds".into()],
+                animation: Some(SlideAnimationKind::FlyIn),
+                animate_by_paragraph: true,
+                notes: Some("Slide 2 notes.".into()),
+                ..Default::default()
+            },
+            SlideSpec {
+                layout: Some(SlideLayoutKind::Section),
+                title: "Temp Slide".into(),
+                ..Default::default()
+            },
+            SlideSpec {
+                layout: Some(SlideLayoutKind::Bullets),
+                title: "Closing".into(),
+                bullets: vec!["Done".into()],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (w7_org, w7_org_rcpt) = organize_pptx_bytes(
+        &w7_deck,
+        &PptxOrganizeRequest {
+            slide_order: Some(vec![4, 1, 2]),
+            duplicate_slides: vec![2],
+            delete_slides: vec![3],
+        },
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (_, w7_notes_rcpt) =
+        pptx_to_pdf_with_mode(&w7_org, Some("vermilion_print"), PptxPdfExportMode::NotesPages)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (_, w7_handouts_rcpt) =
+        pptx_to_pdf_with_mode(&w7_org, Some("vermilion_print"), PptxPdfExportMode::Handouts4)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let wave7_slides_ms = t36.elapsed().as_secs_f64() * 1000.0;
+
     let mut timings = serde_json::Map::new();
     for (k, v) in [
         ("create_pdf", create_pdf_ms),
@@ -2108,6 +2205,7 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
         ("wave4_pdfcraft_workbench", wave4_workbench_ms),
         ("wave5_gridcraft_excel", wave5_excel_ms),
         ("wave6_wordcraft_word", wave6_word_ms),
+        ("wave7_deckcraft_slides", wave7_slides_ms),
     ] {
         timings.insert(k.to_string(), json!(round2(v)));
     }
@@ -2280,6 +2378,17 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             "review_remaining_insertions": w6_rev_rcpt.remaining_insertions,
             "review_comments_removed": w6_rev_rcpt.comments_removed,
             "mail_merge_files": w6_mm_rcpt.files_generated,
+        }),
+    );
+    summary.insert(
+        "wave7_deckcraft_slides".into(),
+        json!({
+            "animations_count": w7_build_rcpt.animations_count,
+            "organized_slides": w7_org_rcpt.output_slides,
+            "slides_duplicated": w7_org_rcpt.slides_duplicated,
+            "slides_deleted": w7_org_rcpt.slides_deleted,
+            "notes_pdf_pages": w7_notes_rcpt.pages,
+            "handouts_4up_pages": w7_handouts_rcpt.pages,
         }),
     );
     summary.insert("timings_ms".into(), serde_json::Value::Object(timings));

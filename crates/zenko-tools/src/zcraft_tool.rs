@@ -32,31 +32,33 @@ use zenko_core::{
 use zenko_zcraft::constants::{
     BATCH_MODE_NAMES, DOCUMENT_THEMES, DOCX_REVIEW_MODES, INGEST_OUTPUT_MODES,
     MAIL_MERGE_OUTPUT_MODES, MAX_DOC_FILE_BYTES, PAGE_SIZE_PRESETS, PDF_ORIENTATIONS,
-    SLIDE_TRANSITION_NAMES, XLSX_PIVOT_AGGS, is_convertible_to_md_ext, is_extended_ingest_ext,
+    PPTX_PDF_EXPORT_MODES, SLIDE_ANIMATION_KINDS, SLIDE_TRANSITION_NAMES, XLSX_PIVOT_AGGS,
+    is_convertible_to_md_ext, is_extended_ingest_ext,
 };
 use zenko_zcraft::{
     BatchMode, DetailLevel, DocumentFormat, DocxCreateSpec, DocxEditRequest, DocxRedlineRequest,
     DocxReviewRequest, ImagePageInput, MailMergeOutputMode, MailMergeRequest, PdfAnnotationSpec,
     PdfBookmarkSpec, PdfCreateSpec, PdfFormFieldSpec, PdfMargins, PdfPageLabelRange,
     PdfProtectRequest, PdfSpatialOptions, PdfStampRequest, PptxCreateSpec, PptxEditRequest,
-    SheetSpec, SlideSpec, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest, XlsxFilterSpec,
-    XlsxPivotRequest, XlsxSortSpec, XlsxTransformRequest, ZCraftBatchOp, ZCraftBatchRequest,
-    ZCraftBlock, ZCraftDoc, ZCraftError, add_pdf_form_fields_bytes, annotate_pdf_bytes,
-    build_docx_bytes, build_pdf_bytes, build_pptx_bytes, build_xlsx_bytes, compress_pdf_bytes,
-    convert_bytes_to_markdown, csv_to_merge_records, csv_to_xlsx_bytes, diff_document_texts,
-    digest_zip_archive_bytes, docx_to_markdown, docx_to_pdf_bytes, dump_document_blueprint,
-    edit_docx_bytes, edit_pptx_bytes, edit_xlsx_bytes, evaluate_workbook_formulas,
-    execute_zcraft_batch, extract_pdf_spatial, fill_docx_template_bytes, fill_pdf_forms,
-    fill_pptx_template_bytes, images_to_pdf_bytes, inspect_docx_bytes, inspect_pdf_bytes,
-    inspect_pptx_bytes, inspect_xlsx_bytes, list_pdf_annotations_bytes, list_pdf_bookmarks_bytes,
-    list_pdf_forms_bytes, mail_merge_docx_bytes, merge_pdf_bytes, organize_pdf_bytes, parse_csv,
-    parse_xlsx_workbook, pivot_xlsx_bytes, pptx_to_markdown, pptx_to_pdf_bytes, protect_pdf_bytes,
-    read_xlsx_range_bytes, redact_pdf_bytes, redline_docx_bytes, render_pdf_pages_to_png,
-    review_docx_bytes, run_zcraft_qa_gate, sanitize_pdf_bytes, search_pdf_bytes,
-    set_pdf_bookmarks_bytes, set_pdf_page_labels_bytes, split_pdf_bytes, stamp_pdf_bytes,
-    transform_xlsx_bytes, unlock_pdf_bytes, validate_docx_bytes, validate_pdf_bytes,
-    validate_pptx_bytes, validate_xlsx_bytes, watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown,
-    xlsx_to_pdf_bytes,
+    PptxOrganizeRequest, PptxPdfExportMode, SheetSpec, SlideAnimationKind, SlideSpec,
+    XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest, XlsxFilterSpec, XlsxPivotRequest, XlsxSortSpec,
+    XlsxTransformRequest, ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock, ZCraftDoc, ZCraftError,
+    add_pdf_form_fields_bytes, annotate_pdf_bytes, build_docx_bytes, build_pdf_bytes,
+    build_pptx_bytes, build_xlsx_bytes, compress_pdf_bytes, convert_bytes_to_markdown,
+    csv_to_merge_records, csv_to_xlsx_bytes, diff_document_texts, digest_zip_archive_bytes,
+    docx_to_markdown, docx_to_pdf_bytes, dump_document_blueprint, edit_docx_bytes, edit_pptx_bytes,
+    edit_xlsx_bytes, evaluate_workbook_formulas, execute_zcraft_batch, extract_pdf_spatial,
+    fill_docx_template_bytes, fill_pdf_forms, fill_pptx_template_bytes, images_to_pdf_bytes,
+    inspect_docx_bytes, inspect_pdf_bytes, inspect_pptx_bytes, inspect_xlsx_bytes,
+    list_pdf_annotations_bytes, list_pdf_bookmarks_bytes, list_pdf_forms_bytes,
+    mail_merge_docx_bytes, merge_pdf_bytes, organize_pdf_bytes, organize_pptx_bytes, parse_csv,
+    parse_xlsx_workbook, pivot_xlsx_bytes, pptx_to_markdown, pptx_to_pdf_bytes,
+    pptx_to_pdf_with_mode, protect_pdf_bytes, read_xlsx_range_bytes, redact_pdf_bytes,
+    redline_docx_bytes, render_pdf_pages_to_png, review_docx_bytes, run_zcraft_qa_gate,
+    sanitize_pdf_bytes, search_pdf_bytes, set_pdf_bookmarks_bytes, set_pdf_page_labels_bytes,
+    split_pdf_bytes, stamp_pdf_bytes, transform_xlsx_bytes, unlock_pdf_bytes, validate_docx_bytes,
+    validate_pdf_bytes, validate_pptx_bytes, validate_xlsx_bytes, watermark_pdf_bytes, xlsx_to_csv,
+    xlsx_to_markdown, xlsx_to_pdf_bytes,
 };
 
 pub struct ZCraftTool;
@@ -136,6 +138,7 @@ impl Tool for ZCraftTool {
             ZCraftAction::FormulaCheck => handle_formula_check(ctx, &args).await,
             ZCraftAction::CreatePptx => handle_create_pptx(ctx, &args).await,
             ZCraftAction::EditPptx => handle_edit_pptx(ctx, &args).await,
+            ZCraftAction::OrganizePptx => handle_organize_pptx(ctx, &args).await,
             ZCraftAction::Convert => handle_convert(ctx, &args).await,
             ZCraftAction::MergePdf => handle_merge_pdf(ctx, &args).await,
             ZCraftAction::SplitPdf => handle_split_pdf(ctx, &args).await,
@@ -288,6 +291,11 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
     props.insert("records_csv".into(), json!({ "type": "string", "description": "Optional path to a CSV file supplying recipient rows for `mail_merge`" }));
     props.insert("merge_output_mode".into(), json!({ "type": "string", "enum": MAIL_MERGE_OUTPUT_MODES, "description": "Output format for `mail_merge`: `zip_docx` (default), `zip_pdf`, or `merged_pdf`" }));
     props.insert("filename_field".into(), json!({ "type": "string", "description": "Optional record field name used to name individual files in `mail_merge`" }));
+    props.insert("default_animation".into(), json!({ "type": "string", "enum": SLIDE_ANIMATION_KINDS, "description": "Optional default PowerPoint `<p:timing>` entrance animation for `create_pptx` (`appear` | `fade` | `fly_in` | `wipe`)" }));
+    props.insert("slide_order".into(), json!({ "type": "array", "items": { "type": "integer" }, "description": "1-based desired slide order for `organize_pptx` (e.g. `[4, 1, 2]`)" }));
+    props.insert("duplicate_slides".into(), json!({ "type": "array", "items": { "type": "integer" }, "description": "1-based slide indices to duplicate in `organize_pptx`" }));
+    props.insert("delete_slides".into(), json!({ "type": "array", "items": { "type": "integer" }, "description": "1-based slide indices to delete in `organize_pptx`" }));
+    props.insert("export_mode".into(), json!({ "type": "string", "enum": PPTX_PDF_EXPORT_MODES, "description": "PPTX -> PDF export layout mode for `convert` (`slides` | `notes_pages` | `handouts_2` | `handouts_3` | `handouts_4` | `handouts_6`)" }));
     json!({
         "type": "object",
         "properties": Value::Object(props),
@@ -1524,6 +1532,9 @@ async fn handle_create_pptx(
         default_transition: zenko_zcraft::SlideTransitionKind::parse(
             args.get("default_transition").and_then(Value::as_str),
         ),
+        default_animation: SlideAnimationKind::parse(
+            args.get("default_animation").and_then(Value::as_str),
+        ),
         markdown,
         slides,
         variables: args.get("variables").filter(|v| !v.is_null()).cloned(),
@@ -1612,6 +1623,84 @@ async fn handle_edit_pptx(
     ))
 }
 
+async fn handle_organize_pptx(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(
+        args,
+        "path",
+        "Pass `path` to the `.pptx` deck to reorder, duplicate, or delete slides.",
+    )?;
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw_in);
+    let in_path = resolve_input(ctx, raw_in)?;
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let slide_order: Option<Vec<usize>> = args
+        .get("slide_order")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_u64)
+                .map(|n| n as usize)
+                .collect()
+        });
+    let duplicate_slides: Vec<usize> = args
+        .get("duplicate_slides")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_u64)
+                .map(|n| n as usize)
+                .collect()
+        })
+        .unwrap_or_default();
+    let delete_slides: Vec<usize> = args
+        .get("delete_slides")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_u64)
+                .map(|n| n as usize)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let req = PptxOrganizeRequest {
+        slide_order,
+        duplicate_slides,
+        delete_slides,
+    };
+
+    let (out_bytes, receipt) =
+        tokio::task::spawn_blocking(move || organize_pptx_bytes(&src_bytes, &req))
+            .await
+            .map_err(|e| {
+                ZCraftError::io(
+                    format!("organize_pptx worker failed: {e}"),
+                    "Retry organize_pptx.",
+                )
+            })??;
+
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &out_bytes).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "vault_path": vault_path,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
 async fn handle_convert(
     ctx: &ToolContext,
     args: &Value,
@@ -1637,6 +1726,7 @@ async fn handle_convert(
         .get("sheet_name")
         .and_then(Value::as_str)
         .map(ToOwned::to_owned);
+    let export_mode = PptxPdfExportMode::parse(args.get("export_mode").and_then(Value::as_str))?;
     let src_bytes = read_bounded_bytes(&in_path).await?;
 
     let (out_bytes, detail) = tokio::task::spawn_blocking(move || {
@@ -1724,8 +1814,9 @@ async fn handle_convert(
                 Ok((pptx, json!({ "receipt": rcpt })))
             }
             ("pptx", "pdf") => {
-                let (pdf, rcpt) = pptx_to_pdf_bytes(&src_bytes, theme.as_deref())?;
-                Ok((pdf, json!({ "receipt": rcpt })))
+                let (pdf, rcpt) =
+                    pptx_to_pdf_with_mode(&src_bytes, theme.as_deref(), export_mode)?;
+                Ok((pdf, json!({ "receipt": rcpt, "export_mode": export_mode.as_str() })))
             }
             ("pptx", "md" | "markdown" | "txt") => {
                 let md = pptx_to_markdown(&src_bytes)?;
@@ -4666,6 +4757,93 @@ mod tests {
             .unwrap();
         assert!(!merged.is_error, "mail_merge failed: {}", merged.content);
         assert!(merged.content.contains("\"records_processed\": 2"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn zcraft_tool_wave7_deckcraft_organize_handouts_and_animations() {
+        let base = std::env::temp_dir().join(format!("zenko_zcraft_w7_{}", zenko_core::new_id()));
+        let ws = base.join("ws");
+        let hub = base.join("hub");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&hub).unwrap();
+        let ctx = test_ctx(&ws, &hub);
+        let tool = ZCraftTool::new();
+
+        let created = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_pptx",
+                    "output": "deck.pptx",
+                    "title": "Launch Deck",
+                    "default_animation": "fade",
+                    "slides": [
+                        { "layout": "title", "title": "Launch Deck", "subtitle": "Pure Rust", "notes": "Opening notes." },
+                        { "layout": "bullets", "title": "Features", "bullets": ["**Fast** pure Rust", "`zero` external binaries"], "animation": "fly_in", "animate_by_paragraph": true, "notes": "Feature notes." },
+                        { "layout": "section", "title": "Cut Slide" },
+                        { "layout": "bullets", "title": "Summary", "bullets": ["Ship it!"], "notes": "Closing notes." }
+                    ]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!created.is_error, "create_pptx failed: {}", created.content);
+        assert!(created.content.contains("\"animations_count\":"));
+
+        let organized = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "organize_pptx",
+                    "path": "deck.pptx",
+                    "output": "deck_org.pptx",
+                    "slide_order": [4, 1, 2],
+                    "duplicate_slides": [2],
+                    "delete_slides": [3]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!organized.is_error, "organize_pptx failed: {}", organized.content);
+        assert!(organized.content.contains("\"output_slides\": 4"));
+        assert!(organized.content.contains("\"slides_duplicated\": 1"));
+
+        let handouts = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "convert",
+                    "path": "deck_org.pptx",
+                    "output": "handouts.pdf",
+                    "export_mode": "handouts_4"
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!handouts.is_error, "convert handouts_4 failed: {}", handouts.content);
+        assert!(handouts.content.contains("\"export_mode\": \"handouts_4\""));
+        assert!(handouts.content.contains("\"pages\": 1"));
+
+        let notes_pdf = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "convert",
+                    "path": "deck_org.pptx",
+                    "output": "notes.pdf",
+                    "export_mode": "notes_pages"
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!notes_pdf.is_error, "convert notes_pages failed: {}", notes_pdf.content);
+        assert!(notes_pdf.content.contains("\"pages\": 4"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

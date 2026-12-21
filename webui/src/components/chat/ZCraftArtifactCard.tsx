@@ -58,6 +58,7 @@ const ACTION_LABELS: Readonly<Record<string, string>> = {
   pivot_xlsx: 'Built Pivot Table',
   formula_check: 'Audited Formulas',
   edit_pptx: 'Edited Deck',
+  organize_pptx: 'Organized Deck',
   convert: 'Converted Document',
   merge_pdf: 'Merged PDF',
   split_pdf: 'Split PDF',

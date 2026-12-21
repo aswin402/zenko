@@ -4,6 +4,15 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.254] - 2026-12-21
+
+Shipped **Zenko ZCraft Wave 7** (`deckcraft`-inspired) — completing the 4-Wave ArtCraft pure-Rust suite with lossless slide organization (`organize_pptx`), Notes Pages & 2/3/4/6-up Handout Grid PDF exports (`notes_pages`, `handouts_2|3|4|6`), rich inline DrawingML slide runs, and native ECMA-376 `<p:timing>` entrance animations (zero new crates).
+
+### Pure-Rust DeckCraft Slides Engine (`crates/zenko-zcraft/src/slides/{model,create,surgical}.rs`, `crates/zenko-core`, `crates/zenko-tools/src/zcraft_tool.rs`, `crates/zenko-cli/src/{cli,zcraft_cmd}.rs`, `webui/`)
+- **Lossless Slide Organizer (`organize_pptx`):** Reorders slides (`slide_order: [4, 1, 2]`), duplicates slides (cloning `slideN.xml`, `_rels/slideN.xml.rels`, and linked `notesSlideN.xml` cleanly into fresh parts), and deletes slides while preserving SlideMasters, SlideLayouts, Themes, Charts, Media, and untouched slides byte-for-byte.
+- **Speaker Notes Pages & Handout Grid PDF Exports (`pptx_to_pdf_with_mode`, `convert --export-mode`):** Renders `.pptx` decks into crisp portrait Letter PDFs using affine `krilla::geom::Transform` scaling across 6 layouts: `slides` (default full-canvas), `notes_pages` (framed slide thumbnail + wrapped speaker notes or ruled writing lines), `handouts_2` (1×2), `handouts_3` (3 slides + ruled writing lines), `handouts_4` (2×2), and `handouts_6` (2×3).
+- **Rich Inline Slide Runs & Native `<p:timing>` Entrance Animations (`slides/create.rs`):** Reuses `parse_inline_spans` to render real inline `**bold**`, `*italic*`, `~~strike~~`, monospace accent `` `code` ``, and underlined links inside DrawingML slide textboxes; adds `SlideAnimationKind` (`appear | fade | fly_in | wipe`) and `animate_by_paragraph: true` step builds emitting ECMA-376 `<p:timing>` click-effect timelines, plus CLI `organize-pptx`, `create-pptx --animation`, `convert --export-mode`, and `wave7_deckcraft_slides` bench.
+
 ## [0.1.253] - 2026-12-21
 
 Shipped **Zenko ZCraft Wave 6** (`wordcraft`-inspired) — a 100% pure-Rust **Word Engine** upgrade adding tracked-changes accept/reject & comment resolution (`review_docx`), bulk CSV/JSON mail merge (`mail_merge`), rich inline DOCX runs with external hyperlinks, native Word TOC fields & `word/footnotes.xml`, plus native `.odt`, `.rtf`, and `.tex`/`.latex` Markdown ingestion (zero new crates).

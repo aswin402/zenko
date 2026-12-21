@@ -10087,6 +10087,7 @@ pub enum ZCraftAction {
     FormulaCheck,
     CreatePptx,
     EditPptx,
+    OrganizePptx,
     Convert,
     MergePdf,
     SplitPdf,
@@ -10146,6 +10147,9 @@ impl ZCraftAction {
             }
             "create_pptx" | "pptx" | "build_pptx" | "slides" | "deck" => Some(Self::CreatePptx),
             "edit_pptx" | "patch_pptx" | "edit_slides" => Some(Self::EditPptx),
+            "organize_pptx" | "reorder_slides" | "duplicate_slides" | "delete_slides" => {
+                Some(Self::OrganizePptx)
+            }
             "convert" | "export" => Some(Self::Convert),
             "merge_pdf" | "merge" => Some(Self::MergePdf),
             "split_pdf" | "split" | "extract_pages" => Some(Self::SplitPdf),
@@ -10198,6 +10202,7 @@ impl ZCraftAction {
             Self::FormulaCheck => "formula_check",
             Self::CreatePptx => "create_pptx",
             Self::EditPptx => "edit_pptx",
+            Self::OrganizePptx => "organize_pptx",
             Self::Convert => "convert",
             Self::MergePdf => "merge_pdf",
             Self::SplitPdf => "split_pdf",
@@ -10254,6 +10259,7 @@ impl ZCraftAction {
             | Self::PivotXlsx
             | Self::CreatePptx
             | Self::EditPptx
+            | Self::OrganizePptx
             | Self::Convert
             | Self::MergePdf
             | Self::SplitPdf

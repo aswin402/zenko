@@ -51,9 +51,9 @@ pub use constants::{
     BATCH_MODE_NAMES, DEFAULT_THEME_ID, DOCUMENT_THEMES, DOCX_REVIEW_MODES, INGEST_OUTPUT_MODES,
     MAIL_MERGE_OUTPUT_MODES, PAGE_SIZE_PRESETS, PDF_ANNOTATION_KINDS, PDF_FORM_FIELD_KINDS,
     PDF_ORIENTATIONS, PDF_PAGE_LABEL_STYLES, PDF_QUICK_OPS, PDF_VALID_ROTATIONS,
-    SLIDE_TRANSITION_NAMES, XLSX_FILTER_OPS, XLSX_PIVOT_AGGS, is_convertible_to_md_ext,
-    is_extended_ingest_ext, lookup_exif_ifd0_tag, lookup_svg_named_color, resolve_page_size,
-    resolve_theme,
+    PPTX_PDF_EXPORT_MODES, SLIDE_ANIMATION_KINDS, SLIDE_TRANSITION_NAMES, XLSX_FILTER_OPS,
+    XLSX_PIVOT_AGGS, is_convertible_to_md_ext, is_extended_ingest_ext, lookup_exif_ifd0_tag,
+    lookup_svg_named_color, resolve_page_size, resolve_theme,
 };
 pub use diff::{DiffEntry, DiffKind, DocumentDiffReport, diff_document_texts};
 pub use dump::{ZCraftBlueprint, ZCraftNodeIndexEntry, dump_document_blueprint};
@@ -103,14 +103,15 @@ pub use sheets::{
 pub use slides::{
     DeckModel, FittedTextLayout, ParsedShape, ParsedSlide, ParsedSlideChart, ParsedSlideTable,
     ParsedSvgCanvas, PptxBuildReceipt, PptxCreateSpec, PptxEditReceipt, PptxEditRequest,
-    PptxInspectSummary, PptxTemplateReceipt, PptxValidationReport, SlideAspect, SlideBox,
+    PptxInspectSummary, PptxOrganizeReceipt, PptxOrganizeRequest, PptxPdfExportMode,
+    PptxTemplateReceipt, PptxValidationReport, SlideAnimationKind, SlideAspect, SlideBox,
     SlideLayoutAudit, SlideLayoutKind, SlideMetaSummary, SlideMetric, SlideOverflowDiag,
     SlideOverlapDiag, SlideSpec, SlideTableSpec, SlideTransitionKind, SvgColor, SvgCompileResult,
     SvgPrimitive, audit_deck_layout, build_pptx_bytes, check_shape_overlaps,
     compile_svg_to_drawingml, draw_svg_canvas_on_surface, edit_pptx_bytes, emu_to_pt,
     fill_pptx_template_bytes, fit_paragraphs_to_box, inspect_pptx_bytes, markdown_to_slides,
-    parse_pptx_deck, parse_svg_canvas, parse_svg_color, pptx_to_markdown, pptx_to_pdf_bytes,
-    pt_to_emu, validate_pptx_bytes,
+    organize_pptx_bytes, parse_pptx_deck, parse_svg_canvas, parse_svg_color, pptx_to_markdown,
+    pptx_to_pdf_bytes, pptx_to_pdf_with_mode, pt_to_emu, validate_pptx_bytes,
 };
 pub use template::{TemplateRenderResult, render_template};
 pub use word::{
@@ -2612,5 +2613,117 @@ Prepared for **{{client}}** using *pure Rust* and `krilla` without ~~Chromium~~ 
         assert!(tex_res.markdown.contains("## Intro"));
         assert!(tex_res.markdown.contains("**fast**"));
         assert!(tex_res.markdown.contains("- One"));
+    }
+
+    #[test]
+    fn wave7_deckcraft_organize_handouts_notes_pdf_inline_and_animations() {
+        let (deck_bytes, rcpt) = build_pptx_bytes(&PptxCreateSpec {
+            title: Some("Q4 Architecture Review".into()),
+            author: Some("Zenko Engineering".into()),
+            default_animation: Some(SlideAnimationKind::Fade),
+            slides: vec![
+                SlideSpec {
+                    layout: Some(SlideLayoutKind::Title),
+                    title: "Q4 Architecture Review".into(),
+                    subtitle: Some("Pure-Rust **ZCraft** Deck".into()),
+                    notes: Some("Welcome stakeholders and outline the Q4 milestones.".into()),
+                    ..Default::default()
+                },
+                SlideSpec {
+                    layout: Some(SlideLayoutKind::Bullets),
+                    title: "Core Highlights".into(),
+                    bullets: vec![
+                        "Zero-dependency **pure Rust** rendering via `krilla`.".into(),
+                        "Strict *60/30/10* visual discipline.".into(),
+                        "Sub-10ms OOXML round-trip latency.".into(),
+                    ],
+                    animation: Some(SlideAnimationKind::FlyIn),
+                    animate_by_paragraph: true,
+                    notes: Some("Emphasize zero LibreOffice dependency.".into()),
+                    ..Default::default()
+                },
+                SlideSpec {
+                    layout: Some(SlideLayoutKind::Section),
+                    title: "Discardable Draft Slide".into(),
+                    subtitle: Some("Will be removed by organize_pptx".into()),
+                    ..Default::default()
+                },
+                SlideSpec {
+                    layout: Some(SlideLayoutKind::Bullets),
+                    title: "Next Quarter Roadmap".into(),
+                    bullets: vec!["Ship Wave 7".into(), "Benchmark across 100+ docs".into()],
+                    notes: Some("Close with Q1 timeline.".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })
+        .expect("build wave7 deck");
+
+        assert_eq!(rcpt.slide_count, 4);
+        assert!(rcpt.animations_count >= 4, "expected per-paragraph + default animations, got {}", rcpt.animations_count);
+        assert!(validate_pptx_bytes(&deck_bytes).expect("validate wave7").valid);
+
+        let arch = OoxmlArchive::from_bytes(&deck_bytes).unwrap();
+        let s2_xml = arch.read_entry_utf8("ppt/slides/slide2.xml").unwrap();
+        assert!(s2_xml.contains("<p:timing>"));
+        assert!(s2_xml.contains("presetID=\"2\""));
+        assert!(s2_xml.contains("<p:pRg st=\"1\" end=\"1\"/>"));
+        assert!(s2_xml.contains(r#"b="1""#));
+        assert!(s2_xml.contains(r#"i="1""#));
+        assert!(s2_xml.contains("Liberation Mono"));
+
+        let master_before = arch.read_entry("ppt/slideMasters/slideMaster1.xml").unwrap().to_vec();
+        let theme_before = arch.read_entry("ppt/theme/theme1.xml").unwrap().to_vec();
+
+        let (org_bytes, org_rcpt) = organize_pptx_bytes(
+            &deck_bytes,
+            &PptxOrganizeRequest {
+                slide_order: Some(vec![4, 1, 2]),
+                duplicate_slides: vec![2],
+                delete_slides: vec![3],
+            },
+        )
+        .expect("organize_pptx");
+        assert_eq!(org_rcpt.original_slides, 4);
+        assert_eq!(org_rcpt.output_slides, 4);
+        assert_eq!(org_rcpt.slides_duplicated, 1);
+        assert_eq!(org_rcpt.slides_deleted, 1);
+        assert!(validate_pptx_bytes(&org_bytes).expect("validate organized").valid);
+
+        let org_arch = OoxmlArchive::from_bytes(&org_bytes).unwrap();
+        assert_eq!(org_arch.read_entry("ppt/slideMasters/slideMaster1.xml").unwrap(), master_before.as_slice());
+        assert_eq!(org_arch.read_entry("ppt/theme/theme1.xml").unwrap(), theme_before.as_slice());
+
+        let parsed = parse_pptx_deck(&org_bytes).expect("parse organized");
+        assert_eq!(parsed.slides.len(), 4);
+        assert_eq!(parsed.slides[0].title_text().as_deref(), Some("Next Quarter Roadmap"));
+        assert_eq!(parsed.slides[1].title_text().as_deref(), Some("Q4 Architecture Review"));
+        assert_eq!(parsed.slides[2].title_text().as_deref(), Some("Core Highlights"));
+        assert_eq!(parsed.slides[3].title_text().as_deref(), Some("Core Highlights"));
+        assert!(parsed.slides[3].notes.as_deref().unwrap_or("").contains("zero LibreOffice"));
+
+        let (notes_pdf, notes_rcpt) =
+            pptx_to_pdf_with_mode(&org_bytes, Some("vermilion_print"), PptxPdfExportMode::NotesPages)
+                .expect("notes_pages pdf");
+        assert_eq!(notes_rcpt.pages, 4);
+        assert!(inspect_pdf_bytes(&notes_pdf, None).unwrap().plain_text().contains("SPEAKER NOTES"));
+
+        let (h2_pdf, h2_rcpt) =
+            pptx_to_pdf_with_mode(&org_bytes, None, PptxPdfExportMode::Handouts2).expect("handouts_2");
+        assert_eq!(h2_rcpt.pages, 2);
+        assert_eq!(inspect_pdf_bytes(&h2_pdf, None).unwrap().metadata.page_count, 2);
+
+        let (_, h3_rcpt) =
+            pptx_to_pdf_with_mode(&org_bytes, None, PptxPdfExportMode::Handouts3).expect("handouts_3");
+        assert_eq!(h3_rcpt.pages, 2);
+
+        let (_, h4_rcpt) =
+            pptx_to_pdf_with_mode(&org_bytes, None, PptxPdfExportMode::Handouts4).expect("handouts_4");
+        assert_eq!(h4_rcpt.pages, 1);
+
+        let (_, h6_rcpt) =
+            pptx_to_pdf_with_mode(&org_bytes, None, PptxPdfExportMode::Handouts6).expect("handouts_6");
+        assert_eq!(h6_rcpt.pages, 1);
     }
 }

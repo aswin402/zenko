@@ -153,6 +153,46 @@ impl SlideTransitionKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlideAnimationKind {
+    Appear,
+    Fade,
+    FlyIn,
+    Wipe,
+}
+
+impl SlideAnimationKind {
+    pub fn parse(raw: Option<&str>) -> Option<Self> {
+        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("appear") => Some(Self::Appear),
+            Some("fade") => Some(Self::Fade),
+            Some("fly_in" | "flyin" | "fly") => Some(Self::FlyIn),
+            Some("wipe") => Some(Self::Wipe),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Appear => "appear",
+            Self::Fade => "fade",
+            Self::FlyIn => "fly_in",
+            Self::Wipe => "wipe",
+        }
+    }
+
+    /// ECMA-376 PowerPoint `(presetID, presetSubtype)` pair for entrance effects.
+    pub fn ecma_preset(self) -> (u32, u32) {
+        match self {
+            Self::Appear => (1, 0),
+            Self::Fade => (10, 0),
+            Self::FlyIn => (2, 4), // from bottom
+            Self::Wipe => (22, 8), // from left
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SlideMetric {
     pub label: String,
@@ -200,6 +240,10 @@ pub struct SlideSpec {
     pub svg: Option<String>,
     #[serde(default)]
     pub transition: Option<SlideTransitionKind>,
+    #[serde(default)]
+    pub animation: Option<SlideAnimationKind>,
+    #[serde(default)]
+    pub animate_by_paragraph: bool,
     #[serde(default)]
     pub code: Option<String>,
     #[serde(default)]
@@ -265,6 +309,8 @@ pub struct PptxCreateSpec {
     pub slide_numbers: bool,
     #[serde(default)]
     pub default_transition: Option<SlideTransitionKind>,
+    #[serde(default)]
+    pub default_animation: Option<SlideAnimationKind>,
     #[serde(default)]
     pub markdown: Option<String>,
     #[serde(default)]

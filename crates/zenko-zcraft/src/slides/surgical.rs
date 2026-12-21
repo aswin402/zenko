@@ -2,21 +2,22 @@
 //! Media, and untouched slides byte-for-byte!), cross-run template filler, and 100% pure-Rust
 //! PPTX -> PDF (`krilla`) / Markdown converters.
 
-use crate::constants::{Rgb8, resolve_theme};
+use crate::constants::{DocumentTheme, PPTX_PDF_EXPORT_MODES, Rgb8, ooxml_ns, resolve_theme};
 use crate::error::{ZCraftError, ZCraftResult};
 use crate::fonts::{FontBundle, FontRole};
-use crate::ooxml::{OoxmlArchive, decode_xml_entities, escape_xml};
+use crate::ooxml::{OoxmlArchive, XmlEvent, decode_xml_entities, escape_xml, scan_xml_events};
 use crate::pdf::PdfBuildReceipt;
 use crate::slides::create::{
     render_notes_rels, render_notes_slide_xml, render_slide_rels, render_slide_xml,
 };
 use crate::slides::inspect::{parse_pptx_from_archive, slide_rels_path};
 use crate::slides::layout_solver::{SlideLayoutAudit, audit_deck_layout, fit_paragraphs_to_box};
-use crate::slides::model::{SlideAspect, SlideBox, SlideSpec};
+use crate::slides::model::{ParsedSlide, SlideAspect, SlideBox, SlideSpec};
 use crate::template::render_template;
+use crate::word::inspect::{extract_xml_attr, local_name};
 use krilla::Document;
 use krilla::color::rgb;
-use krilla::geom::{Path, PathBuilder, Point};
+use krilla::geom::{Path, PathBuilder, Point, Transform};
 use krilla::metadata::Metadata;
 use krilla::num::NormalizedF32;
 use krilla::page::PageSettings;
@@ -24,7 +25,7 @@ use krilla::paint::{Fill, FillRule, LineCap, LineJoin, Stroke};
 use krilla::text::TextDirection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PptxEditRequest {
@@ -206,6 +207,7 @@ pub fn edit_pptx_bytes(
                 true,
                 false,
                 s_spec.transition,
+                s_spec.animation,
             );
             let s_path = format!("ppt/slides/slide{s_num}.xml");
             archive.write_entry(&s_path, rendered.xml.as_bytes())?;
@@ -351,13 +353,371 @@ pub fn fill_pptx_template_bytes(
     ))
 }
 
-// ── Pure-Rust PPTX -> PDF (`krilla`) & Markdown Converters ───────────────────
+// ── Lossless Slide Organizer (Reorder / Duplicate / Delete) ──────────────────
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PptxOrganizeRequest {
+    /// Optional 1-based slide order (e.g. `[3, 1, 2]`; repeating an index duplicates that slide)
+    #[serde(default)]
+    pub slide_order: Option<Vec<usize>>,
+    /// Optional 1-based slide indices to duplicate immediately after their original
+    #[serde(default)]
+    pub duplicate_slides: Vec<usize>,
+    /// Optional 1-based slide indices to delete
+    #[serde(default)]
+    pub delete_slides: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PptxOrganizeReceipt {
+    pub bytes: usize,
+    pub original_slides: usize,
+    pub output_slides: usize,
+    pub slides_duplicated: usize,
+    pub slides_deleted: usize,
+    pub untouched_parts_preserved: usize,
+    pub layout_audit: SlideLayoutAudit,
+}
+
+/// Losslessly reorders, duplicates, and/or deletes slides in a `.pptx` deck while preserving
+/// SlideMasters, SlideLayouts, Themes, Charts, Media, and untouched slides byte-for-byte!
+pub fn organize_pptx_bytes(
+    source_bytes: &[u8],
+    req: &PptxOrganizeRequest,
+) -> ZCraftResult<(Vec<u8>, PptxOrganizeReceipt)> {
+    let mut archive = OoxmlArchive::from_bytes(source_bytes)?;
+    let total_parts_before = archive.entry_names().len();
+    let pres_xml = archive.read_entry_utf8("ppt/presentation.xml").map_err(|_| {
+        ZCraftError::format(
+            "invalid PPTX package: missing `ppt/presentation.xml`",
+            "Verify the file is a valid `.pptx` presentation.",
+        )
+    })?;
+    let pres_rels_xml = archive
+        .read_entry_utf8("ppt/_rels/presentation.xml.rels")
+        .unwrap_or_default();
+
+    // Map rId -> target slide path and collect ordered `(sldId, rId)` list from `<p:sldIdLst>`
+    let mut rel_targets: HashMap<String, String> = HashMap::new();
+    for ev in scan_xml_events(&pres_rels_xml) {
+        if let XmlEvent::StartTag { name, attrs_raw } | XmlEvent::EmptyTag { name, attrs_raw } = ev
+            && local_name(name) == "Relationship"
+            && let (Some(id), Some(target)) = (
+                extract_xml_attr(attrs_raw, "Id"),
+                extract_xml_attr(attrs_raw, "Target"),
+            )
+        {
+            rel_targets.insert(id, target);
+        }
+    }
+
+    let mut orig_entries: Vec<(u32, String, String)> = Vec::new(); // (id, rId, slide_xml_path)
+    let mut max_sld_id = 256u32;
+    for ev in scan_xml_events(&pres_xml) {
+        if let XmlEvent::StartTag { name, attrs_raw } | XmlEvent::EmptyTag { name, attrs_raw } = ev
+            && local_name(name) == "sldId"
+            && let Some(rid) = extract_xml_attr(attrs_raw, "r:id")
+                .or_else(|| extract_xml_attr(attrs_raw, "id"))
+        {
+            let id_num = extract_xml_attr(attrs_raw, "id")
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(max_sld_id + 1);
+            max_sld_id = max_sld_id.max(id_num);
+            let target = rel_targets
+                .get(&rid)
+                .map(|t| {
+                    let clean = t.trim().trim_start_matches('/');
+                    if clean.starts_with("ppt/") {
+                        clean.to_string()
+                    } else {
+                        format!("ppt/{clean}")
+                    }
+                })
+                .unwrap_or_else(|| format!("ppt/slides/slide{}.xml", orig_entries.len() + 1));
+            orig_entries.push((id_num, rid, target));
+        }
+    }
+
+    let original_slides = orig_entries.len();
+    if original_slides == 0 {
+        return Err(ZCraftError::format(
+            "presentation contains 0 slides",
+            "Provide a `.pptx` deck with at least one slide.",
+        ));
+    }
+
+    // Build target 0-based index sequence
+    let delete_set: BTreeSet<usize> = req.delete_slides.iter().copied().collect();
+    let dup_set: BTreeSet<usize> = req.duplicate_slides.iter().copied().collect();
+
+    let mut desired_indices: Vec<usize> = if let Some(ref order) = req.slide_order {
+        let mut seq = Vec::with_capacity(order.len());
+        for &p1 in order {
+            if p1 == 0 || p1 > original_slides {
+                return Err(ZCraftError::invalid_arg(
+                    format!("slide_order index `{p1}` out of range (1..={original_slides})"),
+                    format!("Use 1-based slide indices within 1..={original_slides}."),
+                ));
+            }
+            if !delete_set.contains(&p1) {
+                seq.push(p1 - 1);
+                if dup_set.contains(&p1) {
+                    seq.push(p1 - 1);
+                }
+            }
+        }
+        seq
+    } else {
+        let mut seq = Vec::with_capacity(original_slides + dup_set.len());
+        for p1 in 1..=original_slides {
+            if delete_set.contains(&p1) {
+                continue;
+            }
+            seq.push(p1 - 1);
+            if dup_set.contains(&p1) {
+                seq.push(p1 - 1);
+            }
+        }
+        seq
+    };
+
+    // Validate explicit delete/duplicate bounds
+    for &p1 in delete_set.iter().chain(dup_set.iter()) {
+        if p1 == 0 || p1 > original_slides {
+            return Err(ZCraftError::invalid_arg(
+                format!("slide index `{p1}` out of range (1..={original_slides})"),
+                format!("Use 1-based slide indices within 1..={original_slides}."),
+            ));
+        }
+    }
+    if desired_indices.is_empty() {
+        return Err(ZCraftError::invalid_arg(
+            "organize_pptx cannot delete all slides",
+            "Keep at least 1 slide in the presentation.",
+        ));
+    }
+
+    let mut used_orig: BTreeSet<usize> = BTreeSet::new();
+    let mut final_sld_ids: Vec<(u32, String)> = Vec::with_capacity(desired_indices.len());
+    let mut next_slide_num = find_next_slide_number(&archive);
+    let mut cloned_slide_nums: Vec<(usize, String)> = Vec::new();
+    let mut cloned_notes_nums: Vec<usize> = Vec::new();
+    let mut slides_duplicated = 0usize;
+    let mut parts_touched = 1usize; // ppt/presentation.xml
+
+    for orig_idx in desired_indices.drain(..) {
+        let (orig_id, ref orig_rid, ref orig_path) = orig_entries[orig_idx];
+        if used_orig.insert(orig_idx) {
+            final_sld_ids.push((orig_id, orig_rid.clone()));
+        } else {
+            // Clone slide XML + slide rels + optional notesSlide cleanly!
+            let new_num = next_slide_num;
+            next_slide_num += 1;
+            max_sld_id += 1;
+            let new_rid = format!("rIdZCraftDup{new_num}");
+            let new_slide_path = format!("ppt/slides/slide{new_num}.xml");
+
+            let slide_bytes = archive.read_entry(orig_path)?.to_vec();
+            archive.write_entry(&new_slide_path, &slide_bytes)?;
+
+            let orig_rels_path = slide_rels_path(orig_path);
+            let new_rels_path = format!("ppt/slides/_rels/slide{new_num}.xml.rels");
+            if archive.contains(&orig_rels_path) {
+                let mut rels_str = archive.read_entry_utf8(&orig_rels_path)?;
+                // If original slide links to a notesSlide, clone the notesSlide too so notes stay independent!
+                if let Some(orig_notes_target) = find_notes_target_in_rels(&rels_str) {
+                    let norm_notes = normalize_slide_rel_target(&orig_notes_target);
+                    if archive.contains(&norm_notes) {
+                        let notes_bytes = archive.read_entry(&norm_notes)?.to_vec();
+                        let new_notes_path = format!("ppt/notesSlides/notesSlide{new_num}.xml");
+                        archive.write_entry(&new_notes_path, &notes_bytes)?;
+                        archive.write_entry(
+                            &format!("ppt/notesSlides/_rels/notesSlide{new_num}.xml.rels"),
+                            render_notes_rels(new_num).as_bytes(),
+                        )?;
+                        let new_notes_rel = format!("../notesSlides/notesSlide{new_num}.xml");
+                        rels_str = rels_str.replace(&orig_notes_target, &new_notes_rel);
+                        cloned_notes_nums.push(new_num);
+                    }
+                }
+                archive.write_entry(&new_rels_path, rels_str.as_bytes())?;
+            } else {
+                archive.write_entry(&new_rels_path, render_slide_rels(false, new_num, None).as_bytes())?;
+            }
+
+            cloned_slide_nums.push((new_num, new_rid.clone()));
+            final_sld_ids.push((max_sld_id, new_rid));
+            slides_duplicated += 1;
+        }
+    }
+
+    // Rewrite `<p:sldIdLst>...</p:sldIdLst>` in `ppt/presentation.xml`
+    let mut new_lst = String::from("<p:sldIdLst>");
+    for (sid, rid) in &final_sld_ids {
+        new_lst.push_str(&format!(r#"<p:sldId id="{sid}" r:id="{rid}"/>"#));
+    }
+    new_lst.push_str("</p:sldIdLst>");
+
+    let patched_pres = if let Some(s) = pres_xml.find("<p:sldIdLst")
+        && let Some(e_rel) = pres_xml[s..].find("</p:sldIdLst>")
+    {
+        let end = s + e_rel + "</p:sldIdLst>".len();
+        format!("{}{}{}", &pres_xml[..s], new_lst, &pres_xml[end..])
+    } else {
+        return Err(ZCraftError::format(
+            "invalid `ppt/presentation.xml`: missing `<p:sldIdLst>`",
+            "Verify the `.pptx` presentation structure.",
+        ));
+    };
+    archive.write_entry("ppt/presentation.xml", patched_pres.as_bytes())?;
+
+    // Register cloned slides & cloned notes in rels + `[Content_Types].xml`
+    if !cloned_slide_nums.is_empty() {
+        let mut rels = pres_rels_xml;
+        if let Some(pos) = rels.rfind("</Relationships>") {
+            let mut insert = String::new();
+            for (num, rid) in &cloned_slide_nums {
+                insert.push_str(&format!(
+                    r#"<Relationship Id="{rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide{num}.xml"/>"#
+                ));
+            }
+            rels.insert_str(pos, &insert);
+            archive.write_entry("ppt/_rels/presentation.xml.rels", rels.as_bytes())?;
+            parts_touched += 1;
+        }
+        if archive.contains("[Content_Types].xml") {
+            let mut ct = archive.read_entry_utf8("[Content_Types].xml")?;
+            if let Some(pos) = ct.rfind("</Types>") {
+                let mut insert = String::new();
+                for (num, _) in &cloned_slide_nums {
+                    let part = format!("/ppt/slides/slide{num}.xml");
+                    if !ct.contains(&part) {
+                        insert.push_str(&format!(
+                            r#"<Override PartName="{part}" ContentType="{}"/>"#,
+                            ooxml_ns::CT_SLIDE
+                        ));
+                    }
+                }
+                for &num in &cloned_notes_nums {
+                    let part = format!("/ppt/notesSlides/notesSlide{num}.xml");
+                    if !ct.contains(&part) {
+                        insert.push_str(&format!(
+                            r#"<Override PartName="{part}" ContentType="{}"/>"#,
+                            ooxml_ns::CT_NOTES_SLIDE
+                        ));
+                    }
+                }
+                ct.insert_str(pos, &insert);
+                archive.write_entry("[Content_Types].xml", ct.as_bytes())?;
+                parts_touched += 1;
+            }
+        }
+    }
+
+    let slides_deleted = original_slides.saturating_sub(used_orig.len());
+    let out_bytes = archive.to_bytes()?;
+    let byte_len = out_bytes.len();
+    let fonts = FontBundle::load_system()?;
+    let final_deck = parse_pptx_from_archive(&archive)?;
+    let layout_audit = audit_deck_layout(&final_deck, &fonts);
+
+    Ok((
+        out_bytes,
+        PptxOrganizeReceipt {
+            bytes: byte_len,
+            original_slides,
+            output_slides: final_sld_ids.len(),
+            slides_duplicated,
+            slides_deleted,
+            untouched_parts_preserved: total_parts_before.saturating_sub(parts_touched),
+            layout_audit,
+        },
+    ))
+}
+
+fn find_notes_target_in_rels(rels_xml: &str) -> Option<String> {
+    for ev in scan_xml_events(rels_xml) {
+        if let XmlEvent::StartTag { name, attrs_raw } | XmlEvent::EmptyTag { name, attrs_raw } = ev
+            && local_name(name) == "Relationship"
+            && extract_xml_attr(attrs_raw, "Type").is_some_and(|t| t.contains("notesSlide"))
+            && let Some(target) = extract_xml_attr(attrs_raw, "Target")
+        {
+            return Some(target);
+        }
+    }
+    None
+}
+
+fn normalize_slide_rel_target(target: &str) -> String {
+    let trimmed = target.trim();
+    if let Some(rest) = trimmed.strip_prefix("../") {
+        format!("ppt/{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix('/') {
+        rest.to_string()
+    } else if trimmed.starts_with("ppt/") {
+        trimmed.to_string()
+    } else {
+        format!("ppt/slides/{trimmed}")
+    }
+}
+
+// ── Pure-Rust PPTX -> PDF (`krilla`, Slides / Notes Pages / Handout Grids) ───
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PptxPdfExportMode {
+    #[default]
+    Slides,
+    NotesPages,
+    Handouts2,
+    Handouts3,
+    Handouts4,
+    Handouts6,
+}
+
+impl PptxPdfExportMode {
+    pub fn parse(raw: Option<&str>) -> ZCraftResult<Self> {
+        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("") | Some("slides") => Ok(Self::Slides),
+            Some("notes_pages" | "notes") => Ok(Self::NotesPages),
+            Some("handouts_2" | "2up") => Ok(Self::Handouts2),
+            Some("handouts_3" | "3up") => Ok(Self::Handouts3),
+            Some("handouts_4" | "4up") => Ok(Self::Handouts4),
+            Some("handouts_6" | "6up") => Ok(Self::Handouts6),
+            Some(other) => Err(ZCraftError::invalid_arg(
+                format!("unsupported PPTX PDF export_mode `{other}`"),
+                format!("Valid export modes: {}", PPTX_PDF_EXPORT_MODES.join(", ")),
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Slides => "slides",
+            Self::NotesPages => "notes_pages",
+            Self::Handouts2 => "handouts_2",
+            Self::Handouts3 => "handouts_3",
+            Self::Handouts4 => "handouts_4",
+            Self::Handouts6 => "handouts_6",
+        }
+    }
+}
 
 /// Renders every slide of a `.pptx` deck directly onto exact-aspect `krilla` PDF pages
 /// (zero LibreOffice, zero Poppler) using real parsed shape bounding boxes and TrueType wrapping.
 pub fn pptx_to_pdf_bytes(
     pptx_bytes: &[u8],
     theme_name: Option<&str>,
+) -> ZCraftResult<(Vec<u8>, PdfBuildReceipt)> {
+    pptx_to_pdf_with_mode(pptx_bytes, theme_name, PptxPdfExportMode::Slides)
+}
+
+/// Renders a `.pptx` deck to PDF in full-slide, Speaker Notes Pages, or 2/3/4/6-up Handout Grid
+/// layout using affine `krilla::geom::Transform` scaling (zero duplicated slide-drawing code!).
+pub fn pptx_to_pdf_with_mode(
+    pptx_bytes: &[u8],
+    theme_name: Option<&str>,
+    mode: PptxPdfExportMode,
 ) -> ZCraftResult<(Vec<u8>, PdfBuildReceipt)> {
     let archive = OoxmlArchive::from_bytes(pptx_bytes)?;
     let deck = parse_pptx_from_archive(&archive)?;
@@ -391,185 +751,253 @@ pub fn pptx_to_pdf_bytes(
     }
     document.set_metadata(meta);
 
-    let settings = PageSettings::from_wh(sw, sh).ok_or_else(|| {
-        ZCraftError::layout(
-            format!("invalid slide dimensions {sw}x{sh} pt"),
-            "Use positive slide canvas dimensions such as 960x540 (16:9) or 720x540 (4:3).",
-        )
-    })?;
     let mut blocks_rendered = 0usize;
+    let mut pages_written = 0usize;
 
-    for slide in &deck.slides {
-        let mut page = document.start_page_with(settings.clone());
-        let mut surface = page.surface();
-
-        // 1. Canvas background (strict 60%)
-        draw_filled_rect(&mut surface, 0.0, 0.0, sw, sh, theme.page_bg, 1.0);
-        // 2. Top subtle accent stripe (strict 10%)
-        draw_filled_rect(&mut surface, 0.0, 0.0, sw, 4.0, theme.accent, 1.0);
-
-        // 3. Shapes at exact parsed `(x, y, w, h)` geometry
-        for shape in &slide.shapes {
-            let b = shape.bounds;
-            if b.w <= 0.5 || b.h <= 0.5 {
-                continue;
+    let page_size_label = match mode {
+        PptxPdfExportMode::Slides => {
+            let settings = PageSettings::from_wh(sw, sh).ok_or_else(|| {
+                ZCraftError::layout(
+                    format!("invalid slide dimensions {sw}x{sh} pt"),
+                    "Use positive slide canvas dimensions such as 960x540 (16:9) or 720x540 (4:3).",
+                )
+            })?;
+            for slide in &deck.slides {
+                let mut page = document.start_page_with(settings.clone());
+                let mut surface = page.surface();
+                blocks_rendered += draw_slide_on_surface(&mut surface, slide, sw, sh, theme, &fonts);
+                surface.finish();
+                page.finish();
+                pages_written += 1;
             }
-            if shape.paragraphs.is_empty() {
-                if render_non_text_vector_shape(&mut surface, shape, theme) {
-                    blocks_rendered += 1;
-                }
-                continue;
+            if (sw - 720.0).abs() < 20.0 {
+                "slide_4_3".to_string()
+            } else {
+                "slide_16_9".to_string()
             }
+        }
+        PptxPdfExportMode::NotesPages => {
+            let (pw, ph) = (612.0_f32, 792.0_f32);
+            let settings = PageSettings::from_wh(pw, ph)
+                .ok_or_else(|| ZCraftError::layout("invalid letter page size", "Retry export."))?;
+            let margin = 44.0_f32;
+            let slot_w = pw - 2.0 * margin;
+            let slot_h = (slot_w * (sh / sw)).min(340.0);
+            let scale = (slot_w / sw).min(slot_h / sh);
+            let draw_w = sw * scale;
+            let draw_h = sh * scale;
+            let slide_x = (pw - draw_w) * 0.5;
+            let slide_y = margin + 18.0;
 
-            if shape.is_card {
-                draw_filled_rect(&mut surface, b.x, b.y, b.w, b.h, theme.surface, 1.0);
-                draw_stroked_rect(&mut surface, b.x, b.y, b.w, b.h, 1.0, theme.border);
-            }
+            for (idx, slide) in deck.slides.iter().enumerate() {
+                let mut page = document.start_page_with(settings.clone());
+                let mut surface = page.surface();
+                draw_filled_rect(&mut surface, 0.0, 0.0, pw, ph, Rgb8::new(255, 255, 255), 1.0);
 
-            let role = match (
-                shape.is_mono,
-                shape.is_title
-                    || shape.name.starts_with("MetricCard")
-                    || shape.name == "Kicker"
-                    || shape.name.ends_with("Title"),
-            ) {
-                (true, _) => FontRole::Mono,
-                (false, true) => FontRole::Bold,
-                (false, false) => FontRole::Regular,
-            };
-            let color = match shape.name.as_str() {
-                "Kicker" | "LeftTitle" | "RightTitle" | "Attribution" => theme.accent,
-                "Subtitle" | "FooterSlideNum" | "AuthorMeta" | "Takeaways" | "CodeNotes" => {
-                    theme.ink_muted
-                }
-                _ => theme.ink_primary,
-            };
+                // Top header bar
+                draw_page_label(
+                    &mut surface,
+                    &fonts,
+                    margin,
+                    margin + 4.0,
+                    &format!(
+                        "{}  ·  Slide {} / {}",
+                        deck.title.as_deref().unwrap_or("Presentation Notes"),
+                        idx + 1,
+                        deck.slides.len()
+                    ),
+                    theme.ink_muted,
+                    9.5,
+                );
 
-            let req_pt = match (shape.font_size_pt > 4.0, shape.is_title) {
-                (true, _) => shape.font_size_pt,
-                (false, true) => 26.0,
-                (false, false) => 16.0,
-            };
+                // Framed scaled slide thumbnail
+                draw_scaled_slide_thumbnail(
+                    &mut surface,
+                    slide,
+                    sw,
+                    sh,
+                    slide_x,
+                    slide_y,
+                    scale,
+                    theme,
+                    &fonts,
+                    &mut blocks_rendered,
+                );
+                draw_stroked_rect(&mut surface, slide_x, slide_y, draw_w, draw_h, 0.8, theme.border);
 
-            let fit = fit_paragraphs_to_box(
-                &fonts,
-                role,
-                &shape.paragraphs,
-                b,
-                10.0,
-                6.0,
-                req_pt,
-                8.0,
-                if shape.is_mono { 1.22 } else { 1.26 },
-                6.0,
-                shape.is_mono,
-            );
+                // Speaker Notes section below
+                let notes_y = slide_y + draw_h + 24.0;
+                let notes_h = (ph - margin - 24.0 - notes_y).max(120.0);
+                draw_filled_rect(&mut surface, margin, notes_y, slot_w, notes_h, theme.surface_alt, 1.0);
+                draw_stroked_rect(&mut surface, margin, notes_y, slot_w, notes_h, 0.6, theme.border);
+                draw_filled_rect(&mut surface, margin, notes_y, slot_w, 3.0, theme.accent, 1.0);
+                draw_page_label(
+                    &mut surface,
+                    &fonts,
+                    margin + 12.0,
+                    notes_y + 20.0,
+                    "SPEAKER NOTES",
+                    theme.accent,
+                    8.5,
+                );
 
-            let mut cursor_y = b.y + 6.0 + fit.fitted_font_pt * 0.85;
-            let max_y = b.bottom() - 4.0;
-            for lines in &fit.wrapped_paragraphs {
-                for line in lines {
-                    if cursor_y > max_y + 2.0 {
-                        break;
-                    }
-                    if !line.is_empty() {
-                        let tx = if shape.name == "FooterSlideNum" {
-                            let tw = fonts.face(role).measure_width_pt(fit.fitted_font_pt, line);
-                            (b.right() - 6.0 - tw).max(b.x)
-                        } else {
-                            b.x + 10.0
-                        };
+                let notes_text = slide.notes.as_deref().unwrap_or("").trim();
+                if !notes_text.is_empty() {
+                    let lines = fonts
+                        .face(FontRole::Regular)
+                        .wrap_text(10.5, notes_text, (slot_w - 24.0).max(80.0));
+                    let mut ty = notes_y + 40.0;
+                    for line in lines {
+                        if ty > notes_y + notes_h - 10.0 {
+                            break;
+                        }
                         surface.set_stroke(None);
-                        surface.set_fill(Some(make_fill(color, 1.0)));
+                        surface.set_fill(Some(make_fill(theme.ink_primary, 1.0)));
                         surface.draw_text(
-                            Point::from_xy(tx, cursor_y),
-                            fonts.face(role).krilla.clone(),
-                            fit.fitted_font_pt,
-                            line,
+                            Point::from_xy(margin + 12.0, ty),
+                            fonts.face(FontRole::Regular).krilla.clone(),
+                            10.5,
+                            &line,
                             false,
                             TextDirection::Auto,
                         );
+                        ty += 15.0;
                     }
-                    cursor_y += fit.line_height_pt;
-                }
-                cursor_y += 5.0;
-            }
-            blocks_rendered += 1;
-        }
-
-        // 4. DrawingML Tables
-        for tbl in &slide.tables {
-            if tbl.rows.is_empty() {
-                continue;
-            }
-            let b = if tbl.bounds.w > 20.0 && tbl.bounds.h > 20.0 {
-                tbl.bounds
-            } else {
-                SlideBox::new(48.0, 130.0, sw - 96.0, sh - 186.0)
-            };
-            let cols = tbl.rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
-            let col_w = b.w / cols as f32;
-            let row_h = (b.h / tbl.rows.len() as f32).clamp(22.0, 42.0);
-            let mut ry = b.y;
-            for (r_idx, row) in tbl.rows.iter().enumerate() {
-                if ry + row_h > b.bottom() + 4.0 {
-                    break;
-                }
-                let (bg, fg, role) = if r_idx == 0 {
-                    (theme.accent, theme.accent_on_fill, FontRole::Bold)
-                } else if r_idx % 2 == 0 {
-                    (theme.surface_alt, theme.ink_primary, FontRole::Regular)
                 } else {
-                    (theme.surface, theme.ink_primary, FontRole::Regular)
-                };
-                draw_filled_rect(&mut surface, b.x, ry, b.w, row_h, bg, 1.0);
-                draw_stroked_rect(&mut surface, b.x, ry, b.w, row_h, 0.6, theme.border);
-                for (c_idx, cell) in row.iter().take(cols).enumerate() {
-                    let cx = b.x + (c_idx as f32) * col_w + 8.0;
-                    let lines = fonts.face(role).wrap_text(11.5, cell, (col_w - 14.0).max(20.0));
-                    if let Some(first_line) = lines.first()
-                        && !first_line.is_empty()
-                    {
-                        surface.set_stroke(None);
-                        surface.set_fill(Some(make_fill(fg, 1.0)));
-                        surface.draw_text(
-                            Point::from_xy(cx, ry + row_h * 0.62),
-                            fonts.face(role).krilla.clone(),
-                            11.5,
-                            first_line,
-                            false,
-                            TextDirection::Auto,
-                        );
+                    // Clean ruled note-taking lines when speaker notes are empty
+                    let mut ly = notes_y + 44.0;
+                    while ly < notes_y + notes_h - 14.0 {
+                        draw_filled_rect(&mut surface, margin + 12.0, ly, slot_w - 24.0, 0.5, theme.border, 0.8);
+                        ly += 24.0;
                     }
                 }
-                ry += row_h;
+
+                surface.finish();
+                page.finish();
+                pages_written += 1;
             }
-            blocks_rendered += 1;
+            "letter_notes".to_string()
         }
-
-        // 5. Native DrawingML Charts rendered cleanly in pure-Rust krilla vector graphics!
-        for slide_chart in &slide.charts {
-            let b = if slide_chart.bounds.w > 40.0 && slide_chart.bounds.h > 40.0 {
-                slide_chart.bounds
-            } else {
-                SlideBox::new(48.0, 128.0, sw - 96.0, sh - 184.0)
+        PptxPdfExportMode::Handouts2
+        | PptxPdfExportMode::Handouts3
+        | PptxPdfExportMode::Handouts4
+        | PptxPdfExportMode::Handouts6 => {
+            let (pw, ph) = (612.0_f32, 792.0_f32);
+            let settings = PageSettings::from_wh(pw, ph)
+                .ok_or_else(|| ZCraftError::layout("invalid letter page size", "Retry export."))?;
+            let (per_page, cols, rows_per_page, ruled_notes_col) = match mode {
+                PptxPdfExportMode::Handouts2 => (2usize, 1usize, 2usize, false),
+                PptxPdfExportMode::Handouts3 => (3usize, 1usize, 3usize, true),
+                PptxPdfExportMode::Handouts4 => (4usize, 2usize, 2usize, false),
+                PptxPdfExportMode::Handouts6 => (6usize, 2usize, 3usize, false),
+                _ => (4, 2, 2, false),
             };
-            crate::charts::draw_chart_on_surface(
-                &mut surface,
-                &fonts,
-                theme,
-                &slide_chart.chart,
-                b.x,
-                b.y,
-                b.w,
-                b.h,
-            );
-            blocks_rendered += 1;
-        }
+            let margin = 38.0_f32;
+            let header_h = 26.0_f32;
+            let footer_h = 20.0_f32;
+            let gap_x = 18.0_f32;
+            let gap_y = 22.0_f32;
+            let avail_w = pw - 2.0 * margin;
+            let avail_h = ph - 2.0 * margin - header_h - footer_h;
+            let total_handout_pages = deck.slides.len().div_ceil(per_page);
 
-        surface.finish();
-        page.finish();
-    }
+            for (page_idx, chunk) in deck.slides.chunks(per_page).enumerate() {
+                let mut page = document.start_page_with(settings.clone());
+                let mut surface = page.surface();
+                draw_filled_rect(&mut surface, 0.0, 0.0, pw, ph, Rgb8::new(255, 255, 255), 1.0);
+
+                draw_page_label(
+                    &mut surface,
+                    &fonts,
+                    margin,
+                    margin + 12.0,
+                    &format!(
+                        "{}  ·  Handout Page {} / {}",
+                        deck.title.as_deref().unwrap_or("Presentation Handout"),
+                        page_idx + 1,
+                        total_handout_pages
+                    ),
+                    theme.ink_muted,
+                    9.0,
+                );
+
+                let cell_w = (avail_w - gap_x * (cols.saturating_sub(1) as f32)) / (cols as f32);
+                let cell_h =
+                    (avail_h - gap_y * (rows_per_page.saturating_sub(1) as f32)) / (rows_per_page as f32);
+
+                for (slot_idx, slide) in chunk.iter().enumerate() {
+                    let global_slide_num = page_idx * per_page + slot_idx + 1;
+                    let r = slot_idx / cols;
+                    let c = slot_idx % cols;
+                    let cell_x = margin + (c as f32) * (cell_w + gap_x);
+                    let cell_y = margin + header_h + (r as f32) * (cell_h + gap_y);
+
+                    let thumb_max_w = if ruled_notes_col {
+                        cell_w * 0.54
+                    } else {
+                        cell_w
+                    };
+                    let thumb_max_h = (cell_h - 16.0).max(40.0);
+                    let scale = (thumb_max_w / sw).min(thumb_max_h / sh);
+                    let draw_w = sw * scale;
+                    let draw_h = sh * scale;
+                    let tx = if ruled_notes_col {
+                        cell_x
+                    } else {
+                        cell_x + (cell_w - draw_w) * 0.5
+                    };
+                    let ty = cell_y + (thumb_max_h - draw_h) * 0.5;
+
+                    draw_scaled_slide_thumbnail(
+                        &mut surface,
+                        slide,
+                        sw,
+                        sh,
+                        tx,
+                        ty,
+                        scale,
+                        theme,
+                        &fonts,
+                        &mut blocks_rendered,
+                    );
+                    draw_stroked_rect(&mut surface, tx, ty, draw_w, draw_h, 0.75, theme.border);
+                    draw_page_label(
+                        &mut surface,
+                        &fonts,
+                        tx,
+                        ty + draw_h + 12.0,
+                        &format!("Slide {global_slide_num}"),
+                        theme.ink_muted,
+                        8.0,
+                    );
+
+                    if ruled_notes_col {
+                        let line_x = cell_x + draw_w + 18.0;
+                        let line_w = (cell_x + cell_w - line_x).max(60.0);
+                        for line_i in 0..6 {
+                            let ly = ty + 20.0 + (line_i as f32) * ((draw_h - 24.0) / 5.0).max(16.0);
+                            if ly <= ty + draw_h + 4.0 {
+                                draw_filled_rect(
+                                    &mut surface,
+                                    line_x,
+                                    ly,
+                                    line_w,
+                                    0.6,
+                                    theme.border,
+                                    0.9,
+                                );
+                            }
+                        }
+                    }
+                }
+
+                surface.finish();
+                page.finish();
+                pages_written += 1;
+            }
+            format!("letter_{}", mode.as_str())
+        }
+    };
 
     let pdf_bytes = document.finish().map_err(|e| {
         ZCraftError::layout(
@@ -577,19 +1005,16 @@ pub fn pptx_to_pdf_bytes(
             "Check slide geometry and font availability.",
         )
     })?;
+    let byte_len = pdf_bytes.len();
 
     Ok((
-        pdf_bytes.clone(),
+        pdf_bytes,
         PdfBuildReceipt {
-            pages: deck.slides.len(),
-            bytes: pdf_bytes.len(),
+            pages: pages_written,
+            bytes: byte_len,
             blocks_rendered,
             theme: theme.id.to_string(),
-            page_size: if (sw - 720.0).abs() < 20.0 {
-                "slide_4_3".to_string()
-            } else {
-                "slide_16_9".to_string()
-            },
+            page_size: page_size_label,
             fonts_embedded: vec![fonts.regular.path.clone(), fonts.bold.path.clone()],
             bookmarks_count: 0,
             links_count: 0,
@@ -597,6 +1022,224 @@ pub fn pptx_to_pdf_bytes(
             layout_warnings: Vec::new(),
         },
     ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_scaled_slide_thumbnail(
+    surface: &mut krilla::surface::Surface<'_>,
+    slide: &ParsedSlide,
+    sw: f32,
+    sh: f32,
+    tx: f32,
+    ty: f32,
+    scale: f32,
+    theme: &DocumentTheme,
+    fonts: &FontBundle,
+    blocks_rendered: &mut usize,
+) {
+    surface.push_transform(&Transform::from_translate(tx, ty));
+    surface.push_transform(&Transform::from_scale(scale, scale));
+    *blocks_rendered += draw_slide_on_surface(surface, slide, sw, sh, theme, fonts);
+    surface.pop();
+    surface.pop();
+}
+
+fn draw_page_label(
+    surface: &mut krilla::surface::Surface<'_>,
+    fonts: &FontBundle,
+    x: f32,
+    y: f32,
+    text: &str,
+    color: Rgb8,
+    size_pt: f32,
+) {
+    surface.set_stroke(None);
+    surface.set_fill(Some(make_fill(color, 1.0)));
+    surface.draw_text(
+        Point::from_xy(x, y),
+        fonts.face(FontRole::Bold).krilla.clone(),
+        size_pt,
+        text,
+        false,
+        TextDirection::Auto,
+    );
+}
+
+fn draw_slide_on_surface(
+    surface: &mut krilla::surface::Surface<'_>,
+    slide: &ParsedSlide,
+    sw: f32,
+    sh: f32,
+    theme: &DocumentTheme,
+    fonts: &FontBundle,
+) -> usize {
+    let mut blocks_rendered = 0usize;
+
+    // 1. Canvas background (strict 60%)
+    draw_filled_rect(surface, 0.0, 0.0, sw, sh, theme.page_bg, 1.0);
+    // 2. Top subtle accent stripe (strict 10%)
+    draw_filled_rect(surface, 0.0, 0.0, sw, 4.0, theme.accent, 1.0);
+
+    // 3. Shapes at exact parsed `(x, y, w, h)` geometry
+    for shape in &slide.shapes {
+        let b = shape.bounds;
+        if b.w <= 0.5 || b.h <= 0.5 {
+            continue;
+        }
+        if shape.paragraphs.is_empty() {
+            if render_non_text_vector_shape(surface, shape, theme) {
+                blocks_rendered += 1;
+            }
+            continue;
+        }
+
+        if shape.is_card {
+            draw_filled_rect(surface, b.x, b.y, b.w, b.h, theme.surface, 1.0);
+            draw_stroked_rect(surface, b.x, b.y, b.w, b.h, 1.0, theme.border);
+        }
+
+        let role = match (
+            shape.is_mono,
+            shape.is_title
+                || shape.name.starts_with("MetricCard")
+                || shape.name == "Kicker"
+                || shape.name.ends_with("Title"),
+        ) {
+            (true, _) => FontRole::Mono,
+            (false, true) => FontRole::Bold,
+            (false, false) => FontRole::Regular,
+        };
+        let color = match shape.name.as_str() {
+            "Kicker" | "LeftTitle" | "RightTitle" | "Attribution" => theme.accent,
+            "Subtitle" | "FooterSlideNum" | "AuthorMeta" | "Takeaways" | "CodeNotes" => {
+                theme.ink_muted
+            }
+            _ => theme.ink_primary,
+        };
+
+        let req_pt = match (shape.font_size_pt > 4.0, shape.is_title) {
+            (true, _) => shape.font_size_pt,
+            (false, true) => 26.0,
+            (false, false) => 16.0,
+        };
+
+        let fit = fit_paragraphs_to_box(
+            fonts,
+            role,
+            &shape.paragraphs,
+            b,
+            10.0,
+            6.0,
+            req_pt,
+            8.0,
+            if shape.is_mono { 1.22 } else { 1.26 },
+            6.0,
+            shape.is_mono,
+        );
+
+        let mut cursor_y = b.y + 6.0 + fit.fitted_font_pt * 0.85;
+        let max_y = b.bottom() - 4.0;
+        for lines in &fit.wrapped_paragraphs {
+            for line in lines {
+                if cursor_y > max_y + 2.0 {
+                    break;
+                }
+                if !line.is_empty() {
+                    let tx = if shape.name == "FooterSlideNum" {
+                        let tw = fonts.face(role).measure_width_pt(fit.fitted_font_pt, line);
+                        (b.right() - 6.0 - tw).max(b.x)
+                    } else {
+                        b.x + 10.0
+                    };
+                    surface.set_stroke(None);
+                    surface.set_fill(Some(make_fill(color, 1.0)));
+                    surface.draw_text(
+                        Point::from_xy(tx, cursor_y),
+                        fonts.face(role).krilla.clone(),
+                        fit.fitted_font_pt,
+                        line,
+                        false,
+                        TextDirection::Auto,
+                    );
+                }
+                cursor_y += fit.line_height_pt;
+            }
+            cursor_y += 5.0;
+        }
+        blocks_rendered += 1;
+    }
+
+    // 4. DrawingML Tables
+    for tbl in &slide.tables {
+        if tbl.rows.is_empty() {
+            continue;
+        }
+        let b = if tbl.bounds.w > 20.0 && tbl.bounds.h > 20.0 {
+            tbl.bounds
+        } else {
+            SlideBox::new(48.0, 130.0, sw - 96.0, sh - 186.0)
+        };
+        let cols = tbl.rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
+        let col_w = b.w / cols as f32;
+        let row_h = (b.h / tbl.rows.len() as f32).clamp(22.0, 42.0);
+        let mut ry = b.y;
+        for (r_idx, row) in tbl.rows.iter().enumerate() {
+            if ry + row_h > b.bottom() + 4.0 {
+                break;
+            }
+            let (bg, fg, role) = if r_idx == 0 {
+                (theme.accent, theme.accent_on_fill, FontRole::Bold)
+            } else if r_idx % 2 == 0 {
+                (theme.surface_alt, theme.ink_primary, FontRole::Regular)
+            } else {
+                (theme.surface, theme.ink_primary, FontRole::Regular)
+            };
+            draw_filled_rect(surface, b.x, ry, b.w, row_h, bg, 1.0);
+            draw_stroked_rect(surface, b.x, ry, b.w, row_h, 0.6, theme.border);
+            for (c_idx, cell) in row.iter().take(cols).enumerate() {
+                let cx = b.x + (c_idx as f32) * col_w + 8.0;
+                let lines = fonts.face(role).wrap_text(11.5, cell, (col_w - 14.0).max(20.0));
+                if let Some(first_line) = lines.first()
+                    && !first_line.is_empty()
+                {
+                    surface.set_stroke(None);
+                    surface.set_fill(Some(make_fill(fg, 1.0)));
+                    surface.draw_text(
+                        Point::from_xy(cx, ry + row_h * 0.62),
+                        fonts.face(role).krilla.clone(),
+                        11.5,
+                        first_line,
+                        false,
+                        TextDirection::Auto,
+                    );
+                }
+            }
+            ry += row_h;
+        }
+        blocks_rendered += 1;
+    }
+
+    // 5. Native DrawingML Charts rendered cleanly in pure-Rust krilla vector graphics!
+    for slide_chart in &slide.charts {
+        let b = if slide_chart.bounds.w > 40.0 && slide_chart.bounds.h > 40.0 {
+            slide_chart.bounds
+        } else {
+            SlideBox::new(48.0, 128.0, sw - 96.0, sh - 184.0)
+        };
+        crate::charts::draw_chart_on_surface(
+            surface,
+            fonts,
+            theme,
+            &slide_chart.chart,
+            b.x,
+            b.y,
+            b.w,
+            b.h,
+        );
+        blocks_rendered += 1;
+    }
+
+    blocks_rendered
 }
 
 pub fn pptx_to_markdown(pptx_bytes: &[u8]) -> ZCraftResult<String> {

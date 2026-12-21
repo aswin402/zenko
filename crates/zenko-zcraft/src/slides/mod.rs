@@ -24,12 +24,13 @@ pub use layout_solver::{
 };
 pub use model::{
     DeckModel, ParsedShape, ParsedSlide, ParsedSlideChart, ParsedSlideTable, PptxCreateSpec,
-    SlideAspect, SlideBox, SlideLayoutKind, SlideMetric, SlideSpec, SlideTableSpec,
-    SlideTransitionKind, emu_to_pt, pt_to_emu,
+    SlideAnimationKind, SlideAspect, SlideBox, SlideLayoutKind, SlideMetric, SlideSpec,
+    SlideTableSpec, SlideTransitionKind, emu_to_pt, pt_to_emu,
 };
 pub use surgical::{
-    PptxEditReceipt, PptxEditRequest, PptxTemplateReceipt, edit_pptx_bytes,
-    fill_pptx_template_bytes, pptx_to_markdown, pptx_to_pdf_bytes,
+    PptxEditReceipt, PptxEditRequest, PptxOrganizeReceipt, PptxOrganizeRequest, PptxPdfExportMode,
+    PptxTemplateReceipt, edit_pptx_bytes, fill_pptx_template_bytes, organize_pptx_bytes,
+    pptx_to_markdown, pptx_to_pdf_bytes, pptx_to_pdf_with_mode,
 };
 pub use svg_compile::{
     ParsedSvgCanvas, SvgColor, SvgCompileResult, SvgPrimitive, compile_svg_to_drawingml,
