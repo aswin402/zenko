@@ -8,7 +8,7 @@
 //! - Optional native OOXML `<conditionalFormatting>` rules
 
 use crate::charts::{ChartSpec, render_chart_space_xml};
-use crate::constants::{DocumentTheme, Rgb8, resolve_theme};
+use crate::constants::{DocumentTheme, Rgb8, ooxml_ns, resolve_theme};
 use crate::error::{ZCraftError, ZCraftResult};
 use crate::ooxml::{OoxmlArchive, escape_xml};
 use crate::sheets::formula::{FormulaCheckReport, evaluate_workbook_formulas};
@@ -219,10 +219,12 @@ pub fn build_xlsx_bytes(spec: &XlsxCreateSpec) -> ZCraftResult<(Vec<u8>, XlsxBui
             let ws_rels = format!(
                 concat!(
                     r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
-                    r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
-                    r#"<Relationship Id="rIdDraw1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing{sheet_num}.xml"/>"#,
+                    r#"<Relationships xmlns="{pkg_rels}">"#,
+                    r#"<Relationship Id="rIdDraw1" Type="{rel_drawing}" Target="../drawings/drawing{sheet_num}.xml"/>"#,
                     r#"</Relationships>"#
                 ),
+                pkg_rels = ooxml_ns::NS_PKG_RELS,
+                rel_drawing = ooxml_ns::REL_TYPE_DRAWING,
                 sheet_num = sheet_num
             );
             archive.write_entry(
@@ -381,11 +383,12 @@ pub(crate) fn render_worksheet_xml(
     format!(
         concat!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
-            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" "#,
-            r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">"#,
+            r#"<worksheet xmlns="{ws_ns}" xmlns:r="{doc_rels}">"#,
             r#"<dimension ref="{dim_ref}"/>{views_xml}{cols_xml}"#,
             r#"<sheetData>{sheet_data}</sheetData>{filter_xml}{cf_xml}{dv_xml}{drawing_xml}</worksheet>"#
         ),
+        ws_ns = ooxml_ns::NS_SPREADSHEETML_MAIN,
+        doc_rels = ooxml_ns::NS_DOC_RELS,
         dim_ref = dim_ref,
         views_xml = views_xml,
         cols_xml = cols_xml,
@@ -419,8 +422,8 @@ fn render_sheet_drawing_xml(
                 r#"<xdr:to><xdr:col>{to_col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{to_row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>"#,
                 r#"<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="{cid}" name="{name}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>"#,
                 r#"<xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm>"#,
-                r#"<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart">"#,
-                r#"<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId{rid_num}"/>"#,
+                r#"<a:graphic><a:graphicData uri="{ns_chart}">"#,
+                r#"<c:chart xmlns:c="{ns_chart}" xmlns:r="{doc_rels}" r:id="rId{rid_num}"/>"#,
                 r#"</a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>"#
             ),
             from_col = from_col,
@@ -429,15 +432,18 @@ fn render_sheet_drawing_xml(
             to_row = to_row,
             cid = chart_num + 1,
             name = escape_xml(name),
+            ns_chart = ooxml_ns::NS_DRAWINGML_CHART,
+            doc_rels = ooxml_ns::NS_DOC_RELS,
             rid_num = rid_num,
         ));
     }
     format!(
         concat!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
-            r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" "#,
-            r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">{anchors}</xdr:wsDr>"#
+            r#"<xdr:wsDr xmlns:xdr="{xdr_ns}" xmlns:a="{a_ns}">{anchors}</xdr:wsDr>"#
         ),
+        xdr_ns = ooxml_ns::NS_SPREADSHEET_DRAWING,
+        a_ns = ooxml_ns::NS_DRAWINGML_MAIN,
         anchors = anchors,
     )
 }
@@ -446,14 +452,16 @@ fn render_drawing_rels_xml(charts: &[(usize, usize, &ChartSpec)]) -> String {
     let mut rels = String::new();
     for &(rid_num, chart_num, _) in charts {
         rels.push_str(&format!(
-            r#"<Relationship Id="rId{rid_num}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart{chart_num}.xml"/>"#
+            r#"<Relationship Id="rId{rid_num}" Type="{rel_chart}" Target="../charts/chart{chart_num}.xml"/>"#,
+            rel_chart = ooxml_ns::REL_TYPE_CHART,
         ));
     }
     format!(
         concat!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
-            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rels}</Relationships>"#
+            r#"<Relationships xmlns="{pkg_rels}">{rels}</Relationships>"#
         ),
+        pkg_rels = ooxml_ns::NS_PKG_RELS,
         rels = rels,
     )
 }
@@ -546,24 +554,27 @@ pub(crate) fn sanitize_sheet_name(raw: &str, fallback_idx: usize) -> String {
 }
 
 fn argb(c: Rgb8) -> String {
-    format!("FF{:02X}{:02X}{:02X}", c.r, c.g, c.b)
+    c.to_argb_hex()
 }
 
 fn content_types_xml(sheet_count: usize, drawing_nums: &[usize], chart_count: usize) -> String {
     let mut overrides = String::new();
     for i in 1..=sheet_count {
         overrides.push_str(&format!(
-            r#"<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"#
+            r#"<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="{}"/>"#,
+            ooxml_ns::CT_WORKSHEET
         ));
     }
     for &d in drawing_nums {
         overrides.push_str(&format!(
-            r#"<Override PartName="/xl/drawings/drawing{d}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>"#
+            r#"<Override PartName="/xl/drawings/drawing{d}.xml" ContentType="{}"/>"#,
+            ooxml_ns::CT_DRAWING
         ));
     }
     for c in 1..=chart_count {
         overrides.push_str(&format!(
-            r#"<Override PartName="/xl/charts/chart{c}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>"#
+            r#"<Override PartName="/xl/charts/chart{c}.xml" ContentType="{}"/>"#,
+            ooxml_ns::CT_CHART
         ));
     }
     format!(

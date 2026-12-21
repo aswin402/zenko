@@ -29,7 +29,10 @@ use zenko_core::{
     ZCRAFT_ACTIONS, ZCRAFT_VISION_MAX_IMAGE_BYTES, ZCraftAction, ZenkoError,
     is_zcraft_args_mutating,
 };
-use zenko_zcraft::constants::{DOCUMENT_THEMES, MAX_DOC_FILE_BYTES, PAGE_SIZE_PRESETS};
+use zenko_zcraft::constants::{
+    BATCH_MODE_NAMES, DOCUMENT_THEMES, MAX_DOC_FILE_BYTES, PAGE_SIZE_PRESETS,
+    SLIDE_TRANSITION_NAMES, is_convertible_to_md_ext, is_extended_ingest_ext,
+};
 use zenko_zcraft::{
     BatchMode, DetailLevel, DocumentFormat, DocxCreateSpec, DocxEditRequest, DocxRedlineRequest,
     PdfCreateSpec, PptxCreateSpec, PptxEditRequest, SheetSpec, SlideSpec, XlsxCellPatch,
@@ -197,9 +200,9 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
     props.insert("max_depth".into(), json!({ "type": "integer", "description": "Max nested ZIP recursion depth for `digest_archive` (1..3, default 3)" }));
     props.insert("save_to_vault".into(), json!({ "type": "boolean", "description": "Mirror generated/edited output into Zenko's ZCraft vault (`hub:zcraft/`, default true)" }));
     props.insert("ops".into(), json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered operation list for atomic `batch`: `[{ op: \"edit_docx\"|\"redline_docx\"|\"fill_template\"|\"edit_xlsx\"|\"assert_formulas_clean\"|\"edit_pptx\"|\"assert_layout_clean\", ... }]`" }));
-    props.insert("batch_mode".into(), json!({ "type": "string", "enum": ["atomic", "best_effort", "stop_on_error"], "description": "Rollback policy for `batch` (default `atomic`: byte-identical rollback on any op or OPC schema failure)" }));
+    props.insert("batch_mode".into(), json!({ "type": "string", "enum": BATCH_MODE_NAMES, "description": "Rollback policy for `batch` (default `atomic`: byte-identical rollback on any op or OPC schema failure)" }));
     props.insert("verify_schema".into(), json!({ "type": "boolean", "description": "Verify ECMA-376 OPC/OOXML schema integrity before committing `batch` (default true)" }));
-    props.insert("default_transition".into(), json!({ "type": "string", "enum": ["fade", "push", "wipe", "morph", "cut", "split"], "description": "Optional default PowerPoint slide transition for `create_pptx` (e.g. `fade` or Office 365 `morph`)" }));
+    props.insert("default_transition".into(), json!({ "type": "string", "enum": SLIDE_TRANSITION_NAMES, "description": "Optional default PowerPoint slide transition for `create_pptx` (e.g. `fade` or Office 365 `morph`)" }));
     props.insert("offset_chars".into(), json!({ "type": "integer", "description": "Starting character offset for bounded chunked reading in `to_markdown` (default 0)" }));
     props.insert("max_chars".into(), json!({ "type": "integer", "description": "Max characters to return per call in `to_markdown` (default 48000)" }));
     json!({
@@ -571,8 +574,7 @@ async fn handle_inspect(
                     "digest": digest,
                 }))
             }
-            "epub" | "ipynb" | "html" | "htm" | "xhtml" | "rss" | "atom" | "eml" | "png"
-            | "jpg" | "jpeg" | "webp" | "gif" => {
+            ext if is_extended_ingest_ext(ext) => {
                 let max_chars = match detail {
                     DetailLevel::MetadataOnly => Some(1_024),
                     DetailLevel::Summary => Some(8_000),
@@ -1266,13 +1268,7 @@ async fn handle_convert(
                 let len = text.len();
                 Ok((text.into_bytes(), json!({ "bytes": len, "pages": doc.metadata.page_count })))
             }
-            (from, "md" | "markdown" | "txt")
-                if matches!(
-                    from,
-                    "epub" | "ipynb" | "html" | "htm" | "xhtml" | "rss" | "atom" | "xml" | "eml"
-                        | "zip" | "png" | "jpg" | "jpeg" | "webp" | "gif"
-                ) =>
-            {
+            (from, "md" | "markdown" | "txt") if is_convertible_to_md_ext(from) => {
                 let res = convert_bytes_to_markdown(from, &src_bytes, 0, Some(usize::MAX))?;
                 let bytes_len = res.markdown.len();
                 Ok((

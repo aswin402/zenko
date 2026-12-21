@@ -44,10 +44,14 @@ pub use batch::{
     execute_zcraft_batch,
 };
 pub use charts::{
-    ChartKind, ChartSeries, ChartSpec, chart_series_color, draw_chart_on_surface,
+    ChartKind, ChartSeries, ChartSpec, chart_series_color, draw_chart_on_surface, nice_axis_ceil,
     parse_chart_space_xml, render_chart_space_xml,
 };
-pub use constants::{DEFAULT_THEME_ID, DOCUMENT_THEMES, PAGE_SIZE_PRESETS, resolve_page_size, resolve_theme};
+pub use constants::{
+    BATCH_MODE_NAMES, DEFAULT_THEME_ID, DOCUMENT_THEMES, PAGE_SIZE_PRESETS,
+    SLIDE_TRANSITION_NAMES, is_convertible_to_md_ext, is_extended_ingest_ext, lookup_exif_ifd0_tag,
+    lookup_svg_named_color, resolve_page_size, resolve_theme,
+};
 pub use diff::{DiffEntry, DiffKind, DocumentDiffReport, diff_document_texts};
 pub use dump::{ZCraftBlueprint, ZCraftNodeIndexEntry, dump_document_blueprint};
 pub use error::{ErrorCategory, ZCraftError, ZCraftErrorReport, ZCraftResult};
@@ -1601,5 +1605,16 @@ fn main() { println!("zcraft"); }
         let c2 = convert_bytes_to_markdown("big.txt", long_text.as_bytes(), 300, Some(600)).unwrap();
         assert!(!c2.truncated);
         assert_eq!(c2.returned_chars, 500);
+
+        // 8. Verify Heckbert 1-2-5 nice-number axis scaling, Rgb8 hex round-trip, & named SVG colors
+        assert_eq!(nice_axis_ceil(290.0, 4), 400.0);
+        assert_eq!(nice_axis_ceil(18.0, 4), 20.0);
+        assert_eq!(nice_axis_ceil(0.0, 4), 10.0);
+        let c = constants::Rgb8::from_hex("#ea5829").unwrap();
+        assert_eq!(c.to_hex(), "EA5829");
+        assert_eq!(constants::Rgb8::from_hex("#fff").unwrap().to_hex(), "FFFFFF");
+        assert!(lookup_svg_named_color("crimson").is_some());
+        assert!(is_extended_ingest_ext("epub"));
+        assert!(is_convertible_to_md_ext("ipynb"));
     }
 }

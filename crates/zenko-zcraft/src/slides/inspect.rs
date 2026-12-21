@@ -332,330 +332,279 @@ fn extract_core_meta(xml: &str, deck: &mut DeckModel) {
     }
 }
 
+struct SlideParseCtx<'a> {
+    slide: &'a mut ParsedSlide,
+    in_sp: bool,
+    in_graphic_frame: bool,
+    in_sp_pr: bool,
+    in_ln: bool,
+    in_cust_path: bool,
+    cust_path_w: f32,
+    cust_path_h: f32,
+    in_transition: bool,
+    cur_shape: ParsedShape,
+    cur_table: ParsedSlideTable,
+    cur_chart_rid: Option<String>,
+}
+
+impl SlideParseCtx<'_> {
+    /// Unified handler for attributes that may appear on either `StartTag` or `EmptyTag`
+    /// (eliminating duplicated match arms across open/self-closing XML elements).
+    fn apply_tag_attrs(&mut self, tag: &str, attrs_raw: &str) {
+        match tag {
+            "morph" if self.in_transition => self.slide.transition = Some("morph".into()),
+            "fade" | "push" | "wipe" | "cut" | "split"
+                if self.in_transition && self.slide.transition.is_none() =>
+            {
+                self.slide.transition = Some(tag.to_string());
+            }
+            "chart" if self.in_graphic_frame => {
+                if let Some(rid) = extract_xml_attr(attrs_raw, "r:id")
+                    .or_else(|| extract_xml_attr(attrs_raw, "id"))
+                {
+                    self.cur_chart_rid = Some(rid);
+                }
+            }
+            "cNvPr" if self.in_sp => {
+                if let Some(id) = extract_xml_attr(attrs_raw, "id").and_then(|v| v.parse::<u32>().ok()) {
+                    self.cur_shape.shape_id = id;
+                }
+                if let Some(nm) = extract_xml_attr(attrs_raw, "name") {
+                    let lower = nm.to_ascii_lowercase();
+                    self.cur_shape.is_title =
+                        lower == "title" || lower == "quote" || lower.starts_with("title ");
+                    self.cur_shape.name = nm;
+                }
+            }
+            "srgbClr" if self.in_sp && self.in_sp_pr => {
+                if let Some(val) = extract_xml_attr(attrs_raw, "val") {
+                    match (self.in_ln, self.cur_shape.fill_hex.is_none()) {
+                        (true, _) => self.cur_shape.stroke_hex = Some(val),
+                        (false, true) => self.cur_shape.fill_hex = Some(val),
+                        (false, false) => {}
+                    }
+                }
+            }
+            "tailEnd" if self.in_sp && self.in_ln => {
+                if extract_xml_attr(attrs_raw, "type").as_deref() != Some("none") {
+                    self.cur_shape.arrow_end = true;
+                }
+            }
+            "pt" if self.in_sp && self.in_cust_path => {
+                if let (Some(px), Some(py)) = (
+                    extract_xml_attr(attrs_raw, "x").and_then(|v| v.parse::<f32>().ok()),
+                    extract_xml_attr(attrs_raw, "y").and_then(|v| v.parse::<f32>().ok()),
+                ) {
+                    self.cur_shape
+                        .custom_points
+                        .push((px / self.cust_path_w, py / self.cust_path_h));
+                }
+            }
+            "close" if self.in_sp && self.in_cust_path => {
+                self.cur_shape.custom_closed = true;
+            }
+            "ph" if self.in_sp => {
+                if let Some(ph_t) = extract_xml_attr(attrs_raw, "type")
+                    && (ph_t == "title" || ph_t == "ctrTitle")
+                {
+                    self.cur_shape.is_title = true;
+                }
+            }
+            "off" => {
+                let x = extract_xml_attr(attrs_raw, "x")
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .map(emu_to_pt)
+                    .unwrap_or(0.0);
+                let y = extract_xml_attr(attrs_raw, "y")
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .map(emu_to_pt)
+                    .unwrap_or(0.0);
+                match (self.in_sp, self.in_graphic_frame) {
+                    (true, _) => {
+                        self.cur_shape.bounds.x = x;
+                        self.cur_shape.bounds.y = y;
+                    }
+                    (false, true) => {
+                        self.cur_table.bounds.x = x;
+                        self.cur_table.bounds.y = y;
+                    }
+                    _ => {}
+                }
+            }
+            "ext" => {
+                let w = extract_xml_attr(attrs_raw, "cx")
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .map(emu_to_pt)
+                    .unwrap_or(0.0);
+                let h = extract_xml_attr(attrs_raw, "cy")
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .map(emu_to_pt)
+                    .unwrap_or(0.0);
+                match (self.in_sp, self.in_graphic_frame) {
+                    (true, _) => {
+                        self.cur_shape.bounds.w = w;
+                        self.cur_shape.bounds.h = h;
+                    }
+                    (false, true) => {
+                        self.cur_table.bounds.w = w;
+                        self.cur_table.bounds.h = h;
+                    }
+                    _ => {}
+                }
+            }
+            "latin" if self.in_sp => {
+                if let Some(tf) = extract_xml_attr(attrs_raw, "typeface")
+                    && tf.to_ascii_lowercase().contains("mono")
+                {
+                    self.cur_shape.is_mono = true;
+                }
+            }
+            "rPr" if self.in_sp => {
+                if let Some(sz) = extract_xml_attr(attrs_raw, "sz").and_then(|v| v.parse::<f32>().ok()) {
+                    let pt = sz / 100.0;
+                    if self.cur_shape.font_size_pt == 0.0 || pt > self.cur_shape.font_size_pt {
+                        self.cur_shape.font_size_pt = pt;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn parse_slide_xml(
     xml: &str,
     slide: &mut ParsedSlide,
     chart_refs: &mut Vec<(SlideBox, String)>,
 ) {
-    let mut in_sp = false;
-    let mut in_graphic_frame = false;
+    let mut ctx = SlideParseCtx {
+        slide,
+        in_sp: false,
+        in_graphic_frame: false,
+        in_sp_pr: false,
+        in_ln: false,
+        in_cust_path: false,
+        cust_path_w: 10_000.0,
+        cust_path_h: 10_000.0,
+        in_transition: false,
+        cur_shape: ParsedShape::default(),
+        cur_table: ParsedSlideTable::default(),
+        cur_chart_rid: None,
+    };
     let mut in_tbl = false;
-    let mut in_sp_pr = false;
-    let mut in_ln = false;
-    let mut in_cust_path = false;
-    let mut cust_path_w = 10_000.0_f32;
-    let mut cust_path_h = 10_000.0_f32;
     let mut in_t = false;
-    let mut in_transition = false;
-    let mut cur_shape = ParsedShape::default();
     let mut cur_para = String::new();
     let mut in_para = false;
-    let mut cur_table = ParsedSlideTable::default();
-    let mut cur_chart_rid: Option<String> = None;
     let mut cur_row: Vec<String> = Vec::new();
     let mut cur_cell = String::new();
     let mut in_cell = false;
 
     for ev in scan_xml_events(xml) {
         match ev {
-            XmlEvent::StartTag { name, attrs_raw } => match local_name(name) {
-                "transition" => in_transition = true,
-                "morph" if in_transition => slide.transition = Some("morph".into()),
-                "fade" if in_transition && slide.transition.is_none() => {
-                    slide.transition = Some("fade".into());
-                }
-                "push" if in_transition && slide.transition.is_none() => {
-                    slide.transition = Some("push".into());
-                }
-                "wipe" if in_transition && slide.transition.is_none() => {
-                    slide.transition = Some("wipe".into());
-                }
-                "cut" if in_transition && slide.transition.is_none() => {
-                    slide.transition = Some("cut".into());
-                }
-                "split" if in_transition && slide.transition.is_none() => {
-                    slide.transition = Some("split".into());
-                }
-                "sp" => {
-                    in_sp = true;
-                    cur_shape = ParsedShape::default();
-                }
-                "cxnSp" => {
-                    in_sp = true;
-                    cur_shape = ParsedShape {
-                        is_connector: true,
-                        ..Default::default()
-                    };
-                }
-                "graphicFrame" => {
-                    in_graphic_frame = true;
-                    cur_table = ParsedSlideTable::default();
-                    cur_chart_rid = None;
-                }
-                "chart" if in_graphic_frame => {
-                    if let Some(rid) = extract_xml_attr(attrs_raw, "r:id")
-                        .or_else(|| extract_xml_attr(attrs_raw, "id"))
-                    {
-                        cur_chart_rid = Some(rid);
+            XmlEvent::StartTag { name, attrs_raw } => {
+                let tag = local_name(name);
+                match tag {
+                    "transition" => ctx.in_transition = true,
+                    "sp" => {
+                        ctx.in_sp = true;
+                        ctx.cur_shape = ParsedShape::default();
                     }
-                }
-                "tbl" if in_graphic_frame => {
-                    in_tbl = true;
-                }
-                "tr" if in_tbl => {
-                    cur_row.clear();
-                }
-                "tc" if in_tbl => {
-                    in_cell = true;
-                    cur_cell.clear();
-                }
-                "spPr" if in_sp => in_sp_pr = true,
-                "ln" if in_sp && in_sp_pr => {
-                    in_ln = true;
-                    if let Some(w_emu) = extract_xml_attr(attrs_raw, "w").and_then(|v| v.parse::<i64>().ok()) {
-                        cur_shape.stroke_width_pt = emu_to_pt(w_emu).max(0.5);
+                    "cxnSp" => {
+                        ctx.in_sp = true;
+                        ctx.cur_shape = ParsedShape {
+                            is_connector: true,
+                            ..Default::default()
+                        };
                     }
-                }
-                "xfrm" if in_sp && in_sp_pr => {
-                    if extract_xml_attr(attrs_raw, "flipH").as_deref() == Some("1") {
-                        cur_shape.flip_h = true;
+                    "graphicFrame" => {
+                        ctx.in_graphic_frame = true;
+                        ctx.cur_table = ParsedSlideTable::default();
+                        ctx.cur_chart_rid = None;
                     }
-                    if extract_xml_attr(attrs_raw, "flipV").as_deref() == Some("1") {
-                        cur_shape.flip_v = true;
+                    "tbl" if ctx.in_graphic_frame => in_tbl = true,
+                    "tr" if in_tbl => cur_row.clear(),
+                    "tc" if in_tbl => {
+                        in_cell = true;
+                        cur_cell.clear();
                     }
-                }
-                "prstGeom" if in_sp && in_sp_pr => {
-                    cur_shape.geom_kind = extract_xml_attr(attrs_raw, "prst");
-                }
-                "custGeom" if in_sp && in_sp_pr => {
-                    cur_shape.geom_kind = Some("custom".into());
-                }
-                "path" if in_sp && in_sp_pr => {
-                    in_cust_path = true;
-                    cust_path_w = extract_xml_attr(attrs_raw, "w")
-                        .and_then(|v| v.parse::<f32>().ok())
-                        .filter(|v| *v > 0.0)
-                        .unwrap_or(10_000.0);
-                    cust_path_h = extract_xml_attr(attrs_raw, "h")
-                        .and_then(|v| v.parse::<f32>().ok())
-                        .filter(|v| *v > 0.0)
-                        .unwrap_or(10_000.0);
-                }
-                "solidFill" if in_sp && in_sp_pr && !in_ln => {
-                    cur_shape.is_card = true;
-                }
-                "cNvPr" if in_sp => {
-                    if let Some(id) = extract_xml_attr(attrs_raw, "id").and_then(|v| v.parse::<u32>().ok()) {
-                        cur_shape.shape_id = id;
-                    }
-                    if let Some(nm) = extract_xml_attr(attrs_raw, "name") {
-                        let lower = nm.to_ascii_lowercase();
-                        cur_shape.is_title =
-                            lower == "title" || lower == "quote" || lower.starts_with("title ");
-                        cur_shape.name = nm;
-                    }
-                }
-                "srgbClr" if in_sp && in_sp_pr => {
-                    if let Some(val) = extract_xml_attr(attrs_raw, "val") {
-                        if in_ln {
-                            cur_shape.stroke_hex = Some(val);
-                        } else if cur_shape.fill_hex.is_none() {
-                            cur_shape.fill_hex = Some(val);
+                    "spPr" if ctx.in_sp => ctx.in_sp_pr = true,
+                    "ln" if ctx.in_sp && ctx.in_sp_pr => {
+                        ctx.in_ln = true;
+                        if let Some(w_emu) =
+                            extract_xml_attr(attrs_raw, "w").and_then(|v| v.parse::<i64>().ok())
+                        {
+                            ctx.cur_shape.stroke_width_pt = emu_to_pt(w_emu).max(0.5);
                         }
                     }
-                }
-                "tailEnd" if in_sp && in_ln => {
-                    if extract_xml_attr(attrs_raw, "type").as_deref() != Some("none") {
-                        cur_shape.arrow_end = true;
-                    }
-                }
-                "pt" if in_sp && in_cust_path => {
-                    if let (Some(px), Some(py)) = (
-                        extract_xml_attr(attrs_raw, "x").and_then(|v| v.parse::<f32>().ok()),
-                        extract_xml_attr(attrs_raw, "y").and_then(|v| v.parse::<f32>().ok()),
-                    ) {
-                        cur_shape
-                            .custom_points
-                            .push((px / cust_path_w, py / cust_path_h));
-                    }
-                }
-                "close" if in_sp && in_cust_path => {
-                    cur_shape.custom_closed = true;
-                }
-                "ph" if in_sp => {
-                    if let Some(ph_t) = extract_xml_attr(attrs_raw, "type")
-                        && (ph_t == "title" || ph_t == "ctrTitle")
-                    {
-                        cur_shape.is_title = true;
-                    }
-                }
-                "rPr" if in_sp => {
-                    if let Some(sz) = extract_xml_attr(attrs_raw, "sz").and_then(|v| v.parse::<f32>().ok()) {
-                        let pt = sz / 100.0;
-                        if cur_shape.font_size_pt == 0.0 || pt > cur_shape.font_size_pt {
-                            cur_shape.font_size_pt = pt;
+                    "xfrm" if ctx.in_sp && ctx.in_sp_pr => {
+                        if extract_xml_attr(attrs_raw, "flipH").as_deref() == Some("1") {
+                            ctx.cur_shape.flip_h = true;
+                        }
+                        if extract_xml_attr(attrs_raw, "flipV").as_deref() == Some("1") {
+                            ctx.cur_shape.flip_v = true;
                         }
                     }
-                }
-                "p" if in_sp => {
-                    in_para = true;
-                    cur_para.clear();
-                }
-                "t" if (in_sp && in_para) || in_cell => {
-                    in_t = true;
-                }
-                _ => {}
-            },
-            XmlEvent::EmptyTag { name, attrs_raw } => match local_name(name) {
-                "morph" if in_transition => slide.transition = Some("morph".into()),
-                "fade" if in_transition && slide.transition.is_none() => {
-                    slide.transition = Some("fade".into());
-                }
-                "push" if in_transition && slide.transition.is_none() => {
-                    slide.transition = Some("push".into());
-                }
-                "wipe" if in_transition && slide.transition.is_none() => {
-                    slide.transition = Some("wipe".into());
-                }
-                "cut" if in_transition && slide.transition.is_none() => {
-                    slide.transition = Some("cut".into());
-                }
-                "split" if in_transition && slide.transition.is_none() => {
-                    slide.transition = Some("split".into());
-                }
-                "chart" if in_graphic_frame => {
-                    if let Some(rid) = extract_xml_attr(attrs_raw, "r:id")
-                        .or_else(|| extract_xml_attr(attrs_raw, "id"))
-                    {
-                        cur_chart_rid = Some(rid);
+                    "prstGeom" if ctx.in_sp && ctx.in_sp_pr => {
+                        ctx.cur_shape.geom_kind = extract_xml_attr(attrs_raw, "prst");
                     }
-                }
-                "cNvPr" if in_sp => {
-                    if let Some(id) = extract_xml_attr(attrs_raw, "id").and_then(|v| v.parse::<u32>().ok()) {
-                        cur_shape.shape_id = id;
+                    "custGeom" if ctx.in_sp && ctx.in_sp_pr => {
+                        ctx.cur_shape.geom_kind = Some("custom".into());
                     }
-                    if let Some(nm) = extract_xml_attr(attrs_raw, "name") {
-                        let lower = nm.to_ascii_lowercase();
-                        cur_shape.is_title =
-                            lower == "title" || lower == "quote" || lower.starts_with("title ");
-                        cur_shape.name = nm;
+                    "path" if ctx.in_sp && ctx.in_sp_pr => {
+                        ctx.in_cust_path = true;
+                        ctx.cust_path_w = extract_xml_attr(attrs_raw, "w")
+                            .and_then(|v| v.parse::<f32>().ok())
+                            .filter(|v| *v > 0.0)
+                            .unwrap_or(10_000.0);
+                        ctx.cust_path_h = extract_xml_attr(attrs_raw, "h")
+                            .and_then(|v| v.parse::<f32>().ok())
+                            .filter(|v| *v > 0.0)
+                            .unwrap_or(10_000.0);
                     }
-                }
-                "srgbClr" if in_sp && in_sp_pr => {
-                    if let Some(val) = extract_xml_attr(attrs_raw, "val") {
-                        if in_ln {
-                            cur_shape.stroke_hex = Some(val);
-                        } else if cur_shape.fill_hex.is_none() {
-                            cur_shape.fill_hex = Some(val);
-                        }
+                    "solidFill" if ctx.in_sp && ctx.in_sp_pr && !ctx.in_ln => {
+                        ctx.cur_shape.is_card = true;
                     }
-                }
-                "tailEnd" if in_sp && in_ln => {
-                    if extract_xml_attr(attrs_raw, "type").as_deref() != Some("none") {
-                        cur_shape.arrow_end = true;
+                    "p" if ctx.in_sp => {
+                        in_para = true;
+                        cur_para.clear();
                     }
+                    "t" if (ctx.in_sp && in_para) || in_cell => in_t = true,
+                    _ => ctx.apply_tag_attrs(tag, attrs_raw),
                 }
-                "pt" if in_sp && in_cust_path => {
-                    if let (Some(px), Some(py)) = (
-                        extract_xml_attr(attrs_raw, "x").and_then(|v| v.parse::<f32>().ok()),
-                        extract_xml_attr(attrs_raw, "y").and_then(|v| v.parse::<f32>().ok()),
-                    ) {
-                        cur_shape
-                            .custom_points
-                            .push((px / cust_path_w, py / cust_path_h));
-                    }
-                }
-                "close" if in_sp && in_cust_path => {
-                    cur_shape.custom_closed = true;
-                }
-                "ph" if in_sp => {
-                    if let Some(ph_t) = extract_xml_attr(attrs_raw, "type")
-                        && (ph_t == "title" || ph_t == "ctrTitle")
-                    {
-                        cur_shape.is_title = true;
-                    }
-                }
-                "off" => {
-                    let x = extract_xml_attr(attrs_raw, "x")
-                        .and_then(|v| v.parse::<i64>().ok())
-                        .map(emu_to_pt)
-                        .unwrap_or(0.0);
-                    let y = extract_xml_attr(attrs_raw, "y")
-                        .and_then(|v| v.parse::<i64>().ok())
-                        .map(emu_to_pt)
-                        .unwrap_or(0.0);
-                    if in_sp {
-                        cur_shape.bounds.x = x;
-                        cur_shape.bounds.y = y;
-                    } else if in_graphic_frame {
-                        cur_table.bounds.x = x;
-                        cur_table.bounds.y = y;
-                    }
-                }
-                "ext" => {
-                    let w = extract_xml_attr(attrs_raw, "cx")
-                        .and_then(|v| v.parse::<i64>().ok())
-                        .map(emu_to_pt)
-                        .unwrap_or(0.0);
-                    let h = extract_xml_attr(attrs_raw, "cy")
-                        .and_then(|v| v.parse::<i64>().ok())
-                        .map(emu_to_pt)
-                        .unwrap_or(0.0);
-                    if in_sp {
-                        cur_shape.bounds.w = w;
-                        cur_shape.bounds.h = h;
-                    } else if in_graphic_frame {
-                        cur_table.bounds.w = w;
-                        cur_table.bounds.h = h;
-                    }
-                }
-                "latin" if in_sp => {
-                    if let Some(tf) = extract_xml_attr(attrs_raw, "typeface")
-                        && tf.to_ascii_lowercase().contains("mono")
-                    {
-                        cur_shape.is_mono = true;
-                    }
-                }
-                "rPr" if in_sp => {
-                    if let Some(sz) = extract_xml_attr(attrs_raw, "sz").and_then(|v| v.parse::<f32>().ok()) {
-                        let pt = sz / 100.0;
-                        if cur_shape.font_size_pt == 0.0 || pt > cur_shape.font_size_pt {
-                            cur_shape.font_size_pt = pt;
-                        }
-                    }
-                }
-                _ => {}
-            },
+            }
+            XmlEvent::EmptyTag { name, attrs_raw } => {
+                ctx.apply_tag_attrs(local_name(name), attrs_raw);
+            }
             XmlEvent::Text(raw) if in_t => {
                 let decoded = decode_xml_entities(raw);
-                if in_cell {
-                    cur_cell.push_str(&decoded);
-                } else if in_para {
-                    cur_para.push_str(&decoded);
+                match (in_cell, in_para) {
+                    (true, _) => cur_cell.push_str(&decoded),
+                    (false, true) => cur_para.push_str(&decoded),
+                    _ => {}
                 }
             }
             XmlEvent::EndTag { name } => match local_name(name) {
                 "t" => in_t = false,
-                "p" if in_sp && in_para => {
+                "p" if ctx.in_sp && in_para => {
                     in_para = false;
                     let trimmed = cur_para.trim().to_string();
                     if !trimmed.is_empty() {
-                        cur_shape.paragraphs.push(trimmed);
+                        ctx.cur_shape.paragraphs.push(trimmed);
                     }
                 }
-                "ln" if in_sp => in_ln = false,
-                "path" if in_sp => in_cust_path = false,
+                "ln" if ctx.in_sp => ctx.in_ln = false,
+                "path" if ctx.in_sp => ctx.in_cust_path = false,
                 "spPr" => {
-                    in_sp_pr = false;
-                    in_ln = false;
-                    in_cust_path = false;
+                    ctx.in_sp_pr = false;
+                    ctx.in_ln = false;
+                    ctx.in_cust_path = false;
                 }
-                "sp" | "cxnSp" if in_sp => {
-                    in_sp = false;
-                    in_sp_pr = false;
-                    in_ln = false;
-                    in_cust_path = false;
-                    slide.shapes.push(std::mem::take(&mut cur_shape));
+                "sp" | "cxnSp" if ctx.in_sp => {
+                    ctx.in_sp = false;
+                    ctx.in_sp_pr = false;
+                    ctx.in_ln = false;
+                    ctx.in_cust_path = false;
+                    ctx.slide.shapes.push(std::mem::take(&mut ctx.cur_shape));
                 }
                 "tc" if in_cell => {
                     in_cell = false;
@@ -664,23 +613,23 @@ fn parse_slide_xml(
                 }
                 "tr" if in_tbl => {
                     if !cur_row.is_empty() {
-                        cur_table.rows.push(std::mem::take(&mut cur_row));
+                        ctx.cur_table.rows.push(std::mem::take(&mut cur_row));
                     }
                 }
                 "tbl" if in_tbl => {
                     in_tbl = false;
-                    if !cur_table.rows.is_empty() {
-                        slide.tables.push(std::mem::take(&mut cur_table));
+                    if !ctx.cur_table.rows.is_empty() {
+                        ctx.slide.tables.push(std::mem::take(&mut ctx.cur_table));
                     }
                 }
                 "graphicFrame" => {
-                    if let Some(rid) = cur_chart_rid.take() {
-                        chart_refs.push((cur_table.bounds, rid));
+                    if let Some(rid) = ctx.cur_chart_rid.take() {
+                        chart_refs.push((ctx.cur_table.bounds, rid));
                     }
-                    in_graphic_frame = false;
+                    ctx.in_graphic_frame = false;
                     in_tbl = false;
                 }
-                "transition" => in_transition = false,
+                "transition" => ctx.in_transition = false,
                 _ => {}
             },
             XmlEvent::Text(_) => {}

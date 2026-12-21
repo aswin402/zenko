@@ -11,6 +11,7 @@
 //! - Images: `.jpg`, `.jpeg`, `.png`, `.webp`, `.gif` (pure-Rust binary EXIF TIFF IFD0 + IHDR/tEXt + VP8X)
 
 use crate::archive::digest_zip_archive_bytes;
+use crate::constants::lookup_exif_ifd0_tag;
 use crate::error::{ZCraftError, ZCraftResult};
 use crate::ooxml::{OoxmlArchive, XmlEvent, decode_xml_entities, scan_xml_events};
 use crate::pdf::inspect_pdf_bytes;
@@ -287,44 +288,36 @@ impl DocumentConverter for EpubConverter {
 
             for ev in scan_xml_events(&opf_xml) {
                 match ev {
-                    XmlEvent::StartTag { name, attrs_raw } => {
+                    XmlEvent::StartTag { name, attrs_raw } | XmlEvent::EmptyTag { name, attrs_raw } => {
                         let ln = local_name(name);
                         active_tag = ln;
-                        if ln == "item"
-                            && let (Some(id), Some(href)) = (
-                                extract_xml_attr(attrs_raw, "id"),
-                                extract_xml_attr(attrs_raw, "href"),
-                            )
-                        {
-                            manifest.insert(id, format!("{opf_dir}{}", href.trim_start_matches('/')));
-                        } else if ln == "itemref"
-                            && let Some(idref) = extract_xml_attr(attrs_raw, "idref")
-                        {
-                            spine_ids.push(idref);
-                        }
-                    }
-                    XmlEvent::EmptyTag { name, attrs_raw } => {
-                        let ln = local_name(name);
-                        if ln == "item"
-                            && let (Some(id), Some(href)) = (
-                                extract_xml_attr(attrs_raw, "id"),
-                                extract_xml_attr(attrs_raw, "href"),
-                            )
-                        {
-                            manifest.insert(id, format!("{opf_dir}{}", href.trim_start_matches('/')));
-                        } else if ln == "itemref"
-                            && let Some(idref) = extract_xml_attr(attrs_raw, "idref")
-                        {
-                            spine_ids.push(idref);
+                        match ln {
+                            "item" => {
+                                if let (Some(id), Some(href)) = (
+                                    extract_xml_attr(attrs_raw, "id"),
+                                    extract_xml_attr(attrs_raw, "href"),
+                                ) {
+                                    manifest.insert(
+                                        id,
+                                        format!("{opf_dir}{}", href.trim_start_matches('/')),
+                                    );
+                                }
+                            }
+                            "itemref" => {
+                                if let Some(idref) = extract_xml_attr(attrs_raw, "idref") {
+                                    spine_ids.push(idref);
+                                }
+                            }
+                            _ => {}
                         }
                     }
                     XmlEvent::Text(raw) => {
                         let text = decode_xml_entities(raw).trim().to_string();
                         if !text.is_empty() {
-                            if active_tag == "title" && title.is_none() {
-                                title = Some(text);
-                            } else if active_tag == "creator" && author.is_none() {
-                                author = Some(text);
+                            match active_tag {
+                                "title" if title.is_none() => title = Some(text),
+                                "creator" if author.is_none() => author = Some(text),
+                                _ => {}
                             }
                         }
                     }
@@ -629,24 +622,32 @@ fn extract_mime_body(body: &str, content_type: &str, cte: &str) -> String {
             let mut p_cte = String::new();
             for line in p_hdrs.lines() {
                 if let Some((k, v)) = line.split_once(':') {
-                    let kl = k.trim().to_ascii_lowercase();
-                    if kl == "content-type" {
-                        p_ct = v.trim().to_string();
-                    } else if kl == "content-transfer-encoding" {
-                        p_cte = v.trim().to_string();
+                    match k.trim().to_ascii_lowercase().as_str() {
+                        "content-type" => p_ct = v.trim().to_string(),
+                        "content-transfer-encoding" => p_cte = v.trim().to_string(),
+                        _ => {}
                     }
                 }
             }
             let p_ct_low = p_ct.to_ascii_lowercase();
-            if p_ct_low.contains("multipart/") {
-                let nested = extract_mime_body(p_body, &p_ct, &p_cte);
-                if !nested.trim().is_empty() && plain_part.is_none() {
-                    plain_part = Some(nested);
+            match (
+                p_ct_low.contains("multipart/"),
+                p_ct_low.contains("text/plain"),
+                p_ct_low.contains("text/html"),
+            ) {
+                (true, _, _) => {
+                    let nested = extract_mime_body(p_body, &p_ct, &p_cte);
+                    if !nested.trim().is_empty() && plain_part.is_none() {
+                        plain_part = Some(nested);
+                    }
                 }
-            } else if p_ct_low.contains("text/plain") && plain_part.is_none() {
-                plain_part = Some(decode_mime_transfer(p_body, &p_cte));
-            } else if p_ct_low.contains("text/html") && html_part.is_none() {
-                html_part = Some(html_to_markdown(&decode_mime_transfer(p_body, &p_cte)));
+                (false, true, _) if plain_part.is_none() => {
+                    plain_part = Some(decode_mime_transfer(p_body, &p_cte));
+                }
+                (false, false, true) if html_part.is_none() => {
+                    html_part = Some(html_to_markdown(&decode_mime_transfer(p_body, &p_cte)));
+                }
+                _ => {}
             }
         }
         if let Some(p) = plain_part {
@@ -724,25 +725,43 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
+/// Compile-time O(1) RFC-4648 Base64 decode LUT (`-1` = invalid/skip, `-2` = `=` padding).
+const BASE64_DECODE_LUT: [i8; 128] = {
+    let mut lut = [-1i8; 128];
+    let mut i = 0usize;
+    while i < 26 {
+        lut[b'A' as usize + i] = i as i8;
+        lut[b'a' as usize + i] = (26 + i) as i8;
+        i += 1;
+    }
+    let mut d = 0usize;
+    while d < 10 {
+        lut[b'0' as usize + d] = (52 + d) as i8;
+        d += 1;
+    }
+    lut[b'+' as usize] = 62;
+    lut[b'/' as usize] = 63;
+    lut[b'=' as usize] = -2;
+    lut
+};
+
 fn decode_base64_simple(s: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() * 3 / 4);
     let mut buf = 0u32;
     let mut bits = 0u32;
     for b in s.bytes() {
-        let val = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' => break,
-            _ => continue,
-        };
-        buf = (buf << 6) | u32::from(val);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(((buf >> bits) & 0xFF) as u8);
+        let code = BASE64_DECODE_LUT.get(usize::from(b)).copied().unwrap_or(-1);
+        match code {
+            -2 => break,
+            c if c < 0 => continue,
+            val => {
+                buf = (buf << 6) | (val as u32);
+                bits += 6;
+                if bits >= 8 {
+                    bits -= 8;
+                    out.push(((buf >> bits) & 0xFF) as u8);
+                }
+            }
         }
     }
     Some(out)
@@ -793,10 +812,19 @@ impl DocumentConverter for FeedAndHtmlConverter {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FeedField {
+    None,
+    Title,
+    Link,
+    Date,
+    Description,
+}
+
 fn feed_xml_to_markdown(xml: &str) -> (Option<String>, usize, String) {
     let mut feed_title: Option<String> = None;
     let mut in_item = false;
-    let mut cur_tag = "";
+    let mut cur_field = FeedField::None;
     let mut item_title = String::new();
     let mut item_link = String::new();
     let mut item_date = String::new();
@@ -807,25 +835,24 @@ fn feed_xml_to_markdown(xml: &str) -> (Option<String>, usize, String) {
         match ev {
             XmlEvent::StartTag { name, attrs_raw } => {
                 let ln = local_name(name).to_ascii_lowercase();
-                if ln == "item" || ln == "entry" {
-                    in_item = true;
-                    item_title.clear();
-                    item_link.clear();
-                    item_date.clear();
-                    item_desc.clear();
-                } else if in_item && ln == "link" {
-                    if let Some(href) = extract_xml_attr(attrs_raw, "href") {
-                        item_link = href;
+                match ln.as_str() {
+                    "item" | "entry" => {
+                        in_item = true;
+                        item_title.clear();
+                        item_link.clear();
+                        item_date.clear();
+                        item_desc.clear();
                     }
-                    cur_tag = "link";
-                } else {
-                    cur_tag = match ln.as_str() {
-                        "title" => "title",
-                        "link" => "link",
-                        "pubdate" | "published" | "updated" => "date",
-                        "description" | "summary" | "content" => "desc",
-                        _ => "",
-                    };
+                    "link" => {
+                        if in_item && let Some(href) = extract_xml_attr(attrs_raw, "href") {
+                            item_link = href;
+                        }
+                        cur_field = FeedField::Link;
+                    }
+                    "title" => cur_field = FeedField::Title,
+                    "pubdate" | "published" | "updated" => cur_field = FeedField::Date,
+                    "description" | "summary" | "content" => cur_field = FeedField::Description,
+                    _ => cur_field = FeedField::None,
                 }
             }
             XmlEvent::EmptyTag { name, attrs_raw } => {
@@ -838,24 +865,26 @@ fn feed_xml_to_markdown(xml: &str) -> (Option<String>, usize, String) {
             }
             XmlEvent::Text(raw) => {
                 let decoded = decode_xml_entities(raw);
-                if in_item {
-                    match cur_tag {
-                        "title" => item_title.push_str(&decoded),
-                        "link" if item_link.is_empty() => item_link.push_str(decoded.trim()),
-                        "date" => item_date.push_str(decoded.trim()),
-                        "desc" => item_desc.push_str(&decoded),
-                        _ => {}
+                match (in_item, cur_field) {
+                    (true, FeedField::Title) => item_title.push_str(&decoded),
+                    (true, FeedField::Link) if item_link.is_empty() => {
+                        item_link.push_str(decoded.trim());
                     }
-                } else if cur_tag == "title" && feed_title.is_none() {
-                    let t = decoded.trim().to_string();
-                    if !t.is_empty() {
-                        feed_title = Some(t);
+                    (true, FeedField::Date) => item_date.push_str(decoded.trim()),
+                    (true, FeedField::Description) => item_desc.push_str(&decoded),
+                    (false, FeedField::Title) if feed_title.is_none() => {
+                        let t = decoded.trim().to_string();
+                        if !t.is_empty() {
+                            feed_title = Some(t);
+                        }
                     }
+                    _ => {}
                 }
             }
             XmlEvent::EndTag { name } => {
-                let ln = local_name(name).to_ascii_lowercase();
-                if (ln == "item" || ln == "entry") && in_item {
+                if matches!(local_name(name).to_ascii_lowercase().as_str(), "item" | "entry")
+                    && in_item
+                {
                     in_item = false;
                     items.push((
                         item_title.trim().to_string(),
@@ -864,7 +893,7 @@ fn feed_xml_to_markdown(xml: &str) -> (Option<String>, usize, String) {
                         html_to_markdown(&item_desc),
                     ));
                 }
-                cur_tag = "";
+                cur_field = FeedField::None;
             }
         }
     }
@@ -1230,37 +1259,73 @@ fn normalize_markdown_newlines(raw: &str) -> String {
 
 // ── Pure-Rust Binary Image Header & EXIF Metadata Extractor ──────────────────
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImageMagicFormat {
+    Png,
+    Jpeg,
+    Webp,
+    Gif,
+}
+
+impl ImageMagicFormat {
+    fn detect(bytes: &[u8]) -> Option<Self> {
+        match bytes {
+            b if b.starts_with(b"\x89PNG\r\n\x1a\n") => Some(Self::Png),
+            b if b.starts_with(&[0xFF, 0xD8, 0xFF]) => Some(Self::Jpeg),
+            b if b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" => Some(Self::Webp),
+            b if b.starts_with(b"GIF8") => Some(Self::Gif),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpeg",
+            Self::Webp => "webp",
+            Self::Gif => "gif",
+        }
+    }
+}
+
 struct ImageMetadataConverter;
 impl DocumentConverter for ImageMetadataConverter {
     fn id(&self) -> &'static str { "image_meta" }
     fn supports(&self, ext: &str, bytes: &[u8]) -> bool {
         matches!(ext, "png" | "jpg" | "jpeg" | "webp" | "gif")
-            || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-            || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
-            || (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
-            || bytes.starts_with(b"GIF8")
+            || ImageMagicFormat::detect(bytes).is_some()
     }
     fn convert(&self, filename: Option<&str>, ext: &str, bytes: &[u8]) -> ZCraftResult<RawConversion> {
         let mut metadata = BTreeMap::new();
         metadata.insert("bytes".into(), bytes.len().to_string());
 
-        let fmt = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            extract_png_meta(bytes, &mut metadata);
-            "png"
-        } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-            extract_jpeg_exif_meta(bytes, &mut metadata);
-            "jpeg"
-        } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-            extract_webp_meta(bytes, &mut metadata);
-            "webp"
-        } else if bytes.starts_with(b"GIF8") && bytes.len() >= 10 {
-            let w = u16::from_le_bytes([bytes[6], bytes[7]]);
-            let h = u16::from_le_bytes([bytes[8], bytes[9]]);
-            metadata.insert("width_px".into(), w.to_string());
-            metadata.insert("height_px".into(), h.to_string());
-            "gif"
-        } else {
-            ext
+        let fmt = match ImageMagicFormat::detect(bytes) {
+            Some(ImageMagicFormat::Png) => {
+                extract_png_meta(bytes, &mut metadata);
+                ImageMagicFormat::Png.as_str()
+            }
+            Some(ImageMagicFormat::Jpeg) => {
+                extract_jpeg_exif_meta(bytes, &mut metadata);
+                ImageMagicFormat::Jpeg.as_str()
+            }
+            Some(ImageMagicFormat::Webp) => {
+                extract_webp_meta(bytes, &mut metadata);
+                ImageMagicFormat::Webp.as_str()
+            }
+            Some(ImageMagicFormat::Gif) => {
+                if bytes.len() >= 10 {
+                    metadata.insert(
+                        "width_px".into(),
+                        u16::from_le_bytes([bytes[6], bytes[7]]).to_string(),
+                    );
+                    metadata.insert(
+                        "height_px".into(),
+                        u16::from_le_bytes([bytes[8], bytes[9]]).to_string(),
+                    );
+                }
+                ImageMagicFormat::Gif.as_str()
+            }
+            None => ext,
         };
 
         let label = filename.unwrap_or("image");
@@ -1397,40 +1462,36 @@ fn parse_tiff_ifd0(tiff: &[u8], out: &mut BTreeMap<String, String>) {
             break;
         };
 
-        let tag_key = match tag {
-            0x010F => Some("exif_make"),
-            0x0110 => Some("exif_model"),
-            0x0112 => Some("exif_orientation"),
-            0x0131 => Some("exif_software"),
-            0x0132 => Some("exif_datetime"),
-            0x013B => Some("exif_artist"),
-            0x010E => Some("exif_description"),
-            _ => None,
+        let Some(key) = lookup_exif_ifd0_tag(tag) else {
+            continue;
         };
-        let Some(key) = tag_key else { continue };
 
-        if dtype == 2 && count > 0 {
-            // ASCII string
-            let val_slice = if count <= 4 {
-                tiff.get(e_off + 8..e_off + 8 + count)
-            } else {
-                read_u32(e_off + 8)
-                    .map(|o| o as usize)
-                    .and_then(|o| tiff.get(o..o + count))
-            };
-            if let Some(raw_bytes) = val_slice {
-                let s = String::from_utf8_lossy(raw_bytes)
-                    .trim_matches('\0')
-                    .trim()
-                    .to_string();
-                if !s.is_empty() {
-                    out.insert(key.into(), s);
+        match dtype {
+            2 if count > 0 => {
+                // ASCII string
+                let val_slice = if count <= 4 {
+                    tiff.get(e_off + 8..e_off + 8 + count)
+                } else {
+                    read_u32(e_off + 8)
+                        .map(|o| o as usize)
+                        .and_then(|o| tiff.get(o..o + count))
+                };
+                if let Some(raw_bytes) = val_slice {
+                    let s = String::from_utf8_lossy(raw_bytes)
+                        .trim_matches('\0')
+                        .trim()
+                        .to_string();
+                    if !s.is_empty() {
+                        out.insert(key.into(), s);
+                    }
                 }
             }
-        } else if dtype == 3
-            && let Some(v) = read_u16(e_off + 8)
-        {
-            out.insert(key.into(), v.to_string());
+            3 => {
+                if let Some(v) = read_u16(e_off + 8) {
+                    out.insert(key.into(), v.to_string());
+                }
+            }
+            _ => {}
         }
     }
 }

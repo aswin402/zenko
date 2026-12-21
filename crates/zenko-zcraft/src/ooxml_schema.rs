@@ -7,6 +7,7 @@
 //! - `[Content_Types].xml` missing required `rels`/`xml`/media `Default` extensions or dangling `<Override PartName>` entries
 //! - Duplicate structural IDs (DOCX `<w:comment w:id>`, XLSX `<sheet sheetId>` / sheet names, PPTX `<p:sldId id>` and per-slide `<p:cNvPr id>`)
 
+use crate::constants::{OOXML_MEDIA_EXTENSIONS, OOXML_REQUIRED_DEFAULT_EXTS};
 use crate::ooxml::{OoxmlArchive, XmlEvent, scan_xml_events};
 use crate::word::inspect::{extract_xml_attr, local_name};
 use serde::{Deserialize, Serialize};
@@ -84,7 +85,7 @@ pub fn audit_ooxml_schema(archive: &OoxmlArchive, format_ext: &str) -> OoxmlSche
             }
         }
 
-        for req in ["rels", "xml"] {
+        for &req in OOXML_REQUIRED_DEFAULT_EXTS {
             if !defaults.contains(req) {
                 faults.push(OoxmlSchemaFault {
                     kind: OoxmlFaultKind::MissingContentTypeDefault,
@@ -97,14 +98,14 @@ pub fn audit_ooxml_schema(archive: &OoxmlArchive, format_ext: &str) -> OoxmlSche
             }
         }
 
-        // Check media binary assets have a matching Default extension (png/jpg/jpeg/gif/webp)
+        // Check media binary assets have a matching Default extension via centralized table
         let mut checked_media_exts: BTreeSet<String> = BTreeSet::new();
         for &entry in &all_entries {
             if entry.contains("/media/")
                 && let Some((_, ext)) = entry.rsplit_once('.')
             {
                 let low = ext.to_ascii_lowercase();
-                if matches!(low.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg")
+                if OOXML_MEDIA_EXTENSIONS.contains(&low.as_str())
                     && checked_media_exts.insert(low.clone())
                     && !defaults.contains(&low)
                 {

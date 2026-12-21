@@ -105,6 +105,38 @@ impl Rgb8 {
     pub const fn new(r: u8, g: u8, b: u8) -> Self {
         Self { r, g, b }
     }
+
+    pub fn to_hex(self) -> String {
+        format!("{:02X}{:02X}{:02X}", self.r, self.g, self.b)
+    }
+
+    pub fn to_argb_hex(self) -> String {
+        format!("FF{:02X}{:02X}{:02X}", self.r, self.g, self.b)
+    }
+
+    /// Parses `#RRGGBB`, `RRGGBB`, `#RGB`, or `RGB` hex strings without regex.
+    pub fn from_hex(raw: &str) -> Option<Self> {
+        let hex = raw.trim().trim_start_matches('#');
+        match hex.len() {
+            6 => Some(Self {
+                r: u8::from_str_radix(&hex[0..2], 16).ok()?,
+                g: u8::from_str_radix(&hex[2..4], 16).ok()?,
+                b: u8::from_str_radix(&hex[4..6], 16).ok()?,
+            }),
+            3 => {
+                let mut ch = hex.chars();
+                let r = ch.next()?.to_digit(16)? as u8;
+                let g = ch.next()?.to_digit(16)? as u8;
+                let b = ch.next()?.to_digit(16)? as u8;
+                Some(Self {
+                    r: r * 17,
+                    g: g * 17,
+                    b: b * 17,
+                })
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Strictly 60/30/10 theme tokens:
@@ -273,3 +305,138 @@ pub const MONO_REGULAR_CANDIDATES: &[&str] = &[
     "consola.ttf",
     "Menlo.ttc",
 ];
+
+// ── Centralized Schema Enums, Extension Tables & Declarative Registries ──────
+
+pub const BATCH_MODE_NAMES: &[&str] = &["atomic", "best_effort", "stop_on_error"];
+pub const SLIDE_TRANSITION_NAMES: &[&str] = &["fade", "push", "wipe", "morph", "cut", "split"];
+pub const OOXML_REQUIRED_DEFAULT_EXTS: &[&str] = &["rels", "xml"];
+pub const OOXML_MEDIA_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "svg"];
+
+/// Non-Office formats handled directly by the unified `to_markdown` ingestion hub in `inspect`.
+pub const INGEST_EXTENDED_EXTENSIONS: &[&str] = &[
+    "epub", "ipynb", "html", "htm", "xhtml", "rss", "atom", "eml", "png", "jpg", "jpeg", "webp",
+    "gif",
+];
+
+/// Extended formats convertible cleanly to `.md` / `.txt` via `convert_bytes_to_markdown`.
+pub const INGEST_CONVERTIBLE_TO_MD_EXTENSIONS: &[&str] = &[
+    "epub", "ipynb", "html", "htm", "xhtml", "rss", "atom", "xml", "eml", "zip", "png", "jpg",
+    "jpeg", "webp", "gif",
+];
+
+pub fn is_extended_ingest_ext(ext: &str) -> bool {
+    INGEST_EXTENDED_EXTENSIONS
+        .iter()
+        .any(|e| e.eq_ignore_ascii_case(ext))
+}
+
+pub fn is_convertible_to_md_ext(ext: &str) -> bool {
+    INGEST_CONVERTIBLE_TO_MD_EXTENSIONS
+        .iter()
+        .any(|e| e.eq_ignore_ascii_case(ext))
+}
+
+/// Declarative SI tick scaling table for pure-Rust vector chart axes.
+pub const CHART_SI_SUFFIXES: &[(f64, &str)] = &[
+    (1_000_000_000.0, "B"),
+    (1_000_000.0, "M"),
+    (1_000.0, "k"),
+];
+
+/// Declarative SVG/CSS named colors table (lookup instead of hardcoded inline branches).
+pub const SVG_NAMED_COLORS: &[(&str, Rgb8)] = &[
+    ("white", Rgb8::new(255, 255, 255)),
+    ("black", Rgb8::new(0, 0, 0)),
+    ("gray", Rgb8::new(128, 128, 128)),
+    ("grey", Rgb8::new(128, 128, 128)),
+    ("silver", Rgb8::new(192, 192, 192)),
+    ("lightgray", Rgb8::new(211, 211, 211)),
+    ("lightgrey", Rgb8::new(211, 211, 211)),
+    ("darkgray", Rgb8::new(105, 105, 105)),
+    ("darkgrey", Rgb8::new(105, 105, 105)),
+    ("red", Rgb8::new(220, 38, 38)),
+    ("crimson", Rgb8::new(220, 20, 60)),
+    ("orange", Rgb8::new(234, 88, 12)),
+    ("coral", Rgb8::new(255, 127, 80)),
+    ("gold", Rgb8::new(234, 179, 8)),
+    ("yellow", Rgb8::new(250, 204, 21)),
+    ("green", Rgb8::new(22, 163, 74)),
+    ("lime", Rgb8::new(101, 163, 13)),
+    ("teal", Rgb8::new(13, 148, 136)),
+    ("cyan", Rgb8::new(6, 182, 212)),
+    ("blue", Rgb8::new(37, 99, 235)),
+    ("navy", Rgb8::new(30, 58, 138)),
+    ("indigo", Rgb8::new(79, 70, 229)),
+    ("purple", Rgb8::new(147, 51, 234)),
+    ("magenta", Rgb8::new(192, 38, 211)),
+    ("pink", Rgb8::new(236, 72, 153)),
+    ("brown", Rgb8::new(146, 64, 14)),
+];
+
+pub fn lookup_svg_named_color(name: &str) -> Option<Rgb8> {
+    let key = name.trim();
+    SVG_NAMED_COLORS
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .map(|(_, c)| *c)
+}
+
+/// Declarative TIFF IFD0 EXIF tag table (tag ID -> canonical metadata key).
+pub const EXIF_IFD0_TAGS: &[(u16, &str)] = &[
+    (0x010E, "exif_description"),
+    (0x010F, "exif_make"),
+    (0x0110, "exif_model"),
+    (0x0112, "exif_orientation"),
+    (0x0131, "exif_software"),
+    (0x0132, "exif_datetime"),
+    (0x013B, "exif_artist"),
+];
+
+pub fn lookup_exif_ifd0_tag(tag_id: u16) -> Option<&'static str> {
+    EXIF_IFD0_TAGS
+        .iter()
+        .find(|(id, _)| *id == tag_id)
+        .map(|(_, key)| *key)
+}
+
+/// Centralized ECMA-376 OOXML XML namespaces, OPC relationship types, and MIME content types.
+pub mod ooxml_ns {
+    pub const NS_DRAWINGML_MAIN: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    pub const NS_DRAWINGML_CHART: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+    pub const NS_SPREADSHEETML_MAIN: &str =
+        "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    pub const NS_SPREADSHEET_DRAWING: &str =
+        "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
+    pub const NS_PRESENTATIONML_MAIN: &str =
+        "http://schemas.openxmlformats.org/presentationml/2006/main";
+    pub const NS_PRESENTATIONML_2015_MORPH: &str =
+        "http://schemas.microsoft.com/office/powerpoint/2015/09/main";
+    pub const NS_MARKUP_COMPAT: &str =
+        "http://schemas.openxmlformats.org/markup-compatibility/2006";
+    pub const NS_DOC_RELS: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    pub const NS_PKG_RELS: &str =
+        "http://schemas.openxmlformats.org/package/2006/relationships";
+    pub const NS_CONTENT_TYPES: &str =
+        "http://schemas.openxmlformats.org/package/2006/content-types";
+
+    pub const REL_TYPE_CHART: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart";
+    pub const REL_TYPE_DRAWING: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing";
+    pub const REL_TYPE_NOTES_SLIDE: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide";
+    pub const REL_TYPE_SLIDE_LAYOUT: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout";
+
+    pub const CT_CHART: &str =
+        "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
+    pub const CT_DRAWING: &str = "application/vnd.openxmlformats-officedocument.drawing+xml";
+    pub const CT_WORKSHEET: &str =
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
+    pub const CT_SLIDE: &str =
+        "application/vnd.openxmlformats-officedocument.presentationml.slide+xml";
+    pub const CT_NOTES_SLIDE: &str =
+        "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml";
+}

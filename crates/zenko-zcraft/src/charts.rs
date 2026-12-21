@@ -7,7 +7,7 @@
 //!
 //! Strictly follows the active 60/30/10 `DocumentTheme` palette with zero competing rainbow colors.
 
-use crate::constants::{DocumentTheme, Rgb8};
+use crate::constants::{CHART_SI_SUFFIXES, DocumentTheme, Rgb8, ooxml_ns};
 use crate::fonts::{FontBundle, FontRole};
 use crate::ooxml::{XmlEvent, decode_xml_entities, escape_xml, scan_xml_events};
 use crate::word::inspect::{extract_xml_attr, local_name};
@@ -74,7 +74,7 @@ fn default_true() -> bool {
 }
 
 fn hex_rgb(c: Rgb8) -> String {
-    format!("{:02X}{:02X}{:02X}", c.r, c.g, c.b)
+    c.to_hex()
 }
 
 fn blend_rgb(a: Rgb8, b: Rgb8, t: f32) -> Rgb8 {
@@ -229,9 +229,7 @@ pub fn render_chart_space_xml(spec: &ChartSpec, theme: &DocumentTheme) -> String
     format!(
         concat!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
-            r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" "#,
-            r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" "#,
-            r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">"#,
+            r#"<c:chartSpace xmlns:c="{ns_chart}" xmlns:a="{ns_a}" xmlns:r="{ns_r}">"#,
             r#"<c:roundedCorners val="0"/>"#,
             r#"<c:chart>{title_xml}<c:autoTitleDeleted val="{auto_del}"/>"#,
             r#"<c:plotArea><c:layout/>{plot_body}</c:plotArea>"#,
@@ -240,6 +238,9 @@ pub fn render_chart_space_xml(spec: &ChartSpec, theme: &DocumentTheme) -> String
             r#"<a:ln w="9525"><a:solidFill><a:srgbClr val="{border_hex}"/></a:solidFill></a:ln></c:spPr>"#,
             r#"</c:chartSpace>"#
         ),
+        ns_chart = ooxml_ns::NS_DRAWINGML_CHART,
+        ns_a = ooxml_ns::NS_DRAWINGML_MAIN,
+        ns_r = ooxml_ns::NS_DOC_RELS,
         title_xml = title_xml,
         auto_del = u8::from(spec.title.as_deref().map(str::trim).unwrap_or("").is_empty()),
         plot_body = plot_body,
@@ -275,8 +276,23 @@ fn cartesian_axes_xml(theme: &DocumentTheme, cat_pos: &str, val_pos: &str) -> St
     )
 }
 
-/// Zero-regex parser converting any OOXML `<c:chartSpace>` XML (`xl/charts/chart*.xml` or
-/// `ppt/charts/chart*.xml`) back into a `ChartSpec` for inspection and pure-Rust PDF/PNG previews.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChartSeriesSlot {
+    None,
+    Title,
+    Categories,
+    Values,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChartTextTarget {
+    None,
+    ChartTitle,
+    SeriesValue,
+}
+
+/// Zero-regex typed FSM parser converting any OOXML `<c:chartSpace>` XML (`xl/charts/chart*.xml`
+/// or `ppt/charts/chart*.xml`) back into a `ChartSpec` for inspection and pure-Rust PDF/PNG previews.
 pub fn parse_chart_space_xml(xml: &str) -> Option<ChartSpec> {
     let mut spec = ChartSpec {
         show_legend: false,
@@ -285,11 +301,8 @@ pub fn parse_chart_space_xml(xml: &str) -> Option<ChartSpec> {
     let mut detected_chart = false;
     let mut in_title = false;
     let mut in_ser = false;
-    let mut in_tx = false;
-    let mut in_cat = false;
-    let mut in_val = false;
-    let mut in_t = false;
-    let mut in_v = false;
+    let mut ser_slot = ChartSeriesSlot::None;
+    let mut text_target = ChartTextTarget::None;
     let mut title_buf = String::new();
     let mut cur_ser = ChartSeries::default();
     let mut text_buf = String::new();
@@ -317,50 +330,43 @@ pub fn parse_chart_space_xml(xml: &str) -> Option<ChartSpec> {
                     in_title = true;
                     title_buf.clear();
                 }
-                "legend" => {
-                    spec.show_legend = true;
-                }
+                "legend" => spec.show_legend = true,
                 "ser" => {
                     in_ser = true;
+                    ser_slot = ChartSeriesSlot::None;
                     cur_ser = ChartSeries::default();
                 }
-                "tx" if in_ser => in_tx = true,
-                "cat" if in_ser => in_cat = true,
-                "val" if in_ser => in_val = true,
-                "t" if in_title => in_t = true,
+                "tx" if in_ser => ser_slot = ChartSeriesSlot::Title,
+                "cat" if in_ser => ser_slot = ChartSeriesSlot::Categories,
+                "val" if in_ser => ser_slot = ChartSeriesSlot::Values,
+                "t" if in_title => text_target = ChartTextTarget::ChartTitle,
                 "v" if in_ser => {
-                    in_v = true;
+                    text_target = ChartTextTarget::SeriesValue;
                     text_buf.clear();
                 }
-                "barDir" => {
-                    if extract_xml_attr(attrs_raw, "val").as_deref() == Some("bar") {
-                        spec.kind = ChartKind::Bar;
-                    }
+                "barDir" if extract_xml_attr(attrs_raw, "val").as_deref() == Some("bar") => {
+                    spec.kind = ChartKind::Bar;
                 }
                 _ => {}
             },
             XmlEvent::EmptyTag { name, attrs_raw } => match local_name(name) {
-                "barDir" => {
-                    if extract_xml_attr(attrs_raw, "val").as_deref() == Some("bar") {
-                        spec.kind = ChartKind::Bar;
-                    }
+                "barDir" if extract_xml_attr(attrs_raw, "val").as_deref() == Some("bar") => {
+                    spec.kind = ChartKind::Bar;
                 }
-                "showVal" => {
-                    if extract_xml_attr(attrs_raw, "val").as_deref() == Some("1") {
-                        spec.show_values = true;
-                    }
+                "showVal" if extract_xml_attr(attrs_raw, "val").as_deref() == Some("1") => {
+                    spec.show_values = true;
                 }
                 _ => {}
             },
-            XmlEvent::Text(raw) => {
-                if in_t {
-                    title_buf.push_str(&decode_xml_entities(raw));
-                } else if in_v {
-                    text_buf.push_str(&decode_xml_entities(raw));
-                }
-            }
+            XmlEvent::Text(raw) => match text_target {
+                ChartTextTarget::ChartTitle => title_buf.push_str(&decode_xml_entities(raw)),
+                ChartTextTarget::SeriesValue => text_buf.push_str(&decode_xml_entities(raw)),
+                ChartTextTarget::None => {}
+            },
             XmlEvent::EndTag { name } => match local_name(name) {
-                "t" => in_t = false,
+                "t" if text_target == ChartTextTarget::ChartTitle => {
+                    text_target = ChartTextTarget::None;
+                }
                 "title" if in_title => {
                     in_title = false;
                     let trimmed = title_buf.trim().to_string();
@@ -368,27 +374,24 @@ pub fn parse_chart_space_xml(xml: &str) -> Option<ChartSpec> {
                         spec.title = Some(trimmed);
                     }
                 }
-                "v" if in_v => {
-                    in_v = false;
+                "v" if text_target == ChartTextTarget::SeriesValue => {
+                    text_target = ChartTextTarget::None;
                     let val = text_buf.trim().to_string();
-                    if in_tx {
-                        if !val.is_empty() {
-                            cur_ser.name = val;
-                        }
-                    } else if in_cat {
-                        if spec.series.is_empty() {
+                    match ser_slot {
+                        ChartSeriesSlot::Title if !val.is_empty() => cur_ser.name = val,
+                        ChartSeriesSlot::Categories if spec.series.is_empty() => {
                             spec.categories.push(val);
                         }
-                    } else if in_val {
-                        let parsed = val.parse::<f64>().unwrap_or(0.0);
-                        cur_ser.values.push(parsed);
+                        ChartSeriesSlot::Values => {
+                            cur_ser.values.push(val.parse::<f64>().unwrap_or(0.0));
+                        }
+                        _ => {}
                     }
                 }
-                "tx" => in_tx = false,
-                "cat" => in_cat = false,
-                "val" => in_val = false,
+                "tx" | "cat" | "val" => ser_slot = ChartSeriesSlot::None,
                 "ser" if in_ser => {
                     in_ser = false;
+                    ser_slot = ChartSeriesSlot::None;
                     if cur_ser.name.is_empty() {
                         cur_ser.name = format!("Series {}", spec.series.len() + 1);
                     }
@@ -399,11 +402,7 @@ pub fn parse_chart_space_xml(xml: &str) -> Option<ChartSpec> {
         }
     }
 
-    if detected_chart && !spec.series.is_empty() {
-        Some(spec)
-    } else {
-        None
-    }
+    (detected_chart && !spec.series.is_empty()).then_some(spec)
 }
 
 /// Renders a crisp pure-Rust `krilla` vector chart directly onto `surface` within `(x, y, w, h)`
@@ -472,6 +471,27 @@ pub fn draw_chart_on_surface(
     }
 }
 
+/// Heckbert (Graphics Gems) 1-2-5 Nice-Number Axis Ceiling Algorithm:
+/// computes a clean round upper bound divisible cleanly across `tick_count` gridlines
+/// (`{1, 2, 5, 10} * 10^k`), eliminating awkward fractional ticks like `79.8, 159.5, 239.3`.
+pub fn nice_axis_ceil(raw_max: f64, tick_count: usize) -> f64 {
+    if !raw_max.is_finite() || raw_max <= 0.0 {
+        return 10.0;
+    }
+    let ticks = tick_count.max(2) as f64;
+    let rough_step = raw_max / ticks;
+    let mag = 10_f64.powf(rough_step.log10().floor());
+    let norm = rough_step / mag;
+    let nice_mult = match norm {
+        n if n <= 1.0 => 1.0,
+        n if n <= 2.0 => 2.0,
+        n if n <= 5.0 => 5.0,
+        _ => 10.0,
+    };
+    let nice_step = nice_mult * mag;
+    ((raw_max / nice_step).ceil().max(ticks)) * nice_step
+}
+
 fn max_value_clean(spec: &ChartSpec) -> f64 {
     let raw = spec
         .series
@@ -479,18 +499,21 @@ fn max_value_clean(spec: &ChartSpec) -> f64 {
         .flat_map(|s| s.values.iter().copied())
         .filter(|v| v.is_finite())
         .fold(0.0_f64, f64::max);
-    if raw <= 0.0 { 10.0 } else { raw * 1.1 }
+    nice_axis_ceil(raw, 4)
 }
 
 fn format_tick(v: f64) -> String {
-    if v.abs() >= 1_000_000.0 {
-        format!("{:.1}M", v / 1_000_000.0)
-    } else if v.abs() >= 1_000.0 {
-        format!("{:.1}k", v / 1_000.0)
-    } else if (v - v.round()).abs() < 1e-6 {
-        format!("{}", v.round() as i64)
-    } else {
-        format!("{v:.1}")
+    let abs_v = v.abs();
+    if let Some(&(scale, suffix)) = CHART_SI_SUFFIXES.iter().find(|&&(s, _)| abs_v >= s) {
+        let scaled = v / scale;
+        return match (scaled - scaled.round()).abs() < 1e-6 {
+            true => format!("{}{suffix}", scaled.round() as i64),
+            false => format!("{scaled:.1}{suffix}"),
+        };
+    }
+    match (v - v.round()).abs() < 1e-6 {
+        true => format!("{}", v.round() as i64),
+        false => format!("{v:.1}"),
     }
 }
 

@@ -4,7 +4,7 @@
 //! Zero external crates, zero regex, zero `.unwrap()`.
 
 use crate::charts::render_chart_space_xml;
-use crate::constants::{DocumentTheme, Rgb8, resolve_theme};
+use crate::constants::{DocumentTheme, Rgb8, ooxml_ns, resolve_theme};
 use crate::error::{ZCraftError, ZCraftResult};
 use crate::fonts::{FontBundle, FontRole};
 use crate::ir::{ZCraftBlock, parse_markdown_to_blocks};
@@ -31,7 +31,7 @@ pub struct PptxBuildReceipt {
 }
 
 fn hex_rgb(c: Rgb8) -> String {
-    format!("{:02X}{:02X}{:02X}", c.r, c.g, c.b)
+    c.to_hex()
 }
 
 /// Converts Markdown into a structured sequence of `SlideSpec`s without regex.
@@ -1214,8 +1214,8 @@ fn render_chart_frame_xml(id: u32, bounds: SlideBox, rid: &str, name: &str) -> S
         concat!(
             r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{id}" name="{name}"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>"#,
             r#"<p:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></p:xfrm>"#,
-            r#"<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart">"#,
-            r#"<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="{rid}"/>"#,
+            r#"<a:graphic><a:graphicData uri="{ns_chart}">"#,
+            r#"<c:chart xmlns:c="{ns_chart}" xmlns:r="{doc_rels}" r:id="{rid}"/>"#,
             r#"</a:graphicData></a:graphic></p:graphicFrame>"#
         ),
         id = id,
@@ -1224,6 +1224,8 @@ fn render_chart_frame_xml(id: u32, bounds: SlideBox, rid: &str, name: &str) -> S
         y = pt_to_emu(bounds.y),
         cx = pt_to_emu(bounds.w),
         cy = pt_to_emu(bounds.h),
+        ns_chart = ooxml_ns::NS_DRAWINGML_CHART,
+        doc_rels = ooxml_ns::NS_DOC_RELS,
         rid = escape_xml(rid),
     )
 }
@@ -1235,13 +1237,16 @@ fn render_transition_xml(kind: SlideTransitionKind) -> String {
         SlideTransitionKind::Wipe => r#"<p:transition spd="med"><p:wipe dir="l"/></p:transition>"#.to_string(),
         SlideTransitionKind::Cut => r#"<p:transition spd="fast"><p:cut/></p:transition>"#.to_string(),
         SlideTransitionKind::Split => r#"<p:transition spd="med"><p:split orient="horz" dir="out"/></p:transition>"#.to_string(),
-        SlideTransitionKind::Morph => concat!(
-            r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">"#,
-            r#"<mc:Choice xmlns:p159="http://schemas.microsoft.com/office/powerpoint/2015/09/main" Requires="p159">"#,
-            r#"<p:transition spd="med"><p159:morph option="byObject"/></p:transition>"#,
-            r#"</mc:Choice><mc:Fallback><p:transition spd="med"><p:fade/></p:transition></mc:Fallback></mc:AlternateContent>"#
-        )
-        .to_string(),
+        SlideTransitionKind::Morph => format!(
+            concat!(
+                r#"<mc:AlternateContent xmlns:mc="{mc}">"#,
+                r#"<mc:Choice xmlns:p159="{p159}" Requires="p159">"#,
+                r#"<p:transition spd="med"><p159:morph option="byObject"/></p:transition>"#,
+                r#"</mc:Choice><mc:Fallback><p:transition spd="med"><p:fade/></p:transition></mc:Fallback></mc:AlternateContent>"#
+            ),
+            mc = ooxml_ns::NS_MARKUP_COMPAT,
+            p159 = ooxml_ns::NS_PRESENTATIONML_2015_MORPH,
+        ),
     }
 }
 
@@ -1252,24 +1257,28 @@ pub(crate) fn render_slide_rels(
 ) -> String {
     let notes_rel = if has_notes {
         format!(
-            r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide{slide_num}.xml"/>"#
+            r#"<Relationship Id="rId2" Type="{}" Target="../notesSlides/notesSlide{slide_num}.xml"/>"#,
+            ooxml_ns::REL_TYPE_NOTES_SLIDE
         )
     } else {
         String::new()
     };
     let chart_rel = match chart_num {
         Some(cn) => format!(
-            r#"<Relationship Id="rIdChart1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart{cn}.xml"/>"#
+            r#"<Relationship Id="rIdChart1" Type="{}" Target="../charts/chart{cn}.xml"/>"#,
+            ooxml_ns::REL_TYPE_CHART
         ),
         None => String::new(),
     };
     format!(
         concat!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
-            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
-            r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>"#,
+            r#"<Relationships xmlns="{pkg_rels}">"#,
+            r#"<Relationship Id="rId1" Type="{rel_layout}" Target="../slideLayouts/slideLayout1.xml"/>"#,
             r#"{notes_rel}{chart_rel}</Relationships>"#
         ),
+        pkg_rels = ooxml_ns::NS_PKG_RELS,
+        rel_layout = ooxml_ns::REL_TYPE_SLIDE_LAYOUT,
         notes_rel = notes_rel,
         chart_rel = chart_rel,
     )
@@ -1320,17 +1329,20 @@ fn render_content_types(slide_count: usize, notes_indices: &[usize], chart_count
     let mut overrides = String::new();
     for i in 1..=slide_count {
         overrides.push_str(&format!(
-            r#"<Override PartName="/ppt/slides/slide{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>"#
+            r#"<Override PartName="/ppt/slides/slide{i}.xml" ContentType="{}"/>"#,
+            ooxml_ns::CT_SLIDE
         ));
     }
     for &n in notes_indices {
         overrides.push_str(&format!(
-            r#"<Override PartName="/ppt/notesSlides/notesSlide{n}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>"#
+            r#"<Override PartName="/ppt/notesSlides/notesSlide{n}.xml" ContentType="{}"/>"#,
+            ooxml_ns::CT_NOTES_SLIDE
         ));
     }
     for c in 1..=chart_count {
         overrides.push_str(&format!(
-            r#"<Override PartName="/ppt/charts/chart{c}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>"#
+            r#"<Override PartName="/ppt/charts/chart{c}.xml" ContentType="{}"/>"#,
+            ooxml_ns::CT_CHART
         ));
     }
     format!(

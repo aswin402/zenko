@@ -4,6 +4,15 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.247] - 2026-12-21
+
+Hardened **Zenko ZCraft Upgrades A–D** with strict zero-hardcoding centralization, declarative tables, typed state machines, and upgraded algorithms.
+
+### Algorithmic & Declarative Cleanup (`crates/zenko-zcraft/src/{constants,charts,ooxml_schema,ingest,slides/{svg_compile,inspect,surgical},sheets/create}.rs`, `crates/zenko-tools/src/zcraft_tool.rs`)
+- **Centralized Constants, Tables & `Rgb8` Hex Algebra (`constants.rs`):** Moved ECMA-376 XML namespace URIs, OPC relationship types, and MIME content-types into `ooxml_ns`; centralized `BATCH_MODE_NAMES`, `SLIDE_TRANSITION_NAMES`, `OOXML_REQUIRED_DEFAULT_EXTS`, `OOXML_MEDIA_EXTENSIONS`, `INGEST_EXTENDED_EXTENSIONS`, `INGEST_CONVERTIBLE_TO_MD_EXTENSIONS`, `CHART_SI_SUFFIXES`, 26 `SVG_NAMED_COLORS`, and `EXIF_IFD0_TAGS`; deduplicated `Rgb8::to_hex`, `to_argb_hex`, and `from_hex` across all modules and eliminated duplicated extension/enum lists in `zcraft_tool.rs`.
+- **Heckbert 1-2-5 Nice-Number Chart Axis Scaling (`charts.rs`):** Replaced naive `raw * 1.1` chart ceiling with Heckbert's `1-2-5` nice-number algorithm (`nice_axis_ceil`) + declarative SI suffix lookup (`CHART_SI_SUFFIXES`) and replaced loose boolean flags with typed `ChartSeriesSlot` / `ChartTextTarget` FSM enums.
+- **Typed Enum Dispatch & O(1) LUTs (`slides/{inspect,surgical}.rs`, `ingest.rs`):** Replaced imperative `if/else if` ladders with `VectorRenderKind` enum classification, `ImageMagicFormat::detect` magic-byte dispatch, `FeedField` typed FSM, compile-time 128-byte `BASE64_DECODE_LUT`, and a unified `SlideParseCtx::apply_tag_attrs` handler eliminating duplicated `StartTag`/`EmptyTag` branches.
+
 ## [0.1.246] - 2026-12-21
 
 Shipped **Zenko ZCraft Upgrade D** — unified pure-Rust **`to_markdown` Document Ingestion Hub** covering 15+ formats (Office, PDF, ZIP, EPUB, Jupyter `.ipynb`, HTML/RSS/Atom, `.eml` email, and binary PNG/JPEG/WebP/GIF EXIF metadata) with deterministic bounded chunking.

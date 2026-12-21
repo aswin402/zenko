@@ -16,7 +16,7 @@
 //! - Nested `<g transform="translate(x, y)">` group translation stack
 //! - Theme-aware colors (`#RGB`, `#RRGGBB`, `rgb(r,g,b)`, `theme:accent|surface|ink|muted|border|bg`)
 
-use crate::constants::{DocumentTheme, Rgb8};
+use crate::constants::{DocumentTheme, Rgb8, lookup_svg_named_color};
 use crate::fonts::{FontBundle, FontRole};
 use crate::ooxml::{XmlEvent, decode_xml_entities, escape_xml, scan_xml_events};
 use crate::slides::model::{SlideBox, pt_to_emu};
@@ -51,7 +51,7 @@ impl SvgColor {
     }
 
     pub fn hex(&self) -> String {
-        format!("{:02X}{:02X}{:02X}", self.r, self.g, self.b)
+        self.to_rgb8().to_hex()
     }
 }
 
@@ -192,13 +192,12 @@ pub fn parse_svg_canvas(svg: &str, theme: &DocumentTheme) -> ParsedSvgCanvas {
                     pt.6.push_str(&decode_xml_entities(raw));
                 }
             }
-            XmlEvent::EndTag { name } => {
-                let tag = local_name(name).to_ascii_lowercase();
-                if matches!(tag.as_str(), "defs" | "style" | "metadata" | "title" | "desc") {
-                    in_defs = false;
-                } else if tag == "g" && tx_stack.len() > 1 {
+            XmlEvent::EndTag { name } => match local_name(name).to_ascii_lowercase().as_str() {
+                "defs" | "style" | "metadata" | "title" | "desc" => in_defs = false,
+                "g" if tx_stack.len() > 1 => {
                     tx_stack.pop();
-                } else if tag == "text" {
+                }
+                "text" => {
                     in_text = false;
                     if let Some((x, y, font_size, bold, anchor, fill, text)) = pending_text.take() {
                         let clean = text.trim().to_string();
@@ -215,7 +214,8 @@ pub fn parse_svg_canvas(svg: &str, theme: &DocumentTheme) -> ParsedSvgCanvas {
                         }
                     }
                 }
-            }
+                _ => {}
+            },
             XmlEvent::Text(_) => {}
         }
     }
@@ -334,7 +334,7 @@ pub fn compile_svg_to_drawingml(
                 let col = stroke
                     .as_ref()
                     .map(SvgColor::hex)
-                    .unwrap_or_else(|| format!("{:02X}{:02X}{:02X}", theme.border.r, theme.border.g, theme.border.b));
+                    .unwrap_or_else(|| theme.border.to_hex());
                 let lw_emu = pt_to_emu((*stroke_width * scale).max(0.75));
                 let tail = if *arrow_end {
                     r#"<a:tailEnd type="triangle" w="med" len="med"/>"#
@@ -885,7 +885,8 @@ pub fn parse_svg_color(raw: &str, opacity: f32, theme: &DocumentTheme) -> Option
     {
         return None;
     }
-    match s.to_ascii_lowercase().as_str() {
+    let low = s.to_ascii_lowercase();
+    match low.as_str() {
         "theme:accent" | "accent" => return Some(SvgColor::from_rgb8(theme.accent, opacity)),
         "theme:bg" | "bg" => return Some(SvgColor::from_rgb8(theme.page_bg, opacity)),
         "theme:surface" | "surface" => return Some(SvgColor::from_rgb8(theme.surface, opacity)),
@@ -893,53 +894,23 @@ pub fn parse_svg_color(raw: &str, opacity: f32, theme: &DocumentTheme) -> Option
         "theme:ink" | "currentcolor" => return Some(SvgColor::from_rgb8(theme.ink_primary, opacity)),
         "theme:muted" | "muted" => return Some(SvgColor::from_rgb8(theme.ink_muted, opacity)),
         "theme:border" | "border" => return Some(SvgColor::from_rgb8(theme.border, opacity)),
-        "white" => return Some(SvgColor::from_rgb8(Rgb8::new(255, 255, 255), opacity)),
-        "black" => return Some(SvgColor::from_rgb8(Rgb8::new(0, 0, 0), opacity)),
-        "gray" | "grey" => return Some(SvgColor::from_rgb8(Rgb8::new(128, 128, 128), opacity)),
         _ => {}
     }
-    if let Some(hex) = s.strip_prefix('#') {
-        if hex.len() == 6
-            && let (Ok(r), Ok(g), Ok(b)) = (
-                u8::from_str_radix(&hex[0..2], 16),
-                u8::from_str_radix(&hex[2..4], 16),
-                u8::from_str_radix(&hex[4..6], 16),
-            )
-        {
-            return Some(SvgColor {
-                r,
-                g,
-                b,
-                alpha: opacity,
-            });
-        }
-        if hex.len() == 3 {
-            let mut ch = hex.chars();
-            if let (Some(r), Some(g), Some(b)) = (ch.next(), ch.next(), ch.next())
-                && let (Some(rv), Some(gv), Some(bv)) = (r.to_digit(16), g.to_digit(16), b.to_digit(16))
-            {
-                return Some(SvgColor {
-                    r: (rv * 17) as u8,
-                    g: (gv * 17) as u8,
-                    b: (bv * 17) as u8,
-                    alpha: opacity,
-                });
-            }
-        }
+    if let Some(named) = lookup_svg_named_color(&low) {
+        return Some(SvgColor::from_rgb8(named, opacity));
     }
-    let low = s.to_ascii_lowercase();
+    if s.starts_with('#')
+        && let Some(c) = Rgb8::from_hex(s)
+    {
+        return Some(SvgColor::from_rgb8(c, opacity));
+    }
     if let Some(inner) = low.strip_prefix("rgb(").and_then(|v| v.strip_suffix(')')) {
         let parts: Vec<u8> = inner
             .split(',')
             .filter_map(|p| p.trim().parse::<u8>().ok())
             .collect();
         if parts.len() == 3 {
-            return Some(SvgColor {
-                r: parts[0],
-                g: parts[1],
-                b: parts[2],
-                alpha: opacity,
-            });
+            return Some(SvgColor::from_rgb8(Rgb8::new(parts[0], parts[1], parts[2]), opacity));
         }
     }
     None
