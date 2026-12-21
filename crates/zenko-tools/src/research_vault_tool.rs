@@ -109,7 +109,7 @@ impl Tool for ResearchVaultTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_RESEARCH_VAULT.into(),
-            description: "Zenko's persistent internal Research Vault (SQLite FTS5 + TurboQuant vector RAG + `hub:research/` Markdown dossiers) + standalone Wigolo-style page change diff & URL watch monitor (`diff`, `watch`). ALWAYS call `recall` first before re-researching a topic; call `refresh` on aging/stale hits to conditionally re-verify stored canonical URLs (`ETag`/`SHA-256` delta diff); call `upsert`/`update` to store or evolve high-value findings; use `diff` / `watch` to track arbitrary docs, changelog, or pricing URLs (with optional CSS `selector` scoping) across runs.".into(),
+            description: "Persistent Research Vault (`recall`, `upsert`, `update`, `refresh`, `merge`, `export`, `import`) storing cited dossiers and verified claims in `hub:research/` with freshness decay, plus URL change `diff` and `watch` monitors.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {

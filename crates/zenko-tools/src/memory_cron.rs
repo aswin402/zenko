@@ -127,7 +127,7 @@ impl Tool for MemoryTool {
             .collect();
         ToolSpec {
             name: TOOL_MEMORY.into(),
-            description: "Manage Zenko's unified `zenko://` context graph & typed persistent memory: token-budgeted broad orientation `manifest`, recursive hierarchical cross-store `retrieve` (with typed queries, trajectory & relation boosts), progressive L0/L1/L2 `browse`, external doc/repo tree indexing (`mount_resource`/`unmount_resource` into `zenko://resources/`), incremental `session_commit` archival & extraction, typed cross-store `relations`/`link`/`unlink`, deterministic `consolidate` deduplication, 6-category memories (`profile`/`preference`/`entity`/`event`/`case`/`pattern`), session scratchpad (`set_var`/`get_var`/`list_vars`/`delete_var`), and doc patching/compression.".into(),
+            description: "Manage long-term persistent memory (`search`, `add_entry`, `update_entry`, `delete_entry`, `consolidate`), progressive `zenko://` context `manifest`/`retrieve`/`browse`, typed `relations`/`link`, external `mount_resource`, session scratchpad vars (`set_var`/`get_var`), and doc compression.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {

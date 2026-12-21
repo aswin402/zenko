@@ -84,7 +84,7 @@ impl Tool for ArchMapTool {
         let themes: Vec<&str> = THEME_FAMILIES.iter().map(|t| t.id).collect();
         ToolSpec {
             name: TOOL_ARCH_MAP.into(),
-            description: "Native pure-Rust multi-language architecture intelligence & Archify diagram compiler (Rust, TypeScript/JS, Python, Go — zero regex, zero Node.js): `analyze` builds live dependency graph, Tarjan SCC circular dependencies, Robert C. Martin coupling hotspots & boundary drift; `repo_map` generates a token-budgeted Personalized PageRank symbol-level codebase map for fast Turn-1 orientation; `diff_impact` computes git-diff transitive blast radius; `sync_brain` grounds `brain/architecture.md` & `brain/stack.md`; `validate` checks any `DiagramIr` against all 4 Archify gates; `render` delivers a standalone interactive 60/30/10 HTML/SVG diagram to `hub:artifacts/diagrams/<slug>.html`.".into(),
+            description: "Multi-language architecture & dependency diagram compiler (Rust, TypeScript, Python, Go): `analyze` module dependency graphs, circular SCCs, and coupling hotspots; `repo_map` ranked codebase orientation; `diff_impact` blast radius; `sync_brain` architecture notes; `validate`/`render` interactive HTML/SVG diagrams.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {

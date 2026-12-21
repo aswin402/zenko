@@ -183,7 +183,7 @@ impl Tool for ZBrowserTool {
         }
         ToolSpec {
             name: TOOL_ZBROWSER.into(),
-            description: "Native multi-engine agent browser (`webkit` Zenko Browser -> `firefox` BiDi -> Chromium CDP; `headless`|`gui`|`attach`, auto-hibernates to 0 MB). Supports self-healing `@eN`/`axN` refs, Shadow DOM & iframe lineage, Agent-E post-action Change Observation (`MutationObserver` + failed network/console deltas), stuck-loop watchdog hints, W3C WebMCP `page_agent(tools|call_tool)`, semantic locators (`role`/`name`/`placeholder`), strict click occlusion guard (`force` override), native API `flow` discovery & direct-HTTP replay, live `resource_policy` (`text_only`/`agent_default`/`full_render`), `inspect(audit=true, audit_mode=\"taste_responsive\")`, native `HttpOnly` cookies & `state`, compositor click/drag_drop, `diff(visual=true)`, `emulate`, `frame`, `route`, `dialog`, `downloads`, HAR `network`, `screenshot`, `pdf`, `show`/`hide`.".into(),
+            description: "Headless or GUI browser automation (WebKit/Firefox/CDP): open URLs, inspect DOM & accessibility tree (`@eN` refs), click, type, fill forms, upload files, manage tabs/cookies/credentials/bookmarks, run `batch` recipes, intercept network routes, capture `screenshot` or `pdf`, and inspect console/network logs.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": Value::Object(props),

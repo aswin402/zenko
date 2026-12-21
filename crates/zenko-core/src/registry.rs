@@ -1894,7 +1894,7 @@ pub const CLI_AGENT_REGISTRY: &[CliAgentDescriptor] = &[
         plan_label: "ChatGPT / Codex plan",
         login_command: "codex login",
         install_hint: "npm i -g @openai/codex",
-        description: "Delegate coding, debugging, refactoring, and code review tasks to your locally authenticated OpenAI Codex CLI (`codex exec --json`).",
+        description: "Run OpenAI Codex CLI (`codex exec --json`) for targeted code patches, bug fixes, refactoring, and repository diffs via your ChatGPT/Codex login.",
     },
     CliAgentDescriptor {
         kind: CliAgentKind::Gemini,
@@ -1906,7 +1906,7 @@ pub const CLI_AGENT_REGISTRY: &[CliAgentDescriptor] = &[
         plan_label: "Google AI Ultra / Pro",
         login_command: "gemini",
         install_hint: "npm i -g @google/gemini-cli",
-        description: "Delegate deep analysis, coding, and large-context reasoning tasks to your locally authenticated Google Gemini CLI (`gemini -o stream-json`).",
+        description: "Run Google Gemini CLI (`gemini -o stream-json`) for million-token codebase synthesis, long-document architecture review, and cross-file reasoning via Google AI login.",
     },
 ];
 

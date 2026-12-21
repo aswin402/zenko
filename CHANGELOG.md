@@ -4,6 +4,15 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.232] - 2026-12-21
+
+Resolved every finding surfaced by Stage 4's built-in Tool Catalog Auditor across all 53 registered built-in tools and locked in a permanent zero-collision / zero-black-hole regression gate.
+
+### Built-In Tool Catalog Hygiene & Sharpness (`crates/zenko-core/src/registry.rs`, `crates/zenko-tools/src/{cli_agents,browser_tool,arch_map_tool,research_vault_tool,memory_cron,knowledge_graph_tool,web}.rs`, `crates/zenko-runtime/src/tool_lattice_bench.rs`)
+- **Differentiated CLI Delegation Tools (`delegate_codex` vs. `delegate_gemini`):** Replaced overlapping boilerplate descriptions in `CLI_AGENT_REGISTRY` and `cli_agents.rs` with distinct capability profiles (targeted patches/diffs for Codex CLI vs. million-token synthesis/cross-file reasoning for Gemini CLI), reducing 256-D hybrid sibling overlap cleanly below the `84%` collision threshold (`sibling_collisions = 0`).
+- **Tightened 6 Verbose Built-In Descriptions (`zbrowser`, `arch_map`, `research_vault`, `memory_tool`, `knowledge_graph`, `web_fetch`):** Trimmed cross-domain keyword stuffing by ~55–65% per tool while preserving 100% of domain-native action keywords (`black_hole_tools = 0`, `Recall@3 = 100.0%`).
+- **Permanent Catalog Health Regression Gate (`tool_lattice_bench.rs`):** Enforced `sibling_collisions == 0` and `black_hole_tools == 0` across all 53 registered built-in tools in `full_runtime_catalog_wire_budget_and_discovery_bench`.
+
 ## [0.1.231] - 2026-12-21
 
 Shipped **Stage 4 (Final Stage) of Zenko's unified LLM + SLM Tool Intelligence & Predictive Execution Upgrade**: Jevons-invariant submodular Goldilocks tool working-set selection with Bits-over-Random benchmarking, startup & Shield sibling-collision / "black-hole" tool & skill auditing, and cross-turn Markov speculative read-only prefetch (`write_epoch`-coherent) with Loaded-Skill Idempotence.

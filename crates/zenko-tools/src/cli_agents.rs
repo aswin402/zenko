@@ -388,7 +388,7 @@ impl Tool for CliAgentTool {
         ToolSpec {
             name: d.tool_name.into(),
             description: format!(
-                "{} Uses your local `{}` authentication ({}). Pass `read_only: true` for analysis, review, or plan-mode turns; set `read_only: false` (default) to let the CLI edit workspace files safely.",
+                "{} Auth: `{}` ({}). Set `read_only: true` for Plan Mode.",
                 d.description, d.login_command, d.plan_label
             ),
             parameters: json!({

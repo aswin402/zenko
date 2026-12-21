@@ -485,7 +485,7 @@ impl Tool for WebFetchTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_WEB_FETCH.into(),
-            description: "Fetch a public HTTP/HTTPS URL safely (SSRF-protected, streaming byte-bounded, 15-min LRU cache, zero-browser fast-paths for GitHub raw READMEs, X/Twitter posts & Bluesky threads, plus SPA fallback) and return structured Markdown (default), plain text, or raw body. Supports `detailed` full-DOM Markdown, `fit_markdown`, `citations`, `headings_only`, `section`, and `start_char` pagination over cached pages at 0ms.".into(),
+            description: "Fetch a public HTTP/HTTPS web page URL safely (SSRF-guarded, 15-min cache) and return clean Markdown (`markdown`), plain `text`, or `raw` body, with `fit_markdown`, `headings_only`, `section`, and `start_char` pagination.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {

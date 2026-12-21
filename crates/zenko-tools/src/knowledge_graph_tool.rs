@@ -176,7 +176,7 @@ impl Tool for KnowledgeGraphTool {
         let domains: Vec<&str> = KNOWLEDGE_GRAPH_DOMAIN_TABLE.iter().map(|d| d.id).collect();
         ToolSpec {
             name: TOOL_KNOWLEDGE_GRAPH.into(),
-            description: "Query and evolve Zenko's unified Knowledge Graph (MegaMemory + Graphify + Obsidian synthesis) spanning Skills, Memories, MegaMemory Concepts, Project Brain ADRs, Hub Wiki, Workflows, Research Vault, OKF Knowledge, Mounted Resources, Chats, Host Env, and live Code Subsystems — identical to the WebUI Right-Dock Knowledge Graph page. Actions: `overview`, `query` (semantic understand), `explain`, `neighbors`, `shortest_path`, `god_nodes`, `communities`, `surprising` (cross-community bridges), `report` (`GRAPH_REPORT.md`), `upsert_concept` (with `why_exists` & `parent_uri`), `link`, and `unlink`.".into(),
+            description: "Query and evolve Zenko's semantic Knowledge Graph (`overview`, `query`, `explain`, `neighbors`, `shortest_path`, `god_nodes`, `communities`, `surprising`, `report`, `upsert_concept`, `link`, `unlink`) across linked entities and subsystems.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {

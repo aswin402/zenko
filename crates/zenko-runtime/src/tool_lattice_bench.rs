@@ -511,6 +511,16 @@ mod tests {
             report.catalog_health.inspected_tools == report.total_registered_tools,
             "catalog health auditor must inspect every registered tool"
         );
+        assert_eq!(
+            report.catalog_health.sibling_collisions, 0,
+            "built-in catalog must have zero sibling collisions: {:?}",
+            report.catalog_health.findings
+        );
+        assert_eq!(
+            report.catalog_health.black_hole_tools, 0,
+            "built-in catalog must have zero black-hole tool descriptions: {:?}",
+            report.catalog_health.findings
+        );
 
         // Verify 6-point Speculative Read-Only Prefetch safety gate on real AgentRuntime tools:
         // safe local read passes; sensitive `.env` read, mutating `write_file`, and circuit-open
