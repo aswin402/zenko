@@ -13,7 +13,11 @@
 //! 5. `<|tool_call_start|>[tool(k="v")]<|tool_call_end|>` (LFM / Pythonic SLMs)
 
 use serde_json::{Map, Number, Value, json};
-use zenko_core::{POLYGLOT_TOOL_CALL_MAX_EXTRACTED, ToolCall};
+use zenko_core::{
+    POLYGLOT_MINIMAX_BRACKET_MARKER, POLYGLOT_MISTRAL_MARKER, POLYGLOT_TAG_MINIMAX,
+    POLYGLOT_TAG_PYTHONIC, POLYGLOT_TAG_TOOL_CALL, POLYGLOT_TOOL_CALL_MAX_EXTRACTED,
+    POLYGLOT_TOOL_IDENT_MAX_LEN, POLYGLOT_XML_ENTITY_MAP, ToolCall,
+};
 
 use crate::coerce::repair_json_value;
 
@@ -43,24 +47,15 @@ pub fn extract_polyglot_tool_calls(text: &str) -> PolyglotExtraction {
     let fenced_ranges = find_fenced_code_ranges(text);
     let mut spans: Vec<SpanCall> = Vec::new();
 
-    collect_xml_tag_spans(text, "<tool_call>", "</tool_call>", &fenced_ranges, &mut spans, parse_tool_call_body);
-    collect_xml_tag_spans(
-        text,
-        "<minimax:tool_call>",
-        "</minimax:tool_call>",
-        &fenced_ranges,
-        &mut spans,
-        parse_invoke_xml_body,
-    );
+    let xml_envelopes: &[((&str, &str), fn(&str) -> Vec<(String, Value)>)] = &[
+        (POLYGLOT_TAG_TOOL_CALL, parse_tool_call_body),
+        (POLYGLOT_TAG_MINIMAX, parse_invoke_xml_body),
+        (POLYGLOT_TAG_PYTHONIC, parse_pythonic_batch_body),
+    ];
+    for &((open_tag, close_tag), parser) in xml_envelopes {
+        collect_xml_tag_spans(text, open_tag, close_tag, &fenced_ranges, &mut spans, parser);
+    }
     collect_minimax_bracket_spans(text, &fenced_ranges, &mut spans);
-    collect_xml_tag_spans(
-        text,
-        "<|tool_call_start|>",
-        "<|tool_call_end|>",
-        &fenced_ranges,
-        &mut spans,
-        parse_pythonic_batch_body,
-    );
     collect_qwen3_function_spans(text, &fenced_ranges, &mut spans);
     collect_standalone_invoke_spans(text, &fenced_ranges, &mut spans);
     collect_mistral_tool_calls_spans(text, &fenced_ranges, &mut spans);
@@ -205,7 +200,7 @@ fn collect_minimax_bracket_spans(
     fenced: &[(usize, usize)],
     out: &mut Vec<SpanCall>,
 ) {
-    let marker = "]<]minimax[>[";
+    let marker = POLYGLOT_MINIMAX_BRACKET_MARKER;
     let mut search_from = 0usize;
     while let Some(start) = find_ascii_ci(text, marker, search_from) {
         let body_start = start + marker.len();
@@ -213,8 +208,8 @@ fn collect_minimax_bracket_spans(
             search_from = body_start;
             continue;
         }
-        let end = find_ascii_ci(text, "</minimax:tool_call>", body_start)
-            .map(|i| i + "</minimax:tool_call>".len())
+        let end = find_ascii_ci(text, POLYGLOT_TAG_MINIMAX.1, body_start)
+            .map(|i| i + POLYGLOT_TAG_MINIMAX.1.len())
             .or_else(|| find_ascii_ci(text, "</invoke>", body_start).map(|i| i + "</invoke>".len()))
             .unwrap_or(text.len());
         let body = &text[body_start..end];
@@ -299,7 +294,7 @@ fn collect_mistral_tool_calls_spans(
     fenced: &[(usize, usize)],
     out: &mut Vec<SpanCall>,
 ) {
-    let marker = "[TOOL_CALLS]";
+    let marker = POLYGLOT_MISTRAL_MARKER;
     let mut search_from = 0usize;
     while let Some(start) = find_ascii_ci(text, marker, search_from) {
         let after = start + marker.len();
@@ -526,11 +521,11 @@ fn decode_basic_xml_entities(raw: &str) -> String {
     if !raw.contains('&') {
         return raw.to_string();
     }
-    raw.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
+    let mut out = raw.to_string();
+    for &(entity, decoded) in POLYGLOT_XML_ENTITY_MAP {
+        out = out.replace(entity, decoded);
+    }
+    out
 }
 
 /// Parses `<|tool_call_start|>[tool_a(k="v", n=42), tool_b()]<|tool_call_end|>` cleanly without regex.
@@ -633,9 +628,12 @@ fn unescape_quoted_literal(inner: &str) -> String {
     out
 }
 
-fn split_top_level_commas(src: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut start = 0usize;
+/// Shared quote- and bracket-nesting-aware top-level character visitor (zero regex,
+/// single state machine shared across comma splitting and key/value separator lookup).
+fn scan_top_level_chars<F>(src: &str, mut on_top_char: F)
+where
+    F: FnMut(usize, char) -> std::ops::ControlFlow<()>,
+{
     let mut quote: Option<char> = None;
     let mut escaped = false;
     let mut depth = 0usize;
@@ -653,13 +651,26 @@ fn split_top_level_commas(src: &str) -> Vec<&str> {
             '"' | '\'' => quote = Some(ch),
             '(' | '[' | '{' => depth = depth.saturating_add(1),
             ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                parts.push(&src[start..idx]);
-                start = idx + 1;
+            other if depth == 0 => {
+                if on_top_char(idx, other).is_break() {
+                    break;
+                }
             }
             _ => {}
         }
     }
+}
+
+fn split_top_level_commas(src: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    scan_top_level_chars(src, |idx, ch| {
+        if ch == ',' {
+            parts.push(&src[start..idx]);
+            start = idx + 1;
+        }
+        std::ops::ControlFlow::Continue(())
+    });
     if start <= src.len() {
         parts.push(&src[start..]);
     }
@@ -667,28 +678,15 @@ fn split_top_level_commas(src: &str) -> Vec<&str> {
 }
 
 fn find_top_level_char(src: &str, target: char) -> Option<usize> {
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    let mut depth = 0usize;
-    for (idx, ch) in src.char_indices() {
-        if let Some(q) = quote {
-            match (escaped, ch) {
-                (true, _) => escaped = false,
-                (false, '\\') => escaped = true,
-                (false, c) if c == q => quote = None,
-                _ => {}
-            }
-            continue;
+    let mut found = None;
+    scan_top_level_chars(src, |idx, ch| match ch == target {
+        true => {
+            found = Some(idx);
+            std::ops::ControlFlow::Break(())
         }
-        match ch {
-            '"' | '\'' => quote = Some(ch),
-            '(' | '[' | '{' => depth = depth.saturating_add(1),
-            ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            c if c == target && depth == 0 => return Some(idx),
-            _ => {}
-        }
-    }
-    None
+        false => std::ops::ControlFlow::Continue(()),
+    });
+    found
 }
 
 fn extract_balanced_json_at(text: &str, start: usize) -> Option<(usize, Value)> {
@@ -735,7 +733,7 @@ fn is_valid_tool_ident(name: &str) -> bool {
         return false;
     };
     first.is_ascii_alphabetic()
-        && bytes.len() <= 96
+        && bytes.len() <= POLYGLOT_TOOL_IDENT_MAX_LEN
         && bytes
             .iter()
             .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))

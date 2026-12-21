@@ -28,43 +28,6 @@ const STRIPPED_SCHEMA_KEYWORDS: &[&str] = &[
     "default",
 ];
 
-/// Keywords stripped during strict JSON Schema compilation (`strict: true` on OpenAI / XGrammar /
-/// `llguidance`) because strict finite-state grammar compilers reject unsupported validation bounds.
-const STRICT_STRIPPED_KEYWORDS: &[&str] = &[
-    "$schema",
-    "$id",
-    "$comment",
-    "$defs",
-    "definitions",
-    "examples",
-    "default",
-    "minimum",
-    "maximum",
-    "exclusiveMinimum",
-    "exclusiveMaximum",
-    "multipleOf",
-    "minLength",
-    "maxLength",
-    "minItems",
-    "maxItems",
-    "uniqueItems",
-    "pattern",
-    "format",
-];
-
-/// Combinators/references that disqualify a schema from strict grammar compilation.
-const STRICT_UNSUPPORTED_KEYWORDS: &[&str] = &[
-    "oneOf",
-    "not",
-    "patternProperties",
-    "$ref",
-    "if",
-    "then",
-    "else",
-    "dependentRequired",
-    "dependentSchemas",
-];
-
 /// Compiles a JSON Schema into the OpenAI / XGrammar / `llguidance` `strict: true` subset:
 /// - Every object node MUST have non-empty `properties` (freeform dict schemas return `None`)
 /// - Every object node gets `"additionalProperties": false`
@@ -86,7 +49,7 @@ fn compile_strict_node(val: &Value, depth: usize, total_props: &mut usize) -> Op
         return None;
     }
     let map = val.as_object()?;
-    for &bad in STRICT_UNSUPPORTED_KEYWORDS {
+    for &bad in zenko_core::STRICT_SCHEMA_UNSUPPORTED_KEYWORDS {
         if map.contains_key(bad) {
             return None;
         }
@@ -162,7 +125,7 @@ fn compile_strict_node(val: &Value, depth: usize, total_props: &mut usize) -> Op
         "string" | "integer" | "number" | "boolean" => {
             sorted.insert("type".into(), Value::String(primary_type.into()));
             for (k, v) in map {
-                if STRICT_STRIPPED_KEYWORDS.contains(&k.as_str()) || k == "type" {
+                if zenko_core::STRICT_SCHEMA_STRIPPED_KEYWORDS.contains(&k.as_str()) || k == "type" {
                     continue;
                 }
                 match k.as_str() {
@@ -221,10 +184,10 @@ fn make_strict_nullable(mut node: Value) -> Value {
 }
 
 fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf29ce484222325;
+    let mut hash: u64 = zenko_core::FNV1A_OFFSET_BASIS;
     for &b in bytes {
         hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x100000001b3);
+        hash = hash.wrapping_mul(zenko_core::FNV1A_PRIME);
     }
     hash
 }

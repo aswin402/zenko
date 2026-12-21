@@ -438,17 +438,13 @@ impl UnifiedLlmProvider {
             let lower = err_body.to_ascii_lowercase();
             let schema_rejected = !req.disable_strict_schemas
                 && (!req.tools.is_empty() || req.output_schema.is_some())
-                && (lower.contains("strict")
-                    || lower.contains("additionalproperties")
-                    || lower.contains("response_format")
-                    || lower.contains("json_schema")
-                    || lower.contains("text.format")
-                    || lower.contains("structured output"));
+                && zenko_core::PROVIDER_STRICT_SCHEMA_REJECT_SIGNATURES
+                    .iter()
+                    .any(|sig| lower.contains(sig));
             let reasoning_rejected = is_responses_api
-                && (lower.contains("reasoning")
-                    || lower.contains("summary")
-                    || lower.contains("encrypted_content")
-                    || lower.contains("include"));
+                && zenko_core::PROVIDER_REASONING_REJECT_SIGNATURES
+                    .iter()
+                    .any(|sig| lower.contains(sig));
             if schema_rejected || reasoning_rejected {
                 let mut relaxed_req = req.clone();
                 if schema_rejected {

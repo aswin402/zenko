@@ -26,17 +26,17 @@ pub struct ToolTraceEntry {
 
 /// Non-recoverable meta/diagnostic tools excluded from tool->recovery micro-skill mining.
 const META_TOOLS_SKIP_MINING: &[&str] = &[
-    "shell_exec",
-    "batch_tools",
-    "invoke_tool",
-    "skill_view",
-    "skill_manage",
-    "tool_search",
-    "context_inspect",
-    "session_task",
-    "plan_update",
-    "ask_user",
-    "token_economy",
+    zenko_core::TOOL_SHELL_EXEC,
+    zenko_core::TOOL_BATCH_TOOLS,
+    zenko_core::TOOL_INVOKE_TOOL,
+    zenko_core::TOOL_SKILL_VIEW,
+    zenko_core::TOOL_SKILL_MANAGE,
+    zenko_core::TOOL_TOOL_SEARCH,
+    zenko_core::TOOL_CONTEXT_INSPECT,
+    zenko_core::TOOL_SESSION_TASK,
+    zenko_core::TOOL_PLAN_UPDATE,
+    zenko_core::TOOL_ASK_USER,
+    zenko_core::TOOL_TOKEN_ECONOMY,
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

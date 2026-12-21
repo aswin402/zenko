@@ -12,10 +12,11 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use zenko_core::{
-    GOLDILOCKS_BETA_COVERAGE, GOLDILOCKS_CONFUSION_THRESHOLD, GOLDILOCKS_DELTA_ENTROPY,
-    GOLDILOCKS_ENTROPY_TEMPERATURE, GOLDILOCKS_EXCESS_ENTROPY_TARGET, GOLDILOCKS_GAMMA_CONFUSION,
-    GOLDILOCKS_LAMBDA_CARDINALITY, GOLDILOCKS_MAX_CANDIDATE_POOL,
-    GOLDILOCKS_RELATIVE_UTILITY_CLIFF, GOLDILOCKS_STOP_THRESHOLD,
+    FNV1A_OFFSET_BASIS, FNV1A_PRIME, GOLDILOCKS_BETA_COVERAGE, GOLDILOCKS_CONFUSION_THRESHOLD,
+    GOLDILOCKS_DELTA_ENTROPY, GOLDILOCKS_ENTROPY_TEMPERATURE, GOLDILOCKS_EXCESS_ENTROPY_TARGET,
+    GOLDILOCKS_GAMMA_CONFUSION, GOLDILOCKS_LAMBDA_CARDINALITY, GOLDILOCKS_MAX_CANDIDATE_POOL,
+    GOLDILOCKS_PER_CLAUSE_FUNNEL_SEED, GOLDILOCKS_RELATIVE_UTILITY_CLIFF,
+    GOLDILOCKS_STOP_THRESHOLD, GOLDILOCKS_UNCOVERED_CLAUSE_MIN_GAIN,
     TOOL_AUDIT_BLACK_HOLE_MAX_CONCEPT_CLUSTERS, TOOL_AUDIT_BLACK_HOLE_MAX_DESC_TOKENS,
     TOOL_AUDIT_MAX_FINDINGS, TOOL_AUDIT_SIBLING_SIMILARITY_THRESHOLD, TOOL_BM25_B,
     TOOL_BM25_EXACT_NAME_BOOST, TOOL_BM25_K1, TOOL_BM25_MIN_PREFIX_LEN, TOOL_BM25_MIN_SCORE,
@@ -30,9 +31,6 @@ use zenko_core::{
     TOOL_HYBRID_SUBWORD_WEIGHT, TOOL_MUTATION_ACTION_VERBS, TOOL_NEGATION_CUES,
     TOOL_PATH_FILE_EXTENSIONS, TOOL_READONLY_INTENT_TERMS, TOOL_STRICT_DESTRUCTIVE_VERBS, ToolSpec,
 };
-
-const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
-const FNV_PRIME: u64 = 0x100000001b3;
 
 /// Optional runtime ranking overrides supplied by Batch 2+ subsystems
 /// (Beta-Bernoulli tool health circuit breaker, online OOV-IDF org-jargon aligner,
@@ -289,10 +287,10 @@ pub(crate) fn normalize_query_literals(query: &str) -> String {
 }
 
 fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut hash = FNV_OFFSET_BASIS;
+    let mut hash = FNV1A_OFFSET_BASIS;
     for &b in bytes {
         hash ^= b as u64;
-        hash = hash.wrapping_mul(FNV_PRIME);
+        hash = hash.wrapping_mul(FNV1A_PRIME);
     }
     hash
 }
@@ -1176,7 +1174,10 @@ pub(crate) fn select_goldilocks_indexed_tools(
                 .map(|(pos, item)| (item.clause_covs[c_idx], pos))
                 .collect();
             best_for_clause.sort_by(|a, b| b.0.total_cmp(&a.0));
-            for (_, pos) in best_for_clause.into_iter().take(2) {
+            for (_, pos) in best_for_clause
+                .into_iter()
+                .take(GOLDILOCKS_PER_CLAUSE_FUNNEL_SEED)
+            {
                 if pool_indices.len() < GOLDILOCKS_MAX_CANDIDATE_POOL && in_pool.insert(pos) {
                     pool_indices.push(pos);
                 }
@@ -1241,7 +1242,7 @@ pub(crate) fn select_goldilocks_indexed_tools(
             // contributes meaningful uncovered clause coverage on a multi-clause query.
             if !chosen_pool_idxs.is_empty()
                 && cand.norm_utility < max_norm_u * GOLDILOCKS_RELATIVE_UTILITY_CLIFF
-                && delta_clause_cov < 0.12
+                && delta_clause_cov < GOLDILOCKS_UNCOVERED_CLAUSE_MIN_GAIN
             {
                 continue;
             }

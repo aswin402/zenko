@@ -386,7 +386,7 @@ fn normalize_for_dedup(raw: &str) -> Vec<u8> {
             {
                 i += 1;
             }
-            out.extend_from_slice(b"<TS>");
+            out.extend_from_slice(zenko_core::READ_LESS_DEDUP_SENTINEL_TS);
             continue;
         }
         // 2. Canonical UUID `8-4-4-4-12` hex
@@ -401,7 +401,7 @@ fn normalize_for_dedup(raw: &str) -> Vec<u8> {
                 .all(|(k, &b)| matches!(k, 8 | 13 | 18 | 23) || b.is_ascii_hexdigit())
         {
             i += 36;
-            out.extend_from_slice(b"<UUID>");
+            out.extend_from_slice(zenko_core::READ_LESS_DEDUP_SENTINEL_UUID);
             continue;
         }
         // 3. Hex pointer `0x[0-9a-fA-F]{4,}`
@@ -414,7 +414,7 @@ fn normalize_for_dedup(raw: &str) -> Vec<u8> {
             while i < bytes.len() && bytes[i].is_ascii_hexdigit() {
                 i += 1;
             }
-            out.extend_from_slice(b"<HEX>");
+            out.extend_from_slice(zenko_core::READ_LESS_DEDUP_SENTINEL_HEX);
             continue;
         }
         // 4. Volatile durations (`12.34s`, `450ms`, `120us`, `45ns`) bounded by non-ident chars
@@ -434,7 +434,7 @@ fn normalize_for_dedup(raw: &str) -> Vec<u8> {
                 || !(bytes[after_unit].is_ascii_alphanumeric() || bytes[after_unit] == b'_');
             if unit_len > 0 && next_ok {
                 i = after_unit;
-                out.extend_from_slice(b"<DUR>");
+                out.extend_from_slice(zenko_core::READ_LESS_DEDUP_SENTINEL_DUR);
                 continue;
             }
         }

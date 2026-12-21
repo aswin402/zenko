@@ -339,6 +339,28 @@ enum JsonPathSeg {
     Wildcard,
 }
 
+fn parse_bracket_segment(clean: &str) -> Option<JsonPathSeg> {
+    match clean {
+        "" => None,
+        "*" => Some(JsonPathSeg::Wildcard),
+        other => match other.split_once("..") {
+            Some((a, b)) => {
+                let cap = zenko_core::BATCH_JSON_PATH_MAX_ITEMS;
+                let lo = a.trim().parse::<usize>().unwrap_or(0);
+                let hi = b.trim().parse::<usize>().unwrap_or(lo.saturating_add(cap));
+                Some(JsonPathSeg::Slice(lo, hi.min(lo.saturating_add(cap))))
+            }
+            None => match other.parse::<usize>() {
+                Ok(idx) => Some(JsonPathSeg::Index(idx)),
+                Err(_) => {
+                    let unquoted = other.trim_matches(|c| matches!(c, '"' | '\''));
+                    (!unquoted.is_empty()).then(|| JsonPathSeg::Key(unquoted.to_string()))
+                }
+            },
+        },
+    }
+}
+
 fn parse_json_path_segments(path_expr: &str) -> Vec<JsonPathSeg> {
     let trimmed = path_expr.trim().trim_start_matches('$').trim_start_matches('.');
     let mut segs = Vec::new();
@@ -354,20 +376,8 @@ fn parse_json_path_segments(path_expr: &str) -> Vec<JsonPathSeg> {
                     i += 1;
                 }
                 let inner: String = chars[start..i].iter().collect();
-                let clean = inner.trim();
-                if clean == "*" {
-                    segs.push(JsonPathSeg::Wildcard);
-                } else if let Some((a, b)) = clean.split_once("..") {
-                    let lo = a.trim().parse::<usize>().unwrap_or(0);
-                    let hi = b.trim().parse::<usize>().unwrap_or(lo.saturating_add(100));
-                    segs.push(JsonPathSeg::Slice(lo, hi.min(lo.saturating_add(100))));
-                } else if let Ok(idx) = clean.parse::<usize>() {
-                    segs.push(JsonPathSeg::Index(idx));
-                } else {
-                    let unquoted = clean.trim_matches(|c| matches!(c, '"' | '\''));
-                    if !unquoted.is_empty() {
-                        segs.push(JsonPathSeg::Key(unquoted.to_string()));
-                    }
+                if let Some(seg) = parse_bracket_segment(inner.trim()) {
+                    segs.push(seg);
                 }
                 if i < chars.len() && chars[i] == ']' {
                     i += 1;
@@ -417,7 +427,7 @@ fn eval_json_path_segments<'a>(
                     }
                 }
                 (JsonPathSeg::Wildcard, Value::Array(arr)) => {
-                    for child in arr.iter().take(100) {
+                    for child in arr.iter().take(zenko_core::BATCH_JSON_PATH_MAX_ITEMS) {
                         next.push(child);
                     }
                 }

@@ -205,13 +205,9 @@ pub fn is_fresh_conversational_turn(
     let trimmed = prompt.trim();
     let lower = trimmed.to_ascii_lowercase();
     if trimmed.is_empty()
-        || trimmed.contains('`')
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed.contains("--")
-        || lower.contains("http://")
-        || lower.contains("https://")
-        || lower.contains("www.")
+        || zenko_core::CHAT_FAST_PATH_STRUCTURAL_MARKERS
+            .iter()
+            .any(|marker| lower.contains(marker))
     {
         return false;
     }

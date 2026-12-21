@@ -4,6 +4,15 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.233] - 2026-12-21
+
+Completed a full zero-hardcoding, zero-duplication hygiene pass across all Stage 1–4 tool-system upgrades (`v0.1.227`–`v0.1.232`), centralizing every remaining inline signature list, magic bound, and repeated state machine into declarative tables and shared helpers.
+
+### Centralized Tables, Zero-Hardcoding & Deduplication (`crates/zenko-core/src/constants.rs`, `crates/zenko-providers/src/{client,schema}.rs`, `crates/zenko-tools/src/{polyglot,batch,fs_tools,hybrid_search}.rs`, `crates/zenko-runtime/src/{orchestrator/triage,tool_router,economy/micro_skills,read_less/mod,runtime/bridges}.rs`)
+- **Provider & Schema Declarative Tables (`constants.rs`, `client.rs`, `schema.rs`):** Moved strict-schema/reasoning HTTP rejection signatures (`PROVIDER_STRICT_SCHEMA_REJECT_SIGNATURES`, `PROVIDER_REASONING_REJECT_SIGNATURES`) and strict JSON Schema keyword lists (`STRICT_SCHEMA_STRIPPED_KEYWORDS`, `STRICT_SCHEMA_UNSUPPORTED_KEYWORDS`) into `zenko-core::constants` and unified FNV-1a hashing across `schema.rs` and `hybrid_search.rs` onto `zenko_core::{FNV1A_OFFSET_BASIS, FNV1A_PRIME}`.
+- **Polyglot, JSON-Path & Patch Recovery Hygiene (`polyglot.rs`, `batch.rs`, `fs_tools.rs`, `hybrid_search.rs`):** Centralized polyglot tag envelopes, entity maps, and ident cap (`POLYGLOT_*`), replaced the duplicated top-level quote/nesting scanner with a single `scan_top_level_chars` state machine, replaced the JSON-path `if / else if` ladder with `parse_bracket_segment` + `BATCH_JSON_PATH_MAX_ITEMS`, and moved all inline patch-recovery and Goldilocks magic bounds into `PATCH_RECOVERY_*` and `GOLDILOCKS_*` constants.
+- **Runtime Hygiene & Bridge Deduplication (`triage.rs`, `tool_router.rs`, `micro_skills.rs`, `read_less/mod.rs`, `bridges.rs`):** Centralized `CHAT_FAST_PATH_STRUCTURAL_MARKERS`, `TOOL_PREFETCH_DEFAULT_SAFE_ARGS`, and `READ_LESS_DEDUP_SENTINEL_*`; replaced raw tool-name literals in `META_TOOLS_SKIP_MINING` with `TOOL_*` constants; and deduplicated `RuntimeBatchBridge::execute_batch` step outcome finalization via a single shared `finalize_step` helper.
+
 ## [0.1.232] - 2026-12-21
 
 Resolved every finding surfaced by Stage 4's built-in Tool Catalog Auditor across all 53 registered built-in tools and locked in a permanent zero-collision / zero-black-hole regression gate.

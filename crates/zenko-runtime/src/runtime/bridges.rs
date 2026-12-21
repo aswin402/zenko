@@ -292,6 +292,92 @@ impl ToolBatchBridge for RuntimeBatchBridge {
             (conf, untrusted)
         };
 
+        let finalize_step = |idx: usize,
+                             exec: crate::runtime::ExecutedToolCall,
+                             shell_command: Option<String>,
+                             extract_opt: Option<&str>,
+                             bind_as: Option<String>,
+                             quiet: bool,
+                             bound_vars: &mut HashMap<String, String>,
+                             bound_taints: &mut HashMap<
+            String,
+            (zenko_core::ConfidentialityTier, bool),
+        >|
+         -> BatchToolStepOutcome {
+            let raw_output_preview = match exec.tool_name.as_str() == TOOL_SHELL_EXEC {
+                true => Some(
+                    exec.output
+                        .content
+                        .chars()
+                        .take(ECONOMY_SHELL_OUTPUT_PREVIEW_CHARS)
+                        .collect(),
+                ),
+                false => None,
+            };
+            let output_dedup_tokens_saved = exec
+                .output
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get("output_dedup"))
+                .and_then(|od| od.get("tokens_saved"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let read_less_tokens_saved = match output_dedup_tokens_saved > 0 {
+                true => 0,
+                false => exec
+                    .output
+                    .metadata
+                    .as_ref()
+                    .and_then(|m| m.get("read_less"))
+                    .and_then(|rl| rl.get("tokens_saved"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+            };
+            let shunt_tokens_saved = exec
+                .output
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get(zenko_core::SHUNT_META_KEY))
+                .and_then(|s| s.get(zenko_core::SHUNT_META_FIELD_TOKENS_SAVED))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let ccr_recovery = exec
+                .output
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get("ccr_recovery"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let step_taint = compute_step_taint(&exec.tool_name, &exec.output.content);
+            let projected = match exec.output.is_error {
+                true => exec.output.content,
+                false => zenko_tools::batch::extract_step_output(&exec.output.content, extract_opt),
+            };
+            if !exec.output.is_error
+                && let Some(ref var_name) = bind_as
+            {
+                bound_vars.insert(var_name.clone(), projected.clone());
+                bound_taints.insert(var_name.clone(), step_taint);
+            }
+            BatchToolStepOutcome {
+                index: idx,
+                tool: exec.tool_name,
+                is_error: exec.output.is_error,
+                skipped: false,
+                quiet,
+                bound_var: bind_as,
+                duration_ms: exec.duration_ms,
+                content: projected,
+                diff: exec.output.diff,
+                shell_command,
+                raw_output_preview,
+                read_less_tokens_saved,
+                output_dedup_tokens_saved,
+                shunt_tokens_saved,
+                ccr_recovery,
+            }
+        };
+
         if req.stop_on_error {
             let mut outcomes = Vec::with_capacity(total);
             let mut halted = false;
@@ -372,81 +458,16 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                 if exec.output.is_error {
                     halted = true;
                 }
-                let raw_output_preview = match exec.tool_name.as_str() == TOOL_SHELL_EXEC {
-                    true => Some(
-                        exec.output
-                            .content
-                            .chars()
-                            .take(ECONOMY_SHELL_OUTPUT_PREVIEW_CHARS)
-                            .collect(),
-                    ),
-                    false => None,
-                };
-                let output_dedup_tokens_saved = exec
-                    .output
-                    .metadata
-                    .as_ref()
-                    .and_then(|m| m.get("output_dedup"))
-                    .and_then(|od| od.get("tokens_saved"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let read_less_tokens_saved = match output_dedup_tokens_saved > 0 {
-                    true => 0,
-                    false => exec
-                        .output
-                        .metadata
-                        .as_ref()
-                        .and_then(|m| m.get("read_less"))
-                        .and_then(|rl| rl.get("tokens_saved"))
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0),
-                };
-                let shunt_tokens_saved = exec
-                    .output
-                    .metadata
-                    .as_ref()
-                    .and_then(|m| m.get(zenko_core::SHUNT_META_KEY))
-                    .and_then(|s| s.get(zenko_core::SHUNT_META_FIELD_TOKENS_SAVED))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let ccr_recovery = exec
-                    .output
-                    .metadata
-                    .as_ref()
-                    .and_then(|m| m.get("ccr_recovery"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let step_taint = compute_step_taint(&exec.tool_name, &exec.output.content);
-                let projected = match exec.output.is_error {
-                    true => exec.output.content,
-                    false => zenko_tools::batch::extract_step_output(
-                        &exec.output.content,
-                        item.extract.as_deref(),
-                    ),
-                };
-                if !exec.output.is_error
-                    && let Some(ref var_name) = item.bind_as
-                {
-                    bound_vars.insert(var_name.clone(), projected.clone());
-                    bound_taints.insert(var_name.clone(), step_taint);
-                }
-                outcomes.push(BatchToolStepOutcome {
-                    index: idx,
-                    tool: exec.tool_name,
-                    is_error: exec.output.is_error,
-                    skipped: false,
-                    quiet: item.quiet,
-                    bound_var: item.bind_as,
-                    duration_ms: exec.duration_ms,
-                    content: projected,
-                    diff: exec.output.diff,
+                outcomes.push(finalize_step(
+                    idx,
+                    exec,
                     shell_command,
-                    raw_output_preview,
-                    read_less_tokens_saved,
-                    output_dedup_tokens_saved,
-                    shunt_tokens_saved,
-                    ccr_recovery,
-                });
+                    item.extract.as_deref(),
+                    item.bind_as,
+                    item.quiet,
+                    &mut bound_vars,
+                    &mut bound_taints,
+                ));
             }
             return Ok(outcomes);
         }
@@ -552,81 +573,16 @@ impl ToolBatchBridge for RuntimeBatchBridge {
                         .map(String::from),
                     false => None,
                 };
-                let raw_output_preview = match exec.tool_name.as_str() == TOOL_SHELL_EXEC {
-                    true => Some(
-                        exec.output
-                            .content
-                            .chars()
-                            .take(ECONOMY_SHELL_OUTPUT_PREVIEW_CHARS)
-                            .collect(),
-                    ),
-                    false => None,
-                };
-                let output_dedup_tokens_saved = exec
-                    .output
-                    .metadata
-                    .as_ref()
-                    .and_then(|m| m.get("output_dedup"))
-                    .and_then(|od| od.get("tokens_saved"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let read_less_tokens_saved = match output_dedup_tokens_saved > 0 {
-                    true => 0,
-                    false => exec
-                        .output
-                        .metadata
-                        .as_ref()
-                        .and_then(|m| m.get("read_less"))
-                        .and_then(|rl| rl.get("tokens_saved"))
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0),
-                };
-                let shunt_tokens_saved = exec
-                    .output
-                    .metadata
-                    .as_ref()
-                    .and_then(|m| m.get(zenko_core::SHUNT_META_KEY))
-                    .and_then(|s| s.get(zenko_core::SHUNT_META_FIELD_TOKENS_SAVED))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let ccr_recovery = exec
-                    .output
-                    .metadata
-                    .as_ref()
-                    .and_then(|m| m.get("ccr_recovery"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let step_taint = compute_step_taint(&exec.tool_name, &exec.output.content);
-                let projected = match exec.output.is_error {
-                    true => exec.output.content,
-                    false => zenko_tools::batch::extract_step_output(
-                        &exec.output.content,
-                        extract_opt.as_deref(),
-                    ),
-                };
-                if !exec.output.is_error
-                    && let Some(ref var_name) = bind_as
-                {
-                    bound_vars.insert(var_name.clone(), projected.clone());
-                    bound_taints.insert(var_name.clone(), step_taint);
-                }
-                slots[idx] = Some(BatchToolStepOutcome {
-                    index: idx,
-                    tool: exec.tool_name,
-                    is_error: exec.output.is_error,
-                    skipped: false,
-                    quiet,
-                    bound_var: bind_as,
-                    duration_ms: exec.duration_ms,
-                    content: projected,
-                    diff: exec.output.diff,
+                slots[idx] = Some(finalize_step(
+                    idx,
+                    exec,
                     shell_command,
-                    raw_output_preview,
-                    read_less_tokens_saved,
-                    output_dedup_tokens_saved,
-                    shunt_tokens_saved,
-                    ccr_recovery,
-                });
+                    extract_opt.as_deref(),
+                    bind_as,
+                    quiet,
+                    &mut bound_vars,
+                    &mut bound_taints,
+                ));
             }
         }
 

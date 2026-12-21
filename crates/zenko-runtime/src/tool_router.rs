@@ -796,14 +796,17 @@ fn args_reference_sensitive_path(args: &Value) -> bool {
         .any(zenko_core::is_sensitive_confidential_path)
 }
 
-/// Deterministic default safe read-only arguments for zero-required-parameter workspace tools
-/// when no prior session invocation args are remembered yet.
+/// Declarative default zero-side-effect read-only arguments for Markov speculative prefetch
+/// when no prior session invocation args have been remembered yet.
 fn default_speculative_args_for_tool(tool_name: &str) -> Option<Value> {
-    match zenko_core::resolve_tool_name_alias(tool_name) {
-        zenko_core::TOOL_GIT => Some(json!({ "action": "status" })),
-        zenko_core::TOOL_LIST_DIR => Some(json!({ "path": "." })),
-        _ => None,
-    }
+    let canonical = zenko_core::resolve_tool_name_alias(tool_name);
+    zenko_core::TOOL_PREFETCH_DEFAULT_SAFE_ARGS
+        .iter()
+        .find_map(|&(tool, args_json)| {
+            (tool == canonical)
+                .then(|| serde_json::from_str::<Value>(args_json).ok())
+                .flatten()
+        })
 }
 
 /// Enforces the strict 6-point Speculative Read-Only Prefetch safety invariant:

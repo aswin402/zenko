@@ -1695,13 +1695,83 @@ pub const PROVIDERS_WITH_STRUCTURED_OUTPUT: &[&str] = &[
 pub const STRICT_SCHEMA_MAX_DEPTH: usize = 6;
 pub const STRICT_SCHEMA_MAX_PROPS: usize = 32;
 pub const STRUCTURED_OUTPUT_SCHEMA_NAME: &str = "zenko_structured_output";
+/// Keywords stripped during strict JSON Schema compilation (`strict: true` on OpenAI / XGrammar /
+/// `llguidance`) because finite-state grammar compilers reject unsupported validation bounds.
+pub const STRICT_SCHEMA_STRIPPED_KEYWORDS: &[&str] = &[
+    "$schema",
+    "$id",
+    "$comment",
+    "$defs",
+    "definitions",
+    "examples",
+    "default",
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "minLength",
+    "maxLength",
+    "minItems",
+    "maxItems",
+    "uniqueItems",
+    "pattern",
+    "format",
+];
+/// Combinators/references that disqualify a schema from strict grammar compilation.
+pub const STRICT_SCHEMA_UNSUPPORTED_KEYWORDS: &[&str] = &[
+    "oneOf",
+    "not",
+    "patternProperties",
+    "$ref",
+    "if",
+    "then",
+    "else",
+    "dependentRequired",
+    "dependentSchemas",
+];
+/// Provider HTTP 400/422 error substrings indicating strict tool/output schema rejection.
+pub const PROVIDER_STRICT_SCHEMA_REJECT_SIGNATURES: &[&str] = &[
+    "strict",
+    "additionalproperties",
+    "response_format",
+    "json_schema",
+    "text.format",
+    "structured output",
+];
+/// Responses API HTTP 400/422 error substrings indicating unsupported reasoning summary params.
+pub const PROVIDER_REASONING_REJECT_SIGNATURES: &[&str] = &[
+    "reasoning",
+    "summary",
+    "encrypted_content",
+    "include",
+];
 /// Nearest-anchor recovery bounds for `apply_patch` / Codex hunk misses (zero-regex line scan).
 pub const PATCH_RECOVERY_MIN_SIMILARITY: f64 = 0.45;
+pub const PATCH_RECOVERY_EXACT_SIMILARITY: f64 = 0.99;
 pub const PATCH_RECOVERY_MAX_FILE_LINES: usize = 4_000;
 pub const PATCH_RECOVERY_CONTEXT_RADIUS: usize = 4;
+pub const PATCH_RECOVERY_ANCHOR_LINES: usize = 3;
+pub const PATCH_RECOVERY_MAX_LINE_LEN: usize = 240;
+pub const PATCH_RECOVERY_MAX_HUNK_LINES: usize = 10;
 
 /// Max tool calls extracted from a single text-embedded polyglot fallback payload.
 pub const POLYGLOT_TOOL_CALL_MAX_EXTRACTED: usize = 12;
+pub const POLYGLOT_TOOL_IDENT_MAX_LEN: usize = 96;
+pub const POLYGLOT_TAG_TOOL_CALL: (&str, &str) = ("<tool_call>", "</tool_call>");
+pub const POLYGLOT_TAG_MINIMAX: (&str, &str) = ("<minimax:tool_call>", "</minimax:tool_call>");
+pub const POLYGLOT_TAG_PYTHONIC: (&str, &str) = ("<|tool_call_start|>", "<|tool_call_end|>");
+pub const POLYGLOT_MINIMAX_BRACKET_MARKER: &str = "]<]minimax[>[";
+pub const POLYGLOT_MISTRAL_MARKER: &str = "[TOOL_CALLS]";
+pub const POLYGLOT_XML_ENTITY_MAP: &[(&str, &str)] = &[
+    ("&lt;", "<"),
+    ("&gt;", ">"),
+    ("&quot;", "\""),
+    ("&apos;", "'"),
+    ("&amp;", "&"),
+];
+/// Maximum elements expanded by `batch_tools` JSON-path `[lo..hi]` / `[*]` selectors.
+pub const BATCH_JSON_PATH_MAX_ITEMS: usize = 100;
 
 /// Accepted inner payload container keys for `invoke_tool` and `batch_tools` steps.
 pub const PROXY_ARG_CONTAINER_KEYS: &[&str] =
@@ -1989,6 +2059,10 @@ pub const GOLDILOCKS_ENTROPY_TEMPERATURE: f64 = 0.24;
 pub const GOLDILOCKS_STOP_THRESHOLD: f64 = 0.05;
 /// Relative utility cliff: reject low-utility tail tools unless covering an uncovered clause.
 pub const GOLDILOCKS_RELATIVE_UTILITY_CLIFF: f64 = 0.34;
+/// Minimum uncovered clause coverage jump required to override the relative utility cliff.
+pub const GOLDILOCKS_UNCOVERED_CLAUSE_MIN_GAIN: f64 = 0.12;
+/// Top-K candidates seeded per intent clause into the Goldilocks funnel on multi-clause prompts.
+pub const GOLDILOCKS_PER_CLAUSE_FUNNEL_SEED: usize = 2;
 /// Bounded top-M candidate funnel evaluated by pairwise similarity & submodular greedy loop.
 pub const GOLDILOCKS_MAX_CANDIDATE_POOL: usize = 24;
 
@@ -2012,6 +2086,17 @@ pub const TOOL_PREFETCH_MAX_INFLIGHT_PER_SESSION: usize = 2;
 pub const TOOL_PREFETCH_TIMEOUT_SECS: u64 = 5;
 /// Bounded recent safe read-only args tracked per session for Markov speculative replay.
 pub const TOOL_PREFETCH_MAX_REMEMBERED_ARGS_PER_SESSION: usize = 16;
+/// Declarative default zero-side-effect read-only args for Markov speculative prefetch when no
+/// prior session invocation args have been remembered yet.
+pub const TOOL_PREFETCH_DEFAULT_SAFE_ARGS: &[(&str, &str)] = &[
+    (TOOL_GIT, r#"{"action":"status"}"#),
+    (TOOL_LIST_DIR, r#"{"path":"."}"#),
+];
+/// Sentinel byte replacements used by zero-regex volatile-token normalization during output dedup.
+pub const READ_LESS_DEDUP_SENTINEL_TS: &[u8] = b"<TS>";
+pub const READ_LESS_DEDUP_SENTINEL_UUID: &[u8] = b"<UUID>";
+pub const READ_LESS_DEDUP_SENTINEL_HEX: &[u8] = b"<HEX>";
+pub const READ_LESS_DEDUP_SENTINEL_DUR: &[u8] = b"<DUR>";
 /// Maximum session-loaded skills remembered for cross-turn Turn-0 idempotence.
 pub const SESSION_LOADED_SKILLS_MAX: usize = 64;
 /// Skill trigger-count ceiling before Shield flags a "black-hole" over-broad skill (`SKL-006`).
@@ -3928,6 +4013,11 @@ pub const ZMODE_LITE_SKILL_CATALOG_MAX_TOKENS: usize = 1_200;
 pub const ZMODE_BALANCED_SKILL_CATALOG_MAX_TOKENS: usize = 650;
 pub const ZMODE_HIGH_SKILL_CATALOG_MAX_TOKENS: usize = 380;
 pub const ZMODE_ULTRA_SKILL_CATALOG_MAX_TOKENS: usize = 240;
+/// Declarative structural substrings that disqualify a fresh Turn-1 prompt from the zero-tool
+/// conversational fast path (code ticks, filesystem paths, CLI flags, and web URLs).
+pub const CHAT_FAST_PATH_STRUCTURAL_MARKERS: &[&str] = &[
+    "`", "/", "\\", "--", "http://", "https://", "www.",
+];
 /// Declarative action/domain cues that disqualify a fresh Turn-1 prompt from the zero-tool
 /// conversational fast path so coding, search, browser, memory, and inspection prompts always
 /// receive tools immediately.

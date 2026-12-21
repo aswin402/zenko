@@ -2332,10 +2332,14 @@ fn format_nearest_patch_recovery_hint(
         .iter()
         .enumerate()
         .filter(|(_, l)| !l.trim().is_empty())
-        .take(3)
+        .take(zenko_core::PATCH_RECOVERY_ANCHOR_LINES)
         .map(|(i, l)| (i, *l))
         .collect();
-    if anchors.is_empty() || anchors.iter().any(|(_, l)| l.len() > 240) {
+    if anchors.is_empty()
+        || anchors
+            .iter()
+            .any(|(_, l)| l.len() > zenko_core::PATCH_RECOVERY_MAX_LINE_LEN)
+    {
         return None;
     }
 
@@ -2349,7 +2353,7 @@ fn format_nearest_patch_recovery_hint(
         for &(rel_idx, pat) in &anchors {
             let target_idx = start_idx.saturating_add(rel_idx.saturating_sub(first_offset));
             if let Some(&cand) = file_lines.get(target_idx) {
-                if cand.len() <= 240 {
+                if cand.len() <= zenko_core::PATCH_RECOVERY_MAX_LINE_LEN {
                     sum += normalized_line_similarity(cand, pat);
                 }
                 count += 1;
@@ -2362,7 +2366,7 @@ fn format_nearest_patch_recovery_hint(
         if avg > best_score {
             best_score = avg;
             best_line = Some(start_idx);
-            if avg >= 0.99 {
+            if avg >= zenko_core::PATCH_RECOVERY_EXACT_SIMILARITY {
                 break;
             }
         }
@@ -2374,7 +2378,12 @@ fn format_nearest_patch_recovery_hint(
     }
     let radius = zenko_core::PATCH_RECOVERY_CONTEXT_RADIUS;
     let lo = center_zero.saturating_sub(radius);
-    let hi = (center_zero + pattern_lines.len().min(10) + radius).min(file_lines.len());
+    let hi = (center_zero
+        + pattern_lines
+            .len()
+            .min(zenko_core::PATCH_RECOVERY_MAX_HUNK_LINES)
+        + radius)
+        .min(file_lines.len());
     let mut out = format!(
         "Closest matching lines around L{} (similarity {:.0}%):\n",
         center_zero + 1,
