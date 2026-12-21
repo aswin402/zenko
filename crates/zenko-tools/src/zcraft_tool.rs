@@ -31,22 +31,23 @@ use zenko_core::{
 };
 use zenko_zcraft::constants::{
     BATCH_MODE_NAMES, DOCUMENT_THEMES, INGEST_OUTPUT_MODES, MAX_DOC_FILE_BYTES, PAGE_SIZE_PRESETS,
-    SLIDE_TRANSITION_NAMES, is_convertible_to_md_ext, is_extended_ingest_ext,
+    PDF_ORIENTATIONS, SLIDE_TRANSITION_NAMES, is_convertible_to_md_ext, is_extended_ingest_ext,
 };
 use zenko_zcraft::{
     BatchMode, DetailLevel, DocumentFormat, DocxCreateSpec, DocxEditRequest, DocxRedlineRequest,
-    PdfCreateSpec, PdfSpatialOptions, PptxCreateSpec, PptxEditRequest, SheetSpec, SlideSpec,
-    XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest, ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock,
-    ZCraftDoc, ZCraftError, build_docx_bytes, build_pdf_bytes, build_pptx_bytes, build_xlsx_bytes,
-    convert_bytes_to_markdown, csv_to_xlsx_bytes, diff_document_texts, digest_zip_archive_bytes,
-    docx_to_markdown, docx_to_pdf_bytes, dump_document_blueprint, edit_docx_bytes, edit_pptx_bytes,
-    edit_xlsx_bytes, evaluate_workbook_formulas, execute_zcraft_batch, extract_pdf_spatial,
-    fill_docx_template_bytes, fill_pdf_forms, fill_pptx_template_bytes, inspect_docx_bytes,
-    inspect_pdf_bytes, inspect_pptx_bytes, inspect_xlsx_bytes, list_pdf_forms_bytes,
-    merge_pdf_bytes, parse_csv, parse_xlsx_workbook, pptx_to_markdown, pptx_to_pdf_bytes,
-    redline_docx_bytes, render_pdf_pages_to_png, run_zcraft_qa_gate, split_pdf_bytes,
-    validate_docx_bytes, validate_pdf_bytes, validate_pptx_bytes, validate_xlsx_bytes,
-    watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
+    PdfCreateSpec, PdfMargins, PdfSpatialOptions, PptxCreateSpec, PptxEditRequest, SheetSpec,
+    SlideSpec, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest, ZCraftBatchOp, ZCraftBatchRequest,
+    ZCraftBlock, ZCraftDoc, ZCraftError, build_docx_bytes, build_pdf_bytes, build_pptx_bytes,
+    build_xlsx_bytes, convert_bytes_to_markdown, csv_to_xlsx_bytes, diff_document_texts,
+    digest_zip_archive_bytes, docx_to_markdown, docx_to_pdf_bytes, dump_document_blueprint,
+    edit_docx_bytes, edit_pptx_bytes, edit_xlsx_bytes, evaluate_workbook_formulas,
+    execute_zcraft_batch, extract_pdf_spatial, fill_docx_template_bytes, fill_pdf_forms,
+    fill_pptx_template_bytes, inspect_docx_bytes, inspect_pdf_bytes, inspect_pptx_bytes,
+    inspect_xlsx_bytes, list_pdf_forms_bytes, merge_pdf_bytes, parse_csv, parse_xlsx_workbook,
+    pptx_to_markdown, pptx_to_pdf_bytes, redline_docx_bytes, render_pdf_pages_to_png,
+    run_zcraft_qa_gate, split_pdf_bytes, validate_docx_bytes, validate_pdf_bytes,
+    validate_pptx_bytes, validate_xlsx_bytes, watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown,
+    xlsx_to_pdf_bytes,
 };
 
 pub struct ZCraftTool;
@@ -185,7 +186,7 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
         ("find", json!({ "type": "string", "description": "Literal text to find across coalesced runs in `edit_docx` / `redline_docx` / `edit_pptx`" })),
         ("replace", json!({ "type": "string", "description": "Replacement text in `edit_docx` / `redline_docx` / `edit_pptx`" })),
         ("comment", json!({ "type": "string", "description": "Optional Word margin comment attached to `redline_docx` changes" })),
-        ("variables", json!({ "type": "object", "description": "Structured JSON variable map for `fill_template` (`.docx` or `.pptx`)" })),
+        ("variables", json!({ "type": "object", "description": "Structured JSON variable map for `fill_template` (`.docx`/`.pptx`) or data-driven `create_pdf` / `create_docx` / `create_pptx` (`{{var}}`, `{{#if}}`, `{{#each}}`)" })),
         ("target_format", json!({ "type": "string", "enum": ["pdf", "docx", "xlsx", "pptx", "csv", "md", "txt"], "description": "Target format for `convert` (inferred from `output` extension if omitted)" })),
         ("pages", json!({ "type": "string", "description": "1-based page/slide range like `1`, `1-3`, or `1-3,5` (for `split_pdf`, `watermark_pdf`, `preview`)" })),
     ];
@@ -207,6 +208,11 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
     props.insert("output_mode".into(), json!({ "type": "string", "enum": INGEST_OUTPUT_MODES, "description": "Output format for `to_markdown`: `markdown` (default), `chunks` (heading-aware grounded RAG chunks with page & bbox), or `json` (full spatial blocks + OCR telemetry)" }));
     props.insert("strip_artifacts".into(), json!({ "type": "boolean", "description": "Strip repeating PDF headers, footers & page numbers in spatial `to_markdown` (default true)" }));
     props.insert("chunk_max_chars".into(), json!({ "type": "integer", "description": "Target max characters per semantic RAG chunk when `output_mode` is `chunks` or `json` (default 1600)" }));
+    props.insert("toc".into(), json!({ "type": "boolean", "description": "Generate a 2-pass clickable Table of Contents with dot leaders & exact page numbers in `create_pdf` (default false)" }));
+    props.insert("cover_page".into(), json!({ "type": "boolean", "description": "Render a dedicated full-page typographic cover page in `create_pdf` (default false)" }));
+    props.insert("orientation".into(), json!({ "type": "string", "enum": PDF_ORIENTATIONS, "description": "Page orientation override (`portrait` | `landscape`) for `create_pdf`" }));
+    props.insert("margins".into(), json!({ "type": "object", "description": "Asymmetric PDF margins in points (`{ top, right, bottom, left }`, each clamped to 18..144)" }));
+    props.insert("footer_text".into(), json!({ "type": "string", "description": "Custom running footer template for `create_pdf` supporting `{{page}}` and `{{total}}`" }));
     json!({
         "type": "object",
         "properties": Value::Object(props),
@@ -686,19 +692,35 @@ async fn handle_create_pdf(
         ));
     }
 
+    let margins: Option<PdfMargins> = match args.get("margins") {
+        Some(v) if !v.is_null() => Some(serde_json::from_value(v.clone()).map_err(|e| {
+            ZCraftError::invalid_arg(
+                format!("invalid `margins` object: {e}"),
+                "Pass `{ \"top\": 54, \"right\": 48, \"bottom\": 54, \"left\": 60 }` in PDF points.",
+            )
+        })?),
+        _ => None,
+    };
+
     let spec = PdfCreateSpec {
         title: args.get("title").and_then(Value::as_str).map(ToOwned::to_owned),
         subtitle: args.get("subtitle").and_then(Value::as_str).map(ToOwned::to_owned),
         author: args.get("author").and_then(Value::as_str).map(ToOwned::to_owned),
         subject: args.get("subject").and_then(Value::as_str).map(ToOwned::to_owned),
         header_text: args.get("header_text").and_then(Value::as_str).map(ToOwned::to_owned),
+        footer_text: args.get("footer_text").and_then(Value::as_str).map(ToOwned::to_owned),
         theme: args.get("theme").and_then(Value::as_str).map(ToOwned::to_owned),
         page_size: args.get("page_size").and_then(Value::as_str).map(ToOwned::to_owned),
+        orientation: args.get("orientation").and_then(Value::as_str).map(ToOwned::to_owned),
         margin_pt: args.get("margin_pt").and_then(Value::as_f64).map(|v| v as f32),
+        margins,
         page_numbers: args.get("page_numbers").and_then(Value::as_bool).unwrap_or(true),
+        toc: args.get("toc").and_then(Value::as_bool).unwrap_or(false),
+        cover_page: args.get("cover_page").and_then(Value::as_bool).unwrap_or(false),
         watermark: args.get("watermark").and_then(Value::as_str).map(ToOwned::to_owned),
         markdown,
         blocks,
+        variables: args.get("variables").filter(|v| !v.is_null()).cloned(),
     };
 
     let (pdf_bytes, receipt) = tokio::task::spawn_blocking(move || build_pdf_bytes(&spec))
@@ -750,6 +772,7 @@ async fn handle_create_docx(
         page_numbers: args.get("page_numbers").and_then(Value::as_bool).unwrap_or(true),
         markdown,
         blocks,
+        variables: args.get("variables").filter(|v| !v.is_null()).cloned(),
     };
 
     let (docx_bytes, receipt) = tokio::task::spawn_blocking(move || build_docx_bytes(&spec))
@@ -1080,6 +1103,7 @@ async fn handle_create_pptx(
         ),
         markdown,
         slides,
+        variables: args.get("variables").filter(|v| !v.is_null()).cloned(),
     };
 
     let (pptx_bytes, receipt) = tokio::task::spawn_blocking(move || build_pptx_bytes(&spec))
@@ -2959,6 +2983,56 @@ mod tests {
             .unwrap();
         assert!(!json_out.is_error, "to_markdown json failed: {}", json_out.content);
         assert!(json_out.content.contains("\"blocks\": ["));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn zcraft_tool_wave2_publication_pdf_toc_links_cover_and_templates() {
+        let base = std::env::temp_dir().join(format!("zenko_zcraft_w2_{}", zenko_core::new_id()));
+        let ws = base.join("ws");
+        let hub = base.join("hub");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&hub).unwrap();
+        let ctx = test_ctx(&ws, &hub);
+        let tool = ZCraftTool::new();
+
+        let created = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_pdf",
+                    "output": "pub_report.pdf",
+                    "title": "{{client}} Annual Review",
+                    "subtitle": "Pure-Rust Publication Pipeline",
+                    "author": "Zenko",
+                    "page_size": "a4",
+                    "orientation": "landscape",
+                    "margins": { "top": 48, "right": 42, "bottom": 48, "left": 56 },
+                    "footer_text": "{{client}} Confidential · Page {{page}} / {{total}}",
+                    "toc": true,
+                    "cover_page": true,
+                    "variables": { "client": "Apex Labs" },
+                    "markdown": "# Overview\n\nBuilt with **krilla**, *TrueType*, and `zcraft` — see [Portal](https://zenko.dev)[^1].\n\n## Checklist\n\n- [x] Shipped **Wave 2**\n- [ ] Ship Wave 3\n\n[^1]: Zero Chromium required."
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!created.is_error, "create_pdf wave2 failed: {}", created.content);
+        assert!(created.content.contains("\"bookmarks_count\": 2"));
+        assert!(created.content.contains("\"toc_entries\": 2"));
+        assert!(created.content.contains("\"links_count\": 3"));
+
+        let preview = tool
+            .execute(
+                &ctx,
+                json!({ "action": "preview", "path": "pub_report.pdf", "pages": "1-2", "dpi": 96 }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!preview.is_error, "preview wave2 failed: {}", preview.content);
 
         let _ = std::fs::remove_dir_all(&base);
     }

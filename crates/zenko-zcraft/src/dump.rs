@@ -105,6 +105,7 @@ fn dump_docx(bytes: &[u8], schema_report: OoxmlSchemaReport) -> ZCraftResult<ZCr
         page_numbers: true,
         markdown: None,
         blocks: summary.doc.blocks.clone(),
+        ..Default::default()
     };
 
     Ok(ZCraftBlueprint {
@@ -304,6 +305,7 @@ fn dump_pptx(bytes: &[u8], schema_report: OoxmlSchemaReport) -> ZCraftResult<ZCr
         default_transition: None,
         markdown: None,
         slides: slide_specs,
+        ..Default::default()
     };
 
     Ok(ZCraftBlueprint {

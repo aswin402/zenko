@@ -2,11 +2,14 @@
 //!
 //! Capabilities:
 //! - Strict 60/30/10 document themes (`vermilion_print`, `obsidian_vermilion`, `executive_slate`, `minimal_mono`)
-//! - Real TrueType/OpenType glyph width measurement & deterministic line wrapping (zero guesses)
-//! - Orphan-safe headings (keep-with-next), callout cards, shaded code blocks, KPI grids, dividers
-//! - Multi-page tables with proportional column sizing, cell wrapping, zebra rows, and repeating headers
-//! - Embedded PNG/JPEG/GIF/WebP images scaled cleanly inside content bounds
-//! - Running headers, `Page N / M` footers, and optional diagonal translucent watermarks
+//! - Real TrueType/OpenType glyph width measurement & deterministic mixed-style inline span wrapping
+//!   (`**bold**`, `*italic*`, `` `code` `` tinted mono pill, `~~strikethrough~~`, clickable `[label](url)` URI annotations, `[^fn]` superscripts)
+//! - Crisp vector GFM task checkboxes (`- [x]` / `- [ ]`) & bottom footnote definitions
+//! - True 2-pass Auto Table of Contents (`toc: true`) with dot leaders, exact right-aligned page numbers,
+//!   and clickable internal PDF jump links (`XyzDestination`) + native hierarchical PDF Outline/Bookmarks
+//! - Optional full-page typographic Cover Page (`cover_page: true`), asymmetric `margins`, `orientation`,
+//!   custom `footer_text` (`{{page}}` / `{{total}}`), and data-driven `variables` templates
+//! - Orphan-safe headings, callout cards, shaded code blocks, KPI grids, multi-page tables, charts, images & watermarks
 
 use crate::constants::{
     CODE_LINE_HEIGHT_RATIO, DEFAULT_MARGIN_PT, DocumentTheme, FONT_SIZE_BODY, FONT_SIZE_CODE,
@@ -17,11 +20,18 @@ use crate::constants::{
 };
 use crate::error::{ZCraftError, ZCraftResult};
 use crate::fonts::{FontBundle, FontRole};
-use crate::ir::{CellAlign, ZCraftBlock, parse_markdown_to_blocks};
+use crate::ir::{CellAlign, TaskItem, ZCraftBlock, parse_markdown_to_blocks_rich};
+use crate::pdf::inline::{
+    INLINE_CODE_PAD_X, InlineStyle, WrappedRichLine, parse_inline_spans, wrap_inline_spans,
+};
 use krilla::Document;
 use krilla::color::rgb;
-use krilla::geom::{Path, PathBuilder, Point, Size, Transform};
+use krilla::geom::{Path, PathBuilder, Point, Rect, Size, Transform};
 use krilla::image::Image;
+use krilla::action::{Action, LinkAction};
+use krilla::annotation::{Annotation, LinkAnnotation, Target};
+use krilla::destination::{Destination, XyzDestination};
+use krilla::outline::{Outline, OutlineNode};
 use krilla::metadata::Metadata;
 use krilla::num::NormalizedF32;
 use krilla::page::PageSettings;
@@ -31,6 +41,48 @@ use krilla::text::TextDirection;
 use serde::{Deserialize, Serialize};
 use std::path::Path as StdPath;
 use std::sync::Arc;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct PdfMargins {
+    #[serde(default = "default_margin_pt")]
+    pub top: f32,
+    #[serde(default = "default_margin_pt")]
+    pub right: f32,
+    #[serde(default = "default_margin_pt")]
+    pub bottom: f32,
+    #[serde(default = "default_margin_pt")]
+    pub left: f32,
+}
+
+impl Default for PdfMargins {
+    fn default() -> Self {
+        Self::uniform(DEFAULT_MARGIN_PT)
+    }
+}
+
+impl PdfMargins {
+    pub const fn uniform(m: f32) -> Self {
+        Self {
+            top: m,
+            right: m,
+            bottom: m,
+            left: m,
+        }
+    }
+
+    pub fn clamped(self) -> Self {
+        Self {
+            top: self.top.clamp(MIN_MARGIN_PT, MAX_MARGIN_PT),
+            right: self.right.clamp(MIN_MARGIN_PT, MAX_MARGIN_PT),
+            bottom: self.bottom.clamp(MIN_MARGIN_PT, MAX_MARGIN_PT),
+            left: self.left.clamp(MIN_MARGIN_PT, MAX_MARGIN_PT),
+        }
+    }
+}
+
+fn default_margin_pt() -> f32 {
+    DEFAULT_MARGIN_PT
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PdfCreateSpec {
@@ -45,19 +97,31 @@ pub struct PdfCreateSpec {
     #[serde(default)]
     pub header_text: Option<String>,
     #[serde(default)]
+    pub footer_text: Option<String>,
+    #[serde(default)]
     pub theme: Option<String>,
     #[serde(default)]
     pub page_size: Option<String>,
     #[serde(default)]
+    pub orientation: Option<String>,
+    #[serde(default)]
     pub margin_pt: Option<f32>,
+    #[serde(default)]
+    pub margins: Option<PdfMargins>,
     #[serde(default = "default_true")]
     pub page_numbers: bool,
+    #[serde(default)]
+    pub toc: bool,
+    #[serde(default)]
+    pub cover_page: bool,
     #[serde(default)]
     pub watermark: Option<String>,
     #[serde(default)]
     pub markdown: Option<String>,
     #[serde(default)]
     pub blocks: Vec<ZCraftBlock>,
+    #[serde(default)]
+    pub variables: Option<serde_json::Value>,
 }
 
 fn default_true() -> bool {
@@ -72,11 +136,17 @@ pub struct PdfBuildReceipt {
     pub theme: String,
     pub page_size: String,
     pub fonts_embedded: Vec<String>,
+    #[serde(default)]
+    pub bookmarks_count: usize,
+    #[serde(default)]
+    pub links_count: usize,
+    #[serde(default)]
+    pub toc_entries: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layout_warnings: Vec<String>,
 }
 
-// ── Retained Vector Draw Command List (Enables 2-Pass Total Page Count `N / M`) ──
+// ── Retained Vector Draw Command List (Enables 2-Pass Total Page Count & TOC) ─
 
 enum DrawOp {
     FillRect {
@@ -92,6 +162,11 @@ enum DrawOp {
         y1: f32,
         x2: f32,
         y2: f32,
+        width: f32,
+        color: Rgb8,
+    },
+    StrokePolyline {
+        points: Vec<(f32, f32)>,
         width: f32,
         color: Rgb8,
     },
@@ -139,8 +214,32 @@ enum DrawOp {
     },
 }
 
+#[derive(Debug, Clone)]
+enum PageAnnotation {
+    Uri {
+        rect: (f32, f32, f32, f32),
+        url: String,
+        alt: String,
+    },
+    InternalJump {
+        rect: (f32, f32, f32, f32),
+        target_page_idx: usize,
+        target_y: f32,
+        alt: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct HeadingAnchor {
+    level: u8,
+    title: String,
+    page_idx: usize,
+    y_pt: f32,
+}
+
 struct PagePlan {
     ops: Vec<DrawOp>,
+    annotations: Vec<PageAnnotation>,
 }
 
 struct LayoutEngine<'a> {
@@ -148,10 +247,11 @@ struct LayoutEngine<'a> {
     theme: &'static DocumentTheme,
     page_w: f32,
     page_h: f32,
-    margin: f32,
+    margins: PdfMargins,
     header_reserve: f32,
     footer_reserve: f32,
     pages: Vec<PagePlan>,
+    headings: Vec<HeadingAnchor>,
     y: f32,
     warnings: Vec<String>,
 }
@@ -162,7 +262,7 @@ impl<'a> LayoutEngine<'a> {
         theme: &'static DocumentTheme,
         page_w: f32,
         page_h: f32,
-        margin: f32,
+        margins: PdfMargins,
         has_header: bool,
         has_footer: bool,
     ) -> Self {
@@ -179,11 +279,12 @@ impl<'a> LayoutEngine<'a> {
             theme,
             page_w,
             page_h,
-            margin,
+            margins,
             header_reserve,
             footer_reserve,
             pages: Vec::new(),
-            y: margin + header_reserve,
+            headings: Vec::new(),
+            y: margins.top + header_reserve,
             warnings: Vec::new(),
         };
         engine.start_new_page();
@@ -191,23 +292,27 @@ impl<'a> LayoutEngine<'a> {
     }
 
     fn content_x(&self) -> f32 {
-        self.margin
+        self.margins.left
     }
 
     fn content_w(&self) -> f32 {
-        (self.page_w - 2.0 * self.margin).max(72.0)
+        (self.page_w - self.margins.left - self.margins.right).max(72.0)
     }
 
     fn top_y(&self) -> f32 {
-        self.margin + self.header_reserve
+        self.margins.top + self.header_reserve
     }
 
     fn bottom_y(&self) -> f32 {
-        (self.page_h - self.margin - self.footer_reserve).max(self.top_y() + 36.0)
+        (self.page_h - self.margins.bottom - self.footer_reserve).max(self.top_y() + 36.0)
     }
 
     fn remaining_h(&self) -> f32 {
         (self.bottom_y() - self.y).max(0.0)
+    }
+
+    fn current_page_idx(&self) -> usize {
+        self.pages.len().saturating_sub(1)
     }
 
     fn start_new_page(&mut self) {
@@ -222,7 +327,10 @@ impl<'a> LayoutEngine<'a> {
                 opacity: 1.0,
             });
         }
-        self.pages.push(PagePlan { ops });
+        self.pages.push(PagePlan {
+            ops,
+            annotations: Vec::new(),
+        });
         self.y = self.top_y();
     }
 
@@ -238,8 +346,287 @@ impl<'a> LayoutEngine<'a> {
         }
     }
 
+    fn push_annotation(&mut self, ann: PageAnnotation) {
+        if let Some(page) = self.pages.last_mut() {
+            page.annotations.push(ann);
+        }
+    }
+
+    /// Renders a dedicated full-page typographic cover page (60/30/10 discipline).
+    fn render_full_cover_page(&mut self, spec: &PdfCreateSpec) {
+        // Left vertical accent stripe (10% accent)
+        self.push_op(DrawOp::FillRect {
+            x: 0.0,
+            y: 0.0,
+            w: 6.0,
+            h: self.page_h,
+            color: self.theme.accent,
+            opacity: 1.0,
+        });
+
+        let x = self.content_x() + 8.0;
+        let w = (self.content_w() - 16.0).max(120.0);
+        let mut cy = (self.page_h * 0.28).max(self.margins.top + 48.0);
+
+        // Short horizontal accent bar
+        self.push_op(DrawOp::FillRect {
+            x,
+            y: cy,
+            w: 56.0,
+            h: 3.5,
+            color: self.theme.accent,
+            opacity: 1.0,
+        });
+        cy += 22.0;
+
+        let title = spec
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Document");
+        let title_size = (FONT_SIZE_DOC_TITLE + 7.0).min(30.0);
+        let title_lh = title_size * 1.24;
+        for line in self
+            .fonts
+            .face(FontRole::Bold)
+            .wrap_text(title_size, title, w)
+        {
+            self.push_op(DrawOp::Text {
+                x,
+                baseline_y: cy + title_size * 0.82,
+                role: FontRole::Bold,
+                size_pt: title_size,
+                color: self.theme.ink_primary,
+                opacity: 1.0,
+                text: line,
+            });
+            cy += title_lh;
+        }
+
+        if let Some(sub) = spec
+            .subtitle
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            cy += 8.0;
+            let sub_size = FONT_SIZE_DOC_SUBTITLE + 2.0;
+            let sub_lh = sub_size * 1.42;
+            for line in self
+                .fonts
+                .face(FontRole::Regular)
+                .wrap_text(sub_size, sub, w)
+            {
+                self.push_op(DrawOp::Text {
+                    x,
+                    baseline_y: cy + sub_size * 0.82,
+                    role: FontRole::Regular,
+                    size_pt: sub_size,
+                    color: self.theme.ink_muted,
+                    opacity: 1.0,
+                    text: line,
+                });
+                cy += sub_lh;
+            }
+        }
+
+        cy += 22.0;
+        self.push_op(DrawOp::StrokeLine {
+            x1: x,
+            y1: cy,
+            x2: x + w,
+            y2: cy,
+            width: 0.75,
+            color: self.theme.border,
+        });
+
+        let mut meta_rows: Vec<(&str, &str)> = Vec::new();
+        if let Some(author) = spec
+            .author
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            meta_rows.push(("AUTHOR", author));
+        }
+        if let Some(subject) = spec
+            .subject
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            meta_rows.push(("SUBJECT", subject));
+        }
+        if !meta_rows.is_empty() {
+            let mut my = (self.page_h - self.margins.bottom - 26.0 * (meta_rows.len() as f32))
+                .max(cy + 24.0);
+            for (label, val) in meta_rows {
+                self.push_op(DrawOp::Text {
+                    x,
+                    baseline_y: my + FONT_SIZE_FOOTER * 0.85,
+                    role: FontRole::Bold,
+                    size_pt: FONT_SIZE_FOOTER,
+                    color: self.theme.accent,
+                    opacity: 1.0,
+                    text: label.to_string(),
+                });
+                self.push_op(DrawOp::Text {
+                    x: x + 76.0,
+                    baseline_y: my + FONT_SIZE_BODY * 0.82,
+                    role: FontRole::Regular,
+                    size_pt: FONT_SIZE_BODY,
+                    color: self.theme.ink_primary,
+                    opacity: 1.0,
+                    text: val.to_string(),
+                });
+                my += 20.0;
+            }
+        }
+
+        self.start_new_page();
+    }
+
+    /// Renders a styled 2-pass Table of Contents with dot leaders, right-aligned page numbers,
+    /// and clickable internal PDF jump links (`XyzDestination`).
+    fn render_toc_section(&mut self, entries: &[HeadingAnchor], page_offset: usize) {
+        if entries.is_empty() {
+            return;
+        }
+        let x = self.content_x();
+        let w = self.content_w();
+
+        self.push_op(DrawOp::FillRect {
+            x,
+            y: self.y,
+            w: 36.0,
+            h: 2.5,
+            color: self.theme.accent,
+            opacity: 1.0,
+        });
+        self.y += 10.0;
+        self.push_op(DrawOp::Text {
+            x,
+            baseline_y: self.y + FONT_SIZE_H1 * 0.82,
+            role: FontRole::Bold,
+            size_pt: FONT_SIZE_H1,
+            color: self.theme.ink_primary,
+            opacity: 1.0,
+            text: "Table of Contents".to_string(),
+        });
+        self.y += FONT_SIZE_H1 * 1.45;
+        self.push_op(DrawOp::StrokeLine {
+            x1: x,
+            y1: self.y,
+            x2: x + w,
+            y2: self.y,
+            width: 0.65,
+            color: self.theme.border,
+        });
+        self.y += 12.0;
+
+        let dot_w = self
+            .fonts
+            .face(FontRole::Regular)
+            .measure_width_pt(FONT_SIZE_BODY, " .")
+            .max(3.5);
+
+        for entry in entries {
+            let is_h1 = entry.level <= 1;
+            let row_sz = if is_h1 {
+                FONT_SIZE_BODY + 0.3
+            } else {
+                FONT_SIZE_BODY - 0.5
+            };
+            let row_lh = row_sz * 1.62;
+            self.ensure_space(row_lh);
+
+            let indent = match entry.level {
+                1 => 0.0,
+                2 => 14.0,
+                _ => 28.0,
+            };
+            let role = if is_h1 {
+                FontRole::Bold
+            } else {
+                FontRole::Regular
+            };
+            let color = if is_h1 {
+                self.theme.ink_primary
+            } else {
+                self.theme.ink_muted
+            };
+
+            let target_page_idx = page_offset + entry.page_idx;
+            let page_num_str = format!("{}", target_page_idx + 1);
+            let num_w = self
+                .fonts
+                .face(FontRole::Bold)
+                .measure_width_pt(row_sz, &page_num_str);
+
+            let max_title_w = (w - indent - num_w - 28.0).max(48.0);
+            let fitted_title =
+                fit_single_line(self.fonts.face(role), row_sz, &entry.title, max_title_w);
+            let title_w = self.fonts.face(role).measure_width_pt(row_sz, &fitted_title);
+
+            let row_top = self.y;
+            let baseline = row_top + row_sz * 0.82;
+
+            self.push_op(DrawOp::Text {
+                x: x + indent,
+                baseline_y: baseline,
+                role,
+                size_pt: row_sz,
+                color,
+                opacity: 1.0,
+                text: fitted_title.clone(),
+            });
+
+            // Dot leader connecting title end to right-aligned page number
+            let leader_start = x + indent + title_w + 6.0;
+            let leader_end = x + w - num_w - 6.0;
+            if leader_end - leader_start > dot_w * 2.0 {
+                let dots_count = ((leader_end - leader_start) / dot_w).floor() as usize;
+                let dots: String = " .".repeat(dots_count.min(180));
+                self.push_op(DrawOp::Text {
+                    x: leader_start,
+                    baseline_y: baseline,
+                    role: FontRole::Regular,
+                    size_pt: FONT_SIZE_BODY,
+                    color: self.theme.border,
+                    opacity: 1.0,
+                    text: dots,
+                });
+            }
+
+            self.push_op(DrawOp::Text {
+                x: x + w - num_w,
+                baseline_y: baseline,
+                role: FontRole::Bold,
+                size_pt: row_sz,
+                color: self.theme.accent,
+                opacity: 1.0,
+                text: page_num_str,
+            });
+
+            self.push_annotation(PageAnnotation::InternalJump {
+                rect: (x + indent, row_top, w - indent, row_lh),
+                target_page_idx,
+                target_y: entry.y_pt,
+                alt: format!("Jump to {}", entry.title),
+            });
+
+            self.y += row_lh;
+        }
+    }
+
     fn render_cover_banner(&mut self, spec: &PdfCreateSpec) {
-        let Some(title) = spec.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(title) = spec
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
             return;
         };
         let x = self.content_x();
@@ -275,7 +662,12 @@ impl<'a> LayoutEngine<'a> {
             self.y += title_lh;
         }
 
-        if let Some(sub) = spec.subtitle.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(sub) = spec
+            .subtitle
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             self.y += 2.0;
             let sub_lines =
                 self.fonts
@@ -298,10 +690,20 @@ impl<'a> LayoutEngine<'a> {
         }
 
         let mut meta_parts = Vec::new();
-        if let Some(author) = spec.author.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(author) = spec
+            .author
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             meta_parts.push(author.to_string());
         }
-        if let Some(subject) = spec.subject.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(subject) = spec
+            .subject
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             meta_parts.push(subject.to_string());
         }
         if !meta_parts.is_empty() {
@@ -329,6 +731,96 @@ impl<'a> LayoutEngine<'a> {
             color: self.theme.border,
         });
         self.y += SECTION_GAP_PT;
+    }
+
+    fn draw_rich_line(
+        &mut self,
+        start_x: f32,
+        line_top_y: f32,
+        base_size_pt: f32,
+        base_color: Rgb8,
+        line: &WrappedRichLine,
+    ) {
+        let baseline = line_top_y + base_size_pt * 0.82;
+        for run in &line.runs {
+            let rx = start_x + run.x_offset;
+            let run_color = if run.style.link_url.is_some() || run.style.superscript {
+                self.theme.accent
+            } else {
+                base_color
+            };
+
+            if run.style.code {
+                let pill_h = base_size_pt * 1.18;
+                let pill_y = line_top_y + (base_size_pt * 0.04);
+                self.push_op(DrawOp::FillRect {
+                    x: rx,
+                    y: pill_y,
+                    w: run.width_pt,
+                    h: pill_h,
+                    color: self.theme.surface,
+                    opacity: 1.0,
+                });
+                self.push_op(DrawOp::StrokeRect {
+                    x: rx,
+                    y: pill_y,
+                    w: run.width_pt,
+                    h: pill_h,
+                    width: 0.4,
+                    color: self.theme.border,
+                });
+            }
+
+            let text_x = if run.style.code {
+                rx + INLINE_CODE_PAD_X
+            } else {
+                rx
+            };
+            let text_baseline = if run.style.superscript {
+                baseline - base_size_pt * 0.30
+            } else {
+                baseline
+            };
+
+            self.push_op(DrawOp::Text {
+                x: text_x,
+                baseline_y: text_baseline,
+                role: run.role,
+                size_pt: run.size_pt,
+                color: run_color,
+                opacity: 1.0,
+                text: run.text.clone(),
+            });
+
+            if run.style.strike {
+                let sy = baseline - run.size_pt * 0.30;
+                self.push_op(DrawOp::StrokeLine {
+                    x1: rx,
+                    y1: sy,
+                    x2: rx + run.width_pt,
+                    y2: sy,
+                    width: 0.65,
+                    color: run_color,
+                });
+            }
+
+            if let Some(ref url) = run.style.link_url {
+                let uy = baseline + 1.4;
+                self.push_op(DrawOp::StrokeLine {
+                    x1: rx,
+                    y1: uy,
+                    x2: rx + run.width_pt,
+                    y2: uy,
+                    width: 0.55,
+                    color: self.theme.accent,
+                });
+                self.push_annotation(PageAnnotation::Uri {
+                    rect: (rx, line_top_y, run.width_pt, base_size_pt * 1.25),
+                    url: url.clone(),
+                    alt: format!("{} ({})", run.text.trim(), url),
+                });
+            }
+        }
     }
 
     fn render_chart(&mut self, chart: &crate::charts::ChartSpec) {
@@ -359,6 +851,7 @@ impl<'a> LayoutEngine<'a> {
             } => self.render_paragraph(text, *bold, *italic, *muted),
             ZCraftBlock::BulletList { items } => self.render_list(items, false),
             ZCraftBlock::OrderedList { items } => self.render_list(items, true),
+            ZCraftBlock::TaskList { items } => self.render_task_list(items),
             ZCraftBlock::Table {
                 caption,
                 headers,
@@ -412,18 +905,21 @@ impl<'a> LayoutEngine<'a> {
             self.y += top_pad;
         }
 
-        let color = match level {
-            1 => self.theme.ink_primary,
-            2 => self.theme.ink_primary,
-            _ => self.theme.ink_primary,
-        };
+        // Record heading anchor for 2-pass TOC & native PDF Outline/Bookmarks
+        self.headings.push(HeadingAnchor {
+            level: level.clamp(1, 4),
+            title: text.trim().to_string(),
+            page_idx: self.current_page_idx(),
+            y_pt: self.y,
+        });
+
         for line in lines {
             self.push_op(DrawOp::Text {
                 x,
                 baseline_y: self.y + size * 0.82,
                 role: FontRole::Bold,
                 size_pt: size,
-                color,
+                color: self.theme.ink_primary,
                 opacity: 1.0,
                 text: line,
             });
@@ -454,10 +950,10 @@ impl<'a> LayoutEngine<'a> {
     }
 
     fn render_paragraph(&mut self, text: &str, bold: bool, italic: bool, muted: bool) {
-        let role = match (bold, italic) {
-            (true, _) => FontRole::Bold,
-            (false, true) => FontRole::Italic,
-            (false, false) => FontRole::Regular,
+        let base_style = InlineStyle {
+            bold,
+            italic,
+            ..Default::default()
         };
         let color = match muted {
             true => self.theme.ink_muted,
@@ -465,22 +961,13 @@ impl<'a> LayoutEngine<'a> {
         };
         let lh = FONT_SIZE_BODY * LINE_HEIGHT_RATIO;
         let x = self.content_x();
-        let lines = self
-            .fonts
-            .face(role)
-            .wrap_text(FONT_SIZE_BODY, text, self.content_w());
+        let spans = parse_inline_spans(text, base_style);
+        let lines = wrap_inline_spans(self.fonts, FONT_SIZE_BODY, &spans, self.content_w());
 
-        for line in lines {
+        for line in &lines {
             self.ensure_space(lh);
-            self.push_op(DrawOp::Text {
-                x,
-                baseline_y: self.y + FONT_SIZE_BODY * 0.82,
-                role,
-                size_pt: FONT_SIZE_BODY,
-                color,
-                opacity: 1.0,
-                text: line,
-            });
+            let top = self.y;
+            self.draw_rich_line(x, top, FONT_SIZE_BODY, color, line);
             self.y += lh;
         }
         self.y += PARAGRAPH_GAP_PT;
@@ -493,10 +980,8 @@ impl<'a> LayoutEngine<'a> {
         let text_w = (self.content_w() - indent).max(60.0);
 
         for (idx, item) in items.iter().enumerate() {
-            let lines = self
-                .fonts
-                .face(FontRole::Regular)
-                .wrap_text(FONT_SIZE_BODY, item, text_w);
+            let spans = parse_inline_spans(item, InlineStyle::default());
+            let lines = wrap_inline_spans(self.fonts, FONT_SIZE_BODY, &spans, text_w);
             self.ensure_space(lh);
             let marker = match ordered {
                 true => format!("{}.", idx + 1),
@@ -511,22 +996,82 @@ impl<'a> LayoutEngine<'a> {
                 opacity: 1.0,
                 text: marker,
             });
-            for (line_idx, line) in lines.into_iter().enumerate() {
+            for (line_idx, line) in lines.iter().enumerate() {
                 if line_idx > 0 {
                     self.ensure_space(lh);
                 }
-                self.push_op(DrawOp::Text {
-                    x: x + indent,
-                    baseline_y: self.y + FONT_SIZE_BODY * 0.82,
-                    role: FontRole::Regular,
-                    size_pt: FONT_SIZE_BODY,
-                    color: self.theme.ink_primary,
-                    opacity: 1.0,
-                    text: line,
-                });
+                let top = self.y;
+                self.draw_rich_line(
+                    x + indent,
+                    top,
+                    FONT_SIZE_BODY,
+                    self.theme.ink_primary,
+                    line,
+                );
                 self.y += lh;
             }
             self.y += 2.5;
+        }
+        self.y += PARAGRAPH_GAP_PT * 0.7;
+    }
+
+    fn render_task_list(&mut self, items: &[TaskItem]) {
+        let lh = FONT_SIZE_BODY * LINE_HEIGHT_RATIO;
+        let x = self.content_x();
+        let indent = 18.0_f32;
+        let text_w = (self.content_w() - indent).max(60.0);
+        let box_sz = 9.0_f32;
+
+        for item in items {
+            let spans = parse_inline_spans(&item.text, InlineStyle::default());
+            let lines = wrap_inline_spans(self.fonts, FONT_SIZE_BODY, &spans, text_w);
+            self.ensure_space(lh);
+
+            let bx = x + 2.5;
+            let by = self.y + 1.4;
+            if item.checked {
+                self.push_op(DrawOp::FillRect {
+                    x: bx,
+                    y: by,
+                    w: box_sz,
+                    h: box_sz,
+                    color: self.theme.accent,
+                    opacity: 1.0,
+                });
+                self.push_op(DrawOp::StrokePolyline {
+                    points: vec![
+                        (bx + 2.0, by + 4.7),
+                        (bx + 3.9, by + 6.7),
+                        (bx + 7.2, by + 2.4),
+                    ],
+                    width: 1.35,
+                    color: self.theme.page_bg,
+                });
+            } else {
+                self.push_op(DrawOp::StrokeRect {
+                    x: bx,
+                    y: by,
+                    w: box_sz,
+                    h: box_sz,
+                    width: 0.9,
+                    color: self.theme.border,
+                });
+            }
+
+            let text_color = if item.checked {
+                self.theme.ink_muted
+            } else {
+                self.theme.ink_primary
+            };
+            for (line_idx, line) in lines.iter().enumerate() {
+                if line_idx > 0 {
+                    self.ensure_space(lh);
+                }
+                let top = self.y;
+                self.draw_rich_line(x + indent, top, FONT_SIZE_BODY, text_color, line);
+                self.y += lh;
+            }
+            self.y += 3.0;
         }
         self.y += PARAGRAPH_GAP_PT * 0.7;
     }
@@ -538,10 +1083,8 @@ impl<'a> LayoutEngine<'a> {
         let pad_y = 9.0;
         let inner_w = (w - pad_x * 2.0 - 3.0).max(60.0);
         let lh = FONT_SIZE_BODY * LINE_HEIGHT_RATIO;
-        let body_lines = self
-            .fonts
-            .face(FontRole::Regular)
-            .wrap_text(FONT_SIZE_BODY, text, inner_w);
+        let spans = parse_inline_spans(text, InlineStyle::default());
+        let body_lines = wrap_inline_spans(self.fonts, FONT_SIZE_BODY, &spans, inner_w);
         let title_h = match title.filter(|t| !t.trim().is_empty()) {
             Some(_) => FONT_SIZE_BODY * 1.45,
             None => 0.0,
@@ -580,19 +1123,71 @@ impl<'a> LayoutEngine<'a> {
             });
             cy += title_h;
         }
-        for line in body_lines {
-            self.push_op(DrawOp::Text {
-                x: x + pad_x + 2.0,
-                baseline_y: cy + FONT_SIZE_BODY * 0.82,
-                role: FontRole::Regular,
-                size_pt: FONT_SIZE_BODY,
-                color: self.theme.ink_primary,
-                opacity: 1.0,
-                text: line,
-            });
+        for line in &body_lines {
+            self.draw_rich_line(
+                x + pad_x + 2.0,
+                cy,
+                FONT_SIZE_BODY,
+                self.theme.ink_primary,
+                line,
+            );
             cy += lh;
         }
         self.y = top + box_h + PARAGRAPH_GAP_PT;
+    }
+
+    fn render_footnotes(&mut self, footnotes: &[(String, String)]) {
+        if footnotes.is_empty() {
+            return;
+        }
+        let fn_sz = FONT_SIZE_FOOTER + 0.5;
+        let fn_lh = fn_sz * 1.42;
+        self.ensure_space(28.0 + fn_lh);
+        self.y += 10.0;
+        let x = self.content_x();
+        self.push_op(DrawOp::StrokeLine {
+            x1: x,
+            y1: self.y,
+            x2: x + (self.content_w() * 0.35).max(80.0),
+            y2: self.y,
+            width: 0.6,
+            color: self.theme.border,
+        });
+        self.y += 8.0;
+
+        for (id, body) in footnotes {
+            let label = format!("[{id}] ");
+            let label_w = self
+                .fonts
+                .face(FontRole::Bold)
+                .measure_width_pt(fn_sz, &label);
+            let spans = parse_inline_spans(body, InlineStyle::default());
+            let lines = wrap_inline_spans(
+                self.fonts,
+                fn_sz,
+                &spans,
+                (self.content_w() - label_w - 4.0).max(60.0),
+            );
+            self.ensure_space(fn_lh);
+            self.push_op(DrawOp::Text {
+                x,
+                baseline_y: self.y + fn_sz * 0.82,
+                role: FontRole::Bold,
+                size_pt: fn_sz,
+                color: self.theme.accent,
+                opacity: 1.0,
+                text: label,
+            });
+            for (l_idx, line) in lines.iter().enumerate() {
+                if l_idx > 0 {
+                    self.ensure_space(fn_lh);
+                }
+                let top = self.y;
+                self.draw_rich_line(x + label_w + 2.0, top, fn_sz, self.theme.ink_muted, line);
+                self.y += fn_lh;
+            }
+            self.y += 2.0;
+        }
     }
 
     fn render_code_block(&mut self, language: Option<&str>, code: &str) {
@@ -786,10 +1381,14 @@ impl<'a> LayoutEngine<'a> {
             self.y += FONT_SIZE_TABLE * 1.45;
         }
 
-        let header_wrapped = wrap_table_row(self.fonts, FontRole::Bold, headers, &col_widths);
+        let header_style = InlineStyle {
+            bold: true,
+            ..Default::default()
+        };
+        let header_wrapped = wrap_table_row_rich(self.fonts, &header_style, headers, &col_widths);
         let header_h = match headers.is_empty() {
             true => 0.0,
-            false => row_height_pt(&header_wrapped, lh),
+            false => row_height_pt_rich(&header_wrapped, lh),
         };
 
         let draw_header = |engine: &mut LayoutEngine<'a>| {
@@ -821,14 +1420,13 @@ impl<'a> LayoutEngine<'a> {
                 width: 1.2,
                 color: engine.theme.accent,
             });
-            draw_row_cells(
+            draw_row_cells_rich(
                 engine,
                 x,
                 top,
                 &col_widths,
                 &header_wrapped,
                 alignments,
-                FontRole::Bold,
                 engine.theme.ink_primary,
                 lh,
             );
@@ -836,16 +1434,17 @@ impl<'a> LayoutEngine<'a> {
         };
 
         // Ensure header + first row fit together on initial draw
+        let body_style = InlineStyle::default();
         let first_row_h = rows.first().map_or(0.0, |r| {
-            let wrapped = wrap_table_row(self.fonts, FontRole::Regular, r, &col_widths);
-            row_height_pt(&wrapped, lh)
+            let wrapped = wrap_table_row_rich(self.fonts, &body_style, r, &col_widths);
+            row_height_pt_rich(&wrapped, lh)
         });
         self.ensure_space(header_h + first_row_h + 4.0);
         draw_header(self);
 
         for (r_idx, row) in rows.iter().enumerate() {
-            let wrapped = wrap_table_row(self.fonts, FontRole::Regular, row, &col_widths);
-            let row_h = row_height_pt(&wrapped, lh);
+            let wrapped = wrap_table_row_rich(self.fonts, &body_style, row, &col_widths);
+            let row_h = row_height_pt_rich(&wrapped, lh);
             if row_h > self.remaining_h() && self.y > self.top_y() + 1.0 {
                 self.start_new_page();
                 draw_header(self);
@@ -869,14 +1468,13 @@ impl<'a> LayoutEngine<'a> {
                 width: 0.4,
                 color: self.theme.border,
             });
-            draw_row_cells(
+            draw_row_cells_rich(
                 self,
                 x,
                 top,
                 &col_widths,
                 &wrapped,
                 alignments,
-                FontRole::Regular,
                 self.theme.ink_primary,
                 lh,
             );
@@ -986,6 +1584,11 @@ impl<'a> LayoutEngine<'a> {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
+        let custom_footer = spec
+            .footer_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let watermark = spec
             .watermark
             .as_deref()
@@ -993,6 +1596,7 @@ impl<'a> LayoutEngine<'a> {
             .filter(|s| !s.is_empty());
 
         for (idx, page) in self.pages.iter_mut().enumerate() {
+            let skip_chrome = idx == 0 && spec.cover_page;
             if let Some(wm) = watermark {
                 page.ops.push(DrawOp::RotatedText {
                     cx: self.page_w * 0.5,
@@ -1005,12 +1609,15 @@ impl<'a> LayoutEngine<'a> {
                     text: wm.to_string(),
                 });
             }
+            if skip_chrome {
+                continue;
+            }
             if let Some(hdr) = header
                 && idx > 0
             {
-                let hy = self.margin - 6.0;
+                let hy = self.margins.top - 6.0;
                 page.ops.push(DrawOp::Text {
-                    x: self.margin,
+                    x: self.margins.left,
                     baseline_y: hy,
                     role: FontRole::Regular,
                     size_pt: FONT_SIZE_FOOTER,
@@ -1019,52 +1626,85 @@ impl<'a> LayoutEngine<'a> {
                     text: hdr.to_string(),
                 });
                 page.ops.push(DrawOp::StrokeLine {
-                    x1: self.margin,
+                    x1: self.margins.left,
                     y1: hy + 4.0,
-                    x2: self.page_w - self.margin,
+                    x2: self.page_w - self.margins.right,
                     y2: hy + 4.0,
                     width: 0.4,
                     color: self.theme.border,
                 });
             }
-            if spec.page_numbers {
-                let fy = self.page_h - self.margin + 12.0;
-                let label = format!("Page {} / {}", idx + 1, total);
-                let lw = self
-                    .fonts
-                    .face(FontRole::Regular)
-                    .measure_width_pt(FONT_SIZE_FOOTER, &label);
+            if spec.page_numbers || custom_footer.is_some() {
+                let fy = self.page_h - self.margins.bottom + 12.0;
                 page.ops.push(DrawOp::StrokeLine {
-                    x1: self.margin,
+                    x1: self.margins.left,
                     y1: fy - 11.0,
-                    x2: self.page_w - self.margin,
+                    x2: self.page_w - self.margins.right,
                     y2: fy - 11.0,
                     width: 0.4,
                     color: self.theme.border,
                 });
-                page.ops.push(DrawOp::Text {
-                    x: self.page_w - self.margin - lw,
-                    baseline_y: fy,
-                    role: FontRole::Regular,
-                    size_pt: FONT_SIZE_FOOTER,
-                    color: self.theme.ink_muted,
-                    opacity: 1.0,
-                    text: label,
-                });
+                let page_str = (idx + 1).to_string();
+                let total_str = total.to_string();
+                if let Some(ft) = custom_footer {
+                    let rendered = ft
+                        .replace("{{page}}", &page_str)
+                        .replace("{{total}}", &total_str);
+                    let contains_page = ft.contains("{{page}}");
+                    page.ops.push(DrawOp::Text {
+                        x: self.margins.left,
+                        baseline_y: fy,
+                        role: FontRole::Regular,
+                        size_pt: FONT_SIZE_FOOTER,
+                        color: self.theme.ink_muted,
+                        opacity: 1.0,
+                        text: rendered,
+                    });
+                    if spec.page_numbers && !contains_page {
+                        let label = format!("Page {page_str} / {total_str}");
+                        let lw = self
+                            .fonts
+                            .face(FontRole::Regular)
+                            .measure_width_pt(FONT_SIZE_FOOTER, &label);
+                        page.ops.push(DrawOp::Text {
+                            x: self.page_w - self.margins.right - lw,
+                            baseline_y: fy,
+                            role: FontRole::Regular,
+                            size_pt: FONT_SIZE_FOOTER,
+                            color: self.theme.ink_muted,
+                            opacity: 1.0,
+                            text: label,
+                        });
+                    }
+                } else {
+                    let label = format!("Page {page_str} / {total_str}");
+                    let lw = self
+                        .fonts
+                        .face(FontRole::Regular)
+                        .measure_width_pt(FONT_SIZE_FOOTER, &label);
+                    page.ops.push(DrawOp::Text {
+                        x: self.page_w - self.margins.right - lw,
+                        baseline_y: fy,
+                        role: FontRole::Regular,
+                        size_pt: FONT_SIZE_FOOTER,
+                        color: self.theme.ink_muted,
+                        opacity: 1.0,
+                        text: label,
+                    });
+                }
             }
         }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_row_cells(
+fn draw_row_cells_rich(
     engine: &mut LayoutEngine<'_>,
     start_x: f32,
     top_y: f32,
     col_widths: &[f32],
-    wrapped: &[Vec<String>],
+    wrapped: &[Vec<WrappedRichLine>],
     alignments: &[CellAlign],
-    role: FontRole,
     color: Rgb8,
     lh: f32,
 ) {
@@ -1075,21 +1715,16 @@ fn draw_row_cells(
             let mut cy = top_y + TABLE_CELL_PAD_Y;
             for line in cell_lines {
                 let inner_w = (*col_w - TABLE_CELL_PAD_X * 2.0).max(8.0);
-                let tw = engine.fonts.face(role).measure_width_pt(FONT_SIZE_TABLE, line);
                 let tx = match align {
                     CellAlign::Left => cx + TABLE_CELL_PAD_X,
-                    CellAlign::Center => cx + TABLE_CELL_PAD_X + ((inner_w - tw).max(0.0) * 0.5),
-                    CellAlign::Right => cx + TABLE_CELL_PAD_X + (inner_w - tw).max(0.0),
+                    CellAlign::Center => {
+                        cx + TABLE_CELL_PAD_X + ((inner_w - line.width_pt).max(0.0) * 0.5)
+                    }
+                    CellAlign::Right => {
+                        cx + TABLE_CELL_PAD_X + (inner_w - line.width_pt).max(0.0)
+                    }
                 };
-                engine.push_op(DrawOp::Text {
-                    x: tx,
-                    baseline_y: cy + FONT_SIZE_TABLE * 0.82,
-                    role,
-                    size_pt: FONT_SIZE_TABLE,
-                    color,
-                    opacity: 1.0,
-                    text: line.clone(),
-                });
+                engine.draw_rich_line(tx, cy, FONT_SIZE_TABLE, color, line);
                 cy += lh;
             }
         }
@@ -1106,17 +1741,19 @@ fn compute_proportional_col_widths(
 ) -> Vec<f32> {
     let mut weights = vec![42.0_f32; col_count];
     for (c, h) in headers.iter().enumerate().take(col_count) {
+        let plain = crate::ir::strip_inline_md(h);
         let w = fonts
             .face(FontRole::Bold)
-            .measure_width_pt(FONT_SIZE_TABLE, h)
+            .measure_width_pt(FONT_SIZE_TABLE, &plain)
             + TABLE_CELL_PAD_X * 2.0;
         weights[c] = weights[c].max(w.min(total_w * 0.45));
     }
     for row in rows.iter().take(40) {
         for (c, cell) in row.iter().enumerate().take(col_count) {
+            let plain = crate::ir::strip_inline_md(cell);
             let w = fonts
                 .face(FontRole::Regular)
-                .measure_width_pt(FONT_SIZE_TABLE, cell)
+                .measure_width_pt(FONT_SIZE_TABLE, &plain)
                 + TABLE_CELL_PAD_X * 2.0;
             weights[c] = weights[c].max(w.min(total_w * 0.48));
         }
@@ -1125,29 +1762,35 @@ fn compute_proportional_col_widths(
     weights.into_iter().map(|wt| (wt / sum) * total_w).collect()
 }
 
-fn wrap_table_row(
+fn wrap_table_row_rich(
     fonts: &FontBundle,
-    role: FontRole,
+    base_style: &InlineStyle,
     cells: &[String],
     col_widths: &[f32],
-) -> Vec<Vec<String>> {
+) -> Vec<Vec<WrappedRichLine>> {
     col_widths
         .iter()
         .enumerate()
         .map(|(idx, &col_w)| {
             let text = cells.get(idx).map_or("", String::as_str);
             let inner_w = (col_w - TABLE_CELL_PAD_X * 2.0).max(18.0);
-            fonts.face(role).wrap_text(FONT_SIZE_TABLE, text, inner_w)
+            let spans = parse_inline_spans(text, base_style.clone());
+            wrap_inline_spans(fonts, FONT_SIZE_TABLE, &spans, inner_w)
         })
         .collect()
 }
 
-fn row_height_pt(wrapped: &[Vec<String>], lh: f32) -> f32 {
+fn row_height_pt_rich(wrapped: &[Vec<WrappedRichLine>], lh: f32) -> f32 {
     let max_lines = wrapped.iter().map(Vec::len).max().unwrap_or(1).max(1);
     TABLE_CELL_PAD_Y * 2.0 + (max_lines as f32) * lh
 }
 
-fn fit_single_line(font: &crate::fonts::LoadedFont, size_pt: f32, text: &str, max_w: f32) -> String {
+fn fit_single_line(
+    font: &crate::fonts::LoadedFont,
+    size_pt: f32,
+    text: &str,
+    max_w: f32,
+) -> String {
     if font.measure_width_pt(size_pt, text) <= max_w {
         return text.to_string();
     }
@@ -1163,8 +1806,76 @@ fn fit_single_line(font: &crate::fonts::LoadedFont, size_pt: f32, text: &str, ma
     out
 }
 
+/// Builds a hierarchical PDF Outline tree (H1 -> nested H2 -> nested H3/H4) from recorded headings.
+fn build_pdf_outline(headings: &[HeadingAnchor], page_count: usize) -> Option<Outline> {
+    if headings.is_empty() || page_count == 0 {
+        return None;
+    }
+    let mut stack: Vec<(u8, OutlineNode)> = Vec::new();
+    let mut roots: Vec<OutlineNode> = Vec::new();
+
+    for h in headings {
+        let clamped_page = h.page_idx.min(page_count - 1);
+        let dest = XyzDestination::new(clamped_page, Point::from_xy(0.0, h.y_pt.max(0.0)));
+        let node = OutlineNode::new(h.title.clone(), dest).with_open(h.level <= 2);
+
+        while let Some((top_lvl, _)) = stack.last() {
+            if *top_lvl >= h.level {
+                if let Some((_, finished)) = stack.pop() {
+                    if let Some((_, parent)) = stack.last_mut() {
+                        parent.push_child(finished);
+                    } else {
+                        roots.push(finished);
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+        stack.push((h.level, node));
+    }
+
+    while let Some((_, finished)) = stack.pop() {
+        if let Some((_, parent)) = stack.last_mut() {
+            parent.push_child(finished);
+        } else {
+            roots.push(finished);
+        }
+    }
+
+    let mut outline = Outline::new();
+    for root in roots {
+        outline.push_child(root);
+    }
+    Some(outline)
+}
+
+fn apply_spec_variables(spec: &PdfCreateSpec) -> std::borrow::Cow<'_, PdfCreateSpec> {
+    let Some(vars) = spec.variables.as_ref() else {
+        return std::borrow::Cow::Borrowed(spec);
+    };
+    let mut s = spec.clone();
+    let apply = |opt: &mut Option<String>| {
+        if let Some(val) = opt.as_deref() {
+            *opt = Some(crate::template::render_template(val, vars).rendered);
+        }
+    };
+    apply(&mut s.title);
+    apply(&mut s.subtitle);
+    apply(&mut s.author);
+    apply(&mut s.subject);
+    apply(&mut s.header_text);
+    apply(&mut s.footer_text);
+    apply(&mut s.watermark);
+    apply(&mut s.markdown);
+    std::borrow::Cow::Owned(s)
+}
+
 /// Compiles `PdfCreateSpec` (structured blocks and/or Markdown) into pure-Rust PDF bytes via `krilla`.
 pub fn build_pdf_bytes(spec: &PdfCreateSpec) -> ZCraftResult<(Vec<u8>, PdfBuildReceipt)> {
+    let resolved = apply_spec_variables(spec);
+    let spec = resolved.as_ref();
+
     let fonts = FontBundle::load_system()?;
     let theme = resolve_theme(spec.theme.as_deref());
     let page_preset = resolve_page_size(spec.page_size.as_deref().unwrap_or("letter")).ok_or_else(
@@ -1174,41 +1885,99 @@ pub fn build_pdf_bytes(spec: &PdfCreateSpec) -> ZCraftResult<(Vec<u8>, PdfBuildR
                     "unknown page_size `{}`",
                     spec.page_size.as_deref().unwrap_or("")
                 ),
-                "Supported presets: `letter`, `a4`, `legal`, `a5`, `letter_landscape`, `a4_landscape`, `slide_16_9`, `slide_4_3`.",
+                "Supported presets: `letter`, `a4`, `a3`, `legal`, `a5`, `letter_landscape`, `a4_landscape`, `a3_landscape`, `slide_16_9`, `slide_4_3`.",
             )
         },
     )?;
-    let margin = spec
-        .margin_pt
-        .unwrap_or(DEFAULT_MARGIN_PT)
-        .clamp(MIN_MARGIN_PT, MAX_MARGIN_PT);
+
+    let (mut page_w, mut page_h) = (page_preset.width_pt, page_preset.height_pt);
+    match spec
+        .orientation
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("landscape") if page_w < page_h => std::mem::swap(&mut page_w, &mut page_h),
+        Some("portrait") if page_w > page_h => std::mem::swap(&mut page_w, &mut page_h),
+        _ => {}
+    }
+
+    let margins = spec
+        .margins
+        .unwrap_or_else(|| PdfMargins::uniform(spec.margin_pt.unwrap_or(DEFAULT_MARGIN_PT)))
+        .clamped();
 
     let mut blocks = spec.blocks.clone();
+    let mut footnotes: Vec<(String, String)> = Vec::new();
     if let Some(md) = spec.markdown.as_deref().filter(|s| !s.trim().is_empty()) {
-        blocks.extend(parse_markdown_to_blocks(md));
+        let (parsed_blocks, parsed_fn) = parse_markdown_to_blocks_rich(md);
+        blocks.extend(parsed_blocks);
+        footnotes = parsed_fn;
     }
 
     let has_header = spec
         .header_text
         .as_deref()
         .is_some_and(|s| !s.trim().is_empty());
+    let has_footer = spec.page_numbers
+        || spec
+            .footer_text
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+
+    // Pass 1 (only when `toc: true`): lay out body cleanly to discover exact heading pages & Y coords
+    let toc_headings: Vec<HeadingAnchor> = if spec.toc {
+        let mut probe = LayoutEngine::new(
+            &fonts, theme, page_w, page_h, margins, has_header, has_footer,
+        );
+        if !spec.cover_page {
+            probe.render_cover_banner(spec);
+        }
+        for block in &blocks {
+            probe.render_block(block);
+        }
+        probe.headings
+    } else {
+        Vec::new()
+    };
+
+    // Pass 2: final layout with optional Cover Page + exact 2-pass TOC + body + footnotes
     let mut engine = LayoutEngine::new(
-        &fonts,
-        theme,
-        page_preset.width_pt,
-        page_preset.height_pt,
-        margin,
-        has_header,
-        spec.page_numbers,
+        &fonts, theme, page_w, page_h, margins, has_header, has_footer,
     );
 
-    engine.render_cover_banner(spec);
+    if spec.cover_page {
+        engine.render_full_cover_page(spec);
+    }
+
+    let toc_entries_count = if spec.toc && !toc_headings.is_empty() {
+        let cover_pages = engine.pages.len() - 1;
+        // Measure exact page count of TOC block cleanly on a lightweight scratch engine
+        let mut toc_probe = LayoutEngine::new(
+            &fonts, theme, page_w, page_h, margins, has_header, has_footer,
+        );
+        toc_probe.render_toc_section(&toc_headings, 0);
+        let toc_pages = toc_probe.pages.len();
+        let body_start_page = cover_pages + toc_pages;
+
+        engine.render_toc_section(&toc_headings, body_start_page);
+        engine.start_new_page();
+        toc_headings.len()
+    } else {
+        0
+    };
+
+    if !spec.cover_page {
+        engine.render_cover_banner(spec);
+    }
     for block in &blocks {
         engine.render_block(block);
     }
+    engine.render_footnotes(&footnotes);
     engine.apply_running_chrome(spec);
 
-    // Emit all retained pages into krilla Document
+    // Emit all retained pages + clickable annotations + native PDF Outline into krilla Document
     let mut doc = Document::new();
     let mut meta = Metadata::new()
         .creator("Zenko ZCraft".to_string())
@@ -1224,19 +1993,69 @@ pub fn build_pdf_bytes(spec: &PdfCreateSpec) -> ZCraftResult<(Vec<u8>, PdfBuildR
     }
     doc.set_metadata(meta);
 
-    let settings = PageSettings::from_wh(page_preset.width_pt, page_preset.height_pt).ok_or_else(
-        || ZCraftError::layout("invalid PDF page dimensions", "Use a standard page size preset."),
-    )?;
+    let settings = PageSettings::from_wh(page_w, page_h).ok_or_else(|| {
+        ZCraftError::layout(
+            "invalid PDF page dimensions",
+            "Use a standard page size preset.",
+        )
+    })?;
 
     let page_count = engine.pages.len();
+    let mut links_count = 0usize;
     for plan in &engine.pages {
         let mut page = doc.start_page_with(settings.clone());
-        let mut surface = page.surface();
-        for op in &plan.ops {
-            execute_draw_op(&mut surface, &fonts, op);
+        {
+            let mut surface = page.surface();
+            for op in &plan.ops {
+                execute_draw_op(&mut surface, &fonts, op);
+            }
+            surface.finish();
         }
-        surface.finish();
+        for ann in &plan.annotations {
+            match ann {
+                PageAnnotation::Uri {
+                    rect: (x, y, w, h),
+                    url,
+                    alt,
+                } => {
+                    if let Some(r) = Rect::from_ltrb(*x, *y, *x + *w, *y + *h) {
+                        let link = LinkAnnotation::new(
+                            r,
+                            Target::Action(Action::Link(LinkAction::new(url.clone()))),
+                        );
+                        page.add_annotation(Annotation::new_link(link, Some(alt.clone())));
+                        links_count += 1;
+                    }
+                }
+                PageAnnotation::InternalJump {
+                    rect: (x, y, w, h),
+                    target_page_idx,
+                    target_y,
+                    alt,
+                } => {
+                    if *target_page_idx < page_count
+                        && let Some(r) = Rect::from_ltrb(*x, *y, *x + *w, *y + *h)
+                    {
+                        let dest = XyzDestination::new(
+                            *target_page_idx,
+                            Point::from_xy(0.0, target_y.max(0.0)),
+                        );
+                        let link = LinkAnnotation::new(
+                            r,
+                            Target::Destination(Destination::Xyz(dest)),
+                        );
+                        page.add_annotation(Annotation::new_link(link, Some(alt.clone())));
+                        links_count += 1;
+                    }
+                }
+            }
+        }
         page.finish();
+    }
+
+    let bookmarks_count = engine.headings.len();
+    if let Some(outline) = build_pdf_outline(&engine.headings, page_count) {
+        doc.set_outline(outline);
     }
 
     let bytes = doc.finish().map_err(|e| {
@@ -1253,6 +2072,9 @@ pub fn build_pdf_bytes(spec: &PdfCreateSpec) -> ZCraftResult<(Vec<u8>, PdfBuildR
         theme: theme.id.to_string(),
         page_size: page_preset.id.to_string(),
         fonts_embedded: fonts.loaded_paths(),
+        bookmarks_count,
+        links_count,
+        toc_entries: toc_entries_count,
         layout_warnings: engine.warnings,
     };
     Ok((bytes, receipt))
@@ -1288,6 +2110,28 @@ fn execute_draw_op(surface: &mut Surface<'_>, fonts: &FontBundle, op: &DrawOp) {
             if let Some(path) = pb.finish() {
                 surface.set_fill(None);
                 surface.set_stroke(Some(make_stroke(*color, *width)));
+                surface.draw_path(&path);
+            }
+        }
+        DrawOp::StrokePolyline {
+            points,
+            width,
+            color,
+        } => {
+            if points.len() < 2 {
+                return;
+            }
+            let mut pb = PathBuilder::new();
+            pb.move_to(points[0].0, points[0].1);
+            for &(px, py) in &points[1..] {
+                pb.line_to(px, py);
+            }
+            if let Some(path) = pb.finish() {
+                surface.set_fill(None);
+                let mut stroke = make_stroke(*color, *width);
+                stroke.line_cap = LineCap::Round;
+                stroke.line_join = LineJoin::Round;
+                surface.set_stroke(Some(stroke));
                 surface.draw_path(&path);
             }
         }

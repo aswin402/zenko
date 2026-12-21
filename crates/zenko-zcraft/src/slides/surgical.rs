@@ -591,6 +591,9 @@ pub fn pptx_to_pdf_bytes(
                 "slide_16_9".to_string()
             },
             fonts_embedded: vec![fonts.regular.path.clone(), fonts.bold.path.clone()],
+            bookmarks_count: 0,
+            links_count: 0,
+            toc_entries: 0,
             layout_warnings: Vec::new(),
         },
     ))

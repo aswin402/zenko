@@ -34,6 +34,8 @@ pub struct DocxCreateSpec {
     pub markdown: Option<String>,
     #[serde(default)]
     pub blocks: Vec<ZCraftBlock>,
+    #[serde(default)]
+    pub variables: Option<serde_json::Value>,
 }
 
 fn default_true() -> bool {
@@ -51,6 +53,25 @@ pub struct DocxBuildReceipt {
 }
 
 pub fn build_docx_bytes(spec: &DocxCreateSpec) -> ZCraftResult<(Vec<u8>, DocxBuildReceipt)> {
+    let resolved_spec: std::borrow::Cow<'_, DocxCreateSpec> = match spec.variables.as_ref() {
+        Some(vars) => {
+            let mut s = spec.clone();
+            let apply = |opt: &mut Option<String>| {
+                if let Some(val) = opt.as_deref() {
+                    *opt = Some(crate::template::render_template(val, vars).rendered);
+                }
+            };
+            apply(&mut s.title);
+            apply(&mut s.subtitle);
+            apply(&mut s.author);
+            apply(&mut s.subject);
+            apply(&mut s.header_text);
+            apply(&mut s.markdown);
+            std::borrow::Cow::Owned(s)
+        }
+        None => std::borrow::Cow::Borrowed(spec),
+    };
+    let spec = resolved_spec.as_ref();
     let theme = resolve_theme(spec.theme.as_deref());
     let page = resolve_page_size(spec.page_size.as_deref().unwrap_or("letter")).ok_or_else(|| {
         ZCraftError::invalid_arg(
@@ -256,6 +277,16 @@ fn render_block(
                 out.push_str(&format!(
                     r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr><w:spacing w:after="80" w:line="264" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:color w:val="{ink}"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
                     escape_xml(item)
+                ));
+            }
+        }
+        ZCraftBlock::TaskList { items } => {
+            for item in items {
+                let mark = if item.checked { "☑ " } else { "☐ " };
+                let mark_color = if item.checked { &accent } else { &muted };
+                out.push_str(&format!(
+                    r#"<w:p><w:pPr><w:ind w:left="360"/><w:spacing w:after="80" w:line="264" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:b/><w:color w:val="{mark_color}"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr><w:t xml:space="preserve">{mark}</w:t></w:r><w:r><w:rPr><w:color w:val="{ink}"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
+                    escape_xml(&item.text)
                 ));
             }
         }

@@ -408,6 +408,7 @@ pub fn xlsx_to_pdf_bytes(
         watermark: None,
         markdown: None,
         blocks: summary.doc.blocks,
+        ..Default::default()
     };
     build_pdf_bytes(&spec)
 }

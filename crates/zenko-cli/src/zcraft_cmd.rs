@@ -144,25 +144,41 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
             subtitle,
             author,
             header,
+            footer,
             theme,
             page_size,
+            orientation,
+            toc,
+            cover_page,
+            vars_json,
             watermark,
             no_page_numbers,
         } => {
             let markdown = read_opt_md(from_md.as_deref(), text)?;
+            let variables = vars_json
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .context("invalid JSON passed to --vars-json")?;
             let spec = PdfCreateSpec {
                 title,
                 subtitle,
                 author,
                 subject: None,
                 header_text: header,
+                footer_text: footer,
                 theme: Some(theme),
                 page_size: Some(page_size),
+                orientation,
                 margin_pt: None,
+                margins: None,
                 page_numbers: !no_page_numbers,
+                toc,
+                cover_page,
                 watermark,
                 markdown,
                 blocks: Vec::new(),
+                variables,
             };
             let (bytes, receipt) = build_pdf_bytes(&spec).map_err(|e| anyhow::anyhow!("{e}"))?;
             write_parent_and_file(&output, &bytes)?;
@@ -182,8 +198,14 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
             theme,
             page_size,
             no_page_numbers,
+            vars_json,
         } => {
             let markdown = read_opt_md(from_md.as_deref(), text)?;
+            let variables = vars_json
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .context("invalid JSON passed to --vars-json")?;
             let spec = DocxCreateSpec {
                 title,
                 subtitle,
@@ -195,6 +217,7 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 page_numbers: !no_page_numbers,
                 markdown,
                 blocks: Vec::new(),
+                variables,
             };
             let (bytes, receipt) = build_docx_bytes(&spec).map_err(|e| anyhow::anyhow!("{e}"))?;
             write_parent_and_file(&output, &bytes)?;
@@ -383,6 +406,7 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
             theme,
             no_slide_numbers,
             transition,
+            vars_json,
         } => {
             let markdown = match from_md {
                 Some(p) => Some(
@@ -396,6 +420,11 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                     .context("invalid JSON array passed to --slides-json")?,
                 None => Vec::new(),
             };
+            let variables = vars_json
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .context("invalid JSON passed to --vars-json")?;
             let spec = PptxCreateSpec {
                 title,
                 subtitle: None,
@@ -406,6 +435,7 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 default_transition: zenko_zcraft::SlideTransitionKind::parse(transition.as_deref()),
                 markdown,
                 slides,
+                variables,
             };
             let (bytes, receipt) = build_pptx_bytes(&spec).map_err(|e| anyhow::anyhow!("{e}"))?;
             write_parent_and_file(&output, &bytes)?;
@@ -961,6 +991,7 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             rows: rows.clone(),
             alignments: vec![CellAlign::Left, CellAlign::Left, CellAlign::Right],
         }],
+        ..Default::default()
     };
 
     let t0 = Instant::now();
@@ -1344,6 +1375,25 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let spatial_pdf_ms = t30.elapsed().as_secs_f64() * 1000.0;
 
+    // Wave 2: APITemplate-inspired Publication PDF (inline rich text, clickable URI links, 2-pass TOC, bookmarks, cover page, data templates)
+    let t31 = Instant::now();
+    let (_pub_pdf, pub_rcpt) = build_pdf_bytes(&PdfCreateSpec {
+        title: Some("{{client}} Publication Report".into()),
+        subtitle: Some("Wave 2 Pure-Rust Inline Rich Text + 2-Pass TOC + Bookmarks".into()),
+        author: Some("Zenko".into()),
+        footer_text: Some("{{client}} · Page {{page}} / {{total}}".into()),
+        theme: Some("vermilion_print".into()),
+        page_size: Some("a4".into()),
+        orientation: Some("landscape".into()),
+        toc: true,
+        cover_page: true,
+        variables: Some(json!({ "client": "Zenko Labs" })),
+        markdown: Some("# Overview\n\nCompiled with **krilla**, *TrueType*, and `zcraft` ([Docs](https://zenko.dev))[^1].\n\n## Status\n\n- [x] Inline rich text\n- [x] 2-pass TOC & PDF Outline\n- [ ] Wave 3 PDF toolkit\n\n[^1]: Zero Chromium.".into()),
+        ..Default::default()
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let wave2_pub_pdf_ms = t31.elapsed().as_secs_f64() * 1000.0;
+
     let mut timings = serde_json::Map::new();
     for (k, v) in [
         ("create_pdf", create_pdf_ms),
@@ -1377,6 +1427,7 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
         ("svg_to_native_pptx", svg_to_pptx_ms),
         ("ingest_4formats_to_md", ingest_multi_ms),
         ("spatial_pdf_xycut_rag", spatial_pdf_ms),
+        ("wave2_publication_pdf", wave2_pub_pdf_ms),
     ] {
         timings.insert(k.to_string(), json!(round2(v)));
     }
@@ -1495,6 +1546,16 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             "tables_reconstructed": spatial_pdf.tables_reconstructed,
             "rag_chunks": spatial_pdf.chunks.len(),
             "needs_vision_ocr_pages": spatial_pdf.needs_vision_ocr_pages,
+        }),
+    );
+    summary.insert(
+        "wave2_publication_pdf".into(),
+        json!({
+            "pages": pub_rcpt.pages,
+            "bytes": pub_rcpt.bytes,
+            "bookmarks_count": pub_rcpt.bookmarks_count,
+            "toc_entries": pub_rcpt.toc_entries,
+            "links_count": pub_rcpt.links_count,
         }),
     );
     summary.insert("timings_ms".into(), serde_json::Value::Object(timings));

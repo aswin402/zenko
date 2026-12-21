@@ -4,13 +4,15 @@
 //! - `render`: 100% pure-Rust CPU PDF -> PNG visual rasterizer via `hayro` (zero Poppler/LibreOffice)
 //! - `validate`: Deterministic structural & PDF/A compliance linter
 
+pub mod inline;
 pub mod layout;
 pub mod ops;
 pub mod render;
 pub mod spatial;
 pub mod validate;
 
-pub use layout::{PdfBuildReceipt, PdfCreateSpec, build_pdf_bytes};
+pub use inline::{InlineSpan, InlineStyle, parse_inline_spans};
+pub use layout::{PdfBuildReceipt, PdfCreateSpec, PdfMargins, build_pdf_bytes};
 pub use ops::{
     FormFieldInfo, PdfMergeReceipt, PdfSplitReceipt, PdfWatermarkReceipt, fill_pdf_forms,
     inspect_pdf_bytes, list_pdf_forms_bytes, merge_pdf_bytes, split_pdf_bytes, watermark_pdf_bytes,

@@ -1371,12 +1371,27 @@ pub(crate) enum ZCraftCmd {
         /// Running header on pages 2+
         #[arg(long)]
         header: Option<String>,
+        /// Custom running footer template supporting `{{page}}` and `{{total}}`
+        #[arg(long)]
+        footer: Option<String>,
         /// 60/30/10 theme (`vermilion_print` | `obsidian_vermilion` | `executive_slate` | `minimal_mono`)
         #[arg(long, default_value = "vermilion_print")]
         theme: String,
-        /// Page size (`letter` | `a4` | `legal` | `a5` | `letter_landscape` | `a4_landscape` | `slide_16_9` | `slide_4_3`)
+        /// Page size (`letter` | `a4` | `a3` | `legal` | `a5` | `letter_landscape` | `a4_landscape` | `a3_landscape` | `slide_16_9` | `slide_4_3`)
         #[arg(long, default_value = "letter")]
         page_size: String,
+        /// Optional orientation override (`portrait` | `landscape`)
+        #[arg(long)]
+        orientation: Option<String>,
+        /// Generate a 2-pass clickable Table of Contents with exact page numbers
+        #[arg(long)]
+        toc: bool,
+        /// Render a dedicated full-page typographic cover page
+        #[arg(long)]
+        cover_page: bool,
+        /// Optional JSON object string of template variables (`{{var}}`, `{{#if}}`, `{{#each}}`)
+        #[arg(long)]
+        vars_json: Option<String>,
         /// Optional diagonal translucent watermark text
         #[arg(long)]
         watermark: Option<String>,
@@ -1415,6 +1430,9 @@ pub(crate) enum ZCraftCmd {
         /// Omit `Page N / M` footer
         #[arg(long)]
         no_page_numbers: bool,
+        /// Optional JSON object string of template variables (`{{var}}`, `{{#if}}`, `{{#each}}`)
+        #[arg(long)]
+        vars_json: Option<String>,
     },
     /// Surgically edit a `.docx` via path selector (`p[N]` / `table[T].r[R].c[C]`) or cross-run find/replace
     EditDocx {
@@ -1548,6 +1566,9 @@ pub(crate) enum ZCraftCmd {
         /// Optional default slide transition (`fade` | `push` | `wipe` | `morph` | `cut` | `split`)
         #[arg(long)]
         transition: Option<String>,
+        /// Optional JSON object string of template variables (`{{var}}`, `{{#if}}`, `{{#each}}`)
+        #[arg(long)]
+        vars_json: Option<String>,
     },
     /// Surgically edit a `.pptx` deck while preserving SlideMasters, Themes, Charts, and Media byte-for-byte
     EditPptx {

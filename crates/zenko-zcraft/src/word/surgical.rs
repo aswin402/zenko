@@ -385,6 +385,7 @@ pub fn docx_to_pdf_bytes(
         watermark: None,
         markdown: None,
         blocks: summary.doc.blocks,
+        ..Default::default()
     };
     build_pdf_bytes(&spec)
 }
@@ -415,6 +416,14 @@ pub fn docx_to_markdown(docx_bytes: &[u8]) -> ZCraftResult<String> {
             ZCraftBlock::OrderedList { items } => {
                 for (i, item) in items.iter().enumerate() {
                     md.push_str(&format!("{}. {item}\n", i + 1));
+                }
+                md.push('\n');
+            }
+            ZCraftBlock::TaskList { items } => {
+                for item in items {
+                    md.push_str(if item.checked { "- [x] " } else { "- [ ] " });
+                    md.push_str(&item.text);
+                    md.push('\n');
                 }
                 md.push('\n');
             }

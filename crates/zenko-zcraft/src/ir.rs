@@ -93,6 +93,13 @@ pub struct ZCraftMetadata {
     pub form_field_count: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskItem {
+    pub text: String,
+    #[serde(default)]
+    pub checked: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ZCraftBlock {
@@ -114,6 +121,9 @@ pub enum ZCraftBlock {
     },
     OrderedList {
         items: Vec<String>,
+    },
+    TaskList {
+        items: Vec<TaskItem>,
     },
     Table {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -207,6 +217,7 @@ impl ZCraftDoc {
                     ZCraftBlock::BulletList { items } | ZCraftBlock::OrderedList { items } => {
                         items.iter().map(String::len).sum()
                     }
+                    ZCraftBlock::TaskList { items } => items.iter().map(|i| i.text.len()).sum(),
                     ZCraftBlock::Table { headers, rows, .. } => {
                         headers.iter().map(String::len).sum::<usize>()
                             + rows
@@ -249,6 +260,13 @@ impl ZCraftDoc {
                 ZCraftBlock::BulletList { items } | ZCraftBlock::OrderedList { items } => {
                     for item in items {
                         out.push_str(item);
+                        out.push('\n');
+                    }
+                }
+                ZCraftBlock::TaskList { items } => {
+                    for item in items {
+                        out.push_str(if item.checked { "[x] " } else { "[ ] " });
+                        out.push_str(&item.text);
                         out.push('\n');
                     }
                 }
@@ -483,8 +501,30 @@ pub fn parse_page_ranges(spec: &str, max_page: u32) -> ZCraftResult<Vec<u32>> {
 // ── Deterministic Zero-Regex Markdown -> Vec<ZCraftBlock> Parser ─────────────
 
 pub fn parse_markdown_to_blocks(markdown: &str) -> Vec<ZCraftBlock> {
+    parse_markdown_internal(markdown, false).0
+}
+
+/// Parses Markdown while preserving inline formatting markers (`**bold**`, `*italic*`, `` `code` ``,
+/// `~~strike~~`, `[label](url)`, `[^fn]`) and collecting GFM footnote definitions (`[^id]: body`).
+pub fn parse_markdown_to_blocks_rich(markdown: &str) -> (Vec<ZCraftBlock>, Vec<(String, String)>) {
+    parse_markdown_internal(markdown, true)
+}
+
+fn format_inline(raw: &str, preserve_inline: bool) -> String {
+    if preserve_inline {
+        raw.to_string()
+    } else {
+        strip_inline_md(raw)
+    }
+}
+
+fn parse_markdown_internal(
+    markdown: &str,
+    preserve_inline: bool,
+) -> (Vec<ZCraftBlock>, Vec<(String, String)>) {
     let lines: Vec<&str> = markdown.lines().collect();
     let mut blocks = Vec::new();
+    let mut footnotes: Vec<(String, String)> = Vec::new();
     let mut i = 0usize;
 
     while i < lines.len() && blocks.len() < MAX_BLOCKS_PER_DOC {
@@ -492,6 +532,12 @@ pub fn parse_markdown_to_blocks(markdown: &str) -> Vec<ZCraftBlock> {
         let trimmed = line.trim();
 
         if trimmed.is_empty() {
+            i += 1;
+            continue;
+        }
+        // GFM Footnote definition: `[^id]: Footnote body`
+        if let Some((fn_id, fn_body)) = parse_footnote_def(trimmed) {
+            footnotes.push((fn_id.to_string(), format_inline(fn_body, preserve_inline)));
             i += 1;
             continue;
         }
@@ -544,7 +590,7 @@ pub fn parse_markdown_to_blocks(markdown: &str) -> Vec<ZCraftBlock> {
             && i + 1 < lines.len()
             && let Some(alignments) = parse_table_separator(lines[i + 1].trim())
         {
-            let headers = split_table_row(trimmed);
+            let headers = split_table_row_mode(trimmed, preserve_inline);
             i += 2;
             let mut rows = Vec::new();
             while i < lines.len() {
@@ -552,7 +598,7 @@ pub fn parse_markdown_to_blocks(markdown: &str) -> Vec<ZCraftBlock> {
                 if row_trim.is_empty() || !row_trim.contains('|') {
                     break;
                 }
-                rows.push(split_table_row(row_trim));
+                rows.push(split_table_row_mode(row_trim, preserve_inline));
                 i += 1;
             }
             blocks.push(ZCraftBlock::Table {
@@ -578,16 +624,37 @@ pub fn parse_markdown_to_blocks(markdown: &str) -> Vec<ZCraftBlock> {
             let (title, body) = split_callout_title(&quote_lines);
             blocks.push(ZCraftBlock::Callout {
                 title,
-                text: strip_inline_md(&body),
+                text: format_inline(&body, preserve_inline),
             });
+            continue;
+        }
+        // GFM Task list (`- [x] Done` / `- [ ] Todo`)
+        if parse_task_item(trimmed).is_some() {
+            let mut items = Vec::new();
+            while i < lines.len() {
+                if let Some((checked, text)) = parse_task_item(lines[i].trim()) {
+                    items.push(TaskItem {
+                        text: format_inline(text, preserve_inline),
+                        checked,
+                    });
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            blocks.push(ZCraftBlock::TaskList { items });
             continue;
         }
         // Unordered list
         if parse_bullet_item(trimmed).is_some() {
             let mut items = Vec::new();
             while i < lines.len() {
-                if let Some(item) = parse_bullet_item(lines[i].trim()) {
-                    items.push(strip_inline_md(item));
+                let t = lines[i].trim();
+                if parse_task_item(t).is_some() {
+                    break;
+                }
+                if let Some(item) = parse_bullet_item(t) {
+                    items.push(format_inline(item, preserve_inline));
                     i += 1;
                 } else {
                     break;
@@ -601,7 +668,7 @@ pub fn parse_markdown_to_blocks(markdown: &str) -> Vec<ZCraftBlock> {
             let mut items = Vec::new();
             while i < lines.len() {
                 if let Some(item) = parse_ordered_item(lines[i].trim()) {
-                    items.push(strip_inline_md(item));
+                    items.push(format_inline(item, preserve_inline));
                     i += 1;
                 } else {
                     break;
@@ -619,7 +686,9 @@ pub fn parse_markdown_to_blocks(markdown: &str) -> Vec<ZCraftBlock> {
                 || is_horizontal_rule(t)
                 || t.starts_with("```")
                 || t.starts_with('>')
+                || parse_footnote_def(t).is_some()
                 || parse_atx_heading(t).is_some()
+                || parse_task_item(t).is_some()
                 || parse_bullet_item(t).is_some()
                 || parse_ordered_item(t).is_some()
                 || (t.contains('|')
@@ -633,7 +702,7 @@ pub fn parse_markdown_to_blocks(markdown: &str) -> Vec<ZCraftBlock> {
         }
         if !para.is_empty() {
             blocks.push(ZCraftBlock::Paragraph {
-                text: strip_inline_md(&para.join(" ")),
+                text: format_inline(&para.join(" "), preserve_inline),
                 bold: false,
                 italic: false,
                 muted: false,
@@ -641,7 +710,39 @@ pub fn parse_markdown_to_blocks(markdown: &str) -> Vec<ZCraftBlock> {
         }
     }
 
-    blocks
+    (blocks, footnotes)
+}
+
+fn parse_task_item(s: &str) -> Option<(bool, &str)> {
+    let rest = parse_bullet_item(s)?;
+    if let Some(tail) = rest
+        .strip_prefix("[x] ")
+        .or_else(|| rest.strip_prefix("[X] "))
+    {
+        return Some((true, tail.trim()));
+    }
+    if let Some(tail) = rest.strip_prefix("[ ] ") {
+        return Some((false, tail.trim()));
+    }
+    None
+}
+
+fn parse_footnote_def(s: &str) -> Option<(&str, &str)> {
+    let rest = s.strip_prefix("[^")?;
+    let (id, after) = rest.split_once("]:")?;
+    if id.is_empty()
+        || id.len() > 16
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return None;
+    }
+    let body = after.trim();
+    if body.is_empty() {
+        return None;
+    }
+    Some((id, body))
 }
 
 fn is_horizontal_rule(s: &str) -> bool {
@@ -716,10 +817,10 @@ fn split_table_row_raw(s: &str) -> Vec<&str> {
     trimmed.split('|').map(str::trim).collect()
 }
 
-fn split_table_row(s: &str) -> Vec<String> {
+fn split_table_row_mode(s: &str, preserve_inline: bool) -> Vec<String> {
     split_table_row_raw(s)
         .into_iter()
-        .map(strip_inline_md)
+        .map(|cell| format_inline(cell, preserve_inline))
         .collect()
 }
 

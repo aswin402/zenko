@@ -4,6 +4,16 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.249] - 2026-12-21
+
+Shipped **Zenko ZCraft Wave 2** — an APITemplate-inspired, publication-grade pure-Rust **Rich Inline PDF Engine, 2-Pass Auto TOC + Native PDF Bookmarks, Vector Task Checkboxes, Layout Controls & Data-Driven Document Templates** (zero Chromium, zero HTML-to-PDF browser bloat, zero new crates).
+
+### Publication-Grade Rich PDF & Data Templates (`crates/zenko-zcraft/src/pdf/{inline,layout}.rs`, `ir.rs`, `word/create.rs`, `slides/create.rs`, `crates/zenko-tools/src/zcraft_tool.rs`, `crates/zenko-cli/src/{cli,zcraft_cmd}.rs`)
+- **Zero-Regex Mixed-Font Inline Rich Text (`pdf/inline.rs`):** TrueType-measured word-wrapping across mixed `**bold**`, `*italic*`, `***bold italic***`, `` `inline code` `` (tinted monospace pill with hairline border), `~~strikethrough~~`, `[^id]` superscript footnotes (with bottom footnote definitions), and clickable `[label](https://...)` / `mailto:` PDF URI link annotations (blocking unsafe URI schemes and preserving `snake_case` identifiers) across paragraphs, lists, callouts, and table cells.
+- **True 2-Pass Auto TOC & Native PDF Outline/Bookmarks (`toc: true`):** Computes exact body pagination in Pass 1, renders a styled Table of Contents with dot leaders, right-aligned page numbers, and clickable internal `XyzDestination` jump links in Pass 2, and embeds a hierarchical `/Outlines` bookmark tree (`H1 -> H2 -> H3`) directly in the PDF Catalog via `krilla::outline::Outline`.
+- **GFM Vector Checkboxes, Cover Page & Layout Controls:** Added first-class `ZCraftBlock::TaskList` (`- [x]` / `- [ ]` rendered as crisp vector accent checkboxes in PDF, `☑`/`☐` in DOCX, and `✓`/`○` in PPTX), dedicated typographic `cover_page: true`, asymmetric `margins` (`{ top, right, bottom, left }`), `orientation: "portrait" | "landscape"`, `a3` / `a3_landscape` page presets, and custom `footer_text` with `{{page}}` / `{{total}}` substitution.
+- **Data-Driven Document Templates (`variables`):** Wired Zenko's zero-regex stack template engine (`{{var}}`, `{{#if}}`, `{{#each}}`) directly into `create_pdf`, `create_docx`, and `create_pptx` (both tool parameters and `--vars-json` CLI flags) + added `wave2_publication_pdf` benchmark to `zenko zcraft bench`.
+
 ## [0.1.248] - 2026-12-21
 
 Shipped **Zenko ZCraft Wave 1** — a pure-Rust, Marker-inspired **Spatial PDF Layout Engine** (`xy_cut`, repeating header/footer stripping, font-size heading inference, coordinate-cluster GFM table reconstruction, scanned-page VLM escalation detection, and heading-aware grounded RAG chunks) with zero ML weights, zero Python, and zero new crates.

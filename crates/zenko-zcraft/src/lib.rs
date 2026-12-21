@@ -49,8 +49,8 @@ pub use charts::{
 };
 pub use constants::{
     BATCH_MODE_NAMES, DEFAULT_THEME_ID, DOCUMENT_THEMES, INGEST_OUTPUT_MODES, PAGE_SIZE_PRESETS,
-    SLIDE_TRANSITION_NAMES, is_convertible_to_md_ext, is_extended_ingest_ext, lookup_exif_ifd0_tag,
-    lookup_svg_named_color, resolve_page_size, resolve_theme,
+    PDF_ORIENTATIONS, SLIDE_TRANSITION_NAMES, is_convertible_to_md_ext, is_extended_ingest_ext,
+    lookup_exif_ifd0_tag, lookup_svg_named_color, resolve_page_size, resolve_theme,
 };
 pub use diff::{DiffEntry, DiffKind, DocumentDiffReport, diff_document_texts};
 pub use dump::{ZCraftBlueprint, ZCraftNodeIndexEntry, dump_document_blueprint};
@@ -60,17 +60,19 @@ pub use ingest::{
     html_to_markdown,
 };
 pub use ir::{
-    CellAlign, DetailLevel, DocumentFormat, NodeSelector, PageSummary, ZCraftBlock, ZCraftDoc,
-    ZCraftMetadata, parse_markdown_to_blocks, parse_node_selector, parse_page_ranges,
+    CellAlign, DetailLevel, DocumentFormat, NodeSelector, PageSummary, TaskItem, ZCraftBlock,
+    ZCraftDoc, ZCraftMetadata, parse_markdown_to_blocks, parse_markdown_to_blocks_rich,
+    parse_node_selector, parse_page_ranges,
 };
 pub use ooxml::{OoxmlArchive, XmlEvent, decode_xml_entities, escape_xml, scan_xml_events};
 pub use ooxml_schema::{OoxmlFaultKind, OoxmlSchemaFault, OoxmlSchemaReport, audit_ooxml_schema};
 pub use pdf::{
-    FormFieldInfo, PdfBBox, PdfBuildReceipt, PdfCreateSpec, PdfMergeReceipt, PdfRagChunk,
-    PdfSpatialBlock, PdfSpatialOptions, PdfSpatialReport, PdfSplitReceipt, PdfValidationReport,
-    PdfWatermarkReceipt, RenderedPagePng, SpatialBlockKind, build_pdf_bytes, extract_pdf_spatial,
-    fill_pdf_forms, inspect_pdf_bytes, list_pdf_forms_bytes, merge_pdf_bytes,
-    render_pdf_pages_to_png, split_pdf_bytes, validate_pdf_bytes, watermark_pdf_bytes,
+    FormFieldInfo, InlineSpan, InlineStyle, PdfBBox, PdfBuildReceipt, PdfCreateSpec, PdfMargins,
+    PdfMergeReceipt, PdfRagChunk, PdfSpatialBlock, PdfSpatialOptions, PdfSpatialReport,
+    PdfSplitReceipt, PdfValidationReport, PdfWatermarkReceipt, RenderedPagePng, SpatialBlockKind,
+    build_pdf_bytes, extract_pdf_spatial, fill_pdf_forms, inspect_pdf_bytes, list_pdf_forms_bytes,
+    merge_pdf_bytes, parse_inline_spans, render_pdf_pages_to_png, split_pdf_bytes,
+    validate_pdf_bytes, watermark_pdf_bytes,
 };
 pub use qa::{ZCraftQaReport, run_zcraft_qa_gate};
 pub use sheets::{
@@ -259,6 +261,7 @@ fn main() { println!("zcraft"); }
                     code: "let (pdf, receipt) = build_pdf_bytes(&spec)?;".into(),
                 },
             ],
+            ..Default::default()
         };
 
         let (pdf_bytes, receipt) = build_pdf_bytes(&spec).expect("krilla build");
@@ -403,6 +406,7 @@ fn main() { println!("zcraft"); }
                 "# Terms\n\nPayment terms are net 60 days.\n\n| Item | Fee |\n| --- | ---: |\n| Audit | $5,000 |\n\n- Native Rust OOXML\n- Zero LibreOffice\n".into(),
             ),
             blocks: vec![],
+            ..Default::default()
         };
         let (docx_bytes, receipt) = build_docx_bytes(&spec).expect("build docx");
         assert!(receipt.bytes > 1000);
@@ -1761,5 +1765,149 @@ fn main() { println!("zcraft"); }
             .any(|c| c.heading_path.iter().any(|h| h.contains("Performance Summary"))
                 && c.page_start == 2
                 && c.bbox.w > 100.0));
+    }
+
+    #[test]
+    fn wave2_rich_inline_spans_toc_bookmarks_checkboxes_and_data_templates() {
+        // 1. Unit-test zero-regex inline span parser (bold, italic, code, strike, safe links, footnotes, snake_case safety)
+        let spans = parse_inline_spans(
+            "Use **bold**, *italic*, `cargo_test`, ~~legacy~~, [Zenko Docs](https://zenko.dev), [bad](javascript:alert(1)), and ref[^1] on my_snake_var.",
+            InlineStyle::default(),
+        );
+        assert!(spans.iter().any(|s| s.style.bold && s.text == "bold"));
+        assert!(spans.iter().any(|s| s.style.italic && s.text == "italic"));
+        assert!(spans.iter().any(|s| s.style.code && s.text == "cargo_test"));
+        assert!(spans.iter().any(|s| s.style.strike && s.text == "legacy"));
+        assert!(spans.iter().any(|s| {
+            s.style.link_url.as_deref() == Some("https://zenko.dev") && s.text == "Zenko Docs"
+        }));
+        assert!(
+            !spans
+                .iter()
+                .any(|s| s.style.link_url.as_deref().is_some_and(|u| u.starts_with("javascript:"))),
+            "unsafe URI scheme must be stripped"
+        );
+        assert!(spans.iter().any(|s| s.style.superscript && s.text == "[1]"));
+        assert!(spans.iter().any(|s| !s.style.italic && s.text.contains("my_snake_var")));
+
+        // 2. Compile full publication PDF with cover_page + 2-pass TOC + bookmarks + clickable links + checkboxes + footnotes + variables + landscape A4 + asymmetric margins + custom footer!
+        let md = r#"
+# Executive Summary
+
+Prepared for **{{client}}** using *pure Rust* and `krilla` without ~~Chromium~~ headless bloat[^1]. See [Zenko Portal](https://zenko.dev) for live telemetry.
+
+## Release Checklist
+
+- [x] **Wave 1** Spatial XY-Cut & RAG chunks shipped
+- [x] **Wave 2** Inline rich text, `toc: true`, and clickable URI links
+- [ ] Wave 3 OpenPDF toolkit
+
+## Line Items
+
+{{#each items}}
+- **{{name}}**: `{{amount}}`
+{{/each}}
+
+<!-- pagebreak -->
+
+# Financial Breakdown
+
+| Item | Notes | Status |
+| --- | --- | --- |
+| Core Engine | Uses `krilla` + **TrueType** | [Active](https://zenko.dev/status) |
+
+[^1]: Verified with zero Node.js, Python, or Chromium dependencies.
+"#;
+
+        let spec = PdfCreateSpec {
+            title: Some("Q4 Report — {{client}}".into()),
+            subtitle: Some("Automated Data-Driven Publication PDF".into()),
+            author: Some("Zenko ZCraft".into()),
+            subject: Some("Wave 2 Verification".into()),
+            header_text: Some("{{client}} Confidential".into()),
+            footer_text: Some("{{client}}  ·  Page {{page}} / {{total}}".into()),
+            theme: Some("vermilion_print".into()),
+            page_size: Some("a4".into()),
+            orientation: Some("landscape".into()),
+            margins: Some(PdfMargins {
+                top: 48.0,
+                right: 42.0,
+                bottom: 48.0,
+                left: 60.0,
+            }),
+            page_numbers: true,
+            toc: true,
+            cover_page: true,
+            markdown: Some(md.into()),
+            variables: Some(json!({
+                "client": "Orion Aerospace",
+                "items": [
+                    { "name": "PDF Engine", "amount": "$0/mo" },
+                    { "name": "Office Suite", "amount": "$0/mo" }
+                ]
+            })),
+            ..Default::default()
+        };
+
+        let (pdf_bytes, rcpt) = build_pdf_bytes(&spec).expect("build wave2 pdf");
+        // Cover (1) + TOC (1) + Body (2 pages due to pagebreak) = 4 pages!
+        assert_eq!(rcpt.pages, 4, "expected cover + toc + 2 body pages");
+        assert_eq!(rcpt.bookmarks_count, 4, "4 headings in native PDF Outline");
+        assert_eq!(rcpt.toc_entries, 4, "4 entries in 2-pass TOC");
+        assert!(
+            rcpt.links_count >= 6,
+            "expected 4 TOC internal jumps + >=2 clickable URI links, got {}",
+            rcpt.links_count
+        );
+
+        // Verify structural PDF integrity, Outlines catalog entry, URI annotations, landscape dimensions & rendered PNG!
+        let doc = LopdfDoc::load_mem(&pdf_bytes).expect("lopdf load");
+        let root_id = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+        let catalog = doc.get_dictionary(root_id).unwrap();
+        assert!(
+            catalog.get(b"Outlines").is_ok(),
+            "native PDF /Outlines bookmark tree must be embedded in Catalog"
+        );
+        let raw_ascii = String::from_utf8_lossy(&pdf_bytes);
+        assert!(
+            raw_ascii.contains("https://zenko.dev"),
+            "clickable URI link action must be present in PDF"
+        );
+
+        // Check landscape A4 orientation (width ~841.89 > height ~595.28)
+        let inspected = inspect_pdf_bytes(&pdf_bytes, None).expect("inspect wave2 pdf");
+        assert!(inspected.pages[0].width_pt > inspected.pages[0].height_pt);
+        let text = inspected.plain_text();
+        assert!(text.contains("Orion Aerospace"), "variables must render in title/body");
+        assert!(text.contains("Table of Contents"));
+        assert!(text.contains("PDF Engine"));
+        assert!(!text.contains("{{client}}"));
+
+        // Verify pure-Rust hayro PNG rasterization succeeds on Cover + TOC + Body
+        let pngs = render_pdf_pages_to_png(pdf_bytes, Some("1-3"), Some(96.0)).expect("hayro png");
+        assert_eq!(pngs.len(), 3);
+
+        // 3. Also verify data-driven `variables` directly inside `create_docx` and `create_pptx`!
+        let (docx_bytes, _) = build_docx_bytes(&DocxCreateSpec {
+            title: Some("Brief for {{client}}".into()),
+            markdown: Some("# Checklist\n\n- [x] Done for {{client}}\n- [ ] Next step".into()),
+            variables: Some(json!({ "client": "Helios Labs" })),
+            ..Default::default()
+        })
+        .expect("docx with variables");
+        let docx_md = docx_to_markdown(&docx_bytes).expect("docx_to_markdown");
+        assert!(docx_md.contains("Helios Labs"));
+        assert!(!docx_md.contains("{{client}}"));
+
+        let (pptx_bytes, _) = build_pptx_bytes(&PptxCreateSpec {
+            title: Some("Deck for {{client}}".into()),
+            markdown: Some("# {{client}} Roadmap\n\n- [x] Pure Rust\n- [ ] Ship v0.1.250".into()),
+            variables: Some(json!({ "client": "Helios Labs" })),
+            ..Default::default()
+        })
+        .expect("pptx with variables");
+        let pptx_md = pptx_to_markdown(&pptx_bytes).expect("pptx_to_markdown");
+        assert!(pptx_md.contains("Helios Labs"));
+        assert!(!pptx_md.contains("{{client}}"));
     }
 }

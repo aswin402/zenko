@@ -81,6 +81,13 @@ pub fn markdown_to_slides(md: &str, default_title: Option<&str>) -> Vec<SlideSpe
                 cur.bullets.extend(items);
                 has_content = true;
             }
+            ZCraftBlock::TaskList { items } => {
+                for item in items {
+                    let prefix = if item.checked { "✓ " } else { "○ " };
+                    cur.bullets.push(format!("{prefix}{}", item.text));
+                }
+                has_content = true;
+            }
             ZCraftBlock::Table { headers, rows, .. } => {
                 cur.table = Some(SlideTableSpec { headers, rows });
                 cur.layout = Some(SlideLayoutKind::Table);
@@ -143,6 +150,32 @@ pub fn markdown_to_slides(md: &str, default_title: Option<&str>) -> Vec<SlideSpe
 }
 
 pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBuildReceipt)> {
+    let resolved_spec: std::borrow::Cow<'_, PptxCreateSpec> = match spec.variables.as_ref() {
+        Some(vars) => {
+            let mut s = spec.clone();
+            let apply_opt = |opt: &mut Option<String>| {
+                if let Some(val) = opt.as_deref() {
+                    *opt = Some(crate::template::render_template(val, vars).rendered);
+                }
+            };
+            apply_opt(&mut s.title);
+            apply_opt(&mut s.subtitle);
+            apply_opt(&mut s.author);
+            apply_opt(&mut s.markdown);
+            for slide in &mut s.slides {
+                slide.title = crate::template::render_template(&slide.title, vars).rendered;
+                apply_opt(&mut slide.kicker);
+                apply_opt(&mut slide.subtitle);
+                apply_opt(&mut slide.notes);
+                for b in &mut slide.bullets {
+                    *b = crate::template::render_template(b, vars).rendered;
+                }
+            }
+            std::borrow::Cow::Owned(s)
+        }
+        None => std::borrow::Cow::Borrowed(spec),
+    };
+    let spec = resolved_spec.as_ref();
     let mut slides = spec.slides.clone();
     if slides.is_empty()
         && let Some(ref md) = spec.markdown

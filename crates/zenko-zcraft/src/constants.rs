@@ -60,6 +60,12 @@ pub const PAGE_SIZE_PRESETS: &[PageSizePreset] = &[
         height_pt: 595.28,
     },
     PageSizePreset {
+        id: "a3",
+        aliases: &["iso_a3", "a3_portrait"],
+        width_pt: 841.89,
+        height_pt: 1190.55,
+    },
+    PageSizePreset {
         id: "letter_landscape",
         aliases: &["letter-landscape"],
         width_pt: 792.0,
@@ -70,6 +76,12 @@ pub const PAGE_SIZE_PRESETS: &[PageSizePreset] = &[
         aliases: &["a4-landscape"],
         width_pt: 841.89,
         height_pt: 595.28,
+    },
+    PageSizePreset {
+        id: "a3_landscape",
+        aliases: &["a3-landscape"],
+        width_pt: 1190.55,
+        height_pt: 841.89,
     },
     PageSizePreset {
         id: "slide_16_9",
@@ -311,6 +323,7 @@ pub const MONO_REGULAR_CANDIDATES: &[&str] = &[
 pub const BATCH_MODE_NAMES: &[&str] = &["atomic", "best_effort", "stop_on_error"];
 pub const SLIDE_TRANSITION_NAMES: &[&str] = &["fade", "push", "wipe", "morph", "cut", "split"];
 pub const INGEST_OUTPUT_MODES: &[&str] = &["markdown", "chunks", "json"];
+pub const PDF_ORIENTATIONS: &[&str] = &["portrait", "landscape"];
 
 // ── Spatial PDF Layout & RAG Chunking Thresholds (Marker-Inspired) ───────────
 

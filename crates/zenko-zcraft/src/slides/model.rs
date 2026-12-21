@@ -269,6 +269,8 @@ pub struct PptxCreateSpec {
     pub markdown: Option<String>,
     #[serde(default)]
     pub slides: Vec<SlideSpec>,
+    #[serde(default)]
+    pub variables: Option<serde_json::Value>,
 }
 
 fn default_true() -> bool {
