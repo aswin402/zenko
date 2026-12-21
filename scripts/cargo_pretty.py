@@ -69,6 +69,9 @@ RGB_ACCENT_PEAK: tuple[int, int, int] = (248, 134, 92)     # #f8865c (comet core
 RGB_ACCENT_MID: tuple[int, int, int] = (186, 68, 32)       # #ba4420 (comet shoulder)
 RGB_ACCENT_TAIL: tuple[int, int, int] = (102, 42, 24)      # #662a18 (comet tail)
 
+ENV_PRETTY_LABEL: str = "ZENKO_PRETTY_LABEL"
+ENV_PRETTY_TARGET_HINT: str = "ZENKO_PRETTY_TARGET_HINT"
+
 PASSTHROUGH_FLAGS: frozenset[str] = frozenset({
     "-h", "--help", "-V", "--version", "--message-format", "--fast",
 })
@@ -248,6 +251,7 @@ class ActiveUnit:
 class BuildState:
     command_label: str
     is_test_cmd: bool
+    target_hint: str = ""
     started_at: float = field(default_factory=time.monotonic)
     phase: BuildPhase = BuildPhase.RESOLVING
     active_units: dict[str, ActiveUnit] = field(default_factory=dict)
@@ -619,9 +623,10 @@ class InlineRenderer:
             sys.stderr.flush()
 
             err_note = f" ({state.error_count} error{'s' if state.error_count != 1 else ''})" if state.error_count else ""
+            target_note = f" {state.target_hint}" if state.target_hint else ""
             self.out.write(
                 f"{self.theme.accent(GLYPH_ERR, bold=True)} "
-                f"{self.theme.primary(f'Build failed in {elapsed}{err_note}', bold=True)}\n"
+                f"{self.theme.primary(f'Build{target_note} failed in {elapsed}{err_note}', bold=True)}\n"
             )
             self.out.flush()
             return
@@ -644,11 +649,14 @@ class InlineRenderer:
         detail_suffix = f" ({', '.join(details)})" if details else ""
 
         if state.is_test_cmd:
-            headline = f"Compiled tests in {elapsed}"
+            target_suffix = f" {state.target_hint}" if state.target_hint else ""
+            headline = f"Compiled{target_suffix} tests in {elapsed}"
         elif state.built_count == 0:
-            headline = f"Up to date in {elapsed}"
+            target_suffix = f" ({state.target_hint})" if state.target_hint else ""
+            headline = f"Up to date{target_suffix} in {elapsed}"
         else:
-            target_hint = f" {state.last_built_label}" if state.last_built_label else ""
+            summary_target = state.target_hint or state.last_built_label
+            target_hint = f" {summary_target}" if summary_target else ""
             headline = f"Built{target_hint} in {elapsed}"
 
         self.out.write(
@@ -717,9 +725,12 @@ def run_pretty_cargo(cargo_args: list[str]) -> int:
     is_test_cmd = cargo_args[0] in TEST_SUBCOMMANDS
     theme = Theme(detect_color_mode())
     renderer = InlineRenderer(theme)
+    custom_label = os.environ.get(ENV_PRETTY_LABEL, "").strip()
+    custom_target_hint = os.environ.get(ENV_PRETTY_TARGET_HINT, "").strip()
     state = BuildState(
-        command_label=f"{display_bin} {' '.join(cargo_args)}",
+        command_label=custom_label or f"{display_bin} {' '.join(cargo_args)}",
         is_test_cmd=is_test_cmd,
+        target_hint=custom_target_hint,
     )
 
     cmd = inject_cargo_flags(cargo_bin, cargo_args)

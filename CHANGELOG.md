@@ -4,6 +4,15 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.235] - 2026-12-21
+
+Unified standalone `zenko-browser` + `zenko-webkit` builds onto Zenko's native 12.5 FPS Obsidian Vermilion build TUI renderer (`scripts/cargo_pretty.py`).
+
+### Build TUI Animation for Standalone `zenko-browser` + `zenko-webkit` (`scripts/build.sh`, `scripts/cargo_pretty.py`)
+- **Custom Header & Summary Labels (`scripts/cargo_pretty.py`):** Added centralized `ZENKO_PRETTY_LABEL` and `ZENKO_PRETTY_TARGET_HINT` environment overrides so multi-repo builds display clean target headers (`zenko-browser + zenko-webkit (debug|release)`) and completion/error summaries while preserving DEC Synchronized Output (`ESC[?2026h..l`) and 60/30/10 Obsidian Vermilion styling.
+- **Unified Standalone Browser Build Routing (`scripts/build.sh`):** Extracted shared `is_pretty_tty()` detection and routed `build_external_browser_bins` directly through `cargo_run` (keeping the plain `[zenko-build] ...` banner only for non-TTY / `ZENKO_PRETTY=0` logs) while preserving Forge `--llvm` flags and shared target-dir dependency caching.
+- **Package Manifest Hygiene (`webui/package.json`):** Removed stray trailing commas on the `version` line during the `0.1.235` bump.
+
 ## [0.1.234] - 2026-12-21
 
 Verified Zenko's tool architecture with live multi-turn `zenko debug eval-tools` runs and resolved the two live-eval telemetry & grading gaps surfaced during real execution.

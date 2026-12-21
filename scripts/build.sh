@@ -75,14 +75,15 @@ require_forge() {
   fi
 }
 
+is_pretty_tty() {
+  local pretty_mode="${ZENKO_PRETTY:-auto}"
+  [[ "${pretty_mode}" != "0" && -t 1 && "${TERM:-dumb}" != "dumb" && -z "${CI:-}" && -z "${ANTIGRAVITY_SOURCE_METADATA:-}" ]]
+}
+
 cargo_run() {
   local subcmd="${1:-}"
-  local interactive_tty=0
-  if [[ -t 1 && "${TERM:-dumb}" != "dumb" && -z "${CI:-}" && -z "${ANTIGRAVITY_SOURCE_METADATA:-}" ]]; then
-    interactive_tty=1
-  fi
   local pretty_mode="${ZENKO_PRETTY:-auto}"
-  if [[ "${pretty_mode}" != "0" && "${interactive_tty}" == "1" ]]; then
+  if is_pretty_tty; then
     case "${subcmd}" in
       build|b|check|c|test|t)
         if [[ "${pretty_mode}" == "external" ]] && ! using_forge && has_cmd cargo-pretty && [[ "${subcmd}" == "build" || "${subcmd}" == "test" ]]; then
@@ -218,15 +219,46 @@ build_external_browser_bins() {
   fi
   local dest_dir="${TARGET_DIR}/${profile}"
   mkdir -p "${dest_dir}"
-  echo "[zenko-build] Building standalone zenko-browser + zenko-webkit (${profile}) from ${browser_repo}..."
-  if [[ "${profile}" == "release" ]]; then
-    (cd "${browser_repo}" && ./scripts/build.sh release "$@")
-  else
-    (cd "${browser_repo}" && ./scripts/build.sh build "$@")
+
+  local browser_label="zenko-browser + zenko-webkit"
+  local -a build_args=(build)
+  case "${profile}" in
+    release)
+      if using_forge; then
+        build_args+=(--llvm --release -p zenko-webkit)
+      else
+        build_args+=(--release -p zenko-webkit)
+      fi
+      ;;
+    *)
+      if using_forge && [[ "${ZENKO_BROWSER_LLVM:-0}" == "1" ]]; then
+        build_args+=(--llvm -p zenko-webkit)
+      else
+        build_args+=(-p zenko-webkit)
+      fi
+      ;;
+  esac
+
+  if ! is_pretty_tty; then
+    echo "[zenko-build] Building standalone ${browser_label} (${profile}) from ${browser_repo}..."
   fi
+
+  (
+    cd "${browser_repo}"
+    ZENKO_PRETTY_LABEL="${browser_label} (${profile})" \
+    ZENKO_PRETTY_TARGET_HINT="${browser_label}" \
+      cargo_run "${build_args[@]}" "$@"
+  )
+
+  if [[ "${profile}" == "release" ]]; then
+    rm -rf "${browser_repo}/target/debug" 2>/dev/null || true
+  fi
+
   for bin in zenko-browser zenko-webkit; do
-    if [[ -f "${browser_repo}/target/${profile}/${bin}" ]]; then
-      cp -f "${browser_repo}/target/${profile}/${bin}" "${dest_dir}/${bin}"
+    local src_bin="${browser_repo}/target/${profile}/${bin}"
+    local dst_bin="${dest_dir}/${bin}"
+    if [[ -f "${src_bin}" && ( ! -f "${dst_bin}" || "${src_bin}" -nt "${dst_bin}" ) ]]; then
+      cp -f "${src_bin}" "${dst_bin}"
     fi
   done
 }
