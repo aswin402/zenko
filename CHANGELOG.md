@@ -4,6 +4,15 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.257] - 2026-12-21
+
+Completed the **ZCraft Engineering Safety & Stress Audit** plus full stripped release verification — zero production `.unwrap()`/`.expect()`/`panic!`/`unreachable!`/regex across all 51 ZCraft Rust files, 5,000-row Excel & multi-author Word stress coverage, and corrupt/truncated input fuzz resilience.
+
+### ZCraft Safety Audit, Stress Suite & Release Verification (`crates/zenko-zcraft/src/{sheets/formula.rs,lib.rs}`)
+- **Zero-Panic Production Audit (51 Files):** Audited every file in `crates/zenko-zcraft/src/`, `crates/zenko-tools/src/zcraft_tool.rs`, `crates/zenko-webui/src/api/zcraft.rs`, and `crates/zenko-cli/src/zcraft_cmd.rs`; eliminated the final `unreachable!()` in `sheets/formula.rs::parse_let_call` using direct pattern matching — verified **0** `.unwrap()`, `.expect()`, `panic!`, `unreachable!`, `todo!`, `unimplemented!`, or `Regex::new` in production code.
+- **Scale Stress & Fuzz-Resilience Test Suite (`step3_zcraft_stress_and_corrupt_input_resilience`):** Added end-to-end tests covering 5,000-row Excel `transform_xlsx` (filter + sort + deduplicate) -> live `=SUMIFS` `pivot_xlsx` (0 formula errors, valid OPC schema), multi-author Word tracked-changes selective accept/reject + comment cleanup, and zero-panic resilience against empty/garbage/truncated ZIP, PDF, PNG, JPEG, GIF, WebP, and out-of-range page selectors.
+- **Stripped Release Build & Release-Mode Benchmark:** Verified `zenko-zcraft` (28/28), `zenko-tools zcraft_tool` (17/17), `zenko-webui` (4/4), and stripped `target/release/zenko zcraft bench --json`.
+
 ## [0.1.256] - 2026-12-21
 
 Shipped the **WebUI ZCraft Document Workbench** inside Zenko Hub — a clean 60/30/10 local document viewer & action studio with multi-page PNG page flipping, live Markdown/Excel sheet inspection, QA scoring, and one-click pure-Rust PDF/Office actions.

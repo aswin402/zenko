@@ -2844,4 +2844,186 @@ Prepared for **{{client}}** using *pure Rust* and `krilla` without ~~Chromium~~ 
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
+
+    #[test]
+    fn step3_zcraft_stress_and_corrupt_input_resilience() {
+        // 1. 5,000-row Excel transform + live SUMIFS pivot stress test
+        let regions = ["NA", "EMEA", "APAC", "LATAM"];
+        let quarters = ["Q1", "Q2", "Q3", "Q4"];
+        let mut rows: Vec<Vec<serde_json::Value>> = Vec::with_capacity(5_000);
+        for i in 0..5_000usize {
+            // Create intentional duplicate keys across the second half (2500..5000) to verify deduplication at scale
+            let key = i % 2_500;
+            let region = regions[key % 4];
+            let quarter = quarters[(key / 4) % 4];
+            let rev = ((key % 10) as f64 + 1.0) * 100.0; // 100..=1000
+            rows.push(vec![
+                json!(region),
+                json!(quarter),
+                json!(format!("Rep-{key:04}")),
+                json!(rev),
+            ]);
+        }
+        let (big_xlsx, big_rcpt) = build_xlsx_bytes(&XlsxCreateSpec {
+            title: Some("5000-Row Stress Workbook".into()),
+            sheets: vec![SheetSpec {
+                name: "Ledger".into(),
+                headers: vec!["Region".into(), "Quarter".into(), "Rep".into(), "Revenue".into()],
+                rows,
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .expect("build 5000-row xlsx");
+        assert_eq!(big_rcpt.sheet_count, 1);
+
+        let (tx_xlsx, tx_rcpt) = transform_xlsx_bytes(
+            &big_xlsx,
+            &XlsxTransformRequest {
+                sheet: Some("Ledger".into()),
+                target_sheet: Some("Filtered".into()),
+                has_header: true,
+                filters: vec![XlsxFilterSpec {
+                    column: "Revenue".into(),
+                    op: "gte".into(),
+                    value: Some("200".into()),
+                }],
+                sort_by: vec![XlsxSortSpec {
+                    column: "Revenue".into(),
+                    descending: true,
+                }],
+                deduplicate_columns: Some(vec![
+                    "Region".into(),
+                    "Quarter".into(),
+                    "Rep".into(),
+                ]),
+                deduplicate_all: false,
+                limit: None,
+            },
+        )
+        .expect("transform 5000-row xlsx");
+        assert_eq!(tx_rcpt.rows_before, 5_000);
+        assert!(tx_rcpt.duplicates_removed > 0);
+        assert_eq!(tx_rcpt.rows_after, 2_250); // 2500 unique reps * 9/10 with rev >= 200
+
+        let (piv_xlsx, piv_rcpt) = pivot_xlsx_bytes(
+            &tx_xlsx,
+            &XlsxPivotRequest {
+                source_sheet: Some("Filtered".into()),
+                target_sheet: Some("Summary".into()),
+                row_field: "Region".into(),
+                col_field: Some("Quarter".into()),
+                value_field: "Revenue".into(),
+                agg: "sum".into(),
+                live_formulas: true,
+            },
+        )
+        .expect("pivot 2250-row filtered sheet");
+        assert_eq!(piv_rcpt.row_groups, 4);
+        assert_eq!(piv_rcpt.col_groups, 4);
+        assert!(piv_rcpt.grand_total > 1_000_000.0);
+        assert!(piv_rcpt.formula_report.zero_errors);
+        assert!(validate_xlsx_bytes(&piv_xlsx).expect("validate stressed xlsx").valid);
+
+        // 2. Multi-author Word tracked changes: accept author A, reject author B + remove comments
+        let (base_docx, _) = build_docx_bytes(&DocxCreateSpec {
+            title: Some("Multi-Author MSA".into()),
+            markdown: Some(
+                "Payment terms are Net 30 days.\n\nLiability cap is 12 months of fees.".into(),
+            ),
+            ..Default::default()
+        })
+        .expect("build base docx");
+        let (rl_legal, _) = redline_docx_bytes(
+            &base_docx,
+            &DocxRedlineRequest {
+                selector: None,
+                find: Some("Net 30 days".into()),
+                replace: "Net 45 days".into(),
+                author: "Legal".into(),
+                timestamp_iso: Some("2026-12-21T00:00:00Z".into()),
+                comment: Some("Extended payment window per Legal policy.".into()),
+            },
+        )
+        .expect("redline legal");
+        let (rl_both, _) = redline_docx_bytes(
+            &rl_legal,
+            &DocxRedlineRequest {
+                selector: None,
+                find: Some("12 months".into()),
+                replace: "6 months".into(),
+                author: "Finance".into(),
+                timestamp_iso: Some("2026-12-21T00:05:00Z".into()),
+                comment: Some("Finance requested tighter cap.".into()),
+            },
+        )
+        .expect("redline finance");
+
+        let (after_legal, rev1) = review_docx_bytes(
+            &rl_both,
+            &DocxReviewRequest {
+                mode: "accept_by_author".into(),
+                author: Some("Legal".into()),
+                remove_comments: false,
+                resolve_comment_ids: Vec::new(),
+            },
+        )
+        .expect("accept legal only");
+        assert_eq!(rev1.insertions_accepted, 1);
+        assert_eq!(rev1.deletions_accepted, 1);
+        assert_eq!(rev1.remaining_insertions, 1); // Finance's ins remains
+        assert_eq!(rev1.remaining_deletions, 1); // Finance's del remains
+
+        let (final_docx, rev2) = review_docx_bytes(
+            &after_legal,
+            &DocxReviewRequest {
+                mode: "reject_by_author".into(),
+                author: Some("Finance".into()),
+                remove_comments: true,
+                resolve_comment_ids: Vec::new(),
+            },
+        )
+        .expect("reject finance & clear comments");
+        assert_eq!(rev2.insertions_rejected, 1);
+        assert_eq!(rev2.deletions_rejected, 1);
+        assert_eq!(rev2.remaining_insertions, 0);
+        assert_eq!(rev2.remaining_deletions, 0);
+        assert_eq!(rev2.comments_removed, 2);
+        let final_md = docx_to_markdown(&final_docx).expect("final docx md");
+        assert!(final_md.contains("Net 45 days"), "Legal acceptance lost: {final_md}");
+        assert!(final_md.contains("12 months"), "Finance rejection failed: {final_md}");
+        assert!(!final_md.contains("6 months"), "Finance rejected text leaked: {final_md}");
+        assert!(validate_docx_bytes(&final_docx).expect("validate multi-author final").valid);
+
+        // 3. Corrupt, truncated & out-of-range inputs must NEVER panic
+        let corrupt_payloads: &[&[u8]] = &[
+            b"",
+            b"not a valid document\x00\xff\xfe",
+            b"PK\x03\x04\x14\x00\x00\x00\x08\x00truncated",
+            b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\n",
+            b"\x89PNG\r\n\x1a\ntruncated",
+            b"\xFF\xD8\xFF\xE0\x00\x10JFIF",
+            b"GIF89a\x00\x00",
+            b"RIFF\x10\x00\x00\x00WEBPVP8X",
+        ];
+        for payload in corrupt_payloads {
+            assert!(inspect_pdf_bytes(payload, None).is_err());
+            assert!(inspect_docx_bytes(payload, None).is_err());
+            assert!(inspect_xlsx_bytes(payload, None).is_err());
+            assert!(inspect_pptx_bytes(payload, None).is_err());
+            assert!(digest_zip_archive_bytes(payload, None).is_err());
+            assert!(parse_raster_image_bytes(payload).is_none());
+        }
+        assert!(parse_page_ranges("0", 3).is_err());
+        assert!(parse_page_ranges("1-99", 3).is_err());
+        assert!(parse_page_ranges("5-2", 10).is_err());
+
+        let (seed_pdf, _) = build_pdf_bytes(&PdfCreateSpec {
+            markdown: Some("# Only Page 1".into()),
+            ..Default::default()
+        })
+        .expect("seed pdf");
+        assert!(organize_pdf_bytes(&seed_pdf, Some(&[99]), &BTreeMap::new(), &[]).is_err());
+        assert!(organize_pdf_bytes(&seed_pdf, None, &BTreeMap::new(), &[1]).is_err());
+    }
 }

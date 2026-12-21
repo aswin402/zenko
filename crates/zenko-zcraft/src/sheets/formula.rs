@@ -1873,16 +1873,10 @@ impl<'a> Parser<'a> {
         let result = loop {
             // Look ahead: if current token is Ident followed by Comma, it's a `(name, expr)` binding;
             // otherwise it's the final calculation expression before `)`.
-            let is_binding = matches!(
-                (self.tokens.get(self.pos), self.tokens.get(self.pos + 1)),
-                (Some(Token::Ident(_)), Some(Token::Comma))
-            );
-            if is_binding {
-                let name = match self.next() {
-                    Some(Token::Ident(s)) => s,
-                    _ => unreachable!(),
-                };
-                self.pos += 1; // consume `,`
+            if matches!(self.tokens.get(self.pos + 1), Some(Token::Comma))
+                && let Some(Token::Ident(name)) = self.tokens.get(self.pos).cloned()
+            {
+                self.pos += 2; // consume `ident` and `,`
                 let val_outcome = match self.parse_expr() {
                     Ok(v) => v.into_scalar(),
                     Err(e) => break e,
