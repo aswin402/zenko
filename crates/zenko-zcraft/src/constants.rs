@@ -338,6 +338,17 @@ pub const PDF_SENSITIVE_INFO_KEYS: &[&[u8]] = &[
 ];
 pub const PDF_ACTIVE_ACTION_KEYS: &[&[u8]] = &[b"JavaScript", b"OpenAction", b"AA", b"JS"];
 pub const PDF_QUICK_OPS: &[&str] = &["compress", "rotate_90", "sanitize", "to_markdown", "to_pdf"];
+pub const PDF_ANNOTATION_KINDS: &[&str] =
+    &["highlight", "underline", "strikeout", "note", "freetext"];
+pub const PDF_FORM_FIELD_KINDS: &[&str] = &["text", "checkbox", "dropdown"];
+pub const PDF_PAGE_LABEL_STYLES: &[&str] = &[
+    "decimal",
+    "roman_lower",
+    "roman_upper",
+    "alpha_lower",
+    "alpha_upper",
+    "none",
+];
 
 // ── Spatial PDF Layout & RAG Chunking Thresholds (Marker-Inspired) ───────────
 

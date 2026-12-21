@@ -10,20 +10,24 @@ use std::time::Instant;
 use zenko_zcraft::{
     BatchMode, CellAlign, ChartKind, ChartSeries, ChartSpec, DataValidationSpec, DetailLevel,
     DocxCreateSpec, DocxEditRequest, DocxRedlineRequest, ImagePageInput, OoxmlArchive,
-    PdfCreateSpec, PdfSpatialOptions, PdfStampRequest, PptxCreateSpec, PptxEditRequest, SheetSpec,
-    SlideLayoutKind, SlideMetric, SlideSpec, SlideTableSpec, SlideTransitionKind, XlsxCellPatch,
-    XlsxCreateSpec, XlsxEditRequest, ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock,
+    PdfAnnotationKind, PdfAnnotationSpec, PdfBookmarkSpec, PdfCreateSpec, PdfFormFieldKind,
+    PdfFormFieldSpec, PdfPageLabelRange, PdfPageLabelStyle, PdfProtectRequest, PdfSpatialOptions,
+    PdfStampRequest, PptxCreateSpec, PptxEditRequest, SheetSpec, SlideLayoutKind, SlideMetric,
+    SlideSpec, SlideTableSpec, SlideTransitionKind, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest,
+    ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock, add_pdf_form_fields_bytes, annotate_pdf_bytes,
     build_docx_bytes, build_pdf_bytes, build_pptx_bytes, build_xlsx_bytes, compress_pdf_bytes,
     convert_bytes_to_markdown, csv_to_xlsx_bytes, diff_document_texts, digest_zip_archive_bytes,
     docx_to_markdown, docx_to_pdf_bytes, dump_document_blueprint, edit_docx_bytes, edit_pptx_bytes,
     edit_xlsx_bytes, evaluate_workbook_formulas, execute_zcraft_batch, extract_pdf_spatial,
     fill_docx_template_bytes, fill_pdf_forms, fill_pptx_template_bytes, images_to_pdf_bytes,
     inspect_docx_bytes, inspect_pdf_bytes, inspect_pptx_bytes, inspect_xlsx_bytes,
-    list_pdf_forms_bytes, merge_pdf_bytes, organize_pdf_bytes, parse_csv, parse_xlsx_workbook,
-    pptx_to_markdown, pptx_to_pdf_bytes, redact_pdf_bytes, redline_docx_bytes,
-    render_pdf_pages_to_png, run_zcraft_qa_gate, sanitize_pdf_bytes, split_pdf_bytes,
-    stamp_pdf_bytes, validate_docx_bytes, validate_pdf_bytes, validate_pptx_bytes,
-    validate_xlsx_bytes, watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
+    list_pdf_annotations_bytes, list_pdf_bookmarks_bytes, list_pdf_forms_bytes, merge_pdf_bytes,
+    organize_pdf_bytes, parse_csv, parse_xlsx_workbook, pptx_to_markdown, pptx_to_pdf_bytes,
+    protect_pdf_bytes, redact_pdf_bytes, redline_docx_bytes, render_pdf_pages_to_png,
+    run_zcraft_qa_gate, sanitize_pdf_bytes, search_pdf_bytes, set_pdf_bookmarks_bytes,
+    set_pdf_page_labels_bytes, split_pdf_bytes, stamp_pdf_bytes, unlock_pdf_bytes,
+    validate_docx_bytes, validate_pdf_bytes, validate_pptx_bytes, validate_xlsx_bytes,
+    watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
 };
 
 pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
@@ -765,6 +769,149 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 .with_context(|| format!("failed to read `{}`", input.display()))?;
             let (out_bytes, receipt) =
                 sanitize_pdf_bytes(&src).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let target = output.unwrap_or(input);
+            write_parent_and_file(&target, &out_bytes)?;
+            print_value(
+                &json!({ "output": target.display().to_string(), "receipt": receipt }),
+                json_out,
+            );
+        }
+        ZCraftCmd::SearchPdf {
+            input,
+            query,
+            case_sensitive,
+        } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let report = search_pdf_bytes(&src, &query, case_sensitive, None)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            print_value(&serde_json::to_value(&report)?, json_out);
+        }
+        ZCraftCmd::AnnotatePdf {
+            input,
+            output,
+            annotations_json,
+        } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            if let Some(raw) = annotations_json {
+                let specs: Vec<PdfAnnotationSpec> = serde_json::from_str(&raw)
+                    .context("invalid JSON array passed to --annotations-json")?;
+                let (out_bytes, receipt) =
+                    annotate_pdf_bytes(&src, &specs).map_err(|e| anyhow::anyhow!("{e}"))?;
+                let target = output.unwrap_or(input);
+                write_parent_and_file(&target, &out_bytes)?;
+                print_value(
+                    &json!({ "output": target.display().to_string(), "receipt": receipt }),
+                    json_out,
+                );
+            } else {
+                let list =
+                    list_pdf_annotations_bytes(&src).map_err(|e| anyhow::anyhow!("{e}"))?;
+                print_value(
+                    &json!({ "annotation_count": list.len(), "annotations": list }),
+                    json_out,
+                );
+            }
+        }
+        ZCraftCmd::ProtectPdf {
+            input,
+            output,
+            user_password,
+            owner_password,
+            no_print,
+            no_copy,
+        } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let req = PdfProtectRequest {
+                user_password,
+                owner_password,
+                allow_print: !no_print,
+                allow_copy: !no_copy,
+                allow_modify: false,
+                allow_annotate: true,
+            };
+            let (out_bytes, receipt) =
+                protect_pdf_bytes(&src, &req).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let target = output.unwrap_or(input);
+            write_parent_and_file(&target, &out_bytes)?;
+            print_value(
+                &json!({ "output": target.display().to_string(), "receipt": receipt }),
+                json_out,
+            );
+        }
+        ZCraftCmd::UnlockPdf {
+            input,
+            output,
+            password,
+        } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let (out_bytes, receipt) =
+                unlock_pdf_bytes(&src, &password).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let target = output.unwrap_or(input);
+            write_parent_and_file(&target, &out_bytes)?;
+            print_value(
+                &json!({ "output": target.display().to_string(), "receipt": receipt }),
+                json_out,
+            );
+        }
+        ZCraftCmd::AddFormFields {
+            input,
+            output,
+            fields_json,
+        } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let fields: Vec<PdfFormFieldSpec> = serde_json::from_str(&fields_json)
+                .context("invalid JSON array passed to --fields-json")?;
+            let (out_bytes, receipt) =
+                add_pdf_form_fields_bytes(&src, &fields).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let target = output.unwrap_or(input);
+            write_parent_and_file(&target, &out_bytes)?;
+            print_value(
+                &json!({ "output": target.display().to_string(), "receipt": receipt }),
+                json_out,
+            );
+        }
+        ZCraftCmd::Bookmarks {
+            input,
+            set_json,
+            output,
+        } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            if let Some(raw) = set_json {
+                let bms: Vec<PdfBookmarkSpec> = serde_json::from_str(&raw)
+                    .context("invalid JSON array passed to --set-json")?;
+                let (out_bytes, receipt) =
+                    set_pdf_bookmarks_bytes(&src, &bms).map_err(|e| anyhow::anyhow!("{e}"))?;
+                let target = output.unwrap_or(input);
+                write_parent_and_file(&target, &out_bytes)?;
+                print_value(
+                    &json!({ "output": target.display().to_string(), "receipt": receipt }),
+                    json_out,
+                );
+            } else {
+                let bms = list_pdf_bookmarks_bytes(&src).map_err(|e| anyhow::anyhow!("{e}"))?;
+                print_value(
+                    &json!({ "bookmark_count": bms.len(), "bookmarks": bms }),
+                    json_out,
+                );
+            }
+        }
+        ZCraftCmd::PageLabels {
+            input,
+            output,
+            labels_json,
+        } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let ranges: Vec<PdfPageLabelRange> = serde_json::from_str(&labels_json)
+                .context("invalid JSON array passed to --labels-json")?;
+            let (out_bytes, receipt) =
+                set_pdf_page_labels_bytes(&src, &ranges).map_err(|e| anyhow::anyhow!("{e}"))?;
             let target = output.unwrap_or(input);
             write_parent_and_file(&target, &out_bytes)?;
             print_value(
@@ -1595,6 +1742,70 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
     };
     let wave3_toolkit_ms = t32.elapsed().as_secs_f64() * 1000.0;
 
+    // Wave 4: pdfcraft-inspired PDF Workbench benchmark (annotate + form authoring + bookmarks + page labels + AES-256 protect/unlock + Arlington audit)
+    let t33 = Instant::now();
+    let (w4_ann, w4_ann_rcpt) = annotate_pdf_bytes(
+        &pdf_bytes,
+        &[PdfAnnotationSpec {
+            kind: PdfAnnotationKind::Note,
+            page: Some(1),
+            find_text: None,
+            rect: Some([480.0, 60.0, 24.0, 24.0]),
+            contents: Some("Reviewed".into()),
+            author: Some("Zenko".into()),
+            color: None,
+        }],
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (w4_form, w4_form_rcpt) = add_pdf_form_fields_bytes(
+        &w4_ann,
+        &[PdfFormFieldSpec {
+            name: "approver".into(),
+            kind: PdfFormFieldKind::Text,
+            page: 1,
+            rect: [54.0, 720.0, 180.0, 20.0],
+            default_value: None,
+            options: vec![],
+            required: true,
+            readonly: false,
+        }],
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (w4_bm, w4_bm_rcpt) = set_pdf_bookmarks_bytes(
+        &w4_form,
+        &[
+            PdfBookmarkSpec { title: "Summary".into(), page: 1, level: 1 },
+            PdfBookmarkSpec { title: "Table".into(), page: 2, level: 1 },
+        ],
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (w4_lbl, _) = set_pdf_page_labels_bytes(
+        &w4_bm,
+        &[PdfPageLabelRange {
+            start_page: 1,
+            style: PdfPageLabelStyle::Decimal,
+            prefix: Some("R-".into()),
+            start_at: 1,
+        }],
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let w4_val = validate_pdf_bytes(&w4_lbl, false).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (w4_enc, _) = protect_pdf_bytes(
+        &w4_lbl,
+        &PdfProtectRequest {
+            user_password: "bench".into(),
+            owner_password: "owner".into(),
+            allow_print: true,
+            allow_copy: true,
+            allow_modify: false,
+            allow_annotate: true,
+        },
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (_w4_dec, w4_dec_rcpt) =
+        unlock_pdf_bytes(&w4_enc, "bench").map_err(|e| anyhow::anyhow!("{e}"))?;
+    let wave4_workbench_ms = t33.elapsed().as_secs_f64() * 1000.0;
+
     let mut timings = serde_json::Map::new();
     for (k, v) in [
         ("create_pdf", create_pdf_ms),
@@ -1630,6 +1841,7 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
         ("spatial_pdf_xycut_rag", spatial_pdf_ms),
         ("wave2_publication_pdf", wave2_pub_pdf_ms),
         ("wave3_openpdf_toolkit", wave3_toolkit_ms),
+        ("wave4_pdfcraft_workbench", wave4_workbench_ms),
     ] {
         timings.insert(k.to_string(), json!(round2(v)));
     }
@@ -1769,6 +1981,16 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             "sanitized_info_keys": san_rcpt.info_keys_removed,
             "compressed_after_bytes": comp_rcpt.after_bytes,
             "images_to_pdf_pages": img_pdf_rcpt.pages,
+        }),
+    );
+    summary.insert(
+        "wave4_pdfcraft_workbench".into(),
+        json!({
+            "annotations_added": w4_ann_rcpt.annotations_added,
+            "form_fields_authored": w4_form_rcpt.fields_added,
+            "bookmarks_written": w4_bm_rcpt.bookmarks_written,
+            "arlington_passed": w4_val.arlington_checks_passed,
+            "aes256_roundtrip_pages": w4_dec_rcpt.pages,
         }),
     );
     summary.insert("timings_ms".into(), serde_json::Value::Object(timings));

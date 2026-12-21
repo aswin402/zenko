@@ -4,6 +4,16 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.251] - 2026-12-21
+
+Shipped **Zenko ZCraft Wave 4** (`pdfcraft`-inspired) — a 100% pure-Rust **PDF Workbench** adding coordinate-grounded search, review annotations & auto-highlighting, PDF 2.0 AES-256 encryption/decryption, interactive AcroForm field authoring, bookmark CRUD, logical `/PageLabels`, and Arlington-style structural auditing (zero new crates).
+
+### Pure-Rust PDF Workbench (`crates/zenko-zcraft/src/pdf/{workbench,validate,spatial}.rs`, `crates/zenko-core`, `crates/zenko-tools/src/zcraft_tool.rs`, `crates/zenko-cli/src/{cli,zcraft_cmd}.rs`, `webui/`)
+- **Coordinate-Grounded Search & Auto-Highlight Annotations (`search_pdf`, `list_annotations`, `annotate_pdf`):** Searches PDFs via 2D content-stream span coordinates returning `{ page, snippet, bbox, pdf_rect }`; reads all existing `/Annots` comments/highlights/links; adds native `/Highlight`, `/Underline`, `/StrikeOut` (with exact ISO 32000 `/QuadPoints` via automatic `find_text` search), sticky `/Text` notes, and `/FreeText` callouts.
+- **PDF 2.0 AES-256 Password Protection & Decryption (`protect_pdf`, `unlock_pdf`):** Encrypts PDFs natively using `lopdf`'s built-in `EncryptionVersion::V5` (`Aes256CryptFilter`) with OS CSPRNG 32-byte keys and granular print/copy/modify/annotate permissions; decrypts password-protected PDFs via `LoadOptions::with_password` back to standard unencrypted PDFs.
+- **AcroForm Field Authoring, Bookmarks & Logical `/PageLabels` (`add_form_fields`, `list_bookmarks`, `set_bookmarks`, `set_page_labels`):** Creates fillable `/Tx` text inputs, `/Btn` checkboxes, and `/Ch` dropdown menus directly on any PDF (round-trippable with `list_forms`/`fill_form`); reads and rewrites `/Outlines` bookmark trees and ISO 32000 `/PageLabels` number trees (`roman_lower`, `decimal`, prefixes like `A-`).
+- **Arlington-Style Deep PDF Audit (`validate_pdf_bytes`):** Audits `/Catalog` -> `/Pages` -> `/Page` `/Parent` back-pointers, `/MediaBox` geometry, `/Annots` `/Subtype` + `/Rect`, and `/Outlines` targets for dangling references (`arlington_checks_passed`, `dangling_refs`, `annotation_count`, `bookmark_count`), plus new CLI commands & `wave4_pdfcraft_workbench` bench.
+
 ## [0.1.250] - 2026-12-21
 
 Shipped **Zenko ZCraft Wave 3** — an OpenPDF-inspired, 100% pure-Rust **PDF Manipulation & Privacy Toolkit** (`organize_pdf`, `compress_pdf`, destructive `redact_pdf`, `images_to_pdf`, `stamp_pdf`, `sanitize_pdf`) plus one-click **WebUI ZCraft Vault Quick Actions** inside Zenko Hub (zero Ghostscript, zero qpdf, zero new crates).

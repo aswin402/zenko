@@ -18,6 +18,14 @@ pub struct PdfValidationReport {
     pub pdf_a_compliant: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pdf_a_level: Option<String>,
+    #[serde(default)]
+    pub arlington_checks_passed: bool,
+    #[serde(default)]
+    pub dangling_refs: usize,
+    #[serde(default)]
+    pub annotation_count: usize,
+    #[serde(default)]
+    pub bookmark_count: usize,
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
 }
@@ -140,6 +148,14 @@ pub fn validate_pdf_bytes(bytes: &[u8], check_pdf_a: bool) -> ZCraftResult<PdfVa
         ));
     }
 
+    // Arlington-inspired ISO 32000 structural object-graph audit (broken refs, Page/Parent/MediaBox, Annots, Outlines)
+    let (dangling_refs, annotation_count, bookmark_count, arlington_errors) =
+        audit_arlington_structure(&doc, &pages);
+    let arlington_checks_passed = arlington_errors.is_empty();
+    for msg in arlington_errors {
+        errors.push(msg);
+    }
+
     let valid = errors.is_empty();
     let pdf_a_compliant = check_pdf_a && valid;
 
@@ -155,9 +171,173 @@ pub fn validate_pdf_bytes(bytes: &[u8], check_pdf_a: bool) -> ZCraftResult<PdfVa
         pdf_a_checked: check_pdf_a,
         pdf_a_compliant,
         pdf_a_level,
+        arlington_checks_passed,
+        dangling_refs,
+        annotation_count,
+        bookmark_count,
         errors,
         warnings,
     })
+}
+
+fn audit_arlington_structure(
+    doc: &Document,
+    pages: &std::collections::BTreeMap<u32, lopdf::ObjectId>,
+) -> (usize, usize, usize, Vec<String>) {
+    let mut errors = Vec::new();
+    let mut dangling_refs = 0usize;
+    let mut annotation_count = 0usize;
+
+    // 1. Verify Catalog + `/Pages` entry exist
+    match doc.catalog() {
+        Ok(cat) => {
+            if let Ok(pages_ref) = cat.get(b"Pages").and_then(Object::as_reference) {
+                if !doc.objects.contains_key(&pages_ref) {
+                    dangling_refs += 1;
+                    errors.push(format!(
+                        "Arlington check: Catalog `/Pages` references missing object {:?}.",
+                        pages_ref
+                    ));
+                }
+            } else {
+                errors.push("Arlington check: Catalog missing `/Pages` reference.".to_string());
+            }
+        }
+        Err(_) => {
+            errors.push("Arlington check: Trailer missing valid `/Root` Catalog.".to_string());
+        }
+    }
+
+    // 2. Audit every Page's `/Parent`, `/MediaBox`, and `/Annots` entries
+    for (&page_num, &page_id) in pages {
+        let Ok(pdict) = doc.get_dictionary(page_id) else {
+            dangling_refs += 1;
+            errors.push(format!("Arlington check: Page {page_num} object missing."));
+            continue;
+        };
+        if let Ok(parent_ref) = pdict.get(b"Parent").and_then(Object::as_reference)
+            && !doc.objects.contains_key(&parent_ref)
+        {
+            dangling_refs += 1;
+            errors.push(format!(
+                "Arlington check: Page {page_num} `/Parent` references missing object {:?}.",
+                parent_ref
+            ));
+        }
+        if !has_valid_mediabox(doc, page_id) {
+            errors.push(format!(
+                "Arlington check: Page {page_num} missing valid 4-number `/MediaBox`."
+            ));
+        }
+        if let Ok(annots_obj) = pdict.get(b"Annots") {
+            let arr = match annots_obj {
+                Object::Array(a) => Some(a),
+                Object::Reference(rid) => {
+                    if !doc.objects.contains_key(rid) {
+                        dangling_refs += 1;
+                        errors.push(format!(
+                            "Arlington check: Page {page_num} `/Annots` references missing object {:?}.",
+                            rid
+                        ));
+                        None
+                    } else {
+                        doc.get_object(*rid).ok().and_then(|o| o.as_array().ok())
+                    }
+                }
+                _ => None,
+            };
+            if let Some(a) = arr {
+                for item in a {
+                    annotation_count += 1;
+                    let adict = match item {
+                        Object::Reference(rid) => {
+                            if !doc.objects.contains_key(rid) {
+                                dangling_refs += 1;
+                                errors.push(format!(
+                                    "Arlington check: Page {page_num} annotation ref {:?} is dangling.",
+                                    rid
+                                ));
+                                continue;
+                            }
+                            doc.get_dictionary(*rid).ok()
+                        }
+                        Object::Dictionary(d) => Some(d),
+                        _ => None,
+                    };
+                    if let Some(d) = adict {
+                        if d.get(b"Subtype").is_err() {
+                            errors.push(format!(
+                                "Arlington check: Page {page_num} annotation missing required `/Subtype`."
+                            ));
+                        }
+                        if d.get(b"Rect")
+                            .and_then(Object::as_array)
+                            .is_err_and(|_| true)
+                            || d.get(b"Rect")
+                                .and_then(Object::as_array)
+                                .is_ok_and(|r| r.len() != 4)
+                        {
+                            errors.push(format!(
+                                "Arlington check: Page {page_num} annotation missing valid 4-element `/Rect`."
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Count outline bookmark items & verify outline link references aren't dangling
+    let mut bookmark_count = 0usize;
+    if let Ok(cat) = doc.catalog()
+        && let Ok(outlines_ref) = cat.get(b"Outlines").and_then(Object::as_reference)
+    {
+        if let Ok(odict) = doc.get_dictionary(outlines_ref) {
+            if let Ok(first_id) = odict.get(b"First").and_then(Object::as_reference) {
+                let mut cur = Some(first_id);
+                let mut seen = std::collections::HashSet::new();
+                while let Some(id) = cur {
+                    if !seen.insert(id) || bookmark_count >= 512 {
+                        break;
+                    }
+                    let Ok(item) = doc.get_dictionary(id) else {
+                        dangling_refs += 1;
+                        errors.push(format!(
+                            "Arlington check: Outline item {:?} is dangling.",
+                            id
+                        ));
+                        break;
+                    };
+                    bookmark_count += 1;
+                    cur = item.get(b"Next").ok().and_then(|o| o.as_reference().ok());
+                }
+            }
+        } else {
+            dangling_refs += 1;
+            errors.push("Arlington check: Catalog `/Outlines` reference is dangling.".to_string());
+        }
+    }
+
+    (dangling_refs, annotation_count, bookmark_count, errors)
+}
+
+fn has_valid_mediabox(doc: &Document, page_id: lopdf::ObjectId) -> bool {
+    let mut cur = Some(page_id);
+    for _ in 0..8 {
+        let Some(id) = cur else {
+            return false;
+        };
+        let Ok(d) = doc.get_dictionary(id) else {
+            return false;
+        };
+        if let Ok(arr) = d.get(b"MediaBox").and_then(Object::as_array)
+            && arr.len() == 4
+        {
+            return true;
+        }
+        cur = d.get(b"Parent").ok().and_then(|o| o.as_reference().ok());
+    }
+    false
 }
 
 fn is_font_embedded(doc: &Document, font_dict: &lopdf::Dictionary) -> bool {

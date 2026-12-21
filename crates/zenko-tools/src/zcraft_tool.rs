@@ -35,20 +35,24 @@ use zenko_zcraft::constants::{
 };
 use zenko_zcraft::{
     BatchMode, DetailLevel, DocumentFormat, DocxCreateSpec, DocxEditRequest, DocxRedlineRequest,
-    ImagePageInput, PdfCreateSpec, PdfMargins, PdfSpatialOptions, PdfStampRequest, PptxCreateSpec,
-    PptxEditRequest, SheetSpec, SlideSpec, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest,
-    ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock, ZCraftDoc, ZCraftError, build_docx_bytes,
-    build_pdf_bytes, build_pptx_bytes, build_xlsx_bytes, compress_pdf_bytes,
-    convert_bytes_to_markdown, csv_to_xlsx_bytes, diff_document_texts, digest_zip_archive_bytes,
-    docx_to_markdown, docx_to_pdf_bytes, dump_document_blueprint, edit_docx_bytes, edit_pptx_bytes,
-    edit_xlsx_bytes, evaluate_workbook_formulas, execute_zcraft_batch, extract_pdf_spatial,
+    ImagePageInput, PdfAnnotationSpec, PdfBookmarkSpec, PdfCreateSpec, PdfFormFieldSpec,
+    PdfMargins, PdfPageLabelRange, PdfProtectRequest, PdfSpatialOptions, PdfStampRequest,
+    PptxCreateSpec, PptxEditRequest, SheetSpec, SlideSpec, XlsxCellPatch, XlsxCreateSpec,
+    XlsxEditRequest, ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock, ZCraftDoc, ZCraftError,
+    add_pdf_form_fields_bytes, annotate_pdf_bytes, build_docx_bytes, build_pdf_bytes,
+    build_pptx_bytes, build_xlsx_bytes, compress_pdf_bytes, convert_bytes_to_markdown,
+    csv_to_xlsx_bytes, diff_document_texts, digest_zip_archive_bytes, docx_to_markdown,
+    docx_to_pdf_bytes, dump_document_blueprint, edit_docx_bytes, edit_pptx_bytes, edit_xlsx_bytes,
+    evaluate_workbook_formulas, execute_zcraft_batch, extract_pdf_spatial,
     fill_docx_template_bytes, fill_pdf_forms, fill_pptx_template_bytes, images_to_pdf_bytes,
     inspect_docx_bytes, inspect_pdf_bytes, inspect_pptx_bytes, inspect_xlsx_bytes,
-    list_pdf_forms_bytes, merge_pdf_bytes, organize_pdf_bytes, parse_csv, parse_xlsx_workbook,
-    pptx_to_markdown, pptx_to_pdf_bytes, redact_pdf_bytes, redline_docx_bytes,
-    render_pdf_pages_to_png, run_zcraft_qa_gate, sanitize_pdf_bytes, split_pdf_bytes,
-    stamp_pdf_bytes, validate_docx_bytes, validate_pdf_bytes, validate_pptx_bytes,
-    validate_xlsx_bytes, watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
+    list_pdf_annotations_bytes, list_pdf_bookmarks_bytes, list_pdf_forms_bytes, merge_pdf_bytes,
+    organize_pdf_bytes, parse_csv, parse_xlsx_workbook, pptx_to_markdown, pptx_to_pdf_bytes,
+    protect_pdf_bytes, redact_pdf_bytes, redline_docx_bytes, render_pdf_pages_to_png,
+    run_zcraft_qa_gate, sanitize_pdf_bytes, search_pdf_bytes, set_pdf_bookmarks_bytes,
+    set_pdf_page_labels_bytes, split_pdf_bytes, stamp_pdf_bytes, unlock_pdf_bytes,
+    validate_docx_bytes, validate_pdf_bytes, validate_pptx_bytes, validate_xlsx_bytes,
+    watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
 };
 
 pub struct ZCraftTool;
@@ -133,6 +137,15 @@ impl Tool for ZCraftTool {
             ZCraftAction::StampPdf => handle_stamp_pdf(ctx, &args).await,
             ZCraftAction::SanitizePdf => handle_sanitize_pdf(ctx, &args).await,
             ZCraftAction::WatermarkPdf => handle_watermark_pdf(ctx, &args).await,
+            ZCraftAction::SearchPdf => handle_search_pdf(ctx, &args).await,
+            ZCraftAction::ListAnnotations => handle_list_annotations(ctx, &args).await,
+            ZCraftAction::AnnotatePdf => handle_annotate_pdf(ctx, &args).await,
+            ZCraftAction::ProtectPdf => handle_protect_pdf(ctx, &args).await,
+            ZCraftAction::UnlockPdf => handle_unlock_pdf(ctx, &args).await,
+            ZCraftAction::AddFormFields => handle_add_form_fields(ctx, &args).await,
+            ZCraftAction::ListBookmarks => handle_list_bookmarks(ctx, &args).await,
+            ZCraftAction::SetBookmarks => handle_set_bookmarks(ctx, &args).await,
+            ZCraftAction::SetPageLabels => handle_set_page_labels(ctx, &args).await,
             ZCraftAction::ListForms => handle_list_forms(ctx, &args).await,
             ZCraftAction::FillForm => handle_fill_form(ctx, &args).await,
             ZCraftAction::Preview => handle_preview(ctx, &args).await,
@@ -232,6 +245,18 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
     props.insert("bates_prefix".into(), json!({ "type": "string", "description": "Bates numbering prefix for `stamp_pdf` (e.g. `EXH-` -> `EXH-0001`)" }));
     props.insert("bates_start".into(), json!({ "type": "integer", "description": "Starting Bates number for `stamp_pdf` (default 1)" }));
     props.insert("bates_digits".into(), json!({ "type": "integer", "description": "Zero-padded Bates width for `stamp_pdf` (1..10, default 4)" }));
+    props.insert("query".into(), json!({ "type": "string", "description": "Literal search query for coordinate-grounded `search_pdf`" }));
+    props.insert("annotations".into(), json!({ "type": "array", "items": { "type": "object" }, "description": "Annotation specs for `annotate_pdf`: `[{ kind: \"highlight\"|\"underline\"|\"strikeout\"|\"note\"|\"freetext\", find_text?, page?, rect?: [x,y,w,h], contents?, author?, color?: \"#RRGGBB\" }]`" }));
+    props.insert("user_password".into(), json!({ "type": "string", "description": "Open password for `protect_pdf` (AES-256)" }));
+    props.insert("owner_password".into(), json!({ "type": "string", "description": "Owner/permissions password for `protect_pdf`" }));
+    props.insert("password".into(), json!({ "type": "string", "description": "Decryption password for `unlock_pdf`" }));
+    props.insert("allow_print".into(), json!({ "type": "boolean", "description": "Allow printing in `protect_pdf` (default true)" }));
+    props.insert("allow_copy".into(), json!({ "type": "boolean", "description": "Allow text copy in `protect_pdf` (default true)" }));
+    props.insert("allow_modify".into(), json!({ "type": "boolean", "description": "Allow content edits in `protect_pdf` (default false)" }));
+    props.insert("allow_annotate".into(), json!({ "type": "boolean", "description": "Allow annotations & form filling in `protect_pdf` (default true)" }));
+    props.insert("fields".into(), json!({ "type": "array", "items": { "type": "object" }, "description": "Interactive AcroForm field specs for `add_form_fields`: `[{ name, kind: \"text\"|\"checkbox\"|\"dropdown\", page, rect: [x,y,w,h], default_value?, options?, required?, readonly? }]`" }));
+    props.insert("bookmarks".into(), json!({ "type": "array", "items": { "type": "object" }, "description": "Outline bookmark entries for `set_bookmarks`: `[{ title, page, level? }]`" }));
+    props.insert("page_labels".into(), json!({ "type": "array", "items": { "type": "object" }, "description": "Logical `/PageLabels` ranges for `set_page_labels`: `[{ start_page, style: \"decimal\"|\"roman_lower\"|\"roman_upper\"|\"alpha_lower\"|\"alpha_upper\"|\"none\", prefix?, start_at? }]`" }));
     json!({
         "type": "object",
         "properties": Value::Object(props),
@@ -1788,6 +1813,406 @@ async fn handle_sanitize_pdf(
                 "Retry sanitize_pdf.",
             )
         })??;
+
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &out_bytes).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "vault_path": vault_path,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_search_pdf(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(args, "path", "Pass `path` to a PDF document to search.")?;
+    let query = req_str(args, "query", "Pass `query` text to locate with bounding boxes.")?
+        .to_string();
+    let case_sensitive = args
+        .get("case_insensitive")
+        .and_then(Value::as_bool)
+        .map(|ci| !ci)
+        .unwrap_or(false);
+    let in_path = resolve_input(ctx, raw_in)?;
+    let display = format_display_rel_path(&in_path, &ctx.workspace_dir, &ctx.hub_dir, raw_in);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let report = tokio::task::spawn_blocking(move || {
+        search_pdf_bytes(&src_bytes, &query, case_sensitive, None)
+    })
+    .await
+    .map_err(|e| ZCraftError::io(format!("search_pdf worker failed: {e}"), "Retry search_pdf."))??;
+
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "path": display,
+            "query": report.query,
+            "total_hits": report.total_hits,
+            "hits": report.hits,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_list_annotations(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(args, "path", "Pass `path` to a PDF document.")?;
+    let in_path = resolve_input(ctx, raw_in)?;
+    let display = format_display_rel_path(&in_path, &ctx.workspace_dir, &ctx.hub_dir, raw_in);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let annots = tokio::task::spawn_blocking(move || list_pdf_annotations_bytes(&src_bytes))
+        .await
+        .map_err(|e| {
+            ZCraftError::io(
+                format!("list_annotations worker failed: {e}"),
+                "Retry list_annotations.",
+            )
+        })??;
+
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "path": display,
+            "annotation_count": annots.len(),
+            "annotations": annots,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_annotate_pdf(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(args, "path", "Pass `path` to the source PDF.")?;
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw_in);
+    let specs_val = args.get("annotations").ok_or_else(|| {
+        ZCraftError::invalid_arg(
+            "missing required `annotations` array for `annotate_pdf`",
+            "Pass `annotations: [{ kind: \"highlight\", find_text: \"...\", contents: \"...\" }]`.",
+        )
+    })?;
+    let specs: Vec<PdfAnnotationSpec> = serde_json::from_value(specs_val.clone()).map_err(|e| {
+        ZCraftError::invalid_arg(
+            format!("invalid `annotations` array: {e}"),
+            "Each item requires `kind` (`highlight`|`underline`|`strikeout`|`note`|`freetext`) plus `find_text` or `page`+`rect`.",
+        )
+    })?;
+    let in_path = resolve_input(ctx, raw_in)?;
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let (out_bytes, receipt) =
+        tokio::task::spawn_blocking(move || annotate_pdf_bytes(&src_bytes, &specs))
+            .await
+            .map_err(|e| {
+                ZCraftError::io(
+                    format!("annotate_pdf worker failed: {e}"),
+                    "Retry annotate_pdf.",
+                )
+            })??;
+
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &out_bytes).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "vault_path": vault_path,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_protect_pdf(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(args, "path", "Pass `path` to the source PDF.")?;
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw_in);
+    let req = PdfProtectRequest {
+        user_password: args
+            .get("user_password")
+            .or_else(|| args.get("password"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        owner_password: args
+            .get("owner_password")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        allow_print: args
+            .get("allow_print")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        allow_copy: args
+            .get("allow_copy")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        allow_modify: args
+            .get("allow_modify")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        allow_annotate: args
+            .get("allow_annotate")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+    };
+    let in_path = resolve_input(ctx, raw_in)?;
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let (out_bytes, receipt) =
+        tokio::task::spawn_blocking(move || protect_pdf_bytes(&src_bytes, &req))
+            .await
+            .map_err(|e| {
+                ZCraftError::security(
+                    format!("protect_pdf worker failed: {e}"),
+                    "Retry protect_pdf.",
+                )
+            })??;
+
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &out_bytes).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "vault_path": vault_path,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_unlock_pdf(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(args, "path", "Pass `path` to the encrypted PDF.")?;
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw_in);
+    let password = args
+        .get("password")
+        .or_else(|| args.get("user_password"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let in_path = resolve_input(ctx, raw_in)?;
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let (out_bytes, receipt) =
+        tokio::task::spawn_blocking(move || unlock_pdf_bytes(&src_bytes, &password))
+            .await
+            .map_err(|e| {
+                ZCraftError::security(
+                    format!("unlock_pdf worker failed: {e}"),
+                    "Retry unlock_pdf.",
+                )
+            })??;
+
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &out_bytes).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "vault_path": vault_path,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_add_form_fields(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(args, "path", "Pass `path` to the source PDF.")?;
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw_in);
+    let fields_val = args.get("fields").ok_or_else(|| {
+        ZCraftError::invalid_arg(
+            "missing required `fields` array for `add_form_fields`",
+            "Pass `fields: [{ name, kind: \"text\"|\"checkbox\"|\"dropdown\", page: 1, rect: [x,y,w,h] }]`.",
+        )
+    })?;
+    let fields: Vec<PdfFormFieldSpec> = serde_json::from_value(fields_val.clone()).map_err(|e| {
+        ZCraftError::invalid_arg(
+            format!("invalid `fields` array: {e}"),
+            "Verify each form field has `name`, `kind`, `page`, and 4-number `rect`.",
+        )
+    })?;
+    let in_path = resolve_input(ctx, raw_in)?;
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let (out_bytes, receipt) =
+        tokio::task::spawn_blocking(move || add_pdf_form_fields_bytes(&src_bytes, &fields))
+            .await
+            .map_err(|e| {
+                ZCraftError::form(
+                    format!("add_form_fields worker failed: {e}"),
+                    "Retry add_form_fields.",
+                )
+            })??;
+
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &out_bytes).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "vault_path": vault_path,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_list_bookmarks(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(args, "path", "Pass `path` to a PDF document.")?;
+    let in_path = resolve_input(ctx, raw_in)?;
+    let display = format_display_rel_path(&in_path, &ctx.workspace_dir, &ctx.hub_dir, raw_in);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let bookmarks = tokio::task::spawn_blocking(move || list_pdf_bookmarks_bytes(&src_bytes))
+        .await
+        .map_err(|e| {
+            ZCraftError::io(
+                format!("list_bookmarks worker failed: {e}"),
+                "Retry list_bookmarks.",
+            )
+        })??;
+
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "path": display,
+            "bookmark_count": bookmarks.len(),
+            "bookmarks": bookmarks,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_set_bookmarks(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(args, "path", "Pass `path` to the source PDF.")?;
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw_in);
+    let bm_val = args.get("bookmarks").ok_or_else(|| {
+        ZCraftError::invalid_arg(
+            "missing `bookmarks` array for `set_bookmarks`",
+            "Pass `bookmarks: [{ title: \"Chapter 1\", page: 1 }]` (or `[]` to clear).",
+        )
+    })?;
+    let bookmarks: Vec<PdfBookmarkSpec> = serde_json::from_value(bm_val.clone()).map_err(|e| {
+        ZCraftError::invalid_arg(
+            format!("invalid `bookmarks` array: {e}"),
+            "Each bookmark entry requires `title` and 1-based `page`.",
+        )
+    })?;
+    let in_path = resolve_input(ctx, raw_in)?;
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let (out_bytes, receipt) =
+        tokio::task::spawn_blocking(move || set_pdf_bookmarks_bytes(&src_bytes, &bookmarks))
+            .await
+            .map_err(|e| {
+                ZCraftError::io(
+                    format!("set_bookmarks worker failed: {e}"),
+                    "Retry set_bookmarks.",
+                )
+            })??;
+
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &out_bytes).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "vault_path": vault_path,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_set_page_labels(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(args, "path", "Pass `path` to the source PDF.")?;
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw_in);
+    let lbl_val = args.get("page_labels").ok_or_else(|| {
+        ZCraftError::invalid_arg(
+            "missing `page_labels` array for `set_page_labels`",
+            "Pass `page_labels: [{ start_page: 1, style: \"roman_lower\" }, { start_page: 3, style: \"decimal\" }]`.",
+        )
+    })?;
+    let ranges: Vec<PdfPageLabelRange> = serde_json::from_value(lbl_val.clone()).map_err(|e| {
+        ZCraftError::invalid_arg(
+            format!("invalid `page_labels` array: {e}"),
+            "Verify each range has 1-based `start_page` and valid `style`.",
+        )
+    })?;
+    let in_path = resolve_input(ctx, raw_in)?;
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let (out_bytes, receipt) =
+        tokio::task::spawn_blocking(move || set_pdf_page_labels_bytes(&src_bytes, &ranges))
+            .await
+            .map_err(|e| {
+                ZCraftError::io(
+                    format!("set_page_labels worker failed: {e}"),
+                    "Retry set_page_labels.",
+                )
+            })??;
 
     let vault_path = write_output_with_vault(ctx, args, &out_path, &out_bytes).await?;
     Ok(ToolOutput::ok(
@@ -3510,6 +3935,156 @@ mod tests {
             .unwrap();
         assert!(!img_pdf.is_error, "images_to_pdf failed: {}", img_pdf.content);
         assert!(img_pdf.content.contains("\"images_embedded\": 1"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn zcraft_tool_wave4_pdfcraft_annotations_forms_encrypt_and_bookmarks() {
+        let base = std::env::temp_dir().join(format!("zenko_zcraft_w4_{}", zenko_core::new_id()));
+        let ws = base.join("ws");
+        let hub = base.join("hub");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&hub).unwrap();
+        let ctx = test_ctx(&ws, &hub);
+        let tool = ZCraftTool::new();
+
+        // 1. Create a PDF and add sticky-note annotation + fillable AcroForm fields + bookmarks + page labels
+        let created = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_pdf",
+                    "output": "intake.pdf",
+                    "title": "Onboarding Intake",
+                    "markdown": "# Section One\n\nPlease complete the interactive fields below.\n\n<!-- pagebreak -->\n\n# Appendix\n\nSign and return."
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!created.is_error, "create_pdf failed: {}", created.content);
+
+        let ann = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "annotate_pdf",
+                    "path": "intake.pdf",
+                    "output": "intake_ann.pdf",
+                    "annotations": [{
+                        "kind": "note",
+                        "page": 1,
+                        "rect": [480, 80, 24, 24],
+                        "contents": "Check tax ID",
+                        "author": "HR"
+                    }]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!ann.is_error, "annotate_pdf failed: {}", ann.content);
+        assert!(ann.content.contains("\"annotations_added\": 1"));
+
+        let authored = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "add_form_fields",
+                    "path": "intake_ann.pdf",
+                    "output": "intake_form.pdf",
+                    "fields": [{
+                        "name": "employee_name",
+                        "kind": "text",
+                        "page": 1,
+                        "rect": [54, 220, 220, 22],
+                        "required": true
+                    }]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!authored.is_error, "add_form_fields failed: {}", authored.content);
+        assert!(authored.content.contains("\"fields_added\": 1"));
+
+        let bm = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "set_bookmarks",
+                    "path": "intake_form.pdf",
+                    "bookmarks": [
+                        { "title": "Intake", "page": 1 },
+                        { "title": "Appendix", "page": 2 }
+                    ]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!bm.is_error, "set_bookmarks failed: {}", bm.content);
+
+        let lbl = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "set_page_labels",
+                    "path": "intake_form.pdf",
+                    "page_labels": [
+                        { "start_page": 1, "style": "roman_lower" },
+                        { "start_page": 2, "style": "decimal", "prefix": "A-" }
+                    ]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!lbl.is_error, "set_page_labels failed: {}", lbl.content);
+
+        // 2. Verify Arlington audit + AES-256 protect -> unlock roundtrip
+        let ver = tool
+            .execute(
+                &ctx,
+                json!({ "action": "verify", "path": "intake_form.pdf" }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!ver.is_error);
+        assert!(ver.content.contains("\"arlington_checks_passed\": true"));
+
+        let locked = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "protect_pdf",
+                    "path": "intake_form.pdf",
+                    "output": "intake_locked.pdf",
+                    "user_password": "zenko-pw"
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!locked.is_error, "protect_pdf failed: {}", locked.content);
+
+        let unlocked = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "unlock_pdf",
+                    "path": "intake_locked.pdf",
+                    "output": "intake_unlocked.pdf",
+                    "password": "zenko-pw"
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!unlocked.is_error, "unlock_pdf failed: {}", unlocked.content);
+        assert!(unlocked.content.contains("\"was_encrypted\": true"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

@@ -10092,6 +10092,15 @@ pub enum ZCraftAction {
     StampPdf,
     SanitizePdf,
     WatermarkPdf,
+    SearchPdf,
+    ListAnnotations,
+    AnnotatePdf,
+    ProtectPdf,
+    UnlockPdf,
+    AddFormFields,
+    ListBookmarks,
+    SetBookmarks,
+    SetPageLabels,
     ListForms,
     FillForm,
     Preview,
@@ -10135,6 +10144,15 @@ impl ZCraftAction {
             "stamp_pdf" | "stamp" | "bates_stamp" | "page_numbers_pdf" => Some(Self::StampPdf),
             "sanitize_pdf" | "scrub_metadata" | "strip_metadata" => Some(Self::SanitizePdf),
             "watermark_pdf" | "watermark" => Some(Self::WatermarkPdf),
+            "search_pdf" | "find_in_pdf" => Some(Self::SearchPdf),
+            "list_annotations" | "annotations" | "comments_pdf" => Some(Self::ListAnnotations),
+            "annotate_pdf" | "highlight_pdf" | "comment_pdf" => Some(Self::AnnotatePdf),
+            "protect_pdf" | "encrypt_pdf" | "lock_pdf" => Some(Self::ProtectPdf),
+            "unlock_pdf" | "decrypt_pdf" => Some(Self::UnlockPdf),
+            "add_form_fields" | "author_forms" | "create_form" => Some(Self::AddFormFields),
+            "list_bookmarks" | "bookmarks" | "outlines" => Some(Self::ListBookmarks),
+            "set_bookmarks" | "edit_bookmarks" | "set_outlines" => Some(Self::SetBookmarks),
+            "set_page_labels" | "page_labels" => Some(Self::SetPageLabels),
             "list_forms" | "forms" | "list_pdf_fields" => Some(Self::ListForms),
             "fill_form" | "fill_pdf_form" => Some(Self::FillForm),
             "preview" | "render" | "screenshot" | "rasterize" => Some(Self::Preview),
@@ -10171,6 +10189,15 @@ impl ZCraftAction {
             Self::StampPdf => "stamp_pdf",
             Self::SanitizePdf => "sanitize_pdf",
             Self::WatermarkPdf => "watermark_pdf",
+            Self::SearchPdf => "search_pdf",
+            Self::ListAnnotations => "list_annotations",
+            Self::AnnotatePdf => "annotate_pdf",
+            Self::ProtectPdf => "protect_pdf",
+            Self::UnlockPdf => "unlock_pdf",
+            Self::AddFormFields => "add_form_fields",
+            Self::ListBookmarks => "list_bookmarks",
+            Self::SetBookmarks => "set_bookmarks",
+            Self::SetPageLabels => "set_page_labels",
             Self::ListForms => "list_forms",
             Self::FillForm => "fill_form",
             Self::Preview => "preview",
@@ -10186,6 +10213,9 @@ impl ZCraftAction {
             | Self::Dump
             | Self::DigestArchive
             | Self::FormulaCheck
+            | Self::SearchPdf
+            | Self::ListAnnotations
+            | Self::ListBookmarks
             | Self::ListForms
             | Self::Preview
             | Self::Verify
@@ -10210,6 +10240,12 @@ impl ZCraftAction {
             | Self::StampPdf
             | Self::SanitizePdf
             | Self::WatermarkPdf
+            | Self::AnnotatePdf
+            | Self::ProtectPdf
+            | Self::UnlockPdf
+            | Self::AddFormFields
+            | Self::SetBookmarks
+            | Self::SetPageLabels
             | Self::FillForm => true,
         }
     }

@@ -167,6 +167,33 @@ struct PageExtraction {
     total_chars: usize,
 }
 
+/// Lightweight span entry exported internally for coordinate-grounded PDF search & auto-highlighting.
+#[derive(Debug, Clone)]
+pub(crate) struct LocatedPageSpan {
+    pub page: u32,
+    pub page_height: f32,
+    pub bbox: PdfBBox,
+    pub text: String,
+}
+
+/// Extracts visual lines with top-left bounding boxes across every page for coordinate-grounded search.
+pub(crate) fn extract_located_lines(doc: &Document) -> Vec<LocatedPageSpan> {
+    let mut out = Vec::new();
+    for (&page_num, &page_id) in &doc.get_pages() {
+        let pe = extract_single_page(doc, page_num, page_id);
+        let lines = cluster_region_into_lines(page_num, &pe.spans);
+        for line in lines {
+            out.push(LocatedPageSpan {
+                page: page_num,
+                page_height: pe.height_pt,
+                bbox: line.bbox,
+                text: line.text,
+            });
+        }
+    }
+    out
+}
+
 /// Runs Zenko's full pure-Rust Marker-inspired spatial layout extractor over a PDF byte stream.
 pub fn extract_pdf_spatial(
     bytes: &[u8],

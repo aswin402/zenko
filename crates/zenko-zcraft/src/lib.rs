@@ -49,9 +49,10 @@ pub use charts::{
 };
 pub use constants::{
     BATCH_MODE_NAMES, DEFAULT_THEME_ID, DOCUMENT_THEMES, INGEST_OUTPUT_MODES, PAGE_SIZE_PRESETS,
-    PDF_ORIENTATIONS, PDF_QUICK_OPS, PDF_VALID_ROTATIONS, SLIDE_TRANSITION_NAMES,
-    is_convertible_to_md_ext, is_extended_ingest_ext, lookup_exif_ifd0_tag,
-    lookup_svg_named_color, resolve_page_size, resolve_theme,
+    PDF_ANNOTATION_KINDS, PDF_FORM_FIELD_KINDS, PDF_ORIENTATIONS, PDF_PAGE_LABEL_STYLES,
+    PDF_QUICK_OPS, PDF_VALID_ROTATIONS, SLIDE_TRANSITION_NAMES, is_convertible_to_md_ext,
+    is_extended_ingest_ext, lookup_exif_ifd0_tag, lookup_svg_named_color, resolve_page_size,
+    resolve_theme,
 };
 pub use diff::{DiffEntry, DiffKind, DocumentDiffReport, diff_document_texts};
 pub use dump::{ZCraftBlueprint, ZCraftNodeIndexEntry, dump_document_blueprint};
@@ -68,15 +69,21 @@ pub use ir::{
 pub use ooxml::{OoxmlArchive, XmlEvent, decode_xml_entities, escape_xml, scan_xml_events};
 pub use ooxml_schema::{OoxmlFaultKind, OoxmlSchemaFault, OoxmlSchemaReport, audit_ooxml_schema};
 pub use pdf::{
-    FormFieldInfo, ImagePageInput, InlineSpan, InlineStyle, PdfBBox, PdfBuildReceipt,
-    PdfCompressReceipt, PdfCreateSpec, PdfImagesReceipt, PdfMargins, PdfMergeReceipt,
-    PdfOrganizeReceipt, PdfRagChunk, PdfRedactReceipt, PdfSanitizeReceipt, PdfSpatialBlock,
-    PdfSpatialOptions, PdfSpatialReport, PdfSplitReceipt, PdfStampReceipt, PdfStampRequest,
-    PdfValidationReport, PdfWatermarkReceipt, RenderedPagePng, SpatialBlockKind, build_pdf_bytes,
-    compress_pdf_bytes, extract_pdf_spatial, fill_pdf_forms, images_to_pdf_bytes,
-    inspect_pdf_bytes, list_pdf_forms_bytes, merge_pdf_bytes, organize_pdf_bytes,
-    parse_inline_spans, redact_pdf_bytes, render_pdf_pages_to_png, sanitize_pdf_bytes,
-    split_pdf_bytes, stamp_pdf_bytes, validate_pdf_bytes, watermark_pdf_bytes,
+    FormFieldInfo, ImagePageInput, InlineSpan, InlineStyle, PdfAnnotateReceipt, PdfAnnotationInfo,
+    PdfAnnotationKind, PdfAnnotationSpec, PdfAuthorFormsReceipt, PdfBBox, PdfBookmarkReceipt,
+    PdfBookmarkSpec, PdfBuildReceipt, PdfCompressReceipt, PdfCreateSpec, PdfFormFieldKind,
+    PdfFormFieldSpec, PdfImagesReceipt, PdfMargins, PdfMergeReceipt, PdfOrganizeReceipt,
+    PdfPageLabelRange, PdfPageLabelStyle, PdfPageLabelsReceipt, PdfProtectReceipt,
+    PdfProtectRequest, PdfRagChunk, PdfRedactReceipt, PdfSanitizeReceipt, PdfSearchHit,
+    PdfSearchReport, PdfSpatialBlock, PdfSpatialOptions, PdfSpatialReport, PdfSplitReceipt,
+    PdfStampReceipt, PdfStampRequest, PdfUnlockReceipt, PdfValidationReport, PdfWatermarkReceipt,
+    RenderedPagePng, SpatialBlockKind, add_pdf_form_fields_bytes, annotate_pdf_bytes,
+    build_pdf_bytes, compress_pdf_bytes, extract_pdf_spatial, fill_pdf_forms, images_to_pdf_bytes,
+    inspect_pdf_bytes, list_pdf_annotations_bytes, list_pdf_bookmarks_bytes, list_pdf_forms_bytes,
+    merge_pdf_bytes, organize_pdf_bytes, parse_inline_spans, protect_pdf_bytes, redact_pdf_bytes,
+    render_pdf_pages_to_png, sanitize_pdf_bytes, search_pdf_bytes, set_pdf_bookmarks_bytes,
+    set_pdf_page_labels_bytes, split_pdf_bytes, stamp_pdf_bytes, unlock_pdf_bytes,
+    validate_pdf_bytes, watermark_pdf_bytes,
 };
 pub use qa::{ZCraftQaReport, run_zcraft_qa_gate};
 pub use sheets::{
@@ -2081,5 +2088,221 @@ Prepared for **{{client}}** using *pure Rust* and `krilla` without ~~Chromium~~ 
         let img_insp = inspect_pdf_bytes(&img_pdf, None).expect("inspect img pdf");
         assert_eq!(img_insp.metadata.page_count, 2);
         assert!(img_insp.plain_text().contains("Scan Exhibit A"));
+    }
+
+    #[test]
+    fn wave4_pdfcraft_search_annotations_encrypt_forms_bookmarks_labels_and_arlington() {
+        // Build a 3-page PDF using Helvetica literal text so spatial coordinates are exact
+        let mut doc = LopdfDoc::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(Dictionary::from_iter([
+            (b"Type".to_vec(), Object::Name(b"Font".to_vec())),
+            (b"Subtype".to_vec(), Object::Name(b"Type1".to_vec())),
+            (b"BaseFont".to_vec(), Object::Name(b"Helvetica".to_vec())),
+        ]));
+        let res_id = doc.add_object(Dictionary::from_iter([(
+            b"Font".to_vec(),
+            Object::Dictionary(Dictionary::from_iter([(
+                b"F1".to_vec(),
+                Object::Reference(font_id),
+            )])),
+        )]));
+        let page_streams = [
+            "BT /F1 12 Tf 54 720 Td (Preface: Master Indemnity Agreement) Tj ET\n",
+            "BT /F1 12 Tf 54 700 Td (Clause 4.2 covers mutual indemnity obligations.) Tj ET\n",
+            "BT /F1 12 Tf 54 700 Td (Appendix A: Signer Intake Form) Tj ET\n",
+        ];
+        let mut kids = Vec::new();
+        for s in page_streams {
+            let cid = doc.add_object(Stream::new(Dictionary::new(), s.as_bytes().to_vec()));
+            let pid = doc.add_object(Dictionary::from_iter([
+                (b"Type".to_vec(), Object::Name(b"Page".to_vec())),
+                (b"Parent".to_vec(), Object::Reference(pages_id)),
+                (
+                    b"MediaBox".to_vec(),
+                    Object::Array(vec![
+                        Object::Integer(0),
+                        Object::Integer(0),
+                        Object::Integer(612),
+                        Object::Integer(792),
+                    ]),
+                ),
+                (b"Resources".to_vec(), Object::Reference(res_id)),
+                (b"Contents".to_vec(), Object::Reference(cid)),
+            ]));
+            kids.push(Object::Reference(pid));
+        }
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(Dictionary::from_iter([
+                (b"Type".to_vec(), Object::Name(b"Pages".to_vec())),
+                (b"Kids".to_vec(), Object::Array(kids)),
+                (b"Count".to_vec(), Object::Integer(3)),
+            ])),
+        );
+        let cat_id = doc.add_object(Dictionary::from_iter([
+            (b"Type".to_vec(), Object::Name(b"Catalog".to_vec())),
+            (b"Pages".to_vec(), Object::Reference(pages_id)),
+        ]));
+        doc.trailer.set(b"Root", Object::Reference(cat_id));
+        let mut base_pdf = Vec::new();
+        doc.save_to(&mut base_pdf).unwrap();
+
+        // 1. Coordinate-grounded `search_pdf_bytes`
+        let hits = search_pdf_bytes(&base_pdf, "indemnity", false, None).expect("search_pdf");
+        assert_eq!(hits.total_hits, 2);
+        assert_eq!(hits.hits[0].page, 1);
+        assert_eq!(hits.hits[1].page, 2);
+        assert!(hits.hits[1].bbox.w > 20.0);
+
+        // 2. Auto-highlight via `find_text` + explicit sticky note -> list back via `list_pdf_annotations_bytes`
+        let (annotated, ann_rcpt) = annotate_pdf_bytes(
+            &base_pdf,
+            &[
+                PdfAnnotationSpec {
+                    kind: PdfAnnotationKind::Highlight,
+                    page: None,
+                    find_text: Some("indemnity".into()),
+                    rect: None,
+                    contents: Some("Legal review required".into()),
+                    author: Some("Zenko Legal".into()),
+                    color: Some("#EA5829".into()),
+                },
+                PdfAnnotationSpec {
+                    kind: PdfAnnotationKind::Note,
+                    page: Some(2),
+                    find_text: None,
+                    rect: Some([500.0, 90.0, 24.0, 24.0]),
+                    contents: Some("Confirm cap amount".into()),
+                    author: Some("Counsel".into()),
+                    color: None,
+                },
+            ],
+        )
+        .expect("annotate");
+        assert_eq!(ann_rcpt.annotations_added, 3);
+        let listed = list_pdf_annotations_bytes(&annotated).expect("list_annotations");
+        assert_eq!(listed.len(), 3);
+        assert!(listed.iter().any(|a| a.subtype == "Highlight" && a.author.as_deref() == Some("Zenko Legal")));
+        assert!(listed.iter().any(|a| a.subtype == "Text" && a.contents.as_deref() == Some("Confirm cap amount")));
+
+        // 3. Author interactive AcroForm fields (`text`, `checkbox`, `dropdown`) + roundtrip fill!
+        let (with_forms, form_rcpt) = add_pdf_form_fields_bytes(
+            &annotated,
+            &[
+                PdfFormFieldSpec {
+                    name: "signer_name".into(),
+                    kind: PdfFormFieldKind::Text,
+                    page: 3,
+                    rect: [54.0, 140.0, 220.0, 22.0],
+                    default_value: None,
+                    options: vec![],
+                    required: true,
+                    readonly: false,
+                },
+                PdfFormFieldSpec {
+                    name: "accepted".into(),
+                    kind: PdfFormFieldKind::Checkbox,
+                    page: 3,
+                    rect: [54.0, 175.0, 16.0, 16.0],
+                    default_value: Some("false".into()),
+                    options: vec![],
+                    required: false,
+                    readonly: false,
+                },
+                PdfFormFieldSpec {
+                    name: "jurisdiction".into(),
+                    kind: PdfFormFieldKind::Dropdown,
+                    page: 3,
+                    rect: [54.0, 205.0, 180.0, 22.0],
+                    default_value: Some("US".into()),
+                    options: vec!["US".into(), "EU".into(), "UK".into()],
+                    required: false,
+                    readonly: false,
+                },
+            ],
+        )
+        .expect("add_form_fields");
+        assert_eq!(form_rcpt.fields_added, 3);
+        let listed_fields = list_pdf_forms_bytes(&with_forms).expect("list_forms");
+        assert_eq!(listed_fields.len(), 3);
+        let mut fill_vals = BTreeMap::new();
+        fill_vals.insert("signer_name".into(), "Ada Lovelace".into());
+        fill_vals.insert("accepted".into(), "true".into());
+        let (filled_forms, filled_n, missing) = fill_pdf_forms(&with_forms, &fill_vals).expect("fill");
+        assert_eq!(filled_n, 2);
+        assert!(missing.is_empty());
+
+        // 4. Bookmarks CRUD + Logical `/PageLabels` (i, 1, A-1)
+        let (with_bm, bm_rcpt) = set_pdf_bookmarks_bytes(
+            &filled_forms,
+            &[
+                PdfBookmarkSpec { title: "Preface".into(), page: 1, level: 1 },
+                PdfBookmarkSpec { title: "Indemnity Clause".into(), page: 2, level: 1 },
+                PdfBookmarkSpec { title: "Appendix A".into(), page: 3, level: 1 },
+            ],
+        )
+        .expect("set_bookmarks");
+        assert_eq!(bm_rcpt.bookmarks_written, 3);
+        let read_bm = list_pdf_bookmarks_bytes(&with_bm).expect("list_bookmarks");
+        assert_eq!(read_bm.len(), 3);
+        assert_eq!(read_bm[1].title, "Indemnity Clause");
+        assert_eq!(read_bm[1].page, 2);
+
+        let (with_labels, lbl_rcpt) = set_pdf_page_labels_bytes(
+            &with_bm,
+            &[
+                PdfPageLabelRange {
+                    start_page: 1,
+                    style: PdfPageLabelStyle::RomanLower,
+                    prefix: None,
+                    start_at: 1,
+                },
+                PdfPageLabelRange {
+                    start_page: 2,
+                    style: PdfPageLabelStyle::Decimal,
+                    prefix: None,
+                    start_at: 1,
+                },
+                PdfPageLabelRange {
+                    start_page: 3,
+                    style: PdfPageLabelStyle::Decimal,
+                    prefix: Some("A-".into()),
+                    start_at: 1,
+                },
+            ],
+        )
+        .expect("set_page_labels");
+        assert_eq!(lbl_rcpt.ranges_applied, 3);
+
+        // 5. Arlington structural audit passes cleanly with 0 dangling refs, 6 annots, 3 bookmarks
+        let val = validate_pdf_bytes(&with_labels, false).expect("validate arlington");
+        assert!(val.arlington_checks_passed, "arlington errors: {:?}", val.errors);
+        assert_eq!(val.dangling_refs, 0);
+        assert_eq!(val.annotation_count, 6);
+        assert_eq!(val.bookmark_count, 3);
+
+        // 6. PDF 2.0 AES-256 Password Protect -> reject wrong password -> unlock cleanly!
+        let (locked, prot_rcpt) = protect_pdf_bytes(
+            &with_labels,
+            &PdfProtectRequest {
+                user_password: "open-sesame".into(),
+                owner_password: "admin-secret".into(),
+                allow_print: true,
+                allow_copy: false,
+                allow_modify: false,
+                allow_annotate: true,
+            },
+        )
+        .expect("protect_pdf");
+        assert!(prot_rcpt.encrypted);
+        assert!(LopdfDoc::load_mem(&locked).unwrap().is_encrypted());
+        assert!(unlock_pdf_bytes(&locked, "wrong-password").is_err());
+
+        let (unlocked, unl_rcpt) = unlock_pdf_bytes(&locked, "open-sesame").expect("unlock_pdf");
+        assert!(unl_rcpt.was_encrypted);
+        assert_eq!(unl_rcpt.pages, 3);
+        assert!(!LopdfDoc::load_mem(&unlocked).unwrap().is_encrypted());
+        assert!(inspect_pdf_bytes(&unlocked, None).unwrap().plain_text().contains("Indemnity"));
     }
 }

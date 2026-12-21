@@ -1727,6 +1727,91 @@ pub(crate) enum ZCraftCmd {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
+    /// Search text in a PDF and return exact page & coordinate bounding boxes
+    SearchPdf {
+        /// Source PDF path
+        input: PathBuf,
+        /// Literal text query to locate
+        query: String,
+        /// Require exact case match
+        #[arg(long)]
+        case_sensitive: bool,
+    },
+    /// List or add PDF review annotations (highlights, underlines, strikeouts, sticky notes, freetext)
+    AnnotatePdf {
+        /// Source PDF path
+        input: PathBuf,
+        /// Output PDF path when adding annotations (defaults to overwriting input)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Optional JSON array of annotation specs (lists existing annotations when omitted)
+        #[arg(long)]
+        annotations_json: Option<String>,
+    },
+    /// Encrypt a PDF with PDF 2.0 AES-256 passwords & permissions
+    ProtectPdf {
+        /// Source PDF path
+        input: PathBuf,
+        /// Output encrypted PDF path
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// User password required to open the PDF
+        #[arg(long, default_value = "")]
+        user_password: String,
+        /// Owner password for full permissions
+        #[arg(long, default_value = "")]
+        owner_password: String,
+        /// Disallow printing
+        #[arg(long)]
+        no_print: bool,
+        /// Disallow text copying
+        #[arg(long)]
+        no_copy: bool,
+    },
+    /// Decrypt a password-protected PDF back to an unencrypted PDF
+    UnlockPdf {
+        /// Encrypted PDF path
+        input: PathBuf,
+        /// Output decrypted PDF path
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Decryption password
+        #[arg(long)]
+        password: String,
+    },
+    /// Author interactive AcroForm fields (`text`, `checkbox`, `dropdown`) onto any PDF
+    AddFormFields {
+        /// Source PDF path
+        input: PathBuf,
+        /// Output PDF path
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// JSON array of AcroForm field specs
+        #[arg(long)]
+        fields_json: String,
+    },
+    /// List or replace PDF `/Outlines` bookmarks
+    Bookmarks {
+        /// Source PDF path
+        input: PathBuf,
+        /// Optional JSON array of bookmark entries `[{"title":"Intro","page":1}]` (lists when omitted)
+        #[arg(long)]
+        set_json: Option<String>,
+        /// Output PDF path when setting bookmarks
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Set logical ISO 32000 `/PageLabels` numbering ranges (`roman_lower`, `decimal`, prefixes)
+    PageLabels {
+        /// Source PDF path
+        input: PathBuf,
+        /// Output PDF path
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// JSON array of page label ranges
+        #[arg(long)]
+        labels_json: String,
+    },
     /// Stamp a diagonal translucent text watermark onto a PDF
     Watermark {
         /// Source PDF path

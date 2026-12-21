@@ -10,6 +10,7 @@ pub mod ops;
 pub mod render;
 pub mod spatial;
 pub mod validate;
+pub mod workbench;
 
 pub use inline::{InlineSpan, InlineStyle, parse_inline_spans};
 pub use layout::{PdfBuildReceipt, PdfCreateSpec, PdfMargins, build_pdf_bytes};
@@ -26,3 +27,11 @@ pub use spatial::{
     extract_pdf_spatial,
 };
 pub use validate::{PdfValidationReport, validate_pdf_bytes};
+pub use workbench::{
+    PdfAnnotateReceipt, PdfAnnotationInfo, PdfAnnotationKind, PdfAnnotationSpec,
+    PdfAuthorFormsReceipt, PdfBookmarkReceipt, PdfBookmarkSpec, PdfFormFieldKind, PdfFormFieldSpec,
+    PdfPageLabelRange, PdfPageLabelStyle, PdfPageLabelsReceipt, PdfProtectReceipt,
+    PdfProtectRequest, PdfSearchHit, PdfSearchReport, PdfUnlockReceipt, add_pdf_form_fields_bytes,
+    annotate_pdf_bytes, list_pdf_annotations_bytes, list_pdf_bookmarks_bytes, protect_pdf_bytes,
+    search_pdf_bytes, set_pdf_bookmarks_bytes, set_pdf_page_labels_bytes, unlock_pdf_bytes,
+};
