@@ -51,6 +51,9 @@ const ACTION_LABELS: Readonly<Record<string, string>> = {
   redline_docx: 'Redlined Word Doc',
   fill_template: 'Rendered Template',
   edit_xlsx: 'Edited Workbook',
+  read_range: 'Read Excel Range',
+  transform_xlsx: 'Transformed Workbook',
+  pivot_xlsx: 'Built Pivot Table',
   formula_check: 'Audited Formulas',
   edit_pptx: 'Edited Deck',
   convert: 'Converted Document',
@@ -115,6 +118,7 @@ function formatBytes(bytes: number | undefined): string | null {
 function FormatIcon({ ext }: { ext: string }) {
   switch (ext) {
     case 'xlsx':
+    case 'ods':
     case 'csv':
       return <Table2 className="size-4 shrink-0 text-[var(--accent)]" />
     case 'pptx':

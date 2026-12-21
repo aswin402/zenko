@@ -60,6 +60,11 @@ pub(crate) fn parse_xlsx_from_archive(archive: &OoxmlArchive) -> ZCraftResult<Wo
     };
 
     let mut wb = WorkbookModel::default();
+    if archive.contains("xl/styles.xml")
+        && let Ok(styles_xml) = archive.read_entry_utf8("xl/styles.xml")
+    {
+        wb.style_formats = crate::sheets::numfmt::parse_styles_numfmts(&styles_xml);
+    }
     if archive.contains("docProps/core.xml")
         && let Ok(core_xml) = archive.read_entry_utf8("docProps/core.xml")
     {
@@ -137,7 +142,7 @@ pub fn inspect_xlsx_bytes(bytes: &[u8], path: Option<String>) -> ZCraftResult<Xl
             level: 1,
             text: sheet.name.clone(),
         });
-        let dense = sheet.to_dense_rows();
+        let dense = sheet.to_formatted_dense_rows(&wb.style_formats);
         if !dense.is_empty() {
             let headers = dense[0].clone();
             let data_rows = dense[1..].to_vec();

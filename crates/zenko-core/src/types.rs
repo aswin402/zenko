@@ -10079,6 +10079,9 @@ pub enum ZCraftAction {
     FillTemplate,
     CreateXlsx,
     EditXlsx,
+    ReadRange,
+    TransformXlsx,
+    PivotXlsx,
     FormulaCheck,
     CreatePptx,
     EditPptx,
@@ -10127,6 +10130,11 @@ impl ZCraftAction {
                 Some(Self::CreateXlsx)
             }
             "edit_xlsx" | "patch_xlsx" | "update_cells" => Some(Self::EditXlsx),
+            "read_range" | "slice_xlsx" | "xlsx_range" => Some(Self::ReadRange),
+            "transform_xlsx" | "filter_xlsx" | "sort_xlsx" | "deduplicate_xlsx" => {
+                Some(Self::TransformXlsx)
+            }
+            "pivot_xlsx" | "pivot" | "groupby_xlsx" => Some(Self::PivotXlsx),
             "formula_check" | "check_formulas" | "audit_formulas" | "recalc" => {
                 Some(Self::FormulaCheck)
             }
@@ -10176,6 +10184,9 @@ impl ZCraftAction {
             Self::FillTemplate => "fill_template",
             Self::CreateXlsx => "create_xlsx",
             Self::EditXlsx => "edit_xlsx",
+            Self::ReadRange => "read_range",
+            Self::TransformXlsx => "transform_xlsx",
+            Self::PivotXlsx => "pivot_xlsx",
             Self::FormulaCheck => "formula_check",
             Self::CreatePptx => "create_pptx",
             Self::EditPptx => "edit_pptx",
@@ -10212,6 +10223,7 @@ impl ZCraftAction {
             | Self::ToMarkdown
             | Self::Dump
             | Self::DigestArchive
+            | Self::ReadRange
             | Self::FormulaCheck
             | Self::SearchPdf
             | Self::ListAnnotations
@@ -10228,6 +10240,8 @@ impl ZCraftAction {
             | Self::FillTemplate
             | Self::CreateXlsx
             | Self::EditXlsx
+            | Self::TransformXlsx
+            | Self::PivotXlsx
             | Self::CreatePptx
             | Self::EditPptx
             | Self::Convert

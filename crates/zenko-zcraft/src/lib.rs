@@ -50,9 +50,9 @@ pub use charts::{
 pub use constants::{
     BATCH_MODE_NAMES, DEFAULT_THEME_ID, DOCUMENT_THEMES, INGEST_OUTPUT_MODES, PAGE_SIZE_PRESETS,
     PDF_ANNOTATION_KINDS, PDF_FORM_FIELD_KINDS, PDF_ORIENTATIONS, PDF_PAGE_LABEL_STYLES,
-    PDF_QUICK_OPS, PDF_VALID_ROTATIONS, SLIDE_TRANSITION_NAMES, is_convertible_to_md_ext,
-    is_extended_ingest_ext, lookup_exif_ifd0_tag, lookup_svg_named_color, resolve_page_size,
-    resolve_theme,
+    PDF_QUICK_OPS, PDF_VALID_ROTATIONS, SLIDE_TRANSITION_NAMES, XLSX_FILTER_OPS, XLSX_PIVOT_AGGS,
+    is_convertible_to_md_ext, is_extended_ingest_ext, lookup_exif_ifd0_tag, lookup_svg_named_color,
+    resolve_page_size, resolve_theme,
 };
 pub use diff::{DiffEntry, DiffKind, DocumentDiffReport, diff_document_texts};
 pub use dump::{ZCraftBlueprint, ZCraftNodeIndexEntry, dump_document_blueprint};
@@ -88,12 +88,16 @@ pub use pdf::{
 pub use qa::{ZCraftQaReport, run_zcraft_qa_gate};
 pub use sheets::{
     CellCoord, CellData, CellFormulaDiag, CellValue, ConditionalRuleSpec, DataValidationSpec,
-    FormulaCheckReport, FormulaErrorKind, SheetGrid, SheetSpec, WorkbookModel, XlsxBuildReceipt,
-    XlsxCellPatch, XlsxCreateSpec, XlsxEditReceipt, XlsxEditRequest, XlsxInspectSummary,
-    XlsxValidationReport, build_xlsx_bytes, csv_to_xlsx_bytes, edit_xlsx_bytes,
-    evaluate_workbook_formulas, format_a1, inspect_xlsx_bytes, parse_a1, parse_csv,
-    parse_sheet_cell_ref, parse_xlsx_workbook, validate_xlsx_bytes, write_csv, xlsx_to_csv,
-    xlsx_to_markdown, xlsx_to_pdf_bytes,
+    FormulaCheckReport, FormulaErrorKind, PivotAgg, SheetGrid, SheetSpec, WorkbookModel,
+    XlsxBuildReceipt, XlsxCellPatch, XlsxCreateSpec, XlsxEditReceipt, XlsxEditRequest,
+    XlsxFilterOp, XlsxFilterSpec, XlsxInspectSummary, XlsxPivotReceipt, XlsxPivotRequest,
+    XlsxRangeSlice, XlsxSortSpec, XlsxTransformReceipt, XlsxTransformRequest, XlsxValidationReport,
+    build_xlsx_bytes, builtin_numfmt_code, csv_to_xlsx_bytes, edit_xlsx_bytes,
+    evaluate_workbook_formulas, excel_serial_to_ymd, format_a1, format_cell_value_with_numfmt,
+    format_excel_number, inspect_xlsx_bytes, parse_a1, parse_csv, parse_sheet_cell_ref,
+    parse_styles_numfmts, parse_xlsx_workbook, pivot_xlsx_bytes, read_xlsx_range_bytes,
+    transform_xlsx_bytes, validate_xlsx_bytes, write_csv, xlsx_to_csv, xlsx_to_markdown,
+    xlsx_to_pdf_bytes, ymd_to_excel_serial,
 };
 pub use slides::{
     DeckModel, FittedTextLayout, ParsedShape, ParsedSlide, ParsedSlideChart, ParsedSlideTable,
@@ -2304,5 +2308,159 @@ Prepared for **{{client}}** using *pure Rust* and `krilla` without ~~Chromium~~ 
         assert_eq!(unl_rcpt.pages, 3);
         assert!(!LopdfDoc::load_mem(&unlocked).unwrap().is_encrypted());
         assert!(inspect_pdf_bytes(&unlocked, None).unwrap().plain_text().contains("Indemnity"));
+    }
+
+    #[test]
+    fn wave5_gridcraft_formulas_numfmt_transform_pivot_and_ods() {
+        // 1. Verify Excel numfmt rendering + O(1) 1900 serial date calendar math
+        assert_eq!(format_excel_number(12345.678, "$#,##0.00"), "$12,345.68");
+        assert_eq!(format_excel_number(0.145, "0.0%"), "14.5%");
+        assert_eq!(format_excel_number(-2500.5, "$#,##0.00;($#,##0.00)"), "($2,500.50)");
+        let d_serial = ymd_to_excel_serial(2026, 3, 15);
+        assert_eq!(excel_serial_to_ymd(d_serial), (2026, 3, 15));
+        assert_eq!(format_excel_number(d_serial as f64, "yyyy-mm-dd"), "2026-03-15");
+
+        // 2. Build a sales workbook testing 90+ formulas (`SUMIFS`, `COUNTIFS`, `AVERAGEIFS`,
+        //    `SUMPRODUCT`, `LET`, `SWITCH`, `DATE`, `EOMONTH`, `TEXTJOIN`, `TEXT`, `RANK`, `PERCENTILE`, `IFNA`)
+        let (xlsx_bytes, rcpt) = build_xlsx_bytes(&XlsxCreateSpec {
+            title: Some("Sales Analytics".into()),
+            sheets: vec![
+                SheetSpec {
+                    name: "Sales".into(),
+                    headers: vec![
+                        "Region".into(),
+                        "Quarter".into(),
+                        "Rep".into(),
+                        "Units".into(),
+                        "Revenue".into(),
+                    ],
+                    rows: vec![
+                        vec![json!("North"), json!("Q1"), json!("Ada"), json!(10), json!(1200)],
+                        vec![json!("North"), json!("Q2"), json!("Ada"), json!(15), json!(1800)],
+                        vec![json!("South"), json!("Q1"), json!("Grace"), json!(8), json!(950)],
+                        vec![json!("South"), json!("Q2"), json!("Grace"), json!(20), json!(2400)],
+                        vec![json!("North"), json!("Q1"), json!("Ada"), json!(10), json!(1200)], // duplicate!
+                        vec![json!("West"), json!("Q1"), json!("Linus"), json!(5), json!(500)],
+                    ],
+                    column_formats: vec![
+                        "general".into(),
+                        "general".into(),
+                        "general".into(),
+                        "integer".into(),
+                        "currency".into(),
+                    ],
+                    ..Default::default()
+                },
+                SheetSpec {
+                    name: "KPIs".into(),
+                    headers: vec!["Metric".into(), "Formula".into()],
+                    rows: vec![
+                        vec![json!("North Q1 Rev"), json!("=SUMIFS(Sales!E2:E7,Sales!A2:A7,\"North\",Sales!B2:B7,\"Q1\")")],
+                        vec![json!("North Count"), json!("=COUNTIFS(Sales!A2:A7,\"North\",Sales!E2:E7,\">=1500\")")],
+                        vec![json!("South Avg"), json!("=AVERAGEIFS(Sales!E2:E7,Sales!A2:A7,\"South\")")],
+                        vec![json!("Weighted"), json!("=SUMPRODUCT(Sales!D2:D7,Sales!E2:E7)")],
+                        vec![json!("LetCalc"), json!("=LET(x,12,y,x*3,y+4)")],
+                        vec![json!("Switch"), json!("=SWITCH(\"Q2\",\"Q1\",1,\"Q2\",2,0)")],
+                        vec![json!("DateFmt"), json!("=TEXT(DATE(2026,6,15),\"yyyy-mm-dd\")")],
+                        vec![json!("EndMonthDay"), json!("=DAY(EOMONTH(DATE(2026,2,10),0))")],
+                        vec![json!("Joined"), json!("=TEXTJOIN(\"-\",TRUE,\"Zenko\",\"\",\"ZCraft\")")],
+                        vec![json!("RankTop"), json!("=RANK(2400,Sales!E2:E7)")],
+                        vec![json!("P50"), json!("=PERCENTILE(Sales!E2:E7,0.5)")],
+                        vec![json!("IfNaGuard"), json!("=IFNA(VLOOKUP(\"Missing\",Sales!A2:E7,5,FALSE),999)")],
+                    ],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })
+        .expect("build wave5 xlsx");
+        assert!(rcpt.formula_report.zero_errors, "formula errors: {:?}", rcpt.formula_report.errors);
+        assert_eq!(rcpt.formula_report.evaluated_cells.get("KPIs!B2"), Some(&CellValue::Number(2400.0)));
+        assert_eq!(rcpt.formula_report.evaluated_cells.get("KPIs!B3"), Some(&CellValue::Number(1.0)));
+        assert_eq!(rcpt.formula_report.evaluated_cells.get("KPIs!B4"), Some(&CellValue::Number(1675.0)));
+        assert_eq!(rcpt.formula_report.evaluated_cells.get("KPIs!B6"), Some(&CellValue::Number(40.0)));
+        assert_eq!(rcpt.formula_report.evaluated_cells.get("KPIs!B7"), Some(&CellValue::Number(2.0)));
+        assert_eq!(rcpt.formula_report.evaluated_cells.get("KPIs!B8"), Some(&CellValue::Text("2026-06-15".into())));
+        assert_eq!(rcpt.formula_report.evaluated_cells.get("KPIs!B9"), Some(&CellValue::Number(28.0)));
+        assert_eq!(rcpt.formula_report.evaluated_cells.get("KPIs!B10"), Some(&CellValue::Text("Zenko-ZCraft".into())));
+        assert_eq!(rcpt.formula_report.evaluated_cells.get("KPIs!B11"), Some(&CellValue::Number(1.0)));
+        assert_eq!(rcpt.formula_report.evaluated_cells.get("KPIs!B13"), Some(&CellValue::Number(999.0)));
+
+        // Verify numfmt renders `$1,200.00` inside Markdown & targeted range slice!
+        let md = xlsx_to_markdown(&xlsx_bytes).expect("xlsx->md");
+        assert!(md.contains("$1,200.00"), "expected formatted currency in markdown:\n{md}");
+        let slice = read_xlsx_range_bytes(&xlsx_bytes, "Sales!A1:E3").expect("read_range");
+        assert_eq!(slice.row_count, 3);
+        assert_eq!(slice.rows[1][4], "$1,200.00");
+
+        // 3. Deterministic transform: deduplicate + filter Revenue >= 950 + sort Revenue desc into `CleanSales`
+        let (tx_bytes, tx_rcpt) = transform_xlsx_bytes(
+            &xlsx_bytes,
+            &XlsxTransformRequest {
+                sheet: Some("Sales".into()),
+                target_sheet: Some("CleanSales".into()),
+                has_header: true,
+                filters: vec![XlsxFilterSpec {
+                    column: "Revenue".into(),
+                    op: "gte".into(),
+                    value: Some(json!(950)),
+                }],
+                sort_by: vec![XlsxSortSpec {
+                    column: "Revenue".into(),
+                    descending: true,
+                }],
+                deduplicate_columns: Some(vec!["Region".into(), "Quarter".into(), "Rep".into()]),
+                deduplicate_all: false,
+                limit: None,
+            },
+        )
+        .expect("transform_xlsx");
+        assert_eq!(tx_rcpt.rows_before, 6);
+        assert_eq!(tx_rcpt.rows_filtered_out, 1); // West 500 filtered out
+        assert_eq!(tx_rcpt.duplicates_removed, 1); // duplicate North Q1 removed
+        assert_eq!(tx_rcpt.rows_after, 4);
+        let clean_top = read_xlsx_range_bytes(&tx_bytes, "CleanSales!A1:E5").expect("read CleanSales");
+        assert_eq!(clean_top.rows[1][0], "South"); // 2400 first!
+
+        // 4. Live Pivot cross-tab (`Region` x `Quarter`, `sum` of `Revenue`, live `=SUMIFS` formulas!)
+        let (piv_bytes, piv_rcpt) = pivot_xlsx_bytes(
+            &tx_bytes,
+            &XlsxPivotRequest {
+                source_sheet: Some("CleanSales".into()),
+                target_sheet: Some("RevPivot".into()),
+                row_field: "Region".into(),
+                col_field: Some("Quarter".into()),
+                value_field: "Revenue".into(),
+                agg: "sum".into(),
+                live_formulas: true,
+            },
+        )
+        .expect("pivot_xlsx");
+        assert_eq!(piv_rcpt.row_groups, 2); // North, South
+        assert_eq!(piv_rcpt.col_groups, 2); // Q1, Q2
+        assert!(piv_rcpt.formula_report.zero_errors, "pivot formula errors: {:?}", piv_rcpt.formula_report.errors);
+        assert!((piv_rcpt.grand_total - 6350.0).abs() < 1e-6, "got grand_total={}", piv_rcpt.grand_total);
+        let piv_slice = read_xlsx_range_bytes(&piv_bytes, "RevPivot!A1:D4").expect("read RevPivot");
+        assert!(piv_slice.formulas.values().any(|f| f.contains("SUMIFS")));
+        assert!(validate_xlsx_bytes(&piv_bytes).expect("validate pivot xlsx").valid);
+
+        // 5. Pure-Rust LibreOffice `.ods` spreadsheet ingestion -> GFM Markdown!
+        let mut ods_zip = OoxmlArchive::new();
+        let ods_content = concat!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>"#,
+            r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">"#,
+            r#"<office:body><office:spreadsheet>"#,
+            r#"<table:table table:name="Budget">"#,
+            r#"<table:table-row><table:table-cell><text:p>Dept</text:p></table:table-cell><table:table-cell><text:p>Spend</text:p></table:table-cell></table:table-row>"#,
+            r#"<table:table-row><table:table-cell><text:p>Engineering</text:p></table:table-cell><table:table-cell office:value="42000"><text:p>$42,000</text:p></table:table-cell></table:table-row>"#,
+            r#"</table:table></office:spreadsheet></office:body></office:document-content>"#,
+        );
+        ods_zip.write_entry("content.xml", ods_content.as_bytes()).unwrap();
+        let ods_bytes = ods_zip.to_bytes().unwrap();
+        let ods_md = convert_bytes_to_markdown("budget.ods", &ods_bytes, 0, None).expect("ods->md");
+        assert_eq!(ods_md.converter, "ods");
+        assert!(ods_md.markdown.contains("# Budget"));
+        assert!(ods_md.markdown.contains("Engineering"));
+        assert!(ods_md.markdown.contains("$42,000"));
     }
 }

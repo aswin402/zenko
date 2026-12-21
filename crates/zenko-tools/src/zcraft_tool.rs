@@ -31,14 +31,16 @@ use zenko_core::{
 };
 use zenko_zcraft::constants::{
     BATCH_MODE_NAMES, DOCUMENT_THEMES, INGEST_OUTPUT_MODES, MAX_DOC_FILE_BYTES, PAGE_SIZE_PRESETS,
-    PDF_ORIENTATIONS, SLIDE_TRANSITION_NAMES, is_convertible_to_md_ext, is_extended_ingest_ext,
+    PDF_ORIENTATIONS, SLIDE_TRANSITION_NAMES, XLSX_PIVOT_AGGS, is_convertible_to_md_ext,
+    is_extended_ingest_ext,
 };
 use zenko_zcraft::{
     BatchMode, DetailLevel, DocumentFormat, DocxCreateSpec, DocxEditRequest, DocxRedlineRequest,
     ImagePageInput, PdfAnnotationSpec, PdfBookmarkSpec, PdfCreateSpec, PdfFormFieldSpec,
     PdfMargins, PdfPageLabelRange, PdfProtectRequest, PdfSpatialOptions, PdfStampRequest,
     PptxCreateSpec, PptxEditRequest, SheetSpec, SlideSpec, XlsxCellPatch, XlsxCreateSpec,
-    XlsxEditRequest, ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock, ZCraftDoc, ZCraftError,
+    XlsxEditRequest, XlsxFilterSpec, XlsxPivotRequest, XlsxSortSpec, XlsxTransformRequest,
+    ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock, ZCraftDoc, ZCraftError,
     add_pdf_form_fields_bytes, annotate_pdf_bytes, build_docx_bytes, build_pdf_bytes,
     build_pptx_bytes, build_xlsx_bytes, compress_pdf_bytes, convert_bytes_to_markdown,
     csv_to_xlsx_bytes, diff_document_texts, digest_zip_archive_bytes, docx_to_markdown,
@@ -47,12 +49,13 @@ use zenko_zcraft::{
     fill_docx_template_bytes, fill_pdf_forms, fill_pptx_template_bytes, images_to_pdf_bytes,
     inspect_docx_bytes, inspect_pdf_bytes, inspect_pptx_bytes, inspect_xlsx_bytes,
     list_pdf_annotations_bytes, list_pdf_bookmarks_bytes, list_pdf_forms_bytes, merge_pdf_bytes,
-    organize_pdf_bytes, parse_csv, parse_xlsx_workbook, pptx_to_markdown, pptx_to_pdf_bytes,
-    protect_pdf_bytes, redact_pdf_bytes, redline_docx_bytes, render_pdf_pages_to_png,
-    run_zcraft_qa_gate, sanitize_pdf_bytes, search_pdf_bytes, set_pdf_bookmarks_bytes,
-    set_pdf_page_labels_bytes, split_pdf_bytes, stamp_pdf_bytes, unlock_pdf_bytes,
-    validate_docx_bytes, validate_pdf_bytes, validate_pptx_bytes, validate_xlsx_bytes,
-    watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
+    organize_pdf_bytes, parse_csv, parse_xlsx_workbook, pivot_xlsx_bytes, pptx_to_markdown,
+    pptx_to_pdf_bytes, protect_pdf_bytes, read_xlsx_range_bytes, redact_pdf_bytes,
+    redline_docx_bytes, render_pdf_pages_to_png, run_zcraft_qa_gate, sanitize_pdf_bytes,
+    search_pdf_bytes, set_pdf_bookmarks_bytes, set_pdf_page_labels_bytes, split_pdf_bytes,
+    stamp_pdf_bytes, transform_xlsx_bytes, unlock_pdf_bytes, validate_docx_bytes,
+    validate_pdf_bytes, validate_pptx_bytes, validate_xlsx_bytes, watermark_pdf_bytes,
+    xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
 };
 
 pub struct ZCraftTool;
@@ -124,6 +127,9 @@ impl Tool for ZCraftTool {
             ZCraftAction::FillTemplate => handle_fill_template(ctx, &args).await,
             ZCraftAction::CreateXlsx => handle_create_xlsx(ctx, &args).await,
             ZCraftAction::EditXlsx => handle_edit_xlsx(ctx, &args).await,
+            ZCraftAction::ReadRange => handle_read_range(ctx, &args).await,
+            ZCraftAction::TransformXlsx => handle_transform_xlsx(ctx, &args).await,
+            ZCraftAction::PivotXlsx => handle_pivot_xlsx(ctx, &args).await,
             ZCraftAction::FormulaCheck => handle_formula_check(ctx, &args).await,
             ZCraftAction::CreatePptx => handle_create_pptx(ctx, &args).await,
             ZCraftAction::EditPptx => handle_edit_pptx(ctx, &args).await,
@@ -257,6 +263,21 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
     props.insert("fields".into(), json!({ "type": "array", "items": { "type": "object" }, "description": "Interactive AcroForm field specs for `add_form_fields`: `[{ name, kind: \"text\"|\"checkbox\"|\"dropdown\", page, rect: [x,y,w,h], default_value?, options?, required?, readonly? }]`" }));
     props.insert("bookmarks".into(), json!({ "type": "array", "items": { "type": "object" }, "description": "Outline bookmark entries for `set_bookmarks`: `[{ title, page, level? }]`" }));
     props.insert("page_labels".into(), json!({ "type": "array", "items": { "type": "object" }, "description": "Logical `/PageLabels` ranges for `set_page_labels`: `[{ start_page, style: \"decimal\"|\"roman_lower\"|\"roman_upper\"|\"alpha_lower\"|\"alpha_upper\"|\"none\", prefix?, start_at? }]`" }));
+    props.insert("range".into(), json!({ "type": "string", "description": "Targeted Excel A1 range for `read_range`, e.g. `Sales!A1:F25` or `A1:D10`" }));
+    props.insert("sheet".into(), json!({ "type": "string", "description": "Source worksheet name for `transform_xlsx` (defaults to first sheet)" }));
+    props.insert("target_sheet".into(), json!({ "type": "string", "description": "Target worksheet name for `transform_xlsx` or `pivot_xlsx`" }));
+    props.insert("has_header".into(), json!({ "type": "boolean", "description": "Treat row 1 as headers in `transform_xlsx` (default true)" }));
+    props.insert("filters".into(), json!({ "type": "array", "items": { "type": "object" }, "description": "Row filters for `transform_xlsx`: `[{ column, op: \"eq\"|\"ne\"|\"gt\"|\"gte\"|\"lt\"|\"lte\"|\"contains\"|\"starts_with\"|\"ends_with\"|\"not_empty\"|\"is_empty\", value? }]`" }));
+    props.insert("sort_by".into(), json!({ "type": "array", "items": { "type": "object" }, "description": "Multi-key sort specs for `transform_xlsx`: `[{ column, descending? }]`" }));
+    props.insert("deduplicate_columns".into(), json!({ "type": "array", "items": { "type": "string" }, "description": "Column names/letters used to deduplicate rows in `transform_xlsx`" }));
+    props.insert("deduplicate_all".into(), json!({ "type": "boolean", "description": "Deduplicate across all columns in `transform_xlsx` (default false)" }));
+    props.insert("limit".into(), json!({ "type": "integer", "description": "Optional max data rows to retain after filtering & sorting in `transform_xlsx`" }));
+    props.insert("source_sheet".into(), json!({ "type": "string", "description": "Source worksheet name for `pivot_xlsx` (defaults to first sheet)" }));
+    props.insert("row_field".into(), json!({ "type": "string", "description": "Row grouping column name/letter for `pivot_xlsx` (e.g. `Region`)" }));
+    props.insert("col_field".into(), json!({ "type": "string", "description": "Optional column cross-tab field for `pivot_xlsx` (e.g. `Quarter`)" }));
+    props.insert("value_field".into(), json!({ "type": "string", "description": "Value column name/letter to aggregate in `pivot_xlsx` (e.g. `Revenue`)" }));
+    props.insert("agg".into(), json!({ "type": "string", "enum": XLSX_PIVOT_AGGS, "description": "Pivot aggregation function (`sum` | `avg` | `count` | `min` | `max`, default `sum`)" }));
+    props.insert("live_formulas".into(), json!({ "type": "boolean", "description": "Emit live `=SUMIFS`/`=COUNTIFS`/`=AVERAGEIFS` + `=SUM` formulas in `pivot_xlsx` (default true)" }));
     json!({
         "type": "object",
         "properties": Value::Object(props),
@@ -1076,6 +1097,196 @@ async fn handle_edit_xlsx(
         .map_err(|e| ZCraftError::io(format!("edit_xlsx worker failed: {e}"), "Retry edit_xlsx."))??;
 
     let vault_path = write_output_with_vault(ctx, args, &out_path, &updated).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "vault_path": vault_path,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_read_range(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(
+        args,
+        "path",
+        "Pass `path` to an `.xlsx` workbook to read a cell range.",
+    )?;
+    let range_ref = req_str(
+        args,
+        "range",
+        "Pass `range` in Excel A1 notation such as `Sales!A1:F25` or `A1:D10`.",
+    )?
+    .to_string();
+    let in_path = resolve_input(ctx, raw_in)?;
+    let display = format_display_rel_path(&in_path, &ctx.workspace_dir, &ctx.hub_dir, raw_in);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let slice = tokio::task::spawn_blocking(move || read_xlsx_range_bytes(&src_bytes, &range_ref))
+        .await
+        .map_err(|e| ZCraftError::io(format!("read_range worker failed: {e}"), "Retry read_range."))??;
+
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "path": display,
+            "slice": slice,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_transform_xlsx(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(args, "path", "Pass `path` to the source `.xlsx` workbook.")?;
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw_in);
+    let in_path = resolve_input(ctx, raw_in)?;
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let filters: Vec<XlsxFilterSpec> = match args.get("filters") {
+        Some(v) if !v.is_null() => serde_json::from_value(v.clone()).map_err(|e| {
+            ZCraftError::invalid_arg(
+                format!("invalid `filters` array: {e}"),
+                "Each filter takes `{ column, op, value? }`.",
+            )
+        })?,
+        _ => Vec::new(),
+    };
+    let sort_by: Vec<XlsxSortSpec> = match args.get("sort_by") {
+        Some(v) if !v.is_null() => serde_json::from_value(v.clone()).map_err(|e| {
+            ZCraftError::invalid_arg(
+                format!("invalid `sort_by` array: {e}"),
+                "Each sort spec takes `{ column, descending? }`.",
+            )
+        })?,
+        _ => Vec::new(),
+    };
+    let deduplicate_columns: Option<Vec<String>> = match args.get("deduplicate_columns") {
+        Some(v) if !v.is_null() => Some(serde_json::from_value(v.clone()).map_err(|e| {
+            ZCraftError::invalid_arg(
+                format!("invalid `deduplicate_columns` array: {e}"),
+                "Pass an array of column names or letters.",
+            )
+        })?),
+        _ => None,
+    };
+
+    let req = XlsxTransformRequest {
+        sheet: args.get("sheet").and_then(Value::as_str).map(ToOwned::to_owned),
+        target_sheet: args
+            .get("target_sheet")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        has_header: args.get("has_header").and_then(Value::as_bool).unwrap_or(true),
+        filters,
+        sort_by,
+        deduplicate_columns,
+        deduplicate_all: args
+            .get("deduplicate_all")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        limit: args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize),
+    };
+
+    let (out_bytes, receipt) =
+        tokio::task::spawn_blocking(move || transform_xlsx_bytes(&src_bytes, &req))
+            .await
+            .map_err(|e| {
+                ZCraftError::io(
+                    format!("transform_xlsx worker failed: {e}"),
+                    "Retry transform_xlsx.",
+                )
+            })??;
+
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &out_bytes).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "vault_path": vault_path,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_pivot_xlsx(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(args, "path", "Pass `path` to the source `.xlsx` workbook.")?;
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw_in);
+    let row_field = req_str(
+        args,
+        "row_field",
+        "Pass `row_field` column name/letter for `pivot_xlsx`.",
+    )?
+    .to_string();
+    let value_field = req_str(
+        args,
+        "value_field",
+        "Pass `value_field` column name/letter for `pivot_xlsx`.",
+    )?
+    .to_string();
+    let in_path = resolve_input(ctx, raw_in)?;
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let req = XlsxPivotRequest {
+        source_sheet: args
+            .get("source_sheet")
+            .or_else(|| args.get("sheet"))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        target_sheet: args
+            .get("target_sheet")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        row_field,
+        col_field: args
+            .get("col_field")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        value_field,
+        agg: args
+            .get("agg")
+            .and_then(Value::as_str)
+            .unwrap_or("sum")
+            .to_string(),
+        live_formulas: args
+            .get("live_formulas")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+    };
+
+    let (out_bytes, receipt) =
+        tokio::task::spawn_blocking(move || pivot_xlsx_bytes(&src_bytes, &req))
+            .await
+            .map_err(|e| ZCraftError::io(format!("pivot_xlsx worker failed: {e}"), "Retry pivot_xlsx."))??;
+
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &out_bytes).await?;
     Ok(ToolOutput::ok(
         serde_json::to_string_pretty(&json!({
             "success": true,
@@ -4085,6 +4296,103 @@ mod tests {
             .unwrap();
         assert!(!unlocked.is_error, "unlock_pdf failed: {}", unlocked.content);
         assert!(unlocked.content.contains("\"was_encrypted\": true"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn zcraft_tool_wave5_gridcraft_range_transform_pivot_and_formulas() {
+        let base = std::env::temp_dir().join(format!("zenko_zcraft_w5_{}", zenko_core::new_id()));
+        let ws = base.join("ws");
+        let hub = base.join("hub");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&hub).unwrap();
+        let ctx = test_ctx(&ws, &hub);
+        let tool = ZCraftTool::new();
+
+        let created = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_xlsx",
+                    "output": "rev.xlsx",
+                    "title": "Revenue",
+                    "sheets": [{
+                        "name": "Deals",
+                        "headers": ["Region", "Quarter", "Amount"],
+                        "column_formats": ["general", "general", "currency"],
+                        "rows": [
+                            ["EMEA", "Q1", 1000],
+                            ["EMEA", "Q2", 1500],
+                            ["APAC", "Q1", 800],
+                            ["EMEA", "Q1", 1000],
+                            ["NA", "Q2", 2200]
+                        ]
+                    }]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!created.is_error, "create_xlsx failed: {}", created.content);
+
+        // 1. Targeted read_range with formatted currency
+        let range = tool
+            .execute(
+                &ctx,
+                json!({ "action": "read_range", "path": "rev.xlsx", "range": "Deals!A1:C3" }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!range.is_error, "read_range failed: {}", range.content);
+        assert!(range.content.contains("$1,000.00"));
+
+        // 2. Transform: deduplicate + filter Amount >= 1000 + sort Amount desc into `Filtered`
+        let tx = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "transform_xlsx",
+                    "path": "rev.xlsx",
+                    "output": "rev_tx.xlsx",
+                    "sheet": "Deals",
+                    "target_sheet": "Filtered",
+                    "filters": [{ "column": "Amount", "op": "gte", "value": 1000 }],
+                    "deduplicate_all": true,
+                    "sort_by": [{ "column": "Amount", "descending": true }]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!tx.is_error, "transform_xlsx failed: {}", tx.content);
+        assert!(tx.content.contains("\"duplicates_removed\": 1"));
+        assert!(tx.content.contains("\"rows_after\": 3"));
+
+        // 3. Pivot cross-tab with live `=SUMIFS` formulas!
+        let piv = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "pivot_xlsx",
+                    "path": "rev_tx.xlsx",
+                    "output": "rev_piv.xlsx",
+                    "source_sheet": "Filtered",
+                    "target_sheet": "SummaryPivot",
+                    "row_field": "Region",
+                    "col_field": "Quarter",
+                    "value_field": "Amount",
+                    "agg": "sum",
+                    "live_formulas": true
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!piv.is_error, "pivot_xlsx failed: {}", piv.content);
+        assert!(piv.content.contains("\"zero_errors\": true"));
+        assert!(piv.content.contains("\"grand_total\": 4700.0"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

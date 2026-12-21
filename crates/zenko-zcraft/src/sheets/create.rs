@@ -115,6 +115,7 @@ pub fn build_xlsx_bytes(spec: &XlsxCreateSpec) -> ZCraftResult<(Vec<u8>, XlsxBui
         sheets: Vec::with_capacity(spec.sheets.len()),
         title: spec.title.clone(),
         author: spec.author.clone(),
+        style_formats: Vec::new(),
     };
     let mut total_rows = 0usize;
 

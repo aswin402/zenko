@@ -211,7 +211,7 @@ pub fn edit_xlsx_bytes(
 
 /// Replaces only `<sheetData>...</sheetData>` inside an existing worksheet XML so drawings,
 /// charts, conditional formatting, freeze panes, column widths, and merged cells stay intact!
-fn replace_sheet_data_preserving_chrome(orig_xml: &str, grid: &SheetGrid) -> String {
+pub(crate) fn replace_sheet_data_preserving_chrome(orig_xml: &str, grid: &SheetGrid) -> String {
     let mut rows_map: BTreeMap<u32, Vec<(u16, &CellData)>> = BTreeMap::new();
     for (coord, cell) in &grid.cells {
         rows_map.entry(coord.row).or_default().push((coord.col, cell));
@@ -247,7 +247,7 @@ fn replace_sheet_data_preserving_chrome(orig_xml: &str, grid: &SheetGrid) -> Str
     render_worksheet_xml(grid, false, &[], &[], false)
 }
 
-fn register_added_sheets(
+pub(crate) fn register_added_sheets(
     archive: &mut OoxmlArchive,
     wb: &crate::sheets::model::WorkbookModel,
     added_indices: &[usize],
@@ -352,7 +352,7 @@ pub fn xlsx_to_csv(xlsx_bytes: &[u8], sheet_name: Option<&str>) -> ZCraftResult<
             ZCraftError::format("workbook has 0 sheets", "Provide a non-empty workbook.")
         })?,
     };
-    Ok(write_csv(&sheet.to_dense_rows()))
+    Ok(write_csv(&sheet.to_formatted_dense_rows(&wb.style_formats)))
 }
 
 pub fn xlsx_to_markdown(xlsx_bytes: &[u8]) -> ZCraftResult<String> {

@@ -269,6 +269,12 @@ impl SheetGrid {
     }
 
     pub fn to_dense_rows(&self) -> Vec<Vec<String>> {
+        self.to_formatted_dense_rows(&[])
+    }
+
+    /// Renders dense grid cells applying resolved `xl/styles.xml` Excel number formats (`$#,##0.00`,
+    /// `0.0%`, `yyyy-mm-dd`, `#,##0`) when present.
+    pub fn to_formatted_dense_rows(&self, style_formats: &[String]) -> Vec<Vec<String>> {
         let (rows, cols) = self.dimensions();
         let mut out = vec![vec![String::new(); usize::from(cols)]; rows as usize];
         for (coord, cell) in &self.cells {
@@ -276,7 +282,11 @@ impl SheetGrid {
                 .get_mut(coord.row as usize)
                 .and_then(|r| r.get_mut(usize::from(coord.col)))
             {
-                *slot = cell.value.display_string();
+                let fmt = cell
+                    .style_idx
+                    .and_then(|s| style_formats.get(s as usize))
+                    .map(String::as_str);
+                *slot = crate::sheets::numfmt::format_cell_value_with_numfmt(&cell.value, fmt);
             }
         }
         out
@@ -290,6 +300,9 @@ pub struct WorkbookModel {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
+    /// Resolved Excel format codes indexed by `cell.style_idx` (from `xl/styles.xml`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub style_formats: Vec<String>,
 }
 
 impl WorkbookModel {

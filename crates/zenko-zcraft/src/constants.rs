@@ -349,6 +349,20 @@ pub const PDF_PAGE_LABEL_STYLES: &[&str] = &[
     "alpha_upper",
     "none",
 ];
+pub const XLSX_FILTER_OPS: &[&str] = &[
+    "eq",
+    "ne",
+    "gt",
+    "gte",
+    "lt",
+    "lte",
+    "contains",
+    "starts_with",
+    "ends_with",
+    "not_empty",
+    "is_empty",
+];
+pub const XLSX_PIVOT_AGGS: &[&str] = &["sum", "avg", "count", "min", "max"];
 
 // ── Spatial PDF Layout & RAG Chunking Thresholds (Marker-Inspired) ───────────
 
@@ -370,14 +384,14 @@ pub const OOXML_MEDIA_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp
 
 /// Non-Office formats handled directly by the unified `to_markdown` ingestion hub in `inspect`.
 pub const INGEST_EXTENDED_EXTENSIONS: &[&str] = &[
-    "epub", "ipynb", "html", "htm", "xhtml", "rss", "atom", "eml", "png", "jpg", "jpeg", "webp",
-    "gif",
+    "ods", "epub", "ipynb", "html", "htm", "xhtml", "rss", "atom", "eml", "png", "jpg", "jpeg",
+    "webp", "gif",
 ];
 
 /// Extended formats convertible cleanly to `.md` / `.txt` via `convert_bytes_to_markdown`.
 pub const INGEST_CONVERTIBLE_TO_MD_EXTENSIONS: &[&str] = &[
-    "epub", "ipynb", "html", "htm", "xhtml", "rss", "atom", "xml", "eml", "zip", "png", "jpg",
-    "jpeg", "webp", "gif",
+    "ods", "epub", "ipynb", "html", "htm", "xhtml", "rss", "atom", "xml", "eml", "zip", "png",
+    "jpg", "jpeg", "webp", "gif",
 ];
 
 pub fn is_extended_ingest_ext(ext: &str) -> bool {

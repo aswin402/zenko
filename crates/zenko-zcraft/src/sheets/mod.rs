@@ -12,7 +12,9 @@ pub mod create;
 pub mod formula;
 pub mod inspect;
 pub mod model;
+pub mod numfmt;
 pub mod surgical;
+pub mod transform;
 pub mod validate;
 
 pub use create::{
@@ -27,8 +29,17 @@ pub use model::{
     CellCoord, CellData, CellValue, SheetGrid, WorkbookModel, format_a1, parse_a1, parse_csv,
     parse_sheet_cell_ref, write_csv,
 };
+pub use numfmt::{
+    builtin_numfmt_code, excel_serial_to_ymd, format_cell_value_with_numfmt, format_excel_number,
+    parse_styles_numfmts, ymd_to_excel_serial,
+};
 pub use surgical::{
     XlsxCellPatch, XlsxEditReceipt, XlsxEditRequest, csv_to_xlsx_bytes, edit_xlsx_bytes,
     xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
+};
+pub use transform::{
+    PivotAgg, XlsxFilterOp, XlsxFilterSpec, XlsxPivotReceipt, XlsxPivotRequest, XlsxRangeSlice,
+    XlsxSortSpec, XlsxTransformReceipt, XlsxTransformRequest, pivot_xlsx_bytes,
+    read_xlsx_range_bytes, transform_xlsx_bytes,
 };
 pub use validate::{XlsxValidationReport, validate_xlsx_bytes};

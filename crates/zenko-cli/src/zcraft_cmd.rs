@@ -14,7 +14,8 @@ use zenko_zcraft::{
     PdfFormFieldSpec, PdfPageLabelRange, PdfPageLabelStyle, PdfProtectRequest, PdfSpatialOptions,
     PdfStampRequest, PptxCreateSpec, PptxEditRequest, SheetSpec, SlideLayoutKind, SlideMetric,
     SlideSpec, SlideTableSpec, SlideTransitionKind, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest,
-    ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock, add_pdf_form_fields_bytes, annotate_pdf_bytes,
+    XlsxFilterSpec, XlsxPivotRequest, XlsxSortSpec, XlsxTransformRequest, ZCraftBatchOp,
+    ZCraftBatchRequest, ZCraftBlock, add_pdf_form_fields_bytes, annotate_pdf_bytes,
     build_docx_bytes, build_pdf_bytes, build_pptx_bytes, build_xlsx_bytes, compress_pdf_bytes,
     convert_bytes_to_markdown, csv_to_xlsx_bytes, diff_document_texts, digest_zip_archive_bytes,
     docx_to_markdown, docx_to_pdf_bytes, dump_document_blueprint, edit_docx_bytes, edit_pptx_bytes,
@@ -22,12 +23,13 @@ use zenko_zcraft::{
     fill_docx_template_bytes, fill_pdf_forms, fill_pptx_template_bytes, images_to_pdf_bytes,
     inspect_docx_bytes, inspect_pdf_bytes, inspect_pptx_bytes, inspect_xlsx_bytes,
     list_pdf_annotations_bytes, list_pdf_bookmarks_bytes, list_pdf_forms_bytes, merge_pdf_bytes,
-    organize_pdf_bytes, parse_csv, parse_xlsx_workbook, pptx_to_markdown, pptx_to_pdf_bytes,
-    protect_pdf_bytes, redact_pdf_bytes, redline_docx_bytes, render_pdf_pages_to_png,
-    run_zcraft_qa_gate, sanitize_pdf_bytes, search_pdf_bytes, set_pdf_bookmarks_bytes,
-    set_pdf_page_labels_bytes, split_pdf_bytes, stamp_pdf_bytes, unlock_pdf_bytes,
-    validate_docx_bytes, validate_pdf_bytes, validate_pptx_bytes, validate_xlsx_bytes,
-    watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
+    organize_pdf_bytes, parse_csv, parse_xlsx_workbook, pivot_xlsx_bytes, pptx_to_markdown,
+    pptx_to_pdf_bytes, protect_pdf_bytes, read_xlsx_range_bytes, redact_pdf_bytes,
+    redline_docx_bytes, render_pdf_pages_to_png, run_zcraft_qa_gate, sanitize_pdf_bytes,
+    search_pdf_bytes, set_pdf_bookmarks_bytes, set_pdf_page_labels_bytes, split_pdf_bytes,
+    stamp_pdf_bytes, transform_xlsx_bytes, unlock_pdf_bytes, validate_docx_bytes,
+    validate_pdf_bytes, validate_pptx_bytes, validate_xlsx_bytes, watermark_pdf_bytes,
+    xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
 };
 
 pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
@@ -1204,6 +1206,91 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 json_out,
             );
         }
+        ZCraftCmd::ReadRange { input, range } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let slice =
+                read_xlsx_range_bytes(&src, &range).map_err(|e| anyhow::anyhow!("{e}"))?;
+            print_value(&serde_json::to_value(&slice)?, json_out);
+        }
+        ZCraftCmd::TransformXlsx {
+            input,
+            output,
+            sheet,
+            target_sheet,
+            filters_json,
+            sort_json,
+            dedup_cols,
+            dedup_all,
+            limit,
+        } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let filters: Vec<XlsxFilterSpec> = match filters_json {
+                Some(ref raw) => serde_json::from_str(raw).context("invalid `--filters-json`")?,
+                None => Vec::new(),
+            };
+            let sort_by: Vec<XlsxSortSpec> = match sort_json {
+                Some(ref raw) => serde_json::from_str(raw).context("invalid `--sort-json`")?,
+                None => Vec::new(),
+            };
+            let deduplicate_columns = dedup_cols.map(|raw| {
+                raw.split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect()
+            });
+            let req = XlsxTransformRequest {
+                sheet,
+                target_sheet,
+                has_header: true,
+                filters,
+                sort_by,
+                deduplicate_columns,
+                deduplicate_all: dedup_all,
+                limit,
+            };
+            let (out_bytes, receipt) =
+                transform_xlsx_bytes(&src, &req).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let target = output.unwrap_or(input);
+            write_parent_and_file(&target, &out_bytes)?;
+            print_value(
+                &json!({ "output": target.display().to_string(), "receipt": receipt }),
+                json_out,
+            );
+        }
+        ZCraftCmd::PivotXlsx {
+            input,
+            output,
+            sheet,
+            target_sheet,
+            row_field,
+            col_field,
+            value_field,
+            agg,
+            static_values,
+        } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let req = XlsxPivotRequest {
+                source_sheet: sheet,
+                target_sheet: Some(target_sheet),
+                row_field,
+                col_field,
+                value_field,
+                agg,
+                live_formulas: !static_values,
+            };
+            let (out_bytes, receipt) =
+                pivot_xlsx_bytes(&src, &req).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let target = output.unwrap_or(input);
+            write_parent_and_file(&target, &out_bytes)?;
+            print_value(
+                &json!({ "output": target.display().to_string(), "receipt": receipt }),
+                json_out,
+            );
+        }
         ZCraftCmd::Diff { file_a, file_b } => {
             let text_a = read_plain_for_diff(&file_a)?;
             let text_b = read_plain_for_diff(&file_b)?;
@@ -1806,6 +1893,64 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
         unlock_pdf_bytes(&w4_enc, "bench").map_err(|e| anyhow::anyhow!("{e}"))?;
     let wave4_workbench_ms = t33.elapsed().as_secs_f64() * 1000.0;
 
+    // Wave 5 (`gridcraft`-inspired): 90+ formulas + numfmt + transform + live SUMIFS pivot + ODS ingest
+    let t34 = Instant::now();
+    let (w5_base, w5_base_rcpt) = build_xlsx_bytes(&XlsxCreateSpec {
+        title: Some("Wave 5 Sales".into()),
+        sheets: vec![SheetSpec {
+            name: "Sales".into(),
+            headers: vec!["Region".into(), "Quarter".into(), "Revenue".into()],
+            column_formats: vec!["general".into(), "general".into(), "currency".into()],
+            rows: vec![
+                vec![json!("North"), json!("Q1"), json!(1200)],
+                vec![json!("North"), json!("Q2"), json!(1800)],
+                vec![json!("South"), json!("Q1"), json!(950)],
+                vec![json!("South"), json!("Q2"), json!(2400)],
+                vec![json!("North"), json!("Q1"), json!(1200)],
+            ],
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (w5_tx, w5_tx_rcpt) = transform_xlsx_bytes(
+        &w5_base,
+        &XlsxTransformRequest {
+            sheet: Some("Sales".into()),
+            target_sheet: Some("Clean".into()),
+            has_header: true,
+            filters: vec![XlsxFilterSpec {
+                column: "Revenue".into(),
+                op: "gte".into(),
+                value: Some(json!(950)),
+            }],
+            sort_by: vec![XlsxSortSpec {
+                column: "Revenue".into(),
+                descending: true,
+            }],
+            deduplicate_columns: None,
+            deduplicate_all: true,
+            limit: None,
+        },
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (w5_piv, w5_piv_rcpt) = pivot_xlsx_bytes(
+        &w5_tx,
+        &XlsxPivotRequest {
+            source_sheet: Some("Clean".into()),
+            target_sheet: Some("Pivot".into()),
+            row_field: "Region".into(),
+            col_field: Some("Quarter".into()),
+            value_field: "Revenue".into(),
+            agg: "sum".into(),
+            live_formulas: true,
+        },
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let w5_slice =
+        read_xlsx_range_bytes(&w5_piv, "Clean!A1:C3").map_err(|e| anyhow::anyhow!("{e}"))?;
+    let wave5_excel_ms = t34.elapsed().as_secs_f64() * 1000.0;
+
     let mut timings = serde_json::Map::new();
     for (k, v) in [
         ("create_pdf", create_pdf_ms),
@@ -1842,6 +1987,7 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
         ("wave2_publication_pdf", wave2_pub_pdf_ms),
         ("wave3_openpdf_toolkit", wave3_toolkit_ms),
         ("wave4_pdfcraft_workbench", wave4_workbench_ms),
+        ("wave5_gridcraft_excel", wave5_excel_ms),
     ] {
         timings.insert(k.to_string(), json!(round2(v)));
     }
@@ -1991,6 +2137,18 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             "bookmarks_written": w4_bm_rcpt.bookmarks_written,
             "arlington_passed": w4_val.arlington_checks_passed,
             "aes256_roundtrip_pages": w4_dec_rcpt.pages,
+        }),
+    );
+    summary.insert(
+        "wave5_gridcraft_excel".into(),
+        json!({
+            "base_sheets": w5_base_rcpt.sheet_count,
+            "duplicates_removed": w5_tx_rcpt.duplicates_removed,
+            "pivot_row_groups": w5_piv_rcpt.row_groups,
+            "pivot_col_groups": w5_piv_rcpt.col_groups,
+            "pivot_grand_total": w5_piv_rcpt.grand_total,
+            "pivot_zero_formula_errors": w5_piv_rcpt.formula_report.zero_errors,
+            "numfmt_sample": w5_slice.rows.get(1).and_then(|r| r.get(2)).cloned(),
         }),
     );
     summary.insert("timings_ms".into(), serde_json::Value::Object(timings));

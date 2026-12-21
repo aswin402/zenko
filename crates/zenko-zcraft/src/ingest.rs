@@ -69,6 +69,7 @@ pub fn convert_bytes_to_markdown(
         &PdfConverter,
         &DocxConverter,
         &XlsxConverter,
+        &OdsConverter,
         &PptxConverter,
         &CsvConverter,
         &EpubConverter,
@@ -124,8 +125,8 @@ pub fn convert_bytes_to_markdown(
 
 /// Lists all extensions natively supported by Zenko ZCraft's `to_markdown` ingestion hub.
 pub const INGEST_SUPPORTED_EXTENSIONS: &[&str] = &[
-    "pdf", "docx", "xlsx", "pptx", "csv", "zip", "epub", "ipynb", "html", "htm", "xhtml", "rss",
-    "atom", "xml", "eml", "png", "jpg", "jpeg", "webp", "gif", "md", "txt", "json", "toml",
+    "pdf", "docx", "xlsx", "ods", "pptx", "csv", "zip", "epub", "ipynb", "html", "htm", "xhtml",
+    "rss", "atom", "xml", "eml", "png", "jpg", "jpeg", "webp", "gif", "md", "txt", "json", "toml",
     "yaml", "yml",
 ];
 
@@ -224,6 +225,172 @@ impl DocumentConverter for XlsxConverter {
             title: None,
             metadata: BTreeMap::new(),
             markdown: md,
+        })
+    }
+}
+
+// ── OpenDocument Spreadsheet `.ods` Converter (Zero-Regex XML FSM) ───────────
+
+struct OdsConverter;
+impl DocumentConverter for OdsConverter {
+    fn id(&self) -> &'static str { "ods" }
+    fn supports(&self, ext: &str, _bytes: &[u8]) -> bool { ext == "ods" }
+    fn convert(&self, _filename: Option<&str>, _ext: &str, bytes: &[u8]) -> ZCraftResult<RawConversion> {
+        let archive = OoxmlArchive::from_bytes(bytes)?;
+        let xml = archive.read_entry_utf8("content.xml").map_err(|_| {
+            ZCraftError::format(
+                "invalid ODS spreadsheet: missing `content.xml`",
+                "Verify the file is a valid OpenDocument `.ods` spreadsheet.",
+            )
+        })?;
+
+        let mut sheets: Vec<(String, Vec<Vec<String>>)> = Vec::new();
+        let mut cur_sheet_name = String::new();
+        let mut cur_rows: Vec<Vec<String>> = Vec::new();
+        let mut in_table = false;
+        let mut in_row = false;
+        let mut cur_row: Vec<String> = Vec::new();
+        let mut cur_row_repeat = 1usize;
+        let mut in_cell = false;
+        let mut in_text_p = false;
+        let mut cur_cell_text = String::new();
+        let mut cur_cell_office_val: Option<String> = None;
+        let mut cur_cell_repeat = 1usize;
+
+        for ev in scan_xml_events(&xml) {
+            match ev {
+                XmlEvent::StartTag { name, attrs_raw } => match local_name(name) {
+                    "table" => {
+                        in_table = true;
+                        cur_sheet_name = extract_xml_attr(attrs_raw, "table:name")
+                            .or_else(|| extract_xml_attr(attrs_raw, "name"))
+                            .unwrap_or_else(|| format!("Sheet{}", sheets.len() + 1));
+                        cur_rows.clear();
+                    }
+                    "table-row" if in_table => {
+                        in_row = true;
+                        cur_row.clear();
+                        cur_row_repeat = extract_xml_attr(attrs_raw, "table:number-rows-repeated")
+                            .or_else(|| extract_xml_attr(attrs_raw, "number-rows-repeated"))
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .unwrap_or(1)
+                            .clamp(1, 256);
+                    }
+                    "table-cell" | "covered-table-cell" if in_row => {
+                        in_cell = true;
+                        cur_cell_text.clear();
+                        cur_cell_office_val = extract_xml_attr(attrs_raw, "office:value")
+                            .or_else(|| extract_xml_attr(attrs_raw, "value"));
+                        cur_cell_repeat =
+                            extract_xml_attr(attrs_raw, "table:number-columns-repeated")
+                                .or_else(|| extract_xml_attr(attrs_raw, "number-columns-repeated"))
+                                .and_then(|s| s.parse::<usize>().ok())
+                                .unwrap_or(1)
+                                .clamp(1, 64);
+                    }
+                    "p" if in_cell => {
+                        in_text_p = true;
+                        if !cur_cell_text.is_empty() {
+                            cur_cell_text.push(' ');
+                        }
+                    }
+                    _ => {}
+                },
+                XmlEvent::EmptyTag { name, attrs_raw } => match local_name(name) {
+                    "table-cell" | "covered-table-cell" if in_row => {
+                        let repeat = extract_xml_attr(attrs_raw, "table:number-columns-repeated")
+                            .or_else(|| extract_xml_attr(attrs_raw, "number-columns-repeated"))
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .unwrap_or(1)
+                            .clamp(1, 64);
+                        let val = extract_xml_attr(attrs_raw, "office:value")
+                            .or_else(|| extract_xml_attr(attrs_raw, "value"))
+                            .unwrap_or_default();
+                        for _ in 0..repeat {
+                            cur_row.push(val.clone());
+                        }
+                    }
+                    _ => {}
+                },
+                XmlEvent::Text(raw) if in_cell && in_text_p => {
+                    cur_cell_text.push_str(&decode_xml_entities(raw));
+                }
+                XmlEvent::Text(_) => {}
+                XmlEvent::EndTag { name } => match local_name(name) {
+                    "p" => in_text_p = false,
+                    "table-cell" | "covered-table-cell" if in_cell => {
+                        in_cell = false;
+                        let val = if !cur_cell_text.trim().is_empty() {
+                            cur_cell_text.trim().to_string()
+                        } else {
+                            cur_cell_office_val.take().unwrap_or_default()
+                        };
+                        for _ in 0..cur_cell_repeat {
+                            cur_row.push(val.clone());
+                        }
+                    }
+                    "table-row" if in_row => {
+                        in_row = false;
+                        while cur_row.last().is_some_and(|c| c.is_empty()) {
+                            cur_row.pop();
+                        }
+                        if !cur_row.is_empty() {
+                            for _ in 0..cur_row_repeat {
+                                cur_rows.push(cur_row.clone());
+                            }
+                        }
+                    }
+                    "table" if in_table => {
+                        in_table = false;
+                        sheets.push((
+                            std::mem::take(&mut cur_sheet_name),
+                            std::mem::take(&mut cur_rows),
+                        ));
+                    }
+                    _ => {}
+                },
+            }
+        }
+
+        let mut md = String::new();
+        let mut total_rows = 0usize;
+        for (name, rows) in &sheets {
+            total_rows += rows.len();
+            md.push_str(&format!("# {name}\n\n"));
+            if rows.is_empty() {
+                continue;
+            }
+            let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+            if width == 0 {
+                continue;
+            }
+            let pad = |r: &[String]| -> Vec<String> {
+                (0..width)
+                    .map(|i| r.get(i).cloned().unwrap_or_default().replace('|', "\\|"))
+                    .collect()
+            };
+            md.push_str("| ");
+            md.push_str(&pad(&rows[0]).join(" | "));
+            md.push_str(" |\n| ");
+            md.push_str(&vec!["---"; width].join(" | "));
+            md.push_str(" |\n");
+            for r in &rows[1..] {
+                md.push_str("| ");
+                md.push_str(&pad(r).join(" | "));
+                md.push_str(" |\n");
+            }
+            md.push('\n');
+        }
+
+        let mut metadata = BTreeMap::new();
+        metadata.insert("sheets".into(), sheets.len().to_string());
+        metadata.insert("rows".into(), total_rows.to_string());
+        Ok(RawConversion {
+            converter: self.id(),
+            format: "ods".into(),
+            title: sheets.first().map(|(n, _)| n.clone()),
+            metadata,
+            markdown: md.trim().to_string(),
         })
     }
 }

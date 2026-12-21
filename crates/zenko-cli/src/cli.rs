@@ -1812,6 +1812,71 @@ pub(crate) enum ZCraftCmd {
         #[arg(long)]
         labels_json: String,
     },
+    /// Read a targeted Excel A1 range (e.g. `Sales!A1:F25`) with formatted display values & formulas
+    ReadRange {
+        /// Source `.xlsx` workbook path
+        input: PathBuf,
+        /// Excel A1 range selector (`Sales!A1:F25` or `A1:D10`)
+        range: String,
+    },
+    /// Deterministically filter, sort, and deduplicate an Excel `.xlsx` worksheet
+    TransformXlsx {
+        /// Source `.xlsx` workbook path
+        input: PathBuf,
+        /// Output `.xlsx` path (defaults to overwriting input)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Source worksheet name (defaults to first sheet)
+        #[arg(long)]
+        sheet: Option<String>,
+        /// Optional target worksheet name (updates in-place when omitted)
+        #[arg(long)]
+        target_sheet: Option<String>,
+        /// Optional JSON array of filters `[{"column":"Revenue","op":"gte","value":1000}]`
+        #[arg(long)]
+        filters_json: Option<String>,
+        /// Optional JSON array of sorts `[{"column":"Revenue","descending":true}]`
+        #[arg(long)]
+        sort_json: Option<String>,
+        /// Comma-separated column names/letters to deduplicate by
+        #[arg(long)]
+        dedup_cols: Option<String>,
+        /// Deduplicate across all columns
+        #[arg(long)]
+        dedup_all: bool,
+        /// Optional max rows to retain
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// Generate a GroupBy Pivot / Cross-Tab worksheet with live `=SUMIFS`/`=COUNTIFS` formulas
+    PivotXlsx {
+        /// Source `.xlsx` workbook path
+        input: PathBuf,
+        /// Output `.xlsx` path (defaults to overwriting input)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Source worksheet name (defaults to first sheet)
+        #[arg(long)]
+        sheet: Option<String>,
+        /// Target pivot worksheet name (default `Pivot`)
+        #[arg(long, default_value = "Pivot")]
+        target_sheet: String,
+        /// Row grouping column name or letter
+        #[arg(long)]
+        row_field: String,
+        /// Optional column cross-tab field name or letter
+        #[arg(long)]
+        col_field: Option<String>,
+        /// Value column name or letter to aggregate
+        #[arg(long)]
+        value_field: String,
+        /// Aggregation (`sum` | `avg` | `count` | `min` | `max`)
+        #[arg(long, default_value = "sum")]
+        agg: String,
+        /// Write static computed values instead of live Excel formulas
+        #[arg(long)]
+        static_values: bool,
+    },
     /// Stamp a diagonal translucent text watermark onto a PDF
     Watermark {
         /// Source PDF path
