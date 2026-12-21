@@ -60,6 +60,7 @@ const ACTION_LABELS: Readonly<Record<string, string>> = {
   fill_form: 'Filled PDF Form',
   list_forms: 'Listed PDF Forms',
   inspect: 'Inspected Document',
+  to_markdown: 'Converted to Markdown',
   dump: 'Exported Blueprint',
   batch: 'Atomic Batch Edit',
   preview: 'Rasterized Preview',

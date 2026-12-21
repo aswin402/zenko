@@ -13,8 +13,8 @@ use zenko_zcraft::{
     PptxCreateSpec, PptxEditRequest, SheetSpec, SlideLayoutKind, SlideMetric, SlideSpec,
     SlideTableSpec, SlideTransitionKind, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest,
     ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock, build_docx_bytes, build_pdf_bytes,
-    build_pptx_bytes, build_xlsx_bytes, csv_to_xlsx_bytes, diff_document_texts,
-    digest_zip_archive_bytes, docx_to_markdown, docx_to_pdf_bytes, dump_document_blueprint,
+    build_pptx_bytes, build_xlsx_bytes, convert_bytes_to_markdown, csv_to_xlsx_bytes,
+    diff_document_texts, digest_zip_archive_bytes, docx_to_markdown, docx_to_pdf_bytes, dump_document_blueprint,
     edit_docx_bytes, edit_pptx_bytes, edit_xlsx_bytes, evaluate_workbook_formulas,
     execute_zcraft_batch, fill_docx_template_bytes, fill_pdf_forms, fill_pptx_template_bytes,
     inspect_docx_bytes, inspect_pdf_bytes, inspect_pptx_bytes, inspect_xlsx_bytes,
@@ -708,6 +708,38 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 json_out,
             );
         }
+        ZCraftCmd::ToMarkdown {
+            input,
+            output,
+            offset_chars,
+            max_chars,
+        } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let fname = input.display().to_string();
+            let res = convert_bytes_to_markdown(&fname, &src, offset_chars, max_chars)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            if let Some(out_path) = output {
+                write_parent_and_file(&out_path, res.markdown.as_bytes())?;
+                print_value(
+                    &json!({
+                        "input": fname,
+                        "output": out_path.display().to_string(),
+                        "converter": res.converter,
+                        "format": res.format,
+                        "total_chars": res.total_chars,
+                        "returned_chars": res.returned_chars,
+                        "truncated": res.truncated,
+                        "metadata": res.metadata,
+                    }),
+                    json_out,
+                );
+            } else if json_out {
+                print_value(&serde_json::to_value(&res)?, true);
+            } else {
+                println!("{}", res.markdown);
+            }
+        }
         ZCraftCmd::Dump { input, output } => {
             let src = std::fs::read(&input)
                 .with_context(|| format!("failed to read `{}`", input.display()))?;
@@ -1217,6 +1249,24 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
     let svg_to_pptx_ms = t28.elapsed().as_secs_f64() * 1000.0;
     let svg_pptx_valid = validate_pptx_bytes(&svg_pptx).map_err(|e| anyhow::anyhow!("{e}"))?.valid;
 
+    // Upgrade D: Unified pure-Rust `to_markdown` ingestion hub benchmark (HTML + IPYNB + EML + PNG meta)
+    let sample_html = br#"<html><head><title>Bench</title><script>x=1</script></head><body><h1>Report</h1><table><tr><th>K</th><th>V</th></tr><tr><td>Rust</td><td>Fast</td></tr></table></body></html>"#;
+    let sample_ipynb = br##"{"metadata":{"kernelspec":{"language":"python"}},"cells":[{"cell_type":"markdown","source":["# NB"]},{"cell_type":"code","source":["print(42)"],"outputs":[{"text":["42\n"]}]}]}"##;
+    let sample_eml = b"From: dev@zenko.dev\r\nSubject: Bench\r\nContent-Type: text/plain\r\n\r\nReady to ship.\r\n";
+    let t29 = Instant::now();
+    let ing_html = convert_bytes_to_markdown("bench.html", sample_html, 0, None)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let ing_ipynb = convert_bytes_to_markdown("bench.ipynb", sample_ipynb, 0, None)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let ing_eml = convert_bytes_to_markdown("bench.eml", sample_eml, 0, None)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let ing_png = pngs
+        .first()
+        .map(|p| convert_bytes_to_markdown("page1.png", &p.png_bytes, 0, None))
+        .transpose()
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let ingest_multi_ms = t29.elapsed().as_secs_f64() * 1000.0;
+
     let summary = json!({
         "pdf": {
             "pages_created": create_rcpt.pages,
@@ -1286,6 +1336,15 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             "svg_elements_compiled": svg_pptx_rcpt.svg_elements_compiled,
             "svg_pptx_valid": svg_pptx_valid,
         },
+        "upgrade_d": {
+            "converters_verified": [
+                ing_html.converter,
+                ing_ipynb.converter,
+                ing_eml.converter,
+                ing_png.as_ref().map_or("none", |p| p.converter.as_str()),
+            ],
+            "png_width_px": ing_png.as_ref().and_then(|p| p.metadata.get("width_px")).cloned(),
+        },
         "timings_ms": {
             "create_pdf": round2(create_pdf_ms),
             "inspect_pdf": round2(inspect_pdf_ms),
@@ -1316,6 +1375,7 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             "charted_xlsx_with_dv": round2(charted_xlsx_ms),
             "charted_pptx_with_morph": round2(charted_pptx_ms),
             "svg_to_native_pptx": round2(svg_to_pptx_ms),
+            "ingest_4formats_to_md": round2(ingest_multi_ms),
         }
     });
     print_value(&summary, json_out);

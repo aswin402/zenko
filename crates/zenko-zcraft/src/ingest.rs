@@ -1,0 +1,1464 @@
+//! Unified Pure-Rust `to_markdown` Document Ingestion Hub (inspired by `microsoft/markitdown`).
+//!
+//! Declarative `DocumentConverter` registry supporting 15+ formats with zero new external crates,
+//! zero regex, zero `.unwrap()`, and deterministic bounded chunking (`offset_chars` / `max_chars`)
+//! so giant books, notebooks, emails, feeds, and Office archives never blow LLM context windows:
+//! - Office & PDF: `.pdf`, `.docx`, `.xlsx`, `.pptx`, `.csv`, `.zip`
+//! - E-Books: `.epub` (reuses zip-bomb-safe `OoxmlArchive` + OPF spine reading order)
+//! - Notebooks: `.ipynb` (Markdown, fenced code cells, trimmed text outputs, base64 noise stripped)
+//! - Web & Feeds: `.html`, `.htm`, `.xhtml`, `.rss`, `.atom` (zero-regex stack FSM)
+//! - Email: `.eml` (RFC-5322 headers, MIME multipart, quoted-printable/base64 decoding)
+//! - Images: `.jpg`, `.jpeg`, `.png`, `.webp`, `.gif` (pure-Rust binary EXIF TIFF IFD0 + IHDR/tEXt + VP8X)
+
+use crate::archive::digest_zip_archive_bytes;
+use crate::error::{ZCraftError, ZCraftResult};
+use crate::ooxml::{OoxmlArchive, XmlEvent, decode_xml_entities, scan_xml_events};
+use crate::pdf::inspect_pdf_bytes;
+use crate::sheets::{parse_csv, xlsx_to_markdown};
+use crate::slides::pptx_to_markdown;
+use crate::word::docx_to_markdown;
+use crate::word::inspect::{extract_xml_attr, local_name};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
+
+pub const DEFAULT_INGEST_MAX_CHARS: usize = 48_000;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IngestResult {
+    pub converter: String,
+    pub format: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub total_chars: usize,
+    pub offset_chars: usize,
+    pub returned_chars: usize,
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_offset_chars: Option<usize>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub metadata: BTreeMap<String, String>,
+    pub markdown: String,
+}
+
+struct RawConversion {
+    converter: &'static str,
+    format: String,
+    title: Option<String>,
+    metadata: BTreeMap<String, String>,
+    markdown: String,
+}
+
+trait DocumentConverter: Sync {
+    fn id(&self) -> &'static str;
+    fn supports(&self, ext: &str, bytes: &[u8]) -> bool;
+    fn convert(&self, filename: Option<&str>, ext: &str, bytes: &[u8]) -> ZCraftResult<RawConversion>;
+}
+
+/// Converts any supported document/archive/web/email/notebook/ebook/image byte stream to clean,
+/// LLM-ready Markdown with deterministic bounded chunk slicing (`offset_chars` / `max_chars`).
+pub fn convert_bytes_to_markdown(
+    filename_or_ext: &str,
+    bytes: &[u8],
+    offset_chars: usize,
+    max_chars: Option<usize>,
+) -> ZCraftResult<IngestResult> {
+    let ext = extract_ext_lower(filename_or_ext);
+    let converters: &[&dyn DocumentConverter] = &[
+        &PdfConverter,
+        &DocxConverter,
+        &XlsxConverter,
+        &PptxConverter,
+        &CsvConverter,
+        &EpubConverter,
+        &ZipConverter,
+        &IpynbConverter,
+        &EmlConverter,
+        &FeedAndHtmlConverter,
+        &ImageMetadataConverter,
+        &PlainTextConverter,
+    ];
+
+    let mut raw: Option<RawConversion> = None;
+    for conv in converters {
+        if conv.supports(&ext, bytes) {
+            raw = Some(conv.convert(Some(filename_or_ext), &ext, bytes)?);
+            break;
+        }
+    }
+
+    let conv = raw.ok_or_else(|| {
+        ZCraftError::format(
+            format!("no converter matched `{filename_or_ext}`"),
+            "Provide a supported document, notebook, ebook, web page, email, archive, or image file.",
+        )
+    })?;
+
+    let cap = max_chars.unwrap_or(DEFAULT_INGEST_MAX_CHARS).max(256);
+    let total_chars = conv.markdown.chars().count();
+    let clamped_offset = offset_chars.min(total_chars);
+    let slice: String = conv
+        .markdown
+        .chars()
+        .skip(clamped_offset)
+        .take(cap)
+        .collect();
+    let returned_chars = slice.chars().count();
+    let end_pos = clamped_offset + returned_chars;
+    let truncated = end_pos < total_chars;
+
+    Ok(IngestResult {
+        converter: conv.converter.to_string(),
+        format: conv.format,
+        title: conv.title,
+        total_chars,
+        offset_chars: clamped_offset,
+        returned_chars,
+        truncated,
+        next_offset_chars: truncated.then_some(end_pos),
+        metadata: conv.metadata,
+        markdown: slice,
+    })
+}
+
+/// Lists all extensions natively supported by Zenko ZCraft's `to_markdown` ingestion hub.
+pub const INGEST_SUPPORTED_EXTENSIONS: &[&str] = &[
+    "pdf", "docx", "xlsx", "pptx", "csv", "zip", "epub", "ipynb", "html", "htm", "xhtml", "rss",
+    "atom", "xml", "eml", "png", "jpg", "jpeg", "webp", "gif", "md", "txt", "json", "toml",
+    "yaml", "yml",
+];
+
+fn extract_ext_lower(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some((_, ext)) = trimmed.rsplit_once('.') {
+        ext.to_ascii_lowercase()
+    } else {
+        trimmed.trim_start_matches('.').to_ascii_lowercase()
+    }
+}
+
+// ── Core Office & PDF Converters ─────────────────────────────────────────────
+
+struct PdfConverter;
+impl DocumentConverter for PdfConverter {
+    fn id(&self) -> &'static str { "pdf" }
+    fn supports(&self, ext: &str, bytes: &[u8]) -> bool {
+        ext == "pdf" || bytes.starts_with(b"%PDF-")
+    }
+    fn convert(&self, filename: Option<&str>, _ext: &str, bytes: &[u8]) -> ZCraftResult<RawConversion> {
+        let doc = inspect_pdf_bytes(bytes, filename.map(ToOwned::to_owned))?;
+        let mut metadata = BTreeMap::new();
+        metadata.insert("pages".into(), doc.metadata.page_count.to_string());
+        if let Some(ref a) = doc.metadata.author {
+            metadata.insert("author".into(), a.clone());
+        }
+        Ok(RawConversion {
+            converter: self.id(),
+            format: "pdf".into(),
+            title: doc.metadata.title.clone(),
+            metadata,
+            markdown: doc.plain_text(),
+        })
+    }
+}
+
+struct DocxConverter;
+impl DocumentConverter for DocxConverter {
+    fn id(&self) -> &'static str { "docx" }
+    fn supports(&self, ext: &str, _bytes: &[u8]) -> bool { ext == "docx" }
+    fn convert(&self, _filename: Option<&str>, _ext: &str, bytes: &[u8]) -> ZCraftResult<RawConversion> {
+        let md = docx_to_markdown(bytes)?;
+        Ok(RawConversion {
+            converter: self.id(),
+            format: "docx".into(),
+            title: None,
+            metadata: BTreeMap::new(),
+            markdown: md,
+        })
+    }
+}
+
+struct XlsxConverter;
+impl DocumentConverter for XlsxConverter {
+    fn id(&self) -> &'static str { "xlsx" }
+    fn supports(&self, ext: &str, _bytes: &[u8]) -> bool { ext == "xlsx" }
+    fn convert(&self, _filename: Option<&str>, _ext: &str, bytes: &[u8]) -> ZCraftResult<RawConversion> {
+        let md = xlsx_to_markdown(bytes)?;
+        Ok(RawConversion {
+            converter: self.id(),
+            format: "xlsx".into(),
+            title: None,
+            metadata: BTreeMap::new(),
+            markdown: md,
+        })
+    }
+}
+
+struct PptxConverter;
+impl DocumentConverter for PptxConverter {
+    fn id(&self) -> &'static str { "pptx" }
+    fn supports(&self, ext: &str, _bytes: &[u8]) -> bool { ext == "pptx" }
+    fn convert(&self, _filename: Option<&str>, _ext: &str, bytes: &[u8]) -> ZCraftResult<RawConversion> {
+        let md = pptx_to_markdown(bytes)?;
+        Ok(RawConversion {
+            converter: self.id(),
+            format: "pptx".into(),
+            title: None,
+            metadata: BTreeMap::new(),
+            markdown: md,
+        })
+    }
+}
+
+struct CsvConverter;
+impl DocumentConverter for CsvConverter {
+    fn id(&self) -> &'static str { "csv" }
+    fn supports(&self, ext: &str, _bytes: &[u8]) -> bool { ext == "csv" }
+    fn convert(&self, _filename: Option<&str>, _ext: &str, bytes: &[u8]) -> ZCraftResult<RawConversion> {
+        let rows = parse_csv(&String::from_utf8_lossy(bytes));
+        let mut md = String::new();
+        if let Some((hdr, body)) = rows.split_first() {
+            md.push_str("| ");
+            md.push_str(&hdr.join(" | "));
+            md.push_str(" |\n| ");
+            md.push_str(&vec!["---"; hdr.len()].join(" | "));
+            md.push_str(" |\n");
+            for r in body {
+                md.push_str("| ");
+                md.push_str(&r.join(" | "));
+                md.push_str(" |\n");
+            }
+        }
+        let mut metadata = BTreeMap::new();
+        metadata.insert("rows".into(), rows.len().to_string());
+        Ok(RawConversion {
+            converter: self.id(),
+            format: "csv".into(),
+            title: None,
+            metadata,
+            markdown: md,
+        })
+    }
+}
+
+// ── EPUB E-Book Converter (Reuses OoxmlArchive + OPF Spine) ──────────────────
+
+struct EpubConverter;
+impl DocumentConverter for EpubConverter {
+    fn id(&self) -> &'static str { "epub" }
+    fn supports(&self, ext: &str, _bytes: &[u8]) -> bool { ext == "epub" }
+    fn convert(&self, _filename: Option<&str>, _ext: &str, bytes: &[u8]) -> ZCraftResult<RawConversion> {
+        let archive = OoxmlArchive::from_bytes(bytes)?;
+        let mut opf_path: Option<String> = None;
+
+        if let Ok(container_xml) = archive.read_entry_utf8("META-INF/container.xml") {
+            for ev in scan_xml_events(&container_xml) {
+                if let XmlEvent::StartTag { name, attrs_raw } | XmlEvent::EmptyTag { name, attrs_raw } = ev
+                    && local_name(name) == "rootfile"
+                    && let Some(fp) = extract_xml_attr(attrs_raw, "full-path")
+                {
+                    opf_path = Some(fp.trim_start_matches('/').to_string());
+                    break;
+                }
+            }
+        }
+        let opf_path = opf_path.or_else(|| {
+            archive
+                .entry_names()
+                .into_iter()
+                .find(|n| n.ends_with(".opf"))
+                .cloned()
+        });
+
+        let mut title: Option<String> = None;
+        let mut author: Option<String> = None;
+        let mut chapter_paths: Vec<String> = Vec::new();
+
+        if let Some(ref opf) = opf_path
+            && let Ok(opf_xml) = archive.read_entry_utf8(opf)
+        {
+            let opf_dir = match opf.rsplit_once('/') {
+                Some((d, _)) => format!("{d}/"),
+                None => String::new(),
+            };
+            let mut manifest: HashMap<String, String> = HashMap::new();
+            let mut spine_ids: Vec<String> = Vec::new();
+            let mut active_tag = "";
+
+            for ev in scan_xml_events(&opf_xml) {
+                match ev {
+                    XmlEvent::StartTag { name, attrs_raw } => {
+                        let ln = local_name(name);
+                        active_tag = ln;
+                        if ln == "item"
+                            && let (Some(id), Some(href)) = (
+                                extract_xml_attr(attrs_raw, "id"),
+                                extract_xml_attr(attrs_raw, "href"),
+                            )
+                        {
+                            manifest.insert(id, format!("{opf_dir}{}", href.trim_start_matches('/')));
+                        } else if ln == "itemref"
+                            && let Some(idref) = extract_xml_attr(attrs_raw, "idref")
+                        {
+                            spine_ids.push(idref);
+                        }
+                    }
+                    XmlEvent::EmptyTag { name, attrs_raw } => {
+                        let ln = local_name(name);
+                        if ln == "item"
+                            && let (Some(id), Some(href)) = (
+                                extract_xml_attr(attrs_raw, "id"),
+                                extract_xml_attr(attrs_raw, "href"),
+                            )
+                        {
+                            manifest.insert(id, format!("{opf_dir}{}", href.trim_start_matches('/')));
+                        } else if ln == "itemref"
+                            && let Some(idref) = extract_xml_attr(attrs_raw, "idref")
+                        {
+                            spine_ids.push(idref);
+                        }
+                    }
+                    XmlEvent::Text(raw) => {
+                        let text = decode_xml_entities(raw).trim().to_string();
+                        if !text.is_empty() {
+                            if active_tag == "title" && title.is_none() {
+                                title = Some(text);
+                            } else if active_tag == "creator" && author.is_none() {
+                                author = Some(text);
+                            }
+                        }
+                    }
+                    XmlEvent::EndTag { .. } => active_tag = "",
+                }
+            }
+
+            for idref in spine_ids {
+                if let Some(href) = manifest.get(&idref) {
+                    chapter_paths.push(href.clone());
+                }
+            }
+        }
+
+        // Fallback if spine was missing: iterate sorted XHTML/HTML entries
+        if chapter_paths.is_empty() {
+            chapter_paths = archive
+                .entry_names()
+                .into_iter()
+                .filter(|n| {
+                    let l = n.to_ascii_lowercase();
+                    l.ends_with(".xhtml") || l.ends_with(".html") || l.ends_with(".htm")
+                })
+                .cloned()
+                .collect();
+            chapter_paths.sort();
+        }
+
+        let mut md = String::new();
+        if let Some(ref t) = title {
+            md.push_str(&format!("# {t}\n\n"));
+        }
+        if let Some(ref a) = author {
+            md.push_str(&format!("*By {a}*\n\n"));
+        }
+
+        let mut chapters_read = 0usize;
+        for ch_path in &chapter_paths {
+            if let Ok(xhtml) = archive.read_entry_utf8(ch_path) {
+                let converted = html_to_markdown(&xhtml);
+                if !converted.trim().is_empty() {
+                    if chapters_read > 0 {
+                        md.push_str("\n---\n\n");
+                    }
+                    md.push_str(converted.trim());
+                    md.push_str("\n\n");
+                    chapters_read += 1;
+                }
+            }
+        }
+
+        let mut metadata = BTreeMap::new();
+        metadata.insert("chapters".into(), chapters_read.to_string());
+        if let Some(ref a) = author {
+            metadata.insert("author".into(), a.clone());
+        }
+        Ok(RawConversion {
+            converter: self.id(),
+            format: "epub".into(),
+            title,
+            metadata,
+            markdown: md.trim().to_string(),
+        })
+    }
+}
+
+// ── ZIP Archive Converter ────────────────────────────────────────────────────
+
+struct ZipConverter;
+impl DocumentConverter for ZipConverter {
+    fn id(&self) -> &'static str { "zip" }
+    fn supports(&self, ext: &str, bytes: &[u8]) -> bool {
+        ext == "zip" || (ext.is_empty() && bytes.starts_with(b"PK\x03\x04"))
+    }
+    fn convert(&self, _filename: Option<&str>, _ext: &str, bytes: &[u8]) -> ZCraftResult<RawConversion> {
+        let digest = digest_zip_archive_bytes(bytes, Some(3))?;
+        let mut md = format!(
+            "# Archive Digest ({} files, {} nested archives)\n\n",
+            digest.total_files, digest.nested_archives
+        );
+        for entry in &digest.entries {
+            md.push_str(&format!(
+                "## `{}` (`{}`, {} bytes)\n\n{}\n\n",
+                entry.path, entry.format, entry.bytes, entry.preview
+            ));
+        }
+        let mut metadata = BTreeMap::new();
+        metadata.insert("total_files".into(), digest.total_files.to_string());
+        metadata.insert("nested_archives".into(), digest.nested_archives.to_string());
+        Ok(RawConversion {
+            converter: self.id(),
+            format: "zip".into(),
+            title: Some("ZIP Archive Digest".into()),
+            metadata,
+            markdown: md.trim().to_string(),
+        })
+    }
+}
+
+// ── Jupyter Notebook `.ipynb` Converter ──────────────────────────────────────
+
+struct IpynbConverter;
+impl DocumentConverter for IpynbConverter {
+    fn id(&self) -> &'static str { "ipynb" }
+    fn supports(&self, ext: &str, _bytes: &[u8]) -> bool { ext == "ipynb" }
+    fn convert(&self, _filename: Option<&str>, _ext: &str, bytes: &[u8]) -> ZCraftResult<RawConversion> {
+        let root: Value = serde_json::from_slice(bytes).map_err(|e| {
+            ZCraftError::format(
+                format!("invalid Jupyter `.ipynb` JSON: {e}"),
+                "Verify the notebook file is valid JSON following the nbformat schema.",
+            )
+        })?;
+        let lang = root
+            .pointer("/metadata/kernelspec/language")
+            .or_else(|| root.pointer("/metadata/language_info/name"))
+            .and_then(Value::as_str)
+            .unwrap_or("python");
+        let cells = root
+            .get("cells")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        let mut md = String::new();
+        let mut code_cells = 0usize;
+        let mut markdown_cells = 0usize;
+
+        for (idx, cell) in cells.iter().enumerate() {
+            let cell_type = cell
+                .get("cell_type")
+                .and_then(Value::as_str)
+                .unwrap_or("raw");
+            let source = join_json_lines(cell.get("source"));
+            if source.trim().is_empty() {
+                continue;
+            }
+            match cell_type {
+                "markdown" => {
+                    markdown_cells += 1;
+                    md.push_str(source.trim());
+                    md.push_str("\n\n");
+                }
+                "code" => {
+                    code_cells += 1;
+                    md.push_str(&format!("```{lang}\n{}\n```\n\n", source.trim_end()));
+                    if let Some(outputs) = cell.get("outputs").and_then(Value::as_array) {
+                        let mut out_buf = String::new();
+                        for out in outputs {
+                            if let Some(txt) = out.get("text") {
+                                out_buf.push_str(&join_json_lines(Some(txt)));
+                            } else if let Some(plain) = out.pointer("/data/text/plain") {
+                                out_buf.push_str(&join_json_lines(Some(plain)));
+                                out_buf.push('\n');
+                            } else if let Some(ename) = out.get("ename").and_then(Value::as_str) {
+                                let evalue = out.get("evalue").and_then(Value::as_str).unwrap_or("");
+                                out_buf.push_str(&format!("Error ({ename}): {evalue}\n"));
+                            }
+                        }
+                        let trimmed_out = out_buf.trim();
+                        if !trimmed_out.is_empty() {
+                            let clipped: String = trimmed_out.chars().take(1200).collect();
+                            md.push_str(&format!(
+                                "Output (cell {}):\n```text\n{clipped}\n```\n\n",
+                                idx + 1
+                            ));
+                        }
+                    }
+                }
+                _ => {
+                    md.push_str(&format!("```text\n{}\n```\n\n", source.trim_end()));
+                }
+            }
+        }
+
+        let mut metadata = BTreeMap::new();
+        metadata.insert("language".into(), lang.to_string());
+        metadata.insert("code_cells".into(), code_cells.to_string());
+        metadata.insert("markdown_cells".into(), markdown_cells.to_string());
+        Ok(RawConversion {
+            converter: self.id(),
+            format: "ipynb".into(),
+            title: None,
+            metadata,
+            markdown: md.trim().to_string(),
+        })
+    }
+}
+
+fn join_json_lines(val: Option<&Value>) -> String {
+    match val {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(""),
+        _ => String::new(),
+    }
+}
+
+// ── RFC-5322 Email `.eml` Converter ──────────────────────────────────────────
+
+struct EmlConverter;
+impl DocumentConverter for EmlConverter {
+    fn id(&self) -> &'static str { "eml" }
+    fn supports(&self, ext: &str, _bytes: &[u8]) -> bool { ext == "eml" }
+    fn convert(&self, _filename: Option<&str>, _ext: &str, bytes: &[u8]) -> ZCraftResult<RawConversion> {
+        let raw = String::from_utf8_lossy(bytes);
+        let normalized = raw.replace("\r\n", "\n");
+        let (header_block, body_block) = normalized
+            .split_once("\n\n")
+            .unwrap_or((normalized.as_str(), ""));
+
+        // Unfold RFC-5322 folded headers (continuation lines starting with space/tab)
+        let mut headers: BTreeMap<String, String> = BTreeMap::new();
+        let mut last_key: Option<String> = None;
+        for line in header_block.lines() {
+            if (line.starts_with(' ') || line.starts_with('\t'))
+                && let Some(ref k) = last_key
+            {
+                if let Some(slot) = headers.get_mut(k) {
+                    slot.push(' ');
+                    slot.push_str(line.trim());
+                }
+            } else if let Some((k, v)) = line.split_once(':') {
+                let key = k.trim().to_ascii_lowercase();
+                headers.insert(key.clone(), v.trim().to_string());
+                last_key = Some(key);
+            }
+        }
+
+        let subject = headers.get("subject").cloned();
+        let from = headers.get("from").cloned().unwrap_or_default();
+        let to = headers.get("to").cloned().unwrap_or_default();
+        let date = headers.get("date").cloned().unwrap_or_default();
+        let content_type = headers
+            .get("content-type")
+            .cloned()
+            .unwrap_or_else(|| "text/plain".into());
+        let cte = headers
+            .get("content-transfer-encoding")
+            .cloned()
+            .unwrap_or_default();
+
+        let body_md = extract_mime_body(body_block, &content_type, &cte);
+
+        let mut md = String::new();
+        if let Some(ref s) = subject {
+            md.push_str(&format!("# {s}\n\n"));
+        }
+        if !from.is_empty() {
+            md.push_str(&format!("- **From:** {from}\n"));
+        }
+        if !to.is_empty() {
+            md.push_str(&format!("- **To:** {to}\n"));
+        }
+        if !date.is_empty() {
+            md.push_str(&format!("- **Date:** {date}\n"));
+        }
+        md.push_str("\n");
+        md.push_str(body_md.trim());
+
+        let mut metadata = BTreeMap::new();
+        if !from.is_empty() {
+            metadata.insert("from".into(), from);
+        }
+        if !to.is_empty() {
+            metadata.insert("to".into(), to);
+        }
+        if !date.is_empty() {
+            metadata.insert("date".into(), date);
+        }
+
+        Ok(RawConversion {
+            converter: self.id(),
+            format: "eml".into(),
+            title: subject,
+            metadata,
+            markdown: md.trim().to_string(),
+        })
+    }
+}
+
+fn extract_mime_body(body: &str, content_type: &str, cte: &str) -> String {
+    let ct_low = content_type.to_ascii_lowercase();
+    if ct_low.contains("multipart/")
+        && let Some(boundary) = extract_mime_boundary(content_type)
+    {
+        let delim = format!("--{boundary}");
+        let mut plain_part: Option<String> = None;
+        let mut html_part: Option<String> = None;
+
+        for chunk in body.split(&delim).skip(1) {
+            let trimmed = chunk.trim_start_matches('\n');
+            if trimmed.starts_with("--") {
+                break;
+            }
+            let Some((p_hdrs, p_body)) = trimmed.split_once("\n\n") else {
+                continue;
+            };
+            let mut p_ct = "text/plain".to_string();
+            let mut p_cte = String::new();
+            for line in p_hdrs.lines() {
+                if let Some((k, v)) = line.split_once(':') {
+                    let kl = k.trim().to_ascii_lowercase();
+                    if kl == "content-type" {
+                        p_ct = v.trim().to_string();
+                    } else if kl == "content-transfer-encoding" {
+                        p_cte = v.trim().to_string();
+                    }
+                }
+            }
+            let p_ct_low = p_ct.to_ascii_lowercase();
+            if p_ct_low.contains("multipart/") {
+                let nested = extract_mime_body(p_body, &p_ct, &p_cte);
+                if !nested.trim().is_empty() && plain_part.is_none() {
+                    plain_part = Some(nested);
+                }
+            } else if p_ct_low.contains("text/plain") && plain_part.is_none() {
+                plain_part = Some(decode_mime_transfer(p_body, &p_cte));
+            } else if p_ct_low.contains("text/html") && html_part.is_none() {
+                html_part = Some(html_to_markdown(&decode_mime_transfer(p_body, &p_cte)));
+            }
+        }
+        if let Some(p) = plain_part {
+            return p;
+        }
+        if let Some(h) = html_part {
+            return h;
+        }
+    }
+
+    let decoded = decode_mime_transfer(body, cte);
+    if ct_low.contains("text/html") {
+        html_to_markdown(&decoded)
+    } else {
+        decoded
+    }
+}
+
+fn extract_mime_boundary(content_type: &str) -> Option<String> {
+    let low = content_type.to_ascii_lowercase();
+    let idx = low.find("boundary=")?;
+    let rest = content_type[idx + "boundary=".len()..].trim();
+    if let Some(quoted) = rest.strip_prefix('"') {
+        let end = quoted.find('"')?;
+        Some(quoted[..end].to_string())
+    } else {
+        let end = rest.find(';').unwrap_or(rest.len());
+        Some(rest[..end].trim().to_string())
+    }
+}
+
+fn decode_mime_transfer(raw: &str, cte: &str) -> String {
+    match cte.trim().to_ascii_lowercase().as_str() {
+        "quoted-printable" => decode_quoted_printable(raw),
+        "base64" => {
+            let compact: String = raw.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+            decode_base64_simple(&compact)
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_else(|| raw.to_string())
+        }
+        _ => raw.to_string(),
+    }
+}
+
+fn decode_quoted_printable(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'=' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                i += 2;
+                continue;
+            }
+            if i + 2 < bytes.len()
+                && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+            {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decode_base64_simple(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for b in s.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            _ => continue,
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
+// ── HTML / XHTML / RSS / Atom Zero-Regex Stack FSM Converter ─────────────────
+
+struct FeedAndHtmlConverter;
+impl DocumentConverter for FeedAndHtmlConverter {
+    fn id(&self) -> &'static str { "html_feed" }
+    fn supports(&self, ext: &str, bytes: &[u8]) -> bool {
+        if matches!(ext, "html" | "htm" | "xhtml" | "rss" | "atom" | "xml") {
+            return true;
+        }
+        let head = String::from_utf8_lossy(&bytes[..bytes.len().min(256)]).to_ascii_lowercase();
+        head.contains("<html") || head.contains("<!doctype html") || head.contains("<rss") || head.contains("<feed")
+    }
+    fn convert(&self, _filename: Option<&str>, ext: &str, bytes: &[u8]) -> ZCraftResult<RawConversion> {
+        let raw = String::from_utf8_lossy(bytes);
+        let head = raw.chars().take(512).collect::<String>().to_ascii_lowercase();
+        let is_feed = matches!(ext, "rss" | "atom")
+            || head.contains("<rss")
+            || head.contains("<feed")
+            || head.contains("<channel>");
+
+        if is_feed {
+            let (title, count, md) = feed_xml_to_markdown(&raw);
+            let mut metadata = BTreeMap::new();
+            metadata.insert("items".into(), count.to_string());
+            return Ok(RawConversion {
+                converter: "rss_atom",
+                format: if head.contains("<feed") { "atom" } else { "rss" }.into(),
+                title,
+                metadata,
+                markdown: md,
+            });
+        }
+
+        let title = extract_html_title(&raw);
+        let md = html_to_markdown(&raw);
+        Ok(RawConversion {
+            converter: "html",
+            format: "html".into(),
+            title,
+            metadata: BTreeMap::new(),
+            markdown: md,
+        })
+    }
+}
+
+fn feed_xml_to_markdown(xml: &str) -> (Option<String>, usize, String) {
+    let mut feed_title: Option<String> = None;
+    let mut in_item = false;
+    let mut cur_tag = "";
+    let mut item_title = String::new();
+    let mut item_link = String::new();
+    let mut item_date = String::new();
+    let mut item_desc = String::new();
+    let mut items: Vec<(String, String, String, String)> = Vec::new();
+
+    for ev in scan_xml_events(xml) {
+        match ev {
+            XmlEvent::StartTag { name, attrs_raw } => {
+                let ln = local_name(name).to_ascii_lowercase();
+                if ln == "item" || ln == "entry" {
+                    in_item = true;
+                    item_title.clear();
+                    item_link.clear();
+                    item_date.clear();
+                    item_desc.clear();
+                } else if in_item && ln == "link" {
+                    if let Some(href) = extract_xml_attr(attrs_raw, "href") {
+                        item_link = href;
+                    }
+                    cur_tag = "link";
+                } else {
+                    cur_tag = match ln.as_str() {
+                        "title" => "title",
+                        "link" => "link",
+                        "pubdate" | "published" | "updated" => "date",
+                        "description" | "summary" | "content" => "desc",
+                        _ => "",
+                    };
+                }
+            }
+            XmlEvent::EmptyTag { name, attrs_raw } => {
+                if in_item
+                    && local_name(name).eq_ignore_ascii_case("link")
+                    && let Some(href) = extract_xml_attr(attrs_raw, "href")
+                {
+                    item_link = href;
+                }
+            }
+            XmlEvent::Text(raw) => {
+                let decoded = decode_xml_entities(raw);
+                if in_item {
+                    match cur_tag {
+                        "title" => item_title.push_str(&decoded),
+                        "link" if item_link.is_empty() => item_link.push_str(decoded.trim()),
+                        "date" => item_date.push_str(decoded.trim()),
+                        "desc" => item_desc.push_str(&decoded),
+                        _ => {}
+                    }
+                } else if cur_tag == "title" && feed_title.is_none() {
+                    let t = decoded.trim().to_string();
+                    if !t.is_empty() {
+                        feed_title = Some(t);
+                    }
+                }
+            }
+            XmlEvent::EndTag { name } => {
+                let ln = local_name(name).to_ascii_lowercase();
+                if (ln == "item" || ln == "entry") && in_item {
+                    in_item = false;
+                    items.push((
+                        item_title.trim().to_string(),
+                        item_link.trim().to_string(),
+                        item_date.trim().to_string(),
+                        html_to_markdown(&item_desc),
+                    ));
+                }
+                cur_tag = "";
+            }
+        }
+    }
+
+    let mut md = String::new();
+    if let Some(ref ft) = feed_title {
+        md.push_str(&format!("# {ft}\n\n"));
+    }
+    for (t, link, dt, desc) in &items {
+        if !link.is_empty() {
+            md.push_str(&format!("## [{t}]({link})\n"));
+        } else {
+            md.push_str(&format!("## {t}\n"));
+        }
+        if !dt.is_empty() {
+            md.push_str(&format!("*{dt}*\n"));
+        }
+        if !desc.trim().is_empty() {
+            md.push_str(&format!("\n{}\n\n", desc.trim()));
+        } else {
+            md.push('\n');
+        }
+    }
+    (feed_title, items.len(), md.trim().to_string())
+}
+
+fn extract_html_title(html: &str) -> Option<String> {
+    let mut in_title = false;
+    let mut buf = String::new();
+    for ev in scan_xml_events(html) {
+        match ev {
+            XmlEvent::StartTag { name, .. } if local_name(name).eq_ignore_ascii_case("title") => {
+                in_title = true;
+            }
+            XmlEvent::EndTag { name } if local_name(name).eq_ignore_ascii_case("title") => break,
+            XmlEvent::Text(raw) if in_title => buf.push_str(&decode_xml_entities(raw)),
+            _ => {}
+        }
+    }
+    let clean = collapse_inline_ws(&buf);
+    (!clean.is_empty()).then_some(clean)
+}
+
+/// Deterministic zero-regex HTML/XHTML -> Clean Markdown converter built over `scan_xml_events`.
+pub fn html_to_markdown(html: &str) -> String {
+    let mut out = String::with_capacity(html.len() / 2);
+    let mut skip_depth = 0usize;
+    let mut in_pre = false;
+    let mut in_code = false;
+    let mut in_blockquote = false;
+    let mut ol_counter: Option<usize> = None;
+    let mut pending_href: Option<String> = None;
+    let mut link_buf = String::new();
+    let mut in_table = false;
+    let mut table_rows: Vec<Vec<String>> = Vec::new();
+    let mut cur_row: Vec<String> = Vec::new();
+    let mut cur_cell = String::new();
+    let mut in_cell = false;
+
+    for ev in scan_xml_events(html) {
+        match ev {
+            XmlEvent::StartTag { name, attrs_raw } => {
+                let tag = local_name(name).to_ascii_lowercase();
+                if matches!(tag.as_str(), "script" | "style" | "noscript" | "head" | "svg") {
+                    skip_depth += 1;
+                    continue;
+                }
+                if skip_depth > 0 {
+                    continue;
+                }
+                match tag.as_str() {
+                    "h1" => push_block_prefix(&mut out, "# "),
+                    "h2" => push_block_prefix(&mut out, "## "),
+                    "h3" => push_block_prefix(&mut out, "### "),
+                    "h4" => push_block_prefix(&mut out, "#### "),
+                    "h5" => push_block_prefix(&mut out, "##### "),
+                    "h6" => push_block_prefix(&mut out, "###### "),
+                    "p" | "div" | "section" | "article" => ensure_blank_line(&mut out),
+                    "br" => out.push('\n'),
+                    "hr" => {
+                        ensure_blank_line(&mut out);
+                        out.push_str("---\n\n");
+                    }
+                    "blockquote" => {
+                        in_blockquote = true;
+                        ensure_blank_line(&mut out);
+                        out.push_str("> ");
+                    }
+                    "ul" => {
+                        ol_counter = None;
+                        ensure_blank_line(&mut out);
+                    }
+                    "ol" => {
+                        ol_counter = Some(0);
+                        ensure_blank_line(&mut out);
+                    }
+                    "li" => {
+                        if !out.ends_with('\n') && !out.is_empty() {
+                            out.push('\n');
+                        }
+                        if let Some(ref mut c) = ol_counter {
+                            *c += 1;
+                            out.push_str(&format!("{c}. "));
+                        } else {
+                            out.push_str("- ");
+                        }
+                    }
+                    "pre" => {
+                        in_pre = true;
+                        ensure_blank_line(&mut out);
+                        out.push_str("```\n");
+                    }
+                    "code" if !in_pre => {
+                        in_code = true;
+                        if in_cell {
+                            cur_cell.push('`');
+                        } else {
+                            out.push('`');
+                        }
+                    }
+                    "strong" | "b" => {
+                        if !in_cell {
+                            out.push_str("**");
+                        }
+                    }
+                    "em" | "i" => {
+                        if !in_cell {
+                            out.push('*');
+                        }
+                    }
+                    "a" => {
+                        pending_href = extract_xml_attr(attrs_raw, "href");
+                        link_buf.clear();
+                    }
+                    "table" => {
+                        in_table = true;
+                        table_rows.clear();
+                    }
+                    "tr" if in_table => cur_row.clear(),
+                    "td" | "th" if in_table => {
+                        in_cell = true;
+                        cur_cell.clear();
+                    }
+                    _ => {}
+                }
+            }
+            XmlEvent::EmptyTag { name, .. } => {
+                if skip_depth > 0 {
+                    continue;
+                }
+                match local_name(name).to_ascii_lowercase().as_str() {
+                    "br" => out.push('\n'),
+                    "hr" => {
+                        ensure_blank_line(&mut out);
+                        out.push_str("---\n\n");
+                    }
+                    _ => {}
+                }
+            }
+            XmlEvent::Text(raw) => {
+                if skip_depth > 0 {
+                    continue;
+                }
+                let decoded = decode_xml_entities(raw);
+                if in_pre {
+                    out.push_str(&decoded);
+                } else {
+                    let clean = collapse_inline_ws(&decoded);
+                    if clean.is_empty() {
+                        continue;
+                    }
+                    if pending_href.is_some() {
+                        if !link_buf.is_empty() {
+                            link_buf.push(' ');
+                        }
+                        link_buf.push_str(&clean);
+                    } else if in_cell {
+                        if !cur_cell.is_empty() {
+                            cur_cell.push(' ');
+                        }
+                        cur_cell.push_str(&clean);
+                    } else {
+                        if !out.is_empty()
+                            && !out.ends_with('\n')
+                            && !out.ends_with(' ')
+                            && !out.ends_with('`')
+                            && !out.ends_with('*')
+                            && !out.ends_with('(')
+                        {
+                            out.push(' ');
+                        }
+                        out.push_str(&clean);
+                    }
+                }
+            }
+            XmlEvent::EndTag { name } => {
+                let tag = local_name(name).to_ascii_lowercase();
+                if matches!(tag.as_str(), "script" | "style" | "noscript" | "head" | "svg") {
+                    skip_depth = skip_depth.saturating_sub(1);
+                    continue;
+                }
+                if skip_depth > 0 {
+                    continue;
+                }
+                match tag.as_str() {
+                    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" => {
+                        out.push_str("\n\n");
+                    }
+                    "blockquote" => {
+                        in_blockquote = false;
+                        out.push_str("\n\n");
+                    }
+                    "ul" | "ol" => {
+                        ol_counter = None;
+                        out.push('\n');
+                    }
+                    "li" => {
+                        if !out.ends_with('\n') {
+                            out.push('\n');
+                        }
+                    }
+                    "pre" => {
+                        in_pre = false;
+                        if !out.ends_with('\n') {
+                            out.push('\n');
+                        }
+                        out.push_str("```\n\n");
+                    }
+                    "code" if in_code => {
+                        in_code = false;
+                        if in_cell {
+                            cur_cell.push('`');
+                        } else {
+                            out.push('`');
+                        }
+                    }
+                    "strong" | "b" => {
+                        if !in_cell {
+                            out.push_str("**");
+                        }
+                    }
+                    "em" | "i" => {
+                        if !in_cell {
+                            out.push('*');
+                        }
+                    }
+                    "a" => {
+                        let href = pending_href.take();
+                        let label = link_buf.trim().to_string();
+                        link_buf.clear();
+                        let rendered = match (label.is_empty(), href) {
+                            (false, Some(h)) if !h.trim().is_empty() && !h.starts_with("javascript:") => {
+                                format!("[{label}]({})", h.trim())
+                            }
+                            (false, _) => label,
+                            (true, _) => String::new(),
+                        };
+                        if !rendered.is_empty() {
+                            if in_cell {
+                                if !cur_cell.is_empty() {
+                                    cur_cell.push(' ');
+                                }
+                                cur_cell.push_str(&rendered);
+                            } else {
+                                if !out.is_empty() && !out.ends_with('\n') && !out.ends_with(' ') {
+                                    out.push(' ');
+                                }
+                                out.push_str(&rendered);
+                            }
+                        }
+                    }
+                    "td" | "th" if in_cell => {
+                        in_cell = false;
+                        cur_row.push(cur_cell.trim().replace('|', "\\|"));
+                        cur_cell.clear();
+                    }
+                    "tr" if in_table => {
+                        if !cur_row.is_empty() {
+                            table_rows.push(std::mem::take(&mut cur_row));
+                        }
+                    }
+                    "table" if in_table => {
+                        in_table = false;
+                        if let Some((hdr, body)) = table_rows.split_first() {
+                            ensure_blank_line(&mut out);
+                            out.push_str("| ");
+                            out.push_str(&hdr.join(" | "));
+                            out.push_str(" |\n| ");
+                            out.push_str(&vec!["---"; hdr.len()].join(" | "));
+                            out.push_str(" |\n");
+                            for r in body {
+                                out.push_str("| ");
+                                out.push_str(&r.join(" | "));
+                                out.push_str(" |\n");
+                            }
+                            out.push('\n');
+                        }
+                        table_rows.clear();
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let _ = in_blockquote;
+    normalize_markdown_newlines(&out)
+}
+
+fn push_block_prefix(out: &mut String, prefix: &str) {
+    ensure_blank_line(out);
+    out.push_str(prefix);
+}
+
+fn ensure_blank_line(out: &mut String) {
+    if out.is_empty() {
+        return;
+    }
+    if out.ends_with("\n\n") {
+        return;
+    }
+    if out.ends_with('\n') {
+        out.push('\n');
+    } else {
+        out.push_str("\n\n");
+    }
+}
+
+fn collapse_inline_ws(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_ws = true;
+    for ch in s.chars() {
+        if ch.is_whitespace() {
+            if !prev_ws {
+                out.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            out.push(ch);
+            prev_ws = false;
+        }
+    }
+    out.trim().to_string()
+}
+
+fn normalize_markdown_newlines(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut blank_run = 0usize;
+    for line in raw.lines() {
+        let trimmed = line.trim_end();
+        if trimmed.is_empty() {
+            blank_run += 1;
+            if blank_run <= 1 && !out.is_empty() {
+                out.push('\n');
+            }
+        } else {
+            blank_run = 0;
+            out.push_str(trimmed);
+            out.push('\n');
+        }
+    }
+    out.trim().to_string()
+}
+
+// ── Pure-Rust Binary Image Header & EXIF Metadata Extractor ──────────────────
+
+struct ImageMetadataConverter;
+impl DocumentConverter for ImageMetadataConverter {
+    fn id(&self) -> &'static str { "image_meta" }
+    fn supports(&self, ext: &str, bytes: &[u8]) -> bool {
+        matches!(ext, "png" | "jpg" | "jpeg" | "webp" | "gif")
+            || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+            || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+            || (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+            || bytes.starts_with(b"GIF8")
+    }
+    fn convert(&self, filename: Option<&str>, ext: &str, bytes: &[u8]) -> ZCraftResult<RawConversion> {
+        let mut metadata = BTreeMap::new();
+        metadata.insert("bytes".into(), bytes.len().to_string());
+
+        let fmt = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            extract_png_meta(bytes, &mut metadata);
+            "png"
+        } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            extract_jpeg_exif_meta(bytes, &mut metadata);
+            "jpeg"
+        } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+            extract_webp_meta(bytes, &mut metadata);
+            "webp"
+        } else if bytes.starts_with(b"GIF8") && bytes.len() >= 10 {
+            let w = u16::from_le_bytes([bytes[6], bytes[7]]);
+            let h = u16::from_le_bytes([bytes[8], bytes[9]]);
+            metadata.insert("width_px".into(), w.to_string());
+            metadata.insert("height_px".into(), h.to_string());
+            "gif"
+        } else {
+            ext
+        };
+
+        let label = filename.unwrap_or("image");
+        let mut md = format!("# Image Metadata: `{label}` ({})\n\n", fmt.to_ascii_uppercase());
+        for (k, v) in &metadata {
+            md.push_str(&format!("- **{k}:** {v}\n"));
+        }
+
+        Ok(RawConversion {
+            converter: self.id(),
+            format: fmt.to_string(),
+            title: Some(format!("Image Metadata ({})", fmt.to_ascii_uppercase())),
+            metadata,
+            markdown: md.trim().to_string(),
+        })
+    }
+}
+
+fn extract_png_meta(bytes: &[u8], out: &mut BTreeMap<String, String>) {
+    if bytes.len() >= 24 && &bytes[12..16] == b"IHDR" {
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        out.insert("width_px".into(), w.to_string());
+        out.insert("height_px".into(), h.to_string());
+        if bytes.len() >= 26 {
+            out.insert("bit_depth".into(), bytes[24].to_string());
+            out.insert("color_type".into(), bytes[25].to_string());
+        }
+    }
+    // Walk PNG chunks to harvest `tEXt` metadata entries cleanly
+    let mut pos = 8usize;
+    while pos + 12 <= bytes.len() {
+        let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]) as usize;
+        let kind = &bytes[pos + 4..pos + 8];
+        let data_start = pos + 8;
+        let data_end = data_start.saturating_add(len);
+        if data_end + 4 > bytes.len() {
+            break;
+        }
+        if kind == b"tEXt" {
+            let payload = &bytes[data_start..data_end];
+            if let Some(nul) = payload.iter().position(|&b| b == 0) {
+                let k = String::from_utf8_lossy(&payload[..nul]).trim().to_string();
+                let v = String::from_utf8_lossy(&payload[nul + 1..]).trim().to_string();
+                if !k.is_empty() && !v.is_empty() {
+                    out.insert(format!("png_{}", k.to_ascii_lowercase()), v);
+                }
+            }
+        } else if kind == b"IEND" {
+            break;
+        }
+        pos = data_end + 4;
+    }
+}
+
+fn extract_jpeg_exif_meta(bytes: &[u8], out: &mut BTreeMap<String, String>) {
+    let mut pos = 2usize;
+    while pos + 4 <= bytes.len() {
+        if bytes[pos] != 0xFF {
+            pos += 1;
+            continue;
+        }
+        while pos < bytes.len() && bytes[pos] == 0xFF {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            break;
+        }
+        let marker = bytes[pos];
+        pos += 1;
+        if marker == 0xD9 || marker == 0xDA {
+            break;
+        }
+        if pos + 2 > bytes.len() {
+            break;
+        }
+        let seg_len = u16::from_be_bytes([bytes[pos], bytes[pos + 1]]) as usize;
+        if seg_len < 2 || pos + seg_len > bytes.len() {
+            break;
+        }
+        let seg = &bytes[pos + 2..pos + seg_len];
+
+        // SOF0 / SOF1 / SOF2 frame dimensions
+        if matches!(marker, 0xC0 | 0xC1 | 0xC2) && seg.len() >= 5 {
+            let h = u16::from_be_bytes([seg[1], seg[2]]);
+            let w = u16::from_be_bytes([seg[3], seg[4]]);
+            out.insert("width_px".into(), w.to_string());
+            out.insert("height_px".into(), h.to_string());
+        }
+        // APP1 EXIF TIFF IFD0
+        if marker == 0xE1 && seg.len() > 14 && &seg[0..6] == b"Exif\0\0" {
+            parse_tiff_ifd0(&seg[6..], out);
+        }
+        pos += seg_len;
+    }
+}
+
+fn parse_tiff_ifd0(tiff: &[u8], out: &mut BTreeMap<String, String>) {
+    if tiff.len() < 8 {
+        return;
+    }
+    let little = match &tiff[0..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return,
+    };
+    let read_u16 = |off: usize| -> Option<u16> {
+        let s = tiff.get(off..off + 2)?;
+        Some(if little {
+            u16::from_le_bytes([s[0], s[1]])
+        } else {
+            u16::from_be_bytes([s[0], s[1]])
+        })
+    };
+    let read_u32 = |off: usize| -> Option<u32> {
+        let s = tiff.get(off..off + 4)?;
+        Some(if little {
+            u32::from_le_bytes([s[0], s[1], s[2], s[3]])
+        } else {
+            u32::from_be_bytes([s[0], s[1], s[2], s[3]])
+        })
+    };
+
+    let Some(ifd_off) = read_u32(4).map(|v| v as usize) else { return };
+    let Some(entry_count) = read_u16(ifd_off).map(usize::from) else { return };
+
+    for idx in 0..entry_count.min(64) {
+        let e_off = ifd_off + 2 + idx * 12;
+        let (Some(tag), Some(dtype), Some(count)) = (
+            read_u16(e_off),
+            read_u16(e_off + 2),
+            read_u32(e_off + 4).map(|v| v as usize),
+        ) else {
+            break;
+        };
+
+        let tag_key = match tag {
+            0x010F => Some("exif_make"),
+            0x0110 => Some("exif_model"),
+            0x0112 => Some("exif_orientation"),
+            0x0131 => Some("exif_software"),
+            0x0132 => Some("exif_datetime"),
+            0x013B => Some("exif_artist"),
+            0x010E => Some("exif_description"),
+            _ => None,
+        };
+        let Some(key) = tag_key else { continue };
+
+        if dtype == 2 && count > 0 {
+            // ASCII string
+            let val_slice = if count <= 4 {
+                tiff.get(e_off + 8..e_off + 8 + count)
+            } else {
+                read_u32(e_off + 8)
+                    .map(|o| o as usize)
+                    .and_then(|o| tiff.get(o..o + count))
+            };
+            if let Some(raw_bytes) = val_slice {
+                let s = String::from_utf8_lossy(raw_bytes)
+                    .trim_matches('\0')
+                    .trim()
+                    .to_string();
+                if !s.is_empty() {
+                    out.insert(key.into(), s);
+                }
+            }
+        } else if dtype == 3
+            && let Some(v) = read_u16(e_off + 8)
+        {
+            out.insert(key.into(), v.to_string());
+        }
+    }
+}
+
+fn extract_webp_meta(bytes: &[u8], out: &mut BTreeMap<String, String>) {
+    if bytes.len() >= 30 && &bytes[12..16] == b"VP8X" {
+        let w = 1 + (u32::from(bytes[24]) | (u32::from(bytes[25]) << 8) | (u32::from(bytes[26]) << 16));
+        let h = 1 + (u32::from(bytes[27]) | (u32::from(bytes[28]) << 8) | (u32::from(bytes[29]) << 16));
+        out.insert("width_px".into(), w.to_string());
+        out.insert("height_px".into(), h.to_string());
+    }
+}
+
+// ── Plain Text / Structured Fallback Converter ───────────────────────────────
+
+struct PlainTextConverter;
+impl DocumentConverter for PlainTextConverter {
+    fn id(&self) -> &'static str { "plain_text" }
+    fn supports(&self, _ext: &str, _bytes: &[u8]) -> bool { true }
+    fn convert(&self, _filename: Option<&str>, ext: &str, bytes: &[u8]) -> ZCraftResult<RawConversion> {
+        let text = String::from_utf8_lossy(bytes).into_owned();
+        let fmt = if ext.is_empty() { "txt" } else { ext }.to_string();
+        Ok(RawConversion {
+            converter: self.id(),
+            format: fmt,
+            title: None,
+            metadata: BTreeMap::new(),
+            markdown: text,
+        })
+    }
+}

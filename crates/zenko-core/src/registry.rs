@@ -5269,6 +5269,10 @@ mod tests {
             TOOL_ZCRAFT,
             &serde_json::json!({ "action": "dump", "path": "a.docx" })
         ));
+        assert!(!is_scoped_tool_call_mutating(
+            TOOL_ZCRAFT,
+            &serde_json::json!({ "action": "to_markdown", "path": "book.epub" })
+        ));
         assert!(is_scoped_tool_call_mutating(
             TOOL_ZCRAFT,
             &serde_json::json!({ "action": "batch", "path": "a.docx", "ops": [] })

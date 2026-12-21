@@ -35,7 +35,8 @@ use zenko_zcraft::{
     PdfCreateSpec, PptxCreateSpec, PptxEditRequest, SheetSpec, SlideSpec, XlsxCellPatch,
     XlsxCreateSpec, XlsxEditRequest, ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock, ZCraftDoc,
     ZCraftError, build_docx_bytes, build_pdf_bytes, build_pptx_bytes, build_xlsx_bytes,
-    csv_to_xlsx_bytes, diff_document_texts, digest_zip_archive_bytes, docx_to_markdown,
+    convert_bytes_to_markdown, csv_to_xlsx_bytes, diff_document_texts, digest_zip_archive_bytes,
+    docx_to_markdown,
     docx_to_pdf_bytes, dump_document_blueprint, edit_docx_bytes, edit_pptx_bytes, edit_xlsx_bytes,
     evaluate_workbook_formulas, execute_zcraft_batch, fill_docx_template_bytes, fill_pdf_forms,
     fill_pptx_template_bytes, inspect_docx_bytes, inspect_pdf_bytes, inspect_pptx_bytes,
@@ -104,6 +105,7 @@ impl Tool for ZCraftTool {
 
         let result = match action {
             ZCraftAction::Inspect => handle_inspect(ctx, &args).await,
+            ZCraftAction::ToMarkdown => handle_to_markdown(ctx, &args).await,
             ZCraftAction::Dump => handle_dump(ctx, &args).await,
             ZCraftAction::Batch => handle_batch(ctx, &args).await,
             ZCraftAction::DigestArchive => handle_digest_archive(ctx, &args).await,
@@ -143,7 +145,7 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
             json!({
                 "type": "string",
                 "enum": ZCRAFT_ACTIONS,
-                "description": "Operation: `inspect`, `dump`, `batch`, `digest_archive`, `create_pdf`, `create_docx`, `edit_docx`, `redline_docx`, `fill_template`, `create_xlsx`, `edit_xlsx`, `formula_check`, `create_pptx`, `edit_pptx`, `convert`, `merge_pdf`, `split_pdf`, `watermark_pdf`, `list_forms`, `fill_form`, `preview`, `verify`, or `diff`"
+                "description": "Operation: `inspect`, `to_markdown`, `dump`, `batch`, `digest_archive`, `create_pdf`, `create_docx`, `edit_docx`, `redline_docx`, `fill_template`, `create_xlsx`, `edit_xlsx`, `formula_check`, `create_pptx`, `edit_pptx`, `convert`, `merge_pdf`, `split_pdf`, `watermark_pdf`, `list_forms`, `fill_form`, `preview`, `verify`, or `diff`"
             }),
         ),
         ("path", json!({ "type": "string", "description": "Input document path (workspace-relative, `hub:...`, or `artifact:...`)" })),
@@ -198,6 +200,8 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
     props.insert("batch_mode".into(), json!({ "type": "string", "enum": ["atomic", "best_effort", "stop_on_error"], "description": "Rollback policy for `batch` (default `atomic`: byte-identical rollback on any op or OPC schema failure)" }));
     props.insert("verify_schema".into(), json!({ "type": "boolean", "description": "Verify ECMA-376 OPC/OOXML schema integrity before committing `batch` (default true)" }));
     props.insert("default_transition".into(), json!({ "type": "string", "enum": ["fade", "push", "wipe", "morph", "cut", "split"], "description": "Optional default PowerPoint slide transition for `create_pptx` (e.g. `fade` or Office 365 `morph`)" }));
+    props.insert("offset_chars".into(), json!({ "type": "integer", "description": "Starting character offset for bounded chunked reading in `to_markdown` (default 0)" }));
+    props.insert("max_chars".into(), json!({ "type": "integer", "description": "Max characters to return per call in `to_markdown` (default 48000)" }));
     json!({
         "type": "object",
         "properties": Value::Object(props),
@@ -565,6 +569,26 @@ async fn handle_inspect(
                     "path": display,
                     "total_files": digest.total_files,
                     "digest": digest,
+                }))
+            }
+            "epub" | "ipynb" | "html" | "htm" | "xhtml" | "rss" | "atom" | "eml" | "png"
+            | "jpg" | "jpeg" | "webp" | "gif" => {
+                let max_chars = match detail {
+                    DetailLevel::MetadataOnly => Some(1_024),
+                    DetailLevel::Summary => Some(8_000),
+                    DetailLevel::Full => None,
+                };
+                let ingested = convert_bytes_to_markdown(&display, &bytes, 0, max_chars)?;
+                Ok(json!({
+                    "format": ingested.format,
+                    "converter": ingested.converter,
+                    "path": display,
+                    "title": ingested.title,
+                    "total_chars": ingested.total_chars,
+                    "truncated": ingested.truncated,
+                    "next_offset_chars": ingested.next_offset_chars,
+                    "metadata": ingested.metadata,
+                    "markdown": ingested.markdown,
                 }))
             }
             _ => {
@@ -1242,9 +1266,27 @@ async fn handle_convert(
                 let len = text.len();
                 Ok((text.into_bytes(), json!({ "bytes": len, "pages": doc.metadata.page_count })))
             }
+            (from, "md" | "markdown" | "txt")
+                if matches!(
+                    from,
+                    "epub" | "ipynb" | "html" | "htm" | "xhtml" | "rss" | "atom" | "xml" | "eml"
+                        | "zip" | "png" | "jpg" | "jpeg" | "webp" | "gif"
+                ) =>
+            {
+                let res = convert_bytes_to_markdown(from, &src_bytes, 0, Some(usize::MAX))?;
+                let bytes_len = res.markdown.len();
+                Ok((
+                    res.markdown.into_bytes(),
+                    json!({
+                        "bytes": bytes_len,
+                        "converter": res.converter,
+                        "metadata": res.metadata,
+                    }),
+                ))
+            }
             (from, to) => Err(ZCraftError::invalid_arg(
                 format!("unsupported pure-Rust conversion `{from}` -> `{to}`"),
-                "Supported conversions: `docx->pdf|md`, `xlsx->csv|pdf|md`, `pptx->pdf|md`, `csv->xlsx|pdf|md`, `md->pdf|docx|pptx`, `pdf->md|txt`.",
+                "Supported conversions: `docx->pdf|md`, `xlsx->csv|pdf|md`, `pptx->pdf|md`, `csv->xlsx|pdf|md`, `md->pdf|docx|pptx`, `pdf|epub|ipynb|html|rss|atom|eml|zip|image->md|txt`.",
             )),
         }
     })
@@ -1655,6 +1697,53 @@ async fn handle_diff(
 
     Ok(ToolOutput::ok(
         serde_json::to_string_pretty(&report).unwrap_or_default(),
+    ))
+}
+
+async fn handle_to_markdown(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(
+        args,
+        "path",
+        "Pass `path` pointing to a PDF, DOCX, XLSX, PPTX, CSV, ZIP, EPUB, IPYNB, HTML, RSS/Atom, EML, or image file.",
+    )?;
+    let in_path = resolve_input(ctx, raw_in)?;
+    let display_in = format_display_rel_path(&in_path, &ctx.workspace_dir, &ctx.hub_dir, raw_in);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+    let offset_chars = args
+        .get("offset_chars")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let max_chars = args
+        .get("max_chars")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
+
+    let fname = display_in.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        convert_bytes_to_markdown(&fname, &src_bytes, offset_chars, max_chars)
+    })
+    .await
+    .map_err(|e| ZCraftError::io(format!("to_markdown worker failed: {e}"), "Retry to_markdown."))??;
+
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "action": "to_markdown",
+            "path": display_in,
+            "converter": res.converter,
+            "format": res.format,
+            "title": res.title,
+            "total_chars": res.total_chars,
+            "offset_chars": res.offset_chars,
+            "returned_chars": res.returned_chars,
+            "truncated": res.truncated,
+            "next_offset_chars": res.next_offset_chars,
+            "metadata": res.metadata,
+            "markdown": res.markdown,
+        }))
+        .unwrap_or_default(),
     ))
 }
 
@@ -2560,6 +2649,74 @@ mod tests {
             .unwrap();
         assert!(!verify.is_error);
         assert!(verify.content.contains("\"passed\": true"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn zcraft_tool_upgrade_d_to_markdown_hub_and_chunked_reading() {
+        let base = std::env::temp_dir().join(format!("zenko_zcraft_ud_{}", zenko_core::new_id()));
+        let ws = base.join("ws");
+        let hub = base.join("hub");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&hub).unwrap();
+        let ctx = test_ctx(&ws, &hub);
+        let tool = ZCraftTool::new();
+
+        // 1. Seed a Jupyter `.ipynb` + `.eml` inside workspace
+        let nb = json!({
+            "metadata": { "kernelspec": { "language": "python" } },
+            "cells": [
+                { "cell_type": "markdown", "source": ["# Q4 Metrics"] },
+                { "cell_type": "code", "source": ["print(2 + 2)"], "outputs": [{ "text": ["4\n"] }] }
+            ]
+        });
+        std::fs::write(ws.join("metrics.ipynb"), serde_json::to_string(&nb).unwrap()).unwrap();
+        std::fs::write(
+            ws.join("memo.eml"),
+            "From: ceo@zenko.dev\r\nSubject: Ship Upgrade D\r\nContent-Type: text/plain\r\n\r\nAll systems green.\r\n",
+        )
+        .unwrap();
+
+        let nb_md = tool
+            .execute(
+                &ctx,
+                json!({ "action": "to_markdown", "path": "metrics.ipynb" }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!nb_md.is_error, "to_markdown ipynb failed: {}", nb_md.content);
+        assert!(nb_md.content.contains("\"converter\": \"ipynb\""));
+        assert!(nb_md.content.contains("print(2 + 2)"));
+
+        // 2. Convert `.eml` -> `.md` file via unified `convert`
+        let eml_conv = tool
+            .execute(
+                &ctx,
+                json!({ "action": "convert", "path": "memo.eml", "output": "memo.md" }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!eml_conv.is_error, "convert eml->md failed: {}", eml_conv.content);
+        let written_md = std::fs::read_to_string(ws.join("memo.md")).unwrap();
+        assert!(written_md.contains("# Ship Upgrade D"));
+        assert!(written_md.contains("All systems green."));
+
+        // 3. Bounded chunked reading via `offset_chars` & `max_chars`
+        std::fs::write(ws.join("long.txt"), "X".repeat(600)).unwrap();
+        let chunk = tool
+            .execute(
+                &ctx,
+                json!({ "action": "to_markdown", "path": "long.txt", "offset_chars": 0, "max_chars": 256 }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!chunk.is_error);
+        assert!(chunk.content.contains("\"truncated\": true"));
+        assert!(chunk.content.contains("\"next_offset_chars\": 256"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

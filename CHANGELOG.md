@@ -4,6 +4,19 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.246] - 2026-12-21
+
+Shipped **Zenko ZCraft Upgrade D** — unified pure-Rust **`to_markdown` Document Ingestion Hub** covering 15+ formats (Office, PDF, ZIP, EPUB, Jupyter `.ipynb`, HTML/RSS/Atom, `.eml` email, and binary PNG/JPEG/WebP/GIF EXIF metadata) with deterministic bounded chunking.
+
+### Unified Pure-Rust `to_markdown` Ingestion Hub (`crates/zenko-zcraft/src/ingest.rs`, `crates/zenko-core`, `crates/zenko-tools`, `crates/zenko-cli`, `webui/`)
+- **Declarative `DocumentConverter` Registry (Zero New Crates, Zero Regex):**
+  - **EPUB (`.epub`):** Reuses zip-bomb-safe `OoxmlArchive`, reads `META-INF/container.xml` + `.opf` manifest/spine reading order, and converts every XHTML chapter to clean Markdown.
+  - **Jupyter Notebooks (`.ipynb`):** Extracts Markdown cells, language-fenced code cells, and trimmed stdout/`text/plain`/error outputs while stripping noisy base64 image payloads.
+  - **HTML / XHTML / RSS / Atom:** Deterministic zero-regex stack FSM (`html_to_markdown`) stripping `<script>`/`<style>`/`<svg>` while preserving headings, links, lists, code blocks, and GFM tables, plus automatic RSS 2.0 / Atom feed digesting.
+  - **Email (`.eml`):** RFC-5322 folded header parsing, MIME multipart extraction (preferring `text/plain` with HTML-to-Markdown fallback), and pure-Rust `quoted-printable` + `base64` decoding.
+  - **Image EXIF & Binary Headers (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`):** Pure-Rust byte-level parser reading PNG `IHDR`/`tEXt`, JPEG `SOF0`–`SOF2` + APP1 TIFF IFD0 EXIF tags (`Make`, `Model`, `Software`, `DateTime`, `Orientation`, `Artist`), WebP `VP8X`, and GIF dimensions.
+- **Bounded Chunked Reading & CLI/Tool/WebUI Integration:** Added read-only `to_markdown` action (`offset_chars` / `max_chars` / `next_offset_chars`), auto-routed `inspect` and `convert` (`-> md|txt`) for all new formats, added `zenko zcraft to-markdown` + `ingest_4formats_to_md` bench timing, and updated `ZCraftArtifactCard`.
+
 ## [0.1.245] - 2026-12-21
 
 Shipped **Zenko ZCraft Upgrade C** — pure-Rust zero-regex **SVG → Native Editable DrawingML** vector compiler for PowerPoint slides (`svg_canvas`) with matching `krilla` PDF/PNG preview rendering.

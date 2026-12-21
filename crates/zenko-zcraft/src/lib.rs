@@ -24,6 +24,7 @@ pub mod diff;
 pub mod dump;
 pub mod error;
 pub mod fonts;
+pub mod ingest;
 pub mod ir;
 pub mod ooxml;
 pub mod ooxml_schema;
@@ -50,6 +51,10 @@ pub use constants::{DEFAULT_THEME_ID, DOCUMENT_THEMES, PAGE_SIZE_PRESETS, resolv
 pub use diff::{DiffEntry, DiffKind, DocumentDiffReport, diff_document_texts};
 pub use dump::{ZCraftBlueprint, ZCraftNodeIndexEntry, dump_document_blueprint};
 pub use error::{ErrorCategory, ZCraftError, ZCraftErrorReport, ZCraftResult};
+pub use ingest::{
+    DEFAULT_INGEST_MAX_CHARS, INGEST_SUPPORTED_EXTENSIONS, IngestResult, convert_bytes_to_markdown,
+    html_to_markdown,
+};
 pub use ir::{
     CellAlign, DetailLevel, DocumentFormat, NodeSelector, PageSummary, ZCraftBlock, ZCraftDoc,
     ZCraftMetadata, parse_markdown_to_blocks, parse_node_selector, parse_page_ranges,
@@ -1452,5 +1457,149 @@ fn main() { println!("zcraft"); }
         assert_eq!(pdf_rcpt.pages, 1);
         let pngs = render_pdf_pages_to_png(pdf_bytes, Some("1"), Some(96.0)).unwrap();
         assert!(pngs[0].png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn upgrade_d_unified_markdown_ingestion_epub_ipynb_html_rss_eml_exif_and_chunking() {
+        // 1. EPUB e-book (built with OoxmlArchive: container.xml + OPF spine + 2 XHTML chapters)
+        let mut epub = OoxmlArchive::new();
+        epub.write_entry(
+            "META-INF/container.xml",
+            br#"<?xml version="1.0"?><container version="1.0"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+        ).unwrap();
+        epub.write_entry(
+            "OEBPS/content.opf",
+            br#"<?xml version="1.0"?><package><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Zenko Field Guide</dc:title><dc:creator>Zenko Labs</dc:creator></metadata><manifest><item id="ch1" href="ch1.xhtml"/><item id="ch2" href="ch2.xhtml"/></manifest><spine><itemref idref="ch1"/><itemref idref="ch2"/></spine></package>"#,
+        ).unwrap();
+        epub.write_entry(
+            "OEBPS/ch1.xhtml",
+            br#"<html><body><h1>Chapter 1</h1><p>Welcome to <strong>pure-Rust</strong> ingestion.</p></body></html>"#,
+        ).unwrap();
+        epub.write_entry(
+            "OEBPS/ch2.xhtml",
+            br#"<html><body><h2>Chapter 2</h2><ul><li>Zero regex</li><li>Bounded chunks</li></ul></body></html>"#,
+        ).unwrap();
+        let epub_bytes = epub.to_bytes().unwrap();
+        let epub_res = convert_bytes_to_markdown("guide.epub", &epub_bytes, 0, None).unwrap();
+        assert_eq!(epub_res.converter, "epub");
+        assert_eq!(epub_res.title.as_deref(), Some("Zenko Field Guide"));
+        assert!(epub_res.markdown.contains("# Chapter 1"));
+        assert!(epub_res.markdown.contains("**pure-Rust**"));
+        assert!(epub_res.markdown.contains("- Zero regex"));
+
+        // 2. Jupyter `.ipynb` notebook (markdown + code + text output + ignored base64 image)
+        let nb_json = json!({
+            "metadata": { "kernelspec": { "language": "python" } },
+            "cells": [
+                { "cell_type": "markdown", "source": ["# Experiment 1\n", "Evaluating throughput."] },
+                {
+                    "cell_type": "code",
+                    "source": ["x = 21 * 2\n", "print(x)"],
+                    "outputs": [
+                        { "output_type": "stream", "text": ["42\n"] },
+                        { "output_type": "display_data", "data": { "image/png": "iVBORw0KGgoAAAANSUhEUg==" } }
+                    ]
+                }
+            ]
+        });
+        let nb_res = convert_bytes_to_markdown(
+            "analysis.ipynb",
+            serde_json::to_string(&nb_json).unwrap().as_bytes(),
+            0,
+            None,
+        )
+        .unwrap();
+        assert_eq!(nb_res.converter, "ipynb");
+        assert!(nb_res.markdown.contains("```python\nx = 21 * 2\nprint(x)\n```"));
+        assert!(nb_res.markdown.contains("42"));
+        assert!(!nb_res.markdown.contains("iVBORw0K"));
+
+        // 3. HTML page -> clean Markdown (strips <script>/<style>, preserves table & links)
+        let html = br#"<html><head><title>Spec</title><style>body{color:red}</style><script>alert(1)</script></head><body><h1>API</h1><p>Read <a href="https://zenko.dev">docs</a>.</p><table><tr><th>Key</th><th>Val</th></tr><tr><td>Mode</td><td>Fast</td></tr></table></body></html>"#;
+        let html_res = convert_bytes_to_markdown("page.html", html, 0, None).unwrap();
+        assert_eq!(html_res.converter, "html");
+        assert_eq!(html_res.title.as_deref(), Some("Spec"));
+        assert!(!html_res.markdown.contains("alert(1)"));
+        assert!(html_res.markdown.contains("[docs](https://zenko.dev)"));
+        assert!(html_res.markdown.contains("| Mode | Fast |"));
+
+        // 4. RSS 2.0 feed -> structured digest
+        let rss = br#"<?xml version="1.0"?><rss version="2.0"><channel><title>Zenko Release Feed</title><item><title>v0.1.246</title><link>https://zenko.dev/r/246</link><pubDate>Mon, 21 Dec 2026</pubDate><description>Unified <b>Markdown</b> hub.</description></item></channel></rss>"#;
+        let rss_res = convert_bytes_to_markdown("releases.rss", rss, 0, None).unwrap();
+        assert_eq!(rss_res.converter, "rss_atom");
+        assert!(rss_res.markdown.contains("# Zenko Release Feed"));
+        assert!(rss_res.markdown.contains("## [v0.1.246](https://zenko.dev/r/246)"));
+
+        // 5. RFC-5322 `.eml` email with multipart + quoted-printable
+        let eml = concat!(
+            "From: alice@zenko.dev\r\n",
+            "To: bob@zenko.dev\r\n",
+            "Subject: Q4 Sign-Off\r\n",
+            "Content-Type: multipart/alternative; boundary=\"zbound\"\r\n",
+            "\r\n",
+            "--zbound\r\n",
+            "Content-Type: text/plain; charset=utf-8\r\n",
+            "Content-Transfer-Encoding: quoted-printable\r\n",
+            "\r\n",
+            "Budget approved =3D 100%.\r\n",
+            "--zbound--\r\n"
+        );
+        let eml_res = convert_bytes_to_markdown("note.eml", eml.as_bytes(), 0, None).unwrap();
+        assert_eq!(eml_res.converter, "eml");
+        assert_eq!(eml_res.title.as_deref(), Some("Q4 Sign-Off"));
+        assert!(eml_res.markdown.contains("Budget approved = 100%."));
+
+        // 6. Binary PNG IHDR + tEXt metadata & synthetic JPEG SOF0 + EXIF TIFF IFD0 Make/Model!
+        let (pdf_b, _) = build_pdf_bytes(&PdfCreateSpec {
+            markdown: Some("# Hi".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let rendered_png = render_pdf_pages_to_png(pdf_b, Some("1"), Some(72.0)).unwrap();
+        let png_meta = convert_bytes_to_markdown("slide.png", &rendered_png[0].png_bytes, 0, None).unwrap();
+        assert_eq!(png_meta.converter, "image_meta");
+        assert_eq!(png_meta.format, "png");
+        assert!(png_meta.metadata.contains_key("width_px"));
+
+        // Build minimal JPEG with APP1 Exif (little-endian TIFF IFD0: Make="ZenkoCam") + SOF0 640x480
+        let mut jpeg: Vec<u8> = vec![0xFF, 0xD8];
+        let mut tiff: Vec<u8> = Vec::new();
+        tiff.extend_from_slice(b"II"); // little endian
+        tiff.extend_from_slice(&42u16.to_le_bytes());
+        tiff.extend_from_slice(&8u32.to_le_bytes()); // IFD0 offset = 8
+        tiff.extend_from_slice(&1u16.to_le_bytes()); // 1 entry
+        // Entry: tag 0x010F (Make), type 2 (ASCII), count 9 ("ZenkoCam\0"), offset = 8 + 2 + 12 + 4 = 26
+        tiff.extend_from_slice(&0x010Fu16.to_le_bytes());
+        tiff.extend_from_slice(&2u16.to_le_bytes());
+        tiff.extend_from_slice(&9u32.to_le_bytes());
+        tiff.extend_from_slice(&26u32.to_le_bytes());
+        tiff.extend_from_slice(&0u32.to_le_bytes()); // next IFD
+        tiff.extend_from_slice(b"ZenkoCam\0");
+        let mut app1 = b"Exif\0\0".to_vec();
+        app1.extend_from_slice(&tiff);
+        jpeg.extend_from_slice(&[0xFF, 0xE1]);
+        jpeg.extend_from_slice(&((app1.len() + 2) as u16).to_be_bytes());
+        jpeg.extend_from_slice(&app1);
+        // SOF0 640x480
+        jpeg.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x0B, 0x08]);
+        jpeg.extend_from_slice(&480u16.to_be_bytes());
+        jpeg.extend_from_slice(&640u16.to_be_bytes());
+        jpeg.extend_from_slice(&[0x01, 0x01, 0x11, 0x00, 0xFF, 0xD9]);
+
+        let jpg_meta = convert_bytes_to_markdown("photo.jpg", &jpeg, 0, None).unwrap();
+        assert_eq!(jpg_meta.format, "jpeg");
+        assert_eq!(jpg_meta.metadata.get("width_px").map(String::as_str), Some("640"));
+        assert_eq!(jpg_meta.metadata.get("height_px").map(String::as_str), Some("480"));
+        assert_eq!(jpg_meta.metadata.get("exif_make").map(String::as_str), Some("ZenkoCam"));
+
+        // 7. Bounded chunked reading (`offset_chars` + `max_chars`)
+        let long_text = "A".repeat(400) + &"B".repeat(400);
+        let c1 = convert_bytes_to_markdown("big.txt", long_text.as_bytes(), 0, Some(300)).unwrap();
+        assert!(c1.truncated);
+        assert_eq!(c1.returned_chars, 300);
+        assert_eq!(c1.next_offset_chars, Some(300));
+        let c2 = convert_bytes_to_markdown("big.txt", long_text.as_bytes(), 300, Some(600)).unwrap();
+        assert!(!c2.truncated);
+        assert_eq!(c2.returned_chars, 500);
     }
 }

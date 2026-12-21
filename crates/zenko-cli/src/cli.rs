@@ -1668,6 +1668,20 @@ pub(crate) enum ZCraftCmd {
         #[arg(long, default_value_t = 3)]
         max_depth: usize,
     },
+    /// Convert any supported file (PDF, DOCX, XLSX, PPTX, CSV, ZIP, EPUB, IPYNB, HTML, RSS/Atom, EML, image EXIF) into clean bounded Markdown
+    ToMarkdown {
+        /// Source file path
+        input: PathBuf,
+        /// Optional output `.md` path (prints JSON or Markdown to stdout when omitted)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Starting character offset for bounded chunked reading
+        #[arg(long, default_value_t = 0)]
+        offset_chars: usize,
+        /// Optional max characters to return
+        #[arg(long)]
+        max_chars: Option<usize>,
+    },
     /// Export a `.docx`, `.xlsx`, or `.pptx` into a portable replayable JSON blueprint + addressable node selector map
     Dump {
         /// Source DOCX, XLSX, or PPTX path

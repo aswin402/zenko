@@ -10068,6 +10068,7 @@ pub fn is_arch_map_args_mutating(args: &serde_json::Value) -> bool {
 #[serde(rename_all = "snake_case")]
 pub enum ZCraftAction {
     Inspect,
+    ToMarkdown,
     Dump,
     Batch,
     DigestArchive,
@@ -10096,6 +10097,9 @@ impl ZCraftAction {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "inspect" | "info" | "open" | "read" => Some(Self::Inspect),
+            "to_markdown" | "markitdown" | "ingest" | "markdown" | "extract_md" => {
+                Some(Self::ToMarkdown)
+            }
             "dump" | "blueprint" | "export_spec" | "dump_spec" => Some(Self::Dump),
             "batch" | "transaction" | "atomic_batch" | "multi_edit" => Some(Self::Batch),
             "digest_archive" | "archive" | "unzip_inspect" | "zip" => Some(Self::DigestArchive),
@@ -10129,6 +10133,7 @@ impl ZCraftAction {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Inspect => "inspect",
+            Self::ToMarkdown => "to_markdown",
             Self::Dump => "dump",
             Self::Batch => "batch",
             Self::DigestArchive => "digest_archive",
@@ -10157,6 +10162,7 @@ impl ZCraftAction {
     pub fn is_mutating(self) -> bool {
         match self {
             Self::Inspect
+            | Self::ToMarkdown
             | Self::Dump
             | Self::DigestArchive
             | Self::FormulaCheck
