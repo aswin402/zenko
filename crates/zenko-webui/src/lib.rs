@@ -340,6 +340,7 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/zcraft/qa", get(api::api_zcraft_qa))
         .route("/api/zcraft/destinations", get(api::api_zcraft_destinations))
         .route("/api/zcraft/copy", post(api::api_zcraft_copy))
+        .route("/api/zcraft/quick-op", post(api::api_zcraft_quick_op))
         // Component Customization Engine
         .route("/api/ui/active", put(api::api_update_active_ui))
         .route("/api/ui/preset/{preset_id}", post(api::api_apply_ui_preset))
@@ -1131,6 +1132,46 @@ mod tests {
             .await
             .expect("bad copy resp");
         assert_eq!(bad_copy_resp.status(), StatusCode::BAD_REQUEST);
+
+        // Regression test: /api/zcraft/quick-op compresses PDF into hub:zcraft/ and rejects bad ops/traversal
+        let quick_compress = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zcraft/quick-op")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"path":"zcraft_smoke.pdf","op":"compress"}"#,
+                    ))
+                    .expect("quick compress req"),
+            )
+            .await
+            .expect("quick compress resp");
+        assert_eq!(quick_compress.status(), StatusCode::OK);
+        assert!(
+            rt.config()
+                .resolved_hub_dir()
+                .join(zenko_core::HUB_SUBDIR_ZCRAFT)
+                .join("zcraft_smoke_compressed.pdf")
+                .is_file()
+        );
+
+        let bad_quick = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zcraft/quick-op")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"path":"../../../etc/passwd","op":"compress"}"#,
+                    ))
+                    .expect("bad quick req"),
+            )
+            .await
+            .expect("bad quick resp");
+        assert_eq!(bad_quick.status(), StatusCode::FORBIDDEN);
 
         // Regression test: Host guard blocks DNS rebinding and Sec-Fetch-Site blocks cross-site POST
         let bad_host = app

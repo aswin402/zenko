@@ -11,6 +11,7 @@ pub const MAX_ZIP_ENTRY_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_ZIP_EXPANSION_RATIO: u64 = 100;
 pub const MAX_MERGE_INPUTS: usize = 32;
+pub const MAX_IMAGES_TO_PDF: usize = 64;
 pub const MAX_RENDER_PAGES: usize = 8;
 pub const MAX_BLOCKS_PER_DOC: usize = 4096;
 pub const DEFAULT_PREVIEW_DPI: f32 = 144.0;
@@ -324,6 +325,19 @@ pub const BATCH_MODE_NAMES: &[&str] = &["atomic", "best_effort", "stop_on_error"
 pub const SLIDE_TRANSITION_NAMES: &[&str] = &["fade", "push", "wipe", "morph", "cut", "split"];
 pub const INGEST_OUTPUT_MODES: &[&str] = &["markdown", "chunks", "json"];
 pub const PDF_ORIENTATIONS: &[&str] = &["portrait", "landscape"];
+pub const PDF_VALID_ROTATIONS: &[i64] = &[0, 90, 180, 270];
+pub const PDF_SENSITIVE_INFO_KEYS: &[&[u8]] = &[
+    b"Author",
+    b"Creator",
+    b"Producer",
+    b"Subject",
+    b"Keywords",
+    b"CreationDate",
+    b"ModDate",
+    b"Trapped",
+];
+pub const PDF_ACTIVE_ACTION_KEYS: &[&[u8]] = &[b"JavaScript", b"OpenAction", b"AA", b"JS"];
+pub const PDF_QUICK_OPS: &[&str] = &["compress", "rotate_90", "sanitize", "to_markdown", "to_pdf"];
 
 // ── Spatial PDF Layout & RAG Chunking Thresholds (Marker-Inspired) ───────────
 

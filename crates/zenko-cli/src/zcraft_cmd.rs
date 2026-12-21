@@ -9,20 +9,21 @@ use std::path::Path;
 use std::time::Instant;
 use zenko_zcraft::{
     BatchMode, CellAlign, ChartKind, ChartSeries, ChartSpec, DataValidationSpec, DetailLevel,
-    DocxCreateSpec, DocxEditRequest, DocxRedlineRequest, OoxmlArchive, PdfCreateSpec,
-    PdfSpatialOptions, PptxCreateSpec, PptxEditRequest, SheetSpec, SlideLayoutKind, SlideMetric,
-    SlideSpec, SlideTableSpec, SlideTransitionKind, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest,
-    ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock, build_docx_bytes, build_pdf_bytes,
-    build_pptx_bytes, build_xlsx_bytes, convert_bytes_to_markdown, csv_to_xlsx_bytes,
-    diff_document_texts, digest_zip_archive_bytes, docx_to_markdown, docx_to_pdf_bytes,
-    dump_document_blueprint, edit_docx_bytes, edit_pptx_bytes, edit_xlsx_bytes,
-    evaluate_workbook_formulas, execute_zcraft_batch, extract_pdf_spatial,
-    fill_docx_template_bytes, fill_pdf_forms, fill_pptx_template_bytes, inspect_docx_bytes,
-    inspect_pdf_bytes, inspect_pptx_bytes, inspect_xlsx_bytes, list_pdf_forms_bytes,
-    merge_pdf_bytes, parse_csv, parse_xlsx_workbook, pptx_to_markdown, pptx_to_pdf_bytes,
-    redline_docx_bytes, render_pdf_pages_to_png, run_zcraft_qa_gate, split_pdf_bytes,
-    validate_docx_bytes, validate_pdf_bytes, validate_pptx_bytes, validate_xlsx_bytes,
-    watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
+    DocxCreateSpec, DocxEditRequest, DocxRedlineRequest, ImagePageInput, OoxmlArchive,
+    PdfCreateSpec, PdfSpatialOptions, PdfStampRequest, PptxCreateSpec, PptxEditRequest, SheetSpec,
+    SlideLayoutKind, SlideMetric, SlideSpec, SlideTableSpec, SlideTransitionKind, XlsxCellPatch,
+    XlsxCreateSpec, XlsxEditRequest, ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock,
+    build_docx_bytes, build_pdf_bytes, build_pptx_bytes, build_xlsx_bytes, compress_pdf_bytes,
+    convert_bytes_to_markdown, csv_to_xlsx_bytes, diff_document_texts, digest_zip_archive_bytes,
+    docx_to_markdown, docx_to_pdf_bytes, dump_document_blueprint, edit_docx_bytes, edit_pptx_bytes,
+    edit_xlsx_bytes, evaluate_workbook_formulas, execute_zcraft_batch, extract_pdf_spatial,
+    fill_docx_template_bytes, fill_pdf_forms, fill_pptx_template_bytes, images_to_pdf_bytes,
+    inspect_docx_bytes, inspect_pdf_bytes, inspect_pptx_bytes, inspect_xlsx_bytes,
+    list_pdf_forms_bytes, merge_pdf_bytes, organize_pdf_bytes, parse_csv, parse_xlsx_workbook,
+    pptx_to_markdown, pptx_to_pdf_bytes, redact_pdf_bytes, redline_docx_bytes,
+    render_pdf_pages_to_png, run_zcraft_qa_gate, sanitize_pdf_bytes, split_pdf_bytes,
+    stamp_pdf_bytes, validate_docx_bytes, validate_pdf_bytes, validate_pptx_bytes,
+    validate_xlsx_bytes, watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
 };
 
 pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
@@ -615,6 +616,159 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
             write_parent_and_file(&output, &split)?;
             print_value(
                 &json!({ "output": output.display().to_string(), "receipt": receipt }),
+                json_out,
+            );
+        }
+        ZCraftCmd::OrganizePdf {
+            input,
+            output,
+            order,
+            rotate,
+            delete,
+        } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let page_order: Option<Vec<u32>> = match order {
+                Some(raw) => {
+                    let mut v = Vec::new();
+                    for tok in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                        v.push(tok.parse::<u32>().with_context(|| format!("invalid page `{tok}` in --order"))?);
+                    }
+                    Some(v)
+                }
+                None => None,
+            };
+            let mut rotations = BTreeMap::new();
+            if let Some(raw) = rotate {
+                for tok in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    let Some((p_s, d_s)) = tok.split_once(':') else {
+                        anyhow::bail!("invalid --rotate entry `{tok}` (expected `page:deg`, e.g. `1:90`)");
+                    };
+                    rotations.insert(
+                        p_s.trim().parse::<u32>().context("invalid page in --rotate")?,
+                        d_s.trim().parse::<i64>().context("invalid degrees in --rotate")?,
+                    );
+                }
+            }
+            let mut delete_pages = Vec::new();
+            if let Some(raw) = delete {
+                for tok in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    delete_pages.push(
+                        tok.parse::<u32>()
+                            .with_context(|| format!("invalid page `{tok}` in --delete"))?,
+                    );
+                }
+            }
+            let (out_bytes, receipt) =
+                organize_pdf_bytes(&src, page_order.as_deref(), &rotations, &delete_pages)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let target = output.unwrap_or(input);
+            write_parent_and_file(&target, &out_bytes)?;
+            print_value(
+                &json!({ "output": target.display().to_string(), "receipt": receipt }),
+                json_out,
+            );
+        }
+        ZCraftCmd::CompressPdf {
+            input,
+            output,
+            strip_metadata,
+        } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let (out_bytes, receipt) = compress_pdf_bytes(&src, strip_metadata)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let target = output.unwrap_or(input);
+            write_parent_and_file(&target, &out_bytes)?;
+            print_value(
+                &json!({ "output": target.display().to_string(), "receipt": receipt }),
+                json_out,
+            );
+        }
+        ZCraftCmd::RedactPdf {
+            input,
+            output,
+            terms,
+            replacement,
+            case_sensitive,
+        } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let (out_bytes, receipt) =
+                redact_pdf_bytes(&src, &terms, Some(&replacement), !case_sensitive)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let target = output.unwrap_or(input);
+            write_parent_and_file(&target, &out_bytes)?;
+            print_value(
+                &json!({ "output": target.display().to_string(), "receipt": receipt }),
+                json_out,
+            );
+        }
+        ZCraftCmd::ImagesToPdf {
+            output,
+            page_size,
+            original_size,
+            inputs,
+        } => {
+            let mut items = Vec::with_capacity(inputs.len());
+            for p in &inputs {
+                let bytes = std::fs::read(p)
+                    .with_context(|| format!("failed to read `{}`", p.display()))?;
+                items.push(ImagePageInput {
+                    bytes,
+                    ext: ext_lower(p),
+                    caption: None,
+                });
+            }
+            let (out_bytes, receipt) =
+                images_to_pdf_bytes(&items, Some(&page_size), !original_size, None)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+            write_parent_and_file(&output, &out_bytes)?;
+            print_value(
+                &json!({ "output": output.display().to_string(), "receipt": receipt }),
+                json_out,
+            );
+        }
+        ZCraftCmd::StampPdf {
+            input,
+            output,
+            header,
+            footer,
+            bates_prefix,
+            bates_start,
+            bates_digits,
+            page_numbers,
+            pages,
+        } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let req = PdfStampRequest {
+                header_text: header,
+                footer_text: footer,
+                bates_prefix,
+                bates_start,
+                bates_digits,
+                page_numbers,
+                pages,
+            };
+            let (out_bytes, receipt) =
+                stamp_pdf_bytes(&src, &req).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let target = output.unwrap_or(input);
+            write_parent_and_file(&target, &out_bytes)?;
+            print_value(
+                &json!({ "output": target.display().to_string(), "receipt": receipt }),
+                json_out,
+            );
+        }
+        ZCraftCmd::SanitizePdf { input, output } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let (out_bytes, receipt) =
+                sanitize_pdf_bytes(&src).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let target = output.unwrap_or(input);
+            write_parent_and_file(&target, &out_bytes)?;
+            print_value(
+                &json!({ "output": target.display().to_string(), "receipt": receipt }),
                 json_out,
             );
         }
@@ -1394,6 +1548,53 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
     .map_err(|e| anyhow::anyhow!("{e}"))?;
     let wave2_pub_pdf_ms = t31.elapsed().as_secs_f64() * 1000.0;
 
+    // Wave 3: OpenPDF-inspired Pure-Rust PDF Toolkit benchmark (organize + Bates stamp + sanitize + compress + images_to_pdf)
+    let t32 = Instant::now();
+    let mut bench_rots = BTreeMap::new();
+    bench_rots.insert(1u32, 90i64);
+    let (org_pdf, org_rcpt) = organize_pdf_bytes(&merged, Some(&[2, 1]), &bench_rots, &[])
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (bates_pdf, bates_rcpt) = stamp_pdf_bytes(
+        &org_pdf,
+        &PdfStampRequest {
+            bates_prefix: Some("EXH-".into()),
+            bates_start: 1,
+            bates_digits: 4,
+            page_numbers: true,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (san_pdf, san_rcpt) =
+        sanitize_pdf_bytes(&bates_pdf).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (_comp_pdf, comp_rcpt) =
+        compress_pdf_bytes(&san_pdf, false).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (_img_pdf, img_pdf_rcpt) = if let Some(first_png) = pngs.first() {
+        images_to_pdf_bytes(
+            &[ImagePageInput {
+                bytes: first_png.png_bytes.clone(),
+                ext: "png".into(),
+                caption: Some("Bench Page 1".into()),
+            }],
+            Some("a4"),
+            true,
+            None,
+        )
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+    } else {
+        (
+            Vec::new(),
+            zenko_zcraft::PdfImagesReceipt {
+                pages: 0,
+                images_embedded: 0,
+                page_size: "a4".into(),
+                fit_to_page: true,
+                bytes: 0,
+            },
+        )
+    };
+    let wave3_toolkit_ms = t32.elapsed().as_secs_f64() * 1000.0;
+
     let mut timings = serde_json::Map::new();
     for (k, v) in [
         ("create_pdf", create_pdf_ms),
@@ -1428,6 +1629,7 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
         ("ingest_4formats_to_md", ingest_multi_ms),
         ("spatial_pdf_xycut_rag", spatial_pdf_ms),
         ("wave2_publication_pdf", wave2_pub_pdf_ms),
+        ("wave3_openpdf_toolkit", wave3_toolkit_ms),
     ] {
         timings.insert(k.to_string(), json!(round2(v)));
     }
@@ -1556,6 +1758,17 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             "bookmarks_count": pub_rcpt.bookmarks_count,
             "toc_entries": pub_rcpt.toc_entries,
             "links_count": pub_rcpt.links_count,
+        }),
+    );
+    summary.insert(
+        "wave3_openpdf_toolkit".into(),
+        json!({
+            "organized_pages": org_rcpt.output_pages,
+            "rotated_pages": org_rcpt.rotated_pages,
+            "bates_range": bates_rcpt.bates_range,
+            "sanitized_info_keys": san_rcpt.info_keys_removed,
+            "compressed_after_bytes": comp_rcpt.after_bytes,
+            "images_to_pdf_pages": img_pdf_rcpt.pages,
         }),
     );
     summary.insert("timings_ms".into(), serde_json::Value::Object(timings));

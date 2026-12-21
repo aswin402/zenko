@@ -5,14 +5,21 @@
 //! - Translucent diagonal text watermark stamping
 //! - AcroForm recursive inspection & value filling with `/NeedAppearances true`
 
-use crate::constants::MAX_MERGE_INPUTS;
+use crate::constants::{
+    DEFAULT_MARGIN_PT, FONT_SIZE_FOOTER, MAX_IMAGES_TO_PDF, MAX_MERGE_INPUTS,
+    PDF_ACTIVE_ACTION_KEYS, PDF_SENSITIVE_INFO_KEYS, PDF_VALID_ROTATIONS, resolve_page_size,
+    resolve_theme,
+};
 use crate::error::{ZCraftError, ZCraftResult};
+use crate::fonts::{FontBundle, FontRole};
 use crate::ir::{
     DocumentFormat, PageSummary, ZCraftBlock, ZCraftDoc, ZCraftMetadata, parse_page_ranges,
 };
+use lopdf::content::Content;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FormFieldInfo {
@@ -46,6 +53,93 @@ pub struct PdfSplitReceipt {
 pub struct PdfWatermarkReceipt {
     pub pages_stamped: usize,
     pub text: String,
+    pub bytes: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfOrganizeReceipt {
+    pub source_pages: usize,
+    pub output_pages: usize,
+    pub rotated_pages: usize,
+    pub deleted_pages: usize,
+    pub bytes: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfCompressReceipt {
+    pub before_bytes: usize,
+    pub after_bytes: usize,
+    pub bytes_saved: usize,
+    pub savings_pct: f64,
+    pub streams_compressed: usize,
+    pub metadata_stripped: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfRedactReceipt {
+    pub terms_requested: usize,
+    pub occurrences_redacted: usize,
+    pub pages_modified: usize,
+    pub info_fields_scrubbed: usize,
+    pub bytes: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImagePageInput {
+    pub bytes: Vec<u8>,
+    pub ext: String,
+    pub caption: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfImagesReceipt {
+    pub pages: usize,
+    pub images_embedded: usize,
+    pub page_size: String,
+    pub fit_to_page: bool,
+    pub bytes: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PdfStampRequest {
+    #[serde(default)]
+    pub header_text: Option<String>,
+    #[serde(default)]
+    pub footer_text: Option<String>,
+    #[serde(default)]
+    pub bates_prefix: Option<String>,
+    #[serde(default = "default_bates_start")]
+    pub bates_start: u32,
+    #[serde(default = "default_bates_digits")]
+    pub bates_digits: usize,
+    #[serde(default)]
+    pub page_numbers: bool,
+    #[serde(default)]
+    pub pages: Option<String>,
+}
+
+fn default_bates_start() -> u32 {
+    1
+}
+
+fn default_bates_digits() -> usize {
+    4
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfStampReceipt {
+    pub pages_stamped: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bates_range: Option<String>,
+    pub bytes: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfSanitizeReceipt {
+    pub info_keys_removed: usize,
+    pub xmp_metadata_stripped: bool,
+    pub active_actions_stripped: usize,
+    pub objects_pruned: usize,
     pub bytes: usize,
 }
 
@@ -423,6 +517,787 @@ pub fn fill_pdf_forms(
 
     let bytes = save_lopdf_to_vec(&mut doc)?;
     Ok((bytes, filled, missing))
+}
+
+// ── Wave 3: OpenPDF-Inspired Pure-Rust PDF Toolkit ───────────────────────────
+
+/// Reorders, deletes, and/or rotates (`0|90|180|270` deg) pages in a PDF purely in Rust.
+pub fn organize_pdf_bytes(
+    source_bytes: &[u8],
+    page_order: Option<&[u32]>,
+    rotations: &BTreeMap<u32, i64>,
+    delete_pages: &[u32],
+) -> ZCraftResult<(Vec<u8>, PdfOrganizeReceipt)> {
+    let mut doc = Document::load_mem(source_bytes).map_err(|e| {
+        ZCraftError::format(
+            format!("failed to parse PDF for organize_pdf: {e}"),
+            "Verify the file is a valid unencrypted PDF.",
+        )
+    })?;
+    let pages_map = doc.get_pages();
+    let source_pages = pages_map.len();
+    if source_pages == 0 {
+        return Err(ZCraftError::format(
+            "source PDF has 0 pages",
+            "Provide a non-empty PDF document.",
+        ));
+    }
+
+    // Validate rotation angles first
+    for (&page_num, &deg) in rotations {
+        if page_num == 0 || page_num as usize > source_pages {
+            return Err(ZCraftError::invalid_arg(
+                format!("rotation page {page_num} out of bounds (1..={source_pages})"),
+                "Specify 1-based page numbers within the document.",
+            ));
+        }
+        let norm = deg.rem_euclid(360);
+        if !PDF_VALID_ROTATIONS.contains(&norm) {
+            return Err(ZCraftError::invalid_arg(
+                format!("invalid rotation angle `{deg}` on page {page_num}"),
+                "Use multiples of 90 degrees (`0`, `90`, `180`, or `270`).",
+            ));
+        }
+    }
+
+    // Build ordered list of 1-based source page numbers to retain
+    let raw_order: Vec<u32> = match page_order {
+        Some(ord) if !ord.is_empty() => {
+            for &p in ord {
+                if p == 0 || p as usize > source_pages {
+                    return Err(ZCraftError::invalid_arg(
+                        format!("page_order contains out-of-bounds page {p} (1..={source_pages})"),
+                        "Specify 1-based page numbers within the source PDF.",
+                    ));
+                }
+            }
+            ord.to_vec()
+        }
+        _ => (1..=source_pages as u32).collect(),
+    };
+
+    let kept_pages: Vec<u32> = raw_order
+        .into_iter()
+        .filter(|p| !delete_pages.contains(p))
+        .collect();
+    if kept_pages.is_empty() {
+        return Err(ZCraftError::invalid_arg(
+            "organize_pdf would remove all pages",
+            "Retain at least one page in the output PDF.",
+        ));
+    }
+
+    // Apply cumulative rotations onto retained page dictionaries
+    let mut rotated_pages = 0usize;
+    for (&page_num, &deg) in rotations {
+        let norm = deg.rem_euclid(360);
+        if norm == 0 || !kept_pages.contains(&page_num) {
+            continue;
+        }
+        if let Some(&pid) = pages_map.get(&page_num)
+            && let Ok(dict) = doc.get_object_mut(pid).and_then(Object::as_dict_mut)
+        {
+            let existing = dict
+                .get(b"Rotate")
+                .ok()
+                .and_then(|o| o.as_i64().ok())
+                .unwrap_or(0);
+            let combined = (existing + norm).rem_euclid(360);
+            dict.set("Rotate", Object::Integer(combined));
+            rotated_pages += 1;
+        }
+    }
+
+    // Rewrite root `/Pages` tree `/Kids` cleanly in exact requested order
+    let pages_root_id = doc
+        .catalog()
+        .ok()
+        .and_then(|c| c.get(b"Pages").ok())
+        .and_then(|o| o.as_reference().ok())
+        .ok_or_else(|| {
+            ZCraftError::format(
+                "PDF catalog missing `/Pages` reference",
+                "Ensure the source PDF has a valid page tree.",
+            )
+        })?;
+
+    let mut new_kids = Vec::with_capacity(kept_pages.len());
+    for page_num in &kept_pages {
+        if let Some(&pid) = pages_map.get(page_num) {
+            if let Ok(pdict) = doc.get_object_mut(pid).and_then(Object::as_dict_mut) {
+                pdict.set("Parent", Object::Reference(pages_root_id));
+            }
+            new_kids.push(Object::Reference(pid));
+        }
+    }
+    let output_pages = new_kids.len();
+    if let Ok(root_pages) = doc
+        .get_object_mut(pages_root_id)
+        .and_then(Object::as_dict_mut)
+    {
+        root_pages.set("Kids", Object::Array(new_kids));
+        root_pages.set("Count", Object::Integer(output_pages as i64));
+    }
+
+    let deleted_pages = source_pages.saturating_sub(output_pages);
+    doc.prune_objects();
+    doc.renumber_objects();
+
+    let bytes = save_lopdf_to_vec(&mut doc)?;
+    Ok((
+        bytes.clone(),
+        PdfOrganizeReceipt {
+            source_pages,
+            output_pages,
+            rotated_pages,
+            deleted_pages,
+            bytes: bytes.len(),
+        },
+    ))
+}
+
+/// Flate-compresses uncompressed PDF streams, prunes unreachable objects, renumbers IDs,
+/// and optionally scrubs metadata, reporting exact byte & percentage savings.
+pub fn compress_pdf_bytes(
+    source_bytes: &[u8],
+    strip_metadata: bool,
+) -> ZCraftResult<(Vec<u8>, PdfCompressReceipt)> {
+    let before_bytes = source_bytes.len();
+    let mut doc = Document::load_mem(source_bytes).map_err(|e| {
+        ZCraftError::format(
+            format!("failed to parse PDF for compression: {e}"),
+            "Verify the file is a valid unencrypted PDF.",
+        )
+    })?;
+
+    let mut streams_compressed = 0usize;
+    for obj in doc.objects.values_mut() {
+        if let Object::Stream(stream) = obj
+            && !stream.is_compressed()
+            && stream.content.len() >= 32
+        {
+            if stream.compress().is_ok() {
+                streams_compressed += 1;
+            }
+        }
+    }
+
+    if strip_metadata {
+        let _ = scrub_doc_metadata_and_actions(&mut doc, false);
+    }
+
+    doc.prune_objects();
+    doc.renumber_objects();
+
+    let after_vec = save_lopdf_to_vec(&mut doc)?;
+    let after_bytes = after_vec.len();
+    let bytes_saved = before_bytes.saturating_sub(after_bytes);
+    let savings_pct = if before_bytes > 0 {
+        ((bytes_saved as f64 / before_bytes as f64) * 10_000.0).round() / 100.0
+    } else {
+        0.0
+    };
+
+    Ok((
+        after_vec,
+        PdfCompressReceipt {
+            before_bytes,
+            after_bytes,
+            bytes_saved,
+            savings_pct,
+            streams_compressed,
+            metadata_stripped: strip_metadata,
+        },
+    ))
+}
+
+/// True destructive PDF redaction: scrubs matched literal terms directly out of PDF content-stream
+/// text operators (`Tj`, `TJ`, `'`, `"`) AND the `/Info` dictionary so copy/paste or `strings`
+/// cannot recover hidden text.
+pub fn redact_pdf_bytes(
+    source_bytes: &[u8],
+    terms: &[String],
+    replacement: Option<&str>,
+    case_insensitive: bool,
+) -> ZCraftResult<(Vec<u8>, PdfRedactReceipt)> {
+    let clean_terms: Vec<String> = terms
+        .iter()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if clean_terms.is_empty() {
+        return Err(ZCraftError::invalid_arg(
+            "redact_pdf requires at least one non-empty term in `terms`",
+            "Pass an array of literal strings/PII terms to destructively scrub.",
+        ));
+    }
+    let mask = replacement
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("[REDACTED]");
+
+    let mut doc = Document::load_mem(source_bytes).map_err(|e| {
+        ZCraftError::format(
+            format!("failed to parse PDF for redaction: {e}"),
+            "Verify the file is a valid unencrypted PDF.",
+        )
+    })?;
+
+    let pages_map = doc.get_pages();
+    let mut occurrences_redacted = 0usize;
+    let mut pages_modified = 0usize;
+
+    for &page_id in pages_map.values() {
+        let raw_content = doc.get_page_content(page_id);
+        if raw_content.is_empty() {
+            continue;
+        }
+        let Ok(mut content) = Content::decode(&raw_content) else {
+            continue;
+        };
+
+        let mut page_hits = 0usize;
+        for op in &mut content.operations {
+            match op.operator.as_str() {
+                "Tj" | "'" | "\"" => {
+                    if let Some(Object::String(bytes, fmt)) = op.operands.last_mut() {
+                        let text = String::from_utf8_lossy(bytes).into_owned();
+                        let (scrubbed, hits) =
+                            scrub_terms_literal(&text, &clean_terms, mask, case_insensitive);
+                        if hits > 0 {
+                            *bytes = scrubbed.into_bytes();
+                            *fmt = StringFormat::Literal;
+                            page_hits += hits;
+                        }
+                    }
+                }
+                "TJ" => {
+                    if let Some(Object::Array(items)) = op.operands.first_mut() {
+                        // First check individual string runs, then check concatenated TJ run (handles kerned words!)
+                        let mut joined = String::new();
+                        for item in items.iter() {
+                            if let Object::String(bytes, _) = item {
+                                joined.push_str(&String::from_utf8_lossy(bytes));
+                            }
+                        }
+                        let (scrubbed, hits) =
+                            scrub_terms_literal(&joined, &clean_terms, mask, case_insensitive);
+                        if hits > 0 {
+                            *items = vec![Object::String(
+                                scrubbed.into_bytes(),
+                                StringFormat::Literal,
+                            )];
+                            page_hits += hits;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if page_hits > 0 {
+            if let Ok(encoded) = content.encode() {
+                let mut stream = Stream::new(Dictionary::new(), encoded);
+                let _ = stream.compress();
+                let new_stream_id = doc.add_object(Object::Stream(stream));
+                if let Ok(page_dict) = doc.get_object_mut(page_id).and_then(Object::as_dict_mut) {
+                    page_dict.set("Contents", Object::Reference(new_stream_id));
+                }
+                pages_modified += 1;
+                occurrences_redacted += page_hits;
+            }
+        }
+    }
+
+    // Also scrub matched terms from `/Info` metadata dictionary
+    let mut info_fields_scrubbed = 0usize;
+    if let Ok(info_id) = doc.trailer.get(b"Info").and_then(Object::as_reference)
+        && let Ok(info_dict) = doc.get_object_mut(info_id).and_then(Object::as_dict_mut)
+    {
+        let keys: Vec<Vec<u8>> = info_dict.iter().map(|(k, _)| k.clone()).collect();
+        for key in keys {
+            if let Ok(obj) = info_dict.get(&key)
+                && let Some(val) = decode_pdf_string_obj(obj)
+            {
+                let (scrubbed, hits) =
+                    scrub_terms_literal(&val, &clean_terms, mask, case_insensitive);
+                if hits > 0 {
+                    info_dict.set(
+                        key,
+                        Object::String(scrubbed.into_bytes(), StringFormat::Literal),
+                    );
+                    info_fields_scrubbed += 1;
+                    occurrences_redacted += hits;
+                }
+            }
+        }
+    }
+
+    doc.prune_objects();
+    doc.renumber_objects();
+
+    let bytes = save_lopdf_to_vec(&mut doc)?;
+    Ok((
+        bytes.clone(),
+        PdfRedactReceipt {
+            terms_requested: clean_terms.len(),
+            occurrences_redacted,
+            pages_modified,
+            info_fields_scrubbed,
+            bytes: bytes.len(),
+        },
+    ))
+}
+
+/// Packages ordered PNG/JPEG/GIF/WebP images into a clean multi-page PDF via `krilla`.
+pub fn images_to_pdf_bytes(
+    images: &[ImagePageInput],
+    page_size: Option<&str>,
+    fit_to_page: bool,
+    theme_name: Option<&str>,
+) -> ZCraftResult<(Vec<u8>, PdfImagesReceipt)> {
+    if images.is_empty() {
+        return Err(ZCraftError::invalid_arg(
+            "images_to_pdf requires at least one image",
+            "Pass 1..64 PNG, JPEG, GIF, or WebP image paths in `inputs`.",
+        ));
+    }
+    if images.len() > MAX_IMAGES_TO_PDF {
+        return Err(ZCraftError::security(
+            format!(
+                "images_to_pdf received {} images (cap: {MAX_IMAGES_TO_PDF})",
+                images.len()
+            ),
+            "Split image batches to 64 images or fewer.",
+        ));
+    }
+
+    let preset = resolve_page_size(page_size.unwrap_or("letter")).ok_or_else(|| {
+        ZCraftError::invalid_arg(
+            format!("unknown page_size `{}`", page_size.unwrap_or("")),
+            "Use `letter`, `a4`, `a3`, `letter_landscape`, `a4_landscape`, or `slide_16_9`.",
+        )
+    })?;
+    let theme = resolve_theme(theme_name);
+    let has_any_caption = images
+        .iter()
+        .any(|i| i.caption.as_deref().is_some_and(|c| !c.trim().is_empty()));
+    let fonts = if has_any_caption {
+        Some(FontBundle::load_system()?)
+    } else {
+        None
+    };
+
+    let mut doc = krilla::Document::new();
+    doc.set_metadata(
+        krilla::metadata::Metadata::new()
+            .creator("Zenko ZCraft".to_string())
+            .language("en".to_string()),
+    );
+
+    let mut embedded = 0usize;
+    for (idx, item) in images.iter().enumerate() {
+        let data = Arc::new(item.bytes.clone()).into();
+        let ext = item.ext.trim().trim_start_matches('.').to_ascii_lowercase();
+        let img = match ext.as_str() {
+            "png" => krilla::image::Image::from_png(data, true),
+            "jpg" | "jpeg" => krilla::image::Image::from_jpeg(data, true),
+            "gif" => krilla::image::Image::from_gif(data, true),
+            "webp" => krilla::image::Image::from_webp(data, true),
+            other => Err(format!("unsupported image extension `{other}`")),
+        }
+        .map_err(|e| {
+            ZCraftError::format(
+                format!("image #{} decode failed: {e}", idx + 1),
+                "Provide valid PNG, JPEG, GIF, or WebP images.",
+            )
+        })?;
+
+        let (px_w, px_h) = img.size();
+        if px_w == 0 || px_h == 0 {
+            continue;
+        }
+        let caption = item.caption.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let cap_reserve = if caption.is_some() { 20.0 } else { 0.0 };
+
+        let (pw, ph, draw_x, draw_y, draw_w, draw_h) = if fit_to_page {
+            let margin = DEFAULT_MARGIN_PT * 0.65;
+            let avail_w = (preset.width_pt - margin * 2.0).max(72.0);
+            let avail_h = (preset.height_pt - margin * 2.0 - cap_reserve).max(72.0);
+            let scale = (avail_w / px_w as f32).min(avail_h / px_h as f32);
+            let dw = (px_w as f32 * scale).max(16.0);
+            let dh = (px_h as f32 * scale).max(16.0);
+            let dx = (preset.width_pt - dw) * 0.5;
+            let dy = margin + (avail_h - dh) * 0.5;
+            (preset.width_pt, preset.height_pt, dx, dy, dw, dh)
+        } else {
+            let w_pt = (px_w as f32 * 0.75).clamp(72.0, 2400.0);
+            let h_pt = (px_h as f32 * 0.75).clamp(72.0, 2400.0);
+            (w_pt, h_pt + cap_reserve, 0.0, 0.0, w_pt, h_pt)
+        };
+
+        let settings = krilla::page::PageSettings::from_wh(pw, ph).ok_or_else(|| {
+            ZCraftError::layout("invalid image page dimensions", "Check image size.")
+        })?;
+        let mut page = doc.start_page_with(settings);
+        let mut surface = page.surface();
+
+        if theme.paint_page_bg {
+            let mut pb = krilla::geom::PathBuilder::new();
+            pb.move_to(0.0, 0.0);
+            pb.line_to(pw, 0.0);
+            pb.line_to(pw, ph);
+            pb.line_to(0.0, ph);
+            pb.close();
+            if let Some(bg_path) = pb.finish() {
+                surface.set_stroke(None);
+                surface.set_fill(Some(krilla::paint::Fill {
+                    paint: krilla::color::rgb::Color::new(
+                        theme.page_bg.r,
+                        theme.page_bg.g,
+                        theme.page_bg.b,
+                    )
+                    .into(),
+                    opacity: krilla::num::NormalizedF32::ONE,
+                    rule: krilla::paint::FillRule::NonZero,
+                }));
+                surface.draw_path(&bg_path);
+            }
+        }
+
+        if let Some(sz) = krilla::geom::Size::from_wh(draw_w, draw_h) {
+            surface.push_transform(&krilla::geom::Transform::from_translate(draw_x, draw_y));
+            surface.draw_image(img, sz);
+            surface.pop();
+        }
+
+        if let (Some(cap), Some(fb)) = (caption, fonts.as_ref()) {
+            let cap_w = fb.face(FontRole::Regular).measure_width_pt(FONT_SIZE_FOOTER + 0.5, cap);
+            let cx = ((pw - cap_w) * 0.5).max(12.0);
+            let cy = (draw_y + draw_h + 13.0).min(ph - 6.0);
+            surface.set_stroke(None);
+            surface.set_fill(Some(krilla::paint::Fill {
+                paint: krilla::color::rgb::Color::new(
+                    theme.ink_muted.r,
+                    theme.ink_muted.g,
+                    theme.ink_muted.b,
+                )
+                .into(),
+                opacity: krilla::num::NormalizedF32::ONE,
+                rule: krilla::paint::FillRule::NonZero,
+            }));
+            surface.draw_text(
+                krilla::geom::Point::from_xy(cx, cy),
+                fb.face(FontRole::Regular).krilla.clone(),
+                FONT_SIZE_FOOTER + 0.5,
+                cap,
+                false,
+                krilla::text::TextDirection::Auto,
+            );
+        }
+
+        surface.finish();
+        page.finish();
+        embedded += 1;
+    }
+
+    let bytes = doc.finish().map_err(|e| {
+        ZCraftError::layout(
+            format!("images_to_pdf serialization failed: {e:?}"),
+            "Check input image integrity and retry.",
+        )
+    })?;
+    Ok((
+        bytes.clone(),
+        PdfImagesReceipt {
+            pages: embedded,
+            images_embedded: embedded,
+            page_size: preset.id.to_string(),
+            fit_to_page,
+            bytes: bytes.len(),
+        },
+    ))
+}
+
+/// Stamps Bates IDs (`EXH-0001`), headers, footers (`{{page}}`, `{{total}}`, `{{bates}}`),
+/// and/or `Page N / M` onto an existing PDF purely in Rust.
+pub fn stamp_pdf_bytes(
+    source_bytes: &[u8],
+    req: &PdfStampRequest,
+) -> ZCraftResult<(Vec<u8>, PdfStampReceipt)> {
+    let header = req
+        .header_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let footer = req
+        .footer_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let bates_prefix = req
+        .bates_prefix
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if header.is_none() && footer.is_none() && bates_prefix.is_none() && !req.page_numbers {
+        return Err(ZCraftError::invalid_arg(
+            "stamp_pdf requires at least one of `header_text`, `footer_text`, `bates_prefix`, or `page_numbers: true`",
+            "Specify Bates prefix, header/footer text, or enable `page_numbers`.",
+        ));
+    }
+
+    let mut doc = Document::load_mem(source_bytes).map_err(|e| {
+        ZCraftError::format(
+            format!("failed to parse PDF for stamping: {e}"),
+            "Verify the input file is a valid unencrypted PDF.",
+        )
+    })?;
+    let pages_map = doc.get_pages();
+    let total = pages_map.len() as u32;
+    if total == 0 {
+        return Err(ZCraftError::format(
+            "source PDF has 0 pages",
+            "Provide a non-empty PDF document.",
+        ));
+    }
+    let target_pages = match req.pages.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(spec) => parse_page_ranges(spec, total)?,
+        None => (1..=total).collect(),
+    };
+
+    let font_id = doc.add_object(Object::Dictionary(Dictionary::from_iter([
+        (b"Type".to_vec(), Object::Name(b"Font".to_vec())),
+        (b"Subtype".to_vec(), Object::Name(b"Type1".to_vec())),
+        (b"BaseFont".to_vec(), Object::Name(b"Helvetica".to_vec())),
+    ])));
+    let digits = req.bates_digits.clamp(1, 10);
+    let mut stamped = 0usize;
+    let mut first_bates: Option<String> = None;
+    let mut last_bates: Option<String> = None;
+
+    for (seq_idx, page_num) in target_pages.iter().enumerate() {
+        let Some(&page_id) = pages_map.get(page_num) else {
+            continue;
+        };
+        let (w, h) = page_mediabox_wh(&doc, page_id).unwrap_or((612.0, 792.0));
+        let bates_id = bates_prefix.map(|pfx| {
+            let num = req.bates_start.saturating_add(seq_idx as u32);
+            format!("{pfx}{num:0>digits$}")
+        });
+        if let Some(ref b) = bates_id {
+            if first_bates.is_none() {
+                first_bates = Some(b.clone());
+            }
+            last_bates = Some(b.clone());
+        }
+
+        let subst = |tpl: &str| -> String {
+            tpl.replace("{{page}}", &page_num.to_string())
+                .replace("{{total}}", &total.to_string())
+                .replace("{{bates}}", bates_id.as_deref().unwrap_or(""))
+        };
+
+        let mut ops = String::from("q 0.38 0.38 0.42 rg\n");
+        if let Some(hdr) = header {
+            let text = escape_pdf_literal(&subst(hdr));
+            let hy = (h - 24.0).max(20.0);
+            ops.push_str(&format!("BT /ZCraftStampFont 8.5 Tf 36 {hy:.2} Td ({text}) Tj ET\n"));
+        }
+        if let Some(ftr) = footer {
+            let text = escape_pdf_literal(&subst(ftr));
+            ops.push_str(&format!("BT /ZCraftStampFont 8.5 Tf 36 18 Td ({text}) Tj ET\n"));
+        }
+        let right_label = match (bates_id.as_deref(), req.page_numbers) {
+            (Some(b), true) => Some(format!("{b}  |  Page {page_num} / {total}")),
+            (Some(b), false) => Some(b.to_string()),
+            (None, true) => Some(format!("Page {page_num} / {total}")),
+            (None, false) => None,
+        };
+        if let Some(lbl) = right_label {
+            let escaped = escape_pdf_literal(&lbl);
+            let est_w = (lbl.len() as f32) * 4.7;
+            let rx = (w - 36.0 - est_w).max(36.0);
+            ops.push_str(&format!("BT /ZCraftStampFont 8.5 Tf {rx:.2} 18 Td ({escaped}) Tj ET\n"));
+        }
+        ops.push_str("Q\n");
+
+        let mut stream = Stream::new(Dictionary::new(), ops.into_bytes());
+        let _ = stream.compress();
+        let overlay_id = doc.add_object(Object::Stream(stream));
+        attach_named_font_resource(&mut doc, page_id, "ZCraftStampFont", font_id)?;
+        append_page_content_stream(&mut doc, page_id, overlay_id)?;
+        stamped += 1;
+    }
+
+    let bates_range = match (first_bates, last_bates) {
+        (Some(a), Some(b)) if a != b => Some(format!("{a}..{b}")),
+        (Some(a), _) => Some(a),
+        _ => None,
+    };
+
+    let bytes = save_lopdf_to_vec(&mut doc)?;
+    Ok((
+        bytes.clone(),
+        PdfStampReceipt {
+            pages_stamped: stamped,
+            bates_range,
+            bytes: bytes.len(),
+        },
+    ))
+}
+
+/// Strips sensitive `/Info` metadata, XMP `/Metadata` streams, and active script hooks
+/// (`/JavaScript`, `/OpenAction`, `/AA`), then prunes orphaned objects & compresses.
+pub fn sanitize_pdf_bytes(source_bytes: &[u8]) -> ZCraftResult<(Vec<u8>, PdfSanitizeReceipt)> {
+    let mut doc = Document::load_mem(source_bytes).map_err(|e| {
+        ZCraftError::format(
+            format!("failed to parse PDF for sanitization: {e}"),
+            "Verify the input file is a valid unencrypted PDF.",
+        )
+    })?;
+
+    let before_objs = doc.objects.len();
+    let (info_keys_removed, xmp_metadata_stripped, active_actions_stripped) =
+        scrub_doc_metadata_and_actions(&mut doc, true);
+    doc.prune_objects();
+    let objects_pruned = before_objs.saturating_sub(doc.objects.len());
+    doc.renumber_objects();
+
+    let bytes = save_lopdf_to_vec(&mut doc)?;
+    Ok((
+        bytes.clone(),
+        PdfSanitizeReceipt {
+            info_keys_removed,
+            xmp_metadata_stripped,
+            active_actions_stripped,
+            objects_pruned,
+            bytes: bytes.len(),
+        },
+    ))
+}
+
+fn scrub_doc_metadata_and_actions(doc: &mut Document, strip_active: bool) -> (usize, bool, usize) {
+    let mut info_removed = 0usize;
+    if let Ok(info_id) = doc.trailer.get(b"Info").and_then(Object::as_reference)
+        && let Ok(info_dict) = doc.get_object_mut(info_id).and_then(Object::as_dict_mut)
+    {
+        for key in PDF_SENSITIVE_INFO_KEYS {
+            if info_dict.remove(key).is_some() {
+                info_removed += 1;
+            }
+        }
+    }
+
+    let mut xmp_stripped = false;
+    let mut active_stripped = 0usize;
+    if let Ok(root_id) = doc.trailer.get(b"Root").and_then(Object::as_reference)
+        && let Ok(catalog) = doc.get_object_mut(root_id).and_then(Object::as_dict_mut)
+    {
+        if catalog.remove(b"Metadata").is_some() {
+            xmp_stripped = true;
+        }
+        if strip_active {
+            for key in PDF_ACTIVE_ACTION_KEYS {
+                if catalog.remove(key).is_some() {
+                    active_stripped += 1;
+                }
+            }
+            if let Ok(names_obj) = catalog.get_mut(b"Names")
+                && let Ok(names_dict) = names_obj.as_dict_mut()
+                && names_dict.remove(b"JavaScript").is_some()
+            {
+                active_stripped += 1;
+            }
+        }
+    }
+    (info_removed, xmp_stripped, active_stripped)
+}
+
+fn scrub_terms_literal(
+    input: &str,
+    terms: &[String],
+    mask: &str,
+    case_insensitive: bool,
+) -> (String, usize) {
+    let mut cur = input.to_string();
+    let mut total_hits = 0usize;
+    for term in terms {
+        if term.is_empty() {
+            continue;
+        }
+        let (next, hits) = if case_insensitive {
+            replace_ascii_ci(&cur, term, mask)
+        } else {
+            let count = cur.matches(term.as_str()).count();
+            if count > 0 {
+                (cur.replace(term.as_str(), mask), count)
+            } else {
+                (cur, 0)
+            }
+        };
+        cur = next;
+        total_hits += hits;
+    }
+    (cur, total_hits)
+}
+
+fn replace_ascii_ci(haystack: &str, needle: &str, replacement: &str) -> (String, usize) {
+    let h_low = haystack.to_ascii_lowercase();
+    let n_low = needle.to_ascii_lowercase();
+    if n_low.is_empty() || h_low.len() != haystack.len() {
+        let count = haystack.matches(needle).count();
+        return if count > 0 {
+            (haystack.replace(needle, replacement), count)
+        } else {
+            (haystack.to_string(), 0)
+        };
+    }
+    let mut out = String::with_capacity(haystack.len());
+    let mut pos = 0usize;
+    let mut hits = 0usize;
+    while let Some(rel) = h_low[pos..].find(&n_low) {
+        let start = pos + rel;
+        out.push_str(&haystack[pos..start]);
+        out.push_str(replacement);
+        pos = start + n_low.len();
+        hits += 1;
+    }
+    if hits == 0 {
+        return (haystack.to_string(), 0);
+    }
+    out.push_str(&haystack[pos..]);
+    (out, hits)
+}
+
+fn attach_named_font_resource(
+    doc: &mut Document,
+    page_id: ObjectId,
+    font_name: &str,
+    font_id: ObjectId,
+) -> ZCraftResult<()> {
+    let existing_res = doc
+        .get_dictionary(page_id)
+        .ok()
+        .and_then(|d| d.get(b"Resources").ok())
+        .cloned();
+    let mut res_dict = match existing_res {
+        Some(Object::Dictionary(d)) => d,
+        Some(Object::Reference(rid)) => doc.get_dictionary(rid).cloned().unwrap_or_default(),
+        _ => Dictionary::new(),
+    };
+    let mut font_dict = match res_dict.get(b"Font").ok().cloned() {
+        Some(Object::Dictionary(d)) => d,
+        Some(Object::Reference(rid)) => doc.get_dictionary(rid).cloned().unwrap_or_default(),
+        _ => Dictionary::new(),
+    };
+    font_dict.set(font_name, Object::Reference(font_id));
+    res_dict.set("Font", Object::Dictionary(font_dict));
+    if let Ok(page_dict) = doc.get_object_mut(page_id).and_then(Object::as_dict_mut) {
+        page_dict.set("Resources", Object::Dictionary(res_dict));
+    }
+    Ok(())
 }
 
 // ── Internal Helpers (Zero Unwraps) ──────────────────────────────────────────

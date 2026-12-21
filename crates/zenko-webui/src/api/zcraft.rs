@@ -10,8 +10,10 @@ use super::*;
 use std::path::{Path as StdPath, PathBuf};
 use zenko_zcraft::constants::MAX_DOC_FILE_BYTES;
 use zenko_zcraft::{
-    docx_to_pdf_bytes, pptx_to_pdf_bytes, render_pdf_pages_to_png, run_zcraft_qa_gate,
-    xlsx_to_pdf_bytes,
+    ImagePageInput, PdfCreateSpec, build_pdf_bytes, compress_pdf_bytes, convert_bytes_to_markdown,
+    csv_to_xlsx_bytes, docx_to_pdf_bytes, images_to_pdf_bytes, inspect_pdf_bytes,
+    organize_pdf_bytes, pptx_to_pdf_bytes, render_pdf_pages_to_png, run_zcraft_qa_gate,
+    sanitize_pdf_bytes, xlsx_to_pdf_bytes,
 };
 
 #[derive(Deserialize, Default)]
@@ -492,6 +494,272 @@ pub async fn api_zcraft_copy(
             "bytes": bytes.len(),
             "saved_path": final_path.display().to_string(),
             "display_path": display_path,
+        })),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct ZCraftQuickOpRequest {
+    pub path: String,
+    pub op: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum QuickOpKind {
+    Compress,
+    Rotate90,
+    Sanitize,
+    ToMarkdown,
+    ToPdf,
+}
+
+impl QuickOpKind {
+    fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "compress" => Some(Self::Compress),
+            "rotate_90" => Some(Self::Rotate90),
+            "sanitize" => Some(Self::Sanitize),
+            "to_markdown" => Some(Self::ToMarkdown),
+            "to_pdf" => Some(Self::ToPdf),
+            _ => None,
+        }
+    }
+}
+
+/// `POST /api/zcraft/quick-op`
+/// Pure-Rust one-click ZCraft Vault operations (`compress`, `rotate_90`, `sanitize`, `to_markdown`, `to_pdf`)
+/// jailed to workspace/hub inputs and saving output cleanly into `hub:zcraft/`.
+pub async fn api_zcraft_quick_op(
+    State(state): State<WebState>,
+    Json(req): Json<ZCraftQuickOpRequest>,
+) -> Response {
+    let Some(op) = QuickOpKind::parse(&req.op) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": format!(
+                    "unsupported quick op `{}` (allowed: {})",
+                    req.op,
+                    zenko_zcraft::PDF_QUICK_OPS.join(", ")
+                )
+            })),
+        )
+            .into_response();
+    };
+    let (src_path, raw_name) = match resolve_jailed_zcraft_path(&state, &req.path) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let bytes = match read_jailed_bytes(&src_path).await {
+        Ok(b) => b,
+        Err(e) => return e.into_response(),
+    };
+    let ext = ext_lower(&src_path);
+    let stem = sanitize_filename(
+        StdPath::new(&raw_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("document"),
+    );
+
+    let fname_for_md = raw_name.clone();
+    let result = tokio::task::spawn_blocking(move || match op {
+        QuickOpKind::Compress => {
+            if ext != "pdf" {
+                return Err(zenko_zcraft::ZCraftError::invalid_arg(
+                    "`compress` requires a `.pdf` file",
+                    "Select a PDF document.",
+                ));
+            }
+            let (out, rcpt) = compress_pdf_bytes(&bytes, false)?;
+            Ok((
+                out,
+                format!("{stem}_compressed.pdf"),
+                format!("Compressed ({:.1}% saved)", rcpt.savings_pct),
+                serde_json::to_value(rcpt).unwrap_or_default(),
+            ))
+        }
+        QuickOpKind::Rotate90 => {
+            if ext != "pdf" {
+                return Err(zenko_zcraft::ZCraftError::invalid_arg(
+                    "`rotate_90` requires a `.pdf` file",
+                    "Select a PDF document.",
+                ));
+            }
+            let info = inspect_pdf_bytes(&bytes, None)?;
+            let mut rots = std::collections::BTreeMap::new();
+            for p in 1..=info.metadata.page_count {
+                rots.insert(p, 90i64);
+            }
+            let (out, rcpt) = organize_pdf_bytes(&bytes, None, &rots, &[])?;
+            Ok((
+                out,
+                format!("{stem}_rotated.pdf"),
+                format!("Rotated {} page(s) +90 deg", rcpt.rotated_pages),
+                serde_json::to_value(rcpt).unwrap_or_default(),
+            ))
+        }
+        QuickOpKind::Sanitize => {
+            if ext != "pdf" {
+                return Err(zenko_zcraft::ZCraftError::invalid_arg(
+                    "`sanitize` requires a `.pdf` file",
+                    "Select a PDF document.",
+                ));
+            }
+            let (out, rcpt) = sanitize_pdf_bytes(&bytes)?;
+            Ok((
+                out,
+                format!("{stem}_sanitized.pdf"),
+                format!(
+                    "Sanitized ({} metadata keys removed)",
+                    rcpt.info_keys_removed
+                ),
+                serde_json::to_value(rcpt).unwrap_or_default(),
+            ))
+        }
+        QuickOpKind::ToMarkdown => {
+            let res = convert_bytes_to_markdown(&fname_for_md, &bytes, 0, Some(usize::MAX))?;
+            let meta = json!({
+                "converter": res.converter,
+                "total_chars": res.total_chars,
+                "metadata": res.metadata,
+            });
+            Ok((
+                res.markdown.into_bytes(),
+                format!("{stem}.md"),
+                format!("Converted to Markdown ({} chars)", res.total_chars),
+                meta,
+            ))
+        }
+        QuickOpKind::ToPdf => match ext.as_str() {
+            "docx" => {
+                let (out, rcpt) = docx_to_pdf_bytes(&bytes, None, None)?;
+                Ok((
+                    out,
+                    format!("{stem}.pdf"),
+                    format!("Exported PDF ({} pages)", rcpt.pages),
+                    serde_json::to_value(rcpt).unwrap_or_default(),
+                ))
+            }
+            "xlsx" => {
+                let (out, rcpt) = xlsx_to_pdf_bytes(&bytes, None, None)?;
+                Ok((
+                    out,
+                    format!("{stem}.pdf"),
+                    format!("Exported PDF ({} pages)", rcpt.pages),
+                    serde_json::to_value(rcpt).unwrap_or_default(),
+                ))
+            }
+            "pptx" => {
+                let (out, rcpt) = pptx_to_pdf_bytes(&bytes, None)?;
+                Ok((
+                    out,
+                    format!("{stem}.pdf"),
+                    format!("Exported PDF ({} pages)", rcpt.pages),
+                    serde_json::to_value(rcpt).unwrap_or_default(),
+                ))
+            }
+            "csv" => {
+                let csv_text = String::from_utf8_lossy(&bytes);
+                let (xlsx, _) = csv_to_xlsx_bytes(&csv_text, None, None)?;
+                let (out, rcpt) = xlsx_to_pdf_bytes(&xlsx, None, None)?;
+                Ok((
+                    out,
+                    format!("{stem}.pdf"),
+                    format!("Exported PDF ({} pages)", rcpt.pages),
+                    serde_json::to_value(rcpt).unwrap_or_default(),
+                ))
+            }
+            "md" | "markdown" | "txt" => {
+                let md = String::from_utf8_lossy(&bytes).into_owned();
+                let (out, rcpt) = build_pdf_bytes(&PdfCreateSpec {
+                    page_numbers: true,
+                    markdown: Some(md),
+                    ..Default::default()
+                })?;
+                Ok((
+                    out,
+                    format!("{stem}.pdf"),
+                    format!("Exported PDF ({} pages)", rcpt.pages),
+                    serde_json::to_value(rcpt).unwrap_or_default(),
+                ))
+            }
+            "png" | "jpg" | "jpeg" | "webp" | "gif" => {
+                let (out, rcpt) = images_to_pdf_bytes(
+                    &[ImagePageInput {
+                        bytes,
+                        ext,
+                        caption: None,
+                    }],
+                    Some("a4"),
+                    true,
+                    None,
+                )?;
+                Ok((
+                    out,
+                    format!("{stem}.pdf"),
+                    "Exported image to PDF".to_string(),
+                    serde_json::to_value(rcpt).unwrap_or_default(),
+                ))
+            }
+            other => Err(zenko_zcraft::ZCraftError::invalid_arg(
+                format!("`to_pdf` does not support `.{other}`"),
+                "Select a DOCX, XLSX, PPTX, CSV, Markdown, text, or image file.",
+            )),
+        },
+    })
+    .await;
+
+    let (out_bytes, out_name, summary, detail) = match result {
+        Ok(Ok(v)) => v,
+        Ok(Err(err)) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+        Err(join_err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("quick-op worker failed: {join_err}") })),
+            )
+                .into_response();
+        }
+    };
+
+    let vault_dir = state
+        .runtime
+        .config()
+        .resolved_hub_dir()
+        .join(zenko_core::HUB_SUBDIR_ZCRAFT);
+    if let Err(e) = tokio::fs::create_dir_all(&vault_dir).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("failed to prepare ZCraft vault: {e}") })),
+        )
+            .into_response();
+    }
+    let out_path = vault_dir.join(&out_name);
+    if let Err(e) = tokio::fs::write(&out_path, &out_bytes).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("failed to write quick-op output: {e}") })),
+        )
+            .into_response();
+    }
+
+    let hub_ref = format!("hub:{}/{out_name}", zenko_core::HUB_SUBDIR_ZCRAFT);
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "summary": summary,
+            "hub_path": hub_ref,
+            "bytes": out_bytes.len(),
+            "detail": detail,
         })),
     )
         .into_response()

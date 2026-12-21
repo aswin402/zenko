@@ -10085,6 +10085,12 @@ pub enum ZCraftAction {
     Convert,
     MergePdf,
     SplitPdf,
+    OrganizePdf,
+    CompressPdf,
+    RedactPdf,
+    ImagesToPdf,
+    StampPdf,
+    SanitizePdf,
     WatermarkPdf,
     ListForms,
     FillForm,
@@ -10120,7 +10126,15 @@ impl ZCraftAction {
             "convert" | "export" => Some(Self::Convert),
             "merge_pdf" | "merge" => Some(Self::MergePdf),
             "split_pdf" | "split" | "extract_pages" => Some(Self::SplitPdf),
-            "watermark_pdf" | "watermark" | "stamp" => Some(Self::WatermarkPdf),
+            "organize_pdf" | "rotate_pdf" | "reorder_pdf" | "delete_pages" => {
+                Some(Self::OrganizePdf)
+            }
+            "compress_pdf" | "optimize_pdf" => Some(Self::CompressPdf),
+            "redact_pdf" | "redact" => Some(Self::RedactPdf),
+            "images_to_pdf" | "img_to_pdf" | "pack_images" => Some(Self::ImagesToPdf),
+            "stamp_pdf" | "stamp" | "bates_stamp" | "page_numbers_pdf" => Some(Self::StampPdf),
+            "sanitize_pdf" | "scrub_metadata" | "strip_metadata" => Some(Self::SanitizePdf),
+            "watermark_pdf" | "watermark" => Some(Self::WatermarkPdf),
             "list_forms" | "forms" | "list_pdf_fields" => Some(Self::ListForms),
             "fill_form" | "fill_pdf_form" => Some(Self::FillForm),
             "preview" | "render" | "screenshot" | "rasterize" => Some(Self::Preview),
@@ -10150,6 +10164,12 @@ impl ZCraftAction {
             Self::Convert => "convert",
             Self::MergePdf => "merge_pdf",
             Self::SplitPdf => "split_pdf",
+            Self::OrganizePdf => "organize_pdf",
+            Self::CompressPdf => "compress_pdf",
+            Self::RedactPdf => "redact_pdf",
+            Self::ImagesToPdf => "images_to_pdf",
+            Self::StampPdf => "stamp_pdf",
+            Self::SanitizePdf => "sanitize_pdf",
             Self::WatermarkPdf => "watermark_pdf",
             Self::ListForms => "list_forms",
             Self::FillForm => "fill_form",
@@ -10183,6 +10203,12 @@ impl ZCraftAction {
             | Self::Convert
             | Self::MergePdf
             | Self::SplitPdf
+            | Self::OrganizePdf
+            | Self::CompressPdf
+            | Self::RedactPdf
+            | Self::ImagesToPdf
+            | Self::StampPdf
+            | Self::SanitizePdf
             | Self::WatermarkPdf
             | Self::FillForm => true,
         }

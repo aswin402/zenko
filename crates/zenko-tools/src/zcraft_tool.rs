@@ -35,19 +35,20 @@ use zenko_zcraft::constants::{
 };
 use zenko_zcraft::{
     BatchMode, DetailLevel, DocumentFormat, DocxCreateSpec, DocxEditRequest, DocxRedlineRequest,
-    PdfCreateSpec, PdfMargins, PdfSpatialOptions, PptxCreateSpec, PptxEditRequest, SheetSpec,
-    SlideSpec, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest, ZCraftBatchOp, ZCraftBatchRequest,
-    ZCraftBlock, ZCraftDoc, ZCraftError, build_docx_bytes, build_pdf_bytes, build_pptx_bytes,
-    build_xlsx_bytes, convert_bytes_to_markdown, csv_to_xlsx_bytes, diff_document_texts,
-    digest_zip_archive_bytes, docx_to_markdown, docx_to_pdf_bytes, dump_document_blueprint,
-    edit_docx_bytes, edit_pptx_bytes, edit_xlsx_bytes, evaluate_workbook_formulas,
-    execute_zcraft_batch, extract_pdf_spatial, fill_docx_template_bytes, fill_pdf_forms,
-    fill_pptx_template_bytes, inspect_docx_bytes, inspect_pdf_bytes, inspect_pptx_bytes,
-    inspect_xlsx_bytes, list_pdf_forms_bytes, merge_pdf_bytes, parse_csv, parse_xlsx_workbook,
-    pptx_to_markdown, pptx_to_pdf_bytes, redline_docx_bytes, render_pdf_pages_to_png,
-    run_zcraft_qa_gate, split_pdf_bytes, validate_docx_bytes, validate_pdf_bytes,
-    validate_pptx_bytes, validate_xlsx_bytes, watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown,
-    xlsx_to_pdf_bytes,
+    ImagePageInput, PdfCreateSpec, PdfMargins, PdfSpatialOptions, PdfStampRequest, PptxCreateSpec,
+    PptxEditRequest, SheetSpec, SlideSpec, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest,
+    ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock, ZCraftDoc, ZCraftError, build_docx_bytes,
+    build_pdf_bytes, build_pptx_bytes, build_xlsx_bytes, compress_pdf_bytes,
+    convert_bytes_to_markdown, csv_to_xlsx_bytes, diff_document_texts, digest_zip_archive_bytes,
+    docx_to_markdown, docx_to_pdf_bytes, dump_document_blueprint, edit_docx_bytes, edit_pptx_bytes,
+    edit_xlsx_bytes, evaluate_workbook_formulas, execute_zcraft_batch, extract_pdf_spatial,
+    fill_docx_template_bytes, fill_pdf_forms, fill_pptx_template_bytes, images_to_pdf_bytes,
+    inspect_docx_bytes, inspect_pdf_bytes, inspect_pptx_bytes, inspect_xlsx_bytes,
+    list_pdf_forms_bytes, merge_pdf_bytes, organize_pdf_bytes, parse_csv, parse_xlsx_workbook,
+    pptx_to_markdown, pptx_to_pdf_bytes, redact_pdf_bytes, redline_docx_bytes,
+    render_pdf_pages_to_png, run_zcraft_qa_gate, sanitize_pdf_bytes, split_pdf_bytes,
+    stamp_pdf_bytes, validate_docx_bytes, validate_pdf_bytes, validate_pptx_bytes,
+    validate_xlsx_bytes, watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
 };
 
 pub struct ZCraftTool;
@@ -125,6 +126,12 @@ impl Tool for ZCraftTool {
             ZCraftAction::Convert => handle_convert(ctx, &args).await,
             ZCraftAction::MergePdf => handle_merge_pdf(ctx, &args).await,
             ZCraftAction::SplitPdf => handle_split_pdf(ctx, &args).await,
+            ZCraftAction::OrganizePdf => handle_organize_pdf(ctx, &args).await,
+            ZCraftAction::CompressPdf => handle_compress_pdf(ctx, &args).await,
+            ZCraftAction::RedactPdf => handle_redact_pdf(ctx, &args).await,
+            ZCraftAction::ImagesToPdf => handle_images_to_pdf(ctx, &args).await,
+            ZCraftAction::StampPdf => handle_stamp_pdf(ctx, &args).await,
+            ZCraftAction::SanitizePdf => handle_sanitize_pdf(ctx, &args).await,
             ZCraftAction::WatermarkPdf => handle_watermark_pdf(ctx, &args).await,
             ZCraftAction::ListForms => handle_list_forms(ctx, &args).await,
             ZCraftAction::FillForm => handle_fill_form(ctx, &args).await,
@@ -148,7 +155,7 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
             json!({
                 "type": "string",
                 "enum": ZCRAFT_ACTIONS,
-                "description": "Operation: `inspect`, `to_markdown`, `dump`, `batch`, `digest_archive`, `create_pdf`, `create_docx`, `edit_docx`, `redline_docx`, `fill_template`, `create_xlsx`, `edit_xlsx`, `formula_check`, `create_pptx`, `edit_pptx`, `convert`, `merge_pdf`, `split_pdf`, `watermark_pdf`, `list_forms`, `fill_form`, `preview`, `verify`, or `diff`"
+                "description": "Operation: `inspect`, `to_markdown`, `dump`, `batch`, `digest_archive`, `create_pdf`, `create_docx`, `edit_docx`, `redline_docx`, `fill_template`, `create_xlsx`, `edit_xlsx`, `formula_check`, `create_pptx`, `edit_pptx`, `convert`, `merge_pdf`, `split_pdf`, `organize_pdf`, `compress_pdf`, `redact_pdf`, `images_to_pdf`, `stamp_pdf`, `sanitize_pdf`, `watermark_pdf`, `list_forms`, `fill_form`, `preview`, `verify`, or `diff`"
             }),
         ),
         ("path", json!({ "type": "string", "description": "Input document path (workspace-relative, `hub:...`, or `artifact:...`)" })),
@@ -212,7 +219,19 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
     props.insert("cover_page".into(), json!({ "type": "boolean", "description": "Render a dedicated full-page typographic cover page in `create_pdf` (default false)" }));
     props.insert("orientation".into(), json!({ "type": "string", "enum": PDF_ORIENTATIONS, "description": "Page orientation override (`portrait` | `landscape`) for `create_pdf`" }));
     props.insert("margins".into(), json!({ "type": "object", "description": "Asymmetric PDF margins in points (`{ top, right, bottom, left }`, each clamped to 18..144)" }));
-    props.insert("footer_text".into(), json!({ "type": "string", "description": "Custom running footer template for `create_pdf` supporting `{{page}}` and `{{total}}`" }));
+    props.insert("footer_text".into(), json!({ "type": "string", "description": "Custom running footer template for `create_pdf` or `stamp_pdf` supporting `{{page}}`, `{{total}}`, and `{{bates}}`" }));
+    props.insert("page_order".into(), json!({ "type": "array", "items": { "type": "integer" }, "description": "1-based desired page order for `organize_pdf` (e.g. `[3, 1, 2]`)" }));
+    props.insert("rotations".into(), json!({ "type": "object", "description": "Map of 1-based page number string -> clockwise degrees (`0|90|180|270`) for `organize_pdf`" }));
+    props.insert("delete_pages".into(), json!({ "type": "array", "items": { "type": "integer" }, "description": "1-based page numbers to delete in `organize_pdf`" }));
+    props.insert("strip_metadata".into(), json!({ "type": "boolean", "description": "Also strip Info & XMP metadata during `compress_pdf` (default false)" }));
+    props.insert("terms".into(), json!({ "type": "array", "items": { "type": "string" }, "description": "Literal strings/PII terms to destructively scrub in `redact_pdf`" }));
+    props.insert("replacement".into(), json!({ "type": "string", "description": "Replacement mask string for `redact_pdf` (default `[REDACTED]`)" }));
+    props.insert("case_insensitive".into(), json!({ "type": "boolean", "description": "Match `terms` case-insensitively in `redact_pdf` (default true)" }));
+    props.insert("fit_to_page".into(), json!({ "type": "boolean", "description": "Scale images to fit inside `page_size` margins in `images_to_pdf` (default true)" }));
+    props.insert("captions".into(), json!({ "type": "array", "items": { "type": "string" }, "description": "Optional per-image captions matching `inputs` in `images_to_pdf`" }));
+    props.insert("bates_prefix".into(), json!({ "type": "string", "description": "Bates numbering prefix for `stamp_pdf` (e.g. `EXH-` -> `EXH-0001`)" }));
+    props.insert("bates_start".into(), json!({ "type": "integer", "description": "Starting Bates number for `stamp_pdf` (default 1)" }));
+    props.insert("bates_digits".into(), json!({ "type": "integer", "description": "Zero-padded Bates width for `stamp_pdf` (1..10, default 4)" }));
     json!({
         "type": "object",
         "properties": Value::Object(props),
@@ -1428,6 +1447,349 @@ async fn handle_split_pdf(
             .map_err(|e| ZCraftError::io(format!("split worker failed: {e}"), "Retry split_pdf."))??;
 
     let vault_path = write_output_with_vault(ctx, args, &out_path, &split_bytes).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "vault_path": vault_path,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_organize_pdf(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(args, "path", "Pass `path` to the source PDF.")?;
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw_in);
+    let in_path = resolve_input(ctx, raw_in)?;
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let page_order: Option<Vec<u32>> = match args.get("page_order").and_then(Value::as_array) {
+        Some(arr) => {
+            let mut v = Vec::with_capacity(arr.len());
+            for item in arr {
+                let p = item.as_u64().ok_or_else(|| {
+                    ZCraftError::invalid_arg(
+                        "`page_order` entries must be positive 1-based integers",
+                        "Pass e.g. `page_order: [3, 1, 2]`.",
+                    )
+                })?;
+                v.push(p as u32);
+            }
+            Some(v)
+        }
+        None => None,
+    };
+    let delete_pages: Vec<u32> = args
+        .get("delete_pages")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_u64)
+                .map(|v| v as u32)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut rotations = BTreeMap::new();
+    if let Some(obj) = args.get("rotations").and_then(Value::as_object) {
+        for (k, v) in obj {
+            let p: u32 = k.parse().map_err(|_| {
+                ZCraftError::invalid_arg(
+                    format!("invalid page key `{k}` in `rotations`"),
+                    "Use 1-based page number strings like `{\"1\": 90}`.",
+                )
+            })?;
+            let deg = v.as_i64().ok_or_else(|| {
+                ZCraftError::invalid_arg(
+                    format!("rotation for page `{k}` must be an integer (0|90|180|270)"),
+                    "Pass 0, 90, 180, or 270.",
+                )
+            })?;
+            rotations.insert(p, deg);
+        }
+    }
+
+    let (out_bytes, receipt) = tokio::task::spawn_blocking(move || {
+        organize_pdf_bytes(&src_bytes, page_order.as_deref(), &rotations, &delete_pages)
+    })
+    .await
+    .map_err(|e| ZCraftError::io(format!("organize_pdf worker failed: {e}"), "Retry organize_pdf."))??;
+
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &out_bytes).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "vault_path": vault_path,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_compress_pdf(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(args, "path", "Pass `path` to the source PDF.")?;
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw_in);
+    let strip_metadata = args
+        .get("strip_metadata")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let in_path = resolve_input(ctx, raw_in)?;
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let (out_bytes, receipt) =
+        tokio::task::spawn_blocking(move || compress_pdf_bytes(&src_bytes, strip_metadata))
+            .await
+            .map_err(|e| {
+                ZCraftError::io(
+                    format!("compress_pdf worker failed: {e}"),
+                    "Retry compress_pdf.",
+                )
+            })??;
+
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &out_bytes).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "vault_path": vault_path,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_redact_pdf(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(args, "path", "Pass `path` to the source PDF.")?;
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw_in);
+    let terms: Vec<String> = args
+        .get("terms")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    if terms.is_empty() {
+        return Err(ZCraftError::invalid_arg(
+            "missing required non-empty `terms` array for `redact_pdf`",
+            "Pass `terms: [\"secret\", \"123-45-6789\"]` to destructively scrub.",
+        ));
+    }
+    let replacement = args
+        .get("replacement")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let case_insensitive = args
+        .get("case_insensitive")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let in_path = resolve_input(ctx, raw_in)?;
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let (out_bytes, receipt) = tokio::task::spawn_blocking(move || {
+        redact_pdf_bytes(&src_bytes, &terms, replacement.as_deref(), case_insensitive)
+    })
+    .await
+    .map_err(|e| ZCraftError::io(format!("redact_pdf worker failed: {e}"), "Retry redact_pdf."))??;
+
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &out_bytes).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "vault_path": vault_path,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_images_to_pdf(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_out = resolve_create_output_arg(args, "images", "pdf");
+    let out_path = resolve_output(ctx, &raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+
+    let input_arr = args
+        .get("inputs")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            ZCraftError::invalid_arg(
+                "missing `inputs` array of image file paths for `images_to_pdf`",
+                "Pass 1..64 PNG, JPEG, GIF, or WebP file paths in `inputs`.",
+            )
+        })?;
+    let captions: Vec<Option<String>> = args
+        .get("captions")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|v| v.as_str().map(ToOwned::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut pages = Vec::with_capacity(input_arr.len());
+    for (idx, item) in input_arr.iter().enumerate() {
+        let raw = item
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ZCraftError::invalid_arg(
+                    "each entry in `inputs` must be a non-empty image path string",
+                    "Pass an array of image file paths.",
+                )
+            })?;
+        let p = resolve_input(ctx, raw)?;
+        let ext = ext_lower(&p);
+        let bytes = read_bounded_bytes(&p).await?;
+        pages.push(ImagePageInput {
+            bytes,
+            ext,
+            caption: captions.get(idx).cloned().flatten(),
+        });
+    }
+
+    let page_size = args
+        .get("page_size")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let fit_to_page = args
+        .get("fit_to_page")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let theme = args
+        .get("theme")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+
+    let (out_bytes, receipt) = tokio::task::spawn_blocking(move || {
+        images_to_pdf_bytes(&pages, page_size.as_deref(), fit_to_page, theme.as_deref())
+    })
+    .await
+    .map_err(|e| {
+        ZCraftError::layout(
+            format!("images_to_pdf worker failed: {e}"),
+            "Retry images_to_pdf.",
+        )
+    })??;
+
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &out_bytes).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "vault_path": vault_path,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_stamp_pdf(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(args, "path", "Pass `path` to the source PDF.")?;
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw_in);
+    let in_path = resolve_input(ctx, raw_in)?;
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let req = PdfStampRequest {
+        header_text: args.get("header_text").and_then(Value::as_str).map(ToOwned::to_owned),
+        footer_text: args.get("footer_text").and_then(Value::as_str).map(ToOwned::to_owned),
+        bates_prefix: args.get("bates_prefix").and_then(Value::as_str).map(ToOwned::to_owned),
+        bates_start: args.get("bates_start").and_then(Value::as_u64).unwrap_or(1) as u32,
+        bates_digits: args.get("bates_digits").and_then(Value::as_u64).unwrap_or(4) as usize,
+        page_numbers: args.get("page_numbers").and_then(Value::as_bool).unwrap_or(false),
+        pages: args.get("pages").and_then(Value::as_str).map(ToOwned::to_owned),
+    };
+
+    let (out_bytes, receipt) = tokio::task::spawn_blocking(move || stamp_pdf_bytes(&src_bytes, &req))
+        .await
+        .map_err(|e| ZCraftError::io(format!("stamp_pdf worker failed: {e}"), "Retry stamp_pdf."))??;
+
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &out_bytes).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "vault_path": vault_path,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_sanitize_pdf(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(args, "path", "Pass `path` to the source PDF.")?;
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw_in);
+    let in_path = resolve_input(ctx, raw_in)?;
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let (out_bytes, receipt) = tokio::task::spawn_blocking(move || sanitize_pdf_bytes(&src_bytes))
+        .await
+        .map_err(|e| {
+            ZCraftError::io(
+                format!("sanitize_pdf worker failed: {e}"),
+                "Retry sanitize_pdf.",
+            )
+        })??;
+
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &out_bytes).await?;
     Ok(ToolOutput::ok(
         serde_json::to_string_pretty(&json!({
             "success": true,
@@ -3033,6 +3395,121 @@ mod tests {
             .await
             .unwrap();
         assert!(!preview.is_error, "preview wave2 failed: {}", preview.content);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn zcraft_tool_wave3_openpdf_toolkit_roundtrip() {
+        let base = std::env::temp_dir().join(format!("zenko_zcraft_w3_{}", zenko_core::new_id()));
+        let ws = base.join("ws");
+        let hub = base.join("hub");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&hub).unwrap();
+        let ctx = test_ctx(&ws, &hub);
+        let tool = ZCraftTool::new();
+
+        // 1. Create a 2-page PDF
+        let created = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_pdf",
+                    "output": "pack.pdf",
+                    "title": "Toolkit Test",
+                    "author": "Secret Author",
+                    "markdown": "# Page One\n\nFirst page body.\n\n<!-- pagebreak -->\n\n# Page Two\n\nSecond page body."
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!created.is_error, "create_pdf failed: {}", created.content);
+
+        // 2. Organize: reverse pages [2, 1] + rotate page 1 by 90 deg
+        let org = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "organize_pdf",
+                    "path": "pack.pdf",
+                    "output": "pack_org.pdf",
+                    "page_order": [2, 1],
+                    "rotations": { "1": 90 }
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!org.is_error, "organize_pdf failed: {}", org.content);
+        assert!(org.content.contains("\"rotated_pages\": 1"));
+
+        // 3. Bates stamp + page numbers
+        let stamped = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "stamp_pdf",
+                    "path": "pack_org.pdf",
+                    "output": "pack_bates.pdf",
+                    "bates_prefix": "DOC-",
+                    "bates_start": 10,
+                    "page_numbers": true
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!stamped.is_error, "stamp_pdf failed: {}", stamped.content);
+        assert!(stamped.content.contains("DOC-0010..DOC-0011"));
+
+        // 4. Sanitize metadata & Compress
+        let sanitized = tool
+            .execute(
+                &ctx,
+                json!({ "action": "sanitize_pdf", "path": "pack_bates.pdf", "output": "pack_clean.pdf" }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!sanitized.is_error, "sanitize_pdf failed: {}", sanitized.content);
+
+        let compressed = tool
+            .execute(
+                &ctx,
+                json!({ "action": "compress_pdf", "path": "pack_clean.pdf", "output": "pack_min.pdf" }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!compressed.is_error, "compress_pdf failed: {}", compressed.content);
+        assert!(compressed.content.contains("\"after_bytes\""));
+
+        // 5. Render PNG preview & repack back into PDF via `images_to_pdf`!
+        let prev = tool
+            .execute(
+                &ctx,
+                json!({ "action": "preview", "path": "pack_min.pdf", "pages": "1", "dpi": 72 }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let hub_png = prev.metadata.unwrap()["hub_path"].as_str().unwrap().to_string();
+        let img_pdf = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "images_to_pdf",
+                    "inputs": [hub_png],
+                    "captions": ["Scanned Exhibit 1"],
+                    "output": "scans.pdf"
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!img_pdf.is_error, "images_to_pdf failed: {}", img_pdf.content);
+        assert!(img_pdf.content.contains("\"images_embedded\": 1"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

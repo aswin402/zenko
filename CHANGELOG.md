@@ -4,6 +4,21 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.250] - 2026-12-21
+
+Shipped **Zenko ZCraft Wave 3** — an OpenPDF-inspired, 100% pure-Rust **PDF Manipulation & Privacy Toolkit** (`organize_pdf`, `compress_pdf`, destructive `redact_pdf`, `images_to_pdf`, `stamp_pdf`, `sanitize_pdf`) plus one-click **WebUI ZCraft Vault Quick Actions** inside Zenko Hub (zero Ghostscript, zero qpdf, zero new crates).
+
+### Pure-Rust OpenPDF Toolkit (`crates/zenko-zcraft/src/pdf/ops.rs`, `crates/zenko-core`, `crates/zenko-tools/src/zcraft_tool.rs`, `crates/zenko-cli/src/{cli,zcraft_cmd}.rs`)
+- **Page Organizer (`organize_pdf`):** Deterministic 1-based page reordering (`page_order: [3, 1, 2]`), selective page deletion (`delete_pages`), and cumulative clockwise rotation (`0|90|180|270` via `/Rotate`) with unreachable object pruning and ID renumbering.
+- **Stream Optimizer (`compress_pdf`):** Flate-compresses uncompressed PDF content/font/metadata streams via `flate2`, prunes unreachable objects, optionally strips metadata (`strip_metadata`), and reports exact `before_bytes -> after_bytes` and `savings_pct`.
+- **True Destructive Redaction (`redact_pdf`):** Scrubs literal matched strings/PII directly out of decoded PDF content-stream text operators (`Tj`, `TJ`, `'`, `"`) AND the `/Info` dictionary (supporting ASCII case-insensitive matching) so copy/paste and binary inspection cannot recover redacted text.
+- **Image Packager (`images_to_pdf`), Bates Stamper (`stamp_pdf`) & Metadata Sanitizer (`sanitize_pdf`):** Packages 1–64 PNG/JPEG/GIF/WebP images with optional captions into a multi-page `krilla` PDF (`fit_to_page` or original size); stamps Bates sequence IDs (`EXH-0001`), running headers, footers (`{{page}}`/`{{total}}`/`{{bates}}`), and `Page N / M` onto existing PDFs; and strips sensitive `/Info` keys, XMP `/Metadata`, and active script hooks (`/JavaScript`, `/OpenAction`, `/AA`).
+- **CLI & Benchmarks:** Added `zenko zcraft organize-pdf`, `compress-pdf`, `redact-pdf`, `images-to-pdf`, `stamp-pdf`, and `sanitize-pdf`, plus `wave3_openpdf_toolkit` timing in `zenko zcraft bench`.
+
+### WebUI ZCraft Vault Quick Actions (`crates/zenko-webui/src/api/zcraft.rs`, `crates/zenko-webui/src/lib.rs`, `webui/src/components/views/AutomationView.tsx`, `webui/src/components/chat/ZCraftArtifactCard.tsx`)
+- **Jailed Quick-Op Endpoint (`POST /api/zcraft/quick-op`):** Executes `compress`, `rotate_90`, `sanitize`, `to_markdown`, and `to_pdf` purely in Rust over strictly jailed workspace/hub files, saving outputs straight into `hub:zcraft/` with Axum integration coverage.
+- **One-Click Zenko Hub Controls:** Added clean 60/30/10 action buttons (**Compress**, **Rotate 90°**, **Sanitize**, **To PDF**, **To MD**) on matching Zenko Hub files plus updated `ZCraftArtifactCard` labels for all 6 new PDF actions.
+
 ## [0.1.249] - 2026-12-21
 
 Shipped **Zenko ZCraft Wave 2** — an APITemplate-inspired, publication-grade pure-Rust **Rich Inline PDF Engine, 2-Pass Auto TOC + Native PDF Bookmarks, Vector Task Checkboxes, Layout Controls & Data-Driven Document Templates** (zero Chromium, zero HTML-to-PDF browser bloat, zero new crates).

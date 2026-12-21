@@ -49,8 +49,9 @@ pub use charts::{
 };
 pub use constants::{
     BATCH_MODE_NAMES, DEFAULT_THEME_ID, DOCUMENT_THEMES, INGEST_OUTPUT_MODES, PAGE_SIZE_PRESETS,
-    PDF_ORIENTATIONS, SLIDE_TRANSITION_NAMES, is_convertible_to_md_ext, is_extended_ingest_ext,
-    lookup_exif_ifd0_tag, lookup_svg_named_color, resolve_page_size, resolve_theme,
+    PDF_ORIENTATIONS, PDF_QUICK_OPS, PDF_VALID_ROTATIONS, SLIDE_TRANSITION_NAMES,
+    is_convertible_to_md_ext, is_extended_ingest_ext, lookup_exif_ifd0_tag,
+    lookup_svg_named_color, resolve_page_size, resolve_theme,
 };
 pub use diff::{DiffEntry, DiffKind, DocumentDiffReport, diff_document_texts};
 pub use dump::{ZCraftBlueprint, ZCraftNodeIndexEntry, dump_document_blueprint};
@@ -67,12 +68,15 @@ pub use ir::{
 pub use ooxml::{OoxmlArchive, XmlEvent, decode_xml_entities, escape_xml, scan_xml_events};
 pub use ooxml_schema::{OoxmlFaultKind, OoxmlSchemaFault, OoxmlSchemaReport, audit_ooxml_schema};
 pub use pdf::{
-    FormFieldInfo, InlineSpan, InlineStyle, PdfBBox, PdfBuildReceipt, PdfCreateSpec, PdfMargins,
-    PdfMergeReceipt, PdfRagChunk, PdfSpatialBlock, PdfSpatialOptions, PdfSpatialReport,
-    PdfSplitReceipt, PdfValidationReport, PdfWatermarkReceipt, RenderedPagePng, SpatialBlockKind,
-    build_pdf_bytes, extract_pdf_spatial, fill_pdf_forms, inspect_pdf_bytes, list_pdf_forms_bytes,
-    merge_pdf_bytes, parse_inline_spans, render_pdf_pages_to_png, split_pdf_bytes,
-    validate_pdf_bytes, watermark_pdf_bytes,
+    FormFieldInfo, ImagePageInput, InlineSpan, InlineStyle, PdfBBox, PdfBuildReceipt,
+    PdfCompressReceipt, PdfCreateSpec, PdfImagesReceipt, PdfMargins, PdfMergeReceipt,
+    PdfOrganizeReceipt, PdfRagChunk, PdfRedactReceipt, PdfSanitizeReceipt, PdfSpatialBlock,
+    PdfSpatialOptions, PdfSpatialReport, PdfSplitReceipt, PdfStampReceipt, PdfStampRequest,
+    PdfValidationReport, PdfWatermarkReceipt, RenderedPagePng, SpatialBlockKind, build_pdf_bytes,
+    compress_pdf_bytes, extract_pdf_spatial, fill_pdf_forms, images_to_pdf_bytes,
+    inspect_pdf_bytes, list_pdf_forms_bytes, merge_pdf_bytes, organize_pdf_bytes,
+    parse_inline_spans, redact_pdf_bytes, render_pdf_pages_to_png, sanitize_pdf_bytes,
+    split_pdf_bytes, stamp_pdf_bytes, validate_pdf_bytes, watermark_pdf_bytes,
 };
 pub use qa::{ZCraftQaReport, run_zcraft_qa_gate};
 pub use sheets::{
@@ -1909,5 +1913,173 @@ Prepared for **{{client}}** using *pure Rust* and `krilla` without ~~Chromium~~ 
         let pptx_md = pptx_to_markdown(&pptx_bytes).expect("pptx_to_markdown");
         assert!(pptx_md.contains("Helios Labs"));
         assert!(!pptx_md.contains("{{client}}"));
+    }
+
+    #[test]
+    fn wave3_openpdf_toolkit_organize_compress_redact_images_stamp_and_sanitize() {
+        // Build a synthetic 3-page uncompressed PDF with sensitive Info metadata & secret token
+        let mut doc = LopdfDoc::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(Dictionary::from_iter([
+            (b"Type".to_vec(), Object::Name(b"Font".to_vec())),
+            (b"Subtype".to_vec(), Object::Name(b"Type1".to_vec())),
+            (b"BaseFont".to_vec(), Object::Name(b"Helvetica".to_vec())),
+        ]));
+        let resources_id = doc.add_object(Dictionary::from_iter([(
+            b"Font".to_vec(),
+            Object::Dictionary(Dictionary::from_iter([(
+                b"F1".to_vec(),
+                Object::Reference(font_id),
+            )])),
+        )]));
+
+        let repeated_padding = "Revenue report line item for Q4 verification. ".repeat(25);
+        let streams = [
+            format!("BT /F1 12 Tf 54 720 Td (PAGE_ONE SSN 123-45-6789 {repeated_padding}) Tj ET\n"),
+            format!("BT /F1 12 Tf 54 720 Td (PAGE_TWO SecretProjectAlpha {repeated_padding}) Tj ET\n"),
+            format!("BT /F1 12 Tf 54 720 Td (PAGE_THREE Public Summary {repeated_padding}) Tj ET\n"),
+        ];
+        let mut kids = Vec::new();
+        for s in streams {
+            let cid = doc.add_object(Stream::new(Dictionary::new(), s.into_bytes()));
+            let pid = doc.add_object(Dictionary::from_iter([
+                (b"Type".to_vec(), Object::Name(b"Page".to_vec())),
+                (b"Parent".to_vec(), Object::Reference(pages_id)),
+                (
+                    b"MediaBox".to_vec(),
+                    Object::Array(vec![
+                        Object::Integer(0),
+                        Object::Integer(0),
+                        Object::Integer(612),
+                        Object::Integer(792),
+                    ]),
+                ),
+                (b"Resources".to_vec(), Object::Reference(resources_id)),
+                (b"Contents".to_vec(), Object::Reference(cid)),
+            ]));
+            kids.push(Object::Reference(pid));
+        }
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(Dictionary::from_iter([
+                (b"Type".to_vec(), Object::Name(b"Pages".to_vec())),
+                (b"Kids".to_vec(), Object::Array(kids)),
+                (b"Count".to_vec(), Object::Integer(3)),
+            ])),
+        );
+        let xmp_id = doc.add_object(Stream::new(
+            Dictionary::from_iter([(b"Type".to_vec(), Object::Name(b"Metadata".to_vec()))]),
+            b"<x:xmpmeta>Hidden Creator Tool</x:xmpmeta>".to_vec(),
+        ));
+        let catalog_id = doc.add_object(Dictionary::from_iter([
+            (b"Type".to_vec(), Object::Name(b"Catalog".to_vec())),
+            (b"Pages".to_vec(), Object::Reference(pages_id)),
+            (b"Metadata".to_vec(), Object::Reference(xmp_id)),
+            (b"OpenAction".to_vec(), Object::Dictionary(Dictionary::new())),
+        ]));
+        let info_id = doc.add_object(Dictionary::from_iter([
+            (b"Title".to_vec(), Object::String(b"Report SecretProjectAlpha".to_vec(), StringFormat::Literal)),
+            (b"Author".to_vec(), Object::String(b"Jane Doe".to_vec(), StringFormat::Literal)),
+            (b"Creator".to_vec(), Object::String(b"Internal Tool".to_vec(), StringFormat::Literal)),
+        ]));
+        doc.trailer.set(b"Root", Object::Reference(catalog_id));
+        doc.trailer.set(b"Info", Object::Reference(info_id));
+        let mut raw_pdf = Vec::new();
+        doc.save_to(&mut raw_pdf).unwrap();
+
+        // 1. Compress: uncompressed streams shrink substantially via FlateDecode
+        let (compressed, comp_rcpt) = compress_pdf_bytes(&raw_pdf, false).expect("compress");
+        assert!(comp_rcpt.streams_compressed >= 3);
+        assert!(comp_rcpt.after_bytes < comp_rcpt.before_bytes);
+        assert!(comp_rcpt.savings_pct > 20.0, "savings={}", comp_rcpt.savings_pct);
+
+        // 2. Destructive Redact: scrub SSN + SecretProjectAlpha from BOTH content streams & Info!
+        let (redacted, red_rcpt) = redact_pdf_bytes(
+            &compressed,
+            &["123-45-6789".into(), "secretprojectalpha".into()],
+            Some("[REDACTED]"),
+            true,
+        )
+        .expect("redact");
+        assert_eq!(red_rcpt.pages_modified, 2);
+        assert_eq!(red_rcpt.info_fields_scrubbed, 1);
+        let red_inspected = inspect_pdf_bytes(&redacted, None).expect("inspect redacted");
+        let red_text = red_inspected.plain_text();
+        assert!(!red_text.contains("123-45-6789"));
+        assert!(!red_text.contains("SecretProjectAlpha"));
+        assert!(red_text.contains("[REDACTED]"));
+        assert!(!red_inspected.metadata.title.unwrap_or_default().contains("SecretProjectAlpha"));
+
+        // 3. Organize: reorder [3, 1], delete page 2, rotate page 1 by 90 deg
+        let mut rots = BTreeMap::new();
+        rots.insert(1u32, 90i64);
+        let (organized, org_rcpt) =
+            organize_pdf_bytes(&redacted, Some(&[3, 1]), &rots, &[2]).expect("organize");
+        assert_eq!(org_rcpt.output_pages, 2);
+        assert_eq!(org_rcpt.rotated_pages, 1);
+        assert_eq!(org_rcpt.deleted_pages, 1);
+        let org_doc = LopdfDoc::load_mem(&organized).expect("load organized");
+        assert!(org_doc.extract_text(&[1]).unwrap_or_default().contains("PAGE_THREE"));
+        assert!(org_doc.extract_text(&[2]).unwrap_or_default().contains("PAGE_ONE"));
+        let p2_id = *org_doc.get_pages().get(&2).unwrap();
+        assert_eq!(
+            org_doc.get_dictionary(p2_id).unwrap().get(b"Rotate").unwrap().as_i64().unwrap(),
+            90
+        );
+
+        // 4. Stamp: Bates numbering EXH-0001..EXH-0002 + header + page numbers
+        let (stamped, stamp_rcpt) = stamp_pdf_bytes(
+            &organized,
+            &PdfStampRequest {
+                header_text: Some("EXHIBIT PACK {{bates}}".into()),
+                bates_prefix: Some("EXH-".into()),
+                bates_start: 1,
+                bates_digits: 4,
+                page_numbers: true,
+                ..Default::default()
+            },
+        )
+        .expect("stamp");
+        assert_eq!(stamp_rcpt.pages_stamped, 2);
+        assert_eq!(stamp_rcpt.bates_range.as_deref(), Some("EXH-0001..EXH-0002"));
+        let stamped_text = inspect_pdf_bytes(&stamped, None).unwrap().plain_text();
+        assert!(stamped_text.contains("EXH-0001"));
+        assert!(stamped_text.contains("EXH-0002"));
+
+        // 5. Sanitize: strips Author/Creator, XMP Metadata, and OpenAction active hook!
+        let (sanitized, san_rcpt) = sanitize_pdf_bytes(&stamped).expect("sanitize");
+        assert!(san_rcpt.info_keys_removed >= 2);
+        assert!(san_rcpt.xmp_metadata_stripped);
+        assert!(san_rcpt.active_actions_stripped >= 1);
+        let san_insp = inspect_pdf_bytes(&sanitized, None).expect("inspect sanitized");
+        assert!(san_insp.metadata.author.is_none());
+        assert!(san_insp.metadata.creator.is_none());
+
+        // 6. Images -> PDF: rasterize page 1 to PNG and pack 2 PNGs into a fresh multi-page PDF!
+        let pngs = render_pdf_pages_to_png(sanitized, Some("1"), Some(72.0)).expect("hayro png");
+        let p1_png = pngs[0].png_bytes.clone();
+        let (img_pdf, img_rcpt) = images_to_pdf_bytes(
+            &[
+                ImagePageInput {
+                    bytes: p1_png.clone(),
+                    ext: "png".into(),
+                    caption: Some("Scan Exhibit A".into()),
+                },
+                ImagePageInput {
+                    bytes: p1_png,
+                    ext: "png".into(),
+                    caption: Some("Scan Exhibit B".into()),
+                },
+            ],
+            Some("a4"),
+            true,
+            Some("vermilion_print"),
+        )
+        .expect("images_to_pdf");
+        assert_eq!(img_rcpt.pages, 2);
+        assert_eq!(img_rcpt.images_embedded, 2);
+        let img_insp = inspect_pdf_bytes(&img_pdf, None).expect("inspect img pdf");
+        assert_eq!(img_insp.metadata.page_count, 2);
+        assert!(img_insp.plain_text().contains("Scan Exhibit A"));
     }
 }

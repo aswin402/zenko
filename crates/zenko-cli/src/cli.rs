@@ -1632,6 +1632,101 @@ pub(crate) enum ZCraftCmd {
         #[arg(long)]
         pages: String,
     },
+    /// Reorder, delete, and/or rotate (`0|90|180|270`) pages in a PDF purely in Rust
+    OrganizePdf {
+        /// Source PDF path
+        input: PathBuf,
+        /// Output PDF path (defaults to overwriting input)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Comma-separated 1-based page order (e.g. `3,1,2`)
+        #[arg(long)]
+        order: Option<String>,
+        /// Comma-separated `page:deg` rotations (e.g. `1:90,3:180`)
+        #[arg(long)]
+        rotate: Option<String>,
+        /// Comma-separated 1-based page numbers to delete (e.g. `2,5`)
+        #[arg(long)]
+        delete: Option<String>,
+    },
+    /// Flate-compress PDF streams, prune unused objects & report exact byte/percentage savings
+    CompressPdf {
+        /// Source PDF path
+        input: PathBuf,
+        /// Output PDF path (defaults to overwriting input)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Also strip `/Info` and XMP `/Metadata`
+        #[arg(long)]
+        strip_metadata: bool,
+    },
+    /// Destructively scrub literal terms/PII out of PDF content streams & metadata
+    RedactPdf {
+        /// Source PDF path
+        input: PathBuf,
+        /// Output PDF path (defaults to overwriting input)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Repeatable literal term to scrub (`--term "123-45-6789" --term "Secret"`)
+        #[arg(long = "term", required = true)]
+        terms: Vec<String>,
+        /// Replacement mask string (default `[REDACTED]`)
+        #[arg(long, default_value = "[REDACTED]")]
+        replacement: String,
+        /// Require exact case match (default is case-insensitive)
+        #[arg(long)]
+        case_sensitive: bool,
+    },
+    /// Package ordered PNG/JPEG/GIF/WebP images into a clean multi-page PDF
+    ImagesToPdf {
+        /// Output PDF path
+        output: PathBuf,
+        /// Page size preset (`letter` | `a4` | `a3` | `a4_landscape` ...)
+        #[arg(long, default_value = "a4")]
+        page_size: String,
+        /// Use original image dimensions instead of fitting to page margins
+        #[arg(long)]
+        original_size: bool,
+        /// Ordered input image file paths
+        inputs: Vec<PathBuf>,
+    },
+    /// Stamp Bates numbering (`EXH-0001`), headers, footers, or `Page N / M` onto an existing PDF
+    StampPdf {
+        /// Source PDF path
+        input: PathBuf,
+        /// Output PDF path (defaults to overwriting input)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Optional header text (`{{page}}`, `{{total}}`, `{{bates}}`)
+        #[arg(long)]
+        header: Option<String>,
+        /// Optional footer text (`{{page}}`, `{{total}}`, `{{bates}}`)
+        #[arg(long)]
+        footer: Option<String>,
+        /// Optional Bates numbering prefix (e.g. `EXH-`)
+        #[arg(long)]
+        bates_prefix: Option<String>,
+        /// Starting Bates sequence number
+        #[arg(long, default_value_t = 1)]
+        bates_start: u32,
+        /// Zero-padded Bates digits width
+        #[arg(long, default_value_t = 4)]
+        bates_digits: usize,
+        /// Add `Page N / M` stamp
+        #[arg(long)]
+        page_numbers: bool,
+        /// Optional 1-based page range filter
+        #[arg(long)]
+        pages: Option<String>,
+    },
+    /// Strip sensitive PDF metadata (`/Info`, XMP `/Metadata`) & active script hooks (`/JavaScript`, `/OpenAction`)
+    SanitizePdf {
+        /// Source PDF path
+        input: PathBuf,
+        /// Output PDF path (defaults to overwriting input)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
     /// Stamp a diagonal translucent text watermark onto a PDF
     Watermark {
         /// Source PDF path

@@ -1,5 +1,17 @@
 import { useEffect, useState } from 'react'
-import { Download, Eye, History, Plus, Trash2 } from 'lucide-react'
+import {
+  Download,
+  Eye,
+  FileCode,
+  FileText,
+  History,
+  Loader2,
+  Plus,
+  RotateCw,
+  ShieldCheck,
+  Shrink,
+  Trash2,
+} from 'lucide-react'
 import { api } from '@/lib/api'
 import type {
   CronJob,
@@ -59,6 +71,7 @@ export function AutomationView({
   const [hubEntries, setHubEntries] = useState<HubEntry[]>([])
   const [hubCat, setHubCat] = useState<string>('all')
   const [hubPreviewPath, setHubPreviewPath] = useState<string | null>(null)
+  const [hubBusyKey, setHubBusyKey] = useState<string | null>(null)
   const [name, setName] = useState('')
   const [expr, setExpr] = useState('0 9 * * *')
   const [kind, setKind] = useState<'cron' | 'heartbeat' | 'script'>('cron')
@@ -361,19 +374,128 @@ export function AutomationView({
                   const hubRel = `hub:${e.category}/${e.rel_path}`
                   const ext = e.rel_path.split('.').pop()?.toLowerCase() ?? ''
                   const isPreviewable = !e.is_dir && ['pdf', 'docx', 'xlsx', 'pptx'].includes(ext)
+                  const isPdf = !e.is_dir && ext === 'pdf'
+                  const canToPdf =
+                    !e.is_dir &&
+                    ['docx', 'xlsx', 'pptx', 'csv', 'md', 'markdown', 'txt', 'png', 'jpg', 'jpeg', 'webp', 'gif'].includes(ext)
+                  const canToMd =
+                    !e.is_dir &&
+                    ['pdf', 'docx', 'xlsx', 'pptx', 'csv', 'epub', 'ipynb', 'html', 'htm', 'eml', 'rss', 'atom'].includes(ext)
+                  const runQuickOp = async (
+                    op: 'compress' | 'rotate_90' | 'sanitize' | 'to_markdown' | 'to_pdf',
+                  ) => {
+                    const key = `${hubRel}:${op}`
+                    setHubBusyKey(key)
+                    try {
+                      const res = await api<{ summary?: string; hub_path?: string }>(
+                        '/api/zcraft/quick-op',
+                        {
+                          method: 'POST',
+                          body: JSON.stringify({ path: hubRel, op }),
+                        },
+                      )
+                      toast(
+                        `${res.summary || 'Done'} → ${res.hub_path || 'hub:zcraft/'}`,
+                        'success',
+                      )
+                      load()
+                    } catch (err: unknown) {
+                      toast(err instanceof Error ? err.message : 'Quick action failed', 'error')
+                    } finally {
+                      setHubBusyKey(null)
+                    }
+                  }
                   return (
                     <div
                       key={`${e.category}-${e.rel_path}-${i}`}
-                      className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 font-mono text-[11.5px]"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 font-mono text-[11.5px]"
                     >
                       <div className="min-w-0 truncate">
                         <span className="mr-2 uppercase text-[var(--muted)]">{e.category}</span>
                         <span className="text-[var(--fg)]">{e.rel_path}</span>
                       </div>
-                      <div className="flex shrink-0 items-center gap-2">
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                         <span className="text-[10.5px] text-[var(--muted)]">
                           {e.is_dir ? 'dir' : `${e.size_bytes}B`}
                         </span>
+                        {isPdf ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={hubBusyKey !== null}
+                              onClick={() => runQuickOp('compress')}
+                              title="Compress PDF streams into ZCraft Vault"
+                              className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[10.5px] text-[var(--fg)] hover:border-[var(--accent)] disabled:opacity-50"
+                            >
+                              {hubBusyKey === `${hubRel}:compress` ? (
+                                <Loader2 className="size-3 animate-spin text-[var(--accent)]" />
+                              ) : (
+                                <Shrink className="size-3 text-[var(--accent)]" />
+                              )}
+                              <span>Compress</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={hubBusyKey !== null}
+                              onClick={() => runQuickOp('rotate_90')}
+                              title="Rotate all PDF pages +90° into ZCraft Vault"
+                              className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[10.5px] text-[var(--fg)] hover:border-[var(--accent)] disabled:opacity-50"
+                            >
+                              {hubBusyKey === `${hubRel}:rotate_90` ? (
+                                <Loader2 className="size-3 animate-spin text-[var(--accent)]" />
+                              ) : (
+                                <RotateCw className="size-3 text-[var(--accent)]" />
+                              )}
+                              <span>Rotate 90°</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={hubBusyKey !== null}
+                              onClick={() => runQuickOp('sanitize')}
+                              title="Strip hidden metadata, XMP & active PDF scripts"
+                              className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[10.5px] text-[var(--fg)] hover:border-[var(--accent)] disabled:opacity-50"
+                            >
+                              {hubBusyKey === `${hubRel}:sanitize` ? (
+                                <Loader2 className="size-3 animate-spin text-[var(--accent)]" />
+                              ) : (
+                                <ShieldCheck className="size-3 text-[var(--accent)]" />
+                              )}
+                              <span>Sanitize</span>
+                            </button>
+                          </>
+                        ) : null}
+                        {canToPdf ? (
+                          <button
+                            type="button"
+                            disabled={hubBusyKey !== null}
+                            onClick={() => runQuickOp('to_pdf')}
+                            title="Convert to pure-Rust PDF in ZCraft Vault"
+                            className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[10.5px] text-[var(--fg)] hover:border-[var(--accent)] disabled:opacity-50"
+                          >
+                            {hubBusyKey === `${hubRel}:to_pdf` ? (
+                              <Loader2 className="size-3 animate-spin text-[var(--accent)]" />
+                            ) : (
+                              <FileText className="size-3 text-[var(--accent)]" />
+                            )}
+                            <span>To PDF</span>
+                          </button>
+                        ) : null}
+                        {canToMd ? (
+                          <button
+                            type="button"
+                            disabled={hubBusyKey !== null}
+                            onClick={() => runQuickOp('to_markdown')}
+                            title="Extract clean Markdown into ZCraft Vault"
+                            className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[10.5px] text-[var(--fg)] hover:border-[var(--accent)] disabled:opacity-50"
+                          >
+                            {hubBusyKey === `${hubRel}:to_markdown` ? (
+                              <Loader2 className="size-3 animate-spin text-[var(--accent)]" />
+                            ) : (
+                              <FileCode className="size-3 text-[var(--accent)]" />
+                            )}
+                            <span>To MD</span>
+                          </button>
+                        ) : null}
                         {isPreviewable ? (
                           <button
                             type="button"
