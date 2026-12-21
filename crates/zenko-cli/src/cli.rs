@@ -1545,6 +1545,9 @@ pub(crate) enum ZCraftCmd {
         /// Omit slide `N / M` footer
         #[arg(long)]
         no_slide_numbers: bool,
+        /// Optional default slide transition (`fade` | `push` | `wipe` | `morph` | `cut` | `split`)
+        #[arg(long)]
+        transition: Option<String>,
     },
     /// Surgically edit a `.pptx` deck while preserving SlideMasters, Themes, Charts, and Media byte-for-byte
     EditPptx {

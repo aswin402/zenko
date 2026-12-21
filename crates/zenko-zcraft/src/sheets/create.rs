@@ -7,6 +7,7 @@
 //! - Frozen top header pane (`ySplit="1"`), `<autoFilter>`, zebra rows, currency/percent/integer formats
 //! - Optional native OOXML `<conditionalFormatting>` rules
 
+use crate::charts::{ChartSpec, render_chart_space_xml};
 use crate::constants::{DocumentTheme, Rgb8, resolve_theme};
 use crate::error::{ZCraftError, ZCraftResult};
 use crate::ooxml::{OoxmlArchive, escape_xml};
@@ -28,6 +29,16 @@ pub struct ConditionalRuleSpec {
     pub threshold: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DataValidationSpec {
+    /// Target A1 range, e.g. `D2:D50`
+    pub range: String,
+    /// Allowed dropdown options, e.g. `["Open", "In Progress", "Closed"]`
+    pub options: Vec<String>,
+    #[serde(default = "default_true")]
+    pub allow_blank: bool,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SheetSpec {
     pub name: String,
@@ -44,6 +55,12 @@ pub struct SheetSpec {
     pub column_formats: Vec<String>,
     #[serde(default)]
     pub conditional_rules: Vec<ConditionalRuleSpec>,
+    /// Optional native Excel `<dataValidations>` dropdown list rules
+    #[serde(default)]
+    pub data_validations: Vec<DataValidationSpec>,
+    /// Optional native editable DrawingML charts embedded on this worksheet
+    #[serde(default)]
+    pub charts: Vec<ChartSpec>,
 }
 
 fn default_true() -> bool {
@@ -66,6 +83,8 @@ pub struct XlsxBuildReceipt {
     pub bytes: usize,
     pub sheet_count: usize,
     pub total_rows: usize,
+    pub chart_count: usize,
+    pub validation_count: usize,
     pub theme: String,
     pub formula_report: FormulaCheckReport,
 }
@@ -149,10 +168,75 @@ pub fn build_xlsx_bytes(spec: &XlsxCreateSpec) -> ZCraftResult<(Vec<u8>, XlsxBui
     // 2. Evaluate all formulas across sheets and populate cached `<v>` values!
     let formula_report = evaluate_workbook_formulas(&mut wb, true);
 
-    // 3. Emit standards-compliant OOXML `.xlsx` archive
+    // 3. Emit standards-compliant OOXML `.xlsx` archive (including native charts & data validations!)
     let mut archive = OoxmlArchive::new();
     let sheet_count = wb.sheets.len();
-    archive.write_entry("[Content_Types].xml", content_types_xml(sheet_count).as_bytes())?;
+    let mut drawing_nums: Vec<usize> = Vec::new();
+    let mut next_chart_num = 1usize;
+    let mut total_validations = 0usize;
+
+    for (idx, grid) in wb.sheets.iter().enumerate() {
+        let s_spec = &spec.sheets[idx];
+        let sheet_num = idx + 1;
+        total_validations += s_spec.data_validations.len();
+        let has_charts = !s_spec.charts.is_empty();
+
+        let xml = render_worksheet_xml(
+            grid,
+            s_spec.auto_filter && !s_spec.headers.is_empty(),
+            &s_spec.conditional_rules,
+            &s_spec.data_validations,
+            has_charts,
+        );
+        archive.write_entry(&grid.xml_path, xml.as_bytes())?;
+
+        if has_charts {
+            drawing_nums.push(sheet_num);
+            let (_, col_count) = grid.dimensions();
+            let default_anchor_col = col_count.saturating_add(1).max(3);
+            let mut chart_ids_for_drawing = Vec::with_capacity(s_spec.charts.len());
+
+            for (c_offset, chart) in s_spec.charts.iter().enumerate() {
+                let c_num = next_chart_num;
+                next_chart_num += 1;
+                let chart_xml = render_chart_space_xml(chart, theme);
+                archive.write_entry(&format!("xl/charts/chart{c_num}.xml"), chart_xml.as_bytes())?;
+                chart_ids_for_drawing.push((c_offset + 1, c_num, chart));
+            }
+
+            let drawing_xml = render_sheet_drawing_xml(&chart_ids_for_drawing, default_anchor_col);
+            archive.write_entry(
+                &format!("xl/drawings/drawing{sheet_num}.xml"),
+                drawing_xml.as_bytes(),
+            )?;
+
+            let drawing_rels = render_drawing_rels_xml(&chart_ids_for_drawing);
+            archive.write_entry(
+                &format!("xl/drawings/_rels/drawing{sheet_num}.xml.rels"),
+                drawing_rels.as_bytes(),
+            )?;
+
+            let ws_rels = format!(
+                concat!(
+                    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+                    r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+                    r#"<Relationship Id="rIdDraw1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing{sheet_num}.xml"/>"#,
+                    r#"</Relationships>"#
+                ),
+                sheet_num = sheet_num
+            );
+            archive.write_entry(
+                &format!("xl/worksheets/_rels/sheet{sheet_num}.xml.rels"),
+                ws_rels.as_bytes(),
+            )?;
+        }
+    }
+
+    let chart_count = next_chart_num - 1;
+    archive.write_entry(
+        "[Content_Types].xml",
+        content_types_xml(sheet_count, &drawing_nums, chart_count).as_bytes(),
+    )?;
     archive.write_entry("_rels/.rels", ROOT_RELS_XML.as_bytes())?;
     archive.write_entry("docProps/core.xml", core_props_xml(spec).as_bytes())?;
     archive.write_entry("docProps/app.xml", APP_PROPS_XML.as_bytes())?;
@@ -160,21 +244,13 @@ pub fn build_xlsx_bytes(spec: &XlsxCreateSpec) -> ZCraftResult<(Vec<u8>, XlsxBui
     archive.write_entry("xl/_rels/workbook.xml.rels", workbook_rels_xml(sheet_count).as_bytes())?;
     archive.write_entry("xl/styles.xml", styles_xml(theme).as_bytes())?;
 
-    for (idx, grid) in wb.sheets.iter().enumerate() {
-        let s_spec = &spec.sheets[idx];
-        let xml = render_worksheet_xml(
-            grid,
-            s_spec.auto_filter && !s_spec.headers.is_empty(),
-            &s_spec.conditional_rules,
-        );
-        archive.write_entry(&grid.xml_path, xml.as_bytes())?;
-    }
-
     let bytes = archive.to_bytes()?;
     let receipt = XlsxBuildReceipt {
         bytes: bytes.len(),
         sheet_count,
         total_rows,
+        chart_count,
+        validation_count: total_validations,
         theme: theme.id.to_string(),
         formula_report,
     };
@@ -185,6 +261,8 @@ pub(crate) fn render_worksheet_xml(
     grid: &SheetGrid,
     auto_filter: bool,
     conditional_rules: &[ConditionalRuleSpec],
+    data_validations: &[DataValidationSpec],
+    has_drawing: bool,
 ) -> String {
     let (row_count, col_count) = grid.dimensions();
 
@@ -263,6 +341,38 @@ pub(crate) fn render_worksheet_xml(
         ));
     }
 
+    let dv_xml = if !data_validations.is_empty() {
+        let mut inner = String::new();
+        for dv in data_validations {
+            let allow_blank = u8::from(dv.allow_blank);
+            let list_expr = format!(
+                "\"{}\"",
+                dv.options
+                    .iter()
+                    .map(|o| o.replace('"', ""))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
+            inner.push_str(&format!(
+                r#"<dataValidation type="list" allowBlank="{allow_blank}" showInputMessage="1" showErrorMessage="1" sqref="{}"><formula1>{}</formula1></dataValidation>"#,
+                escape_xml(&dv.range),
+                escape_xml(&list_expr),
+            ));
+        }
+        format!(
+            r#"<dataValidations count="{}">{inner}</dataValidations>"#,
+            data_validations.len()
+        )
+    } else {
+        String::new()
+    };
+
+    let drawing_xml = if has_drawing {
+        r#"<drawing r:id="rIdDraw1"/>"#
+    } else {
+        ""
+    };
+
     let dim_ref = match row_count > 0 && col_count > 0 {
         true => format!("A1:{}", format_a1(row_count - 1, col_count - 1)),
         false => "A1".to_string(),
@@ -271,9 +381,10 @@ pub(crate) fn render_worksheet_xml(
     format!(
         concat!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
-            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" "#,
+            r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">"#,
             r#"<dimension ref="{dim_ref}"/>{views_xml}{cols_xml}"#,
-            r#"<sheetData>{sheet_data}</sheetData>{filter_xml}{cf_xml}</worksheet>"#
+            r#"<sheetData>{sheet_data}</sheetData>{filter_xml}{cf_xml}{dv_xml}{drawing_xml}</worksheet>"#
         ),
         dim_ref = dim_ref,
         views_xml = views_xml,
@@ -281,6 +392,69 @@ pub(crate) fn render_worksheet_xml(
         sheet_data = sheet_data,
         filter_xml = filter_xml,
         cf_xml = cf_xml,
+        dv_xml = dv_xml,
+        drawing_xml = drawing_xml,
+    )
+}
+
+fn render_sheet_drawing_xml(
+    charts: &[(usize, usize, &ChartSpec)],
+    default_col: u16,
+) -> String {
+    let mut anchors = String::new();
+    for (idx, &(rid_num, chart_num, chart)) in charts.iter().enumerate() {
+        let from_col = chart.anchor_col.unwrap_or(default_col);
+        let from_row = chart.anchor_row.unwrap_or((idx as u32) * 16 + 1);
+        let to_col = from_col + 8;
+        let to_row = from_row + 14;
+        let name = chart
+            .title
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Zenko Chart");
+        anchors.push_str(&format!(
+            concat!(
+                r#"<xdr:twoCellAnchor>"#,
+                r#"<xdr:from><xdr:col>{from_col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{from_row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>"#,
+                r#"<xdr:to><xdr:col>{to_col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{to_row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>"#,
+                r#"<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="{cid}" name="{name}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>"#,
+                r#"<xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm>"#,
+                r#"<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart">"#,
+                r#"<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId{rid_num}"/>"#,
+                r#"</a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>"#
+            ),
+            from_col = from_col,
+            from_row = from_row,
+            to_col = to_col,
+            to_row = to_row,
+            cid = chart_num + 1,
+            name = escape_xml(name),
+            rid_num = rid_num,
+        ));
+    }
+    format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" "#,
+            r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">{anchors}</xdr:wsDr>"#
+        ),
+        anchors = anchors,
+    )
+}
+
+fn render_drawing_rels_xml(charts: &[(usize, usize, &ChartSpec)]) -> String {
+    let mut rels = String::new();
+    for &(rid_num, chart_num, _) in charts {
+        rels.push_str(&format!(
+            r#"<Relationship Id="rId{rid_num}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart{chart_num}.xml"/>"#
+        ));
+    }
+    format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rels}</Relationships>"#
+        ),
+        rels = rels,
     )
 }
 
@@ -375,11 +549,21 @@ fn argb(c: Rgb8) -> String {
     format!("FF{:02X}{:02X}{:02X}", c.r, c.g, c.b)
 }
 
-fn content_types_xml(sheet_count: usize) -> String {
+fn content_types_xml(sheet_count: usize, drawing_nums: &[usize], chart_count: usize) -> String {
     let mut overrides = String::new();
     for i in 1..=sheet_count {
         overrides.push_str(&format!(
             r#"<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"#
+        ));
+    }
+    for &d in drawing_nums {
+        overrides.push_str(&format!(
+            r#"<Override PartName="/xl/drawings/drawing{d}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>"#
+        ));
+    }
+    for c in 1..=chart_count {
+        overrides.push_str(&format!(
+            r#"<Override PartName="/xl/charts/chart{c}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>"#
         ));
     }
     format!(

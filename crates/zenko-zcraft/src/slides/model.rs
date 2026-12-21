@@ -94,6 +94,7 @@ pub enum SlideLayoutKind {
     TwoColumn,
     Metrics,
     Table,
+    Chart,
     Code,
     Quote,
 }
@@ -107,8 +108,45 @@ impl SlideLayoutKind {
             Self::TwoColumn => "two_column",
             Self::Metrics => "metrics",
             Self::Table => "table",
+            Self::Chart => "chart",
             Self::Code => "code",
             Self::Quote => "quote",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlideTransitionKind {
+    Fade,
+    Push,
+    Wipe,
+    Morph,
+    Cut,
+    Split,
+}
+
+impl SlideTransitionKind {
+    pub fn parse(raw: Option<&str>) -> Option<Self> {
+        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("fade") => Some(Self::Fade),
+            Some("push") => Some(Self::Push),
+            Some("wipe") => Some(Self::Wipe),
+            Some("morph") => Some(Self::Morph),
+            Some("cut") => Some(Self::Cut),
+            Some("split") => Some(Self::Split),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fade => "fade",
+            Self::Push => "push",
+            Self::Wipe => "wipe",
+            Self::Morph => "morph",
+            Self::Cut => "cut",
+            Self::Split => "split",
         }
     }
 }
@@ -154,6 +192,10 @@ pub struct SlideSpec {
     #[serde(default)]
     pub table: Option<SlideTableSpec>,
     #[serde(default)]
+    pub chart: Option<crate::charts::ChartSpec>,
+    #[serde(default)]
+    pub transition: Option<SlideTransitionKind>,
+    #[serde(default)]
     pub code: Option<String>,
     #[serde(default)]
     pub code_language: Option<String>,
@@ -170,6 +212,9 @@ impl SlideSpec {
     pub fn resolved_layout(&self, index: usize) -> SlideLayoutKind {
         if let Some(kind) = self.layout {
             return kind;
+        }
+        if self.chart.is_some() {
+            return SlideLayoutKind::Chart;
         }
         if self.table.is_some() {
             return SlideLayoutKind::Table;
@@ -211,6 +256,8 @@ pub struct PptxCreateSpec {
     #[serde(default = "default_true")]
     pub slide_numbers: bool,
     #[serde(default)]
+    pub default_transition: Option<SlideTransitionKind>,
+    #[serde(default)]
     pub markdown: Option<String>,
     #[serde(default)]
     pub slides: Vec<SlideSpec>,
@@ -241,6 +288,12 @@ pub struct ParsedSlideTable {
     pub rows: Vec<Vec<String>>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParsedSlideChart {
+    pub bounds: SlideBox,
+    pub chart: crate::charts::ChartSpec,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ParsedSlide {
     pub index: usize,
@@ -248,6 +301,10 @@ pub struct ParsedSlide {
     pub notes_xml_path: Option<String>,
     pub shapes: Vec<ParsedShape>,
     pub tables: Vec<ParsedSlideTable>,
+    #[serde(default)]
+    pub charts: Vec<ParsedSlideChart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<String>,
     pub notes: Option<String>,
 }
 

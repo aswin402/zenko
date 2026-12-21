@@ -177,8 +177,7 @@ fn dump_xlsx(bytes: &[u8], schema_report: OoxmlSchemaReport) -> ZCraftResult<ZCr
             rows: data_rows,
             freeze_header: sheet.frozen_rows >= 1,
             auto_filter: true,
-            column_formats: Vec::new(),
-            conditional_rules: Vec::new(),
+            ..Default::default()
         });
     }
 
@@ -302,6 +301,7 @@ fn dump_pptx(bytes: &[u8], schema_report: OoxmlSchemaReport) -> ZCraftResult<ZCr
         theme: None,
         aspect: Some(aspect.to_string()),
         slide_numbers: true,
+        default_transition: None,
         markdown: None,
         slides: slide_specs,
     };

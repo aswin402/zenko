@@ -129,6 +129,14 @@ enum DrawOp {
         h: f32,
         image: Image,
     },
+    Chart {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        spec: crate::charts::ChartSpec,
+        theme: &'static DocumentTheme,
+    },
 }
 
 struct PagePlan {
@@ -323,6 +331,23 @@ impl<'a> LayoutEngine<'a> {
         self.y += SECTION_GAP_PT;
     }
 
+    fn render_chart(&mut self, chart: &crate::charts::ChartSpec) {
+        let chart_h = 216.0_f32;
+        self.ensure_space(chart_h + PARAGRAPH_GAP_PT);
+        let x = self.content_x();
+        let w = self.content_w();
+        let y = self.y;
+        self.push_op(DrawOp::Chart {
+            x,
+            y,
+            w,
+            h: chart_h,
+            spec: chart.clone(),
+            theme: self.theme,
+        });
+        self.y += chart_h + SECTION_GAP_PT;
+    }
+
     fn render_block(&mut self, block: &ZCraftBlock) {
         match block {
             ZCraftBlock::Heading { level, text } => self.render_heading(*level, text),
@@ -351,6 +376,7 @@ impl<'a> LayoutEngine<'a> {
                 max_width_pt,
                 max_height_pt,
             } => self.render_image(path, caption.as_deref(), *max_width_pt, *max_height_pt),
+            ZCraftBlock::Chart { chart } => self.render_chart(chart),
             ZCraftBlock::Divider => self.render_divider(),
             ZCraftBlock::PageBreak => {
                 if self.y > self.top_y() + 1.0 {
@@ -1335,6 +1361,16 @@ fn execute_draw_op(surface: &mut Surface<'_>, fonts: &FontBundle, op: &DrawOp) {
                 surface.draw_image(image.clone(), size);
                 surface.pop();
             }
+        }
+        DrawOp::Chart {
+            x,
+            y,
+            w,
+            h,
+            spec,
+            theme,
+        } => {
+            crate::charts::draw_chart_on_surface(surface, fonts, theme, spec, *x, *y, *w, *h);
         }
     }
 }

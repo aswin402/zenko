@@ -145,6 +145,9 @@ pub enum ZCraftBlock {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_height_pt: Option<f32>,
     },
+    Chart {
+        chart: crate::charts::ChartSpec,
+    },
     Divider,
     PageBreak,
 }
@@ -220,6 +223,11 @@ impl ZCraftDoc {
                         pairs.iter().map(|(k, v)| k.len() + v.len()).sum()
                     }
                     ZCraftBlock::Image { caption, .. } => caption.as_deref().map_or(0, str::len),
+                    ZCraftBlock::Chart { chart } => {
+                        chart.title.as_deref().map_or(0, str::len)
+                            + chart.categories.iter().map(String::len).sum::<usize>()
+                            + chart.series.iter().map(|s| s.name.len() + s.values.len() * 6).sum::<usize>()
+                    }
                     ZCraftBlock::Divider | ZCraftBlock::PageBreak => 0,
                 };
             }
@@ -277,6 +285,19 @@ impl ZCraftDoc {
                 ZCraftBlock::Image { caption, path, .. } => {
                     out.push_str(caption.as_deref().unwrap_or(path));
                     out.push('\n');
+                }
+                ZCraftBlock::Chart { chart } => {
+                    if let Some(ref t) = chart.title {
+                        out.push_str(t);
+                        out.push('\n');
+                    }
+                    for ser in &chart.series {
+                        out.push_str(&ser.name);
+                        out.push_str(": ");
+                        let vals: Vec<String> = ser.values.iter().map(|v| format!("{v}")).collect();
+                        out.push_str(&vals.join(", "));
+                        out.push('\n');
+                    }
                 }
                 ZCraftBlock::Divider | ZCraftBlock::PageBreak => {}
             }

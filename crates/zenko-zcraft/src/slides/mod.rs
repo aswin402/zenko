@@ -22,8 +22,9 @@ pub use layout_solver::{
     check_shape_overlaps, fit_paragraphs_to_box,
 };
 pub use model::{
-    DeckModel, ParsedShape, ParsedSlide, ParsedSlideTable, PptxCreateSpec, SlideAspect, SlideBox,
-    SlideLayoutKind, SlideMetric, SlideSpec, SlideTableSpec, emu_to_pt, pt_to_emu,
+    DeckModel, ParsedShape, ParsedSlide, ParsedSlideChart, ParsedSlideTable, PptxCreateSpec,
+    SlideAspect, SlideBox, SlideLayoutKind, SlideMetric, SlideSpec, SlideTableSpec,
+    SlideTransitionKind, emu_to_pt, pt_to_emu,
 };
 pub use surgical::{
     PptxEditReceipt, PptxEditRequest, PptxTemplateReceipt, edit_pptx_bytes,

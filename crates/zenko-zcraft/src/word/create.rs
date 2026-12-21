@@ -357,6 +357,45 @@ fn render_block(
                 escape_xml(label)
             ));
         }
+        ZCraftBlock::Chart { chart } => {
+            let mut headers = vec!["Category".to_string()];
+            headers.extend(chart.series.iter().map(|s| s.name.clone()));
+            let n_rows = chart
+                .categories
+                .len()
+                .max(chart.series.iter().map(|s| s.values.len()).max().unwrap_or(0));
+            let mut rows = Vec::with_capacity(n_rows);
+            for i in 0..n_rows {
+                let mut r = vec![chart
+                    .categories
+                    .get(i)
+                    .cloned()
+                    .unwrap_or_else(|| format!("#{}", i + 1))];
+                for s in &chart.series {
+                    r.push(
+                        s.values
+                            .get(i)
+                            .map(|v| format!("{v}"))
+                            .unwrap_or_default(),
+                    );
+                }
+                rows.push(r);
+            }
+            render_table_xml(
+                out,
+                chart.title.as_deref(),
+                &headers,
+                &rows,
+                &[],
+                content_w_dxa,
+                &ink,
+                &muted,
+                &accent,
+                &surface,
+                &surface_alt,
+                &border,
+            );
+        }
     }
 }
 

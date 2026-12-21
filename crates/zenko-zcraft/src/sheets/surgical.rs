@@ -184,7 +184,7 @@ pub fn edit_xlsx_bytes(
             let patched = replace_sheet_data_preserving_chrome(&orig_xml, grid);
             archive.write_entry(&grid.xml_path, patched.as_bytes())?;
         } else {
-            let fresh = render_worksheet_xml(grid, false, &[]);
+            let fresh = render_worksheet_xml(grid, false, &[], &[], false);
             archive.write_entry(&grid.xml_path, fresh.as_bytes())?;
         }
         parts_written += 1;
@@ -244,7 +244,7 @@ fn replace_sheet_data_preserving_chrome(orig_xml: &str, grid: &SheetGrid) -> Str
             return out;
         }
     }
-    render_worksheet_xml(grid, false, &[])
+    render_worksheet_xml(grid, false, &[], &[], false)
 }
 
 fn register_added_sheets(
@@ -333,8 +333,7 @@ pub fn csv_to_xlsx_bytes(
             rows: data_rows,
             freeze_header: true,
             auto_filter: true,
-            column_formats: Vec::new(),
-            conditional_rules: Vec::new(),
+            ..Default::default()
         }],
     };
     build_xlsx_bytes(&spec)
@@ -378,6 +377,11 @@ pub fn xlsx_to_markdown(xlsx_bytes: &[u8]) -> ZCraftResult<String> {
                     md.push_str(" |\n");
                 }
                 md.push('\n');
+            }
+            crate::ir::ZCraftBlock::Chart { chart } => {
+                if let Some(ref t) = chart.title {
+                    md.push_str(&format!("### Chart: {t} ({})\n\n", chart.kind.as_str()));
+                }
             }
             _ => {}
         }

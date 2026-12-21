@@ -4,6 +4,18 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.244] - 2026-12-21
+
+Shipped **Zenko ZCraft Upgrade B** — pure-Rust native editable DrawingML charts across Excel, PowerPoint, and PDF (`Column`, `Bar`, `Line`, `Pie`, `Area`), Excel `<dataValidations>` dropdown lists, and native PowerPoint slide transitions (including Office 365 `morph`).
+
+### Pure-Rust Native Editable DrawingML Charts (`crates/zenko-zcraft/src/charts.rs`, `ir.rs`, `pdf/layout.rs`, `sheets/`, `slides/`)
+- **ECMA-376 `<c:chartSpace>` Compiler & Parser:** Emits standards-compliant editable DrawingML charts (`column`, `bar`, `line`, `pie`, `area`) with inline `<c:strLit>`/`<c:numLit>` caches and strict 60/30/10 tonal series palettes derived from the active `DocumentTheme`, plus a zero-regex XML parser (`parse_chart_space_xml`) that reads embedded charts back out of `.xlsx` and `.pptx` archives.
+- **Native `krilla` Vector Chart Previews:** Added `draw_chart_on_surface` and `ZCraftBlock::Chart` so Excel charts (`xlsx_to_pdf_bytes`), PowerPoint charts (`pptx_to_pdf_bytes`), and direct PDF report charts all rasterize crisply via `krilla` + `hayro` PNG previews with zero external libraries.
+
+### Excel `<dataValidations>` & PowerPoint Slide Transitions (`crates/zenko-zcraft/src/{sheets/create,slides/{model,create,inspect}}.rs`, `crates/zenko-tools`, `crates/zenko-cli`)
+- **Excel Dropdown Lists (`DataValidationSpec`):** `create_xlsx` now supports native `<dataValidations>` dropdown list constraints per worksheet alongside `<conditionalFormatting>` and `<drawing>` charts, passing ECMA-376 OPC schema verification cleanly.
+- **PowerPoint Transitions & Chart Layout (`SlideLayoutKind::Chart`, `SlideTransitionKind`):** Added per-slide and deck-wide `default_transition` (`fade`, `push`, `wipe`, `cut`, `split`, and `<mc:AlternateContent>` Office 365 `p159:morph` with `fade` fallback) plus `--transition` on `zenko zcraft create-pptx`.
+
 ## [0.1.243] - 2026-12-21
 
 Shipped **Zenko ZCraft Upgrade A** — deeper ECMA-376 OPC/OOXML schema integrity auditing, round-trip portable JSON blueprint exporting (`dump`), and atomic multi-operation transactions with byte-identical rollback (`batch`).

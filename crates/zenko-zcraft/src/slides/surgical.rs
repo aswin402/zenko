@@ -204,12 +204,14 @@ pub fn edit_pptx_bytes(
                 &fonts,
                 deck.author.as_deref(),
                 true,
+                false,
+                s_spec.transition,
             );
             let s_path = format!("ppt/slides/slide{s_num}.xml");
             archive.write_entry(&s_path, rendered.xml.as_bytes())?;
             archive.write_entry(
                 &format!("ppt/slides/_rels/slide{s_num}.xml.rels"),
-                render_slide_rels(has_notes, s_num).as_bytes(),
+                render_slide_rels(has_notes, s_num, None).as_bytes(),
             )?;
             if has_notes && let Some(ref notes) = s_spec.notes {
                 archive.write_entry(
@@ -550,6 +552,26 @@ pub fn pptx_to_pdf_bytes(
             blocks_rendered += 1;
         }
 
+        // 5. Native DrawingML Charts rendered cleanly in pure-Rust krilla vector graphics!
+        for slide_chart in &slide.charts {
+            let b = if slide_chart.bounds.w > 40.0 && slide_chart.bounds.h > 40.0 {
+                slide_chart.bounds
+            } else {
+                SlideBox::new(48.0, 128.0, sw - 96.0, sh - 184.0)
+            };
+            crate::charts::draw_chart_on_surface(
+                &mut surface,
+                &fonts,
+                theme,
+                &slide_chart.chart,
+                b.x,
+                b.y,
+                b.w,
+                b.h,
+            );
+            blocks_rendered += 1;
+        }
+
         surface.finish();
         page.finish();
     }
@@ -878,7 +900,7 @@ fn apply_slide_notes_update(
             archive.write_entry(&s_rels_path, rels.as_bytes())?;
         }
     } else {
-        archive.write_entry(&s_rels_path, render_slide_rels(true, s_num).as_bytes())?;
+        archive.write_entry(&s_rels_path, render_slide_rels(true, s_num, None).as_bytes())?;
     }
 
     if archive.contains("[Content_Types].xml") {

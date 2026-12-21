@@ -8,9 +8,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 use zenko_zcraft::{
-    BatchMode, CellAlign, DetailLevel, DocxCreateSpec, DocxEditRequest, DocxRedlineRequest,
-    OoxmlArchive, PdfCreateSpec, PptxCreateSpec, PptxEditRequest, SheetSpec, SlideLayoutKind,
-    SlideMetric, SlideSpec, SlideTableSpec, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest,
+    BatchMode, CellAlign, ChartKind, ChartSeries, ChartSpec, DataValidationSpec, DetailLevel,
+    DocxCreateSpec, DocxEditRequest, DocxRedlineRequest, OoxmlArchive, PdfCreateSpec,
+    PptxCreateSpec, PptxEditRequest, SheetSpec, SlideLayoutKind, SlideMetric, SlideSpec,
+    SlideTableSpec, SlideTransitionKind, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest,
     ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock, build_docx_bytes, build_pdf_bytes,
     build_pptx_bytes, build_xlsx_bytes, csv_to_xlsx_bytes, diff_document_texts,
     digest_zip_archive_bytes, docx_to_markdown, docx_to_pdf_bytes, dump_document_blueprint,
@@ -363,6 +364,7 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
             aspect,
             theme,
             no_slide_numbers,
+            transition,
         } => {
             let markdown = match from_md {
                 Some(p) => Some(
@@ -383,6 +385,7 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 theme: Some(theme),
                 aspect: Some(aspect),
                 slide_numbers: !no_slide_numbers,
+                default_transition: zenko_zcraft::SlideTransitionKind::parse(transition.as_deref()),
                 markdown,
                 slides,
             };
@@ -1140,6 +1143,62 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
     .map_err(|e| anyhow::anyhow!("{e}"))?;
     let atomic_batch_docx_ms = t25.elapsed().as_secs_f64() * 1000.0;
 
+    // Upgrade B: Native DrawingML Charts + Excel Data Validations + PPTX Morph Transition benchmarks
+    let bench_chart = ChartSpec {
+        kind: ChartKind::Column,
+        title: Some("Quarterly ARR".into()),
+        categories: vec!["Q1".into(), "Q2".into(), "Q3".into(), "Q4".into()],
+        series: vec![
+            ChartSeries { name: "Actual".into(), values: vec![120.0, 165.0, 210.0, 290.0] },
+            ChartSeries { name: "Plan".into(), values: vec![110.0, 150.0, 200.0, 260.0] },
+        ],
+        show_legend: true,
+        show_values: true,
+        ..Default::default()
+    };
+    let t26 = Instant::now();
+    let (charted_xlsx, charted_xlsx_rcpt) = build_xlsx_bytes(&XlsxCreateSpec {
+        title: Some("Charted Forecast".into()),
+        theme: Some("vermilion_print".into()),
+        sheets: vec![SheetSpec {
+            name: "Forecast".into(),
+            headers: vec!["Quarter".into(), "ARR".into(), "Stage".into()],
+            rows: vec![
+                vec![json!("Q1"), json!(120), json!("Closed")],
+                vec![json!("Q2"), json!(165), json!("Closed")],
+            ],
+            data_validations: vec![DataValidationSpec {
+                range: "C2:C10".into(),
+                options: vec!["Open".into(), "Closed".into()],
+                allow_blank: false,
+            }],
+            charts: vec![bench_chart.clone()],
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let charted_xlsx_ms = t26.elapsed().as_secs_f64() * 1000.0;
+
+    let t27 = Instant::now();
+    let (charted_pptx, charted_pptx_rcpt) = build_pptx_bytes(&PptxCreateSpec {
+        title: Some("Charted Deck".into()),
+        theme: Some("obsidian_vermilion".into()),
+        default_transition: Some(SlideTransitionKind::Morph),
+        slides: vec![SlideSpec {
+            layout: Some(SlideLayoutKind::Chart),
+            title: "ARR Trajectory".into(),
+            chart: Some(bench_chart),
+            bullets: vec!["+42% YoY growth.".into()],
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let charted_pptx_ms = t27.elapsed().as_secs_f64() * 1000.0;
+    let charted_xlsx_valid = validate_xlsx_bytes(&charted_xlsx).map_err(|e| anyhow::anyhow!("{e}"))?.valid;
+    let charted_pptx_valid = validate_pptx_bytes(&charted_pptx).map_err(|e| anyhow::anyhow!("{e}"))?.valid;
+
     let summary = json!({
         "pdf": {
             "pages_created": create_rcpt.pages,
@@ -1198,6 +1257,13 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             "atomic_batch_committed": batch_rcpt.committed,
             "atomic_batch_qa_score": batch_rcpt.qa_score_0_100,
         },
+        "upgrade_b": {
+            "xlsx_charts": charted_xlsx_rcpt.chart_count,
+            "xlsx_validations": charted_xlsx_rcpt.validation_count,
+            "xlsx_valid": charted_xlsx_valid,
+            "pptx_charts": charted_pptx_rcpt.chart_count,
+            "pptx_valid": charted_pptx_valid,
+        },
         "timings_ms": {
             "create_pdf": round2(create_pdf_ms),
             "inspect_pdf": round2(inspect_pdf_ms),
@@ -1225,6 +1291,8 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             "qa_gate_all4": round2(qa_gate_all4_ms),
             "dump_all3_blueprints": round2(dump_all3_ms),
             "atomic_batch_docx": round2(atomic_batch_docx_ms),
+            "charted_xlsx_with_dv": round2(charted_xlsx_ms),
+            "charted_pptx_with_morph": round2(charted_pptx_ms),
         }
     });
     print_value(&summary, json_out);

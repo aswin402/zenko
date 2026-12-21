@@ -3,6 +3,7 @@
 //!
 //! Zero external crates, zero regex, zero `.unwrap()`.
 
+use crate::charts::render_chart_space_xml;
 use crate::constants::{DocumentTheme, Rgb8, resolve_theme};
 use crate::error::{ZCraftError, ZCraftResult};
 use crate::fonts::{FontBundle, FontRole};
@@ -13,7 +14,7 @@ use crate::slides::layout_solver::{
 };
 use crate::slides::model::{
     ParsedShape, PptxCreateSpec, SlideAspect, SlideBox, SlideLayoutKind, SlideSpec, SlideTableSpec,
-    pt_to_emu,
+    SlideTransitionKind, pt_to_emu,
 };
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +22,7 @@ use serde::{Deserialize, Serialize};
 pub struct PptxBuildReceipt {
     pub bytes: usize,
     pub slide_count: usize,
+    pub chart_count: usize,
     pub aspect: String,
     pub theme: String,
     pub notes_slides: usize,
@@ -108,6 +110,11 @@ pub fn markdown_to_slides(md: &str, default_title: Option<&str>) -> Vec<SlideSpe
                 cur.layout = Some(SlideLayoutKind::Metrics);
                 has_content = true;
             }
+            ZCraftBlock::Chart { chart } => {
+                cur.chart = Some(chart);
+                cur.layout = Some(SlideLayoutKind::Chart);
+                has_content = true;
+            }
             ZCraftBlock::Image { .. } | ZCraftBlock::PageBreak => {
                 if has_content {
                     slides.push(std::mem::take(&mut cur));
@@ -155,6 +162,7 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
     let mut archive = OoxmlArchive::new();
     let slide_count = slides.len();
     let mut notes_indices: Vec<usize> = Vec::new();
+    let mut next_chart_num = 1usize;
     let mut total_auto_fitted = 0usize;
     let mut all_overflows: Vec<SlideOverflowDiag> = Vec::new();
     let mut all_overlaps = Vec::new();
@@ -165,6 +173,12 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
             .notes
             .as_deref()
             .is_some_and(|n| !n.trim().is_empty());
+        let chart_num = slide_spec.chart.as_ref().map(|_| {
+            let n = next_chart_num;
+            next_chart_num += 1;
+            n
+        });
+        let effective_transition = slide_spec.transition.or(spec.default_transition);
 
         let rendered = render_slide_xml(
             idx,
@@ -175,6 +189,8 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
             &fonts,
             spec.author.as_deref(),
             spec.slide_numbers,
+            chart_num.is_some(),
+            effective_transition,
         );
         total_auto_fitted += rendered.auto_fitted;
         all_overflows.extend(rendered.overflows);
@@ -186,8 +202,13 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
         )?;
         archive.write_entry(
             &format!("ppt/slides/_rels/slide{slide_num}.xml.rels"),
-            render_slide_rels(has_notes, slide_num).as_bytes(),
+            render_slide_rels(has_notes, slide_num, chart_num).as_bytes(),
         )?;
+
+        if let (Some(c_num), Some(chart_spec)) = (chart_num, slide_spec.chart.as_ref()) {
+            let chart_xml = render_chart_space_xml(chart_spec, theme);
+            archive.write_entry(&format!("ppt/charts/chart{c_num}.xml"), chart_xml.as_bytes())?;
+        }
 
         if has_notes && let Some(ref notes) = slide_spec.notes {
             notes_indices.push(slide_num);
@@ -202,9 +223,10 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
         }
     }
 
+    let chart_count = next_chart_num - 1;
     archive.write_entry(
         "[Content_Types].xml",
-        render_content_types(slide_count, &notes_indices).as_bytes(),
+        render_content_types(slide_count, &notes_indices, chart_count).as_bytes(),
     )?;
     archive.write_entry("_rels/.rels", render_root_rels().as_bytes())?;
     archive.write_entry(
@@ -254,6 +276,7 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
         PptxBuildReceipt {
             bytes: bytes.len(),
             slide_count,
+            chart_count,
             aspect: aspect.as_str().to_string(),
             theme: theme.id.to_string(),
             notes_slides: notes_indices.len(),
@@ -310,6 +333,12 @@ impl<'a> SlideCanvas<'a> {
         let id = self.alloc_id();
         self.shapes_xml
             .push_str(&render_table_frame_xml(id, bounds, tbl, self.theme));
+    }
+
+    fn emit_chart_frame(&mut self, bounds: SlideBox, rid: &str, name: &str) {
+        let id = self.alloc_id();
+        self.shapes_xml
+            .push_str(&render_chart_frame_xml(id, bounds, rid, name));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -451,6 +480,8 @@ pub(crate) fn render_slide_xml(
     fonts: &FontBundle,
     deck_author: Option<&str>,
     slide_numbers: bool,
+    has_chart: bool,
+    transition: Option<SlideTransitionKind>,
 ) -> RenderedSlideXml {
     let (sw, sh) = aspect.size_pt();
     let layout = spec.resolved_layout(slide_index);
@@ -747,6 +778,47 @@ pub(crate) fn render_slide_xml(
                 canvas.emit_table(SlideBox::new(margin, 130.0, content_w, sh - 186.0), tbl);
             }
         }
+        SlideLayoutKind::Chart => {
+            canvas.emit_header(spec, margin, content_w);
+            let chart_name = spec
+                .chart
+                .as_ref()
+                .and_then(|c| c.title.as_deref())
+                .unwrap_or("DataChart");
+            if has_chart {
+                if spec.bullets.is_empty() {
+                    canvas.emit_chart_frame(
+                        SlideBox::new(margin, 128.0, content_w, sh - 184.0),
+                        "rIdChart1",
+                        chart_name,
+                    );
+                } else {
+                    let gap = 20.0_f32;
+                    let chart_w = (content_w - gap) * 0.64;
+                    let side_w = content_w - gap - chart_w;
+                    canvas.emit_chart_frame(
+                        SlideBox::new(margin, 128.0, chart_w, sh - 184.0),
+                        "rIdChart1",
+                        chart_name,
+                    );
+                    canvas.emit_textbox(
+                        "Body",
+                        SlideBox::new(margin + chart_w + gap, 128.0, side_w, sh - 184.0),
+                        FontRole::Regular,
+                        &spec.bullets,
+                        15.0,
+                        10.0,
+                        theme.ink_primary,
+                        Some(theme.surface),
+                        Some(theme.border),
+                        "l",
+                        false,
+                        true,
+                        false,
+                    );
+                }
+            }
+        }
         SlideLayoutKind::Code => {
             canvas.emit_header(spec, margin, content_w);
             let code_lines: Vec<String> = spec
@@ -857,6 +929,7 @@ pub(crate) fn render_slide_xml(
         );
     }
 
+    let transition_xml = transition.map(render_transition_xml).unwrap_or_default();
     let bg_hex = hex_rgb(theme.page_bg);
     let xml = format!(
         concat!(
@@ -872,10 +945,12 @@ pub(crate) fn render_slide_xml(
             r#"{shapes_xml}"#,
             r#"</p:spTree></p:cSld>"#,
             r#"<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>"#,
+            r#"{transition_xml}"#,
             r#"</p:sld>"#
         ),
         bg_hex = bg_hex,
-        shapes_xml = canvas.shapes_xml
+        shapes_xml = canvas.shapes_xml,
+        transition_xml = transition_xml
     );
 
     RenderedSlideXml {
@@ -1086,7 +1161,47 @@ fn render_table_cell_xml(
     )
 }
 
-pub(crate) fn render_slide_rels(has_notes: bool, slide_num: usize) -> String {
+fn render_chart_frame_xml(id: u32, bounds: SlideBox, rid: &str, name: &str) -> String {
+    format!(
+        concat!(
+            r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{id}" name="{name}"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>"#,
+            r#"<p:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></p:xfrm>"#,
+            r#"<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart">"#,
+            r#"<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="{rid}"/>"#,
+            r#"</a:graphicData></a:graphic></p:graphicFrame>"#
+        ),
+        id = id,
+        name = escape_xml(name),
+        x = pt_to_emu(bounds.x),
+        y = pt_to_emu(bounds.y),
+        cx = pt_to_emu(bounds.w),
+        cy = pt_to_emu(bounds.h),
+        rid = escape_xml(rid),
+    )
+}
+
+fn render_transition_xml(kind: SlideTransitionKind) -> String {
+    match kind {
+        SlideTransitionKind::Fade => r#"<p:transition spd="med"><p:fade/></p:transition>"#.to_string(),
+        SlideTransitionKind::Push => r#"<p:transition spd="med"><p:push dir="l"/></p:transition>"#.to_string(),
+        SlideTransitionKind::Wipe => r#"<p:transition spd="med"><p:wipe dir="l"/></p:transition>"#.to_string(),
+        SlideTransitionKind::Cut => r#"<p:transition spd="fast"><p:cut/></p:transition>"#.to_string(),
+        SlideTransitionKind::Split => r#"<p:transition spd="med"><p:split orient="horz" dir="out"/></p:transition>"#.to_string(),
+        SlideTransitionKind::Morph => concat!(
+            r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">"#,
+            r#"<mc:Choice xmlns:p159="http://schemas.microsoft.com/office/powerpoint/2015/09/main" Requires="p159">"#,
+            r#"<p:transition spd="med"><p159:morph option="byObject"/></p:transition>"#,
+            r#"</mc:Choice><mc:Fallback><p:transition spd="med"><p:fade/></p:transition></mc:Fallback></mc:AlternateContent>"#
+        )
+        .to_string(),
+    }
+}
+
+pub(crate) fn render_slide_rels(
+    has_notes: bool,
+    slide_num: usize,
+    chart_num: Option<usize>,
+) -> String {
     let notes_rel = if has_notes {
         format!(
             r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide{slide_num}.xml"/>"#
@@ -1094,14 +1209,21 @@ pub(crate) fn render_slide_rels(has_notes: bool, slide_num: usize) -> String {
     } else {
         String::new()
     };
+    let chart_rel = match chart_num {
+        Some(cn) => format!(
+            r#"<Relationship Id="rIdChart1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart{cn}.xml"/>"#
+        ),
+        None => String::new(),
+    };
     format!(
         concat!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
             r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
             r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>"#,
-            r#"{notes_rel}</Relationships>"#
+            r#"{notes_rel}{chart_rel}</Relationships>"#
         ),
-        notes_rel = notes_rel
+        notes_rel = notes_rel,
+        chart_rel = chart_rel,
     )
 }
 
@@ -1146,7 +1268,7 @@ pub(crate) fn render_notes_rels(slide_num: usize) -> String {
     )
 }
 
-fn render_content_types(slide_count: usize, notes_indices: &[usize]) -> String {
+fn render_content_types(slide_count: usize, notes_indices: &[usize], chart_count: usize) -> String {
     let mut overrides = String::new();
     for i in 1..=slide_count {
         overrides.push_str(&format!(
@@ -1156,6 +1278,11 @@ fn render_content_types(slide_count: usize, notes_indices: &[usize]) -> String {
     for &n in notes_indices {
         overrides.push_str(&format!(
             r#"<Override PartName="/ppt/notesSlides/notesSlide{n}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>"#
+        ));
+    }
+    for c in 1..=chart_count {
+        overrides.push_str(&format!(
+            r#"<Override PartName="/ppt/charts/chart{c}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>"#
         ));
     }
     format!(

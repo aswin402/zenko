@@ -16,7 +16,8 @@ pub mod surgical;
 pub mod validate;
 
 pub use create::{
-    ConditionalRuleSpec, SheetSpec, XlsxBuildReceipt, XlsxCreateSpec, build_xlsx_bytes,
+    ConditionalRuleSpec, DataValidationSpec, SheetSpec, XlsxBuildReceipt, XlsxCreateSpec,
+    build_xlsx_bytes,
 };
 pub use formula::{
     CellFormulaDiag, FormulaCheckReport, FormulaErrorKind, evaluate_workbook_formulas,

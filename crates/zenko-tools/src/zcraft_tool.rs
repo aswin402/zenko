@@ -165,13 +165,13 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
         ("watermark", json!({ "type": "string", "description": "Diagonal translucent watermark text (e.g. `DRAFT`, `CONFIDENTIAL`)" })),
         ("markdown", json!({ "type": "string", "description": "Markdown body for `create_pdf` / `create_docx` / `create_pptx`" })),
         ("markdown_file", json!({ "type": "string", "description": "Optional path to a Markdown file to compile" })),
-        ("blocks", json!({ "type": "array", "items": { "type": "object" }, "description": "Structured ZCraft blocks (`heading`, `paragraph`, `bullet_list`, `ordered_list`, `table`, `callout`, `code_block`, `key_value`, `image`, `divider`, `page_break`)" })),
-        ("sheets", json!({ "type": "array", "items": { "type": "object" }, "description": "Worksheet specs for `create_xlsx`: `[{ name, headers, rows, freeze_header?, auto_filter?, column_formats?, conditional_rules? }]`" })),
+        ("blocks", json!({ "type": "array", "items": { "type": "object" }, "description": "Structured ZCraft blocks (`heading`, `paragraph`, `bullet_list`, `ordered_list`, `table`, `callout`, `code_block`, `key_value`, `image`, `chart`, `divider`, `page_break`)" })),
+        ("sheets", json!({ "type": "array", "items": { "type": "object" }, "description": "Worksheet specs for `create_xlsx`: `[{ name, headers, rows, freeze_header?, auto_filter?, column_formats?, conditional_rules?, data_validations?: [{ range, options, allow_blank? }], charts?: [{ kind: \"column\"|\"bar\"|\"line\"|\"pie\"|\"area\", title?, categories, series: [{ name, values }], show_legend?, show_values? }] }]`" })),
         ("cell_updates", json!({ "type": "array", "items": { "type": "object" }, "description": "Cell patches for `edit_xlsx`: `[{ cell: \"Sheet1!B4\", sheet?, value }]` (supports numbers, strings, booleans, and `=...` formulas)" })),
         ("append_rows", json!({ "type": "object", "description": "Map of sheet name -> array of rows to append in `edit_xlsx`" })),
         ("add_sheets", json!({ "type": "array", "items": { "type": "string" }, "description": "Optional new worksheet names to add in `edit_xlsx`" })),
         ("sheet_name", json!({ "type": "string", "description": "Optional worksheet name for `convert` (`xlsx->csv` or `csv->xlsx`)" })),
-        ("slides", json!({ "type": "array", "items": { "type": "object" }, "description": "Slide specs for `create_pptx`: `[{ layout?, kicker?, title, subtitle?, bullets?, left_title?, left_items?, right_title?, right_items?, metrics?, table?, code?, quote?, quote_author?, notes? }]`" })),
+        ("slides", json!({ "type": "array", "items": { "type": "object" }, "description": "Slide specs for `create_pptx`: `[{ layout?, kicker?, title, subtitle?, bullets?, left_title?, left_items?, right_title?, right_items?, metrics?, table?, chart?: { kind, title?, categories, series }, transition?: \"fade\"|\"push\"|\"wipe\"|\"morph\"|\"cut\"|\"split\", code?, quote?, quote_author?, notes? }]`" })),
         ("add_slides", json!({ "type": "array", "items": { "type": "object" }, "description": "New slides appended cleanly in `edit_pptx` preserving existing SlideMaster/theme" })),
         ("notes_updates", json!({ "type": "object", "description": "Map of 0-based slide index string (e.g. `\"0\"`) -> speaker notes text in `edit_pptx`" })),
         ("slide_index", json!({ "type": "integer", "description": "Optional 0-based slide index restricting `find`/`replace` in `edit_pptx`" })),
@@ -197,6 +197,7 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
     props.insert("ops".into(), json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered operation list for atomic `batch`: `[{ op: \"edit_docx\"|\"redline_docx\"|\"fill_template\"|\"edit_xlsx\"|\"assert_formulas_clean\"|\"edit_pptx\"|\"assert_layout_clean\", ... }]`" }));
     props.insert("batch_mode".into(), json!({ "type": "string", "enum": ["atomic", "best_effort", "stop_on_error"], "description": "Rollback policy for `batch` (default `atomic`: byte-identical rollback on any op or OPC schema failure)" }));
     props.insert("verify_schema".into(), json!({ "type": "boolean", "description": "Verify ECMA-376 OPC/OOXML schema integrity before committing `batch` (default true)" }));
+    props.insert("default_transition".into(), json!({ "type": "string", "enum": ["fade", "push", "wipe", "morph", "cut", "split"], "description": "Optional default PowerPoint slide transition for `create_pptx` (e.g. `fade` or Office 365 `morph`)" }));
     json!({
         "type": "object",
         "properties": Value::Object(props),
@@ -1025,6 +1026,9 @@ async fn handle_create_pptx(
         theme: args.get("theme").and_then(Value::as_str).map(ToOwned::to_owned),
         aspect: args.get("aspect").and_then(Value::as_str).map(ToOwned::to_owned),
         slide_numbers: args.get("slide_numbers").and_then(Value::as_bool).unwrap_or(true),
+        default_transition: zenko_zcraft::SlideTransitionKind::parse(
+            args.get("default_transition").and_then(Value::as_str),
+        ),
         markdown,
         slides,
     };
@@ -2414,6 +2418,101 @@ mod tests {
         assert!(rolled.content.contains("\"committed\": false"));
         assert!(rolled.content.contains("\"rolled_back\": true"));
         assert_eq!(std::fs::read(ws.join("model.xlsx")).unwrap(), before_bytes);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn zcraft_tool_upgrade_b_charts_validations_and_transitions() {
+        let base = std::env::temp_dir().join(format!("zenko_zcraft_ub_{}", zenko_core::new_id()));
+        let ws = base.join("ws");
+        let hub = base.join("hub");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&hub).unwrap();
+        let ctx = test_ctx(&ws, &hub);
+        let tool = ZCraftTool::new();
+
+        // 1. XLSX with native DrawingML column chart + dropdown validation + PNG preview
+        let xlsx_res = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_xlsx",
+                    "output": "charted.xlsx",
+                    "title": "Sales Dashboard",
+                    "sheets": [{
+                        "name": "Q4",
+                        "headers": ["Region", "ARR", "Stage"],
+                        "rows": [["North", 240, "Won"], ["South", 180, "Open"]],
+                        "data_validations": [{
+                            "range": "C2:C10",
+                            "options": ["Open", "Won", "Lost"]
+                        }],
+                        "charts": [{
+                            "kind": "column",
+                            "title": "ARR by Region",
+                            "categories": ["North", "South"],
+                            "series": [{ "name": "ARR", "values": [240, 180] }]
+                        }]
+                    }]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!xlsx_res.is_error, "create_xlsx failed: {}", xlsx_res.content);
+        assert!(xlsx_res.content.contains("\"chart_count\": 1"));
+        assert!(xlsx_res.content.contains("\"validation_count\": 1"));
+
+        let verify_xlsx = tool
+            .execute(
+                &ctx,
+                json!({ "action": "verify", "path": "charted.xlsx", "render_smoke": true }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!verify_xlsx.is_error);
+        assert!(verify_xlsx.content.contains("\"passed\": true"));
+
+        // 2. PPTX with native DrawingML chart + Office 365 morph transition + PNG preview
+        let pptx_res = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_pptx",
+                    "output": "charted_deck.pptx",
+                    "title": "Q4 Board Deck",
+                    "default_transition": "morph",
+                    "slides": [{
+                        "layout": "chart",
+                        "title": "Quarterly Trajectory",
+                        "chart": {
+                            "kind": "line",
+                            "title": "Velocity",
+                            "categories": ["Q1", "Q2", "Q3", "Q4"],
+                            "series": [{ "name": "Actual", "values": [50, 95, 145, 220] }]
+                        },
+                        "bullets": ["Consistent +45% QoQ velocity."]
+                    }]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!pptx_res.is_error, "create_pptx failed: {}", pptx_res.content);
+        assert!(pptx_res.content.contains("\"chart_count\": 1"));
+
+        let verify_pptx = tool
+            .execute(
+                &ctx,
+                json!({ "action": "verify", "path": "charted_deck.pptx", "render_smoke": true }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!verify_pptx.is_error);
+        assert!(verify_pptx.content.contains("\"passed\": true"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

@@ -5,7 +5,7 @@ use crate::error::{ZCraftError, ZCraftResult};
 use crate::ir::{DocumentFormat, PageSummary, ZCraftBlock, ZCraftDoc, ZCraftMetadata};
 use crate::ooxml::{OoxmlArchive, XmlEvent, decode_xml_entities, scan_xml_events};
 use crate::slides::model::{
-    DeckModel, ParsedShape, ParsedSlide, ParsedSlideTable, emu_to_pt,
+    DeckModel, ParsedShape, ParsedSlide, ParsedSlideChart, ParsedSlideTable, SlideBox, emu_to_pt,
 };
 use crate::word::inspect::{extract_xml_attr, local_name};
 use serde::{Deserialize, Serialize};
@@ -80,25 +80,40 @@ pub(crate) fn parse_pptx_from_archive(archive: &OoxmlArchive) -> ZCraftResult<De
             ..Default::default()
         };
 
+        let mut chart_refs: Vec<(SlideBox, String)> = Vec::new();
         if let Ok(slide_xml) = archive.read_entry_utf8(&xml_path) {
-            parse_slide_xml(&slide_xml, &mut slide);
+            parse_slide_xml(&slide_xml, &mut slide, &mut chart_refs);
         }
 
-        // Check slide rels for associated notesSlide
+        // Check slide rels for associated notesSlide & embedded DrawingML charts
         let rels_path = slide_rels_path(&xml_path);
         if archive.contains(&rels_path)
             && let Ok(s_rels) = archive.read_entry_utf8(&rels_path)
-            && let Some(notes_target) = find_notes_target(&s_rels)
         {
-            let notes_path = normalize_slide_relative_target(&notes_target);
-            if archive.contains(&notes_path)
-                && let Ok(notes_xml) = archive.read_entry_utf8(&notes_path)
-            {
-                let text = extract_plain_notes(&notes_xml);
-                if !text.trim().is_empty() {
-                    slide.notes = Some(text);
+            if let Some(notes_target) = find_notes_target(&s_rels) {
+                let notes_path = normalize_slide_relative_target(&notes_target);
+                if archive.contains(&notes_path)
+                    && let Ok(notes_xml) = archive.read_entry_utf8(&notes_path)
+                {
+                    let text = extract_plain_notes(&notes_xml);
+                    if !text.trim().is_empty() {
+                        slide.notes = Some(text);
+                    }
+                    slide.notes_xml_path = Some(notes_path);
                 }
-                slide.notes_xml_path = Some(notes_path);
+            }
+            if !chart_refs.is_empty() {
+                let slide_rel_map = parse_rels_map(&s_rels);
+                for (bounds, rid) in chart_refs {
+                    if let Some(target) = slide_rel_map.get(&rid) {
+                        let c_path = normalize_slide_relative_target(target);
+                        if let Ok(c_xml) = archive.read_entry_utf8(&c_path)
+                            && let Some(chart) = crate::charts::parse_chart_space_xml(&c_xml)
+                        {
+                            slide.charts.push(ParsedSlideChart { bounds, chart });
+                        }
+                    }
+                }
             }
         }
 
@@ -317,16 +332,22 @@ fn extract_core_meta(xml: &str, deck: &mut DeckModel) {
     }
 }
 
-fn parse_slide_xml(xml: &str, slide: &mut ParsedSlide) {
+fn parse_slide_xml(
+    xml: &str,
+    slide: &mut ParsedSlide,
+    chart_refs: &mut Vec<(SlideBox, String)>,
+) {
     let mut in_sp = false;
     let mut in_graphic_frame = false;
     let mut in_tbl = false;
     let mut in_sp_pr = false;
     let mut in_t = false;
+    let mut in_transition = false;
     let mut cur_shape = ParsedShape::default();
     let mut cur_para = String::new();
     let mut in_para = false;
     let mut cur_table = ParsedSlideTable::default();
+    let mut cur_chart_rid: Option<String> = None;
     let mut cur_row: Vec<String> = Vec::new();
     let mut cur_cell = String::new();
     let mut in_cell = false;
@@ -334,6 +355,23 @@ fn parse_slide_xml(xml: &str, slide: &mut ParsedSlide) {
     for ev in scan_xml_events(xml) {
         match ev {
             XmlEvent::StartTag { name, attrs_raw } => match local_name(name) {
+                "transition" => in_transition = true,
+                "morph" if in_transition => slide.transition = Some("morph".into()),
+                "fade" if in_transition && slide.transition.is_none() => {
+                    slide.transition = Some("fade".into());
+                }
+                "push" if in_transition && slide.transition.is_none() => {
+                    slide.transition = Some("push".into());
+                }
+                "wipe" if in_transition && slide.transition.is_none() => {
+                    slide.transition = Some("wipe".into());
+                }
+                "cut" if in_transition && slide.transition.is_none() => {
+                    slide.transition = Some("cut".into());
+                }
+                "split" if in_transition && slide.transition.is_none() => {
+                    slide.transition = Some("split".into());
+                }
                 "sp" => {
                     in_sp = true;
                     cur_shape = ParsedShape::default();
@@ -341,6 +379,14 @@ fn parse_slide_xml(xml: &str, slide: &mut ParsedSlide) {
                 "graphicFrame" => {
                     in_graphic_frame = true;
                     cur_table = ParsedSlideTable::default();
+                    cur_chart_rid = None;
+                }
+                "chart" if in_graphic_frame => {
+                    if let Some(rid) = extract_xml_attr(attrs_raw, "r:id")
+                        .or_else(|| extract_xml_attr(attrs_raw, "id"))
+                    {
+                        cur_chart_rid = Some(rid);
+                    }
                 }
                 "tbl" if in_graphic_frame => {
                     in_tbl = true;
@@ -392,6 +438,29 @@ fn parse_slide_xml(xml: &str, slide: &mut ParsedSlide) {
                 _ => {}
             },
             XmlEvent::EmptyTag { name, attrs_raw } => match local_name(name) {
+                "morph" if in_transition => slide.transition = Some("morph".into()),
+                "fade" if in_transition && slide.transition.is_none() => {
+                    slide.transition = Some("fade".into());
+                }
+                "push" if in_transition && slide.transition.is_none() => {
+                    slide.transition = Some("push".into());
+                }
+                "wipe" if in_transition && slide.transition.is_none() => {
+                    slide.transition = Some("wipe".into());
+                }
+                "cut" if in_transition && slide.transition.is_none() => {
+                    slide.transition = Some("cut".into());
+                }
+                "split" if in_transition && slide.transition.is_none() => {
+                    slide.transition = Some("split".into());
+                }
+                "chart" if in_graphic_frame => {
+                    if let Some(rid) = extract_xml_attr(attrs_raw, "r:id")
+                        .or_else(|| extract_xml_attr(attrs_raw, "id"))
+                    {
+                        cur_chart_rid = Some(rid);
+                    }
+                }
                 "cNvPr" if in_sp => {
                     if let Some(id) = extract_xml_attr(attrs_raw, "id").and_then(|v| v.parse::<u32>().ok()) {
                         cur_shape.shape_id = id;
@@ -501,9 +570,13 @@ fn parse_slide_xml(xml: &str, slide: &mut ParsedSlide) {
                     }
                 }
                 "graphicFrame" => {
+                    if let Some(rid) = cur_chart_rid.take() {
+                        chart_refs.push((cur_table.bounds, rid));
+                    }
                     in_graphic_frame = false;
                     in_tbl = false;
                 }
+                "transition" => in_transition = false,
                 _ => {}
             },
             XmlEvent::Text(_) => {}

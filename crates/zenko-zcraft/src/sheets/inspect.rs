@@ -95,11 +95,22 @@ pub fn inspect_xlsx_bytes(bytes: &[u8], path: Option<String>) -> ZCraftResult<Xl
 
     let mut chart_count = 0usize;
     let mut media_count = 0usize;
+    let mut parsed_charts = Vec::new();
+    let mut chart_paths: Vec<String> = Vec::new();
     for name in archive.entry_names() {
-        if name.starts_with("xl/charts/") {
+        if name.starts_with("xl/charts/") && name.ends_with(".xml") {
             chart_count += 1;
+            chart_paths.push(name.clone());
         } else if name.starts_with("xl/media/") {
             media_count += 1;
+        }
+    }
+    chart_paths.sort();
+    for c_path in &chart_paths {
+        if let Ok(c_xml) = archive.read_entry_utf8(c_path)
+            && let Some(spec) = crate::charts::parse_chart_space_xml(&c_xml)
+        {
+            parsed_charts.push(spec);
         }
     }
 
@@ -146,6 +157,16 @@ pub fn inspect_xlsx_bytes(bytes: &[u8], path: Option<String>) -> ZCraftResult<Xl
                 rows: data_rows,
                 alignments,
             });
+        }
+    }
+
+    if !parsed_charts.is_empty() {
+        blocks.push(ZCraftBlock::Heading {
+            level: 1,
+            text: "Charts".to_string(),
+        });
+        for chart in parsed_charts {
+            blocks.push(ZCraftBlock::Chart { chart });
         }
     }
 

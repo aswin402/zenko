@@ -18,6 +18,7 @@
 
 pub mod archive;
 pub mod batch;
+pub mod charts;
 pub mod constants;
 pub mod diff;
 pub mod dump;
@@ -41,6 +42,10 @@ pub use batch::{
     BatchMode, ZCraftBatchOp, ZCraftBatchOpResult, ZCraftBatchReceipt, ZCraftBatchRequest,
     execute_zcraft_batch,
 };
+pub use charts::{
+    ChartKind, ChartSeries, ChartSpec, chart_series_color, draw_chart_on_surface,
+    parse_chart_space_xml, render_chart_space_xml,
+};
 pub use constants::{DEFAULT_THEME_ID, DOCUMENT_THEMES, PAGE_SIZE_PRESETS, resolve_page_size, resolve_theme};
 pub use diff::{DiffEntry, DiffKind, DocumentDiffReport, diff_document_texts};
 pub use dump::{ZCraftBlueprint, ZCraftNodeIndexEntry, dump_document_blueprint};
@@ -59,21 +64,23 @@ pub use pdf::{
 };
 pub use qa::{ZCraftQaReport, run_zcraft_qa_gate};
 pub use sheets::{
-    CellCoord, CellData, CellFormulaDiag, CellValue, ConditionalRuleSpec, FormulaCheckReport,
-    FormulaErrorKind, SheetGrid, SheetSpec, WorkbookModel, XlsxBuildReceipt, XlsxCellPatch,
-    XlsxCreateSpec, XlsxEditReceipt, XlsxEditRequest, XlsxInspectSummary, XlsxValidationReport,
-    build_xlsx_bytes, csv_to_xlsx_bytes, edit_xlsx_bytes, evaluate_workbook_formulas, format_a1,
-    inspect_xlsx_bytes, parse_a1, parse_csv, parse_sheet_cell_ref, parse_xlsx_workbook,
-    validate_xlsx_bytes, write_csv, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
+    CellCoord, CellData, CellFormulaDiag, CellValue, ConditionalRuleSpec, DataValidationSpec,
+    FormulaCheckReport, FormulaErrorKind, SheetGrid, SheetSpec, WorkbookModel, XlsxBuildReceipt,
+    XlsxCellPatch, XlsxCreateSpec, XlsxEditReceipt, XlsxEditRequest, XlsxInspectSummary,
+    XlsxValidationReport, build_xlsx_bytes, csv_to_xlsx_bytes, edit_xlsx_bytes,
+    evaluate_workbook_formulas, format_a1, inspect_xlsx_bytes, parse_a1, parse_csv,
+    parse_sheet_cell_ref, parse_xlsx_workbook, validate_xlsx_bytes, write_csv, xlsx_to_csv,
+    xlsx_to_markdown, xlsx_to_pdf_bytes,
 };
 pub use slides::{
-    DeckModel, FittedTextLayout, ParsedShape, ParsedSlide, ParsedSlideTable, PptxBuildReceipt,
-    PptxCreateSpec, PptxEditReceipt, PptxEditRequest, PptxInspectSummary, PptxTemplateReceipt,
-    PptxValidationReport, SlideAspect, SlideBox, SlideLayoutAudit, SlideLayoutKind,
-    SlideMetaSummary, SlideMetric, SlideOverflowDiag, SlideOverlapDiag, SlideSpec, SlideTableSpec,
-    audit_deck_layout, build_pptx_bytes, check_shape_overlaps, edit_pptx_bytes, emu_to_pt,
-    fill_pptx_template_bytes, fit_paragraphs_to_box, inspect_pptx_bytes, markdown_to_slides,
-    parse_pptx_deck, pptx_to_markdown, pptx_to_pdf_bytes, pt_to_emu, validate_pptx_bytes,
+    DeckModel, FittedTextLayout, ParsedShape, ParsedSlide, ParsedSlideChart, ParsedSlideTable,
+    PptxBuildReceipt, PptxCreateSpec, PptxEditReceipt, PptxEditRequest, PptxInspectSummary,
+    PptxTemplateReceipt, PptxValidationReport, SlideAspect, SlideBox, SlideLayoutAudit,
+    SlideLayoutKind, SlideMetaSummary, SlideMetric, SlideOverflowDiag, SlideOverlapDiag, SlideSpec,
+    SlideTableSpec, SlideTransitionKind, audit_deck_layout, build_pptx_bytes, check_shape_overlaps,
+    edit_pptx_bytes, emu_to_pt, fill_pptx_template_bytes, fit_paragraphs_to_box,
+    inspect_pptx_bytes, markdown_to_slides, parse_pptx_deck, pptx_to_markdown, pptx_to_pdf_bytes,
+    pt_to_emu, validate_pptx_bytes,
 };
 pub use template::{TemplateRenderResult, render_template};
 pub use word::{
@@ -1232,5 +1239,149 @@ fn main() { println!("zcraft"); }
             .schema_faults
             .iter()
             .any(|f| f.kind == OoxmlFaultKind::MissingContentTypeDefault));
+    }
+
+    #[test]
+    fn upgrade_b_native_charts_excel_validations_and_pptx_transitions() {
+        let rev_chart = ChartSpec {
+            kind: ChartKind::Column,
+            title: Some("Quarterly ARR ($k)".into()),
+            categories: vec!["Q1".into(), "Q2".into(), "Q3".into(), "Q4".into()],
+            series: vec![
+                ChartSeries { name: "Actual".into(), values: vec![120.0, 165.0, 210.0, 290.0] },
+                ChartSeries { name: "Plan".into(), values: vec![110.0, 150.0, 200.0, 260.0] },
+            ],
+            show_legend: true,
+            show_values: true,
+            ..Default::default()
+        };
+        let pie_chart = ChartSpec {
+            kind: ChartKind::Pie,
+            title: Some("Channel Mix".into()),
+            categories: vec!["Direct".into(), "Partner".into(), "Self-Serve".into()],
+            series: vec![ChartSeries { name: "Mix".into(), values: vec![55.0, 25.0, 20.0] }],
+            show_legend: true,
+            ..Default::default()
+        };
+        let trend_chart = ChartSpec {
+            kind: ChartKind::Area,
+            title: Some("Active Agents".into()),
+            categories: vec!["Jan".into(), "Feb".into(), "Mar".into(), "Apr".into()],
+            series: vec![ChartSeries { name: "Agents".into(), values: vec![40.0, 82.0, 130.0, 215.0] }],
+            show_legend: true,
+            ..Default::default()
+        };
+
+        // 1. Excel workbook with native editable DrawingML chart + `<dataValidations>` dropdown list
+        let (xlsx_bytes, x_rcpt) = build_xlsx_bytes(&XlsxCreateSpec {
+            title: Some("Q4 Forecast".into()),
+            theme: Some("vermilion_print".into()),
+            sheets: vec![SheetSpec {
+                name: "Forecast".into(),
+                headers: vec!["Quarter".into(), "Actual".into(), "Status".into()],
+                rows: vec![
+                    vec![json!("Q1"), json!(120), json!("Closed")],
+                    vec![json!("Q2"), json!(165), json!("Closed")],
+                    vec![json!("Q3"), json!(210), json!("Open")],
+                    vec![json!("Total"), json!("=SUM(B2:B4)"), json!("Active")],
+                ],
+                data_validations: vec![DataValidationSpec {
+                    range: "C2:C5".into(),
+                    options: vec!["Open".into(), "Active".into(), "Closed".into()],
+                    allow_blank: false,
+                }],
+                charts: vec![rev_chart.clone()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .expect("build xlsx with chart & validation");
+        assert_eq!(x_rcpt.chart_count, 1);
+        assert_eq!(x_rcpt.validation_count, 1);
+
+        let x_val = validate_xlsx_bytes(&xlsx_bytes).expect("validate xlsx");
+        assert!(x_val.valid, "xlsx errors: {:?}, faults: {:?}", x_val.errors, x_val.schema_faults);
+        assert!(x_val.schema_faults.is_empty());
+
+        let x_arch = OoxmlArchive::from_bytes(&xlsx_bytes).unwrap();
+        let sheet1_xml = x_arch.read_entry_utf8("xl/worksheets/sheet1.xml").unwrap();
+        assert!(sheet1_xml.contains("<dataValidations count=\"1\">"));
+        assert!(sheet1_xml.contains("Open,Active,Closed"));
+        assert!(sheet1_xml.contains("<drawing r:id=\"rIdDraw1\"/>"));
+        assert!(x_arch.contains("xl/charts/chart1.xml"));
+        assert!(x_arch.contains("xl/drawings/drawing1.xml"));
+
+        // Verify XLSX -> PDF -> PNG renders the chart cleanly!
+        let (x_pdf, x_pdf_rcpt) = xlsx_to_pdf_bytes(&xlsx_bytes, Some("vermilion_print"), None).unwrap();
+        assert!(x_pdf_rcpt.pages >= 1);
+        let x_pngs = render_pdf_pages_to_png(x_pdf, Some("1"), Some(96.0)).unwrap();
+        assert!(x_pngs[0].png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        // 2. PowerPoint deck with native editable Column/Pie/Area charts + Fade & Office 365 Morph transitions
+        let (pptx_bytes, p_rcpt) = build_pptx_bytes(&PptxCreateSpec {
+            title: Some("Board Review".into()),
+            theme: Some("obsidian_vermilion".into()),
+            default_transition: Some(SlideTransitionKind::Fade),
+            slides: vec![
+                SlideSpec {
+                    layout: Some(SlideLayoutKind::Chart),
+                    title: "Revenue Growth".into(),
+                    chart: Some(rev_chart.clone()),
+                    bullets: vec!["Exceeded Q4 plan by 11.5%.".into(), "Zero churn in enterprise tier.".into()],
+                    transition: Some(SlideTransitionKind::Morph),
+                    ..Default::default()
+                },
+                SlideSpec {
+                    layout: Some(SlideLayoutKind::Chart),
+                    title: "Distribution & Momentum".into(),
+                    chart: Some(pie_chart),
+                    transition: Some(SlideTransitionKind::Push),
+                    ..Default::default()
+                },
+                SlideSpec {
+                    layout: Some(SlideLayoutKind::Chart),
+                    title: "Agent Adoption".into(),
+                    chart: Some(trend_chart),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })
+        .expect("build pptx with charts & transitions");
+        assert_eq!(p_rcpt.chart_count, 3);
+        let p_val = validate_pptx_bytes(&pptx_bytes).expect("validate pptx");
+        assert!(p_val.valid, "pptx errors: {:?}, faults: {:?}", p_val.errors, p_val.schema_faults);
+        assert!(p_val.schema_faults.is_empty());
+
+        let parsed_deck = parse_pptx_deck(&pptx_bytes).unwrap();
+        assert_eq!(parsed_deck.slides[0].charts.len(), 1);
+        assert_eq!(parsed_deck.slides[0].charts[0].chart.kind, ChartKind::Column);
+        assert_eq!(parsed_deck.slides[0].transition.as_deref(), Some("morph"));
+        assert_eq!(parsed_deck.slides[1].charts[0].chart.kind, ChartKind::Pie);
+        assert_eq!(parsed_deck.slides[1].transition.as_deref(), Some("push"));
+        assert_eq!(parsed_deck.slides[2].charts[0].chart.kind, ChartKind::Area);
+        assert_eq!(parsed_deck.slides[2].transition.as_deref(), Some("fade"));
+
+        // Verify PPTX -> krilla PDF -> hayro PNG rasterizes every native chart cleanly!
+        let (p_pdf, p_pdf_rcpt) = pptx_to_pdf_bytes(&pptx_bytes, Some("obsidian_vermilion")).unwrap();
+        assert_eq!(p_pdf_rcpt.pages, 3);
+        let p_pngs = render_pdf_pages_to_png(p_pdf, Some("1-3"), Some(96.0)).unwrap();
+        assert_eq!(p_pngs.len(), 3);
+        for png in &p_pngs {
+            assert!(png.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        }
+
+        // 3. Direct PDF report with native ZCraftBlock::Chart renders cleanly
+        let (rep_pdf, rep_rcpt) = build_pdf_bytes(&PdfCreateSpec {
+            title: Some("Charted PDF Report".into()),
+            blocks: vec![
+                ZCraftBlock::Heading { level: 1, text: "Revenue Trajectory".into() },
+                ZCraftBlock::Chart { chart: rev_chart },
+            ],
+            ..Default::default()
+        })
+        .expect("build pdf with chart");
+        assert!(rep_rcpt.pages >= 1);
+        assert!(validate_pdf_bytes(&rep_pdf, true).unwrap().valid);
     }
 }

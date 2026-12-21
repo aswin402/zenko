@@ -460,6 +460,11 @@ pub fn docx_to_markdown(docx_bytes: &[u8]) -> ZCraftResult<String> {
             ZCraftBlock::Image { path, caption, .. } => {
                 md.push_str(&format!("![{}]({path})\n\n", caption.as_deref().unwrap_or("")));
             }
+            ZCraftBlock::Chart { chart } => {
+                if let Some(ref t) = chart.title {
+                    md.push_str(&format!("### Chart: {t} ({})\n\n", chart.kind.as_str()));
+                }
+            }
         }
     }
     Ok(md)
