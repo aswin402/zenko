@@ -727,14 +727,22 @@ pub async fn run_debug_eval_tools(
         );
     }
     println!(
-        "  Discovery ({} domains): Top-1={}/{} | Recall@3={:.1}% | MRR={:.3} | P50={}us | FP={}",
+        "  Discovery ({} domains): Top-1={}/{} | Recall@3={:.1}% | MRR={:.3} | Avg|S|={:.2} | BitsOverRand={:.2} | P50={}us | FP={}",
         cat.discovery.cases_total,
         cat.discovery.top1_hits,
         cat.discovery.cases_total,
         cat.discovery.recall_at_3 * 100.0,
         cat.discovery.mrr,
+        cat.discovery.avg_selected_tools,
+        cat.discovery.mean_bits_over_random,
         cat.discovery.p50_us,
         cat.discovery.fp_empty_violations,
+    );
+    println!(
+        "  Catalog Health ({} tools): sibling_collisions={} | black_hole_tools={}",
+        cat.catalog_health.inspected_tools,
+        cat.catalog_health.sibling_collisions,
+        cat.catalog_health.black_hole_tools,
     );
 
     println!(
@@ -756,8 +764,13 @@ pub async fn run_debug_eval_tools(
             false => r.tools_called.join(", "),
         };
         println!(
-            "  [{status}] {:<34} tools=[{tools_str}] err={} {}ms — {}",
-            r.id, r.tool_errors, r.duration_ms, r.detail
+            "  [{status}] {:<34} tools=[{tools_str}] err={} pfx={}%({}) {}ms — {}",
+            r.id,
+            r.tool_errors,
+            r.prefix_hit_ratio_pct,
+            r.prefix_drift_reason,
+            r.duration_ms,
+            r.detail
         );
     }
     if !report.dry_run {

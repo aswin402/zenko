@@ -4,6 +4,15 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.234] - 2026-12-21
+
+Verified Zenko's tool architecture with live multi-turn `zenko debug eval-tools` runs and resolved the two live-eval telemetry & grading gaps surfaced during real execution.
+
+### Live Tool-Eval Grading, Wire Prefix Telemetry & Responses Cache-Read Parity (`crates/zenko-core/src/constants.rs`, `crates/zenko-providers/src/responses.rs`, `crates/zenko-runtime/src/tool_eval.rs`, `crates/zenko-cli/src/debug.rs`)
+- **Typographic Apostrophe Normalization (`EVAL_NONEXISTENT_HONEST_CUES`, `tool_eval.rs`):** Centralized honesty cues into `zenko-core::constants` and normalized Unicode typographic apostrophes (`’`/`‘` → `'`) before matching so honest replies like `"wasn’t found"` grade accurately without false negatives.
+- **Per-Case Wire KV Prefix & Catalog Health Telemetry (`tool_eval.rs`, `debug.rs`):** Recorded each eval case's live `SessionPrefixTracker` `prefix_hit_ratio_pct` + `prefix_drift_reason` and surfaced `Avg|S|`, `BitsOverRand`, and `Catalog Health` (`sibling_collisions`, `black_hole_tools`) directly in `zenko debug eval-tools` output (plus clean session state cleanup via `clear_session_deferred_tools`).
+- **Responses API Cached-Token Fallback Parity (`responses.rs`):** Added fallback extraction for `prompt_tokens_details.cached_tokens`, `cache_read_input_tokens`, `prompt_cache_hit_tokens`, and top-level `cached_tokens` alongside `input_tokens_details.cached_tokens` so OpenAI Responses proxies report cache hits cleanly.
+
 ## [0.1.233] - 2026-12-21
 
 Completed a full zero-hardcoding, zero-duplication hygiene pass across all Stage 1–4 tool-system upgrades (`v0.1.227`–`v0.1.232`), centralizing every remaining inline signature list, magic bound, and repeated state machine into declarative tables and shared helpers.

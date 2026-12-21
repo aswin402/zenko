@@ -701,6 +701,14 @@ pub async fn process_responses_sse_line(
                     .get("input_tokens_details")
                     .and_then(|d| d.get("cached_tokens"))
                     .and_then(Value::as_u64)
+                    .or_else(|| {
+                        u.get("prompt_tokens_details")
+                            .and_then(|d| d.get("cached_tokens"))
+                            .and_then(Value::as_u64)
+                    })
+                    .or_else(|| u.get("cache_read_input_tokens").and_then(Value::as_u64))
+                    .or_else(|| u.get("prompt_cache_hit_tokens").and_then(Value::as_u64))
+                    .or_else(|| u.get("cached_tokens").and_then(Value::as_u64))
                     .unwrap_or(0);
                 let _ = tx
                     .send(Ok(LlmDelta::Usage(UsageStats {
