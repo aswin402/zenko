@@ -95,6 +95,7 @@ pub enum SlideLayoutKind {
     Metrics,
     Table,
     Chart,
+    SvgCanvas,
     Code,
     Quote,
 }
@@ -109,6 +110,7 @@ impl SlideLayoutKind {
             Self::Metrics => "metrics",
             Self::Table => "table",
             Self::Chart => "chart",
+            Self::SvgCanvas => "svg_canvas",
             Self::Code => "code",
             Self::Quote => "quote",
         }
@@ -193,6 +195,9 @@ pub struct SlideSpec {
     pub table: Option<SlideTableSpec>,
     #[serde(default)]
     pub chart: Option<crate::charts::ChartSpec>,
+    /// Optional inline `<svg>` vector diagram compiled directly into natively editable DrawingML shapes
+    #[serde(default)]
+    pub svg: Option<String>,
     #[serde(default)]
     pub transition: Option<SlideTransitionKind>,
     #[serde(default)]
@@ -212,6 +217,9 @@ impl SlideSpec {
     pub fn resolved_layout(&self, index: usize) -> SlideLayoutKind {
         if let Some(kind) = self.layout {
             return kind;
+        }
+        if self.svg.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+            return SlideLayoutKind::SvgCanvas;
         }
         if self.chart.is_some() {
             return SlideLayoutKind::Chart;
@@ -280,6 +288,26 @@ pub struct ParsedShape {
     pub is_accent_fill: bool,
     pub font_size_pt: f32,
     pub paragraphs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geom_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_hex: Option<String>,
+    #[serde(default)]
+    pub stroke_width_pt: f32,
+    #[serde(default)]
+    pub is_connector: bool,
+    #[serde(default)]
+    pub flip_h: bool,
+    #[serde(default)]
+    pub flip_v: bool,
+    #[serde(default)]
+    pub arrow_end: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_points: Vec<(f32, f32)>,
+    #[serde(default)]
+    pub custom_closed: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

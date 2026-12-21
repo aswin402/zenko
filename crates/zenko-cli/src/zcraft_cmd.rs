@@ -1199,6 +1199,24 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
     let charted_xlsx_valid = validate_xlsx_bytes(&charted_xlsx).map_err(|e| anyhow::anyhow!("{e}"))?.valid;
     let charted_pptx_valid = validate_pptx_bytes(&charted_pptx).map_err(|e| anyhow::anyhow!("{e}"))?.valid;
 
+    // Upgrade C: Pure-Rust Zero-Regex SVG -> Native Editable DrawingML Compiler benchmark
+    let bench_svg = r##"<svg viewBox="0 0 700 280"><rect x="20" y="70" width="160" height="80" rx="10" fill="theme:surface" stroke="theme:accent" stroke-width="2"/><text x="100" y="116" font-size="14" font-weight="bold" text-anchor="middle" fill="theme:ink">Prompt</text><line x1="180" y1="110" x2="280" y2="110" stroke="theme:accent" stroke-width="2" data-arrow="true"/><circle cx="340" cy="110" r="48" fill="theme:accent"/><text x="340" y="115" font-size="13" font-weight="bold" text-anchor="middle" fill="white">ZCraft</text><line x1="388" y1="110" x2="480" y2="110" stroke="theme:accent" stroke-width="2" data-arrow="true"/><polygon points="480,110 560,65 640,110 560,155" fill="theme:surface" stroke="theme:border" stroke-width="2"/></svg>"##;
+    let t28 = Instant::now();
+    let (svg_pptx, svg_pptx_rcpt) = build_pptx_bytes(&PptxCreateSpec {
+        title: Some("SVG Native Vectors".into()),
+        theme: Some("obsidian_vermilion".into()),
+        slides: vec![SlideSpec {
+            layout: Some(SlideLayoutKind::SvgCanvas),
+            title: "Editable DrawingML Vector Diagram".into(),
+            svg: Some(bench_svg.into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let svg_to_pptx_ms = t28.elapsed().as_secs_f64() * 1000.0;
+    let svg_pptx_valid = validate_pptx_bytes(&svg_pptx).map_err(|e| anyhow::anyhow!("{e}"))?.valid;
+
     let summary = json!({
         "pdf": {
             "pages_created": create_rcpt.pages,
@@ -1264,6 +1282,10 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             "pptx_charts": charted_pptx_rcpt.chart_count,
             "pptx_valid": charted_pptx_valid,
         },
+        "upgrade_c": {
+            "svg_elements_compiled": svg_pptx_rcpt.svg_elements_compiled,
+            "svg_pptx_valid": svg_pptx_valid,
+        },
         "timings_ms": {
             "create_pdf": round2(create_pdf_ms),
             "inspect_pdf": round2(inspect_pdf_ms),
@@ -1293,6 +1315,7 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             "atomic_batch_docx": round2(atomic_batch_docx_ms),
             "charted_xlsx_with_dv": round2(charted_xlsx_ms),
             "charted_pptx_with_morph": round2(charted_pptx_ms),
+            "svg_to_native_pptx": round2(svg_to_pptx_ms),
         }
     });
     print_value(&summary, json_out);

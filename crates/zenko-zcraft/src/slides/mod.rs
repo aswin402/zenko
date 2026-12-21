@@ -13,6 +13,7 @@ pub mod inspect;
 pub mod layout_solver;
 pub mod model;
 pub mod surgical;
+pub mod svg_compile;
 pub mod validate;
 
 pub use create::{PptxBuildReceipt, build_pptx_bytes, markdown_to_slides};
@@ -29,5 +30,9 @@ pub use model::{
 pub use surgical::{
     PptxEditReceipt, PptxEditRequest, PptxTemplateReceipt, edit_pptx_bytes,
     fill_pptx_template_bytes, pptx_to_markdown, pptx_to_pdf_bytes,
+};
+pub use svg_compile::{
+    ParsedSvgCanvas, SvgColor, SvgCompileResult, SvgPrimitive, compile_svg_to_drawingml,
+    draw_svg_canvas_on_surface, parse_svg_canvas, parse_svg_color,
 };
 pub use validate::{PptxValidationReport, validate_pptx_bytes};

@@ -23,6 +23,7 @@ pub struct PptxBuildReceipt {
     pub bytes: usize,
     pub slide_count: usize,
     pub chart_count: usize,
+    pub svg_elements_compiled: usize,
     pub aspect: String,
     pub theme: String,
     pub notes_slides: usize,
@@ -163,6 +164,7 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
     let slide_count = slides.len();
     let mut notes_indices: Vec<usize> = Vec::new();
     let mut next_chart_num = 1usize;
+    let mut total_svg_elements = 0usize;
     let mut total_auto_fitted = 0usize;
     let mut all_overflows: Vec<SlideOverflowDiag> = Vec::new();
     let mut all_overlaps = Vec::new();
@@ -193,6 +195,7 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
             effective_transition,
         );
         total_auto_fitted += rendered.auto_fitted;
+        total_svg_elements += rendered.svg_elements;
         all_overflows.extend(rendered.overflows);
         all_overlaps.extend(check_shape_overlaps(idx, &rendered.audit_shapes));
 
@@ -277,6 +280,7 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
             bytes: bytes.len(),
             slide_count,
             chart_count,
+            svg_elements_compiled: total_svg_elements,
             aspect: aspect.as_str().to_string(),
             theme: theme.id.to_string(),
             notes_slides: notes_indices.len(),
@@ -288,6 +292,7 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
 pub(crate) struct RenderedSlideXml {
     pub xml: String,
     pub auto_fitted: usize,
+    pub svg_elements: usize,
     pub overflows: Vec<SlideOverflowDiag>,
     pub audit_shapes: Vec<ParsedShape>,
 }
@@ -300,6 +305,7 @@ struct SlideCanvas<'a> {
     audit_shapes: Vec<ParsedShape>,
     overflows: Vec<SlideOverflowDiag>,
     auto_fitted: usize,
+    svg_elements: usize,
     next_id: u32,
 }
 
@@ -313,6 +319,7 @@ impl<'a> SlideCanvas<'a> {
             audit_shapes: Vec::new(),
             overflows: Vec::new(),
             auto_fitted: 0,
+            svg_elements: 0,
             next_id: 2,
         }
     }
@@ -339,6 +346,17 @@ impl<'a> SlideCanvas<'a> {
         let id = self.alloc_id();
         self.shapes_xml
             .push_str(&render_chart_frame_xml(id, bounds, rid, name));
+    }
+
+    fn emit_svg(&mut self, svg: &str, bounds: SlideBox) {
+        let compiled = crate::slides::svg_compile::compile_svg_to_drawingml(
+            svg,
+            bounds,
+            self.theme,
+            &mut self.next_id,
+        );
+        self.shapes_xml.push_str(&compiled.shapes_xml);
+        self.svg_elements += compiled.element_count;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -427,6 +445,7 @@ impl<'a> SlideCanvas<'a> {
             is_accent_fill: fill == Some(self.theme.accent),
             font_size_pt: fit.fitted_font_pt,
             paragraphs: display_paras,
+            ..Default::default()
         });
     }
 
@@ -819,6 +838,34 @@ pub(crate) fn render_slide_xml(
                 }
             }
         }
+        SlideLayoutKind::SvgCanvas => {
+            canvas.emit_header(spec, margin, content_w);
+            if let Some(ref svg_src) = spec.svg {
+                if spec.bullets.is_empty() {
+                    canvas.emit_svg(svg_src, SlideBox::new(margin, 128.0, content_w, sh - 184.0));
+                } else {
+                    let gap = 20.0_f32;
+                    let svg_w = (content_w - gap) * 0.65;
+                    let side_w = content_w - gap - svg_w;
+                    canvas.emit_svg(svg_src, SlideBox::new(margin, 128.0, svg_w, sh - 184.0));
+                    canvas.emit_textbox(
+                        "Body",
+                        SlideBox::new(margin + svg_w + gap, 128.0, side_w, sh - 184.0),
+                        FontRole::Regular,
+                        &spec.bullets,
+                        15.0,
+                        10.0,
+                        theme.ink_primary,
+                        Some(theme.surface),
+                        Some(theme.border),
+                        "l",
+                        false,
+                        true,
+                        false,
+                    );
+                }
+            }
+        }
         SlideLayoutKind::Code => {
             canvas.emit_header(spec, margin, content_w);
             let code_lines: Vec<String> = spec
@@ -956,6 +1003,7 @@ pub(crate) fn render_slide_xml(
     RenderedSlideXml {
         xml,
         auto_fitted: canvas.auto_fitted,
+        svg_elements: canvas.svg_elements,
         overflows: canvas.overflows,
         audit_shapes: canvas.audit_shapes,
     }

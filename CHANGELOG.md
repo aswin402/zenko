@@ -4,6 +4,15 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.245] - 2026-12-21
+
+Shipped **Zenko ZCraft Upgrade C** — pure-Rust zero-regex **SVG → Native Editable DrawingML** vector compiler for PowerPoint slides (`svg_canvas`) with matching `krilla` PDF/PNG preview rendering.
+
+### Pure-Rust SVG → Native DrawingML Compiler (`crates/zenko-zcraft/src/slides/svg_compile.rs`, `slides/{model,create,inspect,surgical,layout_solver}.rs`)
+- **Natively Editable PowerPoint Vectors (`SlideLayoutKind::SvgCanvas`, `SlideSpec.svg`):** Compiles inline `<svg>` diagrams (`<rect>` + `rx` rounded rectangles, `<circle>`, `<ellipse>`, `<line>` connectors with exact `flipH`/`flipV` & `<a:tailEnd type="triangle"/>` arrowheads, `<polygon>`, `<polyline>`, `<path d="M/m L/l H/h V/v Q/q C/c Z/z">` custom geometries, `<text>`, nested `<g transform="translate(...)">`, and theme-aware `theme:accent|surface|ink|muted|border|bg` tokens) directly into native `<p:sp>` (`roundRect`, `ellipse`, `<a:custGeom>`) and `<p:cxnSp>` connectors — zero blurry PNG screenshots and zero extra crates.
+- **Full Round-Trip Inspection & Pure-Rust PDF/PNG Previews:** Extended `parse_pptx_deck` and `pptx_to_pdf_bytes` to parse and render `<p:cxnSp>` connectors, arrowheads, ellipses, filled/stroked boxes, and `<a:custGeom>` paths directly onto `krilla` PDF surfaces for `hayro` PNG thumbnails.
+- **Tool & Benchmark Coverage:** Added `zcraft_tool_upgrade_c_svg_to_native_drawingml` async test and `svg_to_native_pptx` timing inside `zenko zcraft bench --json`.
+
 ## [0.1.244] - 2026-12-21
 
 Shipped **Zenko ZCraft Upgrade B** — pure-Rust native editable DrawingML charts across Excel, PowerPoint, and PDF (`Column`, `Bar`, `Line`, `Pie`, `Area`), Excel `<dataValidations>` dropdown lists, and native PowerPoint slide transitions (including Office 365 `morph`).

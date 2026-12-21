@@ -74,12 +74,14 @@ pub use sheets::{
 };
 pub use slides::{
     DeckModel, FittedTextLayout, ParsedShape, ParsedSlide, ParsedSlideChart, ParsedSlideTable,
-    PptxBuildReceipt, PptxCreateSpec, PptxEditReceipt, PptxEditRequest, PptxInspectSummary,
-    PptxTemplateReceipt, PptxValidationReport, SlideAspect, SlideBox, SlideLayoutAudit,
-    SlideLayoutKind, SlideMetaSummary, SlideMetric, SlideOverflowDiag, SlideOverlapDiag, SlideSpec,
-    SlideTableSpec, SlideTransitionKind, audit_deck_layout, build_pptx_bytes, check_shape_overlaps,
-    edit_pptx_bytes, emu_to_pt, fill_pptx_template_bytes, fit_paragraphs_to_box,
-    inspect_pptx_bytes, markdown_to_slides, parse_pptx_deck, pptx_to_markdown, pptx_to_pdf_bytes,
+    ParsedSvgCanvas, PptxBuildReceipt, PptxCreateSpec, PptxEditReceipt, PptxEditRequest,
+    PptxInspectSummary, PptxTemplateReceipt, PptxValidationReport, SlideAspect, SlideBox,
+    SlideLayoutAudit, SlideLayoutKind, SlideMetaSummary, SlideMetric, SlideOverflowDiag,
+    SlideOverlapDiag, SlideSpec, SlideTableSpec, SlideTransitionKind, SvgColor, SvgCompileResult,
+    SvgPrimitive, audit_deck_layout, build_pptx_bytes, check_shape_overlaps,
+    compile_svg_to_drawingml, draw_svg_canvas_on_surface, edit_pptx_bytes, emu_to_pt,
+    fill_pptx_template_bytes, fit_paragraphs_to_box, inspect_pptx_bytes, markdown_to_slides,
+    parse_pptx_deck, parse_svg_canvas, parse_svg_color, pptx_to_markdown, pptx_to_pdf_bytes,
     pt_to_emu, validate_pptx_bytes,
 };
 pub use template::{TemplateRenderResult, render_template};
@@ -1383,5 +1385,72 @@ fn main() { println!("zcraft"); }
         .expect("build pdf with chart");
         assert!(rep_rcpt.pages >= 1);
         assert!(validate_pdf_bytes(&rep_pdf, true).unwrap().valid);
+    }
+
+    #[test]
+    fn upgrade_c_svg_to_native_drawingml_shapes_and_pdf_png_preview() {
+        let arch_svg = r##"
+<svg viewBox="0 0 800 360" xmlns="http://www.w3.org/2000/svg">
+  <g transform="translate(20, 20)">
+    <rect x="0" y="60" width="180" height="90" rx="12" fill="theme:surface" stroke="theme:accent" stroke-width="2"/>
+    <text x="90" y="112" font-size="16" font-weight="bold" text-anchor="middle" fill="theme:ink">Zenko Core</text>
+    <line x1="180" y1="105" x2="290" y2="105" stroke="theme:accent" stroke-width="2.5" marker-end="url(#arrow)"/>
+    <circle cx="360" cy="105" r="56" fill="theme:accent" stroke="theme:ink" stroke-width="1.5"/>
+    <text x="360" y="110" font-size="14" font-weight="bold" text-anchor="middle" fill="white">ZCraft</text>
+    <line x1="416" y1="105" x2="520" y2="105" stroke="theme:accent" stroke-width="2.5" data-arrow="true"/>
+    <polygon points="520,105 610,55 700,105 610,155" fill="theme:surface" stroke="theme:border" stroke-width="2"/>
+    <text x="610" y="110" font-size="14" text-anchor="middle" fill="theme:ink">OOXML</text>
+    <path d="M 90 170 Q 360 250 610 170" fill="none" stroke="theme:muted" stroke-width="2"/>
+  </g>
+</svg>
+"##;
+
+        let (pptx_bytes, rcpt) = build_pptx_bytes(&PptxCreateSpec {
+            title: Some("SVG Vector Architecture Deck".into()),
+            theme: Some("obsidian_vermilion".into()),
+            slides: vec![SlideSpec {
+                layout: Some(SlideLayoutKind::SvgCanvas),
+                title: "Native Editable Vector Pipeline".into(),
+                svg: Some(arch_svg.to_string()),
+                bullets: vec![
+                    "Compiled directly to DrawingML shapes".into(),
+                    "Every node & arrow editable in PowerPoint".into(),
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .expect("build pptx with svg");
+
+        assert!(
+            rcpt.svg_elements_compiled >= 9,
+            "expected >=9 compiled SVG primitives, got {}",
+            rcpt.svg_elements_compiled
+        );
+
+        let val = validate_pptx_bytes(&pptx_bytes).expect("validate svg pptx");
+        assert!(val.valid, "errors: {:?}, faults: {:?}", val.errors, val.schema_faults);
+        assert!(val.schema_faults.is_empty());
+
+        // Inspect actual PPTX XML to prove native DrawingML shapes (`roundRect`, `ellipse`, `<p:cxnSp>`, `<a:custGeom>`)!
+        let arch = OoxmlArchive::from_bytes(&pptx_bytes).unwrap();
+        let s1_xml = arch.read_entry_utf8("ppt/slides/slide1.xml").unwrap();
+        assert!(s1_xml.contains(r#"prst="roundRect""#), "missing native roundRect");
+        assert!(s1_xml.contains(r#"prst="ellipse""#), "missing native ellipse");
+        assert!(s1_xml.contains("<p:cxnSp>"), "missing native connector line");
+        assert!(s1_xml.contains(r#"<a:tailEnd type="triangle""#), "missing connector arrowhead");
+        assert!(s1_xml.contains("<a:custGeom>"), "missing native custGeom polygon/path");
+
+        // Verify parsed deck sees connectors, ellipse, and custom polygons cleanly
+        let deck = parse_pptx_deck(&pptx_bytes).unwrap();
+        assert!(deck.slides[0].shapes.iter().any(|s| s.is_connector && s.arrow_end));
+        assert!(deck.slides[0].shapes.iter().any(|s| s.geom_kind.as_deref() == Some("ellipse")));
+        assert!(deck.slides[0].shapes.iter().any(|s| !s.custom_points.is_empty()));
+
+        // Verify pure-Rust PPTX -> krilla PDF -> hayro PNG preview renders cleanly!
+        let (pdf_bytes, pdf_rcpt) = pptx_to_pdf_bytes(&pptx_bytes, Some("obsidian_vermilion")).unwrap();
+        assert_eq!(pdf_rcpt.pages, 1);
+        let pngs = render_pdf_pages_to_png(pdf_bytes, Some("1"), Some(96.0)).unwrap();
+        assert!(pngs[0].png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 }

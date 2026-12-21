@@ -341,6 +341,10 @@ fn parse_slide_xml(
     let mut in_graphic_frame = false;
     let mut in_tbl = false;
     let mut in_sp_pr = false;
+    let mut in_ln = false;
+    let mut in_cust_path = false;
+    let mut cust_path_w = 10_000.0_f32;
+    let mut cust_path_h = 10_000.0_f32;
     let mut in_t = false;
     let mut in_transition = false;
     let mut cur_shape = ParsedShape::default();
@@ -376,6 +380,13 @@ fn parse_slide_xml(
                     in_sp = true;
                     cur_shape = ParsedShape::default();
                 }
+                "cxnSp" => {
+                    in_sp = true;
+                    cur_shape = ParsedShape {
+                        is_connector: true,
+                        ..Default::default()
+                    };
+                }
                 "graphicFrame" => {
                     in_graphic_frame = true;
                     cur_table = ParsedSlideTable::default();
@@ -399,7 +410,38 @@ fn parse_slide_xml(
                     cur_cell.clear();
                 }
                 "spPr" if in_sp => in_sp_pr = true,
-                "solidFill" if in_sp && in_sp_pr => {
+                "ln" if in_sp && in_sp_pr => {
+                    in_ln = true;
+                    if let Some(w_emu) = extract_xml_attr(attrs_raw, "w").and_then(|v| v.parse::<i64>().ok()) {
+                        cur_shape.stroke_width_pt = emu_to_pt(w_emu).max(0.5);
+                    }
+                }
+                "xfrm" if in_sp && in_sp_pr => {
+                    if extract_xml_attr(attrs_raw, "flipH").as_deref() == Some("1") {
+                        cur_shape.flip_h = true;
+                    }
+                    if extract_xml_attr(attrs_raw, "flipV").as_deref() == Some("1") {
+                        cur_shape.flip_v = true;
+                    }
+                }
+                "prstGeom" if in_sp && in_sp_pr => {
+                    cur_shape.geom_kind = extract_xml_attr(attrs_raw, "prst");
+                }
+                "custGeom" if in_sp && in_sp_pr => {
+                    cur_shape.geom_kind = Some("custom".into());
+                }
+                "path" if in_sp && in_sp_pr => {
+                    in_cust_path = true;
+                    cust_path_w = extract_xml_attr(attrs_raw, "w")
+                        .and_then(|v| v.parse::<f32>().ok())
+                        .filter(|v| *v > 0.0)
+                        .unwrap_or(10_000.0);
+                    cust_path_h = extract_xml_attr(attrs_raw, "h")
+                        .and_then(|v| v.parse::<f32>().ok())
+                        .filter(|v| *v > 0.0)
+                        .unwrap_or(10_000.0);
+                }
+                "solidFill" if in_sp && in_sp_pr && !in_ln => {
                     cur_shape.is_card = true;
                 }
                 "cNvPr" if in_sp => {
@@ -412,6 +454,33 @@ fn parse_slide_xml(
                             lower == "title" || lower == "quote" || lower.starts_with("title ");
                         cur_shape.name = nm;
                     }
+                }
+                "srgbClr" if in_sp && in_sp_pr => {
+                    if let Some(val) = extract_xml_attr(attrs_raw, "val") {
+                        if in_ln {
+                            cur_shape.stroke_hex = Some(val);
+                        } else if cur_shape.fill_hex.is_none() {
+                            cur_shape.fill_hex = Some(val);
+                        }
+                    }
+                }
+                "tailEnd" if in_sp && in_ln => {
+                    if extract_xml_attr(attrs_raw, "type").as_deref() != Some("none") {
+                        cur_shape.arrow_end = true;
+                    }
+                }
+                "pt" if in_sp && in_cust_path => {
+                    if let (Some(px), Some(py)) = (
+                        extract_xml_attr(attrs_raw, "x").and_then(|v| v.parse::<f32>().ok()),
+                        extract_xml_attr(attrs_raw, "y").and_then(|v| v.parse::<f32>().ok()),
+                    ) {
+                        cur_shape
+                            .custom_points
+                            .push((px / cust_path_w, py / cust_path_h));
+                    }
+                }
+                "close" if in_sp && in_cust_path => {
+                    cur_shape.custom_closed = true;
                 }
                 "ph" if in_sp => {
                     if let Some(ph_t) = extract_xml_attr(attrs_raw, "type")
@@ -471,6 +540,33 @@ fn parse_slide_xml(
                             lower == "title" || lower == "quote" || lower.starts_with("title ");
                         cur_shape.name = nm;
                     }
+                }
+                "srgbClr" if in_sp && in_sp_pr => {
+                    if let Some(val) = extract_xml_attr(attrs_raw, "val") {
+                        if in_ln {
+                            cur_shape.stroke_hex = Some(val);
+                        } else if cur_shape.fill_hex.is_none() {
+                            cur_shape.fill_hex = Some(val);
+                        }
+                    }
+                }
+                "tailEnd" if in_sp && in_ln => {
+                    if extract_xml_attr(attrs_raw, "type").as_deref() != Some("none") {
+                        cur_shape.arrow_end = true;
+                    }
+                }
+                "pt" if in_sp && in_cust_path => {
+                    if let (Some(px), Some(py)) = (
+                        extract_xml_attr(attrs_raw, "x").and_then(|v| v.parse::<f32>().ok()),
+                        extract_xml_attr(attrs_raw, "y").and_then(|v| v.parse::<f32>().ok()),
+                    ) {
+                        cur_shape
+                            .custom_points
+                            .push((px / cust_path_w, py / cust_path_h));
+                    }
+                }
+                "close" if in_sp && in_cust_path => {
+                    cur_shape.custom_closed = true;
                 }
                 "ph" if in_sp => {
                     if let Some(ph_t) = extract_xml_attr(attrs_raw, "type")
@@ -547,10 +643,18 @@ fn parse_slide_xml(
                         cur_shape.paragraphs.push(trimmed);
                     }
                 }
-                "spPr" => in_sp_pr = false,
-                "sp" if in_sp => {
+                "ln" if in_sp => in_ln = false,
+                "path" if in_sp => in_cust_path = false,
+                "spPr" => {
+                    in_sp_pr = false;
+                    in_ln = false;
+                    in_cust_path = false;
+                }
+                "sp" | "cxnSp" if in_sp => {
                     in_sp = false;
                     in_sp_pr = false;
+                    in_ln = false;
+                    in_cust_path = false;
                     slide.shapes.push(std::mem::take(&mut cur_shape));
                 }
                 "tc" if in_cell => {

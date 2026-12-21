@@ -152,6 +152,7 @@ pub fn check_shape_overlaps(slide_index: usize, shapes: &[ParsedShape]) -> Vec<S
                 && s.bounds.h > 10.0
                 && !s.name.starts_with("Bg")
                 && !s.name.starts_with("Accent")
+                && !s.name.starts_with("Svg")
         })
         .collect();
 
@@ -182,7 +183,11 @@ pub fn audit_deck_layout(deck: &DeckModel, fonts: &FontBundle) -> SlideLayoutAud
         overlaps.extend(check_shape_overlaps(slide.index, &slide.shapes));
 
         for shape in &slide.shapes {
-            if shape.paragraphs.is_empty() || shape.bounds.w <= 12.0 || shape.bounds.h <= 10.0 {
+            if shape.paragraphs.is_empty()
+                || shape.bounds.w <= 12.0
+                || shape.bounds.h <= 10.0
+                || shape.name.starts_with("Svg")
+            {
                 continue;
             }
             let role = match (shape.is_mono, shape.is_title) {

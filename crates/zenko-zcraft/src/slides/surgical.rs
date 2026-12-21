@@ -415,8 +415,136 @@ pub fn pptx_to_pdf_bytes(
                 continue;
             }
             if shape.paragraphs.is_empty() {
-                if shape.name.starts_with("Accent") || shape.name.contains("MetricBar") {
+                if shape.is_connector {
+                    let stroke_col = shape
+                        .stroke_hex
+                        .as_deref()
+                        .and_then(parse_hex_rgb8)
+                        .unwrap_or(theme.accent);
+                    let lw = if shape.stroke_width_pt > 0.2 {
+                        shape.stroke_width_pt
+                    } else {
+                        1.5
+                    };
+                    let (x1, x2) = if shape.flip_h {
+                        (b.x + b.w, b.x)
+                    } else {
+                        (b.x, b.x + b.w)
+                    };
+                    let (y1, y2) = if shape.flip_v {
+                        (b.y + b.h, b.y)
+                    } else {
+                        (b.y, b.y + b.h)
+                    };
+                    let mut pb = PathBuilder::new();
+                    pb.move_to(x1, y1);
+                    pb.line_to(x2, y2);
+                    if let Some(path) = pb.finish() {
+                        surface.set_fill(None);
+                        surface.set_stroke(Some(make_stroke(stroke_col, lw)));
+                        surface.draw_path(&path);
+                    }
+                    if shape.arrow_end {
+                        let dx = x2 - x1;
+                        let dy = y2 - y1;
+                        let len = (dx * dx + dy * dy).sqrt().max(1.0);
+                        let ux = dx / len;
+                        let uy = dy / len;
+                        let sz = (lw * 4.0).clamp(5.0, 12.0);
+                        let bx = x2 - ux * sz;
+                        let by = y2 - uy * sz;
+                        let px = -uy * (sz * 0.45);
+                        let py = ux * (sz * 0.45);
+                        let mut apb = PathBuilder::new();
+                        apb.move_to(x2, y2);
+                        apb.line_to(bx + px, by + py);
+                        apb.line_to(bx - px, by - py);
+                        apb.close();
+                        if let Some(apath) = apb.finish() {
+                            surface.set_stroke(None);
+                            surface.set_fill(Some(make_fill(stroke_col, 1.0)));
+                            surface.draw_path(&apath);
+                        }
+                    }
+                    blocks_rendered += 1;
+                } else if !shape.custom_points.is_empty() {
+                    let mut pb = PathBuilder::new();
+                    for (i, &(nx, ny)) in shape.custom_points.iter().enumerate() {
+                        let px = b.x + nx * b.w;
+                        let py = b.y + ny * b.h;
+                        if i == 0 {
+                            pb.move_to(px, py);
+                        } else {
+                            pb.line_to(px, py);
+                        }
+                    }
+                    if shape.custom_closed {
+                        pb.close();
+                    }
+                    if let Some(path) = pb.finish() {
+                        let fill_c = shape.fill_hex.as_deref().and_then(parse_hex_rgb8);
+                        let stroke_c = shape.stroke_hex.as_deref().and_then(parse_hex_rgb8);
+                        surface.set_fill(if shape.custom_closed {
+                            fill_c.map(|c| make_fill(c, 1.0))
+                        } else {
+                            None
+                        });
+                        surface.set_stroke(stroke_c.map(|c| {
+                            make_stroke(c, shape.stroke_width_pt.max(0.75))
+                        }));
+                        if fill_c.is_some() || stroke_c.is_some() {
+                            surface.draw_path(&path);
+                        }
+                    }
+                    blocks_rendered += 1;
+                } else if shape.geom_kind.as_deref() == Some("ellipse") {
+                    let cx = b.x + b.w * 0.5;
+                    let cy = b.y + b.h * 0.5;
+                    let rx = b.w * 0.5;
+                    let ry = b.h * 0.5;
+                    let steps = 36usize;
+                    let mut pb = PathBuilder::new();
+                    for s in 0..=steps {
+                        let ang = std::f32::consts::TAU * (s as f32 / steps as f32);
+                        let px = cx + rx * ang.cos();
+                        let py = cy + ry * ang.sin();
+                        if s == 0 {
+                            pb.move_to(px, py);
+                        } else {
+                            pb.line_to(px, py);
+                        }
+                    }
+                    pb.close();
+                    if let Some(path) = pb.finish() {
+                        let fill_c = shape.fill_hex.as_deref().and_then(parse_hex_rgb8);
+                        let stroke_c = shape.stroke_hex.as_deref().and_then(parse_hex_rgb8);
+                        surface.set_fill(fill_c.map(|c| make_fill(c, 1.0)));
+                        surface.set_stroke(stroke_c.map(|c| {
+                            make_stroke(c, shape.stroke_width_pt.max(0.75))
+                        }));
+                        if fill_c.is_some() || stroke_c.is_some() {
+                            surface.draw_path(&path);
+                        }
+                    }
+                    blocks_rendered += 1;
+                } else if shape.name.starts_with("Accent") || shape.name.contains("MetricBar") {
                     draw_filled_rect(&mut surface, b.x, b.y, b.w, b.h, theme.accent, 1.0);
+                } else if shape.fill_hex.is_some() || shape.stroke_hex.is_some() {
+                    if let Some(fc) = shape.fill_hex.as_deref().and_then(parse_hex_rgb8) {
+                        draw_filled_rect(&mut surface, b.x, b.y, b.w, b.h, fc, 1.0);
+                    }
+                    if let Some(sc) = shape.stroke_hex.as_deref().and_then(parse_hex_rgb8) {
+                        draw_stroked_rect(
+                            &mut surface,
+                            b.x,
+                            b.y,
+                            b.w,
+                            b.h,
+                            shape.stroke_width_pt.max(0.75),
+                            sc,
+                        );
+                    }
+                    blocks_rendered += 1;
                 }
                 continue;
             }
@@ -998,6 +1126,17 @@ fn register_added_slides(
 }
 
 // ── Krilla Drawing Helpers ───────────────────────────────────────────────────
+
+fn parse_hex_rgb8(hex: &str) -> Option<Rgb8> {
+    let h = hex.trim().trim_start_matches('#');
+    if h.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&h[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&h[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&h[4..6], 16).ok()?;
+    Some(Rgb8::new(r, g, b))
+}
 
 fn rect_path(x: f32, y: f32, w: f32, h: f32) -> Option<Path> {
     if w <= 0.0 || h <= 0.0 {

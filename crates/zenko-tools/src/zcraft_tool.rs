@@ -171,7 +171,7 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
         ("append_rows", json!({ "type": "object", "description": "Map of sheet name -> array of rows to append in `edit_xlsx`" })),
         ("add_sheets", json!({ "type": "array", "items": { "type": "string" }, "description": "Optional new worksheet names to add in `edit_xlsx`" })),
         ("sheet_name", json!({ "type": "string", "description": "Optional worksheet name for `convert` (`xlsx->csv` or `csv->xlsx`)" })),
-        ("slides", json!({ "type": "array", "items": { "type": "object" }, "description": "Slide specs for `create_pptx`: `[{ layout?, kicker?, title, subtitle?, bullets?, left_title?, left_items?, right_title?, right_items?, metrics?, table?, chart?: { kind, title?, categories, series }, transition?: \"fade\"|\"push\"|\"wipe\"|\"morph\"|\"cut\"|\"split\", code?, quote?, quote_author?, notes? }]`" })),
+        ("slides", json!({ "type": "array", "items": { "type": "object" }, "description": "Slide specs for `create_pptx`: `[{ layout?, kicker?, title, subtitle?, bullets?, left_title?, left_items?, right_title?, right_items?, metrics?, table?, chart?: { kind, title?, categories, series }, svg?: \"<svg viewBox=...>...</svg>\", transition?: \"fade\"|\"push\"|\"wipe\"|\"morph\"|\"cut\"|\"split\", code?, quote?, quote_author?, notes? }]`" })),
         ("add_slides", json!({ "type": "array", "items": { "type": "object" }, "description": "New slides appended cleanly in `edit_pptx` preserving existing SlideMaster/theme" })),
         ("notes_updates", json!({ "type": "object", "description": "Map of 0-based slide index string (e.g. `\"0\"`) -> speaker notes text in `edit_pptx`" })),
         ("slide_index", json!({ "type": "integer", "description": "Optional 0-based slide index restricting `find`/`replace` in `edit_pptx`" })),
@@ -2513,6 +2513,53 @@ mod tests {
             .unwrap();
         assert!(!verify_pptx.is_error);
         assert!(verify_pptx.content.contains("\"passed\": true"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn zcraft_tool_upgrade_c_svg_to_native_drawingml() {
+        let base = std::env::temp_dir().join(format!("zenko_zcraft_uc_{}", zenko_core::new_id()));
+        let ws = base.join("ws");
+        let hub = base.join("hub");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&hub).unwrap();
+        let ctx = test_ctx(&ws, &hub);
+        let tool = ZCraftTool::new();
+
+        let svg = r##"<svg viewBox="0 0 600 240"><rect x="20" y="60" width="150" height="80" rx="10" fill="theme:surface" stroke="theme:accent" stroke-width="2"/><text x="95" y="106" font-size="14" font-weight="bold" text-anchor="middle" fill="theme:ink">Input</text><line x1="170" y1="100" x2="270" y2="100" stroke="theme:accent" stroke-width="2" data-arrow="true"/><circle cx="330" cy="100" r="46" fill="theme:accent"/><text x="330" y="105" font-size="13" font-weight="bold" text-anchor="middle" fill="white">Zenko</text></svg>"##;
+
+        let res = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_pptx",
+                    "output": "vector_arch.pptx",
+                    "title": "Vector Architecture",
+                    "slides": [{
+                        "layout": "svg_canvas",
+                        "title": "Native DrawingML Vector Diagram",
+                        "svg": svg,
+                        "bullets": ["Zero raster screenshots", "Fully editable PowerPoint vectors"]
+                    }]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!res.is_error, "create_pptx svg failed: {}", res.content);
+        assert!(res.content.contains("\"svg_elements_compiled\": 5"));
+
+        let verify = tool
+            .execute(
+                &ctx,
+                json!({ "action": "verify", "path": "vector_arch.pptx", "render_smoke": true }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!verify.is_error);
+        assert!(verify.content.contains("\"passed\": true"));
 
         let _ = std::fs::remove_dir_all(&base);
     }
