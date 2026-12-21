@@ -72,7 +72,8 @@ pub use context_bench::{
 };
 pub use context_engine::{
     AssembledTailContext, TailContextBlock, TailContextBuilder, compute_context_score,
-    match_relevant_skills, match_relevant_skills_with_adjustments, retrieve_ranked_context,
+    match_relevant_skills, match_relevant_skills_with_adjustments,
+    match_relevant_skills_with_session_state, retrieve_ranked_context,
 };
 pub use skill_lift::{
     build_turn0_lift_adjustments, compute_skill_lift_summaries,

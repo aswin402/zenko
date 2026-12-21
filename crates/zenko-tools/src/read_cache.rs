@@ -12,12 +12,14 @@
 //! - Keys are canonical sorted-key SHA-256 hashes (`compute_tool_args_hash`), so reordered
 //!   JSON keys produce identical cache hits.
 
+use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use zenko_core::{
+    TOOL_PREFETCH_MAX_INFLIGHT_PER_SESSION, TOOL_PREFETCH_MAX_REMEMBERED_ARGS_PER_SESSION,
     TOOL_READ_CACHE_ALLOWLIST, TOOL_READ_CACHE_MAX_ENTRIES_PER_SESSION,
     TOOL_READ_CACHE_MAX_OUTPUT_BYTES, TOOL_READ_CACHE_MAX_SESSIONS, TOOL_READ_CACHE_TTL_SECS,
     ToolOutput,
@@ -95,23 +97,40 @@ struct CachedReadEntry {
     epoch: u64,
     inserted_at: Instant,
     fingerprint: Option<FileFingerprint>,
+    is_speculative: bool,
     output: ToolOutput,
 }
 
 #[derive(Debug)]
 struct SessionCacheBucket {
     write_epoch: AtomicU64,
+    inflight_prefetches: Arc<AtomicUsize>,
     last_touched: Mutex<Instant>,
     entries: Mutex<HashMap<String, CachedReadEntry>>,
+    last_safe_args: Mutex<HashMap<String, (Value, Instant)>>,
 }
 
 impl SessionCacheBucket {
     fn new() -> Self {
         Self {
             write_epoch: AtomicU64::new(1),
+            inflight_prefetches: Arc::new(AtomicUsize::new(0)),
             last_touched: Mutex::new(Instant::now()),
             entries: Mutex::new(HashMap::new()),
+            last_safe_args: Mutex::new(HashMap::new()),
         }
+    }
+}
+
+/// RAII concurrency guard bounding in-flight background speculative prefetches per session.
+#[derive(Debug)]
+pub struct PrefetchSlotGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl Drop for PrefetchSlotGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -123,6 +142,9 @@ pub struct ReadCacheStats {
     pub external_drift_drops: u64,
     pub aba_aborted_stores: u64,
     pub invalidations: u64,
+    pub speculative_prefetches: u64,
+    pub speculative_hits: u64,
+    pub speculative_rejected_unsafe: u64,
 }
 
 #[derive(Debug)]
@@ -135,6 +157,9 @@ pub struct WriteEpochReadCache {
     external_drift_drops: AtomicU64,
     aba_aborted_stores: AtomicU64,
     invalidations: AtomicU64,
+    speculative_prefetches: AtomicU64,
+    speculative_hits: AtomicU64,
+    speculative_rejected_unsafe: AtomicU64,
 }
 
 impl Default for WriteEpochReadCache {
@@ -158,6 +183,9 @@ impl WriteEpochReadCache {
             external_drift_drops: AtomicU64::new(0),
             aba_aborted_stores: AtomicU64::new(0),
             invalidations: AtomicU64::new(0),
+            speculative_prefetches: AtomicU64::new(0),
+            speculative_hits: AtomicU64::new(0),
+            speculative_rejected_unsafe: AtomicU64::new(0),
         }
     }
 
@@ -246,7 +274,82 @@ impl WriteEpochReadCache {
             return None;
         }
         self.hits.fetch_add(1, Ordering::Relaxed);
+        if entry.is_speculative {
+            self.speculative_hits.fetch_add(1, Ordering::Relaxed);
+        }
         Some(entry.output.clone())
+    }
+
+    /// Non-mutating check whether `(session_id, args_hash)` already has a fresh entry at `epoch_snap`.
+    pub fn has_fresh(&self, session_id: &str, args_hash: &str, epoch_snap: u64) -> bool {
+        let bucket = self.bucket(session_id);
+        if bucket.write_epoch.load(Ordering::Acquire) != epoch_snap {
+            return false;
+        }
+        let Ok(entries) = bucket.entries.lock() else {
+            return false;
+        };
+        entries.get(args_hash).is_some_and(|e| {
+            e.epoch == epoch_snap
+                && e.inserted_at.elapsed() <= self.ttl
+                && e.fingerprint.as_ref().is_none_or(FileFingerprint::still_matches)
+        })
+    }
+
+    /// Remembers the most recent verified-safe read-only arguments for `tool_name` in `session_id`
+    /// so cross-turn Markov speculative prefetch can warm predictable follow-up reads safely.
+    pub fn remember_safe_args(&self, session_id: &str, tool_name: &str, args: Value) {
+        if !Self::is_tool_allowlisted(tool_name) {
+            return;
+        }
+        let bucket = self.bucket(session_id);
+        let Ok(mut map) = bucket.last_safe_args.lock() else {
+            return;
+        };
+        if map.len() >= TOOL_PREFETCH_MAX_REMEMBERED_ARGS_PER_SESSION
+            && !map.contains_key(tool_name)
+            && let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, (_, ts))| *ts)
+                .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest);
+        }
+        map.insert(tool_name.to_string(), (args, Instant::now()));
+    }
+
+    /// Returns the most recently remembered verified-safe read-only arguments for `tool_name`.
+    pub fn last_safe_args(&self, session_id: &str, tool_name: &str) -> Option<Value> {
+        let bucket = self.bucket(session_id);
+        let map = bucket.last_safe_args.lock().ok()?;
+        map.get(tool_name).map(|(args, _)| args.clone())
+    }
+
+    /// Acquires a bounded in-flight speculative prefetch slot for `session_id`, returning `None`
+    /// when `TOOL_PREFETCH_MAX_INFLIGHT_PER_SESSION` tasks are already running.
+    pub fn try_acquire_prefetch_slot(&self, session_id: &str) -> Option<PrefetchSlotGuard> {
+        let bucket = self.bucket(session_id);
+        let counter = Arc::clone(&bucket.inflight_prefetches);
+        let mut cur = counter.load(Ordering::Acquire);
+        loop {
+            if cur >= TOOL_PREFETCH_MAX_INFLIGHT_PER_SESSION {
+                return None;
+            }
+            match counter.compare_exchange_weak(
+                cur,
+                cur + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(PrefetchSlotGuard { counter }),
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    pub fn record_speculative_rejected_unsafe(&self) {
+        self.speculative_rejected_unsafe
+            .fetch_add(1, Ordering::Relaxed);
     }
 
     /// Stores a read result ONLY if `write_epoch` has not advanced since `epoch_snap` (ABA guard)
@@ -258,7 +361,7 @@ impl WriteEpochReadCache {
         epoch_snap: u64,
         output: &ToolOutput,
     ) -> bool {
-        self.put_if_epoch_matches_with_fingerprint(session_id, args_hash, epoch_snap, output, None)
+        self.put_internal(session_id, args_hash, epoch_snap, output, None, false)
     }
 
     /// Like `put_if_epoch_matches`, also verifying an optional pre-read `FileFingerprint` so
@@ -270,6 +373,35 @@ impl WriteEpochReadCache {
         epoch_snap: u64,
         output: &ToolOutput,
         fingerprint: Option<FileFingerprint>,
+    ) -> bool {
+        self.put_internal(session_id, args_hash, epoch_snap, output, fingerprint, false)
+    }
+
+    /// Stores a completed background Markov speculative prefetch strictly if `write_epoch` and
+    /// optional `FileFingerprint` remained unchanged since spawn (zero stale reads / ABA guard).
+    pub fn put_speculative_if_epoch_matches_with_fingerprint(
+        &self,
+        session_id: &str,
+        args_hash: String,
+        epoch_snap: u64,
+        output: &ToolOutput,
+        fingerprint: Option<FileFingerprint>,
+    ) -> bool {
+        let stored = self.put_internal(session_id, args_hash, epoch_snap, output, fingerprint, true);
+        if stored {
+            self.speculative_prefetches.fetch_add(1, Ordering::Relaxed);
+        }
+        stored
+    }
+
+    fn put_internal(
+        &self,
+        session_id: &str,
+        args_hash: String,
+        epoch_snap: u64,
+        output: &ToolOutput,
+        fingerprint: Option<FileFingerprint>,
+        is_speculative: bool,
     ) -> bool {
         if output.is_error || output.content.len() > TOOL_READ_CACHE_MAX_OUTPUT_BYTES {
             return false;
@@ -310,6 +442,7 @@ impl WriteEpochReadCache {
                 epoch: epoch_snap,
                 inserted_at: Instant::now(),
                 fingerprint,
+                is_speculative,
                 output: output.clone(),
             },
         );
@@ -330,6 +463,9 @@ impl WriteEpochReadCache {
             external_drift_drops: self.external_drift_drops.load(Ordering::Relaxed),
             aba_aborted_stores: self.aba_aborted_stores.load(Ordering::Relaxed),
             invalidations: self.invalidations.load(Ordering::Relaxed),
+            speculative_prefetches: self.speculative_prefetches.load(Ordering::Relaxed),
+            speculative_hits: self.speculative_hits.load(Ordering::Relaxed),
+            speculative_rejected_unsafe: self.speculative_rejected_unsafe.load(Ordering::Relaxed),
         }
     }
 }
@@ -417,5 +553,57 @@ mod tests {
         assert!(cache.get(sid, &key, ep).is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn speculative_prefetch_tracks_hits_bounds_inflight_and_discards_stale_epoch_on_mutation() {
+        let cache = WriteEpochReadCache::new();
+        let sid = "s_prefetch";
+        let args = json!({ "action": "status" });
+        let key = compute_tool_args_hash("git_tool", &args);
+
+        cache.remember_safe_args(sid, "git_tool", args.clone());
+        assert_eq!(cache.last_safe_args(sid, "git_tool"), Some(args));
+        // Unlisted / mutating tools are never remembered for speculative replay.
+        cache.remember_safe_args(sid, "write_file", json!({ "path": "a.rs" }));
+        assert_eq!(cache.last_safe_args(sid, "write_file"), None);
+
+        // Bounded per-session in-flight concurrency cap (`TOOL_PREFETCH_MAX_INFLIGHT_PER_SESSION = 2`).
+        let g1 = cache.try_acquire_prefetch_slot(sid).expect("slot 1");
+        let g2 = cache.try_acquire_prefetch_slot(sid).expect("slot 2");
+        assert!(cache.try_acquire_prefetch_slot(sid).is_none(), "must cap at 2 in-flight");
+        drop(g1);
+        let g3 = cache.try_acquire_prefetch_slot(sid).expect("slot freed on drop");
+        drop(g2);
+        drop(g3);
+
+        // Speculative store + hit telemetry
+        let ep1 = cache.current_epoch(sid);
+        assert!(!cache.has_fresh(sid, &key, ep1));
+        assert!(cache.put_speculative_if_epoch_matches_with_fingerprint(
+            sid,
+            key.clone(),
+            ep1,
+            &ToolOutput::ok("clean tree"),
+            None,
+        ));
+        assert!(cache.has_fresh(sid, &key, ep1));
+        assert_eq!(cache.get(sid, &key, ep1).map(|o| o.content), Some("clean tree".into()));
+        let st1 = cache.stats();
+        assert_eq!(st1.speculative_prefetches, 1);
+        assert_eq!(st1.speculative_hits, 1);
+
+        // Concurrent mutation advances write_epoch -> stale in-flight speculative prefetch discarded!
+        let stale_ep = cache.current_epoch(sid);
+        let live_ep = cache.bump_write_epoch(sid);
+        assert!(!cache.put_speculative_if_epoch_matches_with_fingerprint(
+            sid,
+            key.clone(),
+            stale_ep,
+            &ToolOutput::ok("stale speculative tree"),
+            None,
+        ));
+        assert!(cache.get(sid, &key, live_ep).is_none());
+        assert_eq!(cache.stats().aba_aborted_stores, 1);
     }
 }

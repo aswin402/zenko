@@ -100,6 +100,39 @@ impl ToolTransitionGraph {
             .collect()
     }
 
+    /// Returns the top-`max_k` Laplace-smoothed Markov successors `(tool_name, P(next | from_tool))`
+    /// ordered by descending transition probability then ascending tool name (used by Stage-4
+    /// cross-turn speculative read-only prefetch).
+    pub fn top_successors(&self, from_tool: &str, max_k: usize) -> Vec<(String, f64)> {
+        if from_tool.is_empty() || max_k == 0 {
+            return Vec::new();
+        }
+        let Ok(map) = self.edges.read() else {
+            return Vec::new();
+        };
+        let Some(outgoing) = map.get(from_tool) else {
+            return Vec::new();
+        };
+        let total: u64 = outgoing.values().sum();
+        if total == 0 {
+            return Vec::new();
+        }
+        let denom = total as f64 + TOOL_GRAPH_SMOOTHING_LAMBDA;
+        let mut ranked: Vec<(String, f64)> = outgoing
+            .iter()
+            .filter_map(|(to_tool, &cnt)| {
+                let prob = cnt as f64 / denom;
+                match prob > 1e-4 {
+                    true => Some((to_tool.clone(), prob)),
+                    false => None,
+                }
+            })
+            .collect();
+        ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        ranked.truncate(max_k);
+        ranked
+    }
+
     pub fn edge_count(&self) -> usize {
         self.edges
             .read()
@@ -156,5 +189,16 @@ mod tests {
             .unwrap_or(0.0);
         // 5 / (5 + 3) * 0.22 = 0.1375
         assert!(b > 0.12 && b < 0.15, "unexpected boost {b}");
+
+        // Verify `top_successors` returns calibrated Laplace probabilities in descending order
+        for _ in 0..2 {
+            assert!(graph.record_transition("mcp__sentry__list_issues", "mcp__slack__send_message"));
+        }
+        let succs = graph.top_successors("mcp__sentry__list_issues", 2);
+        assert_eq!(succs.len(), 2);
+        assert_eq!(succs[0].0, "mcp__linear__create_issue");
+        assert!((succs[0].1 - (5.0 / 10.0)).abs() < 1e-6);
+        assert_eq!(succs[1].0, "mcp__slack__send_message");
+        assert!((succs[1].1 - (2.0 / 10.0)).abs() < 1e-6);
     }
 }

@@ -571,6 +571,20 @@ pub fn match_relevant_skills_with_adjustments<'a>(
     max_results: usize,
     score_adjustments: Option<&std::collections::BTreeMap<String, i32>>,
 ) -> Vec<&'a SkillDoc> {
+    match_relevant_skills_with_session_state(user_text, skills, max_results, score_adjustments, None)
+}
+
+/// Session-aware variant of `match_relevant_skills_with_adjustments` enforcing **Loaded-Skill
+/// Idempotence** (`tool-lattice` v0.0.6 pattern): excludes skills already loaded into the active
+/// non-compacted session context so multi-turn follow-ups never waste tool calls & context tokens
+/// re-loading the same skill.
+pub fn match_relevant_skills_with_session_state<'a>(
+    user_text: &str,
+    skills: &'a [SkillDoc],
+    max_results: usize,
+    score_adjustments: Option<&std::collections::BTreeMap<String, i32>>,
+    already_loaded_slugs: Option<&BTreeSet<String>>,
+) -> Vec<&'a SkillDoc> {
     if max_results == 0 || skills.is_empty() {
         return Vec::new();
     }
@@ -589,7 +603,12 @@ pub fn match_relevant_skills_with_adjustments<'a>(
 
     let mut scored: Vec<(u32, &'a SkillDoc)> = Vec::new();
     for sk in skills.iter().filter(|s| {
-        s.enabled && s.status == SkillStatus::Active && s.slug != ZPOWERS_META_SKILL_SLUG
+        s.enabled
+            && s.status == SkillStatus::Active
+            && s.slug != ZPOWERS_META_SKILL_SLUG
+            && already_loaded_slugs.is_none_or(|loaded| {
+                !loaded.contains(&s.slug) && !loaded.contains(&s.slug.to_ascii_lowercase())
+            })
     }) {
         let mut score: u32 = 0;
 
@@ -973,6 +992,27 @@ mod tests {
             Some("sqlite-wal-tuning"),
             "boosted skill must outrank demoted peer: {:?}",
             adjusted.iter().map(|s| &s.slug).collect::<Vec<_>>()
+        );
+
+        // Loaded-Skill Idempotence: once a skill is already loaded in the active session, Turn-0
+        // skips recommending it again until Stage-B compaction or rewind clears `loaded_skills`.
+        let mut loaded = BTreeSet::new();
+        loaded.insert("rust-primary".to_string());
+        let turn2_hits = match_relevant_skills_with_session_state(
+            "Fix this rust compile error and run cargo check",
+            &catalog,
+            3,
+            None,
+            Some(&loaded),
+        );
+        assert!(
+            !turn2_hits.iter().any(|s| s.slug == "rust-primary"),
+            "already-loaded skill must not be re-recommended across turns: {:?}",
+            turn2_hits.iter().map(|s| &s.slug).collect::<Vec<_>>()
+        );
+        assert!(
+            turn2_hits.iter().any(|s| s.slug == "sqlite-wal-tuning"),
+            "unloaded matching skill must still be recommended cleanly"
         );
     }
 }

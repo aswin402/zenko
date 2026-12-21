@@ -4,6 +4,22 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.231] - 2026-12-21
+
+Shipped **Stage 4 (Final Stage) of Zenko's unified LLM + SLM Tool Intelligence & Predictive Execution Upgrade**: Jevons-invariant submodular Goldilocks tool working-set selection with Bits-over-Random benchmarking, startup & Shield sibling-collision / "black-hole" tool & skill auditing, and cross-turn Markov speculative read-only prefetch (`write_epoch`-coherent) with Loaded-Skill Idempotence.
+
+### Jevons-Invariant Submodular Goldilocks Optimizer & Bits-over-Random Metric (`crates/zenko-core/src/constants.rs`, `crates/zenko-tools/src/{hybrid_search,lib,search_bench}.rs`, `crates/zenko-runtime/src/{tool_eval,tool_lattice_bench}.rs`)
+- **Submodular Clause-Aware Goldilocks Selector (`select_goldilocks_indexed_tools`):** Upgraded `tool_search` deferred retrieval to greedily maximize `F(S) = sum u(t) + beta * C_clause(S | q) - gamma * R(S) - delta * H_excess(S) - lambda_card * |S|` over the bounded top-24 hybrid funnel, using pairwise 256-D hybrid embedding cosine similarity (`R(S)`), softmax Shannon decision entropy (`H_excess(S)`), and schema-invariant cognitive branching cost (`lambda_card`). Crisp single-clause queries stop sharply at 1–2 tools instead of bloating to 5 confusable siblings, while multi-clause workflows still expand cleanly across every distinct domain.
+- **Information-Theoretic Bits-over-Random Metric (`compute_bits_over_random`):** Added `log2(N / |S|)` retrieval efficiency scoring across both `CatalogDiscoveryAudit` (`tool_eval.rs`) and our 120-tool head-to-head Raw Top-5 vs. Goldilocks A/B benchmark (`search_bench.rs`).
+
+### Startup & Shield Sibling-Collision / "Black-Hole" Tool & Skill Auditor (`crates/zenko-tools/src/{hybrid_search,lib}.rs`, `crates/zenko-runtime/src/{audit,tool_eval,runtime/mod}.rs`)
+- **Deterministic Tool Catalog Auditor (`ToolRegistry::audit_catalog_health`):** Flags pairwise tool sibling collisions (`>= 84%` 256-D hybrid embedding overlap) and keyword-stuffed / multi-domain "black-hole" descriptions (`>= 95` tokens or `>= 10` description domain concept clusters) during runtime startup diagnostics and `audit_full_runtime_catalog`.
+- **Shield Skill Hygiene Rules (`SKL-006`, `SKL-007`):** Added deterministic detection of over-broad "black-hole" custom skills (`>= 12` triggers or `>= 3` generic/short triggers) and semantically colliding sibling custom skills (`>= 68%` semantic redundancy) inside Zenko Shield (`audit.rs`).
+
+### Cross-Turn Markov Speculative Read-Only Prefetch & Loaded-Skill Idempotence (`crates/zenko-tools/src/{tool_graph,read_cache}.rs`, `crates/zenko-runtime/src/{tool_router,context_engine,runtime/mod,runtime/turn}.rs`, `crates/zenko-core/src/types.rs`)
+- **6-Point Gated, `write_epoch`-Coherent Speculative Prefetch (`maybe_spawn_markov_speculative_prefetch`):** Uses `ToolTransitionGraph::top_successors` (`P(next | prev) >= 0.30`) to warm likely follow-up read-only tools in bounded non-blocking background Tokio tasks (`<= 2` in-flight per session, `5s` timeout) strictly gated on allowlist, `Shared` concurrency, `RiskLevel::Safe`, non-sensitive path, closed circuit breaker, and `ExecPolicy` + `MiniScope` `Allow`. Any concurrent write bumps `write_epoch` in O(1) and automatically aborts stale in-flight stores (`0` stale reads); surfaces `speculative_prefetches`, `speculative_hits`, and `speculative_rejected_unsafe` in `ToolLatticeReadCacheStats`.
+- **Cross-Turn Loaded-Skill Idempotence (`SessionControl::loaded_skills`, `match_relevant_skills_with_session_state`):** Tracks active skills loaded via `skill_view` across turns in the session (reset cleanly on Stage-B `CompactionCheckpoint` or `rewind_checkpoint`) so Turn-0 `<recommended_skills>` never redundantly re-recommends already-active skills.
+
 ## [0.1.230] - 2026-12-21
 
 Shipped **Stage 3 of Zenko's unified LLM + SLM Tool Execution & Context Efficiency Upgrade**: upgraded `batch_tools` into a topological DAG wave-parallel Code-Mode engine with zero-regex JSON-path projection and per-variable 2D IFC taint conservation, added fair round-robin multi-server MCP catalog anti-starvation + query-prioritized bounded `tool_search` schema rendering, and expanded Stage-A observation masking & normalized near-duplicate output deduplication.

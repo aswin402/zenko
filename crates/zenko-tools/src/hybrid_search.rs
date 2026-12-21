@@ -9,15 +9,22 @@
 //! 5. Declarative action-polarity contrast (suppressing unasked destructive siblings).
 //! 6. Runtime hooks for Beta-Bernoulli circuit-breaker multipliers & online jargon boosts.
 
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use zenko_core::{
-    TOOL_BM25_B, TOOL_BM25_EXACT_NAME_BOOST, TOOL_BM25_K1, TOOL_BM25_MIN_PREFIX_LEN,
-    TOOL_BM25_MIN_SCORE, TOOL_BM25_PREFIX_TF_WEIGHT, TOOL_BM25_STOPWORDS,
-    TOOL_CLAUSE_CONJUNCTIONS, TOOL_CONCEPT_CLUSTERS, TOOL_FORMAT_PRESERVE_EXTENSIONS,
-    TOOL_GENERIC_MUTATION_NEG_VERBS, TOOL_HYBRID_ALPHA_BM25, TOOL_HYBRID_CLAUSE_BEST_WEIGHT,
-    TOOL_HYBRID_CLAUSE_WHOLE_WEIGHT, TOOL_HYBRID_CONCEPT_DIM, TOOL_HYBRID_CONCEPT_WEIGHT,
-    TOOL_HYBRID_DESTRUCTIVE_UNASKED_MULT, TOOL_HYBRID_EMBED_DIM, TOOL_HYBRID_FINAL_MIN_SCORE,
-    TOOL_HYBRID_LEX_CONF_K, TOOL_HYBRID_MUTATION_READONLY_MULT, TOOL_HYBRID_NAME_TOKEN_IDF_BOOST,
+    GOLDILOCKS_BETA_COVERAGE, GOLDILOCKS_CONFUSION_THRESHOLD, GOLDILOCKS_DELTA_ENTROPY,
+    GOLDILOCKS_ENTROPY_TEMPERATURE, GOLDILOCKS_EXCESS_ENTROPY_TARGET, GOLDILOCKS_GAMMA_CONFUSION,
+    GOLDILOCKS_LAMBDA_CARDINALITY, GOLDILOCKS_MAX_CANDIDATE_POOL,
+    GOLDILOCKS_RELATIVE_UTILITY_CLIFF, GOLDILOCKS_STOP_THRESHOLD,
+    TOOL_AUDIT_BLACK_HOLE_MAX_CONCEPT_CLUSTERS, TOOL_AUDIT_BLACK_HOLE_MAX_DESC_TOKENS,
+    TOOL_AUDIT_MAX_FINDINGS, TOOL_AUDIT_SIBLING_SIMILARITY_THRESHOLD, TOOL_BM25_B,
+    TOOL_BM25_EXACT_NAME_BOOST, TOOL_BM25_K1, TOOL_BM25_MIN_PREFIX_LEN, TOOL_BM25_MIN_SCORE,
+    TOOL_BM25_PREFIX_TF_WEIGHT, TOOL_BM25_STOPWORDS, TOOL_CLAUSE_CONJUNCTIONS,
+    TOOL_CONCEPT_CLUSTERS, TOOL_FORMAT_PRESERVE_EXTENSIONS, TOOL_GENERIC_MUTATION_NEG_VERBS,
+    TOOL_HYBRID_ALPHA_BM25, TOOL_HYBRID_CLAUSE_BEST_WEIGHT, TOOL_HYBRID_CLAUSE_WHOLE_WEIGHT,
+    TOOL_HYBRID_CONCEPT_DIM, TOOL_HYBRID_CONCEPT_WEIGHT, TOOL_HYBRID_DESTRUCTIVE_UNASKED_MULT,
+    TOOL_HYBRID_EMBED_DIM, TOOL_HYBRID_FINAL_MIN_SCORE, TOOL_HYBRID_LEX_CONF_K,
+    TOOL_HYBRID_MUTATION_READONLY_MULT, TOOL_HYBRID_NAME_TOKEN_IDF_BOOST,
     TOOL_HYBRID_NEGATION_DESC_MULT, TOOL_HYBRID_NEGATION_NAME_MULT, TOOL_HYBRID_PATH_PLACEHOLDER,
     TOOL_HYBRID_SEMANTIC_FLOOR, TOOL_HYBRID_SUBSTR_IDF_BOOST, TOOL_HYBRID_SUBWORD_DIM,
     TOOL_HYBRID_SUBWORD_WEIGHT, TOOL_MUTATION_ACTION_VERBS, TOOL_NEGATION_CUES,
@@ -813,6 +820,7 @@ fn score_clause_over_docs(
 /// Ranks pre-indexed candidate tools against `raw_query` using confidence-scaled hybrid
 /// BM25 + 256-D concept/subword embeddings, path normalization, distinguishing negation,
 /// multi-clause fusion, and optional runtime health/jargon overrides.
+#[cfg(test)]
 pub(crate) fn rank_indexed_tools(
     raw_query: &str,
     docs: &[&IndexedToolDoc],
@@ -963,6 +971,467 @@ pub(crate) fn rank_indexed_tools(
             .then_with(|| a.1.name.cmp(&b.1.name))
     });
     selected
+}
+
+/// Information-theoretic & submodular metrics emitted by the Jevons-invariant Goldilocks selector.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GoldilocksSelectionMetrics {
+    pub selected_count: usize,
+    pub intent_coverage: f64,
+    pub sibling_confusion: f64,
+    pub shannon_entropy_nats: f64,
+    pub objective_value: f64,
+}
+
+/// Computes Shannon decision entropy `H(p) = -sum p_i ln(p_i)` over softmax-normalized tool
+/// utilities. Lower entropy = sharper model attention; flatter distributions cause sibling errors.
+pub fn shannon_decision_entropy(utilities: &[f64], temperature: f64) -> f64 {
+    if utilities.len() <= 1 {
+        return 0.0;
+    }
+    let temp = temperature.max(0.05);
+    let max_u = utilities
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    let exps: Vec<f64> = utilities
+        .iter()
+        .map(|&u| ((u - max_u) / temp).exp())
+        .collect();
+    let sum: f64 = exps.iter().sum();
+    if sum <= 1e-12 {
+        return (utilities.len() as f64).ln();
+    }
+    let mut h = 0.0f64;
+    for e in exps {
+        let p = e / sum;
+        if p > 1e-12 {
+            h -= p * p.ln();
+        }
+    }
+    h
+}
+
+/// Information-theoretic **Bits-over-Random** retrieval efficiency metric unifying recall & conciseness:
+///   `BitsOverRandom = log2(N / max(1, |S|))` when target is recalled (`0.0` on miss).
+/// Dumping all `N` tools yields `0.0` bits; returning 1 exact tool out of 120 yields `6.91` bits.
+pub fn compute_bits_over_random(
+    selected_count: usize,
+    total_catalog: usize,
+    recall_hit: bool,
+) -> f64 {
+    if !recall_hit || selected_count == 0 || total_catalog == 0 {
+        return 0.0;
+    }
+    let denom = selected_count.min(total_catalog).max(1) as f64;
+    ((total_catalog as f64) / denom).log2().max(0.0)
+}
+
+/// Clause-Aware, Jevons-Invariant Submodular Goldilocks Selector:
+/// Maximizes
+///   `F(S) = sum_{t in S} u(t) + beta * C_clause(S | q) - gamma * R(S) - delta * H_excess(S) - lambda_card * |S|`
+/// greedily over the pre-scored top-M hybrid funnel (`<= GOLDILOCKS_MAX_CANDIDATE_POOL`),
+/// naturally stopping at 1..=2 tools on crisp single-clause queries while expanding across
+/// every distinct clause on multi-step compound prompts without sibling bloat.
+pub(crate) fn select_goldilocks_indexed_tools(
+    raw_query: &str,
+    docs: &[&IndexedToolDoc],
+    limit: usize,
+    overrides: &HybridSearchOverrides,
+) -> (Vec<(f64, ToolSpec)>, GoldilocksSelectionMetrics) {
+    if docs.is_empty() || limit == 0 {
+        return (Vec::new(), GoldilocksSelectionMetrics::default());
+    }
+    let parsed = parse_search_query(raw_query);
+    if parsed.whole.tokens.is_empty() && overrides.jargon_boosts.is_empty() {
+        return (Vec::new(), GoldilocksSelectionMetrics::default());
+    }
+
+    let avg_dl = (docs.iter().map(|d| d.pos_tokens.len()).sum::<usize>() as f64
+        / docs.len() as f64)
+        .max(1.0);
+
+    let whole_scores = score_clause_over_docs(
+        &parsed.whole,
+        docs,
+        avg_dl,
+        &parsed.exclusive_neg_stems,
+        parsed.negated_any_mutation,
+    );
+
+    let clause_score_sets: Vec<Vec<(f64, bool)>> = match parsed.clauses.len() >= 2 {
+        true => parsed
+            .clauses
+            .iter()
+            .map(|c| {
+                score_clause_over_docs(
+                    c,
+                    docs,
+                    avg_dl,
+                    &parsed.exclusive_neg_stems,
+                    parsed.negated_any_mutation,
+                )
+            })
+            .collect(),
+        false => Vec::new(),
+    };
+
+    struct CandidateItem {
+        doc_idx: usize,
+        raw_utility: f64,
+        norm_utility: f64,
+        clause_covs: Vec<f64>,
+    }
+
+    let n_clauses = clause_score_sets.len().max(1);
+    let mut eligible: Vec<CandidateItem> = Vec::new();
+    let mut max_raw_u = 0.0f64;
+
+    for (idx, doc) in docs.iter().enumerate() {
+        let (w_score, w_ok) = whole_scores[idx];
+        let health_m = overrides
+            .health_multipliers
+            .get(&doc.spec.name)
+            .copied()
+            .unwrap_or(1.0);
+        let (mut combined, mut ok, clause_covs) = match clause_score_sets.is_empty() {
+            true => (w_score, w_ok, vec![(w_score * health_m).clamp(0.0, 1.0)]),
+            false => {
+                let mut best_c = 0.0f64;
+                let mut any_c_ok = false;
+                let mut c_vec = Vec::with_capacity(clause_score_sets.len());
+                for cset in &clause_score_sets {
+                    let (cs, cok) = cset[idx];
+                    if cok {
+                        any_c_ok = true;
+                        if cs > best_c {
+                            best_c = cs;
+                        }
+                        c_vec.push((cs * health_m).clamp(0.0, 1.0));
+                    } else {
+                        c_vec.push(0.0);
+                    }
+                }
+                let fused = best_c * TOOL_HYBRID_CLAUSE_BEST_WEIGHT
+                    + w_score * TOOL_HYBRID_CLAUSE_WHOLE_WEIGHT;
+                (fused, any_c_ok || w_ok, c_vec)
+            }
+        };
+
+        if let Some(&boost) = overrides.jargon_boosts.get(&doc.spec.name)
+            && boost > 0.0
+        {
+            combined += boost;
+            if combined >= TOOL_HYBRID_FINAL_MIN_SCORE {
+                ok = true;
+            }
+        }
+        if ok
+            && let Some(&g_boost) = overrides.graph_boosts.get(&doc.spec.name)
+            && g_boost > 0.0
+        {
+            combined += g_boost;
+        }
+        combined *= health_m;
+
+        if ok && combined >= TOOL_HYBRID_FINAL_MIN_SCORE {
+            if combined > max_raw_u {
+                max_raw_u = combined;
+            }
+            eligible.push(CandidateItem {
+                doc_idx: idx,
+                raw_utility: combined,
+                norm_utility: combined,
+                clause_covs,
+            });
+        }
+    }
+
+    if eligible.is_empty() {
+        return (Vec::new(), GoldilocksSelectionMetrics::default());
+    }
+
+    // Scale utilities smoothly into [0, 1] when boosts push max_raw_u > 1.0 while keeping
+    // natural low-confidence magnitudes uninflated when max_raw_u <= 1.0.
+    let norm_div = max_raw_u.max(1.0);
+    for c in &mut eligible {
+        c.norm_utility = (c.raw_utility / norm_div).clamp(0.0, 1.0);
+    }
+
+    eligible.sort_by(|a, b| {
+        b.raw_utility
+            .total_cmp(&a.raw_utility)
+            .then_with(|| docs[a.doc_idx].spec.name.cmp(&docs[b.doc_idx].spec.name))
+    });
+
+    // Bounded top-M funnel that guarantees every clause's top-2 winners enter the pool.
+    let mut pool_indices: Vec<usize> = Vec::with_capacity(GOLDILOCKS_MAX_CANDIDATE_POOL);
+    let mut in_pool: HashSet<usize> = HashSet::with_capacity(GOLDILOCKS_MAX_CANDIDATE_POOL);
+    if n_clauses >= 2 {
+        for c_idx in 0..n_clauses {
+            let mut best_for_clause: Vec<(f64, usize)> = eligible
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| item.clause_covs[c_idx] > 0.0)
+                .map(|(pos, item)| (item.clause_covs[c_idx], pos))
+                .collect();
+            best_for_clause.sort_by(|a, b| b.0.total_cmp(&a.0));
+            for (_, pos) in best_for_clause.into_iter().take(2) {
+                if pool_indices.len() < GOLDILOCKS_MAX_CANDIDATE_POOL && in_pool.insert(pos) {
+                    pool_indices.push(pos);
+                }
+            }
+        }
+    }
+    for pos in 0..eligible.len() {
+        if pool_indices.len() >= GOLDILOCKS_MAX_CANDIDATE_POOL {
+            break;
+        }
+        if in_pool.insert(pos) {
+            pool_indices.push(pos);
+        }
+    }
+
+    let pool: Vec<&CandidateItem> = pool_indices.iter().map(|&p| &eligible[p]).collect();
+    let m = pool.len();
+    let max_norm_u = pool
+        .iter()
+        .map(|c| c.norm_utility)
+        .fold(0.0f64, f64::max);
+
+    // Precompute pairwise sibling confusion excess matrix over the tiny Top-M pool (O(M^2)).
+    let mut conf_excess = vec![vec![0.0f64; m]; m];
+    for i in 0..m {
+        for j in (i + 1)..m {
+            let sim = dot_256(&docs[pool[i].doc_idx].embedding, &docs[pool[j].doc_idx].embedding);
+            if sim > GOLDILOCKS_CONFUSION_THRESHOLD {
+                let exc = sim - GOLDILOCKS_CONFUSION_THRESHOLD;
+                conf_excess[i][j] = exc;
+                conf_excess[j][i] = exc;
+            }
+        }
+    }
+
+    let mut chosen_pool_idxs: Vec<usize> = Vec::with_capacity(limit.min(m));
+    let mut chosen_mask = vec![false; m];
+    let mut best_clause_cov = vec![0.0f64; n_clauses];
+    let mut cur_clause_sum = 0.0f64;
+    let mut cur_utility_sum = 0.0f64;
+    let mut cur_confusion = 0.0f64;
+    let mut cur_obj = 0.0f64;
+
+    while chosen_pool_idxs.len() < limit {
+        let mut best_next: Option<(usize, f64, f64, f64)> = None;
+
+        for cand_i in 0..m {
+            if chosen_mask[cand_i] {
+                continue;
+            }
+            let cand = pool[cand_i];
+
+            let mut delta_clause_sum = 0.0f64;
+            for (c_idx, &cov) in cand.clause_covs.iter().enumerate() {
+                if cov > best_clause_cov[c_idx] {
+                    delta_clause_sum += cov - best_clause_cov[c_idx];
+                }
+            }
+            let delta_clause_cov = delta_clause_sum / (n_clauses as f64);
+
+            // Relative utility cliff: prune weak tail noise once we have >= 1 tool unless it
+            // contributes meaningful uncovered clause coverage on a multi-clause query.
+            if !chosen_pool_idxs.is_empty()
+                && cand.norm_utility < max_norm_u * GOLDILOCKS_RELATIVE_UTILITY_CLIFF
+                && delta_clause_cov < 0.12
+            {
+                continue;
+            }
+
+            let mut delta_conf = 0.0f64;
+            for &sel_i in &chosen_pool_idxs {
+                delta_conf += conf_excess[cand_i][sel_i];
+            }
+
+            let mut trial_utils: Vec<f64> = chosen_pool_idxs
+                .iter()
+                .map(|&s| pool[s].norm_utility)
+                .collect();
+            trial_utils.push(cand.norm_utility);
+            let trial_entropy =
+                shannon_decision_entropy(&trial_utils, GOLDILOCKS_ENTROPY_TEMPERATURE);
+            let excess_entropy = (trial_entropy - GOLDILOCKS_EXCESS_ENTROPY_TARGET).max(0.0);
+
+            let new_cov = (cur_clause_sum + delta_clause_sum) / (n_clauses as f64);
+            let new_card = (chosen_pool_idxs.len() + 1) as f64;
+            let trial_obj = (cur_utility_sum + cand.norm_utility)
+                + GOLDILOCKS_BETA_COVERAGE * new_cov
+                - GOLDILOCKS_GAMMA_CONFUSION * (cur_confusion + delta_conf)
+                - GOLDILOCKS_DELTA_ENTROPY * excess_entropy
+                - GOLDILOCKS_LAMBDA_CARDINALITY * new_card;
+
+            let delta_f = trial_obj - cur_obj;
+            let better = match best_next {
+                None => true,
+                Some((_, best_df, _, _)) => delta_f > best_df,
+            };
+            if better {
+                best_next = Some((cand_i, delta_f, delta_clause_sum, delta_conf));
+            }
+        }
+
+        let Some((pick_i, delta_f, delta_clause_sum, delta_conf)) = best_next else {
+            break;
+        };
+        if !chosen_pool_idxs.is_empty() && delta_f <= GOLDILOCKS_STOP_THRESHOLD {
+            break;
+        }
+
+        chosen_mask[pick_i] = true;
+        chosen_pool_idxs.push(pick_i);
+        for (c_idx, &cov) in pool[pick_i].clause_covs.iter().enumerate() {
+            if cov > best_clause_cov[c_idx] {
+                best_clause_cov[c_idx] = cov;
+            }
+        }
+        cur_clause_sum += delta_clause_sum;
+        cur_utility_sum += pool[pick_i].norm_utility;
+        cur_confusion += delta_conf;
+        cur_obj += delta_f;
+    }
+
+    let final_utils: Vec<f64> = chosen_pool_idxs
+        .iter()
+        .map(|&i| pool[i].norm_utility)
+        .collect();
+    let final_entropy = shannon_decision_entropy(&final_utils, GOLDILOCKS_ENTROPY_TEMPERATURE);
+
+    let mut out: Vec<(f64, ToolSpec)> = chosen_pool_idxs
+        .iter()
+        .map(|&i| {
+            let item = pool[i];
+            (item.raw_utility, docs[item.doc_idx].spec.clone())
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then_with(|| a.1.name.cmp(&b.1.name))
+    });
+
+    let metrics = GoldilocksSelectionMetrics {
+        selected_count: out.len(),
+        intent_coverage: cur_clause_sum / (n_clauses as f64),
+        sibling_confusion: cur_confusion,
+        shannon_entropy_nats: final_entropy,
+        objective_value: cur_obj,
+    };
+    (out, metrics)
+}
+
+// ─── Startup & Diagnostic Sibling-Collision / Black-Hole Tool Auditor ─────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolCatalogHealthKind {
+    SiblingCollision,
+    BlackHoleTool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCatalogHealthFinding {
+    pub kind: ToolCatalogHealthKind,
+    pub tool_a: String,
+    pub tool_b: Option<String>,
+    pub score: f64,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ToolCatalogHealthReport {
+    pub inspected_tools: usize,
+    pub sibling_collisions: usize,
+    pub black_hole_tools: usize,
+    pub findings: Vec<ToolCatalogHealthFinding>,
+}
+
+/// Deterministically audits all indexed tools for:
+/// 1. **Sibling Collisions (`SiblingCollision`):** distinct tools whose 256-D hybrid embeddings
+///    exceed `TOOL_AUDIT_SIBLING_SIMILARITY_THRESHOLD`, creating model selection ambiguity.
+/// 2. **Retrieval Black Holes (`BlackHoleTool`):** tools whose descriptions are keyword-stuffed
+///    (`>= TOOL_AUDIT_BLACK_HOLE_MAX_DESC_TOKENS`) or span `>= TOOL_AUDIT_BLACK_HOLE_MAX_CONCEPT_CLUSTERS`
+///    distinct domain concept clusters, acting as gravity wells that hijack unrelated queries.
+pub(crate) fn audit_indexed_tools(docs: &[&IndexedToolDoc]) -> ToolCatalogHealthReport {
+    let mut collisions: Vec<ToolCatalogHealthFinding> = Vec::new();
+    let mut black_holes: Vec<ToolCatalogHealthFinding> = Vec::new();
+
+    for i in 0..docs.len() {
+        let a = docs[i];
+        let desc_toks = extract_positive_doc_tokens(&a.spec.description);
+        let desc_tokens = desc_toks.len();
+        let (_, desc_concept_mask) = embed_tokens_256(&desc_toks);
+        let concept_clusters = desc_concept_mask.count_ones();
+        if desc_tokens >= TOOL_AUDIT_BLACK_HOLE_MAX_DESC_TOKENS
+            || concept_clusters >= TOOL_AUDIT_BLACK_HOLE_MAX_CONCEPT_CLUSTERS
+        {
+            black_holes.push(ToolCatalogHealthFinding {
+                kind: ToolCatalogHealthKind::BlackHoleTool,
+                tool_a: a.spec.name.clone(),
+                tool_b: None,
+                score: (concept_clusters as f64).max(desc_tokens as f64 / 10.0),
+                detail: format!(
+                    "`{}` spans {concept_clusters} domain concept cluster(s) and {desc_tokens} description tokens — narrow its description so it does not hijack unrelated `tool_search` queries.",
+                    a.spec.name
+                ),
+            });
+        }
+
+        for b in docs.iter().skip(i + 1) {
+            let sim = dot_256(&a.embedding, &b.embedding);
+            if sim >= TOOL_AUDIT_SIBLING_SIMILARITY_THRESHOLD {
+                let (first, second) = match a.spec.name <= b.spec.name {
+                    true => (a.spec.name.clone(), b.spec.name.clone()),
+                    false => (b.spec.name.clone(), a.spec.name.clone()),
+                };
+                collisions.push(ToolCatalogHealthFinding {
+                    kind: ToolCatalogHealthKind::SiblingCollision,
+                    tool_a: first.clone(),
+                    tool_b: Some(second.clone()),
+                    score: (sim * 1000.0).round() / 1000.0,
+                    detail: format!(
+                        "`{first}` and `{second}` have {:.1}% 256-D hybrid embedding overlap — differentiate their names/descriptions or consolidate into one action-parameter tool.",
+                        sim * 100.0
+                    ),
+                });
+            }
+        }
+    }
+
+    collisions.sort_by(|x, y| {
+        y.score
+            .total_cmp(&x.score)
+            .then_with(|| x.tool_a.cmp(&y.tool_a))
+    });
+    black_holes.sort_by(|x, y| {
+        y.score
+            .total_cmp(&x.score)
+            .then_with(|| x.tool_a.cmp(&y.tool_a))
+    });
+
+    let sibling_collisions = collisions.len();
+    let black_hole_tools = black_holes.len();
+
+    let mut findings = Vec::with_capacity(TOOL_AUDIT_MAX_FINDINGS);
+    for item in collisions.into_iter().chain(black_holes.into_iter()) {
+        if findings.len() >= TOOL_AUDIT_MAX_FINDINGS {
+            break;
+        }
+        findings.push(item);
+    }
+
+    ToolCatalogHealthReport {
+        inspected_tools: docs.len(),
+        sibling_collisions,
+        black_hole_tools,
+        findings,
+    }
 }
 
 #[cfg(test)]

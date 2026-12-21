@@ -695,6 +695,13 @@ async fn authorize_and_invoke(
                         &out,
                         cache_file_fp,
                     );
+                    if !args_reference_sensitive_path(&tc.arguments) {
+                        rt.read_cache.remember_safe_args(
+                            session_id,
+                            &tc.name,
+                            tc.arguments.clone(),
+                        );
+                    }
                 }
             }
             append_schema_hint_if_validation_error(spec, &mut out);
@@ -779,6 +786,153 @@ fn resolve_cache_file_fingerprint(
         false => workspace_dir.join(raw_path),
     };
     zenko_tools::FileFingerprint::capture(&candidate)
+}
+
+/// Returns `true` if any path-like parameter in `args` targets sensitive credential material.
+fn args_reference_sensitive_path(args: &Value) -> bool {
+    zenko_core::TOOL_RESOURCE_PATH_ARG_KEYS
+        .iter()
+        .filter_map(|k| args.get(*k).and_then(Value::as_str))
+        .any(zenko_core::is_sensitive_confidential_path)
+}
+
+/// Deterministic default safe read-only arguments for zero-required-parameter workspace tools
+/// when no prior session invocation args are remembered yet.
+fn default_speculative_args_for_tool(tool_name: &str) -> Option<Value> {
+    match zenko_core::resolve_tool_name_alias(tool_name) {
+        zenko_core::TOOL_GIT => Some(json!({ "action": "status" })),
+        zenko_core::TOOL_LIST_DIR => Some(json!({ "path": "." })),
+        _ => None,
+    }
+}
+
+/// Enforces the strict 6-point Speculative Read-Only Prefetch safety invariant:
+/// 1. Tool is on the deterministic workspace read-only `WriteEpochReadCache` allowlist.
+/// 2. `concurrency_for_args == Shared` (read-only & idempotent).
+/// 3. `spec.risk == RiskLevel::Safe` (never destructive / dangerous).
+/// 4. Arguments do NOT reference Secret-tier confidential paths.
+/// 5. Tool circuit breaker is closed (`!is_circuit_open`).
+/// 6. Both `ExecPolicy` (`PolicyVerdict::Allow`) AND session `MiniScope` unconditionally permit it.
+pub(crate) fn is_speculatively_safe_prefetch(
+    rt: &AgentRuntime,
+    cfg: &ZenkoConfig,
+    session_id: &str,
+    permission: PermissionMode,
+    tool: &dyn zenko_core::Tool,
+    spec: &ToolSpec,
+    args: &Value,
+) -> bool {
+    if !zenko_tools::WriteEpochReadCache::is_tool_allowlisted(&spec.name) {
+        return false;
+    }
+    if tool.concurrency_for_args(args) != zenko_core::ToolConcurrency::Shared {
+        return false;
+    }
+    if spec.risk != zenko_core::RiskLevel::Safe {
+        return false;
+    }
+    if args_reference_sensitive_path(args) {
+        return false;
+    }
+    if rt.tool_health.is_circuit_open(&spec.name) {
+        return false;
+    }
+    let scope = rt.effective_session_scope(session_id);
+    if scope.permits_invocation(&spec.name, args).is_err() {
+        return false;
+    }
+    let always = rt.snapshot_always_allowed();
+    matches!(
+        evaluate_policy(permission, &cfg.policy, spec, args, &always),
+        PolicyVerdict::Allow
+    )
+}
+
+/// Non-blocking cross-turn Markov speculative read-only prefetch driver:
+/// Predicts likely next workspace read-only tools from `ToolTransitionGraph::top_successors`,
+/// verifies all 6 safety invariants, snapshots `write_epoch` + `FileFingerprint`, and warms
+/// `WriteEpochReadCache` in bounded background Tokio tasks (auto-discarded on any concurrent write).
+fn maybe_spawn_markov_speculative_prefetch(
+    rt: &AgentRuntime,
+    cfg: &ZenkoConfig,
+    session_id: &str,
+    permission: PermissionMode,
+    tool_ctx: &ToolContext,
+    completed_tool: &str,
+) {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let successors = rt
+        .tool_graph
+        .top_successors(completed_tool, zenko_core::TOOL_PREFETCH_MAX_CANDIDATES);
+    if successors.is_empty() {
+        return;
+    }
+    let vault_secrets = rt.vault.all_values();
+
+    for (succ_name, prior) in successors {
+        if prior < zenko_core::TOOL_PREFETCH_MIN_MARKOV_PRIOR {
+            continue;
+        }
+        let Some(succ_tool) = rt.tools.get(&succ_name) else {
+            continue;
+        };
+        let Some(pred_args) = rt
+            .read_cache
+            .last_safe_args(session_id, &succ_name)
+            .or_else(|| default_speculative_args_for_tool(&succ_name))
+        else {
+            continue;
+        };
+        let succ_spec = succ_tool.spec();
+        if !is_speculatively_safe_prefetch(
+            rt,
+            cfg,
+            session_id,
+            permission,
+            succ_tool.as_ref(),
+            &succ_spec,
+            &pred_args,
+        ) {
+            rt.read_cache.record_speculative_rejected_unsafe();
+            continue;
+        }
+        let args_hash = zenko_core::compute_tool_args_hash(&succ_spec.name, &pred_args);
+        let epoch_snap = rt.read_cache.current_epoch(session_id);
+        if rt.read_cache.has_fresh(session_id, &args_hash, epoch_snap) {
+            continue;
+        }
+        let Some(slot_guard) = rt.read_cache.try_acquire_prefetch_slot(session_id) else {
+            break;
+        };
+        let fp = resolve_cache_file_fingerprint(&tool_ctx.workspace_dir, &succ_spec.name, &pred_args);
+        let cache = rt.read_cache.clone();
+        let ctx_clone = tool_ctx.clone();
+        let sid = session_id.to_string();
+        let secrets = vault_secrets.clone();
+        handle.spawn(async move {
+            let _slot = slot_guard;
+            let cancel = CancellationToken::new();
+            let res = tokio::time::timeout(
+                std::time::Duration::from_secs(zenko_core::TOOL_PREFETCH_TIMEOUT_SECS),
+                succ_tool.execute(&ctx_clone, pred_args, cancel),
+            )
+            .await;
+            if let Ok(Ok(out)) = res
+                && !out.is_error
+                && !zenko_core::contains_high_confidence_secret(&out.content, &secrets)
+            {
+                cache.put_speculative_if_epoch_matches_with_fingerprint(
+                    &sid,
+                    args_hash,
+                    epoch_snap,
+                    &out,
+                    fp,
+                );
+            }
+        });
+    }
 }
 
 /// Deterministically extracts workspace-relative paths modified by `write_file`, `hash_edit`,
@@ -1393,10 +1547,22 @@ pub(crate) async fn dispatch_tool_call_with_options(
                 | zenko_core::TOOL_BATCH_TOOLS
                 | zenko_core::TOOL_INVOKE_TOOL
         )
-        && let Some(prev_tool) = rt.swap_last_succeeded_tool(session_id, &tc.name)
-        && rt.tool_graph.record_transition(&prev_tool, &tc.name)
     {
-        let _ = rt.store.increment_tool_transition(&prev_tool, &tc.name);
+        if let Some(prev_tool) = rt.swap_last_succeeded_tool(session_id, &tc.name)
+            && rt.tool_graph.record_transition(&prev_tool, &tc.name)
+        {
+            let _ = rt.store.increment_tool_transition(&prev_tool, &tc.name);
+        }
+        if !cancel.is_cancelled() {
+            maybe_spawn_markov_speculative_prefetch(
+                rt,
+                cfg,
+                session_id,
+                effective_permission,
+                tool_ctx,
+                &tc.name,
+            );
+        }
     }
 
     // Elevate session confidentiality when sensitive workspace credential files or high-confidence

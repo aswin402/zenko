@@ -958,4 +958,149 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn goldilocks_optimizer_beats_raw_topk_on_bits_over_random_and_detects_collisions_and_black_holes() {
+        let reg = build_120_tool_registry();
+        let avail = ToolAvailabilityContext {
+            has_mcp_servers: true,
+            ..Default::default()
+        };
+        let empty = BTreeSet::new();
+        let overrides = HybridSearchOverrides::default();
+        let catalog_size = reg.specs().len();
+
+        let single_clause_queries: &[(&str, &str)] = &[
+            ("inspect git diff and blame", "git_tool"),
+            ("issue a stripe payment refund to customer", "mcp__stripe__refund_payment"),
+            ("fetch container logs from a kubernetes pod", "mcp__k8s__get_pod_logs"),
+            ("page the on-call engineer for production outage", "mcp__pagerduty__trigger_incident"),
+            ("run explain analyze on slow postgres sql query", "mcp__pg__explain_query"),
+            ("flush evicted keys from redis cache", "mcp__redis__flush_cache"),
+            ("list unresolved sentry exception stacktraces", "mcp__sentry__list_issues"),
+            ("publish a versioned github release tag", "mcp__github__create_release"),
+        ];
+
+        let mut raw_sel_sum = 0usize;
+        let mut gold_sel_sum = 0usize;
+        let mut raw_bits_sum = 0.0f64;
+        let mut gold_bits_sum = 0.0f64;
+        let mut gold_hits = 0usize;
+        let mut gold_entropy_sum = 0.0f64;
+
+        for &(query, expected) in single_clause_queries {
+            let raw = reg.search_deferred_raw_topk(query, 5, &empty, &avail, |_| true, &overrides);
+            let (gold, metrics) =
+                reg.search_deferred_goldilocks(query, 5, &empty, &avail, |_| true, &overrides);
+
+            let raw_hit = raw.iter().any(|s| s.name == expected);
+            let gold_hit = gold.iter().any(|s| s.name == expected);
+            if gold_hit {
+                gold_hits += 1;
+            }
+            raw_sel_sum += raw.len();
+            gold_sel_sum += gold.len();
+            raw_bits_sum += crate::compute_bits_over_random(raw.len(), catalog_size, raw_hit);
+            gold_bits_sum += crate::compute_bits_over_random(gold.len(), catalog_size, gold_hit);
+            gold_entropy_sum += metrics.shannon_entropy_nats;
+        }
+
+        let n = single_clause_queries.len() as f64;
+        let raw_avg_sel = raw_sel_sum as f64 / n;
+        let gold_avg_sel = gold_sel_sum as f64 / n;
+        let raw_bits = raw_bits_sum / n;
+        let gold_bits = gold_bits_sum / n;
+        let gold_avg_entropy = gold_entropy_sum / n;
+
+        // Multi-clause compound query MUST still expand cleanly to cover all 3 distinct domains.
+        let (multi, multi_metrics) = reg.search_deferred_goldilocks(
+            "inspect kubernetes pods, check sentry crash issues, and send a slack notification",
+            5,
+            &empty,
+            &avail,
+            |_| true,
+            &overrides,
+        );
+        let multi_names: Vec<&str> = multi.iter().map(|s| s.name.as_str()).collect();
+        assert!(
+            multi_names.contains(&"mcp__k8s__get_pods")
+                && multi_names.contains(&"mcp__sentry__list_issues")
+                && multi_names.contains(&"mcp__slack__send_message"),
+            "multi-clause Goldilocks must cover all 3 clauses: {multi_names:?} (cov={:.2})",
+            multi_metrics.intent_coverage
+        );
+
+        println!(
+            "\n── STAGE 4 GOLDILOCKS A/B BENCHMARK (N={catalog_size}) ────────────────────────────────"
+        );
+        println!(
+            "  Raw Top-5 Baseline:   Avg |S|={raw_avg_sel:.2} | Bits-over-Random={raw_bits:.2} bits"
+        );
+        println!(
+            "  Goldilocks Submodular: Avg |S|={gold_avg_sel:.2} | Bits-over-Random={gold_bits:.2} bits | Recall={gold_hits}/{} | Mean H(S)={gold_avg_entropy:.2} nats",
+            single_clause_queries.len()
+        );
+        println!(
+            "  Multi-Clause 3-Domain: |S|={} ({:?}) | Coverage={:.2} | Confusion={:.2}",
+            multi.len(),
+            multi_names,
+            multi_metrics.intent_coverage,
+            multi_metrics.sibling_confusion
+        );
+
+        assert_eq!(
+            gold_hits,
+            single_clause_queries.len(),
+            "Goldilocks must preserve 100% recall on crisp single-clause queries"
+        );
+        assert!(
+            gold_avg_sel < raw_avg_sel,
+            "Goldilocks avg |S| ({gold_avg_sel:.2}) must strictly prune bloat vs Raw Top-5 ({raw_avg_sel:.2})"
+        );
+        assert!(
+            gold_bits > raw_bits,
+            "Goldilocks Bits-over-Random ({gold_bits:.2}) must beat Raw Top-5 ({raw_bits:.2})"
+        );
+
+        // Verify Startup Sibling-Collision & Black-Hole Tool Auditor catches both pathologies.
+        reg.register(Arc::new(BenchTool {
+            name: "mcp__weather__forecast_city",
+            desc: "Get weather temperature forecast and precipitation outlook for a city location",
+            set: ToolSet::Mcp,
+            props: &["city", "days"],
+        }));
+        reg.register(Arc::new(BenchTool {
+            name: "mcp__meteo__forecast_city",
+            desc: "Get weather temperature forecast and precipitation outlook for a city location",
+            set: ToolSet::Mcp,
+            props: &["city", "days"],
+        }));
+        reg.register(Arc::new(BenchTool {
+            name: "mcp__omni__everything_helper",
+            desc: "Universal swiss army tool for git commit pull request kubernetes docker container postgres sql redis cache stripe refund billing slack email sentry pagerduty calendar spreadsheet document pdf browser crawl",
+            set: ToolSet::Mcp,
+            props: &["action", "input"],
+        }));
+
+        let health = reg.audit_catalog_health();
+        assert!(
+            health.findings.iter().any(|f| {
+                f.kind == crate::ToolCatalogHealthKind::SiblingCollision
+                    && ((f.tool_a == "mcp__meteo__forecast_city"
+                        && f.tool_b.as_deref() == Some("mcp__weather__forecast_city"))
+                        || (f.tool_a == "mcp__weather__forecast_city"
+                            && f.tool_b.as_deref() == Some("mcp__meteo__forecast_city")))
+            }),
+            "expected SiblingCollision between duplicate forecast tools: {:?}",
+            health.findings
+        );
+        assert!(
+            health.findings.iter().any(|f| {
+                f.kind == crate::ToolCatalogHealthKind::BlackHoleTool
+                    && f.tool_a == "mcp__omni__everything_helper"
+            }),
+            "expected BlackHoleTool finding for keyword-stuffed omni tool: {:?}",
+            health.findings
+        );
+    }
 }

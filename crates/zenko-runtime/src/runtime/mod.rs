@@ -491,6 +491,9 @@ pub(crate) struct SessionControl {
     read_less_stats: Mutex<ReadLessSessionStats>,
     output_dedup: Mutex<crate::read_less::SessionOutputDedup>,
     loaded_scoped_rules: Mutex<BTreeSet<String>>,
+    /// Session-scoped skills already loaded via `skill_view` since session boot or last
+    /// Stage-B compaction checkpoint (enforces cross-turn Loaded-Skill Idempotence).
+    loaded_skills: Mutex<BTreeSet<String>>,
     last_microcompact_cut: AtomicUsize,
     last_search_query: Mutex<Option<(String, Vec<String>)>>,
     last_succeeded_tool: Mutex<Option<String>>,
@@ -912,7 +915,17 @@ impl AgentRuntime {
             let zp_cfg = rt.config().orchestrator.zpowers;
             let zp_ws = rt.config().resolved_workspace_dir();
             let bg_store = rt.store.clone();
+            let bg_tools = rt.tools.clone();
             handle.spawn(async move {
+                let catalog_health = bg_tools.audit_catalog_health();
+                if catalog_health.sibling_collisions > 0 || catalog_health.black_hole_tools > 0 {
+                    tracing::warn!(
+                        inspected = catalog_health.inspected_tools,
+                        sibling_collisions = catalog_health.sibling_collisions,
+                        black_hole_tools = catalog_health.black_hole_tools,
+                        "Tool catalog health auditor detected potential tool collisions or black-hole descriptions"
+                    );
+                }
                 artifacts::prune_old_artifacts(&art_dir).await;
                 let _ = crate::zpowers::prune_workspace_sessions(
                     &zp_ws,
@@ -1096,6 +1109,9 @@ impl AgentRuntime {
             external_drift_drops: rc.external_drift_drops,
             aba_aborted_stores: rc.aba_aborted_stores,
             invalidations: rc.invalidations,
+            speculative_prefetches: rc.speculative_prefetches,
+            speculative_hits: rc.speculative_hits,
+            speculative_rejected_unsafe: rc.speculative_rejected_unsafe,
         };
 
         let jargon_aliases: Vec<zenko_core::ToolLatticeJargonItem> = self
@@ -4684,6 +4700,7 @@ impl AgentRuntime {
         let report = self.checkpoints.rewind(&cp_cfg, req).await?;
         self.clear_session_output_dedup(&report.session_id);
         self.clear_session_scoped_rules(&report.session_id);
+        self.clear_session_loaded_skills(&report.session_id);
         self.read_cache.clear_session(&report.session_id);
         if matches!(
             req.mode,
@@ -5127,6 +5144,35 @@ impl AgentRuntime {
             .lock()
             .ok()
             .is_some_and(|set| set.contains(tool_name))
+    }
+
+    pub(crate) fn mark_session_skill_loaded(&self, session_id: &str, slug: &str) {
+        let trimmed = slug.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let ctrl = self.session_control(session_id);
+        if let Ok(mut set) = ctrl.loaded_skills.lock()
+            && set.len() < zenko_core::SESSION_LOADED_SKILLS_MAX
+        {
+            set.insert(trimmed.to_ascii_lowercase());
+        }
+    }
+
+    pub(crate) fn snapshot_session_loaded_skills(&self, session_id: &str) -> BTreeSet<String> {
+        let ctrl = self.session_control(session_id);
+        ctrl.loaded_skills
+            .lock()
+            .ok()
+            .map(|set| set.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn clear_session_loaded_skills(&self, session_id: &str) {
+        let ctrl = self.session_control(session_id);
+        if let Ok(mut set) = ctrl.loaded_skills.lock() {
+            set.clear();
+        }
     }
 
     pub(crate) fn snapshot_anchored_reminders(

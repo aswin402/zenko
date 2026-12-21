@@ -72,9 +72,13 @@ use zenko_core::{
 };
 use zenko_memory::{SnapshotManager, SqliteStore};
 
-pub use hybrid_search::HybridSearchOverrides;
+pub use hybrid_search::{
+    GoldilocksSelectionMetrics, HybridSearchOverrides, ToolCatalogHealthFinding,
+    ToolCatalogHealthKind, ToolCatalogHealthReport, compute_bits_over_random,
+    shannon_decision_entropy,
+};
 pub use jargon_aligner::{JargonAligner, JargonOutcomeTrust};
-pub use read_cache::{FileFingerprint, ReadCacheStats, WriteEpochReadCache};
+pub use read_cache::{FileFingerprint, PrefetchSlotGuard, ReadCacheStats, WriteEpochReadCache};
 pub use tool_graph::ToolTransitionGraph;
 pub use tool_health::{ToolHealthState, ToolHealthTracker};
 
@@ -954,9 +958,89 @@ fn compact_deferred_brief(desc: &str, max_chars: usize) -> String {
         )
     }
 
-    /// Full hybrid retrieval over permitted deferred & soft-demoted tools with optional
-    /// runtime health circuit-breaker multipliers and verified org-jargon boosts.
+    /// Full Jevons-invariant Goldilocks hybrid retrieval over permitted deferred & soft-demoted
+    /// tools with runtime health circuit-breaker multipliers, verified org-jargon boosts, and
+    /// co-invocation transition priors.
     pub fn search_deferred_hybrid<F>(
+        &self,
+        query: &str,
+        limit: usize,
+        demoted_tools: &BTreeSet<String>,
+        avail: &ToolAvailabilityContext,
+        allow: F,
+        overrides: &HybridSearchOverrides,
+    ) -> Vec<ToolSpec>
+    where
+        F: Fn(&ToolSpec) -> bool,
+    {
+        self.search_deferred_goldilocks(query, limit, demoted_tools, avail, allow, overrides)
+            .0
+    }
+
+    /// Like `search_deferred_hybrid`, also returning the submodular Goldilocks selection metrics
+    /// (`intent_coverage`, `sibling_confusion`, `shannon_entropy_nats`, `objective_value`).
+    pub fn search_deferred_goldilocks<F>(
+        &self,
+        query: &str,
+        limit: usize,
+        demoted_tools: &BTreeSet<String>,
+        avail: &ToolAvailabilityContext,
+        allow: F,
+        overrides: &HybridSearchOverrides,
+    ) -> (Vec<ToolSpec>, GoldilocksSelectionMetrics)
+    where
+        F: Fn(&ToolSpec) -> bool,
+    {
+        if limit == 0 {
+            return (Vec::new(), GoldilocksSelectionMetrics::default());
+        }
+        let index = self.snapshot_search_index();
+        let eligible_names: Vec<String> = self
+            .tools
+            .read()
+            .map(|map| {
+                map.iter()
+                    .filter(|(name, t)| {
+                        effective_exposure(t.as_ref(), name, demoted_tools) == ToolExposure::Deferred
+                            && t.is_available(avail)
+                    })
+                    .filter_map(|(name, _)| {
+                        index
+                            .docs
+                            .get(name)
+                            .filter(|doc| allow(&doc.spec))
+                            .map(|_| name.clone())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if eligible_names.is_empty() {
+            return (Vec::new(), GoldilocksSelectionMetrics::default());
+        }
+        let candidate_docs: Vec<&hybrid_search::IndexedToolDoc> = eligible_names
+            .iter()
+            .filter_map(|n| index.docs.get(n))
+            .collect();
+
+        let (ranked, metrics) =
+            hybrid_search::select_goldilocks_indexed_tools(query, &candidate_docs, limit, overrides);
+        (ranked.into_iter().map(|(_, spec)| spec).collect(), metrics)
+    }
+
+    /// Deterministically audits all registered tools for pairwise sibling collisions (`>= 84%`
+    /// 256-D hybrid embedding overlap) and retrieval "black-hole" descriptions.
+    pub fn audit_catalog_health(&self) -> ToolCatalogHealthReport {
+        let index = self.snapshot_search_index();
+        let mut docs: Vec<&hybrid_search::IndexedToolDoc> = index.docs.values().collect();
+        docs.sort_by(|a, b| a.spec.name.cmp(&b.spec.name));
+        hybrid_search::audit_indexed_tools(&docs)
+    }
+
+    /// Raw Top-K hybrid baseline (without Goldilocks submodular stopping / confusion pruning),
+    /// kept strictly for head-to-head A/B benchmarking in `search_bench`.
+    #[cfg(test)]
+    pub(crate) fn search_deferred_raw_topk<F>(
         &self,
         query: &str,
         limit: usize,
@@ -991,15 +1075,10 @@ fn compact_deferred_brief(desc: &str, max_chars: usize) -> String {
                     .collect()
             })
             .unwrap_or_default();
-
-        if eligible_names.is_empty() {
-            return Vec::new();
-        }
         let candidate_docs: Vec<&hybrid_search::IndexedToolDoc> = eligible_names
             .iter()
             .filter_map(|n| index.docs.get(n))
             .collect();
-
         hybrid_search::rank_indexed_tools(query, &candidate_docs, limit, overrides)
             .into_iter()
             .map(|(_, spec)| spec)

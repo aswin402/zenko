@@ -1037,6 +1037,79 @@ fn audit_skills(
                 remediation: sf.remediation,
             });
         }
+
+        // SKL-006: "Black-Hole" skill detector — flags custom skills with excessive triggers or
+        // overly generic stopword triggers that hijack unrelated Turn-0 skill recommendations.
+        if sk.enabled && matches!(sk.status, SkillStatus::Active) {
+            let broad_trigger_count = sk
+                .triggers
+                .iter()
+                .filter(|t| {
+                    let terms: Vec<String> = zenko_memory::algorithms::tokenize_terms(t)
+                        .into_iter()
+                        .filter(|w| !zenko_core::SKILL_MATCH_IGNORED_TERMS.contains(&w.as_str()))
+                        .collect();
+                    terms.is_empty() || (terms.len() == 1 && terms[0].len() < 4)
+                })
+                .count();
+            if sk.triggers.len() >= zenko_core::SKILL_AUDIT_BLACK_HOLE_MAX_TRIGGERS
+                || broad_trigger_count >= zenko_core::SKILL_AUDIT_BLACK_HOLE_MIN_BROAD_TRIGGERS
+            {
+                lint_warnings += 1;
+                col.push(AuditFinding {
+                    id: "SKL-006".to_string(),
+                    category: AuditCategory::Skills,
+                    severity: AuditSeverity::Low,
+                    title: format!("Over-broad \"black-hole\" skill triggers in `{}`", sk.slug),
+                    detail: format!(
+                        "Skill `{}` defines {} trigger(s) ({broad_trigger_count} generic/short), risking false Turn-0 recommendations on unrelated tasks.",
+                        sk.slug,
+                        sk.triggers.len()
+                    ),
+                    location: loc.clone(),
+                    remediation: "Tighten `triggers:` to 2-6 specific domain phrases and add an `evals.json` negative-prompt contract.".to_string(),
+                });
+            }
+        }
+    }
+
+    // SKL-007: Sibling-collision detector across active custom/workspace skills.
+    let active_custom: Vec<&zenko_memory::SkillDoc> = snapshot
+        .skills
+        .iter()
+        .filter(|sk| {
+            sk.enabled
+                && matches!(sk.status, SkillStatus::Active)
+                && !trusted_templates
+                    .get(&sk.slug.to_ascii_lowercase())
+                    .is_some_and(|known| known.iter().any(|tpl| tpl == sk.content.trim()))
+        })
+        .collect();
+    for i in 0..active_custom.len() {
+        for b in active_custom.iter().skip(i + 1) {
+            let a = active_custom[i];
+            if zenko_memory::are_skills_semantically_redundant(
+                a,
+                b,
+                zenko_core::SKILL_AUDIT_SIBLING_OVERLAP_THRESHOLD,
+            ) {
+                lint_warnings += 1;
+                col.push(AuditFinding {
+                    id: "SKL-007".to_string(),
+                    category: AuditCategory::Skills,
+                    severity: AuditSeverity::Low,
+                    title: format!("Sibling skill collision: `{}` <-> `{}`", a.slug, b.slug),
+                    detail: format!(
+                        "Active skills `{}` and `{}` share high semantic overlap (>= {:.0}%) and compete on Turn-0 recommendations.",
+                        a.slug,
+                        b.slug,
+                        zenko_core::SKILL_AUDIT_SIBLING_OVERLAP_THRESHOLD * 100.0
+                    ),
+                    location: format!("zenko://skills/{} <-> zenko://skills/{}", a.slug, b.slug),
+                    remediation: "Merge overlapping playbooks or sharpen their trigger phrases so each owns a distinct task domain.".to_string(),
+                });
+            }
+        }
     }
 
     if draft_count > 0 {
@@ -1642,5 +1715,46 @@ mod tests {
             ids.contains(&zenko_core::MCP_RULE_SCHEMA_RUG_PULL),
             "expected MCP-011 in {ids:?}"
         );
+    }
+
+    #[test]
+    fn detects_black_hole_and_sibling_colliding_custom_skills() {
+        let (dir, cfg, vault, snaps) = make_temp_env();
+        let skills_dir = dir.path().join("data/skills");
+        std::fs::create_dir_all(&skills_dir).expect("skills dir");
+
+        // 1. Over-broad "black-hole" skill with 13 generic triggers (SKL-006)
+        std::fs::write(
+            skills_dir.join("black-hole-helper.md"),
+            "---\nname: Everything Helper\ndescription: Helps with general code and project work.\ntriggers:\n  - fix\n  - run\n  - check\n  - help\n  - build\n  - test\n  - debug\n  - update\n  - edit\n  - refactor\n  - review\n  - explain\n  - write\n---\nAlways think carefully before writing code.\n",
+        )
+        .expect("write black-hole skill");
+
+        // 2. Two semantically colliding sibling deployment skills (SKL-007)
+        let deploy_body = "Run cargo check and cargo test before tagging a release. Verify CHANGELOG.md matches Cargo.toml, create the annotated git tag, and push main plus the release tag to origin cleanly.";
+        std::fs::write(
+            skills_dir.join("release-ship-a.md"),
+            format!("---\nname: Release Ship A\ndescription: Ship Rust crate release safely.\ntriggers:\n  - ship release\n---\n{deploy_body}\n"),
+        )
+        .expect("write skill a");
+        std::fs::write(
+            skills_dir.join("release-ship-b.md"),
+            format!("---\nname: Release Ship B\ndescription: Ship Rust crate release safely.\ntriggers:\n  - publish release\n---\n{deploy_body}\n"),
+        )
+        .expect("write skill b");
+
+        let cfg_path = dir.path().join("data/zenko.toml");
+        let rep = run_harness_audit(
+            &cfg,
+            &cfg_path,
+            &vault,
+            &snaps,
+            &cfg.resolved_workspace_dir(),
+            None,
+        )
+        .expect("audit");
+        let ids: Vec<&str> = rep.findings.iter().map(|f| f.id.as_str()).collect();
+        assert!(ids.contains(&"SKL-006"), "expected SKL-006 black-hole skill finding in {ids:?}");
+        assert!(ids.contains(&"SKL-007"), "expected SKL-007 sibling collision skill finding in {ids:?}");
     }
 }

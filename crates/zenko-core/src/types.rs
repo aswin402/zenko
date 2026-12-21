@@ -558,6 +558,12 @@ pub struct ToolLatticeReadCacheStats {
     pub external_drift_drops: u64,
     pub aba_aborted_stores: u64,
     pub invalidations: u64,
+    #[serde(default)]
+    pub speculative_prefetches: u64,
+    #[serde(default)]
+    pub speculative_hits: u64,
+    #[serde(default)]
+    pub speculative_rejected_unsafe: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

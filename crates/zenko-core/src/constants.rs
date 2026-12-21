@@ -1970,6 +1970,57 @@ pub const TOOL_HYBRID_CLAUSE_WHOLE_WEIGHT: f64 = 0.35;
 pub const TOOL_HYBRID_CLAUSE_BEST_WEIGHT: f64 = 0.65;
 pub const TOOL_HYBRID_PATH_PLACEHOLDER: &str = "file";
 
+// ── Stage 4: Jevons-Invariant Submodular Goldilocks Optimizer & Catalog Auditor ──
+/// Weight on monotone submodular Clause Facility-Location Coverage `C_clause(S | q)`.
+pub const GOLDILOCKS_BETA_COVERAGE: f64 = 1.65;
+/// Weight on pairwise sibling confusion penalty `R(S)` over 256-D hybrid embeddings.
+pub const GOLDILOCKS_GAMMA_CONFUSION: f64 = 0.72;
+/// Weight on excess Shannon decision entropy penalty `H_excess(S)`.
+pub const GOLDILOCKS_DELTA_ENTROPY: f64 = 0.20;
+/// Schema-invariant cognitive branching cost per selected tool (kills Jevons Paradox).
+pub const GOLDILOCKS_LAMBDA_CARDINALITY: f64 = 0.24;
+/// Cosine similarity threshold above which two tools incur sibling confusion penalty.
+pub const GOLDILOCKS_CONFUSION_THRESHOLD: f64 = 0.56;
+/// Target Shannon decision entropy ceiling (nats) before `H_excess(S)` tax activates.
+pub const GOLDILOCKS_EXCESS_ENTROPY_TARGET: f64 = 1.25;
+/// Softmax temperature for information-theoretic decision entropy over candidate utilities.
+pub const GOLDILOCKS_ENTROPY_TEMPERATURE: f64 = 0.24;
+/// Marginal objective gain floor (`Delta_F <= tau_stop`) for natural Goldilocks termination.
+pub const GOLDILOCKS_STOP_THRESHOLD: f64 = 0.05;
+/// Relative utility cliff: reject low-utility tail tools unless covering an uncovered clause.
+pub const GOLDILOCKS_RELATIVE_UTILITY_CLIFF: f64 = 0.34;
+/// Bounded top-M candidate funnel evaluated by pairwise similarity & submodular greedy loop.
+pub const GOLDILOCKS_MAX_CANDIDATE_POOL: usize = 24;
+
+/// Startup & diagnostic sibling-collision threshold (256-D hybrid cosine similarity).
+pub const TOOL_AUDIT_SIBLING_SIMILARITY_THRESHOLD: f64 = 0.84;
+/// Maximum positive tokens in a tool description before flagging retrieval "black-hole" stuffing.
+pub const TOOL_AUDIT_BLACK_HOLE_MAX_DESC_TOKENS: usize = 95;
+/// Maximum distinct description domain concept clusters a single tool may span before black-hole warning.
+pub const TOOL_AUDIT_BLACK_HOLE_MAX_CONCEPT_CLUSTERS: u32 = 10;
+/// Maximum collision/black-hole pairs reported per audit run to keep reports concise.
+pub const TOOL_AUDIT_MAX_FINDINGS: usize = 16;
+
+// ── Stage 4: Cross-Turn Markov Speculative Read-Only Prefetch & Skill Idempotence ──
+/// Minimum Laplace-smoothed Markov transition probability `P(next | prev)` to trigger prefetch.
+pub const TOOL_PREFETCH_MIN_MARKOV_PRIOR: f64 = 0.30;
+/// Maximum speculative successor tools evaluated per completed tool call.
+pub const TOOL_PREFETCH_MAX_CANDIDATES: usize = 2;
+/// Maximum concurrent in-flight background speculative prefetches per session.
+pub const TOOL_PREFETCH_MAX_INFLIGHT_PER_SESSION: usize = 2;
+/// Hard execution timeout (seconds) for any background speculative read-only prefetch task.
+pub const TOOL_PREFETCH_TIMEOUT_SECS: u64 = 5;
+/// Bounded recent safe read-only args tracked per session for Markov speculative replay.
+pub const TOOL_PREFETCH_MAX_REMEMBERED_ARGS_PER_SESSION: usize = 16;
+/// Maximum session-loaded skills remembered for cross-turn Turn-0 idempotence.
+pub const SESSION_LOADED_SKILLS_MAX: usize = 64;
+/// Skill trigger-count ceiling before Shield flags a "black-hole" over-broad skill (`SKL-006`).
+pub const SKILL_AUDIT_BLACK_HOLE_MAX_TRIGGERS: usize = 12;
+/// Minimum generic/short trigger ratio (out of >= 3 triggers) flagging a broad skill (`SKL-006`).
+pub const SKILL_AUDIT_BLACK_HOLE_MIN_BROAD_TRIGGERS: usize = 3;
+/// Semantic redundancy threshold for flagging colliding sibling skills in Shield (`SKL-007`).
+pub const SKILL_AUDIT_SIBLING_OVERLAP_THRESHOLD: f64 = 0.68;
+
 // ── Batch 2: Beta-Bernoulli Tool Health Circuit Breaker, Write-Epoch Read Cache, OOV-IDF Jargon ──
 pub const TOOL_HEALTH_PRIOR_ALPHA: f64 = 2.0;
 pub const TOOL_HEALTH_PRIOR_BETA: f64 = 0.5;

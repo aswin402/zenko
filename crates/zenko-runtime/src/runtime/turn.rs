@@ -1297,6 +1297,7 @@ impl AgentRuntime {
                     compacted_this_iter = true;
                     self.clear_session_output_dedup(&session_id);
                     self.clear_session_scoped_rules(&session_id);
+                    self.clear_session_loaded_skills(&session_id);
                     self.emit(AgentEvent::OrchestratorUpdated {
                         session_id: session_id.clone(),
                         stage: ORCH_STAGE_COMPACTION.into(),
@@ -1441,12 +1442,14 @@ impl AgentRuntime {
                         &live_skills,
                         lift_base.as_ref(),
                     );
+                    let session_loaded_skills = self.snapshot_session_loaded_skills(&session_id);
                     let matched_skills =
-                        crate::context_engine::match_relevant_skills_with_adjustments(
+                        crate::context_engine::match_relevant_skills_with_session_state(
                             user_text,
                             &live_skills,
                             zenko_core::SKILL_MATCH_MAX_SUGGESTIONS,
                             Some(&lift_adj),
+                            Some(&session_loaded_skills),
                         );
                     if !matched_skills.is_empty() {
                         let mut rec = format!(
@@ -3334,6 +3337,7 @@ impl AgentRuntime {
                                     "{}skills/{loaded_slug}",
                                     zenko_core::CONTEXT_URI_SCHEME
                                 ));
+                                self.mark_session_skill_loaded(&session_id, &loaded_slug);
                                 turn_loaded_skills.insert(loaded_slug);
                             }
                             if eff_tool_name == zenko_core::TOOL_READ_FILE

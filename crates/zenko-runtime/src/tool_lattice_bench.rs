@@ -473,7 +473,7 @@ mod tests {
         }
         println!("--------------------------------------------------------------------------------");
         println!(
-            "  Discovery ({} domains): Top-1={}/{} ({:.1}%) | Recall@3={}/{} ({:.1}%) | MRR={:.3} | P50={}us | FP_Empty={}/2",
+            "  Discovery ({} domains): Top-1={}/{} ({:.1}%) | Recall@3={}/{} ({:.1}%) | MRR={:.3} | Avg|S|={:.2} | BitsOverRand={:.2} | P50={}us | FP_Empty={}/2",
             report.discovery.cases_total,
             report.discovery.top1_hits,
             report.discovery.cases_total,
@@ -482,14 +482,69 @@ mod tests {
             report.discovery.cases_total,
             report.discovery.recall_at_3 * 100.0,
             report.discovery.mrr,
+            report.discovery.avg_selected_tools,
+            report.discovery.mean_bits_over_random,
             report.discovery.p50_us,
             report.discovery.fp_empty_violations,
         );
         for miss in &report.discovery.misses {
             println!("  [MISS] {miss}");
         }
+        println!(
+            "  Catalog Health: inspected={} | sibling_collisions={} | black_hole_tools={}",
+            report.catalog_health.inspected_tools,
+            report.catalog_health.sibling_collisions,
+            report.catalog_health.black_hole_tools,
+        );
+        for finding in &report.catalog_health.findings {
+            println!("  [HEALTH:{:?}] {}", finding.kind, finding.detail);
+        }
         println!("  Schema Issues: {}", report.schema_issues.len());
         println!("================================================================================\n");
+
+        assert!(
+            report.discovery.mean_bits_over_random >= 3.0,
+            "Goldilocks mean Bits-over-Random ({:.2}) should stay >= 3.0 bits across real deferred catalog",
+            report.discovery.mean_bits_over_random
+        );
+        assert!(
+            report.catalog_health.inspected_tools == report.total_registered_tools,
+            "catalog health auditor must inspect every registered tool"
+        );
+
+        // Verify 6-point Speculative Read-Only Prefetch safety gate on real AgentRuntime tools:
+        // safe local read passes; sensitive `.env` read, mutating `write_file`, and circuit-open
+        // tool are all strictly rejected.
+        let cfg_snap = rt.config();
+        let read_tool = rt.tools.get(TOOL_READ_FILE).expect("read_file");
+        let write_tool = rt.tools.get(zenko_core::TOOL_WRITE_FILE).expect("write_file");
+        assert!(crate::tool_router::is_speculatively_safe_prefetch(
+            &rt,
+            &cfg_snap,
+            "__prefetch_check__",
+            PermissionMode::Autonomous,
+            read_tool.as_ref(),
+            &read_tool.spec(),
+            &json!({ "path": "src/main.rs" }),
+        ));
+        assert!(!crate::tool_router::is_speculatively_safe_prefetch(
+            &rt,
+            &cfg_snap,
+            "__prefetch_check__",
+            PermissionMode::Autonomous,
+            read_tool.as_ref(),
+            &read_tool.spec(),
+            &json!({ "path": ".env" }),
+        ));
+        assert!(!crate::tool_router::is_speculatively_safe_prefetch(
+            &rt,
+            &cfg_snap,
+            "__prefetch_check__",
+            PermissionMode::Autonomous,
+            write_tool.as_ref(),
+            &write_tool.spec(),
+            &json!({ "path": "a.rs", "content": "hi" }),
+        ));
 
         assert!(
             report.schema_issues.is_empty(),

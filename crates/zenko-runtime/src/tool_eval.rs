@@ -50,6 +50,10 @@ pub struct CatalogDiscoveryAudit {
     pub top3_hits: usize,
     pub recall_at_3: f64,
     pub mrr: f64,
+    #[serde(default)]
+    pub avg_selected_tools: f64,
+    #[serde(default)]
+    pub mean_bits_over_random: f64,
     pub p50_us: u64,
     pub fp_empty_violations: usize,
     pub misses: Vec<String>,
@@ -60,6 +64,8 @@ pub struct FullCatalogAuditReport {
     pub total_registered_tools: usize,
     pub scopes: Vec<ScopeWireBudgetReport>,
     pub discovery: CatalogDiscoveryAudit,
+    #[serde(default)]
+    pub catalog_health: zenko_tools::ToolCatalogHealthReport,
     pub schema_issues: Vec<String>,
 }
 
@@ -227,9 +233,16 @@ pub fn audit_full_runtime_catalog(rt: &AgentRuntime) -> Result<FullCatalogAuditR
     let mut top1_hits = 0usize;
     let mut top3_hits = 0usize;
     let mut mrr_sum = 0.0f64;
+    let mut selected_sum = 0usize;
+    let mut bits_sum = 0.0f64;
     let mut misses = Vec::new();
     let mut latencies_us = Vec::with_capacity(FULL_CATALOG_DISCOVERY_CASES.len());
     let empty_demoted = BTreeSet::new();
+    let deferred_pool_size = scopes
+        .first()
+        .map(|s| s.deferred_tools)
+        .unwrap_or(all_specs.len())
+        .max(1);
 
     for &(query, expected_any) in FULL_CATALOG_DISCOVERY_CASES {
         let t0 = Instant::now();
@@ -241,9 +254,12 @@ pub fn audit_full_runtime_catalog(rt: &AgentRuntime) -> Result<FullCatalogAuditR
             |s| main_scope.permits_spec(s),
         );
         latencies_us.push(t0.elapsed().as_micros() as u64);
+        selected_sum += hits.len();
         let pos = hits
             .iter()
             .position(|s| expected_any.contains(&s.name.as_str()));
+        bits_sum +=
+            zenko_tools::compute_bits_over_random(hits.len(), deferred_pool_size, pos.is_some());
         match pos {
             Some(idx) => {
                 if idx == 0 {
@@ -295,6 +311,7 @@ pub fn audit_full_runtime_catalog(rt: &AgentRuntime) -> Result<FullCatalogAuditR
     }
 
     let total_cases = FULL_CATALOG_DISCOVERY_CASES.len().max(1);
+    let catalog_health = rt.tools.audit_catalog_health();
     Ok(FullCatalogAuditReport {
         total_registered_tools: all_specs.len(),
         scopes,
@@ -304,10 +321,13 @@ pub fn audit_full_runtime_catalog(rt: &AgentRuntime) -> Result<FullCatalogAuditR
             top3_hits,
             recall_at_3: top3_hits as f64 / total_cases as f64,
             mrr: mrr_sum / total_cases as f64,
+            avg_selected_tools: selected_sum as f64 / total_cases as f64,
+            mean_bits_over_random: bits_sum / total_cases as f64,
             p50_us,
             fp_empty_violations,
             misses,
         },
+        catalog_health,
         schema_issues,
     })
 }
