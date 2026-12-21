@@ -1,15 +1,19 @@
-//! CLI handler for `zenko zcraft` — Pure-Rust Office & PDF productivity subcommands.
+//! CLI handler for `zenko zcraft` — Pure-Rust PDF & DOCX productivity subcommands.
 
 use crate::cli::ZCraftCmd;
 use anyhow::{Context, Result};
+use chrono::Utc;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 use zenko_zcraft::{
-    CellAlign, DetailLevel, PdfCreateSpec, ZCraftBlock, build_pdf_bytes, diff_document_texts,
-    fill_pdf_forms, inspect_pdf_bytes, list_pdf_forms_bytes, merge_pdf_bytes,
-    render_pdf_pages_to_png, split_pdf_bytes, validate_pdf_bytes, watermark_pdf_bytes,
+    CellAlign, DetailLevel, DocxCreateSpec, DocxEditRequest, DocxRedlineRequest, PdfCreateSpec,
+    ZCraftBlock, build_docx_bytes, build_pdf_bytes, diff_document_texts, docx_to_markdown,
+    docx_to_pdf_bytes, edit_docx_bytes, fill_docx_template_bytes, fill_pdf_forms,
+    inspect_docx_bytes, inspect_pdf_bytes, list_pdf_forms_bytes, merge_pdf_bytes,
+    redline_docx_bytes, render_pdf_pages_to_png, split_pdf_bytes, validate_docx_bytes,
+    validate_pdf_bytes, watermark_pdf_bytes,
 };
 
 pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
@@ -17,9 +21,35 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
         ZCraftCmd::Inspect { file, detail } => {
             let bytes = std::fs::read(&file)
                 .with_context(|| format!("failed to read `{}`", file.display()))?;
-            let doc = inspect_pdf_bytes(&bytes, Some(file.display().to_string()))
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-            let view = doc.to_view_json(DetailLevel::parse(Some(&detail)));
+            let lvl = DetailLevel::parse(Some(&detail));
+            let view = match ext_lower(&file).as_str() {
+                "docx" => {
+                    let s = inspect_docx_bytes(&bytes, Some(file.display().to_string()))
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    let mut v = s.doc.to_view_json(lvl);
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert(
+                            "docx_telemetry".into(),
+                            json!({
+                                "paragraph_count": s.paragraph_count,
+                                "table_count": s.table_count,
+                                "tracked_insertions": s.tracked_insertions,
+                                "tracked_deletions": s.tracked_deletions,
+                                "comment_count": s.comment_count,
+                                "header_parts": s.header_parts,
+                                "footer_parts": s.footer_parts,
+                                "media_count": s.media_count,
+                            }),
+                        );
+                    }
+                    v
+                }
+                _ => {
+                    let doc = inspect_pdf_bytes(&bytes, Some(file.display().to_string()))
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    doc.to_view_json(lvl)
+                }
+            };
             print_value(&view, json_out);
         }
         ZCraftCmd::CreatePdf {
@@ -35,17 +65,7 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
             watermark,
             no_page_numbers,
         } => {
-            let markdown = match (from_md, text) {
-                (Some(path), extra) => {
-                    let body = std::fs::read_to_string(&path)
-                        .with_context(|| format!("failed to read `{}`", path.display()))?;
-                    Some(match extra {
-                        Some(t) if !t.trim().is_empty() => format!("{body}\n\n{t}"),
-                        _ => body,
-                    })
-                }
-                (None, extra) => extra,
-            };
+            let markdown = read_opt_md(from_md.as_deref(), text)?;
             let spec = PdfCreateSpec {
                 title,
                 subtitle,
@@ -62,11 +82,162 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
             };
             let (bytes, receipt) = build_pdf_bytes(&spec).map_err(|e| anyhow::anyhow!("{e}"))?;
             write_parent_and_file(&output, &bytes)?;
-            let out = json!({
-                "output": output.display().to_string(),
-                "receipt": receipt,
-            });
-            print_value(&out, json_out);
+            print_value(
+                &json!({ "output": output.display().to_string(), "receipt": receipt }),
+                json_out,
+            );
+        }
+        ZCraftCmd::CreateDocx {
+            output,
+            from_md,
+            text,
+            title,
+            subtitle,
+            author,
+            header,
+            theme,
+            page_size,
+            no_page_numbers,
+        } => {
+            let markdown = read_opt_md(from_md.as_deref(), text)?;
+            let spec = DocxCreateSpec {
+                title,
+                subtitle,
+                author,
+                subject: None,
+                header_text: header,
+                theme: Some(theme),
+                page_size: Some(page_size),
+                page_numbers: !no_page_numbers,
+                markdown,
+                blocks: Vec::new(),
+            };
+            let (bytes, receipt) = build_docx_bytes(&spec).map_err(|e| anyhow::anyhow!("{e}"))?;
+            write_parent_and_file(&output, &bytes)?;
+            print_value(
+                &json!({ "output": output.display().to_string(), "receipt": receipt }),
+                json_out,
+            );
+        }
+        ZCraftCmd::EditDocx {
+            input,
+            output,
+            selector,
+            text,
+            find,
+            replace,
+            append,
+        } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let req = DocxEditRequest {
+                selector,
+                text,
+                find,
+                replace,
+                append_paragraph: append,
+            };
+            let (updated, receipt) =
+                edit_docx_bytes(&src, &req).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let target = output.unwrap_or(input);
+            write_parent_and_file(&target, &updated)?;
+            print_value(
+                &json!({ "output": target.display().to_string(), "receipt": receipt }),
+                json_out,
+            );
+        }
+        ZCraftCmd::Redline {
+            input,
+            output,
+            selector,
+            find,
+            replace,
+            author,
+            comment,
+        } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let req = DocxRedlineRequest {
+                selector,
+                find,
+                replace,
+                author,
+                timestamp_iso: Some(Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+                comment,
+            };
+            let (updated, receipt) =
+                redline_docx_bytes(&src, &req).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let target = output.unwrap_or(input);
+            write_parent_and_file(&target, &updated)?;
+            print_value(
+                &json!({ "output": target.display().to_string(), "receipt": receipt }),
+                json_out,
+            );
+        }
+        ZCraftCmd::FillTemplate {
+            input,
+            output,
+            vars_json,
+        } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let vars: serde_json::Value =
+                serde_json::from_str(&vars_json).context("invalid JSON passed to --vars-json")?;
+            let (filled, receipt) =
+                fill_docx_template_bytes(&src, &vars).map_err(|e| anyhow::anyhow!("{e}"))?;
+            write_parent_and_file(&output, &filled)?;
+            print_value(
+                &json!({ "output": output.display().to_string(), "receipt": receipt }),
+                json_out,
+            );
+        }
+        ZCraftCmd::Convert {
+            input,
+            output,
+            theme,
+            page_size,
+        } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let src_ext = ext_lower(&input);
+            let dst_ext = ext_lower(&output);
+            let bytes = match (src_ext.as_str(), dst_ext.as_str()) {
+                ("docx", "pdf") => docx_to_pdf_bytes(&src, Some(&theme), Some(&page_size))
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
+                    .0,
+                ("docx", "md" | "markdown" | "txt") => docx_to_markdown(&src)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
+                    .into_bytes(),
+                ("md" | "markdown" | "txt", "pdf") => build_pdf_bytes(&PdfCreateSpec {
+                    theme: Some(theme),
+                    page_size: Some(page_size),
+                    page_numbers: true,
+                    markdown: Some(String::from_utf8_lossy(&src).into_owned()),
+                    ..Default::default()
+                })
+                .map_err(|e| anyhow::anyhow!("{e}"))?
+                .0,
+                ("md" | "markdown" | "txt", "docx") => build_docx_bytes(&DocxCreateSpec {
+                    theme: Some(theme),
+                    page_size: Some(page_size),
+                    page_numbers: true,
+                    markdown: Some(String::from_utf8_lossy(&src).into_owned()),
+                    ..Default::default()
+                })
+                .map_err(|e| anyhow::anyhow!("{e}"))?
+                .0,
+                ("pdf", "md" | "markdown" | "txt") => {
+                    let doc =
+                        inspect_pdf_bytes(&src, None).map_err(|e| anyhow::anyhow!("{e}"))?;
+                    doc.plain_text().into_bytes()
+                }
+                (f, t) => anyhow::bail!("unsupported conversion `{f}` -> `{t}`"),
+            };
+            write_parent_and_file(&output, &bytes)?;
+            print_value(
+                &json!({ "output": output.display().to_string(), "bytes": bytes.len() }),
+                json_out,
+            );
         }
         ZCraftCmd::Merge { output, inputs } => {
             let mut bufs = Vec::with_capacity(inputs.len());
@@ -165,11 +336,17 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
         } => {
             let src = std::fs::read(&input)
                 .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let pdf_bytes = match ext_lower(&input).as_str() {
+                "docx" => docx_to_pdf_bytes(&src, None, None)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
+                    .0,
+                _ => src,
+            };
             let stem = input
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("page");
-            let rendered = render_pdf_pages_to_png(src, pages.as_deref(), Some(dpi))
+            let rendered = render_pdf_pages_to_png(pdf_bytes, pages.as_deref(), Some(dpi))
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             std::fs::create_dir_all(&out_dir)?;
             let mut files = Vec::with_capacity(rendered.len());
@@ -189,9 +366,15 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
         ZCraftCmd::Verify { input, pdf_a } => {
             let src = std::fs::read(&input)
                 .with_context(|| format!("failed to read `{}`", input.display()))?;
-            let report =
-                validate_pdf_bytes(&src, pdf_a).map_err(|e| anyhow::anyhow!("{e}"))?;
-            print_value(&serde_json::to_value(&report)?, json_out);
+            let val = match ext_lower(&input).as_str() {
+                "docx" => serde_json::to_value(
+                    validate_docx_bytes(&src).map_err(|e| anyhow::anyhow!("{e}"))?,
+                )?,
+                _ => serde_json::to_value(
+                    validate_pdf_bytes(&src, pdf_a).map_err(|e| anyhow::anyhow!("{e}"))?,
+                )?,
+            };
+            print_value(&val, json_out);
         }
         ZCraftCmd::Diff { file_a, file_b } => {
             let text_a = read_plain_for_diff(&file_a)?;
@@ -200,28 +383,52 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
             print_value(&serde_json::to_value(&report)?, json_out);
         }
         ZCraftCmd::Bench => {
-            run_stage1_bench(json_out)?;
+            run_zcraft_bench(json_out)?;
         }
     }
     Ok(())
 }
 
-fn read_plain_for_diff(path: &Path) -> Result<String> {
-    let bytes = std::fs::read(path).with_context(|| format!("failed to read `{}`", path.display()))?;
-    let is_pdf = path
-        .extension()
+fn ext_lower(path: &Path) -> String {
+    path.extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
-    if is_pdf {
-        let doc = inspect_pdf_bytes(&bytes, Some(path.display().to_string()))
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        Ok(doc.plain_text())
-    } else {
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+fn read_opt_md(from_md: Option<&Path>, text: Option<String>) -> Result<Option<String>> {
+    match (from_md, text) {
+        (Some(path), extra) => {
+            let body = std::fs::read_to_string(path)
+                .with_context(|| format!("failed to read `{}`", path.display()))?;
+            Ok(Some(match extra {
+                Some(t) if !t.trim().is_empty() => format!("{body}\n\n{t}"),
+                _ => body,
+            }))
+        }
+        (None, extra) => Ok(extra),
     }
 }
 
-fn run_stage1_bench(json_out: bool) -> Result<()> {
+fn read_plain_for_diff(path: &Path) -> Result<String> {
+    let bytes = std::fs::read(path).with_context(|| format!("failed to read `{}`", path.display()))?;
+    match ext_lower(path).as_str() {
+        "pdf" => Ok(inspect_pdf_bytes(&bytes, Some(path.display().to_string()))
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .plain_text()),
+        "docx" => Ok(inspect_docx_bytes(&bytes, Some(path.display().to_string()))
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .doc
+            .plain_text()),
+        _ => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+    }
+}
+
+fn round2(ms: f64) -> f64 {
+    (ms * 100.0).round() / 100.0
+}
+
+fn run_zcraft_bench(json_out: bool) -> Result<()> {
     let rows: Vec<Vec<String>> = (1..=40)
         .map(|i| {
             vec![
@@ -231,9 +438,9 @@ fn run_stage1_bench(json_out: bool) -> Result<()> {
             ]
         })
         .collect();
-    let spec = PdfCreateSpec {
+    let pdf_spec = PdfCreateSpec {
         title: Some("Zenko ZCraft Benchmark".into()),
-        subtitle: Some("Stage 1 Pure-Rust Latency & Throughput Proof".into()),
+        subtitle: Some("Stage 1 + Stage 2 Pure-Rust Latency Proof".into()),
         author: Some("Zenko".into()),
         subject: Some("Benchmark".into()),
         header_text: Some("Zenko ZCraft".into()),
@@ -242,27 +449,27 @@ fn run_stage1_bench(json_out: bool) -> Result<()> {
         margin_pt: None,
         page_numbers: true,
         watermark: Some("BENCH".into()),
-        markdown: Some("# Summary\n\nMeasuring krilla PDF build, lopdf ops, and hayro CPU rasterization.".into()),
+        markdown: Some("# Summary\n\nMeasuring krilla PDF, lopdf ops, hayro CPU PNG, and surgical DOCX.".into()),
         blocks: vec![ZCraftBlock::Table {
             caption: Some("40-Row Multi-Page Table".into()),
             headers: vec!["ID".into(), "Item".into(), "Metric".into()],
-            rows,
+            rows: rows.clone(),
             alignments: vec![CellAlign::Left, CellAlign::Left, CellAlign::Right],
         }],
     };
 
     let t0 = Instant::now();
-    let (pdf_bytes, create_rcpt) = build_pdf_bytes(&spec).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let create_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let (pdf_bytes, create_rcpt) = build_pdf_bytes(&pdf_spec).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let create_pdf_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     let t1 = Instant::now();
     let doc = inspect_pdf_bytes(&pdf_bytes, None).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let inspect_ms = t1.elapsed().as_secs_f64() * 1000.0;
+    let inspect_pdf_ms = t1.elapsed().as_secs_f64() * 1000.0;
 
     let t2 = Instant::now();
     let pngs = render_pdf_pages_to_png(pdf_bytes.clone(), Some("1"), Some(144.0))
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let render_ms = t2.elapsed().as_secs_f64() * 1000.0;
+    let render_png_ms = t2.elapsed().as_secs_f64() * 1000.0;
 
     let t3 = Instant::now();
     let (merged, merge_rcpt) =
@@ -274,23 +481,91 @@ fn run_stage1_bench(json_out: bool) -> Result<()> {
     let split_ms = t4.elapsed().as_secs_f64() * 1000.0;
 
     let t5 = Instant::now();
-    let report = validate_pdf_bytes(&pdf_bytes, true).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let validate_ms = t5.elapsed().as_secs_f64() * 1000.0;
+    let pdf_report = validate_pdf_bytes(&pdf_bytes, true).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let validate_pdf_ms = t5.elapsed().as_secs_f64() * 1000.0;
+
+    // Stage 2 DOCX benchmarks
+    let t6 = Instant::now();
+    let (docx_bytes, docx_rcpt) = build_docx_bytes(&DocxCreateSpec {
+        title: Some("Contract {{version}}".into()),
+        author: Some("Zenko".into()),
+        header_text: Some("Zenko Legal".into()),
+        theme: Some("vermilion_print".into()),
+        page_size: Some("a4".into()),
+        page_numbers: true,
+        markdown: Some("# Terms\n\nClient {{client}} agrees to net 60 days.".into()),
+        blocks: vec![ZCraftBlock::Table {
+            caption: None,
+            headers: vec!["ID".into(), "Item".into(), "Metric".into()],
+            rows,
+            alignments: vec![CellAlign::Left, CellAlign::Left, CellAlign::Right],
+        }],
+        ..Default::default()
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let create_docx_ms = t6.elapsed().as_secs_f64() * 1000.0;
+
+    let t7 = Instant::now();
+    let (tpl_docx, _) = fill_docx_template_bytes(
+        &docx_bytes,
+        &json!({ "version": "2.0", "client": "Acme Labs" }),
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let fill_template_ms = t7.elapsed().as_secs_f64() * 1000.0;
+
+    let t8 = Instant::now();
+    let (redlined_docx, rl_rcpt) = redline_docx_bytes(
+        &tpl_docx,
+        &DocxRedlineRequest {
+            selector: None,
+            find: Some("net 60 days".into()),
+            replace: "net 30 days".into(),
+            author: "Zenko Legal".into(),
+            timestamp_iso: Some("2026-12-21T12:00:00Z".into()),
+            comment: Some("Policy alignment".into()),
+        },
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let redline_docx_ms = t8.elapsed().as_secs_f64() * 1000.0;
+
+    let t9 = Instant::now();
+    let docx_val = validate_docx_bytes(&redlined_docx).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let validate_docx_ms = t9.elapsed().as_secs_f64() * 1000.0;
+
+    let t10 = Instant::now();
+    let (_conv_pdf, _) = docx_to_pdf_bytes(&redlined_docx, Some("vermilion_print"), Some("a4"))
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let docx_to_pdf_ms = t10.elapsed().as_secs_f64() * 1000.0;
 
     let summary = json!({
-        "pages_created": create_rcpt.pages,
-        "pdf_bytes": create_rcpt.bytes,
-        "inspected_pages": doc.metadata.page_count,
-        "preview_png_bytes": pngs.first().map_or(0, |p| p.byte_len),
-        "merged_pages": merge_rcpt.total_pages,
-        "pdf_a_valid": report.valid,
+        "pdf": {
+            "pages_created": create_rcpt.pages,
+            "pdf_bytes": create_rcpt.bytes,
+            "inspected_pages": doc.metadata.page_count,
+            "preview_png_bytes": pngs.first().map_or(0, |p| p.byte_len),
+            "merged_pages": merge_rcpt.total_pages,
+            "pdf_a_valid": pdf_report.valid,
+        },
+        "docx": {
+            "docx_bytes": docx_rcpt.bytes,
+            "redlined_paragraphs": rl_rcpt.paragraphs_redlined,
+            "tracked_insertions": docx_val.tracked_insertions,
+            "tracked_deletions": docx_val.tracked_deletions,
+            "comments": docx_val.comment_count,
+            "valid": docx_val.valid,
+        },
         "timings_ms": {
-            "create_pdf": (create_ms * 100.0).round() / 100.0,
-            "inspect_pdf": (inspect_ms * 100.0).round() / 100.0,
-            "render_png_144dpi": (render_ms * 100.0).round() / 100.0,
-            "merge_2x": (merge_ms * 100.0).round() / 100.0,
-            "split_1_2": (split_ms * 100.0).round() / 100.0,
-            "validate_pdf_a": (validate_ms * 100.0).round() / 100.0,
+            "create_pdf": round2(create_pdf_ms),
+            "inspect_pdf": round2(inspect_pdf_ms),
+            "render_png_144dpi": round2(render_png_ms),
+            "merge_2x": round2(merge_ms),
+            "split_1_2": round2(split_ms),
+            "validate_pdf_a": round2(validate_pdf_ms),
+            "create_docx": round2(create_docx_ms),
+            "fill_docx_template": round2(fill_template_ms),
+            "redline_docx": round2(redline_docx_ms),
+            "validate_docx": round2(validate_docx_ms),
+            "docx_to_pdf": round2(docx_to_pdf_ms),
         }
     });
     print_value(&summary, json_out);

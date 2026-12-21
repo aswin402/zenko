@@ -1,12 +1,15 @@
 //! Deferred `zcraft` Tool — 100% Pure-Rust Office & PDF Productivity Suite.
 //!
-//! Stage 1 delivers:
-//! - `inspect`: PDF metadata/pages/text/forms + structured extraction fallback for DOCX/PPTX/XLSX/MD/TXT
-//! - `create_pdf`: High-craft multi-page PDF compiler (`krilla`) from Markdown or structured `blocks`
-//! - `merge_pdf` / `split_pdf` / `watermark_pdf`: Structural PDF operations (`lopdf`)
-//! - `list_forms` / `fill_form`: AcroForm inspection & filling (`lopdf`)
-//! - `preview`: 100% pure-Rust CPU PDF -> PNG rasterization (`hayro`) with automatic vision attachment
-//! - `verify`: Deterministic structural & PDF/A compliance linter
+//! Stage 1 + Stage 2 capabilities (zero Python/Node/LibreOffice/Poppler):
+//! - `inspect`: PDF & DOCX structural inspection (metadata, pages, tracked changes, comments, outline, text)
+//! - `create_pdf` / `create_docx`: High-craft styled multi-page PDF (`krilla`) & ECMA-376 DOCX creation
+//! - `edit_docx`: Lossless path-addressed (`p[N]`, `table[T].r[R].c[C]`) & cross-run coalesced DOCX editing
+//! - `redline_docx`: Native Word Tracked Changes (`<w:ins>`/`<w:del>`) + `<w:comment>` redlining
+//! - `fill_template`: Lossless DOCX zero-regex FSM template engine (`{{var}}`, `{{#if}}`, `{{#each}}`)
+//! - `convert`: Pure-Rust cross-format conversion (DOCX->PDF/MD, MD->PDF/DOCX, PDF->MD/TXT)
+//! - `merge_pdf` / `split_pdf` / `watermark_pdf` / `list_forms` / `fill_form`: Structural PDF & AcroForms
+//! - `preview`: Pure-Rust CPU PNG rasterization (`hayro`, including DOCX -> krilla PDF -> hayro PNG!)
+//! - `verify`: Deterministic structural, OOXML tag-balance, unresolved-placeholder & PDF/A linter
 //! - `diff`: Linear-memory Myers paragraph + inline word diff
 
 use crate::doc_extract::try_extract_local_document;
@@ -26,10 +29,12 @@ use zenko_core::{
 };
 use zenko_zcraft::constants::{DOCUMENT_THEMES, MAX_DOC_FILE_BYTES, PAGE_SIZE_PRESETS};
 use zenko_zcraft::{
-    DetailLevel, DocumentFormat, PdfCreateSpec, ZCraftBlock, ZCraftDoc, ZCraftError,
-    build_pdf_bytes, diff_document_texts, fill_pdf_forms, inspect_pdf_bytes, list_pdf_forms_bytes,
-    merge_pdf_bytes, render_pdf_pages_to_png, split_pdf_bytes, validate_pdf_bytes,
-    watermark_pdf_bytes,
+    DetailLevel, DocumentFormat, DocxCreateSpec, DocxEditRequest, DocxRedlineRequest,
+    PdfCreateSpec, ZCraftBlock, ZCraftDoc, ZCraftError, build_docx_bytes, build_pdf_bytes,
+    diff_document_texts, docx_to_markdown, docx_to_pdf_bytes, edit_docx_bytes,
+    fill_docx_template_bytes, fill_pdf_forms, inspect_docx_bytes, inspect_pdf_bytes,
+    list_pdf_forms_bytes, merge_pdf_bytes, redline_docx_bytes, render_pdf_pages_to_png,
+    split_pdf_bytes, validate_docx_bytes, validate_pdf_bytes, watermark_pdf_bytes,
 };
 
 pub struct ZCraftTool;
@@ -68,69 +73,45 @@ impl Tool for ZCraftTool {
         let page_sizes: Vec<&str> = PAGE_SIZE_PRESETS.iter().map(|p| p.id).collect();
         ToolSpec {
             name: TOOL_ZCRAFT.into(),
-            description: "Pure-Rust PDF & document productivity engine (ZCraft): create styled multi-page PDFs from Markdown/blocks, inspect metadata & text, merge/split/watermark PDFs, list/fill AcroForm fields, rasterize PDF pages to PNG previews, validate PDF/A compliance, and diff documents.".into(),
+            description: "Pure-Rust PDF & DOCX productivity suite (ZCraft): create styled PDFs/DOCX from Markdown/blocks, surgically edit or redline DOCX with Tracked Changes & comments, fill templates, convert DOCX/PDF/MD, merge/split/watermark PDFs, fill AcroForms, rasterize PNG previews, validate, and diff.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
                         "enum": ZCRAFT_ACTIONS,
-                        "description": "Operation: `inspect`, `create_pdf`, `merge_pdf`, `split_pdf`, `watermark_pdf`, `list_forms`, `fill_form`, `preview`, `verify`, or `diff`"
+                        "description": "Operation: `inspect`, `create_pdf`, `create_docx`, `edit_docx`, `redline_docx`, `fill_template`, `convert`, `merge_pdf`, `split_pdf`, `watermark_pdf`, `list_forms`, `fill_form`, `preview`, `verify`, or `diff`"
                     },
-                    "path": {
-                        "type": "string",
-                        "description": "Input document path (workspace-relative, `hub:...`, or `artifact:...`)"
-                    },
-                    "output": {
-                        "type": "string",
-                        "description": "Output file path (workspace-relative or `hub:...`) for mutating actions"
-                    },
-                    "inputs": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Ordered input PDF paths for `merge_pdf` (2..32 files)"
-                    },
-                    "path_b": {
-                        "type": "string",
-                        "description": "Second document path for `diff`"
-                    },
-                    "detail_level": {
-                        "type": "string",
-                        "enum": ["metadata_only", "summary", "full"],
-                        "description": "Verbosity for `inspect` (default `summary`)"
-                    },
-                    "title": { "type": "string", "description": "Document title for `create_pdf`" },
-                    "subtitle": { "type": "string", "description": "Optional subtitle for `create_pdf`" },
-                    "author": { "type": "string", "description": "Optional author metadata for `create_pdf`" },
-                    "subject": { "type": "string", "description": "Optional subject metadata for `create_pdf`" },
-                    "header_text": { "type": "string", "description": "Optional running header text on pages 2+" },
-                    "theme": {
-                        "type": "string",
-                        "enum": themes,
-                        "description": "60/30/10 document theme (default `vermilion_print`)"
-                    },
-                    "page_size": {
-                        "type": "string",
-                        "enum": page_sizes,
-                        "description": "Page geometry preset (default `letter`)"
-                    },
+                    "path": { "type": "string", "description": "Input document path (workspace-relative, `hub:...`, or `artifact:...`)" },
+                    "output": { "type": "string", "description": "Output file path (workspace-relative or `hub:...`) for mutating actions" },
+                    "inputs": { "type": "array", "items": { "type": "string" }, "description": "Ordered input PDF paths for `merge_pdf` (2..32 files)" },
+                    "path_b": { "type": "string", "description": "Second document path for `diff`" },
+                    "detail_level": { "type": "string", "enum": ["metadata_only", "summary", "full"], "description": "Verbosity for `inspect` (default `summary`)" },
+                    "title": { "type": "string", "description": "Document title for `create_pdf` / `create_docx`" },
+                    "subtitle": { "type": "string", "description": "Optional subtitle" },
+                    "author": { "type": "string", "description": "Author name for metadata or `redline_docx` Tracked Changes" },
+                    "subject": { "type": "string", "description": "Optional subject metadata" },
+                    "header_text": { "type": "string", "description": "Optional running header text" },
+                    "theme": { "type": "string", "enum": themes, "description": "60/30/10 document theme (default `vermilion_print`)" },
+                    "page_size": { "type": "string", "enum": page_sizes, "description": "Page geometry preset (default `letter`)" },
                     "margin_pt": { "type": "number", "description": "Page margin in PDF points (18..144, default 54)" },
                     "page_numbers": { "type": "boolean", "description": "Render `Page N / M` footer (default true)" },
                     "watermark": { "type": "string", "description": "Diagonal translucent watermark text (e.g. `DRAFT`, `CONFIDENTIAL`)" },
-                    "markdown": { "type": "string", "description": "Markdown body for `create_pdf`" },
-                    "markdown_file": { "type": "string", "description": "Optional path to a Markdown file to compile in `create_pdf`" },
-                    "blocks": {
-                        "type": "array",
-                        "items": { "type": "object" },
-                        "description": "Structured ZCraft blocks (`heading`, `paragraph`, `bullet_list`, `ordered_list`, `table`, `callout`, `code_block`, `key_value`, `image`, `divider`, `page_break`)"
-                    },
-                    "pages": { "type": "string", "description": "1-based page range spec like `1`, `1-3`, or `1-3,5` (for `split_pdf`, `watermark_pdf`, `preview`)" },
+                    "markdown": { "type": "string", "description": "Markdown body for `create_pdf` / `create_docx`" },
+                    "markdown_file": { "type": "string", "description": "Optional path to a Markdown file to compile" },
+                    "blocks": { "type": "array", "items": { "type": "object" }, "description": "Structured ZCraft blocks (`heading`, `paragraph`, `bullet_list`, `ordered_list`, `table`, `callout`, `code_block`, `key_value`, `image`, `divider`, `page_break`)" },
+                    "selector": { "type": "string", "description": "Addressable DOCX node selector (`p[N]` or `table[T].r[R].c[C]`) for `edit_docx` / `redline_docx`" },
+                    "text": { "type": "string", "description": "New text for selector-based `edit_docx`" },
+                    "append_paragraph": { "type": "string", "description": "Paragraph text to append to end of DOCX in `edit_docx`" },
+                    "find": { "type": "string", "description": "Literal text to find across coalesced runs in `edit_docx` / `redline_docx`" },
+                    "replace": { "type": "string", "description": "Replacement text in `edit_docx` / `redline_docx`" },
+                    "comment": { "type": "string", "description": "Optional Word margin comment attached to `redline_docx` changes" },
+                    "variables": { "type": "object", "description": "Structured JSON variable map for `fill_template`" },
+                    "target_format": { "type": "string", "enum": ["pdf", "docx", "md", "txt"], "description": "Target format for `convert` (inferred from `output` extension if omitted)" },
+                    "pages": { "type": "string", "description": "1-based page range like `1`, `1-3`, or `1-3,5` (for `split_pdf`, `watermark_pdf`, `preview`)" },
                     "dpi": { "type": "number", "description": "Rasterization DPI for `preview` (72..300, default 144)" },
-                    "values": {
-                        "type": "object",
-                        "description": "Key-value map of AcroForm field names to string values for `fill_form`"
-                    },
-                    "pdf_a": { "type": "boolean", "description": "Enable strict PDF/A compliance checks in `verify` (default false)" }
+                    "values": { "type": "object", "description": "Key-value map of AcroForm field names to values for `fill_form`" },
+                    "pdf_a": { "type": "boolean", "description": "Enable strict PDF/A checks in `verify` (default false)" }
                 },
                 "required": ["action"]
             }),
@@ -144,10 +125,7 @@ impl Tool for ZCraftTool {
         args: Value,
         _cancel: CancellationToken,
     ) -> Result<ToolOutput> {
-        let raw_action = args
-            .get("action")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let raw_action = args.get("action").and_then(Value::as_str).unwrap_or("");
         let Some(action) = ZCraftAction::parse(raw_action) else {
             return Ok(error_output(&ZCraftError::invalid_arg(
                 format!("unknown zcraft action `{raw_action}`"),
@@ -158,6 +136,11 @@ impl Tool for ZCraftTool {
         let result = match action {
             ZCraftAction::Inspect => handle_inspect(ctx, &args).await,
             ZCraftAction::CreatePdf => handle_create_pdf(ctx, &args).await,
+            ZCraftAction::CreateDocx => handle_create_docx(ctx, &args).await,
+            ZCraftAction::EditDocx => handle_edit_docx(ctx, &args).await,
+            ZCraftAction::RedlineDocx => handle_redline_docx(ctx, &args).await,
+            ZCraftAction::FillTemplate => handle_fill_template(ctx, &args).await,
+            ZCraftAction::Convert => handle_convert(ctx, &args).await,
             ZCraftAction::MergePdf => handle_merge_pdf(ctx, &args).await,
             ZCraftAction::SplitPdf => handle_split_pdf(ctx, &args).await,
             ZCraftAction::WatermarkPdf => handle_watermark_pdf(ctx, &args).await,
@@ -176,8 +159,8 @@ impl Tool for ZCraftTool {
 }
 
 fn error_output(err: &ZCraftError) -> ToolOutput {
-    let payload = serde_json::to_string_pretty(&err.to_agent_json())
-        .unwrap_or_else(|_| err.to_string());
+    let payload =
+        serde_json::to_string_pretty(&err.to_agent_json()).unwrap_or_else(|_| err.to_string());
     ToolOutput::err(payload)
 }
 
@@ -242,73 +225,52 @@ fn req_str<'a>(args: &'a Value, key: &str, hint: &str) -> std::result::Result<&'
         .ok_or_else(|| ZCraftError::invalid_arg(format!("missing required parameter `{key}`"), hint))
 }
 
-fn load_document_text_or_ir(
+fn ext_lower(path: &Path) -> String {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+fn load_document_ir(
     path: &Path,
     bytes: &[u8],
     display_path: String,
 ) -> std::result::Result<ZCraftDoc, ZCraftError> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if ext == "pdf" {
-        return inspect_pdf_bytes(bytes, Some(display_path));
+    let ext = ext_lower(path);
+    match ext.as_str() {
+        "pdf" => inspect_pdf_bytes(bytes, Some(display_path)),
+        "docx" => Ok(inspect_docx_bytes(bytes, Some(display_path))?.doc),
+        _ => {
+            if let Ok(Some(extracted)) =
+                try_extract_local_document(path, bytes, DOC_EXTRACT_MAX_OUTPUT_CHARS)
+            {
+                let fmt = DocumentFormat::from_extension(&ext).unwrap_or(DocumentFormat::Text);
+                let mut doc = ZCraftDoc::new(fmt);
+                doc.path = Some(display_path);
+                doc.metadata.byte_size = bytes.len() as u64;
+                doc.metadata.page_count = 1;
+                doc.blocks = zenko_zcraft::parse_markdown_to_blocks(&extracted.markdown);
+                doc.raw_text = Some(extracted.markdown);
+                return Ok(doc);
+            }
+            let text = String::from_utf8_lossy(bytes).into_owned();
+            let fmt = DocumentFormat::from_extension(&ext).unwrap_or(DocumentFormat::Text);
+            let mut doc = ZCraftDoc::new(fmt);
+            doc.path = Some(display_path);
+            doc.metadata.byte_size = bytes.len() as u64;
+            doc.metadata.page_count = 1;
+            doc.blocks = zenko_zcraft::parse_markdown_to_blocks(&text);
+            doc.raw_text = Some(text);
+            Ok(doc)
+        }
     }
-    if let Ok(Some(extracted)) =
-        try_extract_local_document(path, bytes, DOC_EXTRACT_MAX_OUTPUT_CHARS)
-    {
-        let fmt = DocumentFormat::from_extension(&ext).unwrap_or(DocumentFormat::Text);
-        let mut doc = ZCraftDoc::new(fmt);
-        doc.path = Some(display_path);
-        doc.metadata.byte_size = bytes.len() as u64;
-        doc.metadata.page_count = 1;
-        doc.blocks = zenko_zcraft::parse_markdown_to_blocks(&extracted.markdown);
-        doc.raw_text = Some(extracted.markdown);
-        return Ok(doc);
-    }
-    let text = String::from_utf8_lossy(bytes).into_owned();
-    let fmt = DocumentFormat::from_extension(&ext).unwrap_or(DocumentFormat::Text);
-    let mut doc = ZCraftDoc::new(fmt);
-    doc.path = Some(display_path);
-    doc.metadata.byte_size = bytes.len() as u64;
-    doc.metadata.page_count = 1;
-    doc.blocks = zenko_zcraft::parse_markdown_to_blocks(&text);
-    doc.raw_text = Some(text);
-    Ok(doc)
 }
 
-async fn handle_inspect(ctx: &ToolContext, args: &Value) -> std::result::Result<ToolOutput, ZCraftError> {
-    let raw_path = req_str(args, "path", "Pass `path` pointing to a PDF or Office/Markdown file.")?;
-    let resolved = resolve_input(ctx, raw_path)?;
-    let display = format_display_rel_path(&resolved, &ctx.workspace_dir, &ctx.hub_dir, raw_path);
-    let bytes = read_bounded_bytes(&resolved).await?;
-    let detail = DetailLevel::parse(args.get("detail_level").and_then(Value::as_str));
-
-    let view = tokio::task::spawn_blocking(move || {
-        let doc = load_document_text_or_ir(&resolved, &bytes, display)?;
-        Ok::<Value, ZCraftError>(doc.to_view_json(detail))
-    })
-    .await
-    .map_err(|e| ZCraftError::io(format!("worker join failed: {e}"), "Retry inspect."))??;
-
-    Ok(ToolOutput::ok(
-        serde_json::to_string_pretty(&view).unwrap_or_default(),
-    ))
-}
-
-async fn handle_create_pdf(
+async fn resolve_markdown_and_blocks(
     ctx: &ToolContext,
     args: &Value,
-) -> std::result::Result<ToolOutput, ZCraftError> {
-    let raw_out = req_str(
-        args,
-        "output",
-        "Pass `output` (e.g. `report.pdf` or `hub:artifacts/report.pdf`).",
-    )?;
-    let out_path = resolve_output(ctx, raw_out)?;
-    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
-
+) -> std::result::Result<(Option<String>, Vec<ZCraftBlock>), ZCraftError> {
     let mut markdown = args
         .get("markdown")
         .and_then(Value::as_str)
@@ -338,13 +300,73 @@ async fn handle_create_pdf(
         _ => Vec::new(),
     };
 
-    // Jail-validate every Image block path before handing off to krilla
     for block in &mut blocks {
         if let ZCraftBlock::Image { path, .. } = block {
             let safe = resolve_input(ctx, path)?;
             *path = safe.display().to_string();
         }
     }
+    Ok((markdown, blocks))
+}
+
+async fn handle_inspect(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_path = req_str(
+        args,
+        "path",
+        "Pass `path` pointing to a PDF, DOCX, PPTX, XLSX, or Markdown file.",
+    )?;
+    let resolved = resolve_input(ctx, raw_path)?;
+    let display = format_display_rel_path(&resolved, &ctx.workspace_dir, &ctx.hub_dir, raw_path);
+    let bytes = read_bounded_bytes(&resolved).await?;
+    let detail = DetailLevel::parse(args.get("detail_level").and_then(Value::as_str));
+
+    let view = tokio::task::spawn_blocking(move || {
+        if ext_lower(&resolved) == "docx" {
+            let summary = inspect_docx_bytes(&bytes, Some(display))?;
+            let mut val = summary.doc.to_view_json(detail);
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert(
+                    "docx_telemetry".into(),
+                    json!({
+                        "paragraph_count": summary.paragraph_count,
+                        "table_count": summary.table_count,
+                        "tracked_insertions": summary.tracked_insertions,
+                        "tracked_deletions": summary.tracked_deletions,
+                        "comment_count": summary.comment_count,
+                        "header_parts": summary.header_parts,
+                        "footer_parts": summary.footer_parts,
+                        "media_count": summary.media_count,
+                    }),
+                );
+            }
+            return Ok::<Value, ZCraftError>(val);
+        }
+        let doc = load_document_ir(&resolved, &bytes, display)?;
+        Ok(doc.to_view_json(detail))
+    })
+    .await
+    .map_err(|e| ZCraftError::io(format!("worker join failed: {e}"), "Retry inspect."))??;
+
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&view).unwrap_or_default(),
+    ))
+}
+
+async fn handle_create_pdf(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_out = req_str(
+        args,
+        "output",
+        "Pass `output` (e.g. `report.pdf` or `hub:artifacts/report.pdf`).",
+    )?;
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let (markdown, blocks) = resolve_markdown_and_blocks(ctx, args).await?;
 
     if blocks.is_empty()
         && markdown.as_deref().is_none_or(|s| s.trim().is_empty())
@@ -379,14 +401,279 @@ async fn handle_create_pdf(
         .map_err(|e| ZCraftError::layout(format!("PDF build worker failed: {e}"), "Retry create_pdf."))??;
 
     write_output_bytes(&out_path, &pdf_bytes).await?;
-
-    let payload = json!({
-        "success": true,
-        "output": display_out,
-        "receipt": receipt,
-    });
     Ok(ToolOutput::ok(
-        serde_json::to_string_pretty(&payload).unwrap_or_default(),
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_create_docx(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_out = req_str(
+        args,
+        "output",
+        "Pass `output` (e.g. `proposal.docx` or `hub:artifacts/proposal.docx`).",
+    )?;
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let (markdown, blocks) = resolve_markdown_and_blocks(ctx, args).await?;
+
+    if blocks.is_empty()
+        && markdown.as_deref().is_none_or(|s| s.trim().is_empty())
+        && args
+            .get("title")
+            .and_then(Value::as_str)
+            .is_none_or(|s| s.trim().is_empty())
+    {
+        return Err(ZCraftError::invalid_arg(
+            "create_docx requires `markdown`, `markdown_file`, `blocks`, or `title`",
+            "Provide Markdown content or structured `blocks` to compile into a DOCX.",
+        ));
+    }
+
+    let spec = DocxCreateSpec {
+        title: args.get("title").and_then(Value::as_str).map(ToOwned::to_owned),
+        subtitle: args.get("subtitle").and_then(Value::as_str).map(ToOwned::to_owned),
+        author: args.get("author").and_then(Value::as_str).map(ToOwned::to_owned),
+        subject: args.get("subject").and_then(Value::as_str).map(ToOwned::to_owned),
+        header_text: args.get("header_text").and_then(Value::as_str).map(ToOwned::to_owned),
+        theme: args.get("theme").and_then(Value::as_str).map(ToOwned::to_owned),
+        page_size: args.get("page_size").and_then(Value::as_str).map(ToOwned::to_owned),
+        page_numbers: args.get("page_numbers").and_then(Value::as_bool).unwrap_or(true),
+        markdown,
+        blocks,
+    };
+
+    let (docx_bytes, receipt) = tokio::task::spawn_blocking(move || build_docx_bytes(&spec))
+        .await
+        .map_err(|e| ZCraftError::layout(format!("DOCX build worker failed: {e}"), "Retry create_docx."))??;
+
+    write_output_bytes(&out_path, &docx_bytes).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_edit_docx(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(args, "path", "Pass `path` to the `.docx` document to edit.")?;
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw_in);
+    let in_path = resolve_input(ctx, raw_in)?;
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let req = DocxEditRequest {
+        selector: args.get("selector").and_then(Value::as_str).map(ToOwned::to_owned),
+        text: args.get("text").and_then(Value::as_str).map(ToOwned::to_owned),
+        find: args.get("find").and_then(Value::as_str).map(ToOwned::to_owned),
+        replace: args.get("replace").and_then(Value::as_str).map(ToOwned::to_owned),
+        append_paragraph: args
+            .get("append_paragraph")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+    };
+
+    let (updated, receipt) = tokio::task::spawn_blocking(move || edit_docx_bytes(&src_bytes, &req))
+        .await
+        .map_err(|e| ZCraftError::io(format!("edit_docx worker failed: {e}"), "Retry edit_docx."))??;
+
+    write_output_bytes(&out_path, &updated).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_redline_docx(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(args, "path", "Pass `path` to the `.docx` document to redline.")?;
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw_in);
+    let replace = req_str(
+        args,
+        "replace",
+        "Pass `replace` text alongside `find` or `selector` (`p[N]`).",
+    )?
+    .to_string();
+    let in_path = resolve_input(ctx, raw_in)?;
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let req = DocxRedlineRequest {
+        selector: args.get("selector").and_then(Value::as_str).map(ToOwned::to_owned),
+        find: args.get("find").and_then(Value::as_str).map(ToOwned::to_owned),
+        replace,
+        author: args
+            .get("author")
+            .and_then(Value::as_str)
+            .unwrap_or("Zenko")
+            .to_string(),
+        timestamp_iso: Some(Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+        comment: args.get("comment").and_then(Value::as_str).map(ToOwned::to_owned),
+    };
+
+    let (updated, receipt) =
+        tokio::task::spawn_blocking(move || redline_docx_bytes(&src_bytes, &req))
+            .await
+            .map_err(|e| ZCraftError::io(format!("redline worker failed: {e}"), "Retry redline_docx."))??;
+
+    write_output_bytes(&out_path, &updated).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_fill_template(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(args, "path", "Pass `path` to the `.docx` template file.")?;
+    let raw_out = req_str(args, "output", "Pass `output` path for the rendered `.docx`.")?;
+    let vars = args.get("variables").cloned().ok_or_else(|| {
+        ZCraftError::invalid_arg(
+            "missing `variables` JSON object for `fill_template`",
+            "Pass a JSON object mapping template keys to values.",
+        )
+    })?;
+    let in_path = resolve_input(ctx, raw_in)?;
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let (filled, receipt) =
+        tokio::task::spawn_blocking(move || fill_docx_template_bytes(&src_bytes, &vars))
+            .await
+            .map_err(|e| ZCraftError::io(format!("template worker failed: {e}"), "Retry fill_template."))??;
+
+    write_output_bytes(&out_path, &filled).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_convert(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(args, "path", "Pass `path` pointing to the source document.")?;
+    let raw_out = req_str(args, "output", "Pass `output` path for the converted document.")?;
+    let in_path = resolve_input(ctx, raw_in)?;
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let src_ext = ext_lower(&in_path);
+    let dst_ext = args
+        .get("target_format")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| ext_lower(&out_path));
+    let theme = args.get("theme").and_then(Value::as_str).map(ToOwned::to_owned);
+    let page_size = args
+        .get("page_size")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let (out_bytes, detail) = tokio::task::spawn_blocking(move || {
+        match (src_ext.as_str(), dst_ext.as_str()) {
+            ("docx", "pdf") => {
+                let (pdf, rcpt) =
+                    docx_to_pdf_bytes(&src_bytes, theme.as_deref(), page_size.as_deref())?;
+                Ok::<(Vec<u8>, Value), ZCraftError>((pdf, json!({ "receipt": rcpt })))
+            }
+            ("docx", "md" | "markdown" | "txt") => {
+                let md = docx_to_markdown(&src_bytes)?;
+                let len = md.len();
+                Ok((md.into_bytes(), json!({ "bytes": len })))
+            }
+            ("md" | "markdown" | "txt", "pdf") => {
+                let md = String::from_utf8_lossy(&src_bytes).into_owned();
+                let spec = PdfCreateSpec {
+                    theme,
+                    page_size,
+                    page_numbers: true,
+                    markdown: Some(md),
+                    ..Default::default()
+                };
+                let (pdf, rcpt) = build_pdf_bytes(&spec)?;
+                Ok((pdf, json!({ "receipt": rcpt })))
+            }
+            ("md" | "markdown" | "txt", "docx") => {
+                let md = String::from_utf8_lossy(&src_bytes).into_owned();
+                let spec = DocxCreateSpec {
+                    theme,
+                    page_size,
+                    page_numbers: true,
+                    markdown: Some(md),
+                    ..Default::default()
+                };
+                let (docx, rcpt) = build_docx_bytes(&spec)?;
+                Ok((docx, json!({ "receipt": rcpt })))
+            }
+            ("pdf", "md" | "markdown" | "txt") => {
+                let doc = inspect_pdf_bytes(&src_bytes, None)?;
+                let text = doc.plain_text();
+                let len = text.len();
+                Ok((text.into_bytes(), json!({ "bytes": len, "pages": doc.metadata.page_count })))
+            }
+            (from, to) => Err(ZCraftError::invalid_arg(
+                format!("unsupported pure-Rust conversion `{from}` -> `{to}`"),
+                "Supported conversions: `docx->pdf`, `docx->md`, `md->pdf`, `md->docx`, `pdf->md|txt`.",
+            )),
+        }
+    })
+    .await
+    .map_err(|e| ZCraftError::io(format!("convert worker failed: {e}"), "Retry convert."))??;
+
+    write_output_bytes(&out_path, &out_bytes).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "bytes": out_bytes.len(),
+            "detail": detail,
+        }))
+        .unwrap_or_default(),
     ))
 }
 
@@ -409,12 +696,16 @@ async fn handle_merge_pdf(
         })?;
     let mut buffers = Vec::with_capacity(input_arr.len());
     for item in input_arr {
-        let raw = item.as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {
-            ZCraftError::invalid_arg(
-                "each entry in `inputs` must be a non-empty file path string",
-                "Pass an array of PDF path strings.",
-            )
-        })?;
+        let raw = item
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ZCraftError::invalid_arg(
+                    "each entry in `inputs` must be a non-empty file path string",
+                    "Pass an array of PDF path strings.",
+                )
+            })?;
         let p = resolve_input(ctx, raw)?;
         buffers.push(read_bounded_bytes(&p).await?);
     }
@@ -427,13 +718,13 @@ async fn handle_merge_pdf(
     .map_err(|e| ZCraftError::io(format!("merge worker failed: {e}"), "Retry merge_pdf."))??;
 
     write_output_bytes(&out_path, &merged).await?;
-    let payload = json!({
-        "success": true,
-        "output": display_out,
-        "receipt": receipt,
-    });
     Ok(ToolOutput::ok(
-        serde_json::to_string_pretty(&payload).unwrap_or_default(),
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
     ))
 }
 
@@ -443,12 +734,7 @@ async fn handle_split_pdf(
 ) -> std::result::Result<ToolOutput, ZCraftError> {
     let raw_in = req_str(args, "path", "Pass `path` to the source PDF.")?;
     let raw_out = req_str(args, "output", "Pass `output` for the extracted PDF.")?;
-    let pages = req_str(
-        args,
-        "pages",
-        "Pass `pages` such as `1-3` or `1,4-6`.",
-    )?
-    .to_string();
+    let pages = req_str(args, "pages", "Pass `pages` such as `1-3` or `1,4-6`.")?.to_string();
     let in_path = resolve_input(ctx, raw_in)?;
     let out_path = resolve_output(ctx, raw_out)?;
     let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
@@ -460,13 +746,13 @@ async fn handle_split_pdf(
             .map_err(|e| ZCraftError::io(format!("split worker failed: {e}"), "Retry split_pdf."))??;
 
     write_output_bytes(&out_path, &split_bytes).await?;
-    let payload = json!({
-        "success": true,
-        "output": display_out,
-        "receipt": receipt,
-    });
     Ok(ToolOutput::ok(
-        serde_json::to_string_pretty(&payload).unwrap_or_default(),
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
     ))
 }
 
@@ -500,13 +786,13 @@ async fn handle_watermark_pdf(
     .map_err(|e| ZCraftError::io(format!("watermark worker failed: {e}"), "Retry watermark_pdf."))??;
 
     write_output_bytes(&out_path, &wm_bytes).await?;
-    let payload = json!({
-        "success": true,
-        "output": display_out,
-        "receipt": receipt,
-    });
     Ok(ToolOutput::ok(
-        serde_json::to_string_pretty(&payload).unwrap_or_default(),
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
     ))
 }
 
@@ -523,13 +809,13 @@ async fn handle_list_forms(
         .await
         .map_err(|e| ZCraftError::form(format!("form worker failed: {e}"), "Retry list_forms."))??;
 
-    let payload = json!({
-        "path": display,
-        "field_count": fields.len(),
-        "fields": fields,
-    });
     Ok(ToolOutput::ok(
-        serde_json::to_string_pretty(&payload).unwrap_or_default(),
+        serde_json::to_string_pretty(&json!({
+            "path": display,
+            "field_count": fields.len(),
+            "fields": fields,
+        }))
+        .unwrap_or_default(),
     ))
 }
 
@@ -550,7 +836,7 @@ async fn handle_fill_form(
         .ok_or_else(|| {
             ZCraftError::invalid_arg(
                 "missing `values` JSON object for `fill_form`",
-                "Pass `values` mapping field names from `list_forms` to string/bool/number values.",
+                "Pass `values` mapping field names from `list_forms` to values.",
             )
         })?;
     let mut values = BTreeMap::new();
@@ -576,14 +862,14 @@ async fn handle_fill_form(
             .map_err(|e| ZCraftError::form(format!("fill_form worker failed: {e}"), "Retry fill_form."))??;
 
     write_output_bytes(&out_path, &filled_bytes).await?;
-    let payload = json!({
-        "success": true,
-        "output": display_out,
-        "filled_count": filled_count,
-        "missing_fields": missing_fields,
-    });
     Ok(ToolOutput::ok(
-        serde_json::to_string_pretty(&payload).unwrap_or_default(),
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "filled_count": filled_count,
+            "missing_fields": missing_fields,
+        }))
+        .unwrap_or_default(),
     ))
 }
 
@@ -591,15 +877,35 @@ async fn handle_preview(
     ctx: &ToolContext,
     args: &Value,
 ) -> std::result::Result<ToolOutput, ZCraftError> {
-    let raw_in = req_str(args, "path", "Pass `path` to a PDF document to rasterize.")?;
+    let raw_in = req_str(
+        args,
+        "path",
+        "Pass `path` to a PDF or DOCX document to rasterize.",
+    )?;
     let in_path = resolve_input(ctx, raw_in)?;
     let display_in = format_display_rel_path(&in_path, &ctx.workspace_dir, &ctx.hub_dir, raw_in);
+    let ext = ext_lower(&in_path);
     let pages = args.get("pages").and_then(Value::as_str).map(ToOwned::to_owned);
     let dpi = args.get("dpi").and_then(Value::as_f64).map(|d| d as f32);
-    let pdf_bytes = read_bounded_bytes(&in_path).await?;
+    let theme = args.get("theme").and_then(Value::as_str).map(ToOwned::to_owned);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
 
-    let rendered = tokio::task::spawn_blocking(move || {
-        render_pdf_pages_to_png(pdf_bytes, pages.as_deref(), dpi)
+    let (rendered, pipeline) = tokio::task::spawn_blocking(move || {
+        let (pdf_bytes, pipe) = match ext.as_str() {
+            "pdf" => (src_bytes, "hayro_pure_rust_cpu"),
+            "docx" => {
+                let (pdf, _) = docx_to_pdf_bytes(&src_bytes, theme.as_deref(), None)?;
+                (pdf, "docx_krilla_hayro_pure_rust")
+            }
+            other => {
+                return Err(ZCraftError::invalid_arg(
+                    format!("preview supports `.pdf` and `.docx` (got `.{other}`)"),
+                    "Convert or pass a `.pdf` or `.docx` path.",
+                ));
+            }
+        };
+        let pages_png = render_pdf_pages_to_png(pdf_bytes, pages.as_deref(), dpi)?;
+        Ok::<_, ZCraftError>((pages_png, pipe))
     })
     .await
     .map_err(|e| ZCraftError::layout(format!("preview worker failed: {e}"), "Retry preview."))??;
@@ -637,7 +943,7 @@ async fn handle_preview(
     let payload = json!({
         "success": true,
         "source": display_in,
-        "renderer": "hayro_pure_rust_cpu",
+        "renderer": pipeline,
         "rendered_pages": saved_entries,
     });
     let mut out = ToolOutput::ok(serde_json::to_string_pretty(&payload).unwrap_or_default());
@@ -657,22 +963,40 @@ async fn handle_verify(
     ctx: &ToolContext,
     args: &Value,
 ) -> std::result::Result<ToolOutput, ZCraftError> {
-    let raw_in = req_str(args, "path", "Pass `path` to a PDF document to validate.")?;
+    let raw_in = req_str(
+        args,
+        "path",
+        "Pass `path` to a PDF or DOCX document to validate.",
+    )?;
     let in_path = resolve_input(ctx, raw_in)?;
     let display_in = format_display_rel_path(&in_path, &ctx.workspace_dir, &ctx.hub_dir, raw_in);
+    let ext = ext_lower(&in_path);
     let check_pdf_a = args.get("pdf_a").and_then(Value::as_bool).unwrap_or(false);
-    let pdf_bytes = read_bounded_bytes(&in_path).await?;
+    let src_bytes = read_bounded_bytes(&in_path).await?;
 
-    let report = tokio::task::spawn_blocking(move || validate_pdf_bytes(&pdf_bytes, check_pdf_a))
-        .await
-        .map_err(|e| ZCraftError::validation(format!("verify worker failed: {e}"), "Retry verify."))??;
+    let report_val = tokio::task::spawn_blocking(move || match ext.as_str() {
+        "pdf" => {
+            let r = validate_pdf_bytes(&src_bytes, check_pdf_a)?;
+            Ok::<Value, ZCraftError>(serde_json::to_value(r).unwrap_or_default())
+        }
+        "docx" => {
+            let r = validate_docx_bytes(&src_bytes)?;
+            Ok(serde_json::to_value(r).unwrap_or_default())
+        }
+        other => Err(ZCraftError::invalid_arg(
+            format!("verify supports `.pdf` and `.docx` (got `.{other}`)"),
+            "Pass a `.pdf` or `.docx` file to verify.",
+        )),
+    })
+    .await
+    .map_err(|e| ZCraftError::validation(format!("verify worker failed: {e}"), "Retry verify."))??;
 
-    let payload = json!({
-        "path": display_in,
-        "report": report,
-    });
     Ok(ToolOutput::ok(
-        serde_json::to_string_pretty(&payload).unwrap_or_default(),
+        serde_json::to_string_pretty(&json!({
+            "path": display_in,
+            "report": report_val,
+        }))
+        .unwrap_or_default(),
     ))
 }
 
@@ -680,8 +1004,16 @@ async fn handle_diff(
     ctx: &ToolContext,
     args: &Value,
 ) -> std::result::Result<ToolOutput, ZCraftError> {
-    let raw_a = req_str(args, "path", "Pass `path` (first document) and `path_b` (second document).")?;
-    let raw_b = req_str(args, "path_b", "Pass `path_b` pointing to the second document to compare.")?;
+    let raw_a = req_str(
+        args,
+        "path",
+        "Pass `path` (first document) and `path_b` (second document).",
+    )?;
+    let raw_b = req_str(
+        args,
+        "path_b",
+        "Pass `path_b` pointing to the second document to compare.",
+    )?;
     let path_a = resolve_input(ctx, raw_a)?;
     let path_b = resolve_input(ctx, raw_b)?;
     let disp_a = format_display_rel_path(&path_a, &ctx.workspace_dir, &ctx.hub_dir, raw_a);
@@ -690,8 +1022,8 @@ async fn handle_diff(
     let bytes_b = read_bounded_bytes(&path_b).await?;
 
     let report = tokio::task::spawn_blocking(move || {
-        let doc_a = load_document_text_or_ir(&path_a, &bytes_a, disp_a.clone())?;
-        let doc_b = load_document_text_or_ir(&path_b, &bytes_b, disp_b.clone())?;
+        let doc_a = load_document_ir(&path_a, &bytes_a, disp_a.clone())?;
+        let doc_b = load_document_ir(&path_b, &bytes_b, disp_b.clone())?;
         let diff = diff_document_texts(&doc_a.plain_text(), &doc_b.plain_text());
         Ok::<Value, ZCraftError>(json!({
             "file_a": disp_a,
@@ -796,6 +1128,106 @@ mod tests {
             .await
             .unwrap();
         assert!(escaped.is_error);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn zcraft_tool_docx_create_template_redline_convert_and_preview() {
+        let base = std::env::temp_dir().join(format!("zenko_zcraft_docx_{}", zenko_core::new_id()));
+        let ws = base.join("ws");
+        let hub = base.join("hub");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&hub).unwrap();
+        let ctx = test_ctx(&ws, &hub);
+        let tool = ZCraftTool::new();
+
+        // 1. Create DOCX template
+        let created = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_docx",
+                    "output": "tpl.docx",
+                    "title": "MSA Template",
+                    "markdown": "# Agreement\n\nClient {{client}} agrees to net 60 days."
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!created.is_error, "create_docx failed: {}", created.content);
+
+        // 2. Fill template -> msa.docx
+        let filled = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "fill_template",
+                    "path": "tpl.docx",
+                    "output": "msa.docx",
+                    "variables": { "client": "Zenko Corp" }
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!filled.is_error, "fill_template failed: {}", filled.content);
+
+        // 3. Redline with native Tracked Changes + comment
+        let redlined = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "redline_docx",
+                    "path": "msa.docx",
+                    "find": "net 60 days",
+                    "replace": "net 30 days",
+                    "author": "Zenko Legal",
+                    "comment": "Aligned with Q4 policy"
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!redlined.is_error, "redline failed: {}", redlined.content);
+
+        // 4. Verify DOCX structure & revision counts
+        let verified = tool
+            .execute(
+                &ctx,
+                json!({ "action": "verify", "path": "msa.docx" }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!verified.is_error);
+        assert!(verified.content.contains("\"valid\": true"));
+        assert!(verified.content.contains("\"comment_count\": 1"));
+
+        // 5. Pure-Rust DOCX preview -> PNG auto-attached (zero LibreOffice!)
+        let preview = tool
+            .execute(
+                &ctx,
+                json!({ "action": "preview", "path": "msa.docx", "pages": "1", "dpi": 96 }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!preview.is_error, "docx preview failed: {}", preview.content);
+        assert_eq!(preview.metadata.unwrap()["vision_attached"], json!(true));
+
+        // 6. Convert DOCX -> PDF
+        let converted = tool
+            .execute(
+                &ctx,
+                json!({ "action": "convert", "path": "msa.docx", "output": "msa.pdf" }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!converted.is_error, "convert failed: {}", converted.content);
+        assert!(ws.join("msa.pdf").is_file());
 
         let _ = std::fs::remove_dir_all(&base);
     }

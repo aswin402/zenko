@@ -5225,7 +5225,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-browser"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5246,7 +5246,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-browser-core"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -5262,7 +5262,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-cli"
-version = "0.1.236"
+version = "0.1.237"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5290,7 +5290,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-core"
-version = "0.1.236"
+version = "0.1.237"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5315,7 +5315,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-gateways"
-version = "0.1.236"
+version = "0.1.237"
 dependencies = [
  "chrono",
  "hex",
@@ -5335,7 +5335,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-memory"
-version = "0.1.236"
+version = "0.1.237"
 dependencies = [
  "chrono",
  "hex",
@@ -5350,7 +5350,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-providers"
-version = "0.1.236"
+version = "0.1.237"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5379,7 +5379,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-runtime"
-version = "0.1.236"
+version = "0.1.237"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5408,7 +5408,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-tools"
-version = "0.1.236"
+version = "0.1.237"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5435,7 +5435,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-webui"
-version = "0.1.236"
+version = "0.1.237"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -5462,7 +5462,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-zcraft"
-version = "0.1.236"
+version = "0.1.237"
 dependencies = [
  "flate2",
  "hayro",

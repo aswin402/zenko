@@ -1,0 +1,620 @@
+//! Standards-compliant ECMA-376 `.docx` compiler built directly on `OoxmlArchive` (zero extra deps).
+//!
+//! Emits clean OOXML with:
+//! - Strict 60/30/10 theme styling (`vermilion_print`, `obsidian_vermilion`, `executive_slate`, `minimal_mono`)
+//! - Real `word/styles.xml` (Heading1–4 with `keepNext`), `word/numbering.xml` (bullet + decimal lists)
+//! - Exact DXA (twips = pt * 20) page geometry, margins, dual-width table grid + cell widths (`w:tblGrid` + `w:tcW`)
+//! - Optional running header (`word/header1.xml`) and native `PAGE` / `NUMPAGES` footer (`word/footer1.xml`)
+
+use crate::constants::{DEFAULT_MARGIN_PT, DocumentTheme, Rgb8, resolve_page_size, resolve_theme};
+use crate::error::{ZCraftError, ZCraftResult};
+use crate::ir::{CellAlign, ZCraftBlock, parse_markdown_to_blocks};
+use crate::ooxml::{OoxmlArchive, escape_xml};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DocxCreateSpec {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub subtitle: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub header_text: Option<String>,
+    #[serde(default)]
+    pub theme: Option<String>,
+    #[serde(default)]
+    pub page_size: Option<String>,
+    #[serde(default = "default_true")]
+    pub page_numbers: bool,
+    #[serde(default)]
+    pub markdown: Option<String>,
+    #[serde(default)]
+    pub blocks: Vec<ZCraftBlock>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocxBuildReceipt {
+    pub bytes: usize,
+    pub blocks_rendered: usize,
+    pub theme: String,
+    pub page_size: String,
+    pub has_header: bool,
+    pub has_footer: bool,
+}
+
+pub fn build_docx_bytes(spec: &DocxCreateSpec) -> ZCraftResult<(Vec<u8>, DocxBuildReceipt)> {
+    let theme = resolve_theme(spec.theme.as_deref());
+    let page = resolve_page_size(spec.page_size.as_deref().unwrap_or("letter")).ok_or_else(|| {
+        ZCraftError::invalid_arg(
+            format!("unknown page_size `{}`", spec.page_size.as_deref().unwrap_or("")),
+            "Supported presets: `letter`, `a4`, `legal`, `a5`, `letter_landscape`, `a4_landscape`.",
+        )
+    })?;
+
+    let mut blocks = spec.blocks.clone();
+    if let Some(md) = spec.markdown.as_deref().filter(|s| !s.trim().is_empty()) {
+        blocks.extend(parse_markdown_to_blocks(md));
+    }
+
+    let page_w_dxa = pt_to_dxa(page.width_pt);
+    let page_h_dxa = pt_to_dxa(page.height_pt);
+    let margin_dxa = pt_to_dxa(DEFAULT_MARGIN_PT);
+    let content_w_dxa = page_w_dxa.saturating_sub(margin_dxa * 2).max(2880);
+
+    let has_header = spec
+        .header_text
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_footer = spec.page_numbers;
+
+    let mut body = String::with_capacity(8192);
+    render_cover_banner(&mut body, spec, theme);
+    for block in &blocks {
+        render_block(&mut body, block, theme, content_w_dxa);
+    }
+
+    let mut sect_refs = String::new();
+    if has_header {
+        sect_refs.push_str(r#"<w:headerReference w:type="default" r:id="rId3"/>"#);
+    }
+    if has_footer {
+        sect_refs.push_str(r#"<w:footerReference w:type="default" r:id="rId4"/>"#);
+    }
+    let orient_attr = match page.width_pt > page.height_pt {
+        true => r#" w:orient="landscape""#,
+        false => "",
+    };
+    let page_bg_xml = match theme.paint_page_bg {
+        true => format!(r#"<w:background w:color="{}"/>"#, hex_rgb(theme.page_bg)),
+        false => String::new(),
+    };
+
+    let document_xml = format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
+            r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">"#,
+            "{page_bg_xml}<w:body>{body}",
+            r#"<w:sectPr>{sect_refs}<w:pgSz w:w="{page_w_dxa}" w:h="{page_h_dxa}"{orient_attr}/>"#,
+            r#"<w:pgMar w:top="{margin_dxa}" w:right="{margin_dxa}" w:bottom="{margin_dxa}" w:left="{margin_dxa}" w:header="720" w:footer="720" w:gutter="0"/>"#,
+            r#"</w:sectPr></w:body></w:document>"#
+        ),
+        page_bg_xml = page_bg_xml,
+        body = body,
+        sect_refs = sect_refs,
+        page_w_dxa = page_w_dxa,
+        page_h_dxa = page_h_dxa,
+        orient_attr = orient_attr,
+        margin_dxa = margin_dxa,
+    );
+
+    let mut archive = OoxmlArchive::new();
+    archive.write_entry("[Content_Types].xml", content_types_xml(has_header, has_footer).as_bytes())?;
+    archive.write_entry("_rels/.rels", root_rels_xml().as_bytes())?;
+    archive.write_entry("docProps/core.xml", core_props_xml(spec).as_bytes())?;
+    archive.write_entry("docProps/app.xml", APP_PROPS_XML.as_bytes())?;
+    archive.write_entry("word/document.xml", document_xml.as_bytes())?;
+    archive.write_entry(
+        "word/_rels/document.xml.rels",
+        document_rels_xml(has_header, has_footer).as_bytes(),
+    )?;
+    archive.write_entry("word/styles.xml", styles_xml(theme).as_bytes())?;
+    archive.write_entry("word/numbering.xml", numbering_xml(theme).as_bytes())?;
+    if has_header {
+        let hdr = header_xml(spec.header_text.as_deref().unwrap_or(""), theme);
+        archive.write_entry("word/header1.xml", hdr.as_bytes())?;
+    }
+    if has_footer {
+        let ftr = footer_xml(theme);
+        archive.write_entry("word/footer1.xml", ftr.as_bytes())?;
+    }
+
+    let bytes = archive.to_bytes()?;
+    let receipt = DocxBuildReceipt {
+        bytes: bytes.len(),
+        blocks_rendered: blocks.len(),
+        theme: theme.id.to_string(),
+        page_size: page.id.to_string(),
+        has_header,
+        has_footer,
+    };
+    Ok((bytes, receipt))
+}
+
+fn render_cover_banner(out: &mut String, spec: &DocxCreateSpec, theme: &DocumentTheme) {
+    let Some(title) = spec.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let ink = hex_rgb(theme.ink_primary);
+    let muted = hex_rgb(theme.ink_muted);
+    let accent = hex_rgb(theme.accent);
+    let border = hex_rgb(theme.border);
+
+    out.push_str(&format!(
+        r#"<w:p><w:pPr><w:pStyle w:val="Title"/><w:pBdr><w:top w:val="single" w:sz="18" w:space="6" w:color="{accent}"/></w:pBdr><w:spacing w:after="100"/></w:pPr><w:r><w:rPr><w:b/><w:color w:val="{ink}"/><w:sz w:val="44"/><w:szCs w:val="44"/></w:rPr><w:t>{}</w:t></w:r></w:p>"#,
+        escape_xml(title)
+    ));
+
+    if let Some(sub) = spec.subtitle.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        out.push_str(&format!(
+            r#"<w:p><w:pPr><w:pStyle w:val="Subtitle"/><w:spacing w:after="100"/></w:pPr><w:r><w:rPr><w:color w:val="{muted}"/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr><w:t>{}</w:t></w:r></w:p>"#,
+            escape_xml(sub)
+        ));
+    }
+
+    let mut meta_parts = Vec::new();
+    if let Some(a) = spec.author.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        meta_parts.push(a);
+    }
+    if let Some(s) = spec.subject.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        meta_parts.push(s);
+    }
+    if !meta_parts.is_empty() {
+        let joined = meta_parts.join("  ·  ");
+        out.push_str(&format!(
+            r#"<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="8" w:color="{border}"/></w:pBdr><w:spacing w:after="240"/></w:pPr><w:r><w:rPr><w:color w:val="{muted}"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr><w:t>{}</w:t></w:r></w:p>"#,
+            escape_xml(&joined)
+        ));
+    }
+}
+
+fn render_block(
+    out: &mut String,
+    block: &ZCraftBlock,
+    theme: &DocumentTheme,
+    content_w_dxa: u32,
+) {
+    let ink = hex_rgb(theme.ink_primary);
+    let muted = hex_rgb(theme.ink_muted);
+    let accent = hex_rgb(theme.accent);
+    let surface = hex_rgb(theme.surface);
+    let surface_alt = hex_rgb(theme.surface_alt);
+    let border = hex_rgb(theme.border);
+
+    match block {
+        ZCraftBlock::Heading { level, text } => {
+            let lvl = (*level).clamp(1, 4);
+            let style = format!("Heading{lvl}");
+            let sz = match lvl {
+                1 => 32,
+                2 => 26,
+                3 => 22,
+                _ => 20,
+            };
+            let bdr = match lvl {
+                1 => format!(
+                    r#"<w:pBdr><w:bottom w:val="single" w:sz="8" w:space="4" w:color="{accent}"/></w:pBdr>"#
+                ),
+                _ => String::new(),
+            };
+            out.push_str(&format!(
+                r#"<w:p><w:pPr><w:pStyle w:val="{style}"/><w:keepNext/>{bdr}<w:spacing w:before="220" w:after="100"/></w:pPr><w:r><w:rPr><w:b/><w:color w:val="{ink}"/><w:sz w:val="{sz}"/><w:szCs w:val="{sz}"/></w:rPr><w:t>{}</w:t></w:r></w:p>"#,
+                escape_xml(text)
+            ));
+        }
+        ZCraftBlock::Paragraph {
+            text,
+            bold,
+            italic,
+            muted: is_muted,
+        } => {
+            let color = match is_muted {
+                true => muted.as_str(),
+                false => ink.as_str(),
+            };
+            let b_xml = match bold {
+                true => "<w:b/>",
+                false => "",
+            };
+            let i_xml = match italic {
+                true => "<w:i/>",
+                false => "",
+            };
+            out.push_str(&format!(
+                r#"<w:p><w:pPr><w:spacing w:after="140" w:line="276" w:lineRule="auto"/></w:pPr><w:r><w:rPr>{b_xml}{i_xml}<w:color w:val="{color}"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
+                escape_xml(text)
+            ));
+        }
+        ZCraftBlock::BulletList { items } => {
+            for item in items {
+                out.push_str(&format!(
+                    r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:spacing w:after="80" w:line="264" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:color w:val="{ink}"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
+                    escape_xml(item)
+                ));
+            }
+        }
+        ZCraftBlock::OrderedList { items } => {
+            for item in items {
+                out.push_str(&format!(
+                    r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr><w:spacing w:after="80" w:line="264" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:color w:val="{ink}"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
+                    escape_xml(item)
+                ));
+            }
+        }
+        ZCraftBlock::Callout { title, text } => {
+            let mut inner = String::new();
+            if let Some(t) = title.as_deref().filter(|s| !s.trim().is_empty()) {
+                inner.push_str(&format!(
+                    r#"<w:r><w:rPr><w:b/><w:color w:val="{accent}"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr><w:t xml:space="preserve">{}: </w:t></w:r>"#,
+                    escape_xml(t)
+                ));
+            }
+            inner.push_str(&format!(
+                r#"<w:r><w:rPr><w:color w:val="{ink}"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r>"#,
+                escape_xml(text)
+            ));
+            out.push_str(&format!(
+                r#"<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="{surface}"/><w:pBdr><w:left w:val="single" w:sz="24" w:space="10" w:color="{accent}"/></w:pBdr><w:ind w:left="220" w:right="180"/><w:spacing w:before="120" w:after="160" w:line="276" w:lineRule="auto"/></w:pPr>{inner}</w:p>"#
+            ));
+        }
+        ZCraftBlock::CodeBlock { language, code } => {
+            if let Some(lang) = language.as_deref().filter(|s| !s.trim().is_empty()) {
+                out.push_str(&format!(
+                    r#"<w:p><w:pPr><w:keepNext/><w:spacing w:before="100" w:after="20"/></w:pPr><w:r><w:rPr><w:b/><w:color w:val="{muted}"/><w:sz w:val="16"/><w:szCs w:val="16"/></w:rPr><w:t>{}</w:t></w:r></w:p>"#,
+                    escape_xml(&lang.to_ascii_uppercase())
+                ));
+            }
+            let lines: Vec<&str> = code.split('\n').collect();
+            let mut runs = String::new();
+            for (idx, line) in lines.iter().enumerate() {
+                if idx > 0 {
+                    runs.push_str("<w:r><w:br/></w:r>");
+                }
+                runs.push_str(&format!(
+                    r#"<w:r><w:rPr><w:rFonts w:ascii="Liberation Mono" w:hAnsi="Liberation Mono" w:cs="Liberation Mono"/><w:color w:val="{ink}"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r>"#,
+                    escape_xml(line)
+                ));
+            }
+            out.push_str(&format!(
+                r#"<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="{surface}"/><w:pBdr><w:top w:val="single" w:sz="4" w:space="6" w:color="{border}"/><w:bottom w:val="single" w:sz="4" w:space="6" w:color="{border}"/><w:left w:val="single" w:sz="4" w:space="8" w:color="{border}"/><w:right w:val="single" w:sz="4" w:space="8" w:color="{border}"/></w:pBdr><w:ind w:left="140" w:right="140"/><w:spacing w:after="160" w:line="252" w:lineRule="auto"/></w:pPr>{runs}</w:p>"#
+            ));
+        }
+        ZCraftBlock::KeyValue { pairs } => {
+            if pairs.is_empty() {
+                return;
+            }
+            let headers = vec!["Metric".to_string(), "Value".to_string()];
+            let rows: Vec<Vec<String>> = pairs
+                .iter()
+                .map(|(k, v)| vec![k.clone(), v.clone()])
+                .collect();
+            render_table_xml(
+                out,
+                None,
+                &headers,
+                &rows,
+                &[CellAlign::Left, CellAlign::Right],
+                content_w_dxa,
+                &ink,
+                &muted,
+                &accent,
+                &surface,
+                &surface_alt,
+                &border,
+            );
+        }
+        ZCraftBlock::Table {
+            caption,
+            headers,
+            rows,
+            alignments,
+        } => {
+            render_table_xml(
+                out,
+                caption.as_deref(),
+                headers,
+                rows,
+                alignments,
+                content_w_dxa,
+                &ink,
+                &muted,
+                &accent,
+                &surface,
+                &surface_alt,
+                &border,
+            );
+        }
+        ZCraftBlock::Divider => {
+            out.push_str(&format!(
+                r#"<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="4" w:color="{border}"/></w:pBdr><w:spacing w:before="100" w:after="140"/></w:pPr></w:p>"#
+            ));
+        }
+        ZCraftBlock::PageBreak => {
+            out.push_str(r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#);
+        }
+        ZCraftBlock::Image { path, caption, .. } => {
+            let label = caption.as_deref().unwrap_or(path);
+            out.push_str(&format!(
+                r#"<w:p><w:pPr><w:spacing w:after="120"/></w:pPr><w:r><w:rPr><w:i/><w:color w:val="{muted}"/><w:sz w:val="18"/></w:rPr><w:t>[Image: {}]</w:t></w:r></w:p>"#,
+                escape_xml(label)
+            ));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_table_xml(
+    out: &mut String,
+    caption: Option<&str>,
+    headers: &[String],
+    rows: &[Vec<String>],
+    alignments: &[CellAlign],
+    content_w_dxa: u32,
+    ink: &str,
+    muted: &str,
+    accent: &str,
+    surface: &str,
+    surface_alt: &str,
+    border: &str,
+) {
+    let cols = headers
+        .len()
+        .max(rows.iter().map(Vec::len).max().unwrap_or(0));
+    if cols == 0 {
+        return;
+    }
+    if let Some(cap) = caption.filter(|s| !s.trim().is_empty()) {
+        out.push_str(&format!(
+            r#"<w:p><w:pPr><w:keepNext/><w:spacing w:before="100" w:after="60"/></w:pPr><w:r><w:rPr><w:i/><w:color w:val="{muted}"/><w:sz w:val="19"/></w:rPr><w:t>{}</w:t></w:r></w:p>"#,
+            escape_xml(cap)
+        ));
+    }
+
+    let col_w = (content_w_dxa / (cols as u32)).max(720);
+    let mut grid = String::new();
+    for _ in 0..cols {
+        grid.push_str(&format!(r#"<w:gridCol w:w="{col_w}"/>"#));
+    }
+
+    out.push_str(&format!(
+        concat!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="{content_w_dxa}" w:type="dxa"/>"#,
+            r#"<w:tblBorders>"#,
+            r#"<w:top w:val="single" w:sz="4" w:space="0" w:color="{border}"/>"#,
+            r#"<w:bottom w:val="single" w:sz="6" w:space="0" w:color="{border}"/>"#,
+            r#"<w:left w:val="none"/><w:right w:val="none"/>"#,
+            r#"<w:insideH w:val="single" w:sz="4" w:space="0" w:color="{border}"/>"#,
+            r#"<w:insideV w:val="none"/>"#,
+            r#"</w:tblBorders>"#,
+            r#"<w:tblCellMar><w:top w:w="80" w:type="dxa"/><w:left w:w="120" w:type="dxa"/><w:bottom w:w="80" w:type="dxa"/><w:right w:w="120" w:type="dxa"/></w:tblCellMar>"#,
+            r#"</w:tblPr><w:tblGrid>{grid}</w:tblGrid>"#
+        ),
+        content_w_dxa = content_w_dxa,
+        border = border,
+        grid = grid,
+    ));
+
+    // Header row with `tblHeader` (repeats across page breaks in Word/LibreOffice!)
+    if !headers.is_empty() {
+        out.push_str("<w:tr><w:trPr><w:tblHeader/><w:cantSplit/></w:trPr>");
+        for c in 0..cols {
+            let text = headers.get(c).map_or("", String::as_str);
+            let jc = align_jc(alignments.get(c).copied().unwrap_or(CellAlign::Left));
+            out.push_str(&format!(
+                r#"<w:tc><w:tcPr><w:tcW w:w="{col_w}" w:type="dxa"/><w:shd w:val="clear" w:color="auto" w:fill="{surface}"/><w:tcBorders><w:bottom w:val="single" w:sz="12" w:space="0" w:color="{accent}"/></w:tcBorders></w:tcPr><w:p><w:pPr><w:jc w:val="{jc}"/><w:spacing w:after="0"/></w:pPr><w:r><w:rPr><w:b/><w:color w:val="{ink}"/><w:sz w:val="19"/><w:szCs w:val="19"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:p></w:tc>"#,
+                escape_xml(text)
+            ));
+        }
+        out.push_str("</w:tr>");
+    }
+
+    for (r_idx, row) in rows.iter().enumerate() {
+        out.push_str("<w:tr><w:trPr><w:cantSplit/></w:trPr>");
+        let fill = match r_idx % 2 == 1 {
+            true => format!(r#"<w:shd w:val="clear" w:color="auto" w:fill="{surface_alt}"/>"#),
+            false => String::new(),
+        };
+        for c in 0..cols {
+            let text = row.get(c).map_or("", String::as_str);
+            let jc = align_jc(alignments.get(c).copied().unwrap_or(CellAlign::Left));
+            out.push_str(&format!(
+                r#"<w:tc><w:tcPr><w:tcW w:w="{col_w}" w:type="dxa"/>{fill}</w:tcPr><w:p><w:pPr><w:jc w:val="{jc}"/><w:spacing w:after="0"/></w:pPr><w:r><w:rPr><w:color w:val="{ink}"/><w:sz w:val="19"/><w:szCs w:val="19"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:p></w:tc>"#,
+                escape_xml(text)
+            ));
+        }
+        out.push_str("</w:tr>");
+    }
+    out.push_str("</w:tbl><w:p><w:pPr><w:spacing w:after=\"100\"/></w:pPr></w:p>");
+}
+
+fn align_jc(a: CellAlign) -> &'static str {
+    match a {
+        CellAlign::Left => "left",
+        CellAlign::Center => "center",
+        CellAlign::Right => "right",
+    }
+}
+
+fn pt_to_dxa(pt: f32) -> u32 {
+    (pt * 20.0).round().max(0.0) as u32
+}
+
+fn hex_rgb(c: Rgb8) -> String {
+    format!("{:02X}{:02X}{:02X}", c.r, c.g, c.b)
+}
+
+fn content_types_xml(has_header: bool, has_footer: bool) -> String {
+    let hdr = match has_header {
+        true => r#"<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>"#,
+        false => "",
+    };
+    let ftr = match has_footer {
+        true => r#"<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>"#,
+        false => "",
+    };
+    format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">"#,
+            r#"<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>"#,
+            r#"<Default Extension="xml" ContentType="application/xml"/>"#,
+            r#"<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>"#,
+            r#"<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>"#,
+            r#"<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>"#,
+            r#"<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>"#,
+            r#"<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>"#,
+            "{hdr}{ftr}</Types>"
+        ),
+        hdr = hdr,
+        ftr = ftr,
+    )
+}
+
+fn root_rels_xml() -> String {
+    concat!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+        r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>"#,
+        r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>"#,
+        r#"<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>"#,
+        r#"</Relationships>"#
+    )
+    .to_string()
+}
+
+fn document_rels_xml(has_header: bool, has_footer: bool) -> String {
+    let hdr = match has_header {
+        true => r#"<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>"#,
+        false => "",
+    };
+    let ftr = match has_footer {
+        true => r#"<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>"#,
+        false => "",
+    };
+    format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+            r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#,
+            r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>"#,
+            "{hdr}{ftr}</Relationships>"
+        ),
+        hdr = hdr,
+        ftr = ftr,
+    )
+}
+
+fn core_props_xml(spec: &DocxCreateSpec) -> String {
+    let title = escape_xml(spec.title.as_deref().unwrap_or(""));
+    let author = escape_xml(spec.author.as_deref().unwrap_or("Zenko ZCraft"));
+    let subject = escape_xml(spec.subject.as_deref().unwrap_or(""));
+    format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" "#,
+            r#"xmlns:dc="http://purl.org/dc/elements/1.1/">"#,
+            r#"<dc:title>{title}</dc:title><dc:subject>{subject}</dc:subject><dc:creator>{author}</dc:creator>"#,
+            r#"</cp:coreProperties>"#
+        ),
+        title = title,
+        subject = subject,
+        author = author,
+    )
+}
+
+const APP_PROPS_XML: &str = concat!(
+    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+    r#"<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">"#,
+    r#"<Application>Zenko ZCraft</Application></Properties>"#
+);
+
+fn styles_xml(theme: &DocumentTheme) -> String {
+    let ink = hex_rgb(theme.ink_primary);
+    let muted = hex_rgb(theme.ink_muted);
+    format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+            r#"<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Liberation Sans" w:hAnsi="Liberation Sans" w:cs="Liberation Sans"/><w:color w:val="{ink}"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr></w:rPrDefault></w:docDefaults>"#,
+            r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#,
+            r#"<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:rPr><w:b/><w:sz w:val="44"/></w:rPr></w:style>"#,
+            r#"<w:style w:type="paragraph" w:styleId="Subtitle"><w:name w:val="Subtitle"/><w:basedOn w:val="Normal"/><w:rPr><w:color w:val="{muted}"/><w:sz w:val="24"/></w:rPr></w:style>"#,
+            r#"<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style>"#,
+            r#"<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/></w:pPr><w:rPr><w:b/><w:sz w:val="26"/></w:rPr></w:style>"#,
+            r#"<w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/></w:pPr><w:rPr><w:b/><w:sz w:val="22"/></w:rPr></w:style>"#,
+            r#"<w:style w:type="paragraph" w:styleId="Heading4"><w:name w:val="heading 4"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/></w:pPr><w:rPr><w:b/><w:sz w:val="20"/></w:rPr></w:style>"#,
+            r#"</w:styles>"#
+        ),
+        ink = ink,
+        muted = muted,
+    )
+}
+
+fn numbering_xml(theme: &DocumentTheme) -> String {
+    let accent = hex_rgb(theme.accent);
+    format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+            r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="540" w:hanging="270"/></w:pPr><w:rPr><w:b/><w:color w:val="{accent}"/></w:rPr></w:lvl></w:abstractNum>"#,
+            r#"<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="540" w:hanging="270"/></w:pPr><w:rPr><w:b/><w:color w:val="{accent}"/></w:rPr></w:lvl></w:abstractNum>"#,
+            r#"<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#,
+            r#"<w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>"#,
+            r#"</w:numbering>"#
+        ),
+        accent = accent,
+    )
+}
+
+fn header_xml(text: &str, theme: &DocumentTheme) -> String {
+    let muted = hex_rgb(theme.ink_muted);
+    let border = hex_rgb(theme.border);
+    format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+            r#"<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="4" w:space="4" w:color="{border}"/></w:pBdr></w:pPr>"#,
+            r#"<w:r><w:rPr><w:color w:val="{muted}"/><w:sz w:val="17"/></w:rPr><w:t>{text}</w:t></w:r></w:p></w:hdr>"#
+        ),
+        border = border,
+        muted = muted,
+        text = escape_xml(text),
+    )
+}
+
+fn footer_xml(theme: &DocumentTheme) -> String {
+    let muted = hex_rgb(theme.ink_muted);
+    let border = hex_rgb(theme.border);
+    format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+            r#"<w:p><w:pPr><w:jc w:val="right"/><w:pBdr><w:top w:val="single" w:sz="4" w:space="4" w:color="{border}"/></w:pBdr></w:pPr>"#,
+            r#"<w:r><w:rPr><w:color w:val="{muted}"/><w:sz w:val="17"/></w:rPr><w:t xml:space="preserve">Page </w:t></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:rPr><w:color w:val="{muted}"/><w:sz w:val="17"/></w:rPr><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+            r#"<w:r><w:rPr><w:color w:val="{muted}"/><w:sz w:val="17"/></w:rPr><w:t xml:space="preserve"> / </w:t></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> NUMPAGES </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:rPr><w:color w:val="{muted}"/><w:sz w:val="17"/></w:rPr><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+            r#"</w:p></w:ftr>"#
+        ),
+        border = border,
+        muted = muted,
+    )
+}

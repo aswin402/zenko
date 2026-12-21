@@ -4,6 +4,20 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.237] - 2026-12-21
+
+Shipped **Stage 2 of Zenko ZCraft (`crates/zenko-zcraft`)** — a 100% pure-Rust, zero-dependency Word (`.docx`) surgical editing, Tracked Changes redlining, zero-regex template, and pure-Rust DOCX→PDF/PNG engine.
+
+### Pure-Rust ZCraft Word (`.docx`) Surgical Engine & Zero-Regex Templates (`crates/zenko-zcraft/src/{template.rs,word/{mod,create,inspect,surgical,validate}.rs}`)
+- **Zero-Regex Stack Template Engine (`template.rs`):** Added deterministic `{{var}}`, dotted `{{client.address}}`, `{{this}}`, nested `{{#if}}...{{else}}...{{/if}}`, `{{#each}}`, `{{#section}}`, and `{{^section}}` rendering with exact substitution & `unresolved_keys` QA telemetry.
+- **ECMA-376 `.docx` Generator (`word/create.rs`):** Built a zero-extra-crate `.docx` compiler directly over `OoxmlArchive` supporting strict 60/30/10 themes, Heading1–4 with `keepNext`, `word/numbering.xml` bullet/ordered lists, proportional DXA tables (`w:tblGrid` + `w:tcW` + repeating `w:tblHeader`), callouts, monospace code blocks, running headers, and native `PAGE`/`NUMPAGES` footers.
+- **Lossless Surgical Editor, Cross-Run Coalescer & Native Tracked Changes (`word/surgical.rs`):** Preserves untouched ZIP/media/style parts byte-for-byte; coalesces placeholders/phrases split across arbitrary `<w:r><w:t>` XML runs; supports path-addressed edits (`p[N]`, `table[T].r[R].c[C]`), literal `find`/`replace`, native Word Tracked Changes (`<w:ins>`/`<w:del>`) with author/timestamp & word-level diffs, native Word margin comments (`word/comments.xml` + rels + `[Content_Types].xml`), lossless template filling across body/tables/headers/footers, and pure-Rust DOCX → PDF (`krilla`) & DOCX → Markdown.
+- **DOCX Inspector & OOXML Validator (`word/inspect.rs`, `word/validate.rs`):** Extracts structured blocks, tracked insertion/deletion counts, comment counts, headers/footers/media telemetry, and validates required OOXML parts, XML tag stack balance, and unresolved `{{placeholders}}`.
+
+### Deferred `zcraft` Tool & `zenko zcraft` CLI Expansion (`crates/zenko-core/`, `crates/zenko-tools/src/zcraft_tool.rs`, `crates/zenko-cli/src/{cli,zcraft_cmd}.rs`)
+- **Stage 2 Actions on Single Deferred `zcraft` Tool:** Added `create_docx`, `edit_docx`, `redline_docx`, `fill_template`, and `convert` (`docx->pdf|md`, `md->pdf|docx`, `pdf->md|txt`), upgraded `inspect`/`verify`/`diff` for `.docx`, and enabled pure-Rust `preview` on `.docx` (`DOCX -> krilla PDF -> hayro PNG`, zero LibreOffice, auto-attached to vision) while keeping `0` eager wire bloat, `0` sibling collisions, and `0` black-hole tools.
+- **CLI Subcommands (`zenko zcraft`):** Added `create-docx`, `edit-docx`, `redline`, `fill-template`, `convert`, and expanded `bench` to benchmark both PDF and DOCX pipelines end-to-end.
+
 ## [0.1.236] - 2026-12-21
 
 Shipped **Stage 1 of Zenko ZCraft (`crates/zenko-zcraft`)** — a 100% pure-Rust, zero-dependency Office & PDF productivity engine wired directly into Zenko's deferred tool system (`zcraft`) and CLI (`zenko zcraft`).

@@ -5245,6 +5245,10 @@ mod tests {
             TOOL_ZCRAFT,
             &serde_json::json!({ "action": "create_pdf", "output": "a.pdf" })
         ));
+        assert!(is_scoped_tool_call_mutating(
+            TOOL_ZCRAFT,
+            &serde_json::json!({ "action": "redline_docx", "path": "a.docx" })
+        ));
         assert!(!is_scoped_tool_call_mutating(
             TOOL_ZCRAFT,
             &serde_json::json!({ "action": "preview", "path": "a.pdf" })

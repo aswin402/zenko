@@ -5394,11 +5394,16 @@ pub const MEMORY_SUPERSEDE_CONTRADICTION_MARKERS: &[&str] = &[
 
 // ─── Native Pure-Rust Office & PDF Suite (Zenko ZCraft) Constants ───────────
 
-pub const ZCRAFT_ENVIRONMENT_POLICY: &str = "zcraft_policy: Zenko ZCraft (`zcraft`) is a 100% pure-Rust document & PDF engine (zero Python, Node.js, LibreOffice, or Poppler). Use `zcraft` for styled multi-page PDF creation (`create_pdf` from Markdown or structured `blocks` with strict 60/30/10 themes `vermilion_print`/`obsidian_vermilion`/`executive_slate`/`minimal_mono`), metadata/text inspection (`inspect`), structural PDF ops (`merge_pdf`, `split_pdf`, `watermark_pdf`), AcroForm fields (`list_forms`, `fill_form`), pure-Rust CPU PNG previews (`preview`, auto-attached for multimodal visual QA), deterministic structural + PDF/A validation (`verify`), and document diffing (`diff`). After generating or modifying a PDF, run `preview` on page 1 or `verify` to confirm clean layout and zero defects before delivering.";
+pub const ZCRAFT_ENVIRONMENT_POLICY: &str = "zcraft_policy: Zenko ZCraft (`zcraft`) is a 100% pure-Rust document & PDF/DOCX engine (zero Python, Node.js, LibreOffice, or Poppler). Use `zcraft` for styled PDF & Word DOCX creation (`create_pdf`, `create_docx` from Markdown/blocks with strict 60/30/10 themes), lossless surgical DOCX editing (`edit_docx` via `p[N]` / `table[T].r[R].c[C]` or cross-run `find`/`replace`), native Word Tracked Changes & comments (`redline_docx`), lossless template filling (`fill_template`), pure-Rust conversion (`convert`: DOCX->PDF/MD, MD->PDF/DOCX, PDF->MD/TXT), structural PDF ops (`merge_pdf`, `split_pdf`, `watermark_pdf`), AcroForms (`list_forms`, `fill_form`), pure-Rust CPU PNG previews (`preview` on PDF or DOCX, auto-attached for multimodal QA), deterministic validation (`verify`), and diffing (`diff`).";
 
 pub const ZCRAFT_ACTIONS: &[&str] = &[
     "inspect",
     "create_pdf",
+    "create_docx",
+    "edit_docx",
+    "redline_docx",
+    "fill_template",
+    "convert",
     "merge_pdf",
     "split_pdf",
     "watermark_pdf",

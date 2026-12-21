@@ -1341,9 +1341,9 @@ pub(crate) enum BrowserCmd {
 
 #[derive(Subcommand)]
 pub(crate) enum ZCraftCmd {
-    /// Inspect PDF metadata, page dimensions, outline, and extracted text
+    /// Inspect PDF or DOCX metadata, structure, tracked changes, and extracted text
     Inspect {
-        /// Path to PDF file
+        /// Path to PDF or DOCX file
         file: PathBuf,
         /// Detail level (`metadata_only` | `summary` | `full`)
         #[arg(long, default_value = "summary")]
@@ -1383,6 +1383,107 @@ pub(crate) enum ZCraftCmd {
         /// Omit `Page N / M` footer
         #[arg(long)]
         no_page_numbers: bool,
+    },
+    /// Compile Markdown or text into a styled pure-Rust Word `.docx` document
+    CreateDocx {
+        /// Output DOCX path
+        output: PathBuf,
+        /// Optional Markdown source file
+        #[arg(long)]
+        from_md: Option<PathBuf>,
+        /// Optional inline Markdown/text body
+        #[arg(long)]
+        text: Option<String>,
+        /// Document title
+        #[arg(long)]
+        title: Option<String>,
+        /// Document subtitle
+        #[arg(long)]
+        subtitle: Option<String>,
+        /// Document author
+        #[arg(long)]
+        author: Option<String>,
+        /// Optional running header text
+        #[arg(long)]
+        header: Option<String>,
+        /// 60/30/10 theme (`vermilion_print` | `obsidian_vermilion` | `executive_slate` | `minimal_mono`)
+        #[arg(long, default_value = "vermilion_print")]
+        theme: String,
+        /// Page size (`letter` | `a4` | `legal` | `a5`)
+        #[arg(long, default_value = "letter")]
+        page_size: String,
+        /// Omit `Page N / M` footer
+        #[arg(long)]
+        no_page_numbers: bool,
+    },
+    /// Surgically edit a `.docx` via path selector (`p[N]` / `table[T].r[R].c[C]`) or cross-run find/replace
+    EditDocx {
+        /// Source DOCX path
+        input: PathBuf,
+        /// Output DOCX path (defaults to overwriting input)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Path selector (`p[N]` or `table[T].r[R].c[C]`)
+        #[arg(long)]
+        selector: Option<String>,
+        /// New text when using `--selector`
+        #[arg(long)]
+        text: Option<String>,
+        /// Literal text to find across coalesced XML runs
+        #[arg(long)]
+        find: Option<String>,
+        /// Replacement text for `--find`
+        #[arg(long)]
+        replace: Option<String>,
+        /// Append a new paragraph to the end of the document
+        #[arg(long)]
+        append: Option<String>,
+    },
+    /// Apply native Word Tracked Changes (`<w:ins>`/`<w:del>`) and optional margin comment to a `.docx`
+    Redline {
+        /// Source DOCX path
+        input: PathBuf,
+        /// Output DOCX path (defaults to overwriting input)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Optional paragraph selector (`p[N]`)
+        #[arg(long)]
+        selector: Option<String>,
+        /// Literal substring to redline
+        #[arg(long)]
+        find: Option<String>,
+        /// Replacement text
+        #[arg(long)]
+        replace: String,
+        /// Revision author name
+        #[arg(long, default_value = "Zenko")]
+        author: String,
+        /// Optional margin comment attached to the revision
+        #[arg(long)]
+        comment: Option<String>,
+    },
+    /// Render a `.docx` template losslessly using a JSON variables payload
+    FillTemplate {
+        /// Source DOCX template path
+        input: PathBuf,
+        /// Output rendered DOCX path
+        output: PathBuf,
+        /// JSON object string of variables (e.g. `'{"client":{"name":"Acme"}}'`)
+        #[arg(long)]
+        vars_json: String,
+    },
+    /// Convert documents purely in Rust (`docx->pdf|md`, `md->pdf|docx`, `pdf->md|txt`)
+    Convert {
+        /// Source file path
+        input: PathBuf,
+        /// Output file path (target format inferred from extension)
+        output: PathBuf,
+        /// Optional theme for PDF/DOCX targets
+        #[arg(long, default_value = "vermilion_print")]
+        theme: String,
+        /// Optional page size for PDF/DOCX targets
+        #[arg(long, default_value = "letter")]
+        page_size: String,
     },
     /// Merge multiple PDF files into one PDF
     Merge {
@@ -1425,9 +1526,9 @@ pub(crate) enum ZCraftCmd {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
-    /// Rasterize PDF page(s) to PNG using pure-Rust CPU `hayro` (zero Poppler/LibreOffice)
+    /// Rasterize PDF or DOCX page(s) to PNG using pure-Rust CPU `hayro` (zero Poppler/LibreOffice)
     Preview {
-        /// Source PDF path
+        /// Source PDF or DOCX path
         input: PathBuf,
         /// Optional 1-based page range (default `1`)
         #[arg(long)]
@@ -1439,11 +1540,11 @@ pub(crate) enum ZCraftCmd {
         #[arg(short, long, default_value = ".")]
         out_dir: PathBuf,
     },
-    /// Validate PDF structure and optional PDF/A compliance
+    /// Validate PDF (optional PDF/A) or DOCX OOXML structure and unresolved placeholders
     Verify {
-        /// Source PDF path
+        /// Source PDF or DOCX path
         input: PathBuf,
-        /// Enforce strict PDF/A checks (XMP, embedded fonts, forbidden actions)
+        /// Enforce strict PDF/A checks for PDFs
         #[arg(long)]
         pdf_a: bool,
     },
@@ -1454,6 +1555,6 @@ pub(crate) enum ZCraftCmd {
         /// Second file
         file_b: PathBuf,
     },
-    /// Run built-in deterministic Stage 1 ZCraft PDF latency benchmark
+    /// Run built-in deterministic Stage 1 + Stage 2 ZCraft PDF & DOCX latency benchmark
     Bench,
 }

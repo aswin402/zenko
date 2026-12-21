@@ -10063,6 +10063,11 @@ pub fn is_arch_map_args_mutating(args: &serde_json::Value) -> bool {
 pub enum ZCraftAction {
     Inspect,
     CreatePdf,
+    CreateDocx,
+    EditDocx,
+    RedlineDocx,
+    FillTemplate,
+    Convert,
     MergePdf,
     SplitPdf,
     WatermarkPdf,
@@ -10077,7 +10082,12 @@ impl ZCraftAction {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "inspect" | "info" | "open" | "read" => Some(Self::Inspect),
-            "create_pdf" | "create" | "pdf" | "build_pdf" => Some(Self::CreatePdf),
+            "create_pdf" | "pdf" | "build_pdf" => Some(Self::CreatePdf),
+            "create_docx" | "docx" | "build_docx" => Some(Self::CreateDocx),
+            "edit_docx" | "patch_docx" | "replace_text" => Some(Self::EditDocx),
+            "redline_docx" | "redline" | "track_changes" => Some(Self::RedlineDocx),
+            "fill_template" | "template" => Some(Self::FillTemplate),
+            "convert" | "export" => Some(Self::Convert),
             "merge_pdf" | "merge" => Some(Self::MergePdf),
             "split_pdf" | "split" | "extract_pages" => Some(Self::SplitPdf),
             "watermark_pdf" | "watermark" | "stamp" => Some(Self::WatermarkPdf),
@@ -10094,6 +10104,11 @@ impl ZCraftAction {
         match self {
             Self::Inspect => "inspect",
             Self::CreatePdf => "create_pdf",
+            Self::CreateDocx => "create_docx",
+            Self::EditDocx => "edit_docx",
+            Self::RedlineDocx => "redline_docx",
+            Self::FillTemplate => "fill_template",
+            Self::Convert => "convert",
             Self::MergePdf => "merge_pdf",
             Self::SplitPdf => "split_pdf",
             Self::WatermarkPdf => "watermark_pdf",
@@ -10109,6 +10124,11 @@ impl ZCraftAction {
         match self {
             Self::Inspect | Self::ListForms | Self::Preview | Self::Verify | Self::Diff => false,
             Self::CreatePdf
+            | Self::CreateDocx
+            | Self::EditDocx
+            | Self::RedlineDocx
+            | Self::FillTemplate
+            | Self::Convert
             | Self::MergePdf
             | Self::SplitPdf
             | Self::WatermarkPdf
