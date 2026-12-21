@@ -1,0 +1,32 @@
+//! Pure-Rust ZCraft Slides (`.pptx`) Engine (zero extra third-party crates, zero regex).
+//!
+//! Capabilities:
+//! - `model`: PresentationML coordinate algebra (EMU <-> pt), slide layouts, declarative deck IR
+//! - `layout_solver`: Exact TrueType glyph-metric bounding-box overflow auto-fitter & AABB shape overlap detector
+//! - `create`: Standards-compliant ECMA-376 `.pptx` compiler with 60/30/10 themes, SlideMaster, tables & speaker notes
+//! - `inspect`: Lossless OOXML presentation parser preserving slide order, geometry, tables, notes, charts & media telemetry
+//! - `surgical`: Byte-for-byte SlideMaster/chart/theme/media-preserving editor, cross-run template filler, and pure-Rust PPTX -> PDF (`krilla`) / PNG (`hayro`) / Markdown
+//! - `validate`: Deterministic PresentationML structure, XML tag-balance, unresolved placeholder & bounding-box overflow/overlap QA validator
+
+pub mod create;
+pub mod inspect;
+pub mod layout_solver;
+pub mod model;
+pub mod surgical;
+pub mod validate;
+
+pub use create::{PptxBuildReceipt, build_pptx_bytes, markdown_to_slides};
+pub use inspect::{PptxInspectSummary, SlideMetaSummary, inspect_pptx_bytes, parse_pptx_deck};
+pub use layout_solver::{
+    FittedTextLayout, SlideLayoutAudit, SlideOverflowDiag, SlideOverlapDiag, audit_deck_layout,
+    check_shape_overlaps, fit_paragraphs_to_box,
+};
+pub use model::{
+    DeckModel, ParsedShape, ParsedSlide, ParsedSlideTable, PptxCreateSpec, SlideAspect, SlideBox,
+    SlideLayoutKind, SlideMetric, SlideSpec, SlideTableSpec, emu_to_pt, pt_to_emu,
+};
+pub use surgical::{
+    PptxEditReceipt, PptxEditRequest, PptxTemplateReceipt, edit_pptx_bytes,
+    fill_pptx_template_bytes, pptx_to_markdown, pptx_to_pdf_bytes,
+};
+pub use validate::{PptxValidationReport, validate_pptx_bytes};

@@ -1341,9 +1341,9 @@ pub(crate) enum BrowserCmd {
 
 #[derive(Subcommand)]
 pub(crate) enum ZCraftCmd {
-    /// Inspect PDF, DOCX, or XLSX/CSV metadata, structure, sheets, formulas, tracked changes, and extracted text
+    /// Inspect PDF, DOCX, XLSX/CSV, or PPTX metadata, structure, sheets, slides, formulas, tracked changes, and extracted text
     Inspect {
-        /// Path to PDF, DOCX, XLSX, or CSV file
+        /// Path to PDF, DOCX, XLSX, PPTX, or CSV file
         file: PathBuf,
         /// Detail level (`metadata_only` | `summary` | `full`)
         #[arg(long, default_value = "summary")]
@@ -1462,11 +1462,11 @@ pub(crate) enum ZCraftCmd {
         #[arg(long)]
         comment: Option<String>,
     },
-    /// Render a `.docx` template losslessly using a JSON variables payload
+    /// Render a `.docx` or `.pptx` template losslessly using a JSON variables payload
     FillTemplate {
-        /// Source DOCX template path
+        /// Source DOCX or PPTX template path
         input: PathBuf,
-        /// Output rendered DOCX path
+        /// Output rendered DOCX or PPTX path
         output: PathBuf,
         /// JSON object string of variables (e.g. `'{"client":{"name":"Acme"}}'`)
         #[arg(long)]
@@ -1520,7 +1520,62 @@ pub(crate) enum ZCraftCmd {
         /// Source XLSX path
         input: PathBuf,
     },
-    /// Convert documents purely in Rust (`docx->pdf|md`, `xlsx->csv|pdf|md`, `csv->xlsx|pdf|md`, `md->pdf|docx`, `pdf->md|txt`)
+    /// Create a styled pure-Rust PowerPoint `.pptx` deck with deterministic TrueType font-metric overflow solving
+    CreatePptx {
+        /// Output PPTX path
+        output: PathBuf,
+        /// Optional Markdown source file (slides split on `---` or `#`/`##` headings)
+        #[arg(long)]
+        from_md: Option<PathBuf>,
+        /// Optional JSON array of slide specs
+        #[arg(long)]
+        slides_json: Option<String>,
+        /// Optional presentation title
+        #[arg(long)]
+        title: Option<String>,
+        /// Optional author name
+        #[arg(long)]
+        author: Option<String>,
+        /// Slide aspect ratio (`16:9` | `4:3`)
+        #[arg(long, default_value = "16:9")]
+        aspect: String,
+        /// 60/30/10 theme (`vermilion_print` | `obsidian_vermilion` | `executive_slate` | `minimal_mono`)
+        #[arg(long, default_value = "obsidian_vermilion")]
+        theme: String,
+        /// Omit slide `N / M` footer
+        #[arg(long)]
+        no_slide_numbers: bool,
+    },
+    /// Surgically edit a `.pptx` deck while preserving SlideMasters, Themes, Charts, and Media byte-for-byte
+    EditPptx {
+        /// Source PPTX path
+        input: PathBuf,
+        /// Output PPTX path (defaults to overwriting input)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Optional selector (`slide[0].title`, `slide[1].body`, `slide[2].shape[3]`, `slide[0].notes`)
+        #[arg(long)]
+        selector: Option<String>,
+        /// Replacement text for `--selector`
+        #[arg(long)]
+        text: Option<String>,
+        /// Literal text to find across coalesced runs
+        #[arg(long)]
+        find: Option<String>,
+        /// Replacement text for `--find`
+        #[arg(long)]
+        replace: Option<String>,
+        /// Optional 0-based slide index restricting `--find`/`--replace`
+        #[arg(long)]
+        slide_index: Option<usize>,
+        /// Optional JSON map of slide index -> speaker notes text
+        #[arg(long)]
+        notes_json: Option<String>,
+        /// Optional JSON array of new slides to append
+        #[arg(long)]
+        add_slides_json: Option<String>,
+    },
+    /// Convert documents purely in Rust (`docx/xlsx/pptx/csv/md/pdf`)
     Convert {
         /// Source file path
         input: PathBuf,
@@ -1577,11 +1632,11 @@ pub(crate) enum ZCraftCmd {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
-    /// Rasterize PDF, DOCX, or XLSX page(s) to PNG using pure-Rust CPU `hayro` (zero Poppler/LibreOffice)
+    /// Rasterize PDF, DOCX, XLSX, or PPTX page(s)/slide(s) to PNG using pure-Rust CPU `hayro` (zero Poppler/LibreOffice)
     Preview {
-        /// Source PDF, DOCX, or XLSX path
+        /// Source PDF, DOCX, XLSX, or PPTX path
         input: PathBuf,
-        /// Optional 1-based page range (default `1`)
+        /// Optional 1-based page/slide range (default `1`)
         #[arg(long)]
         pages: Option<String>,
         /// Render DPI (`72..300`, default `144`)
@@ -1591,9 +1646,9 @@ pub(crate) enum ZCraftCmd {
         #[arg(short, long, default_value = ".")]
         out_dir: PathBuf,
     },
-    /// Validate PDF (optional PDF/A), DOCX OOXML, or XLSX structure & formulas
+    /// Validate PDF (optional PDF/A), DOCX OOXML, XLSX formulas, or PPTX structure & font-metric overflow/overlap
     Verify {
-        /// Source PDF, DOCX, or XLSX path
+        /// Source PDF, DOCX, XLSX, or PPTX path
         input: PathBuf,
         /// Enforce strict PDF/A checks for PDFs
         #[arg(long)]
@@ -1606,6 +1661,6 @@ pub(crate) enum ZCraftCmd {
         /// Second file
         file_b: PathBuf,
     },
-    /// Run built-in deterministic Stage 1 + Stage 2 + Stage 3 ZCraft PDF, DOCX & XLSX latency benchmark
+    /// Run built-in deterministic Stage 1 + 2 + 3 + 4 ZCraft PDF, DOCX, XLSX & PPTX latency benchmark
     Bench,
 }

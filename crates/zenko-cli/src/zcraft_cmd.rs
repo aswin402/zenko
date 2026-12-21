@@ -1,4 +1,4 @@
-//! CLI handler for `zenko zcraft` — Pure-Rust PDF, DOCX & XLSX/CSV productivity subcommands.
+//! CLI handler for `zenko zcraft` — Pure-Rust PDF, DOCX, XLSX/CSV & PPTX productivity subcommands.
 
 use crate::cli::ZCraftCmd;
 use anyhow::{Context, Result};
@@ -9,14 +9,16 @@ use std::path::Path;
 use std::time::Instant;
 use zenko_zcraft::{
     CellAlign, DetailLevel, DocxCreateSpec, DocxEditRequest, DocxRedlineRequest, PdfCreateSpec,
-    SheetSpec, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest, ZCraftBlock, build_docx_bytes,
-    build_pdf_bytes, build_xlsx_bytes, csv_to_xlsx_bytes, diff_document_texts, docx_to_markdown,
-    docx_to_pdf_bytes, edit_docx_bytes, edit_xlsx_bytes, evaluate_workbook_formulas,
-    fill_docx_template_bytes, fill_pdf_forms, inspect_docx_bytes, inspect_pdf_bytes,
-    inspect_xlsx_bytes, list_pdf_forms_bytes, merge_pdf_bytes, parse_csv, parse_xlsx_workbook,
-    redline_docx_bytes, render_pdf_pages_to_png, split_pdf_bytes, validate_docx_bytes,
-    validate_pdf_bytes, validate_xlsx_bytes, watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown,
-    xlsx_to_pdf_bytes,
+    PptxCreateSpec, PptxEditRequest, SheetSpec, SlideLayoutKind, SlideMetric, SlideSpec,
+    SlideTableSpec, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest, ZCraftBlock, build_docx_bytes,
+    build_pdf_bytes, build_pptx_bytes, build_xlsx_bytes, csv_to_xlsx_bytes, diff_document_texts,
+    docx_to_markdown, docx_to_pdf_bytes, edit_docx_bytes, edit_pptx_bytes, edit_xlsx_bytes,
+    evaluate_workbook_formulas, fill_docx_template_bytes, fill_pdf_forms, fill_pptx_template_bytes,
+    inspect_docx_bytes, inspect_pdf_bytes, inspect_pptx_bytes, inspect_xlsx_bytes,
+    list_pdf_forms_bytes, merge_pdf_bytes, parse_csv, parse_xlsx_workbook, pptx_to_markdown,
+    pptx_to_pdf_bytes, redline_docx_bytes, render_pdf_pages_to_png, split_pdf_bytes,
+    validate_docx_bytes, validate_pdf_bytes, validate_pptx_bytes, validate_xlsx_bytes,
+    watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
 };
 
 pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
@@ -57,6 +59,26 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                             json!({
                                 "sheets": s.sheets,
                                 "total_formulas": s.total_formulas,
+                                "chart_count": s.chart_count,
+                                "media_count": s.media_count,
+                            }),
+                        );
+                    }
+                    v
+                }
+                "pptx" => {
+                    let s = inspect_pptx_bytes(&bytes, Some(file.display().to_string()))
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    let mut v = s.doc.to_view_json(lvl);
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert(
+                            "pptx_telemetry".into(),
+                            json!({
+                                "slide_width_pt": s.slide_width_pt,
+                                "slide_height_pt": s.slide_height_pt,
+                                "slides": s.slides,
+                                "master_count": s.master_count,
+                                "layout_count": s.layout_count,
                                 "chart_count": s.chart_count,
                                 "media_count": s.media_count,
                             }),
@@ -214,11 +236,21 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 .with_context(|| format!("failed to read `{}`", input.display()))?;
             let vars: serde_json::Value =
                 serde_json::from_str(&vars_json).context("invalid JSON passed to --vars-json")?;
-            let (filled, receipt) =
-                fill_docx_template_bytes(&src, &vars).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let (filled, receipt_val) = match ext_lower(&input).as_str() {
+                "pptx" => {
+                    let (b, r) =
+                        fill_pptx_template_bytes(&src, &vars).map_err(|e| anyhow::anyhow!("{e}"))?;
+                    (b, serde_json::to_value(r)?)
+                }
+                _ => {
+                    let (b, r) =
+                        fill_docx_template_bytes(&src, &vars).map_err(|e| anyhow::anyhow!("{e}"))?;
+                    (b, serde_json::to_value(r)?)
+                }
+            };
             write_parent_and_file(&output, &filled)?;
             print_value(
-                &json!({ "output": output.display().to_string(), "receipt": receipt }),
+                &json!({ "output": output.display().to_string(), "receipt": receipt_val }),
                 json_out,
             );
         }
@@ -310,6 +342,93 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 json_out,
             );
         }
+        ZCraftCmd::CreatePptx {
+            output,
+            from_md,
+            slides_json,
+            title,
+            author,
+            aspect,
+            theme,
+            no_slide_numbers,
+        } => {
+            let markdown = match from_md {
+                Some(p) => Some(
+                    std::fs::read_to_string(&p)
+                        .with_context(|| format!("failed to read `{}`", p.display()))?,
+                ),
+                None => None,
+            };
+            let slides: Vec<SlideSpec> = match slides_json {
+                Some(raw) => serde_json::from_str(&raw)
+                    .context("invalid JSON array passed to --slides-json")?,
+                None => Vec::new(),
+            };
+            let spec = PptxCreateSpec {
+                title,
+                subtitle: None,
+                author,
+                theme: Some(theme),
+                aspect: Some(aspect),
+                slide_numbers: !no_slide_numbers,
+                markdown,
+                slides,
+            };
+            let (bytes, receipt) = build_pptx_bytes(&spec).map_err(|e| anyhow::anyhow!("{e}"))?;
+            write_parent_and_file(&output, &bytes)?;
+            print_value(
+                &json!({ "output": output.display().to_string(), "receipt": receipt }),
+                json_out,
+            );
+        }
+        ZCraftCmd::EditPptx {
+            input,
+            output,
+            selector,
+            text,
+            find,
+            replace,
+            slide_index,
+            notes_json,
+            add_slides_json,
+        } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let mut notes_updates: BTreeMap<usize, String> = BTreeMap::new();
+            if let Some(raw) = notes_json {
+                let parsed: BTreeMap<String, String> = serde_json::from_str(&raw)
+                    .context("invalid JSON map passed to --notes-json")?;
+                for (k, v) in parsed {
+                    let idx: usize = k
+                        .parse()
+                        .with_context(|| format!("invalid slide index `{k}` in --notes-json"))?;
+                    notes_updates.insert(idx, v);
+                }
+            }
+            let add_slides: Vec<SlideSpec> = match add_slides_json {
+                Some(raw) => serde_json::from_str(&raw)
+                    .context("invalid JSON array passed to --add-slides-json")?,
+                None => Vec::new(),
+            };
+            let req = PptxEditRequest {
+                selector,
+                text,
+                find,
+                replace,
+                slide_index,
+                notes_updates,
+                add_slides,
+                theme: None,
+            };
+            let (updated, receipt) =
+                edit_pptx_bytes(&src, &req).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let target = output.unwrap_or(input);
+            write_parent_and_file(&target, &updated)?;
+            print_value(
+                &json!({ "output": target.display().to_string(), "receipt": receipt }),
+                json_out,
+            );
+        }
         ZCraftCmd::Convert {
             input,
             output,
@@ -377,6 +496,20 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 })
                 .map_err(|e| anyhow::anyhow!("{e}"))?
                 .0,
+                ("md" | "markdown" | "txt", "pptx") => build_pptx_bytes(&PptxCreateSpec {
+                    theme: Some(theme),
+                    slide_numbers: true,
+                    markdown: Some(String::from_utf8_lossy(&src).into_owned()),
+                    ..Default::default()
+                })
+                .map_err(|e| anyhow::anyhow!("{e}"))?
+                .0,
+                ("pptx", "pdf") => pptx_to_pdf_bytes(&src, Some(&theme))
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
+                    .0,
+                ("pptx", "md" | "markdown" | "txt") => pptx_to_markdown(&src)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
+                    .into_bytes(),
                 ("pdf", "md" | "markdown" | "txt") => {
                     let doc =
                         inspect_pdf_bytes(&src, None).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -494,6 +627,9 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 "xlsx" => xlsx_to_pdf_bytes(&src, None, None)
                     .map_err(|e| anyhow::anyhow!("{e}"))?
                     .0,
+                "pptx" => pptx_to_pdf_bytes(&src, None)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
+                    .0,
                 _ => src,
             };
             let stem = input
@@ -526,6 +662,9 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 )?,
                 "xlsx" => serde_json::to_value(
                     validate_xlsx_bytes(&src).map_err(|e| anyhow::anyhow!("{e}"))?,
+                )?,
+                "pptx" => serde_json::to_value(
+                    validate_pptx_bytes(&src).map_err(|e| anyhow::anyhow!("{e}"))?,
                 )?,
                 _ => serde_json::to_value(
                     validate_pdf_bytes(&src, pdf_a).map_err(|e| anyhow::anyhow!("{e}"))?,
@@ -578,6 +717,10 @@ fn read_plain_for_diff(path: &Path) -> Result<String> {
             .doc
             .plain_text()),
         "xlsx" => Ok(inspect_xlsx_bytes(&bytes, Some(path.display().to_string()))
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .doc
+            .plain_text()),
+        "pptx" => Ok(inspect_pptx_bytes(&bytes, Some(path.display().to_string()))
             .map_err(|e| anyhow::anyhow!("{e}"))?
             .doc
             .plain_text()),
@@ -780,6 +923,80 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             .map_err(|e| anyhow::anyhow!("{e}"))?;
     let xlsx_to_pdf_ms = t16.elapsed().as_secs_f64() * 1000.0;
 
+    // Stage 4 PPTX + Font-Metric Overflow Solver benchmarks
+    let pptx_spec = PptxCreateSpec {
+        title: Some("Zenko ZCraft Slides Benchmark".into()),
+        author: Some("Zenko".into()),
+        theme: Some("obsidian_vermilion".into()),
+        aspect: Some("16:9".into()),
+        slide_numbers: true,
+        slides: vec![
+            SlideSpec {
+                layout: Some(SlideLayoutKind::Title),
+                kicker: Some("BENCHMARK".into()),
+                title: "Deck for {{client}}".into(),
+                subtitle: Some("Pure-Rust PresentationML + TrueType Overflow Solver".into()),
+                notes: Some("Intro talking points for {{client}}.".into()),
+                ..Default::default()
+            },
+            SlideSpec {
+                layout: Some(SlideLayoutKind::Metrics),
+                title: "Key Metrics".into(),
+                metrics: vec![
+                    SlideMetric { label: "PDF".into(), value: "krilla".into(), delta: Some("Pure Rust".into()) },
+                    SlideMetric { label: "PNG".into(), value: "hayro".into(), delta: Some("Zero Poppler".into()) },
+                    SlideMetric { label: "Overflow".into(), value: "0 pt".into(), delta: Some("TrueType".into()) },
+                ],
+                ..Default::default()
+            },
+            SlideSpec {
+                layout: Some(SlideLayoutKind::Table),
+                title: "Suite Coverage".into(),
+                table: Some(SlideTableSpec {
+                    headers: vec!["Format".into(), "Create".into(), "Surgical".into()],
+                    rows: vec![
+                        vec!["DOCX".into(), "Yes".into(), "Tracked Changes".into()],
+                        vec!["XLSX".into(), "Yes".into(), "35+ Formulas".into()],
+                        vec!["PPTX".into(), "Yes".into(), "SlideMaster Safe".into()],
+                    ],
+                }),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+
+    let t17 = Instant::now();
+    let (pptx_bytes, pptx_rcpt) =
+        build_pptx_bytes(&pptx_spec).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let create_pptx_ms = t17.elapsed().as_secs_f64() * 1000.0;
+
+    let t18 = Instant::now();
+    let (tpl_pptx, _) = fill_pptx_template_bytes(&pptx_bytes, &json!({ "client": "Acme Labs" }))
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let fill_pptx_template_ms = t18.elapsed().as_secs_f64() * 1000.0;
+
+    let t19 = Instant::now();
+    let (edited_pptx, pptx_edit_rcpt) = edit_pptx_bytes(
+        &tpl_pptx,
+        &PptxEditRequest {
+            find: Some("Key Metrics".into()),
+            replace: Some("Verified Metrics".into()),
+            ..Default::default()
+        },
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let edit_pptx_ms = t19.elapsed().as_secs_f64() * 1000.0;
+
+    let t20 = Instant::now();
+    let pptx_val = validate_pptx_bytes(&edited_pptx).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let validate_pptx_ms = t20.elapsed().as_secs_f64() * 1000.0;
+
+    let t21 = Instant::now();
+    let (_pptx_pdf, pptx_pdf_rcpt) = pptx_to_pdf_bytes(&edited_pptx, Some("obsidian_vermilion"))
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let pptx_to_pdf_ms = t21.elapsed().as_secs_f64() * 1000.0;
+
     let summary = json!({
         "pdf": {
             "pages_created": create_rcpt.pages,
@@ -807,6 +1024,15 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             "pdf_pages": xlsx_pdf_rcpt.pages,
             "valid": xlsx_val.valid,
         },
+        "pptx": {
+            "pptx_bytes": pptx_rcpt.bytes,
+            "slides": pptx_rcpt.slide_count,
+            "zero_overflows": pptx_val.layout_audit.zero_overflows,
+            "zero_overlaps": pptx_val.layout_audit.zero_overlaps,
+            "untouched_parts_preserved": pptx_edit_rcpt.untouched_parts_preserved,
+            "pdf_pages": pptx_pdf_rcpt.pages,
+            "valid": pptx_val.valid,
+        },
         "timings_ms": {
             "create_pdf": round2(create_pdf_ms),
             "inspect_pdf": round2(inspect_pdf_ms),
@@ -825,6 +1051,11 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             "validate_xlsx": round2(validate_xlsx_ms),
             "xlsx_to_csv": round2(xlsx_to_csv_ms),
             "xlsx_to_pdf": round2(xlsx_to_pdf_ms),
+            "create_pptx": round2(create_pptx_ms),
+            "fill_pptx_template": round2(fill_pptx_template_ms),
+            "edit_pptx": round2(edit_pptx_ms),
+            "validate_pptx": round2(validate_pptx_ms),
+            "pptx_to_pdf": round2(pptx_to_pdf_ms),
         }
     });
     print_value(&summary, json_out);

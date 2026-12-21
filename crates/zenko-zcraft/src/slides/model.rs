@@ -1,0 +1,272 @@
+//! PresentationML (`.pptx`) coordinate geometry (EMU <-> PDF points), declarative slide layouts,
+//! and lossless parsed deck model.
+
+use serde::{Deserialize, Serialize};
+
+/// Exact ECMA-376 DrawingML unit conversion: `1 inch = 72 pt = 914,400 EMU`, so `1 pt = 12,700 EMU`.
+pub const EMU_PER_PT: f64 = 12_700.0;
+
+pub fn pt_to_emu(pt: f32) -> i64 {
+    (f64::from(pt) * EMU_PER_PT).round() as i64
+}
+
+pub fn emu_to_pt(emu: i64) -> f32 {
+    (emu as f64 / EMU_PER_PT) as f32
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlideAspect {
+    #[default]
+    Widescreen16x9,
+    Standard4x3,
+}
+
+impl SlideAspect {
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("4:3" | "4_3" | "standard" | "slide_4_3" | "standard_4x3") => Self::Standard4x3,
+            _ => Self::Widescreen16x9,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Widescreen16x9 => "16:9",
+            Self::Standard4x3 => "4:3",
+        }
+    }
+
+    pub fn size_pt(self) -> (f32, f32) {
+        match self {
+            Self::Widescreen16x9 => (960.0, 540.0),
+            Self::Standard4x3 => (720.0, 540.0),
+        }
+    }
+
+    pub fn size_emu(self) -> (i64, i64) {
+        let (w, h) = self.size_pt();
+        (pt_to_emu(w), pt_to_emu(h))
+    }
+}
+
+/// Axis-aligned bounding box in points `(x, y)` from top-left slide corner.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct SlideBox {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl SlideBox {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    pub fn right(self) -> f32 {
+        self.x + self.w
+    }
+
+    pub fn bottom(self) -> f32 {
+        self.y + self.h
+    }
+
+    /// Returns overlapping intersection area in `pt^2` if two boxes strictly overlap past `epsilon`.
+    pub fn overlap_area(self, other: Self, epsilon: f32) -> f32 {
+        let ox = self.right().min(other.right()) - self.x.max(other.x);
+        let oy = self.bottom().min(other.bottom()) - self.y.max(other.y);
+        if ox > epsilon && oy > epsilon {
+            ox * oy
+        } else {
+            0.0
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlideLayoutKind {
+    Title,
+    Section,
+    #[default]
+    Bullets,
+    TwoColumn,
+    Metrics,
+    Table,
+    Code,
+    Quote,
+}
+
+impl SlideLayoutKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Section => "section",
+            Self::Bullets => "bullets",
+            Self::TwoColumn => "two_column",
+            Self::Metrics => "metrics",
+            Self::Table => "table",
+            Self::Code => "code",
+            Self::Quote => "quote",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SlideMetric {
+    pub label: String,
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SlideTableSpec {
+    #[serde(default)]
+    pub headers: Vec<String>,
+    #[serde(default)]
+    pub rows: Vec<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SlideSpec {
+    #[serde(default)]
+    pub layout: Option<SlideLayoutKind>,
+    #[serde(default)]
+    pub kicker: Option<String>,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: Option<String>,
+    #[serde(default)]
+    pub bullets: Vec<String>,
+    #[serde(default)]
+    pub left_title: Option<String>,
+    #[serde(default)]
+    pub left_items: Vec<String>,
+    #[serde(default)]
+    pub right_title: Option<String>,
+    #[serde(default)]
+    pub right_items: Vec<String>,
+    #[serde(default)]
+    pub metrics: Vec<SlideMetric>,
+    #[serde(default)]
+    pub table: Option<SlideTableSpec>,
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub code_language: Option<String>,
+    #[serde(default)]
+    pub quote: Option<String>,
+    #[serde(default)]
+    pub quote_author: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+impl SlideSpec {
+    /// Deterministically infers the best layout when `layout` is omitted.
+    pub fn resolved_layout(&self, index: usize) -> SlideLayoutKind {
+        if let Some(kind) = self.layout {
+            return kind;
+        }
+        if self.table.is_some() {
+            return SlideLayoutKind::Table;
+        }
+        if !self.metrics.is_empty() {
+            return SlideLayoutKind::Metrics;
+        }
+        if self.code.as_deref().is_some_and(|c| !c.trim().is_empty()) {
+            return SlideLayoutKind::Code;
+        }
+        if self.quote.as_deref().is_some_and(|q| !q.trim().is_empty()) {
+            return SlideLayoutKind::Quote;
+        }
+        if !self.left_items.is_empty() || !self.right_items.is_empty() {
+            return SlideLayoutKind::TwoColumn;
+        }
+        if index == 0 && self.bullets.is_empty() {
+            return SlideLayoutKind::Title;
+        }
+        if self.bullets.is_empty() && self.subtitle.is_some() {
+            return SlideLayoutKind::Section;
+        }
+        SlideLayoutKind::Bullets
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PptxCreateSpec {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub subtitle: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub theme: Option<String>,
+    #[serde(default)]
+    pub aspect: Option<String>,
+    #[serde(default = "default_true")]
+    pub slide_numbers: bool,
+    #[serde(default)]
+    pub markdown: Option<String>,
+    #[serde(default)]
+    pub slides: Vec<SlideSpec>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+// ── Lossless Parsed Presentation Model (Inspect / Validate / PDF Render) ─────
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ParsedShape {
+    pub shape_id: u32,
+    pub name: String,
+    pub bounds: SlideBox,
+    pub is_title: bool,
+    pub is_mono: bool,
+    pub is_card: bool,
+    pub is_accent_fill: bool,
+    pub font_size_pt: f32,
+    pub paragraphs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ParsedSlideTable {
+    pub bounds: SlideBox,
+    pub rows: Vec<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ParsedSlide {
+    pub index: usize,
+    pub xml_path: String,
+    pub notes_xml_path: Option<String>,
+    pub shapes: Vec<ParsedShape>,
+    pub tables: Vec<ParsedSlideTable>,
+    pub notes: Option<String>,
+}
+
+impl ParsedSlide {
+    pub fn title_text(&self) -> Option<String> {
+        self.shapes
+            .iter()
+            .find(|s| s.is_title && !s.paragraphs.is_empty())
+            .or_else(|| self.shapes.iter().find(|s| !s.paragraphs.is_empty()))
+            .map(|s| s.paragraphs.join(" ").trim().to_string())
+            .filter(|t| !t.is_empty())
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DeckModel {
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub slide_width_pt: f32,
+    pub slide_height_pt: f32,
+    pub slides: Vec<ParsedSlide>,
+}

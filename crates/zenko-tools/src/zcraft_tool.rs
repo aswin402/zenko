@@ -1,17 +1,16 @@
 //! Deferred `zcraft` Tool — 100% Pure-Rust Office & PDF Productivity Suite.
 //!
-//! Stage 1 + Stage 2 + Stage 3 capabilities (zero Python/Node/LibreOffice/Poppler):
-//! - `inspect`: PDF, DOCX & XLSX/CSV structural inspection (metadata, pages, sheets, formulas, tracked changes, comments)
-//! - `create_pdf` / `create_docx` / `create_xlsx`: Styled multi-page PDF (`krilla`), ECMA-376 DOCX & XLSX creation
-//! - `edit_docx`: Lossless path-addressed (`p[N]`, `table[T].r[R].c[C]`) & cross-run coalesced DOCX editing
-//! - `redline_docx`: Native Word Tracked Changes (`<w:ins>`/`<w:del>`) + `<w:comment>` redlining
-//! - `fill_template`: Lossless DOCX zero-regex FSM template engine (`{{var}}`, `{{#if}}`, `{{#each}}`)
-//! - `edit_xlsx`: Lossless surgical XLSX editing preserving untouched sheets, charts, styles & media byte-for-byte + formula recalculation
-//! - `formula_check`: Deterministic Excel formula evaluator & cycle/`#DIV/0!`/`#REF!`/`#NAME?` linter (35+ functions)
-//! - `convert`: Pure-Rust cross-format conversion (DOCX/XLSX/CSV/MD/PDF)
+//! Stage 1 + Stage 2 + Stage 3 + Stage 4 capabilities (zero Python/Node/LibreOffice/Poppler):
+//! - `inspect`: PDF, DOCX, XLSX/CSV & PPTX structural inspection (metadata, pages, sheets, slides, formulas, tracked changes, comments)
+//! - `create_pdf` / `create_docx` / `create_xlsx` / `create_pptx`: Styled PDF (`krilla`), DOCX, XLSX & PPTX (TrueType overflow-solved!)
+//! - `edit_docx` / `redline_docx`: Lossless path-addressed (`p[N]`, `table[T].r[R].c[C]`) editing & native Word Tracked Changes + comments
+//! - `fill_template`: Lossless cross-run zero-regex template engine on both `.docx` & `.pptx` (`{{var}}`, `{{#if}}`, `{{#each}}`)
+//! - `edit_xlsx` / `formula_check`: Lossless chart/style-preserving XLSX editing + 35+ function formula/cycle auditor
+//! - `edit_pptx`: Lossless SlideMaster/theme/chart/media-preserving PPTX editing, speaker notes & slide appending
+//! - `convert`: Pure-Rust cross-format conversion (DOCX/XLSX/PPTX/CSV/MD/PDF)
 //! - `merge_pdf` / `split_pdf` / `watermark_pdf` / `list_forms` / `fill_form`: Structural PDF & AcroForms
-//! - `preview`: Pure-Rust CPU PNG rasterization (`hayro`, including DOCX/XLSX -> krilla PDF -> hayro PNG!)
-//! - `verify`: Deterministic structural, OOXML tag-balance, formula-error, unresolved-placeholder & PDF/A linter
+//! - `preview`: Pure-Rust CPU PNG rasterization (`hayro`, including DOCX/XLSX/PPTX -> krilla PDF -> hayro PNG!)
+//! - `verify`: Deterministic structural, OOXML tag-balance, formula-error, TrueType slide overflow/overlap & PDF/A linter
 //! - `diff`: Linear-memory Myers paragraph + inline word diff
 
 use crate::doc_extract::try_extract_local_document;
@@ -32,14 +31,16 @@ use zenko_core::{
 use zenko_zcraft::constants::{DOCUMENT_THEMES, MAX_DOC_FILE_BYTES, PAGE_SIZE_PRESETS};
 use zenko_zcraft::{
     DetailLevel, DocumentFormat, DocxCreateSpec, DocxEditRequest, DocxRedlineRequest,
-    PdfCreateSpec, SheetSpec, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest, ZCraftBlock,
-    ZCraftDoc, ZCraftError, build_docx_bytes, build_pdf_bytes, build_xlsx_bytes, csv_to_xlsx_bytes,
-    diff_document_texts, docx_to_markdown, docx_to_pdf_bytes, edit_docx_bytes, edit_xlsx_bytes,
-    evaluate_workbook_formulas, fill_docx_template_bytes, fill_pdf_forms, inspect_docx_bytes,
-    inspect_pdf_bytes, inspect_xlsx_bytes, list_pdf_forms_bytes, merge_pdf_bytes, parse_csv,
-    parse_xlsx_workbook, redline_docx_bytes, render_pdf_pages_to_png, split_pdf_bytes,
-    validate_docx_bytes, validate_pdf_bytes, validate_xlsx_bytes, watermark_pdf_bytes, xlsx_to_csv,
-    xlsx_to_markdown, xlsx_to_pdf_bytes,
+    PdfCreateSpec, PptxCreateSpec, PptxEditRequest, SheetSpec, SlideSpec, XlsxCellPatch,
+    XlsxCreateSpec, XlsxEditRequest, ZCraftBlock, ZCraftDoc, ZCraftError, build_docx_bytes,
+    build_pdf_bytes, build_pptx_bytes, build_xlsx_bytes, csv_to_xlsx_bytes, diff_document_texts,
+    docx_to_markdown, docx_to_pdf_bytes, edit_docx_bytes, edit_pptx_bytes, edit_xlsx_bytes,
+    evaluate_workbook_formulas, fill_docx_template_bytes, fill_pdf_forms, fill_pptx_template_bytes,
+    inspect_docx_bytes, inspect_pdf_bytes, inspect_pptx_bytes, inspect_xlsx_bytes,
+    list_pdf_forms_bytes, merge_pdf_bytes, parse_csv, parse_xlsx_workbook, pptx_to_markdown,
+    pptx_to_pdf_bytes, redline_docx_bytes, render_pdf_pages_to_png, split_pdf_bytes,
+    validate_docx_bytes, validate_pdf_bytes, validate_pptx_bytes, validate_xlsx_bytes,
+    watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
 };
 
 pub struct ZCraftTool;
@@ -78,53 +79,8 @@ impl Tool for ZCraftTool {
         let page_sizes: Vec<&str> = PAGE_SIZE_PRESETS.iter().map(|p| p.id).collect();
         ToolSpec {
             name: TOOL_ZCRAFT.into(),
-            description: "Pure-Rust PDF, DOCX & XLSX/CSV productivity suite (ZCraft): create styled PDFs/DOCX/XLSX, surgically edit or redline DOCX, edit & audit Excel formulas, fill templates & AcroForms, convert formats, merge/split/watermark PDFs, rasterize PNG previews, validate, and diff.".into(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": ZCRAFT_ACTIONS,
-                        "description": "Operation: `inspect`, `create_pdf`, `create_docx`, `edit_docx`, `redline_docx`, `fill_template`, `create_xlsx`, `edit_xlsx`, `formula_check`, `convert`, `merge_pdf`, `split_pdf`, `watermark_pdf`, `list_forms`, `fill_form`, `preview`, `verify`, or `diff`"
-                    },
-                    "path": { "type": "string", "description": "Input document path (workspace-relative, `hub:...`, or `artifact:...`)" },
-                    "output": { "type": "string", "description": "Output file path (workspace-relative or `hub:...`) for mutating actions" },
-                    "inputs": { "type": "array", "items": { "type": "string" }, "description": "Ordered input PDF paths for `merge_pdf` (2..32 files)" },
-                    "path_b": { "type": "string", "description": "Second document path for `diff`" },
-                    "detail_level": { "type": "string", "enum": ["metadata_only", "summary", "full"], "description": "Verbosity for `inspect` (default `summary`)" },
-                    "title": { "type": "string", "description": "Document title for `create_pdf` / `create_docx` / `create_xlsx`" },
-                    "subtitle": { "type": "string", "description": "Optional subtitle" },
-                    "author": { "type": "string", "description": "Author name for metadata or `redline_docx` Tracked Changes" },
-                    "subject": { "type": "string", "description": "Optional subject metadata" },
-                    "header_text": { "type": "string", "description": "Optional running header text" },
-                    "theme": { "type": "string", "enum": themes, "description": "60/30/10 document theme (default `vermilion_print`)" },
-                    "page_size": { "type": "string", "enum": page_sizes, "description": "Page geometry preset (default `letter`)" },
-                    "margin_pt": { "type": "number", "description": "Page margin in PDF points (18..144, default 54)" },
-                    "page_numbers": { "type": "boolean", "description": "Render `Page N / M` footer (default true)" },
-                    "watermark": { "type": "string", "description": "Diagonal translucent watermark text (e.g. `DRAFT`, `CONFIDENTIAL`)" },
-                    "markdown": { "type": "string", "description": "Markdown body for `create_pdf` / `create_docx`" },
-                    "markdown_file": { "type": "string", "description": "Optional path to a Markdown file to compile" },
-                    "blocks": { "type": "array", "items": { "type": "object" }, "description": "Structured ZCraft blocks (`heading`, `paragraph`, `bullet_list`, `ordered_list`, `table`, `callout`, `code_block`, `key_value`, `image`, `divider`, `page_break`)" },
-                    "sheets": { "type": "array", "items": { "type": "object" }, "description": "Worksheet specs for `create_xlsx`: `[{ name, headers, rows, freeze_header?, auto_filter?, column_formats?, conditional_rules? }]`" },
-                    "cell_updates": { "type": "array", "items": { "type": "object" }, "description": "Cell patches for `edit_xlsx`: `[{ cell: \"Sheet1!B4\", sheet?, value }]` (supports numbers, strings, booleans, and `=...` formulas)" },
-                    "append_rows": { "type": "object", "description": "Map of sheet name -> array of rows to append in `edit_xlsx`" },
-                    "add_sheets": { "type": "array", "items": { "type": "string" }, "description": "Optional new worksheet names to add in `edit_xlsx`" },
-                    "sheet_name": { "type": "string", "description": "Optional worksheet name for `convert` (`xlsx->csv` or `csv->xlsx`)" },
-                    "selector": { "type": "string", "description": "Addressable DOCX node selector (`p[N]` or `table[T].r[R].c[C]`) for `edit_docx` / `redline_docx`" },
-                    "text": { "type": "string", "description": "New text for selector-based `edit_docx`" },
-                    "append_paragraph": { "type": "string", "description": "Paragraph text to append to end of DOCX in `edit_docx`" },
-                    "find": { "type": "string", "description": "Literal text to find across coalesced runs in `edit_docx` / `redline_docx`" },
-                    "replace": { "type": "string", "description": "Replacement text in `edit_docx` / `redline_docx`" },
-                    "comment": { "type": "string", "description": "Optional Word margin comment attached to `redline_docx` changes" },
-                    "variables": { "type": "object", "description": "Structured JSON variable map for `fill_template`" },
-                    "target_format": { "type": "string", "enum": ["pdf", "docx", "xlsx", "csv", "md", "txt"], "description": "Target format for `convert` (inferred from `output` extension if omitted)" },
-                    "pages": { "type": "string", "description": "1-based page range like `1`, `1-3`, or `1-3,5` (for `split_pdf`, `watermark_pdf`, `preview`)" },
-                    "dpi": { "type": "number", "description": "Rasterization DPI for `preview` (72..300, default 144)" },
-                    "values": { "type": "object", "description": "Key-value map of AcroForm field names to values for `fill_form`" },
-                    "pdf_a": { "type": "boolean", "description": "Enable strict PDF/A checks in `verify` (default false)" }
-                },
-                "required": ["action"]
-            }),
+            description: "Pure-Rust PDF, DOCX, XLSX/CSV & PPTX productivity suite (ZCraft): create styled PDFs/DOCX/XLSX/PPTX with TrueType slide overflow solving, surgically edit or redline Office docs, audit Excel formulas, fill templates & AcroForms, convert formats, merge/split/watermark PDFs, rasterize PNG previews, validate, and diff.".into(),
+            parameters: build_zcraft_parameters_schema(themes, page_sizes),
             risk: RiskLevel::Moderate,
         }
     }
@@ -153,6 +109,8 @@ impl Tool for ZCraftTool {
             ZCraftAction::CreateXlsx => handle_create_xlsx(ctx, &args).await,
             ZCraftAction::EditXlsx => handle_edit_xlsx(ctx, &args).await,
             ZCraftAction::FormulaCheck => handle_formula_check(ctx, &args).await,
+            ZCraftAction::CreatePptx => handle_create_pptx(ctx, &args).await,
+            ZCraftAction::EditPptx => handle_edit_pptx(ctx, &args).await,
             ZCraftAction::Convert => handle_convert(ctx, &args).await,
             ZCraftAction::MergePdf => handle_merge_pdf(ctx, &args).await,
             ZCraftAction::SplitPdf => handle_split_pdf(ctx, &args).await,
@@ -169,6 +127,69 @@ impl Tool for ZCraftTool {
             Err(err) => Ok(error_output(&err)),
         }
     }
+}
+
+fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> Value {
+    let mut props = serde_json::Map::new();
+    let entries: [(&str, Value); 39] = [
+        (
+            "action",
+            json!({
+                "type": "string",
+                "enum": ZCRAFT_ACTIONS,
+                "description": "Operation: `inspect`, `create_pdf`, `create_docx`, `edit_docx`, `redline_docx`, `fill_template`, `create_xlsx`, `edit_xlsx`, `formula_check`, `create_pptx`, `edit_pptx`, `convert`, `merge_pdf`, `split_pdf`, `watermark_pdf`, `list_forms`, `fill_form`, `preview`, `verify`, or `diff`"
+            }),
+        ),
+        ("path", json!({ "type": "string", "description": "Input document path (workspace-relative, `hub:...`, or `artifact:...`)" })),
+        ("output", json!({ "type": "string", "description": "Output file path (workspace-relative or `hub:...`) for mutating actions" })),
+        ("inputs", json!({ "type": "array", "items": { "type": "string" }, "description": "Ordered input PDF paths for `merge_pdf` (2..32 files)" })),
+        ("path_b", json!({ "type": "string", "description": "Second document path for `diff`" })),
+        ("detail_level", json!({ "type": "string", "enum": ["metadata_only", "summary", "full"], "description": "Verbosity for `inspect` (default `summary`)" })),
+        ("title", json!({ "type": "string", "description": "Document title for `create_pdf` / `create_docx` / `create_xlsx` / `create_pptx`" })),
+        ("subtitle", json!({ "type": "string", "description": "Optional subtitle" })),
+        ("author", json!({ "type": "string", "description": "Author name for metadata or `redline_docx` Tracked Changes" })),
+        ("subject", json!({ "type": "string", "description": "Optional subject metadata" })),
+        ("header_text", json!({ "type": "string", "description": "Optional running header text" })),
+        ("theme", json!({ "type": "string", "enum": themes, "description": "60/30/10 document theme (default `vermilion_print`)" })),
+        ("page_size", json!({ "type": "string", "enum": page_sizes, "description": "Page geometry preset (default `letter`)" })),
+        ("aspect", json!({ "type": "string", "enum": ["16:9", "4:3"], "description": "Slide canvas aspect ratio for `create_pptx` (default `16:9`)" })),
+        ("margin_pt", json!({ "type": "number", "description": "Page margin in PDF points (18..144, default 54)" })),
+        ("page_numbers", json!({ "type": "boolean", "description": "Render `Page N / M` footer (default true)" })),
+        ("slide_numbers", json!({ "type": "boolean", "description": "Render `N / M` slide footer in `create_pptx` (default true)" })),
+        ("watermark", json!({ "type": "string", "description": "Diagonal translucent watermark text (e.g. `DRAFT`, `CONFIDENTIAL`)" })),
+        ("markdown", json!({ "type": "string", "description": "Markdown body for `create_pdf` / `create_docx` / `create_pptx`" })),
+        ("markdown_file", json!({ "type": "string", "description": "Optional path to a Markdown file to compile" })),
+        ("blocks", json!({ "type": "array", "items": { "type": "object" }, "description": "Structured ZCraft blocks (`heading`, `paragraph`, `bullet_list`, `ordered_list`, `table`, `callout`, `code_block`, `key_value`, `image`, `divider`, `page_break`)" })),
+        ("sheets", json!({ "type": "array", "items": { "type": "object" }, "description": "Worksheet specs for `create_xlsx`: `[{ name, headers, rows, freeze_header?, auto_filter?, column_formats?, conditional_rules? }]`" })),
+        ("cell_updates", json!({ "type": "array", "items": { "type": "object" }, "description": "Cell patches for `edit_xlsx`: `[{ cell: \"Sheet1!B4\", sheet?, value }]` (supports numbers, strings, booleans, and `=...` formulas)" })),
+        ("append_rows", json!({ "type": "object", "description": "Map of sheet name -> array of rows to append in `edit_xlsx`" })),
+        ("add_sheets", json!({ "type": "array", "items": { "type": "string" }, "description": "Optional new worksheet names to add in `edit_xlsx`" })),
+        ("sheet_name", json!({ "type": "string", "description": "Optional worksheet name for `convert` (`xlsx->csv` or `csv->xlsx`)" })),
+        ("slides", json!({ "type": "array", "items": { "type": "object" }, "description": "Slide specs for `create_pptx`: `[{ layout?, kicker?, title, subtitle?, bullets?, left_title?, left_items?, right_title?, right_items?, metrics?, table?, code?, quote?, quote_author?, notes? }]`" })),
+        ("add_slides", json!({ "type": "array", "items": { "type": "object" }, "description": "New slides appended cleanly in `edit_pptx` preserving existing SlideMaster/theme" })),
+        ("notes_updates", json!({ "type": "object", "description": "Map of 0-based slide index string (e.g. `\"0\"`) -> speaker notes text in `edit_pptx`" })),
+        ("slide_index", json!({ "type": "integer", "description": "Optional 0-based slide index restricting `find`/`replace` in `edit_pptx`" })),
+        ("selector", json!({ "type": "string", "description": "Addressable node selector (`p[N]`, `table[T].r[R].c[C]` for DOCX; `slide[N].title|body|shape[K]|notes` for PPTX)" })),
+        ("text", json!({ "type": "string", "description": "New text for selector-based `edit_docx` / `edit_pptx`" })),
+        ("append_paragraph", json!({ "type": "string", "description": "Paragraph text to append to end of DOCX in `edit_docx`" })),
+        ("find", json!({ "type": "string", "description": "Literal text to find across coalesced runs in `edit_docx` / `redline_docx` / `edit_pptx`" })),
+        ("replace", json!({ "type": "string", "description": "Replacement text in `edit_docx` / `redline_docx` / `edit_pptx`" })),
+        ("comment", json!({ "type": "string", "description": "Optional Word margin comment attached to `redline_docx` changes" })),
+        ("variables", json!({ "type": "object", "description": "Structured JSON variable map for `fill_template` (`.docx` or `.pptx`)" })),
+        ("target_format", json!({ "type": "string", "enum": ["pdf", "docx", "xlsx", "pptx", "csv", "md", "txt"], "description": "Target format for `convert` (inferred from `output` extension if omitted)" })),
+        ("pages", json!({ "type": "string", "description": "1-based page/slide range like `1`, `1-3`, or `1-3,5` (for `split_pdf`, `watermark_pdf`, `preview`)" })),
+    ];
+    for (k, v) in entries {
+        props.insert(k.to_string(), v);
+    }
+    props.insert("dpi".into(), json!({ "type": "number", "description": "Rasterization DPI for `preview` (72..300, default 144)" }));
+    props.insert("values".into(), json!({ "type": "object", "description": "Key-value map of AcroForm field names to values for `fill_form`" }));
+    props.insert("pdf_a".into(), json!({ "type": "boolean", "description": "Enable strict PDF/A checks in `verify` (default false)" }));
+    json!({
+        "type": "object",
+        "properties": Value::Object(props),
+        "required": ["action"]
+    })
 }
 
 fn error_output(err: &ZCraftError) -> ToolOutput {
@@ -255,6 +276,7 @@ fn load_document_ir(
         "pdf" => inspect_pdf_bytes(bytes, Some(display_path)),
         "docx" => Ok(inspect_docx_bytes(bytes, Some(display_path))?.doc),
         "xlsx" => Ok(inspect_xlsx_bytes(bytes, Some(display_path))?.doc),
+        "pptx" => Ok(inspect_pptx_bytes(bytes, Some(display_path))?.doc),
         "csv" => {
             let text = String::from_utf8_lossy(bytes);
             let rows = parse_csv(&text);
@@ -386,6 +408,25 @@ async fn handle_inspect(
                         json!({
                             "sheets": summary.sheets,
                             "total_formulas": summary.total_formulas,
+                            "chart_count": summary.chart_count,
+                            "media_count": summary.media_count,
+                        }),
+                    );
+                }
+                Ok(val)
+            }
+            "pptx" => {
+                let summary = inspect_pptx_bytes(&bytes, Some(display))?;
+                let mut val = summary.doc.to_view_json(detail);
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert(
+                        "pptx_telemetry".into(),
+                        json!({
+                            "slide_width_pt": summary.slide_width_pt,
+                            "slide_height_pt": summary.slide_height_pt,
+                            "slides": summary.slides,
+                            "master_count": summary.master_count,
+                            "layout_count": summary.layout_count,
                             "chart_count": summary.chart_count,
                             "media_count": summary.media_count,
                         }),
@@ -614,8 +655,12 @@ async fn handle_fill_template(
     ctx: &ToolContext,
     args: &Value,
 ) -> std::result::Result<ToolOutput, ZCraftError> {
-    let raw_in = req_str(args, "path", "Pass `path` to the `.docx` template file.")?;
-    let raw_out = req_str(args, "output", "Pass `output` path for the rendered `.docx`.")?;
+    let raw_in = req_str(args, "path", "Pass `path` to a `.docx` or `.pptx` template file.")?;
+    let raw_out = req_str(
+        args,
+        "output",
+        "Pass `output` path for the rendered `.docx` or `.pptx`.",
+    )?;
     let vars = args.get("variables").cloned().ok_or_else(|| {
         ZCraftError::invalid_arg(
             "missing `variables` JSON object for `fill_template`",
@@ -625,19 +670,28 @@ async fn handle_fill_template(
     let in_path = resolve_input(ctx, raw_in)?;
     let out_path = resolve_output(ctx, raw_out)?;
     let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let ext = ext_lower(&in_path);
     let src_bytes = read_bounded_bytes(&in_path).await?;
 
-    let (filled, receipt) =
-        tokio::task::spawn_blocking(move || fill_docx_template_bytes(&src_bytes, &vars))
-            .await
-            .map_err(|e| ZCraftError::io(format!("template worker failed: {e}"), "Retry fill_template."))??;
+    let (filled, receipt_json) = tokio::task::spawn_blocking(move || match ext.as_str() {
+        "pptx" => {
+            let (bytes, r) = fill_pptx_template_bytes(&src_bytes, &vars)?;
+            Ok::<(Vec<u8>, Value), ZCraftError>((bytes, serde_json::to_value(r).unwrap_or_default()))
+        }
+        _ => {
+            let (bytes, r) = fill_docx_template_bytes(&src_bytes, &vars)?;
+            Ok((bytes, serde_json::to_value(r).unwrap_or_default()))
+        }
+    })
+    .await
+    .map_err(|e| ZCraftError::io(format!("template worker failed: {e}"), "Retry fill_template."))??;
 
     write_output_bytes(&out_path, &filled).await?;
     Ok(ToolOutput::ok(
         serde_json::to_string_pretty(&json!({
             "success": true,
             "output": display_out,
-            "receipt": receipt,
+            "receipt": receipt_json,
         }))
         .unwrap_or_default(),
     ))
@@ -784,6 +838,121 @@ async fn handle_formula_check(
     ))
 }
 
+async fn handle_create_pptx(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_out = req_str(
+        args,
+        "output",
+        "Pass `output` (e.g. `deck.pptx` or `hub:artifacts/deck.pptx`).",
+    )?;
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+
+    let slides: Vec<SlideSpec> = match args.get("slides") {
+        Some(v) if !v.is_null() => serde_json::from_value(v.clone()).map_err(|e| {
+            ZCraftError::invalid_arg(
+                format!("invalid `slides` array: {e}"),
+                "Each slide accepts `layout`, `kicker`, `title`, `subtitle`, `bullets`, `left_title`/`left_items`, `right_title`/`right_items`, `metrics`, `table`, `code`, `quote`, `quote_author`, and `notes`.",
+            )
+        })?,
+        _ => Vec::new(),
+    };
+    let (markdown, _) = resolve_markdown_and_blocks(ctx, args).await?;
+
+    let spec = PptxCreateSpec {
+        title: args.get("title").and_then(Value::as_str).map(ToOwned::to_owned),
+        subtitle: args.get("subtitle").and_then(Value::as_str).map(ToOwned::to_owned),
+        author: args.get("author").and_then(Value::as_str).map(ToOwned::to_owned),
+        theme: args.get("theme").and_then(Value::as_str).map(ToOwned::to_owned),
+        aspect: args.get("aspect").and_then(Value::as_str).map(ToOwned::to_owned),
+        slide_numbers: args.get("slide_numbers").and_then(Value::as_bool).unwrap_or(true),
+        markdown,
+        slides,
+    };
+
+    let (pptx_bytes, receipt) = tokio::task::spawn_blocking(move || build_pptx_bytes(&spec))
+        .await
+        .map_err(|e| ZCraftError::layout(format!("PPTX build worker failed: {e}"), "Retry create_pptx."))??;
+
+    write_output_bytes(&out_path, &pptx_bytes).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_edit_pptx(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(args, "path", "Pass `path` to the `.pptx` presentation to edit.")?;
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw_in);
+    let in_path = resolve_input(ctx, raw_in)?;
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+
+    let mut notes_updates: BTreeMap<usize, String> = BTreeMap::new();
+    if let Some(obj) = args.get("notes_updates").and_then(Value::as_object) {
+        for (k, v) in obj {
+            let idx: usize = k.parse().map_err(|_| {
+                ZCraftError::invalid_arg(
+                    format!("invalid slide index key `{k}` in `notes_updates`"),
+                    "Use 0-based numeric slide index keys such as `\"0\"`, `\"1\"`.",
+                )
+            })?;
+            let text = v.as_str().map(ToOwned::to_owned).unwrap_or_else(|| v.to_string());
+            notes_updates.insert(idx, text);
+        }
+    }
+
+    let add_slides: Vec<SlideSpec> = match args.get("add_slides") {
+        Some(v) if !v.is_null() => serde_json::from_value(v.clone()).map_err(|e| {
+            ZCraftError::invalid_arg(
+                format!("invalid `add_slides` array: {e}"),
+                "Provide valid slide objects matching `create_pptx`.",
+            )
+        })?,
+        _ => Vec::new(),
+    };
+
+    let req = PptxEditRequest {
+        selector: args.get("selector").and_then(Value::as_str).map(ToOwned::to_owned),
+        text: args.get("text").and_then(Value::as_str).map(ToOwned::to_owned),
+        find: args.get("find").and_then(Value::as_str).map(ToOwned::to_owned),
+        replace: args.get("replace").and_then(Value::as_str).map(ToOwned::to_owned),
+        slide_index: args.get("slide_index").and_then(Value::as_u64).map(|v| v as usize),
+        notes_updates,
+        add_slides,
+        theme: args.get("theme").and_then(Value::as_str).map(ToOwned::to_owned),
+    };
+
+    let (updated, receipt) = tokio::task::spawn_blocking(move || edit_pptx_bytes(&src_bytes, &req))
+        .await
+        .map_err(|e| ZCraftError::io(format!("edit_pptx worker failed: {e}"), "Retry edit_pptx."))??;
+
+    write_output_bytes(&out_path, &updated).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
 async fn handle_convert(
     ctx: &ToolContext,
     args: &Value,
@@ -884,6 +1053,26 @@ async fn handle_convert(
                 let (docx, rcpt) = build_docx_bytes(&spec)?;
                 Ok((docx, json!({ "receipt": rcpt })))
             }
+            ("md" | "markdown" | "txt", "pptx") => {
+                let md = String::from_utf8_lossy(&src_bytes).into_owned();
+                let spec = PptxCreateSpec {
+                    theme,
+                    slide_numbers: true,
+                    markdown: Some(md),
+                    ..Default::default()
+                };
+                let (pptx, rcpt) = build_pptx_bytes(&spec)?;
+                Ok((pptx, json!({ "receipt": rcpt })))
+            }
+            ("pptx", "pdf") => {
+                let (pdf, rcpt) = pptx_to_pdf_bytes(&src_bytes, theme.as_deref())?;
+                Ok((pdf, json!({ "receipt": rcpt })))
+            }
+            ("pptx", "md" | "markdown" | "txt") => {
+                let md = pptx_to_markdown(&src_bytes)?;
+                let len = md.len();
+                Ok((md.into_bytes(), json!({ "bytes": len })))
+            }
             ("pdf", "md" | "markdown" | "txt") => {
                 let doc = inspect_pdf_bytes(&src_bytes, None)?;
                 let text = doc.plain_text();
@@ -892,7 +1081,7 @@ async fn handle_convert(
             }
             (from, to) => Err(ZCraftError::invalid_arg(
                 format!("unsupported pure-Rust conversion `{from}` -> `{to}`"),
-                "Supported conversions: `docx->pdf|md`, `xlsx->csv|pdf|md`, `csv->xlsx|pdf|md`, `md->pdf|docx`, `pdf->md|txt`.",
+                "Supported conversions: `docx->pdf|md`, `xlsx->csv|pdf|md`, `pptx->pdf|md`, `csv->xlsx|pdf|md`, `md->pdf|docx|pptx`, `pdf->md|txt`.",
             )),
         }
     })
@@ -1114,7 +1303,7 @@ async fn handle_preview(
     let raw_in = req_str(
         args,
         "path",
-        "Pass `path` to a PDF, DOCX, or XLSX document to rasterize.",
+        "Pass `path` to a PDF, DOCX, XLSX, or PPTX document to rasterize.",
     )?;
     let in_path = resolve_input(ctx, raw_in)?;
     let display_in = format_display_rel_path(&in_path, &ctx.workspace_dir, &ctx.hub_dir, raw_in);
@@ -1141,10 +1330,14 @@ async fn handle_preview(
                     xlsx_to_pdf_bytes(&src_bytes, theme.as_deref(), page_size.as_deref())?;
                 (pdf, "xlsx_krilla_hayro_pure_rust")
             }
+            "pptx" => {
+                let (pdf, _) = pptx_to_pdf_bytes(&src_bytes, theme.as_deref())?;
+                (pdf, "pptx_krilla_hayro_pure_rust")
+            }
             other => {
                 return Err(ZCraftError::invalid_arg(
-                    format!("preview supports `.pdf`, `.docx`, and `.xlsx` (got `.{other}`)"),
-                    "Convert or pass a `.pdf`, `.docx`, or `.xlsx` path.",
+                    format!("preview supports `.pdf`, `.docx`, `.xlsx`, and `.pptx` (got `.{other}`)"),
+                    "Convert or pass a `.pdf`, `.docx`, `.xlsx`, or `.pptx` path.",
                 ));
             }
         };
@@ -1210,7 +1403,7 @@ async fn handle_verify(
     let raw_in = req_str(
         args,
         "path",
-        "Pass `path` to a PDF, DOCX, or XLSX document to validate.",
+        "Pass `path` to a PDF, DOCX, XLSX, or PPTX document to validate.",
     )?;
     let in_path = resolve_input(ctx, raw_in)?;
     let display_in = format_display_rel_path(&in_path, &ctx.workspace_dir, &ctx.hub_dir, raw_in);
@@ -1231,9 +1424,13 @@ async fn handle_verify(
             let r = validate_xlsx_bytes(&src_bytes)?;
             Ok(serde_json::to_value(r).unwrap_or_default())
         }
+        "pptx" => {
+            let r = validate_pptx_bytes(&src_bytes)?;
+            Ok(serde_json::to_value(r).unwrap_or_default())
+        }
         other => Err(ZCraftError::invalid_arg(
-            format!("verify supports `.pdf`, `.docx`, and `.xlsx` (got `.{other}`)"),
-            "Pass a `.pdf`, `.docx`, or `.xlsx` file to verify.",
+            format!("verify supports `.pdf`, `.docx`, `.xlsx`, and `.pptx` (got `.{other}`)"),
+            "Pass a `.pdf`, `.docx`, `.xlsx`, or `.pptx` file to verify.",
         )),
     })
     .await
@@ -1614,6 +1811,142 @@ mod tests {
             .await
             .unwrap();
         assert!(!preview.is_error, "xlsx preview failed: {}", preview.content);
+        assert_eq!(preview.metadata.unwrap()["vision_attached"], json!(true));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn zcraft_tool_pptx_create_template_edit_convert_and_preview() {
+        let base = std::env::temp_dir().join(format!("zenko_zcraft_pptx_{}", zenko_core::new_id()));
+        let ws = base.join("ws");
+        let hub = base.join("hub");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&hub).unwrap();
+        let ctx = test_ctx(&ws, &hub);
+        let tool = ZCraftTool::new();
+
+        // 1. Create 16:9 Obsidian Vermilion deck with overflow-solved slides + template token
+        let created = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_pptx",
+                    "output": "tpl.pptx",
+                    "title": "Q4 Pitch",
+                    "theme": "obsidian_vermilion",
+                    "aspect": "16:9",
+                    "slides": [
+                        {
+                            "layout": "title",
+                            "title": "Zenko Pitch for {{client}}",
+                            "subtitle": "Pure-Rust AI Office Suite",
+                            "notes": "Welcome {{client}}."
+                        },
+                        {
+                            "layout": "metrics",
+                            "title": "Key Outcomes",
+                            "metrics": [
+                                { "label": "Speedup", "value": "50x" },
+                                { "label": "Deps", "value": "Zero" }
+                            ]
+                        }
+                    ]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!created.is_error, "create_pptx failed: {}", created.content);
+        assert!(created.content.contains("\"zero_overflows\": true"));
+
+        // 2. Fill PPTX template
+        let filled = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "fill_template",
+                    "path": "tpl.pptx",
+                    "output": "deck.pptx",
+                    "variables": { "client": "Nebula Labs" }
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!filled.is_error, "fill_template pptx failed: {}", filled.content);
+
+        // 3. Surgical edit + append slide
+        let edited = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "edit_pptx",
+                    "path": "deck.pptx",
+                    "find": "Pure-Rust AI Office Suite",
+                    "replace": "100% Pure-Rust Office Engine",
+                    "add_slides": [
+                        {
+                            "layout": "bullets",
+                            "title": "Next Steps",
+                            "bullets": ["Pilot kickoff", "Production rollout"]
+                        }
+                    ]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!edited.is_error, "edit_pptx failed: {}", edited.content);
+        assert!(edited.content.contains("\"slides_added\": 1"));
+
+        // 4. Verify + Inspect PPTX
+        let verified = tool
+            .execute(
+                &ctx,
+                json!({ "action": "verify", "path": "deck.pptx" }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!verified.is_error);
+        assert!(verified.content.contains("\"valid\": true"));
+        assert!(verified.content.contains("\"slide_count\": 3"));
+
+        let inspected = tool
+            .execute(
+                &ctx,
+                json!({ "action": "inspect", "path": "deck.pptx" }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!inspected.is_error);
+        assert!(inspected.content.contains("\"pptx_telemetry\""));
+        assert!(inspected.content.contains("Nebula Labs"));
+
+        // 5. Convert PPTX -> PDF & PPTX -> Markdown
+        let to_pdf = tool
+            .execute(
+                &ctx,
+                json!({ "action": "convert", "path": "deck.pptx", "output": "deck.pdf" }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!to_pdf.is_error, "pptx->pdf failed: {}", to_pdf.content);
+        assert!(ws.join("deck.pdf").is_file());
+
+        // 6. Pure-Rust PPTX -> PDF -> hayro PNG thumbnail with auto-vision!
+        let preview = tool
+            .execute(
+                &ctx,
+                json!({ "action": "preview", "path": "deck.pptx", "pages": "1", "dpi": 96 }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!preview.is_error, "pptx preview failed: {}", preview.content);
         assert_eq!(preview.metadata.unwrap()["vision_attached"], json!(true));
 
         let _ = std::fs::remove_dir_all(&base);

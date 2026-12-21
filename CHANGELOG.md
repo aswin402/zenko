@@ -4,6 +4,19 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.239] - 2026-12-21
+
+Shipped **Stage 4 of Zenko ZCraft (`crates/zenko-zcraft/src/slides/`)** — a 100% pure-Rust, zero-extra-crate PowerPoint (`.pptx`) engine with a deterministic TrueType font-metric bounding-box overflow solver, AABB shape overlap detector, lossless SlideMaster/Theme/Chart/Media preservation, and pure-Rust PPTX→PDF→PNG previews.
+
+### Pure-Rust ZCraft Slides (`.pptx`) & Deterministic Overflow Solver (`crates/zenko-zcraft/src/slides/{mod,model,layout_solver,create,inspect,surgical,validate}.rs`)
+- **PresentationML Geometry & 8 Declarative Slide Layouts (`slides/model.rs`, `slides/create.rs`):** Built ECMA-376 `.pptx` compilation directly over `OoxmlArchive` with exact EMU ↔ point algebra (`1 pt = 12,700 EMU`), 16:9 & 4:3 canvas presets, strict 60/30/10 theme color schemes (`ppt/theme/theme1.xml`), SlideMaster/SlideLayout scaffolding, speaker notes (`ppt/notesSlides/`), Markdown-to-deck splitting (`---` / `#` / `##`), and 8 native layouts (`title`, `section`, `bullets`, `two_column`, `metrics`, `table` with DrawingML `<a:tbl>`, `code`, `quote`).
+- **Deterministic Font-Metric Overflow & AABB Overlap Solver (`slides/layout_solver.rs`):** Uses exact TrueType/OpenType glyph advance widths (`FontBundle` / `ttf-parser`) to binary-search the largest fitting font size (0.5 pt resolution) for every text box before XML serialization—preventing text clipping—and runs pairwise axis-aligned bounding-box overlap checks across every slide.
+- **Lossless Surgical Editor, Cross-Run Templates & Pure-Rust PPTX→PDF→PNG (`slides/inspect.rs`, `slides/surgical.rs`, `slides/validate.rs`):** Preserves `slideMasters/`, `slideLayouts/`, `theme/`, `charts/`, `media/`, and untouched slides **byte-for-byte** across selector edits (`slide[N].title|body|shape[K]|notes`), cross-run `<a:r><a:t>` literal `find`/`replace`, `fill_template` (`{{var}}`, `{{#if}}`, `{{#each}}`), speaker notes updates, and slide appends; renders `.pptx` directly to `krilla` PDF → `hayro` PNG thumbnails (zero LibreOffice/Poppler) and exports slide-by-slide Markdown.
+
+### Deferred `zcraft` Tool & `zenko zcraft` CLI Expansion (`crates/zenko-core/`, `crates/zenko-tools/src/zcraft_tool.rs`, `crates/zenko-cli/src/{cli,zcraft_cmd}.rs`)
+- **Stage 4 Actions on Single Deferred `zcraft` Tool:** Added `create_pptx` and `edit_pptx`, unified `.pptx` support in `fill_template`, `inspect` (`pptx_telemetry`), `convert` (`pptx->pdf|md`, `md->pptx`), `preview` (`PPTX -> krilla PDF -> hayro PNG` with `vision_attached: true`), `verify` (OOXML + TrueType overflow/overlap audit), and `diff`—maintaining `0` eager wire overhead, `0` sibling collisions, and `0` black-hole tools.
+- **CLI Subcommands (`zenko zcraft`):** Added `create-pptx`, `edit-pptx`, extended `fill-template`/`inspect`/`convert`/`preview`/`verify`/`diff` for `.pptx`, and added Stage 4 presentation timings to `zenko zcraft bench`.
+
 ## [0.1.238] - 2026-12-21
 
 Shipped **Stage 3 of Zenko ZCraft (`crates/zenko-zcraft/src/sheets/`)** — a 100% pure-Rust, zero-extra-crate Excel (`.xlsx`) & RFC-4180 CSV engine with an embedded 35+ function Excel formula evaluator, deterministic cycle/error linter, lossless chart/style-preserving surgical editor, and pure-Rust XLSX→PDF→PNG visual previews.

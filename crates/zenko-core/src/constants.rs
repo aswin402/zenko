@@ -5394,7 +5394,7 @@ pub const MEMORY_SUPERSEDE_CONTRADICTION_MARKERS: &[&str] = &[
 
 // ─── Native Pure-Rust Office & PDF Suite (Zenko ZCraft) Constants ───────────
 
-pub const ZCRAFT_ENVIRONMENT_POLICY: &str = "zcraft_policy: Zenko ZCraft (`zcraft`) is a 100% pure-Rust document & Office suite for PDF, DOCX, and XLSX/CSV (zero Python, Node.js, LibreOffice, or Poppler). Use `zcraft` for styled PDF & DOCX creation (`create_pdf`, `create_docx` with 60/30/10 themes), lossless surgical DOCX editing (`edit_docx`), native Tracked Changes & comments (`redline_docx`), lossless template filling (`fill_template`), styled multi-sheet Excel `.xlsx` creation & surgical recalculating edits preserving charts/styles byte-for-byte (`create_xlsx`, `edit_xlsx`), deterministic Excel formula & cycle auditing (`formula_check` across 35+ functions), pure-Rust conversion (`convert`: DOCX/XLSX/CSV/MD/PDF), structural PDF ops (`merge_pdf`, `split_pdf`, `watermark_pdf`), AcroForms (`list_forms`, `fill_form`), pure-Rust CPU PNG previews (`preview` on PDF/DOCX/XLSX, auto-attached for multimodal QA), deterministic validation (`verify`), and diffing (`diff`).";
+pub const ZCRAFT_ENVIRONMENT_POLICY: &str = "zcraft_policy: Zenko ZCraft (`zcraft`) is a 100% pure-Rust Office & PDF suite for PDF, DOCX, XLSX/CSV, and PPTX (zero Python, Node.js, LibreOffice, or Poppler). Use `zcraft` for styled PDF/DOCX/XLSX/PPTX creation (`create_pdf`, `create_docx`, `create_xlsx`, `create_pptx` with 60/30/10 themes and deterministic TrueType slide overflow fitting), lossless surgical editing preserving untouched charts/SlideMasters/styles byte-for-byte (`edit_docx`, `edit_xlsx`, `edit_pptx`), native Word Tracked Changes & comments (`redline_docx`), lossless cross-run template filling on DOCX & PPTX (`fill_template`), deterministic Excel formula & cycle auditing (`formula_check` across 35+ functions), pure-Rust conversion (`convert`: DOCX/XLSX/PPTX/CSV/MD/PDF), structural PDF ops (`merge_pdf`, `split_pdf`, `watermark_pdf`), AcroForms (`list_forms`, `fill_form`), pure-Rust CPU PNG previews (`preview` on PDF/DOCX/XLSX/PPTX, auto-attached for multimodal QA), deterministic validation (`verify`), and diffing (`diff`).";
 
 pub const ZCRAFT_ACTIONS: &[&str] = &[
     "inspect",
@@ -5406,6 +5406,8 @@ pub const ZCRAFT_ACTIONS: &[&str] = &[
     "create_xlsx",
     "edit_xlsx",
     "formula_check",
+    "create_pptx",
+    "edit_pptx",
     "convert",
     "merge_pdf",
     "split_pdf",

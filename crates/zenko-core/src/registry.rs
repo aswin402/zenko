@@ -5253,6 +5253,10 @@ mod tests {
             TOOL_ZCRAFT,
             &serde_json::json!({ "action": "edit_xlsx", "path": "model.xlsx" })
         ));
+        assert!(is_scoped_tool_call_mutating(
+            TOOL_ZCRAFT,
+            &serde_json::json!({ "action": "edit_pptx", "path": "deck.pptx" })
+        ));
         assert!(!is_scoped_tool_call_mutating(
             TOOL_ZCRAFT,
             &serde_json::json!({ "action": "formula_check", "path": "model.xlsx" })

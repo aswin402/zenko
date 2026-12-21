@@ -10,6 +10,7 @@
 //! - Deterministic structural & PDF/A validator (`pdf::validate`)
 //! - Zero-regex stack template engine (`template`) & lossless Word `.docx` + Tracked Changes (`word`)
 //! - Pure-Rust Excel `.xlsx` / `.csv` engine with 35+ formula evaluator & cycle/error linter (`sheets`)
+//! - Pure-Rust PowerPoint `.pptx` engine with TrueType font-metric overflow solver & SlideMaster preservation (`slides`)
 //! - Linear-memory Myers/Patience document diffing (`diff`)
 
 pub mod constants;
@@ -20,6 +21,7 @@ pub mod ir;
 pub mod ooxml;
 pub mod pdf;
 pub mod sheets;
+pub mod slides;
 pub mod template;
 pub mod word;
 
@@ -44,6 +46,15 @@ pub use sheets::{
     build_xlsx_bytes, csv_to_xlsx_bytes, edit_xlsx_bytes, evaluate_workbook_formulas, format_a1,
     inspect_xlsx_bytes, parse_a1, parse_csv, parse_sheet_cell_ref, parse_xlsx_workbook,
     validate_xlsx_bytes, write_csv, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
+};
+pub use slides::{
+    DeckModel, FittedTextLayout, ParsedShape, ParsedSlide, ParsedSlideTable, PptxBuildReceipt,
+    PptxCreateSpec, PptxEditReceipt, PptxEditRequest, PptxInspectSummary, PptxTemplateReceipt,
+    PptxValidationReport, SlideAspect, SlideBox, SlideLayoutAudit, SlideLayoutKind,
+    SlideMetaSummary, SlideMetric, SlideOverflowDiag, SlideOverlapDiag, SlideSpec, SlideTableSpec,
+    audit_deck_layout, build_pptx_bytes, check_shape_overlaps, edit_pptx_bytes, emu_to_pt,
+    fill_pptx_template_bytes, fit_paragraphs_to_box, inspect_pptx_bytes, markdown_to_slides,
+    parse_pptx_deck, pptx_to_markdown, pptx_to_pdf_bytes, pt_to_emu, validate_pptx_bytes,
 };
 pub use template::{TemplateRenderResult, render_template};
 pub use word::{
@@ -704,5 +715,239 @@ fn main() { println!("zcraft"); }
         assert!(pdf_rcpt.pages >= 1);
         let pngs = render_pdf_pages_to_png(pdf_bytes, Some("1"), Some(96.0)).expect("hayro png");
         assert!(pngs[0].png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn slides_font_metric_overflow_solver_and_overlap_detector() {
+        let fonts = fonts::FontBundle::load_system().expect("system fonts");
+        let dense_bullets: Vec<String> = (1..=12)
+            .map(|i| format!("•  Milestone {i}: Deterministic TrueType metric auto-fit keeps every bullet cleanly inside the slide box."))
+            .collect();
+        let box_pt = SlideBox::new(48.0, 128.0, 864.0, 340.0);
+        let fit = fit_paragraphs_to_box(
+            &fonts,
+            fonts::FontRole::Regular,
+            &dense_bullets,
+            box_pt,
+            10.0,
+            6.0,
+            22.0,
+            9.5,
+            1.25,
+            6.0,
+            false,
+        );
+        assert!(fit.auto_fitted, "dense bullets should auto-scale down from 22pt");
+        assert!(fit.fitted_font_pt < 22.0 && fit.fitted_font_pt >= 9.5);
+        assert!(fit.overflow_pt <= 1.0, "expected clean fit, overflow={}", fit.overflow_pt);
+
+        // Verify AABB overlap detector catches colliding text shapes
+        let s1 = ParsedShape {
+            shape_id: 2,
+            name: "Title".into(),
+            bounds: SlideBox::new(40.0, 40.0, 400.0, 100.0),
+            paragraphs: vec!["Header".into()],
+            ..Default::default()
+        };
+        let s2 = ParsedShape {
+            shape_id: 3,
+            name: "Body".into(),
+            bounds: SlideBox::new(100.0, 90.0, 400.0, 150.0),
+            paragraphs: vec!["Overlapping body".into()],
+            ..Default::default()
+        };
+        let overlaps = check_shape_overlaps(0, &[s1, s2]);
+        assert_eq!(overlaps.len(), 1);
+        assert!(overlaps[0].overlap_area_pt2 > 1000.0);
+    }
+
+    #[test]
+    fn slides_create_all_layouts_validate_markdown_and_pure_rust_pdf_png_preview() {
+        let spec = PptxCreateSpec {
+            title: Some("Zenko ZCraft Q4 Executive Deck".into()),
+            author: Some("Zenko".into()),
+            theme: Some("obsidian_vermilion".into()),
+            aspect: Some("16:9".into()),
+            slide_numbers: true,
+            slides: vec![
+                SlideSpec {
+                    layout: Some(SlideLayoutKind::Title),
+                    kicker: Some("ZENKO ZCRAFT · STAGE 4".into()),
+                    title: "Pure-Rust Presentation Engine".into(),
+                    subtitle: Some("Deterministic TrueType overflow solver · Zero LibreOffice".into()),
+                    notes: Some("Open by highlighting zero Python/LibreOffice dependencies.".into()),
+                    ..Default::default()
+                },
+                SlideSpec {
+                    layout: Some(SlideLayoutKind::Metrics),
+                    title: "Latency & Footprint".into(),
+                    metrics: vec![
+                        SlideMetric { label: "PPTX Build".into(), value: "3 ms".into(), delta: Some("50x faster".into()) },
+                        SlideMetric { label: "Extra Crates".into(), value: "0".into(), delta: Some("Zero bloat".into()) },
+                        SlideMetric { label: "Overflow".into(), value: "0 pt".into(), delta: Some("TrueType solved".into()) },
+                    ],
+                    bullets: vec!["Every text box fits deterministically via ttf-parser glyph widths.".into()],
+                    ..Default::default()
+                },
+                SlideSpec {
+                    layout: Some(SlideLayoutKind::TwoColumn),
+                    title: "Architecture Split".into(),
+                    left_title: Some("Create & Solve".into()),
+                    left_items: vec!["60/30/10 theme tokens".into(), "Binary-search font fitting".into()],
+                    right_title: Some("Surgical & Preview".into()),
+                    right_items: vec!["SlideMaster byte preservation".into(), "krilla PDF -> hayro PNG".into()],
+                    ..Default::default()
+                },
+                SlideSpec {
+                    layout: Some(SlideLayoutKind::Table),
+                    title: "Benchmark Matrix".into(),
+                    table: Some(SlideTableSpec {
+                        headers: vec!["Engine".into(), "Runtime".into(), "Deps".into()],
+                        rows: vec![
+                            vec!["ZCraft Slides".into(), "Pure Rust".into(), "0 external".into()],
+                            vec!["Legacy Stack".into(), "Python + LO".into(), "600 MB+".into()],
+                        ],
+                    }),
+                    ..Default::default()
+                },
+                SlideSpec {
+                    layout: Some(SlideLayoutKind::Code),
+                    title: "Zero-Bloat Invocation".into(),
+                    code: Some("let (pptx, rcpt) = build_pptx_bytes(&spec)?;\nassert!(rcpt.layout_audit.zero_overflows);".into()),
+                    bullets: vec!["Single deferred zcraft tool across PDF, DOCX, XLSX, and PPTX.".into()],
+                    ..Default::default()
+                },
+                SlideSpec {
+                    layout: Some(SlideLayoutKind::Quote),
+                    quote: Some("Zero clipping, zero LibreOffice, and full SlideMaster fidelity.".into()),
+                    quote_author: Some("Zenko Architecture".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let (pptx_bytes, rcpt) = build_pptx_bytes(&spec).expect("build pptx");
+        assert_eq!(rcpt.slide_count, 6);
+        assert_eq!(rcpt.notes_slides, 1);
+        assert!(rcpt.layout_audit.zero_overflows, "overflows: {:?}", rcpt.layout_audit.overflows);
+        assert!(rcpt.layout_audit.zero_overlaps, "overlaps: {:?}", rcpt.layout_audit.overlaps);
+
+        let val = validate_pptx_bytes(&pptx_bytes).expect("validate pptx");
+        assert!(val.valid, "validation errors: {:?}", val.errors);
+        assert!(val.layout_audit.zero_overflows);
+        assert!(val.layout_audit.zero_overlaps);
+
+        let inspected = inspect_pptx_bytes(&pptx_bytes, Some("deck.pptx".into())).expect("inspect pptx");
+        assert_eq!(inspected.slides.len(), 6);
+        assert_eq!(inspected.master_count, 1);
+        assert_eq!(inspected.layout_count, 1);
+        assert!(inspected.slides[0].has_notes);
+        assert!(inspected.doc.plain_text().contains("Pure-Rust Presentation Engine"));
+
+        let md = pptx_to_markdown(&pptx_bytes).expect("pptx->md");
+        assert!(md.contains("ZCraft Slides"));
+        assert!(md.contains("Notes: Open by highlighting"));
+
+        // Pure-Rust PPTX -> krilla PDF -> hayro PNG thumbnail!
+        let (pdf_bytes, pdf_rcpt) = pptx_to_pdf_bytes(&pptx_bytes, Some("obsidian_vermilion")).expect("pptx->pdf");
+        assert_eq!(pdf_rcpt.pages, 6);
+        let pngs = render_pdf_pages_to_png(pdf_bytes, Some("1"), Some(96.0)).expect("hayro png");
+        assert!(pngs[0].png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(pngs[0].width_px > pngs[0].height_px, "16:9 slide PNG should be landscape");
+    }
+
+    #[test]
+    fn slides_surgical_edit_cross_run_template_and_slidemaster_chart_preservation() {
+        let (base_bytes, _) = build_pptx_bytes(&PptxCreateSpec {
+            title: Some("Client Deck".into()),
+            slides: vec![
+                SlideSpec {
+                    layout: Some(SlideLayoutKind::Title),
+                    title: "Proposal for Placeholder".into(),
+                    subtitle: Some("Prepared by Zenko".into()),
+                    ..Default::default()
+                },
+                SlideSpec {
+                    layout: Some(SlideLayoutKind::Bullets),
+                    title: "Untouched Slide".into(),
+                    bullets: vec!["Must survive byte-for-byte intact.".into()],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })
+        .expect("build base pptx");
+
+        // Inject synthetic untouched chart + binary media + split-run template placeholder!
+        let mut archive = OoxmlArchive::from_bytes(&base_bytes).expect("open pptx");
+        let sentinel_chart = b"<c:chartSpace><c:title>Executive Chart</c:title></c:chartSpace>".to_vec();
+        let sentinel_media = vec![0x89, 0x50, 0x4E, 0x47, 0xCA, 0xFE, 0xBA, 0xBE];
+        archive.write_entry("ppt/charts/chart1.xml", &sentinel_chart).unwrap();
+        archive.write_entry("ppt/media/logo.png", &sentinel_media).unwrap();
+
+        let s1_xml = archive.read_entry_utf8("ppt/slides/slide1.xml").unwrap();
+        let split_title = s1_xml.replace(
+            "<a:t>Proposal for Placeholder</a:t>",
+            "<a:t>Proposal for {{cli</a:t></a:r><a:r><a:t>ent.name}}</a:t>",
+        );
+        archive.write_entry("ppt/slides/slide1.xml", split_title.as_bytes()).unwrap();
+
+        let master_before = archive.read_entry("ppt/slideMasters/slideMaster1.xml").unwrap().to_vec();
+        let theme_before = archive.read_entry("ppt/theme/theme1.xml").unwrap().to_vec();
+        let slide2_before = archive.read_entry("ppt/slides/slide2.xml").unwrap().to_vec();
+        let seeded_bytes = archive.to_bytes().unwrap();
+
+        // 1. Fill split-run template across Slide 1
+        let (filled_bytes, tpl_rcpt) = fill_pptx_template_bytes(
+            &seeded_bytes,
+            &json!({ "client": { "name": "Apex Robotics" } }),
+        )
+        .expect("fill pptx template");
+        assert_eq!(tpl_rcpt.substitutions, 1);
+        assert!(tpl_rcpt.unresolved_keys.is_empty());
+
+        // 2. Surgical edit: update subtitle + add speaker notes + append Slide 3
+        let mut notes_map = BTreeMap::new();
+        notes_map.insert(0usize, "Updated executive talking points.".to_string());
+        let (edited_bytes, edit_rcpt) = edit_pptx_bytes(
+            &filled_bytes,
+            &PptxEditRequest {
+                find: Some("Prepared by Zenko".into()),
+                replace: Some("Prepared by Zenko Engineering".into()),
+                notes_updates: notes_map,
+                add_slides: vec![SlideSpec {
+                    layout: Some(SlideLayoutKind::Bullets),
+                    title: "Next Steps".into(),
+                    bullets: vec!["Approve roadmap".into(), "Launch pilot".into()],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .expect("edit pptx");
+        assert_eq!(edit_rcpt.slides_added, 1);
+        assert_eq!(edit_rcpt.notes_updated, 1);
+        assert!(edit_rcpt.untouched_parts_preserved >= 5);
+
+        let val = validate_pptx_bytes(&edited_bytes).expect("validate edited pptx");
+        assert!(val.valid, "errors: {:?}", val.errors);
+        assert_eq!(val.slide_count, 3);
+
+        let inspected = inspect_pptx_bytes(&edited_bytes, None).unwrap();
+        assert_eq!(inspected.chart_count, 1);
+        assert_eq!(inspected.media_count, 1);
+        assert!(inspected.doc.plain_text().contains("Proposal for Apex Robotics"));
+        assert!(inspected.doc.plain_text().contains("Prepared by Zenko Engineering"));
+        assert!(inspected.doc.plain_text().contains("Next Steps"));
+        assert!(inspected.slides[0].has_notes);
+
+        // Prove byte-for-byte preservation of SlideMaster, Theme, Chart, Media, and untouched Slide 2!
+        let final_archive = OoxmlArchive::from_bytes(&edited_bytes).unwrap();
+        assert_eq!(final_archive.read_entry("ppt/slideMasters/slideMaster1.xml").unwrap(), master_before.as_slice());
+        assert_eq!(final_archive.read_entry("ppt/theme/theme1.xml").unwrap(), theme_before.as_slice());
+        assert_eq!(final_archive.read_entry("ppt/charts/chart1.xml").unwrap(), sentinel_chart.as_slice());
+        assert_eq!(final_archive.read_entry("ppt/media/logo.png").unwrap(), sentinel_media.as_slice());
+        assert_eq!(final_archive.read_entry("ppt/slides/slide2.xml").unwrap(), slide2_before.as_slice());
     }
 }

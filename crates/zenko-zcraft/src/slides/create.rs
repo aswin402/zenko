@@ -1,0 +1,1351 @@
+//! Standards-compliant ECMA-376 `.pptx` (PresentationML) compiler built directly over
+//! `OoxmlArchive` + deterministic TrueType font-metric bounding-box auto-fitting (`layout_solver`).
+//!
+//! Zero external crates, zero regex, zero `.unwrap()`.
+
+use crate::constants::{DocumentTheme, Rgb8, resolve_theme};
+use crate::error::{ZCraftError, ZCraftResult};
+use crate::fonts::{FontBundle, FontRole};
+use crate::ir::{ZCraftBlock, parse_markdown_to_blocks};
+use crate::ooxml::{OoxmlArchive, escape_xml};
+use crate::slides::layout_solver::{
+    SlideLayoutAudit, SlideOverflowDiag, check_shape_overlaps, fit_paragraphs_to_box,
+};
+use crate::slides::model::{
+    ParsedShape, PptxCreateSpec, SlideAspect, SlideBox, SlideLayoutKind, SlideSpec, SlideTableSpec,
+    pt_to_emu,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PptxBuildReceipt {
+    pub bytes: usize,
+    pub slide_count: usize,
+    pub aspect: String,
+    pub theme: String,
+    pub notes_slides: usize,
+    pub layout_audit: SlideLayoutAudit,
+}
+
+fn hex_rgb(c: Rgb8) -> String {
+    format!("{:02X}{:02X}{:02X}", c.r, c.g, c.b)
+}
+
+/// Converts Markdown into a structured sequence of `SlideSpec`s without regex.
+/// Slides split on `---` dividers or top-level `#` / `##` headings.
+pub fn markdown_to_slides(md: &str, default_title: Option<&str>) -> Vec<SlideSpec> {
+    let blocks = parse_markdown_to_blocks(md);
+    let mut slides: Vec<SlideSpec> = Vec::new();
+    let mut cur = SlideSpec::default();
+    let mut has_content = false;
+
+    for block in blocks {
+        match block {
+            ZCraftBlock::Divider => {
+                if has_content {
+                    slides.push(std::mem::take(&mut cur));
+                    has_content = false;
+                }
+            }
+            ZCraftBlock::Heading { level, text } => {
+                if has_content && level <= 2 {
+                    slides.push(std::mem::take(&mut cur));
+                }
+                if cur.title.is_empty() {
+                    cur.title = text;
+                    if level == 1 && slides.is_empty() {
+                        cur.layout = Some(SlideLayoutKind::Title);
+                    }
+                } else if cur.subtitle.is_none() {
+                    cur.subtitle = Some(text);
+                } else {
+                    cur.bullets.push(text);
+                }
+                has_content = true;
+            }
+            ZCraftBlock::Paragraph { text, .. } => {
+                if cur.subtitle.is_none()
+                    && matches!(cur.layout, Some(SlideLayoutKind::Title))
+                    && cur.bullets.is_empty()
+                {
+                    cur.subtitle = Some(text);
+                } else {
+                    cur.bullets.push(text);
+                }
+                has_content = true;
+            }
+            ZCraftBlock::BulletList { items } | ZCraftBlock::OrderedList { items } => {
+                cur.bullets.extend(items);
+                has_content = true;
+            }
+            ZCraftBlock::Table { headers, rows, .. } => {
+                cur.table = Some(SlideTableSpec { headers, rows });
+                cur.layout = Some(SlideLayoutKind::Table);
+                has_content = true;
+            }
+            ZCraftBlock::CodeBlock { language, code } => {
+                cur.code = Some(code);
+                cur.code_language = language;
+                cur.layout = Some(SlideLayoutKind::Code);
+                has_content = true;
+            }
+            ZCraftBlock::Callout { title, text } => {
+                cur.quote = Some(text);
+                cur.quote_author = title;
+                if cur.bullets.is_empty() && cur.table.is_none() {
+                    cur.layout = Some(SlideLayoutKind::Quote);
+                }
+                has_content = true;
+            }
+            ZCraftBlock::KeyValue { pairs } => {
+                for (k, v) in pairs {
+                    cur.metrics.push(crate::slides::model::SlideMetric {
+                        label: k,
+                        value: v,
+                        delta: None,
+                    });
+                }
+                cur.layout = Some(SlideLayoutKind::Metrics);
+                has_content = true;
+            }
+            ZCraftBlock::Image { .. } | ZCraftBlock::PageBreak => {
+                if has_content {
+                    slides.push(std::mem::take(&mut cur));
+                    has_content = false;
+                }
+            }
+        }
+    }
+
+    if has_content {
+        slides.push(cur);
+    }
+
+    if slides.is_empty()
+        && let Some(t) = default_title
+        && !t.trim().is_empty()
+    {
+        slides.push(SlideSpec {
+            layout: Some(SlideLayoutKind::Title),
+            title: t.trim().to_string(),
+            ..Default::default()
+        });
+    }
+    slides
+}
+
+pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBuildReceipt)> {
+    let mut slides = spec.slides.clone();
+    if slides.is_empty()
+        && let Some(ref md) = spec.markdown
+    {
+        slides = markdown_to_slides(md, spec.title.as_deref());
+    }
+    if slides.is_empty() {
+        return Err(ZCraftError::invalid_arg(
+            "create_pptx requires at least one slide in `slides` or non-empty `markdown`",
+            "Pass `slides: [{ \"title\": \"Deck Title\", \"bullets\": [...] }]` or `markdown`.",
+        ));
+    }
+
+    let aspect = SlideAspect::parse(spec.aspect.as_deref());
+    let theme = resolve_theme(spec.theme.as_deref());
+    let fonts = FontBundle::load_system()?;
+
+    let mut archive = OoxmlArchive::new();
+    let slide_count = slides.len();
+    let mut notes_indices: Vec<usize> = Vec::new();
+    let mut total_auto_fitted = 0usize;
+    let mut all_overflows: Vec<SlideOverflowDiag> = Vec::new();
+    let mut all_overlaps = Vec::new();
+
+    for (idx, slide_spec) in slides.iter().enumerate() {
+        let slide_num = idx + 1;
+        let has_notes = slide_spec
+            .notes
+            .as_deref()
+            .is_some_and(|n| !n.trim().is_empty());
+
+        let rendered = render_slide_xml(
+            idx,
+            slide_count,
+            slide_spec,
+            aspect,
+            theme,
+            &fonts,
+            spec.author.as_deref(),
+            spec.slide_numbers,
+        );
+        total_auto_fitted += rendered.auto_fitted;
+        all_overflows.extend(rendered.overflows);
+        all_overlaps.extend(check_shape_overlaps(idx, &rendered.audit_shapes));
+
+        archive.write_entry(
+            &format!("ppt/slides/slide{slide_num}.xml"),
+            rendered.xml.as_bytes(),
+        )?;
+        archive.write_entry(
+            &format!("ppt/slides/_rels/slide{slide_num}.xml.rels"),
+            render_slide_rels(has_notes, slide_num).as_bytes(),
+        )?;
+
+        if has_notes && let Some(ref notes) = slide_spec.notes {
+            notes_indices.push(slide_num);
+            archive.write_entry(
+                &format!("ppt/notesSlides/notesSlide{slide_num}.xml"),
+                render_notes_slide_xml(notes, slide_num).as_bytes(),
+            )?;
+            archive.write_entry(
+                &format!("ppt/notesSlides/_rels/notesSlide{slide_num}.xml.rels"),
+                render_notes_rels(slide_num).as_bytes(),
+            )?;
+        }
+    }
+
+    archive.write_entry(
+        "[Content_Types].xml",
+        render_content_types(slide_count, &notes_indices).as_bytes(),
+    )?;
+    archive.write_entry("_rels/.rels", render_root_rels().as_bytes())?;
+    archive.write_entry(
+        "docProps/core.xml",
+        render_core_props(spec.title.as_deref(), spec.author.as_deref()).as_bytes(),
+    )?;
+    archive.write_entry("docProps/app.xml", render_app_props(slide_count).as_bytes())?;
+    archive.write_entry(
+        "ppt/presentation.xml",
+        render_presentation_xml(slide_count, aspect).as_bytes(),
+    )?;
+    archive.write_entry(
+        "ppt/_rels/presentation.xml.rels",
+        render_presentation_rels(slide_count).as_bytes(),
+    )?;
+    archive.write_entry("ppt/theme/theme1.xml", render_theme_xml(theme).as_bytes())?;
+    archive.write_entry(
+        "ppt/slideMasters/slideMaster1.xml",
+        render_slide_master_xml(theme).as_bytes(),
+    )?;
+    archive.write_entry(
+        "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+        render_slide_master_rels().as_bytes(),
+    )?;
+    archive.write_entry(
+        "ppt/slideLayouts/slideLayout1.xml",
+        render_slide_layout_xml().as_bytes(),
+    )?;
+    archive.write_entry(
+        "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+        render_slide_layout_rels().as_bytes(),
+    )?;
+
+    let bytes = archive.to_bytes()?;
+    let audit = SlideLayoutAudit {
+        zero_overflows: all_overflows.is_empty(),
+        zero_overlaps: all_overlaps.is_empty(),
+        auto_fitted_count: total_auto_fitted,
+        overflow_count: all_overflows.len(),
+        overlap_count: all_overlaps.len(),
+        overflows: all_overflows,
+        overlaps: all_overlaps,
+    };
+
+    Ok((
+        bytes.clone(),
+        PptxBuildReceipt {
+            bytes: bytes.len(),
+            slide_count,
+            aspect: aspect.as_str().to_string(),
+            theme: theme.id.to_string(),
+            notes_slides: notes_indices.len(),
+            layout_audit: audit,
+        },
+    ))
+}
+
+pub(crate) struct RenderedSlideXml {
+    pub xml: String,
+    pub auto_fitted: usize,
+    pub overflows: Vec<SlideOverflowDiag>,
+    pub audit_shapes: Vec<ParsedShape>,
+}
+
+struct SlideCanvas<'a> {
+    slide_index: usize,
+    theme: &'a DocumentTheme,
+    fonts: &'a FontBundle,
+    shapes_xml: String,
+    audit_shapes: Vec<ParsedShape>,
+    overflows: Vec<SlideOverflowDiag>,
+    auto_fitted: usize,
+    next_id: u32,
+}
+
+impl<'a> SlideCanvas<'a> {
+    fn new(slide_index: usize, theme: &'a DocumentTheme, fonts: &'a FontBundle) -> Self {
+        Self {
+            slide_index,
+            theme,
+            fonts,
+            shapes_xml: String::new(),
+            audit_shapes: Vec::new(),
+            overflows: Vec::new(),
+            auto_fitted: 0,
+            next_id: 2,
+        }
+    }
+
+    fn alloc_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    fn emit_rect(&mut self, name: &str, bounds: SlideBox, fill: Rgb8, border: Option<Rgb8>) {
+        let id = self.alloc_id();
+        self.shapes_xml
+            .push_str(&render_rect_xml(id, name, bounds, fill, border));
+    }
+
+    fn emit_table(&mut self, bounds: SlideBox, tbl: &SlideTableSpec) {
+        let id = self.alloc_id();
+        self.shapes_xml
+            .push_str(&render_table_frame_xml(id, bounds, tbl, self.theme));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_textbox(
+        &mut self,
+        name: &str,
+        bounds: SlideBox,
+        role: FontRole,
+        paragraphs: &[String],
+        req_pt: f32,
+        min_pt: f32,
+        color: Rgb8,
+        fill: Option<Rgb8>,
+        border: Option<Rgb8>,
+        align: &str,
+        bold: bool,
+        bullet_prefix: bool,
+        is_title: bool,
+    ) {
+        let is_mono = matches!(role, FontRole::Mono);
+        let display_paras: Vec<String> = paragraphs
+            .iter()
+            .map(|p| {
+                if bullet_prefix && !p.trim_start().starts_with('•') {
+                    format!("•  {p}")
+                } else {
+                    p.clone()
+                }
+            })
+            .collect();
+
+        let fit = fit_paragraphs_to_box(
+            self.fonts,
+            role,
+            &display_paras,
+            bounds,
+            10.0,
+            6.0,
+            req_pt,
+            min_pt,
+            if is_mono { 1.22 } else { 1.26 },
+            6.0,
+            is_mono,
+        );
+        if fit.auto_fitted {
+            self.auto_fitted += 1;
+        }
+        if fit.overflow_pt > 2.0 {
+            self.overflows.push(SlideOverflowDiag {
+                slide_index: self.slide_index,
+                shape_name: name.to_string(),
+                bounds_pt: bounds,
+                requested_font_pt: req_pt,
+                fitted_font_pt: fit.fitted_font_pt,
+                overflow_pt: fit.overflow_pt,
+                recommendation: format!(
+                    "Slide {} (`{name}`) exceeds box height by {:.1}pt even at {:.1}pt; tighten text or split slide.",
+                    self.slide_index + 1,
+                    fit.overflow_pt,
+                    fit.fitted_font_pt
+                ),
+            });
+        }
+
+        let id = self.alloc_id();
+        self.shapes_xml.push_str(&render_shape_xml(
+            id,
+            name,
+            bounds,
+            &display_paras,
+            fit.fitted_font_pt,
+            color,
+            fill,
+            border,
+            align,
+            bold,
+            is_mono,
+        ));
+        self.audit_shapes.push(ParsedShape {
+            shape_id: id,
+            name: name.to_string(),
+            bounds,
+            is_title,
+            is_mono,
+            is_card: fill.is_some(),
+            is_accent_fill: fill == Some(self.theme.accent),
+            font_size_pt: fit.fitted_font_pt,
+            paragraphs: display_paras,
+        });
+    }
+
+    fn emit_header(&mut self, spec: &SlideSpec, margin: f32, content_w: f32) {
+        let title_y = if let Some(ref kicker) = spec.kicker {
+            self.emit_textbox(
+                "Kicker",
+                SlideBox::new(margin, 22.0, content_w, 22.0),
+                FontRole::Bold,
+                std::slice::from_ref(kicker),
+                11.0,
+                9.0,
+                self.theme.accent,
+                None,
+                None,
+                "l",
+                true,
+                false,
+                false,
+            );
+            46.0
+        } else {
+            32.0
+        };
+
+        self.emit_textbox(
+            "Title",
+            SlideBox::new(margin, title_y, content_w, 68.0),
+            FontRole::Bold,
+            std::slice::from_ref(&spec.title),
+            28.0,
+            16.0,
+            self.theme.ink_primary,
+            None,
+            None,
+            "l",
+            true,
+            false,
+            true,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_slide_xml(
+    slide_index: usize,
+    total_slides: usize,
+    spec: &SlideSpec,
+    aspect: SlideAspect,
+    theme: &DocumentTheme,
+    fonts: &FontBundle,
+    deck_author: Option<&str>,
+    slide_numbers: bool,
+) -> RenderedSlideXml {
+    let (sw, sh) = aspect.size_pt();
+    let layout = spec.resolved_layout(slide_index);
+    let mut canvas = SlideCanvas::new(slide_index, theme, fonts);
+
+    // Subtle 4pt top accent stripe (strict 10% accent discipline)
+    canvas.emit_rect("AccentTopBar", SlideBox::new(0.0, 0.0, sw, 4.0), theme.accent, None);
+
+    let margin = 48.0_f32;
+    let content_w = sw - 2.0 * margin;
+
+    match layout {
+        SlideLayoutKind::Title => {
+            canvas.emit_rect(
+                "AccentHeroRail",
+                SlideBox::new(margin, 128.0, 6.0, 224.0),
+                theme.accent,
+                None,
+            );
+            if let Some(ref kicker) = spec.kicker {
+                canvas.emit_textbox(
+                    "Kicker",
+                    SlideBox::new(margin + 24.0, 124.0, content_w - 24.0, 30.0),
+                    FontRole::Bold,
+                    std::slice::from_ref(kicker),
+                    13.0,
+                    10.0,
+                    theme.accent,
+                    None,
+                    None,
+                    "l",
+                    true,
+                    false,
+                    false,
+                );
+            }
+            canvas.emit_textbox(
+                "Title",
+                SlideBox::new(margin + 24.0, 158.0, content_w - 24.0, 130.0),
+                FontRole::Bold,
+                std::slice::from_ref(&spec.title),
+                40.0,
+                22.0,
+                theme.ink_primary,
+                None,
+                None,
+                "l",
+                true,
+                false,
+                true,
+            );
+            if let Some(ref sub) = spec.subtitle {
+                canvas.emit_textbox(
+                    "Subtitle",
+                    SlideBox::new(margin + 24.0, 294.0, content_w - 24.0, 76.0),
+                    FontRole::Regular,
+                    std::slice::from_ref(sub),
+                    19.0,
+                    12.0,
+                    theme.ink_muted,
+                    None,
+                    None,
+                    "l",
+                    false,
+                    false,
+                    false,
+                );
+            }
+            if let Some(author) = deck_author.filter(|a| !a.trim().is_empty()) {
+                let meta = vec![author.to_string()];
+                canvas.emit_textbox(
+                    "AuthorMeta",
+                    SlideBox::new(margin + 24.0, sh - 66.0, content_w * 0.65, 28.0),
+                    FontRole::Regular,
+                    &meta,
+                    12.0,
+                    10.0,
+                    theme.ink_muted,
+                    None,
+                    None,
+                    "l",
+                    false,
+                    false,
+                    false,
+                );
+            }
+        }
+        SlideLayoutKind::Section => {
+            canvas.emit_rect(
+                "AccentSectionBar",
+                SlideBox::new(margin, 200.0, 72.0, 5.0),
+                theme.accent,
+                None,
+            );
+            canvas.emit_textbox(
+                "Title",
+                SlideBox::new(margin, 218.0, content_w, 110.0),
+                FontRole::Bold,
+                std::slice::from_ref(&spec.title),
+                36.0,
+                20.0,
+                theme.ink_primary,
+                None,
+                None,
+                "l",
+                true,
+                false,
+                true,
+            );
+            if let Some(ref sub) = spec.subtitle {
+                canvas.emit_textbox(
+                    "Subtitle",
+                    SlideBox::new(margin, 336.0, content_w * 0.85, 68.0),
+                    FontRole::Regular,
+                    std::slice::from_ref(sub),
+                    17.0,
+                    12.0,
+                    theme.ink_muted,
+                    None,
+                    None,
+                    "l",
+                    false,
+                    false,
+                    false,
+                );
+            }
+        }
+        SlideLayoutKind::Bullets => {
+            canvas.emit_header(spec, margin, content_w);
+            let body_box = SlideBox::new(margin, 128.0, content_w, sh - 184.0);
+            let items = if spec.bullets.is_empty() {
+                spec.subtitle.iter().cloned().collect::<Vec<_>>()
+            } else {
+                spec.bullets.clone()
+            };
+            if !items.is_empty() {
+                canvas.emit_textbox(
+                    "Body",
+                    body_box,
+                    FontRole::Regular,
+                    &items,
+                    18.0,
+                    11.0,
+                    theme.ink_primary,
+                    Some(theme.surface),
+                    Some(theme.border),
+                    "l",
+                    false,
+                    true,
+                    false,
+                );
+            }
+        }
+        SlideLayoutKind::TwoColumn => {
+            canvas.emit_header(spec, margin, content_w);
+            let gap = 22.0_f32;
+            let col_w = (content_w - gap) * 0.5;
+            let top_y = 128.0_f32;
+            let col_h = sh - 184.0;
+
+            let left_header = spec
+                .left_title
+                .clone()
+                .unwrap_or_else(|| "Column A".to_string());
+            canvas.emit_textbox(
+                "LeftTitle",
+                SlideBox::new(margin, top_y, col_w, 34.0),
+                FontRole::Bold,
+                std::slice::from_ref(&left_header),
+                16.0,
+                11.0,
+                theme.accent,
+                None,
+                None,
+                "l",
+                true,
+                false,
+                false,
+            );
+            canvas.emit_textbox(
+                "LeftBody",
+                SlideBox::new(margin, top_y + 38.0, col_w, col_h - 38.0),
+                FontRole::Regular,
+                &spec.left_items,
+                16.0,
+                10.5,
+                theme.ink_primary,
+                Some(theme.surface),
+                Some(theme.border),
+                "l",
+                false,
+                true,
+                false,
+            );
+
+            let right_x = margin + col_w + gap;
+            let right_header = spec
+                .right_title
+                .clone()
+                .unwrap_or_else(|| "Column B".to_string());
+            canvas.emit_textbox(
+                "RightTitle",
+                SlideBox::new(right_x, top_y, col_w, 34.0),
+                FontRole::Bold,
+                std::slice::from_ref(&right_header),
+                16.0,
+                11.0,
+                theme.accent,
+                None,
+                None,
+                "l",
+                true,
+                false,
+                false,
+            );
+            canvas.emit_textbox(
+                "RightBody",
+                SlideBox::new(right_x, top_y + 38.0, col_w, col_h - 38.0),
+                FontRole::Regular,
+                &spec.right_items,
+                16.0,
+                10.5,
+                theme.ink_primary,
+                Some(theme.surface),
+                Some(theme.border),
+                "l",
+                false,
+                true,
+                false,
+            );
+        }
+        SlideLayoutKind::Metrics => {
+            canvas.emit_header(spec, margin, content_w);
+            let count = spec.metrics.len().clamp(1, 4);
+            let gap = 18.0_f32;
+            let card_w = (content_w - gap * ((count - 1) as f32)) / (count as f32);
+            let card_y = 148.0_f32;
+            let card_h = 188.0_f32;
+
+            for (i, metric) in spec.metrics.iter().take(4).enumerate() {
+                let cx = margin + (i as f32) * (card_w + gap);
+                canvas.emit_rect(
+                    &format!("BgMetricBar{i}"),
+                    SlideBox::new(cx, card_y, card_w, 4.0),
+                    theme.accent,
+                    None,
+                );
+                let mut lines = vec![metric.label.clone(), metric.value.clone()];
+                if let Some(ref d) = metric.delta {
+                    lines.push(d.clone());
+                }
+                canvas.emit_textbox(
+                    &format!("MetricCard{i}"),
+                    SlideBox::new(cx, card_y + 6.0, card_w, card_h - 6.0),
+                    FontRole::Bold,
+                    &lines,
+                    22.0,
+                    11.0,
+                    theme.ink_primary,
+                    Some(theme.surface),
+                    Some(theme.border),
+                    "l",
+                    true,
+                    false,
+                    false,
+                );
+            }
+            if !spec.bullets.is_empty() {
+                canvas.emit_textbox(
+                    "Takeaways",
+                    SlideBox::new(
+                        margin,
+                        card_y + card_h + 20.0,
+                        content_w,
+                        sh - (card_y + card_h + 72.0),
+                    ),
+                    FontRole::Regular,
+                    &spec.bullets,
+                    15.0,
+                    10.5,
+                    theme.ink_muted,
+                    None,
+                    None,
+                    "l",
+                    false,
+                    true,
+                    false,
+                );
+            }
+        }
+        SlideLayoutKind::Table => {
+            canvas.emit_header(spec, margin, content_w);
+            if let Some(ref tbl) = spec.table {
+                canvas.emit_table(SlideBox::new(margin, 130.0, content_w, sh - 186.0), tbl);
+            }
+        }
+        SlideLayoutKind::Code => {
+            canvas.emit_header(spec, margin, content_w);
+            let code_lines: Vec<String> = spec
+                .code
+                .as_deref()
+                .unwrap_or("")
+                .lines()
+                .map(ToOwned::to_owned)
+                .collect();
+            let code_h = if spec.bullets.is_empty() {
+                sh - 184.0
+            } else {
+                (sh - 196.0) * 0.65
+            };
+            canvas.emit_textbox(
+                "CodePanel",
+                SlideBox::new(margin, 128.0, content_w, code_h),
+                FontRole::Mono,
+                &code_lines,
+                13.0,
+                8.5,
+                theme.ink_primary,
+                Some(theme.surface),
+                Some(theme.border),
+                "l",
+                false,
+                false,
+                false,
+            );
+            if !spec.bullets.is_empty() {
+                canvas.emit_textbox(
+                    "CodeNotes",
+                    SlideBox::new(margin, 140.0 + code_h, content_w, sh - (196.0 + code_h)),
+                    FontRole::Regular,
+                    &spec.bullets,
+                    14.5,
+                    10.0,
+                    theme.ink_muted,
+                    None,
+                    None,
+                    "l",
+                    false,
+                    true,
+                    false,
+                );
+            }
+        }
+        SlideLayoutKind::Quote => {
+            canvas.emit_rect(
+                "AccentQuoteRail",
+                SlideBox::new(margin, 140.0, 6.0, 230.0),
+                theme.accent,
+                None,
+            );
+            let quote_text = spec.quote.clone().unwrap_or_else(|| spec.title.clone());
+            canvas.emit_textbox(
+                "Quote",
+                SlideBox::new(margin + 28.0, 142.0, content_w - 28.0, 190.0),
+                FontRole::Bold,
+                std::slice::from_ref(&quote_text),
+                28.0,
+                14.0,
+                theme.ink_primary,
+                None,
+                None,
+                "l",
+                true,
+                false,
+                true,
+            );
+            if let Some(ref attr) = spec.quote_author {
+                let line = format!("— {attr}");
+                canvas.emit_textbox(
+                    "Attribution",
+                    SlideBox::new(margin + 28.0, 342.0, content_w - 28.0, 42.0),
+                    FontRole::Regular,
+                    std::slice::from_ref(&line),
+                    15.0,
+                    11.0,
+                    theme.accent,
+                    None,
+                    None,
+                    "l",
+                    false,
+                    false,
+                    false,
+                );
+            }
+        }
+    }
+
+    if slide_numbers {
+        let num_str = format!("{} / {}", slide_index + 1, total_slides);
+        canvas.emit_textbox(
+            "FooterSlideNum",
+            SlideBox::new(sw - margin - 72.0, sh - 38.0, 72.0, 22.0),
+            FontRole::Regular,
+            std::slice::from_ref(&num_str),
+            10.5,
+            9.0,
+            theme.ink_muted,
+            None,
+            None,
+            "r",
+            false,
+            false,
+            false,
+        );
+    }
+
+    let bg_hex = hex_rgb(theme.page_bg);
+    let xml = format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" "#,
+            r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" "#,
+            r#"xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">"#,
+            r#"<p:cSld>"#,
+            r#"<p:bg><p:bgPr><a:solidFill><a:srgbClr val="{bg_hex}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>"#,
+            r#"<p:spTree>"#,
+            r#"<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>"#,
+            r#"<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>"#,
+            r#"{shapes_xml}"#,
+            r#"</p:spTree></p:cSld>"#,
+            r#"<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>"#,
+            r#"</p:sld>"#
+        ),
+        bg_hex = bg_hex,
+        shapes_xml = canvas.shapes_xml
+    );
+
+    RenderedSlideXml {
+        xml,
+        auto_fitted: canvas.auto_fitted,
+        overflows: canvas.overflows,
+        audit_shapes: canvas.audit_shapes,
+    }
+}
+
+fn render_rect_xml(
+    id: u32,
+    name: &str,
+    bounds: SlideBox,
+    fill: Rgb8,
+    border: Option<Rgb8>,
+) -> String {
+    let x = pt_to_emu(bounds.x);
+    let y = pt_to_emu(bounds.y);
+    let cx = pt_to_emu(bounds.w);
+    let cy = pt_to_emu(bounds.h);
+    let fill_hex = hex_rgb(fill);
+    let ln_xml = match border {
+        Some(b) => format!(r#"<a:ln w="12700"><a:solidFill><a:srgbClr val="{}"/></a:solidFill></a:ln>"#, hex_rgb(b)),
+        None => r#"<a:ln><a:noFill/></a:ln>"#.to_string(),
+    };
+    format!(
+        concat!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="{name}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>"#,
+            r#"<p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>"#,
+            r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#,
+            r#"<a:solidFill><a:srgbClr val="{fill_hex}"/></a:solidFill>{ln_xml}</p:spPr></p:sp>"#
+        ),
+        id = id,
+        name = escape_xml(name),
+        x = x,
+        y = y,
+        cx = cx,
+        cy = cy,
+        fill_hex = fill_hex,
+        ln_xml = ln_xml,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_shape_xml(
+    id: u32,
+    name: &str,
+    bounds: SlideBox,
+    paragraphs: &[String],
+    font_pt: f32,
+    color: Rgb8,
+    fill: Option<Rgb8>,
+    border: Option<Rgb8>,
+    align: &str,
+    bold: bool,
+    is_mono: bool,
+) -> String {
+    let x = pt_to_emu(bounds.x);
+    let y = pt_to_emu(bounds.y);
+    let cx = pt_to_emu(bounds.w);
+    let cy = pt_to_emu(bounds.h);
+    let sz_hundredths = (font_pt * 100.0).round() as u32;
+    let color_hex = hex_rgb(color);
+    let font_face = if is_mono {
+        "Liberation Mono"
+    } else {
+        "Liberation Sans"
+    };
+    let bold_attr = if bold { r#" b="1""# } else { "" };
+
+    let fill_xml = match fill {
+        Some(f) => format!(r#"<a:solidFill><a:srgbClr val="{}"/></a:solidFill>"#, hex_rgb(f)),
+        None => r#"<a:noFill/>"#.to_string(),
+    };
+    let border_xml = match border {
+        Some(b) => format!(r#"<a:ln w="12700"><a:solidFill><a:srgbClr val="{}"/></a:solidFill></a:ln>"#, hex_rgb(b)),
+        None => r#"<a:ln><a:noFill/></a:ln>"#.to_string(),
+    };
+
+    let mut paras_xml = String::new();
+    for p in paragraphs {
+        paras_xml.push_str(&format!(
+            concat!(
+                r#"<a:p><a:pPr algn="{align}"><a:spcAft><a:spcPts val="600"/></a:spcAft></a:pPr>"#,
+                r#"<a:r><a:rPr lang="en-US" sz="{sz}"{bold_attr} dirty="0">"#,
+                r#"<a:solidFill><a:srgbClr val="{color_hex}"/></a:solidFill>"#,
+                r#"<a:latin typeface="{font_face}"/></a:rPr>"#,
+                r#"<a:t>{text}</a:t></a:r></a:p>"#
+            ),
+            align = align,
+            sz = sz_hundredths,
+            bold_attr = bold_attr,
+            color_hex = color_hex,
+            font_face = font_face,
+            text = escape_xml(p),
+        ));
+    }
+    if paras_xml.is_empty() {
+        paras_xml.push_str(r#"<a:p><a:endParaRPr lang="en-US"/></a:p>"#);
+    }
+
+    format!(
+        concat!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="{name}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>"#,
+            r#"<p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>"#,
+            r#"<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 3500"/></a:avLst></a:prstGeom>"#,
+            r#"{fill_xml}{border_xml}</p:spPr>"#,
+            r#"<p:txBody><a:bodyPr wrap="square" lIns="127000" tIns="76200" rIns="127000" bIns="76200" anchor="t"><a:noAutofit/></a:bodyPr>"#,
+            r#"<a:lstStyle/>{paras_xml}</p:txBody></p:sp>"#
+        ),
+        id = id,
+        name = escape_xml(name),
+        x = x,
+        y = y,
+        cx = cx,
+        cy = cy,
+        fill_xml = fill_xml,
+        border_xml = border_xml,
+        paras_xml = paras_xml,
+    )
+}
+
+fn render_table_frame_xml(
+    id: u32,
+    bounds: SlideBox,
+    table: &SlideTableSpec,
+    theme: &DocumentTheme,
+) -> String {
+    let col_count = table
+        .headers
+        .len()
+        .max(table.rows.iter().map(Vec::len).max().unwrap_or(1))
+        .max(1);
+    let col_w_emu = pt_to_emu(bounds.w / col_count as f32);
+    let total_rows = table.rows.len() + usize::from(!table.headers.is_empty());
+    let row_h_emu = pt_to_emu((bounds.h / total_rows.max(1) as f32).clamp(24.0, 44.0));
+
+    let mut grid_cols = String::new();
+    for _ in 0..col_count {
+        grid_cols.push_str(&format!(r#"<a:gridCol w="{col_w_emu}"/>"#));
+    }
+
+    let ink = hex_rgb(theme.ink_primary);
+    let surface = hex_rgb(theme.surface);
+    let surface_alt = hex_rgb(theme.surface_alt);
+    let accent = hex_rgb(theme.accent);
+    let accent_fg = hex_rgb(theme.accent_on_fill);
+
+    let mut rows_xml = String::new();
+    if !table.headers.is_empty() {
+        rows_xml.push_str(&format!(r#"<a:tr h="{row_h_emu}">"#));
+        for c in 0..col_count {
+            let text = table.headers.get(c).map(String::as_str).unwrap_or("");
+            rows_xml.push_str(&render_table_cell_xml(text, &accent, &accent_fg, 1300, true));
+        }
+        rows_xml.push_str("</a:tr>");
+    }
+
+    for (r_idx, row) in table.rows.iter().enumerate() {
+        let fill = if r_idx % 2 == 1 { &surface_alt } else { &surface };
+        rows_xml.push_str(&format!(r#"<a:tr h="{row_h_emu}">"#));
+        for c in 0..col_count {
+            let text = row.get(c).map(String::as_str).unwrap_or("");
+            rows_xml.push_str(&render_table_cell_xml(text, fill, &ink, 1200, false));
+        }
+        rows_xml.push_str("</a:tr>");
+    }
+
+    format!(
+        concat!(
+            r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{id}" name="DataTable"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>"#,
+            r#"<p:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></p:xfrm>"#,
+            r#"<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">"#,
+            r#"<a:tbl><a:tblPr firstRow="1" bandRow="1"/><a:tblGrid>{grid_cols}</a:tblGrid>{rows_xml}</a:tbl>"#,
+            r#"</a:graphicData></a:graphic></p:graphicFrame>"#
+        ),
+        id = id,
+        x = pt_to_emu(bounds.x),
+        y = pt_to_emu(bounds.y),
+        cx = pt_to_emu(bounds.w),
+        cy = pt_to_emu(bounds.h),
+        grid_cols = grid_cols,
+        rows_xml = rows_xml,
+    )
+}
+
+fn render_table_cell_xml(
+    text: &str,
+    fill_hex: &str,
+    ink_hex: &str,
+    sz: u32,
+    bold: bool,
+) -> String {
+    let bold_attr = if bold { r#" b="1""# } else { "" };
+    format!(
+        concat!(
+            r#"<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="{sz}"{bold_attr}>"#,
+            r#"<a:solidFill><a:srgbClr val="{ink_hex}"/></a:solidFill><a:latin typeface="Liberation Sans"/></a:rPr>"#,
+            r#"<a:t>{text}</a:t></a:r></a:p></a:txBody>"#,
+            r#"<a:tcPr anchor="ctr"><a:solidFill><a:srgbClr val="{fill_hex}"/></a:solidFill></a:tcPr></a:tc>"#
+        ),
+        sz = sz,
+        bold_attr = bold_attr,
+        ink_hex = ink_hex,
+        text = escape_xml(text),
+        fill_hex = fill_hex,
+    )
+}
+
+pub(crate) fn render_slide_rels(has_notes: bool, slide_num: usize) -> String {
+    let notes_rel = if has_notes {
+        format!(
+            r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide{slide_num}.xml"/>"#
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+            r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>"#,
+            r#"{notes_rel}</Relationships>"#
+        ),
+        notes_rel = notes_rel
+    )
+}
+
+pub(crate) fn render_notes_slide_xml(notes: &str, slide_num: usize) -> String {
+    let mut paras = String::new();
+    for line in notes.lines() {
+        paras.push_str(&format!(
+            r#"<a:p><a:r><a:rPr lang="en-US" sz="1200"/><a:t>{}</a:t></a:r></a:p>"#,
+            escape_xml(line)
+        ));
+    }
+    if paras.is_empty() {
+        paras.push_str(r#"<a:p><a:endParaRPr lang="en-US"/></a:p>"#);
+    }
+    format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" "#,
+            r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" "#,
+            r#"xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">"#,
+            r#"<p:cSld><p:spTree>"#,
+            r#"<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>"#,
+            r#"<p:grpSpPr/>"#,
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes {slide_num}"/><p:cNvSpPr txBox="1"/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr>"#,
+            r#"<p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>{paras}</p:txBody></p:sp>"#,
+            r#"</p:spTree></p:cSld></p:notes>"#
+        ),
+        slide_num = slide_num,
+        paras = paras
+    )
+}
+
+pub(crate) fn render_notes_rels(slide_num: usize) -> String {
+    format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+            r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="../slides/slide{slide_num}.xml"/>"#,
+            r#"</Relationships>"#
+        ),
+        slide_num = slide_num
+    )
+}
+
+fn render_content_types(slide_count: usize, notes_indices: &[usize]) -> String {
+    let mut overrides = String::new();
+    for i in 1..=slide_count {
+        overrides.push_str(&format!(
+            r#"<Override PartName="/ppt/slides/slide{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>"#
+        ));
+    }
+    for &n in notes_indices {
+        overrides.push_str(&format!(
+            r#"<Override PartName="/ppt/notesSlides/notesSlide{n}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>"#
+        ));
+    }
+    format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">"#,
+            r#"<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>"#,
+            r#"<Default Extension="xml" ContentType="application/xml"/>"#,
+            r#"<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>"#,
+            r#"<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>"#,
+            r#"<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>"#,
+            r#"<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>"#,
+            r#"<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>"#,
+            r#"<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>"#,
+            r#"{overrides}</Types>"#
+        ),
+        overrides = overrides
+    )
+}
+
+fn render_root_rels() -> String {
+    concat!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+        r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>"#,
+        r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>"#,
+        r#"<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>"#,
+        r#"</Relationships>"#
+    )
+    .to_string()
+}
+
+fn render_core_props(title: Option<&str>, author: Option<&str>) -> String {
+    format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" "#,
+            r#"xmlns:dc="http://purl.org/dc/elements/1.1/">"#,
+            r#"<dc:title>{title}</dc:title><dc:creator>{author}</dc:creator></cp:coreProperties>"#
+        ),
+        title = escape_xml(title.unwrap_or("Zenko Presentation")),
+        author = escape_xml(author.unwrap_or("Zenko ZCraft")),
+    )
+}
+
+fn render_app_props(slide_count: usize) -> String {
+    format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">"#,
+            r#"<Application>Zenko ZCraft</Application><Slides>{slide_count}</Slides></Properties>"#
+        ),
+        slide_count = slide_count
+    )
+}
+
+fn render_presentation_xml(slide_count: usize, aspect: SlideAspect) -> String {
+    let (cx, cy) = aspect.size_emu();
+    let sz_type = match aspect {
+        SlideAspect::Widescreen16x9 => "screen16x9",
+        SlideAspect::Standard4x3 => "screen4x3",
+    };
+    let mut sld_ids = String::new();
+    for i in 1..=slide_count {
+        sld_ids.push_str(&format!(
+            r#"<p:sldId id="{}" r:id="rId{}"/>"#,
+            255 + i,
+            10 + i
+        ));
+    }
+    format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" "#,
+            r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" "#,
+            r#"xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">"#,
+            r#"<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>"#,
+            r#"<p:sldIdLst>{sld_ids}</p:sldIdLst>"#,
+            r#"<p:sldSz cx="{cx}" cy="{cy}" type="{sz_type}"/>"#,
+            r#"<p:notesSz cx="6858000" cy="9144000"/>"#,
+            r#"</p:presentation>"#
+        ),
+        sld_ids = sld_ids,
+        cx = cx,
+        cy = cy,
+        sz_type = sz_type,
+    )
+}
+
+fn render_presentation_rels(slide_count: usize) -> String {
+    let mut rels = String::from(concat!(
+        r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>"#,
+        r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>"#
+    ));
+    for i in 1..=slide_count {
+        rels.push_str(&format!(
+            r#"<Relationship Id="rId{}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide{i}.xml"/>"#,
+            10 + i
+        ));
+    }
+    format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+            r#"{rels}</Relationships>"#
+        ),
+        rels = rels
+    )
+}
+
+fn render_theme_xml(theme: &DocumentTheme) -> String {
+    let bg = hex_rgb(theme.page_bg);
+    let surface = hex_rgb(theme.surface);
+    let ink = hex_rgb(theme.ink_primary);
+    let muted = hex_rgb(theme.ink_muted);
+    let accent = hex_rgb(theme.accent);
+    format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="{label}">"#,
+            r#"<a:themeElements>"#,
+            r#"<a:clrScheme name="Zenko603010">"#,
+            r#"<a:dk1><a:srgbClr val="{ink}"/></a:dk1><a:lt1><a:srgbClr val="{bg}"/></a:lt1>"#,
+            r#"<a:dk2><a:srgbClr val="{muted}"/></a:dk2><a:lt2><a:srgbClr val="{surface}"/></a:lt2>"#,
+            r#"<a:accent1><a:srgbClr val="{accent}"/></a:accent1><a:accent2><a:srgbClr val="{muted}"/></a:accent2>"#,
+            r#"<a:accent3><a:srgbClr val="{surface}"/></a:accent3><a:accent4><a:srgbClr val="{ink}"/></a:accent4>"#,
+            r#"<a:accent5><a:srgbClr val="{accent}"/></a:accent5><a:accent6><a:srgbClr val="{muted}"/></a:accent6>"#,
+            r#"<a:hlink><a:srgbClr val="{accent}"/></a:hlink><a:folHlink><a:srgbClr val="{muted}"/></a:folHlink>"#,
+            r#"</a:clrScheme>"#,
+            r#"<a:fontScheme name="ZenkoFonts"><a:majorFont><a:latin typeface="Liberation Sans"/></a:majorFont><a:minorFont><a:latin typeface="Liberation Sans"/></a:minorFont></a:fontScheme>"#,
+            r#"<a:fmtScheme name="ZenkoFmt"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme>"#,
+            r#"</a:themeElements></a:theme>"#
+        ),
+        label = escape_xml(theme.label),
+        ink = ink,
+        bg = bg,
+        muted = muted,
+        surface = surface,
+        accent = accent,
+    )
+}
+
+fn render_slide_master_xml(theme: &DocumentTheme) -> String {
+    let bg = hex_rgb(theme.page_bg);
+    format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" "#,
+            r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" "#,
+            r#"xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">"#,
+            r#"<p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="{bg}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>"#,
+            r#"<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>"#,
+            r#"<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>"#,
+            r#"<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>"#,
+            r#"</p:sldMaster>"#
+        ),
+        bg = bg
+    )
+}
+
+fn render_slide_master_rels() -> String {
+    concat!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+        r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>"#,
+        r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/>"#,
+        r#"</Relationships>"#
+    )
+    .to_string()
+}
+
+fn render_slide_layout_xml() -> String {
+    concat!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+        r#"<p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" "#,
+        r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" "#,
+        r#"xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank">"#,
+        r#"<p:cSld name="ZenkoBlank"><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>"#,
+        r#"<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>"#,
+        r#"</p:sldLayout>"#
+    )
+    .to_string()
+}
+
+fn render_slide_layout_rels() -> String {
+    concat!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+        r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>"#,
+        r#"</Relationships>"#
+    )
+    .to_string()
+}
