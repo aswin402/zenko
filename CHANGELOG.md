@@ -4,6 +4,16 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.253] - 2026-12-21
+
+Shipped **Zenko ZCraft Wave 6** (`wordcraft`-inspired) — a 100% pure-Rust **Word Engine** upgrade adding tracked-changes accept/reject & comment resolution (`review_docx`), bulk CSV/JSON mail merge (`mail_merge`), rich inline DOCX runs with external hyperlinks, native Word TOC fields & `word/footnotes.xml`, plus native `.odt`, `.rtf`, and `.tex`/`.latex` Markdown ingestion (zero new crates).
+
+### Pure-Rust WordCraft Engine (`crates/zenko-zcraft/src/word/{review,merge,create}.rs`, `crates/zenko-zcraft/src/ingest.rs`, `crates/zenko-core`, `crates/zenko-tools/src/zcraft_tool.rs`, `crates/zenko-cli/src/{cli,zcraft_cmd}.rs`, `webui/`)
+- **Tracked Changes Review & Comment Management (`word/review.rs`, `review_docx`):** Pure-Rust stack-based byte-span XML rewriter supporting `list`, `accept_all`, `reject_all`, `accept_by_author`, and `reject_by_author` over `<w:ins>`/`<w:del>` (converting `<w:delText>` back to `<w:t>` when rejecting deletions) plus full or ID-targeted margin comment resolution (`remove_comments` / `resolve_comment_ids`) preserving untouched OOXML parts byte-for-byte.
+- **Bulk CSV/JSON Mail Merge (`word/merge.rs`, `mail_merge`):** Combines any `.docx` template with 1–100 JSON or CSV recipient records (`records` / `records_csv`) to emit a `.zip` of personalized `.docx` files (`zip_docx`), a `.zip` of `.pdf` files (`zip_pdf`), or 1 combined multi-letter PDF (`merged_pdf`) with deterministic slug filenames (`filename_field`).
+- **Rich Inline Word Runs, Native TOC & Footnotes (`word/create.rs`):** Reuses `parse_inline_spans` across paragraphs, lists, task items, callouts, and table cells to emit true `<w:b/>`, `<w:i/>`, `<w:strike/>`, shaded monospace code runs, clickable `<w:hyperlink>` external relationships, optional native Word `TOC \o "1-3" \h \z \u` fields (`toc: true` + `word/settings.xml` `updateFields`), and `word/footnotes.xml` (`[^1]` footnotes).
+- **Native `.odt`, `.rtf` & `.tex`/`.latex` Ingestion (`ingest.rs`):** Added zero-regex pure-Rust `OdtConverter` (`content.xml` XML FSM), `RtfConverter` (group-stack control-word FSM stripping font/color/stylesheet headers), and `LatexConverter` (structural command/environment scanner), plus CLI subcommands (`review-docx`, `mail-merge`, `create-docx --toc`) and `wave6_wordcraft_word` bench.
+
 ## [0.1.252] - 2026-12-21
 
 Shipped **Zenko ZCraft Wave 5** (`gridcraft`-inspired) — upgrading Zenko's pure-Rust Excel engine to **90+ Excel functions**, full Excel `numfmt` currency/percentage/date rendering, deterministic `read_range`, `transform_xlsx` (filter/sort/deduplicate), live `=SUMIFS`/`=COUNTIFS` `pivot_xlsx` cross-tab generation, and native LibreOffice `.ods` spreadsheet ingestion (zero new crates).

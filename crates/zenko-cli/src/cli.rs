@@ -1430,6 +1430,9 @@ pub(crate) enum ZCraftCmd {
         /// Omit `Page N / M` footer
         #[arg(long)]
         no_page_numbers: bool,
+        /// Include a native Word `TOC \o "1-3"` Table of Contents field
+        #[arg(long)]
+        toc: bool,
         /// Optional JSON object string of template variables (`{{var}}`, `{{#if}}`, `{{#each}}`)
         #[arg(long)]
         vars_json: Option<String>,
@@ -1479,6 +1482,42 @@ pub(crate) enum ZCraftCmd {
         /// Optional margin comment attached to the revision
         #[arg(long)]
         comment: Option<String>,
+    },
+    /// List, accept, or reject Word Tracked Changes (`<w:ins>`/`<w:del>`) and resolve margin comments
+    ReviewDocx {
+        /// Source DOCX path
+        input: PathBuf,
+        /// Output DOCX path (defaults to overwriting input when mutating)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Review mode (`list` | `accept_all` | `reject_all` | `accept_by_author` | `reject_by_author`)
+        #[arg(long, default_value = "list")]
+        mode: String,
+        /// Optional author filter for `accept_by_author` / `reject_by_author`
+        #[arg(long)]
+        author: Option<String>,
+        /// Remove all margin comments
+        #[arg(long)]
+        remove_comments: bool,
+    },
+    /// Bulk CSV/JSON mail merge over a `.docx` template into `merged_pdf`, `zip_docx`, or `zip_pdf`
+    MailMerge {
+        /// Source DOCX template path
+        template: PathBuf,
+        /// Output `.pdf` or `.zip` path
+        output: PathBuf,
+        /// Path to a CSV file containing recipient rows
+        #[arg(long)]
+        from_csv: Option<PathBuf>,
+        /// Inline JSON array of recipient objects
+        #[arg(long)]
+        records_json: Option<String>,
+        /// Output mode (`zip_docx` | `zip_pdf` | `merged_pdf`)
+        #[arg(long, default_value = "zip_docx")]
+        mode: String,
+        /// Optional field used to name generated files
+        #[arg(long)]
+        filename_field: Option<String>,
     },
     /// Render a `.docx` or `.pptx` template losslessly using a JSON variables payload
     FillTemplate {

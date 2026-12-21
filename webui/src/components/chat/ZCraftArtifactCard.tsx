@@ -49,6 +49,8 @@ const ACTION_LABELS: Readonly<Record<string, string>> = {
   create_pptx: 'Created Deck',
   edit_docx: 'Edited Word Doc',
   redline_docx: 'Redlined Word Doc',
+  review_docx: 'Reviewed Word Doc',
+  mail_merge: 'Bulk Mail Merge',
   fill_template: 'Rendered Template',
   edit_xlsx: 'Edited Workbook',
   read_range: 'Read Excel Range',

@@ -6,11 +6,15 @@
 //! - Exact DXA (twips = pt * 20) page geometry, margins, dual-width table grid + cell widths (`w:tblGrid` + `w:tcW`)
 //! - Optional running header (`word/header1.xml`) and native `PAGE` / `NUMPAGES` footer (`word/footer1.xml`)
 
-use crate::constants::{DEFAULT_MARGIN_PT, DocumentTheme, Rgb8, resolve_page_size, resolve_theme};
+use crate::constants::{
+    DEFAULT_MARGIN_PT, DocumentTheme, Rgb8, ooxml_ns, resolve_page_size, resolve_theme,
+};
 use crate::error::{ZCraftError, ZCraftResult};
-use crate::ir::{CellAlign, ZCraftBlock, parse_markdown_to_blocks};
+use crate::ir::{CellAlign, ZCraftBlock, parse_markdown_to_blocks_rich};
 use crate::ooxml::{OoxmlArchive, escape_xml};
+use crate::pdf::inline::{InlineStyle, parse_inline_spans};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DocxCreateSpec {
@@ -30,6 +34,9 @@ pub struct DocxCreateSpec {
     pub page_size: Option<String>,
     #[serde(default = "default_true")]
     pub page_numbers: bool,
+    /// Emit a native Word `TOC \o "1-3" \h \z \u` field + `updateFields` setting
+    #[serde(default)]
+    pub toc: bool,
     #[serde(default)]
     pub markdown: Option<String>,
     #[serde(default)]
@@ -50,6 +57,27 @@ pub struct DocxBuildReceipt {
     pub page_size: String,
     pub has_header: bool,
     pub has_footer: bool,
+    pub has_toc: bool,
+    pub hyperlinks_count: usize,
+    pub footnotes_count: usize,
+}
+
+#[derive(Default)]
+struct DocxRichState {
+    hyperlinks: Vec<(String, String)>,
+    footnote_ids: BTreeMap<String, u32>,
+    footnotes: Vec<(u32, String)>,
+}
+
+impl DocxRichState {
+    fn register_link(&mut self, url: &str) -> String {
+        if let Some((existing_id, _)) = self.hyperlinks.iter().find(|(_, u)| u == url) {
+            return existing_id.clone();
+        }
+        let rid = format!("rIdLink{}", self.hyperlinks.len() + 1);
+        self.hyperlinks.push((rid.clone(), url.to_string()));
+        rid
+    }
 }
 
 pub fn build_docx_bytes(spec: &DocxCreateSpec) -> ZCraftResult<(Vec<u8>, DocxBuildReceipt)> {
@@ -80,9 +108,16 @@ pub fn build_docx_bytes(spec: &DocxCreateSpec) -> ZCraftResult<(Vec<u8>, DocxBui
         )
     })?;
 
+    let mut state = DocxRichState::default();
     let mut blocks = spec.blocks.clone();
     if let Some(md) = spec.markdown.as_deref().filter(|s| !s.trim().is_empty()) {
-        blocks.extend(parse_markdown_to_blocks(md));
+        let (parsed_blocks, parsed_footnotes) = parse_markdown_to_blocks_rich(md);
+        blocks.extend(parsed_blocks);
+        for (label, text) in parsed_footnotes {
+            let wid = (state.footnotes.len() + 1) as u32;
+            state.footnote_ids.insert(label, wid);
+            state.footnotes.push((wid, text));
+        }
     }
 
     let page_w_dxa = pt_to_dxa(page.width_pt);
@@ -98,9 +133,15 @@ pub fn build_docx_bytes(spec: &DocxCreateSpec) -> ZCraftResult<(Vec<u8>, DocxBui
 
     let mut body = String::with_capacity(8192);
     render_cover_banner(&mut body, spec, theme);
-    for block in &blocks {
-        render_block(&mut body, block, theme, content_w_dxa);
+    if spec.toc {
+        render_word_toc_field(&mut body, theme);
     }
+    for block in &blocks {
+        render_block(&mut body, block, theme, content_w_dxa, &mut state);
+    }
+
+    let has_footnotes = !state.footnotes.is_empty();
+    let has_settings = spec.toc;
 
     let mut sect_refs = String::new();
     if has_header {
@@ -138,14 +179,24 @@ pub fn build_docx_bytes(spec: &DocxCreateSpec) -> ZCraftResult<(Vec<u8>, DocxBui
     );
 
     let mut archive = OoxmlArchive::new();
-    archive.write_entry("[Content_Types].xml", content_types_xml(has_header, has_footer).as_bytes())?;
+    archive.write_entry(
+        "[Content_Types].xml",
+        content_types_xml(has_header, has_footer, has_footnotes, has_settings).as_bytes(),
+    )?;
     archive.write_entry("_rels/.rels", root_rels_xml().as_bytes())?;
     archive.write_entry("docProps/core.xml", core_props_xml(spec).as_bytes())?;
     archive.write_entry("docProps/app.xml", APP_PROPS_XML.as_bytes())?;
     archive.write_entry("word/document.xml", document_xml.as_bytes())?;
     archive.write_entry(
         "word/_rels/document.xml.rels",
-        document_rels_xml(has_header, has_footer).as_bytes(),
+        document_rels_xml(
+            has_header,
+            has_footer,
+            has_footnotes,
+            has_settings,
+            &state.hyperlinks,
+        )
+        .as_bytes(),
     )?;
     archive.write_entry("word/styles.xml", styles_xml(theme).as_bytes())?;
     archive.write_entry("word/numbering.xml", numbering_xml(theme).as_bytes())?;
@@ -157,6 +208,15 @@ pub fn build_docx_bytes(spec: &DocxCreateSpec) -> ZCraftResult<(Vec<u8>, DocxBui
         let ftr = footer_xml(theme);
         archive.write_entry("word/footer1.xml", ftr.as_bytes())?;
     }
+    if has_footnotes {
+        archive.write_entry(
+            "word/footnotes.xml",
+            footnotes_xml(&state.footnotes, theme).as_bytes(),
+        )?;
+    }
+    if has_settings {
+        archive.write_entry("word/settings.xml", SETTINGS_UPDATE_FIELDS_XML.as_bytes())?;
+    }
 
     let bytes = archive.to_bytes()?;
     let receipt = DocxBuildReceipt {
@@ -166,8 +226,113 @@ pub fn build_docx_bytes(spec: &DocxCreateSpec) -> ZCraftResult<(Vec<u8>, DocxBui
         page_size: page.id.to_string(),
         has_header,
         has_footer,
+        has_toc: spec.toc,
+        hyperlinks_count: state.hyperlinks.len(),
+        footnotes_count: state.footnotes.len(),
     };
     Ok((bytes, receipt))
+}
+
+fn render_word_toc_field(out: &mut String, theme: &DocumentTheme) {
+    let ink = hex_rgb(theme.ink_primary);
+    let muted = hex_rgb(theme.ink_muted);
+    let accent = hex_rgb(theme.accent);
+    out.push_str(&format!(
+        concat!(
+            r#"<w:p><w:pPr><w:keepNext/><w:pBdr><w:bottom w:val="single" w:sz="8" w:space="4" w:color="{accent}"/></w:pBdr><w:spacing w:before="160" w:after="100"/></w:pPr>"#,
+            r#"<w:r><w:rPr><w:b/><w:color w:val="{ink}"/><w:sz w:val="28"/><w:szCs w:val="28"/></w:rPr><w:t>Table of Contents</w:t></w:r></w:p>"#,
+            r#"<w:p><w:pPr><w:spacing w:after="200"/></w:pPr>"#,
+            r#"<w:r><w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r>"#,
+            r#"<w:r><w:instrText xml:space="preserve"> TOC \o "1-3" \h \z \u </w:instrText></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+            r#"<w:r><w:rPr><w:i/><w:color w:val="{muted}"/><w:sz w:val="19"/></w:rPr><w:t>Update fields in Word/LibreOffice to refresh page numbers.</w:t></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        ),
+        accent = accent,
+        ink = ink,
+        muted = muted,
+    ));
+}
+
+/// Renders inline Markdown (`**bold**`, `*italic*`, `` `code` ``, `~~strike~~`, `[label](url)`,
+/// `[^fn]`) into native OOXML `<w:r>` / `<w:hyperlink>` / `<w:footnoteReference>` elements.
+fn render_rich_runs_xml(
+    text: &str,
+    base: InlineStyle,
+    default_color: &str,
+    sz_half_pt: u32,
+    theme: &DocumentTheme,
+    state: &mut DocxRichState,
+) -> String {
+    let accent = hex_rgb(theme.accent);
+    let surface = hex_rgb(theme.surface);
+    let spans = parse_inline_spans(text, base);
+    let mut out = String::with_capacity(text.len() + 64);
+
+    for span in spans {
+        if span.style.superscript
+            && let Some(inner_id) = span
+                .text
+                .strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']'))
+            && let Some(&wid) = state.footnote_ids.get(inner_id)
+        {
+            out.push_str(&format!(
+                r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/><w:color w:val="{accent}"/><w:sz w:val="{sz_half_pt}"/></w:rPr><w:footnoteReference w:id="{wid}"/></w:r>"#
+            ));
+            continue;
+        }
+
+        let mut rpr = String::new();
+        if span.style.bold {
+            rpr.push_str("<w:b/>");
+        }
+        if span.style.italic {
+            rpr.push_str("<w:i/>");
+        }
+        if span.style.strike {
+            rpr.push_str("<w:strike/>");
+        }
+        if span.style.superscript {
+            rpr.push_str(r#"<w:vertAlign w:val="superscript"/>"#);
+        }
+        if span.style.code {
+            rpr.push_str(r#"<w:rFonts w:ascii="Liberation Mono" w:hAnsi="Liberation Mono" w:cs="Liberation Mono"/>"#);
+            rpr.push_str(&format!(
+                r#"<w:shd w:val="clear" w:color="auto" w:fill="{surface}"/>"#
+            ));
+        }
+
+        let color = if span.style.link_url.is_some() {
+            rpr.push_str(r#"<w:u w:val="single"/>"#);
+            accent.as_str()
+        } else {
+            default_color
+        };
+        let sz = if span.style.code {
+            sz_half_pt.saturating_sub(2).max(14)
+        } else {
+            sz_half_pt
+        };
+        rpr.push_str(&format!(
+            r#"<w:color w:val="{color}"/><w:sz w:val="{sz}"/><w:szCs w:val="{sz}"/>"#
+        ));
+
+        let run_xml = format!(
+            r#"<w:r><w:rPr>{rpr}</w:rPr><w:t xml:space="preserve">{}</w:t></w:r>"#,
+            escape_xml(&span.text)
+        );
+
+        if let Some(ref url) = span.style.link_url {
+            let rid = state.register_link(url);
+            out.push_str(&format!(
+                r#"<w:hyperlink r:id="{rid}" w:history="1">{run_xml}</w:hyperlink>"#
+            ));
+        } else {
+            out.push_str(&run_xml);
+        }
+    }
+    out
 }
 
 fn render_cover_banner(out: &mut String, spec: &DocxCreateSpec, theme: &DocumentTheme) {
@@ -212,12 +377,12 @@ fn render_block(
     block: &ZCraftBlock,
     theme: &DocumentTheme,
     content_w_dxa: u32,
+    state: &mut DocxRichState,
 ) {
     let ink = hex_rgb(theme.ink_primary);
     let muted = hex_rgb(theme.ink_muted);
     let accent = hex_rgb(theme.accent);
     let surface = hex_rgb(theme.surface);
-    let surface_alt = hex_rgb(theme.surface_alt);
     let border = hex_rgb(theme.border);
 
     match block {
@@ -251,32 +416,49 @@ fn render_block(
                 true => muted.as_str(),
                 false => ink.as_str(),
             };
-            let b_xml = match bold {
-                true => "<w:b/>",
-                false => "",
-            };
-            let i_xml = match italic {
-                true => "<w:i/>",
-                false => "",
-            };
+            let runs = render_rich_runs_xml(
+                text,
+                InlineStyle {
+                    bold: *bold,
+                    italic: *italic,
+                    ..Default::default()
+                },
+                color,
+                21,
+                theme,
+                state,
+            );
             out.push_str(&format!(
-                r#"<w:p><w:pPr><w:spacing w:after="140" w:line="276" w:lineRule="auto"/></w:pPr><w:r><w:rPr>{b_xml}{i_xml}<w:color w:val="{color}"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
-                escape_xml(text)
+                r#"<w:p><w:pPr><w:spacing w:after="140" w:line="276" w:lineRule="auto"/></w:pPr>{runs}</w:p>"#
             ));
         }
         ZCraftBlock::BulletList { items } => {
             for item in items {
+                let runs = render_rich_runs_xml(
+                    item,
+                    InlineStyle::default(),
+                    &ink,
+                    21,
+                    theme,
+                    state,
+                );
                 out.push_str(&format!(
-                    r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:spacing w:after="80" w:line="264" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:color w:val="{ink}"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
-                    escape_xml(item)
+                    r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:spacing w:after="80" w:line="264" w:lineRule="auto"/></w:pPr>{runs}</w:p>"#
                 ));
             }
         }
         ZCraftBlock::OrderedList { items } => {
             for item in items {
+                let runs = render_rich_runs_xml(
+                    item,
+                    InlineStyle::default(),
+                    &ink,
+                    21,
+                    theme,
+                    state,
+                );
                 out.push_str(&format!(
-                    r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr><w:spacing w:after="80" w:line="264" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:color w:val="{ink}"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
-                    escape_xml(item)
+                    r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr><w:spacing w:after="80" w:line="264" w:lineRule="auto"/></w:pPr>{runs}</w:p>"#
                 ));
             }
         }
@@ -284,9 +466,16 @@ fn render_block(
             for item in items {
                 let mark = if item.checked { "☑ " } else { "☐ " };
                 let mark_color = if item.checked { &accent } else { &muted };
+                let runs = render_rich_runs_xml(
+                    &item.text,
+                    InlineStyle::default(),
+                    &ink,
+                    21,
+                    theme,
+                    state,
+                );
                 out.push_str(&format!(
-                    r#"<w:p><w:pPr><w:ind w:left="360"/><w:spacing w:after="80" w:line="264" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:b/><w:color w:val="{mark_color}"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr><w:t xml:space="preserve">{mark}</w:t></w:r><w:r><w:rPr><w:color w:val="{ink}"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
-                    escape_xml(&item.text)
+                    r#"<w:p><w:pPr><w:ind w:left="360"/><w:spacing w:after="80" w:line="264" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:b/><w:color w:val="{mark_color}"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr><w:t xml:space="preserve">{mark}</w:t></w:r>{runs}</w:p>"#
                 ));
             }
         }
@@ -298,9 +487,13 @@ fn render_block(
                     escape_xml(t)
                 ));
             }
-            inner.push_str(&format!(
-                r#"<w:r><w:rPr><w:color w:val="{ink}"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r>"#,
-                escape_xml(text)
+            inner.push_str(&render_rich_runs_xml(
+                text,
+                InlineStyle::default(),
+                &ink,
+                21,
+                theme,
+                state,
             ));
             out.push_str(&format!(
                 r#"<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="{surface}"/><w:pBdr><w:left w:val="single" w:sz="24" w:space="10" w:color="{accent}"/></w:pBdr><w:ind w:left="220" w:right="180"/><w:spacing w:before="120" w:after="160" w:line="276" w:lineRule="auto"/></w:pPr>{inner}</w:p>"#
@@ -344,12 +537,8 @@ fn render_block(
                 &rows,
                 &[CellAlign::Left, CellAlign::Right],
                 content_w_dxa,
-                &ink,
-                &muted,
-                &accent,
-                &surface,
-                &surface_alt,
-                &border,
+                theme,
+                state,
             );
         }
         ZCraftBlock::Table {
@@ -365,12 +554,8 @@ fn render_block(
                 rows,
                 alignments,
                 content_w_dxa,
-                &ink,
-                &muted,
-                &accent,
-                &surface,
-                &surface_alt,
-                &border,
+                theme,
+                state,
             );
         }
         ZCraftBlock::Divider => {
@@ -419,12 +604,8 @@ fn render_block(
                 &rows,
                 &[],
                 content_w_dxa,
-                &ink,
-                &muted,
-                &accent,
-                &surface,
-                &surface_alt,
-                &border,
+                theme,
+                state,
             );
         }
     }
@@ -438,13 +619,15 @@ fn render_table_xml(
     rows: &[Vec<String>],
     alignments: &[CellAlign],
     content_w_dxa: u32,
-    ink: &str,
-    muted: &str,
-    accent: &str,
-    surface: &str,
-    surface_alt: &str,
-    border: &str,
+    theme: &DocumentTheme,
+    state: &mut DocxRichState,
 ) {
+    let ink = hex_rgb(theme.ink_primary);
+    let muted = hex_rgb(theme.ink_muted);
+    let accent = hex_rgb(theme.accent);
+    let surface = hex_rgb(theme.surface);
+    let surface_alt = hex_rgb(theme.surface_alt);
+    let border = hex_rgb(theme.border);
     let cols = headers
         .len()
         .max(rows.iter().map(Vec::len).max().unwrap_or(0));
@@ -482,15 +665,24 @@ fn render_table_xml(
         grid = grid,
     ));
 
-    // Header row with `tblHeader` (repeats across page breaks in Word/LibreOffice!)
     if !headers.is_empty() {
         out.push_str("<w:tr><w:trPr><w:tblHeader/><w:cantSplit/></w:trPr>");
         for c in 0..cols {
             let text = headers.get(c).map_or("", String::as_str);
             let jc = align_jc(alignments.get(c).copied().unwrap_or(CellAlign::Left));
+            let runs = render_rich_runs_xml(
+                text,
+                InlineStyle {
+                    bold: true,
+                    ..Default::default()
+                },
+                &ink,
+                19,
+                theme,
+                state,
+            );
             out.push_str(&format!(
-                r#"<w:tc><w:tcPr><w:tcW w:w="{col_w}" w:type="dxa"/><w:shd w:val="clear" w:color="auto" w:fill="{surface}"/><w:tcBorders><w:bottom w:val="single" w:sz="12" w:space="0" w:color="{accent}"/></w:tcBorders></w:tcPr><w:p><w:pPr><w:jc w:val="{jc}"/><w:spacing w:after="0"/></w:pPr><w:r><w:rPr><w:b/><w:color w:val="{ink}"/><w:sz w:val="19"/><w:szCs w:val="19"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:p></w:tc>"#,
-                escape_xml(text)
+                r#"<w:tc><w:tcPr><w:tcW w:w="{col_w}" w:type="dxa"/><w:shd w:val="clear" w:color="auto" w:fill="{surface}"/><w:tcBorders><w:bottom w:val="single" w:sz="12" w:space="0" w:color="{accent}"/></w:tcBorders></w:tcPr><w:p><w:pPr><w:jc w:val="{jc}"/><w:spacing w:after="0"/></w:pPr>{runs}</w:p></w:tc>"#
             ));
         }
         out.push_str("</w:tr>");
@@ -505,9 +697,16 @@ fn render_table_xml(
         for c in 0..cols {
             let text = row.get(c).map_or("", String::as_str);
             let jc = align_jc(alignments.get(c).copied().unwrap_or(CellAlign::Left));
+            let runs = render_rich_runs_xml(
+                text,
+                InlineStyle::default(),
+                &ink,
+                19,
+                theme,
+                state,
+            );
             out.push_str(&format!(
-                r#"<w:tc><w:tcPr><w:tcW w:w="{col_w}" w:type="dxa"/>{fill}</w:tcPr><w:p><w:pPr><w:jc w:val="{jc}"/><w:spacing w:after="0"/></w:pPr><w:r><w:rPr><w:color w:val="{ink}"/><w:sz w:val="19"/><w:szCs w:val="19"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:p></w:tc>"#,
-                escape_xml(text)
+                r#"<w:tc><w:tcPr><w:tcW w:w="{col_w}" w:type="dxa"/>{fill}</w:tcPr><w:p><w:pPr><w:jc w:val="{jc}"/><w:spacing w:after="0"/></w:pPr>{runs}</w:p></w:tc>"#
             ));
         }
         out.push_str("</w:tr>");
@@ -531,7 +730,12 @@ fn hex_rgb(c: Rgb8) -> String {
     format!("{:02X}{:02X}{:02X}", c.r, c.g, c.b)
 }
 
-fn content_types_xml(has_header: bool, has_footer: bool) -> String {
+fn content_types_xml(
+    has_header: bool,
+    has_footer: bool,
+    has_footnotes: bool,
+    has_settings: bool,
+) -> String {
     let hdr = match has_header {
         true => r#"<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>"#,
         false => "",
@@ -539,6 +743,20 @@ fn content_types_xml(has_header: bool, has_footer: bool) -> String {
     let ftr = match has_footer {
         true => r#"<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>"#,
         false => "",
+    };
+    let ftn = match has_footnotes {
+        true => format!(
+            r#"<Override PartName="/word/footnotes.xml" ContentType="{}"/>"#,
+            ooxml_ns::CT_FOOTNOTES
+        ),
+        false => String::new(),
+    };
+    let set = match has_settings {
+        true => format!(
+            r#"<Override PartName="/word/settings.xml" ContentType="{}"/>"#,
+            ooxml_ns::CT_SETTINGS
+        ),
+        false => String::new(),
     };
     format!(
         concat!(
@@ -551,10 +769,12 @@ fn content_types_xml(has_header: bool, has_footer: bool) -> String {
             r#"<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>"#,
             r#"<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>"#,
             r#"<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>"#,
-            "{hdr}{ftr}</Types>"
+            "{hdr}{ftr}{ftn}{set}</Types>"
         ),
         hdr = hdr,
         ftr = ftr,
+        ftn = ftn,
+        set = set,
     )
 }
 
@@ -570,7 +790,13 @@ fn root_rels_xml() -> String {
     .to_string()
 }
 
-fn document_rels_xml(has_header: bool, has_footer: bool) -> String {
+fn document_rels_xml(
+    has_header: bool,
+    has_footer: bool,
+    has_footnotes: bool,
+    has_settings: bool,
+    hyperlinks: &[(String, String)],
+) -> String {
     let hdr = match has_header {
         true => r#"<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>"#,
         false => "",
@@ -579,18 +805,71 @@ fn document_rels_xml(has_header: bool, has_footer: bool) -> String {
         true => r#"<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>"#,
         false => "",
     };
+    let ftn = match has_footnotes {
+        true => format!(
+            r#"<Relationship Id="rId5" Type="{}" Target="footnotes.xml"/>"#,
+            ooxml_ns::REL_TYPE_FOOTNOTES
+        ),
+        false => String::new(),
+    };
+    let set = match has_settings {
+        true => format!(
+            r#"<Relationship Id="rId6" Type="{}" Target="settings.xml"/>"#,
+            ooxml_ns::REL_TYPE_SETTINGS
+        ),
+        false => String::new(),
+    };
+    let mut links_xml = String::new();
+    for (rid, url) in hyperlinks {
+        links_xml.push_str(&format!(
+            r#"<Relationship Id="{rid}" Type="{}" Target="{}" TargetMode="External"/>"#,
+            ooxml_ns::REL_TYPE_HYPERLINK,
+            escape_xml(url)
+        ));
+    }
     format!(
         concat!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
             r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
             r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#,
             r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>"#,
-            "{hdr}{ftr}</Relationships>"
+            "{hdr}{ftr}{ftn}{set}{links_xml}</Relationships>"
         ),
         hdr = hdr,
         ftr = ftr,
+        ftn = ftn,
+        set = set,
+        links_xml = links_xml,
     )
 }
+
+fn footnotes_xml(footnotes: &[(u32, String)], theme: &DocumentTheme) -> String {
+    let muted = hex_rgb(theme.ink_muted);
+    let mut items = String::new();
+    for (wid, text) in footnotes {
+        items.push_str(&format!(
+            r#"<w:footnote w:id="{wid}"><w:p><w:r><w:rPr><w:vertAlign w:val="superscript"/><w:sz w:val="16"/></w:rPr><w:footnoteRef/></w:r><w:r><w:rPr><w:color w:val="{muted}"/><w:sz w:val="18"/></w:rPr><w:t xml:space="preserve"> {}</w:t></w:r></w:p></w:footnote>"#,
+            escape_xml(text)
+        ));
+    }
+    format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+            r#"<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>"#,
+            r#"<w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>"#,
+            "{items}</w:footnotes>"
+        ),
+        items = items,
+    )
+}
+
+const SETTINGS_UPDATE_FIELDS_XML: &str = concat!(
+    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+    r#"<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+    r#"<w:updateFields w:val="true"/>"#,
+    r#"</w:settings>"#
+);
 
 fn core_props_xml(spec: &DocxCreateSpec) -> String {
     let title = escape_xml(spec.title.as_deref().unwrap_or(""));

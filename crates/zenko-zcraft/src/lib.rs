@@ -48,11 +48,12 @@ pub use charts::{
     parse_chart_space_xml, render_chart_space_xml,
 };
 pub use constants::{
-    BATCH_MODE_NAMES, DEFAULT_THEME_ID, DOCUMENT_THEMES, INGEST_OUTPUT_MODES, PAGE_SIZE_PRESETS,
-    PDF_ANNOTATION_KINDS, PDF_FORM_FIELD_KINDS, PDF_ORIENTATIONS, PDF_PAGE_LABEL_STYLES,
-    PDF_QUICK_OPS, PDF_VALID_ROTATIONS, SLIDE_TRANSITION_NAMES, XLSX_FILTER_OPS, XLSX_PIVOT_AGGS,
-    is_convertible_to_md_ext, is_extended_ingest_ext, lookup_exif_ifd0_tag, lookup_svg_named_color,
-    resolve_page_size, resolve_theme,
+    BATCH_MODE_NAMES, DEFAULT_THEME_ID, DOCUMENT_THEMES, DOCX_REVIEW_MODES, INGEST_OUTPUT_MODES,
+    MAIL_MERGE_OUTPUT_MODES, PAGE_SIZE_PRESETS, PDF_ANNOTATION_KINDS, PDF_FORM_FIELD_KINDS,
+    PDF_ORIENTATIONS, PDF_PAGE_LABEL_STYLES, PDF_QUICK_OPS, PDF_VALID_ROTATIONS,
+    SLIDE_TRANSITION_NAMES, XLSX_FILTER_OPS, XLSX_PIVOT_AGGS, is_convertible_to_md_ext,
+    is_extended_ingest_ext, lookup_exif_ifd0_tag, lookup_svg_named_color, resolve_page_size,
+    resolve_theme,
 };
 pub use diff::{DiffEntry, DiffKind, DocumentDiffReport, diff_document_texts};
 pub use dump::{ZCraftBlueprint, ZCraftNodeIndexEntry, dump_document_blueprint};
@@ -114,9 +115,12 @@ pub use slides::{
 pub use template::{TemplateRenderResult, render_template};
 pub use word::{
     DocxBuildReceipt, DocxCreateSpec, DocxEditReceipt, DocxEditRequest, DocxInspectSummary,
-    DocxRedlineReceipt, DocxRedlineRequest, DocxTemplateReceipt, DocxValidationReport,
-    build_docx_bytes, docx_to_markdown, docx_to_pdf_bytes, edit_docx_bytes,
-    fill_docx_template_bytes, inspect_docx_bytes, redline_docx_bytes, validate_docx_bytes,
+    DocxRedlineReceipt, DocxRedlineRequest, DocxReviewMode, DocxReviewReceipt, DocxReviewRequest,
+    DocxTemplateReceipt, DocxValidationReport, MAX_MAIL_MERGE_RECORDS, MailMergeOutputMode,
+    MailMergeReceipt, MailMergeRequest, TrackedChangeInfo, WordCommentInfo, build_docx_bytes,
+    csv_to_merge_records, docx_to_markdown, docx_to_pdf_bytes, edit_docx_bytes,
+    fill_docx_template_bytes, inspect_docx_bytes, mail_merge_docx_bytes, redline_docx_bytes,
+    review_docx_bytes, validate_docx_bytes,
 };
 
 #[cfg(test)]
@@ -2462,5 +2466,151 @@ Prepared for **{{client}}** using *pure Rust* and `krilla` without ~~Chromium~~ 
         assert!(ods_md.markdown.contains("# Budget"));
         assert!(ods_md.markdown.contains("Engineering"));
         assert!(ods_md.markdown.contains("$42,000"));
+    }
+
+    #[test]
+    fn wave6_wordcraft_review_mail_merge_rich_docx_and_odt_rtf_tex() {
+        // 1. Rich DOCX creation with inline bold/italic/code/strike/hyperlink, native Word TOC & footnotes!
+        let (rich_docx, rcpt) = build_docx_bytes(&DocxCreateSpec {
+            title: Some("Master Agreement".into()),
+            toc: true,
+            markdown: Some(
+                "# Scope\n\nSee **Zenko Docs** at [Zenko](https://zenko.dev) for `v0.1.253` ~~draft~~ specs[^1].\n\n## Payment\n\nStandard payment terms are Net 30 days.\n\n[^1]: Verified by Legal.\n".into(),
+            ),
+            ..Default::default()
+        })
+        .expect("build rich docx");
+        assert!(rcpt.has_toc);
+        assert_eq!(rcpt.hyperlinks_count, 1);
+        assert_eq!(rcpt.footnotes_count, 1);
+        assert!(validate_docx_bytes(&rich_docx).expect("validate rich docx").valid);
+        let rich_archive = OoxmlArchive::from_bytes(&rich_docx).unwrap();
+        let doc_xml = rich_archive.read_entry_utf8("word/document.xml").unwrap();
+        assert!(doc_xml.contains("<w:hyperlink"));
+        assert!(doc_xml.contains("<w:footnoteReference"));
+        assert!(doc_xml.contains("TOC \\o \"1-3\""));
+        assert!(rich_archive.contains("word/footnotes.xml"));
+        assert!(rich_archive.contains("word/settings.xml"));
+
+        // 2. Redline by two authors + review_docx (`list`, `accept_by_author`, `reject_all`, comment resolution!)
+        let (rl1, _) = redline_docx_bytes(
+            &rich_docx,
+            &DocxRedlineRequest {
+                selector: None,
+                find: Some("Net 30 days".into()),
+                replace: "Net 45 days".into(),
+                author: "Legal".into(),
+                timestamp_iso: Some("2026-12-21T00:00:00Z".into()),
+                comment: Some("Extended per CFO".into()),
+            },
+        )
+        .expect("redline 1");
+
+        let (_, list_rcpt) = review_docx_bytes(
+            &rl1,
+            &DocxReviewRequest {
+                mode: "list".into(),
+                ..Default::default()
+            },
+        )
+        .expect("review list");
+        assert!(list_rcpt.insertions_found >= 1);
+        assert!(list_rcpt.deletions_found >= 1);
+        assert_eq!(list_rcpt.comments.len(), 1);
+
+        // Reject all restores original "Net 30 days" cleanly!
+        let (rejected_docx, rej_rcpt) = review_docx_bytes(
+            &rl1,
+            &DocxReviewRequest {
+                mode: "reject_all".into(),
+                remove_comments: true,
+                ..Default::default()
+            },
+        )
+        .expect("review reject_all");
+        assert_eq!(rej_rcpt.remaining_insertions, 0);
+        assert_eq!(rej_rcpt.remaining_deletions, 0);
+        assert_eq!(rej_rcpt.comments_removed, 1);
+        assert!(inspect_docx_bytes(&rejected_docx, None).unwrap().doc.plain_text().contains("Net 30 days"));
+
+        // Accept by author Legal locks in "Net 45 days" cleanly!
+        let (accepted_docx, acc_rcpt) = review_docx_bytes(
+            &rl1,
+            &DocxReviewRequest {
+                mode: "accept_by_author".into(),
+                author: Some("Legal".into()),
+                remove_comments: true,
+                ..Default::default()
+            },
+        )
+        .expect("review accept_by_author");
+        assert_eq!(acc_rcpt.remaining_insertions, 0);
+        assert_eq!(acc_rcpt.remaining_deletions, 0);
+        assert!(inspect_docx_bytes(&accepted_docx, None).unwrap().doc.plain_text().contains("Net 45 days"));
+        assert!(validate_docx_bytes(&accepted_docx).unwrap().valid);
+
+        // 3. Bulk CSV/JSON Mail Merge (`zip_docx` + `merged_pdf`)!
+        let (tpl_docx, _) = build_docx_bytes(&DocxCreateSpec {
+            title: Some("Offer Letter".into()),
+            markdown: Some("Hello {{name}},\n\nWelcome to {{team}} with salary {{salary}}.".into()),
+            ..Default::default()
+        })
+        .expect("tpl docx");
+        let records = csv_to_merge_records("name,team,salary\nAda Lovelace,Core,$220k\nGrace Hopper,Compilers,$235k\n")
+            .expect("csv records");
+        let (zip_bytes, zip_rcpt) = mail_merge_docx_bytes(
+            &tpl_docx,
+            &MailMergeRequest {
+                records: records.clone(),
+                output_mode: "zip_docx".into(),
+                filename_field: Some("name".into()),
+                ..Default::default()
+            },
+        )
+        .expect("mail_merge zip_docx");
+        assert_eq!(zip_rcpt.files_generated, 2);
+        assert_eq!(zip_rcpt.filenames, vec!["ada_lovelace.docx", "grace_hopper.docx"]);
+        let merged_zip = OoxmlArchive::from_bytes(&zip_bytes).unwrap();
+        let ada_docx = merged_zip.read_entry("ada_lovelace.docx").unwrap();
+        assert!(inspect_docx_bytes(&ada_docx, None).unwrap().doc.plain_text().contains("Ada Lovelace"));
+
+        let (merged_pdf, pdf_rcpt) = mail_merge_docx_bytes(
+            &tpl_docx,
+            &MailMergeRequest {
+                records,
+                output_mode: "merged_pdf".into(),
+                filename_field: Some("name".into()),
+                ..Default::default()
+            },
+        )
+        .expect("mail_merge merged_pdf");
+        assert_eq!(pdf_rcpt.files_generated, 1);
+        assert_eq!(inspect_pdf_bytes(&merged_pdf, None).unwrap().metadata.page_count, 2);
+
+        // 4. Pure-Rust `.odt`, `.rtf`, & `.tex` ingestion -> Markdown!
+        let mut odt_zip = OoxmlArchive::new();
+        let odt_xml = concat!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>"#,
+            r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">"#,
+            r#"<office:body><office:text><text:h text:outline-level="1">ODT Spec</text:h><text:p>Pure Rust OpenDocument parsing.</text:p></office:text></office:body></office:document-content>"#,
+        );
+        odt_zip.write_entry("content.xml", odt_xml.as_bytes()).unwrap();
+        let odt_res = convert_bytes_to_markdown("spec.odt", &odt_zip.to_bytes().unwrap(), 0, None).expect("odt->md");
+        assert_eq!(odt_res.converter, "odt");
+        assert!(odt_res.markdown.contains("# ODT Spec"));
+
+        let rtf_sample = br"{\rtf1\ansi{\fonttbl{\f0 Arial;}}\pard Hello \b Zenko\b0\par Second line\emdash clean.}";
+        let rtf_res = convert_bytes_to_markdown("memo.rtf", rtf_sample, 0, None).expect("rtf->md");
+        assert_eq!(rtf_res.converter, "rtf");
+        assert!(rtf_res.markdown.contains("Hello Zenko"));
+        assert!(rtf_res.markdown.contains("Second line—clean."));
+
+        let tex_sample = br"\documentclass{article}\title{Rust Paper}\begin{document}\maketitle\section{Intro}This is \textbf{fast} and \textit{clean}.\begin{itemize}\item One\item Two\end{itemize}\end{document}";
+        let tex_res = convert_bytes_to_markdown("paper.tex", tex_sample, 0, None).expect("tex->md");
+        assert_eq!(tex_res.converter, "latex");
+        assert!(tex_res.markdown.contains("# Rust Paper"));
+        assert!(tex_res.markdown.contains("## Intro"));
+        assert!(tex_res.markdown.contains("**fast**"));
+        assert!(tex_res.markdown.contains("- One"));
     }
 }

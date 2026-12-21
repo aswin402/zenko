@@ -10076,6 +10076,8 @@ pub enum ZCraftAction {
     CreateDocx,
     EditDocx,
     RedlineDocx,
+    ReviewDocx,
+    MailMerge,
     FillTemplate,
     CreateXlsx,
     EditXlsx,
@@ -10125,6 +10127,10 @@ impl ZCraftAction {
             "create_docx" | "docx" | "build_docx" => Some(Self::CreateDocx),
             "edit_docx" | "patch_docx" | "replace_text" => Some(Self::EditDocx),
             "redline_docx" | "redline" | "track_changes" => Some(Self::RedlineDocx),
+            "review_docx" | "accept_changes" | "reject_changes" | "finalize_docx" => {
+                Some(Self::ReviewDocx)
+            }
+            "mail_merge" | "bulk_merge" => Some(Self::MailMerge),
             "fill_template" | "template" => Some(Self::FillTemplate),
             "create_xlsx" | "xlsx" | "build_xlsx" | "create_sheet" | "spreadsheet" => {
                 Some(Self::CreateXlsx)
@@ -10181,6 +10187,8 @@ impl ZCraftAction {
             Self::CreateDocx => "create_docx",
             Self::EditDocx => "edit_docx",
             Self::RedlineDocx => "redline_docx",
+            Self::ReviewDocx => "review_docx",
+            Self::MailMerge => "mail_merge",
             Self::FillTemplate => "fill_template",
             Self::CreateXlsx => "create_xlsx",
             Self::EditXlsx => "edit_xlsx",
@@ -10237,6 +10245,8 @@ impl ZCraftAction {
             | Self::CreateDocx
             | Self::EditDocx
             | Self::RedlineDocx
+            | Self::ReviewDocx
+            | Self::MailMerge
             | Self::FillTemplate
             | Self::CreateXlsx
             | Self::EditXlsx

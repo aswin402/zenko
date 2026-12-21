@@ -68,6 +68,9 @@ pub fn convert_bytes_to_markdown(
     let converters: &[&dyn DocumentConverter] = &[
         &PdfConverter,
         &DocxConverter,
+        &OdtConverter,
+        &RtfConverter,
+        &LatexConverter,
         &XlsxConverter,
         &OdsConverter,
         &PptxConverter,
@@ -125,9 +128,9 @@ pub fn convert_bytes_to_markdown(
 
 /// Lists all extensions natively supported by Zenko ZCraft's `to_markdown` ingestion hub.
 pub const INGEST_SUPPORTED_EXTENSIONS: &[&str] = &[
-    "pdf", "docx", "xlsx", "ods", "pptx", "csv", "zip", "epub", "ipynb", "html", "htm", "xhtml",
-    "rss", "atom", "xml", "eml", "png", "jpg", "jpeg", "webp", "gif", "md", "txt", "json", "toml",
-    "yaml", "yml",
+    "pdf", "docx", "odt", "rtf", "tex", "latex", "xlsx", "ods", "pptx", "csv", "zip", "epub",
+    "ipynb", "html", "htm", "xhtml", "rss", "atom", "xml", "eml", "png", "jpg", "jpeg", "webp",
+    "gif", "md", "txt", "json", "toml", "yaml", "yml",
 ];
 
 fn extract_ext_lower(raw: &str) -> String {
@@ -211,6 +214,678 @@ impl DocumentConverter for DocxConverter {
             markdown: md,
         })
     }
+}
+
+// ── OpenDocument Text `.odt` Converter (Zero-Regex XML FSM) ──────────────────
+
+struct OdtConverter;
+impl DocumentConverter for OdtConverter {
+    fn id(&self) -> &'static str { "odt" }
+    fn supports(&self, ext: &str, _bytes: &[u8]) -> bool { ext == "odt" }
+    fn convert(&self, _filename: Option<&str>, _ext: &str, bytes: &[u8]) -> ZCraftResult<RawConversion> {
+        let archive = OoxmlArchive::from_bytes(bytes)?;
+        let xml = archive.read_entry_utf8("content.xml").map_err(|_| {
+            ZCraftError::format(
+                "invalid ODT document: missing `content.xml`",
+                "Verify the file is a valid OpenDocument `.odt` text file.",
+            )
+        })?;
+
+        let mut md = String::new();
+        let mut title: Option<String> = None;
+        let mut in_heading_level: Option<usize> = None;
+        let mut in_p = false;
+        let mut list_depth = 0usize;
+        let mut in_table = false;
+        let mut cur_table_rows: Vec<Vec<String>> = Vec::new();
+        let mut cur_table_row: Vec<String> = Vec::new();
+        let mut cur_text = String::new();
+
+        for ev in scan_xml_events(&xml) {
+            match ev {
+                XmlEvent::StartTag { name, attrs_raw } => match local_name(name) {
+                    "h" => {
+                        let lvl = extract_xml_attr(attrs_raw, "text:outline-level")
+                            .or_else(|| extract_xml_attr(attrs_raw, "outline-level"))
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .unwrap_or(1)
+                            .clamp(1, 6);
+                        in_heading_level = Some(lvl);
+                        cur_text.clear();
+                    }
+                    "p" => {
+                        in_p = true;
+                        if !in_table {
+                            cur_text.clear();
+                        } else if !cur_text.is_empty() {
+                            cur_text.push(' ');
+                        }
+                    }
+                    "list" => list_depth += 1,
+                    "table" => {
+                        in_table = true;
+                        cur_table_rows.clear();
+                    }
+                    "table-row" if in_table => cur_table_row.clear(),
+                    "table-cell" if in_table => cur_text.clear(),
+                    _ => {}
+                },
+                XmlEvent::EmptyTag { name, .. } => match local_name(name) {
+                    "s" => cur_text.push(' '),
+                    "tab" => cur_text.push('\t'),
+                    "line-break" => cur_text.push('\n'),
+                    _ => {}
+                },
+                XmlEvent::Text(raw) if in_heading_level.is_some() || in_p => {
+                    cur_text.push_str(&decode_xml_entities(raw));
+                }
+                XmlEvent::Text(_) => {}
+                XmlEvent::EndTag { name } => match local_name(name) {
+                    "h" => {
+                        if let Some(lvl) = in_heading_level.take() {
+                            let clean = cur_text.trim().to_string();
+                            if !clean.is_empty() {
+                                if lvl == 1 && title.is_none() {
+                                    title = Some(clean.clone());
+                                }
+                                md.push_str(&"#".repeat(lvl));
+                                md.push(' ');
+                                md.push_str(&clean);
+                                md.push_str("\n\n");
+                            }
+                        }
+                        cur_text.clear();
+                    }
+                    "p" => {
+                        in_p = false;
+                        if !in_table {
+                            let clean = cur_text.trim();
+                            if !clean.is_empty() {
+                                if list_depth > 0 {
+                                    md.push_str(&"  ".repeat(list_depth.saturating_sub(1)));
+                                    md.push_str("- ");
+                                    md.push_str(clean);
+                                    md.push('\n');
+                                } else {
+                                    md.push_str(clean);
+                                    md.push_str("\n\n");
+                                }
+                            }
+                            cur_text.clear();
+                        }
+                    }
+                    "list" => {
+                        list_depth = list_depth.saturating_sub(1);
+                        if list_depth == 0 {
+                            md.push('\n');
+                        }
+                    }
+                    "table-cell" if in_table => {
+                        cur_table_row.push(cur_text.trim().replace('|', "\\|"));
+                        cur_text.clear();
+                    }
+                    "table-row" if in_table => {
+                        if !cur_table_row.is_empty() {
+                            cur_table_rows.push(std::mem::take(&mut cur_table_row));
+                        }
+                    }
+                    "table" if in_table => {
+                        in_table = false;
+                        if let Some((hdr, body)) = cur_table_rows.split_first() {
+                            let w = cur_table_rows.iter().map(Vec::len).max().unwrap_or(0);
+                            if w > 0 {
+                                let pad = |r: &[String]| -> Vec<String> {
+                                    (0..w).map(|i| r.get(i).cloned().unwrap_or_default()).collect()
+                                };
+                                md.push_str("| ");
+                                md.push_str(&pad(hdr).join(" | "));
+                                md.push_str(" |\n| ");
+                                md.push_str(&vec!["---"; w].join(" | "));
+                                md.push_str(" |\n");
+                                for r in body {
+                                    md.push_str("| ");
+                                    md.push_str(&pad(r).join(" | "));
+                                    md.push_str(" |\n");
+                                }
+                                md.push('\n');
+                            }
+                        }
+                        cur_table_rows.clear();
+                    }
+                    _ => {}
+                },
+            }
+        }
+
+        Ok(RawConversion {
+            converter: self.id(),
+            format: "odt".into(),
+            title,
+            metadata: BTreeMap::new(),
+            markdown: md.trim().to_string(),
+        })
+    }
+}
+
+// ── Rich Text Format `.rtf` Converter (Zero-Regex Stack FSM) ─────────────────
+
+struct RtfConverter;
+impl DocumentConverter for RtfConverter {
+    fn id(&self) -> &'static str { "rtf" }
+    fn supports(&self, ext: &str, bytes: &[u8]) -> bool {
+        ext == "rtf" || bytes.starts_with(b"{\\rtf")
+    }
+    fn convert(&self, _filename: Option<&str>, _ext: &str, bytes: &[u8]) -> ZCraftResult<RawConversion> {
+        let src = String::from_utf8_lossy(bytes);
+        let md = rtf_to_markdown(&src);
+        Ok(RawConversion {
+            converter: self.id(),
+            format: "rtf".into(),
+            title: None,
+            metadata: BTreeMap::new(),
+            markdown: md,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct RtfGroupState {
+    skip: bool,
+    uc: usize,
+}
+
+fn rtf_to_markdown(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut stack: Vec<RtfGroupState> = vec![RtfGroupState { skip: false, uc: 1 }];
+    let mut out = String::with_capacity(input.len() / 2);
+    let mut i = 0usize;
+    let mut skip_chars_after_unicode = 0usize;
+
+    const SKIP_DESTINATIONS: &[&str] = &[
+        "fonttbl",
+        "colortbl",
+        "stylesheet",
+        "info",
+        "pict",
+        "object",
+        "header",
+        "footer",
+        "headerl",
+        "headerr",
+        "headerf",
+        "footerl",
+        "footerr",
+        "footerf",
+        "listtable",
+        "listoverridetable",
+        "revtbl",
+        "themedata",
+        "colorschememapping",
+        "datastore",
+        "latentstyles",
+        "generator",
+    ];
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        let state = stack.last().copied().unwrap_or(RtfGroupState { skip: false, uc: 1 });
+        match b {
+            b'{' => {
+                stack.push(state);
+                i += 1;
+            }
+            b'}' => {
+                if stack.len() > 1 {
+                    stack.pop();
+                }
+                i += 1;
+            }
+            b'\r' | b'\n' => {
+                i += 1;
+            }
+            b'\\' => {
+                i += 1;
+                if i >= bytes.len() {
+                    break;
+                }
+                let next = bytes[i];
+                match next {
+                    b'\\' | b'{' | b'}' => {
+                        if !state.skip && skip_chars_after_unicode == 0 {
+                            out.push(next as char);
+                        } else if skip_chars_after_unicode > 0 {
+                            skip_chars_after_unicode -= 1;
+                        }
+                        i += 1;
+                    }
+                    b'*' => {
+                        if let Some(top) = stack.last_mut() {
+                            top.skip = true;
+                        }
+                        i += 1;
+                    }
+                    b'~' => {
+                        if !state.skip {
+                            out.push(' ');
+                        }
+                        i += 1;
+                    }
+                    b'-' | b'_' => {
+                        if !state.skip {
+                            out.push('-');
+                        }
+                        i += 1;
+                    }
+                    b'\'' => {
+                        if i + 2 < bytes.len()
+                            && let (Some(hi), Some(lo)) =
+                                (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+                        {
+                            let val = (hi << 4) | lo;
+                            if !state.skip && skip_chars_after_unicode == 0 {
+                                out.push(char::from(val));
+                            } else if skip_chars_after_unicode > 0 {
+                                skip_chars_after_unicode -= 1;
+                            }
+                            i += 3;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    b'a'..=b'z' | b'A'..=b'Z' => {
+                        let w_start = i;
+                        while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                            i += 1;
+                        }
+                        let word = &input[w_start..i];
+                        let p_start = i;
+                        if i < bytes.len() && bytes[i] == b'-' {
+                            i += 1;
+                        }
+                        while i < bytes.len() && bytes[i].is_ascii_digit() {
+                            i += 1;
+                        }
+                        let param: Option<i32> = if i > p_start {
+                            input[p_start..i].parse().ok()
+                        } else {
+                            None
+                        };
+                        if i < bytes.len() && bytes[i] == b' ' {
+                            i += 1;
+                        }
+
+                        if SKIP_DESTINATIONS.iter().any(|d| word.eq_ignore_ascii_case(d)) {
+                            if let Some(top) = stack.last_mut() {
+                                top.skip = true;
+                            }
+                        } else if word == "uc" {
+                            if let (Some(top), Some(n)) = (stack.last_mut(), param) {
+                                top.uc = n.max(0) as usize;
+                            }
+                        } else if !state.skip {
+                            match word {
+                                "par" => out.push_str("\n\n"),
+                                "line" => out.push('\n'),
+                                "tab" => out.push('\t'),
+                                "emdash" => out.push('—'),
+                                "endash" => out.push('–'),
+                                "lquote" => out.push('‘'),
+                                "rquote" => out.push('’'),
+                                "ldblquote" => out.push('“'),
+                                "rdblquote" => out.push('”'),
+                                "bullet" => out.push_str("- "),
+                                "u" => {
+                                    if let Some(cp_raw) = param {
+                                        let cp = if cp_raw < 0 {
+                                            (cp_raw + 65536) as u32
+                                        } else {
+                                            cp_raw as u32
+                                        };
+                                        if let Some(ch) = char::from_u32(cp) {
+                                            out.push(ch);
+                                        }
+                                        skip_chars_after_unicode = state.uc;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {
+                        i += 1;
+                    }
+                }
+            }
+            _ => {
+                if let Some(ch) = input[i..].chars().next() {
+                    if !state.skip {
+                        if skip_chars_after_unicode > 0 {
+                            skip_chars_after_unicode -= 1;
+                        } else {
+                            out.push(ch);
+                        }
+                    }
+                    i += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    // Collapse excessive blank lines cleanly
+    let mut cleaned = String::with_capacity(out.len());
+    let mut blank_run = 0usize;
+    for line in out.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            blank_run += 1;
+            if blank_run <= 1 && !cleaned.is_empty() {
+                cleaned.push('\n');
+            }
+        } else {
+            blank_run = 0;
+            cleaned.push_str(trimmed);
+            cleaned.push('\n');
+        }
+    }
+    cleaned.trim().to_string()
+}
+
+// ── LaTeX `.tex` / `.latex` Converter (Zero-Regex Structural FSM) ────────────
+
+struct LatexConverter;
+impl DocumentConverter for LatexConverter {
+    fn id(&self) -> &'static str { "latex" }
+    fn supports(&self, ext: &str, _bytes: &[u8]) -> bool {
+        matches!(ext, "tex" | "latex")
+    }
+    fn convert(&self, _filename: Option<&str>, _ext: &str, bytes: &[u8]) -> ZCraftResult<RawConversion> {
+        let raw = String::from_utf8_lossy(bytes);
+        let (title, md) = latex_to_markdown(&raw);
+        Ok(RawConversion {
+            converter: self.id(),
+            format: "tex".into(),
+            title,
+            metadata: BTreeMap::new(),
+            markdown: md,
+        })
+    }
+}
+
+fn latex_to_markdown(raw: &str) -> (Option<String>, String) {
+    // 1. Strip unescaped `%` comments line-by-line
+    let mut uncommented = String::with_capacity(raw.len());
+    for line in raw.lines() {
+        let bytes = line.as_bytes();
+        let mut cut = bytes.len();
+        for (idx, &b) in bytes.iter().enumerate() {
+            if b == b'%' && (idx == 0 || bytes[idx - 1] != b'\\') {
+                cut = idx;
+                break;
+            }
+        }
+        uncommented.push_str(&line[..cut]);
+        uncommented.push('\n');
+    }
+
+    // Extract optional `\title{...}` from preamble before slicing `\begin{document}`
+    let title = extract_latex_cmd_arg(&uncommented, "\\title");
+    let body = if let Some(start) = uncommented.find("\\begin{document}") {
+        let after = &uncommented[start + "\\begin{document}".len()..];
+        match after.find("\\end{document}") {
+            Some(end) => &after[..end],
+            None => after,
+        }
+    } else {
+        uncommented.as_str()
+    };
+
+    let mut out = String::with_capacity(body.len());
+    if let Some(ref t) = title {
+        out.push_str(&format!("# {t}\n\n"));
+    }
+
+    let bytes = body.as_bytes();
+    let mut i = 0usize;
+    let mut list_stack: Vec<&str> = Vec::new();
+    let mut enum_counter = 0usize;
+    let mut in_verbatim: Option<&str> = None;
+
+    while i < bytes.len() {
+        if let Some(end_marker) = in_verbatim {
+            if let Some(end_rel) = body[i..].find(end_marker) {
+                out.push_str(body[i..i + end_rel].trim_matches('\n'));
+                out.push_str("\n```\n\n");
+                i += end_rel + end_marker.len();
+                in_verbatim = None;
+            } else {
+                out.push_str(&body[i..]);
+                out.push_str("\n```\n");
+                break;
+            }
+            continue;
+        }
+
+        if bytes[i] == b'\\' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                out.push('\n');
+                i += 2;
+                continue;
+            }
+            if i + 1 < bytes.len()
+                && matches!(bytes[i + 1], b'%' | b'&' | b'$' | b'#' | b'_' | b'{' | b'}')
+            {
+                out.push(bytes[i + 1] as char);
+                i += 2;
+                continue;
+            }
+            let cmd_start = i + 1;
+            let mut j = cmd_start;
+            while j < bytes.len() && (bytes[j].is_ascii_alphabetic() || bytes[j] == b'*') {
+                j += 1;
+            }
+            let cmd = &body[cmd_start..j];
+            let cmd_base = cmd.trim_end_matches('*');
+            i = j;
+
+            // Skip optional `[...]` parameter after command
+            let mut probe = i;
+            while probe < bytes.len() && bytes[probe].is_ascii_whitespace() {
+                probe += 1;
+            }
+            if probe < bytes.len() && bytes[probe] == b'['
+                && let Some(end_sq) = body[probe..].find(']')
+            {
+                i = probe + end_sq + 1;
+            }
+
+            match cmd_base {
+                "begin" => {
+                    if let Some((env, next_i)) = read_brace_group(body, i) {
+                        i = next_i;
+                        match env.as_str() {
+                            "itemize" => {
+                                list_stack.push("ul");
+                                out.push('\n');
+                            }
+                            "enumerate" => {
+                                list_stack.push("ol");
+                                enum_counter = 0;
+                                out.push('\n');
+                            }
+                            "verbatim" => {
+                                out.push_str("\n```\n");
+                                in_verbatim = Some("\\end{verbatim}");
+                            }
+                            "lstlisting" => {
+                                out.push_str("\n```\n");
+                                in_verbatim = Some("\\end{lstlisting}");
+                            }
+                            "quote" | "quotation" => {
+                                out.push_str("\n> ");
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                "end" => {
+                    if let Some((env, next_i)) = read_brace_group(body, i) {
+                        i = next_i;
+                        if matches!(env.as_str(), "itemize" | "enumerate") {
+                            list_stack.pop();
+                            out.push('\n');
+                        } else if matches!(env.as_str(), "quote" | "quotation") {
+                            out.push_str("\n\n");
+                        }
+                    }
+                }
+                "section" | "subsection" | "subsubsection" | "chapter" => {
+                    if let Some((arg, next_i)) = read_brace_group(body, i) {
+                        i = next_i;
+                        let hashes = match cmd_base {
+                            "chapter" => "#",
+                            "section" => "##",
+                            "subsection" => "###",
+                            _ => "####",
+                        };
+                        let inner = latex_inline_clean(&arg);
+                        out.push_str(&format!("\n\n{hashes} {inner}\n\n"));
+                    }
+                }
+                "textbf" => {
+                    if let Some((arg, next_i)) = read_brace_group(body, i) {
+                        i = next_i;
+                        out.push_str(&format!("**{}**", latex_inline_clean(&arg)));
+                    }
+                }
+                "textit" | "emph" => {
+                    if let Some((arg, next_i)) = read_brace_group(body, i) {
+                        i = next_i;
+                        out.push_str(&format!("*{}*", latex_inline_clean(&arg)));
+                    }
+                }
+                "texttt" => {
+                    if let Some((arg, next_i)) = read_brace_group(body, i) {
+                        i = next_i;
+                        out.push_str(&format!("`{arg}`"));
+                    }
+                }
+                "href" => {
+                    if let Some((url, next1)) = read_brace_group(body, i)
+                        && let Some((label, next2)) = read_brace_group(body, next1)
+                    {
+                        i = next2;
+                        out.push_str(&format!("[{}]({url})", latex_inline_clean(&label)));
+                    }
+                }
+                "url" => {
+                    if let Some((url, next_i)) = read_brace_group(body, i) {
+                        i = next_i;
+                        out.push_str(&format!("[{url}]({url})"));
+                    }
+                }
+                "item" => {
+                    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+                        i += 1;
+                    }
+                    out.push('\n');
+                    match list_stack.last().copied() {
+                        Some("ol") => {
+                            enum_counter += 1;
+                            out.push_str(&format!("{enum_counter}. "));
+                        }
+                        _ => out.push_str("- "),
+                    }
+                }
+                "par" => out.push_str("\n\n"),
+                "maketitle" | "tableofcontents" | "newpage" | "clearpage" => {}
+                "label" | "cite" | "ref" | "usepackage" | "documentclass" => {
+                    if let Some((_, next_i)) = read_brace_group(body, i) {
+                        i = next_i;
+                    }
+                }
+                _ => {
+                    // Preserve content inside unknown formatting commands like `\textsc{...}`
+                    if let Some((arg, next_i)) = read_brace_group(body, i) {
+                        i = next_i;
+                        out.push_str(&latex_inline_clean(&arg));
+                    }
+                }
+            }
+            continue;
+        }
+
+        if let Some(ch) = body[i..].chars().next() {
+            if !matches!(ch, '{' | '}') {
+                out.push(ch);
+            }
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+
+    let mut normalized = String::with_capacity(out.len());
+    let mut blanks = 0usize;
+    for line in out.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            blanks += 1;
+            if blanks <= 1 && !normalized.is_empty() {
+                normalized.push('\n');
+            }
+        } else {
+            blanks = 0;
+            normalized.push_str(t);
+            normalized.push('\n');
+        }
+    }
+    (title, normalized.trim().to_string())
+}
+
+fn read_brace_group(s: &str, start: usize) -> Option<(String, usize)> {
+    let bytes = s.as_bytes();
+    let mut i = start;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if i >= bytes.len() || bytes[i] != b'{' {
+        return None;
+    }
+    i += 1;
+    let content_start = i;
+    let mut depth = 1usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if bytes[i] == b'{' {
+            depth += 1;
+        } else if bytes[i] == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                return Some((s[content_start..i].to_string(), i + 1));
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn extract_latex_cmd_arg(src: &str, cmd: &str) -> Option<String> {
+    let idx = src.find(cmd)?;
+    read_brace_group(src, idx + cmd.len()).map(|(a, _)| latex_inline_clean(&a))
+}
+
+fn latex_inline_clean(s: &str) -> String {
+    s.replace("\\&", "&")
+        .replace("\\%", "%")
+        .replace("\\_", "_")
+        .replace("\\$", "$")
+        .trim()
+        .to_string()
 }
 
 struct XlsxConverter;

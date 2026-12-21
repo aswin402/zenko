@@ -363,6 +363,14 @@ pub const XLSX_FILTER_OPS: &[&str] = &[
     "is_empty",
 ];
 pub const XLSX_PIVOT_AGGS: &[&str] = &["sum", "avg", "count", "min", "max"];
+pub const DOCX_REVIEW_MODES: &[&str] = &[
+    "list",
+    "accept_all",
+    "reject_all",
+    "accept_by_author",
+    "reject_by_author",
+];
+pub const MAIL_MERGE_OUTPUT_MODES: &[&str] = &["merged_pdf", "zip_docx", "zip_pdf"];
 
 // ── Spatial PDF Layout & RAG Chunking Thresholds (Marker-Inspired) ───────────
 
@@ -384,14 +392,14 @@ pub const OOXML_MEDIA_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp
 
 /// Non-Office formats handled directly by the unified `to_markdown` ingestion hub in `inspect`.
 pub const INGEST_EXTENDED_EXTENSIONS: &[&str] = &[
-    "ods", "epub", "ipynb", "html", "htm", "xhtml", "rss", "atom", "eml", "png", "jpg", "jpeg",
-    "webp", "gif",
+    "ods", "odt", "rtf", "tex", "latex", "epub", "ipynb", "html", "htm", "xhtml", "rss", "atom",
+    "eml", "png", "jpg", "jpeg", "webp", "gif",
 ];
 
 /// Extended formats convertible cleanly to `.md` / `.txt` via `convert_bytes_to_markdown`.
 pub const INGEST_CONVERTIBLE_TO_MD_EXTENSIONS: &[&str] = &[
-    "ods", "epub", "ipynb", "html", "htm", "xhtml", "rss", "atom", "xml", "eml", "zip", "png",
-    "jpg", "jpeg", "webp", "gif",
+    "ods", "odt", "rtf", "tex", "latex", "epub", "ipynb", "html", "htm", "xhtml", "rss", "atom",
+    "xml", "eml", "zip", "png", "jpg", "jpeg", "webp", "gif",
 ];
 
 pub fn is_extended_ingest_ext(ext: &str) -> bool {
@@ -498,6 +506,12 @@ pub mod ooxml_ns {
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide";
     pub const REL_TYPE_SLIDE_LAYOUT: &str =
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout";
+    pub const REL_TYPE_HYPERLINK: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
+    pub const REL_TYPE_FOOTNOTES: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes";
+    pub const REL_TYPE_SETTINGS: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings";
 
     pub const CT_CHART: &str =
         "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
@@ -508,4 +522,8 @@ pub mod ooxml_ns {
         "application/vnd.openxmlformats-officedocument.presentationml.slide+xml";
     pub const CT_NOTES_SLIDE: &str =
         "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml";
+    pub const CT_FOOTNOTES: &str =
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml";
+    pub const CT_SETTINGS: &str =
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml";
 }

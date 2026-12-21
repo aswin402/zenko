@@ -8,11 +8,21 @@
 
 pub mod create;
 pub mod inspect;
+pub mod merge;
+pub mod review;
 pub mod surgical;
 pub mod validate;
 
 pub use create::{DocxBuildReceipt, DocxCreateSpec, build_docx_bytes};
 pub use inspect::{DocxInspectSummary, inspect_docx_bytes};
+pub use merge::{
+    MAX_MAIL_MERGE_RECORDS, MailMergeOutputMode, MailMergeReceipt, MailMergeRequest,
+    csv_to_merge_records, mail_merge_docx_bytes,
+};
+pub use review::{
+    DocxReviewMode, DocxReviewReceipt, DocxReviewRequest, TrackedChangeInfo, WordCommentInfo,
+    review_docx_bytes,
+};
 pub use surgical::{
     DocxEditReceipt, DocxEditRequest, DocxRedlineReceipt, DocxRedlineRequest,
     DocxTemplateReceipt, docx_to_markdown, docx_to_pdf_bytes, edit_docx_bytes,

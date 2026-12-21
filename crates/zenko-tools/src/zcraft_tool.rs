@@ -30,32 +30,33 @@ use zenko_core::{
     is_zcraft_args_mutating,
 };
 use zenko_zcraft::constants::{
-    BATCH_MODE_NAMES, DOCUMENT_THEMES, INGEST_OUTPUT_MODES, MAX_DOC_FILE_BYTES, PAGE_SIZE_PRESETS,
-    PDF_ORIENTATIONS, SLIDE_TRANSITION_NAMES, XLSX_PIVOT_AGGS, is_convertible_to_md_ext,
-    is_extended_ingest_ext,
+    BATCH_MODE_NAMES, DOCUMENT_THEMES, DOCX_REVIEW_MODES, INGEST_OUTPUT_MODES,
+    MAIL_MERGE_OUTPUT_MODES, MAX_DOC_FILE_BYTES, PAGE_SIZE_PRESETS, PDF_ORIENTATIONS,
+    SLIDE_TRANSITION_NAMES, XLSX_PIVOT_AGGS, is_convertible_to_md_ext, is_extended_ingest_ext,
 };
 use zenko_zcraft::{
     BatchMode, DetailLevel, DocumentFormat, DocxCreateSpec, DocxEditRequest, DocxRedlineRequest,
-    ImagePageInput, PdfAnnotationSpec, PdfBookmarkSpec, PdfCreateSpec, PdfFormFieldSpec,
-    PdfMargins, PdfPageLabelRange, PdfProtectRequest, PdfSpatialOptions, PdfStampRequest,
-    PptxCreateSpec, PptxEditRequest, SheetSpec, SlideSpec, XlsxCellPatch, XlsxCreateSpec,
-    XlsxEditRequest, XlsxFilterSpec, XlsxPivotRequest, XlsxSortSpec, XlsxTransformRequest,
-    ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock, ZCraftDoc, ZCraftError,
-    add_pdf_form_fields_bytes, annotate_pdf_bytes, build_docx_bytes, build_pdf_bytes,
-    build_pptx_bytes, build_xlsx_bytes, compress_pdf_bytes, convert_bytes_to_markdown,
-    csv_to_xlsx_bytes, diff_document_texts, digest_zip_archive_bytes, docx_to_markdown,
-    docx_to_pdf_bytes, dump_document_blueprint, edit_docx_bytes, edit_pptx_bytes, edit_xlsx_bytes,
-    evaluate_workbook_formulas, execute_zcraft_batch, extract_pdf_spatial,
-    fill_docx_template_bytes, fill_pdf_forms, fill_pptx_template_bytes, images_to_pdf_bytes,
-    inspect_docx_bytes, inspect_pdf_bytes, inspect_pptx_bytes, inspect_xlsx_bytes,
-    list_pdf_annotations_bytes, list_pdf_bookmarks_bytes, list_pdf_forms_bytes, merge_pdf_bytes,
-    organize_pdf_bytes, parse_csv, parse_xlsx_workbook, pivot_xlsx_bytes, pptx_to_markdown,
-    pptx_to_pdf_bytes, protect_pdf_bytes, read_xlsx_range_bytes, redact_pdf_bytes,
-    redline_docx_bytes, render_pdf_pages_to_png, run_zcraft_qa_gate, sanitize_pdf_bytes,
-    search_pdf_bytes, set_pdf_bookmarks_bytes, set_pdf_page_labels_bytes, split_pdf_bytes,
-    stamp_pdf_bytes, transform_xlsx_bytes, unlock_pdf_bytes, validate_docx_bytes,
-    validate_pdf_bytes, validate_pptx_bytes, validate_xlsx_bytes, watermark_pdf_bytes,
-    xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
+    DocxReviewRequest, ImagePageInput, MailMergeOutputMode, MailMergeRequest, PdfAnnotationSpec,
+    PdfBookmarkSpec, PdfCreateSpec, PdfFormFieldSpec, PdfMargins, PdfPageLabelRange,
+    PdfProtectRequest, PdfSpatialOptions, PdfStampRequest, PptxCreateSpec, PptxEditRequest,
+    SheetSpec, SlideSpec, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest, XlsxFilterSpec,
+    XlsxPivotRequest, XlsxSortSpec, XlsxTransformRequest, ZCraftBatchOp, ZCraftBatchRequest,
+    ZCraftBlock, ZCraftDoc, ZCraftError, add_pdf_form_fields_bytes, annotate_pdf_bytes,
+    build_docx_bytes, build_pdf_bytes, build_pptx_bytes, build_xlsx_bytes, compress_pdf_bytes,
+    convert_bytes_to_markdown, csv_to_merge_records, csv_to_xlsx_bytes, diff_document_texts,
+    digest_zip_archive_bytes, docx_to_markdown, docx_to_pdf_bytes, dump_document_blueprint,
+    edit_docx_bytes, edit_pptx_bytes, edit_xlsx_bytes, evaluate_workbook_formulas,
+    execute_zcraft_batch, extract_pdf_spatial, fill_docx_template_bytes, fill_pdf_forms,
+    fill_pptx_template_bytes, images_to_pdf_bytes, inspect_docx_bytes, inspect_pdf_bytes,
+    inspect_pptx_bytes, inspect_xlsx_bytes, list_pdf_annotations_bytes, list_pdf_bookmarks_bytes,
+    list_pdf_forms_bytes, mail_merge_docx_bytes, merge_pdf_bytes, organize_pdf_bytes, parse_csv,
+    parse_xlsx_workbook, pivot_xlsx_bytes, pptx_to_markdown, pptx_to_pdf_bytes, protect_pdf_bytes,
+    read_xlsx_range_bytes, redact_pdf_bytes, redline_docx_bytes, render_pdf_pages_to_png,
+    review_docx_bytes, run_zcraft_qa_gate, sanitize_pdf_bytes, search_pdf_bytes,
+    set_pdf_bookmarks_bytes, set_pdf_page_labels_bytes, split_pdf_bytes, stamp_pdf_bytes,
+    transform_xlsx_bytes, unlock_pdf_bytes, validate_docx_bytes, validate_pdf_bytes,
+    validate_pptx_bytes, validate_xlsx_bytes, watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown,
+    xlsx_to_pdf_bytes,
 };
 
 pub struct ZCraftTool;
@@ -124,6 +125,8 @@ impl Tool for ZCraftTool {
             ZCraftAction::CreateDocx => handle_create_docx(ctx, &args).await,
             ZCraftAction::EditDocx => handle_edit_docx(ctx, &args).await,
             ZCraftAction::RedlineDocx => handle_redline_docx(ctx, &args).await,
+            ZCraftAction::ReviewDocx => handle_review_docx(ctx, &args).await,
+            ZCraftAction::MailMerge => handle_mail_merge(ctx, &args).await,
             ZCraftAction::FillTemplate => handle_fill_template(ctx, &args).await,
             ZCraftAction::CreateXlsx => handle_create_xlsx(ctx, &args).await,
             ZCraftAction::EditXlsx => handle_edit_xlsx(ctx, &args).await,
@@ -278,6 +281,13 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
     props.insert("value_field".into(), json!({ "type": "string", "description": "Value column name/letter to aggregate in `pivot_xlsx` (e.g. `Revenue`)" }));
     props.insert("agg".into(), json!({ "type": "string", "enum": XLSX_PIVOT_AGGS, "description": "Pivot aggregation function (`sum` | `avg` | `count` | `min` | `max`, default `sum`)" }));
     props.insert("live_formulas".into(), json!({ "type": "boolean", "description": "Emit live `=SUMIFS`/`=COUNTIFS`/`=AVERAGEIFS` + `=SUM` formulas in `pivot_xlsx` (default true)" }));
+    props.insert("review_mode".into(), json!({ "type": "string", "enum": DOCX_REVIEW_MODES, "description": "Tracked-changes review action for `review_docx`: `list` | `accept_all` | `reject_all` | `accept_by_author` | `reject_by_author`" }));
+    props.insert("remove_comments".into(), json!({ "type": "boolean", "description": "Remove all Word margin comments in `review_docx` (default false)" }));
+    props.insert("resolve_comment_ids".into(), json!({ "type": "array", "items": { "type": "string" }, "description": "Specific comment ID strings to resolve/remove in `review_docx`" }));
+    props.insert("records".into(), json!({ "type": "array", "items": { "type": "object" }, "description": "Recipient JSON record objects for bulk `mail_merge` (1..100 records)" }));
+    props.insert("records_csv".into(), json!({ "type": "string", "description": "Optional path to a CSV file supplying recipient rows for `mail_merge`" }));
+    props.insert("merge_output_mode".into(), json!({ "type": "string", "enum": MAIL_MERGE_OUTPUT_MODES, "description": "Output format for `mail_merge`: `zip_docx` (default), `zip_pdf`, or `merged_pdf`" }));
+    props.insert("filename_field".into(), json!({ "type": "string", "description": "Optional record field name used to name individual files in `mail_merge`" }));
     json!({
         "type": "object",
         "properties": Value::Object(props),
@@ -835,6 +845,7 @@ async fn handle_create_docx(
         theme: args.get("theme").and_then(Value::as_str).map(ToOwned::to_owned),
         page_size: args.get("page_size").and_then(Value::as_str).map(ToOwned::to_owned),
         page_numbers: args.get("page_numbers").and_then(Value::as_bool).unwrap_or(true),
+        toc: args.get("toc").and_then(Value::as_bool).unwrap_or(false),
         markdown,
         blocks,
         variables: args.get("variables").filter(|v| !v.is_null()).cloned(),
@@ -940,6 +951,163 @@ async fn handle_redline_docx(
             .map_err(|e| ZCraftError::io(format!("redline worker failed: {e}"), "Retry redline_docx."))??;
 
     let vault_path = write_output_with_vault(ctx, args, &out_path, &updated).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "vault_path": vault_path,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_review_docx(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(
+        args,
+        "path",
+        "Pass `path` to the `.docx` document to review tracked changes/comments.",
+    )?;
+    let in_path = resolve_input(ctx, raw_in)?;
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+    let mode = args
+        .get("review_mode")
+        .or_else(|| args.get("mode"))
+        .and_then(Value::as_str)
+        .unwrap_or("list")
+        .to_string();
+    let remove_comments = args
+        .get("remove_comments")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let resolve_comment_ids: Vec<String> = args
+        .get("resolve_comment_ids")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(ToOwned::to_owned).or_else(|| v.as_u64().map(|n| n.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let is_read_only = mode.eq_ignore_ascii_case("list")
+        && !remove_comments
+        && resolve_comment_ids.is_empty();
+
+    let req = DocxReviewRequest {
+        mode,
+        author: args.get("author").and_then(Value::as_str).map(ToOwned::to_owned),
+        remove_comments,
+        resolve_comment_ids,
+    };
+
+    let (updated, receipt) =
+        tokio::task::spawn_blocking(move || review_docx_bytes(&src_bytes, &req))
+            .await
+            .map_err(|e| {
+                ZCraftError::io(
+                    format!("review_docx worker failed: {e}"),
+                    "Retry review_docx.",
+                )
+            })??;
+
+    if is_read_only {
+        let display = format_display_rel_path(&in_path, &ctx.workspace_dir, &ctx.hub_dir, raw_in);
+        return Ok(ToolOutput::ok(
+            serde_json::to_string_pretty(&json!({
+                "path": display,
+                "receipt": receipt,
+            }))
+            .unwrap_or_default(),
+        ));
+    }
+
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw_in);
+    let out_path = resolve_output(ctx, raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, raw_out);
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &updated).await?;
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "success": true,
+            "output": display_out,
+            "vault_path": vault_path,
+            "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_mail_merge(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(
+        args,
+        "path",
+        "Pass `path` to the `.docx` template file for `mail_merge`.",
+    )?;
+    let in_path = resolve_input(ctx, raw_in)?;
+    let tpl_bytes = read_bounded_bytes(&in_path).await?;
+
+    let mode_str = args
+        .get("merge_output_mode")
+        .or_else(|| args.get("output_mode"))
+        .and_then(Value::as_str)
+        .unwrap_or("zip_docx")
+        .to_string();
+    let parsed_mode = MailMergeOutputMode::parse(&mode_str)?;
+    let raw_out = resolve_create_output_arg(args, "mail_merge", parsed_mode.default_extension());
+    let out_path = resolve_output(ctx, &raw_out)?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+
+    let records: Vec<Value> = if let Some(csv_raw) = args
+        .get("records_csv")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let csv_path = resolve_input(ctx, csv_raw)?;
+        let csv_bytes = read_bounded_bytes(&csv_path).await?;
+        let csv_text = String::from_utf8_lossy(&csv_bytes).into_owned();
+        csv_to_merge_records(&csv_text)?
+    } else if let Some(arr) = args.get("records").and_then(Value::as_array) {
+        arr.clone()
+    } else {
+        return Err(ZCraftError::invalid_arg(
+            "mail_merge requires `records` array or `records_csv` path",
+            "Pass `records: [{...}]` or `records_csv: \"recipients.csv\"`.",
+        ));
+    };
+
+    let req = MailMergeRequest {
+        records,
+        output_mode: mode_str,
+        filename_field: args
+            .get("filename_field")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        theme: args.get("theme").and_then(Value::as_str).map(ToOwned::to_owned),
+        page_size: args.get("page_size").and_then(Value::as_str).map(ToOwned::to_owned),
+    };
+
+    let (out_bytes, receipt) =
+        tokio::task::spawn_blocking(move || mail_merge_docx_bytes(&tpl_bytes, &req))
+            .await
+            .map_err(|e| {
+                ZCraftError::io(
+                    format!("mail_merge worker failed: {e}"),
+                    "Retry mail_merge.",
+                )
+            })??;
+
+    let vault_path = write_output_with_vault(ctx, args, &out_path, &out_bytes).await?;
     Ok(ToolOutput::ok(
         serde_json::to_string_pretty(&json!({
             "success": true,
@@ -4393,6 +4561,111 @@ mod tests {
         assert!(!piv.is_error, "pivot_xlsx failed: {}", piv.content);
         assert!(piv.content.contains("\"zero_errors\": true"));
         assert!(piv.content.contains("\"grand_total\": 4700.0"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn zcraft_tool_wave6_wordcraft_review_and_mail_merge() {
+        let base = std::env::temp_dir().join(format!("zenko_zcraft_w6_{}", zenko_core::new_id()));
+        let ws = base.join("ws");
+        let hub = base.join("hub");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&hub).unwrap();
+        let ctx = test_ctx(&ws, &hub);
+        let tool = ZCraftTool::new();
+
+        // 1. Create rich DOCX with TOC, hyperlink & footnote, redline it, then accept tracked changes
+        let created = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_docx",
+                    "output": "contract.docx",
+                    "title": "Service Agreement",
+                    "toc": true,
+                    "markdown": "# Terms\n\nSee [Portal](https://zenko.dev) for **Net 30** terms[^1].\n\n[^1]: Standard billing.\n"
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!created.is_error, "create_docx failed: {}", created.content);
+        assert!(created.content.contains("\"has_toc\": true"));
+        assert!(created.content.contains("\"hyperlinks_count\": 1"));
+        assert!(created.content.contains("\"footnotes_count\": 1"));
+
+        let rl = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "redline_docx",
+                    "path": "contract.docx",
+                    "output": "contract_rl.docx",
+                    "find": "Net 30",
+                    "replace": "Net 45",
+                    "author": "Legal",
+                    "comment": "Approved"
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!rl.is_error, "redline_docx failed: {}", rl.content);
+
+        let rev = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "review_docx",
+                    "path": "contract_rl.docx",
+                    "output": "contract_final.docx",
+                    "review_mode": "accept_all",
+                    "remove_comments": true
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!rev.is_error, "review_docx failed: {}", rev.content);
+        assert!(rev.content.contains("\"remaining_insertions\": 0"));
+        assert!(rev.content.contains("\"comments_removed\": 1"));
+
+        // 2. Bulk Mail Merge to `merged_pdf`
+        let tpl = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_docx",
+                    "output": "letter_tpl.docx",
+                    "markdown": "Dear {{name}}, your tier is {{tier}}."
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!tpl.is_error);
+
+        let merged = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "mail_merge",
+                    "path": "letter_tpl.docx",
+                    "output": "letters.pdf",
+                    "merge_output_mode": "merged_pdf",
+                    "filename_field": "name",
+                    "records": [
+                        { "name": "Alice", "tier": "Pro" },
+                        { "name": "Bob", "tier": "Enterprise" }
+                    ]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!merged.is_error, "mail_merge failed: {}", merged.content);
+        assert!(merged.content.contains("\"records_processed\": 2"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

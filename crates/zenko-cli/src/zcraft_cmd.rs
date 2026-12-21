@@ -9,27 +9,29 @@ use std::path::Path;
 use std::time::Instant;
 use zenko_zcraft::{
     BatchMode, CellAlign, ChartKind, ChartSeries, ChartSpec, DataValidationSpec, DetailLevel,
-    DocxCreateSpec, DocxEditRequest, DocxRedlineRequest, ImagePageInput, OoxmlArchive,
-    PdfAnnotationKind, PdfAnnotationSpec, PdfBookmarkSpec, PdfCreateSpec, PdfFormFieldKind,
-    PdfFormFieldSpec, PdfPageLabelRange, PdfPageLabelStyle, PdfProtectRequest, PdfSpatialOptions,
-    PdfStampRequest, PptxCreateSpec, PptxEditRequest, SheetSpec, SlideLayoutKind, SlideMetric,
-    SlideSpec, SlideTableSpec, SlideTransitionKind, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest,
-    XlsxFilterSpec, XlsxPivotRequest, XlsxSortSpec, XlsxTransformRequest, ZCraftBatchOp,
-    ZCraftBatchRequest, ZCraftBlock, add_pdf_form_fields_bytes, annotate_pdf_bytes,
-    build_docx_bytes, build_pdf_bytes, build_pptx_bytes, build_xlsx_bytes, compress_pdf_bytes,
-    convert_bytes_to_markdown, csv_to_xlsx_bytes, diff_document_texts, digest_zip_archive_bytes,
+    DocxCreateSpec, DocxEditRequest, DocxRedlineRequest, DocxReviewRequest, ImagePageInput,
+    MailMergeRequest, OoxmlArchive, PdfAnnotationKind, PdfAnnotationSpec, PdfBookmarkSpec,
+    PdfCreateSpec, PdfFormFieldKind, PdfFormFieldSpec, PdfPageLabelRange, PdfPageLabelStyle,
+    PdfProtectRequest, PdfSpatialOptions, PdfStampRequest, PptxCreateSpec, PptxEditRequest,
+    SheetSpec, SlideLayoutKind, SlideMetric, SlideSpec, SlideTableSpec, SlideTransitionKind,
+    XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest, XlsxFilterSpec, XlsxPivotRequest, XlsxSortSpec,
+    XlsxTransformRequest, ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock,
+    add_pdf_form_fields_bytes, annotate_pdf_bytes, build_docx_bytes, build_pdf_bytes,
+    build_pptx_bytes, build_xlsx_bytes, compress_pdf_bytes, convert_bytes_to_markdown,
+    csv_to_merge_records, csv_to_xlsx_bytes, diff_document_texts, digest_zip_archive_bytes,
     docx_to_markdown, docx_to_pdf_bytes, dump_document_blueprint, edit_docx_bytes, edit_pptx_bytes,
     edit_xlsx_bytes, evaluate_workbook_formulas, execute_zcraft_batch, extract_pdf_spatial,
     fill_docx_template_bytes, fill_pdf_forms, fill_pptx_template_bytes, images_to_pdf_bytes,
     inspect_docx_bytes, inspect_pdf_bytes, inspect_pptx_bytes, inspect_xlsx_bytes,
-    list_pdf_annotations_bytes, list_pdf_bookmarks_bytes, list_pdf_forms_bytes, merge_pdf_bytes,
-    organize_pdf_bytes, parse_csv, parse_xlsx_workbook, pivot_xlsx_bytes, pptx_to_markdown,
-    pptx_to_pdf_bytes, protect_pdf_bytes, read_xlsx_range_bytes, redact_pdf_bytes,
-    redline_docx_bytes, render_pdf_pages_to_png, run_zcraft_qa_gate, sanitize_pdf_bytes,
-    search_pdf_bytes, set_pdf_bookmarks_bytes, set_pdf_page_labels_bytes, split_pdf_bytes,
-    stamp_pdf_bytes, transform_xlsx_bytes, unlock_pdf_bytes, validate_docx_bytes,
-    validate_pdf_bytes, validate_pptx_bytes, validate_xlsx_bytes, watermark_pdf_bytes,
-    xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
+    list_pdf_annotations_bytes, list_pdf_bookmarks_bytes, list_pdf_forms_bytes,
+    mail_merge_docx_bytes, merge_pdf_bytes, organize_pdf_bytes, parse_csv, parse_xlsx_workbook,
+    pivot_xlsx_bytes, pptx_to_markdown, pptx_to_pdf_bytes, protect_pdf_bytes,
+    read_xlsx_range_bytes, redact_pdf_bytes, redline_docx_bytes, render_pdf_pages_to_png,
+    review_docx_bytes, run_zcraft_qa_gate, sanitize_pdf_bytes, search_pdf_bytes,
+    set_pdf_bookmarks_bytes, set_pdf_page_labels_bytes, split_pdf_bytes, stamp_pdf_bytes,
+    transform_xlsx_bytes, unlock_pdf_bytes, validate_docx_bytes, validate_pdf_bytes,
+    validate_pptx_bytes, validate_xlsx_bytes, watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown,
+    xlsx_to_pdf_bytes,
 };
 
 pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
@@ -205,6 +207,7 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
             theme,
             page_size,
             no_page_numbers,
+            toc,
             vars_json,
         } => {
             let markdown = read_opt_md(from_md.as_deref(), text)?;
@@ -222,6 +225,7 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 theme: Some(theme),
                 page_size: Some(page_size),
                 page_numbers: !no_page_numbers,
+                toc,
                 markdown,
                 blocks: Vec::new(),
                 variables,
@@ -1291,6 +1295,68 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 json_out,
             );
         }
+        ZCraftCmd::ReviewDocx {
+            input,
+            output,
+            mode,
+            author,
+            remove_comments,
+        } => {
+            let src = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let is_list = mode.eq_ignore_ascii_case("list") && !remove_comments;
+            let req = DocxReviewRequest {
+                mode,
+                author,
+                remove_comments,
+                resolve_comment_ids: Vec::new(),
+            };
+            let (updated, receipt) =
+                review_docx_bytes(&src, &req).map_err(|e| anyhow::anyhow!("{e}"))?;
+            if is_list {
+                print_value(&serde_json::to_value(&receipt)?, json_out);
+            } else {
+                let target = output.unwrap_or(input);
+                write_parent_and_file(&target, &updated)?;
+                print_value(
+                    &json!({ "output": target.display().to_string(), "receipt": receipt }),
+                    json_out,
+                );
+            }
+        }
+        ZCraftCmd::MailMerge {
+            template,
+            output,
+            from_csv,
+            records_json,
+            mode,
+            filename_field,
+        } => {
+            let tpl = std::fs::read(&template)
+                .with_context(|| format!("failed to read `{}`", template.display()))?;
+            let records = match (from_csv, records_json) {
+                (Some(csv_path), _) => {
+                    let text = std::fs::read_to_string(&csv_path)
+                        .with_context(|| format!("failed to read `{}`", csv_path.display()))?;
+                    csv_to_merge_records(&text).map_err(|e| anyhow::anyhow!("{e}"))?
+                }
+                (None, Some(raw)) => serde_json::from_str(&raw).context("invalid `--records-json`")?,
+                (None, None) => anyhow::bail!("pass `--from-csv` or `--records-json`"),
+            };
+            let req = MailMergeRequest {
+                records,
+                output_mode: mode,
+                filename_field,
+                ..Default::default()
+            };
+            let (out_bytes, receipt) =
+                mail_merge_docx_bytes(&tpl, &req).map_err(|e| anyhow::anyhow!("{e}"))?;
+            write_parent_and_file(&output, &out_bytes)?;
+            print_value(
+                &json!({ "output": output.display().to_string(), "receipt": receipt }),
+                json_out,
+            );
+        }
         ZCraftCmd::Diff { file_a, file_b } => {
             let text_a = read_plain_for_diff(&file_a)?;
             let text_b = read_plain_for_diff(&file_b)?;
@@ -1951,6 +2017,59 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
         read_xlsx_range_bytes(&w5_piv, "Clean!A1:C3").map_err(|e| anyhow::anyhow!("{e}"))?;
     let wave5_excel_ms = t34.elapsed().as_secs_f64() * 1000.0;
 
+    // Wave 6 (`wordcraft`-inspired): rich inline DOCX + TOC + footnotes + review accept/reject + bulk mail merge
+    let t35 = Instant::now();
+    let (w6_rich, w6_rich_rcpt) = build_docx_bytes(&DocxCreateSpec {
+        title: Some("Wave 6 MSA".into()),
+        toc: true,
+        markdown: Some(
+            "# Terms\n\nSee [Zenko](https://zenko.dev) for **Net 30** terms[^1].\n\n[^1]: Approved.\n"
+                .into(),
+        ),
+        ..Default::default()
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (w6_rl, _) = redline_docx_bytes(
+        &w6_rich,
+        &DocxRedlineRequest {
+            selector: None,
+            find: Some("Net 30".into()),
+            replace: "Net 45".into(),
+            author: "Legal".into(),
+            timestamp_iso: Some("2026-12-21T00:00:00Z".into()),
+            comment: Some("Approved".into()),
+        },
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (_w6_fin, w6_rev_rcpt) = review_docx_bytes(
+        &w6_rl,
+        &DocxReviewRequest {
+            mode: "accept_all".into(),
+            remove_comments: true,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (w6_tpl, _) = build_docx_bytes(&DocxCreateSpec {
+        markdown: Some("Hello {{name}}, welcome to {{org}}.".into()),
+        ..Default::default()
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (_w6_mm, w6_mm_rcpt) = mail_merge_docx_bytes(
+        &w6_tpl,
+        &MailMergeRequest {
+            records: vec![
+                json!({"name": "Ada", "org": "Zenko"}),
+                json!({"name": "Grace", "org": "Zenko"}),
+            ],
+            output_mode: "zip_docx".into(),
+            filename_field: Some("name".into()),
+            ..Default::default()
+        },
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let wave6_word_ms = t35.elapsed().as_secs_f64() * 1000.0;
+
     let mut timings = serde_json::Map::new();
     for (k, v) in [
         ("create_pdf", create_pdf_ms),
@@ -1988,6 +2107,7 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
         ("wave3_openpdf_toolkit", wave3_toolkit_ms),
         ("wave4_pdfcraft_workbench", wave4_workbench_ms),
         ("wave5_gridcraft_excel", wave5_excel_ms),
+        ("wave6_wordcraft_word", wave6_word_ms),
     ] {
         timings.insert(k.to_string(), json!(round2(v)));
     }
@@ -2149,6 +2269,17 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             "pivot_grand_total": w5_piv_rcpt.grand_total,
             "pivot_zero_formula_errors": w5_piv_rcpt.formula_report.zero_errors,
             "numfmt_sample": w5_slice.rows.get(1).and_then(|r| r.get(2)).cloned(),
+        }),
+    );
+    summary.insert(
+        "wave6_wordcraft_word".into(),
+        json!({
+            "rich_has_toc": w6_rich_rcpt.has_toc,
+            "rich_hyperlinks": w6_rich_rcpt.hyperlinks_count,
+            "rich_footnotes": w6_rich_rcpt.footnotes_count,
+            "review_remaining_insertions": w6_rev_rcpt.remaining_insertions,
+            "review_comments_removed": w6_rev_rcpt.comments_removed,
+            "mail_merge_files": w6_mm_rcpt.files_generated,
         }),
     );
     summary.insert("timings_ms".into(), serde_json::Value::Object(timings));
