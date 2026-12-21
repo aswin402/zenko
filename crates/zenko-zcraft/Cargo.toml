@@ -1,0 +1,20 @@
+[package]
+name = "zenko-zcraft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Zenko ZCraft — 100% pure-Rust, zero-dependency Office & PDF productivity engine"
+
+[dependencies]
+flate2.workspace = true
+hayro.workspace = true
+krilla.workspace = true
+lopdf.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+similar.workspace = true
+thiserror.workspace = true
+ttf-parser.workspace = true

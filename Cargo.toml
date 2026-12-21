@@ -4,6 +4,7 @@ members = [
     "crates/zenko-core",
     "crates/zenko-memory",
     "crates/zenko-providers",
+    "crates/zenko-zcraft",
     "crates/zenko-tools",
     "crates/zenko-runtime",
     "crates/zenko-gateways",
@@ -13,12 +14,12 @@ members = [
 default-members = ["crates/zenko-cli"]
 
 [workspace.package]
-version = "0.1.235"
+version = "0.1.236"
 edition = "2024"
 license = "MIT"
 authors = ["Aswin <aswin402>"]
 repository = "https://github.com/aswin402/zenko"
-rust-version = "1.88"
+rust-version = "1.92"
 
 [workspace.dependencies]
 # Internal crates
@@ -27,6 +28,7 @@ zenko-memory = { path = "crates/zenko-memory" }
 zenko-providers = { path = "crates/zenko-providers" }
 zenko-browser-core = { path = "../zenko-browser/crates/zenko-browser-core" }
 zenko-browser = { path = "../zenko-browser/crates/zenko-browser" }
+zenko-zcraft = { path = "crates/zenko-zcraft" }
 zenko-tools = { path = "crates/zenko-tools" }
 zenko-runtime = { path = "crates/zenko-runtime" }
 zenko-gateways = { path = "crates/zenko-gateways" }
@@ -92,6 +94,12 @@ candle-transformers = "0.11.1"
 tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
 omp-voice-kokoro = "0.1.0"
 misaki-rs = { version = "0.3.0", default-features = false }
+
+# Pure-Rust native document suite (Zenko ZCraft: PDF layout, structural ops, CPU rasterization, glyph metrics)
+krilla = { version = "0.8.2", default-features = false, features = ["raster-images", "simple-text"] }
+hayro = { version = "0.10.0", features = ["embed-fonts", "embed-cmaps"] }
+lopdf = "0.48.0"
+ttf-parser = "0.25.1"
 
 # CLI, TUI & Allocator
 clap = { version = "4.5", features = ["derive", "env"] }

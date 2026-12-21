@@ -27,6 +27,8 @@ ZENKO_KEEP_TEST_BINS="${ZENKO_KEEP_TEST_BINS:-0}"
 
 export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
 export CARGO_TARGET_DIR="${TARGET_DIR}"
+# Mask AVX-512 intrinsics (used by fearless_simd / vello_cpu in hayro) for Forge's zero-LLVM backend.
+export FORGE_X86_EXPOSE="${FORGE_X86_EXPOSE:-avx,avx2,fma}"
 
 has_cmd() {
   command -v "$1" >/dev/null 2>&1

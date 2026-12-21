@@ -1,0 +1,18 @@
+//! Pure-Rust PDF engine combining:
+//! - `layout`: High-craft multi-page PDF compiler over `krilla` + real glyph metrics
+//! - `ops`: Structural PDF operations (inspect, merge, split, watermark, AcroForms) via `lopdf`
+//! - `render`: 100% pure-Rust CPU PDF -> PNG visual rasterizer via `hayro` (zero Poppler/LibreOffice)
+//! - `validate`: Deterministic structural & PDF/A compliance linter
+
+pub mod layout;
+pub mod ops;
+pub mod render;
+pub mod validate;
+
+pub use layout::{PdfBuildReceipt, PdfCreateSpec, build_pdf_bytes};
+pub use ops::{
+    FormFieldInfo, PdfMergeReceipt, PdfSplitReceipt, PdfWatermarkReceipt, fill_pdf_forms,
+    inspect_pdf_bytes, list_pdf_forms_bytes, merge_pdf_bytes, split_pdf_bytes, watermark_pdf_bytes,
+};
+pub use render::{RenderedPagePng, render_pdf_pages_to_png};
+pub use validate::{PdfValidationReport, validate_pdf_bytes};

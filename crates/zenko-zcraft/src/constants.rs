@@ -1,0 +1,275 @@
+//! Centralized declarative tables for page geometries, 60/30/10 document themes,
+//! typography scale, and cross-platform font discovery (zero hardcoded magic values).
+
+use serde::{Deserialize, Serialize};
+
+// ── Bounded Resource & Security Caps ─────────────────────────────────────────
+
+pub const MAX_DOC_FILE_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_ZIP_ENTRIES: usize = 512;
+pub const MAX_ZIP_ENTRY_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_ZIP_EXPANSION_RATIO: u64 = 100;
+pub const MAX_MERGE_INPUTS: usize = 32;
+pub const MAX_RENDER_PAGES: usize = 8;
+pub const MAX_BLOCKS_PER_DOC: usize = 4096;
+pub const DEFAULT_PREVIEW_DPI: f32 = 144.0;
+pub const MIN_PREVIEW_DPI: f32 = 72.0;
+pub const MAX_PREVIEW_DPI: f32 = 300.0;
+pub const PDF_POINTS_PER_INCH: f32 = 72.0;
+pub const DEFAULT_MARGIN_PT: f32 = 54.0;
+pub const MIN_MARGIN_PT: f32 = 18.0;
+pub const MAX_MARGIN_PT: f32 = 144.0;
+
+/// Environment override pointing to a directory of `.ttf`/`.otf` fonts.
+pub const ENV_ZCRAFT_FONT_DIR: &str = "ZENKO_ZCRAFT_FONT_DIR";
+
+// ── Page Geometry Presets (Points: 72 pt = 1 inch) ───────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageSizePreset {
+    pub id: &'static str,
+    pub aliases: &'static [&'static str],
+    pub width_pt: f32,
+    pub height_pt: f32,
+}
+
+pub const PAGE_SIZE_PRESETS: &[PageSizePreset] = &[
+    PageSizePreset {
+        id: "letter",
+        aliases: &["us_letter", "us-letter", "letter_portrait"],
+        width_pt: 612.0,
+        height_pt: 792.0,
+    },
+    PageSizePreset {
+        id: "a4",
+        aliases: &["iso_a4", "a4_portrait"],
+        width_pt: 595.28,
+        height_pt: 841.89,
+    },
+    PageSizePreset {
+        id: "legal",
+        aliases: &["us_legal"],
+        width_pt: 612.0,
+        height_pt: 1008.0,
+    },
+    PageSizePreset {
+        id: "a5",
+        aliases: &["iso_a5"],
+        width_pt: 419.53,
+        height_pt: 595.28,
+    },
+    PageSizePreset {
+        id: "letter_landscape",
+        aliases: &["letter-landscape"],
+        width_pt: 792.0,
+        height_pt: 612.0,
+    },
+    PageSizePreset {
+        id: "a4_landscape",
+        aliases: &["a4-landscape"],
+        width_pt: 841.89,
+        height_pt: 595.28,
+    },
+    PageSizePreset {
+        id: "slide_16_9",
+        aliases: &["16:9", "widescreen", "deck"],
+        width_pt: 960.0,
+        height_pt: 540.0,
+    },
+    PageSizePreset {
+        id: "slide_4_3",
+        aliases: &["4:3", "standard_slide"],
+        width_pt: 720.0,
+        height_pt: 540.0,
+    },
+];
+
+pub fn resolve_page_size(name: &str) -> Option<&'static PageSizePreset> {
+    let key = name.trim().to_ascii_lowercase();
+    PAGE_SIZE_PRESETS
+        .iter()
+        .find(|p| p.id == key || p.aliases.iter().any(|a| *a == key))
+}
+
+// ── Strict 60/30/10 Document Themes ──────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rgb8 {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+impl Rgb8 {
+    pub const fn new(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b }
+    }
+}
+
+/// Strictly 60/30/10 theme tokens:
+/// - 60% `page_bg` (dominant canvas)
+/// - 30% `surface` / `surface_alt` / `border` / `ink_primary` / `ink_muted` (neutral structure & typography)
+/// - 10% `accent` / `accent_on_fill` (single intentional highlight)
+#[derive(Debug, Clone, Copy)]
+pub struct DocumentTheme {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub page_bg: Rgb8,
+    pub surface: Rgb8,
+    pub surface_alt: Rgb8,
+    pub border: Rgb8,
+    pub ink_primary: Rgb8,
+    pub ink_muted: Rgb8,
+    pub accent: Rgb8,
+    pub accent_on_fill: Rgb8,
+    pub paint_page_bg: bool,
+}
+
+pub const DEFAULT_THEME_ID: &str = "vermilion_print";
+
+pub const DOCUMENT_THEMES: &[DocumentTheme] = &[
+    // Crisp print-ready Zenko edition: 60% white paper, 30% obsidian neutrals, 10% #ea5829 vermilion
+    DocumentTheme {
+        id: "vermilion_print",
+        label: "Zenko Vermilion Print (Light)",
+        page_bg: Rgb8::new(255, 255, 255),
+        surface: Rgb8::new(245, 245, 246),
+        surface_alt: Rgb8::new(250, 250, 251),
+        border: Rgb8::new(212, 212, 216),
+        ink_primary: Rgb8::new(16, 16, 20),
+        ink_muted: Rgb8::new(98, 98, 108),
+        accent: Rgb8::new(234, 88, 41),
+        accent_on_fill: Rgb8::new(255, 255, 255),
+        paint_page_bg: false,
+    },
+    // Signature Zenko Dark: 60% #0a0a0b matte black, 30% #141417 & #f5f5f6, 10% #ea5829 vermilion
+    DocumentTheme {
+        id: "obsidian_vermilion",
+        label: "Zenko Obsidian Vermilion (Dark)",
+        page_bg: Rgb8::new(10, 10, 11),
+        surface: Rgb8::new(20, 20, 23),
+        surface_alt: Rgb8::new(28, 28, 32),
+        border: Rgb8::new(46, 46, 54),
+        ink_primary: Rgb8::new(245, 245, 246),
+        ink_muted: Rgb8::new(161, 161, 170),
+        accent: Rgb8::new(234, 88, 41),
+        accent_on_fill: Rgb8::new(255, 255, 255),
+        paint_page_bg: true,
+    },
+    // Executive Slate: classic corporate reports & financial memos
+    DocumentTheme {
+        id: "executive_slate",
+        label: "Executive Slate",
+        page_bg: Rgb8::new(255, 255, 255),
+        surface: Rgb8::new(241, 245, 249),
+        surface_alt: Rgb8::new(248, 250, 252),
+        border: Rgb8::new(203, 213, 225),
+        ink_primary: Rgb8::new(15, 23, 42),
+        ink_muted: Rgb8::new(71, 85, 105),
+        accent: Rgb8::new(30, 58, 138),
+        accent_on_fill: Rgb8::new(255, 255, 255),
+        paint_page_bg: false,
+    },
+    // Minimal Mono: pure editorial black-and-white monochrome
+    DocumentTheme {
+        id: "minimal_mono",
+        label: "Minimal Monochrome",
+        page_bg: Rgb8::new(255, 255, 255),
+        surface: Rgb8::new(244, 244, 245),
+        surface_alt: Rgb8::new(250, 250, 250),
+        border: Rgb8::new(212, 212, 216),
+        ink_primary: Rgb8::new(9, 9, 11),
+        ink_muted: Rgb8::new(82, 82, 91),
+        accent: Rgb8::new(24, 24, 27),
+        accent_on_fill: Rgb8::new(255, 255, 255),
+        paint_page_bg: false,
+    },
+];
+
+pub fn resolve_theme(name: Option<&str>) -> &'static DocumentTheme {
+    let key = name.unwrap_or(DEFAULT_THEME_ID).trim().to_ascii_lowercase();
+    DOCUMENT_THEMES
+        .iter()
+        .find(|t| t.id == key)
+        .unwrap_or(&DOCUMENT_THEMES[0])
+}
+
+// ── Typography Scale (Points) ────────────────────────────────────────────────
+
+pub const FONT_SIZE_DOC_TITLE: f32 = 22.0;
+pub const FONT_SIZE_DOC_SUBTITLE: f32 = 11.5;
+pub const FONT_SIZE_H1: f32 = 16.5;
+pub const FONT_SIZE_H2: f32 = 13.5;
+pub const FONT_SIZE_H3: f32 = 11.5;
+pub const FONT_SIZE_H4: f32 = 10.5;
+pub const FONT_SIZE_BODY: f32 = 10.2;
+pub const FONT_SIZE_CODE: f32 = 8.8;
+pub const FONT_SIZE_TABLE: f32 = 9.2;
+pub const FONT_SIZE_FOOTER: f32 = 8.2;
+pub const LINE_HEIGHT_RATIO: f32 = 1.42;
+pub const CODE_LINE_HEIGHT_RATIO: f32 = 1.34;
+pub const PARAGRAPH_GAP_PT: f32 = 8.5;
+pub const SECTION_GAP_PT: f32 = 14.0;
+pub const TABLE_CELL_PAD_X: f32 = 6.5;
+pub const TABLE_CELL_PAD_Y: f32 = 5.0;
+
+// ── Declarative Cross-Platform Font Discovery ────────────────────────────────
+
+pub const SYSTEM_FONT_DIRS: &[&str] = &[
+    "/usr/share/fonts/truetype",
+    "/usr/share/fonts/opentype",
+    "/usr/share/fonts/TTF",
+    "/usr/share/fonts/OTF",
+    "/usr/share/fonts",
+    "/usr/local/share/fonts",
+    "/System/Library/Fonts",
+    "/Library/Fonts",
+    "C:\\Windows\\Fonts",
+];
+
+pub const SANS_REGULAR_CANDIDATES: &[&str] = &[
+    "LiberationSans-Regular.ttf",
+    "DejaVuSans.ttf",
+    "NotoSans-Regular.ttf",
+    "Inter-Regular.ttf",
+    "Ubuntu-R.ttf",
+    "FreeSans.ttf",
+    "Arial.ttf",
+    "Helvetica.ttf",
+    "segoeui.ttf",
+];
+
+pub const SANS_BOLD_CANDIDATES: &[&str] = &[
+    "LiberationSans-Bold.ttf",
+    "DejaVuSans-Bold.ttf",
+    "NotoSans-Bold.ttf",
+    "Inter-Bold.ttf",
+    "Ubuntu-B.ttf",
+    "FreeSansBold.ttf",
+    "Arial Bold.ttf",
+    "arialbd.ttf",
+    "segoeuib.ttf",
+];
+
+pub const SANS_ITALIC_CANDIDATES: &[&str] = &[
+    "LiberationSans-Italic.ttf",
+    "DejaVuSans-Oblique.ttf",
+    "NotoSans-Italic.ttf",
+    "Inter-Italic.ttf",
+    "Ubuntu-RI.ttf",
+    "FreeSansOblique.ttf",
+    "ariali.ttf",
+];
+
+pub const MONO_REGULAR_CANDIDATES: &[&str] = &[
+    "LiberationMono-Regular.ttf",
+    "DejaVuSansMono.ttf",
+    "JetBrainsMono-Regular.ttf",
+    "NotoSansMono-Regular.ttf",
+    "UbuntuMono-R.ttf",
+    "FreeMono.ttf",
+    "Consolas.ttf",
+    "consola.ttf",
+    "Menlo.ttc",
+];

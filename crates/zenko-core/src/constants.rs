@@ -431,6 +431,7 @@ pub const TOOL_ZSEARCH_RECALL: &str = "zsearch_recall";
 pub const TOOL_RESEARCH_VAULT: &str = "research_vault";
 pub const TOOL_ZCRAWL: &str = "zcrawl";
 pub const TOOL_ZBROWSER: &str = "zbrowser";
+pub const TOOL_ZCRAFT: &str = "zcraft";
 pub const TOOL_LSP: &str = "lsp_tool";
 pub const TOOL_MCP_RESOURCE: &str = "mcp_resource";
 pub const MCP_TOOL_PREFIX: &str = "mcp__";
@@ -1617,6 +1618,10 @@ pub const TOOL_NAME_ALIASES: &[(&str, &str)] = &[
     ("memory", TOOL_MEMORY),
     ("cron", TOOL_CRON),
     ("browser", TOOL_ZBROWSER),
+    ("office", TOOL_ZCRAFT),
+    ("document_tool", TOOL_ZCRAFT),
+    ("pdf_tool", TOOL_ZCRAFT),
+    ("opendoc", TOOL_ZCRAFT),
     ("workflow", TOOL_WORKFLOW),
     (TOOL_WEB_SEARCH, TOOL_ZSEARCH),
     (TOOL_JOB_LIST, TOOL_JOB_TOOL),
@@ -2513,6 +2518,7 @@ pub const READ_LESS_DEDUP_EXTRA_TOOLS: &[&str] = &[
     TOOL_ZSEARCH_RECALL,
     TOOL_ZCRAWL,
     TOOL_ZBROWSER,
+    TOOL_ZCRAFT,
     TOOL_ARCH_MAP,
     TOOL_KNOWLEDGE_GRAPH,
     TOOL_CODE_REFACTOR,
@@ -2953,6 +2959,7 @@ pub const PLAN_MODE_SCOPED_TOOLS: &[&str] = &[
     TOOL_TOKEN_ECONOMY,
     TOOL_ZPOWERS,
     TOOL_ZBROWSER,
+    TOOL_ZCRAFT,
     TOOL_JOB_TOOL,
     TOOL_AGENT_CONTROL,
 ];
@@ -2979,6 +2986,7 @@ pub const MICROCOMPACTABLE_TOOLS: &[&str] = &[
     TOOL_ZSEARCH_RECALL,
     TOOL_ZCRAWL,
     TOOL_ZBROWSER,
+    TOOL_ZCRAFT,
     TOOL_MCP_RESOURCE,
     TOOL_JOB_READ,
     TOOL_SCRIPT_BLOCK,
@@ -4115,6 +4123,10 @@ pub const TOOL_INPUT_EXAMPLES: &[(&str, &str)] = &[
         TOOL_ZBROWSER,
         r#"{"action":"extract","url":"https://example.com"}"#,
     ),
+    (
+        TOOL_ZCRAFT,
+        r##"{"action":"create_pdf","output":"report.pdf","title":"Summary","markdown":"# Overview\n..."}"##,
+    ),
 ];
 
 /// Returns the curated canonical JSON input example for `tool_name` (if registered).
@@ -4128,7 +4140,7 @@ pub fn lookup_tool_input_example(tool_name: &str) -> Option<&'static str> {
         })
 }
 pub const APPLY_PATCH_BLOCK_ANCHOR_MIN_SIMILARITY: f64 = 0.80;
-pub const SPECIALIZED_DOMAINS_INDEX_POLICY: &str = "specialized_domains_index: Specialized domains are progressively disclosed on demand (zero upfront bloat). Call `tool_search(query=...)` then `invoke_tool(tool, args)` to load full schemas + guidance for: live browser (`zbrowser`), persistent research dossiers (`research_vault`, `zcrawl`, `web_fetch`), machine apps & folders (`host_env`, `desktop_open`), codebase topology & HTML diagrams (`arch_map`), unified graph (`knowledge_graph`), skill compilation & evals (`skill_compile`, `skill_eval`, `skill_manage`), git/LSP/refactoring (`git_tool`, `lsp_tool`, `code_refactor`), and memory/brain (`memory_tool`, `project_brain`, `knowledge_catalog`).";
+pub const SPECIALIZED_DOMAINS_INDEX_POLICY: &str = "specialized_domains_index: Specialized domains are progressively disclosed on demand (zero upfront bloat). Call `tool_search(query=...)` then `invoke_tool(tool, args)` to load full schemas + guidance for: live browser (`zbrowser`), native pure-Rust PDF & office documents (`zcraft`), persistent research dossiers (`research_vault`, `zcrawl`, `web_fetch`), machine apps & folders (`host_env`, `desktop_open`), codebase topology & HTML diagrams (`arch_map`), unified graph (`knowledge_graph`), skill compilation & evals (`skill_compile`, `skill_eval`, `skill_manage`), git/LSP/refactoring (`git_tool`, `lsp_tool`, `code_refactor`), and memory/brain (`memory_tool`, `project_brain`, `knowledge_catalog`).";
 pub const ORCH_STAGE_MODEL_BOOSTER: &str = "model_booster";
 pub const IPC_METHOD_MODEL_RELIABILITY: &str = "models.reliability";
 // Deterministic Self-Improvement Benchmark & Regression Eval Harness
@@ -5379,6 +5391,24 @@ pub const MEMORY_SUPERSEDE_CONTRADICTION_MARKERS: &[&str] = &[
     "stop using",
     "moved to",
 ];
+
+// ─── Native Pure-Rust Office & PDF Suite (Zenko ZCraft) Constants ───────────
+
+pub const ZCRAFT_ENVIRONMENT_POLICY: &str = "zcraft_policy: Zenko ZCraft (`zcraft`) is a 100% pure-Rust document & PDF engine (zero Python, Node.js, LibreOffice, or Poppler). Use `zcraft` for styled multi-page PDF creation (`create_pdf` from Markdown or structured `blocks` with strict 60/30/10 themes `vermilion_print`/`obsidian_vermilion`/`executive_slate`/`minimal_mono`), metadata/text inspection (`inspect`), structural PDF ops (`merge_pdf`, `split_pdf`, `watermark_pdf`), AcroForm fields (`list_forms`, `fill_form`), pure-Rust CPU PNG previews (`preview`, auto-attached for multimodal visual QA), deterministic structural + PDF/A validation (`verify`), and document diffing (`diff`). After generating or modifying a PDF, run `preview` on page 1 or `verify` to confirm clean layout and zero defects before delivering.";
+
+pub const ZCRAFT_ACTIONS: &[&str] = &[
+    "inspect",
+    "create_pdf",
+    "merge_pdf",
+    "split_pdf",
+    "watermark_pdf",
+    "list_forms",
+    "fill_form",
+    "preview",
+    "verify",
+    "diff",
+];
+pub const ZCRAFT_VISION_MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 
 // ─── Native Multi-Language Architecture Graph & Archify Diagram Constants ────
 

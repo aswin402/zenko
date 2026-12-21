@@ -391,6 +391,11 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         action: Option<BrowserCmd>,
     },
+    /// Native pure-Rust Office & PDF productivity suite (Zenko ZCraft)
+    Zcraft {
+        #[command(subcommand)]
+        action: ZCraftCmd,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1332,4 +1337,123 @@ pub(crate) enum BrowserCmd {
     Status,
     /// Run browser codec, profile, and standalone IPC diagnostics
     Doctor,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum ZCraftCmd {
+    /// Inspect PDF metadata, page dimensions, outline, and extracted text
+    Inspect {
+        /// Path to PDF file
+        file: PathBuf,
+        /// Detail level (`metadata_only` | `summary` | `full`)
+        #[arg(long, default_value = "summary")]
+        detail: String,
+    },
+    /// Compile Markdown or text into a styled pure-Rust multi-page PDF (`krilla`)
+    CreatePdf {
+        /// Output PDF path
+        output: PathBuf,
+        /// Optional Markdown source file
+        #[arg(long)]
+        from_md: Option<PathBuf>,
+        /// Optional inline Markdown/text body
+        #[arg(long)]
+        text: Option<String>,
+        /// Document title
+        #[arg(long)]
+        title: Option<String>,
+        /// Document subtitle
+        #[arg(long)]
+        subtitle: Option<String>,
+        /// Document author
+        #[arg(long)]
+        author: Option<String>,
+        /// Running header on pages 2+
+        #[arg(long)]
+        header: Option<String>,
+        /// 60/30/10 theme (`vermilion_print` | `obsidian_vermilion` | `executive_slate` | `minimal_mono`)
+        #[arg(long, default_value = "vermilion_print")]
+        theme: String,
+        /// Page size (`letter` | `a4` | `legal` | `a5` | `letter_landscape` | `a4_landscape` | `slide_16_9` | `slide_4_3`)
+        #[arg(long, default_value = "letter")]
+        page_size: String,
+        /// Optional diagonal translucent watermark text
+        #[arg(long)]
+        watermark: Option<String>,
+        /// Omit `Page N / M` footer
+        #[arg(long)]
+        no_page_numbers: bool,
+    },
+    /// Merge multiple PDF files into one PDF
+    Merge {
+        /// Output merged PDF path
+        output: PathBuf,
+        /// Two or more input PDF paths
+        inputs: Vec<PathBuf>,
+    },
+    /// Extract a 1-based page range (e.g. `1-3,5`) into a new PDF
+    Split {
+        /// Source PDF path
+        input: PathBuf,
+        /// Output PDF path
+        output: PathBuf,
+        /// Page range specification (e.g. `1-3,5`)
+        #[arg(long)]
+        pages: String,
+    },
+    /// Stamp a diagonal translucent text watermark onto a PDF
+    Watermark {
+        /// Source PDF path
+        input: PathBuf,
+        /// Output PDF path
+        output: PathBuf,
+        /// Watermark text (e.g. `CONFIDENTIAL`)
+        #[arg(long)]
+        text: String,
+        /// Optional page range (defaults to all pages)
+        #[arg(long)]
+        pages: Option<String>,
+    },
+    /// List or fill AcroForm fields in a PDF
+    Forms {
+        /// Source PDF path
+        input: PathBuf,
+        /// Optional JSON object of field names -> values to fill
+        #[arg(long)]
+        fill_json: Option<String>,
+        /// Output path when filling (defaults to overwriting input)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Rasterize PDF page(s) to PNG using pure-Rust CPU `hayro` (zero Poppler/LibreOffice)
+    Preview {
+        /// Source PDF path
+        input: PathBuf,
+        /// Optional 1-based page range (default `1`)
+        #[arg(long)]
+        pages: Option<String>,
+        /// Render DPI (`72..300`, default `144`)
+        #[arg(long, default_value_t = 144.0)]
+        dpi: f32,
+        /// Output directory for PNG files
+        #[arg(short, long, default_value = ".")]
+        out_dir: PathBuf,
+    },
+    /// Validate PDF structure and optional PDF/A compliance
+    Verify {
+        /// Source PDF path
+        input: PathBuf,
+        /// Enforce strict PDF/A checks (XMP, embedded fonts, forbidden actions)
+        #[arg(long)]
+        pdf_a: bool,
+    },
+    /// Compute structured paragraph & inline word diff between two documents
+    Diff {
+        /// First file
+        file_a: PathBuf,
+        /// Second file
+        file_b: PathBuf,
+    },
+    /// Run built-in deterministic Stage 1 ZCraft PDF latency benchmark
+    Bench,
 }

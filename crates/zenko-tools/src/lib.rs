@@ -52,6 +52,7 @@ pub mod ui_greeting_tool;
 pub mod web;
 pub mod web_search;
 pub mod workflow_tool;
+pub mod zcraft_tool;
 pub mod zcrawl;
 pub mod zpowers_tool;
 pub mod zsearch;
@@ -198,6 +199,7 @@ impl ToolRegistry {
         reg.register(Arc::new(fs_tools::HashEditTool));
         reg.register(Arc::new(fs_tools::ApplyPatchTool));
         reg.register(Arc::new(fs_tools::WriteFileTool));
+        reg.register(Arc::new(zcraft_tool::ZCraftTool::new()));
         reg.register(Arc::new(fs_tools::ListDirTool::with_context_fs(
             store.clone(),
             deps.skills_cfg.clone(),

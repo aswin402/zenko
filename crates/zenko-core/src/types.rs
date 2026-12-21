@@ -10058,6 +10058,73 @@ pub fn is_arch_map_args_mutating(args: &serde_json::Value) -> bool {
         .unwrap_or(false)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZCraftAction {
+    Inspect,
+    CreatePdf,
+    MergePdf,
+    SplitPdf,
+    WatermarkPdf,
+    ListForms,
+    FillForm,
+    Preview,
+    Verify,
+    Diff,
+}
+
+impl ZCraftAction {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "inspect" | "info" | "open" | "read" => Some(Self::Inspect),
+            "create_pdf" | "create" | "pdf" | "build_pdf" => Some(Self::CreatePdf),
+            "merge_pdf" | "merge" => Some(Self::MergePdf),
+            "split_pdf" | "split" | "extract_pages" => Some(Self::SplitPdf),
+            "watermark_pdf" | "watermark" | "stamp" => Some(Self::WatermarkPdf),
+            "list_forms" | "forms" | "list_pdf_fields" => Some(Self::ListForms),
+            "fill_form" | "fill_pdf_form" => Some(Self::FillForm),
+            "preview" | "render" | "screenshot" | "rasterize" => Some(Self::Preview),
+            "verify" | "validate" | "check" | "pdf_a" => Some(Self::Verify),
+            "diff" | "compare" => Some(Self::Diff),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Inspect => "inspect",
+            Self::CreatePdf => "create_pdf",
+            Self::MergePdf => "merge_pdf",
+            Self::SplitPdf => "split_pdf",
+            Self::WatermarkPdf => "watermark_pdf",
+            Self::ListForms => "list_forms",
+            Self::FillForm => "fill_form",
+            Self::Preview => "preview",
+            Self::Verify => "verify",
+            Self::Diff => "diff",
+        }
+    }
+
+    pub fn is_mutating(self) -> bool {
+        match self {
+            Self::Inspect | Self::ListForms | Self::Preview | Self::Verify | Self::Diff => false,
+            Self::CreatePdf
+            | Self::MergePdf
+            | Self::SplitPdf
+            | Self::WatermarkPdf
+            | Self::FillForm => true,
+        }
+    }
+}
+
+pub fn is_zcraft_args_mutating(args: &serde_json::Value) -> bool {
+    args.get("action")
+        .and_then(serde_json::Value::as_str)
+        .and_then(ZCraftAction::parse)
+        .map(ZCraftAction::is_mutating)
+        .unwrap_or(true)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ArchLanguage {

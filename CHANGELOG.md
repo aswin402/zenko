@@ -4,6 +4,21 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.236] - 2026-12-21
+
+Shipped **Stage 1 of Zenko ZCraft (`crates/zenko-zcraft`)** — a 100% pure-Rust, zero-dependency Office & PDF productivity engine wired directly into Zenko's deferred tool system (`zcraft`) and CLI (`zenko zcraft`).
+
+### Pure-Rust ZCraft Core, OOXML Container & PDF Powerhouse (`crates/zenko-zcraft/`)
+- **Unified Addressable Document IR & Zero-Regex Parsers (`ir.rs`, `diff.rs`, `error.rs`, `constants.rs`):** Added `ZCraftDoc`, `DetailLevel` (`metadata_only`/`summary`/`full`), deterministic `NodeSelector` (`p[N]`, `table[T].r[R].c[C]`, `Sheet1!A1:D10`, `slide[N]`), zero-regex Markdown → structured block parser, Myers/Patience paragraph + inline word diffing via `similar`, strict 60/30/10 document themes (`vermilion_print`, `obsidian_vermilion`, `executive_slate`, `minimal_mono`), page presets, and structured "Errors as Instructions" JSON diagnostics.
+- **Zip-Bomb-Safe Lossless OOXML Container (`ooxml.rs`):** Built a pure-Rust ZIP reader/writer over `flate2` (Deflate + CRC32) that preserves unmodified archive members byte-for-byte, enforces entry/byte/ratio/path-traversal security caps, and provides a zero-regex XML event FSM immune to XXE/DTD attacks.
+- **High-Craft Multi-Page PDF Compiler (`fonts.rs`, `pdf/layout.rs`):** Built a pure-Rust `krilla 0.8` + `ttf-parser` typography & pagination compiler with real glyph metric wrapping, orphan-safe headings, callouts, shaded code blocks, KPI key-value grids, embedded PNG/JPEG/GIF/WebP images, multi-page tables with proportional columns & repeating headers, running headers, `Page N / M` footers, and translucent watermarks.
+- **Structural PDF Ops, AcroForms, Pure-Rust CPU Rasterization & Validation (`pdf/ops.rs`, `pdf/render.rs`, `pdf/validate.rs`):** Implemented PDF metadata/text inspection, bounded multi-PDF merge, page-range split, diagonal watermarking, AcroForm field listing & filling (`lopdf 0.48`), 100% pure-Rust CPU PDF → PNG rasterization (`hayro 0.10`, zero Poppler/LibreOffice), and deterministic structural + PDF/A compliance validation.
+
+### Deferred `zcraft` Tool, Progressive Policy & `zenko zcraft` CLI (`crates/zenko-core/`, `crates/zenko-tools/src/zcraft_tool.rs`, `crates/zenko-cli/src/{cli,zcraft_cmd,main}.rs`, `scripts/build.sh`)
+- **Single Consolidated Deferred Tool (`zcraft`):** Registered `TOOL_ZCRAFT` (`ToolExposure::Deferred`, `0` eager wire-token overhead, `0` sibling collisions, `0` black-hole tools across 54 tools) with `O_NOFOLLOW` workspace/hub jail, action-level Plan Mode & read-only subagent gating, progressive `ZCRAFT_ENVIRONMENT_POLICY` disclosure, and automatic `vision_attached: true` PNG previews.
+- **CLI Productivity Subcommand (`zenko zcraft`):** Added `inspect`, `create-pdf`, `merge`, `split`, `watermark`, `forms`, `preview`, `verify`, `diff`, and `bench`.
+- **Forge Zero-LLVM SIMD Compatibility (`scripts/build.sh`):** Exported `FORGE_X86_EXPOSE=avx,avx2,fma` so `vello_cpu`/`hayro` compiles cleanly under Forge's zero-LLVM backend without AVX-512 intrinsic failures.
+
 ## [0.1.235] - 2026-12-21
 
 Unified standalone `zenko-browser` + `zenko-webkit` builds onto Zenko's native 12.5 FPS Obsidian Vermilion build TUI renderer (`scripts/cargo_pretty.py`).

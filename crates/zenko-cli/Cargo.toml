@@ -33,3 +33,4 @@ zenko-providers.workspace = true
 zenko-runtime.workspace = true
 zenko-tools.workspace = true
 zenko-webui.workspace = true
+zenko-zcraft.workspace = true

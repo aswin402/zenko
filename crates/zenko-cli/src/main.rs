@@ -6,6 +6,7 @@ mod ipc;
 mod mcp;
 mod service;
 mod setup;
+mod zcraft_cmd;
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -1256,6 +1257,10 @@ fn main() -> Result<()> {
                     Ok(EXIT_OK)
                 }
             },
+            Commands::Zcraft { action } => {
+                zcraft_cmd::run_zcraft(action, json_out)?;
+                Ok(EXIT_OK)
+            }
         }
     });
 

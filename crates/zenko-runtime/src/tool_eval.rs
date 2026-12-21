@@ -23,7 +23,7 @@ use zenko_core::{
     TOOL_KNOWLEDGE_CATALOG, TOOL_KNOWLEDGE_GRAPH, TOOL_LSP, TOOL_MEMORY, TOOL_PROJECT_BRAIN,
     TOOL_READ_FILE, TOOL_RESEARCH_VAULT, TOOL_SCRIPT_BLOCK, TOOL_SESSION_SEARCH, TOOL_SHELL_EXEC,
     TOOL_SKILL_COMPILE, TOOL_SKILL_EVAL, TOOL_SKILL_MANAGE, TOOL_TOKEN_ECONOMY, TOOL_TOOL_SEARCH,
-    TOOL_WEB_FETCH, TOOL_WORKFLOW, TOOL_WRITE_FILE, TOOL_ZBROWSER, TOOL_ZCRAWL,
+    TOOL_WEB_FETCH, TOOL_WORKFLOW, TOOL_WRITE_FILE, TOOL_ZBROWSER, TOOL_ZCRAFT, TOOL_ZCRAWL,
     ToolAvailabilityContext, ZenkoError, find_subagent_role, resolve_tool_name_alias,
 };
 use zenko_memory::{SnapshotManager, SnapshotPolicyFlags};
@@ -83,6 +83,7 @@ const FULL_CATALOG_DISCOVERY_CASES: &[(&str, &[&str])] = &[
     ("search past chat session transcripts", &[TOOL_SESSION_SEARCH]),
     ("schedule recurring cron job heartbeat", &[TOOL_CRON]),
     ("headless browser click screenshot dom", &[TOOL_ZBROWSER]),
+    ("create pdf report merge split acroform", &[TOOL_ZCRAFT]),
     ("crawl documentation pages structured extraction", &[TOOL_ZCRAWL]),
     ("persistent research vault recall dossier", &[TOOL_RESEARCH_VAULT]),
     ("fetch web page url markdown", &[TOOL_WEB_FETCH]),
