@@ -2167,6 +2167,47 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             .map_err(|e| anyhow::anyhow!("{e}"))?;
     let wave7_slides_ms = t36.elapsed().as_secs_f64() * 1000.0;
 
+    // Native raster image embedding in DOCX + PPTX + PPTX->PDF render
+    let t37 = Instant::now();
+    let bench_img_path = std::env::temp_dir().join(format!(
+        "zenko_zcraft_bench_img_{}.png",
+        std::process::id()
+    ));
+    let (media_docx_imgs, media_pptx_imgs, media_pdf_pages) = if let Some(first_png) = pngs.first()
+        && std::fs::write(&bench_img_path, &first_png.png_bytes).is_ok()
+    {
+        let p_str = bench_img_path.display().to_string();
+        let (_, m_docx_rcpt) = build_docx_bytes(&DocxCreateSpec {
+            title: Some("Media Bench DOCX".into()),
+            markdown: Some(format!("# Embedded Visual\n\n![Bench Chart]({p_str})")),
+            ..Default::default()
+        })
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let (m_pptx, m_pptx_rcpt) = build_pptx_bytes(&PptxCreateSpec {
+            title: Some("Media Bench PPTX".into()),
+            slides: vec![SlideSpec {
+                title: "Embedded Slide Visual".into(),
+                image: Some(p_str),
+                image_caption: Some("Pure-Rust Raster Embed".into()),
+                bullets: vec!["Native <p:pic>".into(), "Rendered via krilla".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let (_, m_pdf_rcpt) = pptx_to_pdf_bytes(&m_pptx, Some("vermilion_print"))
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let _ = std::fs::remove_file(&bench_img_path);
+        (
+            m_docx_rcpt.images_embedded,
+            m_pptx_rcpt.images_embedded,
+            m_pdf_rcpt.pages,
+        )
+    } else {
+        (0, 0, 0)
+    };
+    let media_embed_ms = t37.elapsed().as_secs_f64() * 1000.0;
+
     let mut timings = serde_json::Map::new();
     for (k, v) in [
         ("create_pdf", create_pdf_ms),
@@ -2206,6 +2247,7 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
         ("wave5_gridcraft_excel", wave5_excel_ms),
         ("wave6_wordcraft_word", wave6_word_ms),
         ("wave7_deckcraft_slides", wave7_slides_ms),
+        ("media_embed_docx_pptx", media_embed_ms),
     ] {
         timings.insert(k.to_string(), json!(round2(v)));
     }
@@ -2389,6 +2431,14 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             "slides_deleted": w7_org_rcpt.slides_deleted,
             "notes_pdf_pages": w7_notes_rcpt.pages,
             "handouts_4up_pages": w7_handouts_rcpt.pages,
+        }),
+    );
+    summary.insert(
+        "media_embed".into(),
+        json!({
+            "docx_images_embedded": media_docx_imgs,
+            "pptx_images_embedded": media_pptx_imgs,
+            "pptx_with_images_pdf_pages": media_pdf_pages,
         }),
     );
     summary.insert("timings_ms".into(), serde_json::Value::Object(timings));

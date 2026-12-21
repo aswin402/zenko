@@ -5,7 +5,8 @@ use crate::error::{ZCraftError, ZCraftResult};
 use crate::ir::{DocumentFormat, PageSummary, ZCraftBlock, ZCraftDoc, ZCraftMetadata};
 use crate::ooxml::{OoxmlArchive, XmlEvent, decode_xml_entities, scan_xml_events};
 use crate::slides::model::{
-    DeckModel, ParsedShape, ParsedSlide, ParsedSlideChart, ParsedSlideTable, SlideBox, emu_to_pt,
+    DeckModel, ParsedShape, ParsedSlide, ParsedSlideChart, ParsedSlideImage, ParsedSlideTable,
+    SlideBox, emu_to_pt,
 };
 use crate::word::inspect::{extract_xml_attr, local_name};
 use serde::{Deserialize, Serialize};
@@ -81,11 +82,12 @@ pub(crate) fn parse_pptx_from_archive(archive: &OoxmlArchive) -> ZCraftResult<De
         };
 
         let mut chart_refs: Vec<(SlideBox, String)> = Vec::new();
+        let mut pic_refs: Vec<(SlideBox, String)> = Vec::new();
         if let Ok(slide_xml) = archive.read_entry_utf8(&xml_path) {
-            parse_slide_xml(&slide_xml, &mut slide, &mut chart_refs);
+            parse_slide_xml(&slide_xml, &mut slide, &mut chart_refs, &mut pic_refs);
         }
 
-        // Check slide rels for associated notesSlide & embedded DrawingML charts
+        // Check slide rels for associated notesSlide, embedded DrawingML charts & pictures
         let rels_path = slide_rels_path(&xml_path);
         if archive.contains(&rels_path)
             && let Ok(s_rels) = archive.read_entry_utf8(&rels_path)
@@ -102,7 +104,7 @@ pub(crate) fn parse_pptx_from_archive(archive: &OoxmlArchive) -> ZCraftResult<De
                     slide.notes_xml_path = Some(notes_path);
                 }
             }
-            if !chart_refs.is_empty() {
+            if !chart_refs.is_empty() || !pic_refs.is_empty() {
                 let slide_rel_map = parse_rels_map(&s_rels);
                 for (bounds, rid) in chart_refs {
                     if let Some(target) = slide_rel_map.get(&rid) {
@@ -111,6 +113,23 @@ pub(crate) fn parse_pptx_from_archive(archive: &OoxmlArchive) -> ZCraftResult<De
                             && let Some(chart) = crate::charts::parse_chart_space_xml(&c_xml)
                         {
                             slide.charts.push(ParsedSlideChart { bounds, chart });
+                        }
+                    }
+                }
+                for (bounds, rid) in pic_refs {
+                    if let Some(target) = slide_rel_map.get(&rid) {
+                        let m_path = normalize_slide_relative_target(target);
+                        if let Ok(raw_bytes) = archive.read_entry(&m_path) {
+                            let ext = m_path
+                                .rsplit_once('.')
+                                .map(|(_, e)| e.to_ascii_lowercase())
+                                .unwrap_or_default();
+                            slide.images.push(ParsedSlideImage {
+                                bounds,
+                                media_path: m_path,
+                                ext,
+                                bytes: raw_bytes.to_vec(),
+                            });
                         }
                     }
                 }
@@ -335,6 +354,7 @@ fn extract_core_meta(xml: &str, deck: &mut DeckModel) {
 struct SlideParseCtx<'a> {
     slide: &'a mut ParsedSlide,
     in_sp: bool,
+    in_pic: bool,
     in_graphic_frame: bool,
     in_sp_pr: bool,
     in_ln: bool,
@@ -345,6 +365,8 @@ struct SlideParseCtx<'a> {
     cur_shape: ParsedShape,
     cur_table: ParsedSlideTable,
     cur_chart_rid: Option<String>,
+    cur_pic_bounds: SlideBox,
+    cur_pic_rid: Option<String>,
 }
 
 impl SlideParseCtx<'_> {
@@ -363,6 +385,13 @@ impl SlideParseCtx<'_> {
                     .or_else(|| extract_xml_attr(attrs_raw, "id"))
                 {
                     self.cur_chart_rid = Some(rid);
+                }
+            }
+            "blip" if self.in_pic => {
+                if let Some(rid) = extract_xml_attr(attrs_raw, "r:embed")
+                    .or_else(|| extract_xml_attr(attrs_raw, "embed"))
+                {
+                    self.cur_pic_rid = Some(rid);
                 }
             }
             "cNvPr" if self.in_sp => {
@@ -419,12 +448,16 @@ impl SlideParseCtx<'_> {
                     .and_then(|v| v.parse::<i64>().ok())
                     .map(emu_to_pt)
                     .unwrap_or(0.0);
-                match (self.in_sp, self.in_graphic_frame) {
-                    (true, _) => {
+                match (self.in_sp, self.in_pic, self.in_graphic_frame) {
+                    (true, _, _) => {
                         self.cur_shape.bounds.x = x;
                         self.cur_shape.bounds.y = y;
                     }
-                    (false, true) => {
+                    (false, true, _) => {
+                        self.cur_pic_bounds.x = x;
+                        self.cur_pic_bounds.y = y;
+                    }
+                    (false, false, true) => {
                         self.cur_table.bounds.x = x;
                         self.cur_table.bounds.y = y;
                     }
@@ -440,12 +473,16 @@ impl SlideParseCtx<'_> {
                     .and_then(|v| v.parse::<i64>().ok())
                     .map(emu_to_pt)
                     .unwrap_or(0.0);
-                match (self.in_sp, self.in_graphic_frame) {
-                    (true, _) => {
+                match (self.in_sp, self.in_pic, self.in_graphic_frame) {
+                    (true, _, _) => {
                         self.cur_shape.bounds.w = w;
                         self.cur_shape.bounds.h = h;
                     }
-                    (false, true) => {
+                    (false, true, _) => {
+                        self.cur_pic_bounds.w = w;
+                        self.cur_pic_bounds.h = h;
+                    }
+                    (false, false, true) => {
                         self.cur_table.bounds.w = w;
                         self.cur_table.bounds.h = h;
                     }
@@ -476,10 +513,12 @@ fn parse_slide_xml(
     xml: &str,
     slide: &mut ParsedSlide,
     chart_refs: &mut Vec<(SlideBox, String)>,
+    pic_refs: &mut Vec<(SlideBox, String)>,
 ) {
     let mut ctx = SlideParseCtx {
         slide,
         in_sp: false,
+        in_pic: false,
         in_graphic_frame: false,
         in_sp_pr: false,
         in_ln: false,
@@ -490,6 +529,8 @@ fn parse_slide_xml(
         cur_shape: ParsedShape::default(),
         cur_table: ParsedSlideTable::default(),
         cur_chart_rid: None,
+        cur_pic_bounds: SlideBox::default(),
+        cur_pic_rid: None,
     };
     let mut in_tbl = false;
     let mut in_t = false;
@@ -508,6 +549,11 @@ fn parse_slide_xml(
                     "sp" => {
                         ctx.in_sp = true;
                         ctx.cur_shape = ParsedShape::default();
+                    }
+                    "pic" => {
+                        ctx.in_pic = true;
+                        ctx.cur_pic_bounds = SlideBox::default();
+                        ctx.cur_pic_rid = None;
                     }
                     "cxnSp" => {
                         ctx.in_sp = true;
@@ -605,6 +651,12 @@ fn parse_slide_xml(
                     ctx.in_ln = false;
                     ctx.in_cust_path = false;
                     ctx.slide.shapes.push(std::mem::take(&mut ctx.cur_shape));
+                }
+                "pic" if ctx.in_pic => {
+                    ctx.in_pic = false;
+                    if let Some(rid) = ctx.cur_pic_rid.take() {
+                        pic_refs.push((ctx.cur_pic_bounds, rid));
+                    }
                 }
                 "tc" if in_cell => {
                     in_cell = false;

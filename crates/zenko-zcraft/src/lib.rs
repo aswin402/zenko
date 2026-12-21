@@ -26,6 +26,7 @@ pub mod error;
 pub mod fonts;
 pub mod ingest;
 pub mod ir;
+pub mod media;
 pub mod ooxml;
 pub mod ooxml_schema;
 pub mod pdf;
@@ -48,12 +49,13 @@ pub use charts::{
     parse_chart_space_xml, render_chart_space_xml,
 };
 pub use constants::{
-    BATCH_MODE_NAMES, DEFAULT_THEME_ID, DOCUMENT_THEMES, DOCX_REVIEW_MODES, INGEST_OUTPUT_MODES,
-    MAIL_MERGE_OUTPUT_MODES, PAGE_SIZE_PRESETS, PDF_ANNOTATION_KINDS, PDF_FORM_FIELD_KINDS,
-    PDF_ORIENTATIONS, PDF_PAGE_LABEL_STYLES, PDF_QUICK_OPS, PDF_VALID_ROTATIONS,
-    PPTX_PDF_EXPORT_MODES, SLIDE_ANIMATION_KINDS, SLIDE_TRANSITION_NAMES, XLSX_FILTER_OPS,
-    XLSX_PIVOT_AGGS, is_convertible_to_md_ext, is_extended_ingest_ext, lookup_exif_ifd0_tag,
-    lookup_svg_named_color, resolve_page_size, resolve_theme,
+    BATCH_MODE_NAMES, DEFAULT_THEME_ID, DOCUMENT_THEMES, DOCX_REVIEW_MODES, IMAGE_MIME_TYPES,
+    INGEST_OUTPUT_MODES, MAIL_MERGE_OUTPUT_MODES, PAGE_SIZE_PRESETS, PDF_ANNOTATION_KINDS,
+    PDF_FORM_FIELD_KINDS, PDF_ORIENTATIONS, PDF_PAGE_LABEL_STYLES, PDF_QUICK_OPS,
+    PDF_VALID_ROTATIONS, PPTX_PDF_EXPORT_MODES, SLIDE_ANIMATION_KINDS, SLIDE_TRANSITION_NAMES,
+    XLSX_FILTER_OPS, XLSX_PIVOT_AGGS, is_convertible_to_md_ext, is_extended_ingest_ext,
+    lookup_exif_ifd0_tag, lookup_image_mime, lookup_svg_named_color, resolve_page_size,
+    resolve_theme,
 };
 pub use diff::{DiffEntry, DiffKind, DocumentDiffReport, diff_document_texts};
 pub use dump::{ZCraftBlueprint, ZCraftNodeIndexEntry, dump_document_blueprint};
@@ -66,6 +68,10 @@ pub use ir::{
     CellAlign, DetailLevel, DocumentFormat, NodeSelector, PageSummary, TaskItem, ZCraftBlock,
     ZCraftDoc, ZCraftMetadata, parse_markdown_to_blocks, parse_markdown_to_blocks_rich,
     parse_node_selector, parse_page_ranges,
+};
+pub use media::{
+    EmbeddedRasterImage, RasterImageFormat, decode_krilla_image, fit_image_contain_pt,
+    fit_image_no_upscale_pt, load_embeddable_image, parse_raster_image_bytes,
 };
 pub use ooxml::{OoxmlArchive, XmlEvent, decode_xml_entities, escape_xml, scan_xml_events};
 pub use ooxml_schema::{OoxmlFaultKind, OoxmlSchemaFault, OoxmlSchemaReport, audit_ooxml_schema};
@@ -101,11 +107,11 @@ pub use sheets::{
     xlsx_to_pdf_bytes, ymd_to_excel_serial,
 };
 pub use slides::{
-    DeckModel, FittedTextLayout, ParsedShape, ParsedSlide, ParsedSlideChart, ParsedSlideTable,
-    ParsedSvgCanvas, PptxBuildReceipt, PptxCreateSpec, PptxEditReceipt, PptxEditRequest,
-    PptxInspectSummary, PptxOrganizeReceipt, PptxOrganizeRequest, PptxPdfExportMode,
-    PptxTemplateReceipt, PptxValidationReport, SlideAnimationKind, SlideAspect, SlideBox,
-    SlideLayoutAudit, SlideLayoutKind, SlideMetaSummary, SlideMetric, SlideOverflowDiag,
+    DeckModel, FittedTextLayout, ParsedShape, ParsedSlide, ParsedSlideChart, ParsedSlideImage,
+    ParsedSlideTable, ParsedSvgCanvas, PptxBuildReceipt, PptxCreateSpec, PptxEditReceipt,
+    PptxEditRequest, PptxInspectSummary, PptxOrganizeReceipt, PptxOrganizeRequest,
+    PptxPdfExportMode, PptxTemplateReceipt, PptxValidationReport, SlideAnimationKind, SlideAspect,
+    SlideBox, SlideLayoutAudit, SlideLayoutKind, SlideMetaSummary, SlideMetric, SlideOverflowDiag,
     SlideOverlapDiag, SlideSpec, SlideTableSpec, SlideTransitionKind, SvgColor, SvgCompileResult,
     SvgPrimitive, audit_deck_layout, build_pptx_bytes, check_shape_overlaps,
     compile_svg_to_drawingml, draw_svg_canvas_on_surface, edit_pptx_bytes, emu_to_pt,
@@ -2725,5 +2731,117 @@ Prepared for **{{client}}** using *pure Rust* and `krilla` without ~~Chromium~~ 
         let (_, h6_rcpt) =
             pptx_to_pdf_with_mode(&org_bytes, None, PptxPdfExportMode::Handouts6).expect("handouts_6");
         assert_eq!(h6_rcpt.pages, 1);
+    }
+
+    #[test]
+    fn step1_native_raster_image_embedding_docx_and_pptx() {
+        // 1. Produce a real valid PNG via pure-Rust PDF->PNG rasterizer (zero external fixtures)
+        let (seed_pdf, _) = build_pdf_bytes(&PdfCreateSpec {
+            title: Some("Sample Visual".into()),
+            markdown: Some("# Architecture Diagram\n\nRendered via pure-Rust hayro.".into()),
+            ..Default::default()
+        })
+        .expect("seed pdf");
+        let pngs = render_pdf_pages_to_png(seed_pdf, Some("1"), Some(72.0)).expect("seed png");
+        let png_bytes = &pngs[0].png_bytes;
+        let parsed_img = parse_raster_image_bytes(png_bytes).expect("parse png header");
+        assert_eq!(parsed_img.format, RasterImageFormat::Png);
+        assert!(parsed_img.width_px > 100 && parsed_img.height_px > 100);
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "zcraft_step1_media_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let img_path = tmp_dir.join("diagram.png");
+        std::fs::write(&img_path, png_bytes).unwrap();
+        let img_str = img_path.display().to_string();
+
+        // 2. Embed into DOCX via Markdown `![Caption](path)` + verify OPC schema & media part
+        let (docx_bytes, docx_rcpt) = build_docx_bytes(&DocxCreateSpec {
+            title: Some("Visual Architecture Memo".into()),
+            markdown: Some(format!(
+                "# Visual Spec\n\n![System Architecture]({img_str})\n\nFollow-up analysis."
+            )),
+            ..Default::default()
+        })
+        .expect("build_docx with image");
+        assert_eq!(docx_rcpt.images_embedded, 1);
+        let docx_val = validate_docx_bytes(&docx_bytes).expect("validate docx with image");
+        assert!(docx_val.valid, "docx errors: {:?}", docx_val.errors);
+        let docx_arch = OoxmlArchive::from_bytes(&docx_bytes).unwrap();
+        assert!(docx_arch.contains("word/media/image1.png"));
+        let docx_xml = docx_arch.read_entry_utf8("word/document.xml").unwrap();
+        assert!(docx_xml.contains("<w:drawing>"));
+        assert!(docx_xml.contains(r#"r:embed="rIdImg1""#));
+        assert!(docx_arch
+            .read_entry_utf8("[Content_Types].xml")
+            .unwrap()
+            .contains(r#"Extension="png""#));
+        let docx_schema = audit_ooxml_schema(&docx_arch, "docx");
+        assert!(docx_schema.schema_valid, "docx schema faults: {:?}", docx_schema.faults);
+
+        // 3. Embed into PPTX via SlideSpec.image (both full-frame and split with bullets)
+        let (pptx_bytes, pptx_rcpt) = build_pptx_bytes(&PptxCreateSpec {
+            title: Some("Visual Deck".into()),
+            slides: vec![
+                SlideSpec {
+                    title: "Full Frame Diagram".into(),
+                    image: Some(img_str.clone()),
+                    image_caption: Some("Figure 1: Native Pure-Rust Raster Slide".into()),
+                    ..Default::default()
+                },
+                SlideSpec {
+                    title: "Split Image & Insights".into(),
+                    image: Some(img_str.clone()),
+                    image_caption: Some("Figure 2: Side-by-side".into()),
+                    bullets: vec!["Zero LibreOffice".into(), "Exact EMU aspect fit".into()],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })
+        .expect("build_pptx with images");
+        assert_eq!(pptx_rcpt.images_embedded, 2);
+        let pptx_val = validate_pptx_bytes(&pptx_bytes).expect("validate pptx with images");
+        assert!(pptx_val.valid, "pptx errors: {:?}", pptx_val.errors);
+        let pptx_arch = OoxmlArchive::from_bytes(&pptx_bytes).unwrap();
+        assert!(pptx_arch.contains("ppt/media/image1.png"));
+        assert!(pptx_arch.contains("ppt/media/image2.png"));
+        let pptx_schema = audit_ooxml_schema(&pptx_arch, "pptx");
+        assert!(pptx_schema.schema_valid, "pptx schema faults: {:?}", pptx_schema.faults);
+
+        // 4. Parse deck back, assert ParsedSlideImage loaded, and render PPTX -> PDF -> PNG!
+        let parsed_deck = parse_pptx_deck(&pptx_bytes).expect("parse deck with images");
+        assert_eq!(parsed_deck.slides[0].images.len(), 1);
+        assert_eq!(parsed_deck.slides[1].images.len(), 1);
+        assert_eq!(parsed_deck.slides[0].images[0].bytes, *png_bytes);
+
+        let (pdf_bytes, pdf_rcpt) =
+            pptx_to_pdf_bytes(&pptx_bytes, Some("vermilion_print")).expect("pptx_to_pdf with images");
+        assert_eq!(pdf_rcpt.pages, 2);
+        let slide_pngs =
+            render_pdf_pages_to_png(pdf_bytes, Some("1"), Some(72.0)).expect("render slide 1 png");
+        assert!(slide_pngs[0].png_bytes.len() > 2_000);
+
+        // 5. Also verify edit_pptx add_slides embeds images cleanly with valid OPC schema!
+        let (edited_pptx, _) = edit_pptx_bytes(
+            &pptx_bytes,
+            &PptxEditRequest {
+                add_slides: vec![SlideSpec {
+                    title: "Appended Visual".into(),
+                    image: Some(img_str),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .expect("edit_pptx add image slide");
+        let edited_arch = OoxmlArchive::from_bytes(&edited_pptx).unwrap();
+        assert!(edited_arch.contains("ppt/media/image3.png"));
+        let edited_schema = audit_ooxml_schema(&edited_arch, "pptx");
+        assert!(edited_schema.schema_valid, "edited schema faults: {:?}", edited_schema.faults);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

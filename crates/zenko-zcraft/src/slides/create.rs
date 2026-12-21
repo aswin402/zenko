@@ -4,10 +4,11 @@
 //! Zero external crates, zero regex, zero `.unwrap()`.
 
 use crate::charts::render_chart_space_xml;
-use crate::constants::{DocumentTheme, Rgb8, ooxml_ns, resolve_theme};
+use crate::constants::{DocumentTheme, Rgb8, lookup_image_mime, ooxml_ns, resolve_theme};
 use crate::error::{ZCraftError, ZCraftResult};
 use crate::fonts::{FontBundle, FontRole};
 use crate::ir::{ZCraftBlock, parse_markdown_to_blocks};
+use crate::media::{fit_image_contain_pt, load_embeddable_image};
 use crate::ooxml::{OoxmlArchive, escape_xml};
 use crate::slides::layout_solver::{
     SlideLayoutAudit, SlideOverflowDiag, check_shape_overlaps, fit_paragraphs_to_box,
@@ -18,6 +19,7 @@ use crate::slides::model::{
 };
 use crate::pdf::inline::{InlineStyle, parse_inline_spans};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PptxBuildReceipt {
@@ -25,6 +27,7 @@ pub struct PptxBuildReceipt {
     pub slide_count: usize,
     pub chart_count: usize,
     pub svg_elements_compiled: usize,
+    pub images_embedded: usize,
     pub animations_count: usize,
     pub aspect: String,
     pub theme: String,
@@ -125,7 +128,22 @@ pub fn markdown_to_slides(md: &str, default_title: Option<&str>) -> Vec<SlideSpe
                 cur.layout = Some(SlideLayoutKind::Chart);
                 has_content = true;
             }
-            ZCraftBlock::Image { .. } | ZCraftBlock::PageBreak => {
+            ZCraftBlock::Image { path, caption, .. } => {
+                if cur.image.is_some() {
+                    slides.push(std::mem::take(&mut cur));
+                }
+                if cur.title.is_empty()
+                    && let Some(ref cap) = caption
+                    && !cap.trim().is_empty()
+                {
+                    cur.title = cap.clone();
+                }
+                cur.image = Some(path);
+                cur.image_caption = caption;
+                cur.layout = Some(SlideLayoutKind::Image);
+                has_content = true;
+            }
+            ZCraftBlock::PageBreak => {
                 if has_content {
                     slides.push(std::mem::take(&mut cur));
                     has_content = false;
@@ -199,6 +217,8 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
     let slide_count = slides.len();
     let mut notes_indices: Vec<usize> = Vec::new();
     let mut next_chart_num = 1usize;
+    let mut next_image_num = 1usize;
+    let mut media_exts: BTreeSet<String> = BTreeSet::new();
     let mut total_svg_elements = 0usize;
     let mut total_animations = 0usize;
     let mut total_auto_fitted = 0usize;
@@ -216,6 +236,21 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
             next_chart_num += 1;
             n
         });
+        let loaded_img = slide_spec
+            .image
+            .as_deref()
+            .and_then(load_embeddable_image);
+        let embedded_img_meta = if let Some(ref img) = loaded_img {
+            let img_num = next_image_num;
+            next_image_num += 1;
+            let ext = img.format.ext();
+            let file_name = format!("image{img_num}.{ext}");
+            media_exts.insert(ext.to_string());
+            archive.write_entry(&format!("ppt/media/{file_name}"), &img.bytes)?;
+            Some((file_name, img.width_px, img.height_px))
+        } else {
+            None
+        };
         let effective_transition = slide_spec.transition.or(spec.default_transition);
         let effective_animation = slide_spec.animation.or(spec.default_animation);
 
@@ -229,6 +264,9 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
             spec.author.as_deref(),
             spec.slide_numbers,
             chart_num.is_some(),
+            embedded_img_meta
+                .as_ref()
+                .map(|(f, w, h)| (f.as_str(), *w, *h)),
             effective_transition,
             effective_animation,
         );
@@ -244,7 +282,13 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
         )?;
         archive.write_entry(
             &format!("ppt/slides/_rels/slide{slide_num}.xml.rels"),
-            render_slide_rels(has_notes, slide_num, chart_num).as_bytes(),
+            render_slide_rels(
+                has_notes,
+                slide_num,
+                chart_num,
+                embedded_img_meta.as_ref().map(|(f, _, _)| f.as_str()),
+            )
+            .as_bytes(),
         )?;
 
         if let (Some(c_num), Some(chart_spec)) = (chart_num, slide_spec.chart.as_ref()) {
@@ -266,9 +310,10 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
     }
 
     let chart_count = next_chart_num - 1;
+    let images_embedded = next_image_num - 1;
     archive.write_entry(
         "[Content_Types].xml",
-        render_content_types(slide_count, &notes_indices, chart_count).as_bytes(),
+        render_content_types(slide_count, &notes_indices, chart_count, &media_exts).as_bytes(),
     )?;
     archive.write_entry("_rels/.rels", render_root_rels().as_bytes())?;
     archive.write_entry(
@@ -320,6 +365,7 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
             slide_count,
             chart_count,
             svg_elements_compiled: total_svg_elements,
+            images_embedded,
             animations_count: total_animations,
             aspect: aspect.as_str().to_string(),
             theme: theme.id.to_string(),
@@ -389,6 +435,13 @@ impl<'a> SlideCanvas<'a> {
         let id = self.alloc_id();
         self.shapes_xml
             .push_str(&render_chart_frame_xml(id, bounds, rid, name));
+    }
+
+    fn emit_picture(&mut self, bounds: SlideBox, rid: &str, name: &str) {
+        let id = self.alloc_id();
+        self.shapes_xml
+            .push_str(&render_picture_xml(id, bounds, rid, name));
+        self.anim_targets.push((id, 1));
     }
 
     fn emit_svg(&mut self, svg: &str, bounds: SlideBox) {
@@ -551,6 +604,7 @@ pub(crate) fn render_slide_xml(
     deck_author: Option<&str>,
     slide_numbers: bool,
     has_chart: bool,
+    embedded_image: Option<(&str, u32, u32)>,
     transition: Option<SlideTransitionKind>,
     animation: Option<SlideAnimationKind>,
 ) -> RenderedSlideXml {
@@ -916,6 +970,86 @@ pub(crate) fn render_slide_xml(
                         false,
                     );
                 }
+            }
+        }
+        SlideLayoutKind::Image => {
+            canvas.emit_header(spec, margin, content_w);
+            let caption_opt = spec
+                .image_caption
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let frame_h = sh - if caption_opt.is_some() { 214.0 } else { 184.0 };
+            let frame = if spec.bullets.is_empty() {
+                SlideBox::new(margin, 128.0, content_w, frame_h)
+            } else {
+                let gap = 20.0_f32;
+                let img_w = (content_w - gap) * 0.62;
+                let side_w = content_w - gap - img_w;
+                canvas.emit_textbox(
+                    "Body",
+                    SlideBox::new(margin + img_w + gap, 128.0, side_w, sh - 184.0),
+                    FontRole::Regular,
+                    &spec.bullets,
+                    15.0,
+                    10.0,
+                    theme.ink_primary,
+                    Some(theme.surface),
+                    Some(theme.border),
+                    "l",
+                    false,
+                    true,
+                    false,
+                );
+                SlideBox::new(margin, 128.0, img_w, frame_h)
+            };
+
+            if let Some((media_file, w_px, h_px)) = embedded_image {
+                let (draw_w, draw_h) = fit_image_contain_pt(w_px, h_px, frame.w, frame.h);
+                let ix = frame.x + (frame.w - draw_w) * 0.5;
+                let iy = frame.y + (frame.h - draw_h) * 0.5;
+                canvas.emit_picture(SlideBox::new(ix, iy, draw_w, draw_h), "rIdImg1", media_file);
+            } else {
+                let fallback = vec![format!(
+                    "[Image: {}]",
+                    caption_opt
+                        .or(spec.image.as_deref())
+                        .unwrap_or("unavailable")
+                )];
+                canvas.emit_textbox(
+                    "ImagePlaceholder",
+                    frame,
+                    FontRole::Regular,
+                    &fallback,
+                    14.0,
+                    10.0,
+                    theme.ink_muted,
+                    Some(theme.surface),
+                    Some(theme.border),
+                    "ctr",
+                    false,
+                    false,
+                    false,
+                );
+            }
+
+            if let Some(cap) = caption_opt {
+                let cap_lines = vec![cap.to_string()];
+                canvas.emit_textbox(
+                    "ImageCaption",
+                    SlideBox::new(frame.x, frame.y + frame.h + 8.0, frame.w, 26.0),
+                    FontRole::Regular,
+                    &cap_lines,
+                    11.5,
+                    9.0,
+                    theme.ink_muted,
+                    None,
+                    None,
+                    "ctr",
+                    false,
+                    false,
+                    false,
+                );
             }
         }
         SlideLayoutKind::Code => {
@@ -1431,6 +1565,24 @@ fn render_chart_frame_xml(id: u32, bounds: SlideBox, rid: &str, name: &str) -> S
     )
 }
 
+fn render_picture_xml(id: u32, bounds: SlideBox, rid: &str, name: &str) -> String {
+    format!(
+        concat!(
+            r#"<p:pic><p:nvPicPr><p:cNvPr id="{id}" name="{name}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>"#,
+            r#"<p:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>"#,
+            r#"<p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>"#,
+            r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>"#
+        ),
+        id = id,
+        name = escape_xml(name),
+        rid = escape_xml(rid),
+        x = pt_to_emu(bounds.x),
+        y = pt_to_emu(bounds.y),
+        cx = pt_to_emu(bounds.w),
+        cy = pt_to_emu(bounds.h),
+    )
+}
+
 fn render_transition_xml(kind: SlideTransitionKind) -> String {
     match kind {
         SlideTransitionKind::Fade => r#"<p:transition spd="med"><p:fade/></p:transition>"#.to_string(),
@@ -1455,6 +1607,7 @@ pub(crate) fn render_slide_rels(
     has_notes: bool,
     slide_num: usize,
     chart_num: Option<usize>,
+    image_file: Option<&str>,
 ) -> String {
     let notes_rel = if has_notes {
         format!(
@@ -1471,17 +1624,26 @@ pub(crate) fn render_slide_rels(
         ),
         None => String::new(),
     };
+    let image_rel = match image_file {
+        Some(file) => format!(
+            r#"<Relationship Id="rIdImg1" Type="{}" Target="../media/{}"/>"#,
+            ooxml_ns::REL_TYPE_IMAGE,
+            escape_xml(file)
+        ),
+        None => String::new(),
+    };
     format!(
         concat!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
             r#"<Relationships xmlns="{pkg_rels}">"#,
             r#"<Relationship Id="rId1" Type="{rel_layout}" Target="../slideLayouts/slideLayout1.xml"/>"#,
-            r#"{notes_rel}{chart_rel}</Relationships>"#
+            r#"{notes_rel}{chart_rel}{image_rel}</Relationships>"#
         ),
         pkg_rels = ooxml_ns::NS_PKG_RELS,
         rel_layout = ooxml_ns::REL_TYPE_SLIDE_LAYOUT,
         notes_rel = notes_rel,
         chart_rel = chart_rel,
+        image_rel = image_rel,
     )
 }
 
@@ -1526,7 +1688,12 @@ pub(crate) fn render_notes_rels(slide_num: usize) -> String {
     )
 }
 
-fn render_content_types(slide_count: usize, notes_indices: &[usize], chart_count: usize) -> String {
+fn render_content_types(
+    slide_count: usize,
+    notes_indices: &[usize],
+    chart_count: usize,
+    media_exts: &BTreeSet<String>,
+) -> String {
     let mut overrides = String::new();
     for i in 1..=slide_count {
         overrides.push_str(&format!(
@@ -1546,12 +1713,21 @@ fn render_content_types(slide_count: usize, notes_indices: &[usize], chart_count
             ooxml_ns::CT_CHART
         ));
     }
+    let mut media_defaults = String::new();
+    for ext in media_exts {
+        if let Some(mime) = lookup_image_mime(ext) {
+            media_defaults.push_str(&format!(
+                r#"<Default Extension="{ext}" ContentType="{mime}"/>"#
+            ));
+        }
+    }
     format!(
         concat!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
             r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">"#,
             r#"<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>"#,
             r#"<Default Extension="xml" ContentType="application/xml"/>"#,
+            r#"{media_defaults}"#,
             r#"<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>"#,
             r#"<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>"#,
             r#"<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>"#,
@@ -1560,6 +1736,7 @@ fn render_content_types(slide_count: usize, notes_indices: &[usize], chart_count
             r#"<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>"#,
             r#"{overrides}</Types>"#
         ),
+        media_defaults = media_defaults,
         overrides = overrides
     )
 }

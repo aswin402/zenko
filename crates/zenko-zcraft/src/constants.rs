@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 // ── Bounded Resource & Security Caps ─────────────────────────────────────────
 
 pub const MAX_DOC_FILE_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_EMBED_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_ZIP_ENTRIES: usize = 512;
 pub const MAX_ZIP_ENTRY_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
@@ -398,6 +399,21 @@ pub const PDF_RAG_DEFAULT_CHUNK_CHARS: usize = 1_600;
 pub const PDF_RAG_MIN_CHUNK_CHARS: usize = 256;
 pub const OOXML_REQUIRED_DEFAULT_EXTS: &[&str] = &["rels", "xml"];
 pub const OOXML_MEDIA_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "svg"];
+pub const IMAGE_MIME_TYPES: &[(&str, &str)] = &[
+    ("png", "image/png"),
+    ("jpg", "image/jpeg"),
+    ("jpeg", "image/jpeg"),
+    ("gif", "image/gif"),
+    ("webp", "image/webp"),
+];
+
+pub fn lookup_image_mime(ext: &str) -> Option<&'static str> {
+    let key = ext.trim().trim_start_matches('.');
+    IMAGE_MIME_TYPES
+        .iter()
+        .find(|(e, _)| e.eq_ignore_ascii_case(key))
+        .map(|(_, m)| *m)
+}
 
 /// Non-Office formats handled directly by the unified `to_markdown` ingestion hub in `inspect`.
 pub const INGEST_EXTENDED_EXTENSIONS: &[&str] = &[
@@ -490,6 +506,9 @@ pub fn lookup_exif_ifd0_tag(tag_id: u16) -> Option<&'static str> {
 pub mod ooxml_ns {
     pub const NS_DRAWINGML_MAIN: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
     pub const NS_DRAWINGML_CHART: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+    pub const NS_DRAWINGML_PIC: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+    pub const NS_WP_DRAWING: &str =
+        "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
     pub const NS_SPREADSHEETML_MAIN: &str =
         "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     pub const NS_SPREADSHEET_DRAWING: &str =
@@ -521,6 +540,8 @@ pub mod ooxml_ns {
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes";
     pub const REL_TYPE_SETTINGS: &str =
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings";
+    pub const REL_TYPE_IMAGE: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
 
     pub const CT_CHART: &str =
         "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";

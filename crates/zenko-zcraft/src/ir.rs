@@ -576,6 +576,17 @@ fn parse_markdown_internal(
             });
             continue;
         }
+        // Standalone Markdown image: `![Caption / Alt](path/to/image.png)`
+        if let Some((caption, path)) = parse_standalone_image(trimmed) {
+            blocks.push(ZCraftBlock::Image {
+                path,
+                caption,
+                max_width_pt: None,
+                max_height_pt: None,
+            });
+            i += 1;
+            continue;
+        }
         // ATX Heading (# .. ######)
         if let Some((level, text)) = parse_atx_heading(trimmed) {
             blocks.push(ZCraftBlock::Heading {
@@ -687,6 +698,7 @@ fn parse_markdown_internal(
                 || t.starts_with("```")
                 || t.starts_with('>')
                 || parse_footnote_def(t).is_some()
+                || parse_standalone_image(t).is_some()
                 || parse_atx_heading(t).is_some()
                 || parse_task_item(t).is_some()
                 || parse_bullet_item(t).is_some()
@@ -711,6 +723,23 @@ fn parse_markdown_internal(
     }
 
     (blocks, footnotes)
+}
+
+fn parse_standalone_image(s: &str) -> Option<(Option<String>, String)> {
+    let inner = s.strip_prefix("![")?.strip_suffix(')')?;
+    let (alt_raw, target_raw) = inner.split_once("](")?;
+    let target_trim = target_raw.trim();
+    let path_str = if let Some(rest) = target_trim.strip_prefix('<') {
+        rest.split_once('>')?.0.trim()
+    } else {
+        target_trim.split_whitespace().next()?
+    };
+    if path_str.is_empty() {
+        return None;
+    }
+    let alt = alt_raw.trim();
+    let caption = (!alt.is_empty()).then(|| alt.to_string());
+    Some((caption, path_str.to_string()))
 }
 
 fn parse_task_item(s: &str) -> Option<(bool, &str)> {

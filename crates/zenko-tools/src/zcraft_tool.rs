@@ -208,7 +208,7 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
         ("append_rows", json!({ "type": "object", "description": "Map of sheet name -> array of rows to append in `edit_xlsx`" })),
         ("add_sheets", json!({ "type": "array", "items": { "type": "string" }, "description": "Optional new worksheet names to add in `edit_xlsx`" })),
         ("sheet_name", json!({ "type": "string", "description": "Optional worksheet name for `convert` (`xlsx->csv` or `csv->xlsx`)" })),
-        ("slides", json!({ "type": "array", "items": { "type": "object" }, "description": "Slide specs for `create_pptx`: `[{ layout?, kicker?, title, subtitle?, bullets?, left_title?, left_items?, right_title?, right_items?, metrics?, table?, chart?: { kind, title?, categories, series }, svg?: \"<svg viewBox=...>...</svg>\", transition?: \"fade\"|\"push\"|\"wipe\"|\"morph\"|\"cut\"|\"split\", code?, quote?, quote_author?, notes? }]`" })),
+        ("slides", json!({ "type": "array", "items": { "type": "object" }, "description": "Slide specs for `create_pptx`: `[{ layout?, kicker?, title, subtitle?, bullets?, left_title?, left_items?, right_title?, right_items?, metrics?, table?, chart?: { kind, title?, categories, series }, svg?: \"<svg viewBox=...>...</svg>\", image?: \"local/image.png\", image_caption?, transition?: \"fade\"|\"push\"|\"wipe\"|\"morph\"|\"cut\"|\"split\", animation?: \"appear\"|\"fade\"|\"fly_in\"|\"wipe\", animate_by_paragraph?, code?, quote?, quote_author?, notes? }]`" })),
         ("add_slides", json!({ "type": "array", "items": { "type": "object" }, "description": "New slides appended cleanly in `edit_pptx` preserving existing SlideMaster/theme" })),
         ("notes_updates", json!({ "type": "object", "description": "Map of 0-based slide index string (e.g. `\"0\"`) -> speaker notes text in `edit_pptx`" })),
         ("slide_index", json!({ "type": "integer", "description": "Optional 0-based slide index restricting `find`/`replace` in `edit_pptx`" })),
@@ -582,7 +582,77 @@ async fn resolve_markdown_and_blocks(
             *path = safe.display().to_string();
         }
     }
+    if let Some(ref md) = markdown {
+        markdown = Some(jail_markdown_image_paths(ctx, md)?);
+    }
     Ok((markdown, blocks))
+}
+
+/// Zero-regex deterministic scanner that jails every Markdown image target `![alt](target)`
+/// through Zenko's workspace/hub/artifact sandbox, rejecting path-traversal escapes while leaving
+/// remote `http(s)://` and `data:` URIs untouched.
+fn jail_markdown_image_paths(
+    ctx: &ToolContext,
+    md: &str,
+) -> std::result::Result<String, ZCraftError> {
+    let mut out = String::with_capacity(md.len());
+    let mut cursor = 0usize;
+    let bytes = md.as_bytes();
+
+    while cursor < bytes.len() {
+        let Some(rel_bang) = md[cursor..].find("![") else {
+            out.push_str(&md[cursor..]);
+            break;
+        };
+        let bang = cursor + rel_bang;
+        out.push_str(&md[cursor..bang]);
+        let Some(close_bracket_rel) = md[bang + 2..].find("](") else {
+            out.push_str("![");
+            cursor = bang + 2;
+            continue;
+        };
+        let target_start = bang + 2 + close_bracket_rel + 2;
+        let Some(close_paren_rel) = md[target_start..].find(')') else {
+            out.push_str(&md[bang..target_start]);
+            cursor = target_start;
+            continue;
+        };
+        let target_end = target_start + close_paren_rel;
+        let raw_target = md[target_start..target_end].trim();
+        let unquoted = raw_target
+            .strip_prefix('<')
+            .and_then(|s| s.strip_suffix('>'))
+            .unwrap_or(raw_target)
+            .split_whitespace()
+            .next()
+            .unwrap_or("");
+
+        let rewritten = if unquoted.is_empty()
+            || unquoted.starts_with("http://")
+            || unquoted.starts_with("https://")
+            || unquoted.starts_with("data:")
+        {
+            raw_target.to_string()
+        } else {
+            let safe = resolve_readable_path_for_session(
+                &ctx.workspace_dir,
+                &ctx.hub_dir,
+                &ctx.data_dir,
+                &ctx.session_id,
+                unquoted,
+                false,
+            )
+            .map_err(map_zenko_err)?;
+            safe.display().to_string()
+        };
+
+        out.push_str(&md[bang..target_start]);
+        out.push_str(&rewritten);
+        out.push(')');
+        cursor = target_end + 1;
+    }
+
+    Ok(out)
 }
 
 async fn handle_inspect(
@@ -1511,15 +1581,23 @@ async fn handle_create_pptx(
     let out_path = resolve_output(ctx, &raw_out)?;
     let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
 
-    let slides: Vec<SlideSpec> = match args.get("slides") {
+    let mut slides: Vec<SlideSpec> = match args.get("slides") {
         Some(v) if !v.is_null() => serde_json::from_value(v.clone()).map_err(|e| {
             ZCraftError::invalid_arg(
                 format!("invalid `slides` array: {e}"),
-                "Each slide accepts `layout`, `kicker`, `title`, `subtitle`, `bullets`, `left_title`/`left_items`, `right_title`/`right_items`, `metrics`, `table`, `code`, `quote`, `quote_author`, and `notes`.",
+                "Each slide accepts `layout`, `kicker`, `title`, `subtitle`, `bullets`, `left_title`/`left_items`, `right_title`/`right_items`, `metrics`, `table`, `chart`, `svg`, `image`, `image_caption`, `code`, `quote`, `quote_author`, and `notes`.",
             )
         })?,
         _ => Vec::new(),
     };
+    for slide in &mut slides {
+        if let Some(ref img_raw) = slide.image
+            && !img_raw.trim().is_empty()
+        {
+            let safe = resolve_input(ctx, img_raw)?;
+            slide.image = Some(safe.display().to_string());
+        }
+    }
     let (markdown, _) = resolve_markdown_and_blocks(ctx, args).await?;
 
     let spec = PptxCreateSpec {
@@ -1586,7 +1664,7 @@ async fn handle_edit_pptx(
         }
     }
 
-    let add_slides: Vec<SlideSpec> = match args.get("add_slides") {
+    let mut add_slides: Vec<SlideSpec> = match args.get("add_slides") {
         Some(v) if !v.is_null() => serde_json::from_value(v.clone()).map_err(|e| {
             ZCraftError::invalid_arg(
                 format!("invalid `add_slides` array: {e}"),
@@ -1595,6 +1673,14 @@ async fn handle_edit_pptx(
         })?,
         _ => Vec::new(),
     };
+    for slide in &mut add_slides {
+        if let Some(ref img_raw) = slide.image
+            && !img_raw.trim().is_empty()
+        {
+            let safe = resolve_input(ctx, img_raw)?;
+            slide.image = Some(safe.display().to_string());
+        }
+    }
 
     let req = PptxEditRequest {
         selector: args.get("selector").and_then(Value::as_str).map(ToOwned::to_owned),
@@ -4844,6 +4930,88 @@ mod tests {
             .unwrap();
         assert!(!notes_pdf.is_error, "convert notes_pages failed: {}", notes_pdf.content);
         assert!(notes_pdf.content.contains("\"pages\": 4"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn step1_zcraft_tool_embeds_jailed_images_in_docx_and_pptx() {
+        let base = std::env::temp_dir().join(format!(
+            "zenko_zcraft_step1_media_{}",
+            zenko_core::new_id()
+        ));
+        let ws = base.join("ws");
+        let hub = base.join("hub");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&hub).unwrap();
+        let ctx = test_ctx(&ws, &hub);
+        let tool = ZCraftTool::new();
+
+        // Generate a real PNG inside workspace via PDF + preview
+        let (seed_pdf, _) = zenko_zcraft::build_pdf_bytes(&zenko_zcraft::PdfCreateSpec {
+            title: Some("Hero".into()),
+            markdown: Some("# Snapshot".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let png = zenko_zcraft::render_pdf_pages_to_png(seed_pdf, Some("1"), Some(72.0)).unwrap();
+        std::fs::write(ws.join("chart.png"), &png[0].png_bytes).unwrap();
+
+        // 1. Markdown image embedded into DOCX
+        let docx_res = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_docx",
+                    "output": "visual.docx",
+                    "title": "Visual Memo",
+                    "markdown": "# Overview\n\n![Architecture Chart](chart.png)\n\nDone."
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!docx_res.is_error, "create_docx failed: {}", docx_res.content);
+        assert!(docx_res.content.contains("\"images_embedded\": 1"));
+
+        // 2. SlideSpec.image embedded into PPTX
+        let pptx_res = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_pptx",
+                    "output": "visual.pptx",
+                    "title": "Visual Deck",
+                    "slides": [
+                        {
+                            "title": "Architecture Snapshot",
+                            "image": "chart.png",
+                            "image_caption": "Pure-Rust Snapshot",
+                            "bullets": ["Fast", "Native"]
+                        }
+                    ]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!pptx_res.is_error, "create_pptx failed: {}", pptx_res.content);
+        assert!(pptx_res.content.contains("\"images_embedded\": 1"));
+
+        // 3. Traversal escape in Markdown image must be rejected!
+        let escape_res = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_docx",
+                    "output": "escape.docx",
+                    "markdown": "![Leak](../../../etc/passwd)"
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(escape_res.is_error, "expected path traversal rejection");
 
         let _ = std::fs::remove_dir_all(&base);
     }

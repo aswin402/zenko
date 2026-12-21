@@ -4,6 +4,16 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.255] - 2026-12-21
+
+Shipped **Native Pure-Rust Raster Image Embedding** for Zenko ZCraft Word (`.docx`) and PowerPoint (`.pptx`) plus live `PPTX -> PDF/PNG` embedded picture rendering — zero extra crates, zero LibreOffice, and full workspace/hub path-jail enforcement.
+
+### Pure-Rust ZCraft Media Engine (`crates/zenko-zcraft/src/{media,constants,ir}.rs`, `word/create.rs`, `slides/{model,create,inspect,surgical}.rs`, `crates/zenko-tools/src/zcraft_tool.rs`, `crates/zenko-cli/src/zcraft_cmd.rs`)
+- **Zero-Dependency Raster Image Header & Fit Engine (`media.rs`):** Detects PNG (`IHDR`), JPEG (`SOF0–SOF15`), GIF, and WebP (`VP8X`, `VP8 `, `VP8L`) magic bytes & exact pixel dimensions directly in pure Rust (`MAX_EMBED_IMAGE_BYTES` 16 MiB cap), with 96-DPI aspect-ratio fitting (`fit_image_no_upscale_pt` for Word, `fit_image_contain_pt` for slide picture frames) and `krilla::image::Image` decoding.
+- **Native Word `<w:drawing>` Image Embedding (`word/create.rs`, `ir.rs`):** Added zero-regex standalone Markdown image parsing (`![Caption](path)` -> `ZCraftBlock::Image`) so Markdown and block specs embed real `word/media/imageN.<ext>` assets with ECMA-376 `<w:drawing><wp:inline><pic:pic><a:blip r:embed="..."/>`, centered captions, `[Content_Types].xml` media defaults, and `document.xml.rels` image relationships (passing `audit_ooxml_schema`).
+- **Native PowerPoint `<p:pic>` Slides & Pure-Rust PDF/PNG Rendering (`slides/{model,create,inspect,surgical}.rs`):** Added `SlideLayoutKind::Image` + `SlideSpec.{image, image_caption}` (full-frame centered or 62/38 split with bullets) embedding `ppt/media/imageN.<ext>` in both `create_pptx` and `edit_pptx` (`add_slides`); parses `<p:pic>` back in `inspect.rs` and draws every embedded slide picture onto `krilla` surfaces so full slides, Notes Pages, 2/3/4/6-up Handouts, and `preview` PNGs render slide images cleanly.
+- **Strict Image Path Jailing (`zcraft_tool.rs`):** Added zero-regex `jail_markdown_image_paths` inside `resolve_markdown_and_blocks` and jailed `SlideSpec.image` across `create_pptx` and `edit_pptx` (blocking traversal escapes while leaving remote `http(s)://` URIs untouched), plus `media_embed_docx_pptx` benchmark coverage.
+
 ## [0.1.254] - 2026-12-21
 
 Shipped **Zenko ZCraft Wave 7** (`deckcraft`-inspired) — completing the 4-Wave ArtCraft pure-Rust suite with lossless slide organization (`organize_pptx`), Notes Pages & 2/3/4/6-up Handout Grid PDF exports (`notes_pages`, `handouts_2|3|4|6`), rich inline DrawingML slide runs, and native ECMA-376 `<p:timing>` entrance animations (zero new crates).

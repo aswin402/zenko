@@ -96,6 +96,7 @@ pub enum SlideLayoutKind {
     Table,
     Chart,
     SvgCanvas,
+    Image,
     Code,
     Quote,
 }
@@ -111,6 +112,7 @@ impl SlideLayoutKind {
             Self::Table => "table",
             Self::Chart => "chart",
             Self::SvgCanvas => "svg_canvas",
+            Self::Image => "image",
             Self::Code => "code",
             Self::Quote => "quote",
         }
@@ -238,6 +240,12 @@ pub struct SlideSpec {
     /// Optional inline `<svg>` vector diagram compiled directly into natively editable DrawingML shapes
     #[serde(default)]
     pub svg: Option<String>,
+    /// Optional local PNG/JPEG/GIF/WebP path embedded cleanly into `ppt/media/` + `<p:pic>`
+    #[serde(default)]
+    pub image: Option<String>,
+    /// Optional caption displayed beneath the embedded slide image
+    #[serde(default)]
+    pub image_caption: Option<String>,
     #[serde(default)]
     pub transition: Option<SlideTransitionKind>,
     #[serde(default)]
@@ -264,6 +272,9 @@ impl SlideSpec {
         }
         if self.svg.as_deref().is_some_and(|s| !s.trim().is_empty()) {
             return SlideLayoutKind::SvgCanvas;
+        }
+        if self.image.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+            return SlideLayoutKind::Image;
         }
         if self.chart.is_some() {
             return SlideLayoutKind::Chart;
@@ -371,6 +382,15 @@ pub struct ParsedSlideChart {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ParsedSlideImage {
+    pub bounds: SlideBox,
+    pub media_path: String,
+    pub ext: String,
+    #[serde(skip)]
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ParsedSlide {
     pub index: usize,
     pub xml_path: String,
@@ -379,6 +399,8 @@ pub struct ParsedSlide {
     pub tables: Vec<ParsedSlideTable>,
     #[serde(default)]
     pub charts: Vec<ParsedSlideChart>,
+    #[serde(default)]
+    pub images: Vec<ParsedSlideImage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition: Option<String>,
     pub notes: Option<String>,

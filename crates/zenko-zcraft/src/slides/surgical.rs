@@ -2,9 +2,12 @@
 //! Media, and untouched slides byte-for-byte!), cross-run template filler, and 100% pure-Rust
 //! PPTX -> PDF (`krilla`) / Markdown converters.
 
-use crate::constants::{DocumentTheme, PPTX_PDF_EXPORT_MODES, Rgb8, ooxml_ns, resolve_theme};
+use crate::constants::{
+    DocumentTheme, PPTX_PDF_EXPORT_MODES, Rgb8, lookup_image_mime, ooxml_ns, resolve_theme,
+};
 use crate::error::{ZCraftError, ZCraftResult};
 use crate::fonts::{FontBundle, FontRole};
+use crate::media::{decode_krilla_image, load_embeddable_image};
 use crate::ooxml::{OoxmlArchive, XmlEvent, decode_xml_entities, escape_xml, scan_xml_events};
 use crate::pdf::PdfBuildReceipt;
 use crate::slides::create::{
@@ -17,7 +20,7 @@ use crate::template::render_template;
 use crate::word::inspect::{extract_xml_attr, local_name};
 use krilla::Document;
 use krilla::color::rgb;
-use krilla::geom::{Path, PathBuilder, Point, Transform};
+use krilla::geom::{Path, PathBuilder, Point, Size, Transform};
 use krilla::metadata::Metadata;
 use krilla::num::NormalizedF32;
 use krilla::page::PageSettings;
@@ -186,8 +189,10 @@ pub fn edit_pptx_bytes(
         };
         let total_after = deck.slides.len() + req.add_slides.len();
         let mut next_slide_num = find_next_slide_number(&archive);
+        let mut next_media_num = find_next_media_number(&archive);
         let mut added_nums = Vec::with_capacity(req.add_slides.len());
         let mut added_notes_nums = Vec::new();
+        let mut added_media_exts: BTreeSet<String> = BTreeSet::new();
 
         for (offset, s_spec) in req.add_slides.iter().enumerate() {
             let s_num = next_slide_num;
@@ -196,6 +201,18 @@ pub fn edit_pptx_bytes(
                 .notes
                 .as_deref()
                 .is_some_and(|n| !n.trim().is_empty());
+            let loaded_img = s_spec.image.as_deref().and_then(load_embeddable_image);
+            let embedded_img_meta = if let Some(ref img) = loaded_img {
+                let m_num = next_media_num;
+                next_media_num += 1;
+                let ext = img.format.ext();
+                let file_name = format!("image{m_num}.{ext}");
+                added_media_exts.insert(ext.to_string());
+                archive.write_entry(&format!("ppt/media/{file_name}"), &img.bytes)?;
+                Some((file_name, img.width_px, img.height_px))
+            } else {
+                None
+            };
             let rendered = render_slide_xml(
                 deck.slides.len() + offset,
                 total_after,
@@ -206,6 +223,9 @@ pub fn edit_pptx_bytes(
                 deck.author.as_deref(),
                 true,
                 false,
+                embedded_img_meta
+                    .as_ref()
+                    .map(|(f, w, h)| (f.as_str(), *w, *h)),
                 s_spec.transition,
                 s_spec.animation,
             );
@@ -213,7 +233,13 @@ pub fn edit_pptx_bytes(
             archive.write_entry(&s_path, rendered.xml.as_bytes())?;
             archive.write_entry(
                 &format!("ppt/slides/_rels/slide{s_num}.xml.rels"),
-                render_slide_rels(has_notes, s_num, None).as_bytes(),
+                render_slide_rels(
+                    has_notes,
+                    s_num,
+                    None,
+                    embedded_img_meta.as_ref().map(|(f, _, _)| f.as_str()),
+                )
+                .as_bytes(),
             )?;
             if has_notes && let Some(ref notes) = s_spec.notes {
                 archive.write_entry(
@@ -229,7 +255,7 @@ pub fn edit_pptx_bytes(
             added_nums.push(s_num);
             slides_added += 1;
         }
-        register_added_slides(&mut archive, &added_nums, &added_notes_nums)?;
+        register_added_slides(&mut archive, &added_nums, &added_notes_nums, &added_media_exts)?;
         touched_parts.insert("ppt/presentation.xml".into());
         touched_parts.insert("ppt/_rels/presentation.xml.rels".into());
         touched_parts.insert("[Content_Types].xml".into());
@@ -542,7 +568,10 @@ pub fn organize_pptx_bytes(
                 }
                 archive.write_entry(&new_rels_path, rels_str.as_bytes())?;
             } else {
-                archive.write_entry(&new_rels_path, render_slide_rels(false, new_num, None).as_bytes())?;
+                archive.write_entry(
+                    &new_rels_path,
+                    render_slide_rels(false, new_num, None, None).as_bytes(),
+                )?;
             }
 
             cloned_slide_nums.push((new_num, new_rid.clone()));
@@ -1239,6 +1268,22 @@ fn draw_slide_on_surface(
         blocks_rendered += 1;
     }
 
+    // 6. Embedded DrawingML Pictures (<p:pic>) rendered natively via krilla
+    for pic in &slide.images {
+        let b = pic.bounds;
+        if b.w <= 1.0 || b.h <= 1.0 || pic.bytes.is_empty() {
+            continue;
+        }
+        if let Some(k_img) = decode_krilla_image(pic.bytes.clone())
+            && let Some(sz) = Size::from_wh(b.w, b.h)
+        {
+            surface.push_transform(&Transform::from_translate(b.x, b.y));
+            surface.draw_image(k_img, sz);
+            surface.pop();
+            blocks_rendered += 1;
+        }
+    }
+
     blocks_rendered
 }
 
@@ -1541,7 +1586,10 @@ fn apply_slide_notes_update(
             archive.write_entry(&s_rels_path, rels.as_bytes())?;
         }
     } else {
-        archive.write_entry(&s_rels_path, render_slide_rels(true, s_num, None).as_bytes())?;
+        archive.write_entry(
+            &s_rels_path,
+            render_slide_rels(true, s_num, None, None).as_bytes(),
+        )?;
     }
 
     if archive.contains("[Content_Types].xml") {
@@ -1575,10 +1623,24 @@ fn find_next_slide_number(archive: &OoxmlArchive) -> usize {
     max_num + 1
 }
 
+fn find_next_media_number(archive: &OoxmlArchive) -> usize {
+    let mut max_num = 0usize;
+    for name in archive.entry_names() {
+        if let Some(rest) = name.strip_prefix("ppt/media/image")
+            && let Some((num_str, _)) = rest.split_once('.')
+            && let Ok(n) = num_str.parse::<usize>()
+        {
+            max_num = max_num.max(n);
+        }
+    }
+    max_num + 1
+}
+
 fn register_added_slides(
     archive: &mut OoxmlArchive,
     added_slide_nums: &[usize],
     added_notes_nums: &[usize],
+    added_media_exts: &BTreeSet<String>,
 ) -> ZCraftResult<()> {
     // 1. ppt/presentation.xml
     let mut pres = archive.read_entry_utf8("ppt/presentation.xml")?;
@@ -1613,6 +1675,24 @@ fn register_added_slides(
     // 3. [Content_Types].xml
     if archive.contains("[Content_Types].xml") {
         let mut ct = archive.read_entry_utf8("[Content_Types].xml")?;
+        if !added_media_exts.is_empty()
+            && let Some(types_open_end) = ct.find("<Types").and_then(|s| ct[s..].find('>').map(|e| s + e + 1))
+        {
+            let mut defaults_insert = String::new();
+            for ext in added_media_exts {
+                let marker = format!(r#"Extension="{ext}""#);
+                if !ct.contains(&marker)
+                    && let Some(mime) = lookup_image_mime(ext)
+                {
+                    defaults_insert.push_str(&format!(
+                        r#"<Default Extension="{ext}" ContentType="{mime}"/>"#
+                    ));
+                }
+            }
+            if !defaults_insert.is_empty() {
+                ct.insert_str(types_open_end, &defaults_insert);
+            }
+        }
         if let Some(pos) = ct.rfind("</Types>") {
             let mut insert = String::new();
             for &n in added_slide_nums {

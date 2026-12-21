@@ -7,14 +7,17 @@
 //! - Optional running header (`word/header1.xml`) and native `PAGE` / `NUMPAGES` footer (`word/footer1.xml`)
 
 use crate::constants::{
-    DEFAULT_MARGIN_PT, DocumentTheme, Rgb8, ooxml_ns, resolve_page_size, resolve_theme,
+    DEFAULT_MARGIN_PT, DocumentTheme, Rgb8, lookup_image_mime, ooxml_ns, resolve_page_size,
+    resolve_theme,
 };
 use crate::error::{ZCraftError, ZCraftResult};
 use crate::ir::{CellAlign, ZCraftBlock, parse_markdown_to_blocks_rich};
+use crate::media::{EmbeddedRasterImage, fit_image_no_upscale_pt, load_embeddable_image};
 use crate::ooxml::{OoxmlArchive, escape_xml};
 use crate::pdf::inline::{InlineStyle, parse_inline_spans};
+use crate::slides::model::pt_to_emu;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DocxCreateSpec {
@@ -60,6 +63,7 @@ pub struct DocxBuildReceipt {
     pub has_toc: bool,
     pub hyperlinks_count: usize,
     pub footnotes_count: usize,
+    pub images_embedded: usize,
 }
 
 #[derive(Default)]
@@ -67,6 +71,9 @@ struct DocxRichState {
     hyperlinks: Vec<(String, String)>,
     footnote_ids: BTreeMap<String, u32>,
     footnotes: Vec<(u32, String)>,
+    /// `(rId, target_rel_to_word, raw_bytes)` e.g. `("rIdImg1", "media/image1.png", ...)`
+    images: Vec<(String, String, Vec<u8>)>,
+    media_exts: BTreeSet<String>,
 }
 
 impl DocxRichState {
@@ -77,6 +84,17 @@ impl DocxRichState {
         let rid = format!("rIdLink{}", self.hyperlinks.len() + 1);
         self.hyperlinks.push((rid.clone(), url.to_string()));
         rid
+    }
+
+    fn register_image(&mut self, img: EmbeddedRasterImage) -> (u32, String, String) {
+        let num = (self.images.len() + 1) as u32;
+        let ext = img.format.ext();
+        let file_name = format!("image{num}.{ext}");
+        let rel_target = format!("media/{file_name}");
+        let rid = format!("rIdImg{num}");
+        self.media_exts.insert(ext.to_string());
+        self.images.push((rid.clone(), rel_target, img.bytes));
+        (num, rid, file_name)
     }
 }
 
@@ -163,12 +181,16 @@ pub fn build_docx_bytes(spec: &DocxCreateSpec) -> ZCraftResult<(Vec<u8>, DocxBui
         concat!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
             r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
-            r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">"#,
+            r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" "#,
+            r#"xmlns:wp="{ns_wp}" xmlns:a="{ns_a}" xmlns:pic="{ns_pic}">"#,
             "{page_bg_xml}<w:body>{body}",
             r#"<w:sectPr>{sect_refs}<w:pgSz w:w="{page_w_dxa}" w:h="{page_h_dxa}"{orient_attr}/>"#,
             r#"<w:pgMar w:top="{margin_dxa}" w:right="{margin_dxa}" w:bottom="{margin_dxa}" w:left="{margin_dxa}" w:header="720" w:footer="720" w:gutter="0"/>"#,
             r#"</w:sectPr></w:body></w:document>"#
         ),
+        ns_wp = ooxml_ns::NS_WP_DRAWING,
+        ns_a = ooxml_ns::NS_DRAWINGML_MAIN,
+        ns_pic = ooxml_ns::NS_DRAWINGML_PIC,
         page_bg_xml = page_bg_xml,
         body = body,
         sect_refs = sect_refs,
@@ -181,7 +203,14 @@ pub fn build_docx_bytes(spec: &DocxCreateSpec) -> ZCraftResult<(Vec<u8>, DocxBui
     let mut archive = OoxmlArchive::new();
     archive.write_entry(
         "[Content_Types].xml",
-        content_types_xml(has_header, has_footer, has_footnotes, has_settings).as_bytes(),
+        content_types_xml(
+            has_header,
+            has_footer,
+            has_footnotes,
+            has_settings,
+            &state.media_exts,
+        )
+        .as_bytes(),
     )?;
     archive.write_entry("_rels/.rels", root_rels_xml().as_bytes())?;
     archive.write_entry("docProps/core.xml", core_props_xml(spec).as_bytes())?;
@@ -195,6 +224,7 @@ pub fn build_docx_bytes(spec: &DocxCreateSpec) -> ZCraftResult<(Vec<u8>, DocxBui
             has_footnotes,
             has_settings,
             &state.hyperlinks,
+            &state.images,
         )
         .as_bytes(),
     )?;
@@ -217,6 +247,9 @@ pub fn build_docx_bytes(spec: &DocxCreateSpec) -> ZCraftResult<(Vec<u8>, DocxBui
     if has_settings {
         archive.write_entry("word/settings.xml", SETTINGS_UPDATE_FIELDS_XML.as_bytes())?;
     }
+    for (_, rel_target, img_bytes) in &state.images {
+        archive.write_entry(&format!("word/{rel_target}"), img_bytes)?;
+    }
 
     let bytes = archive.to_bytes()?;
     let receipt = DocxBuildReceipt {
@@ -229,6 +262,7 @@ pub fn build_docx_bytes(spec: &DocxCreateSpec) -> ZCraftResult<(Vec<u8>, DocxBui
         has_toc: spec.toc,
         hyperlinks_count: state.hyperlinks.len(),
         footnotes_count: state.footnotes.len(),
+        images_embedded: state.images.len(),
     };
     Ok((bytes, receipt))
 }
@@ -566,12 +600,56 @@ fn render_block(
         ZCraftBlock::PageBreak => {
             out.push_str(r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#);
         }
-        ZCraftBlock::Image { path, caption, .. } => {
-            let label = caption.as_deref().unwrap_or(path);
-            out.push_str(&format!(
-                r#"<w:p><w:pPr><w:spacing w:after="120"/></w:pPr><w:r><w:rPr><w:i/><w:color w:val="{muted}"/><w:sz w:val="18"/></w:rPr><w:t>[Image: {}]</w:t></w:r></w:p>"#,
-                escape_xml(label)
-            ));
+        ZCraftBlock::Image {
+            path,
+            caption,
+            max_width_pt,
+            max_height_pt,
+        } => {
+            if let Some(img) = load_embeddable_image(path) {
+                let content_w_pt = (content_w_dxa as f32 / 20.0).max(144.0);
+                let lim_w = max_width_pt.unwrap_or(content_w_pt).clamp(36.0, content_w_pt);
+                let lim_h = max_height_pt.unwrap_or(360.0).clamp(36.0, 640.0);
+                let (draw_w_pt, draw_h_pt) =
+                    fit_image_no_upscale_pt(img.width_px, img.height_px, lim_w, lim_h);
+                let cx = pt_to_emu(draw_w_pt);
+                let cy = pt_to_emu(draw_h_pt);
+                let (num, rid, file_name) = state.register_image(img);
+                let alt = escape_xml(caption.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&file_name));
+                out.push_str(&format!(
+                    concat!(
+                        r#"<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="100" w:after="60"/></w:pPr><w:r><w:drawing>"#,
+                        r#"<wp:inline distT="0" distB="0" distL="0" distR="0">"#,
+                        r#"<wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>"#,
+                        r#"<wp:docPr id="{num}" name="{alt}" descr="{alt}"/>"#,
+                        r#"<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr>"#,
+                        r#"<a:graphic><a:graphicData uri="{ns_pic}">"#,
+                        r#"<pic:pic><pic:nvPicPr><pic:cNvPr id="{num}" name="{file_name}"/><pic:cNvPicPr/></pic:nvPicPr>"#,
+                        r#"<pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>"#,
+                        r#"<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>"#,
+                        r#"</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+                    ),
+                    cx = cx,
+                    cy = cy,
+                    num = num,
+                    alt = alt,
+                    ns_pic = ooxml_ns::NS_DRAWINGML_PIC,
+                    file_name = escape_xml(&file_name),
+                    rid = rid,
+                ));
+                if let Some(cap) = caption.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    out.push_str(&format!(
+                        r#"<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:after="140"/></w:pPr><w:r><w:rPr><w:i/><w:color w:val="{muted}"/><w:sz w:val="18"/></w:rPr><w:t>{}</w:t></w:r></w:p>"#,
+                        escape_xml(cap)
+                    ));
+                }
+            } else {
+                let label = caption.as_deref().unwrap_or(path);
+                out.push_str(&format!(
+                    r#"<w:p><w:pPr><w:spacing w:after="120"/></w:pPr><w:r><w:rPr><w:i/><w:color w:val="{muted}"/><w:sz w:val="18"/></w:rPr><w:t>[Image: {}]</w:t></w:r></w:p>"#,
+                    escape_xml(label)
+                ));
+            }
         }
         ZCraftBlock::Chart { chart } => {
             let mut headers = vec!["Category".to_string()];
@@ -735,6 +813,7 @@ fn content_types_xml(
     has_footer: bool,
     has_footnotes: bool,
     has_settings: bool,
+    media_exts: &BTreeSet<String>,
 ) -> String {
     let hdr = match has_header {
         true => r#"<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>"#,
@@ -758,12 +837,21 @@ fn content_types_xml(
         ),
         false => String::new(),
     };
+    let mut media_defaults = String::new();
+    for ext in media_exts {
+        if let Some(mime) = lookup_image_mime(ext) {
+            media_defaults.push_str(&format!(
+                r#"<Default Extension="{ext}" ContentType="{mime}"/>"#
+            ));
+        }
+    }
     format!(
         concat!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
             r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">"#,
             r#"<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>"#,
             r#"<Default Extension="xml" ContentType="application/xml"/>"#,
+            "{media_defaults}",
             r#"<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>"#,
             r#"<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>"#,
             r#"<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>"#,
@@ -771,6 +859,7 @@ fn content_types_xml(
             r#"<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>"#,
             "{hdr}{ftr}{ftn}{set}</Types>"
         ),
+        media_defaults = media_defaults,
         hdr = hdr,
         ftr = ftr,
         ftn = ftn,
@@ -796,6 +885,7 @@ fn document_rels_xml(
     has_footnotes: bool,
     has_settings: bool,
     hyperlinks: &[(String, String)],
+    images: &[(String, String, Vec<u8>)],
 ) -> String {
     let hdr = match has_header {
         true => r#"<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>"#,
@@ -827,19 +917,27 @@ fn document_rels_xml(
             escape_xml(url)
         ));
     }
+    let mut images_xml = String::new();
+    for (rid, rel_target, _) in images {
+        images_xml.push_str(&format!(
+            r#"<Relationship Id="{rid}" Type="{}" Target="{rel_target}"/>"#,
+            ooxml_ns::REL_TYPE_IMAGE
+        ));
+    }
     format!(
         concat!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
             r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
             r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#,
             r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>"#,
-            "{hdr}{ftr}{ftn}{set}{links_xml}</Relationships>"
+            "{hdr}{ftr}{ftn}{set}{links_xml}{images_xml}</Relationships>"
         ),
         hdr = hdr,
         ftr = ftr,
         ftn = ftn,
         set = set,
         links_xml = links_xml,
+        images_xml = images_xml,
     )
 }
 
