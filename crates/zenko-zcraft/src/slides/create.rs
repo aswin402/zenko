@@ -9,7 +9,7 @@ use crate::error::{ZCraftError, ZCraftResult};
 use crate::fonts::{FontBundle, FontRole};
 use crate::ir::{ZCraftBlock, parse_markdown_to_blocks};
 use crate::media::{fit_image_contain_pt, load_embeddable_image};
-use crate::ooxml::{OoxmlArchive, escape_xml};
+use crate::ooxml::{OoxmlArchive, OoxmlArchiveView, XmlEvent, escape_xml, scan_xml_events};
 use crate::slides::layout_solver::{
     SlideLayoutAudit, SlideOverflowDiag, check_shape_overlaps, fit_paragraphs_to_box,
 };
@@ -32,6 +32,7 @@ pub struct PptxBuildReceipt {
     pub aspect: String,
     pub theme: String,
     pub notes_slides: usize,
+    pub cloned_template: bool,
     pub layout_audit: SlideLayoutAudit,
 }
 
@@ -143,6 +144,43 @@ pub fn markdown_to_slides(md: &str, default_title: Option<&str>) -> Vec<SlideSpe
                 cur.layout = Some(SlideLayoutKind::Image);
                 has_content = true;
             }
+            ZCraftBlock::QrCode { data, label, .. } => {
+                cur.bullets.push(match label {
+                    Some(lbl) => format!("{lbl}: {data}"),
+                    None => format!("QR: {data}"),
+                });
+                has_content = true;
+            }
+            ZCraftBlock::Card { title, subtitle, blocks: inner, .. } => {
+                if let Some(t) = title {
+                    cur.bullets.push(format!("**{t}**"));
+                }
+                if let Some(sub) = subtitle {
+                    cur.bullets.push(sub);
+                }
+                for child in inner {
+                    if let ZCraftBlock::Paragraph { text, .. } = child {
+                        cur.bullets.push(text);
+                    }
+                }
+                has_content = true;
+            }
+            ZCraftBlock::Columns { columns, .. } => {
+                if columns.len() == 2 && cur.left_items.is_empty() && cur.right_items.is_empty() {
+                    for b in &columns[0] {
+                        if let ZCraftBlock::Paragraph { text, .. } | ZCraftBlock::Heading { text, .. } = b {
+                            cur.left_items.push(text.clone());
+                        }
+                    }
+                    for b in &columns[1] {
+                        if let ZCraftBlock::Paragraph { text, .. } | ZCraftBlock::Heading { text, .. } = b {
+                            cur.right_items.push(text.clone());
+                        }
+                    }
+                    cur.layout = Some(SlideLayoutKind::TwoColumn);
+                    has_content = true;
+                }
+            }
             ZCraftBlock::PageBreak => {
                 if has_content {
                     slides.push(std::mem::take(&mut cur));
@@ -209,16 +247,38 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
         ));
     }
 
-    let aspect = SlideAspect::parse(spec.aspect.as_deref());
+    let mut aspect = SlideAspect::parse(spec.aspect.as_deref());
     let theme = resolve_theme(spec.theme.as_deref());
     let fonts = FontBundle::load_system()?;
 
     let mut archive = OoxmlArchive::new();
+    let mut media_exts: BTreeSet<String> = BTreeSet::new();
+    let mut next_image_num = 1usize;
+    let template_manifest = match spec.template_pptx.as_deref() {
+        Some(tpl_bytes) => {
+            let manifest = clone_template_masters_and_theme(
+                tpl_bytes,
+                &mut archive,
+                &mut media_exts,
+                &mut next_image_num,
+            )?;
+            if spec.aspect.is_none()
+                && let Some(tpl_aspect) = manifest.detected_aspect
+            {
+                aspect = tpl_aspect;
+            }
+            Some(manifest)
+        }
+        None => None,
+    };
+    let slide_layout_rel_target = template_manifest
+        .as_ref()
+        .and_then(|m| m.first_layout_rel_target.as_deref())
+        .unwrap_or("../slideLayouts/slideLayout1.xml");
     let slide_count = slides.len();
     let mut notes_indices: Vec<usize> = Vec::new();
     let mut next_chart_num = 1usize;
-    let mut next_image_num = 1usize;
-    let mut media_exts: BTreeSet<String> = BTreeSet::new();
+    let initial_image_num = next_image_num;
     let mut total_svg_elements = 0usize;
     let mut total_animations = 0usize;
     let mut total_auto_fitted = 0usize;
@@ -282,7 +342,8 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
         )?;
         archive.write_entry(
             &format!("ppt/slides/_rels/slide{slide_num}.xml.rels"),
-            render_slide_rels(
+            render_slide_rels_with_layout(
+                slide_layout_rel_target,
                 has_notes,
                 slide_num,
                 chart_num,
@@ -310,10 +371,18 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
     }
 
     let chart_count = next_chart_num - 1;
-    let images_embedded = next_image_num - 1;
+    let images_embedded = next_image_num.saturating_sub(initial_image_num);
+    let cloned_template = template_manifest.as_ref().is_some_and(|m| m.cloned);
     archive.write_entry(
         "[Content_Types].xml",
-        render_content_types(slide_count, &notes_indices, chart_count, &media_exts).as_bytes(),
+        render_content_types(
+            slide_count,
+            &notes_indices,
+            chart_count,
+            &media_exts,
+            template_manifest.as_ref(),
+        )
+        .as_bytes(),
     )?;
     archive.write_entry("_rels/.rels", render_root_rels().as_bytes())?;
     archive.write_entry(
@@ -323,29 +392,31 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
     archive.write_entry("docProps/app.xml", render_app_props(slide_count).as_bytes())?;
     archive.write_entry(
         "ppt/presentation.xml",
-        render_presentation_xml(slide_count, aspect).as_bytes(),
+        render_presentation_xml(slide_count, aspect, template_manifest.as_ref()).as_bytes(),
     )?;
     archive.write_entry(
         "ppt/_rels/presentation.xml.rels",
-        render_presentation_rels(slide_count).as_bytes(),
+        render_presentation_rels(slide_count, template_manifest.as_ref()).as_bytes(),
     )?;
-    archive.write_entry("ppt/theme/theme1.xml", render_theme_xml(theme).as_bytes())?;
-    archive.write_entry(
-        "ppt/slideMasters/slideMaster1.xml",
-        render_slide_master_xml(theme).as_bytes(),
-    )?;
-    archive.write_entry(
-        "ppt/slideMasters/_rels/slideMaster1.xml.rels",
-        render_slide_master_rels().as_bytes(),
-    )?;
-    archive.write_entry(
-        "ppt/slideLayouts/slideLayout1.xml",
-        render_slide_layout_xml().as_bytes(),
-    )?;
-    archive.write_entry(
-        "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
-        render_slide_layout_rels().as_bytes(),
-    )?;
+    if !cloned_template {
+        archive.write_entry("ppt/theme/theme1.xml", render_theme_xml(theme).as_bytes())?;
+        archive.write_entry(
+            "ppt/slideMasters/slideMaster1.xml",
+            render_slide_master_xml(theme).as_bytes(),
+        )?;
+        archive.write_entry(
+            "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+            render_slide_master_rels().as_bytes(),
+        )?;
+        archive.write_entry(
+            "ppt/slideLayouts/slideLayout1.xml",
+            render_slide_layout_xml().as_bytes(),
+        )?;
+        archive.write_entry(
+            "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+            render_slide_layout_rels().as_bytes(),
+        )?;
+    }
 
     let bytes = archive.to_bytes()?;
     let audit = SlideLayoutAudit {
@@ -371,6 +442,7 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
             aspect: aspect.as_str().to_string(),
             theme: theme.id.to_string(),
             notes_slides: notes_indices.len(),
+            cloned_template,
             layout_audit: audit,
         },
     ))
@@ -1610,6 +1682,22 @@ pub(crate) fn render_slide_rels(
     chart_num: Option<usize>,
     image_file: Option<&str>,
 ) -> String {
+    render_slide_rels_with_layout(
+        "../slideLayouts/slideLayout1.xml",
+        has_notes,
+        slide_num,
+        chart_num,
+        image_file,
+    )
+}
+
+fn render_slide_rels_with_layout(
+    layout_target: &str,
+    has_notes: bool,
+    slide_num: usize,
+    chart_num: Option<usize>,
+    image_file: Option<&str>,
+) -> String {
     let notes_rel = if has_notes {
         format!(
             r#"<Relationship Id="rId2" Type="{}" Target="../notesSlides/notesSlide{slide_num}.xml"/>"#,
@@ -1637,11 +1725,12 @@ pub(crate) fn render_slide_rels(
         concat!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
             r#"<Relationships xmlns="{pkg_rels}">"#,
-            r#"<Relationship Id="rId1" Type="{rel_layout}" Target="../slideLayouts/slideLayout1.xml"/>"#,
+            r#"<Relationship Id="rId1" Type="{rel_layout}" Target="{layout_target}"/>"#,
             r#"{notes_rel}{chart_rel}{image_rel}</Relationships>"#
         ),
         pkg_rels = ooxml_ns::NS_PKG_RELS,
         rel_layout = ooxml_ns::REL_TYPE_SLIDE_LAYOUT,
+        layout_target = escape_xml(layout_target),
         notes_rel = notes_rel,
         chart_rel = chart_rel,
         image_rel = image_rel,
@@ -1689,13 +1778,193 @@ pub(crate) fn render_notes_rels(slide_num: usize) -> String {
     )
 }
 
+struct ClonedTemplateManifest {
+    cloned: bool,
+    master_paths: Vec<String>,
+    layout_paths: Vec<String>,
+    theme_paths: Vec<String>,
+    first_layout_rel_target: Option<String>,
+    detected_aspect: Option<SlideAspect>,
+}
+
+/// Clones corporate SlideMasters, SlideLayouts, Themes, and any master/layout-referenced media
+/// byte-for-byte from a template `.pptx` while keeping all OPC relationships & Content_Types valid.
+fn clone_template_masters_and_theme(
+    tpl_bytes: &[u8],
+    archive: &mut OoxmlArchive,
+    media_exts: &mut BTreeSet<String>,
+    next_image_num: &mut usize,
+) -> ZCraftResult<ClonedTemplateManifest> {
+    let tpl = OoxmlArchiveView::from_bytes(tpl_bytes)?;
+    let mut master_paths = Vec::new();
+    let mut layout_paths = Vec::new();
+    let mut theme_paths = Vec::new();
+    let mut rels_paths = Vec::new();
+
+    for name in tpl.entry_names() {
+        if name.starts_with("ppt/slideMasters/") {
+            if name.ends_with(".xml") && !name.contains("/_rels/") {
+                master_paths.push(name.clone());
+            } else if name.ends_with(".rels") {
+                rels_paths.push(name.clone());
+            }
+        } else if name.starts_with("ppt/slideLayouts/") {
+            if name.ends_with(".xml") && !name.contains("/_rels/") {
+                layout_paths.push(name.clone());
+            } else if name.ends_with(".rels") {
+                rels_paths.push(name.clone());
+            }
+        } else if name.starts_with("ppt/theme/") {
+            if name.ends_with(".xml") && !name.contains("/_rels/") {
+                theme_paths.push(name.clone());
+            } else if name.ends_with(".rels") {
+                rels_paths.push(name.clone());
+            }
+        }
+    }
+
+    if master_paths.is_empty() || layout_paths.is_empty() {
+        return Err(ZCraftError::format(
+            "template PPTX is missing `ppt/slideMasters/` or `ppt/slideLayouts/`",
+            "Pass a valid `.pptx` deck as `template_path`.",
+        ));
+    }
+
+    master_paths.sort();
+    layout_paths.sort();
+    theme_paths.sort();
+    rels_paths.sort();
+
+    // Detect aspect ratio from template presentation.xml if present
+    let detected_aspect = tpl
+        .read_entry_utf8("ppt/presentation.xml")
+        .ok()
+        .and_then(|pres| {
+            for ev in scan_xml_events(&pres) {
+                if let XmlEvent::EmptyTag { name, attrs_raw } | XmlEvent::StartTag { name, attrs_raw } = ev
+                    && crate::word::inspect::local_name(name) == "sldSz"
+                {
+                    let cx = crate::word::inspect::extract_xml_attr(attrs_raw, "cx")
+                        .and_then(|v| v.parse::<i64>().ok())?;
+                    let cy = crate::word::inspect::extract_xml_attr(attrs_raw, "cy")
+                        .and_then(|v| v.parse::<i64>().ok())?;
+                    if cy > 0 {
+                        let ratio = cx as f64 / cy as f64;
+                        return Some(if ratio < 1.5 {
+                            SlideAspect::Standard4x3
+                        } else {
+                            SlideAspect::Widescreen16x9
+                        });
+                    }
+                }
+            }
+            None
+        });
+
+    let mut referenced_media: BTreeSet<String> = BTreeSet::new();
+    for path in master_paths
+        .iter()
+        .chain(layout_paths.iter())
+        .chain(theme_paths.iter())
+    {
+        if let Ok(raw) = tpl.read_entry(path) {
+            archive.write_entry(path, &raw)?;
+        }
+    }
+    for rpath in &rels_paths {
+        if let Ok(raw_utf8) = tpl.read_entry_utf8(rpath) {
+            for ev in scan_xml_events(&raw_utf8) {
+                if let XmlEvent::EmptyTag { name, attrs_raw } | XmlEvent::StartTag { name, attrs_raw } = ev
+                    && crate::word::inspect::local_name(name) == "Relationship"
+                    && let Some(target) = crate::word::inspect::extract_xml_attr(attrs_raw, "Target")
+                {
+                    let clean = target.trim().replace('\\', "/");
+                    if let Some(rest) = clean.strip_prefix("../media/") {
+                        referenced_media.insert(format!("ppt/media/{rest}"));
+                    } else if let Some(rest) = clean.strip_prefix("/ppt/media/") {
+                        referenced_media.insert(format!("ppt/media/{rest}"));
+                    } else if let Some(rest) = clean.strip_prefix("media/") {
+                        referenced_media.insert(format!("ppt/media/{rest}"));
+                    }
+                }
+            }
+            archive.write_entry(rpath, raw_utf8.as_bytes())?;
+        }
+    }
+
+    let mut max_tpl_img_num = 0usize;
+    for media_path in &referenced_media {
+        if let Ok(raw) = tpl.read_entry(media_path) {
+            archive.write_entry(media_path, &raw)?;
+            if let Some(ext) = media_path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()) {
+                media_exts.insert(ext);
+            }
+            if let Some(rest) = media_path.strip_prefix("ppt/media/image")
+                && let Some((n_str, _)) = rest.split_once('.')
+                && let Ok(n) = n_str.parse::<usize>()
+            {
+                max_tpl_img_num = max_tpl_img_num.max(n);
+            }
+        }
+    }
+    *next_image_num = (*next_image_num).max(max_tpl_img_num + 1);
+
+    // Prefer a blank layout if named, else first cloned slideLayout
+    let chosen_layout = layout_paths
+        .iter()
+        .find(|p| {
+            tpl.read_entry_utf8(p)
+                .ok()
+                .is_some_and(|xml| xml.contains(r#"type="blank""#))
+        })
+        .or_else(|| layout_paths.first())
+        .cloned();
+    let first_layout_rel_target = chosen_layout.map(|p| {
+        p.strip_prefix("ppt/")
+            .map_or(p.clone(), |r| format!("../{r}"))
+    });
+
+    Ok(ClonedTemplateManifest {
+        cloned: true,
+        master_paths,
+        layout_paths,
+        theme_paths,
+        first_layout_rel_target,
+        detected_aspect,
+    })
+}
+
 fn render_content_types(
     slide_count: usize,
     notes_indices: &[usize],
     chart_count: usize,
     media_exts: &BTreeSet<String>,
+    template: Option<&ClonedTemplateManifest>,
 ) -> String {
     let mut overrides = String::new();
+    if let Some(tpl) = template.filter(|m| m.cloned) {
+        for p in &tpl.master_paths {
+            overrides.push_str(&format!(
+                r#"<Override PartName="/{p}" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>"#
+            ));
+        }
+        for p in &tpl.layout_paths {
+            overrides.push_str(&format!(
+                r#"<Override PartName="/{p}" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>"#
+            ));
+        }
+        for p in &tpl.theme_paths {
+            overrides.push_str(&format!(
+                r#"<Override PartName="/{p}" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>"#
+            ));
+        }
+    } else {
+        overrides.push_str(concat!(
+            r#"<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>"#,
+            r#"<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>"#,
+            r#"<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>"#,
+        ));
+    }
     for i in 1..=slide_count {
         overrides.push_str(&format!(
             r#"<Override PartName="/ppt/slides/slide{i}.xml" ContentType="{}"/>"#,
@@ -1730,9 +1999,6 @@ fn render_content_types(
             r#"<Default Extension="xml" ContentType="application/xml"/>"#,
             r#"{media_defaults}"#,
             r#"<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>"#,
-            r#"<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>"#,
-            r#"<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>"#,
-            r#"<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>"#,
             r#"<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>"#,
             r#"<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>"#,
             r#"{overrides}</Types>"#
@@ -1778,18 +2044,32 @@ fn render_app_props(slide_count: usize) -> String {
     )
 }
 
-fn render_presentation_xml(slide_count: usize, aspect: SlideAspect) -> String {
+fn render_presentation_xml(
+    slide_count: usize,
+    aspect: SlideAspect,
+    template: Option<&ClonedTemplateManifest>,
+) -> String {
     let (cx, cy) = aspect.size_emu();
     let sz_type = match aspect {
         SlideAspect::Widescreen16x9 => "screen16x9",
         SlideAspect::Standard4x3 => "screen4x3",
     };
+    let master_count = template
+        .filter(|m| m.cloned)
+        .map_or(1, |m| m.master_paths.len().max(1));
+    let mut master_ids = String::new();
+    for i in 0..master_count {
+        master_ids.push_str(&format!(
+            r#"<p:sldMasterId id="{}" r:id="rIdM{}"/>"#,
+            2_147_483_648u64 + (i as u64),
+            i + 1
+        ));
+    }
     let mut sld_ids = String::new();
     for i in 1..=slide_count {
         sld_ids.push_str(&format!(
-            r#"<p:sldId id="{}" r:id="rId{}"/>"#,
-            255 + i,
-            10 + i
+            r#"<p:sldId id="{}" r:id="rIdS{i}"/>"#,
+            255 + i
         ));
     }
     format!(
@@ -1798,12 +2078,13 @@ fn render_presentation_xml(slide_count: usize, aspect: SlideAspect) -> String {
             r#"<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" "#,
             r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" "#,
             r#"xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">"#,
-            r#"<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>"#,
+            r#"<p:sldMasterIdLst>{master_ids}</p:sldMasterIdLst>"#,
             r#"<p:sldIdLst>{sld_ids}</p:sldIdLst>"#,
             r#"<p:sldSz cx="{cx}" cy="{cy}" type="{sz_type}"/>"#,
             r#"<p:notesSz cx="6858000" cy="9144000"/>"#,
             r#"</p:presentation>"#
         ),
+        master_ids = master_ids,
         sld_ids = sld_ids,
         cx = cx,
         cy = cy,
@@ -1811,15 +2092,37 @@ fn render_presentation_xml(slide_count: usize, aspect: SlideAspect) -> String {
     )
 }
 
-fn render_presentation_rels(slide_count: usize) -> String {
-    let mut rels = String::from(concat!(
-        r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>"#,
-        r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>"#
-    ));
+fn render_presentation_rels(
+    slide_count: usize,
+    template: Option<&ClonedTemplateManifest>,
+) -> String {
+    let mut rels = String::new();
+    if let Some(tpl) = template.filter(|m| m.cloned) {
+        for (i, mp) in tpl.master_paths.iter().enumerate() {
+            let target = mp.strip_prefix("ppt/").unwrap_or(mp);
+            rels.push_str(&format!(
+                r#"<Relationship Id="rIdM{}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="{}"/>"#,
+                i + 1,
+                escape_xml(target)
+            ));
+        }
+        for (i, tp) in tpl.theme_paths.iter().enumerate() {
+            let target = tp.strip_prefix("ppt/").unwrap_or(tp);
+            rels.push_str(&format!(
+                r#"<Relationship Id="rIdT{}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="{}"/>"#,
+                i + 1,
+                escape_xml(target)
+            ));
+        }
+    } else {
+        rels.push_str(concat!(
+            r#"<Relationship Id="rIdM1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>"#,
+            r#"<Relationship Id="rIdT1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>"#
+        ));
+    }
     for i in 1..=slide_count {
         rels.push_str(&format!(
-            r#"<Relationship Id="rId{}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide{i}.xml"/>"#,
-            10 + i
+            r#"<Relationship Id="rIdS{i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide{i}.xml"/>"#
         ));
     }
     format!(

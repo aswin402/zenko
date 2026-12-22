@@ -328,6 +328,9 @@ pub struct PptxCreateSpec {
     pub slides: Vec<SlideSpec>,
     #[serde(default)]
     pub variables: Option<serde_json::Value>,
+    /// Optional corporate `.pptx` template bytes whose SlideMaster, SlideLayouts, and Theme are cloned intact.
+    #[serde(skip)]
+    pub template_pptx: Option<Vec<u8>>,
 }
 
 fn default_true() -> bool {

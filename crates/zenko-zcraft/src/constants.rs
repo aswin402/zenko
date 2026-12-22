@@ -335,6 +335,8 @@ pub const PPTX_PDF_EXPORT_MODES: &[&str] = &[
 ];
 pub const INGEST_OUTPUT_MODES: &[&str] = &["markdown", "chunks", "json"];
 pub const PDF_ORIENTATIONS: &[&str] = &["portrait", "landscape"];
+pub const PDF_CONFORMANCE_PROFILES: &[&str] =
+    &["standard", "pdf_a2b", "pdf_a3b", "pdf_ua1", "pdf_a2b_ua1"];
 pub const PDF_VALID_ROTATIONS: &[i64] = &[0, 90, 180, 270];
 pub const PDF_SENSITIVE_INFO_KEYS: &[&[u8]] = &[
     b"Author",

@@ -1395,6 +1395,9 @@ pub(crate) enum ZCraftCmd {
         /// Optional diagonal translucent watermark text
         #[arg(long)]
         watermark: Option<String>,
+        /// Optional PDF archival/accessibility profile (`standard` | `pdf_a2b` | `pdf_a3b` | `pdf_ua1` | `pdf_a2b_ua1`)
+        #[arg(long)]
+        conformance: Option<String>,
         /// Omit `Page N / M` footer
         #[arg(long)]
         no_page_numbers: bool,
@@ -1611,6 +1614,9 @@ pub(crate) enum ZCraftCmd {
         /// Optional JSON object string of template variables (`{{var}}`, `{{#if}}`, `{{#each}}`)
         #[arg(long)]
         vars_json: Option<String>,
+        /// Optional corporate `.pptx` template path whose SlideMaster/Layouts/Theme are cloned intact
+        #[arg(long)]
+        template: Option<PathBuf>,
     },
     /// Surgically edit a `.pptx` deck while preserving SlideMasters, Themes, Charts, and Media byte-for-byte
     EditPptx {
@@ -2053,6 +2059,25 @@ pub(crate) enum ZCraftCmd {
         file_a: PathBuf,
         /// Second file
         file_b: PathBuf,
+    },
+    /// Visually compare two PDF/DOCX/XLSX/PPTX files pixel-by-pixel and write a Vermilion diff heatmap PNG
+    VisualDiff {
+        /// First document (PDF, DOCX, XLSX, or PPTX)
+        file_a: PathBuf,
+        /// Second document (PDF, DOCX, XLSX, or PPTX)
+        file_b: PathBuf,
+        /// Optional 1-based page range (default `1..=min(pages, 16)`)
+        #[arg(long)]
+        pages: Option<String>,
+        /// Rasterization DPI (`72..300`, default `110`)
+        #[arg(long, default_value_t = 110.0)]
+        dpi: f32,
+        /// Per-channel RGBA delta threshold (`0..255`, default `8`)
+        #[arg(long, default_value_t = 8)]
+        threshold: u8,
+        /// Optional output PNG path for Page-1 heatmap overlay
+        #[arg(short, long)]
+        output: Option<PathBuf>,
     },
     /// Run built-in deterministic full-suite ZCraft PDF, DOCX, XLSX, PPTX, Archive & QA latency benchmark
     Bench,

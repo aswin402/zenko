@@ -15,32 +15,38 @@ use crate::constants::{
     CODE_LINE_HEIGHT_RATIO, DEFAULT_MARGIN_PT, DocumentTheme, FONT_SIZE_BODY, FONT_SIZE_CODE,
     FONT_SIZE_DOC_SUBTITLE, FONT_SIZE_DOC_TITLE, FONT_SIZE_FOOTER, FONT_SIZE_H1, FONT_SIZE_H2,
     FONT_SIZE_H3, FONT_SIZE_H4, FONT_SIZE_TABLE, LINE_HEIGHT_RATIO, MAX_MARGIN_PT, MIN_MARGIN_PT,
-    PARAGRAPH_GAP_PT, Rgb8, SECTION_GAP_PT, TABLE_CELL_PAD_X, TABLE_CELL_PAD_Y, resolve_page_size,
-    resolve_theme,
+    PARAGRAPH_GAP_PT, PDF_CONFORMANCE_PROFILES, Rgb8, SECTION_GAP_PT, TABLE_CELL_PAD_X,
+    TABLE_CELL_PAD_Y, resolve_page_size, resolve_theme,
 };
 use crate::error::{ZCraftError, ZCraftResult};
 use crate::fonts::{FontBundle, FontRole};
 use crate::ir::{CellAlign, TaskItem, ZCraftBlock, parse_markdown_to_blocks_rich};
+use crate::media::decode_krilla_image;
 use crate::pdf::inline::{
     INLINE_CODE_PAD_X, InlineStyle, WrappedRichLine, parse_inline_spans, wrap_inline_spans,
 };
-use krilla::Document;
-use krilla::color::rgb;
-use krilla::geom::{Path, PathBuilder, Point, Rect, Size, Transform};
-use krilla::image::Image;
+use crate::qr::{QrMatrix, draw_qr_on_surface, encode_qr_matrix};
 use krilla::action::{Action, LinkAction};
 use krilla::annotation::{Annotation, LinkAnnotation, Target};
+use krilla::color::rgb;
+use krilla::configure::{Accessibility, Archival, ConfigurationBuilder};
 use krilla::destination::{Destination, XyzDestination};
-use krilla::outline::{Outline, OutlineNode};
-use krilla::metadata::Metadata;
+use krilla::geom::{Path, PathBuilder, Point, Rect, Size, Transform};
+use krilla::image::Image;
+use krilla::metadata::{DateTime, Metadata};
 use krilla::num::NormalizedF32;
+use krilla::outline::{Outline, OutlineNode};
 use krilla::page::PageSettings;
 use krilla::paint::{Fill, FillRule, LineCap, LineJoin, Stroke};
 use krilla::surface::Surface;
+use krilla::tagging::{
+    Artifact, ArtifactType, ContentTag, Identifier, Tag, TagGroup, TagTree,
+};
 use krilla::text::TextDirection;
+use krilla::{Document, SerializeSettings};
 use serde::{Deserialize, Serialize};
-use std::path::Path as StdPath;
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::num::NonZeroU16;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct PdfMargins {
@@ -116,16 +122,94 @@ pub struct PdfCreateSpec {
     pub cover_page: bool,
     #[serde(default)]
     pub watermark: Option<String>,
+    /// Optional PDF conformance/accessibility profile (`standard` | `pdf_a2b` | `pdf_a3b` | `pdf_ua1` | `pdf_a2b_ua1`)
+    #[serde(default)]
+    pub conformance: Option<String>,
     #[serde(default)]
     pub markdown: Option<String>,
     #[serde(default)]
     pub blocks: Vec<ZCraftBlock>,
     #[serde(default)]
     pub variables: Option<serde_json::Value>,
+    /// Optional in-memory raster image payloads keyed by virtual paths (e.g. `mem://word/media/image1.png`)
+    #[serde(skip)]
+    pub embedded_media: BTreeMap<String, Vec<u8>>,
 }
 
 fn default_true() -> bool {
     true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PdfConformanceProfile {
+    Standard,
+    PdfA2b,
+    PdfA3b,
+    PdfUa1,
+    PdfA2bUa1,
+}
+
+impl PdfConformanceProfile {
+    fn parse(raw: Option<&str>) -> ZCraftResult<Self> {
+        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("") | Some("standard") => Ok(Self::Standard),
+            Some("pdf_a2b" | "pdf/a-2b" | "a2b") => Ok(Self::PdfA2b),
+            Some("pdf_a3b" | "pdf/a-3b" | "a3b") => Ok(Self::PdfA3b),
+            Some("pdf_ua1" | "pdf/ua-1" | "ua1" | "tagged") => Ok(Self::PdfUa1),
+            Some("pdf_a2b_ua1" | "pdf/a-2b+ua-1" | "a2b_ua1") => Ok(Self::PdfA2bUa1),
+            Some(other) => Err(ZCraftError::invalid_arg(
+                format!("unsupported PDF conformance profile `{other}`"),
+                format!("Valid profiles: {}", PDF_CONFORMANCE_PROFILES.join(", ")),
+            )),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::PdfA2b => "pdf_a2b",
+            Self::PdfA3b => "pdf_a3b",
+            Self::PdfUa1 => "pdf_ua1",
+            Self::PdfA2bUa1 => "pdf_a2b_ua1",
+        }
+    }
+
+    fn wants_tagging(self) -> bool {
+        matches!(self, Self::PdfUa1 | Self::PdfA2bUa1)
+    }
+
+    fn serialize_settings(self) -> ZCraftResult<SerializeSettings> {
+        let mut builder = ConfigurationBuilder::new();
+        match self {
+            Self::Standard => {}
+            Self::PdfA2b => {
+                builder = builder.with_archival_validator(Archival::A2_B);
+            }
+            Self::PdfA3b => {
+                builder = builder.with_archival_validator(Archival::A3_B);
+            }
+            Self::PdfUa1 => {
+                builder = builder.with_accessibility_validator(Accessibility::UA1);
+            }
+            Self::PdfA2bUa1 => {
+                builder = builder
+                    .with_archival_validator(Archival::A2_B)
+                    .with_accessibility_validator(Accessibility::UA1);
+            }
+        }
+        let configuration = builder.finish().map_err(|e| {
+            ZCraftError::layout(
+                format!("invalid PDF conformance configuration: {e:?}"),
+                "Use `standard`, `pdf_a2b`, `pdf_a3b`, `pdf_ua1`, or `pdf_a2b_ua1`.",
+            )
+        })?;
+        Ok(SerializeSettings {
+            configuration,
+            enable_tagging: self.wants_tagging(),
+            xmp_metadata: true,
+            ..Default::default()
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -136,6 +220,10 @@ pub struct PdfBuildReceipt {
     pub theme: String,
     pub page_size: String,
     pub fonts_embedded: Vec<String>,
+    #[serde(default)]
+    pub conformance: String,
+    #[serde(default)]
+    pub tagged: bool,
     #[serde(default)]
     pub bookmarks_count: usize,
     #[serde(default)]
@@ -148,7 +236,21 @@ pub struct PdfBuildReceipt {
 
 // ── Retained Vector Draw Command List (Enables 2-Pass Total Page Count & TOC) ─
 
+#[derive(Debug, Clone)]
+enum SemanticTag {
+    Heading { level: u8, title: String },
+    Paragraph,
+    BlockQuote,
+    Code,
+    Figure { alt: String },
+    Div,
+}
+
 enum DrawOp {
+    BeginTag(SemanticTag),
+    EndTag,
+    BeginArtifact(ArtifactType),
+    EndArtifact,
     FillRect {
         x: f32,
         y: f32,
@@ -212,6 +314,14 @@ enum DrawOp {
         spec: crate::charts::ChartSpec,
         theme: &'static DocumentTheme,
     },
+    QrCode {
+        x: f32,
+        y: f32,
+        size_pt: f32,
+        matrix: QrMatrix,
+        fg: Rgb8,
+        bg: Rgb8,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -245,11 +355,15 @@ struct PagePlan {
 struct LayoutEngine<'a> {
     fonts: &'a FontBundle,
     theme: &'static DocumentTheme,
+    embedded_media: &'a BTreeMap<String, Vec<u8>>,
     page_w: f32,
     page_h: f32,
     margins: PdfMargins,
     header_reserve: f32,
     footer_reserve: f32,
+    region_stack: Vec<(f32, f32)>,
+    allow_page_break: bool,
+    tag_depth: usize,
     pages: Vec<PagePlan>,
     headings: Vec<HeadingAnchor>,
     y: f32,
@@ -257,9 +371,11 @@ struct LayoutEngine<'a> {
 }
 
 impl<'a> LayoutEngine<'a> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         fonts: &'a FontBundle,
         theme: &'static DocumentTheme,
+        embedded_media: &'a BTreeMap<String, Vec<u8>>,
         page_w: f32,
         page_h: f32,
         margins: PdfMargins,
@@ -277,11 +393,15 @@ impl<'a> LayoutEngine<'a> {
         let mut engine = Self {
             fonts,
             theme,
+            embedded_media,
             page_w,
             page_h,
             margins,
             header_reserve,
             footer_reserve,
+            region_stack: Vec::new(),
+            allow_page_break: true,
+            tag_depth: 0,
             pages: Vec::new(),
             headings: Vec::new(),
             y: margins.top + header_reserve,
@@ -292,11 +412,17 @@ impl<'a> LayoutEngine<'a> {
     }
 
     fn content_x(&self) -> f32 {
-        self.margins.left
+        self.region_stack
+            .last()
+            .map_or(self.margins.left, |&(x, _)| x)
     }
 
     fn content_w(&self) -> f32 {
-        (self.page_w - self.margins.left - self.margins.right).max(72.0)
+        self.region_stack
+            .last()
+            .map_or((self.page_w - self.margins.left - self.margins.right).max(72.0), |&(_, w)| {
+                w.max(48.0)
+            })
     }
 
     fn top_y(&self) -> f32 {
@@ -318,6 +444,7 @@ impl<'a> LayoutEngine<'a> {
     fn start_new_page(&mut self) {
         let mut ops = Vec::new();
         if self.theme.paint_page_bg {
+            ops.push(DrawOp::BeginArtifact(ArtifactType::Background));
             ops.push(DrawOp::FillRect {
                 x: 0.0,
                 y: 0.0,
@@ -326,6 +453,7 @@ impl<'a> LayoutEngine<'a> {
                 color: self.theme.page_bg,
                 opacity: 1.0,
             });
+            ops.push(DrawOp::EndArtifact);
         }
         self.pages.push(PagePlan {
             ops,
@@ -335,7 +463,7 @@ impl<'a> LayoutEngine<'a> {
     }
 
     fn ensure_space(&mut self, needed_h: f32) {
-        if needed_h > self.remaining_h() && self.y > self.top_y() + 1.0 {
+        if self.allow_page_break && needed_h > self.remaining_h() && self.y > self.top_y() + 1.0 {
             self.start_new_page();
         }
     }
@@ -840,7 +968,277 @@ impl<'a> LayoutEngine<'a> {
         self.y += chart_h + SECTION_GAP_PT;
     }
 
+    fn render_qr_code(&mut self, data: &str, label: Option<&str>, size_pt: Option<f32>) {
+        let qr = match encode_qr_matrix(data) {
+            Ok(m) => m,
+            Err(e) => {
+                self.warnings.push(format!("qr_code skipped ({e})"));
+                return;
+            }
+        };
+        let dim = size_pt.unwrap_or(92.0).clamp(48.0, self.content_w().min(220.0));
+        let lbl_h = if label.is_some_and(|l| !l.trim().is_empty()) {
+            14.0
+        } else {
+            0.0
+        };
+        self.ensure_space(dim + lbl_h + PARAGRAPH_GAP_PT);
+        let x = self.content_x() + (self.content_w() - dim) * 0.5;
+        let top = self.y;
+        self.push_op(DrawOp::QrCode {
+            x,
+            y: top,
+            size_pt: dim,
+            matrix: qr,
+            fg: Rgb8::new(10, 10, 11),
+            bg: Rgb8::new(255, 255, 255),
+        });
+        self.push_op(DrawOp::StrokeRect {
+            x,
+            y: top,
+            w: dim,
+            h: dim,
+            width: 0.5,
+            color: self.theme.border,
+        });
+        self.y = top + dim + 4.0;
+        if let Some(lbl) = label.map(str::trim).filter(|s| !s.is_empty()) {
+            let tw = self.fonts.face(FontRole::Regular).measure_width_pt(FONT_SIZE_FOOTER, lbl);
+            let lx = (self.content_x() + (self.content_w() - tw) * 0.5).max(self.content_x());
+            self.push_op(DrawOp::Text {
+                x: lx,
+                baseline_y: self.y + FONT_SIZE_FOOTER * 0.85,
+                role: FontRole::Regular,
+                size_pt: FONT_SIZE_FOOTER,
+                color: self.theme.ink_muted,
+                opacity: 1.0,
+                text: lbl.to_string(),
+            });
+            self.y += lbl_h;
+        }
+        self.y += PARAGRAPH_GAP_PT;
+    }
+
+    fn measure_nested_height(&self, x: f32, w: f32, blocks: &[ZCraftBlock]) -> f32 {
+        let mut probe = LayoutEngine::new(
+            self.fonts,
+            self.theme,
+            self.embedded_media,
+            self.page_w,
+            self.page_h,
+            self.margins,
+            false,
+            false,
+        );
+        probe.allow_page_break = false;
+        probe.region_stack.push((x, w));
+        let start_y = probe.y;
+        for b in blocks {
+            probe.render_block(b);
+        }
+        (probe.y - start_y).max(0.0)
+    }
+
+    fn render_card(
+        &mut self,
+        title: Option<&str>,
+        subtitle: Option<&str>,
+        accent_bar: bool,
+        blocks: &[ZCraftBlock],
+    ) {
+        let pad_x = 12.0_f32;
+        let pad_y = 10.0_f32;
+        let card_x = self.content_x();
+        let card_w = self.content_w();
+        let inner_x = card_x + pad_x;
+        let inner_w = (card_w - pad_x * 2.0).max(48.0);
+
+        let title_opt = title.map(str::trim).filter(|s| !s.is_empty());
+        let sub_opt = subtitle.map(str::trim).filter(|s| !s.is_empty());
+        let header_h = match (title_opt.is_some(), sub_opt.is_some()) {
+            (true, true) => 34.0,
+            (true, false) => 20.0,
+            (false, true) => 16.0,
+            (false, false) => 0.0,
+        };
+        let body_h = self.measure_nested_height(inner_x, inner_w, blocks);
+        let est_h = pad_y * 2.0 + header_h + body_h;
+        self.ensure_space(est_h + PARAGRAPH_GAP_PT);
+
+        let top = self.y;
+        let page_idx = self.current_page_idx();
+        let op_insert_idx = self.pages.get(page_idx).map_or(0, |p| p.ops.len());
+
+        let prev_break = self.allow_page_break;
+        self.allow_page_break = false;
+        self.y = top + pad_y;
+
+        if let Some(t) = title_opt {
+            self.push_op(DrawOp::Text {
+                x: inner_x,
+                baseline_y: self.y + FONT_SIZE_H3 * 0.85,
+                role: FontRole::Bold,
+                size_pt: FONT_SIZE_H3,
+                color: self.theme.ink_primary,
+                opacity: 1.0,
+                text: t.to_string(),
+            });
+            self.y += FONT_SIZE_H3 * 1.35;
+        }
+        if let Some(s) = sub_opt {
+            self.push_op(DrawOp::Text {
+                x: inner_x,
+                baseline_y: self.y + FONT_SIZE_FOOTER * 0.9,
+                role: FontRole::Regular,
+                size_pt: FONT_SIZE_FOOTER + 0.5,
+                color: self.theme.ink_muted,
+                opacity: 1.0,
+                text: s.to_string(),
+            });
+            self.y += 14.0;
+        }
+
+        self.region_stack.push((inner_x, inner_w));
+        for child in blocks {
+            self.render_block(child);
+        }
+        self.region_stack.pop();
+        self.allow_page_break = prev_break;
+
+        let card_h = (self.y - top + pad_y).max(28.0);
+        if let Some(page) = self.pages.get_mut(page_idx) {
+            let mut chrome = vec![
+                DrawOp::FillRect {
+                    x: card_x,
+                    y: top,
+                    w: card_w,
+                    h: card_h,
+                    color: self.theme.surface,
+                    opacity: 1.0,
+                },
+                DrawOp::StrokeRect {
+                    x: card_x,
+                    y: top,
+                    w: card_w,
+                    h: card_h,
+                    width: 0.65,
+                    color: self.theme.border,
+                },
+            ];
+            if accent_bar {
+                chrome.push(DrawOp::FillRect {
+                    x: card_x,
+                    y: top,
+                    w: card_w,
+                    h: 2.5,
+                    color: self.theme.accent,
+                    opacity: 1.0,
+                });
+            }
+            page.ops.splice(op_insert_idx..op_insert_idx, chrome);
+        }
+        self.y = top + card_h + PARAGRAPH_GAP_PT;
+    }
+
+    fn render_columns(&mut self, columns: &[Vec<ZCraftBlock>], ratios: &[f32], gap_pt: Option<f32>) {
+        if columns.is_empty() {
+            return;
+        }
+        let col_count = columns.len().min(4);
+        let gap = gap_pt.unwrap_or(14.0).clamp(4.0, 48.0);
+        let base_x = self.content_x();
+        let total_w = self.content_w();
+        let avail_w = (total_w - gap * (col_count.saturating_sub(1) as f32)).max(72.0);
+
+        let raw_weights: Vec<f32> = (0..col_count)
+            .map(|i| ratios.get(i).copied().filter(|w| *w > 0.01).unwrap_or(1.0))
+            .collect();
+        let weight_sum: f32 = raw_weights.iter().sum::<f32>().max(0.01);
+        let col_widths: Vec<f32> = raw_weights
+            .iter()
+            .map(|w| avail_w * (*w / weight_sum))
+            .collect();
+
+        let mut max_est_h = 0.0_f32;
+        let mut cx = base_x;
+        for (i, col_blocks) in columns.iter().take(col_count).enumerate() {
+            let cw = col_widths[i];
+            let h = self.measure_nested_height(cx, cw, col_blocks);
+            max_est_h = max_est_h.max(h);
+            cx += cw + gap;
+        }
+        self.ensure_space(max_est_h + PARAGRAPH_GAP_PT);
+
+        let start_y = self.y;
+        let prev_break = self.allow_page_break;
+        self.allow_page_break = false;
+        let mut max_bottom = start_y;
+        cx = base_x;
+        for (i, col_blocks) in columns.iter().take(col_count).enumerate() {
+            let cw = col_widths[i];
+            self.y = start_y;
+            self.region_stack.push((cx, cw));
+            for child in col_blocks {
+                self.render_block(child);
+            }
+            self.region_stack.pop();
+            max_bottom = max_bottom.max(self.y);
+            cx += cw + gap;
+        }
+        self.allow_page_break = prev_break;
+        self.y = max_bottom + PARAGRAPH_GAP_PT;
+    }
+
     fn render_block(&mut self, block: &ZCraftBlock) {
+        let sem_tag = if self.tag_depth == 0 {
+            match block {
+                ZCraftBlock::Heading { level, text } => Some(SemanticTag::Heading {
+                    level: (*level).clamp(1, 6),
+                    title: text.trim().to_string(),
+                }),
+                ZCraftBlock::Paragraph { .. }
+                | ZCraftBlock::BulletList { .. }
+                | ZCraftBlock::OrderedList { .. }
+                | ZCraftBlock::TaskList { .. } => Some(SemanticTag::Paragraph),
+                ZCraftBlock::Callout { .. } => Some(SemanticTag::BlockQuote),
+                ZCraftBlock::CodeBlock { .. } => Some(SemanticTag::Code),
+                ZCraftBlock::Image { caption, path, .. } => Some(SemanticTag::Figure {
+                    alt: caption
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(path)
+                        .to_string(),
+                }),
+                ZCraftBlock::Chart { chart } => Some(SemanticTag::Figure {
+                    alt: chart
+                        .title
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or("Data Chart")
+                        .to_string(),
+                }),
+                ZCraftBlock::QrCode { data, label, .. } => Some(SemanticTag::Figure {
+                    alt: label
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|l| format!("QR Code: {l} ({data})"))
+                        .unwrap_or_else(|| format!("QR Code: {data}")),
+                }),
+                ZCraftBlock::Table { .. }
+                | ZCraftBlock::KeyValue { .. }
+                | ZCraftBlock::Card { .. }
+                | ZCraftBlock::Columns { .. } => Some(SemanticTag::Div),
+                ZCraftBlock::Divider | ZCraftBlock::PageBreak => None,
+            }
+        } else {
+            None
+        };
+
+        if let Some(ref tag) = sem_tag {
+            self.push_op(DrawOp::BeginTag(tag.clone()));
+            self.tag_depth += 1;
+        }
+
         match block {
             ZCraftBlock::Heading { level, text } => self.render_heading(*level, text),
             ZCraftBlock::Paragraph {
@@ -870,12 +1268,33 @@ impl<'a> LayoutEngine<'a> {
                 max_height_pt,
             } => self.render_image(path, caption.as_deref(), *max_width_pt, *max_height_pt),
             ZCraftBlock::Chart { chart } => self.render_chart(chart),
+            ZCraftBlock::QrCode {
+                data,
+                label,
+                size_pt,
+            } => self.render_qr_code(data, label.as_deref(), *size_pt),
+            ZCraftBlock::Card {
+                title,
+                subtitle,
+                accent_bar,
+                blocks,
+            } => self.render_card(title.as_deref(), subtitle.as_deref(), *accent_bar, blocks),
+            ZCraftBlock::Columns {
+                columns,
+                ratios,
+                gap_pt,
+            } => self.render_columns(columns, ratios, *gap_pt),
             ZCraftBlock::Divider => self.render_divider(),
             ZCraftBlock::PageBreak => {
-                if self.y > self.top_y() + 1.0 {
+                if self.allow_page_break && self.y > self.top_y() + 1.0 {
                     self.start_new_page();
                 }
             }
+        }
+
+        if sem_tag.is_some() {
+            self.tag_depth = self.tag_depth.saturating_sub(1);
+            self.push_op(DrawOp::EndTag);
         }
     }
 
@@ -1490,34 +1909,22 @@ impl<'a> LayoutEngine<'a> {
         max_w_opt: Option<f32>,
         max_h_opt: Option<f32>,
     ) {
-        let img_bytes = match std::fs::read(path) {
-            Ok(b) => b,
-            Err(e) => {
-                self.warnings
-                    .push(format!("image `{path}` skipped (read failed: {e})"));
-                return;
+        let img_bytes = if let Some(mem) = self.embedded_media.get(path) {
+            mem.clone()
+        } else {
+            match std::fs::read(path) {
+                Ok(b) => b,
+                Err(e) => {
+                    self.warnings
+                        .push(format!("image `{path}` skipped (read failed: {e})"));
+                    return;
+                }
             }
         };
-        let ext = StdPath::new(path)
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let data = Arc::new(img_bytes).into();
-        let loaded = match ext.as_str() {
-            "png" => Image::from_png(data, true),
-            "jpg" | "jpeg" => Image::from_jpeg(data, true),
-            "gif" => Image::from_gif(data, true),
-            "webp" => Image::from_webp(data, true),
-            other => Err(format!("unsupported image extension `{other}`")),
-        };
-        let image = match loaded {
-            Ok(img) => img,
-            Err(e) => {
-                self.warnings
-                    .push(format!("image `{path}` skipped ({e})"));
-                return;
-            }
+        let Some(image) = decode_krilla_image(img_bytes) else {
+            self.warnings
+                .push(format!("image `{path}` skipped (unsupported or corrupted raster image)"));
+            return;
         };
         let (px_w, px_h) = image.size();
         if px_w == 0 || px_h == 0 {
@@ -1598,6 +2005,7 @@ impl<'a> LayoutEngine<'a> {
         for (idx, page) in self.pages.iter_mut().enumerate() {
             let skip_chrome = idx == 0 && spec.cover_page;
             if let Some(wm) = watermark {
+                page.ops.push(DrawOp::BeginArtifact(ArtifactType::Watermark));
                 page.ops.push(DrawOp::RotatedText {
                     cx: self.page_w * 0.5,
                     cy: self.page_h * 0.5,
@@ -1608,6 +2016,7 @@ impl<'a> LayoutEngine<'a> {
                     opacity: 0.11,
                     text: wm.to_string(),
                 });
+                page.ops.push(DrawOp::EndArtifact);
             }
             if skip_chrome {
                 continue;
@@ -1616,6 +2025,7 @@ impl<'a> LayoutEngine<'a> {
                 && idx > 0
             {
                 let hy = self.margins.top - 6.0;
+                page.ops.push(DrawOp::BeginArtifact(ArtifactType::PaginationOther));
                 page.ops.push(DrawOp::Text {
                     x: self.margins.left,
                     baseline_y: hy,
@@ -1633,9 +2043,11 @@ impl<'a> LayoutEngine<'a> {
                     width: 0.4,
                     color: self.theme.border,
                 });
+                page.ops.push(DrawOp::EndArtifact);
             }
             if spec.page_numbers || custom_footer.is_some() {
                 let fy = self.page_h - self.margins.bottom + 12.0;
+                page.ops.push(DrawOp::BeginArtifact(ArtifactType::PaginationOther));
                 page.ops.push(DrawOp::StrokeLine {
                     x1: self.margins.left,
                     y1: fy - 11.0,
@@ -1692,6 +2104,7 @@ impl<'a> LayoutEngine<'a> {
                         text: label,
                     });
                 }
+                page.ops.push(DrawOp::EndArtifact);
             }
         }
     }
@@ -1926,10 +2339,21 @@ pub fn build_pdf_bytes(spec: &PdfCreateSpec) -> ZCraftResult<(Vec<u8>, PdfBuildR
             .as_deref()
             .is_some_and(|s| !s.trim().is_empty());
 
+    let conformance = PdfConformanceProfile::parse(spec.conformance.as_deref())?;
+    let tagging_enabled = conformance.wants_tagging();
+    let serialize_settings = conformance.serialize_settings()?;
+
     // Pass 1 (only when `toc: true`): lay out body cleanly to discover exact heading pages & Y coords
     let toc_headings: Vec<HeadingAnchor> = if spec.toc {
         let mut probe = LayoutEngine::new(
-            &fonts, theme, page_w, page_h, margins, has_header, has_footer,
+            &fonts,
+            theme,
+            &spec.embedded_media,
+            page_w,
+            page_h,
+            margins,
+            has_header,
+            has_footer,
         );
         if !spec.cover_page {
             probe.render_cover_banner(spec);
@@ -1944,7 +2368,14 @@ pub fn build_pdf_bytes(spec: &PdfCreateSpec) -> ZCraftResult<(Vec<u8>, PdfBuildR
 
     // Pass 2: final layout with optional Cover Page + exact 2-pass TOC + body + footnotes
     let mut engine = LayoutEngine::new(
-        &fonts, theme, page_w, page_h, margins, has_header, has_footer,
+        &fonts,
+        theme,
+        &spec.embedded_media,
+        page_w,
+        page_h,
+        margins,
+        has_header,
+        has_footer,
     );
 
     if spec.cover_page {
@@ -1955,7 +2386,14 @@ pub fn build_pdf_bytes(spec: &PdfCreateSpec) -> ZCraftResult<(Vec<u8>, PdfBuildR
         let cover_pages = engine.pages.len() - 1;
         // Measure exact page count of TOC block cleanly on a lightweight scratch engine
         let mut toc_probe = LayoutEngine::new(
-            &fonts, theme, page_w, page_h, margins, has_header, has_footer,
+            &fonts,
+            theme,
+            &spec.embedded_media,
+            page_w,
+            page_h,
+            margins,
+            has_header,
+            has_footer,
         );
         toc_probe.render_toc_section(&toc_headings, 0);
         let toc_pages = toc_probe.pages.len();
@@ -1977,14 +2415,19 @@ pub fn build_pdf_bytes(spec: &PdfCreateSpec) -> ZCraftResult<(Vec<u8>, PdfBuildR
     engine.render_footnotes(&footnotes);
     engine.apply_running_chrome(spec);
 
-    // Emit all retained pages + clickable annotations + native PDF Outline into krilla Document
-    let mut doc = Document::new();
+    // Emit all retained pages + clickable annotations + native PDF Outline + optional Tagged PDF tree
+    let mut doc = Document::new_with(serialize_settings);
+    let doc_title = spec
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Zenko ZCraft Document");
     let mut meta = Metadata::new()
         .creator("Zenko ZCraft".to_string())
-        .language("en".to_string());
-    if let Some(t) = spec.title.as_deref().filter(|s| !s.trim().is_empty()) {
-        meta = meta.title(t.to_string());
-    }
+        .language("en".to_string())
+        .title(doc_title.to_string())
+        .creation_date(current_utc_pdf_datetime());
     if let Some(s) = spec.subject.as_deref().filter(|s| !s.trim().is_empty()) {
         meta = meta.description(s.to_string());
     }
@@ -2002,12 +2445,85 @@ pub fn build_pdf_bytes(spec: &PdfCreateSpec) -> ZCraftResult<(Vec<u8>, PdfBuildR
 
     let page_count = engine.pages.len();
     let mut links_count = 0usize;
+    let mut tag_tree = TagTree::new();
+    let page_rect = Rect::from_ltrb(0.0, 0.0, page_w, page_h);
+
     for plan in &engine.pages {
         let mut page = doc.start_page_with(settings.clone());
         {
             let mut surface = page.surface();
+            let mut active_tag: Option<(SemanticTag, Identifier)> = None;
+            let mut in_artifact = false;
             for op in &plan.ops {
-                execute_draw_op(&mut surface, &fonts, op);
+                match op {
+                    DrawOp::BeginTag(sem) => {
+                        if tagging_enabled {
+                            if in_artifact {
+                                surface.end_tagged();
+                                in_artifact = false;
+                            }
+                            if let Some((prev_sem, prev_id)) = active_tag.take() {
+                                surface.end_tagged();
+                                push_semantic_group(&mut tag_tree, prev_sem, prev_id);
+                            }
+                            let id = surface.start_tagged(ContentTag::Other);
+                            active_tag = Some((sem.clone(), id));
+                        }
+                    }
+                    DrawOp::EndTag => {
+                        if tagging_enabled
+                            && let Some((sem, id)) = active_tag.take()
+                        {
+                            surface.end_tagged();
+                            push_semantic_group(&mut tag_tree, sem, id);
+                        }
+                    }
+                    DrawOp::BeginArtifact(kind) => {
+                        if tagging_enabled {
+                            if let Some((prev_sem, prev_id)) = active_tag.take() {
+                                surface.end_tagged();
+                                push_semantic_group(&mut tag_tree, prev_sem, prev_id);
+                            }
+                            if in_artifact {
+                                surface.end_tagged();
+                            }
+                            let art = if *kind == ArtifactType::Background {
+                                Artifact::new(*kind, page_rect)
+                            } else {
+                                Artifact::with_kind(*kind)
+                            };
+                            let _ = surface.start_tagged(ContentTag::Artifact(art));
+                            in_artifact = true;
+                        }
+                    }
+                    DrawOp::EndArtifact => {
+                        if tagging_enabled && in_artifact {
+                            surface.end_tagged();
+                            in_artifact = false;
+                        }
+                    }
+                    draw_op => {
+                        let auto_art = tagging_enabled && active_tag.is_none() && !in_artifact;
+                        if auto_art {
+                            let _ = surface.start_tagged(ContentTag::Artifact(
+                                Artifact::with_kind(ArtifactType::Layout),
+                            ));
+                        }
+                        execute_draw_op(&mut surface, &fonts, draw_op);
+                        if auto_art {
+                            surface.end_tagged();
+                        }
+                    }
+                }
+            }
+            if tagging_enabled {
+                if in_artifact {
+                    surface.end_tagged();
+                }
+                if let Some((sem, id)) = active_tag.take() {
+                    surface.end_tagged();
+                    push_semantic_group(&mut tag_tree, sem, id);
+                }
             }
             surface.finish();
         }
@@ -2023,7 +2539,15 @@ pub fn build_pdf_bytes(spec: &PdfCreateSpec) -> ZCraftResult<(Vec<u8>, PdfBuildR
                             r,
                             Target::Action(Action::Link(LinkAction::new(url.clone()))),
                         );
-                        page.add_annotation(Annotation::new_link(link, Some(alt.clone())));
+                        let annot = Annotation::new_link(link, Some(alt.clone()));
+                        if tagging_enabled {
+                            let id = page.add_tagged_annotation(annot);
+                            let mut lg = TagGroup::new(Tag::Link);
+                            lg.push(id);
+                            tag_tree.push(lg);
+                        } else {
+                            page.add_annotation(annot);
+                        }
                         links_count += 1;
                     }
                 }
@@ -2044,7 +2568,15 @@ pub fn build_pdf_bytes(spec: &PdfCreateSpec) -> ZCraftResult<(Vec<u8>, PdfBuildR
                             r,
                             Target::Destination(Destination::Xyz(dest)),
                         );
-                        page.add_annotation(Annotation::new_link(link, Some(alt.clone())));
+                        let annot = Annotation::new_link(link, Some(alt.clone()));
+                        if tagging_enabled {
+                            let id = page.add_tagged_annotation(annot);
+                            let mut lg = TagGroup::new(Tag::Link);
+                            lg.push(id);
+                            tag_tree.push(lg);
+                        } else {
+                            page.add_annotation(annot);
+                        }
                         links_count += 1;
                     }
                 }
@@ -2053,15 +2585,26 @@ pub fn build_pdf_bytes(spec: &PdfCreateSpec) -> ZCraftResult<(Vec<u8>, PdfBuildR
         page.finish();
     }
 
+    if tagging_enabled {
+        doc.set_tag_tree(tag_tree);
+    }
+
     let bookmarks_count = engine.headings.len();
     if let Some(outline) = build_pdf_outline(&engine.headings, page_count) {
         doc.set_outline(outline);
+    } else if tagging_enabled && page_count > 0 {
+        let mut fallback = Outline::new();
+        fallback.push_child(OutlineNode::new(
+            doc_title.to_string(),
+            XyzDestination::new(0, Point::from_xy(0.0, 0.0)),
+        ));
+        doc.set_outline(fallback);
     }
 
     let bytes = doc.finish().map_err(|e| {
         ZCraftError::layout(
             format!("krilla PDF serialization failed: {e:?}"),
-            "Check font integrity and image formats, then retry.",
+            "Check font integrity, conformance profile, and image formats, then retry.",
         )
     })?;
 
@@ -2072,12 +2615,59 @@ pub fn build_pdf_bytes(spec: &PdfCreateSpec) -> ZCraftResult<(Vec<u8>, PdfBuildR
         theme: theme.id.to_string(),
         page_size: page_preset.id.to_string(),
         fonts_embedded: fonts.loaded_paths(),
+        conformance: conformance.as_str().to_string(),
+        tagged: tagging_enabled,
         bookmarks_count,
         links_count,
         toc_entries: toc_entries_count,
         layout_warnings: engine.warnings,
     };
     Ok((bytes, receipt))
+}
+
+fn current_utc_pdf_datetime() -> DateTime {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1_767_225_600u64, |d| d.as_secs());
+    let days = (secs / 86_400) as i64;
+    let rem_day = secs % 86_400;
+    let hour = (rem_day / 3_600) as u8;
+    let minute = ((rem_day % 3_600) / 60) as u8;
+    let second = (rem_day % 60) as u8;
+    // Howard Hinnant civil-from-days algorithm (UTC Gregorian, exact & zero-alloc)
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
+    let month = (if mp < 10 { mp + 3 } else { mp - 9 }) as u8;
+    let year = (if month <= 2 { y + 1 } else { y }).clamp(1970, 9999) as u16;
+    DateTime::new(year)
+        .month(month)
+        .day(day)
+        .hour(hour)
+        .minute(minute)
+        .second(second)
+        .utc_offset_hour(0)
+}
+
+fn push_semantic_group(tree: &mut TagTree, sem: SemanticTag, id: Identifier) {
+    let mut group = match sem {
+        SemanticTag::Heading { level, title } => {
+            let lvl = NonZeroU16::new(u16::from(level.clamp(1, 6))).unwrap_or(NonZeroU16::MIN);
+            TagGroup::new(Tag::Hn(lvl, Some(title)))
+        }
+        SemanticTag::Paragraph => TagGroup::new(Tag::P),
+        SemanticTag::BlockQuote => TagGroup::new(Tag::BlockQuote),
+        SemanticTag::Code => TagGroup::new(Tag::Code),
+        SemanticTag::Figure { alt } => TagGroup::new(Tag::Figure(Some(alt))),
+        SemanticTag::Div => TagGroup::new(Tag::Div),
+    };
+    group.push(id);
+    tree.push(group);
 }
 
 fn execute_draw_op(surface: &mut Surface<'_>, fonts: &FontBundle, op: &DrawOp) {
@@ -2216,6 +2806,17 @@ fn execute_draw_op(surface: &mut Surface<'_>, fonts: &FontBundle, op: &DrawOp) {
         } => {
             crate::charts::draw_chart_on_surface(surface, fonts, theme, spec, *x, *y, *w, *h);
         }
+        DrawOp::QrCode {
+            x,
+            y,
+            size_pt,
+            matrix,
+            fg,
+            bg,
+        } => {
+            draw_qr_on_surface(surface, matrix, *x, *y, *size_pt, *fg, *bg);
+        }
+        DrawOp::BeginTag(_) | DrawOp::EndTag | DrawOp::BeginArtifact(_) | DrawOp::EndArtifact => {}
     }
 }
 

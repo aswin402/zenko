@@ -9,7 +9,9 @@ use crate::ir::{NodeSelector, ZCraftBlock, parse_node_selector};
 use crate::ooxml::{OoxmlArchive, XmlEvent, decode_xml_entities, escape_xml, scan_xml_events};
 use crate::pdf::{PdfBuildReceipt, PdfCreateSpec, build_pdf_bytes};
 use crate::template::render_template;
-use crate::word::inspect::{extract_xml_attr, inspect_docx_bytes, local_name};
+use crate::word::inspect::{
+    extract_xml_attr, inspect_docx_bytes, inspect_docx_with_media, local_name,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use similar::{ChangeTag, TextDiff};
@@ -371,7 +373,7 @@ pub fn docx_to_pdf_bytes(
     theme: Option<&str>,
     page_size: Option<&str>,
 ) -> ZCraftResult<(Vec<u8>, PdfBuildReceipt)> {
-    let summary = inspect_docx_bytes(docx_bytes, None)?;
+    let (summary, embedded_media) = inspect_docx_with_media(docx_bytes, None)?;
     let spec = PdfCreateSpec {
         title: summary.doc.metadata.title.clone(),
         subtitle: None,
@@ -385,6 +387,7 @@ pub fn docx_to_pdf_bytes(
         watermark: None,
         markdown: None,
         blocks: summary.doc.blocks,
+        embedded_media,
         ..Default::default()
     };
     build_pdf_bytes(&spec)
@@ -393,7 +396,12 @@ pub fn docx_to_pdf_bytes(
 pub fn docx_to_markdown(docx_bytes: &[u8]) -> ZCraftResult<String> {
     let summary = inspect_docx_bytes(docx_bytes, None)?;
     let mut md = String::new();
-    for block in &summary.doc.blocks {
+    append_blocks_markdown(&mut md, &summary.doc.blocks);
+    Ok(md)
+}
+
+fn append_blocks_markdown(md: &mut String, blocks: &[ZCraftBlock]) {
+    for block in blocks {
         match block {
             ZCraftBlock::Heading { level, text } => {
                 md.push_str(&"#".repeat((*level).clamp(1, 6) as usize));
@@ -474,9 +482,34 @@ pub fn docx_to_markdown(docx_bytes: &[u8]) -> ZCraftResult<String> {
                     md.push_str(&format!("### Chart: {t} ({})\n\n", chart.kind.as_str()));
                 }
             }
+            ZCraftBlock::QrCode { data, label, .. } => {
+                if let Some(lbl) = label {
+                    md.push_str(&format!("[QR: {lbl} — {data}]\n\n"));
+                } else {
+                    md.push_str(&format!("[QR: {data}]\n\n"));
+                }
+            }
+            ZCraftBlock::Card {
+                title,
+                subtitle,
+                blocks: inner,
+                ..
+            } => {
+                if let Some(t) = title {
+                    md.push_str(&format!("### {t}\n\n"));
+                }
+                if let Some(sub) = subtitle {
+                    md.push_str(&format!("*{sub}*\n\n"));
+                }
+                append_blocks_markdown(md, inner);
+            }
+            ZCraftBlock::Columns { columns, .. } => {
+                for col in columns {
+                    append_blocks_markdown(md, col);
+                }
+            }
         }
     }
-    Ok(md)
 }
 
 // ── Zero-Regex Paragraph Span Scanner & XML Rewriters ────────────────────────

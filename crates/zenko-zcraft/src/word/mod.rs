@@ -14,7 +14,7 @@ pub mod surgical;
 pub mod validate;
 
 pub use create::{DocxBuildReceipt, DocxCreateSpec, build_docx_bytes};
-pub use inspect::{DocxInspectSummary, inspect_docx_bytes};
+pub use inspect::{DocxInspectSummary, inspect_docx_bytes, inspect_docx_with_media};
 pub use merge::{
     MAX_MAIL_MERGE_RECORDS, MailMergeOutputMode, MailMergeReceipt, MailMergeRequest,
     csv_to_merge_records, mail_merge_docx_bytes,

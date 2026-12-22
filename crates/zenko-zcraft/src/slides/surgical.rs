@@ -1052,6 +1052,8 @@ pub fn pptx_to_pdf_with_mode(
             bookmarks_count: 0,
             links_count: 0,
             toc_entries: 0,
+            conformance: "standard".to_string(),
+            tagged: false,
             layout_warnings: Vec::new(),
         },
     ))

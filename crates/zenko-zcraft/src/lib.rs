@@ -31,9 +31,11 @@ pub mod ooxml;
 pub mod ooxml_schema;
 pub mod pdf;
 pub mod qa;
+pub mod qr;
 pub mod sheets;
 pub mod slides;
 pub mod template;
+pub mod visual_diff;
 pub mod word;
 
 pub use archive::{
@@ -51,11 +53,11 @@ pub use charts::{
 pub use constants::{
     BATCH_MODE_NAMES, DEFAULT_THEME_ID, DOCUMENT_THEMES, DOCX_REVIEW_MODES, IMAGE_MIME_TYPES,
     INGEST_OUTPUT_MODES, MAIL_MERGE_OUTPUT_MODES, PAGE_SIZE_PRESETS, PDF_ANNOTATION_KINDS,
-    PDF_FORM_FIELD_KINDS, PDF_ORIENTATIONS, PDF_PAGE_LABEL_STYLES, PDF_QUICK_OPS,
-    PDF_VALID_ROTATIONS, PPTX_PDF_EXPORT_MODES, SLIDE_ANIMATION_KINDS, SLIDE_TRANSITION_NAMES,
-    XLSX_FILTER_OPS, XLSX_PIVOT_AGGS, is_convertible_to_md_ext, is_extended_ingest_ext,
-    lookup_exif_ifd0_tag, lookup_image_mime, lookup_svg_named_color, resolve_page_size,
-    resolve_theme,
+    PDF_CONFORMANCE_PROFILES, PDF_FORM_FIELD_KINDS, PDF_ORIENTATIONS, PDF_PAGE_LABEL_STYLES,
+    PDF_QUICK_OPS, PDF_VALID_ROTATIONS, PPTX_PDF_EXPORT_MODES, SLIDE_ANIMATION_KINDS,
+    SLIDE_TRANSITION_NAMES, XLSX_FILTER_OPS, XLSX_PIVOT_AGGS, is_convertible_to_md_ext,
+    is_extended_ingest_ext, lookup_exif_ifd0_tag, lookup_image_mime, lookup_svg_named_color,
+    resolve_page_size, resolve_theme,
 };
 pub use diff::{DiffEntry, DiffKind, DocumentDiffReport, diff_document_texts};
 pub use dump::{ZCraftBlueprint, ZCraftNodeIndexEntry, dump_document_blueprint};
@@ -96,6 +98,10 @@ pub use pdf::{
     validate_pdf_bytes, watermark_pdf_bytes,
 };
 pub use qa::{ZCraftQaReport, run_zcraft_qa_gate};
+pub use qr::{QrMatrix, draw_qr_on_surface, encode_qr_matrix, qr_matrix_to_png};
+pub use visual_diff::{
+    VisualDiffPageReport, VisualDiffReport, visual_diff_documents_bytes, visual_diff_pdf_bytes,
+};
 pub use sheets::{
     CellCoord, CellData, CellFormulaDiag, CellValue, ConditionalRuleSpec, DataValidationSpec,
     FormulaCheckReport, FormulaErrorKind, PivotAgg, SheetGrid, SheetSpec, WorkbookModel,
@@ -129,8 +135,8 @@ pub use word::{
     DocxTemplateReceipt, DocxValidationReport, MAX_MAIL_MERGE_RECORDS, MailMergeOutputMode,
     MailMergeReceipt, MailMergeRequest, TrackedChangeInfo, WordCommentInfo, build_docx_bytes,
     csv_to_merge_records, docx_to_markdown, docx_to_pdf_bytes, edit_docx_bytes,
-    fill_docx_template_bytes, inspect_docx_bytes, mail_merge_docx_bytes, redline_docx_bytes,
-    review_docx_bytes, validate_docx_bytes,
+    fill_docx_template_bytes, inspect_docx_bytes, inspect_docx_with_media, mail_merge_docx_bytes,
+    redline_docx_bytes, review_docx_bytes, validate_docx_bytes,
 };
 
 #[cfg(test)]
@@ -3093,5 +3099,196 @@ Prepared for **{{client}}** using *pure Rust* and `krilla` without ~~Chromium~~ 
             assert!(p.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
             assert!(p.byte_len > 1_000);
         }
+    }
+
+    #[test]
+    fn track2_tagged_pdf_visual_diff_qr_docx_images_template_pptx_and_flex_layout() {
+        // 1. Native Tagged PDF/UA-1 + PDF/A-2b + PDF/A-2b+UA-1 with QRCode + Card + Columns
+        let flex_blocks = vec![
+            ZCraftBlock::Heading {
+                level: 1,
+                text: "Accessible Invoice #2026-099".into(),
+            },
+            ZCraftBlock::Columns {
+                columns: vec![
+                    vec![ZCraftBlock::Card {
+                        title: Some("Billed To".into()),
+                        subtitle: Some("Zenko Labs Inc.".into()),
+                        accent_bar: true,
+                        blocks: vec![
+                            ZCraftBlock::Paragraph {
+                                text: "Enterprise Pure-Rust Document Suite".into(),
+                                bold: false,
+                                italic: false,
+                                muted: false,
+                            },
+                            ZCraftBlock::KeyValue {
+                                pairs: vec![
+                                    ("Amount Due".into(), "$14,800.00".into()),
+                                    ("Terms".into(), "Net 30".into()),
+                                ],
+                            },
+                        ],
+                    }],
+                    vec![
+                        ZCraftBlock::QrCode {
+                            data: "https://zenko.dev/invoices/2026-099".into(),
+                            label: Some("Scan to Verify".into()),
+                            size_pt: Some(88.0),
+                        },
+                        ZCraftBlock::Paragraph {
+                            text: "ISO/IEC 18004 Level-M pure-Rust QR".into(),
+                            bold: false,
+                            italic: true,
+                            muted: true,
+                        },
+                    ],
+                ],
+                ratios: vec![1.7, 1.0],
+                gap_pt: Some(16.0),
+            },
+        ];
+
+        for profile in ["pdf_a2b", "pdf_a3b", "pdf_ua1", "pdf_a2b_ua1"] {
+            let (pdf_bytes, rcpt) = build_pdf_bytes(&PdfCreateSpec {
+                title: Some("Invoice #2026-099".into()),
+                author: Some("Zenko".into()),
+                conformance: Some(profile.into()),
+                blocks: flex_blocks.clone(),
+                ..Default::default()
+            })
+            .unwrap_or_else(|e| panic!("profile `{profile}` failed: {e}"));
+            assert!(pdf_bytes.starts_with(b"%PDF-"));
+            assert_eq!(rcpt.conformance, profile);
+            assert_eq!(rcpt.tagged, profile.contains("ua1"));
+            let val = validate_pdf_bytes(&pdf_bytes, true).expect("validate tagged pdf");
+            assert!(val.valid, "profile `{profile}` validation errors: {:?}", val.errors);
+        }
+
+        // 2. Pure-Rust QR code matrix + PNG encoding
+        let qr = encode_qr_matrix("https://zenko.dev/zcraft").expect("qr matrix");
+        assert!(qr.version >= 1 && qr.size >= 21);
+        let qr_png = qr_matrix_to_png(&qr, 4, 4, constants::Rgb8::new(15, 15, 18), constants::Rgb8::new(255, 255, 255))
+            .expect("qr png");
+        assert!(qr_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        // 3. Visual Pixel Diff: identical == 100% vs modified < 100% with diff_bboxes + Vermilion heatmap PNG
+        let (pdf_v1, _) = build_pdf_bytes(&PdfCreateSpec {
+            title: Some("Contract v1".into()),
+            blocks: flex_blocks.clone(),
+            ..Default::default()
+        })
+        .expect("pdf v1");
+        let same_diff = visual_diff_pdf_bytes(pdf_v1.clone(), pdf_v1.clone(), Some("1"), Some(96.0), 8)
+            .expect("same vdiff");
+        assert!(same_diff.identical);
+        assert_eq!(same_diff.overall_similarity_pct, 100.0);
+        assert!(same_diff.pages[0].diff_bboxes.is_empty());
+
+        let (pdf_v2, _) = build_pdf_bytes(&PdfCreateSpec {
+            title: Some("Contract v2 — Updated Total $99,999".into()),
+            markdown: Some("# Contract v2\n\nCompletely different summary clause.".into()),
+            ..Default::default()
+        })
+        .expect("pdf v2");
+        let changed_diff = visual_diff_pdf_bytes(pdf_v1, pdf_v2, Some("1"), Some(96.0), 8)
+            .expect("changed vdiff");
+        assert!(!changed_diff.identical);
+        assert!(changed_diff.overall_similarity_pct < 100.0);
+        assert!(changed_diff.pages[0].changed_pixels > 100);
+        assert!(!changed_diff.pages[0].diff_bboxes.is_empty());
+        assert!(changed_diff.pages[0].heatmap_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        // 4. DOCX Flex Layout + QR Code + Embedded Media surviving docx_to_pdf_bytes!
+        let (docx_bytes, docx_rcpt) = build_docx_bytes(&DocxCreateSpec {
+            title: Some("Flex Invoice DOCX".into()),
+            blocks: flex_blocks,
+            ..Default::default()
+        })
+        .expect("flex docx");
+        assert!(docx_rcpt.images_embedded >= 1, "QR code should embed as image in DOCX");
+        let docx_val = validate_docx_bytes(&docx_bytes).expect("validate flex docx");
+        assert!(docx_val.valid, "flex docx errors: {:?}", docx_val.errors);
+
+        let (inspected, media_map) = inspect_docx_with_media(&docx_bytes, None).expect("inspect docx media");
+        assert!(inspected.media_count >= 1);
+        // Embedded top-level image test: build a DOCX with a top-level QR + image and verify docx_to_pdf renders it!
+        let (docx_top_img, docx_top_rcpt) = build_docx_bytes(&DocxCreateSpec {
+            title: Some("DOCX With Embedded Image".into()),
+            blocks: vec![
+                ZCraftBlock::Heading { level: 1, text: "Visual Memo".into() },
+                ZCraftBlock::QrCode {
+                    data: "https://zenko.dev/verify/docx-media".into(),
+                    label: Some("Embedded DOCX QR".into()),
+                    size_pt: Some(96.0),
+                },
+            ],
+            ..Default::default()
+        })
+        .expect("docx top img");
+        assert_eq!(docx_top_rcpt.images_embedded, 1);
+        let (top_summary, top_media) = inspect_docx_with_media(&docx_top_img, None).expect("top media");
+        assert!(!top_media.is_empty(), "expected extracted word/media bytes");
+        assert!(top_summary.doc.blocks.iter().any(|b| matches!(b, ZCraftBlock::Image { path, .. } if path.starts_with("mem://word/media/"))));
+        let (docx_pdf, docx_pdf_rcpt) = docx_to_pdf_bytes(&docx_top_img, None, None).expect("docx->pdf with image");
+        assert!(docx_pdf_rcpt.pages >= 1);
+        let docx_pngs = render_pdf_pages_to_png(docx_pdf, Some("1"), Some(96.0)).expect("render docx pdf");
+        assert!(docx_pngs[0].png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let _ = media_map;
+
+        // 5. Corporate PPTX SlideMaster & Theme Cloning
+        let (tpl_base, _) = build_pptx_bytes(&PptxCreateSpec {
+            title: Some("Corporate Brand Master".into()),
+            theme: Some("executive_slate".into()),
+            aspect: Some("4:3".into()),
+            slides: vec![SlideSpec {
+                layout: Some(SlideLayoutKind::Title),
+                title: "Master Cover".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .expect("template pptx");
+        // Inject a distinctive corporate marker into template theme1.xml to prove byte-for-byte cloning!
+        let mut tpl_arch = OoxmlArchive::from_bytes(&tpl_base).expect("open tpl");
+        let theme_xml = tpl_arch.read_entry_utf8("ppt/theme/theme1.xml").unwrap();
+        let branded_theme = theme_xml.replace("Zenko603010", "AcmeCorporateBrandPalette");
+        tpl_arch.write_entry("ppt/theme/theme1.xml", branded_theme.as_bytes()).unwrap();
+        let branded_tpl_bytes = tpl_arch.to_bytes().unwrap();
+
+        let (cloned_pptx, cloned_rcpt) = build_pptx_bytes(&PptxCreateSpec {
+            title: Some("Q4 Board Deck".into()),
+            slides: vec![
+                SlideSpec {
+                    layout: Some(SlideLayoutKind::Title),
+                    title: "Q4 Board Deck".into(),
+                    subtitle: Some("Cloned Brand Master".into()),
+                    ..Default::default()
+                },
+                SlideSpec {
+                    layout: Some(SlideLayoutKind::Bullets),
+                    title: "Key Wins".into(),
+                    bullets: vec!["Inherited corporate theme".into(), "Inherited 4:3 aspect".into()],
+                    ..Default::default()
+                },
+            ],
+            template_pptx: Some(branded_tpl_bytes),
+            ..Default::default()
+        })
+        .expect("cloned pptx");
+        assert!(cloned_rcpt.cloned_template);
+        assert_eq!(cloned_rcpt.aspect, "4:3");
+        let cloned_view = OoxmlArchiveView::from_bytes(&cloned_pptx).expect("open cloned");
+        assert!(
+            cloned_view
+                .read_entry_utf8("ppt/theme/theme1.xml")
+                .unwrap()
+                .contains("AcmeCorporateBrandPalette"),
+            "cloned PPTX must preserve corporate theme byte-for-byte!"
+        );
+        let schema = audit_ooxml_schema(&cloned_view, "pptx");
+        assert!(schema.schema_valid, "cloned PPTX OPC faults: {:?}", schema.faults);
+        let pptx_val = validate_pptx_bytes(&cloned_pptx).expect("validate cloned pptx");
+        assert!(pptx_val.valid, "cloned PPTX validation errors: {:?}", pptx_val.errors);
     }
 }

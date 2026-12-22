@@ -10112,6 +10112,7 @@ pub enum ZCraftAction {
     Preview,
     Verify,
     Diff,
+    VisualDiff,
 }
 
 impl ZCraftAction {
@@ -10176,6 +10177,7 @@ impl ZCraftAction {
             "preview" | "render" | "screenshot" | "rasterize" => Some(Self::Preview),
             "verify" | "validate" | "check" | "pdf_a" | "qa" | "qa_gate" => Some(Self::Verify),
             "diff" | "compare" => Some(Self::Diff),
+            "visual_diff" | "pixel_diff" | "visual_compare" => Some(Self::VisualDiff),
             _ => None,
         }
     }
@@ -10227,6 +10229,7 @@ impl ZCraftAction {
             Self::Preview => "preview",
             Self::Verify => "verify",
             Self::Diff => "diff",
+            Self::VisualDiff => "visual_diff",
         }
     }
 
@@ -10244,7 +10247,8 @@ impl ZCraftAction {
             | Self::ListForms
             | Self::Preview
             | Self::Verify
-            | Self::Diff => false,
+            | Self::Diff
+            | Self::VisualDiff => false,
             Self::Batch
             | Self::CreatePdf
             | Self::CreateDocx

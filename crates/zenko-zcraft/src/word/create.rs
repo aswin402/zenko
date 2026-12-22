@@ -12,9 +12,12 @@ use crate::constants::{
 };
 use crate::error::{ZCraftError, ZCraftResult};
 use crate::ir::{CellAlign, ZCraftBlock, parse_markdown_to_blocks_rich};
-use crate::media::{EmbeddedRasterImage, fit_image_no_upscale_pt, load_embeddable_image};
+use crate::media::{
+    EmbeddedRasterImage, fit_image_no_upscale_pt, load_embeddable_image, parse_raster_image_bytes,
+};
 use crate::ooxml::{OoxmlArchive, escape_xml};
 use crate::pdf::inline::{InlineStyle, parse_inline_spans};
+use crate::qr::{encode_qr_matrix, qr_matrix_to_png};
 use crate::slides::model::pt_to_emu;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -612,37 +615,15 @@ fn render_block(
                 let lim_h = max_height_pt.unwrap_or(360.0).clamp(36.0, 640.0);
                 let (draw_w_pt, draw_h_pt) =
                     fit_image_no_upscale_pt(img.width_px, img.height_px, lim_w, lim_h);
-                let cx = pt_to_emu(draw_w_pt);
-                let cy = pt_to_emu(draw_h_pt);
-                let (num, rid, file_name) = state.register_image(img);
-                let alt = escape_xml(caption.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&file_name));
-                out.push_str(&format!(
-                    concat!(
-                        r#"<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="100" w:after="60"/></w:pPr><w:r><w:drawing>"#,
-                        r#"<wp:inline distT="0" distB="0" distL="0" distR="0">"#,
-                        r#"<wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>"#,
-                        r#"<wp:docPr id="{num}" name="{alt}" descr="{alt}"/>"#,
-                        r#"<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr>"#,
-                        r#"<a:graphic><a:graphicData uri="{ns_pic}">"#,
-                        r#"<pic:pic><pic:nvPicPr><pic:cNvPr id="{num}" name="{file_name}"/><pic:cNvPicPr/></pic:nvPicPr>"#,
-                        r#"<pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>"#,
-                        r#"<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>"#,
-                        r#"</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
-                    ),
-                    cx = cx,
-                    cy = cy,
-                    num = num,
-                    alt = alt,
-                    ns_pic = ooxml_ns::NS_DRAWINGML_PIC,
-                    file_name = escape_xml(&file_name),
-                    rid = rid,
-                ));
-                if let Some(cap) = caption.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    out.push_str(&format!(
-                        r#"<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:after="140"/></w:pPr><w:r><w:rPr><w:i/><w:color w:val="{muted}"/><w:sz w:val="18"/></w:rPr><w:t>{}</w:t></w:r></w:p>"#,
-                        escape_xml(cap)
-                    ));
-                }
+                emit_inline_image_xml(
+                    out,
+                    img,
+                    draw_w_pt,
+                    draw_h_pt,
+                    caption.as_deref(),
+                    &muted,
+                    state,
+                );
             } else {
                 let label = caption.as_deref().unwrap_or(path);
                 out.push_str(&format!(
@@ -650,6 +631,143 @@ fn render_block(
                     escape_xml(label)
                 ));
             }
+        }
+        ZCraftBlock::QrCode {
+            data,
+            label,
+            size_pt,
+        } => {
+            let dim = size_pt.unwrap_or(92.0).clamp(48.0, 220.0);
+            if let Ok(qr) = encode_qr_matrix(data)
+                && let Ok(png) = qr_matrix_to_png(&qr, 6, 4, theme.ink_primary, Rgb8::new(255, 255, 255))
+                && let Some(img) = parse_raster_image_bytes(&png)
+            {
+                emit_inline_image_xml(out, img, dim, dim, label.as_deref(), &muted, state);
+            } else {
+                out.push_str(&format!(
+                    r#"<w:p><w:pPr><w:spacing w:after="120"/></w:pPr><w:r><w:rPr><w:i/><w:color w:val="{muted}"/><w:sz w:val="18"/></w:rPr><w:t>[QR: {}]</w:t></w:r></w:p>"#,
+                    escape_xml(data)
+                ));
+            }
+        }
+        ZCraftBlock::Card {
+            title,
+            subtitle,
+            accent_bar,
+            blocks,
+        } => {
+            let inner_w_dxa = content_w_dxa.saturating_sub(360).max(1440);
+            let mut inner = String::new();
+            if let Some(t) = title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                inner.push_str(&format!(
+                    r#"<w:p><w:pPr><w:spacing w:before="40" w:after="60"/></w:pPr><w:r><w:rPr><w:b/><w:color w:val="{ink}"/><w:sz w:val="23"/><w:szCs w:val="23"/></w:rPr><w:t>{}</w:t></w:r></w:p>"#,
+                    escape_xml(t)
+                ));
+            }
+            if let Some(sub) = subtitle.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                inner.push_str(&format!(
+                    r#"<w:p><w:pPr><w:spacing w:after="80"/></w:pPr><w:r><w:rPr><w:color w:val="{muted}"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr><w:t>{}</w:t></w:r></w:p>"#,
+                    escape_xml(sub)
+                ));
+            }
+            for child in blocks {
+                render_block(&mut inner, child, theme, inner_w_dxa, state);
+            }
+            if !inner.ends_with("</w:p>") {
+                inner.push_str("<w:p/>");
+            }
+            let left_bdr = if *accent_bar {
+                format!(r#"<w:left w:val="single" w:sz="24" w:space="0" w:color="{accent}"/>"#)
+            } else {
+                format!(r#"<w:left w:val="single" w:sz="4" w:space="0" w:color="{border}"/>"#)
+            };
+            out.push_str(&format!(
+                concat!(
+                    r#"<w:tbl><w:tblPr><w:tblW w:w="{content_w_dxa}" w:type="dxa"/>"#,
+                    r#"<w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="{border}"/>"#,
+                    r#"<w:bottom w:val="single" w:sz="4" w:space="0" w:color="{border}"/>"#,
+                    r#"{left_bdr}<w:right w:val="single" w:sz="4" w:space="0" w:color="{border}"/>"#,
+                    r#"</w:tblBorders><w:tblCellMar><w:top w:w="120" w:type="dxa"/><w:left w:w="180" w:type="dxa"/>"#,
+                    r#"<w:bottom w:w="120" w:type="dxa"/><w:right w:w="180" w:type="dxa"/></w:tblCellMar></w:tblPr>"#,
+                    r#"<w:tblGrid><w:gridCol w:w="{content_w_dxa}"/></w:tblGrid>"#,
+                    r#"<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="{content_w_dxa}" w:type="dxa"/>"#,
+                    r#"<w:shd w:val="clear" w:color="auto" w:fill="{surface}"/></w:tcPr>{inner}</w:tc></w:tr></w:tbl>"#,
+                    r#"<w:p><w:pPr><w:spacing w:after="100"/></w:pPr></w:p>"#
+                ),
+                content_w_dxa = content_w_dxa,
+                border = border,
+                left_bdr = left_bdr,
+                surface = surface,
+                inner = inner,
+            ));
+        }
+        ZCraftBlock::Columns {
+            columns,
+            ratios,
+            gap_pt,
+        } => {
+            if columns.is_empty() {
+                return;
+            }
+            let n = columns.len().min(4);
+            let mut weights = Vec::with_capacity(n);
+            for i in 0..n {
+                weights.push(ratios.get(i).copied().filter(|w| *w > 0.01).unwrap_or(1.0));
+            }
+            let sum_w: f32 = weights.iter().sum::<f32>().max(0.01);
+            let half_gap_dxa = pt_to_dxa(gap_pt.unwrap_or(14.0).clamp(4.0, 48.0) * 0.5);
+            let mut col_widths = Vec::with_capacity(n);
+            let mut assigned = 0u32;
+            for (i, w) in weights.iter().enumerate() {
+                let cw = if i + 1 == n {
+                    content_w_dxa.saturating_sub(assigned).max(720)
+                } else {
+                    let v = ((content_w_dxa as f32) * (*w / sum_w)).round() as u32;
+                    v.max(720)
+                };
+                assigned = assigned.saturating_add(cw);
+                col_widths.push(cw);
+            }
+            let mut grid = String::new();
+            for &cw in &col_widths {
+                grid.push_str(&format!(r#"<w:gridCol w:w="{cw}"/>"#));
+            }
+            out.push_str(&format!(
+                concat!(
+                    r#"<w:tbl><w:tblPr><w:tblW w:w="{content_w_dxa}" w:type="dxa"/>"#,
+                    r#"<w:tblBorders><w:top w:val="none"/><w:bottom w:val="none"/><w:left w:val="none"/>"#,
+                    r#"<w:right w:val="none"/><w:insideH w:val="none"/><w:insideV w:val="none"/></w:tblBorders>"#,
+                    r#"</w:tblPr><w:tblGrid>{grid}</w:tblGrid><w:tr>"#
+                ),
+                content_w_dxa = content_w_dxa,
+                grid = grid,
+            ));
+            for (col_idx, col_blocks) in columns.iter().take(n).enumerate() {
+                let cw = col_widths[col_idx];
+                let pad_l = if col_idx == 0 { 0 } else { half_gap_dxa };
+                let pad_r = if col_idx + 1 == n { 0 } else { half_gap_dxa };
+                let inner_w = cw.saturating_sub(pad_l + pad_r).max(720);
+                let mut cell_xml = String::new();
+                for child in col_blocks {
+                    render_block(&mut cell_xml, child, theme, inner_w, state);
+                }
+                if !cell_xml.ends_with("</w:p>") {
+                    cell_xml.push_str("<w:p/>");
+                }
+                out.push_str(&format!(
+                    concat!(
+                        r#"<w:tc><w:tcPr><w:tcW w:w="{cw}" w:type="dxa"/><w:vAlign w:val="top"/>"#,
+                        r#"<w:tcMar><w:top w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/>"#,
+                        r#"<w:left w:w="{pad_l}" w:type="dxa"/><w:right w:w="{pad_r}" w:type="dxa"/></w:tcMar></w:tcPr>"#,
+                        r#"{cell_xml}</w:tc>"#
+                    ),
+                    cw = cw,
+                    pad_l = pad_l,
+                    pad_r = pad_r,
+                    cell_xml = cell_xml,
+                ));
+            }
+            out.push_str(r#"</w:tr></w:tbl><w:p><w:pPr><w:spacing w:after="100"/></w:pPr></w:p>"#);
         }
         ZCraftBlock::Chart { chart } => {
             let mut headers = vec!["Category".to_string()];
@@ -686,6 +804,52 @@ fn render_block(
                 state,
             );
         }
+    }
+}
+
+fn emit_inline_image_xml(
+    out: &mut String,
+    img: EmbeddedRasterImage,
+    draw_w_pt: f32,
+    draw_h_pt: f32,
+    caption: Option<&str>,
+    muted: &str,
+    state: &mut DocxRichState,
+) {
+    let cx = pt_to_emu(draw_w_pt);
+    let cy = pt_to_emu(draw_h_pt);
+    let (num, rid, file_name) = state.register_image(img);
+    let alt = escape_xml(
+        caption
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&file_name),
+    );
+    out.push_str(&format!(
+        concat!(
+            r#"<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="100" w:after="60"/></w:pPr><w:r><w:drawing>"#,
+            r#"<wp:inline distT="0" distB="0" distL="0" distR="0">"#,
+            r#"<wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>"#,
+            r#"<wp:docPr id="{num}" name="{alt}" descr="{alt}"/>"#,
+            r#"<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr>"#,
+            r#"<a:graphic><a:graphicData uri="{ns_pic}">"#,
+            r#"<pic:pic><pic:nvPicPr><pic:cNvPr id="{num}" name="{file_name}"/><pic:cNvPicPr/></pic:nvPicPr>"#,
+            r#"<pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>"#,
+            r#"<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>"#,
+            r#"</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+        ),
+        cx = cx,
+        cy = cy,
+        num = num,
+        alt = alt,
+        ns_pic = ooxml_ns::NS_DRAWINGML_PIC,
+        file_name = escape_xml(&file_name),
+        rid = rid,
+    ));
+    if let Some(cap) = caption.map(str::trim).filter(|s| !s.is_empty()) {
+        out.push_str(&format!(
+            r#"<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:after="140"/></w:pPr><w:r><w:rPr><w:i/><w:color w:val="{muted}"/><w:sz w:val="18"/></w:rPr><w:t>{}</w:t></w:r></w:p>"#,
+            escape_xml(cap)
+        ));
     }
 }
 

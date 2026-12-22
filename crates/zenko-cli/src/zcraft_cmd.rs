@@ -31,7 +31,8 @@ use zenko_zcraft::{
     run_zcraft_qa_gate, sanitize_pdf_bytes, search_pdf_bytes, set_pdf_bookmarks_bytes,
     set_pdf_page_labels_bytes, split_pdf_bytes, stamp_pdf_bytes, transform_xlsx_bytes,
     unlock_pdf_bytes, validate_docx_bytes, validate_pdf_bytes, validate_pptx_bytes,
-    validate_xlsx_bytes, watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
+    validate_xlsx_bytes, visual_diff_documents_bytes, visual_diff_pdf_bytes, watermark_pdf_bytes,
+    xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
 };
 
 pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
@@ -161,6 +162,7 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
             cover_page,
             vars_json,
             watermark,
+            conformance,
             no_page_numbers,
         } => {
             let markdown = read_opt_md(from_md.as_deref(), text)?;
@@ -185,9 +187,11 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 toc,
                 cover_page,
                 watermark,
+                conformance,
                 markdown,
                 blocks: Vec::new(),
                 variables,
+                embedded_media: BTreeMap::new(),
             };
             let (bytes, receipt) = build_pdf_bytes(&spec).map_err(|e| anyhow::anyhow!("{e}"))?;
             write_parent_and_file(&output, &bytes)?;
@@ -419,6 +423,7 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
             transition,
             animation,
             vars_json,
+            template,
         } => {
             let markdown = match from_md {
                 Some(p) => Some(
@@ -437,6 +442,13 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 .map(serde_json::from_str)
                 .transpose()
                 .context("invalid JSON passed to --vars-json")?;
+            let template_pptx = match template {
+                Some(p) => Some(
+                    std::fs::read(&p)
+                        .with_context(|| format!("failed to read template `{}`", p.display()))?,
+                ),
+                None => None,
+            };
             let spec = PptxCreateSpec {
                 title,
                 subtitle: None,
@@ -449,6 +461,7 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 markdown,
                 slides,
                 variables,
+                template_pptx,
             };
             let (bytes, receipt) = build_pptx_bytes(&spec).map_err(|e| anyhow::anyhow!("{e}"))?;
             write_parent_and_file(&output, &bytes)?;
@@ -1406,6 +1419,41 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
             let report = diff_document_texts(&text_a, &text_b);
             print_value(&serde_json::to_value(&report)?, json_out);
         }
+        ZCraftCmd::VisualDiff {
+            file_a,
+            file_b,
+            pages,
+            dpi,
+            threshold,
+            output,
+        } => {
+            let bytes_a = std::fs::read(&file_a)
+                .with_context(|| format!("failed to read `{}`", file_a.display()))?;
+            let bytes_b = std::fs::read(&file_b)
+                .with_context(|| format!("failed to read `{}`", file_b.display()))?;
+            let report = visual_diff_documents_bytes(
+                &ext_lower(&file_a),
+                &bytes_a,
+                &ext_lower(&file_b),
+                &bytes_b,
+                pages.as_deref(),
+                Some(dpi),
+                threshold,
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            if let (Some(out_path), Some(first)) = (output.as_ref(), report.pages.first()) {
+                write_parent_and_file(out_path, &first.heatmap_png)?;
+            }
+            print_value(
+                &json!({
+                    "file_a": file_a.display().to_string(),
+                    "file_b": file_b.display().to_string(),
+                    "heatmap_output": output.map(|p| p.display().to_string()),
+                    "report": report,
+                }),
+                json_out,
+            );
+        }
         ZCraftCmd::Bench => {
             run_zcraft_bench(json_out)?;
         }
@@ -2208,6 +2256,68 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
     };
     let media_embed_ms = t37.elapsed().as_secs_f64() * 1000.0;
 
+    // Track 2: Tagged PDF/A-2b+UA-1, QR codes, flex Card/Columns layout, Visual Diff & PPTX Template Cloning
+    let t38 = Instant::now();
+    let (t2_pdf_a, t2_pdf_rcpt) = build_pdf_bytes(&PdfCreateSpec {
+        title: Some("Track 2 Accessible Invoice".into()),
+        author: Some("Zenko".into()),
+        conformance: Some("pdf_a2b_ua1".into()),
+        blocks: vec![
+            ZCraftBlock::Columns {
+                columns: vec![
+                    vec![ZCraftBlock::Card {
+                        title: Some("Bill To".into()),
+                        subtitle: Some("Acme Corp".into()),
+                        accent_bar: true,
+                        blocks: vec![ZCraftBlock::Paragraph {
+                            text: "Invoice #2026-042 · Net 30".into(),
+                            bold: false,
+                            italic: false,
+                            muted: false,
+                        }],
+                    }],
+                    vec![ZCraftBlock::QrCode {
+                        data: "https://zenko.dev/pay/2026-042".into(),
+                        label: Some("Scan to Pay".into()),
+                        size_pt: Some(82.0),
+                    }],
+                ],
+                ratios: vec![1.6, 1.0],
+                gap_pt: Some(16.0),
+            },
+        ],
+        ..Default::default()
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (t2_pdf_b, _) = build_pdf_bytes(&PdfCreateSpec {
+        title: Some("Track 2 Accessible Invoice (Revised)".into()),
+        author: Some("Zenko".into()),
+        conformance: Some("pdf_ua1".into()),
+        blocks: vec![ZCraftBlock::Paragraph {
+            text: "Revised total: $12,400".into(),
+            bold: true,
+            italic: false,
+            muted: false,
+        }],
+        ..Default::default()
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let t2_vdiff = visual_diff_pdf_bytes(t2_pdf_a, t2_pdf_b, Some("1"), Some(96.0), 8)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (_, t2_tpl_pptx_rcpt) = build_pptx_bytes(&PptxCreateSpec {
+        title: Some("Cloned Brand Deck".into()),
+        slides: vec![SlideSpec {
+            layout: Some(SlideLayoutKind::Title),
+            title: "Brand Inherited".into(),
+            subtitle: Some("Zero-loss SlideMaster & Theme cloning".into()),
+            ..Default::default()
+        }],
+        template_pptx: Some(w7_deck.clone()),
+        ..Default::default()
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let track2_ms = t38.elapsed().as_secs_f64() * 1000.0;
+
     let mut timings = serde_json::Map::new();
     for (k, v) in [
         ("create_pdf", create_pdf_ms),
@@ -2248,6 +2358,7 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
         ("wave6_wordcraft_word", wave6_word_ms),
         ("wave7_deckcraft_slides", wave7_slides_ms),
         ("media_embed_docx_pptx", media_embed_ms),
+        ("track2_tagged_vdiff_qr_tpl", track2_ms),
     ] {
         timings.insert(k.to_string(), json!(round2(v)));
     }
@@ -2439,6 +2550,16 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             "docx_images_embedded": media_docx_imgs,
             "pptx_images_embedded": media_pptx_imgs,
             "pptx_with_images_pdf_pages": media_pdf_pages,
+        }),
+    );
+    summary.insert(
+        "track2_features".into(),
+        json!({
+            "tagged_pdf_conformance": t2_pdf_rcpt.conformance,
+            "tagged_pdf_enabled": t2_pdf_rcpt.tagged,
+            "visual_diff_similarity_pct": t2_vdiff.overall_similarity_pct,
+            "visual_diff_bboxes": t2_vdiff.pages.first().map_or(0, |p| p.diff_bboxes.len()),
+            "cloned_pptx_template": t2_tpl_pptx_rcpt.cloned_template,
         }),
     );
     summary.insert("timings_ms".into(), serde_json::Value::Object(timings));

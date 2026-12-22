@@ -4,6 +4,18 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.259] - 2026-12-22
+
+Shipped **ZCraft Zero-Crate Feature Wave (Track 2)** — adding ISO Tagged/Archival PDF (`PDF/UA-1`, `PDF/A-2b`, `PDF/A-3b`, `PDF/A-2b + PDF/UA-1`), pure-Rust pixel-level visual diffing with Vermilion heatmaps, native ISO/IEC 18004 QR Code vector & PNG encoding, declarative multi-column & card flex layouts across PDF/DOCX, embedded Word media rendering in DOCX→PDF previews, and lossless corporate `.pptx` SlideMaster & Theme cloning (zero new crates).
+
+### ZCraft Track 2 Features (`crates/zenko-zcraft/src/{qr,visual_diff,ir,constants,pdf/layout,word/*,slides/*}.rs`, `crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-tools/src/zcraft_tool.rs`, `crates/zenko-cli/src/{cli,zcraft_cmd}.rs`)
+- **Native Tagged & Archival PDF (`pdf/layout.rs`, `constants.rs`):** Wired `krilla 0.8.2` `Archival::{A2_B, A3_B}`, `Accessibility::UA1`, full semantic `TagTree` (`Hn`, `P`, `BlockQuote`, `Code`, `Figure`, `Div`, tagged `Link` annotations), PDF 1.7-compliant `Artifact` markers (`Background` with BBox, `PaginationOther`, `Watermark`, `Layout`), UTC `creation_date`, and automatic `Outline` fallback via `conformance: standard|pdf_a2b|pdf_a3b|pdf_ua1|pdf_a2b_ua1`.
+- **Pure-Rust Visual Pixel-Diff & Vermilion Heatmap (`visual_diff.rs`, `action: "visual_diff"`, `zenko zcraft visual-diff`):** Added `visual_diff_pdf_bytes` and `visual_diff_documents_bytes` (PDF/DOCX/XLSX/PPTX) powered by `hayro::vello_cpu::Pixmap` computing exact similarity percentages, 16×16 tile BFS connected-component `diff_bboxes`, and a Zenko Vermilion (`#ea5829`) overlay heatmap PNG auto-attached for multimodal agent QA.
+- **Pure-Rust ISO/IEC 18004 QR Codes (`qr.rs`, `ZCraftBlock::QrCode`):** Added zero-dependency Byte-mode QR encoding (Versions 1–10 EC Level M, GF(256) Reed-Solomon, 8-mask penalty optimizer), batched `krilla` vector PDF paths, and `Pixmap` PNG embedding for DOCX.
+- **Declarative Flex Layout Blocks (`ir.rs`, `pdf/layout.rs`, `word/create.rs`, `zcraft_tool.rs`):** Added `ZCraftBlock::Card` (shaded container with optional 10% accent rail) and `ZCraftBlock::Columns` (proportional multi-column layout for resumes, invoices, and comparison grids) with recursive path jailing for nested `Image` blocks.
+- **DOCX Embedded Media in PDF/Previews (`word/{inspect,surgical}.rs`, `pdf/layout.rs`):** Added `inspect_docx_with_media` extracting `<w:drawing>` relationships (`word/media/*`) into `mem://` payloads rendered natively by `krilla` during `docx_to_pdf_bytes` and WebUI previews.
+- **Corporate `.pptx` SlideMaster & Theme Cloning (`slides/{model,create}.rs`, `template_path`, `--template`):** Clones `ppt/slideMasters/*`, `ppt/slideLayouts/*`, `ppt/theme/*`, master/layout-referenced `ppt/media/*`, and detected aspect ratios byte-for-byte with valid ECMA-376 `[Content_Types].xml` and OPC relationships.
+
 ## [0.1.258] - 2026-12-22
 
 Shipped **ZCraft Performance & Low-RAM Turbo Pass** — eliminating repeated system font reloads, quadratic TrueType re-parsing during text wrapping, read-only ZIP payload heap copies, full-document `.clone()` spikes, and serial multi-page PDF rasterization (zero new crates).

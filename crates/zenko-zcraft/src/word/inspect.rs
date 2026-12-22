@@ -1,9 +1,12 @@
 //! Lossless zero-regex `.docx` inspector into `ZCraftDoc` IR + revision/comment telemetry.
 
+use crate::constants::MAX_EMBED_IMAGE_BYTES;
 use crate::error::{ZCraftError, ZCraftResult};
 use crate::ir::{CellAlign, DocumentFormat, ZCraftBlock, ZCraftDoc, ZCraftMetadata};
 use crate::ooxml::{OoxmlArchiveView, OoxmlRead, XmlEvent, decode_xml_entities, scan_xml_events};
+use crate::slides::model::emu_to_pt;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DocxInspectSummary {
@@ -21,6 +24,53 @@ pub struct DocxInspectSummary {
 pub fn inspect_docx_bytes(bytes: &[u8], path: Option<String>) -> ZCraftResult<DocxInspectSummary> {
     let archive = OoxmlArchiveView::from_bytes(bytes)?;
     inspect_docx_from_archive(&archive, bytes.len() as u64, path)
+}
+
+/// Inspects a `.docx` package and also extracts any referenced `word/media/*` raster assets
+/// keyed by their `mem://word/media/...` virtual IR paths for pure-Rust DOCX -> PDF rendering.
+pub fn inspect_docx_with_media(
+    bytes: &[u8],
+    path: Option<String>,
+) -> ZCraftResult<(DocxInspectSummary, BTreeMap<String, Vec<u8>>)> {
+    let archive = OoxmlArchiveView::from_bytes(bytes)?;
+    let summary = inspect_docx_from_archive(&archive, bytes.len() as u64, path)?;
+    let mut media = BTreeMap::new();
+    collect_embedded_media_from_blocks(&archive, &summary.doc.blocks, &mut media);
+    Ok((summary, media))
+}
+
+fn collect_embedded_media_from_blocks<A: OoxmlRead>(
+    archive: &A,
+    blocks: &[ZCraftBlock],
+    out: &mut BTreeMap<String, Vec<u8>>,
+) {
+    const MAX_DOCX_MEDIA_LOAD: usize = 32;
+    for block in blocks {
+        if out.len() >= MAX_DOCX_MEDIA_LOAD {
+            return;
+        }
+        match block {
+            ZCraftBlock::Image { path, .. } => {
+                if let Some(entry_name) = path.strip_prefix("mem://")
+                    && !out.contains_key(path)
+                    && let Ok(raw) = archive.read_entry(entry_name)
+                    && !raw.is_empty()
+                    && raw.len() <= MAX_EMBED_IMAGE_BYTES
+                {
+                    out.insert(path.clone(), raw);
+                }
+            }
+            ZCraftBlock::Card { blocks: inner, .. } => {
+                collect_embedded_media_from_blocks(archive, inner, out);
+            }
+            ZCraftBlock::Columns { columns, .. } => {
+                for col in columns {
+                    collect_embedded_media_from_blocks(archive, col, out);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 pub(crate) fn inspect_docx_from_archive<A: OoxmlRead>(
@@ -70,7 +120,15 @@ pub(crate) fn inspect_docx_from_archive<A: OoxmlRead>(
         0
     };
 
-    let parsed = parse_document_xml(&doc_xml);
+    let image_rels = if archive.contains("word/_rels/document.xml.rels")
+        && let Ok(rels_xml) = archive.read_entry_utf8("word/_rels/document.xml.rels")
+    {
+        parse_document_image_rels(&rels_xml)
+    } else {
+        BTreeMap::new()
+    };
+
+    let parsed = parse_document_xml(&doc_xml, &image_rels);
     let mut raw_text = String::new();
     for block in &parsed.blocks {
         match block {
@@ -135,7 +193,50 @@ struct ParsedDocumentBody {
     tracked_deletions: usize,
 }
 
-fn parse_document_xml(xml: &str) -> ParsedDocumentBody {
+fn parse_document_image_rels(rels_xml: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for ev in scan_xml_events(rels_xml) {
+        let attrs_raw = match ev {
+            XmlEvent::StartTag { name, attrs_raw } | XmlEvent::EmptyTag { name, attrs_raw }
+                if local_name(name) == "Relationship" =>
+            {
+                attrs_raw
+            }
+            _ => continue,
+        };
+        let Some(id) = extract_xml_attr(attrs_raw, "Id") else {
+            continue;
+        };
+        let Some(rel_type) = extract_xml_attr(attrs_raw, "Type") else {
+            continue;
+        };
+        if !rel_type.ends_with("/image") {
+            continue;
+        }
+        let Some(target) = extract_xml_attr(attrs_raw, "Target") else {
+            continue;
+        };
+        let normalized = normalize_word_rel_target(&target);
+        if !normalized.is_empty() {
+            map.insert(id, normalized);
+        }
+    }
+    map
+}
+
+fn normalize_word_rel_target(raw: &str) -> String {
+    let trimmed = raw.trim().replace('\\', "/");
+    let stripped = trimmed.trim_start_matches('/');
+    if stripped.starts_with("word/") {
+        stripped.to_string()
+    } else if let Some(rest) = stripped.strip_prefix("../") {
+        rest.to_string()
+    } else {
+        format!("word/{stripped}")
+    }
+}
+
+fn parse_document_xml(xml: &str, image_rels: &BTreeMap<String, String>) -> ParsedDocumentBody {
     let events = scan_xml_events(xml);
     let mut blocks = Vec::new();
     let mut paragraph_count = 0usize;
@@ -156,6 +257,13 @@ fn parse_document_xml(xml: &str) -> ParsedDocumentBody {
     let mut para_has_num = false;
     let mut para_bold = false;
     let mut para_italic = false;
+    let mut para_images: Vec<ZCraftBlock> = Vec::new();
+
+    let mut in_drawing = false;
+    let mut draw_w_pt: Option<f32> = None;
+    let mut draw_h_pt: Option<f32> = None;
+    let mut draw_alt: Option<String> = None;
+    let mut draw_rid: Option<String> = None;
 
     let mut in_text = false;
     let mut del_depth = 0usize;
@@ -184,6 +292,37 @@ fn parse_document_xml(xml: &str) -> ParsedDocumentBody {
                     para_has_num = false;
                     para_bold = false;
                     para_italic = false;
+                    para_images.clear();
+                }
+                "drawing" if in_para && del_depth == 0 => {
+                    in_drawing = true;
+                    draw_w_pt = None;
+                    draw_h_pt = None;
+                    draw_alt = None;
+                    draw_rid = None;
+                }
+                "extent" if in_drawing && draw_w_pt.is_none() => {
+                    if let Some(cx) = extract_xml_attr(attrs_raw, "cx").and_then(|v| v.parse::<i64>().ok()) {
+                        let pt = emu_to_pt(cx);
+                        if pt > 4.0 {
+                            draw_w_pt = Some(pt);
+                        }
+                    }
+                    if let Some(cy) = extract_xml_attr(attrs_raw, "cy").and_then(|v| v.parse::<i64>().ok()) {
+                        let pt = emu_to_pt(cy);
+                        if pt > 4.0 {
+                            draw_h_pt = Some(pt);
+                        }
+                    }
+                }
+                "docPr" if in_drawing && draw_alt.is_none() => {
+                    draw_alt = extract_xml_attr(attrs_raw, "descr")
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| extract_xml_attr(attrs_raw, "name").filter(|s| !s.trim().is_empty()));
+                }
+                "blip" if in_drawing && draw_rid.is_none() => {
+                    draw_rid = extract_xml_attr(attrs_raw, "r:embed")
+                        .or_else(|| extract_xml_attr(attrs_raw, "embed"));
                 }
                 "pStyle" if in_para => {
                     para_style = extract_xml_attr(attrs_raw, "w:val")
@@ -205,6 +344,29 @@ fn parse_document_xml(xml: &str) -> ParsedDocumentBody {
                 _ => {}
             },
             XmlEvent::EmptyTag { name, attrs_raw } => match local_name(name) {
+                "extent" if in_drawing && draw_w_pt.is_none() => {
+                    if let Some(cx) = extract_xml_attr(attrs_raw, "cx").and_then(|v| v.parse::<i64>().ok()) {
+                        let pt = emu_to_pt(cx);
+                        if pt > 4.0 {
+                            draw_w_pt = Some(pt);
+                        }
+                    }
+                    if let Some(cy) = extract_xml_attr(attrs_raw, "cy").and_then(|v| v.parse::<i64>().ok()) {
+                        let pt = emu_to_pt(cy);
+                        if pt > 4.0 {
+                            draw_h_pt = Some(pt);
+                        }
+                    }
+                }
+                "docPr" if in_drawing && draw_alt.is_none() => {
+                    draw_alt = extract_xml_attr(attrs_raw, "descr")
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| extract_xml_attr(attrs_raw, "name").filter(|s| !s.trim().is_empty()));
+                }
+                "blip" if in_drawing && draw_rid.is_none() => {
+                    draw_rid = extract_xml_attr(attrs_raw, "r:embed")
+                        .or_else(|| extract_xml_attr(attrs_raw, "embed"));
+                }
                 "pStyle" if in_para => {
                     para_style = extract_xml_attr(attrs_raw, "w:val")
                         .or_else(|| extract_xml_attr(attrs_raw, "val"));
@@ -249,6 +411,19 @@ fn parse_document_xml(xml: &str) -> ParsedDocumentBody {
                 "del" => {
                     del_depth = del_depth.saturating_sub(1);
                 }
+                "drawing" if in_drawing => {
+                    in_drawing = false;
+                    if let Some(rid) = draw_rid.take()
+                        && let Some(target) = image_rels.get(&rid)
+                    {
+                        para_images.push(ZCraftBlock::Image {
+                            path: format!("mem://{target}"),
+                            caption: draw_alt.take(),
+                            max_width_pt: draw_w_pt.take(),
+                            max_height_pt: draw_h_pt.take(),
+                        });
+                    }
+                }
                 "p" if in_para => {
                     in_para = false;
                     let clean = para_text.trim().to_string();
@@ -259,23 +434,29 @@ fn parse_document_xml(xml: &str) -> ParsedDocumentBody {
                             }
                             cell_text.push_str(&clean);
                         }
-                    } else if !clean.is_empty() {
-                        paragraph_count += 1;
-                        if let Some(level) = heading_level_from_style(para_style.as_deref()) {
-                            blocks.push(ZCraftBlock::Heading { level, text: clean });
-                        } else if para_has_num {
-                            if let Some(ZCraftBlock::BulletList { items }) = blocks.last_mut() {
-                                items.push(clean);
+                        para_images.clear();
+                    } else {
+                        if !clean.is_empty() {
+                            paragraph_count += 1;
+                            if let Some(level) = heading_level_from_style(para_style.as_deref()) {
+                                blocks.push(ZCraftBlock::Heading { level, text: clean });
+                            } else if para_has_num {
+                                if let Some(ZCraftBlock::BulletList { items }) = blocks.last_mut() {
+                                    items.push(clean);
+                                } else {
+                                    blocks.push(ZCraftBlock::BulletList { items: vec![clean] });
+                                }
                             } else {
-                                blocks.push(ZCraftBlock::BulletList { items: vec![clean] });
+                                blocks.push(ZCraftBlock::Paragraph {
+                                    text: clean,
+                                    bold: para_bold,
+                                    italic: para_italic,
+                                    muted: false,
+                                });
                             }
-                        } else {
-                            blocks.push(ZCraftBlock::Paragraph {
-                                text: clean,
-                                bold: para_bold,
-                                italic: para_italic,
-                                muted: false,
-                            });
+                        }
+                        if !para_images.is_empty() {
+                            blocks.append(&mut para_images);
                         }
                     }
                 }

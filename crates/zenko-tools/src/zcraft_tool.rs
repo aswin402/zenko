@@ -31,9 +31,9 @@ use zenko_core::{
 };
 use zenko_zcraft::constants::{
     BATCH_MODE_NAMES, DOCUMENT_THEMES, DOCX_REVIEW_MODES, INGEST_OUTPUT_MODES,
-    MAIL_MERGE_OUTPUT_MODES, MAX_DOC_FILE_BYTES, PAGE_SIZE_PRESETS, PDF_ORIENTATIONS,
-    PPTX_PDF_EXPORT_MODES, SLIDE_ANIMATION_KINDS, SLIDE_TRANSITION_NAMES, XLSX_PIVOT_AGGS,
-    is_convertible_to_md_ext, is_extended_ingest_ext,
+    MAIL_MERGE_OUTPUT_MODES, MAX_DOC_FILE_BYTES, PAGE_SIZE_PRESETS, PDF_CONFORMANCE_PROFILES,
+    PDF_ORIENTATIONS, PPTX_PDF_EXPORT_MODES, SLIDE_ANIMATION_KINDS, SLIDE_TRANSITION_NAMES,
+    XLSX_PIVOT_AGGS, is_convertible_to_md_ext, is_extended_ingest_ext,
 };
 use zenko_zcraft::{
     BatchMode, DetailLevel, DocumentFormat, DocxCreateSpec, DocxEditRequest, DocxRedlineRequest,
@@ -57,8 +57,8 @@ use zenko_zcraft::{
     redline_docx_bytes, render_pdf_pages_to_png, review_docx_bytes, run_zcraft_qa_gate,
     sanitize_pdf_bytes, search_pdf_bytes, set_pdf_bookmarks_bytes, set_pdf_page_labels_bytes,
     split_pdf_bytes, stamp_pdf_bytes, transform_xlsx_bytes, unlock_pdf_bytes, validate_docx_bytes,
-    validate_pdf_bytes, validate_pptx_bytes, validate_xlsx_bytes, watermark_pdf_bytes, xlsx_to_csv,
-    xlsx_to_markdown, xlsx_to_pdf_bytes,
+    validate_pdf_bytes, validate_pptx_bytes, validate_xlsx_bytes, visual_diff_documents_bytes,
+    watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
 };
 
 pub struct ZCraftTool;
@@ -163,6 +163,7 @@ impl Tool for ZCraftTool {
             ZCraftAction::Preview => handle_preview(ctx, &args).await,
             ZCraftAction::Verify => handle_verify(ctx, &args).await,
             ZCraftAction::Diff => handle_diff(ctx, &args).await,
+            ZCraftAction::VisualDiff => handle_visual_diff(ctx, &args).await,
         };
 
         match result {
@@ -202,7 +203,7 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
         ("watermark", json!({ "type": "string", "description": "Diagonal translucent watermark text (e.g. `DRAFT`, `CONFIDENTIAL`)" })),
         ("markdown", json!({ "type": "string", "description": "Markdown body for `create_pdf` / `create_docx` / `create_pptx`" })),
         ("markdown_file", json!({ "type": "string", "description": "Optional path to a Markdown file to compile" })),
-        ("blocks", json!({ "type": "array", "items": { "type": "object" }, "description": "Structured ZCraft blocks (`heading`, `paragraph`, `bullet_list`, `ordered_list`, `table`, `callout`, `code_block`, `key_value`, `image`, `chart`, `divider`, `page_break`)" })),
+        ("blocks", json!({ "type": "array", "items": { "type": "object" }, "description": "Structured ZCraft blocks (`heading`, `paragraph`, `bullet_list`, `ordered_list`, `task_list`, `table`, `callout`, `code_block`, `key_value`, `image`, `chart`, `qr_code`, `card`, `columns`, `divider`, `page_break`)" })),
         ("sheets", json!({ "type": "array", "items": { "type": "object" }, "description": "Worksheet specs for `create_xlsx`: `[{ name, headers, rows, freeze_header?, auto_filter?, column_formats?, conditional_rules?, data_validations?: [{ range, options, allow_blank? }], charts?: [{ kind: \"column\"|\"bar\"|\"line\"|\"pie\"|\"area\", title?, categories, series: [{ name, values }], show_legend?, show_values? }] }]`" })),
         ("cell_updates", json!({ "type": "array", "items": { "type": "object" }, "description": "Cell patches for `edit_xlsx`: `[{ cell: \"Sheet1!B4\", sheet?, value }]` (supports numbers, strings, booleans, and `=...` formulas)" })),
         ("append_rows", json!({ "type": "object", "description": "Map of sheet name -> array of rows to append in `edit_xlsx`" })),
@@ -296,6 +297,9 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
     props.insert("duplicate_slides".into(), json!({ "type": "array", "items": { "type": "integer" }, "description": "1-based slide indices to duplicate in `organize_pptx`" }));
     props.insert("delete_slides".into(), json!({ "type": "array", "items": { "type": "integer" }, "description": "1-based slide indices to delete in `organize_pptx`" }));
     props.insert("export_mode".into(), json!({ "type": "string", "enum": PPTX_PDF_EXPORT_MODES, "description": "PPTX -> PDF export layout mode for `convert` (`slides` | `notes_pages` | `handouts_2` | `handouts_3` | `handouts_4` | `handouts_6`)" }));
+    props.insert("conformance".into(), json!({ "type": "string", "enum": PDF_CONFORMANCE_PROFILES, "description": "PDF archival/accessibility conformance profile for `create_pdf` (`standard` | `pdf_a2b` | `pdf_a3b` | `pdf_ua1` | `pdf_a2b_ua1`)" }));
+    props.insert("template_path".into(), json!({ "type": "string", "description": "Optional corporate `.pptx` template path whose SlideMaster, SlideLayouts, and Theme are cloned intact during `create_pptx`" }));
+    props.insert("pixel_threshold".into(), json!({ "type": "integer", "description": "Per-channel RGBA delta threshold (0..255, default 8) for `visual_diff`" }));
     json!({
         "type": "object",
         "properties": Value::Object(props),
@@ -576,16 +580,35 @@ async fn resolve_markdown_and_blocks(
         _ => Vec::new(),
     };
 
-    for block in &mut blocks {
-        if let ZCraftBlock::Image { path, .. } = block {
-            let safe = resolve_input(ctx, path)?;
-            *path = safe.display().to_string();
-        }
-    }
+    jail_block_images(ctx, &mut blocks)?;
     if let Some(ref md) = markdown {
         markdown = Some(jail_markdown_image_paths(ctx, md)?);
     }
     Ok((markdown, blocks))
+}
+
+fn jail_block_images(
+    ctx: &ToolContext,
+    blocks: &mut [ZCraftBlock],
+) -> std::result::Result<(), ZCraftError> {
+    for block in blocks {
+        match block {
+            ZCraftBlock::Image { path, .. } => {
+                let safe = resolve_input(ctx, path)?;
+                *path = safe.display().to_string();
+            }
+            ZCraftBlock::Card { blocks: inner, .. } => {
+                jail_block_images(ctx, inner)?;
+            }
+            ZCraftBlock::Columns { columns, .. } => {
+                for col in columns {
+                    jail_block_images(ctx, col)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Zero-regex deterministic scanner that jails every Markdown image target `![alt](target)`
@@ -871,9 +894,14 @@ async fn handle_create_pdf(
         toc: args.get("toc").and_then(Value::as_bool).unwrap_or(false),
         cover_page: args.get("cover_page").and_then(Value::as_bool).unwrap_or(false),
         watermark: args.get("watermark").and_then(Value::as_str).map(ToOwned::to_owned),
+        conformance: args
+            .get("conformance")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
         markdown,
         blocks,
         variables: args.get("variables").filter(|v| !v.is_null()).cloned(),
+        embedded_media: BTreeMap::new(),
     };
 
     let (pdf_bytes, receipt) = tokio::task::spawn_blocking(move || build_pdf_bytes(&spec))
@@ -1599,6 +1627,17 @@ async fn handle_create_pptx(
         }
     }
     let (markdown, _) = resolve_markdown_and_blocks(ctx, args).await?;
+    let template_pptx = if let Some(raw_tpl) = args
+        .get("template_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let tpl_path = resolve_input(ctx, raw_tpl)?;
+        Some(read_bounded_bytes(&tpl_path).await?)
+    } else {
+        None
+    };
 
     let spec = PptxCreateSpec {
         title: args.get("title").and_then(Value::as_str).map(ToOwned::to_owned),
@@ -1616,6 +1655,7 @@ async fn handle_create_pptx(
         markdown,
         slides,
         variables: args.get("variables").filter(|v| !v.is_null()).cloned(),
+        template_pptx,
     };
 
     let (pptx_bytes, receipt) = tokio::task::spawn_blocking(move || build_pptx_bytes(&spec))
@@ -3093,6 +3133,131 @@ async fn handle_diff(
     Ok(ToolOutput::ok(
         serde_json::to_string_pretty(&report).unwrap_or_default(),
     ))
+}
+
+async fn handle_visual_diff(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_a = req_str(
+        args,
+        "path",
+        "Pass `path` (first PDF/DOCX/XLSX/PPTX) and `path_b` (second document).",
+    )?;
+    let raw_b = req_str(
+        args,
+        "path_b",
+        "Pass `path_b` pointing to the second document to compare visually.",
+    )?;
+    let path_a = resolve_input(ctx, raw_a)?;
+    let path_b = resolve_input(ctx, raw_b)?;
+    let disp_a = format_display_rel_path(&path_a, &ctx.workspace_dir, &ctx.hub_dir, raw_a);
+    let disp_b = format_display_rel_path(&path_b, &ctx.workspace_dir, &ctx.hub_dir, raw_b);
+    let ext_a = ext_lower(&path_a);
+    let ext_b = ext_lower(&path_b);
+    let bytes_a = read_bounded_bytes(&path_a).await?;
+    let bytes_b = read_bounded_bytes(&path_b).await?;
+    let pages_arg = args.get("pages").and_then(Value::as_str).map(ToOwned::to_owned);
+    let dpi = args.get("dpi").and_then(Value::as_f64).map(|v| v as f32);
+    let threshold = args
+        .get("pixel_threshold")
+        .and_then(Value::as_u64)
+        .unwrap_or(8)
+        .min(255) as u8;
+
+    let report = tokio::task::spawn_blocking(move || {
+        visual_diff_documents_bytes(
+            &ext_a,
+            &bytes_a,
+            &ext_b,
+            &bytes_b,
+            pages_arg.as_deref(),
+            dpi,
+            threshold,
+        )
+    })
+    .await
+    .map_err(|e| {
+        ZCraftError::layout(
+            format!("visual_diff worker failed: {e}"),
+            "Retry visual_diff.",
+        )
+    })??;
+
+    let img_dir = ctx.hub_dir.join(HUB_SUBDIR_MEDIA_IMAGES);
+    tokio::fs::create_dir_all(&img_dir).await?;
+    let ts = Utc::now().format("%Y%m%dT%H%M%S%.3fZ");
+
+    let mut page_entries = Vec::with_capacity(report.pages.len());
+    let mut first_abs: Option<String> = None;
+    let mut first_hub: Option<String> = None;
+    let mut first_bytes: usize = 0;
+    let mut saved_output_display: Option<String> = None;
+    let mut saved_vault: Option<String> = None;
+
+    for item in &report.pages {
+        let fname = format!("zcraft_vdiff_p{}_{ts}.png", item.page);
+        let file_path = img_dir.join(&fname);
+        tokio::fs::write(&file_path, &item.heatmap_png).await?;
+        let hub_ref = format!("hub:{HUB_SUBDIR_MEDIA_IMAGES}/{fname}");
+        let abs_str = file_path.display().to_string();
+        if first_abs.is_none() {
+            first_abs = Some(abs_str.clone());
+            first_hub = Some(hub_ref.clone());
+            first_bytes = item.heatmap_bytes;
+            if let Some(raw_out) = args
+                .get("output")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let out_path = resolve_output(ctx, raw_out)?;
+                saved_output_display = Some(format_display_rel_path(
+                    &out_path,
+                    &ctx.workspace_dir,
+                    &ctx.hub_dir,
+                    raw_out,
+                ));
+                saved_vault = write_output_with_vault(ctx, args, &out_path, &item.heatmap_png).await?;
+            }
+        }
+        page_entries.push(json!({
+            "page": item.page,
+            "width_px": item.width_px,
+            "height_px": item.height_px,
+            "total_pixels": item.total_pixels,
+            "changed_pixels": item.changed_pixels,
+            "similarity_pct": item.similarity_pct,
+            "diff_bboxes": item.diff_bboxes,
+            "heatmap_bytes": item.heatmap_bytes,
+            "hub_path": hub_ref,
+            "path": abs_str,
+        }));
+    }
+
+    let payload = json!({
+        "file_a": disp_a,
+        "file_b": disp_b,
+        "pages_a": report.pages_a,
+        "pages_b": report.pages_b,
+        "pages_compared": report.pages_compared,
+        "overall_similarity_pct": report.overall_similarity_pct,
+        "identical": report.identical,
+        "output": saved_output_display,
+        "vault_path": saved_vault,
+        "pages": page_entries,
+    });
+    let mut out = ToolOutput::ok(serde_json::to_string_pretty(&payload).unwrap_or_default());
+    if let Some(abs_path) = first_abs {
+        let vision_attached = first_bytes > 0 && first_bytes <= ZCRAFT_VISION_MAX_IMAGE_BYTES;
+        out.metadata = Some(json!({
+            "path": abs_path,
+            "hub_path": first_hub,
+            "bytes": first_bytes,
+            "vision_attached": vision_attached,
+        }));
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5012,6 +5177,161 @@ mod tests {
             .await
             .unwrap();
         assert!(escape_res.is_error, "expected path traversal rejection");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn track2_zcraft_tool_tagged_pdf_visual_diff_template_pptx_and_nested_jailing() {
+        let base = std::env::temp_dir().join(format!(
+            "zenko_zcraft_track2_{}",
+            zenko_core::new_id()
+        ));
+        let ws = base.join("ws");
+        let hub = base.join("hub");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&hub).unwrap();
+        let ctx = test_ctx(&ws, &hub);
+        let tool = ZCraftTool::new();
+
+        // 1. Tagged PDF/A-2b+UA-1 with Columns + Card + QrCode
+        let pdf1 = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_pdf",
+                    "output": "invoice_v1.pdf",
+                    "title": "Invoice v1",
+                    "conformance": "pdf_a2b_ua1",
+                    "blocks": [
+                        {
+                            "kind": "columns",
+                            "ratios": [1.5, 1.0],
+                            "columns": [
+                                [
+                                    {
+                                        "kind": "card",
+                                        "title": "Summary",
+                                        "accent_bar": true,
+                                        "blocks": [
+                                            { "kind": "paragraph", "text": "Total due: $2,500" }
+                                        ]
+                                    }
+                                ],
+                                [
+                                    {
+                                        "kind": "qr_code",
+                                        "data": "https://zenko.dev/pay/101",
+                                        "label": "Scan to Pay",
+                                        "size_pt": 84
+                                    }
+                                ]
+                            ]
+                        }
+                    ]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!pdf1.is_error, "create_pdf v1 failed: {}", pdf1.content);
+        assert!(pdf1.content.contains("\"conformance\": \"pdf_a2b_ua1\""));
+        assert!(pdf1.content.contains("\"tagged\": true"));
+
+        let pdf2 = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_pdf",
+                    "output": "invoice_v2.pdf",
+                    "title": "Invoice v2",
+                    "conformance": "pdf_ua1",
+                    "markdown": "# Invoice v2\n\nTotal due: $3,900."
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!pdf2.is_error, "create_pdf v2 failed: {}", pdf2.content);
+
+        // 2. Visual pixel diff with heatmap output + vision_attached metadata
+        let vdiff = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "visual_diff",
+                    "path": "invoice_v1.pdf",
+                    "path_b": "invoice_v2.pdf",
+                    "pages": "1",
+                    "dpi": 96,
+                    "output": "diff_p1.png"
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!vdiff.is_error, "visual_diff failed: {}", vdiff.content);
+        assert!(vdiff.content.contains("\"identical\": false"));
+        assert!(ws.join("diff_p1.png").exists());
+        assert!(vdiff.metadata.is_some());
+
+        // 3. Nested Image inside Card/Columns must still be jailed!
+        let nested_escape = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_pdf",
+                    "output": "escape.pdf",
+                    "blocks": [
+                        {
+                            "kind": "card",
+                            "title": "Bad",
+                            "blocks": [
+                                { "kind": "image", "path": "../../../etc/passwd" }
+                            ]
+                        }
+                    ]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(nested_escape.is_error, "nested image escape must be blocked");
+
+        // 4. Corporate PPTX template cloning via template_path
+        let tpl_deck = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_pptx",
+                    "output": "corp_template.pptx",
+                    "title": "Corporate Template",
+                    "aspect": "4:3",
+                    "slides": [{ "layout": "title", "title": "Template Master" }]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!tpl_deck.is_error, "create template pptx failed: {}", tpl_deck.content);
+
+        let cloned_deck = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_pptx",
+                    "output": "cloned_deck.pptx",
+                    "title": "New Branded Deck",
+                    "template_path": "corp_template.pptx",
+                    "slides": [{ "layout": "bullets", "title": "Agenda", "bullets": ["Point A", "Point B"] }]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!cloned_deck.is_error, "cloned pptx failed: {}", cloned_deck.content);
+        assert!(cloned_deck.content.contains("\"cloned_template\": true"));
+        assert!(cloned_deck.content.contains("\"aspect\": \"4:3\""));
 
         let _ = std::fs::remove_dir_all(&base);
     }

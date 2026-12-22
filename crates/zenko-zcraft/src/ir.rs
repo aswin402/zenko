@@ -158,8 +158,36 @@ pub enum ZCraftBlock {
     Chart {
         chart: crate::charts::ChartSpec,
     },
+    QrCode {
+        data: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size_pt: Option<f32>,
+    },
+    Card {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subtitle: Option<String>,
+        #[serde(default = "default_card_accent")]
+        accent_bar: bool,
+        #[serde(default)]
+        blocks: Vec<ZCraftBlock>,
+    },
+    Columns {
+        columns: Vec<Vec<ZCraftBlock>>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ratios: Vec<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gap_pt: Option<f32>,
+    },
     Divider,
     PageBreak,
+}
+
+fn default_card_accent() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -239,6 +267,17 @@ impl ZCraftDoc {
                             + chart.categories.iter().map(String::len).sum::<usize>()
                             + chart.series.iter().map(|s| s.name.len() + s.values.len() * 6).sum::<usize>()
                     }
+                    ZCraftBlock::QrCode { data, label, .. } => {
+                        data.len() + label.as_deref().map_or(0, str::len)
+                    }
+                    ZCraftBlock::Card { title, subtitle, blocks, .. } => {
+                        title.as_deref().map_or(0, str::len)
+                            + subtitle.as_deref().map_or(0, str::len)
+                            + blocks.len() * 40
+                    }
+                    ZCraftBlock::Columns { columns, .. } => {
+                        columns.iter().map(|c| c.len() * 40).sum()
+                    }
                     ZCraftBlock::Divider | ZCraftBlock::PageBreak => 0,
                 };
             }
@@ -315,6 +354,40 @@ impl ZCraftDoc {
                         let vals: Vec<String> = ser.values.iter().map(|v| format!("{v}")).collect();
                         out.push_str(&vals.join(", "));
                         out.push('\n');
+                    }
+                }
+                ZCraftBlock::QrCode { data, label, .. } => {
+                    if let Some(lbl) = label {
+                        out.push_str(lbl);
+                        out.push_str(": ");
+                    }
+                    out.push_str(data);
+                    out.push('\n');
+                }
+                ZCraftBlock::Card { title, subtitle, blocks, .. } => {
+                    if let Some(t) = title {
+                        out.push_str(t);
+                        out.push('\n');
+                    }
+                    if let Some(s) = subtitle {
+                        out.push_str(s);
+                        out.push('\n');
+                    }
+                    for child in blocks {
+                        if let ZCraftBlock::Paragraph { text, .. } | ZCraftBlock::Heading { text, .. } = child {
+                            out.push_str(text);
+                            out.push('\n');
+                        }
+                    }
+                }
+                ZCraftBlock::Columns { columns, .. } => {
+                    for col in columns {
+                        for child in col {
+                            if let ZCraftBlock::Paragraph { text, .. } | ZCraftBlock::Heading { text, .. } = child {
+                                out.push_str(text);
+                                out.push('\n');
+                            }
+                        }
                     }
                 }
                 ZCraftBlock::Divider | ZCraftBlock::PageBreak => {}
