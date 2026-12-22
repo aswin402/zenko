@@ -8,7 +8,7 @@
 //! - Duplicate structural IDs (DOCX `<w:comment w:id>`, XLSX `<sheet sheetId>` / sheet names, PPTX `<p:sldId id>` and per-slide `<p:cNvPr id>`)
 
 use crate::constants::{OOXML_MEDIA_EXTENSIONS, OOXML_REQUIRED_DEFAULT_EXTS};
-use crate::ooxml::{OoxmlArchive, XmlEvent, scan_xml_events};
+use crate::ooxml::{OoxmlRead, XmlEvent, scan_xml_events};
 use crate::word::inspect::{extract_xml_attr, local_name};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
@@ -41,8 +41,9 @@ pub struct OoxmlSchemaReport {
     pub faults: Vec<OoxmlSchemaFault>,
 }
 
-/// Runs deterministic OPC + OOXML manifest, relationship, and duplicate-ID checks over `archive`.
-pub fn audit_ooxml_schema(archive: &OoxmlArchive, format_ext: &str) -> OoxmlSchemaReport {
+/// Runs deterministic OPC + OOXML manifest, relationship, and duplicate-ID checks over any
+/// `OoxmlRead` archive (owned `OoxmlArchive` or zero-copy `OoxmlArchiveView`).
+pub fn audit_ooxml_schema<A: OoxmlRead>(archive: &A, format_ext: &str) -> OoxmlSchemaReport {
     let mut faults = Vec::new();
     let mut rels_checked = 0usize;
     let mut overrides_checked = 0usize;
@@ -199,7 +200,7 @@ pub fn audit_ooxml_schema(archive: &OoxmlArchive, format_ext: &str) -> OoxmlSche
     }
 }
 
-fn audit_docx_ids(archive: &OoxmlArchive, faults: &mut Vec<OoxmlSchemaFault>) {
+fn audit_docx_ids<A: OoxmlRead>(archive: &A, faults: &mut Vec<OoxmlSchemaFault>) {
     if let Ok(xml) = archive.read_entry_utf8("word/comments.xml") {
         let mut ids: HashSet<String> = HashSet::new();
         for ev in scan_xml_events(&xml) {
@@ -220,7 +221,7 @@ fn audit_docx_ids(archive: &OoxmlArchive, faults: &mut Vec<OoxmlSchemaFault>) {
     }
 }
 
-fn audit_xlsx_ids(archive: &OoxmlArchive, faults: &mut Vec<OoxmlSchemaFault>) {
+fn audit_xlsx_ids<A: OoxmlRead>(archive: &A, faults: &mut Vec<OoxmlSchemaFault>) {
     if let Ok(xml) = archive.read_entry_utf8("xl/workbook.xml") {
         let mut sheet_ids: HashSet<String> = HashSet::new();
         let mut sheet_names: HashSet<String> = HashSet::new();
@@ -254,7 +255,7 @@ fn audit_xlsx_ids(archive: &OoxmlArchive, faults: &mut Vec<OoxmlSchemaFault>) {
     }
 }
 
-fn audit_pptx_ids(archive: &OoxmlArchive, faults: &mut Vec<OoxmlSchemaFault>) {
+fn audit_pptx_ids<A: OoxmlRead>(archive: &A, faults: &mut Vec<OoxmlSchemaFault>) {
     if let Ok(xml) = archive.read_entry_utf8("ppt/presentation.xml") {
         let mut sld_ids: HashSet<String> = HashSet::new();
         for ev in scan_xml_events(&xml) {

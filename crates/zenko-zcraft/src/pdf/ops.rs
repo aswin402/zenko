@@ -644,14 +644,15 @@ pub fn organize_pdf_bytes(
     doc.renumber_objects();
 
     let bytes = save_lopdf_to_vec(&mut doc)?;
+    let byte_len = bytes.len();
     Ok((
-        bytes.clone(),
+        bytes,
         PdfOrganizeReceipt {
             source_pages,
             output_pages,
             rotated_pages,
             deleted_pages,
-            bytes: bytes.len(),
+            bytes: byte_len,
         },
     ))
 }
@@ -837,14 +838,15 @@ pub fn redact_pdf_bytes(
     doc.renumber_objects();
 
     let bytes = save_lopdf_to_vec(&mut doc)?;
+    let byte_len = bytes.len();
     Ok((
-        bytes.clone(),
+        bytes,
         PdfRedactReceipt {
             terms_requested: clean_terms.len(),
             occurrences_redacted,
             pages_modified,
             info_fields_scrubbed,
-            bytes: bytes.len(),
+            bytes: byte_len,
         },
     ))
 }
@@ -1007,14 +1009,15 @@ pub fn images_to_pdf_bytes(
             "Check input image integrity and retry.",
         )
     })?;
+    let byte_len = bytes.len();
     Ok((
-        bytes.clone(),
+        bytes,
         PdfImagesReceipt {
             pages: embedded,
             images_embedded: embedded,
             page_size: preset.id.to_string(),
             fit_to_page,
-            bytes: bytes.len(),
+            bytes: byte_len,
         },
     ))
 }
@@ -1138,12 +1141,13 @@ pub fn stamp_pdf_bytes(
     };
 
     let bytes = save_lopdf_to_vec(&mut doc)?;
+    let byte_len = bytes.len();
     Ok((
-        bytes.clone(),
+        bytes,
         PdfStampReceipt {
             pages_stamped: stamped,
             bates_range,
-            bytes: bytes.len(),
+            bytes: byte_len,
         },
     ))
 }
@@ -1166,14 +1170,15 @@ pub fn sanitize_pdf_bytes(source_bytes: &[u8]) -> ZCraftResult<(Vec<u8>, PdfSani
     doc.renumber_objects();
 
     let bytes = save_lopdf_to_vec(&mut doc)?;
+    let byte_len = bytes.len();
     Ok((
-        bytes.clone(),
+        bytes,
         PdfSanitizeReceipt {
             info_keys_removed,
             xmp_metadata_stripped,
             active_actions_stripped,
             objects_pruned,
-            bytes: bytes.len(),
+            bytes: byte_len,
         },
     ))
 }

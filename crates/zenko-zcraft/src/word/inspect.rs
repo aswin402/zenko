@@ -2,7 +2,7 @@
 
 use crate::error::{ZCraftError, ZCraftResult};
 use crate::ir::{CellAlign, DocumentFormat, ZCraftBlock, ZCraftDoc, ZCraftMetadata};
-use crate::ooxml::{OoxmlArchive, XmlEvent, decode_xml_entities, scan_xml_events};
+use crate::ooxml::{OoxmlArchiveView, OoxmlRead, XmlEvent, decode_xml_entities, scan_xml_events};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -19,7 +19,15 @@ pub struct DocxInspectSummary {
 }
 
 pub fn inspect_docx_bytes(bytes: &[u8], path: Option<String>) -> ZCraftResult<DocxInspectSummary> {
-    let archive = OoxmlArchive::from_bytes(bytes)?;
+    let archive = OoxmlArchiveView::from_bytes(bytes)?;
+    inspect_docx_from_archive(&archive, bytes.len() as u64, path)
+}
+
+pub(crate) fn inspect_docx_from_archive<A: OoxmlRead>(
+    archive: &A,
+    byte_size: u64,
+    path: Option<String>,
+) -> ZCraftResult<DocxInspectSummary> {
     let doc_xml = archive.read_entry_utf8("word/document.xml").map_err(|_| {
         ZCraftError::format(
             "invalid DOCX package: missing `word/document.xml`",
@@ -28,7 +36,7 @@ pub fn inspect_docx_bytes(bytes: &[u8], path: Option<String>) -> ZCraftResult<Do
     })?;
 
     let mut metadata = ZCraftMetadata {
-        byte_size: bytes.len() as u64,
+        byte_size,
         page_count: 1,
         ..Default::default()
     };

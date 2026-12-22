@@ -8,7 +8,9 @@ use crate::constants::{
 use crate::error::{ZCraftError, ZCraftResult};
 use crate::fonts::{FontBundle, FontRole};
 use crate::media::{decode_krilla_image, load_embeddable_image};
-use crate::ooxml::{OoxmlArchive, XmlEvent, decode_xml_entities, escape_xml, scan_xml_events};
+use crate::ooxml::{
+    OoxmlArchive, OoxmlArchiveView, XmlEvent, decode_xml_entities, escape_xml, scan_xml_events,
+};
 use crate::pdf::PdfBuildReceipt;
 use crate::slides::create::{
     render_notes_rels, render_notes_slide_xml, render_slide_rels, render_slide_xml,
@@ -274,10 +276,11 @@ pub fn edit_pptx_bytes(
     let layout_audit = audit_deck_layout(&final_deck, &fonts);
     let untouched = total_parts_before.saturating_sub(touched_parts.len());
 
+    let byte_len = out_bytes.len();
     Ok((
-        out_bytes.clone(),
+        out_bytes,
         PptxEditReceipt {
-            bytes: out_bytes.len(),
+            bytes: byte_len,
             slides_modified: slides_modified_set.len(),
             paragraphs_modified,
             slides_added,
@@ -366,10 +369,11 @@ pub fn fill_pptx_template_bytes(
     let layout_audit = audit_deck_layout(&final_deck, &fonts);
     let untouched = total_parts_before.saturating_sub(touched_parts.len());
 
+    let byte_len = out_bytes.len();
     Ok((
-        out_bytes.clone(),
+        out_bytes,
         PptxTemplateReceipt {
-            bytes: out_bytes.len(),
+            bytes: byte_len,
             slides_touched,
             substitutions: total_subs,
             untouched_parts_preserved: untouched,
@@ -748,7 +752,7 @@ pub fn pptx_to_pdf_with_mode(
     theme_name: Option<&str>,
     mode: PptxPdfExportMode,
 ) -> ZCraftResult<(Vec<u8>, PdfBuildReceipt)> {
-    let archive = OoxmlArchive::from_bytes(pptx_bytes)?;
+    let archive = OoxmlArchiveView::from_bytes(pptx_bytes)?;
     let deck = parse_pptx_from_archive(&archive)?;
     if deck.slides.is_empty() {
         return Err(ZCraftError::format(

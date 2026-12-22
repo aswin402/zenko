@@ -9,7 +9,7 @@
 //! - `StopOnError`: Halts immediately at the first failed operation and rolls back byte-identically.
 
 use crate::error::{ZCraftError, ZCraftResult};
-use crate::ooxml::OoxmlArchive;
+use crate::ooxml::OoxmlArchiveView;
 use crate::ooxml_schema::{OoxmlSchemaFault, audit_ooxml_schema};
 use crate::qa::run_zcraft_qa_gate;
 use crate::sheets::{XlsxEditRequest, edit_xlsx_bytes, evaluate_workbook_formulas, parse_xlsx_workbook};
@@ -162,7 +162,7 @@ pub fn execute_zcraft_batch(
     // Verify OOXML OPC schema integrity before committing!
     let mut schema_faults = Vec::new();
     if req.verify_schema
-        && let Ok(arch) = OoxmlArchive::from_bytes(&working)
+        && let Ok(arch) = OoxmlArchiveView::from_bytes(&working)
     {
         let report = audit_ooxml_schema(&arch, &ext);
         schema_faults = report.faults;

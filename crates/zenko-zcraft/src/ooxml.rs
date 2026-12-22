@@ -22,6 +22,249 @@ const ZIP_EOCD_SIG: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
 const ZIP_METHOD_STORED: u16 = 0;
 const ZIP_METHOD_DEFLATE: u16 = 8;
 
+/// Read-only OOXML archive abstraction shared by owned `OoxmlArchive` (for surgical edits)
+/// and zero-copy borrowed `OoxmlArchiveView<'a>` (for inspect, validate, range reads & ingestion).
+pub trait OoxmlRead {
+    fn entry_names(&self) -> &[String];
+    fn contains(&self, name: &str) -> bool;
+    fn read_entry(&self, name: &str) -> ZCraftResult<Vec<u8>>;
+    fn read_entry_utf8(&self, name: &str) -> ZCraftResult<String> {
+        let bytes = self.read_entry(name)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ArchiveEntryRef {
+    compression_method: u16,
+    uncompressed_size: u32,
+    data_start: usize,
+    data_end: usize,
+}
+
+/// Zero-copy, zip-bomb-safe read-only view over a ZIP/OOXML byte slice (`&'a [u8]`).
+/// Indexes the central directory without cloning compressed member payloads into heap `Vec<u8>`s.
+#[derive(Debug, Clone)]
+pub struct OoxmlArchiveView<'a> {
+    bytes: &'a [u8],
+    entries: BTreeMap<String, ArchiveEntryRef>,
+    order: Vec<String>,
+}
+
+impl<'a> OoxmlArchiveView<'a> {
+    pub fn from_bytes(bytes: &'a [u8]) -> ZCraftResult<Self> {
+        let eocd_pos = find_eocd(bytes).ok_or_else(|| {
+            ZCraftError::format(
+                "invalid ZIP/OOXML container: missing End-of-Central-Directory record",
+                "Verify the file is a valid `.docx`, `.xlsx`, `.pptx`, or `.zip` archive.",
+            )
+        })?;
+        if eocd_pos + 22 > bytes.len() {
+            return Err(ZCraftError::format(
+                "truncated ZIP EOCD record",
+                "The archive appears truncated or corrupted.",
+            ));
+        }
+
+        let total_entries = read_u16_le(bytes, eocd_pos + 10) as usize;
+        if total_entries > MAX_ZIP_ENTRIES {
+            return Err(ZCraftError::security(
+                format!("archive entry count ({total_entries}) exceeds cap ({MAX_ZIP_ENTRIES})"),
+                "Refusing potential zip-bomb archive with excessive entries.",
+            ));
+        }
+        let cd_size = read_u32_le(bytes, eocd_pos + 12) as usize;
+        let cd_offset = read_u32_le(bytes, eocd_pos + 16) as usize;
+        if cd_offset.saturating_add(cd_size) > bytes.len() {
+            return Err(ZCraftError::format(
+                "ZIP central directory extends beyond file bounds",
+                "Verify the file was not truncated.",
+            ));
+        }
+
+        let mut entries = BTreeMap::new();
+        let mut order = Vec::with_capacity(total_entries);
+        let mut cursor = cd_offset;
+        let cd_end = cd_offset + cd_size;
+        let mut total_uncompressed: u64 = 0;
+
+        for _ in 0..total_entries {
+            if cursor + 46 > cd_end || bytes[cursor..cursor + 4] != ZIP_CENTRAL_DIR_SIG {
+                return Err(ZCraftError::format(
+                    "malformed ZIP central directory header",
+                    "The OOXML container structure is corrupted.",
+                ));
+            }
+            let method = read_u16_le(bytes, cursor + 10);
+            let comp_size = read_u32_le(bytes, cursor + 20) as usize;
+            let uncomp_size = read_u32_le(bytes, cursor + 24);
+            let name_len = read_u16_le(bytes, cursor + 28) as usize;
+            let extra_len = read_u16_le(bytes, cursor + 30) as usize;
+            let comment_len = read_u16_le(bytes, cursor + 32) as usize;
+            let local_offset = read_u32_le(bytes, cursor + 42) as usize;
+
+            let name_start = cursor + 46;
+            let name_end = name_start + name_len;
+            if name_end > cd_end {
+                return Err(ZCraftError::format(
+                    "ZIP entry filename extends past central directory",
+                    "The archive header is invalid.",
+                ));
+            }
+            let name = String::from_utf8_lossy(&bytes[name_start..name_end]).into_owned();
+            validate_archive_entry_name(&name)?;
+
+            if (uncomp_size as usize) > MAX_ZIP_ENTRY_BYTES {
+                return Err(ZCraftError::security(
+                    format!("archive entry `{name}` ({uncomp_size} B) exceeds cap ({MAX_ZIP_ENTRY_BYTES} B)"),
+                    "Refusing oversized archive member to protect memory.",
+                ));
+            }
+            if comp_size > 0
+                && (uncomp_size as u64) > (comp_size as u64).saturating_mul(MAX_ZIP_EXPANSION_RATIO)
+                && uncomp_size > 1024 * 1024
+            {
+                return Err(ZCraftError::security(
+                    format!("archive entry `{name}` exceeds max compression ratio ({MAX_ZIP_EXPANSION_RATIO}x)"),
+                    "Refusing potential zip-bomb entry.",
+                ));
+            }
+            total_uncompressed = total_uncompressed.saturating_add(u64::from(uncomp_size));
+            if total_uncompressed > MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES {
+                return Err(ZCraftError::security(
+                    format!(
+                        "archive total uncompressed bytes ({total_uncompressed}) exceeds cap ({MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES})"
+                    ),
+                    "Refusing potential zip-bomb archive.",
+                ));
+            }
+
+            if local_offset + 30 > bytes.len()
+                || bytes[local_offset..local_offset + 4] != ZIP_LOCAL_HEADER_SIG
+            {
+                return Err(ZCraftError::format(
+                    format!("invalid local file header for `{name}`"),
+                    "The archive appears corrupted.",
+                ));
+            }
+            let lh_name_len = read_u16_le(bytes, local_offset + 26) as usize;
+            let lh_extra_len = read_u16_le(bytes, local_offset + 28) as usize;
+            let data_start = local_offset + 30 + lh_name_len + lh_extra_len;
+            let data_end = data_start.saturating_add(comp_size);
+            if data_end > bytes.len() {
+                return Err(ZCraftError::format(
+                    format!("truncated payload for `{name}`"),
+                    "The archive appears truncated.",
+                ));
+            }
+
+            if !entries.contains_key(&name) {
+                order.push(name.clone());
+            }
+            entries.insert(
+                name,
+                ArchiveEntryRef {
+                    compression_method: method,
+                    uncompressed_size: uncomp_size,
+                    data_start,
+                    data_end,
+                },
+            );
+
+            cursor = name_end
+                .saturating_add(extra_len)
+                .saturating_add(comment_len);
+        }
+
+        Ok(Self {
+            bytes,
+            entries,
+            order,
+        })
+    }
+
+    pub fn entry_names(&self) -> &[String] {
+        &self.order
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.entries.contains_key(name)
+    }
+
+    pub fn read_entry(&self, name: &str) -> ZCraftResult<Vec<u8>> {
+        let entry = self.entries.get(name).ok_or_else(|| {
+            ZCraftError::format(
+                format!("archive member `{name}` not found"),
+                "Inspect archive entry names before reading.",
+            )
+        })?;
+        let raw = &self.bytes[entry.data_start..entry.data_end];
+        decompress_zip_slice(name, entry.compression_method, entry.uncompressed_size, raw)
+    }
+
+    pub fn read_entry_utf8(&self, name: &str) -> ZCraftResult<String> {
+        let bytes = self.read_entry(name)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
+
+impl OoxmlRead for OoxmlArchiveView<'_> {
+    fn entry_names(&self) -> &[String] {
+        self.entry_names()
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        self.contains(name)
+    }
+
+    fn read_entry(&self, name: &str) -> ZCraftResult<Vec<u8>> {
+        self.read_entry(name)
+    }
+}
+
+impl OoxmlRead for OoxmlArchive {
+    fn entry_names(&self) -> &[String] {
+        self.entry_names()
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        self.contains(name)
+    }
+
+    fn read_entry(&self, name: &str) -> ZCraftResult<Vec<u8>> {
+        self.read_entry(name)
+    }
+}
+
+fn decompress_zip_slice(
+    name: &str,
+    compression_method: u16,
+    uncompressed_size: u32,
+    raw: &[u8],
+) -> ZCraftResult<Vec<u8>> {
+    match compression_method {
+        ZIP_METHOD_STORED => Ok(raw.to_vec()),
+        ZIP_METHOD_DEFLATE => {
+            let mut decoder = DeflateDecoder::new(raw);
+            let mut out = Vec::with_capacity((uncompressed_size as usize).min(65_536));
+            let cap = (MAX_ZIP_ENTRY_BYTES + 1) as u64;
+            let mut limited = (&mut decoder).take(cap);
+            limited.read_to_end(&mut out)?;
+            if out.len() > MAX_ZIP_ENTRY_BYTES {
+                return Err(ZCraftError::security(
+                    format!("decompressed `{name}` exceeded max cap ({MAX_ZIP_ENTRY_BYTES} B)"),
+                    "Refusing potential zip-bomb stream.",
+                ));
+            }
+            Ok(out)
+        }
+        other => Err(ZCraftError::format(
+            format!("unsupported ZIP compression method {other} for `{name}`"),
+            "Only Stored (0) and Deflate (8) OOXML entries are supported.",
+        )),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ArchiveEntry {
     pub name: String,
@@ -184,27 +427,12 @@ impl OoxmlArchive {
                 "Inspect archive entry names before reading.",
             )
         })?;
-        match entry.compression_method {
-            ZIP_METHOD_STORED => Ok(entry.raw_compressed.clone()),
-            ZIP_METHOD_DEFLATE => {
-                let mut decoder = DeflateDecoder::new(entry.raw_compressed.as_slice());
-                let mut out = Vec::with_capacity((entry.uncompressed_size as usize).min(65_536));
-                let cap = (MAX_ZIP_ENTRY_BYTES + 1) as u64;
-                let mut limited = (&mut decoder).take(cap);
-                limited.read_to_end(&mut out)?;
-                if out.len() > MAX_ZIP_ENTRY_BYTES {
-                    return Err(ZCraftError::security(
-                        format!("decompressed `{name}` exceeded max cap ({MAX_ZIP_ENTRY_BYTES} B)"),
-                        "Refusing potential zip-bomb stream.",
-                    ));
-                }
-                Ok(out)
-            }
-            other => Err(ZCraftError::format(
-                format!("unsupported ZIP compression method {other} for `{name}`"),
-                "Only Stored (0) and Deflate (8) OOXML entries are supported.",
-            )),
-        }
+        decompress_zip_slice(
+            name,
+            entry.compression_method,
+            entry.uncompressed_size,
+            entry.raw_compressed.as_slice(),
+        )
     }
 
     pub fn read_entry_utf8(&self, name: &str) -> ZCraftResult<String> {
@@ -251,8 +479,20 @@ impl OoxmlArchive {
 
     /// Serializes the archive back to standard ZIP bytes, copying untouched entries verbatim.
     pub fn to_bytes(&self) -> ZCraftResult<Vec<u8>> {
-        let mut out = Vec::new();
-        let mut central_dir = Vec::new();
+        let est_cd: usize = self
+            .entries
+            .values()
+            .map(|e| 46 + e.name.len())
+            .sum();
+        let est_total: usize = self
+            .entries
+            .values()
+            .map(|e| 30 + e.name.len() + e.raw_compressed.len())
+            .sum::<usize>()
+            + est_cd
+            + 22;
+        let mut out = Vec::with_capacity(est_total);
+        let mut central_dir = Vec::with_capacity(est_cd);
         let mut count: u16 = 0;
 
         for name in &self.order {

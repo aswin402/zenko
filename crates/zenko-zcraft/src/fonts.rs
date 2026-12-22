@@ -1,5 +1,13 @@
 //! Cross-platform pure-Rust font discovery + exact TrueType/OpenType glyph metric measurement
-//! (`ttf-parser` + `krilla::text::Font`). Zero hardcoded single paths; zero monospace guesses.
+//! (`ttf-parser` + `krilla::text::Font`).
+//!
+//! Performance & Low-RAM design:
+//! - Process-wide `OnceLock<RwLock<...>>` cache keyed by `ZENKO_ZCRAFT_FONT_DIR` eliminates
+//!   repeated `/usr/share/fonts` tree walks and TTF reloads across calls.
+//! - Precomputed `[f32; 128]` ASCII horizontal-advance table turns `measure_width_pt` into O(1)
+//!   array lookups with zero per-word `Face::parse` calls.
+//! - Linear O(N) `wrap_text` & `wrap_code` accumulate advance widths incrementally with zero
+//!   intermediate `format!` allocations.
 
 use crate::constants::{
     ENV_ZCRAFT_FONT_DIR, MONO_REGULAR_CANDIDATES, SANS_BOLD_CANDIDATES, SANS_ITALIC_CANDIDATES,
@@ -9,7 +17,7 @@ use crate::error::{ZCraftError, ZCraftResult};
 use krilla::Data;
 use krilla::text::Font;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, RwLock};
 use ttf_parser::Face;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,22 +28,44 @@ pub enum FontRole {
     Mono,
 }
 
+struct FontMetrics {
+    upem: f32,
+    fallback_adv: f32,
+    ascii_adv: [f32; 128],
+}
+
 #[derive(Clone)]
 pub struct LoadedFont {
     pub path: String,
     pub bytes: Arc<Vec<u8>>,
     pub krilla: Font,
+    metrics: Arc<FontMetrics>,
 }
 
 impl LoadedFont {
     fn from_bytes(path: String, raw: Vec<u8>) -> ZCraftResult<Self> {
-        // Validate face metrics before passing to krilla
-        let _ = Face::parse(&raw, 0).map_err(|e| {
+        let face = Face::parse(&raw, 0).map_err(|e| {
             ZCraftError::font(
                 format!("invalid font file `{path}`: {e}"),
                 "Provide a valid TrueType (.ttf) or OpenType (.otf) font file.",
             )
         })?;
+        let upem = f32::from(face.units_per_em().max(1));
+        let fallback_adv = face
+            .glyph_index('n')
+            .and_then(|gid| face.glyph_hor_advance(gid))
+            .map_or(upem * 0.52, f32::from);
+
+        let mut ascii_adv = [fallback_adv; 128];
+        for (code, slot) in ascii_adv.iter_mut().enumerate() {
+            if let Some(ch) = char::from_u32(code as u32)
+                && let Some(gid) = face.glyph_index(ch)
+                && let Some(adv) = face.glyph_hor_advance(gid)
+            {
+                *slot = f32::from(adv);
+            }
+        }
+
         let bytes = Arc::new(raw);
         let data: Data = bytes.clone().into();
         let krilla = Font::new(data, 0).ok_or_else(|| {
@@ -48,35 +78,58 @@ impl LoadedFont {
             path,
             bytes,
             krilla,
+            metrics: Arc::new(FontMetrics {
+                upem,
+                fallback_adv,
+                ascii_adv,
+            }),
         })
     }
 
-    /// Measures exact horizontal advance width in PDF points using real font glyph metrics.
-    pub fn measure_width_pt(&self, size_pt: f32, text: &str) -> f32 {
-        let Ok(face) = Face::parse(&self.bytes, 0) else {
-            return (text.chars().count() as f32) * size_pt * 0.54;
-        };
-        let upem = f32::from(face.units_per_em().max(1));
-        let scale = size_pt / upem;
-        let fallback_adv = face
-            .glyph_index('n')
-            .and_then(|gid| face.glyph_hor_advance(gid))
-            .map_or(upem * 0.52, f32::from);
-
-        let mut total_units = 0.0_f32;
-        for ch in text.chars() {
-            let adv = face
-                .glyph_index(ch)
-                .and_then(|gid| face.glyph_hor_advance(gid))
-                .map_or(fallback_adv, f32::from);
-            total_units += adv;
-        }
-        total_units * scale
+    #[inline]
+    fn scale_for(&self, size_pt: f32) -> f32 {
+        size_pt / self.metrics.upem
     }
 
-    /// Deterministically wraps `text` to `max_width_pt` without splitting UTF-8 characters.
+    /// Measures exact horizontal advance width in PDF points using precomputed ASCII glyph metrics
+    /// (O(1) lookup, zero `Face::parse` for ASCII) and single-parse `ttf-parser` lookup for Unicode.
+    pub fn measure_width_pt(&self, size_pt: f32, text: &str) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let scale = self.scale_for(size_pt);
+        let ascii = &self.metrics.ascii_adv;
+        if text.is_ascii() {
+            let mut total = 0.0_f32;
+            for &b in text.as_bytes() {
+                total += ascii[usize::from(b)];
+            }
+            return total * scale;
+        }
+
+        let face = Face::parse(&self.bytes, 0).ok();
+        let fallback = self.metrics.fallback_adv;
+        let mut total = 0.0_f32;
+        for ch in text.chars() {
+            if ch.is_ascii() {
+                total += ascii[ch as usize];
+            } else {
+                let adv = face
+                    .as_ref()
+                    .and_then(|f| f.glyph_index(ch).and_then(|gid| f.glyph_hor_advance(gid)))
+                    .map_or(fallback, f32::from);
+                total += adv;
+            }
+        }
+        total * scale
+    }
+
+    /// Deterministically wraps `text` to `max_width_pt` in linear O(N) time with zero intermediate
+    /// `format!` allocations and without splitting UTF-8 characters.
     pub fn wrap_text(&self, size_pt: f32, text: &str, max_width_pt: f32) -> Vec<String> {
         let limit = max_width_pt.max(size_pt * 2.0);
+        let scale = self.scale_for(size_pt);
+        let space_w = self.metrics.ascii_adv[b' ' as usize] * scale;
         let mut out = Vec::new();
 
         for raw_line in text.split('\n') {
@@ -86,24 +139,29 @@ impl LoadedFont {
                 continue;
             }
             let mut current = String::new();
+            let mut cur_w = 0.0_f32;
             for word in trimmed.split_whitespace() {
+                let word_w = self.measure_width_pt(size_pt, word);
                 if current.is_empty() {
-                    if self.measure_width_pt(size_pt, word) <= limit {
+                    if word_w <= limit {
                         current.push_str(word);
+                        cur_w = word_w;
                     } else {
-                        push_broken_token(self, size_pt, word, limit, &mut current, &mut out);
+                        cur_w = push_broken_token(self, size_pt, word, limit, &mut current, &mut out);
                     }
                     continue;
                 }
-                let candidate = format!("{current} {word}");
-                if self.measure_width_pt(size_pt, &candidate) <= limit {
-                    current = candidate;
+                if cur_w + space_w + word_w <= limit {
+                    current.push(' ');
+                    current.push_str(word);
+                    cur_w += space_w + word_w;
                 } else {
                     out.push(std::mem::take(&mut current));
-                    if self.measure_width_pt(size_pt, word) <= limit {
+                    if word_w <= limit {
                         current.push_str(word);
+                        cur_w = word_w;
                     } else {
-                        push_broken_token(self, size_pt, word, limit, &mut current, &mut out);
+                        cur_w = push_broken_token(self, size_pt, word, limit, &mut current, &mut out);
                     }
                 }
             }
@@ -117,9 +175,12 @@ impl LoadedFont {
         out
     }
 
-    /// Wraps preformatted code preserving leading indentation and splitting long lines cleanly.
+    /// Wraps preformatted code in linear O(N) time preserving leading indentation cleanly.
     pub fn wrap_code(&self, size_pt: f32, code: &str, max_width_pt: f32) -> Vec<String> {
         let limit = max_width_pt.max(size_pt * 4.0);
+        let scale = self.scale_for(size_pt);
+        let ascii = &self.metrics.ascii_adv;
+        let fallback = self.metrics.fallback_adv;
         let mut out = Vec::new();
         for raw_line in code.split('\n') {
             let clean = raw_line.replace('\t', "    ");
@@ -127,16 +188,26 @@ impl LoadedFont {
                 out.push(clean);
                 continue;
             }
+            let face = (!clean.is_ascii())
+                .then(|| Face::parse(&self.bytes, 0).ok())
+                .flatten();
             let mut chunk = String::new();
+            let mut chunk_w = 0.0_f32;
             for ch in clean.chars() {
-                chunk.push(ch);
-                if self.measure_width_pt(size_pt, &chunk) > limit && chunk.chars().count() > 1 {
-                    let popped = chunk.pop();
+                let ch_w = if ch.is_ascii() {
+                    ascii[ch as usize] * scale
+                } else {
+                    face.as_ref()
+                        .and_then(|f| f.glyph_index(ch).and_then(|gid| f.glyph_hor_advance(gid)))
+                        .map_or(fallback, f32::from)
+                        * scale
+                };
+                if chunk_w + ch_w > limit && !chunk.is_empty() {
                     out.push(std::mem::take(&mut chunk));
-                    if let Some(c) = popped {
-                        chunk.push(c);
-                    }
+                    chunk_w = 0.0;
                 }
+                chunk.push(ch);
+                chunk_w += ch_w;
             }
             if !chunk.is_empty() {
                 out.push(chunk);
@@ -156,17 +227,31 @@ fn push_broken_token(
     limit: f32,
     current: &mut String,
     out: &mut Vec<String>,
-) {
+) -> f32 {
+    let scale = font.scale_for(size_pt);
+    let ascii = &font.metrics.ascii_adv;
+    let fallback = font.metrics.fallback_adv;
+    let face = (!token.is_ascii())
+        .then(|| Face::parse(&font.bytes, 0).ok())
+        .flatten();
+    let mut cur_w = 0.0_f32;
     for ch in token.chars() {
-        current.push(ch);
-        if font.measure_width_pt(size_pt, current) > limit && current.chars().count() > 1 {
-            let popped = current.pop();
+        let ch_w = if ch.is_ascii() {
+            ascii[ch as usize] * scale
+        } else {
+            face.as_ref()
+                .and_then(|f| f.glyph_index(ch).and_then(|gid| f.glyph_hor_advance(gid)))
+                .map_or(fallback, f32::from)
+                * scale
+        };
+        if cur_w + ch_w > limit && !current.is_empty() {
             out.push(std::mem::take(current));
-            if let Some(c) = popped {
-                current.push(c);
-            }
+            cur_w = 0.0;
         }
+        current.push(ch);
+        cur_w += ch_w;
     }
+    cur_w
 }
 
 #[derive(Clone)]
@@ -177,8 +262,33 @@ pub struct FontBundle {
     pub mono: LoadedFont,
 }
 
+static SYSTEM_FONT_CACHE: OnceLock<RwLock<Option<(Option<String>, FontBundle)>>> = OnceLock::new();
+
 impl FontBundle {
+    /// Loads (or returns the cached) system TrueType/OpenType font bundle.
+    /// Automatically refreshes if `ZENKO_ZCRAFT_FONT_DIR` changes.
     pub fn load_system() -> ZCraftResult<Self> {
+        let env_key = std::env::var(ENV_ZCRAFT_FONT_DIR)
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+
+        let cache = SYSTEM_FONT_CACHE.get_or_init(|| RwLock::new(None));
+        if let Ok(guard) = cache.read()
+            && let Some((cached_key, bundle)) = guard.as_ref()
+            && *cached_key == env_key
+        {
+            return Ok(bundle.clone());
+        }
+
+        let loaded = Self::load_system_uncached()?;
+        if let Ok(mut guard) = cache.write() {
+            *guard = Some((env_key, loaded.clone()));
+        }
+        Ok(loaded)
+    }
+
+    fn load_system_uncached() -> ZCraftResult<Self> {
         let search_dirs = collect_font_dirs();
 
         let regular = find_and_load(&search_dirs, SANS_REGULAR_CANDIDATES)

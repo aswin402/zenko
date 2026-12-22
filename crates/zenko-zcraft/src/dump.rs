@@ -6,7 +6,7 @@
 //! tweak, and rebuild complex documents cleanly without touching raw OOXML.
 
 use crate::error::{ZCraftError, ZCraftResult};
-use crate::ooxml::OoxmlArchive;
+use crate::ooxml::OoxmlArchiveView;
 use crate::ooxml_schema::{OoxmlSchemaReport, audit_ooxml_schema};
 use crate::sheets::{CellValue, SheetSpec, XlsxCreateSpec, parse_xlsx_workbook};
 use crate::slides::{
@@ -40,7 +40,7 @@ pub struct ZCraftBlueprint {
 /// Dumps a `.docx`, `.xlsx`, or `.pptx` file into a portable, replayable `ZCraftBlueprint`.
 pub fn dump_document_blueprint(format_ext: &str, bytes: &[u8]) -> ZCraftResult<ZCraftBlueprint> {
     let ext = format_ext.trim().trim_start_matches('.').to_ascii_lowercase();
-    let archive = OoxmlArchive::from_bytes(bytes)?;
+    let archive = OoxmlArchiveView::from_bytes(bytes)?;
     let schema_report = audit_ooxml_schema(&archive, &ext);
 
     match ext.as_str() {

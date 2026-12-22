@@ -4,6 +4,16 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.258] - 2026-12-22
+
+Shipped **ZCraft Performance & Low-RAM Turbo Pass** — eliminating repeated system font reloads, quadratic TrueType re-parsing during text wrapping, read-only ZIP payload heap copies, full-document `.clone()` spikes, and serial multi-page PDF rasterization (zero new crates).
+
+### ZCraft Performance & Memory Optimizations (`crates/zenko-zcraft/src/{fonts,ooxml,ooxml_schema,pdf/render,pdf/ops,pdf/workbench,slides/*,word/*,sheets/*,ingest,archive,dump,batch}.rs`)
+- **Process-Wide Font Cache & O(1) ASCII Glyph Metrics (`fonts.rs`):** Added `OnceLock<RwLock<...>>` caching for `FontBundle::load_system()` (keyed dynamically by `ZENKO_ZCRAFT_FONT_DIR`), precomputed `[f32; 128]` ASCII horizontal-advance tables on font load (zero per-word `Face::parse`), and rewrote `wrap_text` / `wrap_code` to linear O(N) width accumulation with zero intermediate `format!` allocations.
+- **Zero-Copy Read-Only OOXML View (`ooxml.rs`, `ooxml_schema.rs`, 14 read-only callers):** Added `OoxmlRead` trait + borrowed `OoxmlArchiveView<'a>` indexing ZIP central directories directly over `&'a [u8]` slices (eliminating heap clones of unused compressed media entries across `inspect_*`, `validate_*`, `read_xlsx_range_bytes`, `pptx_to_pdf_with_mode`, `ingest`, `archive`, `dump`, and `batch`), unified `validate_docx_bytes` into a single ZIP parse, and pre-allocated exact capacities in `OoxmlArchive::to_bytes()`.
+- **Zero Full-Document Buffer Clones (`pdf/{ops,workbench}.rs`, `slides/{create,surgical}.rs`):** Removed 14 redundant `bytes.clone()` / `out_bytes.clone()` allocations across PDF and PPTX receipts.
+- **Bounded Parallel Multi-Page Rasterization (`pdf/render.rs`):** Added zero-dependency `std::thread::scope` parallelism (`<= 4` workers) for multi-page `hayro` PNG renders while keeping single-page previews zero-overhead and preserving deterministic page ordering.
+
 ## [0.1.257] - 2026-12-21
 
 Completed the **ZCraft Engineering Safety & Stress Audit** plus full stripped release verification — zero production `.unwrap()`/`.expect()`/`panic!`/`unreachable!`/regex across all 51 ZCraft Rust files, 5,000-row Excel & multi-author Word stress coverage, and corrupt/truncated input fuzz resilience.

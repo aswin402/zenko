@@ -11,7 +11,7 @@
 
 use crate::constants::XLSX_FILTER_OPS;
 use crate::error::{ZCraftError, ZCraftResult};
-use crate::ooxml::OoxmlArchive;
+use crate::ooxml::{OoxmlArchive, OoxmlArchiveView};
 use crate::sheets::create::{render_worksheet_xml, sanitize_sheet_name};
 use crate::sheets::formula::{FormulaCheckReport, evaluate_workbook_formulas};
 use crate::sheets::inspect::parse_xlsx_from_archive;
@@ -45,7 +45,7 @@ pub struct XlsxRangeSlice {
 /// Reads an exact bounded A1 slice such as `"Sales!A1:F25"`, `"'Q1 Data'!B2:D12"`, or `"A1:E10"`,
 /// returning `numfmt`-formatted display strings, raw typed values, and any cell formulas in range.
 pub fn read_xlsx_range_bytes(bytes: &[u8], range_ref: &str) -> ZCraftResult<XlsxRangeSlice> {
-    let archive = OoxmlArchive::from_bytes(bytes)?;
+    let archive = OoxmlArchiveView::from_bytes(bytes)?;
     let wb = parse_xlsx_from_archive(&archive)?;
     if wb.sheets.is_empty() {
         return Err(ZCraftError::format(

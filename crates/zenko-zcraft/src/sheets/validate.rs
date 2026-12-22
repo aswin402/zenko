@@ -1,7 +1,7 @@
 //! Deterministic `.xlsx` workbook structural, XML tag-balance & formula-error QA validator.
 
 use crate::error::ZCraftResult;
-use crate::ooxml::{OoxmlArchive, XmlEvent, scan_xml_events};
+use crate::ooxml::{OoxmlArchiveView, XmlEvent, scan_xml_events};
 use crate::ooxml_schema::{OoxmlSchemaFault, audit_ooxml_schema};
 use crate::sheets::formula::{FormulaCheckReport, evaluate_workbook_formulas};
 use crate::sheets::inspect::parse_xlsx_from_archive;
@@ -23,7 +23,7 @@ pub struct XlsxValidationReport {
 const REQUIRED_XLSX_PARTS: &[&str] = &["[Content_Types].xml", "_rels/.rels", "xl/workbook.xml"];
 
 pub fn validate_xlsx_bytes(bytes: &[u8]) -> ZCraftResult<XlsxValidationReport> {
-    let archive = OoxmlArchive::from_bytes(bytes)?;
+    let archive = OoxmlArchiveView::from_bytes(bytes)?;
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
 

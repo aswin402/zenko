@@ -3,7 +3,7 @@
 
 use crate::error::ZCraftResult;
 use crate::fonts::FontBundle;
-use crate::ooxml::{OoxmlArchive, XmlEvent, scan_xml_events};
+use crate::ooxml::{OoxmlArchiveView, XmlEvent, scan_xml_events};
 use crate::ooxml_schema::{OoxmlSchemaFault, audit_ooxml_schema};
 use crate::slides::inspect::parse_pptx_from_archive;
 use crate::slides::layout_solver::{SlideLayoutAudit, audit_deck_layout};
@@ -25,7 +25,7 @@ pub struct PptxValidationReport {
 const REQUIRED_PPTX_PARTS: &[&str] = &["[Content_Types].xml", "_rels/.rels", "ppt/presentation.xml"];
 
 pub fn validate_pptx_bytes(bytes: &[u8]) -> ZCraftResult<PptxValidationReport> {
-    let archive = OoxmlArchive::from_bytes(bytes)?;
+    let archive = OoxmlArchiveView::from_bytes(bytes)?;
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
 

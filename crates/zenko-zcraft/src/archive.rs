@@ -6,7 +6,7 @@
 //! inspectors so an agent can digest an entire document bundle in one deterministic call.
 
 use crate::error::ZCraftResult;
-use crate::ooxml::OoxmlArchive;
+use crate::ooxml::OoxmlArchiveView;
 use crate::pdf::inspect_pdf_bytes;
 use crate::sheets::{inspect_xlsx_bytes, parse_csv};
 use crate::slides::inspect_pptx_bytes;
@@ -91,7 +91,7 @@ fn digest_level(
     depth: usize,
     state: &mut DigestState,
 ) -> ZCraftResult<()> {
-    let archive = OoxmlArchive::from_bytes(zip_bytes)?;
+    let archive = OoxmlArchiveView::from_bytes(zip_bytes)?;
     state.max_depth_reached = state.max_depth_reached.max(depth);
 
     let names: Vec<String> = archive.entry_names().into_iter().map(ToOwned::to_owned).collect();

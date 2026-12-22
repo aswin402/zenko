@@ -73,7 +73,10 @@ pub use media::{
     EmbeddedRasterImage, RasterImageFormat, decode_krilla_image, fit_image_contain_pt,
     fit_image_no_upscale_pt, load_embeddable_image, parse_raster_image_bytes,
 };
-pub use ooxml::{OoxmlArchive, XmlEvent, decode_xml_entities, escape_xml, scan_xml_events};
+pub use ooxml::{
+    OoxmlArchive, OoxmlArchiveView, OoxmlRead, XmlEvent, decode_xml_entities, escape_xml,
+    scan_xml_events,
+};
 pub use ooxml_schema::{OoxmlFaultKind, OoxmlSchemaFault, OoxmlSchemaReport, audit_ooxml_schema};
 pub use pdf::{
     FormFieldInfo, ImagePageInput, InlineSpan, InlineStyle, PdfAnnotateReceipt, PdfAnnotationInfo,
@@ -3025,5 +3028,70 @@ Prepared for **{{client}}** using *pure Rust* and `krilla` without ~~Chromium~~ 
         .expect("seed pdf");
         assert!(organize_pdf_bytes(&seed_pdf, Some(&[99]), &BTreeMap::new(), &[]).is_err());
         assert!(organize_pdf_bytes(&seed_pdf, None, &BTreeMap::new(), &[1]).is_err());
+    }
+
+    #[test]
+    fn track1_perf_font_cache_zero_copy_view_and_parallel_render() {
+        // 1. FontBundle process-wide cache reuses the exact same Arc<Vec<u8>> font bytes
+        let fb1 = fonts::FontBundle::load_system().expect("load fonts 1");
+        let fb2 = fonts::FontBundle::load_system().expect("load fonts 2");
+        assert!(std::sync::Arc::ptr_eq(&fb1.regular.bytes, &fb2.regular.bytes));
+        assert!(std::sync::Arc::ptr_eq(&fb1.mono.bytes, &fb2.mono.bytes));
+
+        // 2. O(1) ASCII + Unicode glyph width measurement & linear O(N) wrapping
+        let w_ascii = fb1.regular.measure_width_pt(12.0, "Hello Zenko ZCraft");
+        let w_unicode = fb1.regular.measure_width_pt(12.0, "Hello — Zenko™");
+        assert!(w_ascii > 60.0 && w_unicode > 60.0);
+        let wrapped = fb1.regular.wrap_text(
+            12.0,
+            "Pure Rust typography with precomputed glyph advances wraps cleanly across multiple lines.",
+            160.0,
+        );
+        assert!(wrapped.len() >= 3);
+        for line in &wrapped {
+            assert!(
+                fb1.regular.measure_width_pt(12.0, line) <= 165.0,
+                "line exceeded wrap limit: `{line}`"
+            );
+        }
+        let wrapped_code = fb1
+            .mono
+            .wrap_code(10.0, "let super_long_identifier_name = compute_fast_metrics(1234567890);", 120.0);
+        assert!(wrapped_code.len() >= 2);
+
+        // 3. Zero-copy OoxmlArchiveView matches OoxmlArchive entry-for-entry
+        let (docx_bytes, _) = build_docx_bytes(&DocxCreateSpec {
+            title: Some("Zero Copy View Check".into()),
+            markdown: Some("# Section\n\nBody paragraph.".into()),
+            ..Default::default()
+        })
+        .expect("docx");
+        let owned = OoxmlArchive::from_bytes(&docx_bytes).expect("owned");
+        let view = OoxmlArchiveView::from_bytes(&docx_bytes).expect("view");
+        assert_eq!(owned.entry_names(), view.entry_names());
+        assert_eq!(
+            owned.read_entry_utf8("word/document.xml").unwrap(),
+            view.read_entry_utf8("word/document.xml").unwrap()
+        );
+        assert!(audit_ooxml_schema(&view, "docx").schema_valid);
+
+        // 4. Bounded parallel multi-page hayro render preserves exact page order [1, 2, 3, 4]
+        let (multi_pdf, multi_rcpt) = build_pdf_bytes(&PdfCreateSpec {
+            title: Some("4-Page Parallel Render".into()),
+            markdown: Some(
+                "# Page 1\n\nAlpha\n\n<!-- pagebreak -->\n\n# Page 2\n\nBeta\n\n<!-- pagebreak -->\n\n# Page 3\n\nGamma\n\n<!-- pagebreak -->\n\n# Page 4\n\nDelta"
+                    .into(),
+            ),
+            ..Default::default()
+        })
+        .expect("4-page pdf");
+        assert_eq!(multi_rcpt.pages, 4);
+        let pngs = render_pdf_pages_to_png(multi_pdf, Some("1-4"), Some(72.0)).expect("parallel render");
+        let page_nums: Vec<u32> = pngs.iter().map(|p| p.page).collect();
+        assert_eq!(page_nums, vec![1, 2, 3, 4]);
+        for p in &pngs {
+            assert!(p.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+            assert!(p.byte_len > 1_000);
+        }
     }
 }

@@ -358,10 +358,11 @@ pub fn build_pptx_bytes(spec: &PptxCreateSpec) -> ZCraftResult<(Vec<u8>, PptxBui
         overlaps: all_overlaps,
     };
 
+    let byte_len = bytes.len();
     Ok((
-        bytes.clone(),
+        bytes,
         PptxBuildReceipt {
-            bytes: bytes.len(),
+            bytes: byte_len,
             slide_count,
             chart_count,
             svg_elements_compiled: total_svg_elements,

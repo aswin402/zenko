@@ -3,7 +3,7 @@
 
 use crate::error::{ZCraftError, ZCraftResult};
 use crate::ir::{DocumentFormat, PageSummary, ZCraftBlock, ZCraftDoc, ZCraftMetadata};
-use crate::ooxml::{OoxmlArchive, XmlEvent, decode_xml_entities, scan_xml_events};
+use crate::ooxml::{OoxmlArchiveView, OoxmlRead, XmlEvent, decode_xml_entities, scan_xml_events};
 use crate::slides::model::{
     DeckModel, ParsedShape, ParsedSlide, ParsedSlideChart, ParsedSlideImage, ParsedSlideTable,
     SlideBox, emu_to_pt,
@@ -34,11 +34,11 @@ pub struct PptxInspectSummary {
 }
 
 pub fn parse_pptx_deck(bytes: &[u8]) -> ZCraftResult<DeckModel> {
-    let archive = OoxmlArchive::from_bytes(bytes)?;
+    let archive = OoxmlArchiveView::from_bytes(bytes)?;
     parse_pptx_from_archive(&archive)
 }
 
-pub(crate) fn parse_pptx_from_archive(archive: &OoxmlArchive) -> ZCraftResult<DeckModel> {
+pub(crate) fn parse_pptx_from_archive<A: OoxmlRead>(archive: &A) -> ZCraftResult<DeckModel> {
     let pres_xml = archive.read_entry_utf8("ppt/presentation.xml").map_err(|_| {
         ZCraftError::format(
             "invalid PPTX package: missing `ppt/presentation.xml`",
@@ -146,7 +146,7 @@ pub fn inspect_pptx_bytes(
     bytes: &[u8],
     display_path: Option<String>,
 ) -> ZCraftResult<PptxInspectSummary> {
-    let archive = OoxmlArchive::from_bytes(bytes)?;
+    let archive = OoxmlArchiveView::from_bytes(bytes)?;
     let deck = parse_pptx_from_archive(&archive)?;
 
     let mut doc = ZCraftDoc::new(DocumentFormat::Pptx);

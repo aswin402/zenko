@@ -4,7 +4,7 @@
 
 use crate::error::{ZCraftError, ZCraftResult};
 use crate::ir::{CellAlign, DocumentFormat, ZCraftBlock, ZCraftDoc, ZCraftMetadata};
-use crate::ooxml::{OoxmlArchive, XmlEvent, decode_xml_entities, scan_xml_events};
+use crate::ooxml::{OoxmlArchiveView, OoxmlRead, XmlEvent, decode_xml_entities, scan_xml_events};
 use crate::sheets::model::{CellData, CellValue, SheetGrid, WorkbookModel, parse_a1};
 use crate::word::inspect::{extract_xml_attr, local_name};
 use serde::{Deserialize, Serialize};
@@ -31,11 +31,11 @@ pub struct XlsxInspectSummary {
 }
 
 pub fn parse_xlsx_workbook(bytes: &[u8]) -> ZCraftResult<WorkbookModel> {
-    let archive = OoxmlArchive::from_bytes(bytes)?;
+    let archive = OoxmlArchiveView::from_bytes(bytes)?;
     parse_xlsx_from_archive(&archive)
 }
 
-pub(crate) fn parse_xlsx_from_archive(archive: &OoxmlArchive) -> ZCraftResult<WorkbookModel> {
+pub(crate) fn parse_xlsx_from_archive<A: OoxmlRead>(archive: &A) -> ZCraftResult<WorkbookModel> {
     let wb_xml = archive.read_entry_utf8("xl/workbook.xml").map_err(|_| {
         ZCraftError::format(
             "invalid XLSX package: missing `xl/workbook.xml`",
@@ -95,7 +95,7 @@ pub(crate) fn parse_xlsx_from_archive(archive: &OoxmlArchive) -> ZCraftResult<Wo
 }
 
 pub fn inspect_xlsx_bytes(bytes: &[u8], path: Option<String>) -> ZCraftResult<XlsxInspectSummary> {
-    let archive = OoxmlArchive::from_bytes(bytes)?;
+    let archive = OoxmlArchiveView::from_bytes(bytes)?;
     let wb = parse_xlsx_from_archive(&archive)?;
 
     let mut chart_count = 0usize;

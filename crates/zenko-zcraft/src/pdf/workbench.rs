@@ -437,12 +437,13 @@ pub fn annotate_pdf_bytes(
     }
 
     let bytes = save_doc_vec(&mut doc)?;
+    let byte_len = bytes.len();
     Ok((
-        bytes.clone(),
+        bytes,
         PdfAnnotateReceipt {
             annotations_added: added,
             pages_modified: pages_touched.len(),
-            bytes: bytes.len(),
+            bytes: byte_len,
         },
     ))
 }
@@ -573,8 +574,9 @@ pub fn protect_pdf_bytes(
     })?;
 
     let bytes = save_doc_vec(&mut doc)?;
+    let byte_len = bytes.len();
     Ok((
-        bytes.clone(),
+        bytes,
         PdfProtectReceipt {
             algorithm: "AES-256 (PDF 2.0 V5/R6)".to_string(),
             encrypted: true,
@@ -582,7 +584,7 @@ pub fn protect_pdf_bytes(
             allow_copy: req.allow_copy,
             allow_modify: req.allow_modify,
             allow_annotate: req.allow_annotate,
-            bytes: bytes.len(),
+            bytes: byte_len,
         },
     ))
 }
@@ -624,12 +626,13 @@ pub fn unlock_pdf_bytes(
     }
     let pages = doc.get_pages().len();
     let bytes = save_doc_vec(&mut doc)?;
+    let byte_len = bytes.len();
     Ok((
-        bytes.clone(),
+        bytes,
         PdfUnlockReceipt {
             was_encrypted,
             pages,
-            bytes: bytes.len(),
+            bytes: byte_len,
         },
     ))
 }
@@ -928,12 +931,13 @@ pub fn add_pdf_form_fields_bytes(
     };
 
     let bytes = save_doc_vec(&mut doc)?;
+    let byte_len = bytes.len();
     Ok((
-        bytes.clone(),
+        bytes,
         PdfAuthorFormsReceipt {
             fields_added: new_field_refs.len(),
             total_form_fields,
-            bytes: bytes.len(),
+            bytes: byte_len,
         },
     ))
 }
@@ -1070,11 +1074,12 @@ pub fn set_pdf_bookmarks_bytes(
     })?;
     let written = write_outlines_to_doc(&mut doc, bookmarks)?;
     let bytes = save_doc_vec(&mut doc)?;
+    let byte_len = bytes.len();
     Ok((
-        bytes.clone(),
+        bytes,
         PdfBookmarkReceipt {
             bookmarks_written: written,
-            bytes: bytes.len(),
+            bytes: byte_len,
         },
     ))
 }
@@ -1269,11 +1274,12 @@ pub fn set_pdf_page_labels_bytes(
     }
 
     let bytes = save_doc_vec(&mut doc)?;
+    let byte_len = bytes.len();
     Ok((
-        bytes.clone(),
+        bytes,
         PdfPageLabelsReceipt {
             ranges_applied: sorted.len(),
-            bytes: bytes.len(),
+            bytes: byte_len,
         },
     ))
 }

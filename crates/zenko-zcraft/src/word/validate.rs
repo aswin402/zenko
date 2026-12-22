@@ -1,9 +1,9 @@
 //! Deterministic OOXML `.docx` structural & QA validator (zero external tools).
 
 use crate::error::ZCraftResult;
-use crate::ooxml::{OoxmlArchive, XmlEvent, scan_xml_events};
+use crate::ooxml::{OoxmlArchiveView, XmlEvent, scan_xml_events};
 use crate::ooxml_schema::{OoxmlSchemaFault, audit_ooxml_schema};
-use crate::word::inspect::inspect_docx_bytes;
+use crate::word::inspect::inspect_docx_from_archive;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -25,7 +25,7 @@ pub struct DocxValidationReport {
 const REQUIRED_DOCX_PARTS: &[&str] = &["[Content_Types].xml", "_rels/.rels", "word/document.xml"];
 
 pub fn validate_docx_bytes(bytes: &[u8]) -> ZCraftResult<DocxValidationReport> {
-    let archive = OoxmlArchive::from_bytes(bytes)?;
+    let archive = OoxmlArchiveView::from_bytes(bytes)?;
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
 
@@ -45,7 +45,7 @@ pub fn validate_docx_bytes(bytes: &[u8]) -> ZCraftResult<DocxValidationReport> {
         }
     }
 
-    let summary = inspect_docx_bytes(bytes, None)?;
+    let summary = inspect_docx_from_archive(&archive, bytes.len() as u64, None)?;
     let mut unresolved = Vec::new();
     if let Some(raw) = summary.doc.raw_text.as_deref() {
         collect_placeholders(raw, &mut unresolved);

@@ -13,7 +13,7 @@
 use crate::archive::digest_zip_archive_bytes;
 use crate::constants::lookup_exif_ifd0_tag;
 use crate::error::{ZCraftError, ZCraftResult};
-use crate::ooxml::{OoxmlArchive, XmlEvent, decode_xml_entities, scan_xml_events};
+use crate::ooxml::{OoxmlArchiveView, XmlEvent, decode_xml_entities, scan_xml_events};
 use crate::pdf::{PdfSpatialOptions, extract_pdf_spatial, inspect_pdf_bytes};
 use crate::sheets::{parse_csv, xlsx_to_markdown};
 use crate::slides::pptx_to_markdown;
@@ -223,7 +223,7 @@ impl DocumentConverter for OdtConverter {
     fn id(&self) -> &'static str { "odt" }
     fn supports(&self, ext: &str, _bytes: &[u8]) -> bool { ext == "odt" }
     fn convert(&self, _filename: Option<&str>, _ext: &str, bytes: &[u8]) -> ZCraftResult<RawConversion> {
-        let archive = OoxmlArchive::from_bytes(bytes)?;
+        let archive = OoxmlArchiveView::from_bytes(bytes)?;
         let xml = archive.read_entry_utf8("content.xml").map_err(|_| {
             ZCraftError::format(
                 "invalid ODT document: missing `content.xml`",
@@ -911,7 +911,7 @@ impl DocumentConverter for OdsConverter {
     fn id(&self) -> &'static str { "ods" }
     fn supports(&self, ext: &str, _bytes: &[u8]) -> bool { ext == "ods" }
     fn convert(&self, _filename: Option<&str>, _ext: &str, bytes: &[u8]) -> ZCraftResult<RawConversion> {
-        let archive = OoxmlArchive::from_bytes(bytes)?;
+        let archive = OoxmlArchiveView::from_bytes(bytes)?;
         let xml = archive.read_entry_utf8("content.xml").map_err(|_| {
             ZCraftError::format(
                 "invalid ODS spreadsheet: missing `content.xml`",
@@ -1124,7 +1124,7 @@ impl DocumentConverter for EpubConverter {
     fn id(&self) -> &'static str { "epub" }
     fn supports(&self, ext: &str, _bytes: &[u8]) -> bool { ext == "epub" }
     fn convert(&self, _filename: Option<&str>, _ext: &str, bytes: &[u8]) -> ZCraftResult<RawConversion> {
-        let archive = OoxmlArchive::from_bytes(bytes)?;
+        let archive = OoxmlArchiveView::from_bytes(bytes)?;
         let mut opf_path: Option<String> = None;
 
         if let Ok(container_xml) = archive.read_entry_utf8("META-INF/container.xml") {
