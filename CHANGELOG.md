@@ -4,6 +4,13 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.272] - 2026-12-23
+
+Fixed the multi-page preview deadlock where pages 3+ stayed stuck loading indefinitely across PDF, PPTX, DOCX, and XLSX Print previews in the Global Preview Sidebar.
+
+### Global Preview Sidebar Multi-Page Loading Fix (`webui/src/components/preview/GlobalPreviewSidebar.tsx`)
+- **Resolved HTML `<img loading="lazy">` + `display: none` Deadlock (`PreviewPageFrame`):** Removed the conflicting `loading="lazy"` + `hidden` (`display: none`) combination that prevented browsers from ever starting network requests for pages beyond the eager threshold (pages 3+ stayed stuck on the loading spinner forever because `display: none` images have zero layout geometry). Replaced it with an explicit scroll-container `IntersectionObserver` (`scrollRoot`, `PREVIEW_EAGER_PAGES = 4`, `PREVIEW_PRELOAD_ROOT_MARGIN = '1000px 0px'`), a non-`display: none` opacity fade overlay (`absolute inset-0 h-full opacity-0` -> `h-auto opacity-100`), and synchronous memory-cache recovery (`img.complete && img.naturalWidth > 0`) on tab switches.
+
 ## [0.1.271] - 2026-12-23
 
 Shipped **ZCraft Audit Wave 3 (Centralized Constants, Zero-Regex Cleanup, Preview Sidebar Reliability & Performance Hardening)** across `zenko-zcraft`, `zenko-webui`, and the WebUI preview/chat stack.

@@ -178,6 +178,8 @@ const STUDIO_DEMO_TABS: readonly GlobalPreviewItem[] = [
 ]
 
 const WIDE_ASPECT_EXTS: ReadonlySet<string> = new Set(['pptx', 'ppt', 'odp'])
+const PREVIEW_EAGER_PAGES = 4
+const PREVIEW_PRELOAD_ROOT_MARGIN = '1000px 0px'
 
 async function readResponseTextCapped(
   resp: Response,
@@ -229,6 +231,7 @@ const PreviewPageFrame = memo(function PreviewPageFrame({
   badgeStyle,
   speakerNotes,
   showSpeakerNotes = false,
+  scrollRoot,
   onSwitchToSource,
 }: {
   path: string
@@ -240,11 +243,15 @@ const PreviewPageFrame = memo(function PreviewPageFrame({
   badgeStyle: PreviewPageBadgeStyle
   speakerNotes?: string
   showSpeakerNotes?: boolean
+  scrollRoot?: HTMLDivElement | null
   onSwitchToSource?: () => void
 }) {
   const [loaded, setLoaded] = useState(false)
   const [failed, setFailed] = useState(false)
   const [retryKey, setRetryKey] = useState(0)
+  const [shouldFetch, setShouldFetch] = useState(() => page <= PREVIEW_EAGER_PAGES)
+  const frameRef = useRef<HTMLDivElement>(null)
+  const imgRef = useRef<HTMLImageElement>(null)
   const dpi = getPreviewDpiForExt(ext)
   const baseSrc = buildZCraftPreviewUrl(path, page, dpi)
   const src = retryKey > 0 ? `${baseSrc}&_r=${retryKey}` : baseSrc
@@ -254,18 +261,54 @@ const PreviewPageFrame = memo(function PreviewPageFrame({
     setLoaded(false)
     setFailed(false)
     setRetryKey(0)
+    setShouldFetch(page <= PREVIEW_EAGER_PAGES)
   }, [path, page, dpi])
+
+  // Deterministically preload upcoming pages 1-2 screens ahead inside the sidebar scroll pane
+  // (avoids the HTML spec deadlock where `<img loading="lazy" class="hidden">` never triggers).
+  useEffect(() => {
+    if (shouldFetch) return
+    const node = frameRef.current
+    if (!node || typeof IntersectionObserver === 'undefined') {
+      setShouldFetch(true)
+      return
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setShouldFetch(true)
+          observer.disconnect()
+        }
+      },
+      { root: scrollRoot ?? null, rootMargin: PREVIEW_PRELOAD_ROOT_MARGIN, threshold: 0.01 },
+    )
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [shouldFetch, scrollRoot])
+
+  // Recover instantaneously if the browser already served this image synchronously from memory cache.
+  useEffect(() => {
+    if (!shouldFetch || loaded || failed) return
+    const img = imgRef.current
+    if (img && img.complete && img.naturalWidth > 0) {
+      setLoaded(true)
+    }
+  }, [shouldFetch, src, loaded, failed])
 
   const handleRetry = () => {
     setFailed(false)
     setLoaded(false)
+    setShouldFetch(true)
     setRetryKey((k) => k + 1)
   }
 
   if (failed) {
     if (page === 1) {
       return (
-        <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/55 px-5 py-8 text-center">
+        <div
+          ref={frameRef}
+          className="flex flex-col items-center justify-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/55 px-5 py-8 text-center"
+        >
           <AlertTriangle className="size-5 text-[var(--accent)]" />
           <div className="space-y-1">
             <div className="text-xs font-medium text-[var(--fg)]">
@@ -300,7 +343,10 @@ const PreviewPageFrame = memo(function PreviewPageFrame({
     }
 
     return (
-      <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)]/40 px-3.5 py-2.5 text-[11.5px] text-[var(--muted)]">
+      <div
+        ref={frameRef}
+        className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)]/40 px-3.5 py-2.5 text-[11.5px] text-[var(--muted)]"
+      >
         <span className="inline-flex items-center gap-1.5">
           <AlertTriangle className="size-3.5 text-[var(--accent)]" />
           <span>
@@ -320,25 +366,30 @@ const PreviewPageFrame = memo(function PreviewPageFrame({
   }
 
   return (
-    <div className="w-full overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]/35 shadow-[0_6px_24px_rgba(0,0,0,0.18)]">
-      <div className="relative w-full">
+    <div
+      ref={frameRef}
+      className="w-full overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]/35 shadow-[0_6px_24px_rgba(0,0,0,0.18)]"
+    >
+      <div className={cn('relative w-full', !loaded && placeholderAspect)}>
         {!loaded ? (
-          <div className={cn('flex w-full items-center justify-center bg-[var(--surface)]/55', placeholderAspect)}>
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[var(--surface)]/55">
             <Loader2 className="size-4 animate-spin text-[var(--muted)]" />
           </div>
         ) : null}
-        <img
-          src={src}
-          alt={`${filename} ${unitPrefix} ${page}`}
-          loading={page <= 2 ? 'eager' : 'lazy'}
-          decoding="async"
-          onLoad={() => setLoaded(true)}
-          onError={() => setFailed(true)}
-          className={cn(
-            'block h-auto w-full object-contain transition-opacity duration-200',
-            loaded ? 'opacity-100' : 'hidden opacity-0',
-          )}
-        />
+        {shouldFetch ? (
+          <img
+            ref={imgRef}
+            src={src}
+            alt={`${filename} ${unitPrefix} ${page}`}
+            decoding="async"
+            onLoad={() => setLoaded(true)}
+            onError={() => setFailed(true)}
+            className={cn(
+              'block w-full object-contain transition-opacity duration-200',
+              loaded ? 'h-auto opacity-100' : 'absolute inset-0 h-full opacity-0',
+            )}
+          />
+        ) : null}
         {loaded && totalPages > 0 && badgeStyle !== 'hidden' ? (
           <span
             className={cn(
@@ -561,6 +612,7 @@ export function GlobalPreviewSidebar({
   const [actionStatus, setActionStatus] = useState<string | null>(null)
   const [websiteDraftUrl, setWebsiteDraftUrl] = useState('')
   const [iframeReloadKey, setIframeReloadKey] = useState(0)
+  const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null)
 
   const menuRef = useRef<HTMLDivElement>(null)
   const newTabRef = useRef<HTMLDivElement>(null)
@@ -1089,6 +1141,7 @@ export function GlobalPreviewSidebar({
                 totalPages={totalPages}
                 unitPrefix="Sheet"
                 badgeStyle={previewConfig.pageBadgeStyle}
+                scrollRoot={scrollEl}
                 onSwitchToSource={handleSwitchToSource}
               />
             ))}
@@ -1207,6 +1260,7 @@ export function GlobalPreviewSidebar({
               badgeStyle={previewConfig.pageBadgeStyle}
               speakerNotes={slideNotesByPage.get(pageNum)}
               showSpeakerNotes={showSlideNotes}
+              scrollRoot={scrollEl}
               onSwitchToSource={handleSwitchToSource}
             />
           ))}
@@ -1749,7 +1803,9 @@ export function GlobalPreviewSidebar({
       </div>
 
       {/* Main Content Area */}
-      <div className="min-h-0 flex-1 overflow-y-auto">{renderActiveContent()}</div>
+      <div ref={setScrollEl} className="min-h-0 flex-1 overflow-y-auto">
+        {renderActiveContent()}
+      </div>
     </div>
   )
 
