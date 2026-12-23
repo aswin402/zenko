@@ -1303,6 +1303,21 @@ export function formatDayBucket(iso?: string): string {
   }
 }
 
+/** Recursively checks whether a ReactMarkdown subtree contains any interactive hyperlink. */
+export function reactNodeContainsLink(node: ReactNode): boolean {
+  if (node == null || typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') {
+    return false
+  }
+  if (Array.isArray(node)) {
+    return node.some(reactNodeContainsLink)
+  }
+  if (isValidElement<{ href?: unknown; children?: ReactNode }>(node)) {
+    if (node.type === 'a' || typeof node.props.href === 'string') return true
+    if (node.props.children !== undefined) return reactNodeContainsLink(node.props.children)
+  }
+  return false
+}
+
 /** Recursively extracts plain text from ReactMarkdown children nodes. */
 function flattenReactText(node: ReactNode): string {
   if (node == null || typeof node === 'boolean') return ''

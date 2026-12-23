@@ -30,7 +30,7 @@ import {
 } from "@/components/easeui/table"
 import { KobraCodeBlock } from "@/components/kobra"
 import { CodeBlock as EaseCodeBlock } from "@/components/easeui/code-block"
-import { extractMarkdownTableData } from "@/lib/elements"
+import { extractMarkdownTableData, reactNodeContainsLink } from "@/lib/elements"
 import { MathFormula } from "@/components/ui/chatcn/math"
 import { Mermaid } from "@/components/ui/chatcn/mermaid"
 import { JsonViewer } from "@/components/ui/chatcn/json-viewer"
@@ -796,10 +796,11 @@ function MarkdownTable({ children }: { children?: React.ReactNode }) {
   const chrome = settings.table.chromeClass
 
   if (
-    variant === "aui_data_table" ||
-    variant === "halaska_table" ||
-    variant === "uistacks_streaming_table" ||
-    variant === "easeui_table"
+    !reactNodeContainsLink(children) &&
+    (variant === "aui_data_table" ||
+      variant === "halaska_table" ||
+      variant === "uistacks_streaming_table" ||
+      variant === "easeui_table")
   ) {
     const extracted = extractMarkdownTableData(children)
     if (extracted && extracted.columns.length > 0) {

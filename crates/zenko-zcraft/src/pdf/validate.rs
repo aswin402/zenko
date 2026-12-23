@@ -4,6 +4,32 @@ use crate::error::{ZCraftError, ZCraftResult};
 use lopdf::{Document, Object};
 use serde::{Deserialize, Serialize};
 
+const PDF_STANDARD_14_FONTS: &[&str] = &[
+    "Helvetica",
+    "Helvetica-Bold",
+    "Helvetica-Oblique",
+    "Helvetica-BoldOblique",
+    "Times-Roman",
+    "Times-Bold",
+    "Times-Italic",
+    "Times-BoldItalic",
+    "Courier",
+    "Courier-Bold",
+    "Courier-Oblique",
+    "Courier-BoldOblique",
+    "Symbol",
+    "ZapfDingbats",
+];
+
+/// Returns true when `name` is one of the 14 ISO 32000-1 built-in Type1 PDF fonts guaranteed
+/// to exist in every standard PDF 1.7 viewer (still forbidden without embedding in strict PDF/A).
+pub fn is_pdf_standard_14_font(name: &str) -> bool {
+    let trimmed = name.trim().trim_start_matches('/');
+    PDF_STANDARD_14_FONTS
+        .iter()
+        .any(|std14| std14.eq_ignore_ascii_case(trimmed))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PdfValidationReport {
     pub valid: bool,
@@ -141,11 +167,18 @@ pub fn validate_pdf_bytes(bytes: &[u8], check_pdf_a: bool) -> ZCraftResult<PdfVa
                 "Font `{font}` is not embedded (PDF/A requires all fonts embedded)."
             ));
         }
-    } else if !unembedded_fonts.is_empty() {
-        warnings.push(format!(
-            "Non-embedded font(s) rely on viewer substitution: {}",
-            unembedded_fonts.join(", ")
-        ));
+    } else {
+        let non_std14: Vec<&str> = unembedded_fonts
+            .iter()
+            .map(String::as_str)
+            .filter(|f| !is_pdf_standard_14_font(f))
+            .collect();
+        if !non_std14.is_empty() {
+            warnings.push(format!(
+                "Non-embedded font(s) rely on viewer substitution: {}",
+                non_std14.join(", ")
+            ));
+        }
     }
 
     // Arlington-inspired ISO 32000 structural object-graph audit (broken refs, Page/Parent/MediaBox, Annots, Outlines)

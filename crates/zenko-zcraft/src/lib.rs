@@ -3608,4 +3608,26 @@ Prepared for **{{client}}** using *pure Rust* and `krilla` without ~~Chromium~~ 
             assert_eq!(decoded.size().1, u32::from(frame.height_px));
         }
     }
+
+    #[test]
+    fn watermarked_pdf_passes_standard_qa_and_fails_strict_pdf_a() {
+        let spec = compile_pdf_from_template("invoice", None, PdfCreateSpec::default())
+            .expect("compile invoice");
+        let (pdf_bytes, _) = build_pdf_bytes(&spec).expect("build invoice");
+        let (watermarked, _) = watermark_pdf_bytes(&pdf_bytes, "REVIEW", None).expect("watermark");
+
+        let standard_qa =
+            run_zcraft_qa_gate("pdf", &watermarked, false, false).expect("standard qa");
+        assert!(
+            standard_qa.passed && standard_qa.score_0_100 == 100,
+            "standard PDF 1.7 watermark must pass QA cleanly: {:?}",
+            standard_qa
+        );
+
+        let pdf_a_qa = run_zcraft_qa_gate("pdf", &watermarked, true, false).expect("pdf_a qa");
+        assert!(
+            !pdf_a_qa.passed,
+            "strict PDF/A must still reject unembedded Standard-14 overlay fonts"
+        );
+    }
 }

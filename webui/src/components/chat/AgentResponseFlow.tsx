@@ -4471,37 +4471,143 @@ function parseJsonObjectSafe(raw: unknown): Record<string, unknown> {
 }
 
 /**
- * Extracts completed, deduplicated ZCraft output artifacts from a turn's tool trace so they
- * surface directly beneath the assistant's reply (outside the collapsed `Worked for` drawer).
- * When the same file is created and later edited in one turn, the latest step wins.
+ * Deterministically parses `batch_tools` result sections (`--- [i/N] `tool` (OK, ...) ---`)
+ * into a 0-based index -> body map without regex so batched ZCraft tool outputs surface cleanly.
+ */
+function parseBatchResultSections(
+  content: string | undefined,
+): Map<number, { toolName: string; ok: boolean; body: string }> {
+  const sections = new Map<number, { toolName: string; ok: boolean; body: string }>()
+  if (!content) return sections
+  const marker = '--- ['
+  let cursor = content.indexOf(marker)
+  while (cursor !== -1) {
+    const headerEnd = content.indexOf('\n', cursor)
+    if (headerEnd === -1) break
+    const header = content.slice(cursor + marker.length, headerEnd)
+    const slashIdx = header.indexOf('/')
+    const numStr = slashIdx > 0 ? header.slice(0, slashIdx).trim() : ''
+    const oneBased = Number.parseInt(numStr, 10)
+    const tickStart = header.indexOf('`')
+    const tickEnd = tickStart >= 0 ? header.indexOf('`', tickStart + 1) : -1
+    const toolName =
+      tickStart >= 0 && tickEnd > tickStart
+        ? header.slice(tickStart + 1, tickEnd).trim().toLowerCase()
+        : ''
+    const nextMarker = content.indexOf(`\n${marker}`, headerEnd)
+    const body = (
+      nextMarker === -1 ? content.slice(headerEnd + 1) : content.slice(headerEnd + 1, nextMarker)
+    ).trim()
+    if (Number.isFinite(oneBased) && oneBased >= 1) {
+      sections.set(oneBased - 1, { toolName, ok: header.includes('(OK'), body })
+    }
+    cursor = nextMarker === -1 ? -1 : nextMarker + 1
+  }
+  return sections
+}
+
+function expandNormalizedZCraftCandidates(
+  rawTool: NormalizedToolStep,
+): Array<{ tool: NormalizedToolStep; args: Record<string, unknown>; inferredOutput?: boolean }> {
+  if (rawTool.status !== 'ok') return []
+  const unwrapped = unwrapNormalizedTool(rawTool)
+  const lowerName = (unwrapped.name || '').trim().toLowerCase()
+
+  if (lowerName === 'zcraft') {
+    const args = parseJsonObjectSafe(unwrapped.raw_args ?? unwrapped.args_preview)
+    return [{ tool: unwrapped, args }]
+  }
+
+  if (lowerName === 'batch_tools') {
+    const outer = parseJsonObjectSafe(unwrapped.raw_args ?? unwrapped.args_preview)
+    const calls = Array.isArray(outer.calls) ? outer.calls : []
+    const sectionMap = parseBatchResultSections(unwrapped.content)
+    const expanded: Array<{
+      tool: NormalizedToolStep
+      args: Record<string, unknown>
+      inferredOutput?: boolean
+    }> = []
+
+    if (calls.length > 0) {
+      for (let i = 0; i < calls.length; i++) {
+        const entry = calls[i]
+        if (!entry || typeof entry !== 'object') continue
+        const rec = entry as Record<string, unknown>
+        const innerName = String(rec.tool ?? rec.name ?? rec.tool_name ?? '')
+          .trim()
+          .toLowerCase()
+        if (innerName !== 'zcraft') continue
+        const innerArgs = parseJsonObjectSafe(rec.args ?? rec.arguments ?? rec.input)
+        const sec = sectionMap.get(i)
+        if (sec && !sec.ok) continue
+        expanded.push({
+          tool: {
+            ...unwrapped,
+            name: 'zcraft',
+            raw_args: innerArgs,
+            args_preview: '',
+            content: sec?.body ?? '',
+          },
+          args: innerArgs,
+        })
+      }
+      return expanded
+    }
+
+    // Fallback when `raw_args` was truncated/absent: recover produced files straight from OK `zcraft` result sections.
+    for (const [, sec] of sectionMap.entries()) {
+      if (sec.toolName !== 'zcraft' || !sec.ok) continue
+      const parsedOut = parseJsonObjectSafe(sec.body)
+      if (parsedOut.success === true && (parsedOut.output || parsedOut.vault_path)) {
+        expanded.push({
+          tool: {
+            ...unwrapped,
+            name: 'zcraft',
+            raw_args: {},
+            args_preview: '',
+            content: sec.body,
+          },
+          args: {},
+          inferredOutput: true,
+        })
+      }
+    }
+    return expanded
+  }
+
+  return []
+}
+
+/**
+ * Extracts completed, deduplicated ZCraft output artifacts from a turn's tool trace (direct
+ * `zcraft`, `invoke_tool("zcraft")`, and `batch_tools` batches) so they surface directly beneath
+ * the assistant's reply outside the collapsed `Worked for` drawer. Latest edit per file wins.
  */
 function extractSurfacedZCraftOutputs(
   tools: readonly NormalizedToolStep[],
 ): SurfacedZCraftOutput[] {
   const byPath = new Map<string, SurfacedZCraftOutput>()
   for (const rawTool of tools) {
-    if (rawTool.status !== 'ok') continue
-    const tool = unwrapNormalizedTool(rawTool)
-    if ((tool.name || '').trim().toLowerCase() !== 'zcraft') continue
-    const args = parseJsonObjectSafe(tool.raw_args ?? tool.args_preview)
-    const rawAction =
-      (typeof args.action === 'string' && args.action) ||
-      extractJsonStringField(tool.args_preview, ['action']) ||
-      ''
-    const action = rawAction.trim().toLowerCase()
-    if (!ZCRAFT_OUTPUT_ACTIONS.has(action)) continue
-    const normalizedArgs = typeof args.action === 'string' ? args : { ...args, action }
-    const out = parseJsonObjectSafe(tool.content)
-    const artifactPath =
-      (typeof out.output === 'string' && out.output.trim()) ||
-      (typeof out.vault_path === 'string' && out.vault_path.trim()) ||
-      (typeof normalizedArgs.output === 'string' && normalizedArgs.output.trim()) ||
-      extractJsonStringField(tool.args_preview, ['output']) ||
-      ''
-    if (!artifactPath) continue
-    const dedupKey = artifactPath.toLowerCase()
-    if (byPath.has(dedupKey)) byPath.delete(dedupKey)
-    byPath.set(dedupKey, { key: dedupKey, tool, args: normalizedArgs })
+    for (const { tool, args, inferredOutput } of expandNormalizedZCraftCandidates(rawTool)) {
+      const rawAction =
+        (typeof args.action === 'string' && args.action) ||
+        extractJsonStringField(tool.args_preview, ['action']) ||
+        ''
+      const action = rawAction.trim().toLowerCase()
+      if (!inferredOutput && !ZCRAFT_OUTPUT_ACTIONS.has(action)) continue
+      const normalizedArgs = typeof args.action === 'string' ? args : { ...args, action }
+      const out = parseJsonObjectSafe(tool.content)
+      const artifactPath =
+        (typeof out.output === 'string' && out.output.trim()) ||
+        (typeof out.vault_path === 'string' && out.vault_path.trim()) ||
+        (typeof normalizedArgs.output === 'string' && normalizedArgs.output.trim()) ||
+        extractJsonStringField(tool.args_preview, ['output']) ||
+        ''
+      if (!artifactPath) continue
+      const dedupKey = artifactPath.toLowerCase()
+      if (byPath.has(dedupKey)) byPath.delete(dedupKey)
+      byPath.set(dedupKey, { key: dedupKey, tool, args: normalizedArgs })
+    }
   }
   return Array.from(byPath.values())
 }

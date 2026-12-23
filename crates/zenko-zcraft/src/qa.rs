@@ -96,8 +96,15 @@ fn qa_pdf(bytes: &[u8], strict_pdf_a: bool, render_smoke: bool) -> ZCraftResult<
 
     let structural_ok = r.errors.is_empty() && r.page_count > 0;
     let content_ok = r.page_count > 0;
-    let layout_or_formula_ok = r.unembedded_fonts.is_empty() && (!strict_pdf_a || r.has_xmp_metadata);
-    if !r.unembedded_fonts.is_empty() {
+    let blocking_unembedded_fonts: Vec<&str> = r
+        .unembedded_fonts
+        .iter()
+        .map(String::as_str)
+        .filter(|f| strict_pdf_a || !crate::pdf::validate::is_pdf_standard_14_font(f))
+        .collect();
+    let layout_or_formula_ok =
+        blocking_unembedded_fonts.is_empty() && (!strict_pdf_a || r.has_xmp_metadata);
+    if !blocking_unembedded_fonts.is_empty() {
         next_actions.push("Re-compile PDF via `create_pdf` so all fonts embed cleanly.".into());
     }
     if strict_pdf_a && !r.has_xmp_metadata {

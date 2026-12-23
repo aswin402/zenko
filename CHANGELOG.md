@@ -4,6 +4,17 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.267] - 2026-12-23
+
+Fixed multi-page DOCX preview truncation in the Global Preview Sidebar plus four additional root-cause bugs uncovered in session `01MAH5VNN9D3DGCR781QRCP18Z` (`batch_tools` ZCraft card surfacing, Markdown table link stripping, Standard-14 watermark QA false positives, and `zcraft` schema discovery).
+
+### DOCX Preview & Session `01MAH5VNN9D3DGCR781QRCP18Z` Fixes (`crates/zenko-webui/src/{api/zcraft,lib}.rs`, `crates/zenko-zcraft/src/{pdf/validate,qa,lib}.rs`, `crates/zenko-core/src/constants.rs`, `webui/src/{lib/elements.ts,components/ui/chatcn/markdown.tsx,components/chat/AgentResponseFlow.tsx}`)
+- **Exact Multi-Page DOCX Count in Preview (`api/zcraft.rs`):** Replaced the inaccurate `paragraph_count / 24` estimate in `GET /api/zcraft/inspect` with exact rendered PDF page counts cached in `PreviewCacheState` (`CachedPreviewPdf { bytes, total_pages }`) and added `x-zcraft-total-pages` on `/api/zcraft/preview` — so multi-page DOCX files (e.g. 5-page documents with explicit `page_break` blocks) now render every page continuously in the Preview Sidebar while warming the PDF cache for instant rendering.
+- **Surface `batch_tools` ZCraft Output Cards (`AgentResponseFlow.tsx`):** Added deterministic zero-regex `batch_tools` expansion (`expandNormalizedZCraftCandidates` + `parseBatchResultSections`) so files created/edited inside `batch_tools` calls surface as clickable `ZCraftDocumentCard`s directly below the reply (fixing why zero file cards appeared when `create_docx`/`create_pdf`/`create_pptx`/`create_xlsx` ran in a batch).
+- **Preserve Clickable Links Inside Markdown Tables (`elements.ts`, `markdown.tsx`):** Added `reactNodeContainsLink` so `MarkdownTable` no longer flattens tables containing hyperlinks (`[Word (.docx)](hub:zcraft/...)`, `[PDF](...)`, `https://...`) into dead plain text under `aui_data_table` / data-table variants.
+- **Standard-14 Font Handling on PDF Watermark QA (`pdf/validate.rs`, `qa.rs`):** Added declarative `PDF_STANDARD_14_FONTS` (`is_pdf_standard_14_font`) so standard PDF 1.7 `watermark_pdf` / `stamp_pdf` overlays using built-in `Helvetica-Bold` pass standard `verify` QA (`100/100`), while `strict_pdf_a: true` continues strictly rejecting any unembedded font per ISO 19005-2.
+- **Complete `zcraft` Schema Discovery Without Source Grepping (`constants.rs`):** Added `output`, `template`, `data`, `blocks`, `slides`, `sheets`, `pages`, `theme` to `TOOL_ARG_PREVIEW_PRIORITY_KEYS` and documented the exact `blocks` `kind` and `slides` `layout` enums inside `ZCRAFT_ENVIRONMENT_POLICY` so agents never burn turns grepping source code to call `zcraft`.
+
 ## [0.1.266] - 2026-12-23
 
 Promoted the right-side preview pane into a truly **Global Multi-Format Preview Sidebar** across the entire Zenko WebUI (PDF, PPTX, DOCX, interactive Spreadsheets, Markdown, Code/HTML, Images, and live `https://` Websites) and added a dedicated **Preview Sidebar** customization category in Appearance Studio.

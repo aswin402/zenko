@@ -1413,6 +1413,73 @@ mod tests {
             Some("hit")
         );
 
+        // Regression test: multi-page DOCX inspect returns exact rendered PDF page count (not paragraph_count / 24)
+        let mut docx_blocks = Vec::new();
+        for p in 1..=5 {
+            if p > 1 {
+                docx_blocks.push(zenko_zcraft::ZCraftBlock::PageBreak);
+            }
+            docx_blocks.push(zenko_zcraft::ZCraftBlock::Heading {
+                level: 1,
+                text: format!("Section {p}"),
+            });
+            docx_blocks.push(zenko_zcraft::ZCraftBlock::Paragraph {
+                text: format!("Body paragraph on page {p}."),
+                bold: false,
+                italic: false,
+                muted: false,
+            });
+        }
+        let (multi_docx_bytes, _) = zenko_zcraft::build_docx_bytes(&zenko_zcraft::DocxCreateSpec {
+            title: Some("Five Page Test".into()),
+            blocks: docx_blocks,
+            ..Default::default()
+        })
+        .expect("build 5-page docx");
+        let multi_docx_disk = rt
+            .config()
+            .resolved_hub_dir()
+            .join(zenko_core::HUB_SUBDIR_ZCRAFT)
+            .join("five_page_preview_test.docx");
+        std::fs::write(&multi_docx_disk, &multi_docx_bytes).expect("write 5-page docx");
+
+        let docx_inspect = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/zcraft/inspect?path=hub:zcraft/five_page_preview_test.docx")
+                    .body(Body::empty())
+                    .expect("docx inspect req"),
+            )
+            .await
+            .expect("docx inspect resp");
+        assert_eq!(docx_inspect.status(), StatusCode::OK);
+        let docx_inspect_bytes = axum::body::to_bytes(docx_inspect.into_body(), 128 * 1024)
+            .await
+            .expect("docx inspect body");
+        let docx_inspect_json: serde_json::Value =
+            serde_json::from_slice(&docx_inspect_bytes).expect("docx inspect json");
+        assert_eq!(docx_inspect_json["page_count"], 5);
+
+        let docx_p5 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/zcraft/preview?path=hub:zcraft/five_page_preview_test.docx&page=5&dpi=100")
+                    .body(Body::empty())
+                    .expect("docx p5 req"),
+            )
+            .await
+            .expect("docx p5 resp");
+        assert_eq!(docx_p5.status(), StatusCode::OK);
+        assert_eq!(
+            docx_p5
+                .headers()
+                .get("x-zcraft-total-pages")
+                .and_then(|v| v.to_str().ok()),
+            Some("5")
+        );
+
         // POST /api/zcraft/open succeeds on loopback (dry_run) for file and folder modes
         let open_ok = app
             .clone()
