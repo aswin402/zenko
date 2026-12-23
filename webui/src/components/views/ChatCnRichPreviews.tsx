@@ -33,6 +33,8 @@ import { FileDiff as BeuiFileDiff } from '@/components/beui-kit/components/agent
 import { StreamingResponse as BeuiStreamingResponse } from '@/components/beui-kit/components/agents/streaming-response'
 import { Markdown } from '@/components/ui/chatcn/markdown'
 import { PromptCard } from '@/components/ui/chatcn/prompt-card'
+import { ZCraftDocumentCard } from '@/components/chat/ZCraftArtifactCard'
+import type { ZCraftCardVariant, ZCraftIconStyle } from '@/components/chat/ZCraftFileIcon'
 import {
   ClarificationTraceView,
   PlanApprovedTraceView,
@@ -1273,6 +1275,33 @@ export function renderChatCnRichStudioPreview(
               Prompt Canvas Cards are disabled — prompts render as standard Markdown blockquotes or code blocks.
             </blockquote>
           )}
+        </ChatCnPreviewStage>
+      )
+    },
+    chatcn_zcraft_card: () => {
+      const variant = (chatSlot.chatcn_zcraft_card_variant as ZCraftCardVariant) || 'chatgpt_minimal'
+      const iconStyle = (chatSlot.chatcn_zcraft_icon_style as ZCraftIconStyle) || 'colored'
+      const chrome = resolveComponentChrome(chatSlot, 'chatcn_zcraft_card')
+      const samples = [
+        { path: 'hub:zcraft/AGI-and-RSI-Team-Briefing.pptx', filename: 'AGI-and-RSI-Team-Briefing.pptx', ext: 'pptx' },
+        { path: 'hub:zcraft/Q4-Executive-Brief.pdf', filename: 'Q4-Executive-Brief.pdf', ext: 'pdf' },
+        { path: 'hub:zcraft/Architecture-RFC.docx', filename: 'Architecture-RFC.docx', ext: 'docx' },
+        { path: 'hub:zcraft/Revenue-Model-2026.xlsx', filename: 'Revenue-Model-2026.xlsx', ext: 'xlsx' },
+      ]
+      return (
+        <ChatCnPreviewStage ui={ui}>
+          <div className="flex flex-col gap-2">
+            {samples.map((sample) => (
+              <ZCraftDocumentCard
+                key={sample.filename}
+                target={sample}
+                variant={variant}
+                iconStyle={iconStyle}
+                chromeClass={chrome}
+                interactiveDemo={true}
+              />
+            ))}
+          </div>
         </ChatCnPreviewStage>
       )
     },
@@ -3296,6 +3325,7 @@ export function renderChatCnRichStudioPreview(
     'chatcn_inline_code',
     'chatcn_table',
     'chatcn_prompt_card',
+    'chatcn_zcraft_card',
     'chatcn_file_card',
     'chatcn_snippet',
     'chatcn_sources',

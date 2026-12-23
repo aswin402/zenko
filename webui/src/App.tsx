@@ -100,6 +100,13 @@ import { ZenkoTooltipProvider } from '@/components/ui/Tooltip'
 import { Sidebar } from '@/components/chat/Sidebar'
 import { FloatingModeMenu } from '@/components/chat/FloatingModeMenu'
 import { ChatStream, type LiveToolItem } from '@/components/chat/ChatStream'
+import {
+  ZCraftPreviewContext,
+  type ZCraftPreviewContextValue,
+  type ZCraftPreviewTarget,
+} from '@/components/chat/ZCraftPreviewContext'
+import { ZCraftPreviewPane } from '@/components/chat/ZCraftPreviewPane'
+import type { ZCraftCardVariant, ZCraftIconStyle } from '@/components/chat/ZCraftFileIcon'
 import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionChain'
 import { PromptComposer } from '@/components/chat/PromptComposer'
 import type { ComposerAttachmentItem } from '@/components/assistant-ui/elements/composer-attachments'
@@ -171,6 +178,7 @@ export default function App() {
   const [activeView, setActiveView] = useState<ActiveView>('chat')
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [dockCollapsed, setDockCollapsed] = useState(false)
+  const [activeZCraftPreview, setActiveZCraftPreview] = useState<ZCraftPreviewTarget | null>(null)
   const [monitorOpen, setMonitorOpen] = useState(false)
   const [terminalBuffers, setTerminalBuffers] = useState<Record<string, string>>({})
   const [quickCustomizerOpen, setQuickCustomizerOpen] = useState(false)
@@ -1784,6 +1792,38 @@ export default function App() {
         )),
   )
 
+  const isZCraftPreviewOpen = activeView === 'chat' && activeZCraftPreview !== null
+
+  useEffect(() => {
+    if (activeView !== 'chat') {
+      setActiveZCraftPreview(null)
+    }
+  }, [activeView])
+
+  useEffect(() => {
+    setActiveZCraftPreview(null)
+  }, [activeSessionId])
+
+  const openZCraftPreview = useCallback((target: ZCraftPreviewTarget) => {
+    setActiveZCraftPreview(target)
+  }, [])
+
+  const closeZCraftPreview = useCallback(() => {
+    setActiveZCraftPreview(null)
+  }, [])
+
+  const zcraftPreviewCtxValue = useMemo<ZCraftPreviewContextValue>(() => {
+    const chatSlot = ui?.components.chat_page
+    return {
+      activePreview: activeZCraftPreview,
+      openPreview: openZCraftPreview,
+      closePreview: closeZCraftPreview,
+      cardVariant: (chatSlot?.chatcn_zcraft_card_variant as ZCraftCardVariant) || 'chatgpt_minimal',
+      iconStyle: (chatSlot?.chatcn_zcraft_icon_style as ZCraftIconStyle) || 'colored',
+      cardChrome: chatSlot ? resolveComponentChrome(chatSlot, 'chatcn_zcraft_card') : '',
+    }
+  }, [activeZCraftPreview, closeZCraftPreview, openZCraftPreview, ui])
+
   if (!loaded || !ui) {
     return <div className="flex h-full items-center justify-center bg-[var(--bg)] text-sm text-[var(--muted)]">Loading Zenko...</div>
   }
@@ -2136,12 +2176,14 @@ export default function App() {
           )
 
           return (
+          <ZCraftPreviewContext.Provider value={zcraftPreviewCtxValue}>
+          <div className="flex min-h-0 flex-1 flex-row overflow-hidden">
           <div
             ref={chatStageRef}
             data-chat-bg={ui.components.chat_page.background}
             data-chat-skin={ui.components.chat_page.background_skin || 'none'}
             data-temp-chat={isTemporaryChat ? 'true' : undefined}
-            className="zenko-chat-bg relative flex min-h-0 flex-1 flex-col overflow-hidden"
+            className="zenko-chat-bg relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
           >
             <AnimatePresence initial={false}>
               {!isTemporaryChat ? (
@@ -2298,6 +2340,19 @@ export default function App() {
               </div>
             ) : null}
           </div>
+
+          <AnimatePresence initial={false}>
+            {activeZCraftPreview ? (
+              <ZCraftPreviewPane
+                key="zcraft-right-preview-pane"
+                target={activeZCraftPreview}
+                iconStyle={zcraftPreviewCtxValue.iconStyle}
+                onClose={closeZCraftPreview}
+              />
+            ) : null}
+          </AnimatePresence>
+          </div>
+          </ZCraftPreviewContext.Provider>
           )
         })()}
 
@@ -2603,8 +2658,8 @@ export default function App() {
         </Suspense>
       </main>
 
-      {/* Signature Floating Right Vertical Icon Dock — hidden inside full-screen Studios */}
-      {activeView !== 'appearance' && activeView !== 'setup' && (
+      {/* Signature Floating Right Vertical Icon Dock — hides inside full-screen Studios and when the right ZCraft live preview pane is open */}
+      {activeView !== 'appearance' && activeView !== 'setup' && !isZCraftPreviewOpen && (
         <FloatingDock
           activeView={activeView}
           onSelectView={setActiveView}

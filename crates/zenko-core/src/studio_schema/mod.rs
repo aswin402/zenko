@@ -555,6 +555,20 @@ pub(crate) const OPT_CHATCN_PROMPT_CARD_VARIANT: &[StudioOption] = &[
     StudioOption { value: "mono_spec", label: "Mono Spec Sheet", hint: "Technical prompt-specification frame with uppercase mono metadata bar and clean prose body" },
 ];
 
+pub(crate) const OPT_CHATCN_ZCRAFT_CARD_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "chatgpt_minimal", label: "Minimal File Card", hint: "ChatGPT-inspired compact surface card: format icon left, clean filename, subtle download icon right (Default)" },
+    StudioOption { value: "soft_pill", label: "Soft Pill", hint: "Borderless rounded surface pill with tactile hover elevation and quiet right download icon" },
+    StudioOption { value: "hairline_row", label: "Hairline Row", hint: "Ultra-quiet transparent row framed by a crisp 1px hairline border" },
+    StudioOption { value: "accent_rail", label: "Editorial Accent Rail", hint: "Minimal document card accented by a crisp 2px global-accent left rail" },
+];
+
+pub(crate) const OPT_CHATCN_ZCRAFT_ICON_STYLE: &[StudioOption] = &[
+    StudioOption { value: "colored", label: "Colored Format Icons", hint: "Semantic document colors (PDF red, PPTX vermilion, DOCX blue, XLSX emerald, ZIP amber) (Default)" },
+    StudioOption { value: "monochrome", label: "Monochrome Minimal", hint: "Non-colored neutral outline document icons strictly inheriting theme foreground tones" },
+    StudioOption { value: "theme_accent", label: "Theme Accent", hint: "Non-colored document icons tinted solely with your active global 60/30/10 accent" },
+    StudioOption { value: "soft_tile", label: "Soft Neutral Tile", hint: "Non-colored icon resting inside a subtle recessed neutral tile" },
+];
+
 pub(crate) const OPT_TURN_ARTIFACT_PLACEMENT: &[StudioOption] = &[
     StudioOption { value: "agent_activity", label: "Agent Activity", hint: "Fold cleanly into the turn's Agent Activity trace like a tool call, keeping chat output uncluttered (Default)" },
     StudioOption { value: "below_markdown", label: "Below Markdown", hint: "Render as a standalone card below the assistant's Markdown reply" },

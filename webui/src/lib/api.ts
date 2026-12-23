@@ -214,6 +214,8 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     chatcn_clarification_trace_style: 'qa_compact',
     chatcn_enable_prompt_cards: true,
     chatcn_prompt_card_variant: 'chatgpt_canvas',
+    chatcn_zcraft_card_variant: 'chatgpt_minimal',
+    chatcn_zcraft_icon_style: 'colored',
     chatcn_show_todo_list: true,
     todo_drawer_max_rows: 4,
     todo_drawer_auto_hide_done: true,

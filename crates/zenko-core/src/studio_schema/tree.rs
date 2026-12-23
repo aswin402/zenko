@@ -2161,6 +2161,28 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 ],
             },
             StudioSubComponent {
+                id: "chatcn_zcraft_card",
+                group: "Markdown & Rich Content",
+                label: "Document Output Card",
+                description: "Minimal ChatGPT-style ZCraft file card (PDF, PPTX, DOCX, XLSX): click icon to open in desktop app, click card for right-side live preview, click right icon to download.",
+                preview: "chatcn_zcraft_card",
+                controls: &[
+                    cards_ctrl(
+                        "components.chat_page.chatcn_zcraft_card_variant",
+                        "Card Style",
+                        "Minimal File Card, Soft Pill, Hairline Row, or Editorial Accent Rail.",
+                        OPT_CHATCN_ZCRAFT_CARD_VARIANT,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_zcraft_icon_style",
+                        "Document Icons",
+                        "Choose semantic colored format icons or clean non-colored monochrome / theme-accent icons.",
+                        OPT_CHATCN_ZCRAFT_ICON_STYLE,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_zcraft_card"),
+                ],
+            },
+            StudioSubComponent {
                 id: "chatcn_math",
                 group: "Markdown & Rich Content",
                 label: "Math (KaTeX)",
@@ -4244,11 +4266,30 @@ mod tests {
         assert_eq!(defaults.components.chat_page.chatcn_clarification_trace_style, "qa_compact");
         assert!(defaults.components.chat_page.chatcn_enable_prompt_cards);
         assert_eq!(defaults.components.chat_page.chatcn_prompt_card_variant, "chatgpt_canvas");
+        assert_eq!(defaults.components.chat_page.chatcn_zcraft_card_variant, "chatgpt_minimal");
+        assert_eq!(defaults.components.chat_page.chatcn_zcraft_icon_style, "colored");
 
         let chat_cat = STUDIO_SCHEMA
             .iter()
             .find(|c| c.id == "chat_page")
             .expect("chat_page studio category");
+        let zcraft_card = chat_cat
+            .sub_components
+            .iter()
+            .find(|s| s.id == "chatcn_zcraft_card")
+            .expect("chatcn_zcraft_card sub-component");
+        assert!(
+            zcraft_card
+                .controls
+                .iter()
+                .any(|c| c.path == "components.chat_page.chatcn_zcraft_card_variant")
+        );
+        assert!(
+            zcraft_card
+                .controls
+                .iter()
+                .any(|c| c.path == "components.chat_page.chatcn_zcraft_icon_style")
+        );
         let prompt_card = chat_cat
             .sub_components
             .iter()

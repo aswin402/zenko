@@ -1325,6 +1325,12 @@ export interface ComponentSlots {
       | 'minimal_hairline'
       | 'accent_tinted'
       | 'mono_spec'
+    chatcn_zcraft_card_variant?:
+      | 'chatgpt_minimal'
+      | 'soft_pill'
+      | 'hairline_row'
+      | 'accent_rail'
+    chatcn_zcraft_icon_style?: 'colored' | 'monochrome' | 'theme_accent' | 'soft_tile'
     chatcn_show_todo_list?: boolean
     todo_drawer_max_rows?: number
     todo_drawer_auto_hide_done?: boolean

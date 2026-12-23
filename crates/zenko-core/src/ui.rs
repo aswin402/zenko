@@ -1283,6 +1283,10 @@ pub struct ChatPageSlotConfig {
     pub chatcn_enable_prompt_cards: bool,
     #[serde(default = "default_chatcn_prompt_card_variant")]
     pub chatcn_prompt_card_variant: String,
+    #[serde(default = "default_chatcn_zcraft_card_variant")]
+    pub chatcn_zcraft_card_variant: String,
+    #[serde(default = "default_chatcn_zcraft_icon_style")]
+    pub chatcn_zcraft_icon_style: String,
     #[serde(default = "default_true_ui")]
     pub chatcn_show_todo_list: bool,
     #[serde(default = "default_todo_drawer_max_rows")]
@@ -1845,6 +1849,8 @@ impl Default for ChatPageSlotConfig {
             chatcn_clarification_trace_style: default_chatcn_clarification_trace_style(),
             chatcn_enable_prompt_cards: true,
             chatcn_prompt_card_variant: default_chatcn_prompt_card_variant(),
+            chatcn_zcraft_card_variant: default_chatcn_zcraft_card_variant(),
+            chatcn_zcraft_icon_style: default_chatcn_zcraft_icon_style(),
             chatcn_show_todo_list: true,
             todo_drawer_max_rows: default_todo_drawer_max_rows(),
             todo_drawer_auto_hide_done: true,
@@ -2322,6 +2328,8 @@ fn default_chatcn_plan_variant() -> String { "ai_elements_plan".into() }
 fn default_turn_artifact_placement() -> String { "agent_activity".into() }
 fn default_chatcn_clarification_trace_style() -> String { "qa_compact".into() }
 fn default_chatcn_prompt_card_variant() -> String { "chatgpt_canvas".into() }
+fn default_chatcn_zcraft_card_variant() -> String { "chatgpt_minimal".into() }
+fn default_chatcn_zcraft_icon_style() -> String { "colored".into() }
 fn default_chatcn_task_variant() -> String { "ai_elements_task".into() }
 fn default_chatcn_checkpoint_variant() -> String { "ai_elements_checkpoint".into() }
 fn default_chatcn_commit_variant() -> String { "chatcn".into() }

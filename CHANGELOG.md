@@ -4,6 +4,15 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.263] - 2026-12-23
+
+Redesigned the Chat ZCraft document output card into an ultra-minimal ChatGPT-style file card with Studio customization (card styles + colored vs non-colored format icons) and added a Claude-Code-style right-side split live preview panel that auto-hides the floating right dock.
+
+### Minimal Output Card, Right Split Preview & Customization (`crates/zenko-core/src/{ui,studio_schema/mod,studio_schema/tree}.rs`, `webui/src/{App.tsx,lib/{types,api}.ts,components/chat/{ZCraftFileIcon,ZCraftPreviewContext,ZCraftArtifactCard,ZCraftPreviewPane}.tsx,components/views/ChatCnRichPreviews.tsx}`)
+- **Minimal ChatGPT-Style Output Card (`ZCraftArtifactCard.tsx`, `ZCraftFileIcon.tsx`):** Stripped format badges, verbose telemetry pills, directory boxes, and bulky button rows from the inline output card — leaving a crisp single-row card with a clickable left format icon (opens file natively in desktop app), clean filename + format label (click to open right-side live preview), and a single right Download icon button.
+- **Claude-Code-Style Right Split Live Preview Panel (`ZCraftPreviewPane.tsx`, `ZCraftPreviewContext.tsx`, `App.tsx`):** Clicking any ZCraft file card opens a smooth right-side split preview panel while automatically hiding `<FloatingDock>` (reappearing cleanly on close / `Esc`). Houses high-DPI pure-Rust page/slide rendering with `ArrowLeft`/`ArrowRight` navigation plus all power controls moved off the chat card: clickable local directory bar (`~/zenko_hub/...`) + copy path, desktop **Open**, **QA** audit, **Save copy**, and **Download**.
+- **Customization Studio Support (`chatcn_zcraft_card`):** Added declarative Rust & TS schema controls under **Chat Page → Markdown & Rich Content → Document Output Card** for **Card Style** (`chatgpt_minimal`, `soft_pill`, `hairline_row`, `accent_rail`), **Document Icons** (`colored`, `monochrome`, `theme_accent`, `soft_tile`), and surface chrome overrides with live multi-format interactive previews in Appearance Studio.
+
 ## [0.1.262] - 2026-12-23
 
 Fixed unclickable local/vault document download links in Chat Markdown, auto-surfaced interactive ZCraft output cards directly below assistant replies, and added clickable local directory + native loopback desktop open actions.
