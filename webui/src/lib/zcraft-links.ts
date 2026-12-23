@@ -79,9 +79,13 @@ export const LOCAL_DOWNLOADABLE_FILE_EXTS: ReadonlySet<string> = new Set([
   'jpeg',
   'webp',
   'gif',
+  'apng',
   'mp3',
   'wav',
   'mp4',
+  'm4v',
+  'webm',
+  'mov',
 ])
 
 /** File extensions recognized by the `+` quick-open bar so root filenames like `report.pdf` or `main.rs` open as files instead of `https://...`. */
@@ -170,6 +174,13 @@ const ZCRAFT_ACTION_ALIASES: Readonly<Record<string, string>> = {
   motion: 'create_animation',
   storyboard: 'render_storyboard',
   contact_sheet: 'render_storyboard',
+  video: 'create_video',
+  mp4: 'create_video',
+  webm: 'create_video',
+  pptx_to_video: 'deck_to_video',
+  slides_to_video: 'deck_to_video',
+  pdf_to_video: 'deck_to_video',
+  md_to_video: 'deck_to_video',
 }
 
 export function normalizeZCraftAction(raw: string): string {
@@ -218,6 +229,8 @@ export const ZCRAFT_OUTPUT_ACTIONS: ReadonlySet<string> = new Set([
   'render_template',
   'create_animation',
   'render_storyboard',
+  'create_video',
+  'deck_to_video',
 ])
 
 const ALLOWED_MARKDOWN_SCHEMES: ReadonlySet<string> = new Set([
@@ -346,6 +359,10 @@ export function dirNameFromPath(path: string): string {
 
 export function buildZCraftDownloadUrl(path: string): string {
   return `${ZCRAFT_API.file}?path=${encodeURIComponent(path)}`
+}
+
+export function buildZCraftInlineMediaUrl(path: string): string {
+  return `${ZCRAFT_API.file}?path=${encodeURIComponent(path)}&inline=true`
 }
 
 export function buildZCraftPreviewUrl(

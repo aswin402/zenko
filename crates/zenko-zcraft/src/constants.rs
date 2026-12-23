@@ -481,6 +481,13 @@ pub const DOCUMENT_MIME_TYPES: &[(&str, &str)] = &[
     ("xml", "application/xml; charset=utf-8"),
     ("html", "text/html; charset=utf-8"),
     ("zip", "application/zip"),
+    ("apng", "image/apng"),
+    ("mp4", "video/mp4"),
+    ("m4v", "video/mp4"),
+    ("webm", "video/webm"),
+    ("mov", "video/quicktime"),
+    ("wav", "audio/wav"),
+    ("mp3", "audio/mpeg"),
 ];
 
 pub fn lookup_document_mime(ext: &str) -> &'static str {

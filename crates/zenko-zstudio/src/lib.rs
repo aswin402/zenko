@@ -11,8 +11,10 @@
 //! - 8 declarative 60/30/10 studio templates (`templates`)
 
 pub mod constants;
+pub mod deck_video;
 pub mod diagram;
 pub mod encode_anim;
+pub mod encode_video;
 pub mod error;
 pub mod layout;
 pub mod motion;
@@ -28,8 +30,13 @@ pub mod timeline;
 pub use constants::{
     CANVAS_PRESETS, CanvasPreset, DEFAULT_ANIM_FPS, DIAGRAM_KIND_NAMES, DiagramKind,
     MAX_ANIM_FRAMES, RankDirection, Rgba8, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS,
-    STUDIO_TEMPLATES, StudioAnimFormat, StudioImageFormat, StudioTemplateDescriptor,
-    resolve_canvas_preset,
+    STUDIO_TEMPLATES, STUDIO_VIDEO_FORMATS, StudioAnimFormat, StudioImageFormat,
+    StudioTemplateDescriptor, StudioVideoFormat, VideoEncoderMode, resolve_canvas_preset,
+};
+pub use deck_video::{
+    CompiledDeckVideoPlan, DeckToVideoOptions, compile_markdown_to_motion_spec,
+    compile_pdf_to_motion_spec, compile_pptx_to_motion_spec, estimate_speech_duration_sec,
+    split_text_to_caption_cues,
 };
 pub use diagram::{
     DiagramEdgeSpec, DiagramGroupSpec, DiagramNodeSpec, DiagramSpec, SequenceMessageSpec,
@@ -38,6 +45,10 @@ pub use diagram::{
 pub use encode_anim::{
     StudioAnimReceipt, encode_pixmaps_to_animated_webp, encode_pixmaps_to_apng,
     encode_pixmaps_to_gif, encode_timeline_to_animated_svg, render_studio_animation,
+};
+pub use encode_video::{
+    StudioVideoReceipt, concat_scene_wav_tracks, encode_pixmaps_to_pure_rust_mp4,
+    encode_pixmaps_to_video, ffmpeg_is_available, render_studio_video, wav_duration_sec,
 };
 pub use error::{ZStudioError, ZStudioResult};
 pub use layout::{DrawCmd, ResolvedScene, resolve_scene};
@@ -510,5 +521,148 @@ mod tests {
             cramped_rcpt.qa.overflow_count > 0 || cramped_rcpt.qa.clipped_text_count > 0,
             "expected QA gate to flag cramped canvas"
         );
+    }
+
+    #[test]
+    fn phase3_pure_rust_h264_mp4_deck_to_video_markdown_video_and_wav_sync() {
+        // 1. 100% Pure-Rust H.264 Baseline (`I_PCM` + `P_Skip`) + Fast-Start ISO-BMFF MP4
+        let motion = StudioMotionSpec {
+            width: Some(320),
+            height: Some(180),
+            fps: Some(6),
+            title: Some("Pure-Rust MP4 Test".into()),
+            scenes: vec![MotionSceneSpec {
+                duration_sec: Some(0.5),
+                template: Some("quote_card".into()),
+                entrance: EntrancePreset::FadeUp,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let (mp4_bytes, rcpt) = render_studio_video(
+            &motion,
+            StudioVideoFormat::Mp4,
+            VideoEncoderMode::PureRust,
+            None,
+        )
+        .expect("pure-rust h264 mp4");
+        assert_eq!(rcpt.encoder_used, "pure_rust_h264_mp4");
+        assert_eq!(rcpt.total_frames, 3);
+        assert_eq!(&mp4_bytes[4..8], b"ftyp");
+        let moov_pos = mp4_bytes
+            .windows(4)
+            .position(|w| w == b"moov")
+            .expect("moov box");
+        let mdat_pos = mp4_bytes
+            .windows(4)
+            .position(|w| w == b"mdat")
+            .expect("mdat box");
+        assert!(moov_pos < mdat_pos, "MP4 must be fast-start (moov before mdat)");
+        assert!(mp4_bytes.windows(4).any(|w| w == b"avcC"));
+
+        // If host `ffmpeg` is installed, verify our pure-Rust H.264 MP4 decodes with ZERO errors!
+        if ffmpeg_is_available() {
+            let tmp = std::env::temp_dir().join(format!(
+                "zenko_pure_h264_verify_{}.mp4",
+                std::process::id()
+            ));
+            std::fs::write(&tmp, &mp4_bytes).expect("write temp mp4");
+            let status = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(&tmp)
+                .args(["-f", "null", "-"])
+                .status()
+                .expect("run ffmpeg verifier");
+            let _ = std::fs::remove_file(&tmp);
+            assert!(
+                status.success(),
+                "pure-Rust H.264 MP4 must decode cleanly via ffmpeg"
+            );
+        }
+
+        // 2. ZCraft `.pptx` Deck (with speaker notes) -> Animated Motion Plan -> MP4!
+        let (pptx_bytes, _) = zenko_zcraft::build_pptx_bytes(&zenko_zcraft::PptxCreateSpec {
+            title: Some("Deck Video Demo".into()),
+            slides: vec![
+                zenko_zcraft::SlideSpec {
+                    layout: Some(zenko_zcraft::SlideLayoutKind::Title),
+                    title: "Zenko ZStudio".into(),
+                    subtitle: Some("Decks to Video in Pure Rust".into()),
+                    notes: Some("Welcome to Zenko ZStudio. Turn any slide deck into an animated video.".into()),
+                    ..Default::default()
+                },
+                zenko_zcraft::SlideSpec {
+                    layout: Some(zenko_zcraft::SlideLayoutKind::Bullets),
+                    title: "Why Native Rust".into(),
+                    bullets: vec!["Zero Chromium".into(), "Fast-start MP4".into()],
+                    notes: Some("Everything renders directly on CPU without headless browsers.".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })
+        .expect("build pptx");
+
+        let deck_plan = compile_pptx_to_motion_spec(
+            &pptx_bytes,
+            &DeckToVideoOptions {
+                width: Some(320),
+                height: Some(180),
+                fps: Some(4),
+                sec_per_slide: Some(0.5),
+                ..Default::default()
+            },
+        )
+        .expect("compile pptx->motion");
+        assert_eq!(deck_plan.motion.scenes.len(), 2);
+        assert!(deck_plan.narration_scripts[0].is_some());
+        assert!(!deck_plan.motion.scenes[0].captions.is_empty());
+
+        let (deck_mp4, deck_rcpt) = render_studio_video(
+            &deck_plan.motion,
+            StudioVideoFormat::Mp4,
+            VideoEncoderMode::PureRust,
+            None,
+        )
+        .expect("render deck mp4");
+        assert_eq!(deck_rcpt.scene_count, 2);
+        assert_eq!(&deck_mp4[4..8], b"ftyp");
+
+        // 3. Markdown -> Motion Plan + WAV duration & concatenation sync
+        let md_plan = compile_markdown_to_motion_spec(
+            "# Launch\n\nFast native rendering.\n\n## Code\n\n```rust\nfn main() {}\n```\n",
+            &DeckToVideoOptions {
+                width: Some(640),
+                height: Some(360),
+                fps: Some(6),
+                sec_per_slide: Some(0.5),
+                ..Default::default()
+            },
+        )
+        .expect("md->motion");
+        assert_eq!(md_plan.motion.scenes.len(), 2);
+
+        // Verify WAV segment concatenation produces exact combined duration
+        let mut fake_wav = Vec::new();
+        let samples = 24000usize; // 1.0s at 24kHz mono PCM16
+        let data_len = (samples * 2) as u32;
+        fake_wav.extend_from_slice(b"RIFF");
+        fake_wav.extend_from_slice(&(data_len + 36).to_le_bytes());
+        fake_wav.extend_from_slice(b"WAVEfmt ");
+        fake_wav.extend_from_slice(&16u32.to_le_bytes());
+        fake_wav.extend_from_slice(&1u16.to_le_bytes());
+        fake_wav.extend_from_slice(&1u16.to_le_bytes());
+        fake_wav.extend_from_slice(&24000u32.to_le_bytes());
+        fake_wav.extend_from_slice(&48000u32.to_le_bytes());
+        fake_wav.extend_from_slice(&2u16.to_le_bytes());
+        fake_wav.extend_from_slice(&16u16.to_le_bytes());
+        fake_wav.extend_from_slice(b"data");
+        fake_wav.extend_from_slice(&data_len.to_le_bytes());
+        fake_wav.resize(fake_wav.len() + data_len as usize, 0);
+        assert!((wav_duration_sec(&fake_wav).unwrap() - 1.0).abs() < 1e-4);
+
+        let stitched = concat_scene_wav_tracks(&[(Some(fake_wav), 1.5), (None, 1.0)], 24000)
+            .expect("concat wav");
+        assert!((wav_duration_sec(&stitched).unwrap() - 2.5).abs() < 1e-3);
     }
 }

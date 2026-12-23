@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils'
 export type ZCraftIconStyle = 'colored' | 'monochrome' | 'theme_accent' | 'soft_tile'
 export type ZCraftCardVariant = 'chatgpt_minimal' | 'soft_pill' | 'hairline_row' | 'accent_rail'
 
-type GlyphKind = 'pdf' | 'slides' | 'doc' | 'sheet' | 'archive' | 'web' | 'code' | 'image' | 'file'
+type GlyphKind = 'pdf' | 'slides' | 'doc' | 'sheet' | 'archive' | 'web' | 'code' | 'image' | 'video' | 'file'
 
 export interface ZCraftFormatDescriptor {
   kind: GlyphKind
@@ -222,6 +222,48 @@ const FORMAT_DESCRIPTORS: Readonly<Record<string, ZCraftFormatDescriptor>> = {
     coloredBg: '#9333ea',
     coloredFg: '#ffffff',
   },
+  gif: {
+    kind: 'image',
+    label: 'Animated GIF',
+    shortTag: 'GIF',
+    coloredBg: '#9333ea',
+    coloredFg: '#ffffff',
+  },
+  apng: {
+    kind: 'image',
+    label: 'Animated PNG',
+    shortTag: 'APNG',
+    coloredBg: '#9333ea',
+    coloredFg: '#ffffff',
+  },
+  mp4: {
+    kind: 'video',
+    label: 'MP4 Video',
+    shortTag: 'MP4',
+    coloredBg: '#ea5829',
+    coloredFg: '#ffffff',
+  },
+  m4v: {
+    kind: 'video',
+    label: 'MP4 Video',
+    shortTag: 'M4V',
+    coloredBg: '#ea5829',
+    coloredFg: '#ffffff',
+  },
+  webm: {
+    kind: 'video',
+    label: 'WebM Video',
+    shortTag: 'WEBM',
+    coloredBg: '#ea5829',
+    coloredFg: '#ffffff',
+  },
+  mov: {
+    kind: 'video',
+    label: 'QuickTime Video',
+    shortTag: 'MOV',
+    coloredBg: '#ea5829',
+    coloredFg: '#ffffff',
+  },
 }
 
 export function getZCraftFormatDescriptor(ext: string): ZCraftFormatDescriptor {
@@ -301,6 +343,13 @@ function FormatGlyphSvg({ kind, className }: { kind: GlyphKind; className?: stri
           <rect x="3" y="4" width="18" height="16" rx="2" />
           <circle cx="9" cy="10" r="1.5" />
           <path d="m21 15-4.5-4.5L7 20" />
+        </svg>
+      )
+    case 'video':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
+          <rect x="3" y="5" width="18" height="14" rx="2" />
+          <polygon points="10 9 16 12 10 15 10 9" fill="currentColor" stroke="none" />
         </svg>
       )
     default:

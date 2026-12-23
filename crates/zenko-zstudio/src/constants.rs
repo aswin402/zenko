@@ -77,6 +77,65 @@ impl StudioAnimFormat {
 
 pub const STUDIO_ANIM_FORMATS: &[&str] = &["gif", "apng", "webp", "animated_svg"];
 
+/// Supported Phase 3 video output formats & encoder modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StudioVideoFormat {
+    #[default]
+    Mp4,
+    Webm,
+}
+
+impl StudioVideoFormat {
+    pub fn from_name_or_ext(raw: &str) -> Option<Self> {
+        match raw.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
+            "mp4" | "m4v" => Some(Self::Mp4),
+            "webm" => Some(Self::Webm),
+            _ => None,
+        }
+    }
+
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Mp4 => "mp4",
+            Self::Webm => "webm",
+        }
+    }
+
+    pub const fn mime_type(self) -> &'static str {
+        match self {
+            Self::Mp4 => "video/mp4",
+            Self::Webm => "video/webm",
+        }
+    }
+}
+
+pub const STUDIO_VIDEO_FORMATS: &[&str] = &["mp4", "webm"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoEncoderMode {
+    /// Uses host `ffmpeg` for ultra-compact H.264+AAC/VP9+Opus when present, falling back
+    /// automatically to the 100% pure-Rust H.264 Baseline + ISO-BMFF MP4 encoder with zero external deps.
+    #[default]
+    Auto,
+    /// Forces the 100% pure-Rust H.264 Baseline (`I_PCM` + `P_Skip`) + fast-start MP4 muxer (zero subprocesses).
+    PureRust,
+    /// Forces host `ffmpeg` encoding (fails cleanly if `ffmpeg` is not installed).
+    Ffmpeg,
+}
+
+impl VideoEncoderMode {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "pure_rust" | "rust" | "native" => Some(Self::PureRust),
+            "ffmpeg" => Some(Self::Ffmpeg),
+            _ => None,
+        }
+    }
+}
+
 /// Named canvas dimension preset.
 #[derive(Debug, Clone, Copy)]
 pub struct CanvasPreset {

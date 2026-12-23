@@ -11,6 +11,7 @@ export type GlobalPreviewKind =
   | 'markdown'
   | 'code'
   | 'image'
+  | 'video'
   | 'website'
 
 export interface GlobalPreviewQaPayload {
@@ -151,12 +152,14 @@ const DOCUMENT_EXTS: ReadonlySet<string> = new Set([
   'epub',
   'zip',
 ])
-const IMAGE_EXTS: ReadonlySet<string> = new Set(['png', 'jpg', 'jpeg', 'webp', 'svg', 'gif'])
+const IMAGE_EXTS: ReadonlySet<string> = new Set(['png', 'jpg', 'jpeg', 'webp', 'svg', 'gif', 'apng'])
+const VIDEO_EXTS: ReadonlySet<string> = new Set(['mp4', 'm4v', 'webm', 'mov'])
 
 export function classifyFilePreviewKind(ext: string): GlobalPreviewKind {
   const lower = ext.trim().toLowerCase()
   if (SHEET_EXTS.has(lower)) return 'sheet'
   if (MARKDOWN_EXTS.has(lower)) return 'markdown'
+  if (VIDEO_EXTS.has(lower)) return 'video'
   if (IMAGE_EXTS.has(lower)) return 'image'
   if (DOCUMENT_EXTS.has(lower)) return 'document'
   return 'code'

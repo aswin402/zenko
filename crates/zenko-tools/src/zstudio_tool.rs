@@ -1,4 +1,4 @@
-//! Deferred `zstudio` Tool — 100% Pure-Rust Browserless Visual Media Engine (Phase 1).
+//! Deferred `zstudio` Tool — 100% Pure-Rust Browserless Visual Media, Motion & Video Engine.
 //!
 //! Capabilities (zero Chromium, zero Node.js, zero Python, zero external runtimes):
 //! - `list_templates`: Discover all 8 declarative 60/30/10 ZStudio card/code/dashboard templates
@@ -7,8 +7,14 @@
 //! - `create_diagram`: Deterministic pure-Rust Sugiyama layered graph & multi-diagram engine (`flowchart`, `architecture`, `sequence`, `state`, `erd`, `mindmap`) -> `.svg`, `.png`, or `.webp`
 //! - `create_svg`: Compile a typed Scene Graph IR into crisp standalone SVG 1.1/2.0
 //! - `create_image`: Direct SIMD `vello_cpu` + `rustybuzz` OpenType rasterization -> `.png` or `.webp`
+//! - `render_storyboard`: 3x3 keyframe contact sheet PNG + deterministic Motion QA report
+//! - `create_animation`: Multi-scene spring/bezier animations -> GIF, APNG, Animated WebP, Animated SVG
+//! - `create_video`: Fast-start H.264 `.mp4` (100% pure-Rust Baseline fallback + optional host `ffmpeg` + local Kokoro TTS voiceover sync) & `.webm`
+//! - `deck_to_video`: Compile ZCraft `.pptx` decks (with speaker notes), `.pdf` docs, or `.md` briefs into animated video + captions + optional Kokoro voiceover
 
-use crate::jail::{format_display_rel_path, resolve_workspace_or_hub_path};
+use crate::jail::{
+    format_display_rel_path, resolve_readable_path_for_session, resolve_workspace_or_hub_path,
+};
 use async_trait::async_trait;
 use chrono::Utc;
 use serde_json::{Value, json};
@@ -16,15 +22,23 @@ use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
     HUB_SUBDIR_ZSTUDIO, Result, RiskLevel, TOOL_ZSTUDIO, Tool, ToolConcurrency, ToolContext,
-    ToolExposure, ToolOutput, ToolSet, ToolSpec, ZCRAFT_VISION_MAX_IMAGE_BYTES, ZSTUDIO_ACTIONS,
-    ZStudioAction, ZenkoError, is_zstudio_args_mutating,
+    ToolExposure, ToolOutput, ToolSet, ToolSpec, VOICE_KOKORO_DEFAULT_MODEL_ID,
+    VOICE_KOKORO_DEFAULT_VOICE, ZCRAFT_VISION_MAX_IMAGE_BYTES, ZSTUDIO_ACTIONS, ZStudioAction,
+    ZenkoError, is_zstudio_args_mutating,
 };
-use zenko_zcraft::constants::DOCUMENT_THEMES;
+use zenko_providers::{
+    is_local_voice_model_installed, strip_markdown_for_speech, synthesize_native_tts,
+};
+use zenko_zcraft::constants::{DOCUMENT_THEMES, MAX_DOC_FILE_BYTES};
 use zenko_zstudio::{
-    CANVAS_PRESETS, DIAGRAM_KIND_NAMES, DiagramSpec, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS,
-    STUDIO_TEMPLATES, StudioAnimFormat, StudioCanvasSpec, StudioImageFormat, StudioMotionSpec,
-    ZStudioError, list_studio_templates, render_motion_storyboard, render_studio_animation,
-    render_studio_diagram, render_studio_scene, render_studio_template,
+    CANVAS_PRESETS, DIAGRAM_KIND_NAMES, DeckToVideoOptions, DiagramSpec, STUDIO_ANIM_FORMATS,
+    STUDIO_IMAGE_FORMATS, STUDIO_TEMPLATES, STUDIO_VIDEO_FORMATS, SceneTransitionKind,
+    StudioAnimFormat, StudioCanvasSpec, StudioImageFormat, StudioMotionSpec, StudioVideoFormat,
+    VideoEncoderMode, ZStudioError, compile_markdown_to_motion_spec, compile_pdf_to_motion_spec,
+    compile_pptx_to_motion_spec, concat_scene_wav_tracks, ffmpeg_is_available,
+    list_studio_templates, render_motion_storyboard, render_studio_animation,
+    render_studio_diagram, render_studio_scene, render_studio_template, render_studio_video,
+    split_text_to_caption_cues, wav_duration_sec,
 };
 
 pub struct ZStudioTool;
@@ -62,80 +76,57 @@ impl Tool for ZStudioTool {
         let presets: Vec<&str> = CANVAS_PRESETS.iter().map(|p| p.id).collect();
         let templates: Vec<&str> = STUDIO_TEMPLATES.iter().map(|t| t.id).collect();
         let themes: Vec<&str> = DOCUMENT_THEMES.iter().map(|t| t.id).collect();
+        let props: serde_json::Map<String, Value> = [
+            ("action", json!({ "type": "string", "enum": ZSTUDIO_ACTIONS, "description": "Studio action: `list_templates`, `list_presets`, `render_template`, `create_diagram`, `create_svg`, `create_image`, `render_storyboard`, `create_animation`, `create_video`, or `deck_to_video`." })),
+            ("output", json!({ "type": "string", "description": "Optional output path (defaults to `hub:zstudio/<slug>_<timestamp>.<ext>`). Extension infers format (`svg`, `png`, `webp`, `gif`, `mp4`, `webm`)." })),
+            ("format", json!({ "type": "string", "enum": ["svg", "png", "webp", "gif", "apng", "animated_svg", "mp4", "webm"], "description": "Explicit output format (`svg`, `png`, `webp` for stills; `gif`, `apng`, `webp`, `animated_svg` for animations; `mp4`, `webm` for videos)." })),
+            ("encoder", json!({ "type": "string", "enum": ["auto", "pure_rust", "ffmpeg"], "description": "Video encoder mode (`auto` uses host ffmpeg when available and pure-Rust H.264 Baseline MP4 otherwise; `pure_rust` forces zero-external-dep pure-Rust MP4)." })),
+            ("voiceover", json!({ "type": "boolean", "description": "Synthesize local Kokoro TTS narration audio per scene and auto-sync scene durations (gracefully falls back to silent + captions if Kokoro weights are not downloaded)." })),
+            ("narration", json!({ "description": "Optional narration text (`string` for scene 0 or `string[]` mapped 1:1 to scenes) used for Kokoro TTS voiceover and/or burned captions." })),
+            ("voice", json!({ "type": "string", "description": "Optional Kokoro voice ID (default `af_heart`)." })),
+            ("speech_rate", json!({ "type": "number", "description": "Optional Kokoro speech rate multiplier (0.5..=2.0, default 1.0)." })),
+            ("path", json!({ "type": "string", "description": "Input `.pptx`, `.pdf`, or `.md` path for `deck_to_video` (supports workspace, `hub:`, and `artifact:`)." })),
+            ("markdown", json!({ "type": "string", "description": "Inline Markdown brief for `deck_to_video` when `path` is omitted." })),
+            ("sec_per_slide", json!({ "type": "number", "description": "Override duration per slide/page in seconds for `deck_to_video`." })),
+            ("transition", json!({ "type": "string", "enum": ["cut", "crossfade", "slide_left", "slide_up", "zoom_in"], "description": "Default inter-slide transition for `deck_to_video` (default `crossfade`)." })),
+            ("burn_notes_captions", json!({ "type": "boolean", "description": "Burn PPTX speaker notes / Markdown narration as lower-third captions (default true)." })),
+            ("max_slides", json!({ "type": "integer", "description": "Max slides/pages to compile in `deck_to_video` (1..=32, default 24)." })),
+            ("fps", json!({ "type": "integer", "description": "Animation or video frames per second (1..=60, default 24)." })),
+            ("scenes", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered motion scenes for `create_animation` / `create_video` / `render_storyboard` (`duration_sec`, `template`, `data`, `diagram`, `root`, `layers`, `entrance`, `transition_in`, `transition_sec`, `tracks`, `captions`)." })),
+            ("cols", json!({ "type": "integer", "description": "Storyboard contact sheet columns (1..=5, default 3)." })),
+            ("rows", json!({ "type": "integer", "description": "Storyboard contact sheet rows (1..=5, default 3)." })),
+            ("template", json!({ "type": "string", "enum": templates, "description": "Named 60/30/10 template for `render_template` (or optional shortcut on `create_image`/`create_svg`)." })),
+            ("data", json!({ "type": "object", "description": "Structured template payload (e.g. `title`, `subtitle`, `code`, `filename`, `metrics`, `commands`, `highlights`)." })),
+            ("preset", json!({ "type": "string", "enum": presets, "description": "Named canvas dimension preset (`og_card`, `hd_1080p`, `hd_720p`, `square`, `portrait_reel`, `diagram`, etc.)." })),
+            ("theme", json!({ "type": "string", "enum": themes, "description": "Shared Zenko 60/30/10 theme ID (defaults to `obsidian_vermilion`)." })),
+            ("width", json!({ "type": "integer", "description": "Explicit pixel width (32..=4096)." })),
+            ("height", json!({ "type": "integer", "description": "Explicit pixel height (32..=4096)." })),
+            ("title", json!({ "type": "string", "description": "Canvas or diagram title." })),
+            ("subtitle", json!({ "type": "string", "description": "Optional diagram subtitle." })),
+            ("background", json!({ "type": "object", "description": "Background spec (`kind`: `solid|linear_gradient|radial_gradient|dot_grid|line_grid`)." })),
+            ("padding", json!({ "type": "number", "description": "Outer canvas padding in pixels." })),
+            ("root", json!({ "type": "object", "description": "Root `SceneNode` tree (`kind`: `row|column|grid|stack|card|spacer|text|badge|stat_tile|progress_bar|code_block|terminal|rect|circle|ellipse|line|path|chart|qr_code|svg_embed|image`)." })),
+            ("layers", json!({ "type": "array", "items": { "type": "object" }, "description": "Optional absolute/overlay `SceneNode` layers." })),
+            ("kind", json!({ "type": "string", "enum": DIAGRAM_KIND_NAMES, "description": "Diagram kind for `create_diagram`." })),
+            ("direction", json!({ "type": "string", "enum": ["top_down", "left_right", "bottom_up", "right_left"], "description": "Sugiyama graph ranking direction for `create_diagram`." })),
+            ("nodes", json!({ "type": "array", "items": { "type": "object" }, "description": "Diagram nodes (`id`, `label`, `subtitle`, `shape`, `accent`, `fields`)." })),
+            ("edges", json!({ "type": "array", "items": { "type": "object" }, "description": "Diagram edges (`from`, `to`, `label`, `dashed`, `accent`, `bidirectional`)." })),
+            ("groups", json!({ "type": "array", "items": { "type": "object" }, "description": "Optional architecture clusters (`id`, `label`, `nodes`)." })),
+            ("actors", json!({ "type": "array", "items": { "type": "string" }, "description": "Sequence diagram actors." })),
+            ("messages", json!({ "type": "array", "items": { "type": "object" }, "description": "Sequence diagram messages (`from`, `to`, `label`, `dashed`, `accent`)." })),
+            ("query", json!({ "type": "string", "description": "Optional filter string for `list_templates`." })),
+            ("save_to_vault", json!({ "type": "boolean", "description": "Mirror a copy to `hub:zstudio/` (default true)." })),
+            ("attach_preview", json!({ "type": "boolean", "description": "Attach PNG/WebP output to tool response for multimodal visual verification (default true when <= 3 MiB)." })),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
         ToolSpec {
             name: TOOL_ZSTUDIO.into(),
-            description: "100% pure-Rust browserless visual media & motion graphics studio (ZStudio): generate crisp SVG, PNG, and WebP graphics, syntax-highlighted code/terminal cards, KPI dashboards, social OG cards, Sugiyama diagrams, multi-scene animations (GIF, APNG, Animated WebP, Animated SVG), and 3x3 Storyboard QA contact sheets.".into(),
+            description: "100% pure-Rust browserless visual media, motion graphics & video studio (ZStudio): generate crisp SVG, PNG, and WebP graphics, syntax-highlighted code/terminal cards, KPI dashboards, social OG cards, Sugiyama diagrams, multi-scene animations (GIF, APNG, Animated WebP, Animated SVG), 3x3 Storyboard QA sheets, fast-start H.264 MP4/WebM videos with optional local Kokoro TTS voiceover, and ZCraft PPTX/PDF/Markdown deck-to-video compilation.".into(),
             parameters: json!({
                 "type": "object",
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": ZSTUDIO_ACTIONS,
-                        "description": "Studio action: `list_templates`, `list_presets`, `render_template`, `create_diagram`, `create_svg`, `create_image`, `render_storyboard`, or `create_animation`."
-                    },
-                    "output": {
-                        "type": "string",
-                        "description": "Optional output path (defaults to `hub:zstudio/<slug>_<timestamp>.<ext>`). Extension infers format (`svg`, `png`, `webp`, `gif`)."
-                    },
-                    "format": {
-                        "type": "string",
-                        "enum": ["svg", "png", "webp", "gif", "apng", "animated_svg"],
-                        "description": "Explicit output format (`svg`, `png`, `webp` for stills; `gif`, `apng`, `webp`, `animated_svg` for animations)."
-                    },
-                    "fps": { "type": "integer", "description": "Animation frames per second (1..=60, default 24)." },
-                    "scenes": {
-                        "type": "array",
-                        "items": { "type": "object" },
-                        "description": "Ordered motion scenes for `create_animation` / `render_storyboard` (`duration_sec`, `template`, `data`, `diagram`, `root`, `layers`, `entrance`, `transition_in`, `transition_sec`, `tracks`, `captions`)."
-                    },
-                    "cols": { "type": "integer", "description": "Storyboard contact sheet columns (1..=5, default 3)." },
-                    "rows": { "type": "integer", "description": "Storyboard contact sheet rows (1..=5, default 3)." },
-                    "template": {
-                        "type": "string",
-                        "enum": templates,
-                        "description": "Named 60/30/10 template for `render_template` (or optional shortcut on `create_image`/`create_svg`)."
-                    },
-                    "data": {
-                        "type": "object",
-                        "description": "Structured template payload (e.g. `title`, `subtitle`, `code`, `filename`, `metrics`, `commands`, `highlights`)."
-                    },
-                    "preset": {
-                        "type": "string",
-                        "enum": presets,
-                        "description": "Named canvas dimension preset (`og_card`, `hd_1080p`, `hd_720p`, `square`, `portrait_reel`, `diagram`, etc.)."
-                    },
-                    "theme": {
-                        "type": "string",
-                        "enum": themes,
-                        "description": "Shared Zenko 60/30/10 theme ID (defaults to `obsidian_vermilion`)."
-                    },
-                    "width": { "type": "integer", "description": "Explicit pixel width (32..=4096)." },
-                    "height": { "type": "integer", "description": "Explicit pixel height (32..=4096)." },
-                    "title": { "type": "string", "description": "Canvas or diagram title." },
-                    "subtitle": { "type": "string", "description": "Optional diagram subtitle." },
-                    "background": { "type": "object", "description": "Background spec (`kind`: `solid|linear_gradient|radial_gradient|dot_grid|line_grid`)." },
-                    "padding": { "type": "number", "description": "Outer canvas padding in pixels." },
-                    "root": { "type": "object", "description": "Root `SceneNode` tree (`kind`: `row|column|grid|stack|card|spacer|text|badge|stat_tile|progress_bar|code_block|terminal|rect|circle|ellipse|line|path|chart|qr_code|svg_embed|image`)." },
-                    "layers": { "type": "array", "items": { "type": "object" }, "description": "Optional absolute/overlay `SceneNode` layers." },
-                    "kind": {
-                        "type": "string",
-                        "enum": DIAGRAM_KIND_NAMES,
-                        "description": "Diagram kind for `create_diagram`."
-                    },
-                    "direction": {
-                        "type": "string",
-                        "enum": ["top_down", "left_right", "bottom_up", "right_left"],
-                        "description": "Sugiyama graph ranking direction for `create_diagram`."
-                    },
-                    "nodes": { "type": "array", "items": { "type": "object" }, "description": "Diagram nodes (`id`, `label`, `subtitle`, `shape`, `accent`, `fields`)." },
-                    "edges": { "type": "array", "items": { "type": "object" }, "description": "Diagram edges (`from`, `to`, `label`, `dashed`, `accent`, `bidirectional`)." },
-                    "groups": { "type": "array", "items": { "type": "object" }, "description": "Optional architecture clusters (`id`, `label`, `nodes`)." },
-                    "actors": { "type": "array", "items": { "type": "string" }, "description": "Sequence diagram actors." },
-                    "messages": { "type": "array", "items": { "type": "object" }, "description": "Sequence diagram messages (`from`, `to`, `label`, `dashed`, `accent`)." },
-                    "query": { "type": "string", "description": "Optional filter string for `list_templates`." },
-                    "save_to_vault": { "type": "boolean", "description": "Mirror a copy to `hub:zstudio/` (default true)." },
-                    "attach_preview": { "type": "boolean", "description": "Attach PNG/WebP output to tool response for multimodal visual verification (default true when <= 3 MiB)." }
-                },
+                "properties": props,
                 "required": ["action"]
             }),
             risk: RiskLevel::Moderate,
@@ -168,6 +159,8 @@ impl Tool for ZStudioTool {
             }
             ZStudioAction::CreateAnimation => handle_create_animation(ctx, &args).await,
             ZStudioAction::RenderStoryboard => handle_render_storyboard(ctx, &args).await,
+            ZStudioAction::CreateVideo => handle_create_video(ctx, &args).await,
+            ZStudioAction::DeckToVideo => handle_deck_to_video(ctx, &args).await,
         };
 
         match res {
@@ -227,6 +220,8 @@ fn handle_list_presets() -> ToolOutput {
             "diagram_kinds": DIAGRAM_KIND_NAMES,
             "formats": STUDIO_IMAGE_FORMATS,
             "animation_formats": STUDIO_ANIM_FORMATS,
+            "video_formats": STUDIO_VIDEO_FORMATS,
+            "ffmpeg_available": ffmpeg_is_available(),
         })
         .to_string(),
     )
@@ -347,13 +342,22 @@ async fn handle_create_scene(
 fn parse_motion_spec(args: &Value) -> std::result::Result<StudioMotionSpec, ZStudioError> {
     let mut motion_val = args.clone();
     if let Some(obj) = motion_val.as_object_mut() {
-        obj.remove("action");
-        obj.remove("output");
-        obj.remove("format");
-        obj.remove("save_to_vault");
-        obj.remove("attach_preview");
-        obj.remove("cols");
-        obj.remove("rows");
+        for key in [
+            "action",
+            "output",
+            "format",
+            "encoder",
+            "voiceover",
+            "narration",
+            "voice",
+            "speech_rate",
+            "save_to_vault",
+            "attach_preview",
+            "cols",
+            "rows",
+        ] {
+            obj.remove(key);
+        }
     }
     serde_json::from_value(motion_val).map_err(|e| {
         ZStudioError::invalid_arg(
@@ -361,6 +365,460 @@ fn parse_motion_spec(args: &Value) -> std::result::Result<StudioMotionSpec, ZStu
             "Provide `scenes: [{ duration_sec, template, data, entrance, transition_in, tracks, captions }]`.",
         )
     })
+}
+
+fn extract_narration_overrides(args: &Value, scene_count: usize) -> Vec<Option<String>> {
+    let mut out = vec![None; scene_count];
+    match args.get("narration") {
+        Some(Value::String(s)) => {
+            let cleaned = s.trim();
+            if !cleaned.is_empty() && !out.is_empty() {
+                out[0] = Some(cleaned.to_string());
+            }
+        }
+        Some(Value::Array(arr)) => {
+            for (i, item) in arr.iter().enumerate().take(scene_count) {
+                if let Some(s) = item.as_str().map(str::trim).filter(|t| !t.is_empty()) {
+                    out[i] = Some(s.to_string());
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+struct VoiceoverBuildOutcome {
+    wav_bytes: Option<Vec<u8>>,
+    voiceover_status: &'static str,
+    voiceover_note: Option<String>,
+}
+
+async fn synthesize_scene_voiceover(
+    ctx: &ToolContext,
+    args: &Value,
+    spec: &mut StudioMotionSpec,
+    scripts: &[Option<String>],
+) -> VoiceoverBuildOutcome {
+    let explicit_voiceover = args.get("voiceover").and_then(Value::as_bool);
+    let has_scripts = scripts.iter().any(|s| s.as_deref().is_some_and(|t| !t.trim().is_empty()));
+    let want_voiceover = match explicit_voiceover {
+        Some(false) => false,
+        Some(true) => has_scripts,
+        None => args.get("narration").is_some() && has_scripts,
+    };
+
+    // Always ensure burned captions exist when explicit narration text was passed and a scene has none.
+    let burn_captions = args
+        .get("burn_notes_captions")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if burn_captions {
+        for (scene, script) in spec.scenes.iter_mut().zip(scripts.iter()) {
+            if scene.captions.is_empty()
+                && let Some(text) = script.as_deref().filter(|t| !t.trim().is_empty())
+            {
+                let dur = scene.duration_sec.unwrap_or(3.0).clamp(0.4, 30.0);
+                scene.captions = split_text_to_caption_cues(text, dur);
+            }
+        }
+    }
+
+    if !want_voiceover {
+        return VoiceoverBuildOutcome {
+            wav_bytes: None,
+            voiceover_status: "disabled",
+            voiceover_note: None,
+        };
+    }
+
+    let models_root = ctx.data_dir.join("models").join("voice");
+    if !is_local_voice_model_installed(&models_root, VOICE_KOKORO_DEFAULT_MODEL_ID) {
+        return VoiceoverBuildOutcome {
+            wav_bytes: None,
+            voiceover_status: "fallback_silent_captioned",
+            voiceover_note: Some(format!(
+                "Local Kokoro TTS model `{VOICE_KOKORO_DEFAULT_MODEL_ID}` is not installed under `{}`; rendered video with burned captions instead. Install Kokoro in Voice Settings to enable local voiceover.",
+                models_root.display()
+            )),
+        };
+    }
+
+    let voice = args
+        .get("voice")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(VOICE_KOKORO_DEFAULT_VOICE)
+        .to_string();
+    let rate = args
+        .get("speech_rate")
+        .and_then(Value::as_f64)
+        .map(|v| (v as f32).clamp(0.5, 2.0))
+        .unwrap_or(1.0);
+
+    let mut segments: Vec<(Option<Vec<u8>>, f64)> = Vec::with_capacity(spec.scenes.len());
+    let mut synthesized_count = 0usize;
+    let mut first_error: Option<String> = None;
+
+    for (idx, scene) in spec.scenes.iter_mut().enumerate() {
+        let base_dur = scene.duration_sec.unwrap_or(3.0).clamp(0.4, 30.0);
+        let raw_script = scripts
+            .get(idx)
+            .and_then(|o| o.as_deref())
+            .map(strip_markdown_for_speech);
+        let cleaned = raw_script
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if let Some(spoken) = cleaned {
+            match synthesize_native_tts(
+                models_root.clone(),
+                VOICE_KOKORO_DEFAULT_MODEL_ID.to_string(),
+                spoken.to_string(),
+                voice.clone(),
+                rate,
+                120,
+            )
+            .await
+            {
+                Ok(audio) => {
+                    let wav_dur = wav_duration_sec(&audio.bytes).unwrap_or(base_dur as f64);
+                    let synced_dur = (wav_dur + 0.35).max(base_dur as f64).min(30.0);
+                    scene.duration_sec = Some(synced_dur as f32);
+                    if burn_captions {
+                        scene.captions = split_text_to_caption_cues(spoken, synced_dur as f32);
+                    }
+                    synthesized_count += 1;
+                    segments.push((Some(audio.bytes), synced_dur));
+                }
+                Err(err) => {
+                    if first_error.is_none() {
+                        first_error = Some(err.to_string());
+                    }
+                    segments.push((None, base_dur as f64));
+                }
+            }
+        } else {
+            segments.push((None, base_dur as f64));
+        }
+    }
+
+    if synthesized_count == 0 {
+        return VoiceoverBuildOutcome {
+            wav_bytes: None,
+            voiceover_status: "fallback_silent_captioned",
+            voiceover_note: first_error.map(|e| format!("Kokoro TTS fallback to silent+captions: {e}")),
+        };
+    }
+
+    match concat_scene_wav_tracks(&segments, 24_000) {
+        Some(stitched) => VoiceoverBuildOutcome {
+            wav_bytes: Some(stitched),
+            voiceover_status: "kokoro_local_synced",
+            voiceover_note: None,
+        },
+        None => VoiceoverBuildOutcome {
+            wav_bytes: None,
+            voiceover_status: "fallback_silent_captioned",
+            voiceover_note: Some("Audio track stitch produced empty WAV; rendered silent+captions.".into()),
+        },
+    }
+}
+
+fn resolve_video_format(args: &Value, fallback: StudioVideoFormat) -> StudioVideoFormat {
+    if let Some(fmt_str) = args.get("format").and_then(Value::as_str)
+        && let Some(parsed) = StudioVideoFormat::from_name_or_ext(fmt_str)
+    {
+        return parsed;
+    }
+    if let Some(out_str) = args.get("output").and_then(Value::as_str)
+        && let Some(ext) = Path::new(out_str).extension().and_then(|e| e.to_str())
+        && let Some(parsed) = StudioVideoFormat::from_name_or_ext(ext)
+    {
+        return parsed;
+    }
+    fallback
+}
+
+fn resolve_video_encoder_mode(args: &Value) -> VideoEncoderMode {
+    args.get("encoder")
+        .and_then(Value::as_str)
+        .and_then(VideoEncoderMode::parse)
+        .unwrap_or(VideoEncoderMode::Auto)
+}
+
+async fn finalize_video_output(
+    ctx: &ToolContext,
+    args: &Value,
+    action_name: &str,
+    stem: &str,
+    fmt: StudioVideoFormat,
+    bytes: Vec<u8>,
+    receipt: zenko_zstudio::StudioVideoReceipt,
+    voiceover: VoiceoverBuildOutcome,
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| default_vault_output(stem, fmt.extension()));
+    let out_path = resolve_output_path(ctx, &raw_out)?;
+    let vault_ref = write_output_with_vault(ctx, args, &out_path, &bytes).await?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+
+    let payload = json!({
+        "success": true,
+        "action": action_name,
+        "output": display_out,
+        "vault_path": vault_ref,
+        "format": receipt.format,
+        "mime_type": fmt.mime_type(),
+        "encoder_used": receipt.encoder_used,
+        "width": receipt.width,
+        "height": receipt.height,
+        "fps": receipt.fps,
+        "total_frames": receipt.total_frames,
+        "duration_sec": receipt.duration_sec,
+        "scene_count": receipt.scene_count,
+        "has_audio": receipt.has_audio,
+        "voiceover_status": voiceover.voiceover_status,
+        "voiceover_note": voiceover.voiceover_note,
+        "bytes": receipt.bytes,
+    })
+    .to_string();
+
+    let mut output = ToolOutput::ok(payload);
+    output.metadata = Some(json!({
+        "path": out_path.display().to_string(),
+        "hub_path": vault_ref,
+        "bytes": bytes.len(),
+        "vision_attached": false,
+    }));
+    Ok(output)
+}
+
+async fn handle_create_video(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    let mut spec = parse_motion_spec(args)?;
+    let fmt = resolve_video_format(args, StudioVideoFormat::Mp4);
+    let encoder_mode = resolve_video_encoder_mode(args);
+    let stem = spec.title.as_deref().unwrap_or("video").to_string();
+
+    let scripts = extract_narration_overrides(args, spec.scenes.len());
+    let voiceover = synthesize_scene_voiceover(ctx, args, &mut spec, &scripts).await;
+    let wav_for_render = voiceover.wav_bytes.clone();
+
+    let (bytes, receipt) = tokio::task::spawn_blocking(move || {
+        render_studio_video(&spec, fmt, encoder_mode, wav_for_render.as_deref())
+    })
+    .await
+    .map_err(|e| ZStudioError::render(format!("zstudio video worker failed: {e}")))??;
+
+    finalize_video_output(ctx, args, "create_video", &stem, fmt, bytes, receipt, voiceover).await
+}
+
+async fn handle_deck_to_video(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    let transition = args
+        .get("transition")
+        .and_then(|v| serde_json::from_value::<SceneTransitionKind>(v.clone()).ok())
+        .unwrap_or(SceneTransitionKind::Crossfade);
+    let opts = DeckToVideoOptions {
+        width: args.get("width").and_then(Value::as_u64).map(|v| v as u32),
+        height: args.get("height").and_then(Value::as_u64).map(|v| v as u32),
+        fps: args.get("fps").and_then(Value::as_u64).map(|v| v as u16),
+        sec_per_slide: args
+            .get("sec_per_slide")
+            .and_then(Value::as_f64)
+            .map(|v| v as f32),
+        transition,
+        theme: args.get("theme").and_then(Value::as_str).map(ToOwned::to_owned),
+        burn_notes_captions: args
+            .get("burn_notes_captions")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        max_slides: args
+            .get("max_slides")
+            .and_then(Value::as_u64)
+            .map(|v| v as usize),
+    };
+
+    let (mut plan, default_stem) = if let Some(raw_path) = args
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let resolved = resolve_readable_path_for_session(
+            &ctx.workspace_dir,
+            &ctx.hub_dir,
+            &ctx.data_dir,
+            &ctx.session_id,
+            raw_path,
+            true,
+        )
+        .map_err(|e| {
+            ZStudioError::invalid_arg(
+                format!("input path `{raw_path}` rejected: {e}"),
+                "Provide a valid `.pptx`, `.pdf`, or `.md` path inside workspace, `hub:`, or `artifact:`.",
+            )
+        })?;
+        let meta = tokio::fs::metadata(&resolved).await?;
+        if meta.len() > MAX_DOC_FILE_BYTES {
+            return Err(ZStudioError::invalid_arg(
+                "input document exceeds 32 MiB cap",
+                "Split or compress the document before compiling to video.",
+            ));
+        }
+        let file_bytes = tokio::fs::read(&resolved).await?;
+        let ext = resolved
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let stem = resolved
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("deck-video")
+            .to_string();
+        let title_hint = stem.clone();
+        let compiled = tokio::task::spawn_blocking(move || match ext.as_str() {
+            "pptx" => compile_pptx_to_motion_spec(&file_bytes, &opts),
+            "pdf" => compile_pdf_to_motion_spec(&file_bytes, Some(title_hint), &opts),
+            "md" | "markdown" | "txt" => {
+                let text = String::from_utf8_lossy(&file_bytes);
+                compile_markdown_to_motion_spec(&text, &opts)
+            }
+            other => Err(ZStudioError::invalid_arg(
+                format!("unsupported `deck_to_video` input extension `.{other}`"),
+                "Supported inputs: `.pptx`, `.pdf`, `.md`, `.markdown`, or inline `markdown` parameter.",
+            )),
+        })
+        .await
+        .map_err(|e| ZStudioError::render(format!("deck_to_video compile worker failed: {e}")))??;
+        (compiled, stem)
+    } else if let Some(md) = args
+        .get("markdown")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let md_owned = md.to_string();
+        let compiled = tokio::task::spawn_blocking(move || {
+            compile_markdown_to_motion_spec(&md_owned, &opts)
+        })
+        .await
+        .map_err(|e| ZStudioError::render(format!("deck_to_video markdown worker failed: {e}")))??;
+        let stem = compiled
+            .motion
+            .title
+            .clone()
+            .unwrap_or_else(|| "brief-video".into());
+        (compiled, stem)
+    } else {
+        return Err(ZStudioError::invalid_arg(
+            "missing required `path` (`.pptx`/`.pdf`/`.md`) or `markdown` input for `deck_to_video`",
+            "Pass `path: \"hub:zcraft/deck.pptx\"` or inline `markdown: \"# Slide 1\\n...\"`.",
+        ));
+    };
+
+    // Merge optional explicit `narration` overrides over extracted speaker notes.
+    let overrides = extract_narration_overrides(args, plan.motion.scenes.len());
+    let mut scripts = plan.narration_scripts;
+    scripts.resize(plan.motion.scenes.len(), None);
+    for (slot, ov) in scripts.iter_mut().zip(overrides.into_iter()) {
+        if ov.is_some() {
+            *slot = ov;
+        }
+    }
+
+    // Check if caller explicitly requested an animation container (gif/webp/apng/animated_svg).
+    let explicit_anim = args
+        .get("format")
+        .and_then(Value::as_str)
+        .and_then(StudioAnimFormat::from_name_or_ext)
+        .or_else(|| {
+            args.get("output")
+                .and_then(Value::as_str)
+                .and_then(|p| Path::new(p).extension().and_then(|e| e.to_str()))
+                .and_then(StudioAnimFormat::from_name_or_ext)
+        });
+
+    if let Some(anim_fmt) = explicit_anim {
+        let motion = plan.motion;
+        let (bytes, receipt) =
+            tokio::task::spawn_blocking(move || render_studio_animation(&motion, anim_fmt))
+                .await
+                .map_err(|e| ZStudioError::render(format!("deck animation worker failed: {e}")))??;
+        let raw_out = args
+            .get("output")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| default_vault_output(&default_stem, anim_fmt.extension()));
+        let out_path = resolve_output_path(ctx, &raw_out)?;
+        let vault_ref = write_output_with_vault(ctx, args, &out_path, &bytes).await?;
+        let display_out =
+            format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+
+        let payload = json!({
+            "success": true,
+            "action": "deck_to_video",
+            "output": display_out,
+            "vault_path": vault_ref,
+            "format": receipt.format,
+            "mime_type": anim_fmt.mime_type(),
+            "width": receipt.width,
+            "height": receipt.height,
+            "fps": receipt.fps,
+            "total_frames": receipt.total_frames,
+            "duration_sec": receipt.duration_sec,
+            "scene_count": receipt.scene_count,
+            "bytes": receipt.bytes,
+        })
+        .to_string();
+        let mut output = ToolOutput::ok(payload);
+        output.metadata = Some(json!({
+            "path": out_path.display().to_string(),
+            "hub_path": vault_ref,
+            "bytes": bytes.len(),
+            "vision_attached": false,
+        }));
+        return Ok(output);
+    }
+
+    let fmt = resolve_video_format(args, StudioVideoFormat::Mp4);
+    let encoder_mode = resolve_video_encoder_mode(args);
+    let voiceover = synthesize_scene_voiceover(ctx, args, &mut plan.motion, &scripts).await;
+    let wav_for_render = voiceover.wav_bytes.clone();
+    let motion = plan.motion;
+
+    let (bytes, receipt) = tokio::task::spawn_blocking(move || {
+        render_studio_video(&motion, fmt, encoder_mode, wav_for_render.as_deref())
+    })
+    .await
+    .map_err(|e| ZStudioError::render(format!("deck_to_video render worker failed: {e}")))??;
+
+    finalize_video_output(
+        ctx,
+        args,
+        "deck_to_video",
+        &default_stem,
+        fmt,
+        bytes,
+        receipt,
+        voiceover,
+    )
+    .await
 }
 
 async fn handle_create_animation(

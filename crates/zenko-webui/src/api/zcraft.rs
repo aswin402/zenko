@@ -48,13 +48,15 @@ pub struct ZCraftFileQuery {
     pub range: Option<String>,
     #[serde(default)]
     pub range_only: Option<bool>,
+    #[serde(default)]
+    pub inline: Option<bool>,
 }
 
 const ZCRAFT_PREVIEWABLE_EXTS: &[&str] = &["pdf", "docx", "xlsx", "pptx"];
 const ZCRAFT_OPENABLE_EXTS: &[&str] = &[
     "pdf", "docx", "doc", "odt", "rtf", "xlsx", "xls", "ods", "csv", "tsv", "pptx", "ppt", "odp",
     "md", "markdown", "txt", "json", "yaml", "yml", "toml", "xml", "tex", "epub", "ipynb", "png",
-    "jpg", "jpeg", "webp", "gif", "svg", "mp3", "wav", "mp4", "zip",
+    "jpg", "jpeg", "webp", "gif", "apng", "svg", "mp3", "wav", "mp4", "m4v", "webm", "mov", "zip",
 ];
 const ZCRAFT_URI_PREFIXES: &[&str] = &["file://localhost", "file://", "sandbox:", "computer://"];
 const PROXY_FORWARD_HEADERS: &[&str] = &[
@@ -415,10 +417,64 @@ fn ext_lower(path: &StdPath) -> String {
         .to_ascii_lowercase()
 }
 
-/// `GET /api/zcraft/file?path=<workspace-or-hub-path>`
-/// Forces safe attachment download with `nosniff` + `sandbox` CSP (anti-XSS).
+/// Parses a single RFC 9110 HTTP `Range: bytes=...` header into an inclusive `(start, end)` pair.
+/// Multi-range specs return `None` (caller serves `200 OK` full response per spec); syntactically
+/// invalid or unsatisfiable single ranges return `Some(Err(()))` (caller serves `416`).
+pub(crate) fn parse_http_byte_range(
+    header_val: &str,
+    total_len: usize,
+) -> Option<std::result::Result<(usize, usize), ()>> {
+    let spec = header_val.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') {
+        return None;
+    }
+    if total_len == 0 {
+        return Some(Err(()));
+    }
+    let (start_s, end_s) = spec.split_once('-')?;
+    let start_s = start_s.trim();
+    let end_s = end_s.trim();
+    if start_s.is_empty() {
+        let suffix: usize = match end_s.parse() {
+            Ok(n) if n > 0 => n,
+            _ => return Some(Err(())),
+        };
+        let start = total_len.saturating_sub(suffix);
+        return Some(Ok((start, total_len - 1)));
+    }
+    let Ok(start) = start_s.parse::<usize>() else {
+        return Some(Err(()));
+    };
+    if start >= total_len {
+        return Some(Err(()));
+    }
+    let end = if end_s.is_empty() {
+        total_len - 1
+    } else {
+        match end_s.parse::<usize>() {
+            Ok(e) if e >= start => e.min(total_len - 1),
+            _ => return Some(Err(())),
+        }
+    };
+    Some(Ok((start, end)))
+}
+
+fn is_safe_inline_media_mime(mime: &str) -> bool {
+    mime.starts_with("video/")
+        || mime.starts_with("audio/")
+        || matches!(
+            mime,
+            "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "image/apng"
+        )
+}
+
+/// `GET /api/zcraft/file?path=<workspace-or-hub-path>[&inline=true]`
+/// Supports HTTP `Range` (`206 Partial Content` + `Accept-Ranges: bytes`) for smooth native
+/// HTML5 `<video>` / `<audio>` scrubbing while enforcing `nosniff`, `sandbox` CSP, and safe
+/// `Content-Disposition` (inline only for non-scriptable binary media when `inline=true`).
 pub async fn api_zcraft_file(
     State(state): State<WebState>,
+    headers: HeaderMap,
     Query(q): Query<ZCraftFileQuery>,
 ) -> Response {
     let (path, raw_name) = match resolve_jailed_zcraft_path(&state, &q.path) {
@@ -432,14 +488,50 @@ pub async fn api_zcraft_file(
 
     let safe_name = sanitize_filename(&raw_name);
     let mime = zenko_zcraft::constants::lookup_document_mime(&ext_lower(&path));
+    let disposition = if q.inline == Some(true) && is_safe_inline_media_mime(mime) {
+        format!("inline; filename=\"{safe_name}\"")
+    } else {
+        format!("attachment; filename=\"{safe_name}\"")
+    };
+    let total_len = bytes.len();
+
+    if let Some(range_raw) = headers.get(header::RANGE).and_then(|v| v.to_str().ok())
+        && let Some(parsed) = parse_http_byte_range(range_raw, total_len)
+    {
+        return match parsed {
+            Ok((start, end)) => {
+                let slice = bytes[start..=end].to_vec();
+                Response::builder()
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header(header::CONTENT_TYPE, mime)
+                    .header(header::CONTENT_DISPOSITION, disposition)
+                    .header(header::ACCEPT_RANGES, "bytes")
+                    .header(
+                        header::CONTENT_RANGE,
+                        format!("bytes {start}-{end}/{total_len}"),
+                    )
+                    .header(header::CONTENT_LENGTH, slice.len().to_string())
+                    .header(header::CACHE_CONTROL, "private, no-cache")
+                    .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+                    .header(header::CONTENT_SECURITY_POLICY, "sandbox; default-src 'none'")
+                    .body(axum::body::Body::from(slice))
+                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+            }
+            Err(()) => Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CONTENT_RANGE, format!("bytes */{total_len}"))
+                .body(axum::body::Body::empty())
+                .unwrap_or_else(|_| StatusCode::RANGE_NOT_SATISFIABLE.into_response()),
+        };
+    }
 
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime)
-        .header(
-            header::CONTENT_DISPOSITION,
-            format!("attachment; filename=\"{safe_name}\""),
-        )
+        .header(header::CONTENT_DISPOSITION, disposition)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, total_len.to_string())
         .header(header::CACHE_CONTROL, "private, no-cache")
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::CONTENT_SECURITY_POLICY, "sandbox; default-src 'none'")
@@ -2577,4 +2669,35 @@ pub async fn api_zcraft_open(
         })),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod range_tests {
+    use super::{is_safe_inline_media_mime, parse_http_byte_range};
+
+    #[test]
+    fn http_byte_range_parsing_covers_standard_and_edge_cases() {
+        assert_eq!(parse_http_byte_range("bytes=0-99", 1000), Some(Ok((0, 99))));
+        assert_eq!(parse_http_byte_range("bytes=500-", 1000), Some(Ok((500, 999))));
+        assert_eq!(parse_http_byte_range("bytes=-200", 1000), Some(Ok((800, 999))));
+        assert_eq!(parse_http_byte_range("bytes=-5000", 1000), Some(Ok((0, 999))));
+        assert_eq!(parse_http_byte_range("bytes=0-9999", 1000), Some(Ok((0, 999))));
+        assert_eq!(parse_http_byte_range("bytes=1000-1005", 1000), Some(Err(())));
+        assert_eq!(parse_http_byte_range("bytes=200-100", 1000), Some(Err(())));
+        assert_eq!(parse_http_byte_range("bytes=0-10,20-30", 1000), None);
+        assert_eq!(parse_http_byte_range("items=0-5", 1000), None);
+        assert_eq!(parse_http_byte_range("bytes=0-0", 0), Some(Err(())));
+    }
+
+    #[test]
+    fn safe_inline_media_mime_blocks_scriptable_formats() {
+        assert!(is_safe_inline_media_mime("video/mp4"));
+        assert!(is_safe_inline_media_mime("video/webm"));
+        assert!(is_safe_inline_media_mime("audio/wav"));
+        assert!(is_safe_inline_media_mime("image/png"));
+        assert!(is_safe_inline_media_mime("image/webp"));
+        assert!(!is_safe_inline_media_mime("image/svg+xml"));
+        assert!(!is_safe_inline_media_mime("text/html; charset=utf-8"));
+        assert!(!is_safe_inline_media_mime("application/pdf"));
+    }
 }

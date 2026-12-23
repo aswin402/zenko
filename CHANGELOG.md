@@ -4,6 +4,16 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.275] - 2026-12-23
+
+Shipped **Zenko ZStudio Phase 3 (Pure-Rust H.264 MP4 Encoder, Kokoro TTS Voiceover Sync, ZCraft Deck-to-Video Bridge, HTTP Range Streaming & Native WebUI Video Player)** with zero new external crates.
+
+### Pure-Rust Video Encoding, Voiceover Sync, Deck-to-Video & WebUI Player (`crates/zenko-zstudio/src/{constants,encode_video,deck_video,lib}.rs`, `crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-tools/{Cargo.toml,src/zstudio_tool.rs}`, `crates/zenko-zcraft/src/constants.rs`, `crates/zenko-webui/src/api/zcraft.rs`, `webui/src/{lib/zcraft-links.ts,components/{chat/{ZCraftFileIcon,ZCraftArtifactCard}.tsx,preview/{types.ts,GlobalPreviewSidebar.tsx}}}`)
+- **100% Pure-Rust H.264 Baseline MP4 Encoder + Optional `ffmpeg` Accelerator (`encode_video.rs`):** Built a zero-external-dependency H.264 Baseline (`SPS`/`PPS` + `I_PCM` intra macroblocks + `P_Skip` temporal deduplication for static frames) encoder paired with a fast-start ISO-BMFF `.mp4` muxer (`moov` before `mdat`, `avcC`, `stss`, `stsz`, `stco`) verified bit-clean by `ffmpeg -v error -f null -`. Supports `encoder: auto|pure_rust|ffmpeg` (`auto` uses host `ffmpeg` for compact H.264+AAC / VP9+Opus when present and falls back transparently to pure Rust), plus PCM16 mono WAV duration & multi-scene track stitching (`wav_duration_sec`, `concat_scene_wav_tracks`).
+- **ZCraft-to-ZStudio Deck/PDF/Markdown Video Bridge (`deck_video.rs`):** Added `compile_pptx_to_motion_spec`, `compile_pdf_to_motion_spec`, and `compile_markdown_to_motion_spec` with bounded chunked page rasterization, automatic speech-rate slide pacing (`estimate_speech_duration_sec`), speaker-note lower-third caption cue splitting (`split_text_to_caption_cues`), and smooth inter-slide transitions.
+- **Local Kokoro TTS Voiceover Sync (`zstudio_tool.rs`, `zenko-core`):** Wired `create_video` and `deck_to_video` actions into `zstudio` with optional local Kokoro TTS narration (`voiceover: true` / `narration` / `voice` / `speech_rate`), automatically syncing each scene's duration to its synthesized speech duration + 0.35s tail and gracefully falling back to silent + burned captions if local Kokoro weights are not yet installed.
+- **RFC 9110 HTTP `Range` Media Streaming & Native Preview Sidebar `<video>` Player (`api/zcraft.rs`, `GlobalPreviewSidebar.tsx`, `ZCraftFileIcon.tsx`, `zcraft-links.ts`):** Added `mp4`/`m4v`/`webm`/`mov`/`wav`/`mp3`/`apng` MIME descriptors, `Accept-Ranges: bytes` + `206 Partial Content` / `416` byte-range serving and `inline=true` safe-media disposition (strictly excluding SVG/HTML) on `/api/zcraft/file`, video output-card icons & labels, and a native 60/30/10 `<video controls playsInline preload="metadata">` player inside the Global Preview Sidebar.
+
 ## [0.1.274] - 2026-12-23
 
 Shipped **Zenko ZStudio Phase 2 (Deterministic Motion Engine, Parallel Pure-Rust Animations & 3x3 Storyboard Visual QA Gate)** with zero new external crates.

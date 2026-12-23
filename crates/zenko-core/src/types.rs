@@ -10318,6 +10318,8 @@ pub const ZSTUDIO_ACTIONS: &[&str] = &[
     "render_template",
     "create_animation",
     "render_storyboard",
+    "create_video",
+    "deck_to_video",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -10331,6 +10333,8 @@ pub enum ZStudioAction {
     RenderTemplate,
     CreateAnimation,
     RenderStoryboard,
+    CreateVideo,
+    DeckToVideo,
 }
 
 impl ZStudioAction {
@@ -10349,6 +10353,9 @@ impl ZStudioAction {
             "render_storyboard" | "storyboard" | "contact_sheet" | "qa_motion" => {
                 Some(Self::RenderStoryboard)
             }
+            "create_video" | "video" | "mp4" | "webm" => Some(Self::CreateVideo),
+            "deck_to_video" | "pptx_to_video" | "slides_to_video" | "pdf_to_video"
+            | "md_to_video" => Some(Self::DeckToVideo),
             _ => None,
         }
     }
@@ -10363,6 +10370,8 @@ impl ZStudioAction {
             Self::RenderTemplate => "render_template",
             Self::CreateAnimation => "create_animation",
             Self::RenderStoryboard => "render_storyboard",
+            Self::CreateVideo => "create_video",
+            Self::DeckToVideo => "deck_to_video",
         }
     }
 
@@ -10374,7 +10383,9 @@ impl ZStudioAction {
             | Self::CreateDiagram
             | Self::RenderTemplate
             | Self::CreateAnimation
-            | Self::RenderStoryboard => true,
+            | Self::RenderStoryboard
+            | Self::CreateVideo
+            | Self::DeckToVideo => true,
         }
     }
 }

@@ -73,6 +73,7 @@ import {
   ZCRAFT_API,
   ZCRAFT_PREVIEWABLE_EXTS,
   buildZCraftDownloadUrl,
+  buildZCraftInlineMediaUrl,
   buildZCraftInspectUrl,
   buildZCraftPreviewUrl,
   dirNameFromPath,
@@ -1038,7 +1039,8 @@ export function GlobalPreviewSidebar({
     setIframeReloadKey((k) => k + 1)
   }
 
-  const showSourceToggle = target.kind !== 'website' && target.kind !== 'image'
+  const showSourceToggle =
+    target.kind !== 'website' && target.kind !== 'image' && target.kind !== 'video'
   const desktopWidth = expanded ? '100%' : PREVIEW_WIDTH_DESKTOP[previewConfig.widthPreset]
   const panelTransition: Transition = reducedMotion
     ? { duration: 0.08 }
@@ -1093,15 +1095,36 @@ export function GlobalPreviewSidebar({
     }
 
     if (target.kind === 'image') {
+      const mediaUrl = filePath ? buildZCraftInlineMediaUrl(filePath) : downloadUrl
       return (
         <div className="flex h-full items-center justify-center overflow-auto p-5">
-          {downloadUrl ? (
+          {mediaUrl ? (
             <img
-              src={downloadUrl}
+              src={mediaUrl}
               alt={target.title}
               className="max-h-full max-w-full rounded-xl border border-[var(--border)] object-contain shadow-sm"
             />
           ) : null}
+        </div>
+      )
+    }
+
+    if (target.kind === 'video') {
+      const videoUrl = filePath ? buildZCraftInlineMediaUrl(filePath) : null
+      return (
+        <div className="flex h-full flex-col items-center justify-center gap-3 overflow-auto p-5">
+          {videoUrl ? (
+            <video
+              key={videoUrl}
+              src={videoUrl}
+              controls
+              playsInline
+              preload="metadata"
+              className="max-h-[78vh] max-w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] shadow-sm"
+            />
+          ) : (
+            <div className="py-8 text-xs text-[var(--muted)]">Video source unavailable.</div>
+          )}
         </div>
       )
     }

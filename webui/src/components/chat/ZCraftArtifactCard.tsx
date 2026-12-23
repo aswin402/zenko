@@ -79,6 +79,8 @@ const ACTION_LABELS: Readonly<Record<string, string>> = {
   render_template: 'Rendered Studio Card',
   create_animation: 'Rendered Animation',
   render_storyboard: 'Rendered Storyboard',
+  create_video: 'Rendered Video',
+  deck_to_video: 'Converted Deck to Video',
   diff: 'Compared Documents',
   visual_diff: 'Visual Diff',
 }

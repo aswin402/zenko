@@ -24,6 +24,7 @@ url.workspace = true
 zenko-browser.workspace = true
 zenko-core.workspace = true
 zenko-memory.workspace = true
+zenko-providers.workspace = true
 zenko-zcraft.workspace = true
 zenko-zstudio.workspace = true
 
