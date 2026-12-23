@@ -1,6 +1,11 @@
 //! Declarative Multi-Scene Motion Timeline, Transitions, Entrance Choreography, Captions,
 //! and Bounded Multi-Core Parallel Frame Rasterization (`std::thread::scope`).
 
+use crate::audio_dsp::{
+    DecodedMonoAudio, SfxEvent, SfxKind, decode_wav_mono_f32, extract_frame_spectrum,
+    extract_frame_waveform,
+};
+use crate::captions::{CaptionStyle, align_cue_to_words, create_tiktok_caption_pages};
 use crate::constants::{
     DEFAULT_ANIM_FPS, DEFAULT_SCENE_DURATION_SEC, DEFAULT_TRANSITION_SEC, MAX_ANIM_DIM,
     MAX_ANIM_FPS, MAX_ANIM_FRAMES, MAX_MOTION_SCENES, MAX_MOTION_TRACKS_PER_SCENE, Rgba8,
@@ -16,12 +21,13 @@ use crate::render_raster::{
     StudioRasterSession, blend_pixmaps_average, composite_pixmaps_transition,
 };
 use crate::scene::{
-    BackgroundSpec, BoxStyle, FlexAlign, FlexJustify, PaintSpec, ResolvedPaint, SceneNode,
-    StudioCanvasSpec, TextAlign,
+    AudioVisualizerStyle, BackgroundSpec, BoxStyle, FlexAlign, FlexJustify, PaintSpec,
+    ResolvedPaint, SceneNode, StudioCanvasSpec, TextAlign,
 };
 use crate::templates::compile_studio_template;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::Arc;
 use vello_cpu::Pixmap;
 use vello_cpu::kurbo::Affine;
 use zenko_zcraft::constants::{DEFAULT_DECK_THEME_ID, DocumentTheme, resolve_theme};
@@ -53,6 +59,15 @@ pub struct StudioMotionSpec {
     /// Shutter angle in degrees for motion blur (`0.0..=360.0`, default `180.0` cinematic 180-degree shutter).
     #[serde(default)]
     pub shutter_angle_deg: Option<f32>,
+    /// Caption rendering style (`lower_third`, `karaoke_pill`, `kinetic_slam`).
+    #[serde(default)]
+    pub caption_style: CaptionStyle,
+    /// Automatically synthesize subtle transition whooshes and spring-pop SFX when rendering video.
+    #[serde(default)]
+    pub auto_sfx: bool,
+    /// When BGM beats are analyzed, snap scene cut boundaries gently onto musical beats.
+    #[serde(default)]
+    pub snap_to_beats: bool,
     #[serde(default)]
     pub scenes: Vec<MotionSceneSpec>,
 }
@@ -212,6 +227,8 @@ pub struct CompiledMotionTimeline {
     pub seed: u64,
     pub motion_blur_samples: u8,
     pub shutter_angle_deg: f32,
+    pub caption_style: CaptionStyle,
+    pub audio: Option<Arc<DecodedMonoAudio>>,
     pub scenes: Vec<CompiledSceneEntry>,
 }
 
@@ -318,8 +335,120 @@ impl StudioMotionSpec {
             seed: self.seed.unwrap_or(0x5A45_4E4B_4F5F_3031),
             motion_blur_samples: self.motion_blur_samples.unwrap_or(1).clamp(1, 8),
             shutter_angle_deg: self.shutter_angle_deg.unwrap_or(180.0).clamp(0.0, 360.0),
+            caption_style: self.caption_style,
+            audio: None,
             scenes: compiled_scenes,
         })
+    }
+
+    /// Snaps scene durations so non-initial scene cuts land cleanly on the nearest musical beat
+    /// within ±0.35s (preserving readability floors >= 0.6s).
+    pub fn snap_scenes_to_beats(&mut self, beat_times_sec: &[f64]) {
+        if beat_times_sec.is_empty() || self.scenes.len() <= 1 {
+            return;
+        }
+        let mut cursor = 0.0_f64;
+        for idx in 0..self.scenes.len().saturating_sub(1) {
+            let cur_dur = f64::from(
+                self.scenes[idx]
+                    .duration_sec
+                    .unwrap_or(DEFAULT_SCENE_DURATION_SEC)
+                    .clamp(0.6, 30.0),
+            );
+            let target_end = cursor + cur_dur;
+            if let Some(&nearest) = beat_times_sec.iter().min_by(|a, b| {
+                (*a - target_end)
+                    .abs()
+                    .total_cmp(&(*b - target_end).abs())
+            }) && (nearest - target_end).abs() <= 0.35
+                && nearest - cursor >= 0.6
+            {
+                let snapped_dur = (nearest - cursor).clamp(0.6, 30.0);
+                self.scenes[idx].duration_sec = Some(snapped_dur as f32);
+                cursor = nearest;
+            } else {
+                cursor = target_end;
+            }
+        }
+    }
+
+    /// Distributes global subtitle cues (e.g. imported from `.srt` / `.vtt`) onto their overlapping scenes.
+    pub fn apply_global_captions(&mut self, global_cues: &[CaptionCue]) {
+        if global_cues.is_empty() {
+            return;
+        }
+        let mut cursor = 0.0_f32;
+        for sc in &mut self.scenes {
+            let dur = sc
+                .duration_sec
+                .unwrap_or(DEFAULT_SCENE_DURATION_SEC)
+                .clamp(0.25, 30.0);
+            let sc_end = cursor + dur;
+            for cue in global_cues {
+                if cue.end_sec > cursor && cue.start_sec < sc_end {
+                    let local_start = (cue.start_sec - cursor).max(0.0);
+                    let local_end = (cue.end_sec - cursor).min(dur);
+                    if local_end > local_start + 0.05 {
+                        sc.captions.push(CaptionCue {
+                            start_sec: local_start,
+                            end_sec: local_end,
+                            text: cue.text.clone(),
+                        });
+                    }
+                }
+            }
+            cursor = sc_end;
+        }
+    }
+
+    /// Collects all scene captions in global timeline coordinates (for `.srt` export).
+    pub fn collect_global_captions(&self) -> Vec<CaptionCue> {
+        let mut out = Vec::new();
+        let mut cursor = 0.0_f32;
+        for sc in &self.scenes {
+            let dur = sc
+                .duration_sec
+                .unwrap_or(DEFAULT_SCENE_DURATION_SEC)
+                .clamp(0.25, 30.0);
+            for cue in &sc.captions {
+                out.push(CaptionCue {
+                    start_sec: cursor + cue.start_sec.max(0.0),
+                    end_sec: cursor + cue.end_sec.min(dur),
+                    text: cue.text.clone(),
+                });
+            }
+            cursor += dur;
+        }
+        out
+    }
+
+    /// Generates automatic subtle transition & entrance SFX cues for the motion timeline.
+    pub fn build_auto_sfx_events(&self) -> Vec<SfxEvent> {
+        let mut events = Vec::new();
+        let mut cursor = 0.0_f64;
+        for (idx, sc) in self.scenes.iter().enumerate() {
+            if idx > 0 && !matches!(sc.transition_in, SceneTransitionKind::Cut) {
+                events.push(SfxEvent {
+                    kind: SfxKind::Whoosh,
+                    time_sec: (cursor - 0.06).max(0.0),
+                    gain_db: -14.0,
+                });
+            }
+            if matches!(sc.entrance, EntrancePreset::SpringPop) {
+                events.push(SfxEvent {
+                    kind: SfxKind::Pop,
+                    time_sec: cursor + 0.04,
+                    gain_db: -15.0,
+                });
+            }
+            let dur = f64::from(
+                sc.duration_sec
+                    .unwrap_or(DEFAULT_SCENE_DURATION_SEC)
+                    .clamp(0.25, 30.0),
+            );
+            cursor += dur;
+        }
+        events
     }
 }
 
@@ -364,6 +493,14 @@ fn build_scene_canvas(
 }
 
 impl CompiledMotionTimeline {
+    /// Attaches a decoded WAV audio track to drive live Radix-2 FFT `AudioVisualizer` nodes
+    /// and vocal-energy-aligned Karaoke captions per frame.
+    pub fn attach_audio_wav(&mut self, wav_bytes: &[u8]) {
+        if let Ok(decoded) = decode_wav_mono_f32(wav_bytes) {
+            self.audio = Some(Arc::new(decoded));
+        }
+    }
+
     /// Pure deterministic frame evaluation at exact integer `frame_index`.
     pub fn evaluate_frame(&self, frame_index: u32) -> ZStudioResult<ResolvedScene> {
         let f = frame_index.min(self.clock.total_frames.saturating_sub(1));
@@ -387,9 +524,19 @@ impl CompiledMotionTimeline {
         let scene_start_sec = self.clock.time_sec(active.start_frame);
         let local_sec = (clamped_sec - scene_start_sec).clamp(0.0, active.duration_sec);
         let theme = resolve_theme(self.theme.as_deref().or(Some(DEFAULT_DECK_THEME_ID)));
+        let audio_ref = self.audio.as_deref();
 
-        let mut cur_scene =
-            evaluate_single_scene(active, local_sec, self.width, self.height, self.seed, theme)?;
+        let mut cur_scene = evaluate_single_scene(
+            active,
+            local_sec,
+            clamped_sec,
+            self.width,
+            self.height,
+            self.seed,
+            theme,
+            self.caption_style,
+            audio_ref,
+        )?;
 
         // Blend vector-level incoming transition over outgoing scene's final frame when active.
         let trans_dur_sec = self.clock.time_sec(active.transition_frames);
@@ -399,13 +546,17 @@ impl CompiledMotionTimeline {
             && !active.transition_in.is_pixel_composited()
         {
             let prev = &self.scenes[active_idx - 1];
+            let prev_global = self.clock.time_sec(prev.end_frame);
             let prev_scene = evaluate_single_scene(
                 prev,
                 prev.duration_sec,
+                prev_global,
                 self.width,
                 self.height,
                 self.seed,
                 theme,
+                self.caption_style,
+                audio_ref,
             )?;
             let progress = (local_sec / trans_dur_sec.max(1e-6)).clamp(0.0, 1.0);
             let eased = EasingKind::EaseInOut.eval(progress, trans_dur_sec.max(0.2)) as f32;
@@ -450,22 +601,30 @@ impl CompiledMotionTimeline {
             && active.transition_in.is_pixel_composited()
         {
             let theme = resolve_theme(self.theme.as_deref().or(Some(DEFAULT_DECK_THEME_ID)));
+            let audio_ref = self.audio.as_deref();
             let prev = &self.scenes[active_idx - 1];
+            let prev_global = self.clock.time_sec(prev.end_frame);
             let prev_scene = evaluate_single_scene(
                 prev,
                 prev.duration_sec,
+                prev_global,
                 self.width,
                 self.height,
                 self.seed,
                 theme,
+                self.caption_style,
+                audio_ref,
             )?;
             let next_scene = evaluate_single_scene(
                 active,
                 local_sec,
+                clamped_sec,
                 self.width,
                 self.height,
                 self.seed,
                 theme,
+                self.caption_style,
+                audio_ref,
             )?;
             let prev_pm = session.render_pixmap(&prev_scene)?;
             let next_pm = session.render_pixmap(&next_scene)?;
@@ -561,13 +720,17 @@ impl CompiledMotionTimeline {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn evaluate_single_scene(
     entry: &CompiledSceneEntry,
     local_sec: f64,
+    global_sec: f64,
     width: u32,
     height: u32,
     seed: u64,
     theme: &DocumentTheme,
+    caption_style: CaptionStyle,
+    audio: Option<&DecodedMonoAudio>,
 ) -> ZStudioResult<ResolvedScene> {
     let mut canvas = entry.base_canvas.clone();
 
@@ -581,7 +744,15 @@ fn evaluate_single_scene(
         }
     }
 
-    // 2. Apply timed lower-third caption overlay if active at `local_sec`
+    // 1b. Populate any AudioVisualizer nodes with live Radix-2 FFT / Waveform data at `global_sec`
+    if let Some(root) = canvas.root.as_mut() {
+        populate_audio_visualizers(root, audio, global_sec, seed);
+    }
+    for layer in &mut canvas.layers {
+        populate_audio_visualizers(layer, audio, global_sec, seed);
+    }
+
+    // 2. Apply timed caption overlay (`lower_third`, `karaoke_pill`, or `kinetic_slam`)
     if let Some(cue) = entry
         .captions
         .iter()
@@ -590,46 +761,183 @@ fn evaluate_single_scene(
         let cap_fade = interpolate_clamped(
             local_sec,
             f64::from(cue.start_sec),
-            0.18,
+            0.16,
             0.0,
             1.0,
             EasingKind::EaseOut,
         );
-        let cap_w = (width as f32 * 0.78).min(960.0);
-        let cap_h = 54.0;
-        let cap_x = (width as f32 - cap_w) * 0.5;
-        let cap_y = height as f32 - cap_h - 34.0;
-        canvas.layers.push(SceneNode::Row {
-            gap: Some(0.0),
-            align: FlexAlign::Center,
-            justify: FlexJustify::Center,
-            style: BoxStyle {
-                x: Some(cap_x),
-                y: Some(cap_y),
-                width: Some(cap_w),
-                height: Some(cap_h),
-                padding: Some(12.0),
-                radius: Some(14.0),
-                fill: Some(PaintSpec::Color("surface".into())),
-                stroke: Some("accent".into()),
-                stroke_width: Some(1.4),
-                opacity: Some(cap_fade * 0.94),
-                ..Default::default()
-            },
-            children: vec![SceneNode::Text {
-                text: cue.text.clone(),
-                size: Some(20.0),
-                bold: true,
-                italic: false,
-                mono: false,
-                color: Some("fg".into()),
-                align: TextAlign::Center,
-                line_height: Some(1.2),
-                max_lines: Some(2),
-                letter_spacing: None,
-                style: BoxStyle::default(),
-            }],
-        });
+        match caption_style {
+            CaptionStyle::LowerThird => {
+                let cap_w = (width as f32 * 0.78).min(960.0);
+                let cap_h = 54.0;
+                let cap_x = (width as f32 - cap_w) * 0.5;
+                let cap_y = height as f32 - cap_h - 34.0;
+                canvas.layers.push(SceneNode::Row {
+                    gap: Some(0.0),
+                    align: FlexAlign::Center,
+                    justify: FlexJustify::Center,
+                    style: BoxStyle {
+                        x: Some(cap_x),
+                        y: Some(cap_y),
+                        width: Some(cap_w),
+                        height: Some(cap_h),
+                        padding: Some(12.0),
+                        radius: Some(14.0),
+                        fill: Some(PaintSpec::Color("surface".into())),
+                        stroke: Some("accent".into()),
+                        stroke_width: Some(1.4),
+                        opacity: Some(cap_fade * 0.94),
+                        ..Default::default()
+                    },
+                    children: vec![SceneNode::Text {
+                        text: cue.text.clone(),
+                        size: Some(20.0),
+                        bold: true,
+                        italic: false,
+                        mono: false,
+                        color: Some("fg".into()),
+                        align: TextAlign::Center,
+                        line_height: Some(1.2),
+                        max_lines: Some(2),
+                        letter_spacing: None,
+                        style: BoxStyle {
+                            fit_text: true,
+                            min_font_size: Some(13.0),
+                            ..Default::default()
+                        },
+                    }],
+                });
+            }
+            CaptionStyle::KaraokePill => {
+                let words = align_cue_to_words(cue, audio);
+                let pages = create_tiktok_caption_pages(&words, 5, 34);
+                let active_page = pages
+                    .iter()
+                    .find(|p| local_sec >= f64::from(p.start_sec) && local_sec <= f64::from(p.end_sec))
+                    .or_else(|| pages.last());
+                if let Some(page) = active_page {
+                    let cap_w = (width as f32 * 0.80).min(860.0);
+                    let cap_h = 58.0;
+                    let cap_x = (width as f32 - cap_w) * 0.5;
+                    let cap_y = height as f32 - cap_h - 46.0;
+                    let word_nodes: Vec<SceneNode> = page
+                        .words
+                        .iter()
+                        .map(|w| {
+                            let is_active = local_sec >= f64::from(w.start_sec)
+                                && local_sec <= f64::from(w.end_sec);
+                            if is_active {
+                                SceneNode::Badge {
+                                    text: w.text.clone(),
+                                    accent: true,
+                                    size: Some(19.0),
+                                    style: BoxStyle::default(),
+                                }
+                            } else {
+                                SceneNode::Text {
+                                    text: w.text.clone(),
+                                    size: Some(19.0),
+                                    bold: true,
+                                    italic: false,
+                                    mono: false,
+                                    color: Some(if local_sec > f64::from(w.end_sec) {
+                                        "fg".into()
+                                    } else {
+                                        "muted".into()
+                                    }),
+                                    align: TextAlign::Center,
+                                    line_height: Some(1.2),
+                                    max_lines: Some(1),
+                                    letter_spacing: None,
+                                    style: BoxStyle::default(),
+                                }
+                            }
+                        })
+                        .collect();
+                    canvas.layers.push(SceneNode::Row {
+                        gap: Some(10.0),
+                        align: FlexAlign::Center,
+                        justify: FlexJustify::Center,
+                        style: BoxStyle {
+                            x: Some(cap_x),
+                            y: Some(cap_y),
+                            width: Some(cap_w),
+                            height: Some(cap_h),
+                            padding: Some(10.0),
+                            radius: Some(16.0),
+                            fill: Some(PaintSpec::Color("surface".into())),
+                            stroke: Some("border".into()),
+                            stroke_width: Some(1.2),
+                            opacity: Some(cap_fade * 0.96),
+                            ..Default::default()
+                        },
+                        children: word_nodes,
+                    });
+                }
+            }
+            CaptionStyle::KineticSlam => {
+                let words = align_cue_to_words(cue, audio);
+                let pages = create_tiktok_caption_pages(&words, 3, 20);
+                let active_page = pages
+                    .iter()
+                    .find(|p| local_sec >= f64::from(p.start_sec) && local_sec <= f64::from(p.end_sec))
+                    .or_else(|| pages.last());
+                if let Some(page) = active_page {
+                    let phrase: String = page
+                        .words
+                        .iter()
+                        .map(|w| w.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .to_uppercase();
+                    let pop_dy = interpolate_clamped(
+                        local_sec,
+                        f64::from(page.start_sec),
+                        0.22,
+                        18.0,
+                        0.0,
+                        EasingKind::SpringBouncy,
+                    );
+                    let box_w = (width as f32 * 0.84).min(900.0);
+                    let box_h = 84.0;
+                    let box_x = (width as f32 - box_w) * 0.5;
+                    let box_y = height as f32 * 0.68 - box_h * 0.5 + pop_dy;
+                    canvas.layers.push(SceneNode::Row {
+                        gap: Some(0.0),
+                        align: FlexAlign::Center,
+                        justify: FlexJustify::Center,
+                        style: BoxStyle {
+                            x: Some(box_x),
+                            y: Some(box_y),
+                            width: Some(box_w),
+                            height: Some(box_h),
+                            padding: Some(14.0),
+                            radius: Some(18.0),
+                            fill: Some(PaintSpec::Color("accent".into())),
+                            opacity: Some(0.95),
+                            ..Default::default()
+                        },
+                        children: vec![SceneNode::Text {
+                            text: phrase,
+                            size: Some(38.0),
+                            bold: true,
+                            italic: false,
+                            mono: false,
+                            color: Some("accent_fg".into()),
+                            align: TextAlign::Center,
+                            line_height: Some(1.1),
+                            max_lines: Some(1),
+                            letter_spacing: Some(0.6),
+                            style: BoxStyle {
+                                fit_text: true,
+                                min_font_size: Some(16.0),
+                                ..Default::default()
+                            },
+                        }],
+                    });
+                }
+            }
+        }
     }
 
     let mut resolved = resolve_scene(&canvas)?;
@@ -1103,8 +1411,52 @@ fn node_style_ref(node: &SceneNode) -> Option<&BoxStyle> {
         | SceneNode::Image { style, .. }
         | SceneNode::AnimatedCounter { style, .. }
         | SceneNode::DeviceMockup { style, .. }
-        | SceneNode::SpotlightCallout { style, .. } => Some(style),
+        | SceneNode::SpotlightCallout { style, .. }
+        | SceneNode::AudioVisualizer { style, .. } => Some(style),
         SceneNode::Spacer { .. } => None,
+    }
+}
+
+fn populate_audio_visualizers(
+    node: &mut SceneNode,
+    audio: Option<&DecodedMonoAudio>,
+    global_sec: f64,
+    seed: u64,
+) {
+    match node {
+        SceneNode::AudioVisualizer {
+            style_kind,
+            bars,
+            values,
+            ..
+        } => {
+            if values.is_empty() {
+                let count = bars.unwrap_or(24).clamp(4, 64);
+                *values = match (audio, style_kind) {
+                    (Some(a), AudioVisualizerStyle::Waveform) => {
+                        extract_frame_waveform(a, global_sec, count)
+                    }
+                    (Some(a), _) => extract_frame_spectrum(a, global_sec, count),
+                    (None, _) => (0..count)
+                        .map(|i| {
+                            let n = noise_2d(seed ^ 0xF00D, global_sec * 2.8, (i as f64) * 0.35);
+                            ((n * 0.5 + 0.5) as f32).clamp(0.12, 0.95)
+                        })
+                        .collect(),
+                };
+            }
+        }
+        SceneNode::Row { children, .. }
+        | SceneNode::Column { children, .. }
+        | SceneNode::Grid { children, .. }
+        | SceneNode::Stack { children, .. }
+        | SceneNode::Card { children, .. }
+        | SceneNode::DeviceMockup { children, .. } => {
+            for ch in children {
+                populate_audio_visualizers(ch, audio, global_sec, seed);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1132,7 +1484,8 @@ fn node_style_mut(node: &mut SceneNode) -> Option<&mut BoxStyle> {
         | SceneNode::Image { style, .. }
         | SceneNode::AnimatedCounter { style, .. }
         | SceneNode::DeviceMockup { style, .. }
-        | SceneNode::SpotlightCallout { style, .. } => Some(style),
+        | SceneNode::SpotlightCallout { style, .. }
+        | SceneNode::AudioVisualizer { style, .. } => Some(style),
         SceneNode::Spacer { .. } => None,
     }
 }

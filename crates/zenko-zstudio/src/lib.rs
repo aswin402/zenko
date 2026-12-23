@@ -10,6 +10,8 @@
 //! - Zero-regex SVG path parser with elliptical arcs & parametric Bezier trim (`svg_path`)
 //! - 8 declarative 60/30/10 studio templates (`templates`)
 
+pub mod audio_dsp;
+pub mod captions;
 pub mod constants;
 pub mod deck_video;
 pub mod diagram;
@@ -27,6 +29,16 @@ pub mod templates;
 pub mod text_shape;
 pub mod timeline;
 
+pub use audio_dsp::{
+    AudioAnalysisReport, DEFAULT_STUDIO_AUDIO_RATE, DecodedMonoAudio, SfxEvent, SfxKind,
+    SilenceWindow, analyze_wav_audio, decode_wav_mono_f32, encode_mono_f32_to_wav,
+    extract_frame_spectrum, extract_frame_waveform, fft_radix2_magnitudes, measure_lufs_and_peak,
+    mix_voice_bgm_and_sfx, normalize_lufs_with_limiter, resample_mono_linear, synthesize_sfx_pcm,
+};
+pub use captions::{
+    CaptionPage, CaptionStyle, CaptionWord, align_cue_to_words, create_tiktok_caption_pages,
+    parse_srt, parse_vtt, serialize_srt,
+};
 pub use constants::{
     CANVAS_PRESETS, CanvasPreset, DEFAULT_ANIM_FPS, DIAGRAM_KIND_NAMES, DiagramKind,
     MAX_ANIM_FRAMES, RankDirection, Rgba8, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS,
@@ -62,9 +74,9 @@ pub use render_raster::{
 };
 pub use render_svg::render_scene_to_svg;
 pub use scene::{
-    BackgroundSpec, BoxStyle, DeviceFrameKind, FlexAlign, FlexJustify, GradientPaintSpec,
-    GradientStopSpec, ImageFit, LayoutAudit, PaintSpec, ResolvedPaint, SceneNode, ShadowSpec,
-    StudioCanvasSpec, StudioRenderReceipt, TerminalEntry, TextAlign,
+    AudioVisualizerStyle, BackgroundSpec, BoxStyle, DeviceFrameKind, FlexAlign, FlexJustify,
+    GradientPaintSpec, GradientStopSpec, ImageFit, LayoutAudit, PaintSpec, ResolvedPaint,
+    SceneNode, ShadowSpec, StudioCanvasSpec, StudioRenderReceipt, TerminalEntry, TextAlign,
 };
 pub use storyboard::{MotionQaReport, StoryboardReceipt, render_motion_storyboard};
 pub use svg_path::{
@@ -854,6 +866,144 @@ mod tests {
             let timeline = spec.compile().expect("compile transition");
             let frames = timeline.render_all_pixmaps().expect("render transition + motion blur");
             assert_eq!(frames.len(), 6);
+        }
+    }
+
+    #[test]
+    fn wave2_fft_lufs_sidechain_ducking_beats_sfx_srt_karaoke_and_visualizer() {
+        let sr = 24_000u32;
+        // 1. Cooley-Tukey Radix-2 FFT peak accurately locates a 937.5 Hz tone (bin 20 of 512 @ 24kHz)
+        let target_bin = 20usize;
+        let freq = (target_bin as f64) * f64::from(sr) / 512.0;
+        let sine: Vec<f32> = (0..512)
+            .map(|i| (std::f64::consts::TAU * freq * (i as f64) / f64::from(sr)).sin() as f32)
+            .collect();
+        let mags = fft_radix2_magnitudes(&sine);
+        let peak_bin = mags
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .map(|(i, _)| i)
+            .expect("peak bin");
+        assert_eq!(peak_bin, target_bin);
+
+        // 2. Beat/onset detector on a synthetic 120 BPM drum pulse track (beats every 0.5s for 4.0s)
+        let mut pulse = vec![0.0_f32; (sr as usize) * 4];
+        for beat_idx in 0..8 {
+            let start = beat_idx * (sr as usize / 2);
+            for k in 0..900 {
+                let env = (-(k as f64) / 220.0).exp();
+                let s = (std::f64::consts::TAU * 180.0 * (k as f64) / f64::from(sr)).sin() * env * 0.85;
+                if let Some(slot) = pulse.get_mut(start + k) {
+                    *slot = s as f32;
+                }
+            }
+        }
+        let pulse_wav = encode_mono_f32_to_wav(&pulse, sr);
+        let report = analyze_wav_audio(&pulse_wav).expect("analyze beat track");
+        assert!(report.onset_times_sec.len() >= 5, "expected >=5 onsets, got {:?}", report.onset_times_sec);
+        assert!(report.estimated_bpm >= 110.0 && report.estimated_bpm <= 130.0, "expected ~120 BPM, got {}", report.estimated_bpm);
+        assert!(!report.beat_times_sec.is_empty());
+
+        // 3. Sidechain BGM ducking + LUFS normalization + all 6 procedural SFX synths
+        let bgm_samples: Vec<f32> = (0..(sr as usize) * 2)
+            .map(|i| (std::f64::consts::TAU * 220.0 * (i as f64) / f64::from(sr)).sin() as f32 * 0.4)
+            .collect();
+        let mut voice_samples = vec![0.0_f32; (sr as usize) * 2];
+        // Voice active only in second half [1.0s..1.9s]
+        for i in (sr as usize)..((sr as usize) * 19 / 10) {
+            voice_samples[i] = (std::f64::consts::TAU * 440.0 * (i as f64) / f64::from(sr)).sin() as f32 * 0.5;
+        }
+        let bgm_wav = encode_mono_f32_to_wav(&bgm_samples, sr);
+        let voice_wav = encode_mono_f32_to_wav(&voice_samples, sr);
+
+        for kind in [
+            SfxKind::Whoosh,
+            SfxKind::Pop,
+            SfxKind::Click,
+            SfxKind::Chime,
+            SfxKind::SubDrop,
+            SfxKind::Riser,
+        ] {
+            let pcm = synthesize_sfx_pcm(kind, sr, 7);
+            assert!(pcm.len() >= 200);
+            assert!(pcm.iter().any(|&v| v.abs() > 0.05));
+        }
+
+        let mixed_wav = mix_voice_bgm_and_sfx(
+            Some(&voice_wav),
+            Some(&bgm_wav),
+            &[SfxEvent { kind: SfxKind::Whoosh, time_sec: 0.9, gain_db: -12.0 }],
+            2.0,
+            -16.0,
+            -12.0,
+        )
+        .expect("mix voice+bgm+sfx");
+        let dec_mix = decode_wav_mono_f32(&mixed_wav).expect("decode mixed");
+        let (lufs, peak) = measure_lufs_and_peak(&dec_mix.samples, dec_mix.sample_rate);
+        assert!(lufs > -35.0 && peak <= 0.1);
+
+        // 4. Zero-regex SRT / VTT parsing, round-trip serialization, and TikTok Karaoke pagination
+        let srt = "1\n00:00:00,200 --> 00:00:02,400\n<b>Zenko</b> renders pure Rust video fast!\n\n2\n00:00:02,500 --> 00:00:04,000\nZero Chromium required.\n";
+        let cues = parse_srt(srt);
+        assert_eq!(cues.len(), 2);
+        assert_eq!(cues[0].text, "Zenko renders pure Rust video fast!");
+        let roundtrip = serialize_srt(&cues);
+        assert!(roundtrip.contains("00:00:00,200 --> 00:00:02,400"));
+        let vtt = "WEBVTT\n\n00:00.500 --> 00:02.000\nHello WebVTT world\n";
+        assert_eq!(parse_vtt(vtt).len(), 1);
+
+        let words = align_cue_to_words(&cues[0], Some(&dec_mix));
+        assert_eq!(words.len(), 6);
+        let pages = create_tiktok_caption_pages(&words, 3, 22);
+        assert!(pages.len() >= 2);
+
+        // 5. AudioVisualizer (bars + waveform + radial_ring) + KaraokePill & KineticSlam render cleanly!
+        for style in [CaptionStyle::KaraokePill, CaptionStyle::KineticSlam] {
+            let spec = StudioMotionSpec {
+                width: Some(320),
+                height: Some(180),
+                fps: Some(4),
+                caption_style: style,
+                scenes: vec![MotionSceneSpec {
+                    duration_sec: Some(1.0),
+                    root: Some(SceneNode::Column {
+                        gap: Some(10.0),
+                        align: FlexAlign::Stretch,
+                        justify: FlexJustify::Center,
+                        style: BoxStyle::default(),
+                        children: vec![
+                            SceneNode::AudioVisualizer {
+                                style_kind: AudioVisualizerStyle::Bars,
+                                bars: Some(16),
+                                values: Vec::new(),
+                                accent: true,
+                                mirror: true,
+                                style: BoxStyle { height: Some(50.0), ..Default::default() },
+                            },
+                            SceneNode::AudioVisualizer {
+                                style_kind: AudioVisualizerStyle::RadialRing,
+                                bars: Some(12),
+                                values: Vec::new(),
+                                accent: true,
+                                mirror: false,
+                                style: BoxStyle { height: Some(60.0), ..Default::default() },
+                            },
+                        ],
+                    }),
+                    captions: vec![CaptionCue {
+                        start_sec: 0.0,
+                        end_sec: 1.0,
+                        text: "Pure Rust Audio Visualizer".into(),
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let mut tl = spec.compile().expect("compile audio viz");
+            tl.attach_audio_wav(&mixed_wav);
+            let frames = tl.render_all_pixmaps().expect("render audio viz");
+            assert_eq!(frames.len(), 4);
         }
     }
 }

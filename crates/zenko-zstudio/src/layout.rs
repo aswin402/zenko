@@ -10,9 +10,9 @@ use crate::constants::{
 };
 use crate::error::{ZStudioError, ZStudioResult};
 use crate::scene::{
-    BackgroundSpec, BoxStyle, DeviceFrameKind, FlexAlign, FlexJustify, ImageFit, LayoutAudit,
-    PaintSpec, ResolvedPaint, SceneNode, ShadowSpec, StudioCanvasSpec, TerminalEntry, TextAlign,
-    gradient_line_for_angle, resolve_stops,
+    AudioVisualizerStyle, BackgroundSpec, BoxStyle, DeviceFrameKind, FlexAlign, FlexJustify,
+    ImageFit, LayoutAudit, PaintSpec, ResolvedPaint, SceneNode, ShadowSpec, StudioCanvasSpec,
+    TerminalEntry, TextAlign, gradient_line_for_angle, resolve_stops,
 };
 use crate::svg_path::{interpolate_bez_path, parse_svg_path_d, trim_bez_path};
 use crate::text_shape::{StudioFontSet, StudioFontStyle};
@@ -424,7 +424,8 @@ fn node_flex(node: &SceneNode) -> f32 {
         | SceneNode::Image { style, .. }
         | SceneNode::AnimatedCounter { style, .. }
         | SceneNode::DeviceMockup { style, .. }
-        | SceneNode::SpotlightCallout { style, .. } => style.flex.unwrap_or(0.0).max(0.0),
+        | SceneNode::SpotlightCallout { style, .. }
+        | SceneNode::AudioVisualizer { style, .. } => style.flex.unwrap_or(0.0).max(0.0),
         SceneNode::Spacer { flex, .. } => flex.unwrap_or(0.0).max(0.0),
         SceneNode::Circle { .. }
         | SceneNode::Ellipse { .. }
@@ -591,6 +592,9 @@ fn measure_node(ctx: &LayoutCtx<'_>, node: &SceneNode, avail_w: f32, avail_h: f3
         }
         SceneNode::SpotlightCallout { style, .. } => {
             (style.width.unwrap_or(avail_w), style.height.unwrap_or(avail_h))
+        }
+        SceneNode::AudioVisualizer { style, .. } => {
+            (style.width.unwrap_or(avail_w.min(480.0)), style.height.unwrap_or(110.0))
         }
         SceneNode::Card {
             eyebrow,
@@ -2095,6 +2099,133 @@ fn layout_node(
                     opacity: op,
                 });
             }
+            Ok(())
+        }
+        SceneNode::AudioVisualizer {
+            style_kind,
+            bars,
+            values,
+            accent,
+            mirror,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let bh = style.height.unwrap_or(h);
+            let _ = emit_box_chrome(ctx, bx, by, bw, bh, style, style.radius.unwrap_or(12.0), op);
+            let pad = style.padding.unwrap_or(8.0);
+            let ix = bx + pad;
+            let iy = by + pad;
+            let iw = (bw - pad * 2.0).max(24.0);
+            let ih = (bh - pad * 2.0).max(18.0);
+
+            let n = bars.unwrap_or_else(|| if values.is_empty() { 24 } else { values.len() }).clamp(4, 64);
+            let mut amps = Vec::with_capacity(n);
+            for i in 0..n {
+                let raw = values.get(i).copied().unwrap_or_else(|| {
+                    // Clean deterministic resting wave shape when rendered as a static card
+                    let u = (i as f32) / (n.max(1) as f32);
+                    0.22 + 0.55 * (u * PI).sin().powf(1.4) * (0.65 + 0.35 * (u * 13.0).cos().abs())
+                });
+                amps.push(raw.clamp(0.04, 1.0));
+            }
+
+            let primary = if *accent {
+                Rgba8::from_rgb(ctx.theme.accent)
+            } else {
+                Rgba8::from_rgb(ctx.theme.ink_primary)
+            };
+            let secondary = Rgba8::from_rgb(ctx.theme.border);
+
+            match style_kind {
+                AudioVisualizerStyle::Bars => {
+                    let gap = (iw / (n as f32) * 0.28).clamp(2.0, 8.0);
+                    let bar_w = ((iw - gap * ((n - 1) as f32)) / (n as f32)).max(2.0);
+                    let cy = iy + ih * 0.5;
+                    for (i, &amp) in amps.iter().enumerate() {
+                        let bar_h = (ih * amp).max(4.0);
+                        let x_pos = ix + (i as f32) * (bar_w + gap);
+                        let y_pos = if *mirror { cy - bar_h * 0.5 } else { iy + ih - bar_h };
+                        let col = if amp > 0.42 { primary } else { secondary };
+                        ctx.commands.push(DrawCmd::FillRect {
+                            x: x_pos,
+                            y: y_pos,
+                            w: bar_w,
+                            h: bar_h,
+                            radius: (bar_w * 0.45).min(6.0),
+                            paint: ResolvedPaint::Solid(col),
+                            opacity: op,
+                            rotation_deg: 0.0,
+                        });
+                    }
+                }
+                AudioVisualizerStyle::Waveform => {
+                    let cy = iy + ih * 0.5;
+                    let half_h = ih * 0.46;
+                    let mut path = BezPath::new();
+                    let denom = (amps.len().saturating_sub(1)).max(1) as f32;
+                    for (i, &v) in amps.iter().enumerate() {
+                        // Support both signed [-1, 1] and unsigned [0, 1] amplitude arrays smoothly
+                        let signed = if v < 0.0 { v } else { (v * 2.0 - 1.0) * if i % 2 == 0 { 1.0 } else { -1.0 } };
+                        let px = f64::from(ix + iw * ((i as f32) / denom));
+                        let py = f64::from(cy - signed.clamp(-1.0, 1.0) * half_h);
+                        if i == 0 {
+                            path.move_to((px, py));
+                        } else {
+                            path.line_to((px, py));
+                        }
+                    }
+                    ctx.commands.push(DrawCmd::Line {
+                        x1: ix,
+                        y1: cy,
+                        x2: ix + iw,
+                        y2: cy,
+                        color: secondary,
+                        width: 1.0,
+                        dashed: true,
+                        opacity: op * 0.6,
+                    });
+                    ctx.commands.push(DrawCmd::Path {
+                        path,
+                        fill: None,
+                        stroke: Some((primary, 2.6, false)),
+                        opacity: op,
+                    });
+                }
+                AudioVisualizerStyle::RadialRing => {
+                    let cx = ix + iw * 0.5;
+                    let cy = iy + ih * 0.5;
+                    let base_r = (iw.min(ih) * 0.28).max(14.0);
+                    let max_spike = (iw.min(ih) * 0.20).max(8.0);
+                    ctx.commands.push(DrawCmd::Circle {
+                        cx,
+                        cy,
+                        r: base_r,
+                        fill: None,
+                        stroke: Some((secondary, 1.4)),
+                        opacity: op * 0.75,
+                    });
+                    for (i, &amp) in amps.iter().enumerate() {
+                        let ang = (i as f32) / (amps.len() as f32) * std::f32::consts::TAU - PI * 0.5;
+                        let (sn, cs) = ang.sin_cos();
+                        let r0 = base_r;
+                        let r1 = base_r + max_spike * amp;
+                        ctx.commands.push(DrawCmd::Line {
+                            x1: cx + cs * r0,
+                            y1: cy + sn * r0,
+                            x2: cx + cs * r1,
+                            y2: cy + sn * r1,
+                            color: if amp > 0.45 { primary } else { secondary },
+                            width: 2.6,
+                            dashed: false,
+                            opacity: op,
+                        });
+                    }
+                }
+            }
+            ctx.record_bounds_check(bx, by, bw, bh);
             Ok(())
         }
         SceneNode::Chart { chart, style } => {

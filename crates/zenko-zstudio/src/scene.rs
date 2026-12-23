@@ -257,6 +257,16 @@ pub struct BoxStyle {
     pub min_font_size: Option<f32>,
 }
 
+/// Declarative visual modes for `SceneNode::AudioVisualizer` (FFT spectrum / waveform / radial).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioVisualizerStyle {
+    #[default]
+    Bars,
+    Waveform,
+    RadialRing,
+}
+
 /// Declarative device chrome presets for `SceneNode::DeviceMockup`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -534,6 +544,22 @@ pub enum SceneNode {
         label: Option<String>,
         #[serde(default)]
         ring_width: Option<f32>,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    /// Audio-reactive Radix-2 FFT spectrum / waveform / radial visualizer (auto-synced to audio or Simplex fallback).
+    AudioVisualizer {
+        #[serde(default)]
+        style_kind: AudioVisualizerStyle,
+        #[serde(default)]
+        bars: Option<usize>,
+        /// Optional normalized `[0.0, 1.0]` bar amplitudes (auto-filled per frame from FFT when empty).
+        #[serde(default)]
+        values: Vec<f32>,
+        #[serde(default = "default_true")]
+        accent: bool,
+        #[serde(default = "default_true")]
+        mirror: bool,
         #[serde(flatten)]
         style: BoxStyle,
     },

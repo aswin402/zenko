@@ -31,13 +31,14 @@ use zenko_providers::{
 };
 use zenko_zcraft::constants::{DOCUMENT_THEMES, MAX_DOC_FILE_BYTES};
 use zenko_zstudio::{
-    CANVAS_PRESETS, DIAGRAM_KIND_NAMES, DeckToVideoOptions, DiagramSpec, STUDIO_ANIM_FORMATS,
-    STUDIO_IMAGE_FORMATS, STUDIO_TEMPLATES, STUDIO_VIDEO_FORMATS, SceneTransitionKind,
-    StudioAnimFormat, StudioCanvasSpec, StudioImageFormat, StudioMotionSpec, StudioVideoFormat,
-    VideoEncoderMode, ZStudioError, compile_markdown_to_motion_spec, compile_pdf_to_motion_spec,
-    compile_pptx_to_motion_spec, concat_scene_wav_tracks, ffmpeg_is_available,
-    list_studio_templates, render_motion_storyboard, render_studio_animation,
-    render_studio_diagram, render_studio_scene, render_studio_template, render_studio_video,
+    CANVAS_PRESETS, CaptionStyle, DIAGRAM_KIND_NAMES, DeckToVideoOptions, DiagramSpec,
+    STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS, STUDIO_TEMPLATES, STUDIO_VIDEO_FORMATS,
+    SceneTransitionKind, SfxEvent, StudioAnimFormat, StudioCanvasSpec, StudioImageFormat,
+    StudioMotionSpec, StudioVideoFormat, VideoEncoderMode, ZStudioError, analyze_wav_audio,
+    compile_markdown_to_motion_spec, compile_pdf_to_motion_spec, compile_pptx_to_motion_spec,
+    concat_scene_wav_tracks, ffmpeg_is_available, list_studio_templates, mix_voice_bgm_and_sfx,
+    parse_srt, parse_vtt, render_motion_storyboard, render_studio_animation, render_studio_diagram,
+    render_studio_scene, render_studio_template, render_studio_video, serialize_srt,
     split_text_to_caption_cues, wav_duration_sec,
 };
 
@@ -107,7 +108,16 @@ impl Tool for ZStudioTool {
             ("subtitle", json!({ "type": "string", "description": "Optional diagram subtitle." })),
             ("background", json!({ "type": "object", "description": "Background spec (`kind`: `solid|linear_gradient|radial_gradient|dot_grid|line_grid`)." })),
             ("padding", json!({ "type": "number", "description": "Outer canvas padding in pixels." })),
-            ("root", json!({ "type": "object", "description": "Root `SceneNode` tree (`kind`: `row|column|grid|stack|card|spacer|text|badge|stat_tile|progress_bar|code_block|terminal|rect|circle|ellipse|line|path|chart|qr_code|svg_embed|image|animated_counter|device_mockup|spotlight_callout`)." })),
+            ("root", json!({ "type": "object", "description": "Root `SceneNode` tree (`kind`: `row|column|grid|stack|card|spacer|text|badge|stat_tile|progress_bar|code_block|terminal|rect|circle|ellipse|line|path|chart|qr_code|svg_embed|image|animated_counter|device_mockup|spotlight_callout|audio_visualizer`)." })),
+            ("caption_style", json!({ "type": "string", "enum": ["lower_third", "karaoke_pill", "kinetic_slam"], "description": "Burned caption style (`lower_third`, word-highlighted `karaoke_pill`, or Reels/Shorts `kinetic_slam`)." })),
+            ("bgm_path", json!({ "type": "string", "description": "Optional `.wav` background music path mixed under voiceover with automatic sidechain ducking & LUFS normalization." })),
+            ("bgm_base_db", json!({ "type": "number", "description": "Base BGM gain in dB (default `-16.0`)." })),
+            ("bgm_duck_db", json!({ "type": "number", "description": "Sidechain BGM duck amount under speech in dB (default `-12.0`)." })),
+            ("auto_sfx", json!({ "type": "boolean", "description": "Synthesize subtle procedural transition `whoosh` and `pop` SFX automatically (default false)." })),
+            ("sfx_events", json!({ "type": "array", "items": { "type": "object" }, "description": "Explicit procedural SFX cues (`kind`: `whoosh|pop|click|chime|sub_drop|riser`, `time_sec`, `gain_db`)." })),
+            ("snap_to_beats", json!({ "type": "boolean", "description": "When `bgm_path` is provided, snap scene cuts gently to the detected beat grid." })),
+            ("srt_path", json!({ "type": "string", "description": "Optional `.srt` or `.vtt` subtitle file imported onto timeline captions." })),
+            ("export_srt", json!({ "type": "boolean", "description": "Write a sibling `.srt` subtitle file alongside the rendered video." })),
             ("layers", json!({ "type": "array", "items": { "type": "object" }, "description": "Optional absolute/overlay `SceneNode` layers." })),
             ("kind", json!({ "type": "string", "enum": DIAGRAM_KIND_NAMES, "description": "Diagram kind for `create_diagram`." })),
             ("direction", json!({ "type": "string", "enum": ["top_down", "left_right", "bottom_up", "right_left"], "description": "Sugiyama graph ranking direction for `create_diagram`." })),
@@ -163,6 +173,7 @@ impl Tool for ZStudioTool {
             ZStudioAction::RenderStoryboard => handle_render_storyboard(ctx, &args).await,
             ZStudioAction::CreateVideo => handle_create_video(ctx, &args).await,
             ZStudioAction::DeckToVideo => handle_deck_to_video(ctx, &args).await,
+            ZStudioAction::AnalyzeAudio => handle_analyze_audio(ctx, &args).await,
         };
 
         match res {
@@ -353,6 +364,12 @@ fn parse_motion_spec(args: &Value) -> std::result::Result<StudioMotionSpec, ZStu
             "narration",
             "voice",
             "speech_rate",
+            "bgm_path",
+            "bgm_base_db",
+            "bgm_duck_db",
+            "sfx_events",
+            "srt_path",
+            "export_srt",
             "save_to_vault",
             "attach_preview",
             "cols",
@@ -551,6 +568,195 @@ fn resolve_video_encoder_mode(args: &Value) -> VideoEncoderMode {
         .unwrap_or(VideoEncoderMode::Auto)
 }
 
+async fn read_jailed_media_bytes(
+    ctx: &ToolContext,
+    raw_path: &str,
+) -> std::result::Result<(PathBuf, Vec<u8>), ZStudioError> {
+    let resolved = resolve_readable_path_for_session(
+        &ctx.workspace_dir,
+        &ctx.hub_dir,
+        &ctx.data_dir,
+        &ctx.session_id,
+        raw_path,
+        true,
+    )
+    .map_err(|e| {
+        ZStudioError::invalid_arg(
+            format!("media path `{raw_path}` rejected: {e}"),
+            "Provide a valid path inside workspace, `hub:`, or `artifact:`.",
+        )
+    })?;
+    let meta = tokio::fs::metadata(&resolved).await?;
+    if meta.len() > MAX_DOC_FILE_BYTES {
+        return Err(ZStudioError::invalid_arg(
+            "input media exceeds 32 MiB cap",
+            "Trim or resample the audio/subtitle file under 32 MiB.",
+        ));
+    }
+    let bytes = tokio::fs::read(&resolved).await?;
+    Ok((resolved, bytes))
+}
+
+async fn handle_analyze_audio(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    let raw_path = args
+        .get("path")
+        .or_else(|| args.get("bgm_path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ZStudioError::invalid_arg(
+                "missing required `path` (`.wav` file) for `analyze_audio`",
+                "Pass `path: \"hub:zstudio/track.wav\"`.",
+            )
+        })?;
+    let (resolved, bytes) = read_jailed_media_bytes(ctx, raw_path).await?;
+    let report = tokio::task::spawn_blocking(move || analyze_wav_audio(&bytes))
+        .await
+        .map_err(|e| ZStudioError::render(format!("audio analyzer worker failed: {e}")))??;
+    let display = format_display_rel_path(&resolved, &ctx.workspace_dir, &ctx.hub_dir, raw_path);
+    Ok(ToolOutput::ok(
+        json!({
+            "success": true,
+            "action": "analyze_audio",
+            "path": display,
+            "analysis": report,
+        })
+        .to_string(),
+    ))
+}
+
+async fn prepare_audio_and_subtitles(
+    ctx: &ToolContext,
+    args: &Value,
+    spec: &mut StudioMotionSpec,
+    voiceover_wav: Option<Vec<u8>>,
+) -> std::result::Result<(Option<Vec<u8>>, Option<String>), ZStudioError> {
+    if let Some(style_val) = args.get("caption_style")
+        && let Ok(parsed) = serde_json::from_value::<CaptionStyle>(style_val.clone())
+    {
+        spec.caption_style = parsed;
+    }
+
+    // Import optional external .srt / .vtt subtitles onto scene captions
+    if let Some(srt_raw) = args
+        .get("srt_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let (srt_resolved, srt_bytes) = read_jailed_media_bytes(ctx, srt_raw).await?;
+        let text = String::from_utf8_lossy(&srt_bytes);
+        let cues = if srt_resolved
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("vtt"))
+        {
+            parse_vtt(&text)
+        } else {
+            parse_srt(&text)
+        };
+        spec.apply_global_captions(&cues);
+    }
+
+    // Load optional BGM WAV & optionally snap scene cuts onto its real beat grid
+    let bgm_wav = if let Some(bgm_raw) = args
+        .get("bgm_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let (_, bytes) = read_jailed_media_bytes(ctx, bgm_raw).await?;
+        Some(bytes)
+    } else {
+        None
+    };
+
+    let want_snap = spec.snap_to_beats
+        || args
+            .get("snap_to_beats")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    if want_snap && let Some(ref bgm_bytes) = bgm_wav {
+        let bgm_clone = bgm_bytes.clone();
+        if let Ok(Ok(analysis)) =
+            tokio::task::spawn_blocking(move || analyze_wav_audio(&bgm_clone)).await
+        {
+            spec.snap_scenes_to_beats(&analysis.beat_times_sec);
+        }
+    }
+
+    // Gather procedural SFX events (auto transition/entrance + explicit cues)
+    let mut sfx: Vec<SfxEvent> = args
+        .get("sfx_events")
+        .and_then(|v| serde_json::from_value::<Vec<SfxEvent>>(v.clone()).ok())
+        .unwrap_or_default();
+    let want_auto_sfx = spec.auto_sfx
+        || args
+            .get("auto_sfx")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    if want_auto_sfx {
+        sfx.extend(spec.build_auto_sfx_events());
+    }
+
+    // Compute total duration from compiled scene durations
+    let total_dur_sec: f64 = spec
+        .scenes
+        .iter()
+        .map(|s| f64::from(s.duration_sec.unwrap_or(2.5).clamp(0.25, 30.0)))
+        .sum::<f64>()
+        .max(0.5);
+
+    let bgm_base_db = args
+        .get("bgm_base_db")
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .unwrap_or(-16.0);
+    let bgm_duck_db = args
+        .get("bgm_duck_db")
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .unwrap_or(-12.0);
+
+    let final_wav = if bgm_wav.is_some() || !sfx.is_empty() {
+        let vo_move = voiceover_wav;
+        let bgm_move = bgm_wav;
+        let mixed = tokio::task::spawn_blocking(move || {
+            mix_voice_bgm_and_sfx(
+                vo_move.as_deref(),
+                bgm_move.as_deref(),
+                &sfx,
+                total_dur_sec,
+                bgm_base_db,
+                bgm_duck_db,
+            )
+        })
+        .await
+        .map_err(|e| ZStudioError::render(format!("audio mix worker failed: {e}")))??;
+        Some(mixed)
+    } else {
+        voiceover_wav
+    };
+
+    let srt_export = if args.get("export_srt").and_then(Value::as_bool).unwrap_or(false) {
+        let cues = spec.collect_global_captions();
+        if cues.is_empty() {
+            None
+        } else {
+            Some(serialize_srt(&cues))
+        }
+    } else {
+        None
+    };
+
+    Ok((final_wav, srt_export))
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn finalize_video_output(
     ctx: &ToolContext,
     args: &Value,
@@ -560,6 +766,7 @@ async fn finalize_video_output(
     bytes: Vec<u8>,
     receipt: zenko_zstudio::StudioVideoReceipt,
     voiceover: VoiceoverBuildOutcome,
+    srt_text: Option<String>,
 ) -> std::result::Result<ToolOutput, ZStudioError> {
     let raw_out = args
         .get("output")
@@ -572,11 +779,25 @@ async fn finalize_video_output(
     let vault_ref = write_output_with_vault(ctx, args, &out_path, &bytes).await?;
     let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
 
+    let srt_display = if let Some(srt) = srt_text {
+        let srt_path = out_path.with_extension("srt");
+        let _ = write_output_with_vault(ctx, args, &srt_path, srt.as_bytes()).await;
+        Some(format_display_rel_path(
+            &srt_path,
+            &ctx.workspace_dir,
+            &ctx.hub_dir,
+            &srt_path.display().to_string(),
+        ))
+    } else {
+        None
+    };
+
     let payload = json!({
         "success": true,
         "action": action_name,
         "output": display_out,
         "vault_path": vault_ref,
+        "srt_output": srt_display,
         "format": receipt.format,
         "mime_type": fmt.mime_type(),
         "encoder_used": receipt.encoder_used,
@@ -614,7 +835,8 @@ async fn handle_create_video(
 
     let scripts = extract_narration_overrides(args, spec.scenes.len());
     let voiceover = synthesize_scene_voiceover(ctx, args, &mut spec, &scripts).await;
-    let wav_for_render = voiceover.wav_bytes.clone();
+    let (wav_for_render, srt_text) =
+        prepare_audio_and_subtitles(ctx, args, &mut spec, voiceover.wav_bytes.clone()).await?;
 
     let (bytes, receipt) = tokio::task::spawn_blocking(move || {
         render_studio_video(&spec, fmt, encoder_mode, wav_for_render.as_deref())
@@ -622,7 +844,18 @@ async fn handle_create_video(
     .await
     .map_err(|e| ZStudioError::render(format!("zstudio video worker failed: {e}")))??;
 
-    finalize_video_output(ctx, args, "create_video", &stem, fmt, bytes, receipt, voiceover).await
+    finalize_video_output(
+        ctx,
+        args,
+        "create_video",
+        &stem,
+        fmt,
+        bytes,
+        receipt,
+        voiceover,
+        srt_text,
+    )
+    .await
 }
 
 async fn handle_deck_to_video(
@@ -801,7 +1034,9 @@ async fn handle_deck_to_video(
     let fmt = resolve_video_format(args, StudioVideoFormat::Mp4);
     let encoder_mode = resolve_video_encoder_mode(args);
     let voiceover = synthesize_scene_voiceover(ctx, args, &mut plan.motion, &scripts).await;
-    let wav_for_render = voiceover.wav_bytes.clone();
+    let (wav_for_render, srt_text) =
+        prepare_audio_and_subtitles(ctx, args, &mut plan.motion, voiceover.wav_bytes.clone())
+            .await?;
     let motion = plan.motion;
 
     let (bytes, receipt) = tokio::task::spawn_blocking(move || {
@@ -819,6 +1054,7 @@ async fn handle_deck_to_video(
         bytes,
         receipt,
         voiceover,
+        srt_text,
     )
     .await
 }

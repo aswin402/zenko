@@ -36,7 +36,10 @@ pub fn render_studio_video(
     encoder_mode: VideoEncoderMode,
     audio_wav: Option<&[u8]>,
 ) -> ZStudioResult<(Vec<u8>, StudioVideoReceipt)> {
-    let timeline = spec.compile()?;
+    let mut timeline = spec.compile()?;
+    if let Some(wav) = audio_wav {
+        timeline.attach_audio_wav(wav);
+    }
     let pixmaps = timeline.render_all_pixmaps()?;
     let (bytes, encoder_used, has_audio) = encode_pixmaps_to_video(
         &pixmaps,

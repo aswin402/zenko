@@ -4,6 +4,16 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.277] - 2026-12-23
+
+Shipped **Zenko ZStudio Upgrade Wave 2 (Pure-Rust Studio Audio DSP, Radix-2 FFT Audio Visualizers, Sidechain BGM Ducking, Beat Grid Detection, Procedural SFX & Word-Level Karaoke/TikTok Captions + SRT/VTT I/O)** with zero new external crates.
+
+### Pure-Rust Audio DSP, FFT Visualizers, SFX & Karaoke Captions (`crates/zenko-zstudio/src/{audio_dsp,captions,scene,layout,timeline,encode_video,lib}.rs`, `crates/zenko-core/src/{types,constants}.rs`, `crates/zenko-tools/src/zstudio_tool.rs`)
+- **Cooley-Tukey Radix-2 FFT & `SceneNode::AudioVisualizer` (`audio_dsp.rs`, `scene.rs`, `layout.rs`, `timeline.rs`):** Built a zero-dependency Radix-2 FFT with Hann windowing (`fft_radix2_magnitudes`, `extract_frame_spectrum`, `extract_frame_waveform`) driving live `bars`, `waveform`, and `radial_ring` visualizers synchronized per frame to Kokoro TTS / BGM audio (with deterministic Simplex-noise breathing fallback when silent).
+- **ITU-R BS.1770 LUFS Normalizer, Sidechain BGM Ducking & Procedural SFX (`audio_dsp.rs`, `zstudio_tool.rs`):** Added K-weighted LUFS/peak metering (`-16 LUFS` voice, `-18 dBFS` BGM floor), smooth 40ms/250ms envelope-follower sidechain ducking (`bgm_path`, `bgm_duck_db: -12 dB`), and 6 zero-asset procedural SFX synths (`whoosh`, `pop`, `click`, `chime`, `sub_drop`, `riser`) wired into `auto_sfx` and `sfx_events`.
+- **Spectral-Flux Beat/Onset Analyzer (`analyze_audio`, `snap_to_beats`):** Added pure-Rust `analyze_wav_audio` (half-wave spectral flux, adaptive peak picking, autocorrelation BPM estimation, silence detection) exposed via read-only `zstudio` action `analyze_audio`, plus `snap_scenes_to_beats` cut snapping.
+- **Word-Level Karaoke / TikTok Captions & `.srt`/`.vtt` I/O (`captions.rs`, `timeline.rs`, `zstudio_tool.rs`):** Added zero-regex `parse_srt`, `parse_vtt`, `serialize_srt`, vocal-energy word alignment (`align_cue_to_words`), social pagination (`create_tiktok_caption_pages`), `CaptionStyle::{LowerThird, KaraokePill, KineticSlam}`, `srt_path` import, and `export_srt` sibling output.
+
 ## [0.1.276] - 2026-12-23
 
 Shipped **Zenko ZStudio Upgrade Wave 1 (Pro Motion Graphics, Auto-Fit Typography, SVG Path Morphing, Device Mockups, Spotlight Callout, Geometric Transitions & Shutter-Angle Motion Blur)** inspired by Remotion and HyperFrames, 100% pure Rust with zero new external crates.
