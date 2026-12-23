@@ -64,7 +64,7 @@ import {
   unwrapNormalizedTool,
 } from '@/components/chat/ChatCnToolRenderer'
 import { ZCraftArtifactCard } from '@/components/chat/ZCraftArtifactCard'
-import { ZCRAFT_OUTPUT_ACTIONS } from '@/lib/zcraft-links'
+import { ZCRAFT_OUTPUT_ACTIONS, normalizeZCraftAction } from '@/lib/zcraft-links'
 import { Markdown } from '@/components/ui/chatcn/markdown'
 import { ToolCall } from '@/components/ui/chatcn/tool-call'
 import { ShimmerText } from '@/components/ui/chatcn/shimmer-text'
@@ -266,6 +266,41 @@ function parseArgsObject(rawArgs?: unknown, argsPreview?: string): Record<string
   return {}
 }
 
+function collapseWhitespace(raw: string): string {
+  let out = ''
+  let prevSpace = false
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]
+    const isWs = ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r'
+    if (isWs) {
+      if (!prevSpace && out.length > 0) out += ' '
+      prevSpace = true
+    } else {
+      out += ch
+      prevSpace = false
+    }
+  }
+  return out.trim()
+}
+
+function humanizeToolName(raw: string): string {
+  const trimmed = raw.trim()
+  const lower = trimmed.toLowerCase()
+  const stripped =
+    lower.startsWith('tool-') || lower.startsWith('tool_') ? trimmed.slice(5) : trimmed
+  let spaced = ''
+  for (let i = 0; i < stripped.length; i++) {
+    const ch = stripped[i]
+    spaced += ch === '_' || ch === '-' ? ' ' : ch
+  }
+  const words = collapseWhitespace(spaced)
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : 'Tool'
+}
+
+function stripWwwPrefix(host: string): string {
+  return host.toLowerCase().startsWith('www.') ? host.slice(4) : host
+}
+
 export function getToolDescriptor(name?: string): ToolDescriptor {
   const safeName = typeof name === 'string' ? name : ''
   const low = safeName.trim().toLowerCase()
@@ -274,9 +309,7 @@ export function getToolDescriptor(name?: string): ToolDescriptor {
   if (low.includes('__') || low.startsWith('mcp')) {
     return { verb: 'MCP', bucket: 'other', icon: Plug }
   }
-  const words = safeName.replace(/^tool[-_]/i, '').replace(/[_-]+/g, ' ').trim()
-  const verb = words ? words.charAt(0).toUpperCase() + words.slice(1) : 'Tool'
-  return { verb, bucket: 'other', icon: Wrench }
+  return { verb: humanizeToolName(safeName), bucket: 'other', icon: Wrench }
 }
 
 function extractTargetLabel(tool: NormalizedToolStep): { text: string; isFile: boolean } {
@@ -292,7 +325,7 @@ function extractTargetLabel(tool: NormalizedToolStep): { text: string; isFile: b
   for (const key of TARGET_KEYS) {
     const val = obj[key]
     if (typeof val === 'string' && val.trim()) {
-      let clean = val.trim().replace(/\s+/g, ' ')
+      let clean = collapseWhitespace(val)
       const isFile =
         Boolean(desc.isFileTarget) ||
         key === 'path' ||
@@ -305,7 +338,7 @@ function extractTargetLabel(tool: NormalizedToolStep): { text: string; isFile: b
       if (key === 'url' && clean.startsWith('http')) {
         try {
           const u = new URL(clean)
-          clean = `${u.hostname.replace(/^www\./, '')}${u.pathname !== '/' ? u.pathname : ''}`
+          clean = `${stripWwwPrefix(u.hostname)}${u.pathname !== '/' ? u.pathname : ''}`
         } catch {
           // Keep raw
         }
@@ -318,7 +351,7 @@ function extractTargetLabel(tool: NormalizedToolStep): { text: string; isFile: b
   if (unwrapped.args_preview && unwrapped.args_preview.trim().startsWith('{')) {
     const fallbackVal = extractJsonStringField(unwrapped.args_preview, TARGET_KEYS)
     if (fallbackVal) {
-      let clean = fallbackVal.replace(/\s+/g, ' ')
+      let clean = collapseWhitespace(fallbackVal)
       const isFile = Boolean(desc.isFileTarget)
       if (isFile && clean.includes('/')) {
         const parts = clean.split('/').filter(Boolean)
@@ -327,7 +360,7 @@ function extractTargetLabel(tool: NormalizedToolStep): { text: string; isFile: b
       if (clean.startsWith('http')) {
         try {
           const u = new URL(clean)
-          clean = `${u.hostname.replace(/^www\./, '')}${u.pathname !== '/' ? u.pathname : ''}`
+          clean = `${stripWwwPrefix(u.hostname)}${u.pathname !== '/' ? u.pathname : ''}`
         } catch {
           // Keep truncated URL
         }
@@ -338,7 +371,7 @@ function extractTargetLabel(tool: NormalizedToolStep): { text: string; isFile: b
   }
 
   if (unwrapped.args_preview && !unwrapped.args_preview.trim().startsWith('{')) {
-    const clean = unwrapped.args_preview.trim().replace(/\s+/g, ' ')
+    const clean = collapseWhitespace(unwrapped.args_preview)
     return { text: clean.length > 68 ? `${clean.slice(0, 68)}…` : clean, isFile: false }
   }
 
@@ -4533,11 +4566,23 @@ function expandNormalizedZCraftCandidates(
         const entry = calls[i]
         if (!entry || typeof entry !== 'object') continue
         const rec = entry as Record<string, unknown>
-        const innerName = String(rec.tool ?? rec.name ?? rec.tool_name ?? '')
+        let innerName = String(rec.tool ?? rec.name ?? rec.tool_name ?? '')
           .trim()
           .toLowerCase()
+        let innerArgs = parseJsonObjectSafe(rec.args ?? rec.arguments ?? rec.input)
+        // Unwrap nested `invoke_tool` calls inside `batch_tools` (e.g. `{ tool: "invoke_tool", args: { tool: "zcraft", args: ... } }`).
+        if (innerName === 'invoke_tool') {
+          const nestedTool = String(innerArgs.tool ?? innerArgs.name ?? innerArgs.tool_name ?? '')
+            .trim()
+            .toLowerCase()
+          if (nestedTool) {
+            innerName = nestedTool
+            innerArgs = parseJsonObjectSafe(
+              innerArgs.args ?? innerArgs.arguments ?? innerArgs.input,
+            )
+          }
+        }
         if (innerName !== 'zcraft') continue
-        const innerArgs = parseJsonObjectSafe(rec.args ?? rec.arguments ?? rec.input)
         const sec = sectionMap.get(i)
         if (sec && !sec.ok) continue
         expanded.push({
@@ -4593,10 +4638,23 @@ function extractSurfacedZCraftOutputs(
         (typeof args.action === 'string' && args.action) ||
         extractJsonStringField(tool.args_preview, ['action']) ||
         ''
-      const action = rawAction.trim().toLowerCase()
+      const action = normalizeZCraftAction(rawAction)
       if (!inferredOutput && !ZCRAFT_OUTPUT_ACTIONS.has(action)) continue
-      const normalizedArgs = typeof args.action === 'string' ? args : { ...args, action }
+      const normalizedArgs: Record<string, unknown> = { ...args, action }
       const out = parseJsonObjectSafe(tool.content)
+      // Do not surface broken output cards for rolled-back atomic `batch` transactions.
+      const receipt =
+        out.receipt && typeof out.receipt === 'object'
+          ? (out.receipt as Record<string, unknown>)
+          : null
+      if (
+        out.rolled_back === true ||
+        out.committed === false ||
+        receipt?.rolled_back === true ||
+        receipt?.committed === false
+      ) {
+        continue
+      }
       const artifactPath =
         (typeof out.output === 'string' && out.output.trim()) ||
         (typeof out.vault_path === 'string' && out.vault_path.trim()) ||

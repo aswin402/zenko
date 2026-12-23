@@ -54,13 +54,14 @@ pub use charts::{
 };
 pub use constants::{
     BATCH_MODE_NAMES, DEFAULT_DECK_THEME_ID, DEFAULT_PRINT_THEME_ID, DEFAULT_THEME_ID,
-    DOCUMENT_THEMES, DOCX_REVIEW_MODES, IMAGE_MIME_TYPES, INGEST_OUTPUT_MODES,
+    DOCUMENT_MIME_TYPES, DOCUMENT_THEMES, DOCX_REVIEW_MODES, IMAGE_MIME_TYPES, INGEST_OUTPUT_MODES,
     MAIL_MERGE_OUTPUT_MODES, PAGE_SIZE_PRESETS, PDF_ANNOTATION_KINDS, PDF_CONFORMANCE_PROFILES,
     PDF_FORM_FIELD_KINDS, PDF_ORIENTATIONS, PDF_PAGE_LABEL_STYLES, PDF_QUICK_OPS,
-    PDF_VALID_ROTATIONS, PPTX_PDF_EXPORT_MODES, SLIDE_ANIMATION_KINDS, SLIDE_DIAGRAM_KINDS,
-    SLIDE_TRANSITION_NAMES, XLSX_FILTER_OPS, XLSX_PIVOT_AGGS, ZCRAFT_TEMPLATE_CATEGORIES,
-    ZCRAFT_TEMPLATE_FORMATS, is_convertible_to_md_ext, is_extended_ingest_ext, lookup_exif_ifd0_tag,
-    lookup_image_mime, lookup_svg_named_color, resolve_page_size, resolve_theme,
+    PDF_VALID_ROTATIONS, PPTX_PDF_EXPORT_MODES, QR_INK_DARK, QR_QUIET_LIGHT, SLIDE_ANIMATION_KINDS,
+    SLIDE_DIAGRAM_KINDS, SLIDE_TRANSITION_NAMES, XLSX_FILTER_OPS, XLSX_PIVOT_AGGS,
+    ZCRAFT_TEMPLATE_CATEGORIES, ZCRAFT_TEMPLATE_FORMATS, is_convertible_to_md_ext,
+    is_extended_ingest_ext, lookup_document_mime, lookup_exif_ifd0_tag, lookup_image_mime,
+    lookup_svg_named_color, resolve_page_size, resolve_theme,
 };
 pub use diff::{DiffEntry, DiffKind, DocumentDiffReport, diff_document_texts};
 pub use dump::{ZCraftBlueprint, ZCraftNodeIndexEntry, dump_document_blueprint};
@@ -4090,5 +4091,67 @@ Prepared for **{{client}}** using *pure Rust* and `krilla` without ~~Chromium~~ 
             Some(CellValue::Number(v)) => assert!((*v - 1.25e-12).abs() < 1e-16, "got {v}"),
             other => panic!("expected preserved float, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn wave3_constants_mime_unicode_metrics_and_sparse_formula_fast_path() {
+        // 1. Centralized MIME lookup serves inline SVG/PNG/PDF/DOCX accurately under `nosniff`
+        assert_eq!(lookup_document_mime("svg"), "image/svg+xml");
+        assert_eq!(lookup_document_mime("png"), "image/png");
+        assert_eq!(lookup_document_mime("pdf"), "application/pdf");
+        assert_eq!(lookup_document_mime("docx"), "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+        assert_eq!(lookup_document_mime("unknown_bin"), "application/octet-stream");
+        assert_eq!(lookup_image_mime("svg"), Some("image/svg+xml"));
+
+        // 2. Latin-1 & typographic punctuation width measurement (em-dash, euro, bullets, smart quotes)
+        let bundle = crate::fonts::FontBundle::load_system().expect("load system fonts");
+        let w_plain = bundle.regular.measure_width_pt(11.0, "Q4 Margin 100");
+        let w_typo = bundle
+            .regular
+            .measure_width_pt(11.0, "Q4 · Margin — €100 • “99%”");
+        assert!(
+            w_typo > w_plain,
+            "typographic glyphs must measure wider than short plain string ({w_typo} <= {w_plain})"
+        );
+
+        // 3. Sparse range SUM fast-path skips absent cells while returning exact totals
+        let mut wb = WorkbookModel {
+            title: None,
+            sheets: vec![SheetGrid {
+                name: "Sparse".into(),
+                cells: BTreeMap::from([
+                    (
+                        CellCoord::new(0, 0),
+                        CellData {
+                            value: CellValue::Number(12.5),
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        CellCoord::new(499, 0),
+                        CellData {
+                            value: CellValue::Number(87.5),
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        CellCoord::new(0, 1),
+                        CellData {
+                            value: CellValue::Empty,
+                            formula: Some("SUM(A1:A500)".into()),
+                            ..Default::default()
+                        },
+                    ),
+                ]),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let eval = evaluate_workbook_formulas(&mut wb, true);
+        assert!(eval.errors.is_empty(), "sparse SUM errors: {:?}", eval.errors);
+        assert_eq!(
+            wb.sheets[0].cells.get(&CellCoord::new(0, 1)).map(|c| &c.value),
+            Some(&CellValue::Number(100.0))
+        );
     }
 }

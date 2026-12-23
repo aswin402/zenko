@@ -5,7 +5,16 @@
  * websites — all inside one customizable multi-tab right sidebar with `+` quick-open,
  * themed `<ZenkoTooltip>` hints, and Appearance Studio live-preview support.
  */
-import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type MouseEvent,
+} from 'react'
 import { AnimatePresence, motion, useReducedMotion, type Transition } from 'motion/react'
 import {
   AlertTriangle,
@@ -58,11 +67,16 @@ import {
   type ResolvedPreviewSidebarConfig,
 } from '@/components/preview/types'
 import {
+  KNOWN_QUICK_OPEN_FILE_EXTS,
+  MAX_RAW_PREVIEW_BYTES,
+  PREVIEW_MAX_PAGE,
   ZCRAFT_API,
   ZCRAFT_PREVIEWABLE_EXTS,
   buildZCraftDownloadUrl,
+  buildZCraftInspectUrl,
   buildZCraftPreviewUrl,
   dirNameFromPath,
+  extFromPath,
   fetchZCraftFileMeta,
   getPreviewDpiForExt,
   openLocalZCraftPath,
@@ -163,7 +177,49 @@ const STUDIO_DEMO_TABS: readonly GlobalPreviewItem[] = [
   },
 ]
 
-function PreviewPageFrame({
+const WIDE_ASPECT_EXTS: ReadonlySet<string> = new Set(['pptx', 'ppt', 'odp'])
+
+async function readResponseTextCapped(
+  resp: Response,
+  maxBytes: number,
+): Promise<{ text: string; truncated: boolean }> {
+  const reader = resp.body?.getReader()
+  if (!reader) {
+    const full = await resp.text()
+    if (full.length <= maxBytes) return { text: full, truncated: false }
+    return { text: full.slice(0, maxBytes), truncated: true }
+  }
+  const decoder = new TextDecoder('utf-8', { fatal: false })
+  let text = ''
+  let received = 0
+  let truncated = false
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      if (!value) continue
+      const remaining = maxBytes - received
+      if (value.byteLength > remaining) {
+        if (remaining > 0) {
+          text += decoder.decode(value.subarray(0, remaining), { stream: false })
+        }
+        truncated = true
+        void reader.cancel().catch(() => {})
+        break
+      }
+      received += value.byteLength
+      text += decoder.decode(value, { stream: true })
+    }
+    if (!truncated) {
+      text += decoder.decode()
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  return { text, truncated }
+}
+
+const PreviewPageFrame = memo(function PreviewPageFrame({
   path,
   ext,
   filename,
@@ -173,7 +229,7 @@ function PreviewPageFrame({
   badgeStyle,
   speakerNotes,
   showSpeakerNotes = false,
-  onInvalidPage,
+  onSwitchToSource,
 }: {
   path: string
   ext: string
@@ -184,38 +240,100 @@ function PreviewPageFrame({
   badgeStyle: PreviewPageBadgeStyle
   speakerNotes?: string
   showSpeakerNotes?: boolean
-  onInvalidPage: (page: number) => void
+  onSwitchToSource?: () => void
 }) {
   const [loaded, setLoaded] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [retryKey, setRetryKey] = useState(0)
   const dpi = getPreviewDpiForExt(ext)
-  const src = buildZCraftPreviewUrl(path, page, dpi)
+  const baseSrc = buildZCraftPreviewUrl(path, page, dpi)
+  const src = retryKey > 0 ? `${baseSrc}&_r=${retryKey}` : baseSrc
+  const placeholderAspect = WIDE_ASPECT_EXTS.has(ext) ? 'aspect-[16/9]' : 'aspect-[8.5/11]'
 
   useEffect(() => {
     setLoaded(false)
     setFailed(false)
+    setRetryKey(0)
   }, [path, page, dpi])
 
-  if (failed) return null
+  const handleRetry = () => {
+    setFailed(false)
+    setLoaded(false)
+    setRetryKey((k) => k + 1)
+  }
+
+  if (failed) {
+    if (page === 1) {
+      return (
+        <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/55 px-5 py-8 text-center">
+          <AlertTriangle className="size-5 text-[var(--accent)]" />
+          <div className="space-y-1">
+            <div className="text-xs font-medium text-[var(--fg)]">
+              Preview unavailable for {filename}
+            </div>
+            <div className="text-[11px] text-[var(--muted)]">
+              The pure-Rust renderer could not rasterize {unitPrefix.toLowerCase()} 1.
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleRetry}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--fg)] transition-colors hover:border-[var(--accent)]/60"
+            >
+              <RefreshCw className="size-3" />
+              <span>Retry</span>
+            </button>
+            {onSwitchToSource ? (
+              <button
+                type="button"
+                onClick={onSwitchToSource}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
+              >
+                <Code className="size-3" />
+                <span>View Source</span>
+              </button>
+            ) : null}
+          </div>
+        </div>
+      )
+    }
+
+    return (
+      <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)]/40 px-3.5 py-2.5 text-[11.5px] text-[var(--muted)]">
+        <span className="inline-flex items-center gap-1.5">
+          <AlertTriangle className="size-3.5 text-[var(--accent)]" />
+          <span>
+            {unitPrefix} {page} failed to render
+          </span>
+        </span>
+        <button
+          type="button"
+          onClick={handleRetry}
+          className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--fg)] transition-colors hover:border-[var(--accent)]/60"
+        >
+          <RefreshCw className="size-3" />
+          <span>Retry</span>
+        </button>
+      </div>
+    )
+  }
 
   return (
     <div className="w-full overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]/35 shadow-[0_6px_24px_rgba(0,0,0,0.18)]">
       <div className="relative w-full">
         {!loaded ? (
-          <div className="flex aspect-[16/10] w-full items-center justify-center bg-[var(--surface)]/55">
+          <div className={cn('flex w-full items-center justify-center bg-[var(--surface)]/55', placeholderAspect)}>
             <Loader2 className="size-4 animate-spin text-[var(--muted)]" />
           </div>
         ) : null}
         <img
           src={src}
           alt={`${filename} ${unitPrefix} ${page}`}
-          loading={page <= 6 ? 'eager' : 'lazy'}
+          loading={page <= 2 ? 'eager' : 'lazy'}
           decoding="async"
           onLoad={() => setLoaded(true)}
-          onError={() => {
-            setFailed(true)
-            onInvalidPage(page)
-          }}
+          onError={() => setFailed(true)}
           className={cn(
             'block h-auto w-full object-contain transition-opacity duration-200',
             loaded ? 'opacity-100' : 'hidden opacity-0',
@@ -260,7 +378,7 @@ function PreviewPageFrame({
       </AnimatePresence>
     </div>
   )
-}
+})
 
 function SheetGridViewer({
   inspectData,
@@ -366,6 +484,12 @@ function SheetGridViewer({
           </table>
         </div>
       </div>
+
+      {rows.length >= 40 || inspectData?.markdown_truncated ? (
+        <div className="shrink-0 border-t border-[var(--border)] bg-[var(--surface)]/45 px-3 py-1.5 font-mono text-[10.5px] text-[var(--muted)]">
+          Showing top {rows.length} rows — use Download for the complete workbook.
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -423,7 +547,6 @@ export function GlobalPreviewSidebar({
   const [inspectData, setInspectData] = useState<InspectSnapshot | null>(null)
   const [rawTextContent, setRawTextContent] = useState<string>('')
   const [contentLoading, setContentLoading] = useState(false)
-  const [pageCap, setPageCap] = useState<number | null>(null)
   const [liveQa, setLiveQa] = useState<GlobalPreviewQaPayload | null>(null)
   const [qaLoading, setQaLoading] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -442,6 +565,10 @@ export function GlobalPreviewSidebar({
   const menuRef = useRef<HTMLDivElement>(null)
   const newTabRef = useRef<HTMLDivElement>(null)
   const statusTimerRef = useRef<number | null>(null)
+  const copiedTimerRef = useRef<number | null>(null)
+  const activeTabIdRef = useRef<string | null>(target?.id ?? null)
+  const sheetReqSeqRef = useRef(0)
+  activeTabIdRef.current = target?.id ?? null
 
   const flashStatus = useCallback((msg: string) => {
     setActionStatus(msg)
@@ -452,6 +579,7 @@ export function GlobalPreviewSidebar({
   useEffect(() => {
     return () => {
       if (statusTimerRef.current !== null) window.clearTimeout(statusTimerRef.current)
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
     }
   }, [])
 
@@ -498,7 +626,6 @@ export function GlobalPreviewSidebar({
     setSheetPrintMode(false)
     setShowSlideNotes(false)
     setActiveSheet(null)
-    setPageCap(null)
     setLiveQa(target.embeddedQa ?? null)
     setMenuOpen(false)
     setActionStatus(null)
@@ -513,16 +640,16 @@ export function GlobalPreviewSidebar({
       return
     }
 
-    const encodedPath = encodeURIComponent(target.path)
     setContentLoading(true)
+    const controller = new AbortController()
     let active = true
 
-    void fetchZCraftFileMeta(target.path).then((meta) => {
+    void fetchZCraftFileMeta(target.path, controller.signal).then((meta) => {
       if (active && meta) setFileMeta(meta)
     })
 
     if (target.kind === 'document' || target.kind === 'sheet') {
-      void fetch(`/api/zcraft/inspect?path=${encodedPath}`)
+      void fetch(buildZCraftInspectUrl(target.path), { signal: controller.signal })
         .then((resp) => (resp.ok ? resp.json() : null))
         .then((data: InspectSnapshot | null) => {
           if (active && data) {
@@ -536,8 +663,14 @@ export function GlobalPreviewSidebar({
           if (active) setContentLoading(false)
         })
     } else if (target.kind === 'markdown' || target.kind === 'code') {
-      void fetch(buildZCraftDownloadUrl(target.path))
-        .then((resp) => (resp.ok ? resp.text() : ''))
+      void fetch(buildZCraftDownloadUrl(target.path), { signal: controller.signal })
+        .then(async (resp) => {
+          if (!resp.ok) return ''
+          const { text, truncated } = await readResponseTextCapped(resp, MAX_RAW_PREVIEW_BYTES)
+          return truncated
+            ? `${text}\n\n… (truncated at 1 MiB — use Download for full file)`
+            : text
+        })
         .then((text) => {
           if (active) setRawTextContent(text)
         })
@@ -551,42 +684,70 @@ export function GlobalPreviewSidebar({
 
     return () => {
       active = false
+      controller.abort()
     }
-  }, [inlinePreview, target?.id, target?.path, target?.url, target?.kind])
+  }, [inlinePreview, target?.id, target?.path, target?.url, target?.kind, target?.inlineContent])
 
-  // Reload spreadsheet slice when switching sheets
+  // Reload only the targeted spreadsheet range slice when switching sheets (merges into existing sheet list)
   const handleSelectSheet = useCallback(
     async (sheetName: string) => {
       setActiveSheet(sheetName)
       if (inlinePreview || !target?.path) return
+      const reqTabId = target.id
+      const seq = ++sheetReqSeqRef.current
       setContentLoading(true)
       try {
         const resp = await fetch(
-          `/api/zcraft/inspect?path=${encodeURIComponent(target.path)}&sheet=${encodeURIComponent(sheetName)}`,
+          buildZCraftInspectUrl(target.path, { sheet: sheetName, rangeOnly: true }),
         )
-        if (resp.ok) {
-          const data = (await resp.json()) as InspectSnapshot
-          setInspectData(data)
-        }
+        if (!resp.ok) return
+        const data = (await resp.json()) as InspectSnapshot
+        if (activeTabIdRef.current !== reqTabId || sheetReqSeqRef.current !== seq) return
+        setInspectData((prev) => ({
+          ...(prev ?? {}),
+          active_sheet: data.active_sheet ?? sheetName,
+          range_slice: data.range_slice ?? prev?.range_slice,
+        }))
+      } catch {
+        // Ignore transient network errors cleanly
       } finally {
-        setContentLoading(false)
+        if (activeTabIdRef.current === reqTabId && sheetReqSeqRef.current === seq) {
+          setContentLoading(false)
+        }
       }
     },
-    [inlinePreview, target?.path],
+    [inlinePreview, target?.id, target?.path],
   )
 
-  const handleInvalidPage = useCallback((failedPage: number) => {
-    if (failedPage > 1) {
-      setPageCap((prev) => (prev === null ? failedPage - 1 : Math.min(prev, failedPage - 1)))
-    }
+  const handleSwitchToSource = useCallback(() => {
+    setViewMode('source')
   }, [])
+
+  const slideNotesByPage = useMemo(() => {
+    const map = new Map<number, string>()
+    if (target?.ext === 'pptx' && Array.isArray(inspectData?.slides)) {
+      for (const slide of inspectData.slides) {
+        const text = slide.notes?.trim()
+        if (text) map.set(slide.index + 1, text)
+      }
+    }
+    return map
+  }, [target?.ext, inspectData?.slides])
+
+  const filteredQuickFiles = useMemo(() => {
+    const q = newTabInput.trim().toLowerCase()
+    if (!q) return quickFiles
+    return quickFiles.filter(
+      (f) => f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q),
+    )
+  }, [quickFiles, newTabInput])
 
   // Populate quick-open file suggestions when clicking `+`
   const openQuickNewTabPopover = async () => {
     const next = !newTabOpen
     setNewTabOpen(next)
     setNewTabInput('')
-    if (!next || inlinePreview || quickFiles.length > 0) return
+    if (!next || inlinePreview) return
     setQuickFilesLoading(true)
     try {
       const [hubResp, wsResp] = await Promise.all([
@@ -628,10 +789,15 @@ export function GlobalPreviewSidebar({
     e.preventDefault()
     const raw = newTabInput.trim()
     if (!raw) return
+    const ext = extFromPath(raw)
     const looksLikeUrl =
       raw.startsWith('http://') ||
       raw.startsWith('https://') ||
-      (raw.includes('.') && !raw.includes('/') && !raw.startsWith('hub:'))
+      (raw.includes('.') &&
+        !raw.includes('/') &&
+        !raw.includes('\\') &&
+        !raw.startsWith('hub:') &&
+        !KNOWN_QUICK_OPEN_FILE_EXTS.has(ext))
     if (looksLikeUrl) {
       const webItem = createWebsitePreviewItem(raw)
       if (webItem) {
@@ -668,19 +834,12 @@ export function GlobalPreviewSidebar({
   const fullLocalPath = fileMeta?.local_path || filePath
   const textPayload = rawTextContent.trim() || inspectData?.markdown?.trim() || ''
 
-  const rawPageCount = Math.max(
+  const fullPageCount = Math.max(
     1,
-    Math.min(60, inspectData?.page_count ?? target.pageCount ?? liveQa?.unit_count ?? 1),
+    inspectData?.page_count ?? target.pageCount ?? liveQa?.unit_count ?? 1,
   )
-  const totalPages = pageCap !== null ? Math.max(1, Math.min(rawPageCount, pageCap)) : rawPageCount
+  const totalPages = Math.min(PREVIEW_MAX_PAGE, fullPageCount)
   const unitPrefix = target.ext === 'pptx' ? 'Slide' : 'Page'
-  const slideNotesByPage = new Map<number, string>()
-  if (target.ext === 'pptx' && Array.isArray(inspectData?.slides)) {
-    for (const slide of inspectData.slides) {
-      const text = slide.notes?.trim()
-      if (text) slideNotesByPage.set(slide.index + 1, text)
-    }
-  }
   const hasAnySlideNotes = target.ext === 'pptx' && slideNotesByPage.size > 0
 
   const handleCopyText = async (text: string, label: string) => {
@@ -689,9 +848,10 @@ export function GlobalPreviewSidebar({
       await navigator.clipboard.writeText(text)
       setCopiedFlash(true)
       flashStatus(label)
-      window.setTimeout(() => setCopiedFlash(false), 1600)
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
+      copiedTimerRef.current = window.setTimeout(() => setCopiedFlash(false), 1600)
     } catch {
-      flashStatus(label)
+      flashStatus('Clipboard copy failed')
     }
   }
 
@@ -714,9 +874,11 @@ export function GlobalPreviewSidebar({
       if (mode === 'folder') await handleCopyText(fullLocalPath, 'Copied local path')
       return
     }
+    const reqTabId = target.id
     setOpenBusy(mode)
     try {
       const res = await openLocalZCraftPath(filePath, mode)
+      if (activeTabIdRef.current !== reqTabId) return
       if (res.ok) {
         flashStatus(
           mode === 'folder'
@@ -749,6 +911,7 @@ export function GlobalPreviewSidebar({
 
   const handleSaveCopy = async (targetId: string) => {
     if (!filePath || copyBusy || inlinePreview) return
+    const reqTabId = target.id
     setCopyBusy(true)
     try {
       const resp = await fetch(ZCRAFT_API.copy, {
@@ -757,6 +920,7 @@ export function GlobalPreviewSidebar({
         body: JSON.stringify({ source: filePath, target_id: targetId }),
       })
       const data = (await resp.json()) as { ok?: boolean; display_path?: string; error?: string }
+      if (activeTabIdRef.current !== reqTabId) return
       if (resp.ok && data.ok) {
         flashStatus(`Saved to ${data.display_path ?? targetId}`)
         setMenuOpen(false)
@@ -764,7 +928,7 @@ export function GlobalPreviewSidebar({
         flashStatus(data.error ?? 'Failed to save copy')
       }
     } catch {
-      flashStatus('Failed to save copy')
+      if (activeTabIdRef.current === reqTabId) flashStatus('Failed to save copy')
     } finally {
       setCopyBusy(false)
     }
@@ -772,12 +936,13 @@ export function GlobalPreviewSidebar({
 
   const runLiveQa = async () => {
     if (!filePath || qaLoading || inlinePreview) return
+    const reqTabId = target.id
     setQaLoading(true)
     try {
       const resp = await fetch(`${ZCRAFT_API.qa}?path=${encodeURIComponent(filePath)}`)
       if (resp.ok) {
         const data = (await resp.json()) as { qa?: GlobalPreviewQaPayload }
-        if (data.qa) {
+        if (activeTabIdRef.current === reqTabId && data.qa) {
           setLiveQa(data.qa)
           flashStatus(`QA ${data.qa.score_0_100}/100`)
         }
@@ -820,12 +985,6 @@ export function GlobalPreviewSidebar({
     setWebsiteDraftUrl(normalized)
     setIframeReloadKey((k) => k + 1)
   }
-
-  const filteredQuickFiles = quickFiles.filter((f) => {
-    const q = newTabInput.trim().toLowerCase()
-    if (!q) return true
-    return f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q)
-  })
 
   const showSourceToggle = target.kind !== 'website' && target.kind !== 'image'
   const desktopWidth = expanded ? '100%' : PREVIEW_WIDTH_DESKTOP[previewConfig.widthPreset]
@@ -930,9 +1089,14 @@ export function GlobalPreviewSidebar({
                 totalPages={totalPages}
                 unitPrefix="Sheet"
                 badgeStyle={previewConfig.pageBadgeStyle}
-                onInvalidPage={handleInvalidPage}
+                onSwitchToSource={handleSwitchToSource}
               />
             ))}
+            {fullPageCount > PREVIEW_MAX_PAGE ? (
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)]/45 px-3.5 py-2.5 text-center font-mono text-[11px] text-[var(--muted)]">
+                Showing first {PREVIEW_MAX_PAGE} of {fullPageCount} sheets — download or open locally for all pages.
+              </div>
+            ) : null}
           </div>
         )
       }
@@ -1043,9 +1207,14 @@ export function GlobalPreviewSidebar({
               badgeStyle={previewConfig.pageBadgeStyle}
               speakerNotes={slideNotesByPage.get(pageNum)}
               showSpeakerNotes={showSlideNotes}
-              onInvalidPage={handleInvalidPage}
+              onSwitchToSource={handleSwitchToSource}
             />
           ))}
+          {fullPageCount > PREVIEW_MAX_PAGE ? (
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)]/45 px-3.5 py-2.5 text-center font-mono text-[11px] text-[var(--muted)]">
+              Showing first {PREVIEW_MAX_PAGE} of {fullPageCount} {unitPrefix.toLowerCase()}s — download or open locally for all pages.
+            </div>
+          ) : null}
         </div>
       )
     }

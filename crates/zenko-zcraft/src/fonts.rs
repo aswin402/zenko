@@ -16,9 +16,15 @@ use crate::constants::{
 use crate::error::{ZCraftError, ZCraftResult};
 use krilla::Data;
 use krilla::text::Font;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
 use ttf_parser::Face;
+
+const COMMON_TYPOGRAPHIC_CHARS: &[char] = &[
+    '–', '—', '•', '…', '‘', '’', '“', '”', '€', '™', '→', '←', '↔', '≥', '≤', '≠', '≈', '∞',
+    '✓', '✗', '☑', '☐', '−',
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FontRole {
@@ -31,7 +37,8 @@ pub enum FontRole {
 struct FontMetrics {
     upem: f32,
     fallback_adv: f32,
-    ascii_adv: [f32; 128],
+    latin1_adv: [f32; 256],
+    common_punct_adv: HashMap<char, f32>,
 }
 
 #[derive(Clone)]
@@ -56,14 +63,26 @@ impl LoadedFont {
             .and_then(|gid| face.glyph_hor_advance(gid))
             .map_or(upem * 0.52, f32::from);
 
-        let mut ascii_adv = [fallback_adv; 128];
-        for (code, slot) in ascii_adv.iter_mut().enumerate() {
+        let mut latin1_adv = [fallback_adv; 256];
+        for (code, slot) in latin1_adv.iter_mut().enumerate() {
+            if code < 0x20 {
+                *slot = 0.0;
+                continue;
+            }
             if let Some(ch) = char::from_u32(code as u32)
                 && let Some(gid) = face.glyph_index(ch)
                 && let Some(adv) = face.glyph_hor_advance(gid)
             {
                 *slot = f32::from(adv);
             }
+        }
+        let mut common_punct_adv = HashMap::with_capacity(COMMON_TYPOGRAPHIC_CHARS.len());
+        for &ch in COMMON_TYPOGRAPHIC_CHARS {
+            let adv = face
+                .glyph_index(ch)
+                .and_then(|gid| face.glyph_hor_advance(gid))
+                .map_or(fallback_adv, f32::from);
+            common_punct_adv.insert(ch, adv);
         }
 
         let bytes = Arc::new(raw);
@@ -81,7 +100,8 @@ impl LoadedFont {
             metrics: Arc::new(FontMetrics {
                 upem,
                 fallback_adv,
-                ascii_adv,
+                latin1_adv,
+                common_punct_adv,
             }),
         })
     }
@@ -91,37 +111,46 @@ impl LoadedFont {
         size_pt / self.metrics.upem
     }
 
-    /// Measures exact horizontal advance width in PDF points using precomputed ASCII glyph metrics
-    /// (O(1) lookup, zero `Face::parse` for ASCII) and single-parse `ttf-parser` lookup for Unicode.
+    /// Measures exact horizontal advance width in PDF points using precomputed Latin-1 (`0..256`)
+    /// and common typographic punctuation advances (`·`, `–`, `—`, `•`, `“`, `”`, `…`, `€`, etc.)
+    /// in O(1) without re-parsing the TTF binary, falling back to lazy `Face::parse` only for
+    /// rare uncached Unicode codepoints.
     pub fn measure_width_pt(&self, size_pt: f32, text: &str) -> f32 {
         if text.is_empty() {
             return 0.0;
         }
         let scale = self.scale_for(size_pt);
-        let ascii = &self.metrics.ascii_adv;
+        let latin1 = &self.metrics.latin1_adv;
         if text.is_ascii() {
             let mut total = 0.0_f32;
             for &b in text.as_bytes() {
-                total += ascii[usize::from(b)];
+                total += latin1[usize::from(b)];
             }
             return total * scale;
         }
 
-        let face = Face::parse(&self.bytes, 0).ok();
-        let fallback = self.metrics.fallback_adv;
+        let mut lazy_face: Option<Option<Face<'_>>> = None;
         let mut total = 0.0_f32;
         for ch in text.chars() {
-            if ch.is_ascii() {
-                total += ascii[ch as usize];
-            } else {
-                let adv = face
-                    .as_ref()
-                    .and_then(|f| f.glyph_index(ch).and_then(|gid| f.glyph_hor_advance(gid)))
-                    .map_or(fallback, f32::from);
-                total += adv;
-            }
+            total += self.char_advance_units(ch, &mut lazy_face);
         }
         total * scale
+    }
+
+    #[inline]
+    fn char_advance_units<'a>(&'a self, ch: char, lazy_face: &mut Option<Option<Face<'a>>>) -> f32 {
+        let cp = ch as u32;
+        if cp < 256 {
+            self.metrics.latin1_adv[cp as usize]
+        } else if let Some(&adv) = self.metrics.common_punct_adv.get(&ch) {
+            adv
+        } else {
+            let face_opt = lazy_face.get_or_insert_with(|| Face::parse(&self.bytes, 0).ok());
+            face_opt
+                .as_ref()
+                .and_then(|f| f.glyph_index(ch).and_then(|gid| f.glyph_hor_advance(gid)))
+                .map_or(self.metrics.fallback_adv, f32::from)
+        }
     }
 
     /// Deterministically wraps `text` to `max_width_pt` in linear O(N) time with zero intermediate
@@ -129,7 +158,7 @@ impl LoadedFont {
     pub fn wrap_text(&self, size_pt: f32, text: &str, max_width_pt: f32) -> Vec<String> {
         let limit = max_width_pt.max(size_pt * 2.0);
         let scale = self.scale_for(size_pt);
-        let space_w = self.metrics.ascii_adv[b' ' as usize] * scale;
+        let space_w = self.metrics.latin1_adv[b' ' as usize] * scale;
         let mut out = Vec::new();
 
         for raw_line in text.split('\n') {
@@ -179,29 +208,18 @@ impl LoadedFont {
     pub fn wrap_code(&self, size_pt: f32, code: &str, max_width_pt: f32) -> Vec<String> {
         let limit = max_width_pt.max(size_pt * 4.0);
         let scale = self.scale_for(size_pt);
-        let ascii = &self.metrics.ascii_adv;
-        let fallback = self.metrics.fallback_adv;
         let mut out = Vec::new();
+        let mut lazy_face: Option<Option<Face<'_>>> = None;
         for raw_line in code.split('\n') {
             let clean = raw_line.replace('\t', "    ");
             if self.measure_width_pt(size_pt, &clean) <= limit {
                 out.push(clean);
                 continue;
             }
-            let face = (!clean.is_ascii())
-                .then(|| Face::parse(&self.bytes, 0).ok())
-                .flatten();
             let mut chunk = String::new();
             let mut chunk_w = 0.0_f32;
             for ch in clean.chars() {
-                let ch_w = if ch.is_ascii() {
-                    ascii[ch as usize] * scale
-                } else {
-                    face.as_ref()
-                        .and_then(|f| f.glyph_index(ch).and_then(|gid| f.glyph_hor_advance(gid)))
-                        .map_or(fallback, f32::from)
-                        * scale
-                };
+                let ch_w = self.char_advance_units(ch, &mut lazy_face) * scale;
                 if chunk_w + ch_w > limit && !chunk.is_empty() {
                     out.push(std::mem::take(&mut chunk));
                     chunk_w = 0.0;
@@ -229,21 +247,10 @@ fn push_broken_token(
     out: &mut Vec<String>,
 ) -> f32 {
     let scale = font.scale_for(size_pt);
-    let ascii = &font.metrics.ascii_adv;
-    let fallback = font.metrics.fallback_adv;
-    let face = (!token.is_ascii())
-        .then(|| Face::parse(&font.bytes, 0).ok())
-        .flatten();
+    let mut lazy_face: Option<Option<Face<'_>>> = None;
     let mut cur_w = 0.0_f32;
     for ch in token.chars() {
-        let ch_w = if ch.is_ascii() {
-            ascii[ch as usize] * scale
-        } else {
-            face.as_ref()
-                .and_then(|f| f.glyph_index(ch).and_then(|gid| f.glyph_hor_advance(gid)))
-                .map_or(fallback, f32::from)
-                * scale
-        };
+        let ch_w = font.char_advance_units(ch, &mut lazy_face) * scale;
         if cur_w + ch_w > limit && !current.is_empty() {
             out.push(std::mem::take(current));
             cur_w = 0.0;

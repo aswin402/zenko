@@ -15,8 +15,8 @@ use crate::constants::{
     CODE_LINE_HEIGHT_RATIO, DEFAULT_MARGIN_PT, DocumentTheme, FONT_SIZE_BODY, FONT_SIZE_CODE,
     FONT_SIZE_DOC_SUBTITLE, FONT_SIZE_DOC_TITLE, FONT_SIZE_FOOTER, FONT_SIZE_H1, FONT_SIZE_H2,
     FONT_SIZE_H3, FONT_SIZE_H4, FONT_SIZE_TABLE, LINE_HEIGHT_RATIO, MAX_MARGIN_PT, MIN_MARGIN_PT,
-    PARAGRAPH_GAP_PT, PDF_CONFORMANCE_PROFILES, Rgb8, SECTION_GAP_PT, TABLE_CELL_PAD_X,
-    TABLE_CELL_PAD_Y, resolve_page_size, resolve_theme,
+    PARAGRAPH_GAP_PT, PDF_CONFORMANCE_PROFILES, QR_INK_DARK, QR_QUIET_LIGHT, Rgb8, SECTION_GAP_PT,
+    TABLE_CELL_PAD_X, TABLE_CELL_PAD_Y, resolve_page_size, resolve_theme,
 };
 use crate::error::{ZCraftError, ZCraftResult};
 use crate::fonts::{FontBundle, FontRole};
@@ -1018,8 +1018,8 @@ impl<'a> LayoutEngine<'a> {
             y: top,
             size_pt: dim,
             matrix: qr,
-            fg: Rgb8::new(10, 10, 11),
-            bg: Rgb8::new(255, 255, 255),
+            fg: QR_INK_DARK,
+            bg: QR_QUIET_LIGHT,
         });
         self.push_op(DrawOp::StrokeRect {
             x,

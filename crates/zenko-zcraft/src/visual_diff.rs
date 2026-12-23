@@ -199,8 +199,9 @@ fn diff_pixmaps(
     let mut heatmap = Pixmap::new(w, h);
     let hm_buf = heatmap.data_mut();
     let white = PremulRgba8::from_u8_array([255, 255, 255, 255]);
-    // Zenko Vermilion (#ea5829) highlight for changed pixels
-    let vermilion = PremulRgba8::from_u8_array([234, 88, 41, 255]);
+    // Active default theme accent (Zenko Vermilion) highlight for changed pixels
+    let accent = crate::constants::resolve_theme(None).accent;
+    let vermilion = PremulRgba8::from_u8_array([accent.r, accent.g, accent.b, 255]);
 
     let wa = pix_a.map_or(0, |p| usize::from(p.width()));
     let ha = pix_a.map_or(0, |p| usize::from(p.height()));

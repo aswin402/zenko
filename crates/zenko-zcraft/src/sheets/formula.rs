@@ -905,11 +905,18 @@ impl<'a> Parser<'a> {
                             ),
                         ));
                     }
+                    let sheet_cells = self.wb.sheets.get(*sheet_idx).map(|s| &s.cells);
                     for r in r0..=r1 {
                         for c in c0..=c1 {
+                            let coord = CellCoord::new(r, c);
+                            // Fast-path absent cells without touching memo/visiting/stack maps.
+                            if sheet_cells.is_some_and(|m| !m.contains_key(&coord)) {
+                                out.push(CellValue::Empty);
+                                continue;
+                            }
                             let res = eval_cell(
                                 self.wb,
-                                (*sheet_idx, CellCoord::new(r, c)),
+                                (*sheet_idx, coord),
                                 self.memo,
                                 self.visiting,
                                 self.stack,

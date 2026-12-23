@@ -5,13 +5,20 @@
 
 export const ZCRAFT_API = {
   file: '/api/zcraft/file',
+  inspect: '/api/zcraft/inspect',
   preview: '/api/zcraft/preview',
   qa: '/api/zcraft/qa',
   meta: '/api/zcraft/meta',
   open: '/api/zcraft/open',
   destinations: '/api/zcraft/destinations',
   copy: '/api/zcraft/copy',
+  quickOp: '/api/zcraft/quick-op',
+  templates: '/api/zcraft/templates',
+  fromTemplate: '/api/zcraft/from-template',
 } as const
+
+export const PREVIEW_MAX_PAGE = 50
+export const MAX_RAW_PREVIEW_BYTES = 1024 * 1024
 
 export const ZCRAFT_PREVIEWABLE_EXTS: ReadonlySet<string> = new Set([
   'pdf',
@@ -71,10 +78,85 @@ export const LOCAL_DOWNLOADABLE_FILE_EXTS: ReadonlySet<string> = new Set([
   'jpg',
   'jpeg',
   'webp',
+  'gif',
   'mp3',
   'wav',
   'mp4',
 ])
+
+/** File extensions recognized by the `+` quick-open bar so root filenames like `report.pdf` or `main.rs` open as files instead of `https://...`. */
+export const KNOWN_QUICK_OPEN_FILE_EXTS: ReadonlySet<string> = new Set([
+  ...LOCAL_DOWNLOADABLE_FILE_EXTS,
+  'rs',
+  'ts',
+  'tsx',
+  'js',
+  'jsx',
+  'mjs',
+  'cjs',
+  'py',
+  'go',
+  'java',
+  'kt',
+  'c',
+  'cpp',
+  'h',
+  'hpp',
+  'cs',
+  'rb',
+  'php',
+  'sh',
+  'bash',
+  'zsh',
+  'sql',
+  'css',
+  'scss',
+  'tex',
+  'eml',
+  'rss',
+  'atom',
+  'log',
+  'env',
+  'lock',
+])
+
+const ZCRAFT_ACTION_ALIASES: Readonly<Record<string, string>> = {
+  pdf: 'create_pdf',
+  make_pdf: 'create_pdf',
+  generate_pdf: 'create_pdf',
+  docx: 'create_docx',
+  word: 'create_docx',
+  create_word: 'create_docx',
+  xlsx: 'create_xlsx',
+  excel: 'create_xlsx',
+  sheet: 'create_xlsx',
+  spreadsheet: 'create_xlsx',
+  pptx: 'create_pptx',
+  ppt: 'create_pptx',
+  deck: 'create_pptx',
+  slides: 'create_pptx',
+  presentation: 'create_pptx',
+  redline: 'redline_docx',
+  review: 'review_docx',
+  merge: 'merge_pdf',
+  split: 'split_pdf',
+  compress: 'compress_pdf',
+  watermark: 'watermark_pdf',
+  redact: 'redact_pdf',
+  stamp: 'stamp_pdf',
+  sanitize: 'sanitize_pdf',
+  protect: 'protect_pdf',
+  unlock: 'unlock_pdf',
+  annotate: 'annotate_pdf',
+  export: 'convert',
+  pivot: 'pivot_xlsx',
+  transform: 'transform_xlsx',
+}
+
+export function normalizeZCraftAction(raw: string): string {
+  const low = raw.trim().toLowerCase()
+  return ZCRAFT_ACTION_ALIASES[low] ?? low
+}
 
 /** ZCraft tool actions that create or update a downloadable/viewable output document. */
 export const ZCRAFT_OUTPUT_ACTIONS: ReadonlySet<string> = new Set([
@@ -191,13 +273,24 @@ function safeDecodeUri(raw: string): string {
 }
 
 function extractUrlScheme(trimmed: string): string | null {
+  // Ignore Windows drive letters like `C:\docs\report.pdf` or `D:/report.pdf`.
+  if (
+    trimmed.length >= 3 &&
+    ((trimmed[0] >= 'a' && trimmed[0] <= 'z') || (trimmed[0] >= 'A' && trimmed[0] <= 'Z')) &&
+    trimmed[1] === ':' &&
+    (trimmed[2] === '\\' || trimmed[2] === '/')
+  ) {
+    return null
+  }
   const colonIdx = trimmed.indexOf(':')
   if (colonIdx <= 0) return null
   const slashIdx = trimmed.indexOf('/')
+  const backslashIdx = trimmed.indexOf('\\')
   const queryIdx = trimmed.indexOf('?')
   const hashIdx = trimmed.indexOf('#')
   const firstDelimiter = Math.min(
     slashIdx === -1 ? trimmed.length : slashIdx,
+    backslashIdx === -1 ? trimmed.length : backslashIdx,
     queryIdx === -1 ? trimmed.length : queryIdx,
     hashIdx === -1 ? trimmed.length : hashIdx,
   )
@@ -230,8 +323,22 @@ export function buildZCraftDownloadUrl(path: string): string {
   return `${ZCRAFT_API.file}?path=${encodeURIComponent(path)}`
 }
 
-export function buildZCraftPreviewUrl(path: string, page: number, dpi = 120): string {
+export function buildZCraftPreviewUrl(
+  path: string,
+  page: number,
+  dpi = DEFAULT_PREVIEW_DPI,
+): string {
   return `${ZCRAFT_API.preview}?path=${encodeURIComponent(path)}&page=${page}&dpi=${dpi}`
+}
+
+export function buildZCraftInspectUrl(
+  path: string,
+  opts?: { sheet?: string; rangeOnly?: boolean },
+): string {
+  let url = `${ZCRAFT_API.inspect}?path=${encodeURIComponent(path)}`
+  if (opts?.sheet) url += `&sheet=${encodeURIComponent(opts.sheet)}`
+  if (opts?.rangeOnly) url += '&range_only=true'
+  return url
 }
 
 export function buildZCraftMetaUrl(path: string): string {
@@ -319,10 +426,13 @@ export function resolveLocalFileLink(rawHref: string | undefined): ResolvedLocal
   }
 }
 
-export async function fetchZCraftFileMeta(path: string): Promise<ZCraftFileMeta | null> {
+export async function fetchZCraftFileMeta(
+  path: string,
+  signal?: AbortSignal,
+): Promise<ZCraftFileMeta | null> {
   if (!path) return null
   try {
-    const resp = await fetch(buildZCraftMetaUrl(path))
+    const resp = await fetch(buildZCraftMetaUrl(path), { signal })
     if (!resp.ok) return null
     const data = (await resp.json()) as ZCraftFileMeta
     return data && data.ok ? data : null
@@ -341,7 +451,14 @@ export async function openLocalZCraftPath(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path, mode }),
     })
-    return (await resp.json()) as ZCraftOpenResponse
+    const ct = resp.headers.get('content-type') || ''
+    if (ct.includes('application/json')) {
+      return (await resp.json()) as ZCraftOpenResponse
+    }
+    return {
+      ok: resp.ok,
+      error: resp.ok ? undefined : `Local opener returned HTTP ${resp.status}`,
+    }
   } catch {
     return { ok: false, error: 'Failed to reach local opener' }
   }

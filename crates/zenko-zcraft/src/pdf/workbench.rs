@@ -358,7 +358,7 @@ pub fn annotate_pdf_bytes(
             .color
             .as_deref()
             .and_then(Rgb8::from_hex)
-            .unwrap_or(Rgb8::new(234, 88, 41));
+            .unwrap_or_else(|| crate::constants::resolve_theme(None).accent);
         let author = spec
             .author
             .as_deref()

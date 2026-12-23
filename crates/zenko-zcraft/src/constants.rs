@@ -448,7 +448,51 @@ pub const IMAGE_MIME_TYPES: &[(&str, &str)] = &[
     ("jpeg", "image/jpeg"),
     ("gif", "image/gif"),
     ("webp", "image/webp"),
+    ("svg", "image/svg+xml"),
 ];
+
+pub const DOCUMENT_MIME_TYPES: &[(&str, &str)] = &[
+    ("pdf", "application/pdf"),
+    (
+        "docx",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ),
+    (
+        "xlsx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ),
+    (
+        "pptx",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ),
+    ("odt", "application/vnd.oasis.opendocument.text"),
+    ("ods", "application/vnd.oasis.opendocument.spreadsheet"),
+    ("odp", "application/vnd.oasis.opendocument.presentation"),
+    ("rtf", "application/rtf"),
+    ("csv", "text/csv; charset=utf-8"),
+    ("tsv", "text/tab-separated-values; charset=utf-8"),
+    ("md", "text/markdown; charset=utf-8"),
+    ("markdown", "text/markdown; charset=utf-8"),
+    ("txt", "text/plain; charset=utf-8"),
+    ("json", "application/json; charset=utf-8"),
+    ("yaml", "text/yaml; charset=utf-8"),
+    ("yml", "text/yaml; charset=utf-8"),
+    ("toml", "text/plain; charset=utf-8"),
+    ("xml", "application/xml; charset=utf-8"),
+    ("html", "text/html; charset=utf-8"),
+    ("zip", "application/zip"),
+];
+
+pub fn lookup_document_mime(ext: &str) -> &'static str {
+    let key = ext.trim().trim_start_matches('.');
+    if let Some(mime) = lookup_image_mime(key) {
+        return mime;
+    }
+    DOCUMENT_MIME_TYPES
+        .iter()
+        .find(|(e, _)| e.eq_ignore_ascii_case(key))
+        .map_or("application/octet-stream", |(_, mime)| *mime)
+}
 
 pub fn lookup_image_mime(ext: &str) -> Option<&'static str> {
     let key = ext.trim().trim_start_matches('.');

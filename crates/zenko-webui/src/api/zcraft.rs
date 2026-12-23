@@ -46,6 +46,8 @@ pub struct ZCraftFileQuery {
     pub sheet: Option<String>,
     #[serde(default)]
     pub range: Option<String>,
+    #[serde(default)]
+    pub range_only: Option<bool>,
 }
 
 const ZCRAFT_PREVIEWABLE_EXTS: &[&str] = &["pdf", "docx", "xlsx", "pptx"];
@@ -428,17 +430,7 @@ pub async fn api_zcraft_file(
     };
 
     let safe_name = sanitize_filename(&raw_name);
-    let mime = match ext_lower(&path).as_str() {
-        "pdf" => "application/pdf",
-        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        "csv" => "text/csv; charset=utf-8",
-        "md" | "markdown" => "text/markdown; charset=utf-8",
-        "txt" => "text/plain; charset=utf-8",
-        "zip" => "application/zip",
-        _ => "application/octet-stream",
-    };
+    let mime = zenko_zcraft::constants::lookup_document_mime(&ext_lower(&path));
 
     Response::builder()
         .status(StatusCode::OK)
@@ -1293,6 +1285,7 @@ pub async fn api_zcraft_inspect(
     let ext = ext_lower(&path);
     let requested_sheet = q.sheet.clone();
     let requested_range = q.range.clone();
+    let range_only = q.range_only.unwrap_or(false);
 
     // For DOCX files, compute exact rendered PDF page count through the shared single-flight
     // preview PDF cache — reusing the already-read `Arc<Vec<u8>>` and atomic FD `DocVersionKey`!
@@ -1309,6 +1302,33 @@ pub async fn api_zcraft_inspect(
         // Large XLSX fast path: skip full-workbook DOM parsing and stream top 40 rows in O(1) RAM.
         if ext == "xlsx" && byte_len >= LARGE_XLSX_STREAM_THRESHOLD_BYTES {
             return inspect_xlsx_streamed_json(&file_name, &bytes, byte_len, requested_sheet);
+        }
+
+        // Fast sheet-tab switch path for `.xlsx`: skip full Markdown conversion & workbook summary!
+        if ext == "xlsx" && range_only {
+            let active_sheet = requested_sheet
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let slice_spec = match (
+                &active_sheet,
+                requested_range
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+            ) {
+                (Some(sh), Some(rng)) => format!("{sh}!{rng}"),
+                (Some(sh), None) => format!("{sh}!A1:L40"),
+                (None, Some(rng)) => rng.to_string(),
+                (None, None) => "A1:L40".to_string(),
+            };
+            let range_slice = read_xlsx_range_bytes(&bytes, &slice_spec).ok();
+            return Ok(json!({
+                "format": "xlsx",
+                "active_sheet": active_sheet,
+                "range_slice": range_slice,
+            }));
         }
 
         const WORKBENCH_MD_CAP: usize = 24_000;

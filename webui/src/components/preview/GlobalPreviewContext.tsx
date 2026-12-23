@@ -4,7 +4,15 @@
  * can open `.pdf`, `.pptx`, `.docx`, `.xlsx`, `.csv`, `.md`, code, images, or live `https://`
  * websites inside the shared multi-tab Right Preview Sidebar.
  */
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import type { UiCustomization } from '@/lib/types'
 import { resolveComponentChrome } from '@/lib/chrome'
 import type { ZCraftCardVariant, ZCraftIconStyle } from '@/components/chat/ZCraftFileIcon'
@@ -82,6 +90,8 @@ export function GlobalPreviewProvider({
 }) {
   const [openTabs, setOpenTabs] = useState<GlobalPreviewItem[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
+  const openTabsRef = useRef<GlobalPreviewItem[]>(openTabs)
+  openTabsRef.current = openTabs
 
   const activeItem = useMemo(
     () => (activeId ? (openTabs.find((t) => t.id === activeId) ?? null) : null),
@@ -129,16 +139,15 @@ export function GlobalPreviewProvider({
   }, [])
 
   const closeTab = useCallback((id: string) => {
-    setOpenTabs((prev) => {
-      const idx = prev.findIndex((t) => t.id === id)
-      if (idx < 0) return prev
-      const next = prev.filter((t) => t.id !== id)
-      setActiveId((cur) => {
-        if (cur !== id) return cur
-        if (next.length === 0) return null
-        return next[Math.min(idx, next.length - 1)]?.id ?? null
-      })
-      return next
+    const prev = openTabsRef.current
+    const idx = prev.findIndex((t) => t.id === id)
+    if (idx < 0) return
+    const next = prev.filter((t) => t.id !== id)
+    setOpenTabs(next)
+    setActiveId((cur) => {
+      if (cur !== id) return cur
+      if (next.length === 0) return null
+      return next[Math.min(idx, next.length - 1)]?.id ?? null
     })
   }, [])
 
@@ -150,17 +159,24 @@ export function GlobalPreviewProvider({
   const navigateWebsiteTab = useCallback((id: string, rawUrl: string): boolean => {
     const safeUrl = normalizeSafeWebsiteUrl(rawUrl)
     if (!safeUrl) return false
-    setOpenTabs((prev) =>
-      prev.map((tab) =>
+    const nextId = `web:${safeUrl}`
+    setOpenTabs((prev) => {
+      const existing = prev.find((t) => t.id === nextId && t.id !== id)
+      if (existing) {
+        return prev.filter((t) => t.id !== id)
+      }
+      return prev.map((tab) =>
         tab.id === id
           ? {
               ...tab,
+              id: nextId,
               url: safeUrl,
               title: websiteHostLabel(safeUrl),
             }
           : tab,
-      ),
-    )
+      )
+    })
+    setActiveId((cur) => (cur === id ? nextId : cur))
     return true
   }, [])
 
