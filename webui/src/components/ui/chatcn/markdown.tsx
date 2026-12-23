@@ -41,6 +41,7 @@ import { useChatcnAnnounce } from "@/hooks/use-chatcn-announce"
 import { useChatcnCadence } from "@/hooks/use-chatcn-cadence"
 import { CheckIcon } from "@/lib/chatcn-icons"
 import { safeHref } from "@/components/assistant-ui/utils/href"
+import { resolveLocalFileLink, zenkoMarkdownUrlTransform } from "@/lib/zcraft-links"
 import { cn } from "@/lib/utils"
 import { SiteFavicon } from "@/components/ui/SiteFavicon"
 import { UiStacksCitation } from "@/components/uistacks"
@@ -640,7 +641,6 @@ function MarkdownLink({
   className,
 }: React.ComponentProps<"a"> & { node?: unknown }) {
   const settings = React.useContext(SettingsContext)
-  const cleanHref = safeHref(href)
   const linkClass = cn(
     "text-chatcn-fg decoration-chatcn-border-strong underline decoration-1 underline-offset-[0.22em]",
     "ease-chatcn-standard hover:decoration-chatcn-accent transition-[text-decoration-color] duration-150",
@@ -649,6 +649,22 @@ function MarkdownLink({
     settings.linkHoverChrome,
     className,
   )
+  const localFile = resolveLocalFileLink(href)
+  if (localFile) {
+    return (
+      <a
+        data-slot="markdown-file-link"
+        data-link-hover={settings.linkHoverStyle || "zenko_underline"}
+        href={localFile.downloadUrl}
+        download={localFile.filename}
+        title={`Download ${localFile.filename} (${localFile.path})`}
+        className={cn(linkClass, "cursor-pointer")}
+      >
+        {children}
+      </a>
+    )
+  }
+  const cleanHref = safeHref(href)
   if (!cleanHref) {
     return <span className={cn(linkClass, "decoration-dotted")}>{children}</span>
   }
@@ -1083,7 +1099,11 @@ const CompletedMarkdownBlock = React.memo(function CompletedMarkdownBlock({
   return (
     <SettingsContext.Provider value={settings}>
       <div data-slot="markdown-stable-block" className="contents">
-        <ReactMarkdown remarkPlugins={remarkPlugins} components={components}>
+        <ReactMarkdown
+          remarkPlugins={remarkPlugins}
+          components={components}
+          urlTransform={zenkoMarkdownUrlTransform}
+        >
           {markdown}
         </ReactMarkdown>
       </div>
@@ -1287,14 +1307,22 @@ function Markdown({
                 ))}
                 {streamingSplit.activeTail.length > 0 ? (
                   <div data-slot="markdown-active-tail" className="contents">
-                    <ReactMarkdown remarkPlugins={remarkPlugins} components={merged}>
+                    <ReactMarkdown
+                      remarkPlugins={remarkPlugins}
+                      components={merged}
+                      urlTransform={zenkoMarkdownUrlTransform}
+                    >
                       {streamingSplit.activeTail}
                     </ReactMarkdown>
                   </div>
                 ) : null}
               </>
             ) : (
-              <ReactMarkdown remarkPlugins={remarkPlugins} components={merged}>
+              <ReactMarkdown
+                remarkPlugins={remarkPlugins}
+                components={merged}
+                urlTransform={zenkoMarkdownUrlTransform}
+              >
                 {preparedMarkdown}
               </ReactMarkdown>
             )}

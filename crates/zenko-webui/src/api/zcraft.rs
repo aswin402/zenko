@@ -7,7 +7,11 @@
 //!   and `Content-Disposition: attachment` on downloads (zero stored-XSS exposure)
 
 use super::*;
+use axum::extract::ConnectInfo;
+use axum::http::{Extensions, HeaderMap};
+use std::net::SocketAddr;
 use std::path::{Path as StdPath, PathBuf};
+use std::process::{Command, Stdio};
 use zenko_zcraft::constants::MAX_DOC_FILE_BYTES;
 use zenko_zcraft::{
     DocxCreateSpec, ImagePageInput, PdfCreateSpec, PdfProtectRequest, PdfStampRequest,
@@ -37,63 +41,73 @@ pub struct ZCraftFileQuery {
     pub range: Option<String>,
 }
 
-fn resolve_jailed_zcraft_path(
-    state: &WebState,
-    raw_path: &str,
-) -> std::result::Result<(PathBuf, String), (StatusCode, Json<Value>)> {
-    let trimmed = raw_path.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "missing or invalid `path` parameter" })),
-        ));
+const ZCRAFT_PREVIEWABLE_EXTS: &[&str] = &["pdf", "docx", "xlsx", "pptx"];
+const ZCRAFT_URI_PREFIXES: &[&str] = &["file://localhost", "file://", "sandbox:", "computer://"];
+const PROXY_FORWARD_HEADERS: &[&str] = &[
+    "x-forwarded-for",
+    "forwarded",
+    "cf-connecting-ip",
+    "true-client-ip",
+];
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
     }
+}
 
-    let cfg = state.runtime.config();
-    let workspace_root = std::path::PathBuf::from(&cfg.general.workspace_dir);
-    let hub_root = std::path::PathBuf::from(&cfg.general.hub_dir);
-
-    let (base_dir, rel) = if let Some(rest) = trimmed.strip_prefix("hub:") {
-        (hub_root, rest.trim_start_matches('/'))
-    } else if let Some(rest) = trimmed.strip_prefix("hub/") {
-        (hub_root, rest)
-    } else if StdPath::new(trimmed).is_absolute() {
-        let p = PathBuf::from(trimmed);
-        // Absolute path is only permitted if canonicalized strictly under workspace_root or hub_root
-        let canon = std::fs::canonicalize(&p).map_err(|_| {
-            (
-                StatusCode::NOT_FOUND,
-                Json(json!({ "error": "document not found" })),
-            )
-        })?;
-        let ws_canon = std::fs::canonicalize(&workspace_root).ok();
-        let hub_canon = std::fs::canonicalize(&hub_root).ok();
-        let allowed = ws_canon.as_ref().is_some_and(|w| canon.starts_with(w))
-            || hub_canon.as_ref().is_some_and(|h| canon.starts_with(h));
-        if !allowed {
-            return Err((
-                StatusCode::FORBIDDEN,
-                Json(json!({ "error": "path lies outside workspace and hub jail" })),
-            ));
+fn percent_decode_path(raw: &str) -> String {
+    if !raw.as_bytes().contains(&b'%') {
+        return raw.to_string();
+    }
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
         }
-        let name = canon
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("document")
-            .to_string();
-        return Ok((canon, name));
-    } else {
-        (workspace_root, trimmed.trim_start_matches("./"))
-    };
-
-    if rel.contains("..") {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({ "error": "path traversal rejected" })),
-        ));
+        out.push(bytes[i]);
+        i += 1;
     }
+    String::from_utf8(out).unwrap_or_else(|_| raw.to_string())
+}
 
-    let base_canon = std::fs::canonicalize(&base_dir).map_err(|_| {
+fn normalize_raw_zcraft_path(raw: &str) -> String {
+    let mut cur = raw.trim();
+    let mut stripped_uri = false;
+    for prefix in ZCRAFT_URI_PREFIXES {
+        if let Some(rest) = cur.strip_prefix(prefix) {
+            cur = rest;
+            stripped_uri = true;
+            break;
+        }
+    }
+    if stripped_uri {
+        if let Some((path_only, _)) = cur.split_once(['?', '#']) {
+            cur = path_only;
+        }
+    }
+    let decoded = percent_decode_path(cur);
+    let trimmed = decoded.trim();
+    if let Some(rest) = trimmed.strip_prefix("/hub:") {
+        return format!("hub:{rest}");
+    }
+    trimmed.to_string()
+}
+
+fn canonicalize_jailed_file(
+    base_dir: &StdPath,
+    rel: &str,
+) -> std::result::Result<(PathBuf, String), (StatusCode, Json<Value>)> {
+    let base_canon = std::fs::canonicalize(base_dir).map_err(|_| {
         (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "root directory not available" })),
@@ -118,13 +132,157 @@ fn resolve_jailed_zcraft_path(
             Json(json!({ "error": "path is not a regular file" })),
         ));
     }
-
     let name = canon
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("document")
         .to_string();
     Ok((canon, name))
+}
+
+fn resolve_jailed_zcraft_path(
+    state: &WebState,
+    raw_path: &str,
+) -> std::result::Result<(PathBuf, String), (StatusCode, Json<Value>)> {
+    let normalized = normalize_raw_zcraft_path(raw_path);
+    let trimmed = normalized.as_str();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "missing or invalid `path` parameter" })),
+        ));
+    }
+
+    let cfg = state.runtime.config();
+    let workspace_root = std::path::PathBuf::from(&cfg.general.workspace_dir);
+    let hub_root = cfg.resolved_hub_dir();
+
+    if let Some(rest) = trimmed
+        .strip_prefix("hub:")
+        .or_else(|| trimmed.strip_prefix("hub/"))
+    {
+        let rel = rest.trim_start_matches('/');
+        if rel.is_empty() || rel.contains("..") {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "path traversal rejected" })),
+            ));
+        }
+        return canonicalize_jailed_file(&hub_root, rel);
+    }
+
+    if StdPath::new(trimmed).is_absolute() {
+        let p = PathBuf::from(trimmed);
+        // Absolute path is only permitted if canonicalized strictly under workspace_root or hub_root
+        let canon = std::fs::canonicalize(&p).map_err(|_| {
+            (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "document not found" })),
+            )
+        })?;
+        let ws_canon = std::fs::canonicalize(&workspace_root).ok();
+        let hub_canon = std::fs::canonicalize(&hub_root).ok();
+        let allowed = ws_canon.as_ref().is_some_and(|w| canon.starts_with(w))
+            || hub_canon.as_ref().is_some_and(|h| canon.starts_with(h));
+        if !allowed {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "path lies outside workspace and hub jail" })),
+            ));
+        }
+        if !canon.is_file() {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "path is not a regular file" })),
+            ));
+        }
+        let name = canon
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("document")
+            .to_string();
+        return Ok((canon, name));
+    }
+
+    let rel = trimmed.trim_start_matches("./");
+    if rel.is_empty() || rel.contains("..") {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "path traversal rejected" })),
+        ));
+    }
+
+    // Check active workspace first, then ZCraft vault (`hub:zcraft/`), then Hub root.
+    let roots = [
+        workspace_root,
+        hub_root.join(zenko_core::HUB_SUBDIR_ZCRAFT),
+        hub_root,
+    ];
+    let mut last_err = (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "error": "document not found" })),
+    );
+    for root in &roots {
+        match canonicalize_jailed_file(root, rel) {
+            Ok(found) => return Ok(found),
+            Err((StatusCode::FORBIDDEN, body)) => return Err((StatusCode::FORBIDDEN, body)),
+            Err(err) => last_err = err,
+        }
+    }
+    Err(last_err)
+}
+
+fn is_loopback_host_header(headers: &HeaderMap) -> bool {
+    let Some(raw) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    let host = if let Some(rest) = trimmed.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        trimmed.split(':').next().unwrap_or("")
+    };
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "localhost" | "127.0.0.1" | "::1"
+    )
+}
+
+fn is_loopback_request(connect_info: Option<SocketAddr>, headers: &HeaderMap) -> bool {
+    if PROXY_FORWARD_HEADERS
+        .iter()
+        .any(|h| headers.contains_key(*h))
+    {
+        return false;
+    }
+    match connect_info {
+        Some(addr) => addr.ip().is_loopback(),
+        None => is_loopback_host_header(headers),
+    }
+}
+
+fn shorten_home_dir(path: &StdPath) -> String {
+    let rendered = path.display().to_string();
+    if let Ok(home) = std::env::var("HOME") {
+        let home_trimmed = home.trim_end_matches('/');
+        if !home_trimmed.is_empty() {
+            if rendered == home_trimmed {
+                return "~".to_string();
+            }
+            if let Some(rest) = rendered.strip_prefix(home_trimmed) {
+                if rest.starts_with('/') {
+                    return format!("~{rest}");
+                }
+            }
+        }
+    }
+    rendered
+}
+
+fn resolve_hub_ref(state: &WebState, canon: &StdPath) -> Option<String> {
+    let hub_canon = std::fs::canonicalize(state.runtime.config().resolved_hub_dir()).ok()?;
+    let rel = canon.strip_prefix(&hub_canon).ok()?;
+    Some(format!("hub:{}", rel.display()))
 }
 
 async fn read_jailed_bytes(path: &StdPath) -> std::result::Result<Vec<u8>, (StatusCode, Json<Value>)> {
@@ -1306,6 +1464,182 @@ pub async fn api_zcraft_from_template(
             "hub_path": hub_ref,
             "bytes": bytes.len(),
             "receipt": receipt,
+        })),
+    )
+        .into_response()
+}
+
+/// `GET /api/zcraft/meta?path=<workspace-or-hub-path>`
+/// Returns canonical local file path, containing directory, size, previewability, and whether
+/// loopback desktop open actions are permitted for this session.
+pub async fn api_zcraft_meta(
+    State(state): State<WebState>,
+    extensions: Extensions,
+    headers: HeaderMap,
+    Query(q): Query<ZCraftFileQuery>,
+) -> Response {
+    let (canon, filename) = match resolve_jailed_zcraft_path(&state, &q.path) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let bytes = tokio::fs::metadata(&canon)
+        .await
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let ext = ext_lower(&canon);
+    let previewable = ZCRAFT_PREVIEWABLE_EXTS.contains(&ext.as_str());
+    let parent = canon.parent().unwrap_or(&canon);
+    let local_path = canon.display().to_string();
+    let local_dir = parent.display().to_string();
+    let display_dir = shorten_home_dir(parent);
+    let display_path = shorten_home_dir(&canon);
+    let hub_path = resolve_hub_ref(&state, &canon);
+    let peer_addr = extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
+    let can_open_local = is_loopback_request(peer_addr, &headers);
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "filename": filename,
+            "ext": ext,
+            "bytes": bytes,
+            "local_path": local_path,
+            "local_dir": local_dir,
+            "display_path": display_path,
+            "display_dir": display_dir,
+            "hub_path": hub_path,
+            "previewable": previewable,
+            "can_open_local": can_open_local,
+        })),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ZCraftOpenMode {
+    #[default]
+    File,
+    Folder,
+}
+
+impl ZCraftOpenMode {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::File => "file",
+            Self::Folder => "folder",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ZCraftOpenRequest {
+    pub path: String,
+    #[serde(default)]
+    pub mode: ZCraftOpenMode,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+fn spawn_os_opener(
+    canon_file: &StdPath,
+    target_dir: &StdPath,
+    mode: ZCraftOpenMode,
+) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = Command::new("open");
+        match mode {
+            ZCraftOpenMode::File => {
+                c.arg(canon_file);
+            }
+            ZCraftOpenMode::Folder => {
+                c.arg("-R").arg(canon_file);
+            }
+        }
+        c
+    };
+
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("explorer");
+        match mode {
+            ZCraftOpenMode::File => {
+                c.arg(canon_file);
+            }
+            ZCraftOpenMode::Folder => {
+                c.arg(target_dir);
+            }
+        }
+        c
+    };
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = Command::new("xdg-open");
+        match mode {
+            ZCraftOpenMode::File => {
+                c.arg(canon_file);
+            }
+            ZCraftOpenMode::Folder => {
+                c.arg(target_dir);
+            }
+        }
+        c
+    };
+
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+}
+
+/// `POST /api/zcraft/open`
+/// Opens a strictly jailed ZCraft document or reveals its local containing directory via the OS
+/// desktop opener. Restricted strictly to direct loopback sessions (never proxied/LAN clients).
+pub async fn api_zcraft_open(
+    State(state): State<WebState>,
+    extensions: Extensions,
+    headers: HeaderMap,
+    Json(req): Json<ZCraftOpenRequest>,
+) -> Response {
+    let peer_addr = extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
+    if !is_loopback_request(peer_addr, &headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "local open is restricted to loopback sessions" })),
+        )
+            .into_response();
+    }
+
+    let (canon, filename) = match resolve_jailed_zcraft_path(&state, &req.path) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let parent = canon.parent().unwrap_or(&canon);
+
+    if !req.dry_run {
+        if let Err(err) = spawn_os_opener(&canon, parent, req.mode) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("failed to launch desktop opener: {err}") })),
+            )
+                .into_response();
+        }
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "mode": req.mode.as_str(),
+            "filename": filename,
+            "local_path": canon.display().to_string(),
+            "local_dir": parent.display().to_string(),
+            "display_path": shorten_home_dir(&canon),
+            "display_dir": shorten_home_dir(parent),
         })),
     )
         .into_response()

@@ -344,6 +344,8 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/zcraft/quick-op", post(api::api_zcraft_quick_op))
         .route("/api/zcraft/templates", get(api::api_zcraft_templates))
         .route("/api/zcraft/from-template", post(api::api_zcraft_from_template))
+        .route("/api/zcraft/meta", get(api::api_zcraft_meta))
+        .route("/api/zcraft/open", post(api::api_zcraft_open))
         // Component Customization Engine
         .route("/api/ui/active", put(api::api_update_active_ui))
         .route("/api/ui/preset/{preset_id}", post(api::api_apply_ui_preset))
@@ -665,11 +667,14 @@ pub async fn serve(
 
     let srv_cancel = cancel.clone();
     let mut server = Box::pin(
-        axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
-                srv_cancel.cancelled().await;
-            })
-            .into_future(),
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            srv_cancel.cancelled().await;
+        })
+        .into_future(),
     );
 
     let grace = Duration::from_secs(DEFAULT_SHUTDOWN_GRACE_SECS);
@@ -1328,6 +1333,110 @@ mod tests {
                 .as_str()
                 .is_some_and(|p| p.starts_with("hub:zcraft/"))
         );
+
+        // Regression test: GET /api/zcraft/meta + POST /api/zcraft/open (loopback-only + jail + file:// normalization)
+        let generated_hub = tpl_gen_json["hub_path"]
+            .as_str()
+            .unwrap_or("hub:zcraft/missing.pdf");
+        let meta_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/zcraft/meta?path={generated_hub}"))
+                    .header(header::HOST, "127.0.0.1:7878")
+                    .body(Body::empty())
+                    .expect("meta req"),
+            )
+            .await
+            .expect("meta resp");
+        assert_eq!(meta_resp.status(), StatusCode::OK);
+        let meta_bytes = axum::body::to_bytes(meta_resp.into_body(), 64 * 1024)
+            .await
+            .expect("meta body");
+        let meta_json: serde_json::Value =
+            serde_json::from_slice(&meta_bytes).expect("meta json");
+        assert_eq!(meta_json["ok"], true);
+        assert_eq!(meta_json["can_open_local"], true);
+        assert_eq!(meta_json["previewable"], true);
+        let resolved_local = meta_json["local_path"].as_str().unwrap_or("");
+        assert!(!resolved_local.is_empty());
+
+        // `file://` URI normalization must resolve cleanly through /api/zcraft/file too
+        let file_uri_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/zcraft/file?path=file://{resolved_local}"))
+                    .body(Body::empty())
+                    .expect("file uri req"),
+            )
+            .await
+            .expect("file uri resp");
+        assert_eq!(file_uri_resp.status(), StatusCode::OK);
+
+        // POST /api/zcraft/open succeeds on loopback (dry_run) for file and folder modes
+        let open_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zcraft/open")
+                    .header(header::HOST, "127.0.0.1:7878")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "path": generated_hub,
+                            "mode": "folder",
+                            "dry_run": true
+                        })
+                        .to_string(),
+                    ))
+                    .expect("open ok req"),
+            )
+            .await
+            .expect("open ok resp");
+        assert_eq!(open_ok.status(), StatusCode::OK);
+
+        // POST /api/zcraft/open MUST reject proxied requests (X-Forwarded-For) and path traversal
+        let open_proxied = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zcraft/open")
+                    .header(header::HOST, "127.0.0.1:7878")
+                    .header("x-forwarded-for", "203.0.113.9")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "path": generated_hub,
+                            "mode": "file",
+                            "dry_run": true
+                        })
+                        .to_string(),
+                    ))
+                    .expect("open proxied req"),
+            )
+            .await
+            .expect("open proxied resp");
+        assert_eq!(open_proxied.status(), StatusCode::FORBIDDEN);
+
+        let open_escape = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zcraft/open")
+                    .header(header::HOST, "127.0.0.1:7878")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"path":"../../etc/passwd","mode":"file","dry_run":true}"#,
+                    ))
+                    .expect("open escape req"),
+            )
+            .await
+            .expect("open escape resp");
+        assert_eq!(open_escape.status(), StatusCode::FORBIDDEN);
 
         // Regression test: Host guard blocks DNS rebinding and Sec-Fetch-Site blocks cross-site POST
         let bad_host = app

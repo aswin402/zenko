@@ -1,0 +1,327 @@
+/**
+ * Centralized declarative ZCraft local/vault file-link classifier, URL builder, and
+ * loopback-safe desktop opener helpers shared across Markdown links and Chat output cards.
+ */
+
+export const ZCRAFT_API = {
+  file: '/api/zcraft/file',
+  preview: '/api/zcraft/preview',
+  qa: '/api/zcraft/qa',
+  meta: '/api/zcraft/meta',
+  open: '/api/zcraft/open',
+  destinations: '/api/zcraft/destinations',
+  copy: '/api/zcraft/copy',
+} as const
+
+export const ZCRAFT_PREVIEWABLE_EXTS: ReadonlySet<string> = new Set([
+  'pdf',
+  'docx',
+  'xlsx',
+  'pptx',
+])
+
+export const LOCAL_DOWNLOADABLE_FILE_EXTS: ReadonlySet<string> = new Set([
+  'pdf',
+  'docx',
+  'doc',
+  'odt',
+  'rtf',
+  'xlsx',
+  'xls',
+  'ods',
+  'csv',
+  'pptx',
+  'ppt',
+  'odp',
+  'zip',
+  'epub',
+  'ipynb',
+  'md',
+  'markdown',
+  'txt',
+  'json',
+  'yaml',
+  'yml',
+  'toml',
+  'xml',
+  'html',
+  'svg',
+  'png',
+  'jpg',
+  'jpeg',
+  'webp',
+  'mp3',
+  'wav',
+  'mp4',
+])
+
+/** ZCraft tool actions that create or update a downloadable/viewable output document. */
+export const ZCRAFT_OUTPUT_ACTIONS: ReadonlySet<string> = new Set([
+  'create_pdf',
+  'create_docx',
+  'create_xlsx',
+  'create_pptx',
+  'edit_docx',
+  'redline_docx',
+  'review_docx',
+  'mail_merge',
+  'fill_template',
+  'edit_xlsx',
+  'transform_xlsx',
+  'pivot_xlsx',
+  'edit_pptx',
+  'organize_pptx',
+  'convert',
+  'merge_pdf',
+  'split_pdf',
+  'organize_pdf',
+  'compress_pdf',
+  'redact_pdf',
+  'images_to_pdf',
+  'stamp_pdf',
+  'sanitize_pdf',
+  'watermark_pdf',
+  'annotate_pdf',
+  'protect_pdf',
+  'unlock_pdf',
+  'add_form_fields',
+  'set_bookmarks',
+  'set_page_labels',
+  'fill_form',
+  'batch',
+  'visual_diff',
+])
+
+const ALLOWED_MARKDOWN_SCHEMES: ReadonlySet<string> = new Set([
+  'http',
+  'https',
+  'mailto',
+  'tel',
+  'file',
+  'hub',
+  'sandbox',
+  'computer',
+])
+
+const LOCAL_URI_PREFIXES: readonly { prefix: string; keepPrefix: boolean }[] = [
+  { prefix: 'file://localhost', keepPrefix: false },
+  { prefix: 'file://', keepPrefix: false },
+  { prefix: 'sandbox:', keepPrefix: false },
+  { prefix: 'computer://', keepPrefix: false },
+  { prefix: 'hub:', keepPrefix: true },
+]
+
+const NON_FILE_APP_PREFIXES: readonly string[] = [
+  '//',
+  '/api/',
+  '/assets/',
+  '/#',
+  '/?',
+]
+
+export interface ResolvedLocalFileLink {
+  path: string
+  downloadUrl: string
+  filename: string
+  ext: string
+  previewable: boolean
+}
+
+export interface ZCraftFileMeta {
+  ok: boolean
+  filename: string
+  ext: string
+  bytes: number
+  local_path: string
+  local_dir: string
+  display_path: string
+  display_dir: string
+  hub_path?: string | null
+  previewable: boolean
+  can_open_local: boolean
+}
+
+export interface ZCraftOpenResponse {
+  ok?: boolean
+  mode?: 'file' | 'folder'
+  filename?: string
+  local_path?: string
+  local_dir?: string
+  display_path?: string
+  display_dir?: string
+  error?: string
+}
+
+function stripQueryAndHash(raw: string): string {
+  let end = raw.length
+  const qIdx = raw.indexOf('?')
+  if (qIdx >= 0 && qIdx < end) end = qIdx
+  const hIdx = raw.indexOf('#')
+  if (hIdx >= 0 && hIdx < end) end = hIdx
+  return raw.slice(0, end)
+}
+
+function safeDecodeUri(raw: string): string {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
+}
+
+function extractUrlScheme(trimmed: string): string | null {
+  const colonIdx = trimmed.indexOf(':')
+  if (colonIdx <= 0) return null
+  const slashIdx = trimmed.indexOf('/')
+  const queryIdx = trimmed.indexOf('?')
+  const hashIdx = trimmed.indexOf('#')
+  const firstDelimiter = Math.min(
+    slashIdx === -1 ? trimmed.length : slashIdx,
+    queryIdx === -1 ? trimmed.length : queryIdx,
+    hashIdx === -1 ? trimmed.length : hashIdx,
+  )
+  if (colonIdx > firstDelimiter) return null
+  return trimmed.slice(0, colonIdx).toLowerCase()
+}
+
+export function extFromPath(path: string): string {
+  const clean = stripQueryAndHash(path)
+  const slash = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'))
+  const dot = clean.lastIndexOf('.')
+  return dot > slash && dot >= 0 ? clean.slice(dot + 1).toLowerCase() : ''
+}
+
+export function baseNameFromPath(path: string): string {
+  const stripped = stripQueryAndHash(path)
+  const clean = stripped.toLowerCase().startsWith('hub:') ? stripped.slice(4) : stripped
+  const slash = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'))
+  return slash >= 0 ? clean.slice(slash + 1) : clean
+}
+
+export function dirNameFromPath(path: string): string {
+  const clean = stripQueryAndHash(path)
+  const slash = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'))
+  if (slash < 0) return ''
+  return clean.slice(0, slash)
+}
+
+export function buildZCraftDownloadUrl(path: string): string {
+  return `${ZCRAFT_API.file}?path=${encodeURIComponent(path)}`
+}
+
+export function buildZCraftPreviewUrl(path: string, page: number, dpi = 120): string {
+  return `${ZCRAFT_API.preview}?path=${encodeURIComponent(path)}&page=${page}&dpi=${dpi}`
+}
+
+export function buildZCraftMetaUrl(path: string): string {
+  return `${ZCRAFT_API.meta}?path=${encodeURIComponent(path)}`
+}
+
+/**
+ * Custom `urlTransform` for `<ReactMarkdown>` that preserves safe web protocols plus
+ * local/vault file schemes (`file:`, `hub:`, `sandbox:`, `computer:`) so `MarkdownLink`
+ * can safely rewrite them to jailed `/api/zcraft/file?path=...` links, while strictly
+ * blocking `javascript:`, `vbscript:`, `data:`, and control-character injections.
+ */
+export function zenkoMarkdownUrlTransform(url: string): string {
+  const trimmed = url.trim()
+  if (!trimmed) return ''
+  for (let i = 0; i < trimmed.length; i++) {
+    const code = trimmed.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) return ''
+  }
+  const scheme = extractUrlScheme(trimmed)
+  if (!scheme) return trimmed
+  return ALLOWED_MARKDOWN_SCHEMES.has(scheme) ? trimmed : ''
+}
+
+/**
+ * Classifies a Markdown link href as a jailed local/vault file download link when it targets
+ * `/api/zcraft/file`, a `file://` / `hub:` / `sandbox:` / `computer://` URI, or a local file
+ * path with a recognized document/artifact extension.
+ */
+export function resolveLocalFileLink(rawHref: string | undefined): ResolvedLocalFileLink | null {
+  if (typeof rawHref !== 'string') return null
+  const trimmed = rawHref.trim()
+  if (!trimmed) return null
+
+  if (trimmed.startsWith(`${ZCRAFT_API.file}?`)) {
+    const query = trimmed.slice(ZCRAFT_API.file.length + 1)
+    const params = new URLSearchParams(query)
+    const targetPath = params.get('path')?.trim() ?? ''
+    if (!targetPath) return null
+    const ext = extFromPath(targetPath)
+    return {
+      path: targetPath,
+      downloadUrl: buildZCraftDownloadUrl(targetPath),
+      filename: baseNameFromPath(targetPath) || 'document',
+      ext,
+      previewable: ZCRAFT_PREVIEWABLE_EXTS.has(ext),
+    }
+  }
+
+  const lower = trimmed.toLowerCase()
+  for (const entry of LOCAL_URI_PREFIXES) {
+    if (lower.startsWith(entry.prefix)) {
+      const stripped = entry.keepPrefix
+        ? `hub:${trimmed.slice(entry.prefix.length)}`
+        : trimmed.slice(entry.prefix.length)
+      const cleaned = safeDecodeUri(stripQueryAndHash(stripped)).trim()
+      if (!cleaned) return null
+      const normalized = cleaned.startsWith('/hub:') ? cleaned.slice(1) : cleaned
+      const ext = extFromPath(normalized)
+      return {
+        path: normalized,
+        downloadUrl: buildZCraftDownloadUrl(normalized),
+        filename: baseNameFromPath(normalized) || 'document',
+        ext,
+        previewable: ZCRAFT_PREVIEWABLE_EXTS.has(ext),
+      }
+    }
+  }
+
+  const scheme = extractUrlScheme(trimmed)
+  if (scheme) return null
+  if (trimmed.startsWith('#') || trimmed.startsWith('?')) return null
+  if (NON_FILE_APP_PREFIXES.some((prefix) => trimmed.startsWith(prefix))) return null
+
+  const cleaned = safeDecodeUri(stripQueryAndHash(trimmed)).trim()
+  const ext = extFromPath(cleaned)
+  if (!ext || !LOCAL_DOWNLOADABLE_FILE_EXTS.has(ext)) return null
+
+  return {
+    path: cleaned,
+    downloadUrl: buildZCraftDownloadUrl(cleaned),
+    filename: baseNameFromPath(cleaned) || 'document',
+    ext,
+    previewable: ZCRAFT_PREVIEWABLE_EXTS.has(ext),
+  }
+}
+
+export async function fetchZCraftFileMeta(path: string): Promise<ZCraftFileMeta | null> {
+  if (!path) return null
+  try {
+    const resp = await fetch(buildZCraftMetaUrl(path))
+    if (!resp.ok) return null
+    const data = (await resp.json()) as ZCraftFileMeta
+    return data && data.ok ? data : null
+  } catch {
+    return null
+  }
+}
+
+export async function openLocalZCraftPath(
+  path: string,
+  mode: 'file' | 'folder',
+): Promise<ZCraftOpenResponse> {
+  try {
+    const resp = await fetch(ZCRAFT_API.open, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path, mode }),
+    })
+    return (await resp.json()) as ZCraftOpenResponse
+  } catch {
+    return { ok: false, error: 'Failed to reach local opener' }
+  }
+}

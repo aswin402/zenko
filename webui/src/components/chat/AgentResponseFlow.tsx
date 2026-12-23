@@ -63,6 +63,8 @@ import {
   extractJsonStringField,
   unwrapNormalizedTool,
 } from '@/components/chat/ChatCnToolRenderer'
+import { ZCraftArtifactCard } from '@/components/chat/ZCraftArtifactCard'
+import { ZCRAFT_OUTPUT_ACTIONS } from '@/lib/zcraft-links'
 import { Markdown } from '@/components/ui/chatcn/markdown'
 import { ToolCall } from '@/components/ui/chatcn/tool-call'
 import { ShimmerText } from '@/components/ui/chatcn/shimmer-text'
@@ -4447,6 +4449,63 @@ function deriveAgentLivePhase(opts: {
   return 'thinking'
 }
 
+interface SurfacedZCraftOutput {
+  key: string
+  tool: NormalizedToolStep
+  args: Record<string, unknown>
+}
+
+function parseJsonObjectSafe(raw: unknown): Record<string, unknown> {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>
+  }
+  if (typeof raw !== 'string' || !raw.trim()) return {}
+  try {
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {}
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * Extracts completed, deduplicated ZCraft output artifacts from a turn's tool trace so they
+ * surface directly beneath the assistant's reply (outside the collapsed `Worked for` drawer).
+ * When the same file is created and later edited in one turn, the latest step wins.
+ */
+function extractSurfacedZCraftOutputs(
+  tools: readonly NormalizedToolStep[],
+): SurfacedZCraftOutput[] {
+  const byPath = new Map<string, SurfacedZCraftOutput>()
+  for (const rawTool of tools) {
+    if (rawTool.status !== 'ok') continue
+    const tool = unwrapNormalizedTool(rawTool)
+    if ((tool.name || '').trim().toLowerCase() !== 'zcraft') continue
+    const args = parseJsonObjectSafe(tool.raw_args ?? tool.args_preview)
+    const rawAction =
+      (typeof args.action === 'string' && args.action) ||
+      extractJsonStringField(tool.args_preview, ['action']) ||
+      ''
+    const action = rawAction.trim().toLowerCase()
+    if (!ZCRAFT_OUTPUT_ACTIONS.has(action)) continue
+    const normalizedArgs = typeof args.action === 'string' ? args : { ...args, action }
+    const out = parseJsonObjectSafe(tool.content)
+    const artifactPath =
+      (typeof out.output === 'string' && out.output.trim()) ||
+      (typeof out.vault_path === 'string' && out.vault_path.trim()) ||
+      (typeof normalizedArgs.output === 'string' && normalizedArgs.output.trim()) ||
+      extractJsonStringField(tool.args_preview, ['output']) ||
+      ''
+    if (!artifactPath) continue
+    const dedupKey = artifactPath.toLowerCase()
+    if (byPath.has(dedupKey)) byPath.delete(dedupKey)
+    byPath.set(dedupKey, { key: dedupKey, tool, args: normalizedArgs })
+  }
+  return Array.from(byPath.values())
+}
+
 /* ============================================================================
  * Main 3-Mode Agent Response Flow
  * ========================================================================== */
@@ -5036,6 +5095,12 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
         : 'chatcn-flow-interleaved'
 
   const hasFinalAnswer = finalText.trim().length > 0
+  const surfacedZCraftOutputs = useMemo(
+    () => extractSurfacedZCraftOutputs(aggregatedTools),
+    [aggregatedTools],
+  )
+  const showSurfacedZCraftOutputs =
+    surfacedZCraftOutputs.length > 0 && (isTurnComplete || hasFinalAnswer)
   const unmatchedApprovalsNode = renderUnmatchedApprovals()
   const hasVisibleLiveWorkSpacing =
     (mode === 'calm_status' && !externalCalmHeader) ||
@@ -5099,6 +5164,22 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
             latestVerticalInterimNote.text,
             Boolean(latestVerticalInterimNote.active && isLive && isRunning),
           )}
+        </div>
+      ) : null}
+
+      {showSurfacedZCraftOutputs ? (
+        <div
+          data-slot="zenko-output-files"
+          className={cn('flex min-w-0 flex-col gap-2', (hasFinalAnswer || latestVerticalInterimNote) && 'mt-3')}
+        >
+          {surfacedZCraftOutputs.map((item) => (
+            <ZCraftArtifactCard
+              key={item.key}
+              tool={item.tool}
+              args={item.args}
+              surface="output"
+            />
+          ))}
         </div>
       ) : null}
     </div>

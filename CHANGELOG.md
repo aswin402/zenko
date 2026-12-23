@@ -4,6 +4,15 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.262] - 2026-12-23
+
+Fixed unclickable local/vault document download links in Chat Markdown, auto-surfaced interactive ZCraft output cards directly below assistant replies, and added clickable local directory + native loopback desktop open actions.
+
+### Clickable File Links, Local Dir & Surfaced Output Cards (`crates/zenko-webui/src/{lib,api/zcraft}.rs`, `crates/zenko-core/src/constants.rs`, `webui/src/{lib/zcraft-links.ts,components/ui/chatcn/markdown.tsx,components/chat/ZCraftArtifactCard.tsx,components/chat/AgentResponseFlow.tsx}`)
+- **Clickable Inline Markdown File Links (`zcraft-links.ts`, `markdown.tsx`):** Added a safe declarative `urlTransform` (`zenkoMarkdownUrlTransform`) and zero-regex local/vault file classifier (`resolveLocalFileLink`) so `file://`, `hub:`, `sandbox:`, `computer://`, and local document links in assistant Markdown rewrite cleanly to downloadable `/api/zcraft/file?path=...` links instead of falling back to dead non-clickable `<span>` elements (while keeping `javascript:`/`vbscript:`/`data:` XSS strictly blocked).
+- **Auto-Surfaced ZCraft Output Cards in Chat (`AgentResponseFlow.tsx`, `ZCraftArtifactCard.tsx`):** Automatically promotes deduplicated ZCraft output artifacts (both direct and `invoke_tool`-wrapped calls, latest edit wins) out of the collapsed `Worked for` drawer right below the assistant's reply with a clickable file name, clickable local directory pill (`~/zenko_hub/zcraft`), one-click copy path, native **Open**, live pure-Rust **Preview**, **QA**, **Save copy**, and **Download** actions in strict 60/30/10 styling.
+- **Jailed Metadata & Loopback-Only Local Open API (`GET /api/zcraft/meta`, `POST /api/zcraft/open`):** Added URI/percent-decoding path normalization (`file://`, `sandbox:`, `hub:`, workspace + ZCraft vault fallback strictly canonicalized inside workspace/hub jail), `ConnectInfo<SocketAddr>` wiring on `axum::serve`, and a loopback-only native OS opener (`xdg-open` / `open -R` / `explorer`, zero shell interpolation) that rejects proxied/LAN requests (`403 FORBIDDEN`) and path traversal (`403 FORBIDDEN`).
+
 ## [0.1.261] - 2026-12-23
 
 Shipped the **Zenko ZCraft Declarative 60/30/10 Template System** for **PDF, DOCX, and PPTX** — giving users and Zenko's orchestrator 12 executive-grade built-in templates styled with Zenko's canonical 60/30/10 visual identity by default (`vermilion_print` for PDF/DOCX, `obsidian_vermilion` for PPTX), dynamic theme switching across all registered `DOCUMENT_THEMES`, custom corporate `.docx`/`.pptx` discovery in `hub:zcraft/templates/`, CLI support, and an interactive WebUI template picker in Zenko Hub (zero hardcoded lists, zero `if/else` ladders, zero regex, zero new crates).
