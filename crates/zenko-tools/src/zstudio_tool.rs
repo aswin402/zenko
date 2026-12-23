@@ -21,8 +21,9 @@ use zenko_core::{
 };
 use zenko_zcraft::constants::DOCUMENT_THEMES;
 use zenko_zstudio::{
-    CANVAS_PRESETS, DIAGRAM_KIND_NAMES, DiagramSpec, STUDIO_IMAGE_FORMATS, STUDIO_TEMPLATES,
-    StudioCanvasSpec, StudioImageFormat, ZStudioError, list_studio_templates,
+    CANVAS_PRESETS, DIAGRAM_KIND_NAMES, DiagramSpec, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS,
+    STUDIO_TEMPLATES, StudioAnimFormat, StudioCanvasSpec, StudioImageFormat, StudioMotionSpec,
+    ZStudioError, list_studio_templates, render_motion_storyboard, render_studio_animation,
     render_studio_diagram, render_studio_scene, render_studio_template,
 };
 
@@ -63,24 +64,32 @@ impl Tool for ZStudioTool {
         let themes: Vec<&str> = DOCUMENT_THEMES.iter().map(|t| t.id).collect();
         ToolSpec {
             name: TOOL_ZSTUDIO.into(),
-            description: "100% pure-Rust browserless visual media studio (ZStudio): generate crisp SVG, PNG, and WebP graphics, syntax-highlighted code/terminal cards, KPI dashboards, social OG cards, and deterministic Sugiyama Architecture/Flowchart/Sequence/State/ERD/Mindmap diagrams with automatic visual QA auditing.".into(),
+            description: "100% pure-Rust browserless visual media & motion graphics studio (ZStudio): generate crisp SVG, PNG, and WebP graphics, syntax-highlighted code/terminal cards, KPI dashboards, social OG cards, Sugiyama diagrams, multi-scene animations (GIF, APNG, Animated WebP, Animated SVG), and 3x3 Storyboard QA contact sheets.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
                         "enum": ZSTUDIO_ACTIONS,
-                        "description": "Studio action: `list_templates`, `list_presets`, `render_template`, `create_diagram`, `create_svg`, or `create_image`."
+                        "description": "Studio action: `list_templates`, `list_presets`, `render_template`, `create_diagram`, `create_svg`, `create_image`, `render_storyboard`, or `create_animation`."
                     },
                     "output": {
                         "type": "string",
-                        "description": "Optional output path (defaults to `hub:zstudio/<slug>_<timestamp>.<ext>`). Extension infers format (`svg`, `png`, `webp`)."
+                        "description": "Optional output path (defaults to `hub:zstudio/<slug>_<timestamp>.<ext>`). Extension infers format (`svg`, `png`, `webp`, `gif`)."
                     },
                     "format": {
                         "type": "string",
-                        "enum": STUDIO_IMAGE_FORMATS,
-                        "description": "Explicit output format (`svg`, `png`, `webp`)."
+                        "enum": ["svg", "png", "webp", "gif", "apng", "animated_svg"],
+                        "description": "Explicit output format (`svg`, `png`, `webp` for stills; `gif`, `apng`, `webp`, `animated_svg` for animations)."
                     },
+                    "fps": { "type": "integer", "description": "Animation frames per second (1..=60, default 24)." },
+                    "scenes": {
+                        "type": "array",
+                        "items": { "type": "object" },
+                        "description": "Ordered motion scenes for `create_animation` / `render_storyboard` (`duration_sec`, `template`, `data`, `diagram`, `root`, `layers`, `entrance`, `transition_in`, `transition_sec`, `tracks`, `captions`)."
+                    },
+                    "cols": { "type": "integer", "description": "Storyboard contact sheet columns (1..=5, default 3)." },
+                    "rows": { "type": "integer", "description": "Storyboard contact sheet rows (1..=5, default 3)." },
                     "template": {
                         "type": "string",
                         "enum": templates,
@@ -157,6 +166,8 @@ impl Tool for ZStudioTool {
                 let fmt = resolve_format(&args, StudioImageFormat::Png);
                 handle_create_scene(ctx, &args, fmt).await
             }
+            ZStudioAction::CreateAnimation => handle_create_animation(ctx, &args).await,
+            ZStudioAction::RenderStoryboard => handle_render_storyboard(ctx, &args).await,
         };
 
         match res {
@@ -215,6 +226,7 @@ fn handle_list_presets() -> ToolOutput {
             "themes": themes,
             "diagram_kinds": DIAGRAM_KIND_NAMES,
             "formats": STUDIO_IMAGE_FORMATS,
+            "animation_formats": STUDIO_ANIM_FORMATS,
         })
         .to_string(),
     )
@@ -330,6 +342,151 @@ async fn handle_create_scene(
             .map_err(|e| ZStudioError::render(format!("zstudio worker join failed: {e}")))??;
 
     finalize_studio_artifact(ctx, args, action_name, &stem, fmt, bytes, receipt).await
+}
+
+fn parse_motion_spec(args: &Value) -> std::result::Result<StudioMotionSpec, ZStudioError> {
+    let mut motion_val = args.clone();
+    if let Some(obj) = motion_val.as_object_mut() {
+        obj.remove("action");
+        obj.remove("output");
+        obj.remove("format");
+        obj.remove("save_to_vault");
+        obj.remove("attach_preview");
+        obj.remove("cols");
+        obj.remove("rows");
+    }
+    serde_json::from_value(motion_val).map_err(|e| {
+        ZStudioError::invalid_arg(
+            format!("invalid motion specification: {e}"),
+            "Provide `scenes: [{ duration_sec, template, data, entrance, transition_in, tracks, captions }]`.",
+        )
+    })
+}
+
+async fn handle_create_animation(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    let spec = parse_motion_spec(args)?;
+    let fmt = resolve_anim_format(args, StudioAnimFormat::Webp);
+    let stem = spec.title.as_deref().unwrap_or("animation").to_string();
+
+    let (bytes, receipt) =
+        tokio::task::spawn_blocking(move || render_studio_animation(&spec, fmt))
+            .await
+            .map_err(|e| ZStudioError::render(format!("zstudio animation worker failed: {e}")))??;
+
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| default_vault_output(&stem, fmt.extension()));
+    let out_path = resolve_output_path(ctx, &raw_out)?;
+    let vault_ref = write_output_with_vault(ctx, args, &out_path, &bytes).await?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+
+    let payload = json!({
+        "success": true,
+        "action": "create_animation",
+        "output": display_out,
+        "vault_path": vault_ref,
+        "format": receipt.format,
+        "mime_type": fmt.mime_type(),
+        "width": receipt.width,
+        "height": receipt.height,
+        "fps": receipt.fps,
+        "total_frames": receipt.total_frames,
+        "duration_sec": receipt.duration_sec,
+        "scene_count": receipt.scene_count,
+        "bytes": receipt.bytes,
+    })
+    .to_string();
+
+    let mut output = ToolOutput::ok(payload);
+    output.metadata = Some(json!({
+        "path": out_path.display().to_string(),
+        "hub_path": vault_ref,
+        "bytes": bytes.len(),
+        "vision_attached": false,
+    }));
+    Ok(output)
+}
+
+async fn handle_render_storyboard(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    let spec = parse_motion_spec(args)?;
+    let cols = args.get("cols").and_then(Value::as_u64).map(|v| v as usize);
+    let rows = args.get("rows").and_then(Value::as_u64).map(|v| v as usize);
+    let stem = format!(
+        "{}-storyboard",
+        spec.title.as_deref().unwrap_or("motion")
+    );
+
+    let (bytes, receipt) =
+        tokio::task::spawn_blocking(move || render_motion_storyboard(&spec, cols, rows))
+            .await
+            .map_err(|e| ZStudioError::render(format!("zstudio storyboard worker failed: {e}")))??;
+
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| default_vault_output(&stem, "png"));
+    let out_path = resolve_output_path(ctx, &raw_out)?;
+    let vault_ref = write_output_with_vault(ctx, args, &out_path, &bytes).await?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+
+    let payload = json!({
+        "success": true,
+        "action": "render_storyboard",
+        "output": display_out,
+        "vault_path": vault_ref,
+        "format": "png",
+        "mime_type": "image/png",
+        "width": receipt.width,
+        "height": receipt.height,
+        "cols": receipt.cols,
+        "rows": receipt.rows,
+        "sampled_frames": receipt.sampled_frames,
+        "bytes": receipt.bytes,
+        "qa": receipt.qa,
+    })
+    .to_string();
+
+    let attach_preview = args
+        .get("attach_preview")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let vision_attached = attach_preview && !bytes.is_empty() && bytes.len() <= ZCRAFT_VISION_MAX_IMAGE_BYTES;
+    let mut output = ToolOutput::ok(payload);
+    output.metadata = Some(json!({
+        "path": out_path.display().to_string(),
+        "hub_path": vault_ref,
+        "bytes": bytes.len(),
+        "vision_attached": vision_attached,
+    }));
+    Ok(output)
+}
+
+fn resolve_anim_format(args: &Value, fallback: StudioAnimFormat) -> StudioAnimFormat {
+    if let Some(fmt_str) = args.get("format").and_then(Value::as_str)
+        && let Some(parsed) = StudioAnimFormat::from_name_or_ext(fmt_str)
+    {
+        return parsed;
+    }
+    if let Some(out_str) = args.get("output").and_then(Value::as_str)
+        && let Some(ext) = Path::new(out_str).extension().and_then(|e| e.to_str())
+        && let Some(parsed) = StudioAnimFormat::from_name_or_ext(ext)
+    {
+        return parsed;
+    }
+    fallback
 }
 
 async fn finalize_studio_artifact(

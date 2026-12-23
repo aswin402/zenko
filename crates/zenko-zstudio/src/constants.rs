@@ -23,6 +23,60 @@ pub const DEFAULT_LINE_HEIGHT_MULT: f32 = 1.45;
 pub const DEFAULT_CARD_RADIUS_PX: f32 = 16.0;
 pub const DEFAULT_SHADOW_BLUR_PX: f32 = 18.0;
 
+/// Phase 2 motion/animation bounds (bounded RAM & deterministic frame budgets).
+pub const DEFAULT_ANIM_FPS: u16 = 24;
+pub const MAX_ANIM_FPS: u16 = 60;
+pub const MAX_ANIM_FRAMES: u32 = 1800;
+pub const MAX_ANIM_DIM: u32 = 1920;
+pub const MAX_MOTION_SCENES: usize = 32;
+pub const MAX_MOTION_TRACKS_PER_SCENE: usize = 64;
+pub const DEFAULT_SCENE_DURATION_SEC: f32 = 2.5;
+pub const DEFAULT_TRANSITION_SEC: f32 = 0.4;
+pub const STORYBOARD_DEFAULT_COLS: usize = 3;
+pub const STORYBOARD_DEFAULT_ROWS: usize = 3;
+
+/// Supported Phase 2 pure-Rust animation output formats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StudioAnimFormat {
+    Gif,
+    Apng,
+    Webp,
+    AnimatedSvg,
+}
+
+impl StudioAnimFormat {
+    pub fn from_name_or_ext(raw: &str) -> Option<Self> {
+        match raw.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
+            "gif" => Some(Self::Gif),
+            "apng" | "png" => Some(Self::Apng),
+            "webp" | "animated_webp" => Some(Self::Webp),
+            "svg" | "animated_svg" => Some(Self::AnimatedSvg),
+            _ => None,
+        }
+    }
+
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Gif => "gif",
+            Self::Apng => "png",
+            Self::Webp => "webp",
+            Self::AnimatedSvg => "svg",
+        }
+    }
+
+    pub const fn mime_type(self) -> &'static str {
+        match self {
+            Self::Gif => "image/gif",
+            Self::Apng => "image/png",
+            Self::Webp => "image/webp",
+            Self::AnimatedSvg => "image/svg+xml",
+        }
+    }
+}
+
+pub const STUDIO_ANIM_FORMATS: &[&str] = &["gif", "apng", "webp", "animated_svg"];
+
 /// Named canvas dimension preset.
 #[derive(Debug, Clone, Copy)]
 pub struct CanvasPreset {

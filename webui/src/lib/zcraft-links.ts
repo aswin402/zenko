@@ -163,6 +163,13 @@ const ZCRAFT_ACTION_ALIASES: Readonly<Record<string, string>> = {
   mindmap: 'create_diagram',
   template: 'render_template',
   card: 'render_template',
+  animate: 'create_animation',
+  animation: 'create_animation',
+  gif: 'create_animation',
+  apng: 'create_animation',
+  motion: 'create_animation',
+  storyboard: 'render_storyboard',
+  contact_sheet: 'render_storyboard',
 }
 
 export function normalizeZCraftAction(raw: string): string {
@@ -209,6 +216,8 @@ export const ZCRAFT_OUTPUT_ACTIONS: ReadonlySet<string> = new Set([
   'create_svg',
   'create_diagram',
   'render_template',
+  'create_animation',
+  'render_storyboard',
 ])
 
 const ALLOWED_MARKDOWN_SCHEMES: ReadonlySet<string> = new Set([

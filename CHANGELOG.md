@@ -4,6 +4,16 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.274] - 2026-12-23
+
+Shipped **Zenko ZStudio Phase 2 (Deterministic Motion Engine, Parallel Pure-Rust Animations & 3x3 Storyboard Visual QA Gate)** with zero new external crates.
+
+### Motion Engine, Animations & Storyboard QA (`crates/zenko-zstudio/src/{constants,motion,timeline,encode_anim,storyboard,lib}.rs`, `crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-tools/src/zstudio_tool.rs`, `webui/src/{lib/zcraft-links.ts,components/chat/ZCraftArtifactCard.tsx}`)
+- **Deterministic Physics & Frame Clock (`motion.rs`):** Added discrete integer `FrameClock` (`t = frame / fps`), seeded SplitMix64 `StudioRng` (eliminating `Math.random()` flicker), O(1) closed-form analytical spring solver (`eval_spring` across underdamped, critically damped, and overdamped regimes with `Snappy`/`Gentle`/`Bouncy`/`Stiff` presets), exact CSS `cubic-bezier(x1,y1,x2,y2)` Newton-Raphson solver, and Remotion-style `interpolate_clamped`.
+- **Multi-Scene Timeline, Transitions & Parallel Frame Rasterizer (`timeline.rs`):** Added declarative `StudioMotionSpec` supporting multi-scene templates/diagrams/custom trees, transitions (`cut`, `crossfade`, `slide_left`, `slide_up`, `zoom_in`), entrance choreography (`fade_up`, `spring_pop`, `slide_in`, `stagger_children`, `draw_on` starting at 0.22 alpha so poster thumbnails are never dead black), per-node property tracks (`opacity`, `translate_x`, `translate_y`, `rotation_deg`, `trim_end`, `progress`, `typewriter`), timed lower-third captions, and bounded 4-worker parallel `std::thread::scope` rasterization reusing `StudioRasterSession` buffers.
+- **4 Pure-Rust Animation Encoders (`encode_anim.rs`):** Added native encoders for infinite-loop **GIF** (`gif`), lossless true-color **APNG** (`png`), Extended RIFF **Animated WebP** (`VP8X` + `ANIM` + `ANMF` wrapping `image-webp` lossless `VP8L` payloads), and CSS `@keyframes` **Animated SVG**.
+- **HyperFrames-Inspired Storyboard Contact Sheet & QA Gate (`storyboard.rs`, `zstudio_tool.rs`):** Added `render_storyboard` (3x3 keyframe contact sheet PNG with timestamps + multimodal preview attachment) and `MotionQaReport` (0–100 score checking Single-Focus track density, scene pacing, layout overflow/clipping, WCAG contrast, and blank-frame RGB variance) alongside `create_animation` in `zstudio`.
+
 ## [0.1.273] - 2026-12-23
 
 Shipped **Zenko ZStudio Phase 1 (`zenko-zstudio`)** — a 100% pure-Rust, browserless visual media, SVG, and deterministic diagram engine with zero external runtimes and zero new crate downloads.

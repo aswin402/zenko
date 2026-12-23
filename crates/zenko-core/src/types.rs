@@ -10316,6 +10316,8 @@ pub const ZSTUDIO_ACTIONS: &[&str] = &[
     "create_svg",
     "create_diagram",
     "render_template",
+    "create_animation",
+    "render_storyboard",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -10327,6 +10329,8 @@ pub enum ZStudioAction {
     CreateSvg,
     CreateDiagram,
     RenderTemplate,
+    CreateAnimation,
+    RenderStoryboard,
 }
 
 impl ZStudioAction {
@@ -10339,6 +10343,12 @@ impl ZStudioAction {
             "create_diagram" | "diagram" | "flowchart" | "architecture" | "sequence" | "erd"
             | "mindmap" => Some(Self::CreateDiagram),
             "render_template" | "template" | "card" => Some(Self::RenderTemplate),
+            "create_animation" | "animate" | "animation" | "gif" | "apng" | "motion" => {
+                Some(Self::CreateAnimation)
+            }
+            "render_storyboard" | "storyboard" | "contact_sheet" | "qa_motion" => {
+                Some(Self::RenderStoryboard)
+            }
             _ => None,
         }
     }
@@ -10351,6 +10361,8 @@ impl ZStudioAction {
             Self::CreateSvg => "create_svg",
             Self::CreateDiagram => "create_diagram",
             Self::RenderTemplate => "render_template",
+            Self::CreateAnimation => "create_animation",
+            Self::RenderStoryboard => "render_storyboard",
         }
     }
 
@@ -10360,7 +10372,9 @@ impl ZStudioAction {
             Self::CreateImage
             | Self::CreateSvg
             | Self::CreateDiagram
-            | Self::RenderTemplate => true,
+            | Self::RenderTemplate
+            | Self::CreateAnimation
+            | Self::RenderStoryboard => true,
         }
     }
 }

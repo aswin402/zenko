@@ -77,6 +77,8 @@ const ACTION_LABELS: Readonly<Record<string, string>> = {
   create_svg: 'Created Vector SVG',
   create_diagram: 'Generated Diagram',
   render_template: 'Rendered Studio Card',
+  create_animation: 'Rendered Animation',
+  render_storyboard: 'Rendered Storyboard',
   diff: 'Compared Documents',
   visual_diff: 'Visual Diff',
 }
