@@ -805,9 +805,10 @@ mod tests {
         let schema_cats = boot_json["studio_schema"]
             .as_array()
             .expect("studio_schema array");
-        assert_eq!(schema_cats.len(), 6);
+        assert_eq!(schema_cats.len(), zenko_core::STUDIO_SCHEMA.len());
         assert!(schema_cats.iter().any(|c| c["id"] == "left_menubar"));
         assert!(schema_cats.iter().any(|c| c["id"] == "right_menubar"));
+        assert!(schema_cats.iter().any(|c| c["id"] == "preview_sidebar"));
 
         let preset_resp = app
             .clone()

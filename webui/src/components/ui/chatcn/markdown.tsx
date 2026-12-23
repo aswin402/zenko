@@ -40,9 +40,11 @@ import { AiElementsSnippet } from "@/components/ai-elements"
 import { useChatcnAnnounce } from "@/hooks/use-chatcn-announce"
 import { useChatcnCadence } from "@/hooks/use-chatcn-cadence"
 import { CheckIcon } from "@/lib/chatcn-icons"
+import { PanelRightOpen } from "lucide-react"
 import { safeHref } from "@/components/assistant-ui/utils/href"
 import { resolveLocalFileLink, zenkoMarkdownUrlTransform } from "@/lib/zcraft-links"
 import { ZenkoTooltip } from "@/components/ui/Tooltip"
+import { useGlobalPreview } from "@/components/preview/GlobalPreviewContext"
 import { cn } from "@/lib/utils"
 import { SiteFavicon } from "@/components/ui/SiteFavicon"
 import { UiStacksCitation } from "@/components/uistacks"
@@ -642,6 +644,7 @@ function MarkdownLink({
   className,
 }: React.ComponentProps<"a"> & { node?: unknown }) {
   const settings = React.useContext(SettingsContext)
+  const preview = useGlobalPreview()
   const linkClass = cn(
     "text-chatcn-fg decoration-chatcn-border-strong underline decoration-1 underline-offset-[0.22em]",
     "ease-chatcn-standard hover:decoration-chatcn-accent transition-[text-decoration-color] duration-150",
@@ -652,13 +655,32 @@ function MarkdownLink({
   )
   const localFile = resolveLocalFileLink(href)
   if (localFile) {
+    const labelText = (textOf(children) ?? "").trim().toLowerCase()
+    const explicitDownload = labelText.startsWith("download")
+    const openInSidebar =
+      preview.previewConfig.openLocalLinksInSidebar && !explicitDownload
     return (
-      <ZenkoTooltip label={`Download ${localFile.filename}`} side="top">
+      <ZenkoTooltip
+        label={
+          openInSidebar
+            ? `Open ${localFile.filename} in Preview Sidebar`
+            : `Download ${localFile.filename}`
+        }
+        side="top"
+      >
         <a
           data-slot="markdown-file-link"
           data-link-hover={settings.linkHoverStyle || "zenko_underline"}
           href={localFile.downloadUrl}
-          download={localFile.filename}
+          download={openInSidebar ? undefined : localFile.filename}
+          onClick={
+            openInSidebar
+              ? (e) => {
+                  e.preventDefault()
+                  preview.openFile(localFile.path, { title: localFile.filename })
+                }
+              : undefined
+          }
           className={cn(linkClass, "cursor-pointer")}
         >
           {children}
@@ -689,17 +711,36 @@ function MarkdownLink({
       </>
     )
   }
+  const showSidePreview = external && preview.previewConfig.showWebsitePreviewTrigger
   return (
-    <a
-      data-slot="markdown-link"
-      data-link-hover={settings.linkHoverStyle || "zenko_underline"}
-      href={cleanHref}
-      className={linkClass}
-      {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
-    >
-      {children}
-      {external ? <span className="sr-only"> (opens in a new tab)</span> : null}
-    </a>
+    <span className="inline-flex max-w-full items-baseline gap-1">
+      <a
+        data-slot="markdown-link"
+        data-link-hover={settings.linkHoverStyle || "zenko_underline"}
+        href={cleanHref}
+        className={linkClass}
+        {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
+      >
+        {children}
+        {external ? <span className="sr-only"> (opens in a new tab)</span> : null}
+      </a>
+      {showSidePreview ? (
+        <ZenkoTooltip label="Open website in Preview Sidebar" side="top">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
+              preview.openWebsite(cleanHref, textOf(children) ?? undefined)
+            }}
+            aria-label={`Preview ${cleanHref} in sidebar`}
+            className="inline-flex size-4 shrink-0 translate-y-[2px] cursor-pointer items-center justify-center rounded text-[var(--muted)] opacity-65 transition-all duration-150 hover:bg-[var(--surface)] hover:text-[var(--accent)] hover:opacity-100"
+          >
+            <PanelRightOpen className="size-3" />
+          </button>
+        </ZenkoTooltip>
+      ) : null}
+    </span>
   )
 }
 

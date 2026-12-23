@@ -1,20 +1,17 @@
 /**
- * Shared Chat-level multi-tab context for opening/switching/closing the right-side
- * Claude-style ZCraft Live Preview Panel from any document card or activity trace.
+ * Compatibility bridge forwarding ZCraft Chat card preview calls directly into Zenko's
+ * app-wide Global Preview Sidebar (`GlobalPreviewContext`).
  */
-import { createContext, useContext } from 'react'
+import { useCallback, useMemo } from 'react'
 import type { ZCraftCardVariant, ZCraftIconStyle } from '@/components/chat/ZCraftFileIcon'
+import { useGlobalPreview } from '@/components/preview/GlobalPreviewContext'
+import {
+  createFilePreviewItem,
+  type GlobalPreviewItem,
+  type GlobalPreviewQaPayload,
+} from '@/components/preview/types'
 
-export interface ZCraftQaPayload {
-  format: string
-  passed: boolean
-  score_0_100: number
-  unit_count: number
-  unit_label: string
-  errors?: string[]
-  warnings?: string[]
-  next_actions?: string[]
-}
+export type ZCraftQaPayload = GlobalPreviewQaPayload
 
 export interface ZCraftPreviewTarget {
   path: string
@@ -41,20 +38,83 @@ export interface ZCraftPreviewContextValue {
   cardChrome: string
 }
 
-const DEFAULT_CONTEXT: ZCraftPreviewContextValue = {
-  openTabs: [],
-  activePreview: null,
-  openPreview: () => {},
-  selectTab: () => {},
-  closeTab: () => {},
-  closePreview: () => {},
-  cardVariant: 'chatgpt_minimal',
-  iconStyle: 'colored',
-  cardChrome: '',
+function itemToTarget(item: GlobalPreviewItem): ZCraftPreviewTarget | null {
+  if (!item.path) return null
+  return {
+    path: item.path,
+    filename: item.title,
+    ext: item.ext,
+    action: item.action,
+    bytes: item.bytes,
+    pageCount: item.pageCount,
+    unitLabel: item.unitLabel,
+    vaultPath: item.vaultPath,
+    telemetryPills: item.telemetryPills,
+    embeddedQa: item.embeddedQa ?? null,
+  }
 }
 
-export const ZCraftPreviewContext = createContext<ZCraftPreviewContextValue>(DEFAULT_CONTEXT)
-
 export function useZCraftPreview(): ZCraftPreviewContextValue {
-  return useContext(ZCraftPreviewContext)
+  const global = useGlobalPreview()
+
+  const openPreview = useCallback(
+    (target: ZCraftPreviewTarget) => {
+      global.openItem(
+        createFilePreviewItem(target.path, {
+          title: target.filename,
+          ext: target.ext,
+          action: target.action,
+          bytes: target.bytes,
+          pageCount: target.pageCount,
+          unitLabel: target.unitLabel,
+          vaultPath: target.vaultPath,
+          telemetryPills: target.telemetryPills,
+          embeddedQa: target.embeddedQa,
+        }),
+      )
+    },
+    [global],
+  )
+
+  const selectTab = useCallback(
+    (path: string) => {
+      global.selectTab(`file:${path.trim()}`)
+    },
+    [global],
+  )
+
+  const closeTab = useCallback(
+    (path: string) => {
+      global.closeTab(`file:${path.trim()}`)
+    },
+    [global],
+  )
+
+  return useMemo(() => {
+    const fileTabs = global.openTabs
+      .map(itemToTarget)
+      .filter((t): t is ZCraftPreviewTarget => t !== null)
+    const activePreview = global.activeItem ? itemToTarget(global.activeItem) : null
+    return {
+      openTabs: fileTabs,
+      activePreview,
+      openPreview,
+      selectTab,
+      closeTab,
+      closePreview: global.closeAll,
+      cardVariant: global.cardVariant,
+      iconStyle: global.iconStyle,
+      cardChrome: global.cardChrome,
+    }
+  }, [
+    closeTab,
+    global.activeItem,
+    global.cardChrome,
+    global.cardVariant,
+    global.closeAll,
+    global.iconStyle,
+    global.openTabs,
+    openPreview,
+    selectTab,
+  ])
 }

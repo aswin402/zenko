@@ -2727,6 +2727,60 @@ fn default_graph_layout() -> String { "clusters".into() }
 fn default_graph_size_metric() -> String { "uniform".into() }
 fn default_graph_hud_style() -> String { "minimal_strip".into() }
 
+/// Global Right Preview Sidebar configuration (Documents, Sheets, Markdown, Code & Live Websites).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreviewSidebarSlotConfig {
+    /// Outer panel geometry: `attached_split` | `floating_sheet` | `frosted_glass` | `minimal_canvas`
+    #[serde(default = "default_preview_shell_style")]
+    pub shell_style: String,
+    /// Multi-tab strip style: `pill_tabs` | `underline_tabs` | `minimal_text` | `compact_chips`
+    #[serde(default = "default_preview_tab_style")]
+    pub tab_style: String,
+    /// Split pane width preset: `compact` (38%) | `balanced` (46%) | `wide` (56%)
+    #[serde(default = "default_preview_width_preset")]
+    pub width_preset: String,
+    /// Open/close transition motion: `smooth_glide` | `spring_snap` | `crisp_fade` | `instant`
+    #[serde(default = "default_preview_animation_style")]
+    pub animation_style: String,
+    /// Page/Slide corner counter style: `floating_pill` | `minimal_corner` | `hidden`
+    #[serde(default = "default_preview_page_badge_style")]
+    pub page_badge_style: String,
+    /// Automatically hide the floating right dock while the Preview Sidebar is open
+    #[serde(default = "default_true_ui")]
+    pub auto_hide_dock: bool,
+    /// Show the `+` quick-open tab button for pasting website URLs or picking workspace/Hub files
+    #[serde(default = "default_true_ui")]
+    pub show_open_new_tab_button: bool,
+    /// Show a subtle inline side-preview icon next to external website links in Chat Markdown
+    #[serde(default = "default_true_ui")]
+    pub show_website_preview_trigger: bool,
+    /// Open non-download local/Hub document links directly in the Global Preview Sidebar
+    #[serde(default = "default_true_ui")]
+    pub open_local_links_in_sidebar: bool,
+}
+
+impl Default for PreviewSidebarSlotConfig {
+    fn default() -> Self {
+        Self {
+            shell_style: default_preview_shell_style(),
+            tab_style: default_preview_tab_style(),
+            width_preset: default_preview_width_preset(),
+            animation_style: default_preview_animation_style(),
+            page_badge_style: default_preview_page_badge_style(),
+            auto_hide_dock: true,
+            show_open_new_tab_button: true,
+            show_website_preview_trigger: true,
+            open_local_links_in_sidebar: true,
+        }
+    }
+}
+
+fn default_preview_shell_style() -> String { "attached_split".into() }
+fn default_preview_tab_style() -> String { "pill_tabs".into() }
+fn default_preview_width_preset() -> String { "balanced".into() }
+fn default_preview_animation_style() -> String { "smooth_glide".into() }
+fn default_preview_page_badge_style() -> String { "floating_pill".into() }
+
 /// Per-component structural customization (colors & fonts strictly inherit global theme).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ComponentSlots {
@@ -2736,6 +2790,8 @@ pub struct ComponentSlots {
     pub left_menubar: LeftMenubarSlotConfig,
     #[serde(default)]
     pub right_menubar: RightMenubarSlotConfig,
+    #[serde(default)]
+    pub preview_sidebar: PreviewSidebarSlotConfig,
     #[serde(default)]
     pub chat_page: ChatPageSlotConfig,
     #[serde(default)]

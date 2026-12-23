@@ -69,6 +69,17 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     show_zmode_control: false,
     show_policy_control: false,
   },
+  preview_sidebar: {
+    shell_style: 'attached_split',
+    tab_style: 'pill_tabs',
+    width_preset: 'balanced',
+    animation_style: 'smooth_glide',
+    page_badge_style: 'floating_pill',
+    auto_hide_dock: true,
+    show_open_new_tab_button: true,
+    show_website_preview_trigger: true,
+    open_local_links_in_sidebar: true,
+  },
   chat_page: {
     chat_style_preset: 'split_workbench',
     agent_flow_pillar: 'parallel_cards',
@@ -589,6 +600,10 @@ export function normalizeUiCustomization(cfg: UiCustomization): UiCustomization 
       composer: { ...DEFAULT_COMPONENT_SLOTS.composer, ...(c?.composer || {}) },
       left_menubar: { ...DEFAULT_COMPONENT_SLOTS.left_menubar, ...(c?.left_menubar || {}) },
       right_menubar: { ...DEFAULT_COMPONENT_SLOTS.right_menubar, ...(c?.right_menubar || {}) },
+      preview_sidebar: {
+        ...DEFAULT_COMPONENT_SLOTS.preview_sidebar,
+        ...(c?.preview_sidebar || {}),
+      },
       chat_page: {
         ...DEFAULT_COMPONENT_SLOTS.chat_page,
         ...(rawChat || {}),

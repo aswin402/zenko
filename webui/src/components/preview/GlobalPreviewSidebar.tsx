@@ -1,0 +1,1615 @@
+/**
+ * Global Multi-Format Right Preview Sidebar for Zenko.
+ * Supports `.pdf`, `.pptx`, `.docx`, `.xlsx`/`.csv` (native sheet grid + print preview),
+ * `.md` (live Zenko Markdown + raw source), source code / `.html`, images, and live `https://`
+ * websites — all inside one customizable multi-tab right sidebar with `+` quick-open,
+ * themed `<ZenkoTooltip>` hints, and Appearance Studio live-preview support.
+ */
+import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react'
+import { AnimatePresence, motion, useReducedMotion, type Transition } from 'motion/react'
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Code,
+  Copy,
+  Download,
+  ExternalLink,
+  Eye,
+  FolderOpen,
+  FolderPlus,
+  Globe,
+  Loader2,
+  Maximize2,
+  PanelRightClose,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Shrink,
+  Table2,
+  X,
+} from 'lucide-react'
+import type { UiCustomization } from '@/lib/types'
+import { resolveComponentChrome } from '@/lib/chrome'
+import { ZenkoTooltip } from '@/components/ui/Tooltip'
+import { Markdown } from '@/components/ui/chatcn/markdown'
+import {
+  ZCraftFileIcon,
+  getZCraftFormatDescriptor,
+  type ZCraftIconStyle,
+} from '@/components/chat/ZCraftFileIcon'
+import { useGlobalPreview } from '@/components/preview/GlobalPreviewContext'
+import {
+  PREVIEW_SHELL_CLASSES,
+  PREVIEW_TAB_ACTIVE_CLASSES,
+  PREVIEW_TAB_IDLE_CLASSES,
+  PREVIEW_WIDTH_DESKTOP,
+  createFilePreviewItem,
+  createWebsitePreviewItem,
+  normalizeSafeWebsiteUrl,
+  resolvePreviewSidebarConfig,
+  type GlobalPreviewItem,
+  type GlobalPreviewQaPayload,
+  type PreviewAnimationStyle,
+  type PreviewPageBadgeStyle,
+  type ResolvedPreviewSidebarConfig,
+} from '@/components/preview/types'
+import {
+  ZCRAFT_API,
+  ZCRAFT_PREVIEWABLE_EXTS,
+  buildZCraftDownloadUrl,
+  buildZCraftPreviewUrl,
+  dirNameFromPath,
+  fetchZCraftFileMeta,
+  getPreviewDpiForExt,
+  openLocalZCraftPath,
+  type ZCraftFileMeta,
+} from '@/lib/zcraft-links'
+import { cn } from '@/lib/utils'
+
+interface ZCraftCopyDestination {
+  id: string
+  label: string
+  kind: string
+  path: string
+}
+
+interface InspectSheetSummary {
+  name: string
+  row_count?: number
+  col_count?: number
+}
+
+interface InspectRangeSlice {
+  headers?: string[]
+  rows?: string[][]
+  sheet?: string
+  range?: string
+}
+
+interface InspectSnapshot {
+  page_count?: number
+  markdown?: string
+  markdown_truncated?: boolean
+  can_preview?: boolean
+  sheets?: InspectSheetSummary[]
+  active_sheet?: string | null
+  range_slice?: InspectRangeSlice | null
+}
+
+interface QuickOpenFileEntry {
+  path: string
+  name: string
+  source: 'hub' | 'workspace'
+}
+
+const PANEL_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1]
+
+const TRANSITION_BY_STYLE: Readonly<Record<PreviewAnimationStyle, Transition>> = {
+  smooth_glide: { duration: 0.34, ease: PANEL_EASE },
+  spring_snap: { type: 'spring', stiffness: 380, damping: 32, mass: 0.85 },
+  crisp_fade: { duration: 0.18, ease: 'easeOut' },
+  instant: { duration: 0 },
+}
+
+const STUDIO_DEMO_TABS: readonly GlobalPreviewItem[] = [
+  {
+    id: 'demo:prd',
+    kind: 'markdown',
+    title: 'PRD.md',
+    ext: 'md',
+    inlineContent: [
+      '## PRD — `zenko-preview`',
+      '',
+      'A unified multi-tab preview sidebar for documents, spreadsheets, Markdown, code, and live websites.',
+      '',
+      '- Instant pure-Rust **PDF, PPTX & DOCX** continuous scroll',
+      '- Native interactive **XLSX / CSV** sheet grid with tab switching',
+      '- Sandboxed live **`https://`** website preview with 1-click `+` opener',
+    ].join('\n'),
+  },
+  {
+    id: 'demo:deck',
+    kind: 'document',
+    title: 'Team-Briefing.pptx',
+    ext: 'pptx',
+    pageCount: 5,
+    inlineContent: '## Slide 1 — AGI & RSI Briefing\n\n- Executive framing\n- Architecture diagram\n- Evaluation checklist',
+  },
+  {
+    id: 'demo:sheet',
+    kind: 'sheet',
+    title: 'Q4-Model.xlsx',
+    ext: 'xlsx',
+    inlineContent: '| Metric | Q3 | Q4 | Delta |\n| --- | --- | --- | --- |\n| Latency (p95) | 420 ms | 38 ms | -91% |\n| Peak RAM | 112 MB | 60 MB | -46% |',
+  },
+  {
+    id: 'demo:web',
+    kind: 'website',
+    title: 'rust-lang.org',
+    url: 'https://www.rust-lang.org/',
+    ext: 'web',
+  },
+]
+
+function PreviewPageFrame({
+  path,
+  ext,
+  filename,
+  page,
+  totalPages,
+  unitPrefix,
+  badgeStyle,
+  onInvalidPage,
+}: {
+  path: string
+  ext: string
+  filename: string
+  page: number
+  totalPages: number
+  unitPrefix: string
+  badgeStyle: PreviewPageBadgeStyle
+  onInvalidPage: (page: number) => void
+}) {
+  const [loaded, setLoaded] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const dpi = getPreviewDpiForExt(ext)
+  const src = buildZCraftPreviewUrl(path, page, dpi)
+
+  useEffect(() => {
+    setLoaded(false)
+    setFailed(false)
+  }, [path, page, dpi])
+
+  if (failed) return null
+
+  return (
+    <div className="relative w-full overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]/35 shadow-[0_6px_24px_rgba(0,0,0,0.18)]">
+      {!loaded ? (
+        <div className="flex aspect-[16/10] w-full items-center justify-center bg-[var(--surface)]/55">
+          <Loader2 className="size-4 animate-spin text-[var(--muted)]" />
+        </div>
+      ) : null}
+      <img
+        src={src}
+        alt={`${filename} ${unitPrefix} ${page}`}
+        loading={page <= 6 ? 'eager' : 'lazy'}
+        decoding="async"
+        onLoad={() => setLoaded(true)}
+        onError={() => {
+          setFailed(true)
+          onInvalidPage(page)
+        }}
+        className={cn(
+          'block h-auto w-full object-contain transition-opacity duration-200',
+          loaded ? 'opacity-100' : 'hidden opacity-0',
+        )}
+      />
+      {loaded && totalPages > 0 && badgeStyle !== 'hidden' ? (
+        <span
+          className={cn(
+            'pointer-events-none absolute right-2.5 bottom-2.5 font-mono text-[10.5px] font-medium tabular-nums',
+            badgeStyle === 'floating_pill'
+              ? 'rounded-md border border-[var(--border)]/80 bg-[var(--bg)]/85 px-2 py-0.5 text-[var(--fg)] backdrop-blur-md'
+              : 'px-1.5 py-0.5 text-[var(--muted)]',
+          )}
+        >
+          {unitPrefix} {page} / {totalPages}
+        </span>
+      ) : null}
+    </div>
+  )
+}
+
+function SheetGridViewer({
+  inspectData,
+  activeSheet,
+  onSelectSheet,
+  loading,
+}: {
+  inspectData: InspectSnapshot | null
+  activeSheet: string | null
+  onSelectSheet: (sheet: string) => void
+  loading: boolean
+}) {
+  const sheets = inspectData?.sheets ?? []
+  const slice = inspectData?.range_slice
+  const headers = slice?.headers ?? []
+  const rows = slice?.rows ?? []
+
+  if (loading && rows.length === 0 && !inspectData?.markdown) {
+    return (
+      <div className="flex items-center gap-2 px-5 py-8 text-xs text-[var(--muted)]">
+        <Loader2 className="size-4 animate-spin text-[var(--accent)]" />
+        <span>Loading spreadsheet…</span>
+      </div>
+    )
+  }
+
+  if (headers.length === 0 && rows.length === 0) {
+    return inspectData?.markdown ? (
+      <div className="mx-auto w-full max-w-3xl px-5 py-5">
+        <Markdown>{inspectData.markdown}</Markdown>
+      </div>
+    ) : (
+      <div className="px-5 py-8 text-xs text-[var(--muted)]">Spreadsheet has no visible cells.</div>
+    )
+  }
+
+  return (
+    <div className="flex h-full flex-col">
+      {sheets.length > 1 ? (
+        <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-[var(--border)] bg-[var(--surface)]/45 px-3 py-1.5 no-scrollbar">
+          {sheets.map((sh) => {
+            const selected = (activeSheet || inspectData?.active_sheet) === sh.name
+            return (
+              <button
+                key={sh.name}
+                type="button"
+                onClick={() => onSelectSheet(sh.name)}
+                className={cn(
+                  'inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
+                  selected
+                    ? 'border border-[var(--border)] bg-[var(--bg)] text-[var(--fg)]'
+                    : 'text-[var(--muted)] hover:bg-[var(--bg)]/55 hover:text-[var(--fg)]',
+                )}
+              >
+                <Table2 className="size-3 text-[var(--accent)]" />
+                <span>{sh.name}</span>
+              </button>
+            )
+          })}
+        </div>
+      ) : null}
+
+      <div className="min-h-0 flex-1 overflow-auto p-3">
+        <div className="overflow-x-auto rounded-xl border border-[var(--border)] bg-[var(--surface)]/30">
+          <table className="w-full border-collapse text-left font-mono text-[11.5px]">
+            {headers.length > 0 ? (
+              <thead>
+                <tr className="border-b border-[var(--border)] bg-[var(--surface)]">
+                  <th className="w-9 border-r border-[var(--border)] px-2 py-1.5 text-center text-[10px] text-[var(--muted)]">
+                    #
+                  </th>
+                  {headers.map((col, idx) => (
+                    <th
+                      key={`${col}-${idx}`}
+                      className="border-r border-[var(--border)]/70 px-2.5 py-1.5 font-semibold text-[var(--fg)] last:border-r-0"
+                    >
+                      {col}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+            ) : null}
+            <tbody>
+              {rows.map((row, rIdx) => (
+                <tr
+                  key={rIdx}
+                  className="border-b border-[var(--border)]/50 transition-colors last:border-b-0 hover:bg-[var(--surface)]/55"
+                >
+                  <td className="border-r border-[var(--border)] bg-[var(--surface)]/40 px-2 py-1 text-center text-[10px] text-[var(--muted)] tabular-nums">
+                    {rIdx + 1}
+                  </td>
+                  {row.map((cell, cIdx) => (
+                    <td
+                      key={cIdx}
+                      className="max-w-[220px] truncate border-r border-[var(--border)]/40 px-2.5 py-1 text-[var(--fg)] last:border-r-0"
+                    >
+                      {cell}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export function GlobalPreviewSidebar({
+  inlinePreview = false,
+  uiOverride,
+  hidden = false,
+}: {
+  inlinePreview?: boolean
+  uiOverride?: UiCustomization
+  hidden?: boolean
+}) {
+  const ctx = useGlobalPreview()
+  const reducedMotion = useReducedMotion()
+
+  // Demo state for live interactive Appearance Studio preview mode
+  const [demoTabs, setDemoTabs] = useState<GlobalPreviewItem[]>([...STUDIO_DEMO_TABS])
+  const [demoActiveId, setDemoActiveId] = useState<string>(STUDIO_DEMO_TABS[0].id)
+
+  const previewConfig: ResolvedPreviewSidebarConfig = inlinePreview
+    ? resolvePreviewSidebarConfig(uiOverride?.components.preview_sidebar)
+    : ctx.previewConfig
+  const iconStyle: ZCraftIconStyle = inlinePreview
+    ? ((uiOverride?.components.chat_page.chatcn_zcraft_icon_style as ZCraftIconStyle) || 'colored')
+    : ctx.iconStyle
+  const sidebarChrome = inlinePreview
+    ? (uiOverride ? resolveComponentChrome(uiOverride.components.chat_page, 'preview_sidebar') : '')
+    : ctx.sidebarChrome
+  const sidebarTabsChrome = inlinePreview
+    ? (uiOverride
+        ? resolveComponentChrome(uiOverride.components.chat_page, 'preview_sidebar_tabs')
+        : '')
+    : ctx.sidebarTabsChrome
+  const sidebarToolbarChrome = inlinePreview
+    ? (uiOverride
+        ? resolveComponentChrome(uiOverride.components.chat_page, 'preview_sidebar_toolbar')
+        : '')
+    : ctx.sidebarToolbarChrome
+
+  const tabs = inlinePreview ? demoTabs : ctx.openTabs
+  const target = inlinePreview
+    ? (demoTabs.find((t) => t.id === demoActiveId) ?? demoTabs[0] ?? null)
+    : ctx.activeItem
+
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
+  )
+  const [expanded, setExpanded] = useState(false)
+  const [viewMode, setViewMode] = useState<'preview' | 'source'>('preview')
+  const [sheetPrintMode, setSheetPrintMode] = useState(false)
+  const [activeSheet, setActiveSheet] = useState<string | null>(null)
+  const [fileMeta, setFileMeta] = useState<ZCraftFileMeta | null>(null)
+  const [inspectData, setInspectData] = useState<InspectSnapshot | null>(null)
+  const [rawTextContent, setRawTextContent] = useState<string>('')
+  const [contentLoading, setContentLoading] = useState(false)
+  const [pageCap, setPageCap] = useState<number | null>(null)
+  const [liveQa, setLiveQa] = useState<GlobalPreviewQaPayload | null>(null)
+  const [qaLoading, setQaLoading] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [newTabOpen, setNewTabOpen] = useState(false)
+  const [newTabInput, setNewTabInput] = useState('')
+  const [quickFiles, setQuickFiles] = useState<QuickOpenFileEntry[]>([])
+  const [quickFilesLoading, setQuickFilesLoading] = useState(false)
+  const [destinations, setDestinations] = useState<ZCraftCopyDestination[]>([])
+  const [copyBusy, setCopyBusy] = useState(false)
+  const [openBusy, setOpenBusy] = useState<'file' | 'folder' | null>(null)
+  const [copiedFlash, setCopiedFlash] = useState(false)
+  const [actionStatus, setActionStatus] = useState<string | null>(null)
+  const [websiteDraftUrl, setWebsiteDraftUrl] = useState('')
+  const [iframeReloadKey, setIframeReloadKey] = useState(0)
+
+  const menuRef = useRef<HTMLDivElement>(null)
+  const newTabRef = useRef<HTMLDivElement>(null)
+  const statusTimerRef = useRef<number | null>(null)
+
+  const flashStatus = useCallback((msg: string) => {
+    setActionStatus(msg)
+    if (statusTimerRef.current !== null) window.clearTimeout(statusTimerRef.current)
+    statusTimerRef.current = window.setTimeout(() => setActionStatus(null), 2400)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (statusTimerRef.current !== null) window.clearTimeout(statusTimerRef.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (inlinePreview) return
+    const onResize = () => setIsDesktop(window.innerWidth >= 1024)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [inlinePreview])
+
+  // Close popovers on outside click
+  useEffect(() => {
+    if (!menuOpen && !newTabOpen) return
+    const onPointerDown = (e: PointerEvent) => {
+      const node = e.target as Node
+      if (menuOpen && menuRef.current && !menuRef.current.contains(node)) setMenuOpen(false)
+      if (newTabOpen && newTabRef.current && !newTabRef.current.contains(node)) setNewTabOpen(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => document.removeEventListener('pointerdown', onPointerDown)
+  }, [menuOpen, newTabOpen])
+
+  // Escape closes popovers or the global preview sidebar
+  useEffect(() => {
+    if (inlinePreview || !target || hidden) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        if (newTabOpen) setNewTabOpen(false)
+        else if (menuOpen) setMenuOpen(false)
+        else ctx.closeAll()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [ctx, hidden, inlinePreview, menuOpen, newTabOpen, target])
+
+  // Load metadata & content whenever the active tab changes
+  useEffect(() => {
+    if (!target) return
+    setViewMode('preview')
+    setSheetPrintMode(false)
+    setActiveSheet(null)
+    setPageCap(null)
+    setLiveQa(target.embeddedQa ?? null)
+    setMenuOpen(false)
+    setActionStatus(null)
+    setFileMeta(null)
+    setInspectData(null)
+    setRawTextContent(target.inlineContent ?? '')
+    setWebsiteDraftUrl(target.url ?? '')
+    setIframeReloadKey(0)
+
+    if (inlinePreview || target.kind === 'website' || !target.path) {
+      setContentLoading(false)
+      return
+    }
+
+    const encodedPath = encodeURIComponent(target.path)
+    setContentLoading(true)
+    let active = true
+
+    void fetchZCraftFileMeta(target.path).then((meta) => {
+      if (active && meta) setFileMeta(meta)
+    })
+
+    if (target.kind === 'document' || target.kind === 'sheet') {
+      void fetch(`/api/zcraft/inspect?path=${encodedPath}`)
+        .then((resp) => (resp.ok ? resp.json() : null))
+        .then((data: InspectSnapshot | null) => {
+          if (active && data) {
+            setInspectData(data)
+            if (data.active_sheet) setActiveSheet(data.active_sheet)
+            if (data.markdown) setRawTextContent(data.markdown)
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (active) setContentLoading(false)
+        })
+    } else if (target.kind === 'markdown' || target.kind === 'code') {
+      void fetch(buildZCraftDownloadUrl(target.path))
+        .then((resp) => (resp.ok ? resp.text() : ''))
+        .then((text) => {
+          if (active) setRawTextContent(text)
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (active) setContentLoading(false)
+        })
+    } else {
+      setContentLoading(false)
+    }
+
+    return () => {
+      active = false
+    }
+  }, [inlinePreview, target?.id, target?.path, target?.url, target?.kind])
+
+  // Reload spreadsheet slice when switching sheets
+  const handleSelectSheet = useCallback(
+    async (sheetName: string) => {
+      setActiveSheet(sheetName)
+      if (inlinePreview || !target?.path) return
+      setContentLoading(true)
+      try {
+        const resp = await fetch(
+          `/api/zcraft/inspect?path=${encodeURIComponent(target.path)}&sheet=${encodeURIComponent(sheetName)}`,
+        )
+        if (resp.ok) {
+          const data = (await resp.json()) as InspectSnapshot
+          setInspectData(data)
+        }
+      } finally {
+        setContentLoading(false)
+      }
+    },
+    [inlinePreview, target?.path],
+  )
+
+  const handleInvalidPage = useCallback((failedPage: number) => {
+    if (failedPage > 1) {
+      setPageCap((prev) => (prev === null ? failedPage - 1 : Math.min(prev, failedPage - 1)))
+    }
+  }, [])
+
+  // Populate quick-open file suggestions when clicking `+`
+  const openQuickNewTabPopover = async () => {
+    const next = !newTabOpen
+    setNewTabOpen(next)
+    setNewTabInput('')
+    if (!next || inlinePreview || quickFiles.length > 0) return
+    setQuickFilesLoading(true)
+    try {
+      const [hubResp, wsResp] = await Promise.all([
+        fetch('/api/hub').catch(() => null),
+        fetch('/api/workspace/files?q=&limit=16').catch(() => null),
+      ])
+      const entries: QuickOpenFileEntry[] = []
+      if (hubResp && hubResp.ok) {
+        const hubData = (await hubResp.json()) as {
+          categories?: Array<{ files?: Array<{ rel_path?: string; name?: string }> }>
+        }
+        for (const cat of hubData.categories ?? []) {
+          for (const f of cat.files ?? []) {
+            if (f.rel_path) {
+              entries.push({
+                path: f.rel_path.startsWith('hub:') ? f.rel_path : `hub:${f.rel_path}`,
+                name: f.name || f.rel_path,
+                source: 'hub',
+              })
+            }
+          }
+        }
+      }
+      if (wsResp && wsResp.ok) {
+        const wsData = (await wsResp.json()) as { files?: Array<{ path?: string; name?: string }> }
+        for (const f of wsData.files ?? []) {
+          if (f.path) {
+            entries.push({ path: f.path, name: f.name || f.path, source: 'workspace' })
+          }
+        }
+      }
+      setQuickFiles(entries.slice(0, 24))
+    } finally {
+      setQuickFilesLoading(false)
+    }
+  }
+
+  const handleQuickOpenSubmit = (e: FormEvent) => {
+    e.preventDefault()
+    const raw = newTabInput.trim()
+    if (!raw) return
+    const looksLikeUrl =
+      raw.startsWith('http://') ||
+      raw.startsWith('https://') ||
+      (raw.includes('.') && !raw.includes('/') && !raw.startsWith('hub:'))
+    if (looksLikeUrl) {
+      const webItem = createWebsitePreviewItem(raw)
+      if (webItem) {
+        if (inlinePreview) {
+          setDemoTabs((prev) => (prev.some((t) => t.id === webItem.id) ? prev : [...prev, webItem]))
+          setDemoActiveId(webItem.id)
+        } else {
+          ctx.openItem(webItem)
+        }
+        setNewTabOpen(false)
+        setNewTabInput('')
+        return
+      }
+    }
+    const fileItem = createFilePreviewItem(raw)
+    if (inlinePreview) {
+      setDemoTabs((prev) => (prev.some((t) => t.id === fileItem.id) ? prev : [...prev, fileItem]))
+      setDemoActiveId(fileItem.id)
+    } else {
+      ctx.openItem(fileItem)
+    }
+    setNewTabOpen(false)
+    setNewTabInput('')
+  }
+
+  if (!target || (hidden && !inlinePreview)) return null
+
+  const filePath = target.path ?? ''
+  const canRasterPreview = Boolean(filePath && ZCRAFT_PREVIEWABLE_EXTS.has(target.ext))
+  const desc = getZCraftFormatDescriptor(target.ext)
+  const downloadUrl = filePath ? buildZCraftDownloadUrl(filePath) : ''
+  const canOpenLocal = Boolean(fileMeta?.can_open_local && filePath)
+  const displayDir = fileMeta?.display_dir || (filePath ? dirNameFromPath(filePath) : '')
+  const fullLocalPath = fileMeta?.local_path || filePath
+  const textPayload = rawTextContent.trim() || inspectData?.markdown?.trim() || ''
+
+  const rawPageCount = Math.max(
+    1,
+    Math.min(60, inspectData?.page_count ?? target.pageCount ?? liveQa?.unit_count ?? 1),
+  )
+  const totalPages = pageCap !== null ? Math.max(1, Math.min(rawPageCount, pageCap)) : rawPageCount
+  const unitPrefix = target.ext === 'pptx' ? 'Slide' : 'Page'
+
+  const handleCopyText = async (text: string, label: string) => {
+    if (!text) return
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedFlash(true)
+      flashStatus(label)
+      window.setTimeout(() => setCopiedFlash(false), 1600)
+    } catch {
+      flashStatus(label)
+    }
+  }
+
+  const handlePrimaryCopy = async () => {
+    if (target.kind === 'website' && target.url) {
+      await handleCopyText(target.url, 'Copied URL')
+      return
+    }
+    if ((viewMode === 'source' || target.kind === 'markdown' || target.kind === 'code') && textPayload) {
+      await handleCopyText(textPayload, 'Copied content')
+      return
+    }
+    await handleCopyText(fullLocalPath || target.title, 'Copied local path')
+  }
+
+  const handleLocalOpen = async (mode: 'file' | 'folder', e?: MouseEvent) => {
+    e?.stopPropagation()
+    if (!filePath || openBusy || inlinePreview) return
+    if (!canOpenLocal) {
+      if (mode === 'folder') await handleCopyText(fullLocalPath, 'Copied local path')
+      return
+    }
+    setOpenBusy(mode)
+    try {
+      const res = await openLocalZCraftPath(filePath, mode)
+      if (res.ok) {
+        flashStatus(
+          mode === 'folder'
+            ? `Opened ${res.display_dir ?? displayDir}`
+            : `Opened ${res.filename ?? target.title}`,
+        )
+      } else {
+        flashStatus(res.error ?? `Could not open ${mode}`)
+      }
+    } finally {
+      setOpenBusy(null)
+    }
+  }
+
+  const toggleMenu = async () => {
+    const next = !menuOpen
+    setMenuOpen(next)
+    if (next && !inlinePreview && destinations.length === 0) {
+      try {
+        const resp = await fetch(ZCRAFT_API.destinations)
+        if (resp.ok) {
+          const data = (await resp.json()) as { destinations?: ZCraftCopyDestination[] }
+          if (Array.isArray(data.destinations)) setDestinations(data.destinations)
+        }
+      } catch {
+        // Ignore offline errors cleanly
+      }
+    }
+  }
+
+  const handleSaveCopy = async (targetId: string) => {
+    if (!filePath || copyBusy || inlinePreview) return
+    setCopyBusy(true)
+    try {
+      const resp = await fetch(ZCRAFT_API.copy, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source: filePath, target_id: targetId }),
+      })
+      const data = (await resp.json()) as { ok?: boolean; display_path?: string; error?: string }
+      if (resp.ok && data.ok) {
+        flashStatus(`Saved to ${data.display_path ?? targetId}`)
+        setMenuOpen(false)
+      } else {
+        flashStatus(data.error ?? 'Failed to save copy')
+      }
+    } catch {
+      flashStatus('Failed to save copy')
+    } finally {
+      setCopyBusy(false)
+    }
+  }
+
+  const runLiveQa = async () => {
+    if (!filePath || qaLoading || inlinePreview) return
+    setQaLoading(true)
+    try {
+      const resp = await fetch(`${ZCRAFT_API.qa}?path=${encodeURIComponent(filePath)}`)
+      if (resp.ok) {
+        const data = (await resp.json()) as { qa?: GlobalPreviewQaPayload }
+        if (data.qa) {
+          setLiveQa(data.qa)
+          flashStatus(`QA ${data.qa.score_0_100}/100`)
+        }
+      }
+    } finally {
+      setQaLoading(false)
+    }
+  }
+
+  const handleSelectTab = (id: string) => {
+    if (inlinePreview) setDemoActiveId(id)
+    else ctx.selectTab(id)
+  }
+
+  const handleCloseTab = (id: string) => {
+    if (inlinePreview) {
+      if (demoTabs.length <= 1) return
+      const next = demoTabs.filter((t) => t.id !== id)
+      setDemoTabs(next)
+      if (demoActiveId === id) setDemoActiveId(next[0].id)
+      return
+    }
+    ctx.closeTab(id)
+  }
+
+  const handleWebsiteNavigate = (e: FormEvent) => {
+    e.preventDefault()
+    const normalized = normalizeSafeWebsiteUrl(websiteDraftUrl)
+    if (!normalized) {
+      flashStatus('Enter a valid http(s) URL')
+      return
+    }
+    if (inlinePreview) {
+      setDemoTabs((prev) =>
+        prev.map((t) => (t.id === target.id ? { ...t, url: normalized } : t)),
+      )
+    } else {
+      ctx.navigateWebsiteTab(target.id, normalized)
+    }
+    setWebsiteDraftUrl(normalized)
+    setIframeReloadKey((k) => k + 1)
+  }
+
+  const filteredQuickFiles = quickFiles.filter((f) => {
+    const q = newTabInput.trim().toLowerCase()
+    if (!q) return true
+    return f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q)
+  })
+
+  const showSourceToggle = target.kind !== 'website' && target.kind !== 'image'
+  const desktopWidth = expanded ? '100%' : PREVIEW_WIDTH_DESKTOP[previewConfig.widthPreset]
+  const panelTransition: Transition = reducedMotion
+    ? { duration: 0.08 }
+    : TRANSITION_BY_STYLE[previewConfig.animationStyle]
+
+  const renderActiveContent = () => {
+    if (target.kind === 'website') {
+      const safeUrl = target.url || ''
+      if (inlinePreview) {
+        return (
+          <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+            <Globe className="size-8 text-[var(--accent)]" />
+            <div className="font-mono text-xs text-[var(--fg)]">{safeUrl}</div>
+            <div className="max-w-xs text-[11.5px] text-[var(--muted)]">
+              Live sandboxed website preview renders here with editable URL bar, Reload, and Open in New Tab.
+            </div>
+          </div>
+        )
+      }
+      return (
+        <div className="flex h-full flex-col">
+          <div className="relative min-h-0 flex-1 bg-white">
+            <iframe
+              key={`${target.id}-${safeUrl}-${iframeReloadKey}`}
+              src={safeUrl}
+              title={target.title}
+              sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
+              referrerPolicy="no-referrer"
+              className="h-full w-full border-0"
+            />
+          </div>
+          <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border)] bg-[var(--surface)]/75 px-3 py-1.5 text-[11px] text-[var(--muted)]">
+            <span className="truncate">
+              If a website blocks embedded frames, open it directly in a browser tab.
+            </span>
+            <a
+              href={safeUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex shrink-0 items-center gap-1 font-medium text-[var(--accent)] hover:underline"
+            >
+              <span>Open tab</span>
+              <ExternalLink className="size-3" />
+            </a>
+          </div>
+        </div>
+      )
+    }
+
+    if (target.kind === 'image') {
+      return (
+        <div className="flex h-full items-center justify-center overflow-auto p-5">
+          {downloadUrl ? (
+            <img
+              src={downloadUrl}
+              alt={target.title}
+              className="max-h-full max-w-full rounded-xl border border-[var(--border)] object-contain shadow-sm"
+            />
+          ) : null}
+        </div>
+      )
+    }
+
+    if (viewMode === 'source') {
+      return (
+        <div className="mx-auto w-full max-w-3xl px-5 py-5">
+          {contentLoading && !textPayload ? (
+            <div className="flex items-center gap-2 py-8 text-xs text-[var(--muted)]">
+              <Loader2 className="size-4 animate-spin text-[var(--accent)]" />
+              <span>Loading source…</span>
+            </div>
+          ) : textPayload ? (
+            <pre className="overflow-x-auto rounded-xl border border-[var(--border)] bg-[var(--surface)]/55 p-4 font-mono text-[12px] leading-relaxed whitespace-pre-wrap text-[var(--fg)]">
+              {textPayload}
+            </pre>
+          ) : (
+            <div className="py-10 text-center text-xs text-[var(--muted)]">
+              Source text is unavailable for this file.
+            </div>
+          )}
+        </div>
+      )
+    }
+
+    if (target.kind === 'sheet') {
+      if (sheetPrintMode && canRasterPreview && !inlinePreview) {
+        return (
+          <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-5 py-5">
+            {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((pageNum) => (
+              <PreviewPageFrame
+                key={`${filePath}-${pageNum}`}
+                path={filePath}
+                ext={target.ext}
+                filename={target.title}
+                page={pageNum}
+                totalPages={totalPages}
+                unitPrefix="Sheet"
+                badgeStyle={previewConfig.pageBadgeStyle}
+                onInvalidPage={handleInvalidPage}
+              />
+            ))}
+          </div>
+        )
+      }
+      if (inlinePreview && textPayload) {
+        return (
+          <div className="mx-auto w-full max-w-3xl px-5 py-5">
+            <Markdown>{textPayload}</Markdown>
+          </div>
+        )
+      }
+      return (
+        <SheetGridViewer
+          inspectData={inspectData}
+          activeSheet={activeSheet}
+          onSelectSheet={(sh) => void handleSelectSheet(sh)}
+          loading={contentLoading}
+        />
+      )
+    }
+
+    if (target.kind === 'markdown') {
+      return (
+        <div className="mx-auto w-full max-w-2xl px-6 py-6">
+          {contentLoading && !textPayload ? (
+            <div className="flex items-center gap-2 py-8 text-xs text-[var(--muted)]">
+              <Loader2 className="size-4 animate-spin text-[var(--accent)]" />
+              <span>Loading Markdown…</span>
+            </div>
+          ) : textPayload ? (
+            <Markdown>{textPayload}</Markdown>
+          ) : (
+            <div className="py-8 text-xs text-[var(--muted)]">Empty Markdown document.</div>
+          )}
+        </div>
+      )
+    }
+
+    if (target.kind === 'code') {
+      if (target.ext === 'html' && textPayload && !inlinePreview) {
+        return (
+          <iframe
+            title={target.title}
+            srcDoc={textPayload}
+            sandbox="allow-scripts"
+            className="h-full w-full border-0 bg-white"
+          />
+        )
+      }
+      return (
+        <div className="mx-auto w-full max-w-3xl px-5 py-5">
+          {contentLoading && !textPayload ? (
+            <div className="flex items-center gap-2 py-8 text-xs text-[var(--muted)]">
+              <Loader2 className="size-4 animate-spin text-[var(--accent)]" />
+              <span>Loading file…</span>
+            </div>
+          ) : (
+            <pre className="overflow-x-auto rounded-xl border border-[var(--border)] bg-[var(--surface)]/55 p-4 font-mono text-[12px] leading-relaxed text-[var(--fg)]">
+              {textPayload || 'Empty file.'}
+            </pre>
+          )}
+        </div>
+      )
+    }
+
+    // Default `document` kind (PDF, PPTX, DOCX, etc.)
+    if (inlinePreview) {
+      return (
+        <div className="mx-auto flex w-full max-w-xl flex-col gap-3 p-5">
+          <div className="relative overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
+            <div className="border-l-2 border-[var(--accent)] pl-3">
+              <div className="font-mono text-[10px] tracking-wider text-[var(--accent)] uppercase">
+                Live Slide Preview
+              </div>
+              <div className="mt-1 text-base font-semibold text-[var(--fg)]">AGI &amp; RSI Briefing</div>
+              <div className="mt-1 text-xs text-[var(--muted)]">
+                Fast cached pure-Rust slide renderer with continuous scroll.
+              </div>
+            </div>
+            {previewConfig.pageBadgeStyle !== 'hidden' ? (
+              <span
+                className={cn(
+                  'absolute right-2.5 bottom-2.5 font-mono text-[10.5px] font-medium tabular-nums',
+                  previewConfig.pageBadgeStyle === 'floating_pill'
+                    ? 'rounded-md border border-[var(--border)] bg-[var(--bg)]/85 px-2 py-0.5 text-[var(--fg)]'
+                    : 'px-1.5 py-0.5 text-[var(--muted)]',
+                )}
+              >
+                Slide 1 / 5
+              </span>
+            ) : null}
+          </div>
+        </div>
+      )
+    }
+
+    if (canRasterPreview) {
+      return (
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-5 py-5">
+          {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((pageNum) => (
+            <PreviewPageFrame
+              key={`${filePath}-${pageNum}`}
+              path={filePath}
+              ext={target.ext}
+              filename={target.title}
+              page={pageNum}
+              totalPages={totalPages}
+              unitPrefix={unitPrefix}
+              badgeStyle={previewConfig.pageBadgeStyle}
+              onInvalidPage={handleInvalidPage}
+            />
+          ))}
+        </div>
+      )
+    }
+
+    return (
+      <div className="flex flex-col items-center gap-3 py-12 text-center">
+        <ZCraftFileIcon ext={target.ext} iconStyle={iconStyle} size="md" />
+        <div className="text-xs text-[var(--muted)]">{target.title}</div>
+      </div>
+    )
+  }
+
+  const innerBody = (
+    <div className="flex h-full w-full min-w-[320px] flex-col">
+      {/* Row 1: Minimal Multi-Tab Header Bar */}
+      <div
+        className={cn(
+          'flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] px-2.5',
+          sidebarTabsChrome,
+        )}
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto no-scrollbar">
+          {tabs.map((tab) => {
+            const isActive = tab.id === target.id
+            return (
+              <div
+                key={tab.id}
+                role="tab"
+                aria-selected={isActive}
+                tabIndex={0}
+                onClick={() => handleSelectTab(tab.id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    handleSelectTab(tab.id)
+                  }
+                }}
+                className={cn(
+                  'group flex max-w-[220px] shrink-0 cursor-pointer items-center gap-1.5 px-2 py-1 text-[12.5px] transition-colors duration-150',
+                  isActive
+                    ? PREVIEW_TAB_ACTIVE_CLASSES[previewConfig.tabStyle]
+                    : PREVIEW_TAB_IDLE_CLASSES[previewConfig.tabStyle],
+                )}
+              >
+                <ZenkoTooltip
+                  label={
+                    tab.kind === 'website'
+                      ? tab.url || tab.title
+                      : canOpenLocal
+                        ? `Open ${tab.title} in desktop app`
+                        : tab.title
+                  }
+                  side="bottom"
+                  disabled={!isActive}
+                >
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      if (!isActive || tab.kind === 'website') return
+                      void handleLocalOpen('file', e)
+                    }}
+                    aria-label={tab.title}
+                    className="inline-flex shrink-0 items-center justify-center rounded transition-transform hover:scale-105"
+                  >
+                    {isActive && openBusy === 'file' ? (
+                      <Loader2 className="size-3.5 animate-spin text-[var(--accent)]" />
+                    ) : (
+                      <ZCraftFileIcon
+                        ext={tab.ext}
+                        iconStyle={iconStyle}
+                        size="sm"
+                        className="!size-5 !rounded-[5px]"
+                      />
+                    )}
+                  </button>
+                </ZenkoTooltip>
+                <span className="truncate font-medium">{tab.title}</span>
+                <ZenkoTooltip label="Close tab" side="bottom">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      handleCloseTab(tab.id)
+                    }}
+                    aria-label={`Close ${tab.title}`}
+                    className="inline-flex size-4 shrink-0 items-center justify-center rounded text-[var(--muted)] opacity-70 transition-colors hover:bg-[var(--bg)] hover:text-[var(--fg)] hover:opacity-100"
+                  >
+                    <X className="size-3" />
+                  </button>
+                </ZenkoTooltip>
+              </div>
+            )
+          })}
+
+          {previewConfig.showOpenNewTabButton ? (
+            <div ref={newTabRef} className="relative shrink-0">
+              <ZenkoTooltip label="Open website URL or file" side="bottom">
+                <button
+                  type="button"
+                  onClick={() => void openQuickNewTabPopover()}
+                  aria-label="Open new preview tab"
+                  className="inline-flex size-7 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--fg)]"
+                >
+                  <Plus className="size-3.5" />
+                </button>
+              </ZenkoTooltip>
+
+              <AnimatePresence>
+                {newTabOpen ? (
+                  <motion.div
+                    initial={{ opacity: 0, y: -4, scale: 0.97 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -4, scale: 0.97 }}
+                    transition={{ duration: 0.16, ease: PANEL_EASE }}
+                    className="absolute top-full left-0 z-50 mt-1.5 w-72 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] p-2 text-[12px] text-[var(--fg)] shadow-[0_14px_34px_rgba(0,0,0,0.42)]"
+                  >
+                    <form onSubmit={handleQuickOpenSubmit} className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={newTabInput}
+                        onChange={(e) => setNewTabInput(e.target.value)}
+                        placeholder="https://… or workspace / hub path"
+                        autoFocus
+                        className="h-8 min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 text-[11.5px] text-[var(--fg)] placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        className="h-8 shrink-0 rounded-lg bg-[var(--accent)] px-2.5 text-[11px] font-medium text-[var(--primary-fg)] hover:opacity-90"
+                      >
+                        Open
+                      </button>
+                    </form>
+
+                    {!inlinePreview ? (
+                      <div className="mt-2 max-h-48 overflow-y-auto">
+                        {quickFilesLoading ? (
+                          <div className="flex items-center gap-1.5 px-2 py-2 text-[11px] text-[var(--muted)]">
+                            <Loader2 className="size-3 animate-spin" />
+                            <span>Loading Hub &amp; workspace files…</span>
+                          </div>
+                        ) : filteredQuickFiles.length > 0 ? (
+                          filteredQuickFiles.slice(0, 12).map((f) => (
+                            <button
+                              key={f.path}
+                              type="button"
+                              onClick={() => {
+                                ctx.openFile(f.path, { title: f.name })
+                                setNewTabOpen(false)
+                              }}
+                              className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[11.5px] transition-colors hover:bg-[var(--bg)]"
+                            >
+                              <span className="truncate text-[var(--fg)]">{f.name}</span>
+                              <span className="shrink-0 font-mono text-[10px] text-[var(--muted)]">
+                                {f.source}
+                              </span>
+                            </button>
+                          ))
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </motion.div>
+                ) : null}
+              </AnimatePresence>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-0.5">
+          {!inlinePreview && isDesktop ? (
+            <ZenkoTooltip label={expanded ? 'Split view' : 'Expand preview'} side="bottom">
+              <button
+                type="button"
+                onClick={() => setExpanded((v) => !v)}
+                aria-label={expanded ? 'Return to split view' : 'Expand preview'}
+                className="inline-flex size-7 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--fg)]"
+              >
+                {expanded ? <Shrink className="size-3.5" /> : <Maximize2 className="size-3.5" />}
+              </button>
+            </ZenkoTooltip>
+          ) : null}
+
+          {!inlinePreview ? (
+            <ZenkoTooltip label="Close preview" shortcut="Esc" side="bottom">
+              <button
+                type="button"
+                onClick={ctx.closeAll}
+                aria-label="Close preview sidebar"
+                className="inline-flex size-7 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--fg)]"
+              >
+                <PanelRightClose className="size-4" />
+              </button>
+            </ZenkoTooltip>
+          ) : null}
+        </div>
+      </div>
+
+      {/* Row 2: Context-Aware Minimal Action Sub-Bar */}
+      <div
+        className={cn(
+          'flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] px-3',
+          sidebarToolbarChrome,
+        )}
+      >
+        {target.kind === 'website' ? (
+          <>
+            <form onSubmit={handleWebsiteNavigate} className="flex min-w-0 flex-1 items-center gap-1.5">
+              <Globe className="size-3.5 shrink-0 text-[var(--muted)]" />
+              <input
+                type="text"
+                value={websiteDraftUrl}
+                onChange={(e) => setWebsiteDraftUrl(e.target.value)}
+                aria-label="Website URL"
+                className="h-7 min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--surface)]/70 px-2 font-mono text-[11px] text-[var(--fg)] focus:border-[var(--accent)] focus:outline-none"
+              />
+            </form>
+            <div className="flex shrink-0 items-center gap-1">
+              <ZenkoTooltip label="Reload website" side="bottom">
+                <button
+                  type="button"
+                  onClick={() => setIframeReloadKey((k) => k + 1)}
+                  aria-label="Reload website"
+                  className="inline-flex size-7 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--fg)]"
+                >
+                  <RefreshCw className="size-3.5" />
+                </button>
+              </ZenkoTooltip>
+              <ZenkoTooltip label="Copy URL" side="bottom">
+                <button
+                  type="button"
+                  onClick={() => void handlePrimaryCopy()}
+                  aria-label="Copy URL"
+                  className="inline-flex size-7 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--fg)]"
+                >
+                  {copiedFlash ? (
+                    <Check className="size-3.5 text-[var(--accent)]" />
+                  ) : (
+                    <Copy className="size-3.5" />
+                  )}
+                </button>
+              </ZenkoTooltip>
+              <ZenkoTooltip label="Open in browser tab" side="bottom">
+                <a
+                  href={target.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Open website in new tab"
+                  className="inline-flex size-7 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--fg)]"
+                >
+                  <ExternalLink className="size-3.5" />
+                </a>
+              </ZenkoTooltip>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="flex min-w-0 items-center gap-2.5">
+              {showSourceToggle ? (
+                <div
+                  role="tablist"
+                  aria-label="Preview mode"
+                  className="inline-flex items-center rounded-lg border border-[var(--border)] bg-[var(--surface)]/75 p-0.5"
+                >
+                  <ZenkoTooltip label="Visual preview" side="bottom">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={viewMode === 'preview'}
+                      onClick={() => setViewMode('preview')}
+                      className={cn(
+                        'inline-flex size-6 items-center justify-center rounded-md transition-colors',
+                        viewMode === 'preview'
+                          ? 'bg-[var(--bg)] text-[var(--fg)] shadow-xs'
+                          : 'text-[var(--muted)] hover:text-[var(--fg)]',
+                      )}
+                    >
+                      <Eye className="size-3.5" />
+                    </button>
+                  </ZenkoTooltip>
+                  <ZenkoTooltip label="Source / Markdown" side="bottom">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={viewMode === 'source'}
+                      onClick={() => setViewMode('source')}
+                      className={cn(
+                        'inline-flex size-6 items-center justify-center rounded-md transition-colors',
+                        viewMode === 'source'
+                          ? 'bg-[var(--bg)] text-[var(--fg)] shadow-xs'
+                          : 'text-[var(--muted)] hover:text-[var(--fg)]',
+                      )}
+                    >
+                      <Code className="size-3.5" />
+                    </button>
+                  </ZenkoTooltip>
+                </div>
+              ) : null}
+
+              <span className="truncate text-[12px] text-[var(--muted)]">{desc.label}</span>
+
+              {target.kind === 'sheet' && viewMode === 'preview' && canRasterPreview && !inlinePreview ? (
+                <ZenkoTooltip
+                  label={sheetPrintMode ? 'Switch to interactive table' : 'Switch to print page preview'}
+                  side="bottom"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setSheetPrintMode((v) => !v)}
+                    className="rounded-md border border-[var(--border)] bg-[var(--surface)]/75 px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
+                  >
+                    {sheetPrintMode ? 'Table' : 'Print'}
+                  </button>
+                </ZenkoTooltip>
+              ) : null}
+
+              {actionStatus ? (
+                <span className="truncate font-mono text-[10.5px] text-[var(--accent)]">
+                  · {actionStatus}
+                </span>
+              ) : null}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1">
+              {displayDir && !inlinePreview ? (
+                <ZenkoTooltip
+                  label={
+                    canOpenLocal ? `Open folder (${displayDir})` : `Copy path (${displayDir})`
+                  }
+                  side="bottom"
+                >
+                  <button
+                    type="button"
+                    onClick={() => void handleLocalOpen('folder')}
+                    disabled={openBusy !== null}
+                    aria-label="Open local folder"
+                    className="inline-flex size-7 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--fg)] disabled:opacity-50"
+                  >
+                    {openBusy === 'folder' ? (
+                      <Loader2 className="size-3.5 animate-spin text-[var(--accent)]" />
+                    ) : (
+                      <FolderOpen className="size-3.5" />
+                    )}
+                  </button>
+                </ZenkoTooltip>
+              ) : null}
+
+              {canOpenLocal && !inlinePreview ? (
+                <ZenkoTooltip label="Open in desktop app" side="bottom">
+                  <button
+                    type="button"
+                    onClick={() => void handleLocalOpen('file')}
+                    disabled={openBusy !== null}
+                    aria-label="Open in desktop app"
+                    className="inline-flex size-7 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--fg)] disabled:opacity-50"
+                  >
+                    {openBusy === 'file' ? (
+                      <Loader2 className="size-3.5 animate-spin text-[var(--accent)]" />
+                    ) : (
+                      <ExternalLink className="size-3.5" />
+                    )}
+                  </button>
+                </ZenkoTooltip>
+              ) : null}
+
+              {downloadUrl && !inlinePreview ? (
+                <ZenkoTooltip label={`Download ${target.title}`} side="bottom">
+                  <a
+                    href={downloadUrl}
+                    download={target.title}
+                    aria-label={`Download ${target.title}`}
+                    className="inline-flex size-7 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--fg)]"
+                  >
+                    <Download className="size-3.5" />
+                  </a>
+                </ZenkoTooltip>
+              ) : null}
+
+              {/* Compact Claude-style Copy + More Actions Dropdown */}
+              <div ref={menuRef} className="relative flex items-center">
+                <div className="inline-flex items-center overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)]/80">
+                  <ZenkoTooltip
+                    label={
+                      viewMode === 'source' || target.kind === 'markdown' || target.kind === 'code'
+                        ? 'Copy content'
+                        : 'Copy local path'
+                    }
+                    side="bottom"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => void handlePrimaryCopy()}
+                      className="inline-flex h-7 items-center gap-1.5 px-2.5 text-[11.5px] font-medium text-[var(--fg)] transition-colors hover:bg-[var(--bg)]"
+                    >
+                      {copiedFlash ? (
+                        <Check className="size-3 text-[var(--accent)]" />
+                      ) : (
+                        <Copy className="size-3 text-[var(--muted)]" />
+                      )}
+                      <span>{copiedFlash ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  </ZenkoTooltip>
+                  {filePath && !inlinePreview ? (
+                    <ZenkoTooltip label="More actions (Save copy, QA, Path)" side="bottom">
+                      <button
+                        type="button"
+                        onClick={() => void toggleMenu()}
+                        aria-label="More file actions"
+                        aria-expanded={menuOpen}
+                        className="inline-flex h-7 w-6 items-center justify-center border-l border-[var(--border)] text-[var(--muted)] transition-colors hover:bg-[var(--bg)] hover:text-[var(--fg)]"
+                      >
+                        <ChevronDown
+                          className={cn(
+                            'size-3 transition-transform duration-150',
+                            menuOpen && 'rotate-180',
+                          )}
+                        />
+                      </button>
+                    </ZenkoTooltip>
+                  ) : null}
+                </div>
+
+                <AnimatePresence>
+                  {menuOpen && filePath && !inlinePreview ? (
+                    <motion.div
+                      initial={{ opacity: 0, y: -4, scale: 0.97 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: -4, scale: 0.97 }}
+                      transition={{ duration: 0.16, ease: PANEL_EASE }}
+                      className="absolute top-full right-0 z-50 mt-1.5 w-60 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1.5 text-[12px] text-[var(--fg)] shadow-[0_14px_34px_rgba(0,0,0,0.4)]"
+                    >
+                      {displayDir ? (
+                        <div className="mb-1 rounded-lg bg-[var(--bg)]/70 px-2.5 py-1.5 font-mono text-[10.5px] text-[var(--muted)]">
+                          <div className="truncate">{fileMeta?.display_path || fullLocalPath}</div>
+                        </div>
+                      ) : null}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false)
+                          void handleCopyText(fullLocalPath, 'Copied local path')
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg)]"
+                      >
+                        <Copy className="size-3.5 text-[var(--muted)]" />
+                        <span>Copy local path</span>
+                      </button>
+
+                      {canRasterPreview ? (
+                        <button
+                          type="button"
+                          disabled={qaLoading}
+                          onClick={() => void runLiveQa()}
+                          className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg)] disabled:opacity-50"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            {qaLoading ? (
+                              <Loader2 className="size-3.5 animate-spin text-[var(--accent)]" />
+                            ) : liveQa ? (
+                              liveQa.passed ? (
+                                <CheckCircle2 className="size-3.5 text-[var(--accent)]" />
+                              ) : (
+                                <AlertTriangle className="size-3.5 text-[var(--accent)]" />
+                              )
+                            ) : (
+                              <ShieldCheck className="size-3.5 text-[var(--muted)]" />
+                            )}
+                            <span>{liveQa ? 'ZCraft QA Score' : 'Run QA audit'}</span>
+                          </span>
+                          {liveQa ? (
+                            <span className="font-mono text-[10.5px] text-[var(--accent)]">
+                              {liveQa.score_0_100}/100
+                            </span>
+                          ) : null}
+                        </button>
+                      ) : null}
+
+                      {destinations.length > 0 ? (
+                        <>
+                          <div className="my-1.5 border-t border-[var(--border)]" />
+                          <div className="px-2.5 pb-1 text-[10.5px] font-medium text-[var(--muted)]">
+                            Save copy to…
+                          </div>
+                          <div className="max-h-40 overflow-y-auto">
+                            {destinations.map((dest) => (
+                              <button
+                                key={dest.id}
+                                type="button"
+                                disabled={copyBusy}
+                                onClick={() => void handleSaveCopy(dest.id)}
+                                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg)] disabled:opacity-50"
+                              >
+                                <FolderPlus className="size-3.5 shrink-0 text-[var(--muted)]" />
+                                <span className="truncate">{dest.label}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </>
+                      ) : null}
+                    </motion.div>
+                  ) : null}
+                </AnimatePresence>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Main Content Area */}
+      <div className="min-h-0 flex-1 overflow-y-auto">{renderActiveContent()}</div>
+    </div>
+  )
+
+  if (inlinePreview) {
+    return (
+      <div
+        data-slot="global-preview-sidebar"
+        data-shell-style={previewConfig.shellStyle}
+        data-tab-style={previewConfig.tabStyle}
+        className={cn(
+          'flex h-[340px] w-full max-w-[620px] flex-col overflow-hidden rounded-xl border border-[var(--border)] text-[var(--fg)]',
+          PREVIEW_SHELL_CLASSES[previewConfig.shellStyle],
+          sidebarChrome,
+        )}
+      >
+        {innerBody}
+      </div>
+    )
+  }
+
+  return (
+    <motion.aside
+      data-slot="global-preview-sidebar"
+      data-shell-style={previewConfig.shellStyle}
+      data-tab-style={previewConfig.tabStyle}
+      initial={
+        reducedMotion || previewConfig.animationStyle === 'instant'
+          ? { opacity: 0 }
+          : isDesktop
+            ? { width: 0, opacity: 0 }
+            : { x: '100%', opacity: 0 }
+      }
+      animate={
+        reducedMotion || previewConfig.animationStyle === 'instant'
+          ? { opacity: 1, width: isDesktop ? desktopWidth : '100%' }
+          : isDesktop
+            ? { width: desktopWidth, opacity: 1 }
+            : { x: 0, opacity: 1 }
+      }
+      exit={
+        reducedMotion || previewConfig.animationStyle === 'instant'
+          ? { opacity: 0 }
+          : isDesktop
+            ? { width: 0, opacity: 0 }
+            : { x: '100%', opacity: 0 }
+      }
+      transition={panelTransition}
+      className={cn(
+        'fixed inset-0 z-40 flex h-full flex-col overflow-hidden text-[var(--fg)] lg:static lg:z-auto lg:shrink-0',
+        PREVIEW_SHELL_CLASSES[previewConfig.shellStyle],
+        isDesktop && !expanded && 'lg:max-w-[820px]',
+        sidebarChrome,
+      )}
+    >
+      <motion.div
+        initial={
+          reducedMotion || previewConfig.animationStyle === 'instant'
+            ? false
+            : { x: 14, opacity: 0.65 }
+        }
+        animate={{ x: 0, opacity: 1 }}
+        exit={
+          reducedMotion || previewConfig.animationStyle === 'instant'
+            ? undefined
+            : { x: 14, opacity: 0 }
+        }
+        transition={panelTransition}
+        className="flex h-full w-full flex-col"
+      >
+        {innerBody}
+      </motion.div>
+    </motion.aside>
+  )
+}
+
+/** Mounts the animated Global Right Preview Sidebar as a sibling of `<main>` at the App root. */
+export function GlobalPreviewHost({ hidden = false }: { hidden?: boolean }) {
+  const { isOpen } = useGlobalPreview()
+  return (
+    <AnimatePresence initial={false}>
+      {isOpen && !hidden ? (
+        <GlobalPreviewSidebar key="zenko-global-preview-sidebar" hidden={hidden} />
+      ) : null}
+    </AnimatePresence>
+  )
+}
+
+/** Smoothly glides `<FloatingDock>` away whenever the Global Preview Sidebar is open and `auto_hide_dock` is enabled. */
+export function GlobalFloatingDockGuard({
+  hidden,
+  children,
+}: {
+  hidden: boolean
+  children: React.ReactNode
+}) {
+  const { isOpen, previewConfig } = useGlobalPreview()
+  const shouldHide = hidden || (isOpen && previewConfig.autoHideDock)
+  return (
+    <AnimatePresence initial={false}>
+      {!shouldHide ? (
+        <motion.div
+          key="zenko-floating-dock-shell"
+          initial={{ opacity: 0, x: 18 }}
+          animate={{ opacity: 1, x: 0 }}
+          exit={{ opacity: 0, x: 18 }}
+          transition={{ duration: 0.24, ease: PANEL_EASE }}
+          className="pointer-events-none fixed inset-0 z-30 [&>*]:pointer-events-auto"
+        >
+          {children}
+        </motion.div>
+      ) : null}
+    </AnimatePresence>
+  )
+}

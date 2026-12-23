@@ -22,6 +22,9 @@ import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { ZenkoSelect } from '@/components/ui/ZenkoSelect'
 import { ZCraftTemplatesGallery } from '@/components/hub/ZCraftTemplatesGallery'
 import { ZCraftWorkbenchDrawer } from '@/components/hub/ZCraftWorkbenchDrawer'
+import { useGlobalPreview } from '@/components/preview/GlobalPreviewContext'
+import { ZenkoTooltip } from '@/components/ui/Tooltip'
+import { PanelRightOpen } from 'lucide-react'
 import {
   UiStacksAgentBuilder,
   UiStacksRunSchedule,
@@ -67,6 +70,7 @@ export function AutomationView({
   const [hubEntries, setHubEntries] = useState<HubEntry[]>([])
   const [hubCat, setHubCat] = useState<string>('all')
   const [hubPreviewPath, setHubPreviewPath] = useState<string | null>(null)
+  const { openFile: openInGlobalPreview } = useGlobalPreview()
   const [name, setName] = useState('')
   const [expr, setExpr] = useState('0 9 * * *')
   const [kind, setKind] = useState<'cron' | 'heartbeat' | 'script'>('cron')
@@ -398,6 +402,18 @@ export function AutomationView({
                         <span className="text-[10.5px] text-[var(--muted)]">
                           {e.is_dir ? 'dir' : `${e.size_bytes}B`}
                         </span>
+                        {!e.is_dir ? (
+                          <ZenkoTooltip label="Open in Global Preview Sidebar" side="top">
+                            <button
+                              type="button"
+                              onClick={() => openInGlobalPreview(hubRel)}
+                              className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[10.5px] text-[var(--fg)] transition-colors hover:border-[var(--accent)]"
+                            >
+                              <PanelRightOpen className="size-3 text-[var(--accent)]" />
+                              <span>Preview</span>
+                            </button>
+                          </ZenkoTooltip>
+                        ) : null}
                         {isWorkbenchSupported ? (
                           <button
                             type="button"

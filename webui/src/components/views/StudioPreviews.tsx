@@ -49,6 +49,7 @@ import { cn } from '@/lib/utils'
 import { StreamingResponse } from '@/components/agents/streaming-response'
 import { Stretchtext } from '@/components/aimran/stretchtext'
 import { FloatingDock } from '@/components/beui/FloatingDock'
+import { GlobalPreviewSidebar } from '@/components/preview/GlobalPreviewSidebar'
 import { TweenlyNotificationFeedItem } from '@/components/ui/TweenlyNotificationFeed'
 import { AgentAvatar, UserAvatar } from '@/components/beui/ZenkoAvatars'
 import { ZenkoFoxLogo } from '@/components/beui/ZenkoFoxLogo'
@@ -3698,6 +3699,15 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
             Click Quick Search (⌘K), switch views, test Dark/Light toggle, or enable optional Policy and ZMode controls below.
           </span>
         </div>
+      </div>
+    ),
+
+    preview_sidebar: () => (
+      <div className="flex w-full flex-col items-center gap-3">
+        <GlobalPreviewSidebar inlinePreview uiOverride={ui} />
+        <span className="text-center text-[11px] text-[var(--muted)]">
+          Switch between Markdown, Slides, Spreadsheets, and Website tabs above — every shell, tab, badge, and link option updates live.
+        </span>
       </div>
     ),
 

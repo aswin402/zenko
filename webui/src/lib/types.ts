@@ -743,6 +743,17 @@ export interface ComponentSlots {
     show_zmode_control?: boolean
     show_policy_control?: boolean
   }
+  preview_sidebar?: {
+    shell_style?: 'attached_split' | 'floating_sheet' | 'frosted_glass' | 'minimal_canvas'
+    tab_style?: 'pill_tabs' | 'underline_tabs' | 'minimal_text' | 'compact_chips'
+    width_preset?: 'compact' | 'balanced' | 'wide'
+    animation_style?: 'smooth_glide' | 'spring_snap' | 'crisp_fade' | 'instant'
+    page_badge_style?: 'floating_pill' | 'minimal_corner' | 'hidden'
+    auto_hide_dock?: boolean
+    show_open_new_tab_button?: boolean
+    show_website_preview_trigger?: boolean
+    open_local_links_in_sidebar?: boolean
+  }
   chat_page: {
     chat_style_preset?: string
     agent_flow_pillar?: AgentFlowPillar

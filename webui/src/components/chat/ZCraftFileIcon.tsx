@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils'
 export type ZCraftIconStyle = 'colored' | 'monochrome' | 'theme_accent' | 'soft_tile'
 export type ZCraftCardVariant = 'chatgpt_minimal' | 'soft_pill' | 'hairline_row' | 'accent_rail'
 
-type GlyphKind = 'pdf' | 'slides' | 'doc' | 'sheet' | 'archive' | 'file'
+type GlyphKind = 'pdf' | 'slides' | 'doc' | 'sheet' | 'archive' | 'web' | 'code' | 'image' | 'file'
 
 export interface ZCraftFormatDescriptor {
   kind: GlyphKind
@@ -138,6 +138,90 @@ const FORMAT_DESCRIPTORS: Readonly<Record<string, ZCraftFormatDescriptor>> = {
     coloredBg: '#475569',
     coloredFg: '#ffffff',
   },
+  web: {
+    kind: 'web',
+    label: 'Website',
+    shortTag: 'WEB',
+    coloredBg: '#0284c7',
+    coloredFg: '#ffffff',
+  },
+  html: {
+    kind: 'code',
+    label: 'HTML',
+    shortTag: 'HTML',
+    coloredBg: '#ea580c',
+    coloredFg: '#ffffff',
+  },
+  json: {
+    kind: 'code',
+    label: 'JSON',
+    shortTag: 'JSON',
+    coloredBg: '#4f46e5',
+    coloredFg: '#ffffff',
+  },
+  rs: {
+    kind: 'code',
+    label: 'Rust',
+    shortTag: 'RS',
+    coloredBg: '#c2410c',
+    coloredFg: '#ffffff',
+  },
+  ts: {
+    kind: 'code',
+    label: 'TypeScript',
+    shortTag: 'TS',
+    coloredBg: '#2563eb',
+    coloredFg: '#ffffff',
+  },
+  tsx: {
+    kind: 'code',
+    label: 'TypeScript JSX',
+    shortTag: 'TSX',
+    coloredBg: '#2563eb',
+    coloredFg: '#ffffff',
+  },
+  py: {
+    kind: 'code',
+    label: 'Python',
+    shortTag: 'PY',
+    coloredBg: '#0d9488',
+    coloredFg: '#ffffff',
+  },
+  png: {
+    kind: 'image',
+    label: 'Image',
+    shortTag: 'PNG',
+    coloredBg: '#9333ea',
+    coloredFg: '#ffffff',
+  },
+  jpg: {
+    kind: 'image',
+    label: 'Image',
+    shortTag: 'JPG',
+    coloredBg: '#9333ea',
+    coloredFg: '#ffffff',
+  },
+  jpeg: {
+    kind: 'image',
+    label: 'Image',
+    shortTag: 'JPG',
+    coloredBg: '#9333ea',
+    coloredFg: '#ffffff',
+  },
+  webp: {
+    kind: 'image',
+    label: 'Image',
+    shortTag: 'WEBP',
+    coloredBg: '#9333ea',
+    coloredFg: '#ffffff',
+  },
+  svg: {
+    kind: 'image',
+    label: 'Vector SVG',
+    shortTag: 'SVG',
+    coloredBg: '#9333ea',
+    coloredFg: '#ffffff',
+  },
 }
 
 export function getZCraftFormatDescriptor(ext: string): ZCraftFormatDescriptor {
@@ -191,6 +275,32 @@ function FormatGlyphSvg({ kind, className }: { kind: GlyphKind; className?: stri
           <rect x="3" y="4" width="18" height="4" rx="1" />
           <path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8" />
           <path d="M10 12h4" />
+        </svg>
+      )
+    case 'web':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M3.6 9h16.8" />
+          <path d="M3.6 15h16.8" />
+          <path d="M12 3a13 13 0 0 1 0 18" />
+          <path d="M12 3a13 13 0 0 0 0 18" />
+        </svg>
+      )
+    case 'code':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
+          <path d="m8 9-4 3 4 3" />
+          <path d="m16 9 4 3-4 3" />
+          <path d="m13.5 5.5-3 13" />
+        </svg>
+      )
+    case 'image':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <circle cx="9" cy="10" r="1.5" />
+          <path d="m21 15-4.5-4.5L7 20" />
         </svg>
       )
     default:

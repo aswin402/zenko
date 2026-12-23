@@ -1,0 +1,207 @@
+/**
+ * App-wide Global Preview Sidebar context & provider.
+ * Any view (Chat, Zenko Hub, Memory, Knowledge Graph, Dashboard, Markdown links, ZCraft cards)
+ * can open `.pdf`, `.pptx`, `.docx`, `.xlsx`, `.csv`, `.md`, code, images, or live `https://`
+ * websites inside the shared multi-tab Right Preview Sidebar.
+ */
+import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
+import type { UiCustomization } from '@/lib/types'
+import { resolveComponentChrome } from '@/lib/chrome'
+import type { ZCraftCardVariant, ZCraftIconStyle } from '@/components/chat/ZCraftFileIcon'
+import {
+  DEFAULT_PREVIEW_SIDEBAR_CONFIG,
+  createFilePreviewItem,
+  createInlineMarkdownPreviewItem,
+  createWebsitePreviewItem,
+  normalizeSafeWebsiteUrl,
+  resolvePreviewSidebarConfig,
+  websiteHostLabel,
+  type GlobalPreviewItem,
+  type ResolvedPreviewSidebarConfig,
+} from '@/components/preview/types'
+
+export interface GlobalPreviewContextValue {
+  openTabs: readonly GlobalPreviewItem[]
+  activeItem: GlobalPreviewItem | null
+  isOpen: boolean
+  openItem: (item: GlobalPreviewItem) => void
+  openFile: (
+    path: string,
+    extra?: Partial<Omit<GlobalPreviewItem, 'id' | 'path'>>,
+  ) => void
+  openWebsite: (url: string, title?: string) => void
+  openMarkdown: (id: string, title: string, content: string) => void
+  selectTab: (id: string) => void
+  closeTab: (id: string) => void
+  closeAll: () => void
+  navigateWebsiteTab: (id: string, rawUrl: string) => boolean
+  previewConfig: ResolvedPreviewSidebarConfig
+  cardVariant: ZCraftCardVariant
+  iconStyle: ZCraftIconStyle
+  cardChrome: string
+  sidebarChrome: string
+  sidebarTabsChrome: string
+  sidebarToolbarChrome: string
+}
+
+const NOOP = () => {}
+
+const DEFAULT_CONTEXT: GlobalPreviewContextValue = {
+  openTabs: [],
+  activeItem: null,
+  isOpen: false,
+  openItem: NOOP,
+  openFile: NOOP,
+  openWebsite: NOOP,
+  openMarkdown: NOOP,
+  selectTab: NOOP,
+  closeTab: NOOP,
+  closeAll: NOOP,
+  navigateWebsiteTab: () => false,
+  previewConfig: DEFAULT_PREVIEW_SIDEBAR_CONFIG,
+  cardVariant: 'chatgpt_minimal',
+  iconStyle: 'colored',
+  cardChrome: '',
+  sidebarChrome: '',
+  sidebarTabsChrome: '',
+  sidebarToolbarChrome: '',
+}
+
+export const GlobalPreviewContext = createContext<GlobalPreviewContextValue>(DEFAULT_CONTEXT)
+
+export function useGlobalPreview(): GlobalPreviewContextValue {
+  return useContext(GlobalPreviewContext)
+}
+
+export function GlobalPreviewProvider({
+  ui,
+  children,
+}: {
+  ui: UiCustomization | null | undefined
+  children: ReactNode
+}) {
+  const [openTabs, setOpenTabs] = useState<GlobalPreviewItem[]>([])
+  const [activeId, setActiveId] = useState<string | null>(null)
+
+  const activeItem = useMemo(
+    () => (activeId ? (openTabs.find((t) => t.id === activeId) ?? null) : null),
+    [activeId, openTabs],
+  )
+
+  const openItem = useCallback((item: GlobalPreviewItem) => {
+    setOpenTabs((prev) => {
+      const idx = prev.findIndex((t) => t.id === item.id)
+      if (idx >= 0) {
+        const next = [...prev]
+        next[idx] = { ...prev[idx], ...item }
+        return next
+      }
+      return [...prev, item]
+    })
+    setActiveId(item.id)
+  }, [])
+
+  const openFile = useCallback(
+    (path: string, extra?: Partial<Omit<GlobalPreviewItem, 'id' | 'path'>>) => {
+      if (!path.trim()) return
+      openItem(createFilePreviewItem(path, extra))
+    },
+    [openItem],
+  )
+
+  const openWebsite = useCallback(
+    (url: string, title?: string) => {
+      const item = createWebsitePreviewItem(url, title)
+      if (item) openItem(item)
+    },
+    [openItem],
+  )
+
+  const openMarkdown = useCallback(
+    (id: string, title: string, content: string) => {
+      openItem(createInlineMarkdownPreviewItem(id, title, content))
+    },
+    [openItem],
+  )
+
+  const selectTab = useCallback((id: string) => {
+    setActiveId(id)
+  }, [])
+
+  const closeTab = useCallback((id: string) => {
+    setOpenTabs((prev) => {
+      const idx = prev.findIndex((t) => t.id === id)
+      if (idx < 0) return prev
+      const next = prev.filter((t) => t.id !== id)
+      setActiveId((cur) => {
+        if (cur !== id) return cur
+        if (next.length === 0) return null
+        return next[Math.min(idx, next.length - 1)]?.id ?? null
+      })
+      return next
+    })
+  }, [])
+
+  const closeAll = useCallback(() => {
+    setOpenTabs([])
+    setActiveId(null)
+  }, [])
+
+  const navigateWebsiteTab = useCallback((id: string, rawUrl: string): boolean => {
+    const safeUrl = normalizeSafeWebsiteUrl(rawUrl)
+    if (!safeUrl) return false
+    setOpenTabs((prev) =>
+      prev.map((tab) =>
+        tab.id === id
+          ? {
+              ...tab,
+              url: safeUrl,
+              title: websiteHostLabel(safeUrl),
+            }
+          : tab,
+      ),
+    )
+    return true
+  }, [])
+
+  const value = useMemo<GlobalPreviewContextValue>(() => {
+    const chatSlot = ui?.components.chat_page
+    const previewConfig = resolvePreviewSidebarConfig(ui?.components.preview_sidebar)
+    return {
+      openTabs,
+      activeItem,
+      isOpen: activeItem !== null,
+      openItem,
+      openFile,
+      openWebsite,
+      openMarkdown,
+      selectTab,
+      closeTab,
+      closeAll,
+      navigateWebsiteTab,
+      previewConfig,
+      cardVariant: (chatSlot?.chatcn_zcraft_card_variant as ZCraftCardVariant) || 'chatgpt_minimal',
+      iconStyle: (chatSlot?.chatcn_zcraft_icon_style as ZCraftIconStyle) || 'colored',
+      cardChrome: chatSlot ? resolveComponentChrome(chatSlot, 'chatcn_zcraft_card') : '',
+      sidebarChrome: chatSlot ? resolveComponentChrome(chatSlot, 'preview_sidebar') : '',
+      sidebarTabsChrome: chatSlot ? resolveComponentChrome(chatSlot, 'preview_sidebar_tabs') : '',
+      sidebarToolbarChrome: chatSlot
+        ? resolveComponentChrome(chatSlot, 'preview_sidebar_toolbar')
+        : '',
+    }
+  }, [
+    activeItem,
+    closeAll,
+    closeTab,
+    navigateWebsiteTab,
+    openFile,
+    openItem,
+    openMarkdown,
+    openTabs,
+    openWebsite,
+    selectTab,
+    ui,
+  ])
+
+  return <GlobalPreviewContext.Provider value={value}>{children}</GlobalPreviewContext.Provider>
+}

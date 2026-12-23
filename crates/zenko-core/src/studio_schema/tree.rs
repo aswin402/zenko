@@ -3022,6 +3022,96 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
         ],
     },
 
+    // ─── 3b. GLOBAL PREVIEW SIDEBAR ────────────────────────────────────────────
+    StudioCategory {
+        id: "preview_sidebar",
+        label: "Preview Sidebar",
+        description: "Global right-side multi-tab live preview sidebar for PDFs, PowerPoint decks, Word docs, spreadsheets, Markdown, code, images, and live websites.",
+        preview: "preview_sidebar",
+        sub_components: &[
+            StudioSubComponent {
+                id: "preview_sidebar_shell",
+                group: "Sidebar Shell & Layout",
+                label: "Preview Shell & Width",
+                description: "Outer panel geometry, default split width, transition animation, and surface chrome overrides for the global preview sidebar.",
+                preview: "preview_sidebar",
+                controls: &[
+                    cards_ctrl(
+                        "components.preview_sidebar.shell_style",
+                        "Panel Shell Style",
+                        "Attached split panel, floating sheet, frosted glass, or minimal canvas.",
+                        OPT_PREVIEW_SIDEBAR_SHELL,
+                    ),
+                    cards_ctrl(
+                        "components.preview_sidebar.width_preset",
+                        "Default Split Width",
+                        "Compact (38%), Balanced (46%), or Wide (56%) desktop split width.",
+                        OPT_PREVIEW_SIDEBAR_WIDTH,
+                    ),
+                    cards_ctrl(
+                        "components.preview_sidebar.animation_style",
+                        "Open & Close Transition",
+                        "Smooth width glide, spring snap, crisp fade, or instant.",
+                        OPT_PREVIEW_SIDEBAR_ANIMATION,
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.preview_sidebar"),
+                ],
+            },
+            StudioSubComponent {
+                id: "preview_sidebar_tabs",
+                group: "Tabs & Reader",
+                label: "Tabs & Page Badges",
+                description: "Multi-tab header presentation, page/slide badge style, and quick-open (+) tab controls.",
+                preview: "preview_sidebar",
+                controls: &[
+                    cards_ctrl(
+                        "components.preview_sidebar.tab_style",
+                        "Tab Bar Style",
+                        "Rounded pill tabs, underline tabs, minimal text tabs, or compact mono chips.",
+                        OPT_PREVIEW_SIDEBAR_TAB_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.preview_sidebar.page_badge_style",
+                        "Slide / Page Counter Badge",
+                        "Floating frosted pill, minimal corner counter, or hidden.",
+                        OPT_PREVIEW_SIDEBAR_PAGE_BADGE,
+                    ),
+                    toggle_ctrl(
+                        "components.preview_sidebar.show_open_new_tab_button",
+                        "Show Quick-Open (+) Tab Button",
+                        "Display the + button in the tab bar to open any website URL or workspace/Hub file in a new tab.",
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.preview_sidebar_tabs"),
+                ],
+            },
+            StudioSubComponent {
+                id: "preview_sidebar_behavior",
+                group: "Global Integration",
+                label: "Toolbar, Dock & Links",
+                description: "Customize the preview action bar chrome plus automatic right-dock hiding, inline website preview triggers, and local file link routing.",
+                preview: "preview_sidebar",
+                controls: &[
+                    toggle_ctrl(
+                        "components.preview_sidebar.auto_hide_dock",
+                        "Auto-Hide Right Dock While Open",
+                        "Smoothly glide the floating right dock away whenever the Preview Sidebar is open.",
+                    ),
+                    toggle_ctrl(
+                        "components.preview_sidebar.show_website_preview_trigger",
+                        "Inline Website Side-Preview Icon",
+                        "Add a quiet 1-click side-preview icon beside external https:// links in Chat Markdown.",
+                    ),
+                    toggle_ctrl(
+                        "components.preview_sidebar.open_local_links_in_sidebar",
+                        "Open Local Document Links in Sidebar",
+                        "Open non-download local file links (.md, .pdf, .docx, .pptx, .xlsx, .csv, code) right in the Preview Sidebar.",
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.preview_sidebar_toolbar"),
+                ],
+            },
+        ],
+    },
+
     // ─── 4. FOUNDATION & PRIMITIVES ────────────────────────────────────────────
     StudioCategory {
         id: "foundation",
@@ -4268,6 +4358,22 @@ mod tests {
         assert_eq!(defaults.components.chat_page.chatcn_prompt_card_variant, "chatgpt_canvas");
         assert_eq!(defaults.components.chat_page.chatcn_zcraft_card_variant, "chatgpt_minimal");
         assert_eq!(defaults.components.chat_page.chatcn_zcraft_icon_style, "colored");
+        assert_eq!(defaults.components.preview_sidebar.shell_style, "attached_split");
+        assert_eq!(defaults.components.preview_sidebar.tab_style, "pill_tabs");
+        assert_eq!(defaults.components.preview_sidebar.width_preset, "balanced");
+        assert!(defaults.components.preview_sidebar.auto_hide_dock);
+        assert!(defaults.components.preview_sidebar.show_open_new_tab_button);
+
+        let preview_cat = STUDIO_SCHEMA
+            .iter()
+            .find(|c| c.id == "preview_sidebar")
+            .expect("preview_sidebar studio category");
+        assert!(
+            preview_cat
+                .sub_components
+                .iter()
+                .any(|s| s.id == "preview_sidebar_shell")
+        );
 
         let chat_cat = STUDIO_SCHEMA
             .iter()

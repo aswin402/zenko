@@ -569,6 +569,39 @@ pub(crate) const OPT_CHATCN_ZCRAFT_ICON_STYLE: &[StudioOption] = &[
     StudioOption { value: "soft_tile", label: "Soft Neutral Tile", hint: "Non-colored icon resting inside a subtle recessed neutral tile" },
 ];
 
+pub(crate) const OPT_PREVIEW_SIDEBAR_SHELL: &[StudioOption] = &[
+    StudioOption { value: "attached_split", label: "Attached Split", hint: "Claude-Artifacts-style flush split panel framed by a crisp hairline divider (Default)" },
+    StudioOption { value: "floating_sheet", label: "Floating Sheet", hint: "Inset rounded preview sheet floating softly above the workspace canvas" },
+    StudioOption { value: "frosted_glass", label: "Frosted Glass", hint: "Translucent theme surface with subtle backdrop blur and hairline border" },
+    StudioOption { value: "minimal_canvas", label: "Minimal Canvas", hint: "Ultra-quiet low-chrome panel blending smoothly into the workspace background" },
+];
+
+pub(crate) const OPT_PREVIEW_SIDEBAR_TAB_STYLE: &[StudioOption] = &[
+    StudioOption { value: "pill_tabs", label: "Pill Tabs", hint: "Clean rounded tab pills with subtle active border (Default)" },
+    StudioOption { value: "underline_tabs", label: "Underline Tabs", hint: "Sharp editorial tabs marked by a crisp global-accent underline" },
+    StudioOption { value: "minimal_text", label: "Minimal Text", hint: "Quiet borderless typographic tabs with clean hover contrast" },
+    StudioOption { value: "compact_chips", label: "Compact Mono Chips", hint: "Dense monospace tab chips built for many simultaneously open files" },
+];
+
+pub(crate) const OPT_PREVIEW_SIDEBAR_WIDTH: &[StudioOption] = &[
+    StudioOption { value: "compact", label: "Compact (38%)", hint: "Narrower split giving maximum horizontal room to Chat and main views" },
+    StudioOption { value: "balanced", label: "Balanced (46%)", hint: "Balanced split ideal for slides, documents, spreadsheets, and websites (Default)" },
+    StudioOption { value: "wide", label: "Wide (56%)", hint: "Generous document reading and web browsing canvas" },
+];
+
+pub(crate) const OPT_PREVIEW_SIDEBAR_ANIMATION: &[StudioOption] = &[
+    StudioOption { value: "smooth_glide", label: "Smooth Glide", hint: "Silky lockstep split-width cubic-bezier glide (Default)" },
+    StudioOption { value: "spring_snap", label: "Spring Snap", hint: "Responsive physical spring open & close animation" },
+    StudioOption { value: "crisp_fade", label: "Crisp Fade", hint: "Fast understated opacity & subtle horizontal reveal" },
+    StudioOption { value: "instant", label: "Instant", hint: "Zero motion transition for maximum snappiness" },
+];
+
+pub(crate) const OPT_PREVIEW_SIDEBAR_PAGE_BADGE: &[StudioOption] = &[
+    StudioOption { value: "floating_pill", label: "Floating Pill", hint: "Frosted Slide 1 / N pill tucked in the bottom-right corner of each page (Default)" },
+    StudioOption { value: "minimal_corner", label: "Minimal Corner", hint: "Quiet transparent monospace page index without pill border" },
+    StudioOption { value: "hidden", label: "Hidden", hint: "Hide page and slide overlay badges completely" },
+];
+
 pub(crate) const OPT_TURN_ARTIFACT_PLACEMENT: &[StudioOption] = &[
     StudioOption { value: "agent_activity", label: "Agent Activity", hint: "Fold cleanly into the turn's Agent Activity trace like a tool call, keeping chat output uncluttered (Default)" },
     StudioOption { value: "below_markdown", label: "Below Markdown", hint: "Render as a standalone card below the assistant's Markdown reply" },
