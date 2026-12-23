@@ -11,6 +11,7 @@
 //! - 8 declarative 60/30/10 studio templates (`templates`)
 
 pub mod audio_dsp;
+pub mod brand_recipes;
 pub mod captions;
 pub mod constants;
 pub mod deck_video;
@@ -20,6 +21,7 @@ pub mod encode_video;
 pub mod error;
 pub mod layout;
 pub mod motion;
+pub mod qa_diff;
 pub mod render_raster;
 pub mod render_svg;
 pub mod scene;
@@ -34,6 +36,12 @@ pub use audio_dsp::{
     SilenceWindow, analyze_wav_audio, decode_wav_mono_f32, encode_mono_f32_to_wav,
     extract_frame_spectrum, extract_frame_waveform, fft_radix2_magnitudes, measure_lufs_and_peak,
     mix_voice_bgm_and_sfx, normalize_lufs_with_limiter, resample_mono_linear, synthesize_sfx_pcm,
+};
+pub use brand_recipes::{
+    BrandKitSpec, BrandMotionTone, ExtractedWebBrand, STUDIO_RECIPES, StudioRecipeDescriptor,
+    apply_brand_kit_to_motion, compile_studio_recipe, compile_website_to_motion_spec,
+    extract_brand_from_html_or_css, list_studio_recipes, reflow_motion_spec_for_preset,
+    sanitize_slug,
 };
 pub use captions::{
     CaptionPage, CaptionStyle, CaptionWord, align_cue_to_words, create_tiktok_caption_pages,
@@ -68,6 +76,13 @@ pub use motion::{
     EasingKind, FrameClock, SpringConfig, StudioRng, eval_cubic_bezier, eval_spring,
     eval_track_local_time, fbm_2d, interpolate_clamped, interpolate_rgba_oklab, noise_2d, noise_3d,
 };
+pub use qa_diff::{
+    ExtractedPalette603010, ReferencePacingReport, ReferenceShotSegment, SafeZoneAudit,
+    SafeZoneProfile, SnapshotFrameOutput, VisualDiffReport, analyze_reference_gif_bytes,
+    analyze_reference_rgba_sequence, audit_scene_safe_zones, compare_png_renders,
+    decode_png_to_rgba8, extract_dominant_60_30_10_palette, pixmap_to_straight_rgba8,
+    render_snapshot_frames,
+};
 pub use render_raster::{
     StudioRasterSession, blend_pixmaps_average, composite_pixmaps_transition,
     render_scene_to_pixmap, render_scene_to_png, render_scene_to_webp,
@@ -78,7 +93,10 @@ pub use scene::{
     GradientPaintSpec, GradientStopSpec, ImageFit, LayoutAudit, PaintSpec, ResolvedPaint,
     SceneNode, ShadowSpec, StudioCanvasSpec, StudioRenderReceipt, TerminalEntry, TextAlign,
 };
-pub use storyboard::{MotionQaReport, StoryboardReceipt, render_motion_storyboard};
+pub use storyboard::{
+    MotionQaReport, StoryboardReceipt, render_motion_storyboard,
+    render_motion_storyboard_with_safe_zone,
+};
 pub use svg_path::{
     bez_path_to_svg_d, interpolate_bez_path, interpolate_svg_path_d, parse_svg_path_d,
     trim_bez_path,
@@ -1005,5 +1023,107 @@ mod tests {
             let frames = tl.render_all_pixmaps().expect("render audio viz");
             assert_eq!(frames.len(), 4);
         }
+    }
+
+    #[test]
+    fn wave3_safe_zones_snapshots_ssim_diff_brand_kits_recipes_reflow_and_reference_pacing() {
+        // 1. Platform Safe-Zone audit catches portrait top/bottom collisions & emits concrete Fix: directives
+        let cramped_reel = StudioCanvasSpec {
+            width: Some(360),
+            height: Some(640),
+            padding: Some(6.0),
+            root: Some(SceneNode::Text {
+                text: "Too close to top edge".into(),
+                size: Some(22.0),
+                bold: true,
+                italic: false,
+                mono: false,
+                color: Some("fg".into()),
+                align: TextAlign::Left,
+                line_height: Some(1.2),
+                max_lines: None,
+                letter_spacing: None,
+                style: BoxStyle::default(),
+            }),
+            ..Default::default()
+        };
+        let resolved_reel = resolve_scene(&cramped_reel).expect("resolve reel");
+        let sz = audit_scene_safe_zones(&resolved_reel, SafeZoneProfile::Auto);
+        assert_eq!(sz.profile, "tiktok_9x16");
+        assert!(sz.violation_count >= 1);
+        assert!(sz.fix_directives.iter().any(|f| f.starts_with("Fix:")));
+
+        // 2. HTML/CSS zero-regex Brand Kit extraction + website-to-video compilation
+        let sample_html = r##"<!doctype html><html><head>
+            <title>Acme Nova</title>
+            <meta name="description" content="Lightning fast cloud telemetry">
+            <meta name="theme-color" content="#ea5829">
+            <style>body { background: #0a0a0b; color: #f5f5f6; }</style>
+            </head><body><h1>Acme Nova</h1><h2>Zero Overhead Traces</h2></body></html>"##;
+        let extracted = extract_brand_from_html_or_css(
+            sample_html,
+            "acme-nova",
+            Some("https://acmenova.example".into()),
+        );
+        assert_eq!(extracted.page_title, "Acme Nova");
+        assert_eq!(extracted.brand.accent, "#ea5829");
+        assert_eq!(extracted.brand.bg, "#0a0a0b");
+        assert!(extracted.headings.contains(&"Zero Overhead Traces".to_string()));
+
+        let web_plan = compile_website_to_motion_spec(&extracted, None, Some("hd_720p"))
+            .expect("compile website to motion");
+        assert_eq!(web_plan.motion.scenes.len(), 4);
+
+        // 3. All 8 curated recipes compile cleanly + multi-aspect reflow converts 16:9 -> 9:16
+        assert_eq!(list_studio_recipes(None).len(), 8);
+        for desc in STUDIO_RECIPES {
+            let plan = compile_studio_recipe(
+                desc.id,
+                Some(&json!({ "title": "Zenko", "metric_to": 42.0 })),
+                Some(&extracted.brand),
+                None,
+                None,
+            )
+            .unwrap_or_else(|e| panic!("recipe {} failed: {e}", desc.id));
+            assert_eq!(plan.motion.scenes.len(), desc.scene_count);
+        }
+        let mut small_plan = compile_studio_recipe("data_story", None, None, Some("hd_720p"), None)
+            .expect("data_story");
+        small_plan.motion.width = Some(320);
+        small_plan.motion.height = Some(180);
+        small_plan.motion.fps = Some(4);
+        let portrait = reflow_motion_spec_for_preset(&small_plan.motion, "portrait_reel");
+        assert_eq!(portrait.width, Some(1080));
+        assert_eq!(portrait.height, Some(1920));
+        assert!(portrait.padding.unwrap_or(0.0) >= 72.0);
+
+        // 4. Surgical frame snapshots (with optional crop) + Pure-Rust SSIM visual diff heatmap
+        let snaps = render_snapshot_frames(&small_plan.motion, &[0.2, 4.0], Some((10, 10, 140, 80)))
+            .expect("snapshot frames");
+        assert_eq!(snaps.len(), 2);
+        assert_eq!(snaps[0].width, 140);
+        assert_eq!(snaps[0].height, 80);
+
+        let (same_diff, _) = compare_png_renders(&snaps[0].png_bytes, &snaps[0].png_bytes)
+            .expect("compare identical");
+        assert!(same_diff.identical);
+        assert!((same_diff.ssim_0_to_1 - 1.0).abs() < 1e-4);
+
+        let (changed_diff, heatmap_png) = compare_png_renders(&snaps[0].png_bytes, &snaps[1].png_bytes)
+            .expect("compare distinct");
+        assert!(!changed_diff.identical);
+        assert!(changed_diff.ssim_0_to_1 < 0.99);
+        assert!(heatmap_png.starts_with(b"\x89PNG"));
+
+        // 5. Reference GIF shot-boundary pacing & 60/30/10 palette extraction
+        let (gif_bytes, _) = render_studio_animation(&small_plan.motion, StudioAnimFormat::Gif)
+            .expect("render ref gif");
+        let pacing = analyze_reference_gif_bytes(&gif_bytes).expect("analyze ref gif");
+        assert_eq!(pacing.width, 320);
+        assert_eq!(pacing.height, 180);
+        assert_eq!(pacing.aspect_ratio, "16:9");
+        assert!(pacing.shot_count >= 1);
+        assert!(pacing.extracted_palette.bg.starts_with('#'));
+        assert!(pacing.extracted_palette.accent.starts_with('#'));
     }
 }

@@ -181,6 +181,12 @@ const ZCRAFT_ACTION_ALIASES: Readonly<Record<string, string>> = {
   slides_to_video: 'deck_to_video',
   pdf_to_video: 'deck_to_video',
   md_to_video: 'deck_to_video',
+  recipe: 'render_recipe',
+  snapshot: 'snapshot_frames',
+  snapshots: 'snapshot_frames',
+  compare: 'compare_renders',
+  url_to_video: 'website_to_video',
+  capture_to_video: 'website_to_video',
 }
 
 export function normalizeZCraftAction(raw: string): string {
@@ -231,6 +237,10 @@ export const ZCRAFT_OUTPUT_ACTIONS: ReadonlySet<string> = new Set([
   'render_storyboard',
   'create_video',
   'deck_to_video',
+  'render_recipe',
+  'snapshot_frames',
+  'compare_renders',
+  'website_to_video',
 ])
 
 const ALLOWED_MARKDOWN_SCHEMES: ReadonlySet<string> = new Set([

@@ -81,6 +81,10 @@ const ACTION_LABELS: Readonly<Record<string, string>> = {
   render_storyboard: 'Rendered Storyboard',
   create_video: 'Rendered Video',
   deck_to_video: 'Converted Deck to Video',
+  render_recipe: 'Rendered Motion Recipe',
+  snapshot_frames: 'Captured Keyframe Snapshots',
+  compare_renders: 'Visual Diff Heatmap',
+  website_to_video: 'Generated Website Promo',
   diff: 'Compared Documents',
   visual_diff: 'Visual Diff',
 }

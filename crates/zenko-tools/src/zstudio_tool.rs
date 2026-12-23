@@ -31,15 +31,20 @@ use zenko_providers::{
 };
 use zenko_zcraft::constants::{DOCUMENT_THEMES, MAX_DOC_FILE_BYTES};
 use zenko_zstudio::{
-    CANVAS_PRESETS, CaptionStyle, DIAGRAM_KIND_NAMES, DeckToVideoOptions, DiagramSpec,
-    STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS, STUDIO_TEMPLATES, STUDIO_VIDEO_FORMATS,
-    SceneTransitionKind, SfxEvent, StudioAnimFormat, StudioCanvasSpec, StudioImageFormat,
-    StudioMotionSpec, StudioVideoFormat, VideoEncoderMode, ZStudioError, analyze_wav_audio,
-    compile_markdown_to_motion_spec, compile_pdf_to_motion_spec, compile_pptx_to_motion_spec,
-    concat_scene_wav_tracks, ffmpeg_is_available, list_studio_templates, mix_voice_bgm_and_sfx,
-    parse_srt, parse_vtt, render_motion_storyboard, render_studio_animation, render_studio_diagram,
-    render_studio_scene, render_studio_template, render_studio_video, serialize_srt,
-    split_text_to_caption_cues, wav_duration_sec,
+    BrandKitSpec, CANVAS_PRESETS, CaptionStyle, DIAGRAM_KIND_NAMES, DeckToVideoOptions,
+    DiagramSpec, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS, STUDIO_RECIPES, STUDIO_TEMPLATES,
+    STUDIO_VIDEO_FORMATS, SafeZoneProfile, SceneTransitionKind, SfxEvent, StudioAnimFormat,
+    StudioCanvasSpec, StudioImageFormat, StudioMotionSpec, StudioVideoFormat, VideoEncoderMode,
+    ZStudioError, analyze_reference_gif_bytes, analyze_reference_rgba_sequence, analyze_wav_audio,
+    apply_brand_kit_to_motion, compare_png_renders, compile_markdown_to_motion_spec,
+    compile_pdf_to_motion_spec, compile_pptx_to_motion_spec, compile_studio_recipe,
+    compile_website_to_motion_spec, concat_scene_wav_tracks, decode_png_to_rgba8,
+    extract_brand_from_html_or_css, ffmpeg_is_available, list_studio_recipes,
+    list_studio_templates, mix_voice_bgm_and_sfx, parse_srt, parse_vtt,
+    reflow_motion_spec_for_preset, render_motion_storyboard_with_safe_zone, render_snapshot_frames,
+    render_studio_animation, render_studio_diagram, render_studio_scene, render_studio_template,
+    render_studio_video, sanitize_slug, serialize_srt, split_text_to_caption_cues,
+    wav_duration_sec,
 };
 
 pub struct ZStudioTool;
@@ -118,6 +123,18 @@ impl Tool for ZStudioTool {
             ("snap_to_beats", json!({ "type": "boolean", "description": "When `bgm_path` is provided, snap scene cuts gently to the detected beat grid." })),
             ("srt_path", json!({ "type": "string", "description": "Optional `.srt` or `.vtt` subtitle file imported onto timeline captions." })),
             ("export_srt", json!({ "type": "boolean", "description": "Write a sibling `.srt` subtitle file alongside the rendered video." })),
+            ("recipe", json!({ "type": "string", "enum": STUDIO_RECIPES.iter().map(|r| r.id).collect::<Vec<_>>(), "description": "Named multi-scene recipe for `render_recipe`." })),
+            ("brand_kit", json!({ "type": "string", "description": "Reusable Brand Kit slug stored under `hub:zstudio/brand_kits/<slug>.json`." })),
+            ("op", json!({ "type": "string", "enum": ["list", "get", "save", "extract"], "description": "Operation for `brand_kit` (`list`, `get`, `save`, `extract`)." })),
+            ("variants", json!({ "type": "array", "items": { "type": "string" }, "description": "Multi-aspect reflow presets exported in one pass (e.g. `[\"hd_720p\", \"portrait_reel\", \"square\"]`)." })),
+            ("safe_zone", json!({ "type": "string", "enum": ["auto", "none", "youtube_16x9", "tiktok_9x16", "reels_9x16", "youtube_shorts_9x16", "square_1x1"], "description": "Platform safe-zone profile for `render_storyboard` QA audit." })),
+            ("at_sec", json!({ "type": "array", "items": { "type": "number" }, "description": "Arbitrary timestamp list (seconds) for `snapshot_frames`." })),
+            ("crop", json!({ "type": "array", "items": { "type": "integer" }, "description": "Optional `[x, y, width, height]` pixel crop for `snapshot_frames`." })),
+            ("path_a", json!({ "type": "string", "description": "First PNG render path for `compare_renders`." })),
+            ("path_b", json!({ "type": "string", "description": "Second PNG render path for `compare_renders`." })),
+            ("url", json!({ "type": "string", "description": "Public `https://` website URL for `website_to_video` or `brand_kit` (`op: extract`)." })),
+            ("html", json!({ "type": "string", "description": "Optional inline HTML/CSS string for `website_to_video` or `brand_kit` (`op: extract`)." })),
+            ("screenshot_path", json!({ "type": "string", "description": "Optional local PNG screenshot path embedded inside `website_to_video` browser mockup." })),
             ("layers", json!({ "type": "array", "items": { "type": "object" }, "description": "Optional absolute/overlay `SceneNode` layers." })),
             ("kind", json!({ "type": "string", "enum": DIAGRAM_KIND_NAMES, "description": "Diagram kind for `create_diagram`." })),
             ("direction", json!({ "type": "string", "enum": ["top_down", "left_right", "bottom_up", "right_left"], "description": "Sugiyama graph ranking direction for `create_diagram`." })),
@@ -162,7 +179,9 @@ impl Tool for ZStudioTool {
         let res = match action {
             ZStudioAction::ListTemplates => Ok(handle_list_templates(&args)),
             ZStudioAction::ListPresets => Ok(handle_list_presets()),
+            ZStudioAction::ListRecipes => Ok(handle_list_recipes(&args)),
             ZStudioAction::RenderTemplate => handle_render_template(ctx, &args).await,
+            ZStudioAction::RenderRecipe => handle_render_recipe(ctx, &args).await,
             ZStudioAction::CreateDiagram => handle_create_diagram(ctx, &args).await,
             ZStudioAction::CreateSvg => handle_create_scene(ctx, &args, StudioImageFormat::Svg).await,
             ZStudioAction::CreateImage => {
@@ -171,9 +190,14 @@ impl Tool for ZStudioTool {
             }
             ZStudioAction::CreateAnimation => handle_create_animation(ctx, &args).await,
             ZStudioAction::RenderStoryboard => handle_render_storyboard(ctx, &args).await,
+            ZStudioAction::SnapshotFrames => handle_snapshot_frames(ctx, &args).await,
+            ZStudioAction::CompareRenders => handle_compare_renders(ctx, &args).await,
             ZStudioAction::CreateVideo => handle_create_video(ctx, &args).await,
             ZStudioAction::DeckToVideo => handle_deck_to_video(ctx, &args).await,
+            ZStudioAction::WebsiteToVideo => handle_website_to_video(ctx, &args).await,
+            ZStudioAction::BrandKit => handle_brand_kit(ctx, &args).await,
             ZStudioAction::AnalyzeAudio => handle_analyze_audio(ctx, &args).await,
+            ZStudioAction::AnalyzeReference => handle_analyze_reference(ctx, &args).await,
         };
 
         match res {
@@ -202,6 +226,20 @@ fn handle_list_templates(args: &Value) -> ToolOutput {
             "action": "list_templates",
             "count": templates.len(),
             "templates": templates,
+        })
+        .to_string(),
+    )
+}
+
+fn handle_list_recipes(args: &Value) -> ToolOutput {
+    let query = args.get("query").and_then(Value::as_str);
+    let recipes = list_studio_recipes(query);
+    ToolOutput::ok(
+        json!({
+            "success": true,
+            "action": "list_recipes",
+            "count": recipes.len(),
+            "recipes": recipes,
         })
         .to_string(),
     )
@@ -370,6 +408,18 @@ fn parse_motion_spec(args: &Value) -> std::result::Result<StudioMotionSpec, ZStu
             "sfx_events",
             "srt_path",
             "export_srt",
+            "recipe",
+            "brand_kit",
+            "op",
+            "variants",
+            "safe_zone",
+            "at_sec",
+            "crop",
+            "path_a",
+            "path_b",
+            "url",
+            "html",
+            "screenshot_path",
             "save_to_vault",
             "attach_preview",
             "cols",
@@ -829,6 +879,9 @@ async fn handle_create_video(
     args: &Value,
 ) -> std::result::Result<ToolOutput, ZStudioError> {
     let mut spec = parse_motion_spec(args)?;
+    if let Some(brand) = load_optional_brand_kit(ctx, args).await? {
+        apply_brand_kit_to_motion(&mut spec, &brand);
+    }
     let fmt = resolve_video_format(args, StudioVideoFormat::Mp4);
     let encoder_mode = resolve_video_encoder_mode(args);
     let stem = spec.title.as_deref().unwrap_or("video").to_string();
@@ -837,6 +890,22 @@ async fn handle_create_video(
     let voiceover = synthesize_scene_voiceover(ctx, args, &mut spec, &scripts).await;
     let (wav_for_render, srt_text) =
         prepare_audio_and_subtitles(ctx, args, &mut spec, voiceover.wav_bytes.clone()).await?;
+
+    if let Some(variants) = extract_variants_list(args) {
+        return render_multi_aspect_variants(
+            ctx,
+            args,
+            "create_video",
+            &stem,
+            &spec,
+            &variants,
+            fmt,
+            encoder_mode,
+            wav_for_render.as_deref(),
+            voiceover,
+        )
+        .await;
+    }
 
     let (bytes, receipt) = tokio::task::spawn_blocking(move || {
         render_studio_video(&spec, fmt, encoder_mode, wav_for_render.as_deref())
@@ -856,6 +925,796 @@ async fn handle_create_video(
         srt_text,
     )
     .await
+}
+
+fn extract_variants_list(args: &Value) -> Option<Vec<String>> {
+    let arr = args.get("variants").and_then(Value::as_array)?;
+    let list: Vec<String> = arr
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .take(4)
+        .map(ToOwned::to_owned)
+        .collect();
+    if list.is_empty() { None } else { Some(list) }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn render_multi_aspect_variants(
+    ctx: &ToolContext,
+    args: &Value,
+    action_name: &str,
+    stem: &str,
+    base_spec: &StudioMotionSpec,
+    variants: &[String],
+    fmt: StudioVideoFormat,
+    encoder_mode: VideoEncoderMode,
+    audio_wav: Option<&[u8]>,
+    voiceover: VoiceoverBuildOutcome,
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    let mut rendered_items = Vec::with_capacity(variants.len());
+    let mut primary_out_path: Option<PathBuf> = None;
+    let mut primary_vault: Option<String> = None;
+    let mut primary_display: Option<String> = None;
+    let mut total_bytes = 0usize;
+
+    for preset_id in variants {
+        let reflowed = reflow_motion_spec_for_preset(base_spec, preset_id);
+        let wav_owned = audio_wav.map(ToOwned::to_owned);
+        let (bytes, receipt) = tokio::task::spawn_blocking(move || {
+            render_studio_video(&reflowed, fmt, encoder_mode, wav_owned.as_deref())
+        })
+        .await
+        .map_err(|e| ZStudioError::render(format!("variant `{preset_id}` render failed: {e}")))??;
+
+        let variant_stem = format!("{stem}-{preset_id}");
+        let raw_out = default_vault_output(&variant_stem, fmt.extension());
+        let out_path = resolve_output_path(ctx, &raw_out)?;
+        let vault_ref = write_output_with_vault(ctx, args, &out_path, &bytes).await?;
+        let display_out =
+            format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+
+        total_bytes += bytes.len();
+        if primary_out_path.is_none() {
+            primary_out_path = Some(out_path);
+            primary_vault = vault_ref.clone();
+            primary_display = Some(display_out.clone());
+        }
+        rendered_items.push(json!({
+            "preset": preset_id,
+            "output": display_out,
+            "vault_path": vault_ref,
+            "width": receipt.width,
+            "height": receipt.height,
+            "duration_sec": receipt.duration_sec,
+            "encoder_used": receipt.encoder_used,
+            "bytes": receipt.bytes,
+        }));
+    }
+
+    let payload = json!({
+        "success": true,
+        "action": action_name,
+        "output": primary_display,
+        "vault_path": primary_vault,
+        "format": fmt.extension(),
+        "voiceover_status": voiceover.voiceover_status,
+        "voiceover_note": voiceover.voiceover_note,
+        "variant_count": rendered_items.len(),
+        "variants": rendered_items,
+    })
+    .to_string();
+
+    let mut output = ToolOutput::ok(payload);
+    output.metadata = Some(json!({
+        "path": primary_out_path.map(|p| p.display().to_string()),
+        "hub_path": primary_vault,
+        "bytes": total_bytes,
+        "vision_attached": false,
+    }));
+    Ok(output)
+}
+
+fn brand_kits_dir(ctx: &ToolContext) -> PathBuf {
+    ctx.hub_dir.join(HUB_SUBDIR_ZSTUDIO).join("brand_kits")
+}
+
+async fn load_optional_brand_kit(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<Option<BrandKitSpec>, ZStudioError> {
+    let Some(raw) = args
+        .get("brand_kit")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+    let slug = sanitize_slug(raw);
+    let path = brand_kits_dir(ctx).join(format!("{slug}.json"));
+    let text = tokio::fs::read_to_string(&path).await.map_err(|_| {
+        ZStudioError::invalid_arg(
+            format!("brand kit `{slug}` not found under hub:zstudio/brand_kits/"),
+            "Run `brand_kit` with `op: \"list\"` or `op: \"save\"` first.",
+        )
+    })?;
+    let kit: BrandKitSpec = serde_json::from_str(&text)
+        .map_err(|e| ZStudioError::render(format!("corrupt brand kit JSON `{slug}`: {e}")))?;
+    Ok(Some(kit))
+}
+
+fn validate_public_http_url(raw: &str) -> std::result::Result<url::Url, ZStudioError> {
+    let parsed = url::Url::parse(raw.trim()).map_err(|e| {
+        ZStudioError::invalid_arg(
+            format!("invalid URL `{raw}`: {e}"),
+            "Provide a valid public `https://` or `http://` URL.",
+        )
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(ZStudioError::invalid_arg(
+            "only `http://` and `https://` URLs are permitted",
+            "Use a public web URL.",
+        ));
+    }
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    let blocked = host.is_empty()
+        || host == "localhost"
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || host == "127.0.0.1"
+        || host == "::1"
+        || host == "[::1]"
+        || host == "0.0.0.0"
+        || host.starts_with("10.")
+        || host.starts_with("192.168.")
+        || host.starts_with("169.254.")
+        || (host.starts_with("172.")
+            && host
+                .split('.')
+                .nth(1)
+                .and_then(|o| o.parse::<u8>().ok())
+                .is_some_and(|n| (16..=31).contains(&n)));
+    if blocked {
+        return Err(ZStudioError::invalid_arg(
+            format!("refusing private/loopback URL host `{host}`"),
+            "Provide a public website URL or pass inline `html` / jailed `path` instead.",
+        ));
+    }
+    Ok(parsed)
+}
+
+async fn fetch_public_html_capped(raw_url: &str) -> std::result::Result<String, ZStudioError> {
+    let parsed = validate_public_http_url(raw_url)?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::limited(4))
+        .user_agent("Zenko-ZStudio/1.0 (+https://github.com/aswin402/zenko)")
+        .build()
+        .map_err(|e| ZStudioError::render(format!("HTTP client init failed: {e}")))?;
+    let resp = client
+        .get(parsed)
+        .send()
+        .await
+        .map_err(|e| ZStudioError::render(format!("failed to fetch URL: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(ZStudioError::render(format!(
+            "URL returned HTTP {}",
+            resp.status()
+        )));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| ZStudioError::render(format!("failed reading HTTP body: {e}")))?;
+    let capped = &bytes[..bytes.len().min(512 * 1024)];
+    Ok(String::from_utf8_lossy(capped).into_owned())
+}
+
+async fn handle_brand_kit(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    let op = args
+        .get("op")
+        .and_then(Value::as_str)
+        .unwrap_or("list")
+        .trim()
+        .to_ascii_lowercase();
+    let dir = brand_kits_dir(ctx);
+
+    match op.as_str() {
+        "list" => {
+            let mut kits = Vec::new();
+            if let Ok(mut rd) = tokio::fs::read_dir(&dir).await {
+                while let Ok(Some(entry)) = rd.next_entry().await {
+                    if entry.path().extension().and_then(|e| e.to_str()) == Some("json")
+                        && let Ok(raw) = tokio::fs::read_to_string(entry.path()).await
+                        && let Ok(kit) = serde_json::from_str::<BrandKitSpec>(&raw)
+                    {
+                        kits.push(kit);
+                    }
+                }
+            }
+            Ok(ToolOutput::ok(
+                json!({
+                    "success": true,
+                    "action": "brand_kit",
+                    "op": "list",
+                    "count": kits.len(),
+                    "brand_kits": kits,
+                })
+                .to_string(),
+            ))
+        }
+        "get" => {
+            let kit = load_optional_brand_kit(ctx, args).await?.ok_or_else(|| {
+                ZStudioError::invalid_arg(
+                    "missing `brand_kit` slug for `op: get`",
+                    "Pass `brand_kit: \"acme\"`.",
+                )
+            })?;
+            Ok(ToolOutput::ok(
+                json!({ "success": true, "action": "brand_kit", "op": "get", "brand_kit": kit })
+                    .to_string(),
+            ))
+        }
+        "save" => {
+            let kit_val = args.get("data").unwrap_or(args);
+            let mut kit: BrandKitSpec = serde_json::from_value(kit_val.clone()).map_err(|e| {
+                ZStudioError::invalid_arg(
+                    format!("invalid BrandKitSpec: {e}"),
+                    "Provide `data: { id, name, bg, surface, fg, muted, accent, border, motion_tone }`.",
+                )
+            })?;
+            kit.id = sanitize_slug(&kit.id);
+            tokio::fs::create_dir_all(&dir).await?;
+            let path = dir.join(format!("{}.json", kit.id));
+            let json_bytes = serde_json::to_vec_pretty(&kit)
+                .map_err(|e| ZStudioError::render(format!("serialize brand kit failed: {e}")))?;
+            tokio::fs::write(&path, json_bytes).await?;
+            Ok(ToolOutput::ok(
+                json!({
+                    "success": true,
+                    "action": "brand_kit",
+                    "op": "save",
+                    "vault_path": format!("hub:{HUB_SUBDIR_ZSTUDIO}/brand_kits/{}.json", kit.id),
+                    "brand_kit": kit,
+                })
+                .to_string(),
+            ))
+        }
+        "extract" => {
+            let (source_text, source_url, default_slug) = if let Some(inline_html) =
+                args.get("html").and_then(Value::as_str).filter(|s| !s.trim().is_empty())
+            {
+                (inline_html.to_string(), args.get("url").and_then(Value::as_str).map(ToOwned::to_owned), "extracted".to_string())
+            } else if let Some(raw_path) =
+                args.get("path").and_then(Value::as_str).filter(|s| !s.trim().is_empty())
+            {
+                let (resolved, bytes) = read_jailed_media_bytes(ctx, raw_path).await?;
+                let stem = resolved
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("brand")
+                    .to_string();
+                (String::from_utf8_lossy(&bytes).into_owned(), None, stem)
+            } else if let Some(raw_url) =
+                args.get("url").and_then(Value::as_str).filter(|s| !s.trim().is_empty())
+            {
+                let html = fetch_public_html_capped(raw_url).await?;
+                let host = url::Url::parse(raw_url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(ToOwned::to_owned))
+                    .unwrap_or_else(|| "web-brand".into());
+                (html, Some(raw_url.to_string()), host)
+            } else {
+                return Err(ZStudioError::invalid_arg(
+                    "missing `url`, `html`, or `path` for `brand_kit` extract",
+                    "Provide `url: \"https://example.com\"`, local CSS/HTML `path`, or inline `html`.",
+                ));
+            };
+            let slug = args
+                .get("brand_kit")
+                .and_then(Value::as_str)
+                .map(sanitize_slug)
+                .unwrap_or_else(|| sanitize_slug(&default_slug));
+            let extracted = extract_brand_from_html_or_css(&source_text, &slug, source_url);
+            tokio::fs::create_dir_all(&dir).await?;
+            let path = dir.join(format!("{}.json", extracted.brand.id));
+            let json_bytes = serde_json::to_vec_pretty(&extracted.brand)
+                .map_err(|e| ZStudioError::render(format!("serialize brand kit failed: {e}")))?;
+            tokio::fs::write(&path, json_bytes).await?;
+            Ok(ToolOutput::ok(
+                json!({
+                    "success": true,
+                    "action": "brand_kit",
+                    "op": "extract",
+                    "vault_path": format!("hub:{HUB_SUBDIR_ZSTUDIO}/brand_kits/{}.json", extracted.brand.id),
+                    "extracted": extracted,
+                })
+                .to_string(),
+            ))
+        }
+        other => Err(ZStudioError::invalid_arg(
+            format!("unknown brand_kit op `{other}`"),
+            "Valid ops: `list`, `get`, `save`, `extract`.",
+        )),
+    }
+}
+
+async fn handle_render_recipe(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    let recipe_id = args
+        .get("recipe")
+        .or_else(|| args.get("template"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ZStudioError::invalid_arg(
+                "missing required `recipe` for `render_recipe`",
+                "Call `list_recipes` or pass one of: product_launch, feature_demo, changelog_reel, explainer_voiceover, data_story, code_walkthrough, comparison_battle, social_hook.",
+            )
+        })?
+        .to_string();
+
+    let brand = load_optional_brand_kit(ctx, args).await?;
+    let preset = args.get("preset").and_then(Value::as_str);
+    let theme = args.get("theme").and_then(Value::as_str).map(ToOwned::to_owned);
+    let mut plan = compile_studio_recipe(&recipe_id, args.get("data"), brand.as_ref(), preset, theme)?;
+    if let Some(fps) = args.get("fps").and_then(Value::as_u64) {
+        plan.motion.fps = Some(fps as u16);
+    }
+
+    let overrides = extract_narration_overrides(args, plan.motion.scenes.len());
+    let mut scripts = plan.narration_scripts;
+    scripts.resize(plan.motion.scenes.len(), None);
+    for (slot, ov) in scripts.iter_mut().zip(overrides.into_iter()) {
+        if ov.is_some() {
+            *slot = ov;
+        }
+    }
+
+    let stem = plan
+        .motion
+        .title
+        .clone()
+        .unwrap_or_else(|| recipe_id.clone());
+    let fmt = resolve_video_format(args, StudioVideoFormat::Mp4);
+    let encoder_mode = resolve_video_encoder_mode(args);
+    let voiceover = synthesize_scene_voiceover(ctx, args, &mut plan.motion, &scripts).await;
+    let (wav_for_render, srt_text) =
+        prepare_audio_and_subtitles(ctx, args, &mut plan.motion, voiceover.wav_bytes.clone())
+            .await?;
+
+    if let Some(variants) = extract_variants_list(args) {
+        return render_multi_aspect_variants(
+            ctx,
+            args,
+            "render_recipe",
+            &stem,
+            &plan.motion,
+            &variants,
+            fmt,
+            encoder_mode,
+            wav_for_render.as_deref(),
+            voiceover,
+        )
+        .await;
+    }
+
+    let motion = plan.motion;
+    let (bytes, receipt) = tokio::task::spawn_blocking(move || {
+        render_studio_video(&motion, fmt, encoder_mode, wav_for_render.as_deref())
+    })
+    .await
+    .map_err(|e| ZStudioError::render(format!("recipe render worker failed: {e}")))??;
+
+    finalize_video_output(
+        ctx,
+        args,
+        "render_recipe",
+        &stem,
+        fmt,
+        bytes,
+        receipt,
+        voiceover,
+        srt_text,
+    )
+    .await
+}
+
+async fn handle_snapshot_frames(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    let mut spec = parse_motion_spec(args)?;
+    if let Some(brand) = load_optional_brand_kit(ctx, args).await? {
+        apply_brand_kit_to_motion(&mut spec, &brand);
+    }
+    let at_sec: Vec<f64> = args
+        .get("at_sec")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_f64).collect())
+        .unwrap_or_default();
+    let crop = args
+        .get("crop")
+        .and_then(Value::as_array)
+        .and_then(|a| {
+            if a.len() == 4 {
+                Some((
+                    a[0].as_u64()? as u32,
+                    a[1].as_u64()? as u32,
+                    a[2].as_u64()? as u32,
+                    a[3].as_u64()? as u32,
+                ))
+            } else {
+                None
+            }
+        });
+    let stem = spec.title.as_deref().unwrap_or("snapshot").to_string();
+    let snaps = tokio::task::spawn_blocking(move || render_snapshot_frames(&spec, &at_sec, crop))
+        .await
+        .map_err(|e| ZStudioError::render(format!("snapshot worker failed: {e}")))??;
+
+    let mut entries = Vec::with_capacity(snaps.len());
+    let mut first_path: Option<PathBuf> = None;
+    let mut first_vault: Option<String> = None;
+    let mut first_display: Option<String> = None;
+    let mut first_bytes = 0usize;
+
+    for (idx, snap) in snaps.into_iter().enumerate() {
+        let raw_out = if idx == 0
+            && let Some(explicit) = args
+                .get("output")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            explicit.to_string()
+        } else {
+            default_vault_output(&format!("{stem}-snap-{}", idx + 1), "png")
+        };
+        let out_path = resolve_output_path(ctx, &raw_out)?;
+        let vault_ref = write_output_with_vault(ctx, args, &out_path, &snap.png_bytes).await?;
+        let display =
+            format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+        if first_path.is_none() {
+            first_path = Some(out_path);
+            first_vault = vault_ref.clone();
+            first_display = Some(display.clone());
+            first_bytes = snap.png_bytes.len();
+        }
+        entries.push(json!({
+            "time_sec": snap.time_sec,
+            "width": snap.width,
+            "height": snap.height,
+            "bytes": snap.png_bytes.len(),
+            "output": display,
+            "vault_path": vault_ref,
+        }));
+    }
+
+    let attach_preview = args
+        .get("attach_preview")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let vision_attached =
+        attach_preview && first_bytes > 0 && first_bytes <= ZCRAFT_VISION_MAX_IMAGE_BYTES;
+    let mut output = ToolOutput::ok(
+        json!({
+            "success": true,
+            "action": "snapshot_frames",
+            "output": first_display,
+            "vault_path": first_vault,
+            "count": entries.len(),
+            "snapshots": entries,
+        })
+        .to_string(),
+    );
+    output.metadata = Some(json!({
+        "path": first_path.map(|p| p.display().to_string()),
+        "hub_path": first_vault,
+        "bytes": first_bytes,
+        "vision_attached": vision_attached,
+    }));
+    Ok(output)
+}
+
+async fn handle_compare_renders(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    let raw_a = args
+        .get("path_a")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ZStudioError::invalid_arg(
+                "missing required `path_a` for `compare_renders`",
+                "Pass `path_a` and `path_b` pointing to two PNG renders.",
+            )
+        })?;
+    let raw_b = args
+        .get("path_b")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ZStudioError::invalid_arg(
+                "missing required `path_b` for `compare_renders`",
+                "Pass `path_a` and `path_b` pointing to two PNG renders.",
+            )
+        })?;
+    let (_, bytes_a) = read_jailed_media_bytes(ctx, raw_a).await?;
+    let (_, bytes_b) = read_jailed_media_bytes(ctx, raw_b).await?;
+
+    let (report, heatmap_png) =
+        tokio::task::spawn_blocking(move || compare_png_renders(&bytes_a, &bytes_b))
+            .await
+            .map_err(|e| ZStudioError::render(format!("compare_renders worker failed: {e}")))??;
+
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| default_vault_output("visual-diff", "png"));
+    let out_path = resolve_output_path(ctx, &raw_out)?;
+    let vault_ref = write_output_with_vault(ctx, args, &out_path, &heatmap_png).await?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+
+    let attach_preview = args
+        .get("attach_preview")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let vision_attached = attach_preview
+        && !heatmap_png.is_empty()
+        && heatmap_png.len() <= ZCRAFT_VISION_MAX_IMAGE_BYTES;
+    let mut output = ToolOutput::ok(
+        json!({
+            "success": true,
+            "action": "compare_renders",
+            "output": display_out,
+            "vault_path": vault_ref,
+            "diff": report,
+            "bytes": heatmap_png.len(),
+        })
+        .to_string(),
+    );
+    output.metadata = Some(json!({
+        "path": out_path.display().to_string(),
+        "hub_path": vault_ref,
+        "bytes": heatmap_png.len(),
+        "vision_attached": vision_attached,
+    }));
+    Ok(output)
+}
+
+async fn handle_analyze_reference(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    let raw_path = args
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ZStudioError::invalid_arg(
+                "missing required `path` (`.gif`, `.png`, or `.mp4`) for `analyze_reference`",
+                "Pass `path: \"hub:zstudio/reference.gif\"` or an `.mp4` / `.png` file.",
+            )
+        })?;
+    let (resolved, bytes) = read_jailed_media_bytes(ctx, raw_path).await?;
+    let ext = resolved
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let resolved_clone = resolved.clone();
+
+    let report = tokio::task::spawn_blocking(move || match ext.as_str() {
+        "gif" => analyze_reference_gif_bytes(&bytes),
+        "png" => {
+            let (w, h, rgba) = decode_png_to_rgba8(&bytes)?;
+            Ok(analyze_reference_rgba_sequence(&[rgba], &[0.0], 1.0, w, h))
+        }
+        "mp4" | "webm" | "mov" => {
+            if !ffmpeg_is_available() {
+                return Err(ZStudioError::invalid_arg(
+                    "analyzing `.mp4`/`.webm` requires host `ffmpeg` (pure-Rust analyzer supports `.gif` and `.png` directly)",
+                    "Pass a `.gif` or `.png`, or install `ffmpeg` for `.mp4` sampling.",
+                ));
+            }
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "zenko_ref_analyze_{}_{}",
+                std::process::id(),
+                Utc::now().timestamp_millis()
+            ));
+            let _ = std::fs::create_dir_all(&tmp_dir);
+            let pattern = tmp_dir.join("f_%04d.png");
+            let status = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(&resolved_clone)
+                .args(["-vf", "fps=2,scale=320:-2", "-frames:v", "60"])
+                .arg(&pattern)
+                .status()
+                .map_err(|e| ZStudioError::render(format!("ffmpeg sampler failed: {e}")))?;
+            if !status.success() {
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+                return Err(ZStudioError::render("ffmpeg failed to sample reference video frames"));
+            }
+            let mut png_paths: Vec<PathBuf> = std::fs::read_dir(&tmp_dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("png"))
+                .collect();
+            png_paths.sort();
+            let mut frames = Vec::with_capacity(png_paths.len());
+            let mut timestamps = Vec::with_capacity(png_paths.len());
+            let mut w = 320u32;
+            let mut h = 180u32;
+            for (idx, p) in png_paths.iter().enumerate() {
+                if let Ok(b) = std::fs::read(p)
+                    && let Ok((fw, fh, rgba)) = decode_png_to_rgba8(&b)
+                {
+                    w = fw;
+                    h = fh;
+                    frames.push(rgba);
+                    timestamps.push((idx as f64) * 0.5);
+                }
+            }
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            if frames.is_empty() {
+                return Err(ZStudioError::render("reference video yielded 0 decodable frames"));
+            }
+            let dur = (frames.len() as f64) * 0.5;
+            Ok(analyze_reference_rgba_sequence(&frames, &timestamps, dur, w, h))
+        }
+        other => Err(ZStudioError::invalid_arg(
+            format!("unsupported reference format `.{other}`"),
+            "Supported formats: `.gif`, `.png`, `.mp4`, `.webm`, `.mov`.",
+        )),
+    })
+    .await
+    .map_err(|e| ZStudioError::render(format!("reference analyzer failed: {e}")))??;
+
+    let display = format_display_rel_path(&resolved, &ctx.workspace_dir, &ctx.hub_dir, raw_path);
+    Ok(ToolOutput::ok(
+        json!({
+            "success": true,
+            "action": "analyze_reference",
+            "path": display,
+            "reference": report,
+        })
+        .to_string(),
+    ))
+}
+
+async fn handle_website_to_video(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    let (html_text, source_url, default_slug) = if let Some(inline_html) =
+        args.get("html").and_then(Value::as_str).filter(|s| !s.trim().is_empty())
+    {
+        (
+            inline_html.to_string(),
+            args.get("url").and_then(Value::as_str).map(ToOwned::to_owned),
+            "site-promo".to_string(),
+        )
+    } else if let Some(raw_url) =
+        args.get("url").and_then(Value::as_str).filter(|s| !s.trim().is_empty())
+    {
+        let html = fetch_public_html_capped(raw_url).await?;
+        let host = url::Url::parse(raw_url)
+            .ok()
+            .and_then(|u| u.host_str().map(ToOwned::to_owned))
+            .unwrap_or_else(|| "website".into());
+        (html, Some(raw_url.to_string()), host)
+    } else {
+        return Err(ZStudioError::invalid_arg(
+            "missing required `url` or inline `html` for `website_to_video`",
+            "Pass `url: \"https://example.com\"` (and optional `screenshot_path` PNG).",
+        ));
+    };
+
+    let screenshot_b64 = if let Some(sp) = args
+        .get("screenshot_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let (_, png_bytes) = read_jailed_media_bytes(ctx, sp).await?;
+        Some(encode_base64_minimal(&png_bytes))
+    } else {
+        None
+    };
+
+    let extracted = extract_brand_from_html_or_css(&html_text, &default_slug, source_url);
+    let preset = args.get("preset").and_then(Value::as_str);
+    let mut plan = compile_website_to_motion_spec(&extracted, screenshot_b64, preset)?;
+    if let Some(fps) = args.get("fps").and_then(Value::as_u64) {
+        plan.motion.fps = Some(fps as u16);
+    }
+
+    let overrides = extract_narration_overrides(args, plan.motion.scenes.len());
+    let mut scripts = plan.narration_scripts;
+    scripts.resize(plan.motion.scenes.len(), None);
+    for (slot, ov) in scripts.iter_mut().zip(overrides.into_iter()) {
+        if ov.is_some() {
+            *slot = ov;
+        }
+    }
+
+    let stem = extracted.brand.id.clone();
+    let fmt = resolve_video_format(args, StudioVideoFormat::Mp4);
+    let encoder_mode = resolve_video_encoder_mode(args);
+    let voiceover = synthesize_scene_voiceover(ctx, args, &mut plan.motion, &scripts).await;
+    let (wav_for_render, srt_text) =
+        prepare_audio_and_subtitles(ctx, args, &mut plan.motion, voiceover.wav_bytes.clone())
+            .await?;
+
+    if let Some(variants) = extract_variants_list(args) {
+        return render_multi_aspect_variants(
+            ctx,
+            args,
+            "website_to_video",
+            &stem,
+            &plan.motion,
+            &variants,
+            fmt,
+            encoder_mode,
+            wav_for_render.as_deref(),
+            voiceover,
+        )
+        .await;
+    }
+
+    let motion = plan.motion;
+    let (bytes, receipt) = tokio::task::spawn_blocking(move || {
+        render_studio_video(&motion, fmt, encoder_mode, wav_for_render.as_deref())
+    })
+    .await
+    .map_err(|e| ZStudioError::render(format!("website_to_video worker failed: {e}")))??;
+
+    finalize_video_output(
+        ctx,
+        args,
+        "website_to_video",
+        &stem,
+        fmt,
+        bytes,
+        receipt,
+        voiceover,
+        srt_text,
+    )
+    .await
+}
+
+fn encode_base64_minimal(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+    }
+    out
 }
 
 async fn handle_deck_to_video(
@@ -1114,18 +1973,27 @@ async fn handle_render_storyboard(
     ctx: &ToolContext,
     args: &Value,
 ) -> std::result::Result<ToolOutput, ZStudioError> {
-    let spec = parse_motion_spec(args)?;
+    let mut spec = parse_motion_spec(args)?;
+    if let Some(brand) = load_optional_brand_kit(ctx, args).await? {
+        apply_brand_kit_to_motion(&mut spec, &brand);
+    }
     let cols = args.get("cols").and_then(Value::as_u64).map(|v| v as usize);
     let rows = args.get("rows").and_then(Value::as_u64).map(|v| v as usize);
+    let safe_zone = args
+        .get("safe_zone")
+        .and_then(Value::as_str)
+        .and_then(SafeZoneProfile::parse)
+        .unwrap_or(SafeZoneProfile::Auto);
     let stem = format!(
         "{}-storyboard",
         spec.title.as_deref().unwrap_or("motion")
     );
 
-    let (bytes, receipt) =
-        tokio::task::spawn_blocking(move || render_motion_storyboard(&spec, cols, rows))
-            .await
-            .map_err(|e| ZStudioError::render(format!("zstudio storyboard worker failed: {e}")))??;
+    let (bytes, receipt) = tokio::task::spawn_blocking(move || {
+        render_motion_storyboard_with_safe_zone(&spec, cols, rows, safe_zone)
+    })
+    .await
+    .map_err(|e| ZStudioError::render(format!("zstudio storyboard worker failed: {e}")))??;
 
     let raw_out = args
         .get("output")

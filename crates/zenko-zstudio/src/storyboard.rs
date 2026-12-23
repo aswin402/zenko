@@ -7,6 +7,7 @@
 use crate::constants::{STORYBOARD_DEFAULT_COLS, STORYBOARD_DEFAULT_ROWS};
 use crate::error::{ZStudioError, ZStudioResult};
 use crate::layout::{DrawCmd, ResolvedScene, resolve_scene};
+use crate::qa_diff::{SafeZoneProfile, audit_scene_safe_zones};
 use crate::render_raster::{StudioRasterSession, render_scene_to_png};
 use crate::scene::{
     BackgroundSpec, BoxStyle, ImageFit, PaintSpec, SceneNode, StudioCanvasSpec, TextAlign,
@@ -31,7 +32,10 @@ pub struct MotionQaReport {
     pub min_contrast_ratio: f32,
     pub single_focus_violations: usize,
     pub pacing_warnings: usize,
+    pub safe_zone_profile: String,
+    pub safe_zone_violations: usize,
     pub warnings: Vec<String>,
+    pub fix_directives: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,11 +50,21 @@ pub struct StoryboardReceipt {
 }
 
 /// Renders a tiled keyframe contact sheet (default 3x3 = 9 frames) + runs deterministic
-/// Motion QA checks across all sampled frames.
+/// Motion QA + Platform Safe-Zone checks across all sampled frames.
 pub fn render_motion_storyboard(
     spec: &StudioMotionSpec,
     cols: Option<usize>,
     rows: Option<usize>,
+) -> ZStudioResult<(Vec<u8>, StoryboardReceipt)> {
+    render_motion_storyboard_with_safe_zone(spec, cols, rows, SafeZoneProfile::Auto)
+}
+
+/// Renders a tiled keyframe contact sheet with an explicit `SafeZoneProfile`.
+pub fn render_motion_storyboard_with_safe_zone(
+    spec: &StudioMotionSpec,
+    cols: Option<usize>,
+    rows: Option<usize>,
+    safe_zone: SafeZoneProfile,
 ) -> ZStudioResult<(Vec<u8>, StoryboardReceipt)> {
     let timeline = spec.compile()?;
     let c = cols.unwrap_or(STORYBOARD_DEFAULT_COLS).clamp(1, 5);
@@ -75,6 +89,9 @@ pub fn render_motion_storyboard(
     let mut overflow_total = 0usize;
     let mut clipped_total = 0usize;
     let mut min_contrast = 0.0_f32;
+    let mut safe_zone_violations = 0usize;
+    let mut fix_directives: Vec<String> = Vec::new();
+    let resolved_sz_profile = safe_zone.resolve_for_canvas(timeline.width, timeline.height);
 
     for &frame_idx in &sampled_frames {
         let resolved = timeline.evaluate_frame(frame_idx)?;
@@ -84,6 +101,13 @@ pub fn render_motion_storyboard(
             && (min_contrast == 0.0 || resolved.audit.min_contrast_ratio < min_contrast)
         {
             min_contrast = resolved.audit.min_contrast_ratio;
+        }
+        let sz_audit = audit_scene_safe_zones(&resolved, resolved_sz_profile);
+        safe_zone_violations += sz_audit.violation_count;
+        for fix in sz_audit.fix_directives {
+            if !fix_directives.contains(&fix) {
+                fix_directives.push(fix);
+            }
         }
         let pm = timeline.render_frame_pixmap(&mut session, frame_idx)?;
         if is_pixmap_uniform_blank(&pm) {
@@ -107,6 +131,11 @@ pub fn render_motion_storyboard(
                 idx + 1,
                 sc.tracks.len()
             ));
+            fix_directives.push(format!(
+                "Fix: Reduce scene {} concurrent tracks from {} to <= 4 to maintain Single-Focus clarity.",
+                idx + 1,
+                sc.tracks.len()
+            ));
         }
         if sc.duration_sec < 0.6 {
             pacing_warnings += 1;
@@ -115,6 +144,10 @@ pub fn render_motion_storyboard(
                 idx + 1,
                 sc.duration_sec
             ));
+            fix_directives.push(format!(
+                "Fix: Increase scene {} `duration_sec` to at least 0.8s for readable hold.",
+                idx + 1
+            ));
         } else if sc.duration_sec > 12.0 && sc.tracks.is_empty() {
             pacing_warnings += 1;
             warnings.push(format!(
@@ -122,26 +155,51 @@ pub fn render_motion_storyboard(
                 idx + 1,
                 sc.duration_sec
             ));
+            fix_directives.push(format!(
+                "Fix: Split scene {} or add motion tracks so static hold stays <= 12s.",
+                idx + 1
+            ));
         }
     }
     if blank_frames > 0 {
         warnings.push(format!(
             "{blank_frames} sampled keyframe(s) appear blank/uniform solid color"
         ));
+        fix_directives.push(
+            "Fix: Ensure frame 0 has visible foreground content (non-zero initial opacity or non-empty root)."
+                .into(),
+        );
     }
     if overflow_total > 0 {
         warnings.push(format!(
             "{overflow_total} layout overflow(s) detected across sampled keyframes"
         ));
+        fix_directives.push(
+            "Fix: Increase canvas size, reduce font sizes, or enable `fit_text: true` on overflowing nodes."
+                .into(),
+        );
     }
     if clipped_total > 0 {
         warnings.push(format!(
             "{clipped_total} text clipping event(s) detected across sampled keyframes"
         ));
+        fix_directives.push(
+            "Fix: Set `fit_text: true` on truncated text nodes or raise `max_lines`.".into(),
+        );
     }
     if min_contrast > 0.0 && min_contrast < 3.0 {
         warnings.push(format!(
             "low minimum contrast ratio ({min_contrast:.2}:1 < 3.0:1)"
+        ));
+        fix_directives.push(
+            "Fix: Use semantic theme tokens (`fg`, `muted`, `accent`) on contrasting `bg`/`surface` layers."
+                .into(),
+        );
+    }
+    if safe_zone_violations > 0 {
+        warnings.push(format!(
+            "{safe_zone_violations} text element(s) enter {} platform UI overlay zones",
+            resolved_sz_profile.as_str()
         ));
     }
 
@@ -151,6 +209,12 @@ pub fn render_motion_storyboard(
     score -= (clipped_total.min(5) as i32) * 5;
     score -= (single_focus_violations as i32) * 6;
     score -= (pacing_warnings as i32) * 5;
+    if matches!(
+        resolved_sz_profile,
+        SafeZoneProfile::Tiktok9x16 | SafeZoneProfile::Reels9x16 | SafeZoneProfile::YoutubeShorts9x16
+    ) {
+        score -= (safe_zone_violations.min(4) as i32) * 4;
+    }
     if min_contrast > 0.0 && min_contrast < 3.0 {
         score -= 12;
     }
@@ -168,7 +232,10 @@ pub fn render_motion_storyboard(
         min_contrast_ratio: min_contrast,
         single_focus_violations,
         pacing_warnings,
+        safe_zone_profile: resolved_sz_profile.as_str().to_string(),
+        safe_zone_violations,
         warnings,
+        fix_directives,
     };
 
     // Compose crisp tiled contact sheet PNG

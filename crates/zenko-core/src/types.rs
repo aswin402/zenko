@@ -10312,14 +10312,22 @@ pub fn is_zcraft_args_mutating(args: &serde_json::Value) -> bool {
 pub const ZSTUDIO_ACTIONS: &[&str] = &[
     "list_templates",
     "list_presets",
+    "list_recipes",
     "create_image",
     "create_svg",
     "create_diagram",
     "render_template",
+    "render_recipe",
     "create_animation",
     "render_storyboard",
+    "snapshot_frames",
+    "compare_renders",
     "create_video",
     "deck_to_video",
+    "website_to_video",
+    "brand_kit",
+    "analyze_audio",
+    "analyze_reference",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -10327,14 +10335,22 @@ pub const ZSTUDIO_ACTIONS: &[&str] = &[
 pub enum ZStudioAction {
     ListTemplates,
     ListPresets,
+    ListRecipes,
     CreateImage,
     CreateSvg,
     CreateDiagram,
     RenderTemplate,
+    RenderRecipe,
     CreateAnimation,
     RenderStoryboard,
+    SnapshotFrames,
+    CompareRenders,
     CreateVideo,
     DeckToVideo,
+    WebsiteToVideo,
+    BrandKit,
+    AnalyzeAudio,
+    AnalyzeReference,
 }
 
 impl ZStudioAction {
@@ -10342,20 +10358,30 @@ impl ZStudioAction {
         match raw.trim().to_ascii_lowercase().as_str() {
             "list_templates" | "templates" => Some(Self::ListTemplates),
             "list_presets" | "presets" => Some(Self::ListPresets),
+            "list_recipes" | "recipes" => Some(Self::ListRecipes),
             "create_image" | "image" | "png" | "webp" | "render" => Some(Self::CreateImage),
             "create_svg" | "svg" => Some(Self::CreateSvg),
             "create_diagram" | "diagram" | "flowchart" | "architecture" | "sequence" | "erd"
             | "mindmap" => Some(Self::CreateDiagram),
             "render_template" | "template" | "card" => Some(Self::RenderTemplate),
+            "render_recipe" | "recipe" => Some(Self::RenderRecipe),
             "create_animation" | "animate" | "animation" | "gif" | "apng" | "motion" => {
                 Some(Self::CreateAnimation)
             }
             "render_storyboard" | "storyboard" | "contact_sheet" | "qa_motion" => {
                 Some(Self::RenderStoryboard)
             }
+            "snapshot_frames" | "snapshot" | "snapshots" => Some(Self::SnapshotFrames),
+            "compare_renders" | "compare" | "visual_diff" => Some(Self::CompareRenders),
             "create_video" | "video" | "mp4" | "webm" => Some(Self::CreateVideo),
             "deck_to_video" | "pptx_to_video" | "slides_to_video" | "pdf_to_video"
             | "md_to_video" => Some(Self::DeckToVideo),
+            "website_to_video" | "url_to_video" | "capture_to_video" => Some(Self::WebsiteToVideo),
+            "brand_kit" | "brand" | "brand_kits" => Some(Self::BrandKit),
+            "analyze_audio" | "audio_analyze" | "beats" => Some(Self::AnalyzeAudio),
+            "analyze_reference" | "reference_pacing" | "extract_pacing" => {
+                Some(Self::AnalyzeReference)
+            }
             _ => None,
         }
     }
@@ -10364,28 +10390,45 @@ impl ZStudioAction {
         match self {
             Self::ListTemplates => "list_templates",
             Self::ListPresets => "list_presets",
+            Self::ListRecipes => "list_recipes",
             Self::CreateImage => "create_image",
             Self::CreateSvg => "create_svg",
             Self::CreateDiagram => "create_diagram",
             Self::RenderTemplate => "render_template",
+            Self::RenderRecipe => "render_recipe",
             Self::CreateAnimation => "create_animation",
             Self::RenderStoryboard => "render_storyboard",
+            Self::SnapshotFrames => "snapshot_frames",
+            Self::CompareRenders => "compare_renders",
             Self::CreateVideo => "create_video",
             Self::DeckToVideo => "deck_to_video",
+            Self::WebsiteToVideo => "website_to_video",
+            Self::BrandKit => "brand_kit",
+            Self::AnalyzeAudio => "analyze_audio",
+            Self::AnalyzeReference => "analyze_reference",
         }
     }
 
     pub const fn is_mutating(self) -> bool {
         match self {
-            Self::ListTemplates | Self::ListPresets => false,
+            Self::ListTemplates
+            | Self::ListPresets
+            | Self::ListRecipes
+            | Self::AnalyzeAudio
+            | Self::AnalyzeReference => false,
             Self::CreateImage
             | Self::CreateSvg
             | Self::CreateDiagram
             | Self::RenderTemplate
+            | Self::RenderRecipe
             | Self::CreateAnimation
             | Self::RenderStoryboard
+            | Self::SnapshotFrames
+            | Self::CompareRenders
             | Self::CreateVideo
-            | Self::DeckToVideo => true,
+            | Self::DeckToVideo
+            | Self::WebsiteToVideo
+            | Self::BrandKit => true,
         }
     }
 }

@@ -4,6 +4,16 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.278] - 2026-12-23
+
+Shipped **Zenko ZStudio Upgrade Wave 3 (Platform Safe-Zone QA + `Fix:` Directives, Surgical Snapshots, Pure-Rust SSIM Visual Diff Heatmaps, Reusable 60/30/10 Brand Kits, 8 Curated Motion Recipes, Multi-Aspect Social Reflow, Reference Video Pacing Extraction & SSRF-Safe Website-to-Video)** with zero new external crates.
+
+### Agentic QA, Brand Kits, Recipes, Multi-Aspect Reflow & Capture/Diff (`crates/zenko-zstudio/src/{qa_diff,brand_recipes,storyboard,lib}.rs`, `crates/zenko-core/src/{types,constants}.rs`, `crates/zenko-tools/src/zstudio_tool.rs`, `webui/src/{lib/zcraft-links.ts,components/chat/ZCraftArtifactCard.tsx}`)
+- **Platform Safe-Zone QA & Actionable `Fix:` Directives (`qa_diff.rs`, `storyboard.rs`):** Added `SafeZoneProfile` (`auto`, `youtube_16x9`, `tiktok_9x16`, `reels_9x16`, `youtube_shorts_9x16`, `square_1x1`) auditing resolved text against platform UI overlay zones and emitting explicit `Fix:` directives inside `MotionQaReport` alongside `render_storyboard`.
+- **Surgical Frame Snapshots & Pure-Rust SSIM Visual Diff (`qa_diff.rs`, `zstudio_tool.rs`):** Added `snapshot_frames` (renders arbitrary `at_sec` timestamps + optional `[x, y, w, h]` pixel crop to PNGs with multimodal preview attachment) and `compare_renders` (pure-Rust 8x8 block-luminance SSIM, PSNR, MAE, changed-pixel %, and vermilion-highlighted diff heatmap PNG).
+- **Reference Video/GIF Pacing & 60/30/10 Palette Extraction (`analyze_reference`):** Built 16-bin RGB Chi-Square shot-boundary detection and 4-bit quantized chroma/luminance 60/30/10 palette extraction on `.gif`, `.png`, and (when host `ffmpeg` is available) `.mp4`/`.webm` references.
+- **Reusable Brand Kits, 8 Curated Motion Recipes, Multi-Aspect Reflow & Website-to-Video (`brand_recipes.rs`, `zstudio_tool.rs`, `zcraft-links.ts`, `ZCraftArtifactCard.tsx`):** Added `brand_kit` (`op: list|get|save|extract` under `hub:zstudio/brand_kits/` with zero-regex HTML/CSS color/meta extraction), 8 multi-scene recipes (`product_launch`, `feature_demo`, `changelog_reel`, `explainer_voiceover`, `data_story`, `code_walkthrough`, `comparison_battle`, `social_hook`) via `list_recipes`/`render_recipe`, single-call multi-aspect reflow (`variants: ["hd_720p", "portrait_reel", "square"]`), and SSRF-hardened `website_to_video` (blocking loopback/private hosts + 512 KiB HTML cap).
+
 ## [0.1.277] - 2026-12-23
 
 Shipped **Zenko ZStudio Upgrade Wave 2 (Pure-Rust Studio Audio DSP, Radix-2 FFT Audio Visualizers, Sidechain BGM Ducking, Beat Grid Detection, Procedural SFX & Word-Level Karaoke/TikTok Captions + SRT/VTT I/O)** with zero new external crates.
