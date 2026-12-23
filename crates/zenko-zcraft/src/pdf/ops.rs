@@ -72,6 +72,10 @@ pub struct PdfCompressReceipt {
     pub bytes_saved: usize,
     pub savings_pct: f64,
     pub streams_compressed: usize,
+    #[serde(default)]
+    pub streams_deduplicated: usize,
+    #[serde(default)]
+    pub objects_pruned: usize,
     pub metadata_stripped: bool,
 }
 
@@ -657,7 +661,9 @@ pub fn organize_pdf_bytes(
     ))
 }
 
-/// Flate-compresses uncompressed PDF streams, prunes unreachable objects, renumbers IDs,
+/// Flate-compresses uncompressed PDF streams, deduplicates identical embedded stream objects
+/// (duplicate fonts, XObject images, ICC profiles, CMaps across merged/edited PDFs) with exact
+/// byte-slice + canonical dictionary verification, prunes unreachable objects, renumbers IDs,
 /// and optionally scrubs metadata, reporting exact byte & percentage savings.
 pub fn compress_pdf_bytes(
     source_bytes: &[u8],
@@ -687,7 +693,11 @@ pub fn compress_pdf_bytes(
         let _ = scrub_doc_metadata_and_actions(&mut doc, false);
     }
 
+    let streams_deduplicated = deduplicate_identical_pdf_streams(&mut doc);
+
+    let before_prune = doc.objects.len();
     doc.prune_objects();
+    let objects_pruned = before_prune.saturating_sub(doc.objects.len());
     doc.renumber_objects();
 
     let after_vec = save_lopdf_to_vec(&mut doc)?;
@@ -707,9 +717,195 @@ pub fn compress_pdf_bytes(
             bytes_saved,
             savings_pct,
             streams_compressed,
+            streams_deduplicated,
+            objects_pruned,
             metadata_stripped: strip_metadata,
         },
     ))
+}
+
+const PDF_DEDUP_MIN_STREAM_BYTES: usize = 32;
+const PDF_DEDUP_MAX_PASSES: usize = 3;
+const FNV1A_64_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV1A_64_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+fn fnv1a_update(mut state: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        state ^= u64::from(b);
+        state = state.wrapping_mul(FNV1A_64_PRIME);
+    }
+    state
+}
+
+fn is_stream_dedup_eligible(stream: &Stream) -> bool {
+    if stream.content.len() < PDF_DEDUP_MIN_STREAM_BYTES {
+        return false;
+    }
+    if stream.dict.has(b"Encrypt") || stream.dict.has(b"Parent") || stream.dict.has(b"P") {
+        return false;
+    }
+    if let Ok(Object::Name(ty)) = stream.dict.get(b"Type")
+        && matches!(ty.as_slice(), b"XRef" | b"ObjStm")
+    {
+        return false;
+    }
+    true
+}
+
+fn encode_dict_canonical(dict: &Dictionary, skip_length: bool, out: &mut Vec<u8>) {
+    let mut entries: Vec<(&[u8], &Object)> = dict
+        .iter()
+        .filter(|(k, _)| !(skip_length && k.as_slice() == b"Length"))
+        .map(|(k, v)| (k.as_slice(), v))
+        .collect();
+    entries.sort_by_key(|(k, _)| *k);
+    out.push(b'D');
+    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    for (k, v) in entries {
+        out.extend_from_slice(&(k.len() as u32).to_le_bytes());
+        out.extend_from_slice(k);
+        encode_object_canonical(v, out);
+    }
+}
+
+fn encode_object_canonical(obj: &Object, out: &mut Vec<u8>) {
+    match obj {
+        Object::Null => out.push(0x00),
+        Object::Boolean(b) => {
+            out.push(0x01);
+            out.push(u8::from(*b));
+        }
+        Object::Integer(i) => {
+            out.push(0x02);
+            out.extend_from_slice(&i.to_le_bytes());
+        }
+        Object::Real(f) => {
+            out.push(0x03);
+            let bits = if *f == 0.0 { 0u64 } else { f.to_bits() };
+            out.extend_from_slice(&bits.to_le_bytes());
+        }
+        Object::Name(n) => {
+            out.push(0x04);
+            out.extend_from_slice(&(n.len() as u32).to_le_bytes());
+            out.extend_from_slice(n);
+        }
+        Object::String(bytes, _) => {
+            out.push(0x05);
+            out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            out.extend_from_slice(bytes);
+        }
+        Object::Array(items) => {
+            out.push(0x06);
+            out.extend_from_slice(&(items.len() as u32).to_le_bytes());
+            for item in items {
+                encode_object_canonical(item, out);
+            }
+        }
+        Object::Dictionary(d) => encode_dict_canonical(d, false, out),
+        Object::Reference((obj_num, gen_num)) => {
+            out.push(0x08);
+            out.extend_from_slice(&obj_num.to_le_bytes());
+            out.extend_from_slice(&gen_num.to_le_bytes());
+        }
+        Object::Stream(s) => {
+            out.push(0x09);
+            encode_dict_canonical(&s.dict, true, out);
+            out.extend_from_slice(&(s.content.len() as u32).to_le_bytes());
+            out.extend_from_slice(&s.content);
+        }
+    }
+}
+
+fn remap_dict_refs(dict: &mut Dictionary, remap: &HashMap<ObjectId, ObjectId>) {
+    for (_, val) in dict.iter_mut() {
+        remap_object_refs(val, remap);
+    }
+}
+
+fn remap_object_refs(obj: &mut Object, remap: &HashMap<ObjectId, ObjectId>) {
+    match obj {
+        Object::Reference(id) => {
+            if let Some(&canonical) = remap.get(id) {
+                *id = canonical;
+            }
+        }
+        Object::Array(items) => {
+            for item in items {
+                remap_object_refs(item, remap);
+            }
+        }
+        Object::Dictionary(dict) => remap_dict_refs(dict, remap),
+        Object::Stream(stream) => remap_dict_refs(&mut stream.dict, remap),
+        _ => {}
+    }
+}
+
+/// Fixed-point exact-byte deduplication of identical PDF stream objects (e.g. duplicate embedded
+/// fonts, raster images, ICC profiles, and CMaps after `merge_pdf`). Uses 64-bit FNV-1a bucketing
+/// plus exact raw stream byte + canonical dictionary comparison for zero collision risk.
+fn deduplicate_identical_pdf_streams(doc: &mut Document) -> usize {
+    struct CanonicalStreamEntry {
+        id: ObjectId,
+        dict_bytes: Vec<u8>,
+    }
+
+    let mut total_deduplicated = 0usize;
+
+    for _ in 0..PDF_DEDUP_MAX_PASSES {
+        let mut buckets: HashMap<(u64, usize, usize), Vec<CanonicalStreamEntry>> = HashMap::new();
+        let mut remap: HashMap<ObjectId, ObjectId> = HashMap::new();
+
+        for (&id, obj) in &doc.objects {
+            let Object::Stream(stream) = obj else {
+                continue;
+            };
+            if !is_stream_dedup_eligible(stream) {
+                continue;
+            }
+            let mut dict_bytes = Vec::with_capacity(64);
+            encode_dict_canonical(&stream.dict, true, &mut dict_bytes);
+
+            let mut hash = FNV1A_64_OFFSET_BASIS;
+            hash = fnv1a_update(hash, &(stream.content.len() as u64).to_le_bytes());
+            hash = fnv1a_update(hash, &dict_bytes);
+            hash = fnv1a_update(hash, &stream.content);
+
+            let bucket_key = (hash, stream.content.len(), dict_bytes.len());
+            let bucket = buckets.entry(bucket_key).or_default();
+            let exact_match = bucket.iter().find_map(|entry| {
+                if entry.dict_bytes != dict_bytes {
+                    return None;
+                }
+                match doc.objects.get(&entry.id) {
+                    Some(Object::Stream(existing)) if existing.content == stream.content => {
+                        Some(entry.id)
+                    }
+                    _ => None,
+                }
+            });
+
+            if let Some(canonical_id) = exact_match {
+                remap.insert(id, canonical_id);
+            } else {
+                bucket.push(CanonicalStreamEntry { id, dict_bytes });
+            }
+        }
+
+        if remap.is_empty() {
+            break;
+        }
+
+        for dup_id in remap.keys() {
+            doc.objects.remove(dup_id);
+        }
+        for obj in doc.objects.values_mut() {
+            remap_object_refs(obj, &remap);
+        }
+        remap_dict_refs(&mut doc.trailer, &remap);
+        total_deduplicated += remap.len();
+    }
+
+    total_deduplicated
 }
 
 /// True destructive PDF redaction: scrubs matched literal terms directly out of PDF content-stream

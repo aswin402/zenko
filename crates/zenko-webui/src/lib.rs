@@ -1701,4 +1701,47 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn rolling_warmup_windows_and_streamed_large_xlsx_inspect_work_deterministically() {
+        // 1. Rolling 8-page warmup window progression across a 22-page document
+        assert_eq!(api::compute_rolling_warmup_window(1, 1), None);
+        assert_eq!(api::compute_rolling_warmup_window(1, 5), Some((0, 2, 5)));
+        assert_eq!(api::compute_rolling_warmup_window(1, 22), Some((0, 2, 8)));
+        // Middle of window 0 does not re-trigger
+        assert_eq!(api::compute_rolling_warmup_window(4, 22), None);
+        // Entering lookahead zone (pages 6..=8) triggers window 1 (9..=16)
+        assert_eq!(api::compute_rolling_warmup_window(6, 22), Some((1, 9, 16)));
+        assert_eq!(api::compute_rolling_warmup_window(8, 22), Some((1, 9, 16)));
+        // Entering lookahead zone of window 1 (pages 14..=16) triggers window 2 (17..=22)
+        assert_eq!(api::compute_rolling_warmup_window(14, 22), Some((2, 17, 22)));
+        // Final window has no further window to warm
+        assert_eq!(api::compute_rolling_warmup_window(20, 22), None);
+        // Hard cap at 50 pages even on 120-page PDFs
+        assert_eq!(api::compute_rolling_warmup_window(48, 120), Some((6, 49, 50)));
+        assert_eq!(api::compute_rolling_warmup_window(50, 120), None);
+
+        // 2. O(1)-RAM streamed XLSX inspection matches the GlobalPreviewSidebar JSON contract
+        let csv_payload = "Region,Revenue,Margin\nNorth,125000,0.42\nSouth,98000,0.38\nWest,143000,0.45\n";
+        let (xlsx_bytes, _) =
+            zenko_zcraft::csv_to_xlsx_bytes(csv_payload, Some("Summary"), Some("Q4 Stream"))
+                .expect("csv to xlsx");
+        let streamed = api::inspect_xlsx_streamed_json(
+            "large_model.xlsx",
+            &xlsx_bytes,
+            xlsx_bytes.len(),
+            None,
+        )
+        .expect("streamed xlsx inspect");
+        assert_eq!(streamed["format"], "xlsx");
+        assert_eq!(streamed["active_sheet"], "Summary");
+        assert_eq!(streamed["details"]["streamed"], true);
+        assert_eq!(streamed["range_slice"]["headers"][0], "Region");
+        assert_eq!(streamed["range_slice"]["rows"].as_array().map(Vec::len), Some(3));
+        assert!(
+            streamed["markdown"]
+                .as_str()
+                .is_some_and(|m| m.contains("| Region | Revenue | Margin |") && m.contains("North"))
+        );
+    }
 }

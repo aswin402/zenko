@@ -19,6 +19,8 @@ pub struct SlideMetaSummary {
     pub shape_count: usize,
     pub table_count: usize,
     pub has_notes: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -170,6 +172,7 @@ pub fn inspect_pptx_bytes(
             shape_count: slide.shapes.len(),
             table_count: slide.tables.len(),
             has_notes: slide.notes.is_some(),
+            notes: slide.notes.clone(),
         });
 
         let heading_text = title

@@ -3630,4 +3630,194 @@ Prepared for **{{client}}** using *pure Rust* and `krilla` without ~~Chromium~~ 
             "strict PDF/A must still reject unembedded Standard-14 overlay fonts"
         );
     }
+
+    #[test]
+    fn compress_pdf_deduplicates_duplicate_embedded_streams_after_merge() {
+        let spec = compile_pdf_from_template("invoice", None, PdfCreateSpec::default())
+            .expect("compile invoice");
+        let (single_pdf, _) = build_pdf_bytes(&spec).expect("build single invoice");
+
+        // Merging two copies duplicates the embedded TrueType font streams and content streams.
+        let (merged_pdf, merge_rcpt) =
+            merge_pdf_bytes(&[single_pdf.as_slice(), single_pdf.as_slice()]).expect("merge 2x");
+        assert_eq!(merge_rcpt.total_pages, 2);
+
+        let (compressed_pdf, comp_rcpt) =
+            compress_pdf_bytes(&merged_pdf, false).expect("compress merged");
+        assert!(
+            comp_rcpt.streams_deduplicated >= 1,
+            "expected duplicate font/content streams to be deduplicated: {:?}",
+            comp_rcpt
+        );
+        assert!(
+            comp_rcpt.after_bytes < comp_rcpt.before_bytes,
+            "expected compressed merged PDF to shrink ({} -> {})",
+            comp_rcpt.before_bytes,
+            comp_rcpt.after_bytes
+        );
+        assert!(
+            comp_rcpt.savings_pct >= 20.0,
+            "expected >=20% savings from stream dedup on merged PDF, got {}%",
+            comp_rcpt.savings_pct
+        );
+
+        let val = validate_pdf_bytes(&compressed_pdf, false).expect("validate deduplicated pdf");
+        assert!(val.valid, "deduplicated PDF validation errors: {:?}", val.errors);
+        assert_eq!(val.page_count, 2);
+
+        let frames = render_pdf_pages_to_png(compressed_pdf, Some("1-2"), Some(96.0))
+            .expect("render deduplicated pdf");
+        assert_eq!(frames.len(), 2);
+        for frame in frames {
+            assert!(frame.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        }
+    }
+
+    #[test]
+    fn docx_inspect_and_preview_preserve_theme_cards_columns_callouts_and_pptx_notes() {
+        let blocks = vec![
+            ZCraftBlock::Callout {
+                title: Some("Architecture Note".into()),
+                text: "All rendering stays pure Rust with zero LibreOffice dependencies.".into(),
+            },
+            ZCraftBlock::CodeBlock {
+                language: Some("rust".into()),
+                code: "fn verify() -> bool {\n    true\n}".into(),
+            },
+            ZCraftBlock::Card {
+                title: Some("Executive Summary".into()),
+                subtitle: Some("Q4 Infrastructure Review".into()),
+                accent_bar: true,
+                blocks: vec![ZCraftBlock::Paragraph {
+                    text: "Latency dropped 91% after zero-copy caching.".into(),
+                    bold: false,
+                    italic: false,
+                    muted: false,
+                }],
+            },
+            ZCraftBlock::Columns {
+                columns: vec![
+                    vec![ZCraftBlock::Card {
+                        title: Some("Left Metric".into()),
+                        subtitle: None,
+                        accent_bar: true,
+                        blocks: vec![ZCraftBlock::Paragraph {
+                            text: "Peak RAM stayed under 60 MB.".into(),
+                            bold: false,
+                            italic: false,
+                            muted: false,
+                        }],
+                    }],
+                    vec![ZCraftBlock::QrCode {
+                        data: "https://zenko.dev/zcraft/fidelity".into(),
+                        label: Some("Scan verification".into()),
+                        size_pt: Some(84.0),
+                    }],
+                ],
+                ratios: vec![0.6, 0.4],
+                gap_pt: Some(14.0),
+            },
+        ];
+
+        let (slate_docx, _) = build_docx_bytes(&DocxCreateSpec {
+            title: Some("Fidelity Report".into()),
+            theme: Some("executive_slate".into()),
+            blocks,
+            ..Default::default()
+        })
+        .expect("build slate docx");
+
+        let (summary, media) =
+            inspect_docx_with_media(&slate_docx, None).expect("inspect slate docx");
+        assert_eq!(summary.detected_theme.as_deref(), Some("executive_slate"));
+        assert!(
+            summary
+                .doc
+                .blocks
+                .iter()
+                .any(|b| matches!(b, ZCraftBlock::Callout { title: Some(t), .. } if t == "Architecture Note")),
+            "expected Callout block reconstructed: {:?}",
+            summary.doc.blocks
+        );
+        assert!(
+            summary
+                .doc
+                .blocks
+                .iter()
+                .any(|b| matches!(b, ZCraftBlock::CodeBlock { code, .. } if code.contains("fn verify()"))),
+            "expected CodeBlock reconstructed: {:?}",
+            summary.doc.blocks
+        );
+        assert!(
+            summary
+                .doc
+                .blocks
+                .iter()
+                .any(|b| matches!(b, ZCraftBlock::Card { title: Some(t), accent_bar: true, .. } if t == "Executive Summary")),
+            "expected Card block reconstructed: {:?}",
+            summary.doc.blocks
+        );
+        assert!(
+            summary.doc.blocks.iter().any(|b| matches!(
+                b,
+                ZCraftBlock::Columns { columns, .. }
+                    if columns.len() == 2
+                        && columns[0].iter().any(|c| matches!(c, ZCraftBlock::Card { .. }))
+                        && columns[1].iter().any(|c| matches!(c, ZCraftBlock::Image { .. }))
+            )),
+            "expected Columns with nested Card + Image reconstructed: {:?}",
+            summary.doc.blocks
+        );
+        assert!(
+            !media.is_empty(),
+            "expected QR image nested inside Columns cell to be extracted into media map"
+        );
+
+        let (preview_pdf, rcpt) =
+            docx_to_pdf_bytes(&slate_docx, None, None).expect("high-fidelity docx->pdf");
+        assert_eq!(rcpt.theme, "executive_slate");
+        assert!(rcpt.pages >= 1);
+        let pngs =
+            render_pdf_pages_to_png(preview_pdf, Some("1"), Some(96.0)).expect("render docx pdf");
+        assert!(pngs[0].png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        // Verify dark `obsidian_vermilion` theme is also detected accurately.
+        let (dark_docx, _) = build_docx_bytes(&DocxCreateSpec {
+            title: Some("Dark Brief".into()),
+            theme: Some("obsidian_vermilion".into()),
+            blocks: vec![ZCraftBlock::Paragraph {
+                text: "Obsidian dark canvas.".into(),
+                bold: false,
+                italic: false,
+                muted: false,
+            }],
+            ..Default::default()
+        })
+        .expect("build dark docx");
+        let dark_summary = inspect_docx_bytes(&dark_docx, None).expect("inspect dark docx");
+        assert_eq!(
+            dark_summary.detected_theme.as_deref(),
+            Some("obsidian_vermilion")
+        );
+
+        // Verify PPTX inspector exposes slide speaker notes text on `SlideMetaSummary`.
+        let (pptx_bytes, _) = build_pptx_bytes(&PptxCreateSpec {
+            title: Some("Speaker Notes Deck".into()),
+            slides: vec![SlideSpec {
+                layout: Some(SlideLayoutKind::Title),
+                title: "Opening".into(),
+                notes: Some("Emphasize zero-copy caching and pure-Rust rendering.".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .expect("build pptx with notes");
+        let pptx_summary = inspect_pptx_bytes(&pptx_bytes, None).expect("inspect pptx notes");
+        assert_eq!(pptx_summary.slides.len(), 1);
+        assert!(pptx_summary.slides[0].has_notes);
+        assert_eq!(
+            pptx_summary.slides[0].notes.as_deref(),
+            Some("Emphasize zero-copy caching and pure-Rust rendering.")
+        );
+    }
 }

@@ -22,6 +22,7 @@ import {
   Globe,
   Loader2,
   Maximize2,
+  MessageSquareText,
   PanelRightClose,
   Plus,
   RefreshCw,
@@ -88,6 +89,13 @@ interface InspectRangeSlice {
   range?: string
 }
 
+interface InspectSlideSummary {
+  index: number
+  title?: string | null
+  has_notes?: boolean
+  notes?: string | null
+}
+
 interface InspectSnapshot {
   page_count?: number
   markdown?: string
@@ -96,6 +104,7 @@ interface InspectSnapshot {
   sheets?: InspectSheetSummary[]
   active_sheet?: string | null
   range_slice?: InspectRangeSlice | null
+  slides?: InspectSlideSummary[]
 }
 
 interface QuickOpenFileEntry {
@@ -161,6 +170,8 @@ function PreviewPageFrame({
   totalPages,
   unitPrefix,
   badgeStyle,
+  speakerNotes,
+  showSpeakerNotes = false,
   onInvalidPage,
 }: {
   path: string
@@ -170,6 +181,8 @@ function PreviewPageFrame({
   totalPages: number
   unitPrefix: string
   badgeStyle: PreviewPageBadgeStyle
+  speakerNotes?: string
+  showSpeakerNotes?: boolean
   onInvalidPage: (page: number) => void
 }) {
   const [loaded, setLoaded] = useState(false)
@@ -185,39 +198,65 @@ function PreviewPageFrame({
   if (failed) return null
 
   return (
-    <div className="relative w-full overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]/35 shadow-[0_6px_24px_rgba(0,0,0,0.18)]">
-      {!loaded ? (
-        <div className="flex aspect-[16/10] w-full items-center justify-center bg-[var(--surface)]/55">
-          <Loader2 className="size-4 animate-spin text-[var(--muted)]" />
-        </div>
-      ) : null}
-      <img
-        src={src}
-        alt={`${filename} ${unitPrefix} ${page}`}
-        loading={page <= 6 ? 'eager' : 'lazy'}
-        decoding="async"
-        onLoad={() => setLoaded(true)}
-        onError={() => {
-          setFailed(true)
-          onInvalidPage(page)
-        }}
-        className={cn(
-          'block h-auto w-full object-contain transition-opacity duration-200',
-          loaded ? 'opacity-100' : 'hidden opacity-0',
-        )}
-      />
-      {loaded && totalPages > 0 && badgeStyle !== 'hidden' ? (
-        <span
+    <div className="w-full overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]/35 shadow-[0_6px_24px_rgba(0,0,0,0.18)]">
+      <div className="relative w-full">
+        {!loaded ? (
+          <div className="flex aspect-[16/10] w-full items-center justify-center bg-[var(--surface)]/55">
+            <Loader2 className="size-4 animate-spin text-[var(--muted)]" />
+          </div>
+        ) : null}
+        <img
+          src={src}
+          alt={`${filename} ${unitPrefix} ${page}`}
+          loading={page <= 6 ? 'eager' : 'lazy'}
+          decoding="async"
+          onLoad={() => setLoaded(true)}
+          onError={() => {
+            setFailed(true)
+            onInvalidPage(page)
+          }}
           className={cn(
-            'pointer-events-none absolute right-2.5 bottom-2.5 font-mono text-[10.5px] font-medium tabular-nums',
-            badgeStyle === 'floating_pill'
-              ? 'rounded-md border border-[var(--border)]/80 bg-[var(--bg)]/85 px-2 py-0.5 text-[var(--fg)] backdrop-blur-md'
-              : 'px-1.5 py-0.5 text-[var(--muted)]',
+            'block h-auto w-full object-contain transition-opacity duration-200',
+            loaded ? 'opacity-100' : 'hidden opacity-0',
           )}
-        >
-          {unitPrefix} {page} / {totalPages}
-        </span>
-      ) : null}
+        />
+        {loaded && totalPages > 0 && badgeStyle !== 'hidden' ? (
+          <span
+            className={cn(
+              'pointer-events-none absolute right-2.5 bottom-2.5 font-mono text-[10.5px] font-medium tabular-nums',
+              badgeStyle === 'floating_pill'
+                ? 'rounded-md border border-[var(--border)]/80 bg-[var(--bg)]/85 px-2 py-0.5 text-[var(--fg)] backdrop-blur-md'
+                : 'px-1.5 py-0.5 text-[var(--muted)]',
+            )}
+          >
+            {unitPrefix} {page} / {totalPages}
+          </span>
+        ) : null}
+      </div>
+
+      <AnimatePresence initial={false}>
+        {loaded && showSpeakerNotes && speakerNotes ? (
+          <motion.div
+            key={`slide-notes-${page}`}
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.18, ease: PANEL_EASE }}
+            className="overflow-hidden border-t border-[var(--border)] bg-[var(--surface)]/75"
+          >
+            <div className="px-3.5 py-2.5">
+              <div className="border-l-2 border-[var(--accent)] pl-2.5">
+                <div className="font-mono text-[10px] tracking-wide text-[var(--muted)] uppercase">
+                  Speaker Notes · {unitPrefix} {page}
+                </div>
+                <p className="mt-1 text-[12px] leading-relaxed whitespace-pre-wrap text-[var(--fg)]/90">
+                  {speakerNotes}
+                </p>
+              </div>
+            </div>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
     </div>
   )
 }
@@ -377,6 +416,7 @@ export function GlobalPreviewSidebar({
   const [expanded, setExpanded] = useState(false)
   const [viewMode, setViewMode] = useState<'preview' | 'source'>('preview')
   const [sheetPrintMode, setSheetPrintMode] = useState(false)
+  const [showSlideNotes, setShowSlideNotes] = useState(false)
   const [activeSheet, setActiveSheet] = useState<string | null>(null)
   const [fileMeta, setFileMeta] = useState<ZCraftFileMeta | null>(null)
   const [inspectData, setInspectData] = useState<InspectSnapshot | null>(null)
@@ -455,6 +495,7 @@ export function GlobalPreviewSidebar({
     if (!target) return
     setViewMode('preview')
     setSheetPrintMode(false)
+    setShowSlideNotes(false)
     setActiveSheet(null)
     setPageCap(null)
     setLiveQa(target.embeddedQa ?? null)
@@ -632,6 +673,14 @@ export function GlobalPreviewSidebar({
   )
   const totalPages = pageCap !== null ? Math.max(1, Math.min(rawPageCount, pageCap)) : rawPageCount
   const unitPrefix = target.ext === 'pptx' ? 'Slide' : 'Page'
+  const slideNotesByPage = new Map<number, string>()
+  if (target.ext === 'pptx' && Array.isArray(inspectData?.slides)) {
+    for (const slide of inspectData.slides) {
+      const text = slide.notes?.trim()
+      if (text) slideNotesByPage.set(slide.index + 1, text)
+    }
+  }
+  const hasAnySlideNotes = target.ext === 'pptx' && slideNotesByPage.size > 0
 
   const handleCopyText = async (text: string, label: string) => {
     if (!text) return
@@ -987,6 +1036,8 @@ export function GlobalPreviewSidebar({
               totalPages={totalPages}
               unitPrefix={unitPrefix}
               badgeStyle={previewConfig.pageBadgeStyle}
+              speakerNotes={slideNotesByPage.get(pageNum)}
+              showSpeakerNotes={showSlideNotes}
               onInvalidPage={handleInvalidPage}
             />
           ))}
@@ -1300,6 +1351,32 @@ export function GlobalPreviewSidebar({
                     className="rounded-md border border-[var(--border)] bg-[var(--surface)]/75 px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
                   >
                     {sheetPrintMode ? 'Table' : 'Print'}
+                  </button>
+                </ZenkoTooltip>
+              ) : null}
+
+              {hasAnySlideNotes && viewMode === 'preview' && !inlinePreview ? (
+                <ZenkoTooltip
+                  label={
+                    showSlideNotes
+                      ? 'Hide speaker notes'
+                      : `Show speaker notes (${slideNotesByPage.size})`
+                  }
+                  side="bottom"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setShowSlideNotes((v) => !v)}
+                    aria-pressed={showSlideNotes}
+                    className={cn(
+                      'inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px] transition-colors',
+                      showSlideNotes
+                        ? 'border-[var(--accent)]/60 bg-[var(--accent)]/12 text-[var(--accent)]'
+                        : 'border-[var(--border)] bg-[var(--surface)]/75 text-[var(--muted)] hover:text-[var(--fg)]',
+                    )}
+                  >
+                    <MessageSquareText className="size-3" />
+                    <span>Notes</span>
                   </button>
                 </ZenkoTooltip>
               ) : null}

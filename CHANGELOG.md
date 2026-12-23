@@ -4,6 +4,17 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.268] - 2026-12-23
+
+Shipped Track 4 (**ZCraft Final Polish & Zero-Copy Hardening**): exact-byte PDF stream deduplication, high-fidelity DOCX preview reconstruction, zero-copy `Bytes` preview caching, single-read inspection + O(1)-RAM large-XLSX streaming previews, rolling multi-page window warmup, and collapsible PPTX speaker notes in the Global Preview Sidebar — with zero new Cargo crates.
+
+### ZCraft Zero-Copy Hardening & High-Fidelity Previews (`crates/zenko-zcraft/src/{pdf/ops,word/{inspect,surgical},slides/inspect,lib}.rs`, `crates/zenko-webui/src/{api/zcraft,lib}.rs`, `webui/src/components/preview/GlobalPreviewSidebar.tsx`)
+- **PDF Stream Object Deduplication & Unused-Object GC (`pdf/ops.rs`):** Upgraded `compress_pdf_bytes` with a bounded fixed-point (up to 3 passes) exact-byte stream deduplicator (`deduplicate_identical_pdf_streams`) using zero-dep 64-bit FNV-1a bucketing + canonical dictionary & raw payload equality verification to deduplicate identical embedded fonts, raster XObjects, ICC profiles, and CMaps across merged/edited PDFs, rewire all references across objects & trailer, and prune unreachable objects (`streams_deduplicated`, `objects_pruned` on `PdfCompressReceipt`).
+- **High-Fidelity DOCX Previews (`word/inspect.rs`, `word/surgical.rs`):** Added declarative theme detection (`detect_docx_theme_id` matching against `DOCUMENT_THEMES` with zero hardcoded hex constants) and a stack-based `<w:tbl>` / paragraph state machine reconstructing `ZCraftBlock::Card`, `ZCraftBlock::Columns` (including nested cards and embedded images/QR codes), `ZCraftBlock::Callout`, `ZCraftBlock::CodeBlock`, and `OrderedList`/`BulletList`, plus deduplicating the redundant leading cover title heading during `docx_to_pdf_bytes`.
+- **Zero-Copy `Bytes` Preview Cache & Rolling Multi-Page Warmup (`api/zcraft.rs`):** Replaced per-hit `Vec<u8>` PNG cloning in `PreviewCacheState` with refcounted `axum::body::Bytes` (`CachedPreviewPng`) for zero-copy cache hits, and generalized background 4-core parallel warmup (`compute_rolling_warmup_window`) to rolling 8-page windows up to 50 pages triggered cleanly on lookahead hits (`page >= window_end - 2`).
+- **Single-Read DOCX Inspect & O(1)-RAM Large-XLSX Streaming Preview (`api/zcraft.rs`):** Eliminated cold double disk reads in `GET /api/zcraft/inspect` by passing a shared `Arc<Vec<u8>>` into `get_or_build_preview_pdf`, and routed `.xlsx` workbooks `>= 2 MiB` through `stream_xlsx_rows_bytes` (`inspect_xlsx_streamed_json`) so massive spreadsheets preview their top 40 rows in constant O(1) RAM.
+- **Collapsible PPTX Speaker Notes (`slides/inspect.rs`, `GlobalPreviewSidebar.tsx`):** Surfaced slide speaker notes on `SlideMetaSummary` (`notes?: string`) and added a minimal 60/30/10 Row-2 `Notes` toggle (`<ZenkoTooltip>`, zero native `title=`) with an animated collapsible speaker-notes footer beneath each PPTX slide frame.
+
 ## [0.1.267] - 2026-12-23
 
 Fixed multi-page DOCX preview truncation in the Global Preview Sidebar plus four additional root-cause bugs uncovered in session `01MAH5VNN9D3DGCR781QRCP18Z` (`batch_tools` ZCraft card surfacing, Markdown table link stripping, Standard-14 watermark QA false positives, and `zcraft` schema discovery).

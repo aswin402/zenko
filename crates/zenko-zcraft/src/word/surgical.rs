@@ -374,19 +374,31 @@ pub fn docx_to_pdf_bytes(
     page_size: Option<&str>,
 ) -> ZCraftResult<(Vec<u8>, PdfBuildReceipt)> {
     let (summary, embedded_media) = inspect_docx_with_media(docx_bytes, None)?;
+    let resolved_theme = theme
+        .map(ToOwned::to_owned)
+        .or_else(|| summary.detected_theme.clone());
+    let mut blocks = summary.doc.blocks;
+    // `word/create.rs` emits both `<dc:title>` and a leading `<w:pStyle w:val="Title"/>` heading;
+    // drop the redundant leading heading when `PdfCreateSpec.title` already renders the cover banner.
+    if let Some(doc_title) = summary.doc.metadata.title.as_deref()
+        && let Some(ZCraftBlock::Heading { level: 1, text }) = blocks.first()
+        && text.trim().eq_ignore_ascii_case(doc_title.trim())
+    {
+        blocks.remove(0);
+    }
     let spec = PdfCreateSpec {
         title: summary.doc.metadata.title.clone(),
         subtitle: None,
         author: summary.doc.metadata.author.clone(),
         subject: summary.doc.metadata.subject.clone(),
         header_text: summary.doc.metadata.title.clone(),
-        theme: theme.map(ToOwned::to_owned),
+        theme: resolved_theme,
         page_size: page_size.map(ToOwned::to_owned),
         margin_pt: None,
         page_numbers: true,
         watermark: None,
         markdown: None,
-        blocks: summary.doc.blocks,
+        blocks,
         embedded_media,
         ..Default::default()
     };
