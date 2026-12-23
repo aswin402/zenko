@@ -15,16 +15,19 @@ use zenko_zcraft::{
     PdfProtectRequest, PdfSpatialOptions, PdfStampRequest, PptxCreateSpec, PptxEditRequest,
     PptxOrganizeRequest, PptxPdfExportMode, SheetSpec, SlideAnimationKind, SlideDiagramItem,
     SlideDiagramKind, SlideDiagramSpec, SlideLayoutKind, SlideMetric, SlideSpec, SlideTableSpec,
-    SlideTransitionKind, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest, XlsxFilterSpec,
-    XlsxPivotRequest, XlsxSortSpec, XlsxStreamRequest, XlsxTransformRequest, ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock, add_pdf_form_fields_bytes, annotate_pdf_bytes,
-    build_docx_bytes, build_pdf_bytes, build_pptx_bytes, build_xlsx_bytes, compress_pdf_bytes,
-    convert_bytes_to_markdown, csv_to_merge_records, csv_to_xlsx_bytes, diff_document_texts,
-    digest_zip_archive_bytes, docx_to_markdown, docx_to_pdf_bytes, dump_document_blueprint,
-    edit_docx_bytes, edit_pptx_bytes, edit_xlsx_bytes, evaluate_workbook_formulas,
-    execute_zcraft_batch, extract_pdf_spatial, fill_docx_template_bytes, fill_pdf_forms,
-    fill_pptx_template_bytes, images_to_pdf_bytes, inspect_docx_bytes, inspect_pdf_bytes,
-    inspect_pptx_bytes, inspect_xlsx_bytes, list_pdf_annotations_bytes, list_pdf_bookmarks_bytes,
-    list_pdf_forms_bytes, mail_merge_docx_bytes, merge_pdf_bytes, organize_pdf_bytes,
+    SlideTransitionKind, TemplateFormat, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest,
+    XlsxFilterSpec, XlsxPivotRequest, XlsxSortSpec, XlsxStreamRequest, XlsxTransformRequest,
+    ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock, add_pdf_form_fields_bytes, annotate_pdf_bytes,
+    build_docx_bytes, build_pdf_bytes, build_pptx_bytes, build_xlsx_bytes,
+    compile_docx_from_template, compile_pdf_from_template, compile_pptx_from_template,
+    compress_pdf_bytes, convert_bytes_to_markdown, csv_to_merge_records, csv_to_xlsx_bytes,
+    diff_document_texts, digest_zip_archive_bytes, docx_to_markdown, docx_to_pdf_bytes,
+    dump_document_blueprint, edit_docx_bytes, edit_pptx_bytes, edit_xlsx_bytes,
+    evaluate_workbook_formulas, execute_zcraft_batch, extract_pdf_spatial, fill_docx_template_bytes,
+    fill_pdf_forms, fill_pptx_template_bytes, images_to_pdf_bytes, inspect_docx_bytes,
+    inspect_pdf_bytes, inspect_pptx_bytes, inspect_xlsx_bytes, list_pdf_annotations_bytes,
+    list_pdf_bookmarks_bytes, list_pdf_forms_bytes, list_templates, list_zcraft_themes,
+    mail_merge_docx_bytes, merge_pdf_bytes, organize_pdf_bytes,
     organize_pptx_bytes, parse_csv, parse_xlsx_workbook, pivot_xlsx_bytes, pptx_to_markdown,
     pptx_to_pdf_bytes, pptx_to_pdf_with_mode, protect_pdf_bytes, read_xlsx_range_bytes,
     redact_pdf_bytes, redline_docx_bytes, render_pdf_pages_to_png, review_docx_bytes,
@@ -37,6 +40,18 @@ use zenko_zcraft::{
 
 pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
     match action {
+        ZCraftCmd::Templates { format, query } => {
+            let fmt = format.as_deref().and_then(TemplateFormat::parse);
+            let templates = list_templates(fmt, query.as_deref());
+            let themes = list_zcraft_themes();
+            print_value(
+                &json!({
+                    "templates": templates,
+                    "themes": themes,
+                }),
+                json_out,
+            );
+        }
         ZCraftCmd::Inspect { file, detail } => {
             let bytes = std::fs::read(&file)
                 .with_context(|| format!("failed to read `{}`", file.display()))?;
@@ -163,6 +178,8 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
             vars_json,
             watermark,
             conformance,
+            template_preset,
+            data_json,
             no_page_numbers,
         } => {
             let markdown = read_opt_md(from_md.as_deref(), text)?;
@@ -171,7 +188,12 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 .map(serde_json::from_str)
                 .transpose()
                 .context("invalid JSON passed to --vars-json")?;
-            let spec = PdfCreateSpec {
+            let data: Option<serde_json::Value> = data_json
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .context("invalid JSON passed to --data-json")?;
+            let base_spec = PdfCreateSpec {
                 title,
                 subtitle,
                 author,
@@ -193,6 +215,11 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 variables,
                 embedded_media: BTreeMap::new(),
             };
+            let spec = match template_preset.as_deref() {
+                Some(tid) => compile_pdf_from_template(tid, data.as_ref(), base_spec)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?,
+                None => base_spec,
+            };
             let (bytes, receipt) = build_pdf_bytes(&spec).map_err(|e| anyhow::anyhow!("{e}"))?;
             write_parent_and_file(&output, &bytes)?;
             print_value(
@@ -213,6 +240,8 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
             no_page_numbers,
             toc,
             vars_json,
+            template_preset,
+            data_json,
         } => {
             let markdown = read_opt_md(from_md.as_deref(), text)?;
             let variables = vars_json
@@ -220,7 +249,12 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 .map(serde_json::from_str)
                 .transpose()
                 .context("invalid JSON passed to --vars-json")?;
-            let spec = DocxCreateSpec {
+            let data: Option<serde_json::Value> = data_json
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .context("invalid JSON passed to --data-json")?;
+            let base_spec = DocxCreateSpec {
                 title,
                 subtitle,
                 author,
@@ -233,6 +267,11 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 markdown,
                 blocks: Vec::new(),
                 variables,
+            };
+            let spec = match template_preset.as_deref() {
+                Some(tid) => compile_docx_from_template(tid, data.as_ref(), base_spec)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?,
+                None => base_spec,
             };
             let (bytes, receipt) = build_docx_bytes(&spec).map_err(|e| anyhow::anyhow!("{e}"))?;
             write_parent_and_file(&output, &bytes)?;
@@ -424,6 +463,8 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
             animation,
             vars_json,
             template,
+            template_preset,
+            data_json,
         } => {
             let markdown = match from_md {
                 Some(p) => Some(
@@ -442,6 +483,11 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 .map(serde_json::from_str)
                 .transpose()
                 .context("invalid JSON passed to --vars-json")?;
+            let data: Option<serde_json::Value> = data_json
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .context("invalid JSON passed to --data-json")?;
             let template_pptx = match template {
                 Some(p) => Some(
                     std::fs::read(&p)
@@ -449,7 +495,7 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 ),
                 None => None,
             };
-            let spec = PptxCreateSpec {
+            let base_spec = PptxCreateSpec {
                 title,
                 subtitle: None,
                 author,
@@ -462,6 +508,11 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 slides,
                 variables,
                 template_pptx,
+            };
+            let spec = match template_preset.as_deref() {
+                Some(tid) => compile_pptx_from_template(tid, data.as_ref(), base_spec)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?,
+                None => base_spec,
             };
             let (bytes, receipt) = build_pptx_bytes(&spec).map_err(|e| anyhow::anyhow!("{e}"))?;
             write_parent_and_file(&output, &bytes)?;

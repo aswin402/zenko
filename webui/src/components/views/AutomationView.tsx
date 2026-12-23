@@ -20,6 +20,7 @@ import type {
 import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { ZenkoSelect } from '@/components/ui/ZenkoSelect'
+import { ZCraftTemplatesGallery } from '@/components/hub/ZCraftTemplatesGallery'
 import { ZCraftWorkbenchDrawer } from '@/components/hub/ZCraftWorkbenchDrawer'
 import {
   UiStacksAgentBuilder,
@@ -357,6 +358,11 @@ export function AutomationView({
               </TabsList>
             </Tabs>
           </div>
+          <ZCraftTemplatesGallery
+            onGenerated={(hubPath) => setHubPreviewPath(hubPath)}
+            onChanged={load}
+            toast={toast}
+          />
           {hubEntries.length === 0 ? (
             <p className="font-mono text-[11.5px] text-[var(--muted)]">
               No creations in this category yet — standalone projects, scripts, media, and exports land here automatically.

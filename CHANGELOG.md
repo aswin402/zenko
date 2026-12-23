@@ -4,6 +4,20 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.261] - 2026-12-23
+
+Shipped the **Zenko ZCraft Declarative 60/30/10 Template System** for **PDF, DOCX, and PPTX** — giving users and Zenko's orchestrator 12 executive-grade built-in templates styled with Zenko's canonical 60/30/10 visual identity by default (`vermilion_print` for PDF/DOCX, `obsidian_vermilion` for PPTX), dynamic theme switching across all registered `DOCUMENT_THEMES`, custom corporate `.docx`/`.pptx` discovery in `hub:zcraft/templates/`, CLI support, and an interactive WebUI template picker in Zenko Hub (zero hardcoded lists, zero `if/else` ladders, zero regex, zero new crates).
+
+### Declarative Template Catalog & Recommender (`crates/zenko-zcraft/src/{constants,presets,lib}.rs`)
+- **Single Declarative Catalog (`ZCRAFT_TEMPLATE_CATALOG`):** Added 12 function-pointer-dispatched templates spanning 7 shared PDF & DOCX blueprints (`invoice`, `resume`, `executive_report`, `proposal`, `contract_nda`, `technical_spec`, `meeting_brief`) and 5 executive PPTX decks (`pitch_deck`, `quarterly_review`, `architecture_deck`, `project_roadmap`, `sales_deck`), exercising ZCraft's multi-column flex layouts, accented cards, KPI grids, native charts, smart editable diagrams, LaTeX/OMML equations, and ISO QR codes.
+- **Deterministic Token-Intersection Recommender (`recommend_templates`, `list_templates`, `list_zcraft_themes`):** Added a pure set-intersection scoring algorithm matching user/agent intent queries against declarative template IDs, labels, categories, and keyword tables, plus zero-panic `FieldBag` JSON merging with realistic sample fallbacks and `compile_{pdf,docx,pptx}_from_template`.
+- **Canonical 60/30/10 Defaults + User Theme Choice:** Standardized `DEFAULT_PRINT_THEME_ID` (`vermilion_print`) and `DEFAULT_DECK_THEME_ID` (`obsidian_vermilion`) as defaults while allowing users and the orchestrator to override with any registered `DOCUMENT_THEMES` palette (`vermilion_print`, `obsidian_vermilion`, `executive_slate`, `minimal_mono`).
+
+### Orchestrator, Tool, CLI & WebUI Integration (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-tools/src/zcraft_tool.rs`, `crates/zenko-cli/src/{cli,zcraft_cmd}.rs`, `crates/zenko-webui/src/{lib,api/zcraft}.rs`, `webui/src/components/{hub/ZCraftTemplatesGallery,views/AutomationView}.tsx`)
+- **Orchestrator & `zcraft` Tool (`action: "list_templates"` + `template`/`data` on `create_pdf`/`create_docx`/`create_pptx`):** Added `HUB_SUBDIR_ZCRAFT_TEMPLATES` (`hub:zcraft/templates/`), `ZCraftAction::ListTemplates` (read-only), orchestrator guidance in `ZCRAFT_ENVIRONMENT_POLICY`, built-in preset compilation, and automatic discovery/filling of user-supplied `.docx` and `.pptx` corporate templates from `hub:zcraft/templates/`.
+- **CLI Commands (`zenko zcraft templates` & `--template-preset` / `--data-json`):** Added `zenko zcraft templates [--format pdf|docx|pptx] [--query "..."]` and `--template-preset <ID>` + `--data-json <JSON>` flags on `create-pdf`, `create-docx`, and `create-pptx`.
+- **WebUI Hub Template Picker (`GET /api/zcraft/templates`, `POST /api/zcraft/from-template`, `ZCraftTemplatesGallery.tsx`):** Added dynamic API endpoints and a strict 60/30/10 collapsible template gallery inside Zenko Hub with format filters, intent search, dynamic Theme dropdown, optional JSON data customizer, custom `hub:zcraft/templates/` listing, and one-click generation opening directly in `ZCraftWorkbenchDrawer`.
+
 ## [0.1.260] - 2026-12-23
 
 Shipped **ZCraft Advanced Productivity Wave (Track 3)** — adding a bidirectional pure-Rust `LaTeX ↔ OMML` equation engine, natively-editable smart PowerPoint diagram layouts, a constant-RAM streaming large-Excel reader, and an outbound JSON-RPC 2.0 MCP stdio server (`zenko zcraft mcp`) with zero new crates and zero production panics/regex across all 55 ZCraft files.

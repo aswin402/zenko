@@ -10067,6 +10067,7 @@ pub fn is_arch_map_args_mutating(args: &serde_json::Value) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ZCraftAction {
+    ListTemplates,
     Inspect,
     ToMarkdown,
     Dump,
@@ -10119,6 +10120,9 @@ pub enum ZCraftAction {
 impl ZCraftAction {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "list_templates" | "templates" | "presets" | "recommend_template" => {
+                Some(Self::ListTemplates)
+            }
             "inspect" | "info" | "open" | "read" => Some(Self::Inspect),
             "to_markdown" | "markitdown" | "ingest" | "markdown" | "extract_md" => {
                 Some(Self::ToMarkdown)
@@ -10186,6 +10190,7 @@ impl ZCraftAction {
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::ListTemplates => "list_templates",
             Self::Inspect => "inspect",
             Self::ToMarkdown => "to_markdown",
             Self::Dump => "dump",
@@ -10238,7 +10243,8 @@ impl ZCraftAction {
 
     pub fn is_mutating(self) -> bool {
         match self {
-            Self::Inspect
+            Self::ListTemplates
+            | Self::Inspect
             | Self::ToMarkdown
             | Self::Dump
             | Self::DigestArchive

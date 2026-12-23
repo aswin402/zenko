@@ -24,10 +24,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
-    DOC_EXTRACT_MAX_OUTPUT_CHARS, HUB_SUBDIR_MEDIA_IMAGES, HUB_SUBDIR_ZCRAFT, Result, RiskLevel,
-    TOOL_ZCRAFT, Tool, ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet, ToolSpec,
-    ZCRAFT_ACTIONS, ZCRAFT_VISION_MAX_IMAGE_BYTES, ZCraftAction, ZenkoError,
-    is_zcraft_args_mutating,
+    DOC_EXTRACT_MAX_OUTPUT_CHARS, HUB_SUBDIR_MEDIA_IMAGES, HUB_SUBDIR_ZCRAFT,
+    HUB_SUBDIR_ZCRAFT_TEMPLATES, Result, RiskLevel, TOOL_ZCRAFT, Tool, ToolConcurrency, ToolContext,
+    ToolExposure, ToolOutput, ToolSet, ToolSpec, ZCRAFT_ACTIONS, ZCRAFT_VISION_MAX_IMAGE_BYTES,
+    ZCraftAction, ZenkoError, is_zcraft_args_mutating,
 };
 use zenko_zcraft::constants::{
     BATCH_MODE_NAMES, DOCUMENT_THEMES, DOCX_REVIEW_MODES, INGEST_OUTPUT_MODES,
@@ -41,18 +41,19 @@ use zenko_zcraft::{
     PdfBookmarkSpec, PdfCreateSpec, PdfFormFieldSpec, PdfMargins, PdfPageLabelRange,
     PdfProtectRequest, PdfSpatialOptions, PdfStampRequest, PptxCreateSpec, PptxEditRequest,
     PptxOrganizeRequest, PptxPdfExportMode, SheetSpec, SlideAnimationKind, SlideSpec,
-    XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest, XlsxFilterSpec, XlsxPivotRequest, XlsxSortSpec,
-    XlsxStreamRequest, XlsxTransformRequest, ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock,
-    ZCraftDoc, ZCraftError,
-    add_pdf_form_fields_bytes, annotate_pdf_bytes, build_docx_bytes, build_pdf_bytes,
-    build_pptx_bytes, build_xlsx_bytes, compress_pdf_bytes, convert_bytes_to_markdown,
-    csv_to_merge_records, csv_to_xlsx_bytes, diff_document_texts, digest_zip_archive_bytes,
-    docx_to_markdown, docx_to_pdf_bytes, dump_document_blueprint, edit_docx_bytes, edit_pptx_bytes,
-    edit_xlsx_bytes, evaluate_workbook_formulas, execute_zcraft_batch, extract_pdf_spatial,
-    fill_docx_template_bytes, fill_pdf_forms, fill_pptx_template_bytes, images_to_pdf_bytes,
+    TemplateFormat, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest, XlsxFilterSpec,
+    XlsxPivotRequest, XlsxSortSpec, XlsxStreamRequest, XlsxTransformRequest, ZCraftBatchOp,
+    ZCraftBatchRequest, ZCraftBlock, ZCraftDoc, ZCraftError, add_pdf_form_fields_bytes,
+    annotate_pdf_bytes, build_docx_bytes, build_pdf_bytes, build_pptx_bytes, build_xlsx_bytes,
+    compile_docx_from_template, compile_pdf_from_template, compile_pptx_from_template,
+    compress_pdf_bytes, convert_bytes_to_markdown, csv_to_merge_records, csv_to_xlsx_bytes,
+    diff_document_texts, digest_zip_archive_bytes, docx_to_markdown, docx_to_pdf_bytes,
+    dump_document_blueprint, edit_docx_bytes, edit_pptx_bytes, edit_xlsx_bytes,
+    evaluate_workbook_formulas, execute_zcraft_batch, extract_pdf_spatial, fill_docx_template_bytes,
+    fill_pdf_forms, fill_pptx_template_bytes, find_template, images_to_pdf_bytes,
     inspect_docx_bytes, inspect_pdf_bytes, inspect_pptx_bytes, inspect_xlsx_bytes,
-    list_pdf_annotations_bytes, list_pdf_bookmarks_bytes, list_pdf_forms_bytes,
-    mail_merge_docx_bytes, merge_pdf_bytes, organize_pdf_bytes, organize_pptx_bytes, parse_csv,
+    list_pdf_annotations_bytes, list_pdf_bookmarks_bytes, list_pdf_forms_bytes, list_templates,
+    list_zcraft_themes, mail_merge_docx_bytes, merge_pdf_bytes, organize_pdf_bytes, organize_pptx_bytes, parse_csv,
     parse_xlsx_workbook, pivot_xlsx_bytes, pptx_to_markdown, pptx_to_pdf_bytes,
     pptx_to_pdf_with_mode, protect_pdf_bytes, read_xlsx_range_bytes, redact_pdf_bytes,
     redline_docx_bytes, render_pdf_pages_to_png, review_docx_bytes, run_zcraft_qa_gate,
@@ -120,6 +121,7 @@ impl Tool for ZCraftTool {
         };
 
         let result = match action {
+            ZCraftAction::ListTemplates => handle_list_templates(ctx, &args).await,
             ZCraftAction::Inspect => handle_inspect(ctx, &args).await,
             ZCraftAction::ToMarkdown => handle_to_markdown(ctx, &args).await,
             ZCraftAction::Dump => handle_dump(ctx, &args).await,
@@ -307,6 +309,8 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
     props.insert("max_rows".into(), json!({ "type": "integer", "description": "Max rows per bounded page in `stream_xlsx` (1..2000, default 100)" }));
     props.insert("filter_contains".into(), json!({ "type": "string", "description": "Optional case-insensitive literal substring filter for `stream_xlsx`" }));
     props.insert("count_all_rows".into(), json!({ "type": "boolean", "description": "Scan to EOF to count total rows in `stream_xlsx` (default false for instant early-exit)" }));
+    props.insert("template".into(), json!({ "type": "string", "description": "Built-in executive template ID (`invoice`, `resume`, `executive_report`, `proposal`, `contract_nda`, `technical_spec`, `meeting_brief`, `pitch_deck`, `quarterly_review`, `architecture_deck`, `project_roadmap`, `sales_deck`) or a custom template filename under `hub:zcraft/templates/` for `create_pdf` / `create_docx` / `create_pptx`. Defaults to Zenko's canonical 60/30/10 theme unless `theme` is specified." }));
+    props.insert("data".into(), json!({ "type": "object", "description": "Structured JSON payload populating fields of a built-in or custom `template` (call `list_templates` to see each template's schema & sample_data)" }));
     json!({
         "type": "object",
         "properties": Value::Object(props),
@@ -685,6 +689,78 @@ fn jail_markdown_image_paths(
     Ok(out)
 }
 
+async fn handle_list_templates(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let format_filter = args
+        .get("target_format")
+        .or_else(|| args.get("format"))
+        .and_then(Value::as_str)
+        .and_then(TemplateFormat::parse);
+    let query = args
+        .get("query")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let builtin = list_templates(format_filter, query);
+    let themes = list_zcraft_themes();
+
+    let tpl_dir = ctx.hub_dir.join(HUB_SUBDIR_ZCRAFT_TEMPLATES);
+    let mut custom_templates = Vec::new();
+    if let Ok(mut rd) = tokio::fs::read_dir(&tpl_dir).await {
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let ext = ext_lower(&p);
+            let Some(fmt) = TemplateFormat::parse(&ext) else {
+                continue;
+            };
+            if format_filter.is_some_and(|want| want != fmt) {
+                continue;
+            }
+            let name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string();
+            let bytes = entry.metadata().await.map(|m| m.len()).unwrap_or(0);
+            custom_templates.push(json!({
+                "name": name,
+                "format": fmt.as_str(),
+                "hub_path": format!("hub:{HUB_SUBDIR_ZCRAFT_TEMPLATES}/{name}"),
+                "bytes": bytes,
+            }));
+        }
+    }
+    custom_templates.sort_by(|a, b| {
+        a.get("name")
+            .and_then(Value::as_str)
+            .cmp(&b.get("name").and_then(Value::as_str))
+    });
+
+    let recommended_id = query.and_then(|_| {
+        builtin
+            .first()
+            .filter(|t| t.match_score.unwrap_or(0) > 0)
+            .map(|t| t.id.clone())
+    });
+
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "recommended": recommended_id,
+            "templates": builtin,
+            "custom_templates": custom_templates,
+            "custom_templates_dir": format!("hub:{HUB_SUBDIR_ZCRAFT_TEMPLATES}/"),
+            "themes": themes,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
 async fn handle_inspect(
     ctx: &ToolContext,
     args: &Value,
@@ -857,12 +933,19 @@ async fn handle_create_pdf(
     ctx: &ToolContext,
     args: &Value,
 ) -> std::result::Result<ToolOutput, ZCraftError> {
-    let raw_out = resolve_create_output_arg(args, "document", "pdf");
+    let template_id = args
+        .get("template")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let default_stem = template_id.unwrap_or("document");
+    let raw_out = resolve_create_output_arg(args, default_stem, "pdf");
     let out_path = resolve_output(ctx, &raw_out)?;
     let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
     let (markdown, blocks) = resolve_markdown_and_blocks(ctx, args).await?;
 
-    if blocks.is_empty()
+    if template_id.is_none()
+        && blocks.is_empty()
         && markdown.as_deref().is_none_or(|s| s.trim().is_empty())
         && args
             .get("title")
@@ -870,8 +953,8 @@ async fn handle_create_pdf(
             .is_none_or(|s| s.trim().is_empty())
     {
         return Err(ZCraftError::invalid_arg(
-            "create_pdf requires `markdown`, `markdown_file`, `blocks`, or `title`",
-            "Provide Markdown content or structured `blocks` to compile into a PDF.",
+            "create_pdf requires `template`, `markdown`, `markdown_file`, `blocks`, or `title`",
+            "Pass `template: \"invoice\"` (see `list_templates`) or provide Markdown/structured `blocks`.",
         ));
     }
 
@@ -885,7 +968,7 @@ async fn handle_create_pdf(
         _ => None,
     };
 
-    let spec = PdfCreateSpec {
+    let base_spec = PdfCreateSpec {
         title: args.get("title").and_then(Value::as_str).map(ToOwned::to_owned),
         subtitle: args.get("subtitle").and_then(Value::as_str).map(ToOwned::to_owned),
         author: args.get("author").and_then(Value::as_str).map(ToOwned::to_owned),
@@ -911,6 +994,17 @@ async fn handle_create_pdf(
         embedded_media: BTreeMap::new(),
     };
 
+    let spec = match template_id {
+        Some(tid) => {
+            let data = args
+                .get("data")
+                .or_else(|| args.get("variables"))
+                .filter(|v| !v.is_null());
+            compile_pdf_from_template(tid, data, base_spec)?
+        }
+        None => base_spec,
+    };
+
     let (pdf_bytes, receipt) = tokio::task::spawn_blocking(move || build_pdf_bytes(&spec))
         .await
         .map_err(|e| ZCraftError::layout(format!("PDF build worker failed: {e}"), "Retry create_pdf."))??;
@@ -921,6 +1015,7 @@ async fn handle_create_pdf(
             "success": true,
             "output": display_out,
             "vault_path": vault_path,
+            "template": template_id,
             "receipt": receipt,
         }))
         .unwrap_or_default(),
@@ -931,12 +1026,60 @@ async fn handle_create_docx(
     ctx: &ToolContext,
     args: &Value,
 ) -> std::result::Result<ToolOutput, ZCraftError> {
-    let raw_out = resolve_create_output_arg(args, "document", "docx");
+    let template_ref = args
+        .get("template")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let default_stem = template_ref
+        .map(|t| t.trim_end_matches(".docx"))
+        .unwrap_or("document");
+    let raw_out = resolve_create_output_arg(args, default_stem, "docx");
     let out_path = resolve_output(ctx, &raw_out)?;
     let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+
+    // If `template` points to a user custom `.docx` file (or `hub:zcraft/templates/...`), fill it directly!
+    if let Some(tpl) = template_ref
+        && find_template(tpl).is_none()
+    {
+        let resolved_tpl = if tpl.contains('/') || tpl.starts_with("hub:") {
+            resolve_input(ctx, tpl)?
+        } else {
+            resolve_input(ctx, &format!("hub:{HUB_SUBDIR_ZCRAFT_TEMPLATES}/{tpl}"))?
+        };
+        let tpl_bytes = read_bounded_bytes(&resolved_tpl).await?;
+        let vars = args
+            .get("data")
+            .or_else(|| args.get("variables"))
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let (filled, receipt) =
+            tokio::task::spawn_blocking(move || fill_docx_template_bytes(&tpl_bytes, &vars))
+                .await
+                .map_err(|e| {
+                    ZCraftError::io(
+                        format!("custom DOCX template worker failed: {e}"),
+                        "Retry create_docx.",
+                    )
+                })??;
+        let vault_path = write_output_with_vault(ctx, args, &out_path, &filled).await?;
+        return Ok(ToolOutput::ok(
+            serde_json::to_string_pretty(&json!({
+                "success": true,
+                "output": display_out,
+                "vault_path": vault_path,
+                "template": tpl,
+                "custom_template": true,
+                "receipt": receipt,
+            }))
+            .unwrap_or_default(),
+        ));
+    }
+
     let (markdown, blocks) = resolve_markdown_and_blocks(ctx, args).await?;
 
-    if blocks.is_empty()
+    if template_ref.is_none()
+        && blocks.is_empty()
         && markdown.as_deref().is_none_or(|s| s.trim().is_empty())
         && args
             .get("title")
@@ -944,12 +1087,12 @@ async fn handle_create_docx(
             .is_none_or(|s| s.trim().is_empty())
     {
         return Err(ZCraftError::invalid_arg(
-            "create_docx requires `markdown`, `markdown_file`, `blocks`, or `title`",
-            "Provide Markdown content or structured `blocks` to compile into a DOCX.",
+            "create_docx requires `template`, `markdown`, `markdown_file`, `blocks`, or `title`",
+            "Pass `template: \"proposal\"` (see `list_templates`) or provide Markdown/structured `blocks`.",
         ));
     }
 
-    let spec = DocxCreateSpec {
+    let base_spec = DocxCreateSpec {
         title: args.get("title").and_then(Value::as_str).map(ToOwned::to_owned),
         subtitle: args.get("subtitle").and_then(Value::as_str).map(ToOwned::to_owned),
         author: args.get("author").and_then(Value::as_str).map(ToOwned::to_owned),
@@ -964,6 +1107,17 @@ async fn handle_create_docx(
         variables: args.get("variables").filter(|v| !v.is_null()).cloned(),
     };
 
+    let spec = match template_ref {
+        Some(tid) => {
+            let data = args
+                .get("data")
+                .or_else(|| args.get("variables"))
+                .filter(|v| !v.is_null());
+            compile_docx_from_template(tid, data, base_spec)?
+        }
+        None => base_spec,
+    };
+
     let (docx_bytes, receipt) = tokio::task::spawn_blocking(move || build_docx_bytes(&spec))
         .await
         .map_err(|e| ZCraftError::layout(format!("DOCX build worker failed: {e}"), "Retry create_docx."))??;
@@ -974,6 +1128,7 @@ async fn handle_create_docx(
             "success": true,
             "output": display_out,
             "vault_path": vault_path,
+            "template": template_ref,
             "receipt": receipt,
         }))
         .unwrap_or_default(),
@@ -1670,7 +1825,15 @@ async fn handle_create_pptx(
     ctx: &ToolContext,
     args: &Value,
 ) -> std::result::Result<ToolOutput, ZCraftError> {
-    let raw_out = resolve_create_output_arg(args, "presentation", "pptx");
+    let template_ref = args
+        .get("template")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let default_stem = template_ref
+        .map(|t| t.trim_end_matches(".pptx"))
+        .unwrap_or("presentation");
+    let raw_out = resolve_create_output_arg(args, default_stem, "pptx");
     let out_path = resolve_output(ctx, &raw_out)?;
     let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
 
@@ -1678,7 +1841,7 @@ async fn handle_create_pptx(
         Some(v) if !v.is_null() => serde_json::from_value(v.clone()).map_err(|e| {
             ZCraftError::invalid_arg(
                 format!("invalid `slides` array: {e}"),
-                "Each slide accepts `layout`, `kicker`, `title`, `subtitle`, `bullets`, `left_title`/`left_items`, `right_title`/`right_items`, `metrics`, `table`, `chart`, `svg`, `image`, `image_caption`, `code`, `quote`, `quote_author`, and `notes`.",
+                "Each slide accepts `layout`, `kicker`, `title`, `subtitle`, `bullets`, `left_title`/`left_items`, `right_title`/`right_items`, `metrics`, `table`, `chart`, `svg`, `image`, `image_caption`, `diagram`, `code`, `quote`, `quote_author`, and `notes`.",
             )
         })?,
         _ => Vec::new(),
@@ -1692,19 +1855,34 @@ async fn handle_create_pptx(
         }
     }
     let (markdown, _) = resolve_markdown_and_blocks(ctx, args).await?;
-    let template_pptx = if let Some(raw_tpl) = args
+
+    let builtin_preset = template_ref.filter(|t| find_template(t).is_some());
+    let custom_tpl_ref = args
         .get("template_path")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    {
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            template_ref
+                .filter(|t| find_template(t).is_none())
+                .map(|t| {
+                    if t.contains('/') || t.starts_with("hub:") {
+                        t.to_string()
+                    } else {
+                        format!("hub:{HUB_SUBDIR_ZCRAFT_TEMPLATES}/{t}")
+                    }
+                })
+        });
+
+    let template_pptx = if let Some(ref raw_tpl) = custom_tpl_ref {
         let tpl_path = resolve_input(ctx, raw_tpl)?;
         Some(read_bounded_bytes(&tpl_path).await?)
     } else {
         None
     };
 
-    let spec = PptxCreateSpec {
+    let base_spec = PptxCreateSpec {
         title: args.get("title").and_then(Value::as_str).map(ToOwned::to_owned),
         subtitle: args.get("subtitle").and_then(Value::as_str).map(ToOwned::to_owned),
         author: args.get("author").and_then(Value::as_str).map(ToOwned::to_owned),
@@ -1723,6 +1901,17 @@ async fn handle_create_pptx(
         template_pptx,
     };
 
+    let spec = match builtin_preset {
+        Some(tid) => {
+            let data = args
+                .get("data")
+                .or_else(|| args.get("variables"))
+                .filter(|v| !v.is_null());
+            compile_pptx_from_template(tid, data, base_spec)?
+        }
+        None => base_spec,
+    };
+
     let (pptx_bytes, receipt) = tokio::task::spawn_blocking(move || build_pptx_bytes(&spec))
         .await
         .map_err(|e| ZCraftError::layout(format!("PPTX build worker failed: {e}"), "Retry create_pptx."))??;
@@ -1733,6 +1922,7 @@ async fn handle_create_pptx(
             "success": true,
             "output": display_out,
             "vault_path": vault_path,
+            "template": template_ref,
             "receipt": receipt,
         }))
         .unwrap_or_default(),
@@ -5507,6 +5697,108 @@ mod tests {
         assert!(!stream_res.is_error, "stream_xlsx failed: {}", stream_res.content);
         assert!(stream_res.content.contains("\"rows_returned\": 15"));
         assert!(stream_res.content.contains("\"has_more\": true"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn zcraft_tool_declarative_templates_and_custom_hub_discovery() {
+        let base = std::env::temp_dir().join(format!(
+            "zenko_zcraft_tpl_{}",
+            zenko_core::new_id()
+        ));
+        let ws = base.join("ws");
+        let hub = base.join("hub");
+        let custom_tpl_dir = hub.join(HUB_SUBDIR_ZCRAFT_TEMPLATES);
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&custom_tpl_dir).unwrap();
+        let ctx = test_ctx(&ws, &hub);
+        let tool = ZCraftTool::new();
+
+        // Seed a custom DOCX template inside `hub:zcraft/templates/`
+        let (seed_docx, _) = build_docx_bytes(&DocxCreateSpec {
+            title: Some("Custom Memo".into()),
+            markdown: Some("Prepared for {{client}} on {{date}}.".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        std::fs::write(custom_tpl_dir.join("acme_memo.docx"), &seed_docx).unwrap();
+
+        // 1. list_templates discovers both 12 built-in presets (with recommender) + custom hub template!
+        let list_res = tool
+            .execute(
+                &ctx,
+                json!({ "action": "list_templates", "query": "client invoice payment", "target_format": "pdf" }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!list_res.is_error, "list_templates failed: {}", list_res.content);
+        assert!(list_res.content.contains("\"recommended\": \"invoice\""));
+        assert!(list_res.content.contains("vermilion_print"));
+
+        let list_docx = tool
+            .execute(
+                &ctx,
+                json!({ "action": "list_templates", "target_format": "docx" }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(list_docx.content.contains("acme_memo.docx"));
+
+        // 2. Built-in PDF template with default Zenko theme
+        let pdf_res = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_pdf",
+                    "output": "zenko_invoice.pdf",
+                    "template": "invoice",
+                    "data": { "invoice_number": "INV-8801", "client_name": "Orbital Labs", "total_due": "$7,200.00" }
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!pdf_res.is_error, "template pdf failed: {}", pdf_res.content);
+        assert!(pdf_res.content.contains("\"theme\": \"vermilion_print\""));
+        assert!(ws.join("zenko_invoice.pdf").exists());
+
+        // 3. Built-in PPTX template with default Zenko deck theme (`obsidian_vermilion`) + zero overflows
+        let pptx_res = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_pptx",
+                    "output": "zenko_pitch.pptx",
+                    "template": "pitch_deck",
+                    "data": { "company": "Zenko Orbital", "tagline": "Native Rust Autonomy" }
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!pptx_res.is_error, "template pptx failed: {}", pptx_res.content);
+        assert!(pptx_res.content.contains("\"theme\": \"obsidian_vermilion\""));
+        assert!(pptx_res.content.contains("\"zero_overflows\": true"));
+
+        // 4. Custom DOCX template inside `hub:zcraft/templates/` auto-filled via `create_docx(template="acme_memo.docx")`
+        let custom_docx = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_docx",
+                    "output": "filled_memo.docx",
+                    "template": "acme_memo.docx",
+                    "data": { "client": "Apex Bio", "date": "2026-12-23" }
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!custom_docx.is_error, "custom docx template failed: {}", custom_docx.content);
+        assert!(custom_docx.content.contains("\"custom_template\": true"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

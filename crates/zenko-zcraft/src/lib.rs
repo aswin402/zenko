@@ -31,6 +31,7 @@ pub mod media;
 pub mod ooxml;
 pub mod ooxml_schema;
 pub mod pdf;
+pub mod presets;
 pub mod qa;
 pub mod qr;
 pub mod sheets;
@@ -52,13 +53,14 @@ pub use charts::{
     parse_chart_space_xml, render_chart_space_xml,
 };
 pub use constants::{
-    BATCH_MODE_NAMES, DEFAULT_THEME_ID, DOCUMENT_THEMES, DOCX_REVIEW_MODES, IMAGE_MIME_TYPES,
-    INGEST_OUTPUT_MODES, MAIL_MERGE_OUTPUT_MODES, PAGE_SIZE_PRESETS, PDF_ANNOTATION_KINDS,
-    PDF_CONFORMANCE_PROFILES, PDF_FORM_FIELD_KINDS, PDF_ORIENTATIONS, PDF_PAGE_LABEL_STYLES,
-    PDF_QUICK_OPS, PDF_VALID_ROTATIONS, PPTX_PDF_EXPORT_MODES, SLIDE_ANIMATION_KINDS,
-    SLIDE_DIAGRAM_KINDS, SLIDE_TRANSITION_NAMES, XLSX_FILTER_OPS, XLSX_PIVOT_AGGS, is_convertible_to_md_ext,
-    is_extended_ingest_ext, lookup_exif_ifd0_tag, lookup_image_mime, lookup_svg_named_color,
-    resolve_page_size, resolve_theme,
+    BATCH_MODE_NAMES, DEFAULT_DECK_THEME_ID, DEFAULT_PRINT_THEME_ID, DEFAULT_THEME_ID,
+    DOCUMENT_THEMES, DOCX_REVIEW_MODES, IMAGE_MIME_TYPES, INGEST_OUTPUT_MODES,
+    MAIL_MERGE_OUTPUT_MODES, PAGE_SIZE_PRESETS, PDF_ANNOTATION_KINDS, PDF_CONFORMANCE_PROFILES,
+    PDF_FORM_FIELD_KINDS, PDF_ORIENTATIONS, PDF_PAGE_LABEL_STYLES, PDF_QUICK_OPS,
+    PDF_VALID_ROTATIONS, PPTX_PDF_EXPORT_MODES, SLIDE_ANIMATION_KINDS, SLIDE_DIAGRAM_KINDS,
+    SLIDE_TRANSITION_NAMES, XLSX_FILTER_OPS, XLSX_PIVOT_AGGS, ZCRAFT_TEMPLATE_CATEGORIES,
+    ZCRAFT_TEMPLATE_FORMATS, is_convertible_to_md_ext, is_extended_ingest_ext, lookup_exif_ifd0_tag,
+    lookup_image_mime, lookup_svg_named_color, resolve_page_size, resolve_theme,
 };
 pub use diff::{DiffEntry, DiffKind, DocumentDiffReport, diff_document_texts};
 pub use dump::{ZCraftBlueprint, ZCraftNodeIndexEntry, dump_document_blueprint};
@@ -101,6 +103,13 @@ pub use pdf::{
     render_pdf_pages_to_png, sanitize_pdf_bytes, search_pdf_bytes, set_pdf_bookmarks_bytes,
     set_pdf_page_labels_bytes, split_pdf_bytes, stamp_pdf_bytes, unlock_pdf_bytes,
     validate_pdf_bytes, watermark_pdf_bytes,
+};
+pub use presets::{
+    DocumentBlueprint, FieldBag, TemplateBlueprint, TemplateFieldInfo, TemplateFieldSpec,
+    TemplateFormat, ZCRAFT_TEMPLATE_CATALOG, ZCraftTemplateDescriptor, ZCraftTemplateInfo,
+    ZCraftThemeInfo, compile_docx_from_template, compile_pdf_from_template,
+    compile_pptx_from_template, find_template, list_templates, list_zcraft_themes,
+    recommend_templates,
 };
 pub use qa::{ZCraftQaReport, run_zcraft_qa_gate};
 pub use qr::{QrMatrix, draw_qr_on_surface, encode_qr_matrix, qr_matrix_to_png};
@@ -3499,5 +3508,79 @@ Prepared for **{{client}}** using *pure Rust* and `krilla` without ~~Chromium~~ 
         assert_eq!(filtered.rows_scanned, 10_001);
         assert_eq!(filtered.rows_returned, 10); // ORD-09990 .. ORD-09999
         assert!(!filtered.has_more);
+    }
+
+    #[test]
+    fn declarative_template_catalog_compiles_all_12_presets_and_recommends_deterministically() {
+        let all = list_templates(None, None);
+        assert_eq!(all.len(), 12);
+        let themes = list_zcraft_themes();
+        assert!(themes.iter().any(|t| t.is_default_print && t.id == DEFAULT_PRINT_THEME_ID));
+        assert!(themes.iter().any(|t| t.is_default_deck && t.id == DEFAULT_DECK_THEME_ID));
+
+        // 1. Token-intersection recommender picks the right template without regex/if-else
+        let inv_rec = recommend_templates("create a billing invoice for client payment", Some(TemplateFormat::Pdf), 1);
+        assert_eq!(inv_rec.first().map(|t| t.id.as_str()), Some("invoice"));
+        let pitch_rec = recommend_templates("series A investor startup pitch slides", Some(TemplateFormat::Pptx), 1);
+        assert_eq!(pitch_rec.first().map(|t| t.id.as_str()), Some("pitch_deck"));
+        let rfc_rec = recommend_templates("architecture RFC technical spec", Some(TemplateFormat::Docx), 1);
+        assert_eq!(rfc_rec.first().map(|t| t.id.as_str()), Some("technical_spec"));
+
+        // 2. Compile & validate EVERY built-in template across its supported formats!
+        for desc in ZCRAFT_TEMPLATE_CATALOG {
+            if desc.supports(TemplateFormat::Pdf) {
+                let pdf_spec = compile_pdf_from_template(desc.id, None, PdfCreateSpec::default())
+                    .unwrap_or_else(|e| panic!("pdf template `{}` failed: {e}", desc.id));
+                assert_eq!(pdf_spec.theme.as_deref(), Some(DEFAULT_PRINT_THEME_ID));
+                let (pdf_bytes, rcpt) = build_pdf_bytes(&pdf_spec)
+                    .unwrap_or_else(|e| panic!("build pdf `{}` failed: {e}", desc.id));
+                assert!(rcpt.pages >= 1);
+                let val = validate_pdf_bytes(&pdf_bytes, false).expect("validate template pdf");
+                assert!(val.valid, "template `{}` PDF errors: {:?}", desc.id, val.errors);
+            }
+            if desc.supports(TemplateFormat::Docx) {
+                let docx_spec = compile_docx_from_template(desc.id, None, DocxCreateSpec::default())
+                    .unwrap_or_else(|e| panic!("docx template `{}` failed: {e}", desc.id));
+                assert_eq!(docx_spec.theme.as_deref(), Some(DEFAULT_PRINT_THEME_ID));
+                let (docx_bytes, _) = build_docx_bytes(&docx_spec)
+                    .unwrap_or_else(|e| panic!("build docx `{}` failed: {e}", desc.id));
+                let val = validate_docx_bytes(&docx_bytes).expect("validate template docx");
+                assert!(val.valid, "template `{}` DOCX errors: {:?}", desc.id, val.errors);
+            }
+            if desc.supports(TemplateFormat::Pptx) {
+                let pptx_spec = compile_pptx_from_template(desc.id, None, PptxCreateSpec::default())
+                    .unwrap_or_else(|e| panic!("pptx template `{}` failed: {e}", desc.id));
+                assert_eq!(pptx_spec.theme.as_deref(), Some(DEFAULT_DECK_THEME_ID));
+                let (pptx_bytes, rcpt) = build_pptx_bytes(&pptx_spec)
+                    .unwrap_or_else(|e| panic!("build pptx `{}` failed: {e}", desc.id));
+                assert!(rcpt.layout_audit.zero_overflows, "template `{}` overflows: {:?}", desc.id, rcpt.layout_audit.overflows);
+                assert!(rcpt.layout_audit.zero_overlaps, "template `{}` overlaps: {:?}", desc.id, rcpt.layout_audit.overlaps);
+                let val = validate_pptx_bytes(&pptx_bytes).expect("validate template pptx");
+                assert!(val.valid, "template `{}` PPTX errors: {:?}", desc.id, val.errors);
+            }
+        }
+
+        // 3. Theme override + custom user data override work cleanly
+        let custom_data = json!({
+            "invoice_number": "INV-CUSTOM-999",
+            "client_name": "Helios Quantum",
+            "total_due": "$42,000.00"
+        });
+        let spec = compile_pdf_from_template(
+            "invoice",
+            Some(&custom_data),
+            PdfCreateSpec {
+                theme: Some("executive_slate".into()),
+                conformance: Some("pdf_a2b_ua1".into()),
+                ..Default::default()
+            },
+        )
+        .expect("custom invoice");
+        assert_eq!(spec.theme.as_deref(), Some("executive_slate"));
+        let (bytes, rcpt) = build_pdf_bytes(&spec).expect("build custom invoice");
+        assert!(rcpt.tagged);
+        let inspected = inspect_pdf_bytes(&bytes, None).expect("inspect custom invoice");
+        let plain = inspected.plain_text();
+        assert!(plain.contains("INV-CUSTOM-999") && plain.contains("Helios Quantum"));
     }
 }

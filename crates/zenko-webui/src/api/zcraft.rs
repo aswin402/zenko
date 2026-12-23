@@ -10,13 +10,16 @@ use super::*;
 use std::path::{Path as StdPath, PathBuf};
 use zenko_zcraft::constants::MAX_DOC_FILE_BYTES;
 use zenko_zcraft::{
-    ImagePageInput, PdfCreateSpec, PdfProtectRequest, PdfStampRequest, PptxPdfExportMode,
-    build_pdf_bytes, compress_pdf_bytes, convert_bytes_to_markdown, csv_to_xlsx_bytes,
+    DocxCreateSpec, ImagePageInput, PdfCreateSpec, PdfProtectRequest, PdfStampRequest,
+    PptxCreateSpec, PptxPdfExportMode, TemplateFormat, build_docx_bytes, build_pdf_bytes,
+    build_pptx_bytes, compile_docx_from_template, compile_pdf_from_template,
+    compile_pptx_from_template, compress_pdf_bytes, convert_bytes_to_markdown, csv_to_xlsx_bytes,
     docx_to_pdf_bytes, images_to_pdf_bytes, inspect_docx_bytes, inspect_pdf_bytes,
     inspect_pptx_bytes, inspect_xlsx_bytes, list_pdf_annotations_bytes, list_pdf_bookmarks_bytes,
-    list_pdf_forms_bytes, organize_pdf_bytes, pptx_to_pdf_bytes, pptx_to_pdf_with_mode,
-    protect_pdf_bytes, read_xlsx_range_bytes, redact_pdf_bytes, render_pdf_pages_to_png,
-    run_zcraft_qa_gate, sanitize_pdf_bytes, stamp_pdf_bytes, xlsx_to_pdf_bytes,
+    list_pdf_forms_bytes, list_templates, list_zcraft_themes, organize_pdf_bytes, pptx_to_pdf_bytes,
+    pptx_to_pdf_with_mode, protect_pdf_bytes, read_xlsx_range_bytes, redact_pdf_bytes,
+    render_pdf_pages_to_png, run_zcraft_qa_gate, sanitize_pdf_bytes, stamp_pdf_bytes,
+    xlsx_to_pdf_bytes,
 };
 
 #[derive(Deserialize, Default)]
@@ -1084,6 +1087,225 @@ pub async fn api_zcraft_quick_op(
             "hub_path": hub_ref,
             "bytes": out_bytes.len(),
             "detail": detail,
+        })),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize, Default)]
+pub struct ZCraftTemplatesQuery {
+    #[serde(default)]
+    pub format: Option<String>,
+    #[serde(default)]
+    pub query: Option<String>,
+}
+
+/// `GET /api/zcraft/templates?format=&query=`
+/// Lists Zenko's declarative built-in templates, selectable 60/30/10 document themes,
+/// and any custom user templates stored under `hub:zcraft/templates/`.
+pub async fn api_zcraft_templates(
+    State(state): State<WebState>,
+    Query(q): Query<ZCraftTemplatesQuery>,
+) -> Response {
+    let format_filter = q.format.as_deref().and_then(TemplateFormat::parse);
+    let query_opt = q.query.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let templates = list_templates(format_filter, query_opt);
+    let themes = list_zcraft_themes();
+
+    let tpl_dir = state
+        .runtime
+        .config()
+        .resolved_hub_dir()
+        .join(zenko_core::HUB_SUBDIR_ZCRAFT_TEMPLATES);
+    let mut custom_templates = Vec::new();
+    if let Ok(mut rd) = tokio::fs::read_dir(&tpl_dir).await {
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let Some(fmt) = TemplateFormat::parse(&ext_lower(&p)) else {
+                continue;
+            };
+            if format_filter.is_some_and(|want| want != fmt) {
+                continue;
+            }
+            let name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string();
+            let bytes = entry.metadata().await.map(|m| m.len()).unwrap_or(0);
+            custom_templates.push(json!({
+                "name": name,
+                "format": fmt.as_str(),
+                "hub_path": format!("hub:{}/{name}", zenko_core::HUB_SUBDIR_ZCRAFT_TEMPLATES),
+                "bytes": bytes,
+            }));
+        }
+    }
+    custom_templates.sort_by(|a, b| {
+        a.get("name")
+            .and_then(Value::as_str)
+            .cmp(&b.get("name").and_then(Value::as_str))
+    });
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "templates": templates,
+            "themes": themes,
+            "custom_templates": custom_templates,
+            "custom_templates_dir": format!("hub:{}/", zenko_core::HUB_SUBDIR_ZCRAFT_TEMPLATES),
+        })),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct ZCraftFromTemplateRequest {
+    pub template_id: String,
+    pub format: String,
+    #[serde(default)]
+    pub theme: Option<String>,
+    #[serde(default)]
+    pub filename: Option<String>,
+    #[serde(default)]
+    pub data: Option<Value>,
+}
+
+/// `POST /api/zcraft/from-template`
+/// Compiles any built-in executive template into PDF, DOCX, or PPTX using Zenko's canonical
+/// 60/30/10 theme by default (or the caller-selected theme) and saves it straight into `hub:zcraft/`.
+pub async fn api_zcraft_from_template(
+    State(state): State<WebState>,
+    Json(req): Json<ZCraftFromTemplateRequest>,
+) -> Response {
+    let Some(fmt) = TemplateFormat::parse(&req.format) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("unsupported template format `{}` (use pdf, docx, or pptx)", req.format) })),
+        )
+            .into_response();
+    };
+    let template_id = req.template_id.trim().to_string();
+    let theme_opt = req
+        .theme
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let data = req.data.filter(|v| !v.is_null());
+    let custom_name = req
+        .filename
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
+    let tpl_for_worker = template_id.clone();
+    let built = tokio::task::spawn_blocking(move || match fmt {
+        TemplateFormat::Pdf => {
+            let spec = compile_pdf_from_template(
+                &tpl_for_worker,
+                data.as_ref(),
+                PdfCreateSpec {
+                    theme: theme_opt,
+                    ..Default::default()
+                },
+            )?;
+            let (bytes, rcpt) = build_pdf_bytes(&spec)?;
+            Ok::<(Vec<u8>, Value), zenko_zcraft::ZCraftError>((
+                bytes,
+                serde_json::to_value(rcpt).unwrap_or_default(),
+            ))
+        }
+        TemplateFormat::Docx => {
+            let spec = compile_docx_from_template(
+                &tpl_for_worker,
+                data.as_ref(),
+                DocxCreateSpec {
+                    theme: theme_opt,
+                    ..Default::default()
+                },
+            )?;
+            let (bytes, rcpt) = build_docx_bytes(&spec)?;
+            Ok((bytes, serde_json::to_value(rcpt).unwrap_or_default()))
+        }
+        TemplateFormat::Pptx => {
+            let spec = compile_pptx_from_template(
+                &tpl_for_worker,
+                data.as_ref(),
+                PptxCreateSpec {
+                    theme: theme_opt,
+                    ..Default::default()
+                },
+            )?;
+            let (bytes, rcpt) = build_pptx_bytes(&spec)?;
+            Ok((bytes, serde_json::to_value(rcpt).unwrap_or_default()))
+        }
+    })
+    .await;
+
+    let (bytes, receipt) = match built {
+        Ok(Ok(v)) => v,
+        Ok(Err(err)) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+        Err(join_err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("template build worker failed: {join_err}") })),
+            )
+                .into_response();
+        }
+    };
+
+    let ext = fmt.as_str();
+    let base_stem = sanitize_filename(
+        custom_name
+            .as_deref()
+            .map(|n| n.trim_end_matches(&format!(".{ext}")))
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&template_id),
+    );
+    let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+    let out_name = format!("{base_stem}_{ts}.{ext}");
+    let vault_dir = state
+        .runtime
+        .config()
+        .resolved_hub_dir()
+        .join(zenko_core::HUB_SUBDIR_ZCRAFT);
+    if let Err(e) = tokio::fs::create_dir_all(&vault_dir).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("failed to prepare ZCraft vault: {e}") })),
+        )
+            .into_response();
+    }
+    let out_path = vault_dir.join(&out_name);
+    if let Err(e) = tokio::fs::write(&out_path, &bytes).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("failed to save generated document: {e}") })),
+        )
+            .into_response();
+    }
+
+    let hub_ref = format!("hub:{}/{out_name}", zenko_core::HUB_SUBDIR_ZCRAFT);
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "template_id": template_id,
+            "format": ext,
+            "hub_path": hub_ref,
+            "bytes": bytes.len(),
+            "receipt": receipt,
         })),
     )
         .into_response()

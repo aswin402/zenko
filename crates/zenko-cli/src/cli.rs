@@ -1341,6 +1341,15 @@ pub(crate) enum BrowserCmd {
 
 #[derive(Subcommand)]
 pub(crate) enum ZCraftCmd {
+    /// List Zenko's built-in 60/30/10 executive templates (PDF, DOCX, PPTX) & selectable themes
+    Templates {
+        /// Optional target format filter (`pdf` | `docx` | `pptx`)
+        #[arg(long)]
+        format: Option<String>,
+        /// Optional intent query to deterministically rank best matching templates
+        #[arg(long)]
+        query: Option<String>,
+    },
     /// Inspect PDF, DOCX, XLSX/CSV, or PPTX metadata, structure, sheets, slides, formulas, tracked changes, and extracted text
     Inspect {
         /// Path to PDF, DOCX, XLSX, PPTX, or CSV file
@@ -1398,6 +1407,12 @@ pub(crate) enum ZCraftCmd {
         /// Optional PDF archival/accessibility profile (`standard` | `pdf_a2b` | `pdf_a3b` | `pdf_ua1` | `pdf_a2b_ua1`)
         #[arg(long)]
         conformance: Option<String>,
+        /// Optional built-in executive template ID (`invoice`, `resume`, `executive_report`, `proposal`, `contract_nda`, `technical_spec`, `meeting_brief`)
+        #[arg(long)]
+        template_preset: Option<String>,
+        /// Optional JSON object string populating `--template-preset` fields
+        #[arg(long)]
+        data_json: Option<String>,
         /// Omit `Page N / M` footer
         #[arg(long)]
         no_page_numbers: bool,
@@ -1439,6 +1454,12 @@ pub(crate) enum ZCraftCmd {
         /// Optional JSON object string of template variables (`{{var}}`, `{{#if}}`, `{{#each}}`)
         #[arg(long)]
         vars_json: Option<String>,
+        /// Optional built-in executive template ID (`invoice`, `resume`, `executive_report`, `proposal`, `contract_nda`, `technical_spec`, `meeting_brief`)
+        #[arg(long)]
+        template_preset: Option<String>,
+        /// Optional JSON object string populating `--template-preset` fields
+        #[arg(long)]
+        data_json: Option<String>,
     },
     /// Surgically edit a `.docx` via path selector (`p[N]` / `table[T].r[R].c[C]`) or cross-run find/replace
     EditDocx {
@@ -1617,6 +1638,12 @@ pub(crate) enum ZCraftCmd {
         /// Optional corporate `.pptx` template path whose SlideMaster/Layouts/Theme are cloned intact
         #[arg(long)]
         template: Option<PathBuf>,
+        /// Optional built-in executive deck template ID (`pitch_deck`, `quarterly_review`, `architecture_deck`, `project_roadmap`, `sales_deck`)
+        #[arg(long)]
+        template_preset: Option<String>,
+        /// Optional JSON object string populating `--template-preset` fields
+        #[arg(long)]
+        data_json: Option<String>,
     },
     /// Surgically edit a `.pptx` deck while preserving SlideMasters, Themes, Charts, and Media byte-for-byte
     EditPptx {

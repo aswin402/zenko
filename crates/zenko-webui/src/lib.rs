@@ -342,6 +342,8 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/zcraft/destinations", get(api::api_zcraft_destinations))
         .route("/api/zcraft/copy", post(api::api_zcraft_copy))
         .route("/api/zcraft/quick-op", post(api::api_zcraft_quick_op))
+        .route("/api/zcraft/templates", get(api::api_zcraft_templates))
+        .route("/api/zcraft/from-template", post(api::api_zcraft_from_template))
         // Component Customization Engine
         .route("/api/ui/active", put(api::api_update_active_ui))
         .route("/api/ui/preset/{preset_id}", post(api::api_apply_ui_preset))
@@ -1274,6 +1276,58 @@ mod tests {
             .await
             .expect("bad quick resp");
         assert_eq!(bad_quick.status(), StatusCode::FORBIDDEN);
+
+        // Regression test: GET /api/zcraft/templates + POST /api/zcraft/from-template (default Zenko theme)
+        let tpl_list = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/zcraft/templates?format=pdf&query=invoice")
+                    .body(Body::empty())
+                    .expect("tpl list req"),
+            )
+            .await
+            .expect("tpl list resp");
+        assert_eq!(tpl_list.status(), StatusCode::OK);
+        let tpl_list_bytes = axum::body::to_bytes(tpl_list.into_body(), 256 * 1024)
+            .await
+            .expect("tpl list body");
+        let tpl_list_json: serde_json::Value =
+            serde_json::from_slice(&tpl_list_bytes).expect("tpl list json");
+        assert_eq!(tpl_list_json["templates"][0]["id"], "invoice");
+        assert!(
+            tpl_list_json["themes"]
+                .as_array()
+                .is_some_and(|arr| !arr.is_empty())
+        );
+
+        let tpl_gen = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zcraft/from-template")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"template_id":"invoice","format":"pdf","data":{"invoice_number":"INV-WEB-1"}}"#,
+                    ))
+                    .expect("tpl gen req"),
+            )
+            .await
+            .expect("tpl gen resp");
+        assert_eq!(tpl_gen.status(), StatusCode::OK);
+        let tpl_gen_bytes = axum::body::to_bytes(tpl_gen.into_body(), 256 * 1024)
+            .await
+            .expect("tpl gen body");
+        let tpl_gen_json: serde_json::Value =
+            serde_json::from_slice(&tpl_gen_bytes).expect("tpl gen json");
+        assert_eq!(tpl_gen_json["ok"], true);
+        assert_eq!(tpl_gen_json["receipt"]["theme"], "vermilion_print");
+        assert!(
+            tpl_gen_json["hub_path"]
+                .as_str()
+                .is_some_and(|p| p.starts_with("hub:zcraft/"))
+        );
 
         // Regression test: Host guard blocks DNS rebinding and Sec-Fetch-Site blocks cross-site POST
         let bad_host = app

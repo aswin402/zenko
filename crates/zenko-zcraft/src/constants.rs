@@ -173,6 +173,8 @@ pub struct DocumentTheme {
 }
 
 pub const DEFAULT_THEME_ID: &str = "vermilion_print";
+pub const DEFAULT_PRINT_THEME_ID: &str = DEFAULT_THEME_ID;
+pub const DEFAULT_DECK_THEME_ID: &str = "obsidian_vermilion";
 
 pub const DOCUMENT_THEMES: &[DocumentTheme] = &[
     // Crisp print-ready Zenko edition: 60% white paper, 30% obsidian neutrals, 10% #ea5829 vermilion
@@ -338,6 +340,16 @@ pub const INGEST_OUTPUT_MODES: &[&str] = &["markdown", "chunks", "json"];
 pub const PDF_ORIENTATIONS: &[&str] = &["portrait", "landscape"];
 pub const PDF_CONFORMANCE_PROFILES: &[&str] =
     &["standard", "pdf_a2b", "pdf_a3b", "pdf_ua1", "pdf_a2b_ua1"];
+pub const ZCRAFT_TEMPLATE_FORMATS: &[&str] = &["pdf", "docx", "pptx"];
+pub const ZCRAFT_TEMPLATE_CATEGORIES: &[&str] = &[
+    "finance",
+    "career",
+    "executive",
+    "sales",
+    "legal",
+    "engineering",
+    "operations",
+];
 pub const PDF_VALID_ROTATIONS: &[i64] = &[0, 90, 180, 270];
 pub const PDF_SENSITIVE_INFO_KEYS: &[&[u8]] = &[
     b"Author",
