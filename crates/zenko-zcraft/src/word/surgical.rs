@@ -508,6 +508,11 @@ fn append_blocks_markdown(md: &mut String, blocks: &[ZCraftBlock]) {
                     append_blocks_markdown(md, col);
                 }
             }
+            ZCraftBlock::Equation { latex, .. } => {
+                md.push_str("$$\n");
+                md.push_str(latex);
+                md.push_str("\n$$\n\n");
+            }
         }
     }
 }

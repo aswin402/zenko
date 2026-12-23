@@ -13,10 +13,10 @@ use zenko_zcraft::{
     MailMergeRequest, OoxmlArchive, PdfAnnotationKind, PdfAnnotationSpec, PdfBookmarkSpec,
     PdfCreateSpec, PdfFormFieldKind, PdfFormFieldSpec, PdfPageLabelRange, PdfPageLabelStyle,
     PdfProtectRequest, PdfSpatialOptions, PdfStampRequest, PptxCreateSpec, PptxEditRequest,
-    PptxOrganizeRequest, PptxPdfExportMode, SheetSpec, SlideAnimationKind, SlideLayoutKind,
-    SlideMetric, SlideSpec, SlideTableSpec, SlideTransitionKind, XlsxCellPatch, XlsxCreateSpec,
-    XlsxEditRequest, XlsxFilterSpec, XlsxPivotRequest, XlsxSortSpec, XlsxTransformRequest,
-    ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock, add_pdf_form_fields_bytes, annotate_pdf_bytes,
+    PptxOrganizeRequest, PptxPdfExportMode, SheetSpec, SlideAnimationKind, SlideDiagramItem,
+    SlideDiagramKind, SlideDiagramSpec, SlideLayoutKind, SlideMetric, SlideSpec, SlideTableSpec,
+    SlideTransitionKind, XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest, XlsxFilterSpec,
+    XlsxPivotRequest, XlsxSortSpec, XlsxStreamRequest, XlsxTransformRequest, ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock, add_pdf_form_fields_bytes, annotate_pdf_bytes,
     build_docx_bytes, build_pdf_bytes, build_pptx_bytes, build_xlsx_bytes, compress_pdf_bytes,
     convert_bytes_to_markdown, csv_to_merge_records, csv_to_xlsx_bytes, diff_document_texts,
     digest_zip_archive_bytes, docx_to_markdown, docx_to_pdf_bytes, dump_document_blueprint,
@@ -29,10 +29,10 @@ use zenko_zcraft::{
     pptx_to_pdf_bytes, pptx_to_pdf_with_mode, protect_pdf_bytes, read_xlsx_range_bytes,
     redact_pdf_bytes, redline_docx_bytes, render_pdf_pages_to_png, review_docx_bytes,
     run_zcraft_qa_gate, sanitize_pdf_bytes, search_pdf_bytes, set_pdf_bookmarks_bytes,
-    set_pdf_page_labels_bytes, split_pdf_bytes, stamp_pdf_bytes, transform_xlsx_bytes,
-    unlock_pdf_bytes, validate_docx_bytes, validate_pdf_bytes, validate_pptx_bytes,
-    validate_xlsx_bytes, visual_diff_documents_bytes, visual_diff_pdf_bytes, watermark_pdf_bytes,
-    xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
+    set_pdf_page_labels_bytes, split_pdf_bytes, stamp_pdf_bytes, stream_xlsx_rows_bytes,
+    transform_xlsx_bytes, unlock_pdf_bytes, validate_docx_bytes, validate_pdf_bytes,
+    validate_pptx_bytes, validate_xlsx_bytes, visual_diff_documents_bytes, visual_diff_pdf_bytes,
+    watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
 };
 
 pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
@@ -1454,6 +1454,33 @@ pub fn run_zcraft(action: ZCraftCmd, json_out: bool) -> Result<()> {
                 json_out,
             );
         }
+        ZCraftCmd::StreamXlsx {
+            input,
+            sheet,
+            offset,
+            max_rows,
+            filter,
+            count_all,
+        } => {
+            let bytes = std::fs::read(&input)
+                .with_context(|| format!("failed to read `{}`", input.display()))?;
+            let req = XlsxStreamRequest {
+                sheet,
+                offset_row: offset,
+                max_rows: Some(max_rows),
+                filter_contains: filter,
+                include_header: true,
+                count_all_rows: count_all,
+            };
+            let chunk = stream_xlsx_rows_bytes(&bytes, &req).map_err(|e| anyhow::anyhow!("{e}"))?;
+            print_value(
+                &json!({ "input": input.display().to_string(), "chunk": chunk }),
+                json_out,
+            );
+        }
+        ZCraftCmd::Mcp { .. } => {
+            anyhow::bail!("`zenko zcraft mcp` is dispatched asynchronously from CLI entrypoint");
+        }
         ZCraftCmd::Bench => {
             run_zcraft_bench(json_out)?;
         }
@@ -2318,6 +2345,81 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
     .map_err(|e| anyhow::anyhow!("{e}"))?;
     let track2_ms = t38.elapsed().as_secs_f64() * 1000.0;
 
+    // Track 3: Pure-Rust LaTeX<->OMML Math, Smart PPTX Diagrams & Streaming 5k-Row Excel Reader
+    let t39 = Instant::now();
+    let math_doc_md = "# Track 3 Math\n\nInline $E = mc^{2}$ and display:\n\n$$\nx = \\frac{-b \\pm \\sqrt{b^{2} - 4ac}}{2a}\n$$\n";
+    let (t3_math_docx, _) = build_docx_bytes(&DocxCreateSpec {
+        title: Some("Math Benchmark".into()),
+        markdown: Some(math_doc_md.into()),
+        ..Default::default()
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let t3_math_rt = docx_to_markdown(&t3_math_docx).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (_, t3_math_pdf_rcpt) = build_pdf_bytes(&PdfCreateSpec {
+        title: Some("Math Benchmark PDF".into()),
+        markdown: Some(math_doc_md.into()),
+        ..Default::default()
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (_, t3_diag_rcpt) = build_pptx_bytes(&PptxCreateSpec {
+        title: Some("Smart Diagrams Bench".into()),
+        slides: vec![
+            SlideSpec {
+                title: "Timeline".into(),
+                diagram: Some(SlideDiagramSpec {
+                    kind: SlideDiagramKind::Timeline,
+                    items: vec![
+                        SlideDiagramItem { title: "Step 1".into(), metric: Some("Q1".into()), detail: Some("Core".into()) },
+                        SlideDiagramItem { title: "Step 2".into(), metric: Some("Q2".into()), detail: Some("Visual".into()) },
+                        SlideDiagramItem { title: "Step 3".into(), metric: Some("Q3".into()), detail: Some("MCP".into()) },
+                    ],
+                }),
+                ..Default::default()
+            },
+            SlideSpec {
+                title: "Funnel".into(),
+                diagram: Some(SlideDiagramSpec {
+                    kind: SlideDiagramKind::Funnel,
+                    items: vec![
+                        SlideDiagramItem { title: "Leads".into(), metric: Some("10k".into()), detail: None },
+                        SlideDiagramItem { title: "Trials".into(), metric: Some("2.4k".into()), detail: None },
+                        SlideDiagramItem { title: "Paid".into(), metric: Some("420".into()), detail: None },
+                    ],
+                }),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let big_rows: Vec<Vec<serde_json::Value>> = (1..=5_000u32)
+        .map(|i| vec![json!(format!("ID-{i:05}")), json!(i % 7), json!(f64::from(i) * 1.25)])
+        .collect();
+    let (t3_big_xlsx, _) = build_xlsx_bytes(&XlsxCreateSpec {
+        title: Some("5k Stream Bench".into()),
+        sheets: vec![SheetSpec {
+            name: "Stream".into(),
+            headers: vec!["ID".into(), "Bucket".into(), "Value".into()],
+            rows: big_rows,
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let t3_stream = stream_xlsx_rows_bytes(
+        &t3_big_xlsx,
+        &XlsxStreamRequest {
+            sheet: Some("Stream".into()),
+            offset_row: 100,
+            max_rows: Some(50),
+            filter_contains: None,
+            include_header: true,
+            count_all_rows: false,
+        },
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let track3_ms = t39.elapsed().as_secs_f64() * 1000.0;
+
     let mut timings = serde_json::Map::new();
     for (k, v) in [
         ("create_pdf", create_pdf_ms),
@@ -2359,6 +2461,7 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
         ("wave7_deckcraft_slides", wave7_slides_ms),
         ("media_embed_docx_pptx", media_embed_ms),
         ("track2_tagged_vdiff_qr_tpl", track2_ms),
+        ("track3_math_diagrams_stream", track3_ms),
     ] {
         timings.insert(k.to_string(), json!(round2(v)));
     }
@@ -2560,6 +2663,17 @@ fn run_zcraft_bench(json_out: bool) -> Result<()> {
             "visual_diff_similarity_pct": t2_vdiff.overall_similarity_pct,
             "visual_diff_bboxes": t2_vdiff.pages.first().map_or(0, |p| p.diff_bboxes.len()),
             "cloned_pptx_template": t2_tpl_pptx_rcpt.cloned_template,
+        }),
+    );
+    summary.insert(
+        "track3_features".into(),
+        json!({
+            "omml_latex_roundtrip_ok": t3_math_rt.contains(r"\frac{"),
+            "math_pdf_pages": t3_math_pdf_rcpt.pages,
+            "smart_diagrams_zero_overflows": t3_diag_rcpt.layout_audit.zero_overflows,
+            "smart_diagrams_zero_overlaps": t3_diag_rcpt.layout_audit.zero_overlaps,
+            "stream_xlsx_rows_returned": t3_stream.rows_returned,
+            "stream_xlsx_early_exit_scanned": t3_stream.rows_scanned,
         }),
     );
     summary.insert("timings_ms".into(), serde_json::Value::Object(timings));

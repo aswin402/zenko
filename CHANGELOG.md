@@ -4,6 +4,16 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.260] - 2026-12-23
+
+Shipped **ZCraft Advanced Productivity Wave (Track 3)** — adding a bidirectional pure-Rust `LaTeX ↔ OMML` equation engine, natively-editable smart PowerPoint diagram layouts, a constant-RAM streaming large-Excel reader, and an outbound JSON-RPC 2.0 MCP stdio server (`zenko zcraft mcp`) with zero new crates and zero production panics/regex across all 55 ZCraft files.
+
+### ZCraft Track 3 Features (`crates/zenko-zcraft/src/{math,sheets/stream,ooxml,ir,constants,pdf/layout,word/*,slides/*}.rs`, `crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-tools/src/zcraft_tool.rs`, `crates/zenko-cli/src/{cli,main,zcraft_cmd,zcraft_mcp}.rs`)
+- **Bidirectional Pure-Rust `LaTeX ↔ OMML` Math Engine (`math.rs`, `ir.rs`, `word/{create,inspect,surgical}.rs`, `pdf/layout.rs`):** Added a zero-regex recursive-descent LaTeX AST parser compiling `\frac`, `\sqrt`, subscripts/superscripts, `\sum`/`\prod`/`\int`, delimiters, Greek letters, and math operators into ECMA-376 Office Math (`<m:oMath>` / `<m:oMathPara>`) for Word DOCX (supporting both display `$$...$$` / `ZCraftBlock::Equation` and currency-safe inline `$...$` equations), reverse `<m:oMath>` → LaTeX round-tripping in `inspect_docx_bytes` / `docx_to_markdown`, and stacked-fraction / Unicode mathematical typography in `krilla` PDFs (including `PDF/UA-1`).
+- **Smart Editable PPTX Diagrams (`slides/{model,create}.rs`):** Added `SlideLayoutKind::Diagram` (`SlideDiagramKind::{Timeline, Process, Funnel, Matrix2x2}`) compiling structured items (`title`, `metric`, `detail`) directly into natively-editable 60/30/10 DrawingML shapes & connectors with TrueType overflow solving, zero-overlap auditing, `<p:timing>` entrance animations, and pure-Rust PDF/PNG previewing.
+- **O(1)-RAM Streaming Large-Excel Reader (`sheets/stream.rs`, `ooxml.rs`, `action: "stream_xlsx"`, `zenko zcraft stream-xlsx`):** Added incremental `flate2::read::DeflateDecoder` streaming (`OoxmlArchiveView::open_entry_reader`) with 64 KiB read buffers, early-exit windowing (`offset_row`, `max_rows`), case-insensitive streaming substring filters, and a 256 MiB decompressed zip-bomb guard — scanning 10,000+–100,000+ row worksheets without allocating a full sheet DOM.
+- **Outbound ZCraft MCP Stdio Server (`zcraft_mcp.rs`, `zenko zcraft mcp`):** Added a pure-Rust JSON-RPC 2.0 MCP stdio server (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`) exposing Zenko ZCraft's workspace/hub-jailed `zcraft` tool directly to Claude Desktop, Cursor, VS Code, and other MCP hosts.
+
 ## [0.1.259] - 2026-12-22
 
 Shipped **ZCraft Zero-Crate Feature Wave (Track 2)** — adding ISO Tagged/Archival PDF (`PDF/UA-1`, `PDF/A-2b`, `PDF/A-3b`, `PDF/A-2b + PDF/UA-1`), pure-Rust pixel-level visual diffing with Vermilion heatmaps, native ISO/IEC 18004 QR Code vector & PNG encoding, declarative multi-column & card flex layouts across PDF/DOCX, embedded Word media rendering in DOCX→PDF previews, and lossless corporate `.pptx` SlideMaster & Theme cloning (zero new crates).

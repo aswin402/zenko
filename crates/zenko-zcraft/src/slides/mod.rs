@@ -24,8 +24,9 @@ pub use layout_solver::{
 };
 pub use model::{
     DeckModel, ParsedShape, ParsedSlide, ParsedSlideChart, ParsedSlideImage, ParsedSlideTable,
-    PptxCreateSpec, SlideAnimationKind, SlideAspect, SlideBox, SlideLayoutKind, SlideMetric,
-    SlideSpec, SlideTableSpec, SlideTransitionKind, emu_to_pt, pt_to_emu,
+    PptxCreateSpec, SlideAnimationKind, SlideAspect, SlideBox, SlideDiagramItem, SlideDiagramKind,
+    SlideDiagramSpec, SlideLayoutKind, SlideMetric, SlideSpec, SlideTableSpec, SlideTransitionKind,
+    emu_to_pt, pt_to_emu,
 };
 pub use surgical::{
     PptxEditReceipt, PptxEditRequest, PptxOrganizeReceipt, PptxOrganizeRequest, PptxPdfExportMode,

@@ -10084,6 +10084,7 @@ pub enum ZCraftAction {
     ReadRange,
     TransformXlsx,
     PivotXlsx,
+    StreamXlsx,
     FormulaCheck,
     CreatePptx,
     EditPptx,
@@ -10143,6 +10144,7 @@ impl ZCraftAction {
                 Some(Self::TransformXlsx)
             }
             "pivot_xlsx" | "pivot" | "groupby_xlsx" => Some(Self::PivotXlsx),
+            "stream_xlsx" | "stream_rows" | "scan_xlsx" => Some(Self::StreamXlsx),
             "formula_check" | "check_formulas" | "audit_formulas" | "recalc" => {
                 Some(Self::FormulaCheck)
             }
@@ -10201,6 +10203,7 @@ impl ZCraftAction {
             Self::ReadRange => "read_range",
             Self::TransformXlsx => "transform_xlsx",
             Self::PivotXlsx => "pivot_xlsx",
+            Self::StreamXlsx => "stream_xlsx",
             Self::FormulaCheck => "formula_check",
             Self::CreatePptx => "create_pptx",
             Self::EditPptx => "edit_pptx",
@@ -10240,6 +10243,7 @@ impl ZCraftAction {
             | Self::Dump
             | Self::DigestArchive
             | Self::ReadRange
+            | Self::StreamXlsx
             | Self::FormulaCheck
             | Self::SearchPdf
             | Self::ListAnnotations

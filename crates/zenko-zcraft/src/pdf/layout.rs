@@ -21,6 +21,7 @@ use crate::constants::{
 use crate::error::{ZCraftError, ZCraftResult};
 use crate::fonts::{FontBundle, FontRole};
 use crate::ir::{CellAlign, TaskItem, ZCraftBlock, parse_markdown_to_blocks_rich};
+use crate::math::{latex_to_unicode, split_top_level_fraction_for_pdf};
 use crate::media::decode_krilla_image;
 use crate::pdf::inline::{
     INLINE_CODE_PAD_X, InlineStyle, WrappedRichLine, parse_inline_spans, wrap_inline_spans,
@@ -1227,7 +1228,8 @@ impl<'a> LayoutEngine<'a> {
                 ZCraftBlock::Table { .. }
                 | ZCraftBlock::KeyValue { .. }
                 | ZCraftBlock::Card { .. }
-                | ZCraftBlock::Columns { .. } => Some(SemanticTag::Div),
+                | ZCraftBlock::Columns { .. }
+                | ZCraftBlock::Equation { .. } => Some(SemanticTag::Div),
                 ZCraftBlock::Divider | ZCraftBlock::PageBreak => None,
             }
         } else {
@@ -1284,6 +1286,9 @@ impl<'a> LayoutEngine<'a> {
                 ratios,
                 gap_pt,
             } => self.render_columns(columns, ratios, *gap_pt),
+            ZCraftBlock::Equation { latex, label } => {
+                self.render_equation(latex, label.as_deref())
+            }
             ZCraftBlock::Divider => self.render_divider(),
             ZCraftBlock::PageBreak => {
                 if self.allow_page_break && self.y > self.top_y() + 1.0 {
@@ -1967,6 +1972,153 @@ impl<'a> LayoutEngine<'a> {
             self.y += cap_h;
         }
         self.y += PARAGRAPH_GAP_PT;
+    }
+
+    fn render_equation(&mut self, latex: &str, label: Option<&str>) {
+        let x = self.content_x();
+        let w = self.content_w();
+        let pad_y = 10.0_f32;
+        let eq_size = FONT_SIZE_BODY + 1.5;
+
+        let stacked = split_top_level_fraction_for_pdf(latex);
+        let box_h = if stacked.is_some() {
+            pad_y * 2.0 + eq_size * 2.6 + 8.0
+        } else {
+            let uni = latex_to_unicode(latex);
+            let lines = self
+                .fonts
+                .face(FontRole::Italic)
+                .wrap_text(eq_size, &uni, (w - 56.0).max(60.0));
+            pad_y * 2.0 + (lines.len().max(1) as f32) * (eq_size * 1.38)
+        };
+        self.ensure_space(box_h + PARAGRAPH_GAP_PT);
+        let top = self.y;
+
+        // Clean tinted surface box + 10% Vermilion accent tick
+        self.push_op(DrawOp::FillRect {
+            x,
+            y: top,
+            w,
+            h: box_h,
+            color: self.theme.surface,
+            opacity: 1.0,
+        });
+        self.push_op(DrawOp::StrokeRect {
+            x,
+            y: top,
+            w,
+            h: box_h,
+            width: 0.5,
+            color: self.theme.border,
+        });
+        self.push_op(DrawOp::FillRect {
+            x,
+            y: top,
+            w: 3.0,
+            h: box_h,
+            color: self.theme.accent,
+            opacity: 1.0,
+        });
+
+        let avail_center_w = if label.is_some() { w - 44.0 } else { w - 16.0 };
+        if let Some((prefix, num, den)) = stacked {
+            let num_w = self.fonts.face(FontRole::Italic).measure_width_pt(eq_size, &num);
+            let den_w = self.fonts.face(FontRole::Italic).measure_width_pt(eq_size, &den);
+            let bar_w = num_w.max(den_w).min((avail_center_w - 60.0).max(40.0)) + 10.0;
+            let pref_w = if prefix.is_empty() {
+                0.0
+            } else {
+                self.fonts
+                    .face(FontRole::Italic)
+                    .measure_width_pt(eq_size, &prefix)
+                    + 8.0
+            };
+            let total_w = pref_w + bar_w;
+            let start_x = x + 8.0 + ((avail_center_w - total_w) * 0.5).max(0.0);
+            let mid_y = top + box_h * 0.5;
+
+            if !prefix.is_empty() {
+                self.push_op(DrawOp::Text {
+                    x: start_x,
+                    baseline_y: mid_y + eq_size * 0.30,
+                    role: FontRole::Italic,
+                    size_pt: eq_size,
+                    color: self.theme.ink_primary,
+                    opacity: 1.0,
+                    text: prefix,
+                });
+            }
+            let frac_x = start_x + pref_w;
+            self.push_op(DrawOp::Text {
+                x: frac_x + ((bar_w - num_w) * 0.5).max(0.0),
+                baseline_y: mid_y - 5.0,
+                role: FontRole::Italic,
+                size_pt: eq_size,
+                color: self.theme.ink_primary,
+                opacity: 1.0,
+                text: num,
+            });
+            self.push_op(DrawOp::StrokeLine {
+                x1: frac_x,
+                y1: mid_y,
+                x2: frac_x + bar_w,
+                y2: mid_y,
+                width: 0.75,
+                color: self.theme.ink_primary,
+            });
+            self.push_op(DrawOp::Text {
+                x: frac_x + ((bar_w - den_w) * 0.5).max(0.0),
+                baseline_y: mid_y + eq_size * 1.05,
+                role: FontRole::Italic,
+                size_pt: eq_size,
+                color: self.theme.ink_primary,
+                opacity: 1.0,
+                text: den,
+            });
+        } else {
+            let uni = latex_to_unicode(latex);
+            let lines = self
+                .fonts
+                .face(FontRole::Italic)
+                .wrap_text(eq_size, &uni, (avail_center_w - 16.0).max(60.0));
+            let mut cy = top + pad_y;
+            for line in &lines {
+                let lw = self
+                    .fonts
+                    .face(FontRole::Italic)
+                    .measure_width_pt(eq_size, line);
+                let lx = x + 8.0 + ((avail_center_w - lw) * 0.5).max(0.0);
+                self.push_op(DrawOp::Text {
+                    x: lx,
+                    baseline_y: cy + eq_size * 0.85,
+                    role: FontRole::Italic,
+                    size_pt: eq_size,
+                    color: self.theme.ink_primary,
+                    opacity: 1.0,
+                    text: line.clone(),
+                });
+                cy += eq_size * 1.38;
+            }
+        }
+
+        if let Some(lbl) = label.map(str::trim).filter(|s| !s.is_empty()) {
+            let tag = format!("({lbl})");
+            let lw = self
+                .fonts
+                .face(FontRole::Regular)
+                .measure_width_pt(FONT_SIZE_FOOTER, &tag);
+            self.push_op(DrawOp::Text {
+                x: x + w - lw - 10.0,
+                baseline_y: top + box_h * 0.5 + FONT_SIZE_FOOTER * 0.35,
+                role: FontRole::Regular,
+                size_pt: FONT_SIZE_FOOTER,
+                color: self.theme.ink_muted,
+                opacity: 1.0,
+                text: tag,
+            });
+        }
+
+        self.y = top + box_h + PARAGRAPH_GAP_PT;
     }
 
     fn render_divider(&mut self) {

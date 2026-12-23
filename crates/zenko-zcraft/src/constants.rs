@@ -325,6 +325,7 @@ pub const MONO_REGULAR_CANDIDATES: &[&str] = &[
 pub const BATCH_MODE_NAMES: &[&str] = &["atomic", "best_effort", "stop_on_error"];
 pub const SLIDE_TRANSITION_NAMES: &[&str] = &["fade", "push", "wipe", "morph", "cut", "split"];
 pub const SLIDE_ANIMATION_KINDS: &[&str] = &["appear", "fade", "fly_in", "wipe"];
+pub const SLIDE_DIAGRAM_KINDS: &[&str] = &["timeline", "process", "funnel", "matrix_2x2"];
 pub const PPTX_PDF_EXPORT_MODES: &[&str] = &[
     "slides",
     "notes_pages",
@@ -522,6 +523,8 @@ pub mod ooxml_ns {
     pub const NS_DRAWINGML_PIC: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
     pub const NS_WP_DRAWING: &str =
         "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+    pub const NS_OFFICE_MATH: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/math";
     pub const NS_SPREADSHEETML_MAIN: &str =
         "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     pub const NS_SPREADSHEET_DRAWING: &str =

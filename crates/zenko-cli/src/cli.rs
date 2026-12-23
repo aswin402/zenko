@@ -2079,6 +2079,35 @@ pub(crate) enum ZCraftCmd {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
+    /// Stream rows from large `.xlsx` spreadsheets in constant O(1) memory without full-DOM parsing
+    StreamXlsx {
+        /// Source `.xlsx` workbook path
+        input: PathBuf,
+        /// Optional worksheet name (defaults to first sheet)
+        #[arg(long)]
+        sheet: Option<String>,
+        /// 0-based matching row offset (default `0`)
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        /// Maximum rows to return (`1..=2000`, default `100`)
+        #[arg(long, default_value_t = 100)]
+        max_rows: usize,
+        /// Optional case-insensitive substring filter applied while streaming
+        #[arg(long)]
+        filter: Option<String>,
+        /// Scan to EOF after collecting rows to report exact total row count
+        #[arg(long)]
+        count_all: bool,
+    },
+    /// Run Zenko ZCraft as a pure-Rust outbound MCP stdio server (for Claude Desktop, Cursor, VS Code)
+    Mcp {
+        /// Workspace root directory jailed for MCP tool calls (defaults to current working directory)
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+        /// Optional Zenko hub directory override (defaults to configured `~/.zenko/hub`)
+        #[arg(long)]
+        hub_dir: Option<PathBuf>,
+    },
     /// Run built-in deterministic full-suite ZCraft PDF, DOCX, XLSX, PPTX, Archive & QA latency benchmark
     Bench,
 }

@@ -26,6 +26,7 @@ pub mod error;
 pub mod fonts;
 pub mod ingest;
 pub mod ir;
+pub mod math;
 pub mod media;
 pub mod ooxml;
 pub mod ooxml_schema;
@@ -55,7 +56,7 @@ pub use constants::{
     INGEST_OUTPUT_MODES, MAIL_MERGE_OUTPUT_MODES, PAGE_SIZE_PRESETS, PDF_ANNOTATION_KINDS,
     PDF_CONFORMANCE_PROFILES, PDF_FORM_FIELD_KINDS, PDF_ORIENTATIONS, PDF_PAGE_LABEL_STYLES,
     PDF_QUICK_OPS, PDF_VALID_ROTATIONS, PPTX_PDF_EXPORT_MODES, SLIDE_ANIMATION_KINDS,
-    SLIDE_TRANSITION_NAMES, XLSX_FILTER_OPS, XLSX_PIVOT_AGGS, is_convertible_to_md_ext,
+    SLIDE_DIAGRAM_KINDS, SLIDE_TRANSITION_NAMES, XLSX_FILTER_OPS, XLSX_PIVOT_AGGS, is_convertible_to_md_ext,
     is_extended_ingest_ext, lookup_exif_ifd0_tag, lookup_image_mime, lookup_svg_named_color,
     resolve_page_size, resolve_theme,
 };
@@ -70,6 +71,10 @@ pub use ir::{
     CellAlign, DetailLevel, DocumentFormat, NodeSelector, PageSummary, TaskItem, ZCraftBlock,
     ZCraftDoc, ZCraftMetadata, parse_markdown_to_blocks, parse_markdown_to_blocks_rich,
     parse_node_selector, parse_page_ranges,
+};
+pub use math::{
+    MathNode, latex_to_omml, latex_to_unicode, omml_to_latex, parse_latex_math,
+    split_first_inline_math, split_top_level_fraction_for_pdf,
 };
 pub use media::{
     EmbeddedRasterImage, RasterImageFormat, decode_krilla_image, fit_image_contain_pt,
@@ -104,29 +109,31 @@ pub use visual_diff::{
 };
 pub use sheets::{
     CellCoord, CellData, CellFormulaDiag, CellValue, ConditionalRuleSpec, DataValidationSpec,
-    FormulaCheckReport, FormulaErrorKind, PivotAgg, SheetGrid, SheetSpec, WorkbookModel,
-    XlsxBuildReceipt, XlsxCellPatch, XlsxCreateSpec, XlsxEditReceipt, XlsxEditRequest,
-    XlsxFilterOp, XlsxFilterSpec, XlsxInspectSummary, XlsxPivotReceipt, XlsxPivotRequest,
-    XlsxRangeSlice, XlsxSortSpec, XlsxTransformReceipt, XlsxTransformRequest, XlsxValidationReport,
+    FormulaCheckReport, FormulaErrorKind, MAX_STREAM_ROWS_PER_CALL, PivotAgg, SheetGrid, SheetSpec,
+    StreamedXlsxRow, WorkbookModel, XlsxBuildReceipt, XlsxCellPatch, XlsxCreateSpec,
+    XlsxEditReceipt, XlsxEditRequest, XlsxFilterOp, XlsxFilterSpec, XlsxInspectSummary,
+    XlsxPivotReceipt, XlsxPivotRequest, XlsxRangeSlice, XlsxSortSpec, XlsxStreamChunk,
+    XlsxStreamRequest, XlsxTransformReceipt, XlsxTransformRequest, XlsxValidationReport,
     build_xlsx_bytes, builtin_numfmt_code, csv_to_xlsx_bytes, edit_xlsx_bytes,
     evaluate_workbook_formulas, excel_serial_to_ymd, format_a1, format_cell_value_with_numfmt,
     format_excel_number, inspect_xlsx_bytes, parse_a1, parse_csv, parse_sheet_cell_ref,
     parse_styles_numfmts, parse_xlsx_workbook, pivot_xlsx_bytes, read_xlsx_range_bytes,
-    transform_xlsx_bytes, validate_xlsx_bytes, write_csv, xlsx_to_csv, xlsx_to_markdown,
-    xlsx_to_pdf_bytes, ymd_to_excel_serial,
+    stream_xlsx_rows_bytes, transform_xlsx_bytes, validate_xlsx_bytes, write_csv, xlsx_to_csv,
+    xlsx_to_markdown, xlsx_to_pdf_bytes, ymd_to_excel_serial,
 };
 pub use slides::{
     DeckModel, FittedTextLayout, ParsedShape, ParsedSlide, ParsedSlideChart, ParsedSlideImage,
     ParsedSlideTable, ParsedSvgCanvas, PptxBuildReceipt, PptxCreateSpec, PptxEditReceipt,
     PptxEditRequest, PptxInspectSummary, PptxOrganizeReceipt, PptxOrganizeRequest,
     PptxPdfExportMode, PptxTemplateReceipt, PptxValidationReport, SlideAnimationKind, SlideAspect,
-    SlideBox, SlideLayoutAudit, SlideLayoutKind, SlideMetaSummary, SlideMetric, SlideOverflowDiag,
-    SlideOverlapDiag, SlideSpec, SlideTableSpec, SlideTransitionKind, SvgColor, SvgCompileResult,
-    SvgPrimitive, audit_deck_layout, build_pptx_bytes, check_shape_overlaps,
-    compile_svg_to_drawingml, draw_svg_canvas_on_surface, edit_pptx_bytes, emu_to_pt,
-    fill_pptx_template_bytes, fit_paragraphs_to_box, inspect_pptx_bytes, markdown_to_slides,
-    organize_pptx_bytes, parse_pptx_deck, parse_svg_canvas, parse_svg_color, pptx_to_markdown,
-    pptx_to_pdf_bytes, pptx_to_pdf_with_mode, pt_to_emu, validate_pptx_bytes,
+    SlideBox, SlideDiagramItem, SlideDiagramKind, SlideDiagramSpec, SlideLayoutAudit,
+    SlideLayoutKind, SlideMetaSummary, SlideMetric, SlideOverflowDiag, SlideOverlapDiag, SlideSpec,
+    SlideTableSpec, SlideTransitionKind, SvgColor, SvgCompileResult, SvgPrimitive,
+    audit_deck_layout, build_pptx_bytes, check_shape_overlaps, compile_svg_to_drawingml,
+    draw_svg_canvas_on_surface, edit_pptx_bytes, emu_to_pt, fill_pptx_template_bytes,
+    fit_paragraphs_to_box, inspect_pptx_bytes, markdown_to_slides, organize_pptx_bytes,
+    parse_pptx_deck, parse_svg_canvas, parse_svg_color, pptx_to_markdown, pptx_to_pdf_bytes,
+    pptx_to_pdf_with_mode, pt_to_emu, validate_pptx_bytes,
 };
 pub use template::{TemplateRenderResult, render_template};
 pub use word::{
@@ -3290,5 +3297,207 @@ Prepared for **{{client}}** using *pure Rust* and `krilla` without ~~Chromium~~ 
         assert!(schema.schema_valid, "cloned PPTX OPC faults: {:?}", schema.faults);
         let pptx_val = validate_pptx_bytes(&cloned_pptx).expect("validate cloned pptx");
         assert!(pptx_val.valid, "cloned PPTX validation errors: {:?}", pptx_val.errors);
+    }
+
+    #[test]
+    fn track3_latex_omml_math_smart_diagrams_and_streaming_excel() {
+        // 1. Pure-Rust LaTeX <-> OMML bidirectional round-trip + DOCX & PDF rendering
+        let quadratic = r"x = \frac{-b \pm \sqrt{b^{2} - 4ac}}{2a}";
+        let omml = latex_to_omml(quadratic, true);
+        assert!(omml.contains("<m:oMathPara") && omml.contains("<m:f>") && omml.contains("<m:rad>"));
+        let back_latex = omml_to_latex(&omml);
+        assert!(
+            back_latex.contains(r"\frac{") && back_latex.contains(r"\sqrt{"),
+            "unexpected OMML->LaTeX output: `{back_latex}`"
+        );
+        let uni = latex_to_unicode(r"\sum_{i=1}^{n} \alpha_{i}^{2} \le \infty");
+        assert!(uni.contains('∑') && uni.contains('α') && uni.contains('≤') && uni.contains('∞'));
+
+        // Currency must NOT be treated as inline math, whereas `$E = mc^2$` MUST!
+        assert!(split_first_inline_math("Budget is $5,000 for Q1 and $12.50 per unit.").is_none());
+        let inline_hit = split_first_inline_math("Einstein proved $E = mc^{2}$ in 1905.");
+        assert_eq!(
+            inline_hit,
+            Some(("Einstein proved ", "E = mc^{2}", " in 1905."))
+        );
+
+        let math_md = "# Physics & Finance\n\nEnergy obeys $E = mc^{2}$ while revenue hit $5,000.\n\n$$\nx = \\frac{-b \\pm \\sqrt{b^{2} - 4ac}}{2a}\n$$\n";
+        let (math_docx, _) = build_docx_bytes(&DocxCreateSpec {
+            title: Some("Math Specification".into()),
+            markdown: Some(math_md.into()),
+            blocks: vec![ZCraftBlock::Equation {
+                latex: r"\sum_{i=1}^{n} x_{i}^{2}".into(),
+                label: Some("1".into()),
+            }],
+            ..Default::default()
+        })
+        .expect("build math docx");
+        let math_docx_val = validate_docx_bytes(&math_docx).expect("validate math docx");
+        assert!(math_docx_val.valid, "math docx errors: {:?}", math_docx_val.errors);
+        let math_view = OoxmlArchiveView::from_bytes(&math_docx).expect("open math docx");
+        let doc_xml = math_view.read_entry_utf8("word/document.xml").unwrap();
+        assert!(doc_xml.contains("<m:oMathPara") && doc_xml.contains("<m:f>"));
+        assert!(doc_xml.contains("$5,000"), "currency must survive untouched");
+
+        // Round-trip OMML -> LaTeX back out of DOCX via docx_to_markdown!
+        let rt_md = docx_to_markdown(&math_docx).expect("math docx->md");
+        assert!(
+            rt_md.contains(r"\frac{") && rt_md.contains(r"\sqrt{"),
+            "expected LaTeX round-trip in docx_to_markdown: {rt_md}"
+        );
+
+        // PDF equation layout (stacked fraction + Unicode math + Tagged PDF/UA-1!)
+        let (math_pdf, math_pdf_rcpt) = build_pdf_bytes(&PdfCreateSpec {
+            title: Some("Math Specification PDF".into()),
+            conformance: Some("pdf_ua1".into()),
+            markdown: Some(math_md.into()),
+            blocks: vec![ZCraftBlock::Equation {
+                latex: r"\sum_{i=1}^{n} \alpha_{i} x_{i}^{2} \approx \beta".into(),
+                label: Some("2".into()),
+            }],
+            ..Default::default()
+        })
+        .expect("build math pdf");
+        assert!(math_pdf_rcpt.tagged);
+        let math_pngs = render_pdf_pages_to_png(math_pdf, Some("1"), Some(96.0)).expect("render math pdf");
+        assert!(math_pngs[0].png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        // 2. Smart PPTX Diagram Layouts (Timeline, Process, Funnel, Matrix2x2)
+        let (diag_pptx, diag_rcpt) = build_pptx_bytes(&PptxCreateSpec {
+            title: Some("Smart Diagrams Deck".into()),
+            default_animation: Some(SlideAnimationKind::Fade),
+            slides: vec![
+                SlideSpec {
+                    title: "2026 Product Roadmap".into(),
+                    diagram: Some(SlideDiagramSpec {
+                        kind: SlideDiagramKind::Timeline,
+                        items: vec![
+                            SlideDiagramItem { title: "Q1 Core".into(), metric: Some("v0.1".into()), detail: Some("PDF + OOXML IR".into()) },
+                            SlideDiagramItem { title: "Q2 Visual".into(), metric: Some("v0.2".into()), detail: Some("Hayro PNG + Charts".into()) },
+                            SlideDiagramItem { title: "Q3 Enterprise".into(), metric: Some("v0.3".into()), detail: Some("PDF/UA-1 + Visual Diff".into()) },
+                            SlideDiagramItem { title: "Q4 Scale".into(), metric: Some("v1.0".into()), detail: Some("Math + Streaming + MCP".into()) },
+                        ],
+                    }),
+                    ..Default::default()
+                },
+                SlideSpec {
+                    title: "Document Pipeline".into(),
+                    diagram: Some(SlideDiagramSpec {
+                        kind: SlideDiagramKind::Process,
+                        items: vec![
+                            SlideDiagramItem { title: "Ingest".into(), metric: Some("18 formats".into()), detail: Some("Zero-regex parser".into()) },
+                            SlideDiagramItem { title: "Transform".into(), metric: Some("O(1) RAM".into()), detail: Some("Surgical OOXML".into()) },
+                            SlideDiagramItem { title: "Verify".into(), metric: Some("0-100 QA".into()), detail: Some("OPC + Arlington".into()) },
+                        ],
+                    }),
+                    ..Default::default()
+                },
+                SlideSpec {
+                    title: "Conversion Funnel".into(),
+                    diagram: Some(SlideDiagramSpec {
+                        kind: SlideDiagramKind::Funnel,
+                        items: vec![
+                            SlideDiagramItem { title: "Visitors".into(), metric: Some("100,000".into()), detail: Some("Organic + Direct".into()) },
+                            SlideDiagramItem { title: "Signups".into(), metric: Some("18,400".into()), detail: Some("18.4% conversion".into()) },
+                            SlideDiagramItem { title: "Active".into(), metric: Some("6,200".into()), detail: Some("Weekly teams".into()) },
+                            SlideDiagramItem { title: "Enterprise".into(), metric: Some("420".into()), detail: Some("Annual contracts".into()) },
+                        ],
+                    }),
+                    ..Default::default()
+                },
+                SlideSpec {
+                    title: "Priority Matrix".into(),
+                    diagram: Some(SlideDiagramSpec {
+                        kind: SlideDiagramKind::Matrix2x2,
+                        items: vec![
+                            SlideDiagramItem { title: "Quick Wins".into(), metric: Some("High Impact".into()), detail: Some("Font cache & zero-copy".into()) },
+                            SlideDiagramItem { title: "Big Bets".into(), metric: Some("Strategic".into()), detail: Some("Pure-Rust Math + MCP".into()) },
+                            SlideDiagramItem { title: "Fill-ins".into(), metric: Some("Low Effort".into()), detail: Some("Extra themes".into()) },
+                            SlideDiagramItem { title: "Defer".into(), metric: Some("Low ROI".into()), detail: Some("Legacy macros".into()) },
+                        ],
+                    }),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })
+        .expect("build smart diagram pptx");
+        assert_eq!(diag_rcpt.slide_count, 4);
+        assert!(diag_rcpt.layout_audit.zero_overflows, "diagram overflows: {:?}", diag_rcpt.layout_audit.overflows);
+        assert!(diag_rcpt.layout_audit.zero_overlaps, "diagram overlaps: {:?}", diag_rcpt.layout_audit.overlaps);
+        let diag_val = validate_pptx_bytes(&diag_pptx).expect("validate diagram pptx");
+        assert!(diag_val.valid, "diagram pptx errors: {:?}", diag_val.errors);
+        let (diag_pdf, diag_pdf_rcpt) = pptx_to_pdf_bytes(&diag_pptx, Some("obsidian_vermilion")).expect("diagram pptx->pdf");
+        assert_eq!(diag_pdf_rcpt.pages, 4);
+        let diag_pngs = render_pdf_pages_to_png(diag_pdf, Some("1"), Some(72.0)).expect("diagram png");
+        assert!(diag_pngs[0].png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        // 3. Streaming Large-Excel Reader (10,000 rows, bounded 64 KiB DEFLATE chunks, early-exit & filter!)
+        let mut big_rows = Vec::with_capacity(10_000);
+        for r in 1..=10_000u32 {
+            let region = match r % 4 {
+                0 => "EMEA",
+                1 => "AMER",
+                2 => "APAC",
+                _ => "LATAM",
+            };
+            big_rows.push(vec![
+                json!(format!("ORD-{r:05}")),
+                json!(region),
+                json!(f64::from(r) * 1.5),
+            ]);
+        }
+        let (big_xlsx, _) = build_xlsx_bytes(&XlsxCreateSpec {
+            title: Some("10k Streaming Ledger".into()),
+            sheets: vec![SheetSpec {
+                name: "Orders".into(),
+                headers: vec!["OrderID".into(), "Region".into(), "Amount".into()],
+                rows: big_rows,
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .expect("build 10k xlsx");
+
+        // Early-exit window read (offset 50, max 25): should NOT scan all 10,001 rows!
+        let early = stream_xlsx_rows_bytes(
+            &big_xlsx,
+            &XlsxStreamRequest {
+                sheet: Some("Orders".into()),
+                offset_row: 50,
+                max_rows: Some(25),
+                filter_contains: None,
+                include_header: true,
+                count_all_rows: false,
+            },
+        )
+        .expect("early stream");
+        assert_eq!(early.headers, vec!["OrderID", "Region", "Amount"]);
+        assert_eq!(early.rows_returned, 25);
+        assert!(early.has_more);
+        assert_eq!(early.next_offset_row, Some(75));
+        assert!(
+            early.rows_scanned < 200,
+            "early-exit streaming should stop immediately, scanned {}",
+            early.rows_scanned
+        );
+        assert_eq!(early.rows[0].cells[0], "ORD-00050");
+
+        // Filtered streaming read across all 10,000 rows (`EMEA` + `ORD-099`)
+        let filtered = stream_xlsx_rows_bytes(
+            &big_xlsx,
+            &XlsxStreamRequest {
+                sheet: Some("Orders".into()),
+                offset_row: 0,
+                max_rows: Some(50),
+                filter_contains: Some("ORD-0999".into()),
+                include_header: true,
+                count_all_rows: true,
+            },
+        )
+        .expect("filtered stream");
+        assert_eq!(filtered.rows_scanned, 10_001);
+        assert_eq!(filtered.rows_returned, 10); // ORD-09990 .. ORD-09999
+        assert!(!filtered.has_more);
     }
 }

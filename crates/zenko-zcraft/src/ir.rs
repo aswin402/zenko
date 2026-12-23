@@ -182,6 +182,11 @@ pub enum ZCraftBlock {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         gap_pt: Option<f32>,
     },
+    Equation {
+        latex: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
     Divider,
     PageBreak,
 }
@@ -277,6 +282,9 @@ impl ZCraftDoc {
                     }
                     ZCraftBlock::Columns { columns, .. } => {
                         columns.iter().map(|c| c.len() * 40).sum()
+                    }
+                    ZCraftBlock::Equation { latex, label } => {
+                        latex.len() + label.as_deref().map_or(0, str::len)
                     }
                     ZCraftBlock::Divider | ZCraftBlock::PageBreak => 0,
                 };
@@ -389,6 +397,10 @@ impl ZCraftDoc {
                             }
                         }
                     }
+                }
+                ZCraftBlock::Equation { latex, .. } => {
+                    out.push_str(latex);
+                    out.push('\n');
                 }
                 ZCraftBlock::Divider | ZCraftBlock::PageBreak => {}
             }
@@ -627,6 +639,45 @@ fn parse_markdown_internal(
             i += 1;
             continue;
         }
+        // Display LaTeX math block: `$$...$$` (single-line or multi-line)
+        if let Some(after_open) = trimmed.strip_prefix("$$") {
+            let rest = after_open.trim();
+            if let Some(inner) = rest.strip_suffix("$$")
+                && !inner.trim().is_empty()
+            {
+                blocks.push(ZCraftBlock::Equation {
+                    latex: inner.trim().to_string(),
+                    label: None,
+                });
+                i += 1;
+                continue;
+            }
+            i += 1;
+            let mut math_lines = Vec::new();
+            if !rest.is_empty() {
+                math_lines.push(rest);
+            }
+            while i < lines.len() {
+                let lt = lines[i].trim();
+                if let Some(before_close) = lt.strip_suffix("$$") {
+                    if !before_close.trim().is_empty() {
+                        math_lines.push(before_close.trim());
+                    }
+                    i += 1;
+                    break;
+                }
+                math_lines.push(lt);
+                i += 1;
+            }
+            let joined = math_lines.join(" ").trim().to_string();
+            if !joined.is_empty() {
+                blocks.push(ZCraftBlock::Equation {
+                    latex: joined,
+                    label: None,
+                });
+            }
+            continue;
+        }
         // Fenced code block
         if let Some(fence) = trimmed.strip_prefix("```") {
             let language = {
@@ -769,6 +820,7 @@ fn parse_markdown_internal(
                 || t == "\x0c"
                 || is_horizontal_rule(t)
                 || t.starts_with("```")
+                || t.starts_with("$$")
                 || t.starts_with('>')
                 || parse_footnote_def(t).is_some()
                 || parse_standalone_image(t).is_some()

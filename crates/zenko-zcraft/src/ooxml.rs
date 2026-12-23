@@ -53,6 +53,21 @@ pub struct OoxmlArchiveView<'a> {
 
 impl<'a> OoxmlArchiveView<'a> {
     pub fn from_bytes(bytes: &'a [u8]) -> ZCraftResult<Self> {
+        Self::from_bytes_with_limits(bytes, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES)
+    }
+
+    /// Opens a read-only view suitable for streaming large XML members (e.g. 100k+ row Excel sheets)
+    /// in bounded 64 KiB DEFLATE chunks without loading full entries into memory.
+    pub fn from_bytes_streaming(bytes: &'a [u8], max_stream_bytes: u64) -> ZCraftResult<Self> {
+        let entry_cap = usize::try_from(max_stream_bytes).unwrap_or(MAX_ZIP_ENTRY_BYTES);
+        Self::from_bytes_with_limits(bytes, entry_cap, max_stream_bytes.saturating_mul(2))
+    }
+
+    fn from_bytes_with_limits(
+        bytes: &'a [u8],
+        max_entry_bytes: usize,
+        max_total_bytes: u64,
+    ) -> ZCraftResult<Self> {
         let eocd_pos = find_eocd(bytes).ok_or_else(|| {
             ZCraftError::format(
                 "invalid ZIP/OOXML container: missing End-of-Central-Directory record",
@@ -114,9 +129,9 @@ impl<'a> OoxmlArchiveView<'a> {
             let name = String::from_utf8_lossy(&bytes[name_start..name_end]).into_owned();
             validate_archive_entry_name(&name)?;
 
-            if (uncomp_size as usize) > MAX_ZIP_ENTRY_BYTES {
+            if (uncomp_size as usize) > max_entry_bytes {
                 return Err(ZCraftError::security(
-                    format!("archive entry `{name}` ({uncomp_size} B) exceeds cap ({MAX_ZIP_ENTRY_BYTES} B)"),
+                    format!("archive entry `{name}` ({uncomp_size} B) exceeds cap ({max_entry_bytes} B)"),
                     "Refusing oversized archive member to protect memory.",
                 ));
             }
@@ -130,10 +145,10 @@ impl<'a> OoxmlArchiveView<'a> {
                 ));
             }
             total_uncompressed = total_uncompressed.saturating_add(u64::from(uncomp_size));
-            if total_uncompressed > MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES {
+            if total_uncompressed > max_total_bytes {
                 return Err(ZCraftError::security(
                     format!(
-                        "archive total uncompressed bytes ({total_uncompressed}) exceeds cap ({MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES})"
+                        "archive total uncompressed bytes ({total_uncompressed}) exceeds cap ({max_total_bytes})"
                     ),
                     "Refusing potential zip-bomb archive.",
                 ));
@@ -205,6 +220,26 @@ impl<'a> OoxmlArchiveView<'a> {
     pub fn read_entry_utf8(&self, name: &str) -> ZCraftResult<String> {
         let bytes = self.read_entry(name)?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// Opens an incremental streaming reader (`STORED` or `DEFLATE`) directly over the borrowed
+    /// ZIP member slice without decompressing the entire entry into heap memory.
+    pub fn open_entry_reader(&self, name: &str) -> ZCraftResult<Box<dyn Read + 'a>> {
+        let entry = self.entries.get(name).ok_or_else(|| {
+            ZCraftError::format(
+                format!("archive member `{name}` not found"),
+                "Inspect archive entry names before reading.",
+            )
+        })?;
+        let raw = &self.bytes[entry.data_start..entry.data_end];
+        match entry.compression_method {
+            ZIP_METHOD_STORED => Ok(Box::new(std::io::Cursor::new(raw))),
+            ZIP_METHOD_DEFLATE => Ok(Box::new(DeflateDecoder::new(raw))),
+            other => Err(ZCraftError::format(
+                format!("unsupported ZIP compression method {other} for `{name}`"),
+                "Only STORED (0) and DEFLATE (8) OOXML packages are supported.",
+            )),
+        }
     }
 }
 
@@ -316,6 +351,8 @@ impl OoxmlArchive {
             ));
         }
 
+        let max_entry_bytes = MAX_ZIP_ENTRY_BYTES;
+        let max_total_bytes = MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES;
         let mut archive = Self::new();
         let mut cursor = cd_offset;
         let cd_end = cd_offset + cd_size;
@@ -348,9 +385,9 @@ impl OoxmlArchive {
             let name = String::from_utf8_lossy(&bytes[name_start..name_end]).into_owned();
             validate_archive_entry_name(&name)?;
 
-            if (uncomp_size as usize) > MAX_ZIP_ENTRY_BYTES {
+            if (uncomp_size as usize) > max_entry_bytes {
                 return Err(ZCraftError::security(
-                    format!("archive entry `{name}` ({uncomp_size} B) exceeds cap ({MAX_ZIP_ENTRY_BYTES} B)"),
+                    format!("archive entry `{name}` ({uncomp_size} B) exceeds cap ({max_entry_bytes} B)"),
                     "Refusing oversized archive member to protect memory.",
                 ));
             }
@@ -364,10 +401,10 @@ impl OoxmlArchive {
                 ));
             }
             total_uncompressed = total_uncompressed.saturating_add(u64::from(uncomp_size));
-            if total_uncompressed > MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES {
+            if total_uncompressed > max_total_bytes {
                 return Err(ZCraftError::security(
                     format!(
-                        "archive total uncompressed bytes ({total_uncompressed}) exceeds cap ({MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES})"
+                        "archive total uncompressed bytes ({total_uncompressed}) exceeds cap ({max_total_bytes})"
                     ),
                     "Refusing potential zip-bomb archive.",
                 ));

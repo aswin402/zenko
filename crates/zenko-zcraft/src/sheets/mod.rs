@@ -13,6 +13,7 @@ pub mod formula;
 pub mod inspect;
 pub mod model;
 pub mod numfmt;
+pub mod stream;
 pub mod surgical;
 pub mod transform;
 pub mod validate;
@@ -32,6 +33,10 @@ pub use model::{
 pub use numfmt::{
     builtin_numfmt_code, excel_serial_to_ymd, format_cell_value_with_numfmt, format_excel_number,
     parse_styles_numfmts, ymd_to_excel_serial,
+};
+pub use stream::{
+    MAX_STREAM_ROWS_PER_CALL, StreamedXlsxRow, XlsxStreamChunk, XlsxStreamRequest,
+    stream_xlsx_rows_bytes,
 };
 pub use surgical::{
     XlsxCellPatch, XlsxEditReceipt, XlsxEditRequest, csv_to_xlsx_bytes, edit_xlsx_bytes,

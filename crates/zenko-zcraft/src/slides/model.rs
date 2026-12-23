@@ -97,6 +97,7 @@ pub enum SlideLayoutKind {
     Chart,
     SvgCanvas,
     Image,
+    Diagram,
     Code,
     Quote,
 }
@@ -113,10 +114,49 @@ impl SlideLayoutKind {
             Self::Chart => "chart",
             Self::SvgCanvas => "svg_canvas",
             Self::Image => "image",
+            Self::Diagram => "diagram",
             Self::Code => "code",
             Self::Quote => "quote",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlideDiagramKind {
+    #[default]
+    Timeline,
+    Process,
+    Funnel,
+    Matrix2x2,
+}
+
+impl SlideDiagramKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Timeline => "timeline",
+            Self::Process => "process",
+            Self::Funnel => "funnel",
+            Self::Matrix2x2 => "matrix_2x2",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SlideDiagramItem {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metric: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SlideDiagramSpec {
+    #[serde(default)]
+    pub kind: SlideDiagramKind,
+    #[serde(default)]
+    pub items: Vec<SlideDiagramItem>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,6 +286,9 @@ pub struct SlideSpec {
     /// Optional caption displayed beneath the embedded slide image
     #[serde(default)]
     pub image_caption: Option<String>,
+    /// Optional declarative smart diagram compiled into natively editable DrawingML shapes
+    #[serde(default)]
+    pub diagram: Option<SlideDiagramSpec>,
     #[serde(default)]
     pub transition: Option<SlideTransitionKind>,
     #[serde(default)]
@@ -275,6 +318,9 @@ impl SlideSpec {
         }
         if self.image.as_deref().is_some_and(|s| !s.trim().is_empty()) {
             return SlideLayoutKind::Image;
+        }
+        if self.diagram.as_ref().is_some_and(|d| !d.items.is_empty()) {
+            return SlideLayoutKind::Diagram;
         }
         if self.chart.is_some() {
             return SlideLayoutKind::Chart;

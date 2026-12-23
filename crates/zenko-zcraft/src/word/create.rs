@@ -12,6 +12,7 @@ use crate::constants::{
 };
 use crate::error::{ZCraftError, ZCraftResult};
 use crate::ir::{CellAlign, ZCraftBlock, parse_markdown_to_blocks_rich};
+use crate::math::{latex_to_omml, split_first_inline_math};
 use crate::media::{
     EmbeddedRasterImage, fit_image_no_upscale_pt, load_embeddable_image, parse_raster_image_bytes,
 };
@@ -185,7 +186,7 @@ pub fn build_docx_bytes(spec: &DocxCreateSpec) -> ZCraftResult<(Vec<u8>, DocxBui
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
             r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
             r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" "#,
-            r#"xmlns:wp="{ns_wp}" xmlns:a="{ns_a}" xmlns:pic="{ns_pic}">"#,
+            r#"xmlns:wp="{ns_wp}" xmlns:a="{ns_a}" xmlns:pic="{ns_pic}" xmlns:m="{ns_m}">"#,
             "{page_bg_xml}<w:body>{body}",
             r#"<w:sectPr>{sect_refs}<w:pgSz w:w="{page_w_dxa}" w:h="{page_h_dxa}"{orient_attr}/>"#,
             r#"<w:pgMar w:top="{margin_dxa}" w:right="{margin_dxa}" w:bottom="{margin_dxa}" w:left="{margin_dxa}" w:header="720" w:footer="720" w:gutter="0"/>"#,
@@ -194,6 +195,7 @@ pub fn build_docx_bytes(spec: &DocxCreateSpec) -> ZCraftResult<(Vec<u8>, DocxBui
         ns_wp = ooxml_ns::NS_WP_DRAWING,
         ns_a = ooxml_ns::NS_DRAWINGML_MAIN,
         ns_pic = ooxml_ns::NS_DRAWINGML_PIC,
+        ns_m = ooxml_ns::NS_OFFICE_MATH,
         page_bg_xml = page_bg_xml,
         body = body,
         sect_refs = sect_refs,
@@ -294,6 +296,43 @@ fn render_word_toc_field(out: &mut String, theme: &DocumentTheme) {
 /// Renders inline Markdown (`**bold**`, `*italic*`, `` `code` ``, `~~strike~~`, `[label](url)`,
 /// `[^fn]`) into native OOXML `<w:r>` / `<w:hyperlink>` / `<w:footnoteReference>` elements.
 fn render_rich_runs_xml(
+    text: &str,
+    base: InlineStyle,
+    default_color: &str,
+    sz_half_pt: u32,
+    theme: &DocumentTheme,
+    state: &mut DocxRichState,
+) -> String {
+    // Emit native inline ECMA-376 OMML (`<m:oMath>`) for inline `$...$` equations
+    if let Some((before, latex, after)) = split_first_inline_math(text) {
+        let mut combined = String::with_capacity(text.len() * 2 + 64);
+        if !before.is_empty() {
+            combined.push_str(&render_rich_runs_xml_plain(
+                before,
+                base.clone(),
+                default_color,
+                sz_half_pt,
+                theme,
+                state,
+            ));
+        }
+        combined.push_str(&latex_to_omml(latex, false));
+        if !after.is_empty() {
+            combined.push_str(&render_rich_runs_xml(
+                after,
+                base,
+                default_color,
+                sz_half_pt,
+                theme,
+                state,
+            ));
+        }
+        return combined;
+    }
+    render_rich_runs_xml_plain(text, base, default_color, sz_half_pt, theme, state)
+}
+
+fn render_rich_runs_xml_plain(
     text: &str,
     base: InlineStyle,
     default_color: &str,
@@ -768,6 +807,19 @@ fn render_block(
                 ));
             }
             out.push_str(r#"</w:tr></w:tbl><w:p><w:pPr><w:spacing w:after="100"/></w:pPr></w:p>"#);
+        }
+        ZCraftBlock::Equation { latex, label } => {
+            let omml = latex_to_omml(latex, true);
+            out.push_str(&format!(
+                r#"<w:p><w:pPr><w:jc w:val="center"/><w:shd w:val="clear" w:color="auto" w:fill="{surface}"/><w:pBdr><w:left w:val="single" w:sz="18" w:space="10" w:color="{accent}"/></w:pBdr><w:spacing w:before="120" w:after="140"/></w:pPr>{omml}"#
+            ));
+            if let Some(lbl) = label.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                out.push_str(&format!(
+                    r#"<w:r><w:rPr><w:color w:val="{muted}"/><w:sz w:val="18"/></w:rPr><w:t xml:space="preserve">   ({})</w:t></w:r>"#,
+                    escape_xml(lbl)
+                ));
+            }
+            out.push_str("</w:p>");
         }
         ZCraftBlock::Chart { chart } => {
             let mut headers = vec!["Category".to_string()];

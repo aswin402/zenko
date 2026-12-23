@@ -7,6 +7,7 @@ mod mcp;
 mod service;
 mod setup;
 mod zcraft_cmd;
+mod zcraft_mcp;
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -1258,7 +1259,12 @@ fn main() -> Result<()> {
                 }
             },
             Commands::Zcraft { action } => {
-                zcraft_cmd::run_zcraft(action, json_out)?;
+                match action {
+                    ZCraftCmd::Mcp { workspace, hub_dir } => {
+                        zcraft_mcp::run_zcraft_mcp_server(&config_path, workspace, hub_dir).await?;
+                    }
+                    other => zcraft_cmd::run_zcraft(other, json_out)?,
+                }
                 Ok(EXIT_OK)
             }
         }

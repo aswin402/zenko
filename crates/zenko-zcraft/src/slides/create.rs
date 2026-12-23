@@ -14,8 +14,8 @@ use crate::slides::layout_solver::{
     SlideLayoutAudit, SlideOverflowDiag, check_shape_overlaps, fit_paragraphs_to_box,
 };
 use crate::slides::model::{
-    ParsedShape, PptxCreateSpec, SlideAnimationKind, SlideAspect, SlideBox, SlideLayoutKind,
-    SlideSpec, SlideTableSpec, SlideTransitionKind, pt_to_emu,
+    ParsedShape, PptxCreateSpec, SlideAnimationKind, SlideAspect, SlideBox, SlideDiagramKind,
+    SlideDiagramSpec, SlideLayoutKind, SlideSpec, SlideTableSpec, SlideTransitionKind, pt_to_emu,
 };
 use crate::pdf::inline::{InlineStyle, parse_inline_spans};
 use serde::{Deserialize, Serialize};
@@ -180,6 +180,10 @@ pub fn markdown_to_slides(md: &str, default_title: Option<&str>) -> Vec<SlideSpe
                     cur.layout = Some(SlideLayoutKind::TwoColumn);
                     has_content = true;
                 }
+            }
+            ZCraftBlock::Equation { latex, .. } => {
+                cur.bullets.push(crate::math::latex_to_unicode(&latex));
+                has_content = true;
             }
             ZCraftBlock::PageBreak => {
                 if has_content {
@@ -609,6 +613,7 @@ impl<'a> SlideCanvas<'a> {
             name,
             "Body" | "LeftBody" | "RightBody" | "CodePanel" | "Quote" | "Takeaways"
         ) || name.starts_with("MetricCard")
+            || name.starts_with("DiagramItem")
         {
             self.anim_targets.push((id, display_paras.len()));
         }
@@ -667,6 +672,208 @@ impl<'a> SlideCanvas<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn render_smart_diagram(
+    canvas: &mut SlideCanvas<'_>,
+    diag: &SlideDiagramSpec,
+    theme: &DocumentTheme,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+) {
+    if diag.items.is_empty() {
+        return;
+    }
+    match diag.kind {
+        SlideDiagramKind::Timeline => {
+            let count = diag.items.len().clamp(1, 5);
+            let gap = 16.0_f32;
+            let col_w = (w - gap * ((count - 1) as f32)) / (count as f32);
+            let rail_y = y + 36.0;
+            canvas.emit_rect(
+                "DiagramTimelineRail",
+                SlideBox::new(x + 12.0, rail_y, (w - 24.0).max(20.0), 3.0),
+                theme.accent,
+                None,
+            );
+            for (i, item) in diag.items.iter().take(count).enumerate() {
+                let cx = x + (i as f32) * (col_w + gap);
+                // Numbered milestone pill sitting cleanly on the timeline rail
+                let badge_w = 42.0_f32;
+                canvas.emit_textbox(
+                    &format!("DiagramBadge{i}"),
+                    SlideBox::new(cx, rail_y - 16.0, badge_w, 32.0),
+                    FontRole::Bold,
+                    &[format!("{:02}", i + 1)],
+                    13.0,
+                    10.0,
+                    theme.accent_on_fill,
+                    Some(theme.accent),
+                    None,
+                    "ctr",
+                    true,
+                    false,
+                    false,
+                );
+                let mut lines = vec![format!("**{}**", item.title)];
+                if let Some(ref m) = item.metric {
+                    lines.push(m.clone());
+                }
+                if let Some(ref d) = item.detail {
+                    lines.push(d.clone());
+                }
+                canvas.emit_textbox(
+                    &format!("DiagramItem{i}"),
+                    SlideBox::new(cx, rail_y + 28.0, col_w, (h - 68.0).max(110.0)),
+                    FontRole::Regular,
+                    &lines,
+                    14.0,
+                    9.5,
+                    theme.ink_primary,
+                    Some(theme.surface),
+                    Some(theme.border),
+                    "l",
+                    false,
+                    false,
+                    false,
+                );
+            }
+        }
+        SlideDiagramKind::Process => {
+            let count = diag.items.len().clamp(1, 5);
+            let arrow_gap = 22.0_f32;
+            let step_w = (w - arrow_gap * ((count - 1) as f32)) / (count as f32);
+            let card_y = y + 18.0;
+            let card_h = (h - 36.0).max(140.0);
+            for (i, item) in diag.items.iter().take(count).enumerate() {
+                let cx = x + (i as f32) * (step_w + arrow_gap);
+                canvas.emit_rect(
+                    &format!("DiagramStepTop{i}"),
+                    SlideBox::new(cx, card_y, step_w, 5.0),
+                    theme.accent,
+                    None,
+                );
+                let mut lines = vec![format!("**{:02}  {}**", i + 1, item.title)];
+                if let Some(ref m) = item.metric {
+                    lines.push(m.clone());
+                }
+                if let Some(ref d) = item.detail {
+                    lines.push(d.clone());
+                }
+                canvas.emit_textbox(
+                    &format!("DiagramItem{i}"),
+                    SlideBox::new(cx, card_y + 7.0, step_w, card_h - 7.0),
+                    FontRole::Regular,
+                    &lines,
+                    14.5,
+                    9.5,
+                    theme.ink_primary,
+                    Some(theme.surface),
+                    Some(theme.border),
+                    "l",
+                    false,
+                    false,
+                    false,
+                );
+                if i + 1 < count {
+                    let ax = cx + step_w + 4.0;
+                    let ay = card_y + card_h * 0.48;
+                    canvas.emit_rect(
+                        &format!("DiagramConn{i}"),
+                        SlideBox::new(ax, ay, arrow_gap - 8.0, 3.0),
+                        theme.accent,
+                        None,
+                    );
+                }
+            }
+        }
+        SlideDiagramKind::Funnel => {
+            let count = diag.items.len().clamp(1, 6);
+            let gap = 10.0_f32;
+            let row_h = ((h - gap * ((count - 1) as f32)) / (count as f32)).clamp(38.0, 74.0);
+            for (i, item) in diag.items.iter().take(count).enumerate() {
+                let frac = if count <= 1 {
+                    1.0
+                } else {
+                    1.0 - 0.52 * (i as f32 / (count - 1) as f32)
+                };
+                let bar_w = (w * frac).max(220.0);
+                let bx = x + (w - bar_w) * 0.5;
+                let by = y + (i as f32) * (row_h + gap);
+                canvas.emit_rect(
+                    &format!("DiagramFunnelBar{i}"),
+                    SlideBox::new(bx, by, 5.0, row_h),
+                    theme.accent,
+                    None,
+                );
+                let mut summary = format!("**{}**", item.title);
+                if let Some(ref m) = item.metric {
+                    summary.push_str(&format!("   ·   {m}"));
+                }
+                let mut lines = vec![summary];
+                if let Some(ref d) = item.detail {
+                    lines.push(d.clone());
+                }
+                canvas.emit_textbox(
+                    &format!("DiagramItem{i}"),
+                    SlideBox::new(bx + 7.0, by, bar_w - 7.0, row_h),
+                    FontRole::Regular,
+                    &lines,
+                    14.0,
+                    9.5,
+                    theme.ink_primary,
+                    Some(theme.surface),
+                    Some(theme.border),
+                    "ctr",
+                    false,
+                    false,
+                    false,
+                );
+            }
+        }
+        SlideDiagramKind::Matrix2x2 => {
+            let gap_x = 18.0_f32;
+            let gap_y = 16.0_f32;
+            let cell_w = (w - gap_x) * 0.5;
+            let cell_h = (h - gap_y) * 0.5;
+            for (i, item) in diag.items.iter().take(4).enumerate() {
+                let col = i % 2;
+                let row = i / 2;
+                let cx = x + (col as f32) * (cell_w + gap_x);
+                let cy = y + (row as f32) * (cell_h + gap_y);
+                canvas.emit_rect(
+                    &format!("DiagramQuadRail{i}"),
+                    SlideBox::new(cx, cy, cell_w, 4.0),
+                    if i == 0 { theme.accent } else { theme.border },
+                    None,
+                );
+                let mut lines = vec![format!("**{}**", item.title)];
+                if let Some(ref m) = item.metric {
+                    lines.push(m.clone());
+                }
+                if let Some(ref d) = item.detail {
+                    lines.push(d.clone());
+                }
+                canvas.emit_textbox(
+                    &format!("DiagramItem{i}"),
+                    SlideBox::new(cx, cy + 6.0, cell_w, cell_h - 6.0),
+                    FontRole::Regular,
+                    &lines,
+                    14.5,
+                    9.5,
+                    theme.ink_primary,
+                    Some(theme.surface),
+                    Some(theme.border),
+                    "l",
+                    false,
+                    false,
+                    false,
+                );
+            }
+        }
+    }
+}
+
 pub(crate) fn render_slide_xml(
     slide_index: usize,
     total_slides: usize,
@@ -1123,6 +1330,12 @@ pub(crate) fn render_slide_xml(
                     false,
                     false,
                 );
+            }
+        }
+        SlideLayoutKind::Diagram => {
+            canvas.emit_header(spec, margin, content_w);
+            if let Some(ref diag) = spec.diagram {
+                render_smart_diagram(&mut canvas, diag, theme, margin, 128.0, content_w, sh - 184.0);
             }
         }
         SlideLayoutKind::Code => {

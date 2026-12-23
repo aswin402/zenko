@@ -3,6 +3,7 @@
 use crate::constants::MAX_EMBED_IMAGE_BYTES;
 use crate::error::{ZCraftError, ZCraftResult};
 use crate::ir::{CellAlign, DocumentFormat, ZCraftBlock, ZCraftDoc, ZCraftMetadata};
+use crate::math::omml_to_latex;
 use crate::ooxml::{OoxmlArchiveView, OoxmlRead, XmlEvent, decode_xml_entities, scan_xml_events};
 use crate::slides::model::emu_to_pt;
 use serde::{Deserialize, Serialize};
@@ -258,6 +259,10 @@ fn parse_document_xml(xml: &str, image_rels: &BTreeMap<String, String>) -> Parse
     let mut para_bold = false;
     let mut para_italic = false;
     let mut para_images: Vec<ZCraftBlock> = Vec::new();
+    let mut para_equations: Vec<String> = Vec::new();
+
+    let mut math_depth = 0usize;
+    let mut math_xml_buf = String::new();
 
     let mut in_drawing = false;
     let mut draw_w_pt: Option<f32> = None;
@@ -269,8 +274,59 @@ fn parse_document_xml(xml: &str, image_rels: &BTreeMap<String, String>) -> Parse
     let mut del_depth = 0usize;
 
     for ev in events {
+        if math_depth > 0 {
+            match ev {
+                XmlEvent::StartTag { name, attrs_raw } => {
+                    if local_name(name) == "oMath" {
+                        math_depth += 1;
+                    }
+                    math_xml_buf.push('<');
+                    math_xml_buf.push_str(name);
+                    if !attrs_raw.trim().is_empty() {
+                        math_xml_buf.push(' ');
+                        math_xml_buf.push_str(attrs_raw.trim());
+                    }
+                    math_xml_buf.push('>');
+                }
+                XmlEvent::EmptyTag { name, attrs_raw } => {
+                    math_xml_buf.push('<');
+                    math_xml_buf.push_str(name);
+                    if !attrs_raw.trim().is_empty() {
+                        math_xml_buf.push(' ');
+                        math_xml_buf.push_str(attrs_raw.trim());
+                    }
+                    math_xml_buf.push_str("/>");
+                }
+                XmlEvent::Text(raw) => math_xml_buf.push_str(raw),
+                XmlEvent::EndTag { name } => {
+                    math_xml_buf.push_str("</");
+                    math_xml_buf.push_str(name);
+                    math_xml_buf.push('>');
+                    if local_name(name) == "oMath" {
+                        math_depth = math_depth.saturating_sub(1);
+                        if math_depth == 0 {
+                            let latex = omml_to_latex(&math_xml_buf);
+                            math_xml_buf.clear();
+                            if !latex.is_empty() {
+                                if in_para && !in_table {
+                                    para_equations.push(latex);
+                                } else if in_para && in_cell {
+                                    para_text.push_str(&format!("${latex}$"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
         match ev {
             XmlEvent::StartTag { name, attrs_raw } => match local_name(name) {
+                "oMath" if in_para && del_depth == 0 => {
+                    math_depth = 1;
+                    math_xml_buf.clear();
+                    math_xml_buf.push_str("<m:oMath>");
+                }
                 "tbl" => {
                     table_depth += 1;
                     if table_depth == 1 {
@@ -293,6 +349,7 @@ fn parse_document_xml(xml: &str, image_rels: &BTreeMap<String, String>) -> Parse
                     para_bold = false;
                     para_italic = false;
                     para_images.clear();
+                    para_equations.clear();
                 }
                 "drawing" if in_para && del_depth == 0 => {
                     in_drawing = true;
@@ -427,8 +484,9 @@ fn parse_document_xml(xml: &str, image_rels: &BTreeMap<String, String>) -> Parse
                 "p" if in_para => {
                     in_para = false;
                     let clean = para_text.trim().to_string();
+                    let clean_is_empty = clean.is_empty();
                     if in_table && in_cell {
-                        if !clean.is_empty() {
+                        if !clean_is_empty {
                             if !cell_text.is_empty() {
                                 cell_text.push(' ');
                             }
@@ -436,7 +494,7 @@ fn parse_document_xml(xml: &str, image_rels: &BTreeMap<String, String>) -> Parse
                         }
                         para_images.clear();
                     } else {
-                        if !clean.is_empty() {
+                        if !clean_is_empty {
                             paragraph_count += 1;
                             if let Some(level) = heading_level_from_style(para_style.as_deref()) {
                                 blocks.push(ZCraftBlock::Heading { level, text: clean });
@@ -453,6 +511,23 @@ fn parse_document_xml(xml: &str, image_rels: &BTreeMap<String, String>) -> Parse
                                     italic: para_italic,
                                     muted: false,
                                 });
+                            }
+                        }
+                        if !para_equations.is_empty() {
+                            if clean_is_empty {
+                                for eq in para_equations.drain(..) {
+                                    blocks.push(ZCraftBlock::Equation {
+                                        latex: eq,
+                                        label: None,
+                                    });
+                                }
+                            } else {
+                                let inline_eqs: Vec<String> =
+                                    para_equations.drain(..).map(|e| format!("${e}$")).collect();
+                                if let Some(ZCraftBlock::Paragraph { text, .. }) = blocks.last_mut() {
+                                    text.push(' ');
+                                    text.push_str(&inline_eqs.join(" "));
+                                }
                             }
                         }
                         if !para_images.is_empty() {

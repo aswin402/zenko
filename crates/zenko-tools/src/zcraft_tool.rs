@@ -42,7 +42,8 @@ use zenko_zcraft::{
     PdfProtectRequest, PdfSpatialOptions, PdfStampRequest, PptxCreateSpec, PptxEditRequest,
     PptxOrganizeRequest, PptxPdfExportMode, SheetSpec, SlideAnimationKind, SlideSpec,
     XlsxCellPatch, XlsxCreateSpec, XlsxEditRequest, XlsxFilterSpec, XlsxPivotRequest, XlsxSortSpec,
-    XlsxTransformRequest, ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock, ZCraftDoc, ZCraftError,
+    XlsxStreamRequest, XlsxTransformRequest, ZCraftBatchOp, ZCraftBatchRequest, ZCraftBlock,
+    ZCraftDoc, ZCraftError,
     add_pdf_form_fields_bytes, annotate_pdf_bytes, build_docx_bytes, build_pdf_bytes,
     build_pptx_bytes, build_xlsx_bytes, compress_pdf_bytes, convert_bytes_to_markdown,
     csv_to_merge_records, csv_to_xlsx_bytes, diff_document_texts, digest_zip_archive_bytes,
@@ -56,7 +57,8 @@ use zenko_zcraft::{
     pptx_to_pdf_with_mode, protect_pdf_bytes, read_xlsx_range_bytes, redact_pdf_bytes,
     redline_docx_bytes, render_pdf_pages_to_png, review_docx_bytes, run_zcraft_qa_gate,
     sanitize_pdf_bytes, search_pdf_bytes, set_pdf_bookmarks_bytes, set_pdf_page_labels_bytes,
-    split_pdf_bytes, stamp_pdf_bytes, transform_xlsx_bytes, unlock_pdf_bytes, validate_docx_bytes,
+    split_pdf_bytes, stamp_pdf_bytes, stream_xlsx_rows_bytes, transform_xlsx_bytes,
+    unlock_pdf_bytes, validate_docx_bytes,
     validate_pdf_bytes, validate_pptx_bytes, validate_xlsx_bytes, visual_diff_documents_bytes,
     watermark_pdf_bytes, xlsx_to_csv, xlsx_to_markdown, xlsx_to_pdf_bytes,
 };
@@ -135,6 +137,7 @@ impl Tool for ZCraftTool {
             ZCraftAction::ReadRange => handle_read_range(ctx, &args).await,
             ZCraftAction::TransformXlsx => handle_transform_xlsx(ctx, &args).await,
             ZCraftAction::PivotXlsx => handle_pivot_xlsx(ctx, &args).await,
+            ZCraftAction::StreamXlsx => handle_stream_xlsx(ctx, &args).await,
             ZCraftAction::FormulaCheck => handle_formula_check(ctx, &args).await,
             ZCraftAction::CreatePptx => handle_create_pptx(ctx, &args).await,
             ZCraftAction::EditPptx => handle_edit_pptx(ctx, &args).await,
@@ -203,13 +206,13 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
         ("watermark", json!({ "type": "string", "description": "Diagonal translucent watermark text (e.g. `DRAFT`, `CONFIDENTIAL`)" })),
         ("markdown", json!({ "type": "string", "description": "Markdown body for `create_pdf` / `create_docx` / `create_pptx`" })),
         ("markdown_file", json!({ "type": "string", "description": "Optional path to a Markdown file to compile" })),
-        ("blocks", json!({ "type": "array", "items": { "type": "object" }, "description": "Structured ZCraft blocks (`heading`, `paragraph`, `bullet_list`, `ordered_list`, `task_list`, `table`, `callout`, `code_block`, `key_value`, `image`, `chart`, `qr_code`, `card`, `columns`, `divider`, `page_break`)" })),
+        ("blocks", json!({ "type": "array", "items": { "type": "object" }, "description": "Structured ZCraft blocks (`heading`, `paragraph`, `bullet_list`, `ordered_list`, `task_list`, `table`, `callout`, `code_block`, `key_value`, `image`, `chart`, `qr_code`, `card`, `columns`, `equation`, `divider`, `page_break`)" })),
         ("sheets", json!({ "type": "array", "items": { "type": "object" }, "description": "Worksheet specs for `create_xlsx`: `[{ name, headers, rows, freeze_header?, auto_filter?, column_formats?, conditional_rules?, data_validations?: [{ range, options, allow_blank? }], charts?: [{ kind: \"column\"|\"bar\"|\"line\"|\"pie\"|\"area\", title?, categories, series: [{ name, values }], show_legend?, show_values? }] }]`" })),
         ("cell_updates", json!({ "type": "array", "items": { "type": "object" }, "description": "Cell patches for `edit_xlsx`: `[{ cell: \"Sheet1!B4\", sheet?, value }]` (supports numbers, strings, booleans, and `=...` formulas)" })),
         ("append_rows", json!({ "type": "object", "description": "Map of sheet name -> array of rows to append in `edit_xlsx`" })),
         ("add_sheets", json!({ "type": "array", "items": { "type": "string" }, "description": "Optional new worksheet names to add in `edit_xlsx`" })),
         ("sheet_name", json!({ "type": "string", "description": "Optional worksheet name for `convert` (`xlsx->csv` or `csv->xlsx`)" })),
-        ("slides", json!({ "type": "array", "items": { "type": "object" }, "description": "Slide specs for `create_pptx`: `[{ layout?, kicker?, title, subtitle?, bullets?, left_title?, left_items?, right_title?, right_items?, metrics?, table?, chart?: { kind, title?, categories, series }, svg?: \"<svg viewBox=...>...</svg>\", image?: \"local/image.png\", image_caption?, transition?: \"fade\"|\"push\"|\"wipe\"|\"morph\"|\"cut\"|\"split\", animation?: \"appear\"|\"fade\"|\"fly_in\"|\"wipe\", animate_by_paragraph?, code?, quote?, quote_author?, notes? }]`" })),
+        ("slides", json!({ "type": "array", "items": { "type": "object" }, "description": "Slide specs for `create_pptx`: `[{ layout?, kicker?, title, subtitle?, bullets?, left_title?, left_items?, right_title?, right_items?, metrics?, table?, chart?: { kind, title?, categories, series }, svg?: \"<svg viewBox=...>...</svg>\", image?: \"local/image.png\", image_caption?, diagram?: { kind: \"timeline\"|\"process\"|\"funnel\"|\"matrix_2x2\", items: [{ title, metric?, detail? }] }, transition?: \"fade\"|\"push\"|\"wipe\"|\"morph\"|\"cut\"|\"split\", animation?: \"appear\"|\"fade\"|\"fly_in\"|\"wipe\", animate_by_paragraph?, code?, quote?, quote_author?, notes? }]`" })),
         ("add_slides", json!({ "type": "array", "items": { "type": "object" }, "description": "New slides appended cleanly in `edit_pptx` preserving existing SlideMaster/theme" })),
         ("notes_updates", json!({ "type": "object", "description": "Map of 0-based slide index string (e.g. `\"0\"`) -> speaker notes text in `edit_pptx`" })),
         ("slide_index", json!({ "type": "integer", "description": "Optional 0-based slide index restricting `find`/`replace` in `edit_pptx`" })),
@@ -300,6 +303,10 @@ fn build_zcraft_parameters_schema(themes: Vec<&str>, page_sizes: Vec<&str>) -> V
     props.insert("conformance".into(), json!({ "type": "string", "enum": PDF_CONFORMANCE_PROFILES, "description": "PDF archival/accessibility conformance profile for `create_pdf` (`standard` | `pdf_a2b` | `pdf_a3b` | `pdf_ua1` | `pdf_a2b_ua1`)" }));
     props.insert("template_path".into(), json!({ "type": "string", "description": "Optional corporate `.pptx` template path whose SlideMaster, SlideLayouts, and Theme are cloned intact during `create_pptx`" }));
     props.insert("pixel_threshold".into(), json!({ "type": "integer", "description": "Per-channel RGBA delta threshold (0..255, default 8) for `visual_diff`" }));
+    props.insert("offset_row".into(), json!({ "type": "integer", "description": "0-based matching row offset for O(1)-RAM `stream_xlsx` (default 0)" }));
+    props.insert("max_rows".into(), json!({ "type": "integer", "description": "Max rows per bounded page in `stream_xlsx` (1..2000, default 100)" }));
+    props.insert("filter_contains".into(), json!({ "type": "string", "description": "Optional case-insensitive literal substring filter for `stream_xlsx`" }));
+    props.insert("count_all_rows".into(), json!({ "type": "boolean", "description": "Scan to EOF to count total rows in `stream_xlsx` (default false for instant early-exit)" }));
     json!({
         "type": "object",
         "properties": Value::Object(props),
@@ -1567,6 +1574,64 @@ async fn handle_pivot_xlsx(
             "output": display_out,
             "vault_path": vault_path,
             "receipt": receipt,
+        }))
+        .unwrap_or_default(),
+    ))
+}
+
+async fn handle_stream_xlsx(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZCraftError> {
+    let raw_in = req_str(
+        args,
+        "path",
+        "Pass `path` to an `.xlsx` workbook to stream rows in O(1) memory.",
+    )?;
+    let in_path = resolve_input(ctx, raw_in)?;
+    let display = format_display_rel_path(&in_path, &ctx.workspace_dir, &ctx.hub_dir, raw_in);
+    let src_bytes = read_bounded_bytes(&in_path).await?;
+    let req = XlsxStreamRequest {
+        sheet: args
+            .get("sheet")
+            .or_else(|| args.get("sheet_name"))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        offset_row: args
+            .get("offset_row")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize,
+        max_rows: args
+            .get("max_rows")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize),
+        filter_contains: args
+            .get("filter_contains")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        include_header: args
+            .get("include_header")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        count_all_rows: args
+            .get("count_all_rows")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    };
+
+    let chunk = tokio::task::spawn_blocking(move || stream_xlsx_rows_bytes(&src_bytes, &req))
+        .await
+        .map_err(|e| {
+            ZCraftError::io(
+                format!("stream_xlsx worker failed: {e}"),
+                "Retry stream_xlsx.",
+            )
+        })??;
+
+    Ok(ToolOutput::ok(
+        serde_json::to_string_pretty(&json!({
+            "path": display,
+            "chunk": chunk,
         }))
         .unwrap_or_default(),
     ))
@@ -5332,6 +5397,116 @@ mod tests {
         assert!(!cloned_deck.is_error, "cloned pptx failed: {}", cloned_deck.content);
         assert!(cloned_deck.content.contains("\"cloned_template\": true"));
         assert!(cloned_deck.content.contains("\"aspect\": \"4:3\""));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn track3_zcraft_tool_math_diagrams_and_stream_xlsx() {
+        let base = std::env::temp_dir().join(format!(
+            "zenko_zcraft_track3_{}",
+            zenko_core::new_id()
+        ));
+        let ws = base.join("ws");
+        let hub = base.join("hub");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&hub).unwrap();
+        let ctx = test_ctx(&ws, &hub);
+        let tool = ZCraftTool::new();
+
+        // 1. LaTeX <-> OMML math in DOCX + PDF
+        let math_docx = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_docx",
+                    "output": "math.docx",
+                    "title": "Math Doc",
+                    "markdown": "# Equation\n\nInline $E = mc^{2}$ and display:\n\n$$\nx = \\frac{-b \\pm \\sqrt{b^{2} - 4ac}}{2a}\n$$\n"
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!math_docx.is_error, "math docx failed: {}", math_docx.content);
+
+        let math_md = tool
+            .execute(
+                &ctx,
+                json!({ "action": "to_markdown", "path": "math.docx" }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!math_md.is_error, "math to_markdown failed: {}", math_md.content);
+        assert!(math_md.content.contains("\\\\frac{"));
+
+        // 2. Smart PPTX diagram slide
+        let diag_pptx = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_pptx",
+                    "output": "roadmap.pptx",
+                    "title": "Roadmap",
+                    "slides": [
+                        {
+                            "title": "Execution Timeline",
+                            "diagram": {
+                                "kind": "timeline",
+                                "items": [
+                                    { "title": "Phase 1", "metric": "Week 1", "detail": "Core IR" },
+                                    { "title": "Phase 2", "metric": "Week 2", "detail": "Visual QA" },
+                                    { "title": "Phase 3", "metric": "Week 3", "detail": "MCP Server" }
+                                ]
+                            }
+                        }
+                    ]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!diag_pptx.is_error, "diagram pptx failed: {}", diag_pptx.content);
+        assert!(diag_pptx.content.contains("\"zero_overflows\": true"));
+        assert!(diag_pptx.content.contains("\"zero_overlaps\": true"));
+
+        // 3. O(1)-RAM streaming Excel reader
+        let rows: Vec<Value> = (1..=300)
+            .map(|i| json!([format!("ROW-{i:04}"), if i % 2 == 0 { "EVEN" } else { "ODD" }, i * 10]))
+            .collect();
+        let xlsx_res = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create_xlsx",
+                    "output": "big.xlsx",
+                    "sheets": [{ "name": "Data", "headers": ["ID", "Parity", "Value"], "rows": rows }]
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!xlsx_res.is_error, "create_xlsx failed: {}", xlsx_res.content);
+
+        let stream_res = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "stream_xlsx",
+                    "path": "big.xlsx",
+                    "sheet": "Data",
+                    "offset_row": 10,
+                    "max_rows": 15,
+                    "filter_contains": "EVEN"
+                }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!stream_res.is_error, "stream_xlsx failed: {}", stream_res.content);
+        assert!(stream_res.content.contains("\"rows_returned\": 15"));
+        assert!(stream_res.content.contains("\"has_more\": true"));
 
         let _ = std::fs::remove_dir_all(&base);
     }
