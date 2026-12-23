@@ -42,6 +42,7 @@ import { useChatcnCadence } from "@/hooks/use-chatcn-cadence"
 import { CheckIcon } from "@/lib/chatcn-icons"
 import { safeHref } from "@/components/assistant-ui/utils/href"
 import { resolveLocalFileLink, zenkoMarkdownUrlTransform } from "@/lib/zcraft-links"
+import { ZenkoTooltip } from "@/components/ui/Tooltip"
 import { cn } from "@/lib/utils"
 import { SiteFavicon } from "@/components/ui/SiteFavicon"
 import { UiStacksCitation } from "@/components/uistacks"
@@ -652,16 +653,17 @@ function MarkdownLink({
   const localFile = resolveLocalFileLink(href)
   if (localFile) {
     return (
-      <a
-        data-slot="markdown-file-link"
-        data-link-hover={settings.linkHoverStyle || "zenko_underline"}
-        href={localFile.downloadUrl}
-        download={localFile.filename}
-        title={`Download ${localFile.filename} (${localFile.path})`}
-        className={cn(linkClass, "cursor-pointer")}
-      >
-        {children}
-      </a>
+      <ZenkoTooltip label={`Download ${localFile.filename}`} side="top">
+        <a
+          data-slot="markdown-file-link"
+          data-link-hover={settings.linkHoverStyle || "zenko_underline"}
+          href={localFile.downloadUrl}
+          download={localFile.filename}
+          className={cn(linkClass, "cursor-pointer")}
+        >
+          {children}
+        </a>
+      </ZenkoTooltip>
     )
   }
   const cleanHref = safeHref(href)

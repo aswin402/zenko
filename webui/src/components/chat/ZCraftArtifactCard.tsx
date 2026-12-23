@@ -7,6 +7,7 @@
  */
 import { useState, type MouseEvent } from 'react'
 import { Download, Loader2 } from 'lucide-react'
+import { ZenkoTooltip } from '@/components/ui/Tooltip'
 import type { NormalizedToolStep } from '@/components/chat/ChatElements'
 import {
   ZCraftFileIcon,
@@ -208,22 +209,27 @@ export function ZCraftDocumentCard({
         className,
       )}
     >
-      <button
-        type="button"
-        disabled={!canInteract || openingApp}
-        onClick={(e) => void handleOpenDesktopApp(e)}
-        title={canInteract ? `Open ${target.filename} in desktop app` : target.filename}
-        aria-label={`Open ${target.filename} in desktop app`}
-        className="relative inline-flex shrink-0 cursor-pointer items-center justify-center rounded-lg transition-transform duration-150 hover:scale-[1.04] active:scale-95 disabled:cursor-default disabled:hover:scale-100"
+      <ZenkoTooltip
+        label={`Open ${target.filename} in desktop app`}
+        side="top"
+        disabled={!canInteract}
       >
-        {status === 'running' || openingApp ? (
-          <span className="inline-flex size-9 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg)]">
-            <Loader2 className="size-4 animate-spin text-[var(--accent)]" />
-          </span>
-        ) : (
-          <ZCraftFileIcon ext={target.ext} iconStyle={resolvedIconStyle} size="md" />
-        )}
-      </button>
+        <button
+          type="button"
+          disabled={!canInteract || openingApp}
+          onClick={(e) => void handleOpenDesktopApp(e)}
+          aria-label={`Open ${target.filename} in desktop app`}
+          className="relative inline-flex shrink-0 cursor-pointer items-center justify-center rounded-lg transition-transform duration-150 hover:scale-[1.04] active:scale-95 disabled:cursor-default disabled:hover:scale-100"
+        >
+          {status === 'running' || openingApp ? (
+            <span className="inline-flex size-9 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg)]">
+              <Loader2 className="size-4 animate-spin text-[var(--accent)]" />
+            </span>
+          ) : (
+            <ZCraftFileIcon ext={target.ext} iconStyle={resolvedIconStyle} size="md" />
+          )}
+        </button>
+      </ZenkoTooltip>
 
       <div className="min-w-0 flex-1">
         <div className="truncate text-[13px] font-medium leading-snug text-[var(--fg)] transition-colors group-hover:text-[var(--fg)]">
@@ -241,23 +247,24 @@ export function ZCraftDocumentCard({
       </div>
 
       {canInteract ? (
-        <a
-          href={interactiveDemo ? undefined : downloadUrl}
-          download={interactiveDemo ? undefined : target.filename}
-          onClick={(e) => {
-            e.stopPropagation()
-            if (interactiveDemo) {
-              e.preventDefault()
-              setStatusHint(`Downloads ${target.filename}`)
-              window.setTimeout(() => setStatusHint(null), 1800)
-            }
-          }}
-          title={`Download ${target.filename}`}
-          aria-label={`Download ${target.filename}`}
-          className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-[var(--muted)] transition-colors duration-150 hover:bg-[var(--bg)] hover:text-[var(--fg)]"
-        >
-          <Download className="size-4" />
-        </a>
+        <ZenkoTooltip label={`Download ${target.filename}`} side="top">
+          <a
+            href={interactiveDemo ? undefined : downloadUrl}
+            download={interactiveDemo ? undefined : target.filename}
+            onClick={(e) => {
+              e.stopPropagation()
+              if (interactiveDemo) {
+                e.preventDefault()
+                setStatusHint(`Downloads ${target.filename}`)
+                window.setTimeout(() => setStatusHint(null), 1800)
+              }
+            }}
+            aria-label={`Download ${target.filename}`}
+            className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-[var(--muted)] transition-colors duration-150 hover:bg-[var(--bg)] hover:text-[var(--fg)]"
+          >
+            <Download className="size-4" />
+          </a>
+        </ZenkoTooltip>
       ) : null}
     </div>
   )

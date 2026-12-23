@@ -4,6 +4,15 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.264] - 2026-12-23
+
+Polished the ZCraft document output card & right-side preview panel with globally themed `<ZenkoTooltip>` hover hints, a minimal Claude-Artifacts-style multi-tab continuous-scroll preview layout, and smooth split-width + dock transitions.
+
+### Themed Tooltips, Minimal Multi-Tab Preview & Smooth Transitions (`webui/src/{App.tsx,components/ui/chatcn/markdown.tsx,components/chat/{ZCraftArtifactCard,ZCraftPreviewContext,ZCraftPreviewPane}.tsx}`)
+- **Themed Hover Tooltips (`ZCraftArtifactCard.tsx`, `ZCraftPreviewPane.tsx`, `markdown.tsx`):** Replaced every raw browser `title="..."` attribute with Zenko's portal-rendered `<ZenkoTooltip>` so all document card, preview toolbar, and file-link tooltips strictly inherit the active theme, font, border, corner radius, and Hover Hints customization.
+- **Minimal Multi-Tab Continuous-Scroll Preview (`ZCraftPreviewPane.tsx`, `ZCraftPreviewContext.tsx`, `App.tsx`):** Removed duplicated filename rows, separate directory bars, and the bottom pagination strip in favor of a clean 2-row Claude-Artifacts chrome — Row 1: switchable open document tabs (`[icon] filename ×`) + Expand/Split & Close buttons; Row 2: `[👁 | </>]` Visual/Source mode switcher + quiet format label on the left, and Folder, Open, Download, & compact `[Copy | ▾]` actions menu (Copy path, Run QA, Save copy to…) on the right. Stacks all slides/pages in a smooth lazy-loaded vertical scroll feed with subtle floating `Slide 1 / 5` / `Page 1 / N` corner pills.
+- **Smooth Split-Width & Dock Glide (`ZCraftPreviewPane.tsx`, `App.tsx`):** Animated the desktop split preview pane's `width` (`0 ↔ 46% ↔ 100%`) and inner slide in lockstep with the chat canvas (`0.34s`, `cubic-bezier(0.22, 1, 0.36, 1)`) while gliding `<FloatingDock>` smoothly out and back via `<AnimatePresence>`.
+
 ## [0.1.263] - 2026-12-23
 
 Redesigned the Chat ZCraft document output card into an ultra-minimal ChatGPT-style file card with Studio customization (card styles + colored vs non-colored format icons) and added a Claude-Code-style right-side split live preview panel that auto-hides the floating right dock.

@@ -1,6 +1,6 @@
 /**
- * Shared Chat-level context for opening/closing the right-side Claude-style ZCraft Live Preview
- * Panel from any document card or activity trace without deep prop drilling.
+ * Shared Chat-level multi-tab context for opening/switching/closing the right-side
+ * Claude-style ZCraft Live Preview Panel from any document card or activity trace.
  */
 import { createContext, useContext } from 'react'
 import type { ZCraftCardVariant, ZCraftIconStyle } from '@/components/chat/ZCraftFileIcon'
@@ -30,8 +30,11 @@ export interface ZCraftPreviewTarget {
 }
 
 export interface ZCraftPreviewContextValue {
+  openTabs: readonly ZCraftPreviewTarget[]
   activePreview: ZCraftPreviewTarget | null
   openPreview: (target: ZCraftPreviewTarget) => void
+  selectTab: (path: string) => void
+  closeTab: (path: string) => void
   closePreview: () => void
   cardVariant: ZCraftCardVariant
   iconStyle: ZCraftIconStyle
@@ -39,8 +42,11 @@ export interface ZCraftPreviewContextValue {
 }
 
 const DEFAULT_CONTEXT: ZCraftPreviewContextValue = {
+  openTabs: [],
   activePreview: null,
   openPreview: () => {},
+  selectTab: () => {},
+  closeTab: () => {},
   closePreview: () => {},
   cardVariant: 'chatgpt_minimal',
   iconStyle: 'colored',

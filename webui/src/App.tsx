@@ -178,7 +178,8 @@ export default function App() {
   const [activeView, setActiveView] = useState<ActiveView>('chat')
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [dockCollapsed, setDockCollapsed] = useState(false)
-  const [activeZCraftPreview, setActiveZCraftPreview] = useState<ZCraftPreviewTarget | null>(null)
+  const [zcraftPreviewTabs, setZcraftPreviewTabs] = useState<ZCraftPreviewTarget[]>([])
+  const [activeZCraftPreviewPath, setActiveZCraftPreviewPath] = useState<string | null>(null)
   const [monitorOpen, setMonitorOpen] = useState(false)
   const [terminalBuffers, setTerminalBuffers] = useState<Record<string, string>>({})
   const [quickCustomizerOpen, setQuickCustomizerOpen] = useState(false)
@@ -1792,37 +1793,85 @@ export default function App() {
         )),
   )
 
+  const activeZCraftPreview = useMemo(
+    () =>
+      activeZCraftPreviewPath
+        ? (zcraftPreviewTabs.find((t) => t.path === activeZCraftPreviewPath) ?? null)
+        : null,
+    [activeZCraftPreviewPath, zcraftPreviewTabs],
+  )
   const isZCraftPreviewOpen = activeView === 'chat' && activeZCraftPreview !== null
 
   useEffect(() => {
     if (activeView !== 'chat') {
-      setActiveZCraftPreview(null)
+      setZcraftPreviewTabs([])
+      setActiveZCraftPreviewPath(null)
     }
   }, [activeView])
 
   useEffect(() => {
-    setActiveZCraftPreview(null)
+    setZcraftPreviewTabs([])
+    setActiveZCraftPreviewPath(null)
   }, [activeSessionId])
 
   const openZCraftPreview = useCallback((target: ZCraftPreviewTarget) => {
-    setActiveZCraftPreview(target)
+    setZcraftPreviewTabs((prev) => {
+      const idx = prev.findIndex((t) => t.path === target.path)
+      if (idx >= 0) {
+        const next = [...prev]
+        next[idx] = target
+        return next
+      }
+      return [...prev, target]
+    })
+    setActiveZCraftPreviewPath(target.path)
+  }, [])
+
+  const selectZCraftPreviewTab = useCallback((path: string) => {
+    setActiveZCraftPreviewPath(path)
+  }, [])
+
+  const closeZCraftPreviewTab = useCallback((path: string) => {
+    setZcraftPreviewTabs((prev) => {
+      const idx = prev.findIndex((t) => t.path === path)
+      if (idx < 0) return prev
+      const next = prev.filter((t) => t.path !== path)
+      setActiveZCraftPreviewPath((cur) => {
+        if (cur !== path) return cur
+        if (next.length === 0) return null
+        return next[Math.min(idx, next.length - 1)]?.path ?? null
+      })
+      return next
+    })
   }, [])
 
   const closeZCraftPreview = useCallback(() => {
-    setActiveZCraftPreview(null)
+    setZcraftPreviewTabs([])
+    setActiveZCraftPreviewPath(null)
   }, [])
 
   const zcraftPreviewCtxValue = useMemo<ZCraftPreviewContextValue>(() => {
     const chatSlot = ui?.components.chat_page
     return {
+      openTabs: zcraftPreviewTabs,
       activePreview: activeZCraftPreview,
       openPreview: openZCraftPreview,
+      selectTab: selectZCraftPreviewTab,
+      closeTab: closeZCraftPreviewTab,
       closePreview: closeZCraftPreview,
       cardVariant: (chatSlot?.chatcn_zcraft_card_variant as ZCraftCardVariant) || 'chatgpt_minimal',
       iconStyle: (chatSlot?.chatcn_zcraft_icon_style as ZCraftIconStyle) || 'colored',
       cardChrome: chatSlot ? resolveComponentChrome(chatSlot, 'chatcn_zcraft_card') : '',
     }
-  }, [activeZCraftPreview, closeZCraftPreview, openZCraftPreview, ui])
+  }, [
+    activeZCraftPreview,
+    closeZCraftPreview,
+    closeZCraftPreviewTab,
+    openZCraftPreview,
+    selectZCraftPreviewTab,
+    ui,
+    zcraftPreviewTabs,
+  ])
 
   if (!loaded || !ui) {
     return <div className="flex h-full items-center justify-center bg-[var(--bg)] text-sm text-[var(--muted)]">Loading Zenko...</div>
@@ -2345,8 +2394,11 @@ export default function App() {
             {activeZCraftPreview ? (
               <ZCraftPreviewPane
                 key="zcraft-right-preview-pane"
+                tabs={zcraftPreviewTabs}
                 target={activeZCraftPreview}
                 iconStyle={zcraftPreviewCtxValue.iconStyle}
+                onSelectTab={selectZCraftPreviewTab}
+                onCloseTab={closeZCraftPreviewTab}
                 onClose={closeZCraftPreview}
               />
             ) : null}
@@ -2658,36 +2710,47 @@ export default function App() {
         </Suspense>
       </main>
 
-      {/* Signature Floating Right Vertical Icon Dock — hides inside full-screen Studios and when the right ZCraft live preview pane is open */}
-      {activeView !== 'appearance' && activeView !== 'setup' && !isZCraftPreviewOpen && (
-        <FloatingDock
-          activeView={activeView}
-          onSelectView={setActiveView}
-          ui={ui}
-          onToggleMode={() =>
-            selectPreset(ui.preset_id || 'zenko_vermilion', ui.mode === 'light' ? 'dark' : 'light')
-          }
-          onOpenQuickCustomizer={() => setQuickCustomizerOpen((o) => !o)}
-          onOpenQuickSearch={() => setCmdKOpen(true)}
-          isTemporaryChat={isTemporaryChat}
-          onToggleTemporaryChat={() => {
-            setActiveView('chat')
-            void handleToggleTemporaryChat(!isTemporaryChat)
-          }}
-          monitorOpen={monitorOpen}
-          activeBgCount={activeBgCount}
-          onToggleMonitor={() => setMonitorOpen((o) => !o)}
-          streamingEnabled={streamingEnabled}
-          onToggleStreaming={handleToggleStreaming}
-          permissionMode={activePolicy}
-          onChangePermission={handleChangePermission}
-          zmodes={zmodes}
-          zmode={activeZMode}
-          onSelectZMode={applyZMode}
-          collapsed={dockCollapsed}
-          onToggleCollapse={() => setDockCollapsed((c) => !c)}
-        />
-      )}
+      {/* Signature Floating Right Vertical Icon Dock — glides smoothly away inside Studios and when the right ZCraft preview pane is open */}
+      <AnimatePresence initial={false}>
+        {activeView !== 'appearance' && activeView !== 'setup' && !isZCraftPreviewOpen ? (
+          <motion.div
+            key="zenko-floating-dock-shell"
+            initial={{ opacity: 0, x: 18 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: 18 }}
+            transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+            className="pointer-events-none fixed inset-0 z-30 [&>*]:pointer-events-auto"
+          >
+            <FloatingDock
+              activeView={activeView}
+              onSelectView={setActiveView}
+              ui={ui}
+              onToggleMode={() =>
+                selectPreset(ui.preset_id || 'zenko_vermilion', ui.mode === 'light' ? 'dark' : 'light')
+              }
+              onOpenQuickCustomizer={() => setQuickCustomizerOpen((o) => !o)}
+              onOpenQuickSearch={() => setCmdKOpen(true)}
+              isTemporaryChat={isTemporaryChat}
+              onToggleTemporaryChat={() => {
+                setActiveView('chat')
+                void handleToggleTemporaryChat(!isTemporaryChat)
+              }}
+              monitorOpen={monitorOpen}
+              activeBgCount={activeBgCount}
+              onToggleMonitor={() => setMonitorOpen((o) => !o)}
+              streamingEnabled={streamingEnabled}
+              onToggleStreaming={handleToggleStreaming}
+              permissionMode={activePolicy}
+              onChangePermission={handleChangePermission}
+              zmodes={zmodes}
+              zmode={activeZMode}
+              onSelectZMode={applyZMode}
+              collapsed={dockCollapsed}
+              onToggleCollapse={() => setDockCollapsed((c) => !c)}
+            />
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
 
       {/* Compact Draggable, Hideable Live Terminal & Background Tasks Monitor */}
       {activeView !== 'appearance' && activeView !== 'setup' && (
