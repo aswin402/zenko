@@ -358,6 +358,10 @@ impl Rgba8 {
         Self::new(self.r, self.g, self.b, a)
     }
 
+    pub fn to_hex_rgb(self) -> String {
+        format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
+    }
+
     pub fn with_alpha_f32(self, alpha: f32) -> Self {
         let clamped = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
         Self::new(self.r, self.g, self.b, clamped)

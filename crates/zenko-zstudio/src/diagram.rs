@@ -517,6 +517,8 @@ fn compile_sugiyama_diagram(spec: &DiagramSpec) -> ZStudioResult<StudioCanvasSpe
             );
             scene_layers.push(SceneNode::Path {
                 d,
+                morph_to: None,
+                morph_progress: None,
                 trim_start: None,
                 trim_end: None,
                 dashed: edge.dashed,
@@ -593,6 +595,8 @@ fn compile_sugiyama_diagram(spec: &DiagramSpec) -> ZStudioResult<StudioCanvasSpe
         );
         scene_layers.push(SceneNode::Path {
             d,
+            morph_to: None,
+            morph_progress: None,
             trim_start: None,
             trim_end: None,
             dashed: edge.dashed,
@@ -735,6 +739,8 @@ fn emit_diagram_node(
         );
         layers.push(SceneNode::Path {
             d,
+            morph_to: None,
+            morph_progress: None,
             trim_start: None,
             trim_end: None,
             dashed: false,
@@ -1085,6 +1091,8 @@ fn compile_sequence_diagram(spec: &DiagramSpec) -> ZStudioResult<StudioCanvasSpe
             );
             layers.push(SceneNode::Path {
                 d,
+                morph_to: None,
+                morph_progress: None,
                 trim_start: None,
                 trim_end: None,
                 dashed: msg.dashed,
@@ -1227,6 +1235,8 @@ fn compile_mindmap_diagram(spec: &DiagramSpec) -> ZStudioResult<StudioCanvasSpec
             let d = format!("M {sx:.1} {cy:.1} C {mid_x:.1} {cy:.1} {mid_x:.1} {ny:.1} {ex:.1} {ny:.1}");
             layers.push(SceneNode::Path {
                 d,
+                morph_to: None,
+                morph_progress: None,
                 trim_start: None,
                 trim_end: None,
                 dashed: false,
@@ -1259,6 +1269,8 @@ fn compile_mindmap_diagram(spec: &DiagramSpec) -> ZStudioResult<StudioCanvasSpec
                     );
                     layers.push(SceneNode::Path {
                         d: ld,
+                        morph_to: None,
+                        morph_progress: None,
                         trim_start: None,
                         trim_end: None,
                         dashed: false,

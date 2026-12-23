@@ -249,6 +249,24 @@ pub struct BoxStyle {
     /// Optional semantic ID for targeting/animation in Phase 2/3.
     #[serde(default)]
     pub id: Option<String>,
+    /// Auto-fit text font size inside its container via deterministic binary search (`fitText`).
+    #[serde(default)]
+    pub fit_text: bool,
+    /// Minimum font size floor in pixels when `fit_text` is enabled (defaults to `12.0`).
+    #[serde(default)]
+    pub min_font_size: Option<f32>,
+}
+
+/// Declarative device chrome presets for `SceneNode::DeviceMockup`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceFrameKind {
+    #[default]
+    MacosWindow,
+    BrowserFrame,
+    IphonePro,
+    Ipad,
+    TerminalPro,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -450,6 +468,12 @@ pub enum SceneNode {
     Path {
         /// SVG `d` command string (`M/L/C/Q/A/Z`).
         d: String,
+        /// Optional target SVG `d` path for smooth arc-length shape morphing.
+        #[serde(default)]
+        morph_to: Option<String>,
+        /// Shape morph blend factor `[0.0, 1.0]` when `morph_to` is set.
+        #[serde(default)]
+        morph_progress: Option<f32>,
         /// Optional parametric trim `[0.0, 1.0]` for stroke draw-on effects.
         #[serde(default)]
         trim_start: Option<f32>,
@@ -457,6 +481,59 @@ pub enum SceneNode {
         trim_end: Option<f32>,
         #[serde(default)]
         dashed: bool,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    /// Smoothly animated KPI / metric counter (rolls from `from` -> `to` via `progress`).
+    AnimatedCounter {
+        #[serde(default)]
+        from: f64,
+        to: f64,
+        /// Optional explicit progress `[0.0, 1.0]` (defaults to `1.0` for static renders; driven by `MotionProperty::Progress`).
+        #[serde(default)]
+        progress: Option<f32>,
+        #[serde(default)]
+        prefix: Option<String>,
+        #[serde(default)]
+        suffix: Option<String>,
+        #[serde(default)]
+        decimals: Option<u8>,
+        #[serde(default = "default_true")]
+        thousands_sep: bool,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        size: Option<f32>,
+        #[serde(default)]
+        accent: bool,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    /// Declarative vector device frame (`macos_window`, `browser_frame`, `iphone_pro`, `ipad`, `terminal_pro`).
+    DeviceMockup {
+        #[serde(default)]
+        frame: DeviceFrameKind,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        url: Option<String>,
+        #[serde(flatten)]
+        style: BoxStyle,
+        #[serde(default)]
+        children: Vec<SceneNode>,
+    },
+    /// Dimmed surround spotlight + crisp accent highlight ring + floating callout pill over a target rectangle.
+    SpotlightCallout {
+        target_x: f32,
+        target_y: f32,
+        target_w: f32,
+        target_h: f32,
+        #[serde(default)]
+        dim_opacity: Option<f32>,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        ring_width: Option<f32>,
         #[serde(flatten)]
         style: BoxStyle,
     },

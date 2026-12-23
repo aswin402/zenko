@@ -1,9 +1,11 @@
 //! Deterministic Integer Frame Clock, Seeded SplitMix64 PRNG, Analytical Spring Physics
-//! (underdamped / critically damped / overdamped closed-form solver), and Cubic Bezier Easings.
+//! (underdamped / critically damped / overdamped closed-form solver), Cubic Bezier Easings,
+//! Perceptual Oklab Color Interpolation, and Deterministic 2D/3D Simplex Noise.
 //!
 //! Zero wall-clock dependency (`t = frame / fps`): guarantees bit-exact reproducible frames
 //! across parallel worker threads.
 
+use crate::constants::Rgba8;
 use serde::{Deserialize, Serialize};
 
 /// Discrete integer frame clock (`t = frame / fps`).
@@ -255,4 +257,268 @@ pub fn interpolate_clamped(
     let u = ((time_sec - start_sec) / duration_sec).clamp(0.0, 1.0);
     let eased = easing.eval(u, duration_sec) as f32;
     from + (to - from) * eased
+}
+
+/// Resolves effective local track time supporting Remotion-style `<Loop>` and `<Freeze>` modifiers.
+pub fn eval_track_local_time(
+    time_sec: f64,
+    start_sec: f64,
+    loop_duration_sec: Option<f64>,
+    freeze_at_sec: Option<f64>,
+) -> f64 {
+    if let Some(frozen) = freeze_at_sec {
+        return frozen.max(0.0);
+    }
+    if let Some(period) = loop_duration_sec
+        && period > 1e-4
+        && time_sec >= start_sec
+    {
+        let rel = (time_sec - start_sec).rem_euclid(period);
+        return start_sec + rel;
+    }
+    time_sec
+}
+
+// ── Perceptual Oklab Color Interpolation (Björn Ottosson) ────────────────────
+
+#[inline]
+fn srgb_u8_to_linear(c: u8) -> f32 {
+    let x = f32::from(c) / 255.0;
+    if x <= 0.04045 {
+        x / 12.92
+    } else {
+        ((x + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+#[inline]
+fn linear_to_srgb_u8(x: f32) -> u8 {
+    let c = x.clamp(0.0, 1.0);
+    let s = if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    (s.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+#[inline]
+fn rgba_to_oklab(c: Rgba8) -> (f32, f32, f32) {
+    let r = srgb_u8_to_linear(c.r);
+    let g = srgb_u8_to_linear(c.g);
+    let b = srgb_u8_to_linear(c.b);
+
+    let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+
+    let ok_l = 0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s;
+    let ok_a = 1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s;
+    let ok_b = 0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s;
+    (ok_l, ok_a, ok_b)
+}
+
+#[inline]
+fn oklab_to_rgba(ok_l: f32, ok_a: f32, ok_b: f32, alpha: u8) -> Rgba8 {
+    let l_ = ok_l + 0.396_337_78 * ok_a + 0.215_803_76 * ok_b;
+    let m_ = ok_l - 0.105_561_346 * ok_a - 0.063_854_17 * ok_b;
+    let s_ = ok_l - 0.089_484_18 * ok_a - 1.291_485_5 * ok_b;
+
+    let l = l_ * l_ * l_;
+    let m = m_ * m_ * m_;
+    let s = s_ * s_ * s_;
+
+    let r = 4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_94 * s;
+    let g = -1.268_438 * l + 2.609_757_4 * m - 0.341_319_38 * s;
+    let b = -0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s;
+
+    Rgba8::new(
+        linear_to_srgb_u8(r),
+        linear_to_srgb_u8(g),
+        linear_to_srgb_u8(b),
+        alpha,
+    )
+}
+
+/// Interpolates between two `Rgba8` colors through the perceptually uniform `Oklab` space
+/// (eliminates muddy gray midpoints produced by naive sRGB interpolation).
+pub fn interpolate_rgba_oklab(a: Rgba8, b: Rgba8, t: f32) -> Rgba8 {
+    let u = t.clamp(0.0, 1.0);
+    if u <= 0.0 {
+        return a;
+    }
+    if u >= 1.0 {
+        return b;
+    }
+    let (l0, a0, b0) = rgba_to_oklab(a);
+    let (l1, a1, b1) = rgba_to_oklab(b);
+    let alpha = (f32::from(a.a) + (f32::from(b.a) - f32::from(a.a)) * u).round() as u8;
+    oklab_to_rgba(
+        l0 + (l1 - l0) * u,
+        a0 + (a1 - a0) * u,
+        b0 + (b1 - b0) * u,
+        alpha,
+    )
+}
+
+// ── Deterministic Pure-Rust 2D & 3D Simplex Noise ────────────────────────────
+
+const GRAD2: &[(f64, f64)] = &[
+    (1.0, 1.0),
+    (-1.0, 1.0),
+    (1.0, -1.0),
+    (-1.0, -1.0),
+    (1.0, 0.0),
+    (-1.0, 0.0),
+    (0.0, 1.0),
+    (0.0, -1.0),
+];
+
+const GRAD3: &[(f64, f64, f64)] = &[
+    (1.0, 1.0, 0.0),
+    (-1.0, 1.0, 0.0),
+    (1.0, -1.0, 0.0),
+    (-1.0, -1.0, 0.0),
+    (1.0, 0.0, 1.0),
+    (-1.0, 0.0, 1.0),
+    (1.0, 0.0, -1.0),
+    (-1.0, 0.0, -1.0),
+    (0.0, 1.0, 1.0),
+    (0.0, -1.0, 1.0),
+    (0.0, 1.0, -1.0),
+    (0.0, -1.0, -1.0),
+];
+
+#[inline]
+fn hash_grid_2d(seed: u64, x: i32, y: i32) -> usize {
+    let mut h = seed
+        ^ (u64::from(x as u32).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+        ^ (u64::from(y as u32).wrapping_mul(0xBF58_476D_1CE4_E5B9));
+    h = (h ^ (h >> 30)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    h ^= h >> 31;
+    (h as usize) % GRAD2.len()
+}
+
+#[inline]
+fn hash_grid_3d(seed: u64, x: i32, y: i32, z: i32) -> usize {
+    let mut h = seed
+        ^ (u64::from(x as u32).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+        ^ (u64::from(y as u32).wrapping_mul(0xBF58_476D_1CE4_E5B9))
+        ^ (u64::from(z as u32).wrapping_mul(0x94D0_49BB_1331_11EB));
+    h = (h ^ (h >> 27)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h ^= h >> 31;
+    (h as usize) % GRAD3.len()
+}
+
+/// Deterministic pure-Rust 2D Simplex noise returning smooth values in `[-1.0, 1.0]`.
+pub fn noise_2d(seed: u64, x: f64, y: f64) -> f64 {
+    const F2: f64 = 0.366_025_403_784_438_6; // 0.5 * (sqrt(3) - 1)
+    const G2: f64 = 0.211_324_865_405_187_13; // (3 - sqrt(3)) / 6
+
+    let s = (x + y) * F2;
+    let i = (x + s).floor() as i32;
+    let j = (y + s).floor() as i32;
+    let t = f64::from(i + j) * G2;
+    let x0 = x - (f64::from(i) - t);
+    let y0 = y - (f64::from(j) - t);
+
+    let (i1, j1) = if x0 > y0 { (1, 0) } else { (0, 1) };
+    let x1 = x0 - f64::from(i1) + G2;
+    let y1 = y0 - f64::from(j1) + G2;
+    let x2 = x0 - 1.0 + 2.0 * G2;
+    let y2 = y0 - 1.0 + 2.0 * G2;
+
+    let contrib = |gx: i32, gy: i32, dx: f64, dy: f64| -> f64 {
+        let t = 0.5 - dx * dx - dy * dy;
+        if t < 0.0 {
+            0.0
+        } else {
+            let t2 = t * t;
+            let (vx, vy) = GRAD2[hash_grid_2d(seed, gx, gy)];
+            t2 * t2 * (vx * dx + vy * dy)
+        }
+    };
+
+    let n0 = contrib(i, j, x0, y0);
+    let n1 = contrib(i + i1, j + j1, x1, y1);
+    let n2 = contrib(i + 1, j + 1, x2, y2);
+    (70.0 * (n0 + n1 + n2)).clamp(-1.0, 1.0)
+}
+
+/// Deterministic pure-Rust 3D Simplex noise returning smooth values in `[-1.0, 1.0]`.
+pub fn noise_3d(seed: u64, x: f64, y: f64, z: f64) -> f64 {
+    const F3: f64 = 1.0 / 3.0;
+    const G3: f64 = 1.0 / 6.0;
+
+    let s = (x + y + z) * F3;
+    let i = (x + s).floor() as i32;
+    let j = (y + s).floor() as i32;
+    let k = (z + s).floor() as i32;
+    let t = f64::from(i + j + k) * G3;
+    let x0 = x - (f64::from(i) - t);
+    let y0 = y - (f64::from(j) - t);
+    let z0 = z - (f64::from(k) - t);
+
+    let (i1, j1, k1, i2, j2, k2) = if x0 >= y0 {
+        if y0 >= z0 {
+            (1, 0, 0, 1, 1, 0)
+        } else if x0 >= z0 {
+            (1, 0, 0, 1, 0, 1)
+        } else {
+            (0, 0, 1, 1, 0, 1)
+        }
+    } else if y0 < z0 {
+        (0, 0, 1, 0, 1, 1)
+    } else if x0 < z0 {
+        (0, 1, 0, 0, 1, 1)
+    } else {
+        (0, 1, 0, 1, 1, 0)
+    };
+
+    let x1 = x0 - f64::from(i1) + G3;
+    let y1 = y0 - f64::from(j1) + G3;
+    let z1 = z0 - f64::from(k1) + G3;
+    let x2 = x0 - f64::from(i2) + 2.0 * G3;
+    let y2 = y0 - f64::from(j2) + 2.0 * G3;
+    let z2 = z0 - f64::from(k2) + 2.0 * G3;
+    let x3 = x0 - 1.0 + 3.0 * G3;
+    let y3 = y0 - 1.0 + 3.0 * G3;
+    let z3 = z0 - 1.0 + 3.0 * G3;
+
+    let contrib = |gx: i32, gy: i32, gz: i32, dx: f64, dy: f64, dz: f64| -> f64 {
+        let t = 0.6 - dx * dx - dy * dy - dz * dz;
+        if t < 0.0 {
+            0.0
+        } else {
+            let t2 = t * t;
+            let (vx, vy, vz) = GRAD3[hash_grid_3d(seed, gx, gy, gz)];
+            t2 * t2 * (vx * dx + vy * dy + vz * dz)
+        }
+    };
+
+    let n0 = contrib(i, j, k, x0, y0, z0);
+    let n1 = contrib(i + i1, j + j1, k + k1, x1, y1, z1);
+    let n2 = contrib(i + i2, j + j2, k + k2, x2, y2, z2);
+    let n3 = contrib(i + 1, j + 1, k + 1, x3, y3, z3);
+    (32.0 * (n0 + n1 + n2 + n3)).clamp(-1.0, 1.0)
+}
+
+/// Multi-octave Fractional Brownian Motion over deterministic 2D Simplex noise (`[-1.0, 1.0]`).
+pub fn fbm_2d(seed: u64, x: f64, y: f64, octaves: u8) -> f64 {
+    let count = octaves.clamp(1, 6);
+    let mut total = 0.0;
+    let mut amp = 0.5;
+    let mut freq = 1.0;
+    let mut norm = 0.0;
+    for oct in 0..count {
+        total += noise_2d(seed.wrapping_add(u64::from(oct) * 97), x * freq, y * freq) * amp;
+        norm += amp;
+        amp *= 0.5;
+        freq *= 2.0;
+    }
+    if norm > 1e-9 {
+        (total / norm).clamp(-1.0, 1.0)
+    } else {
+        0.0
+    }
 }

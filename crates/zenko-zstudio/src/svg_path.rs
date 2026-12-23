@@ -371,6 +371,139 @@ fn vec_angle(ux: f64, uy: f64, vx: f64, vy: f64) -> f64 {
     if ux * vy - uy * vx < 0.0 { -ang } else { ang }
 }
 
+/// Samples a `BezPath` into `sample_count` uniformly arc-length spaced points plus a `closed` flag.
+fn resample_bez_path_uniform(path: &BezPath, sample_count: usize) -> (Vec<Point>, bool) {
+    let n = sample_count.clamp(8, 256);
+    let mut dense: Vec<Point> = Vec::with_capacity(n * 2);
+    let mut closed = false;
+    let mut cur = Point::ZERO;
+    let mut start = Point::ZERO;
+
+    for el in path.elements() {
+        match *el {
+            PathEl::MoveTo(p) => {
+                cur = p;
+                start = p;
+                if dense.is_empty() {
+                    dense.push(p);
+                }
+            }
+            PathEl::LineTo(p) => {
+                dense.push(p);
+                cur = p;
+            }
+            PathEl::QuadTo(p1, p2) => {
+                for step in 1..=8 {
+                    let u = f64::from(step) / 8.0;
+                    let inv = 1.0 - u;
+                    let x = inv * inv * cur.x + 2.0 * inv * u * p1.x + u * u * p2.x;
+                    let y = inv * inv * cur.y + 2.0 * inv * u * p1.y + u * u * p2.y;
+                    dense.push(Point::new(x, y));
+                }
+                cur = p2;
+            }
+            PathEl::CurveTo(p1, p2, p3) => {
+                for step in 1..=12 {
+                    let u = f64::from(step) / 12.0;
+                    let inv = 1.0 - u;
+                    let x = inv * inv * inv * cur.x
+                        + 3.0 * inv * inv * u * p1.x
+                        + 3.0 * inv * u * u * p2.x
+                        + u * u * u * p3.x;
+                    let y = inv * inv * inv * cur.y
+                        + 3.0 * inv * inv * u * p1.y
+                        + 3.0 * inv * u * u * p2.y
+                        + u * u * u * p3.y;
+                    dense.push(Point::new(x, y));
+                }
+                cur = p3;
+            }
+            PathEl::ClosePath => {
+                closed = true;
+                if cur.distance(start) > 1e-4 {
+                    dense.push(start);
+                }
+                cur = start;
+            }
+        }
+    }
+
+    if dense.len() < 2 {
+        let p = dense.first().copied().unwrap_or(Point::ZERO);
+        return (vec![p; n], closed);
+    }
+
+    let mut cum = Vec::with_capacity(dense.len());
+    cum.push(0.0_f64);
+    for w in dense.windows(2) {
+        let prev = cum.last().copied().unwrap_or(0.0);
+        cum.push(prev + w[0].distance(w[1]));
+    }
+    let total_len = cum.last().copied().unwrap_or(0.0);
+    if total_len < 1e-6 {
+        return (vec![dense[0]; n], closed);
+    }
+
+    let mut out = Vec::with_capacity(n);
+    let mut seg_idx = 0usize;
+    let denom = (n - 1).max(1) as f64;
+    for i in 0..n {
+        let target = total_len * (i as f64) / denom;
+        while seg_idx + 1 < cum.len() - 1 && cum[seg_idx + 1] < target {
+            seg_idx += 1;
+        }
+        let d0 = cum[seg_idx];
+        let d1 = cum[seg_idx + 1];
+        let frac = if (d1 - d0) > 1e-9 {
+            ((target - d0) / (d1 - d0)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let p0 = dense[seg_idx];
+        let p1 = dense[seg_idx + 1];
+        out.push(Point::new(
+            p0.x + (p1.x - p0.x) * frac,
+            p0.y + (p1.y - p0.y) * frac,
+        ));
+    }
+    (out, closed)
+}
+
+/// Smoothly morphs between two arbitrary `BezPath` shapes using uniform arc-length contour
+/// resampling (Remotion `@remotion/paths` `interpolatePath` equivalent in pure Rust).
+pub fn interpolate_bez_path(a: &BezPath, b: &BezPath, t: f64, sample_count: usize) -> BezPath {
+    let u = t.clamp(0.0, 1.0);
+    if u <= 1e-5 {
+        return a.clone();
+    }
+    if u >= 1.0 - 1e-5 {
+        return b.clone();
+    }
+    let (pts_a, closed_a) = resample_bez_path_uniform(a, sample_count);
+    let (pts_b, closed_b) = resample_bez_path_uniform(b, sample_count);
+    let mut out = BezPath::new();
+    for (idx, (pa, pb)) in pts_a.iter().zip(pts_b.iter()).enumerate() {
+        let p = Point::new(pa.x + (pb.x - pa.x) * u, pa.y + (pb.y - pa.y) * u);
+        if idx == 0 {
+            out.move_to(p);
+        } else {
+            out.line_to(p);
+        }
+    }
+    if closed_a || closed_b {
+        out.close_path();
+    }
+    out
+}
+
+/// Convenience helper morphing two SVG path `d` strings at progress `t` in `[0.0, 1.0]`.
+pub fn interpolate_svg_path_d(a_d: &str, b_d: &str, t: f64) -> String {
+    let a = parse_svg_path_d(a_d);
+    let b = parse_svg_path_d(b_d);
+    let morphed = interpolate_bez_path(&a, &b, t, 64);
+    bez_path_to_svg_d(&morphed)
+}
+
 struct PathCursor<'a> {
     bytes: &'a [u8],
     pos: usize,

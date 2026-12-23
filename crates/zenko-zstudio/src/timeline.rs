@@ -3,13 +3,18 @@
 
 use crate::constants::{
     DEFAULT_ANIM_FPS, DEFAULT_SCENE_DURATION_SEC, DEFAULT_TRANSITION_SEC, MAX_ANIM_DIM,
-    MAX_ANIM_FPS, MAX_ANIM_FRAMES, MAX_MOTION_SCENES, MAX_MOTION_TRACKS_PER_SCENE,
+    MAX_ANIM_FPS, MAX_ANIM_FRAMES, MAX_MOTION_SCENES, MAX_MOTION_TRACKS_PER_SCENE, Rgba8,
 };
 use crate::diagram::{DiagramSpec, compile_diagram_to_scene};
 use crate::error::{ZStudioError, ZStudioResult};
 use crate::layout::{DrawCmd, ResolvedScene, resolve_scene};
-use crate::motion::{EasingKind, FrameClock, interpolate_clamped};
-use crate::render_raster::StudioRasterSession;
+use crate::motion::{
+    EasingKind, FrameClock, eval_track_local_time, interpolate_clamped, interpolate_rgba_oklab,
+    noise_2d,
+};
+use crate::render_raster::{
+    StudioRasterSession, blend_pixmaps_average, composite_pixmaps_transition,
+};
 use crate::scene::{
     BackgroundSpec, BoxStyle, FlexAlign, FlexJustify, PaintSpec, ResolvedPaint, SceneNode,
     StudioCanvasSpec, TextAlign,
@@ -19,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use vello_cpu::Pixmap;
 use vello_cpu::kurbo::Affine;
+use zenko_zcraft::constants::{DEFAULT_DECK_THEME_ID, DocumentTheme, resolve_theme};
 
 /// Top-level multi-scene motion graphics & animation specification.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -41,6 +47,12 @@ pub struct StudioMotionSpec {
     pub padding: Option<f32>,
     #[serde(default)]
     pub seed: Option<u64>,
+    /// Optional shutter-angle temporal motion blur sub-frame sample count (`1` = off, `2..=8` = smooth blur).
+    #[serde(default)]
+    pub motion_blur_samples: Option<u8>,
+    /// Shutter angle in degrees for motion blur (`0.0..=360.0`, default `180.0` cinematic 180-degree shutter).
+    #[serde(default)]
+    pub shutter_angle_deg: Option<f32>,
     #[serde(default)]
     pub scenes: Vec<MotionSceneSpec>,
 }
@@ -54,6 +66,26 @@ pub enum SceneTransitionKind {
     SlideLeft,
     SlideUp,
     ZoomIn,
+    WipeLeft,
+    WipeUp,
+    ClockWipe,
+    Iris,
+    Flip,
+    BlurDissolve,
+}
+
+impl SceneTransitionKind {
+    pub const fn is_pixel_composited(self) -> bool {
+        matches!(
+            self,
+            Self::WipeLeft
+                | Self::WipeUp
+                | Self::ClockWipe
+                | Self::Iris
+                | Self::Flip
+                | Self::BlurDissolve
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,9 +149,16 @@ pub enum MotionProperty {
     TranslateX,
     TranslateY,
     RotationDeg,
+    Scale,
     TrimEnd,
+    Morph,
     Progress,
     Typewriter,
+    Color,
+    NoiseDriftX,
+    NoiseDriftY,
+    SpotlightX,
+    SpotlightY,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -127,7 +166,9 @@ pub struct MotionTrack {
     /// Target `BoxStyle::id` or `"*"` for all top-level children/layers.
     pub target_id: String,
     pub property: MotionProperty,
+    #[serde(default)]
     pub from: f32,
+    #[serde(default = "default_one")]
     pub to: f32,
     #[serde(default)]
     pub start_sec: f32,
@@ -137,6 +178,21 @@ pub struct MotionTrack {
     pub easing: EasingKind,
     #[serde(default)]
     pub stagger_sec: f32,
+    /// Optional repeating loop period in seconds (Remotion `<Loop>` combinator).
+    #[serde(default)]
+    pub loop_duration_sec: Option<f32>,
+    /// Optional frozen evaluation timestamp in seconds (Remotion `<Freeze>` combinator).
+    #[serde(default)]
+    pub freeze_at_sec: Option<f32>,
+    /// Optional starting color hex/token when `property == MotionProperty::Color` (Oklab interpolation).
+    #[serde(default)]
+    pub color_from: Option<String>,
+    /// Optional ending color hex/token when `property == MotionProperty::Color` (Oklab interpolation).
+    #[serde(default)]
+    pub color_to: Option<String>,
+    /// Optional spatial/temporal frequency multiplier for `NoiseDriftX` / `NoiseDriftY` (default `1.0`).
+    #[serde(default)]
+    pub noise_freq: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -153,6 +209,9 @@ pub struct CompiledMotionTimeline {
     pub clock: FrameClock,
     pub theme: Option<String>,
     pub title: Option<String>,
+    pub seed: u64,
+    pub motion_blur_samples: u8,
+    pub shutter_angle_deg: f32,
     pub scenes: Vec<CompiledSceneEntry>,
 }
 
@@ -256,6 +315,9 @@ impl StudioMotionSpec {
             clock: FrameClock::new(fps, cursor_frame.max(1)),
             theme: self.theme.clone(),
             title: self.title.clone(),
+            seed: self.seed.unwrap_or(0x5A45_4E4B_4F5F_3031),
+            motion_blur_samples: self.motion_blur_samples.unwrap_or(1).clamp(1, 8),
+            shutter_angle_deg: self.shutter_angle_deg.unwrap_or(180.0).clamp(0.0, 360.0),
             scenes: compiled_scenes,
         })
     }
@@ -305,28 +367,48 @@ impl CompiledMotionTimeline {
     /// Pure deterministic frame evaluation at exact integer `frame_index`.
     pub fn evaluate_frame(&self, frame_index: u32) -> ZStudioResult<ResolvedScene> {
         let f = frame_index.min(self.clock.total_frames.saturating_sub(1));
+        self.evaluate_at_time_sec(self.clock.time_sec(f))
+    }
+
+    /// Evaluates the scene at an arbitrary continuous timestamp `global_sec` (supports sub-frame
+    /// shutter-angle motion blur and arbitrary timestamp snapshots).
+    pub fn evaluate_at_time_sec(&self, global_sec: f64) -> ZStudioResult<ResolvedScene> {
+        let max_sec = self.clock.duration_sec();
+        let clamped_sec = global_sec.clamp(0.0, max_sec);
+        let approx_frame = ((clamped_sec * f64::from(self.clock.fps)).floor() as u32)
+            .min(self.clock.total_frames.saturating_sub(1));
         let active_idx = self
             .scenes
             .iter()
-            .position(|s| f >= s.start_frame && f < s.end_frame)
+            .position(|s| approx_frame >= s.start_frame && approx_frame < s.end_frame)
             .unwrap_or(self.scenes.len().saturating_sub(1));
 
         let active = &self.scenes[active_idx];
-        let local_frame = f.saturating_sub(active.start_frame);
-        let local_sec = self.clock.time_sec(local_frame);
+        let scene_start_sec = self.clock.time_sec(active.start_frame);
+        let local_sec = (clamped_sec - scene_start_sec).clamp(0.0, active.duration_sec);
+        let theme = resolve_theme(self.theme.as_deref().or(Some(DEFAULT_DECK_THEME_ID)));
 
-        let mut cur_scene = evaluate_single_scene(active, local_sec, self.width, self.height)?;
+        let mut cur_scene =
+            evaluate_single_scene(active, local_sec, self.width, self.height, self.seed, theme)?;
 
-        // Blend incoming transition over outgoing scene's final frame when inside transition window.
+        // Blend vector-level incoming transition over outgoing scene's final frame when active.
+        let trans_dur_sec = self.clock.time_sec(active.transition_frames);
         if active_idx > 0
             && active.transition_frames > 0
-            && local_frame < active.transition_frames
+            && local_sec < trans_dur_sec
+            && !active.transition_in.is_pixel_composited()
         {
             let prev = &self.scenes[active_idx - 1];
-            let prev_end_sec = prev.duration_sec;
-            let prev_scene = evaluate_single_scene(prev, prev_end_sec, self.width, self.height)?;
-            let progress = f64::from(local_frame) / f64::from(active.transition_frames.max(1));
-            let eased = EasingKind::EaseInOut.eval(progress, 0.4) as f32;
+            let prev_scene = evaluate_single_scene(
+                prev,
+                prev.duration_sec,
+                self.width,
+                self.height,
+                self.seed,
+                theme,
+            )?;
+            let progress = (local_sec / trans_dur_sec.max(1e-6)).clamp(0.0, 1.0);
+            let eased = EasingKind::EaseInOut.eval(progress, trans_dur_sec.max(0.2)) as f32;
             cur_scene = composite_transition(
                 prev_scene,
                 cur_scene,
@@ -338,6 +420,88 @@ impl CompiledMotionTimeline {
         }
 
         Ok(cur_scene)
+    }
+
+    /// Renders a single rasterized `Pixmap` at `global_sec`, handling pixel-composited geometric
+    /// mask transitions (`ClockWipe`, `Iris`, `WipeLeft`, `WipeUp`, `Flip`, `BlurDissolve`).
+    pub fn render_pixmap_at_sec(
+        &self,
+        session: &mut StudioRasterSession,
+        global_sec: f64,
+    ) -> ZStudioResult<Pixmap> {
+        let max_sec = self.clock.duration_sec();
+        let clamped_sec = global_sec.clamp(0.0, max_sec);
+        let approx_frame = ((clamped_sec * f64::from(self.clock.fps)).floor() as u32)
+            .min(self.clock.total_frames.saturating_sub(1));
+        let active_idx = self
+            .scenes
+            .iter()
+            .position(|s| approx_frame >= s.start_frame && approx_frame < s.end_frame)
+            .unwrap_or(self.scenes.len().saturating_sub(1));
+
+        let active = &self.scenes[active_idx];
+        let scene_start_sec = self.clock.time_sec(active.start_frame);
+        let local_sec = (clamped_sec - scene_start_sec).clamp(0.0, active.duration_sec);
+        let trans_dur_sec = self.clock.time_sec(active.transition_frames);
+
+        if active_idx > 0
+            && active.transition_frames > 0
+            && local_sec < trans_dur_sec
+            && active.transition_in.is_pixel_composited()
+        {
+            let theme = resolve_theme(self.theme.as_deref().or(Some(DEFAULT_DECK_THEME_ID)));
+            let prev = &self.scenes[active_idx - 1];
+            let prev_scene = evaluate_single_scene(
+                prev,
+                prev.duration_sec,
+                self.width,
+                self.height,
+                self.seed,
+                theme,
+            )?;
+            let next_scene = evaluate_single_scene(
+                active,
+                local_sec,
+                self.width,
+                self.height,
+                self.seed,
+                theme,
+            )?;
+            let prev_pm = session.render_pixmap(&prev_scene)?;
+            let next_pm = session.render_pixmap(&next_scene)?;
+            let progress = (local_sec / trans_dur_sec.max(1e-6)).clamp(0.0, 1.0);
+            let eased = EasingKind::EaseInOut.eval(progress, trans_dur_sec.max(0.2)) as f32;
+            return Ok(composite_pixmaps_transition(
+                &prev_pm,
+                &next_pm,
+                active.transition_in,
+                eased,
+            ));
+        }
+
+        let scene = self.evaluate_at_time_sec(clamped_sec)?;
+        session.render_pixmap(&scene)
+    }
+
+    /// Renders `frame_index` with optional deterministic shutter-angle temporal motion blur.
+    pub fn render_frame_pixmap(
+        &self,
+        session: &mut StudioRasterSession,
+        frame_index: u32,
+    ) -> ZStudioResult<Pixmap> {
+        let base_sec = self.clock.time_sec(frame_index);
+        let samples = usize::from(self.motion_blur_samples.clamp(1, 8));
+        if samples <= 1 || self.shutter_angle_deg <= 1.0 {
+            return self.render_pixmap_at_sec(session, base_sec);
+        }
+        let shutter_sec = (f64::from(self.shutter_angle_deg) / 360.0) / f64::from(self.clock.fps);
+        let mut sub_frames = Vec::with_capacity(samples);
+        for s in 0..samples {
+            let frac = (s as f64) / ((samples - 1) as f64) - 0.5;
+            let t_sec = (base_sec + frac * shutter_sec).max(0.0);
+            sub_frames.push(self.render_pixmap_at_sec(session, t_sec)?);
+        }
+        blend_pixmaps_average(&sub_frames)
     }
 
     /// Parallel multi-core frame rasterization (capped at 4 workers, each reusing a single
@@ -354,8 +518,7 @@ impl CompiledMotionTimeline {
             let mut session = StudioRasterSession::new(self.width, self.height)?;
             let mut out = Vec::with_capacity(total);
             for frame_idx in 0..self.clock.total_frames {
-                let scene = self.evaluate_frame(frame_idx)?;
-                out.push(session.render_pixmap(&scene)?);
+                out.push(self.render_frame_pixmap(&mut session, frame_idx)?);
             }
             return Ok(out);
         }
@@ -375,8 +538,7 @@ impl CompiledMotionTimeline {
                     let mut session = StudioRasterSession::new(self.width, self.height)?;
                     let mut slice = Vec::with_capacity(end - start);
                     for frame_idx in start..end {
-                        let scene = self.evaluate_frame(frame_idx as u32)?;
-                        slice.push(session.render_pixmap(&scene)?);
+                        slice.push(self.render_frame_pixmap(&mut session, frame_idx as u32)?);
                     }
                     Ok(slice)
                 }));
@@ -404,16 +566,18 @@ fn evaluate_single_scene(
     local_sec: f64,
     width: u32,
     height: u32,
+    seed: u64,
+    theme: &DocumentTheme,
 ) -> ZStudioResult<ResolvedScene> {
     let mut canvas = entry.base_canvas.clone();
 
     // 1. Apply explicit motion tracks onto SceneNode trees
     if !entry.tracks.is_empty() {
         if let Some(root) = canvas.root.as_mut() {
-            apply_tracks_to_node(root, &entry.tracks, local_sec, 0);
+            apply_tracks_to_node(root, &entry.tracks, local_sec, 0, seed, theme);
         }
         for (idx, layer) in canvas.layers.iter_mut().enumerate() {
-            apply_tracks_to_node(layer, &entry.tracks, local_sec, idx);
+            apply_tracks_to_node(layer, &entry.tracks, local_sec, idx, seed, theme);
         }
     }
 
@@ -481,6 +645,8 @@ fn apply_tracks_to_node(
     tracks: &[MotionTrack],
     local_sec: f64,
     sibling_idx: usize,
+    seed: u64,
+    theme: &DocumentTheme,
 ) {
     let node_id = node_style_ref(node).and_then(|s| s.id.as_deref()).map(ToOwned::to_owned);
 
@@ -491,8 +657,14 @@ fn apply_tracks_to_node(
             continue;
         }
         let start = f64::from(track.start_sec) + f64::from(track.stagger_sec) * (sibling_idx as f64);
-        let val = interpolate_clamped(
+        let eff_sec = eval_track_local_time(
             local_sec,
+            start,
+            track.loop_duration_sec.map(f64::from),
+            track.freeze_at_sec.map(f64::from),
+        );
+        let val = interpolate_clamped(
+            eff_sec,
             start,
             f64::from(track.duration_sec),
             track.from,
@@ -520,21 +692,79 @@ fn apply_tracks_to_node(
                     st.rotation_deg = Some(val);
                 }
             }
+            MotionProperty::Scale => {
+                if let Some(st) = node_style_mut(node) {
+                    st.scale = Some(val.clamp(0.05, 4.0));
+                }
+            }
             MotionProperty::TrimEnd => {
                 if let SceneNode::Path { trim_end, .. } = node {
                     *trim_end = Some(val.clamp(0.0, 1.0));
                 }
             }
-            MotionProperty::Progress => {
-                if let SceneNode::ProgressBar { progress, .. } = node {
-                    *progress = val.clamp(0.0, 1.0);
+            MotionProperty::Morph => {
+                if let SceneNode::Path { morph_progress, .. } = node {
+                    *morph_progress = Some(val.clamp(0.0, 1.0));
                 }
             }
+            MotionProperty::Progress => match node {
+                SceneNode::ProgressBar { progress, .. } => *progress = val.clamp(0.0, 1.0),
+                SceneNode::AnimatedCounter { progress, .. } => *progress = Some(val.clamp(0.0, 1.0)),
+                _ => {}
+            },
             MotionProperty::Typewriter => {
                 if let SceneNode::Text { text, .. } = node {
                     let chars: Vec<char> = text.chars().collect();
                     let keep = ((chars.len() as f32) * val.clamp(0.0, 1.0)).round() as usize;
                     *text = chars.into_iter().take(keep).collect();
+                }
+            }
+            MotionProperty::Color => {
+                if let (Some(cf), Some(ct)) = (track.color_from.as_deref(), track.color_to.as_deref())
+                    && let (Some(c0), Some(c1)) = (Rgba8::resolve(cf, theme), Rgba8::resolve(ct, theme))
+                {
+                    let frac = interpolate_clamped(
+                        eff_sec,
+                        start,
+                        f64::from(track.duration_sec),
+                        0.0,
+                        1.0,
+                        track.easing,
+                    );
+                    let blended = interpolate_rgba_oklab(c0, c1, frac);
+                    let hex = blended.to_hex_rgb();
+                    match node {
+                        SceneNode::Text { color, .. } => *color = Some(hex),
+                        _ => {
+                            if let Some(st) = node_style_mut(node) {
+                                st.fill = Some(PaintSpec::Color(hex));
+                            }
+                        }
+                    }
+                }
+            }
+            MotionProperty::NoiseDriftX => {
+                let freq = f64::from(track.noise_freq.unwrap_or(1.0).max(0.05));
+                let offset = (noise_2d(seed ^ 0xA11C, eff_sec * freq, sibling_idx as f64 * 1.7) as f32) * val;
+                if let Some(st) = node_style_mut(node) {
+                    st.x = Some(st.x.unwrap_or(0.0) + offset);
+                }
+            }
+            MotionProperty::NoiseDriftY => {
+                let freq = f64::from(track.noise_freq.unwrap_or(1.0).max(0.05));
+                let offset = (noise_2d(seed ^ 0xB22D, eff_sec * freq, sibling_idx as f64 * 2.3) as f32) * val;
+                if let Some(st) = node_style_mut(node) {
+                    st.y = Some(st.y.unwrap_or(0.0) + offset);
+                }
+            }
+            MotionProperty::SpotlightX => {
+                if let SceneNode::SpotlightCallout { target_x, .. } = node {
+                    *target_x = val;
+                }
+            }
+            MotionProperty::SpotlightY => {
+                if let SceneNode::SpotlightCallout { target_y, .. } = node {
+                    *target_y = val;
                 }
             }
         }
@@ -545,9 +775,10 @@ fn apply_tracks_to_node(
         | SceneNode::Column { children, .. }
         | SceneNode::Grid { children, .. }
         | SceneNode::Stack { children, .. }
-        | SceneNode::Card { children, .. } => {
+        | SceneNode::Card { children, .. }
+        | SceneNode::DeviceMockup { children, .. } => {
             for (ci, ch) in children.iter_mut().enumerate() {
-                apply_tracks_to_node(ch, tracks, local_sec, ci);
+                apply_tracks_to_node(ch, tracks, local_sec, ci, seed, theme);
             }
         }
         _ => {}
@@ -693,6 +924,22 @@ fn composite_transition(
             }
             for mut c in next.commands.drain(next_fg_start..) {
                 transform_draw_cmd(&mut c, 0.0, 22.0 * (1.0 - t), t);
+                combined.push(c);
+            }
+        }
+        // Pixel-composited transitions fall back cleanly to crossfade when evaluated purely as SVG commands.
+        SceneTransitionKind::WipeLeft
+        | SceneTransitionKind::WipeUp
+        | SceneTransitionKind::ClockWipe
+        | SceneTransitionKind::Iris
+        | SceneTransitionKind::Flip
+        | SceneTransitionKind::BlurDissolve => {
+            for mut c in prev.commands.drain(prev_fg_start..) {
+                transform_draw_cmd(&mut c, 0.0, 0.0, 1.0 - t);
+                combined.push(c);
+            }
+            for mut c in next.commands.drain(next_fg_start..) {
+                transform_draw_cmd(&mut c, 0.0, 0.0, t);
                 combined.push(c);
             }
         }
@@ -853,7 +1100,10 @@ fn node_style_ref(node: &SceneNode) -> Option<&BoxStyle> {
         | SceneNode::Chart { style, .. }
         | SceneNode::QrCode { style, .. }
         | SceneNode::SvgEmbed { style, .. }
-        | SceneNode::Image { style, .. } => Some(style),
+        | SceneNode::Image { style, .. }
+        | SceneNode::AnimatedCounter { style, .. }
+        | SceneNode::DeviceMockup { style, .. }
+        | SceneNode::SpotlightCallout { style, .. } => Some(style),
         SceneNode::Spacer { .. } => None,
     }
 }
@@ -879,11 +1129,18 @@ fn node_style_mut(node: &mut SceneNode) -> Option<&mut BoxStyle> {
         | SceneNode::Chart { style, .. }
         | SceneNode::QrCode { style, .. }
         | SceneNode::SvgEmbed { style, .. }
-        | SceneNode::Image { style, .. } => Some(style),
+        | SceneNode::Image { style, .. }
+        | SceneNode::AnimatedCounter { style, .. }
+        | SceneNode::DeviceMockup { style, .. }
+        | SceneNode::SpotlightCallout { style, .. } => Some(style),
         SceneNode::Spacer { .. } => None,
     }
 }
 
 fn default_track_dur() -> f32 {
     0.6
+}
+
+fn default_one() -> f32 {
+    1.0
 }

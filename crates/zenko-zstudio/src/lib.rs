@@ -51,22 +51,26 @@ pub use encode_video::{
     encode_pixmaps_to_video, ffmpeg_is_available, render_studio_video, wav_duration_sec,
 };
 pub use error::{ZStudioError, ZStudioResult};
-pub use layout::{DrawCmd, ResolvedScene, resolve_scene};
+pub use layout::{DrawCmd, ResolvedScene, format_counter_number, resolve_scene};
 pub use motion::{
     EasingKind, FrameClock, SpringConfig, StudioRng, eval_cubic_bezier, eval_spring,
-    interpolate_clamped,
+    eval_track_local_time, fbm_2d, interpolate_clamped, interpolate_rgba_oklab, noise_2d, noise_3d,
 };
 pub use render_raster::{
-    StudioRasterSession, render_scene_to_pixmap, render_scene_to_png, render_scene_to_webp,
+    StudioRasterSession, blend_pixmaps_average, composite_pixmaps_transition,
+    render_scene_to_pixmap, render_scene_to_png, render_scene_to_webp,
 };
 pub use render_svg::render_scene_to_svg;
 pub use scene::{
-    BackgroundSpec, BoxStyle, FlexAlign, FlexJustify, GradientPaintSpec, GradientStopSpec,
-    ImageFit, LayoutAudit, PaintSpec, ResolvedPaint, SceneNode, ShadowSpec, StudioCanvasSpec,
-    StudioRenderReceipt, TerminalEntry, TextAlign,
+    BackgroundSpec, BoxStyle, DeviceFrameKind, FlexAlign, FlexJustify, GradientPaintSpec,
+    GradientStopSpec, ImageFit, LayoutAudit, PaintSpec, ResolvedPaint, SceneNode, ShadowSpec,
+    StudioCanvasSpec, StudioRenderReceipt, TerminalEntry, TextAlign,
 };
 pub use storyboard::{MotionQaReport, StoryboardReceipt, render_motion_storyboard};
-pub use svg_path::{bez_path_to_svg_d, parse_svg_path_d, trim_bez_path};
+pub use svg_path::{
+    bez_path_to_svg_d, interpolate_bez_path, interpolate_svg_path_d, parse_svg_path_d,
+    trim_bez_path,
+};
 pub use templates::{
     StudioTemplateInfo, compile_studio_template, find_studio_template, list_studio_templates,
 };
@@ -664,5 +668,192 @@ mod tests {
         let stitched = concat_scene_wav_tracks(&[(Some(fake_wav), 1.5), (None, 1.0)], 24000)
             .expect("concat wav");
         assert!((wav_duration_sec(&stitched).unwrap() - 2.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn wave1_oklab_simplex_fit_text_morph_mockups_spotlight_transitions_and_motion_blur() {
+        // 1. Perceptual Oklab color interpolation stays vibrant at midpoint (not muddy gray)
+        let red = Rgba8::new(234, 88, 41, 255);
+        let cyan = Rgba8::new(6, 182, 212, 255);
+        let mid = interpolate_rgba_oklab(red, cyan, 0.5);
+        assert_eq!(mid.a, 255);
+        assert!(mid.r.max(mid.g).max(mid.b) > 130);
+        assert_eq!(interpolate_rgba_oklab(red, cyan, 0.0), red);
+        assert_eq!(interpolate_rgba_oklab(red, cyan, 1.0), cyan);
+
+        // 2. Deterministic 2D/3D Simplex noise & fBM bounded in [-1, 1] and reproducible
+        let n2a = noise_2d(42, 1.25, 3.75);
+        let n2b = noise_2d(42, 1.25, 3.75);
+        assert!((n2a - n2b).abs() < 1e-12);
+        assert!((-1.0..=1.0).contains(&n2a));
+        let n3 = noise_3d(42, 0.5, 1.5, 2.5);
+        assert!((-1.0..=1.0).contains(&n3));
+        let fbm = fbm_2d(42, 0.3, 0.7, 4);
+        assert!((-1.0..=1.0).contains(&fbm));
+
+        // 3. Binary-search fit_text prevents clipping on long headline in narrow box
+        let fonts = text_shape::StudioFontSet::load_cached().expect("fonts");
+        let fitted = fonts.fit_text_size_px(
+            "Zenko Pure-Rust Visual Studio",
+            220.0,
+            Some(36.0),
+            10.0,
+            64.0,
+            1.2,
+            Some(1),
+            text_shape::StudioFontStyle::Bold,
+        );
+        assert!(fitted < 64.0 && fitted >= 10.0);
+        assert!(fonts.measure_width_px("Zenko Pure-Rust Visual Studio", fitted, text_shape::StudioFontStyle::Bold) <= 222.0);
+
+        // 4. SVG arc-length path morphing (square -> triangle)
+        let morphed_d = interpolate_svg_path_d(
+            "M 0 0 L 100 0 L 100 100 L 0 100 Z",
+            "M 50 0 L 100 100 L 0 100 Z",
+            0.5,
+        );
+        assert!(
+            morphed_d.starts_with('M') && morphed_d.ends_with('Z') && morphed_d.contains('L'),
+            "unexpected morphed path: {morphed_d}"
+        );
+
+        // 5. AnimatedCounter formatting
+        assert_eq!(format_counter_number(14250.75, 2, true, "$", " MRR"), "$14,250.75 MRR");
+        assert_eq!(format_counter_number(99.9, 1, false, "", "%"), "99.9%");
+
+        // 6. DeviceMockup (all frames) + AnimatedCounter + SpotlightCallout + Morph Path render to SVG & PNG cleanly
+        let showcase = StudioCanvasSpec {
+            width: Some(960),
+            height: Some(540),
+            root: Some(SceneNode::Row {
+                gap: Some(24.0),
+                align: FlexAlign::Stretch,
+                justify: FlexJustify::Start,
+                style: BoxStyle::default(),
+                children: vec![
+                    SceneNode::DeviceMockup {
+                        frame: DeviceFrameKind::BrowserFrame,
+                        title: Some("Zenko WebUI".into()),
+                        url: Some("https://zenko.dev/studio".into()),
+                        style: BoxStyle { flex: Some(2.0), ..Default::default() },
+                        children: vec![SceneNode::Column {
+                            gap: Some(12.0),
+                            align: FlexAlign::Stretch,
+                            justify: FlexJustify::Start,
+                            style: BoxStyle::default(),
+                            children: vec![
+                                SceneNode::Text {
+                                    text: "Programmatic Visual Studio with Auto-Fit Typography".into(),
+                                    size: Some(48.0),
+                                    bold: true,
+                                    italic: false,
+                                    mono: false,
+                                    color: Some("fg".into()),
+                                    align: TextAlign::Left,
+                                    line_height: Some(1.15),
+                                    max_lines: Some(1),
+                                    letter_spacing: None,
+                                    style: BoxStyle { fit_text: true, min_font_size: Some(12.0), ..Default::default() },
+                                },
+                                SceneNode::AnimatedCounter {
+                                    from: 0.0,
+                                    to: 128_500.0,
+                                    progress: Some(0.85),
+                                    prefix: Some("$".into()),
+                                    suffix: Some("/mo".into()),
+                                    decimals: Some(0),
+                                    thousands_sep: true,
+                                    label: Some("Run Rate".into()),
+                                    size: Some(42.0),
+                                    accent: true,
+                                    style: BoxStyle::default(),
+                                },
+                                SceneNode::Path {
+                                    d: "M 0 0 L 80 0 L 80 80 L 0 80 Z".into(),
+                                    morph_to: Some("M 40 0 L 80 80 L 0 80 Z".into()),
+                                    morph_progress: Some(0.5),
+                                    trim_start: None,
+                                    trim_end: None,
+                                    dashed: false,
+                                    style: BoxStyle {
+                                        stroke: Some("accent".into()),
+                                        stroke_width: Some(3.0),
+                                        ..Default::default()
+                                    },
+                                },
+                            ],
+                        }],
+                    },
+                    SceneNode::DeviceMockup {
+                        frame: DeviceFrameKind::IphonePro,
+                        title: None,
+                        url: None,
+                        style: BoxStyle { flex: Some(1.0), ..Default::default() },
+                        children: vec![SceneNode::Badge {
+                            text: "Mobile Ready".into(),
+                            accent: true,
+                            size: Some(13.0),
+                            style: BoxStyle::default(),
+                        }],
+                    },
+                ],
+            }),
+            layers: vec![SceneNode::SpotlightCallout {
+                target_x: 72.0,
+                target_y: 165.0,
+                target_w: 280.0,
+                target_h: 120.0,
+                dim_opacity: Some(0.5),
+                label: Some("Live Auto-Fit KPI".into()),
+                ring_width: Some(2.5),
+                style: BoxStyle::default(),
+            }],
+            ..Default::default()
+        };
+        let (svg_bytes, svg_rcpt) = render_studio_scene(&showcase, StudioImageFormat::Svg).expect("wave1 svg");
+        let svg_str = String::from_utf8(svg_bytes).expect("utf8");
+        assert!(svg_str.contains("Live Auto-Fit KPI"));
+        assert!(svg_str.contains("https://zenko.dev/studio"));
+        assert_eq!(svg_rcpt.audit.clipped_text_count, 0);
+        let (png_bytes, _) = render_studio_scene(&showcase, StudioImageFormat::Png).expect("wave1 png");
+        assert!(png_bytes.starts_with(b"\x89PNG"));
+
+        // 7. Pixel-composited transitions (ClockWipe, Iris, WipeLeft, WipeUp, Flip, BlurDissolve) + Shutter-Angle Motion Blur!
+        for trans in [
+            SceneTransitionKind::WipeLeft,
+            SceneTransitionKind::WipeUp,
+            SceneTransitionKind::ClockWipe,
+            SceneTransitionKind::Iris,
+            SceneTransitionKind::Flip,
+            SceneTransitionKind::BlurDissolve,
+        ] {
+            let spec = StudioMotionSpec {
+                width: Some(160),
+                height: Some(90),
+                fps: Some(6),
+                motion_blur_samples: Some(2),
+                shutter_angle_deg: Some(180.0),
+                scenes: vec![
+                    MotionSceneSpec {
+                        duration_sec: Some(0.5),
+                        template: Some("og_card".into()),
+                        entrance: EntrancePreset::None,
+                        ..Default::default()
+                    },
+                    MotionSceneSpec {
+                        duration_sec: Some(0.5),
+                        template: Some("quote_card".into()),
+                        entrance: EntrancePreset::FadeUp,
+                        transition_in: trans,
+                        transition_sec: Some(0.35),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            };
+            let timeline = spec.compile().expect("compile transition");
+            let frames = timeline.render_all_pixmaps().expect("render transition + motion blur");
+            assert_eq!(frames.len(), 6);
+        }
     }
 }

@@ -4,6 +4,16 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.276] - 2026-12-23
+
+Shipped **Zenko ZStudio Upgrade Wave 1 (Pro Motion Graphics, Auto-Fit Typography, SVG Path Morphing, Device Mockups, Spotlight Callout, Geometric Transitions & Shutter-Angle Motion Blur)** inspired by Remotion and HyperFrames, 100% pure Rust with zero new external crates.
+
+### Motion Graphics, Typography, Mockups & Transitions (`crates/zenko-zstudio/src/{constants,motion,svg_path,text_shape,scene,layout,diagram,render_raster,timeline,storyboard,lib}.rs`, `crates/zenko-core/src/constants.rs`, `crates/zenko-tools/src/zstudio_tool.rs`)
+- **Perceptual `Oklab` Color Interpolation & 2D/3D Simplex Noise (`motion.rs`):** Added exact Björn Ottosson `Oklab` color interpolation (`interpolate_rgba_oklab`) for vibrant midpoint-accurate color animations, deterministic pure-Rust 2D/3D Simplex noise + multi-octave fBM (`noise_2d`, `noise_3d`, `fbm_2d`), and Remotion-style `<Loop>` / `<Freeze>` track timing combinators (`eval_track_local_time`).
+- **Deterministic Binary-Search `fit_text` & SVG Shape Morphing (`text_shape.rs`, `svg_path.rs`):** Added `fit_text_size_px` (10-step binary search over real glyph metrics via `fit_text: true` + `min_font_size`) eliminating text clipping across aspect ratios, plus uniform arc-length contour resampling (`interpolate_bez_path`, `interpolate_svg_path_d`) powering `SceneNode::Path { morph_to, morph_progress }` and `MotionProperty::Morph`.
+- **Rich Visual Primitives (`scene.rs`, `layout.rs`):** Added `SceneNode::AnimatedCounter` (formatted eased rolling KPI counters with prefix/suffix/decimals/thousands separator + auto-fit), `SceneNode::DeviceMockup` (`macos_window`, `browser_frame`, `iphone_pro`, `ipad`, `terminal_pro` inheriting 60/30/10 theme tokens), and `SceneNode::SpotlightCallout` (portable 4-strip dimmed surround cutout + glowing accent focus ring + smart floating callout pill).
+- **Geometric Mask Transitions & Shutter-Angle Motion Blur (`render_raster.rs`, `timeline.rs`, `storyboard.rs`):** Added pixel-composited `wipe_left`, `wipe_up`, `clock_wipe`, `iris`, `flip`, and `blur_dissolve` (O(W*H) separable box blur) transitions, 7 new `MotionProperty` variants (`scale`, `morph`, `color`, `noise_drift_x`, `noise_drift_y`, `spotlight_x`, `spotlight_y`), and deterministic sub-frame shutter-angle temporal motion blur (`motion_blur_samples`, `shutter_angle_deg`).
+
 ## [0.1.275] - 2026-12-23
 
 Shipped **Zenko ZStudio Phase 3 (Pure-Rust H.264 MP4 Encoder, Kokoro TTS Voiceover Sync, ZCraft Deck-to-Video Bridge, HTTP Range Streaming & Native WebUI Video Player)** with zero new external crates.

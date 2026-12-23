@@ -110,6 +110,66 @@ impl StudioFontSet {
         self.loaded(style).measure_width_pt(size_px, text)
     }
 
+    /// Deterministic binary-search font-size solver (`@remotion/layout-utils` `fitText` equivalent):
+    /// finds the largest font size in `[min_size_px, max_size_px]` whose wrapped lines fit inside
+    /// `max_width_px`, optional `max_height_px`, and optional `max_lines` with zero truncation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fit_text_size_px(
+        &self,
+        text: &str,
+        max_width_px: f32,
+        max_height_px: Option<f32>,
+        min_size_px: f32,
+        max_size_px: f32,
+        line_height_mult: f32,
+        max_lines: Option<usize>,
+        style: StudioFontStyle,
+    ) -> f32 {
+        let lo_bound = min_size_px.clamp(8.0, 240.0);
+        let hi_bound = max_size_px.clamp(lo_bound, 240.0);
+        if text.trim().is_empty() || max_width_px <= 12.0 {
+            return lo_bound;
+        }
+        let lh_mult = line_height_mult.clamp(1.0, 3.0);
+        let fits = |sz: f32| -> bool {
+            let lines = self.loaded(style).wrap_text(sz, text, max_width_px);
+            if let Some(cap) = max_lines
+                && cap > 0
+                && lines.len() > cap
+            {
+                return false;
+            }
+            if lines
+                .iter()
+                .any(|line| self.measure_width_px(line, sz, style) > max_width_px + 1.0)
+            {
+                return false;
+            }
+            if let Some(max_h) = max_height_px {
+                let total_h = (lines.len().max(1) as f32) * (sz * lh_mult);
+                if total_h > max_h + 1.0 {
+                    return false;
+                }
+            }
+            true
+        };
+
+        if fits(hi_bound) {
+            return hi_bound;
+        }
+        let mut lo = lo_bound;
+        let mut hi = hi_bound;
+        for _ in 0..10 {
+            let mid = 0.5 * (lo + hi);
+            if fits(mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+
     /// Deterministically wraps `text` to `max_width_px`, enforcing optional `max_lines`
     /// with a clean `…` suffix when truncated.
     pub fn wrap_lines(

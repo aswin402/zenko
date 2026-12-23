@@ -10,11 +10,11 @@ use crate::constants::{
 };
 use crate::error::{ZStudioError, ZStudioResult};
 use crate::scene::{
-    BackgroundSpec, BoxStyle, FlexAlign, FlexJustify, ImageFit, LayoutAudit, PaintSpec,
-    ResolvedPaint, SceneNode, ShadowSpec, StudioCanvasSpec, TerminalEntry, TextAlign,
+    BackgroundSpec, BoxStyle, DeviceFrameKind, FlexAlign, FlexJustify, ImageFit, LayoutAudit,
+    PaintSpec, ResolvedPaint, SceneNode, ShadowSpec, StudioCanvasSpec, TerminalEntry, TextAlign,
     gradient_line_for_angle, resolve_stops,
 };
-use crate::svg_path::{parse_svg_path_d, trim_bez_path};
+use crate::svg_path::{interpolate_bez_path, parse_svg_path_d, trim_bez_path};
 use crate::text_shape::{StudioFontSet, StudioFontStyle};
 use std::f32::consts::PI;
 use std::sync::Arc;
@@ -421,7 +421,10 @@ fn node_flex(node: &SceneNode) -> f32 {
         | SceneNode::Chart { style, .. }
         | SceneNode::QrCode { style, .. }
         | SceneNode::SvgEmbed { style, .. }
-        | SceneNode::Image { style, .. } => style.flex.unwrap_or(0.0).max(0.0),
+        | SceneNode::Image { style, .. }
+        | SceneNode::AnimatedCounter { style, .. }
+        | SceneNode::DeviceMockup { style, .. }
+        | SceneNode::SpotlightCallout { style, .. } => style.flex.unwrap_or(0.0).max(0.0),
         SceneNode::Spacer { flex, .. } => flex.unwrap_or(0.0).max(0.0),
         SceneNode::Circle { .. }
         | SceneNode::Ellipse { .. }
@@ -445,12 +448,27 @@ fn measure_node(ctx: &LayoutCtx<'_>, node: &SceneNode, avail_w: f32, avail_h: f3
             style,
             ..
         } => {
-            let sz = size.unwrap_or(DEFAULT_FONT_SIZE_PX).clamp(8.0, 240.0);
-            let lh = sz * line_height.unwrap_or(DEFAULT_LINE_HEIGHT_MULT).clamp(1.0, 3.0);
             let fs = StudioFontStyle::from_flags(*bold, *italic, *mono);
             let pad = style.padding.unwrap_or(0.0);
             let box_w = style.width.unwrap_or(avail_w).max(16.0);
             let inner_w = (box_w - pad * 2.0).max(16.0);
+            let lh_mult = line_height.unwrap_or(DEFAULT_LINE_HEIGHT_MULT).clamp(1.0, 3.0);
+            let base_sz = size.unwrap_or(DEFAULT_FONT_SIZE_PX).clamp(8.0, 240.0);
+            let sz = if style.fit_text {
+                ctx.fonts.fit_text_size_px(
+                    text,
+                    inner_w,
+                    style.height.map(|bh| (bh - pad * 2.0).max(12.0)),
+                    style.min_font_size.unwrap_or(12.0),
+                    base_sz,
+                    lh_mult,
+                    *max_lines,
+                    fs,
+                )
+            } else {
+                base_sz
+            };
+            let lh = sz * lh_mult;
             let (lines, _) = ctx.fonts.wrap_lines(text, sz, inner_w, fs, *max_lines);
             let max_line_w = lines
                 .iter()
@@ -552,6 +570,27 @@ fn measure_node(ctx: &LayoutCtx<'_>, node: &SceneNode, avail_w: f32, avail_h: f3
         SceneNode::Line { x1, y1, x2, y2, .. } => ((x2 - x1).abs(), (y2 - y1).abs()),
         SceneNode::Path { style, .. } => {
             (style.width.unwrap_or(avail_w), style.height.unwrap_or(160.0))
+        }
+        SceneNode::AnimatedCounter { label, size, style, .. } => {
+            let sz = size.unwrap_or(44.0).clamp(16.0, 140.0);
+            let label_h = if label.is_some() { 26.0 } else { 0.0 };
+            (
+                style.width.unwrap_or(avail_w.min(300.0)),
+                style.height.unwrap_or(sz * 1.25 + label_h + 32.0),
+            )
+        }
+        SceneNode::DeviceMockup { frame, style, .. } => {
+            let (def_w, def_h) = match frame {
+                DeviceFrameKind::IphonePro => (300.0, 580.0),
+                DeviceFrameKind::Ipad => (520.0, 380.0),
+                DeviceFrameKind::MacosWindow
+                | DeviceFrameKind::BrowserFrame
+                | DeviceFrameKind::TerminalPro => (avail_w.min(820.0), 420.0),
+            };
+            (style.width.unwrap_or(def_w), style.height.unwrap_or(def_h))
+        }
+        SceneNode::SpotlightCallout { style, .. } => {
+            (style.width.unwrap_or(avail_w), style.height.unwrap_or(avail_h))
         }
         SceneNode::Card {
             eyebrow,
@@ -1127,17 +1166,32 @@ fn layout_node(
             let bh = style.height.unwrap_or(h);
             let local_bg = emit_box_chrome(ctx, bx, by, bw, bh, style, 0.0, op).unwrap_or(parent_bg);
             let pad = style.padding.unwrap_or(0.0);
-            let sz = size.unwrap_or(DEFAULT_FONT_SIZE_PX).clamp(8.0, 240.0);
-            let lh = sz * line_height.unwrap_or(DEFAULT_LINE_HEIGHT_MULT).clamp(1.0, 3.0);
+            let inner_w = (bw - pad * 2.0).max(16.0);
+            let lh_mult = line_height.unwrap_or(DEFAULT_LINE_HEIGHT_MULT).clamp(1.0, 3.0);
             let ls = letter_spacing.unwrap_or(0.0);
             let fs = StudioFontStyle::from_flags(*bold, *italic, *mono);
+            let base_sz = size.unwrap_or(DEFAULT_FONT_SIZE_PX).clamp(8.0, 240.0);
+            let sz = if style.fit_text {
+                ctx.fonts.fit_text_size_px(
+                    text,
+                    inner_w,
+                    Some((bh - pad * 2.0).max(12.0)),
+                    style.min_font_size.unwrap_or(12.0),
+                    base_sz,
+                    lh_mult,
+                    *max_lines,
+                    fs,
+                )
+            } else {
+                base_sz
+            };
+            let lh = sz * lh_mult;
             let col = color
                 .as_deref()
                 .and_then(|t| Rgba8::resolve(t, ctx.theme))
                 .unwrap_or_else(|| Rgba8::from_rgb(ctx.theme.ink_primary));
             ctx.record_contrast(col, local_bg);
 
-            let inner_w = (bw - pad * 2.0).max(16.0);
             let (lines, trunc) = ctx.fonts.wrap_lines(text, sz, inner_w, fs, *max_lines);
             if trunc {
                 ctx.audit.clipped_text_count += 1;
@@ -1567,6 +1621,8 @@ fn layout_node(
         }
         SceneNode::Path {
             d,
+            morph_to,
+            morph_progress,
             trim_start,
             trim_end,
             dashed,
@@ -1574,6 +1630,11 @@ fn layout_node(
         } => {
             let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
             let mut parsed = parse_svg_path_d(d);
+            if let Some(target_d) = morph_to {
+                let target_path = parse_svg_path_d(target_d);
+                let mp = f64::from(morph_progress.unwrap_or(0.0).clamp(0.0, 1.0));
+                parsed = interpolate_bez_path(&parsed, &target_path, mp, 64);
+            }
             if trim_start.is_some() || trim_end.is_some() {
                 parsed = trim_bez_path(
                     &parsed,
@@ -1595,6 +1656,445 @@ fn layout_node(
                 stroke,
                 opacity: op,
             });
+            Ok(())
+        }
+        SceneNode::AnimatedCounter {
+            from,
+            to,
+            progress,
+            prefix,
+            suffix,
+            decimals,
+            thousands_sep,
+            label,
+            size,
+            accent,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let bh = style.height.unwrap_or(h);
+            let pad = style.padding.unwrap_or(18.0);
+            let r = style.radius.unwrap_or(DEFAULT_CARD_RADIUS_PX);
+
+            let card_bg = if let Some(c) = emit_box_chrome(ctx, bx, by, bw, bh, style, r, op) {
+                c
+            } else {
+                let bg = Rgba8::from_rgb(ctx.theme.surface);
+                ctx.commands.push(DrawCmd::FillRect {
+                    x: bx,
+                    y: by,
+                    w: bw,
+                    h: bh,
+                    radius: r,
+                    paint: ResolvedPaint::Solid(bg),
+                    opacity: op,
+                    rotation_deg: style.rotation_deg.unwrap_or(0.0),
+                });
+                ctx.commands.push(DrawCmd::StrokeRect {
+                    x: bx,
+                    y: by,
+                    w: bw,
+                    h: bh,
+                    radius: r,
+                    color: if *accent {
+                        Rgba8::from_rgb(ctx.theme.accent)
+                    } else {
+                        Rgba8::from_rgb(ctx.theme.border)
+                    },
+                    width: if *accent { 1.8 } else { 1.0 },
+                    dash: Vec::new(),
+                    opacity: op,
+                    rotation_deg: style.rotation_deg.unwrap_or(0.0),
+                });
+                bg
+            };
+
+            let p = f64::from(progress.unwrap_or(1.0).clamp(0.0, 1.0));
+            let val = from + (to - from) * p;
+            let formatted = format_counter_number(
+                val,
+                decimals.unwrap_or(0),
+                *thousands_sep,
+                prefix.as_deref().unwrap_or(""),
+                suffix.as_deref().unwrap_or(""),
+            );
+            let inner_w = (bw - pad * 2.0).max(24.0);
+            let max_sz = size.unwrap_or(44.0).clamp(16.0, 140.0);
+            let sz = ctx.fonts.fit_text_size_px(
+                &formatted,
+                inner_w,
+                None,
+                style.min_font_size.unwrap_or(14.0),
+                max_sz,
+                1.15,
+                Some(1),
+                StudioFontStyle::Bold,
+            );
+            let num_col = if *accent {
+                Rgba8::from_rgb(ctx.theme.accent)
+            } else {
+                Rgba8::from_rgb(ctx.theme.ink_primary)
+            };
+            ctx.record_contrast(num_col, card_bg);
+
+            let mut cursor_y = by + pad;
+            if let Some(lbl) = label {
+                let muted = Rgba8::from_rgb(ctx.theme.ink_muted);
+                ctx.record_contrast(muted, card_bg);
+                ctx.commands.push(DrawCmd::TextLine {
+                    text: lbl.to_uppercase(),
+                    x: bx + pad,
+                    baseline_y: cursor_y + 12.0,
+                    size_px: 12.0,
+                    style: StudioFontStyle::Mono,
+                    color: muted,
+                    letter_spacing: 0.8,
+                    opacity: op,
+                });
+                cursor_y += 24.0;
+            }
+            ctx.commands.push(DrawCmd::TextLine {
+                text: formatted,
+                x: bx + pad,
+                baseline_y: cursor_y + sz * 0.88,
+                size_px: sz,
+                style: StudioFontStyle::Bold,
+                color: num_col,
+                letter_spacing: -0.5,
+                opacity: op,
+            });
+            ctx.record_bounds_check(bx, by, bw, bh);
+            Ok(())
+        }
+        SceneNode::DeviceMockup {
+            frame,
+            title,
+            url,
+            style,
+            children,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let bh = style.height.unwrap_or(h);
+            let surface = Rgba8::from_rgb(ctx.theme.surface);
+            let surface_alt = Rgba8::from_rgb(ctx.theme.surface_alt);
+            let page_bg = Rgba8::from_rgb(ctx.theme.page_bg);
+            let border = Rgba8::from_rgb(ctx.theme.border);
+            let muted = Rgba8::from_rgb(ctx.theme.ink_muted);
+            let accent = Rgba8::from_rgb(ctx.theme.accent);
+
+            let (outer_r, bezel, top_bar_h, bottom_bar_h) = match frame {
+                DeviceFrameKind::MacosWindow => (16.0_f32, 2.0_f32, 36.0_f32, 2.0_f32),
+                DeviceFrameKind::BrowserFrame => (16.0, 2.0, 46.0, 2.0),
+                DeviceFrameKind::TerminalPro => (14.0, 2.0, 34.0, 2.0),
+                DeviceFrameKind::IphonePro => (40.0, 12.0, 34.0, 24.0),
+                DeviceFrameKind::Ipad => (28.0, 14.0, 16.0, 16.0),
+            };
+            let radius = style.radius.unwrap_or(outer_r);
+
+            let shadow = style.shadow.unwrap_or(ShadowSpec {
+                dx: 0.0,
+                dy: 14.0,
+                blur: 28.0,
+                alpha: 0.36,
+            });
+            ctx.commands.push(DrawCmd::BlurredShadow {
+                x: bx + shadow.dx,
+                y: by + shadow.dy,
+                w: bw,
+                h: bh,
+                radius,
+                blur: shadow.blur,
+                color: Rgba8::new(0, 0, 0, (shadow.alpha.clamp(0.0, 1.0) * 255.0 * op) as u8),
+            });
+
+            ctx.commands.push(DrawCmd::FillRect {
+                x: bx,
+                y: by,
+                w: bw,
+                h: bh,
+                radius,
+                paint: ResolvedPaint::Solid(surface),
+                opacity: op,
+                rotation_deg: 0.0,
+            });
+            ctx.commands.push(DrawCmd::StrokeRect {
+                x: bx,
+                y: by,
+                w: bw,
+                h: bh,
+                radius,
+                color: border,
+                width: if matches!(frame, DeviceFrameKind::IphonePro | DeviceFrameKind::Ipad) {
+                    2.2
+                } else {
+                    1.2
+                },
+                dash: Vec::new(),
+                opacity: op,
+                rotation_deg: 0.0,
+            });
+
+            match frame {
+                DeviceFrameKind::MacosWindow
+                | DeviceFrameKind::BrowserFrame
+                | DeviceFrameKind::TerminalPro => {
+                    ctx.commands.push(DrawCmd::Line {
+                        x1: bx + 1.0,
+                        y1: by + top_bar_h,
+                        x2: bx + bw - 1.0,
+                        y2: by + top_bar_h,
+                        color: border,
+                        width: 1.0,
+                        dashed: false,
+                        opacity: op,
+                    });
+                    let dot_y = by + top_bar_h * 0.5;
+                    let dot_colors = [accent, border, border];
+                    for (di, col) in dot_colors.into_iter().enumerate() {
+                        ctx.commands.push(DrawCmd::Circle {
+                            cx: bx + 18.0 + (di as f32) * 16.0,
+                            cy: dot_y,
+                            r: 4.8,
+                            fill: Some(ResolvedPaint::Solid(col)),
+                            stroke: None,
+                            opacity: op,
+                        });
+                    }
+                    if matches!(frame, DeviceFrameKind::BrowserFrame) {
+                        let url_w = (bw * 0.52).clamp(120.0, 420.0);
+                        let url_h = 24.0;
+                        let url_x = bx + (bw - url_w) * 0.5;
+                        let url_y = by + (top_bar_h - url_h) * 0.5;
+                        ctx.commands.push(DrawCmd::FillRect {
+                            x: url_x,
+                            y: url_y,
+                            w: url_w,
+                            h: url_h,
+                            radius: 8.0,
+                            paint: ResolvedPaint::Solid(surface_alt),
+                            opacity: op,
+                            rotation_deg: 0.0,
+                        });
+                        let label_txt = url
+                            .as_deref()
+                            .or(title.as_deref())
+                            .unwrap_or("https://zenko.local");
+                        let tw = ctx.fonts.measure_width_px(label_txt, 11.5, StudioFontStyle::Mono);
+                        ctx.commands.push(DrawCmd::TextLine {
+                            text: label_txt.to_string(),
+                            x: url_x + ((url_w - tw) * 0.5).max(10.0),
+                            baseline_y: url_y + 15.5,
+                            size_px: 11.5,
+                            style: StudioFontStyle::Mono,
+                            color: muted,
+                            letter_spacing: 0.0,
+                            opacity: op,
+                        });
+                    } else if let Some(t) = title {
+                        let tw = ctx.fonts.measure_width_px(t, 12.5, StudioFontStyle::Mono);
+                        ctx.commands.push(DrawCmd::TextLine {
+                            text: t.clone(),
+                            x: bx + ((bw - tw) * 0.5).max(76.0),
+                            baseline_y: by + top_bar_h * 0.5 + 4.5,
+                            size_px: 12.5,
+                            style: StudioFontStyle::Mono,
+                            color: muted,
+                            letter_spacing: 0.0,
+                            opacity: op,
+                        });
+                    }
+                }
+                DeviceFrameKind::IphonePro => {
+                    let pill_w = (bw * 0.30).clamp(64.0, 110.0);
+                    let pill_h = 18.0;
+                    ctx.commands.push(DrawCmd::FillRect {
+                        x: bx + (bw - pill_w) * 0.5,
+                        y: by + 12.0,
+                        w: pill_w,
+                        h: pill_h,
+                        radius: 9.0,
+                        paint: ResolvedPaint::Solid(page_bg),
+                        opacity: op,
+                        rotation_deg: 0.0,
+                    });
+                    let bar_w = (bw * 0.34).clamp(60.0, 120.0);
+                    ctx.commands.push(DrawCmd::FillRect {
+                        x: bx + (bw - bar_w) * 0.5,
+                        y: by + bh - 14.0,
+                        w: bar_w,
+                        h: 4.0,
+                        radius: 2.0,
+                        paint: ResolvedPaint::Solid(muted),
+                        opacity: op * 0.65,
+                        rotation_deg: 0.0,
+                    });
+                }
+                DeviceFrameKind::Ipad => {
+                    ctx.commands.push(DrawCmd::Circle {
+                        cx: bx + bw * 0.5,
+                        cy: by + 8.0,
+                        r: 3.0,
+                        fill: Some(ResolvedPaint::Solid(border)),
+                        stroke: None,
+                        opacity: op,
+                    });
+                }
+            }
+
+            let vp_x = bx + bezel;
+            let vp_y = by + top_bar_h;
+            let vp_w = (bw - bezel * 2.0).max(24.0);
+            let vp_h = (bh - top_bar_h - bottom_bar_h).max(24.0);
+            let vp_r = (radius - bezel).max(4.0);
+            ctx.commands.push(DrawCmd::FillRect {
+                x: vp_x,
+                y: vp_y,
+                w: vp_w,
+                h: vp_h,
+                radius: vp_r,
+                paint: ResolvedPaint::Solid(page_bg),
+                opacity: op,
+                rotation_deg: 0.0,
+            });
+
+            let inner_pad = style.padding.unwrap_or(14.0);
+            let child_x = vp_x + inner_pad;
+            let child_y = vp_y + inner_pad;
+            let child_w = (vp_w - inner_pad * 2.0).max(16.0);
+            let child_h = (vp_h - inner_pad * 2.0).max(16.0);
+            for child in children {
+                layout_node(
+                    ctx,
+                    child,
+                    child_x,
+                    child_y,
+                    child_w,
+                    child_h,
+                    page_bg,
+                    op,
+                    depth + 1,
+                )?;
+            }
+            ctx.record_bounds_check(bx, by, bw, bh);
+            Ok(())
+        }
+        SceneNode::SpotlightCallout {
+            target_x,
+            target_y,
+            target_w,
+            target_h,
+            dim_opacity,
+            label,
+            ring_width,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let bh = style.height.unwrap_or(h);
+            let tx = target_x.clamp(bx, bx + bw);
+            let ty = target_y.clamp(by, by + bh);
+            let tw = target_w.clamp(8.0, (bx + bw - tx).max(8.0));
+            let th = target_h.clamp(8.0, (by + bh - ty).max(8.0));
+            let dim = dim_opacity.unwrap_or(0.58).clamp(0.0, 0.92) * op;
+            let dim_col = Rgba8::new(5, 5, 7, 255);
+
+            let strips = [
+                (bx, by, bw, (ty - by).max(0.0)),
+                (bx, ty + th, bw, (by + bh - (ty + th)).max(0.0)),
+                (bx, ty, (tx - bx).max(0.0), th),
+                (tx + tw, ty, (bx + bw - (tx + tw)).max(0.0), th),
+            ];
+            for (sx, sy, sw, sh) in strips {
+                if sw > 0.5 && sh > 0.5 {
+                    ctx.commands.push(DrawCmd::FillRect {
+                        x: sx,
+                        y: sy,
+                        w: sw,
+                        h: sh,
+                        radius: 0.0,
+                        paint: ResolvedPaint::Solid(dim_col),
+                        opacity: dim,
+                        rotation_deg: 0.0,
+                    });
+                }
+            }
+
+            let accent = style
+                .stroke
+                .as_deref()
+                .and_then(|s| Rgba8::resolve(s, ctx.theme))
+                .unwrap_or_else(|| Rgba8::from_rgb(ctx.theme.accent));
+            let rw = ring_width.unwrap_or(2.8).clamp(1.0, 10.0);
+            let rr = style.radius.unwrap_or(10.0);
+            ctx.commands.push(DrawCmd::StrokeRect {
+                x: tx - 2.0,
+                y: ty - 2.0,
+                w: tw + 4.0,
+                h: th + 4.0,
+                radius: rr + 2.0,
+                color: accent.with_alpha(95),
+                width: rw * 2.5,
+                dash: Vec::new(),
+                opacity: op,
+                rotation_deg: 0.0,
+            });
+            ctx.commands.push(DrawCmd::StrokeRect {
+                x: tx,
+                y: ty,
+                w: tw,
+                h: th,
+                radius: rr,
+                color: accent,
+                width: rw,
+                dash: Vec::new(),
+                opacity: op,
+                rotation_deg: 0.0,
+            });
+
+            if let Some(lbl) = label
+                && !lbl.trim().is_empty()
+            {
+                let font_sz = 14.0_f32;
+                let text_w = ctx.fonts.measure_width_px(lbl, font_sz, StudioFontStyle::Bold);
+                let pill_w = (text_w + 26.0).min(bw - 16.0);
+                let pill_h = 32.0;
+                let pill_x = (tx + (tw - pill_w) * 0.5).clamp(bx + 8.0, (bx + bw - pill_w - 8.0).max(bx + 8.0));
+                let pill_y = if ty - pill_h - 12.0 >= by + 8.0 {
+                    ty - pill_h - 12.0
+                } else {
+                    (ty + th + 12.0).min(by + bh - pill_h - 8.0)
+                };
+                let pill_fg = Rgba8::from_rgb(ctx.theme.accent_on_fill);
+                ctx.record_contrast(pill_fg, accent);
+                ctx.commands.push(DrawCmd::FillRect {
+                    x: pill_x,
+                    y: pill_y,
+                    w: pill_w,
+                    h: pill_h,
+                    radius: 999.0,
+                    paint: ResolvedPaint::Solid(accent),
+                    opacity: op,
+                    rotation_deg: 0.0,
+                });
+                ctx.commands.push(DrawCmd::TextLine {
+                    text: lbl.clone(),
+                    x: pill_x + 13.0,
+                    baseline_y: pill_y + 21.0,
+                    size_px: font_sz,
+                    style: StudioFontStyle::Bold,
+                    color: pill_fg,
+                    letter_spacing: 0.0,
+                    opacity: op,
+                });
+            }
             Ok(())
         }
         SceneNode::Chart { chart, style } => {
@@ -1698,6 +2198,47 @@ fn layout_node(
             Ok(())
         }
     }
+}
+
+pub fn format_counter_number(
+    value: f64,
+    decimals: u8,
+    thousands_sep: bool,
+    prefix: &str,
+    suffix: &str,
+) -> String {
+    let dec = usize::from(decimals.min(6));
+    let neg = value < 0.0;
+    let abs_v = value.abs();
+    let raw = format!("{abs_v:.dec$}");
+    let (int_part, frac_part) = match raw.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (raw.as_str(), None),
+    };
+    let grouped = if thousands_sep && int_part.len() > 3 {
+        let mut buf = String::with_capacity(int_part.len() + int_part.len() / 3);
+        for (idx, ch) in int_part.chars().rev().enumerate() {
+            if idx > 0 && idx % 3 == 0 {
+                buf.push(',');
+            }
+            buf.push(ch);
+        }
+        buf.chars().rev().collect()
+    } else {
+        int_part.to_string()
+    };
+    let mut out = String::with_capacity(prefix.len() + grouped.len() + dec + suffix.len() + 2);
+    if neg {
+        out.push('-');
+    }
+    out.push_str(prefix);
+    out.push_str(&grouped);
+    if let Some(f) = frac_part {
+        out.push('.');
+        out.push_str(f);
+    }
+    out.push_str(suffix);
+    out
 }
 
 pub fn emit_arrowhead(

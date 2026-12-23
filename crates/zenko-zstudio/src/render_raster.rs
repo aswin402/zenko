@@ -6,6 +6,7 @@ use crate::error::{ZStudioError, ZStudioResult};
 use crate::layout::{DrawCmd, ResolvedScene};
 use crate::scene::{ImageFit, ResolvedPaint};
 use crate::text_shape::StudioFontSet;
+use crate::timeline::SceneTransitionKind;
 use image_webp::{ColorType as WebpColorType, WebPEncoder};
 use std::io::Cursor;
 use std::sync::Arc;
@@ -91,6 +92,251 @@ pub fn render_scene_to_webp(scene: &ResolvedScene) -> ZStudioResult<Vec<u8>> {
         .encode(&rgba, w, h, WebpColorType::Rgba8)
         .map_err(|e| ZStudioError::encode(format!("WebP encoding failed: {e}")))?;
     Ok(out)
+}
+
+/// Blends multiple sub-frame premultiplied RGBA8 `Pixmap`s equally for deterministic shutter-angle
+/// temporal motion blur (zero external dependencies).
+pub fn blend_pixmaps_average(frames: &[Pixmap]) -> ZStudioResult<Pixmap> {
+    let Some(first) = frames.first() else {
+        return Err(ZStudioError::render("cannot average 0 pixmaps"));
+    };
+    if frames.len() == 1 {
+        return Ok(first.clone());
+    }
+    let w = first.width();
+    let h = first.height();
+    let byte_len = usize::from(w) * usize::from(h) * 4;
+    let mut accum = vec![0u32; byte_len];
+    let mut valid_count = 0u32;
+    for pm in frames {
+        let slice = pm.data_as_u8_slice();
+        if slice.len() != byte_len {
+            continue;
+        }
+        valid_count += 1;
+        for (acc, &b) in accum.iter_mut().zip(slice.iter()) {
+            *acc += u32::from(b);
+        }
+    }
+    let denom = valid_count.max(1);
+    let half = denom / 2;
+    let mut out = Pixmap::new(w, h);
+    let dst = out.data_as_u8_slice_mut();
+    for (d, &sum) in dst.iter_mut().zip(accum.iter()) {
+        *d = ((sum + half) / denom).min(255) as u8;
+    }
+    Ok(out)
+}
+
+/// Pixel-exact geometric mask & blur compositor for rich Remotion/HyperFrames transitions
+/// (`WipeLeft`, `WipeUp`, `ClockWipe`, `Iris`, `Flip`, `BlurDissolve`).
+pub fn composite_pixmaps_transition(
+    prev: &Pixmap,
+    next: &Pixmap,
+    kind: SceneTransitionKind,
+    t: f32,
+) -> Pixmap {
+    let u = t.clamp(0.0, 1.0);
+    if u <= 1e-4 {
+        return prev.clone();
+    }
+    if u >= 1.0 - 1e-4 {
+        return next.clone();
+    }
+    let w = next.width();
+    let h = next.height();
+    let wf = f32::from(w).max(1.0);
+    let hf = f32::from(h).max(1.0);
+    let a = prev.data_as_u8_slice();
+    let b = next.data_as_u8_slice();
+    if a.len() != b.len() {
+        return next.clone();
+    }
+
+    let mut out = Pixmap::new(w, h);
+    let dst = out.data_as_u8_slice_mut();
+    let wi = usize::from(w);
+    let hi = usize::from(h);
+
+    match kind {
+        SceneTransitionKind::WipeLeft => {
+            let edge = wf * (1.0 - u);
+            let feather = 6.0_f32;
+            for y in 0..hi {
+                let row = y * wi * 4;
+                for x in 0..wi {
+                    let m = (((x as f32) - edge) / feather + 0.5).clamp(0.0, 1.0);
+                    blend_pixel_rgba8(&mut dst[row + x * 4..row + x * 4 + 4], &a[row + x * 4..row + x * 4 + 4], &b[row + x * 4..row + x * 4 + 4], m);
+                }
+            }
+        }
+        SceneTransitionKind::WipeUp => {
+            let edge = hf * (1.0 - u);
+            let feather = 6.0_f32;
+            for y in 0..hi {
+                let m = (((y as f32) - edge) / feather + 0.5).clamp(0.0, 1.0);
+                let row = y * wi * 4;
+                for x in 0..wi {
+                    blend_pixel_rgba8(&mut dst[row + x * 4..row + x * 4 + 4], &a[row + x * 4..row + x * 4 + 4], &b[row + x * 4..row + x * 4 + 4], m);
+                }
+            }
+        }
+        SceneTransitionKind::ClockWipe => {
+            let cx = wf * 0.5;
+            let cy = hf * 0.5;
+            let target_ang = u * std::f32::consts::TAU;
+            let feather = 0.045_f32;
+            for y in 0..hi {
+                let dy = (y as f32) - cy;
+                let row = y * wi * 4;
+                for x in 0..wi {
+                    let dx = (x as f32) - cx;
+                    // Angle starts at 12 o'clock and sweeps clockwise in [0, TAU).
+                    let mut ang = dx.atan2(-dy);
+                    if ang < 0.0 {
+                        ang += std::f32::consts::TAU;
+                    }
+                    let m = ((target_ang - ang) / feather + 0.5).clamp(0.0, 1.0);
+                    blend_pixel_rgba8(&mut dst[row + x * 4..row + x * 4 + 4], &a[row + x * 4..row + x * 4 + 4], &b[row + x * 4..row + x * 4 + 4], m);
+                }
+            }
+        }
+        SceneTransitionKind::Iris => {
+            let cx = wf * 0.5;
+            let cy = hf * 0.5;
+            let max_r = (cx * cx + cy * cy).sqrt() + 4.0;
+            let cur_r = max_r * u;
+            let feather = 6.0_f32;
+            for y in 0..hi {
+                let dy = (y as f32) - cy;
+                let row = y * wi * 4;
+                for x in 0..wi {
+                    let dx = (x as f32) - cx;
+                    let dist = (dx * dx + dy * dy).sqrt();
+                    let m = ((cur_r - dist) / feather + 0.5).clamp(0.0, 1.0);
+                    blend_pixel_rgba8(&mut dst[row + x * 4..row + x * 4 + 4], &a[row + x * 4..row + x * 4 + 4], &b[row + x * 4..row + x * 4 + 4], m);
+                }
+            }
+        }
+        SceneTransitionKind::Flip => {
+            // Horizontal perspective squeeze-flip: first half shrinks `prev`, second half expands `next`.
+            let (src, scale_x) = if u < 0.5 {
+                (a, (1.0 - u * 2.0).max(0.02))
+            } else {
+                (b, ((u - 0.5) * 2.0).max(0.02))
+            };
+            let cx = wf * 0.5;
+            let shade = 0.72 + 0.28 * scale_x;
+            for y in 0..hi {
+                let row = y * wi * 4;
+                for x in 0..wi {
+                    let sx_f = cx + ((x as f32) - cx) / scale_x;
+                    if sx_f >= 0.0 && sx_f < wf {
+                        let sx = (sx_f as usize).min(wi - 1);
+                        let s_idx = row + sx * 4;
+                        let d_idx = row + x * 4;
+                        dst[d_idx] = (f32::from(src[s_idx]) * shade).round() as u8;
+                        dst[d_idx + 1] = (f32::from(src[s_idx + 1]) * shade).round() as u8;
+                        dst[d_idx + 2] = (f32::from(src[s_idx + 2]) * shade).round() as u8;
+                        dst[d_idx + 3] = src[s_idx + 3];
+                    } else {
+                        let d_idx = row + x * 4;
+                        dst[d_idx] = 10;
+                        dst[d_idx + 1] = 10;
+                        dst[d_idx + 2] = 11;
+                        dst[d_idx + 3] = 255;
+                    }
+                }
+            }
+        }
+        SceneTransitionKind::BlurDissolve => {
+            // Peak blur radius at u = 0.5, linearly crossfading blurred frames.
+            let blur_r = (((1.0 - (u * 2.0 - 1.0).abs()) * 7.0).round() as usize).clamp(1, 8);
+            let blur_a = separable_box_blur_rgba8(a, wi, hi, blur_r);
+            let blur_b = separable_box_blur_rgba8(b, wi, hi, blur_r);
+            for idx in (0..dst.len()).step_by(4) {
+                blend_pixel_rgba8(&mut dst[idx..idx + 4], &blur_a[idx..idx + 4], &blur_b[idx..idx + 4], u);
+            }
+        }
+        _ => {
+            for idx in (0..dst.len()).step_by(4) {
+                blend_pixel_rgba8(&mut dst[idx..idx + 4], &a[idx..idx + 4], &b[idx..idx + 4], u);
+            }
+        }
+    }
+    out
+}
+
+#[inline]
+fn blend_pixel_rgba8(dst: &mut [u8], a: &[u8], b: &[u8], m: f32) {
+    let inv = 1.0 - m;
+    dst[0] = (f32::from(a[0]) * inv + f32::from(b[0]) * m).round() as u8;
+    dst[1] = (f32::from(a[1]) * inv + f32::from(b[1]) * m).round() as u8;
+    dst[2] = (f32::from(a[2]) * inv + f32::from(b[2]) * m).round() as u8;
+    dst[3] = (f32::from(a[3]) * inv + f32::from(b[3]) * m).round() as u8;
+}
+
+/// Fast O(W*H) separable horizontal+vertical sliding-window box blur in pure Rust.
+fn separable_box_blur_rgba8(src: &[u8], w: usize, h: usize, radius: usize) -> Vec<u8> {
+    if radius == 0 || w == 0 || h == 0 {
+        return src.to_vec();
+    }
+    let r = radius.min(w.max(h));
+    let win = (2 * r + 1) as u32;
+    let mut tmp = vec![0u8; src.len()];
+    let mut out = vec![0u8; src.len()];
+
+    // Horizontal pass
+    for y in 0..h {
+        let row = y * w * 4;
+        let mut sums = [0u32; 4];
+        for k in -(r as isize)..=(r as isize) {
+            let sx = k.clamp(0, (w - 1) as isize) as usize;
+            let off = row + sx * 4;
+            for c in 0..4 {
+                sums[c] += u32::from(src[off + c]);
+            }
+        }
+        for x in 0..w {
+            let dst_off = row + x * 4;
+            for c in 0..4 {
+                tmp[dst_off + c] = (sums[c] / win) as u8;
+            }
+            let out_x = x.saturating_sub(r);
+            let in_x = (x + r + 1).min(w - 1);
+            let sub_off = row + out_x * 4;
+            let add_off = row + in_x * 4;
+            for c in 0..4 {
+                sums[c] = sums[c] + u32::from(src[add_off + c]) - u32::from(src[sub_off + c]);
+            }
+        }
+    }
+
+    // Vertical pass
+    for x in 0..w {
+        let mut sums = [0u32; 4];
+        for k in -(r as isize)..=(r as isize) {
+            let sy = k.clamp(0, (h - 1) as isize) as usize;
+            let off = (sy * w + x) * 4;
+            for c in 0..4 {
+                sums[c] += u32::from(tmp[off + c]);
+            }
+        }
+        for y in 0..h {
+            let dst_off = (y * w + x) * 4;
+            for c in 0..4 {
+                out[dst_off + c] = (sums[c] / win) as u8;
+            }
+            let out_y = y.saturating_sub(r);
+            let in_y = (y + r + 1).min(h - 1);
+            let sub_off = (out_y * w + x) * 4;
+            let add_off = (in_y * w + x) * 4;
+            for c in 0..4 {
+                sums[c] = sums[c] + u32::from(tmp[add_off + c]) - u32::from(tmp[sub_off + c]);
+            }
+        }
+    }
+    out
 }
 
 fn draw_resolved_scene(

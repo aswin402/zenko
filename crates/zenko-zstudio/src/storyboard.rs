@@ -85,7 +85,7 @@ pub fn render_motion_storyboard(
         {
             min_contrast = resolved.audit.min_contrast_ratio;
         }
-        let pm = session.render_pixmap(&resolved)?;
+        let pm = timeline.render_frame_pixmap(&mut session, frame_idx)?;
         if is_pixmap_uniform_blank(&pm) {
             blank_frames += 1;
         }
