@@ -127,11 +127,27 @@ fn dump_xlsx(bytes: &[u8], schema_report: OoxmlSchemaReport) -> ZCraftResult<ZCr
         let (rows_cnt, cols_cnt) = sheet.dimensions();
         let mut headers = Vec::new();
         let mut data_rows = Vec::new();
+        let dense_cells = u64::from(rows_cnt).saturating_mul(u64::from(cols_cnt));
+        let row_indices: Vec<u32> = if dense_cells <= crate::constants::MAX_DUMP_DENSE_CELLS {
+            (0..rows_cnt).collect()
+        } else {
+            // Guard against sparse sheets (e.g. a lone cell at XFD1048576): emit populated rows only.
+            let mut populated = std::collections::BTreeSet::new();
+            for coord in sheet.cells.keys() {
+                populated.insert(coord.row);
+            }
+            populated.into_iter().take(2_000).collect()
+        };
+        let effective_cols = if dense_cells <= crate::constants::MAX_DUMP_DENSE_CELLS {
+            cols_cnt
+        } else {
+            cols_cnt.min(256)
+        };
 
-        for r in 0..rows_cnt {
-            let mut row_vals = Vec::with_capacity(usize::from(cols_cnt));
-            let mut row_strs = Vec::with_capacity(usize::from(cols_cnt));
-            for c in 0..cols_cnt {
+        for r in row_indices {
+            let mut row_vals = Vec::with_capacity(usize::from(effective_cols));
+            let mut row_strs = Vec::with_capacity(usize::from(effective_cols));
+            for c in 0..effective_cols {
                 let coord = crate::sheets::CellCoord::new(r, c);
                 let cell = sheet.cells.get(&coord);
                 let json_val = match cell {

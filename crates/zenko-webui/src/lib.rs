@@ -1743,5 +1743,10 @@ mod tests {
                 .as_str()
                 .is_some_and(|m| m.contains("| Region | Revenue | Margin |") && m.contains("North"))
         );
+
+        // 3. Valid filenames containing `..` inside stem are NOT falsely flagged as path traversal
+        assert!(!api::has_parent_dir_component("Q4..final.pdf"));
+        assert!(api::has_parent_dir_component("../secret.pdf"));
+        assert!(api::has_parent_dir_component("sub/../secret.pdf"));
     }
 }

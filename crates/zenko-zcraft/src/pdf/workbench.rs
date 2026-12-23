@@ -103,7 +103,8 @@ fn search_doc_hits(
             let char_start = search_hay[..match_byte_start].chars().count();
             let char_len = target.chars().count().max(1);
             let frac_x0 = (char_start as f32 / hay_len_chars as f32).clamp(0.0, 1.0);
-            let frac_w = (char_len as f32 / hay_len_chars as f32).clamp(0.05, 1.0 - frac_x0);
+            let max_w = (1.0 - frac_x0).max(0.0);
+            let frac_w = (char_len as f32 / hay_len_chars as f32).clamp(0.05_f32.min(max_w), max_w);
 
             let hx = line.bbox.x + line.bbox.w * frac_x0;
             let hw = (line.bbox.w * frac_w).max(12.0);

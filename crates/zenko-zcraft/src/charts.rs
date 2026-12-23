@@ -768,7 +768,8 @@ fn draw_line_or_area_chart(
     for (i, cat) in spec.categories.iter().enumerate() {
         let clipped = clip_label(cat, 10);
         let tw = fonts.face(FontRole::Regular).measure_width_pt(8.0, &clipped);
-        let lx = (px + (i as f32) * step_x - tw * 0.5).clamp(px, px + pw - tw);
+        let max_lx = (px + pw - tw).max(px);
+        let lx = (px + (i as f32) * step_x - tw * 0.5).clamp(px, max_lx);
         draw_text_simple(
             surface,
             fonts,

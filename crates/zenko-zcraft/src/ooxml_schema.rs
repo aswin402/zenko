@@ -16,6 +16,7 @@ use std::collections::{BTreeSet, HashSet};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OoxmlFaultKind {
+    CorruptContainer,
     DanglingRelationship,
     DuplicateRelationshipId,
     MissingContentTypeDefault,

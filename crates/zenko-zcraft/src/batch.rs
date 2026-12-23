@@ -8,9 +8,10 @@
 //! - `BestEffort`: Persists successful operations while collecting per-op error diagnostics.
 //! - `StopOnError`: Halts immediately at the first failed operation and rolls back byte-identically.
 
+use crate::constants::MAX_BATCH_OPS;
 use crate::error::{ZCraftError, ZCraftResult};
 use crate::ooxml::OoxmlArchiveView;
-use crate::ooxml_schema::{OoxmlSchemaFault, audit_ooxml_schema};
+use crate::ooxml_schema::{OoxmlFaultKind, OoxmlSchemaFault, audit_ooxml_schema};
 use crate::qa::run_zcraft_qa_gate;
 use crate::sheets::{XlsxEditRequest, edit_xlsx_bytes, evaluate_workbook_formulas, parse_xlsx_workbook};
 use crate::slides::{
@@ -122,6 +123,12 @@ pub fn execute_zcraft_batch(
             "Pass `ops: [{ \"op\": \"edit_docx\" | \"redline_docx\" | \"fill_template\" | \"edit_xlsx\" | \"assert_formulas_clean\" | \"edit_pptx\" | \"assert_layout_clean\", ... }]`.",
         ));
     }
+    if req.ops.len() > MAX_BATCH_OPS {
+        return Err(ZCraftError::invalid_arg(
+            format!("`batch` op count ({}) exceeds cap ({MAX_BATCH_OPS})", req.ops.len()),
+            "Split large batches into chunks of at most 64 operations.",
+        ));
+    }
 
     let mut working = source_bytes.to_vec();
     let mut results = Vec::with_capacity(req.ops.len());
@@ -159,18 +166,28 @@ pub fn execute_zcraft_batch(
         }
     }
 
-    // Verify OOXML OPC schema integrity before committing!
+    // Verify OOXML OPC schema integrity before committing — corrupted containers MUST fail!
     let mut schema_faults = Vec::new();
-    if req.verify_schema
-        && let Ok(arch) = OoxmlArchiveView::from_bytes(&working)
-    {
-        let report = audit_ooxml_schema(&arch, &ext);
-        schema_faults = report.faults;
+    if req.verify_schema {
+        match OoxmlArchiveView::from_bytes(&working) {
+            Ok(arch) => {
+                let report = audit_ooxml_schema(&arch, &ext);
+                schema_faults = report.faults;
+            }
+            Err(err) => {
+                schema_faults.push(OoxmlSchemaFault {
+                    kind: OoxmlFaultKind::CorruptContainer,
+                    part: format!("archive.{ext}"),
+                    path: String::new(),
+                    description: format!("batch output failed OOXML container verification: {err}"),
+                });
+            }
+        }
     }
 
     let should_rollback = match req.mode {
         BatchMode::Atomic | BatchMode::StopOnError => ops_failed > 0 || !schema_faults.is_empty(),
-        BatchMode::BestEffort => ops_succeeded == 0,
+        BatchMode::BestEffort => ops_succeeded == 0 || !schema_faults.is_empty(),
     };
 
     let final_bytes = if should_rollback {

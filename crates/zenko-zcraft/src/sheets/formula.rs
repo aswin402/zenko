@@ -251,6 +251,7 @@ fn eval_cell(
     let mut parser = Parser {
         tokens: &tokens,
         pos: 0,
+        depth: 0,
         wb,
         sheet_idx: key.0,
         memo,
@@ -511,6 +512,7 @@ impl ExprVal {
 struct Parser<'a> {
     tokens: &'a [Token],
     pos: usize,
+    depth: usize,
     wb: &'a WorkbookModel,
     sheet_idx: usize,
     memo: &'a mut HashMap<CellKey, EvalOutcome>,
@@ -533,7 +535,19 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expr(&mut self) -> Result<ExprVal, EvalOutcome> {
-        self.parse_comparison()
+        if self.depth >= crate::constants::MAX_FORMULA_DEPTH {
+            return Err(EvalOutcome::err(
+                FormulaErrorKind::Num,
+                format!(
+                    "formula nesting exceeded {} levels",
+                    crate::constants::MAX_FORMULA_DEPTH
+                ),
+            ));
+        }
+        self.depth += 1;
+        let res = self.parse_comparison();
+        self.depth = self.depth.saturating_sub(1);
+        res
     }
 
     fn parse_comparison(&mut self) -> Result<ExprVal, EvalOutcome> {
@@ -852,10 +866,15 @@ impl<'a> Parser<'a> {
                     let r1 = start.row.max(end.row);
                     let c0 = start.col.min(end.col);
                     let c1 = start.col.max(end.col);
-                    if u64::from(r1 - r0 + 1) * u64::from(c1 - c0 + 1) > 100_000 {
+                    if u64::from(r1 - r0 + 1) * u64::from(c1 - c0 + 1)
+                        > crate::constants::MAX_FORMULA_RANGE_CELLS
+                    {
                         return Err(EvalOutcome::err(
                             FormulaErrorKind::Num,
-                            "range exceeds 100,000 cell evaluation cap",
+                            format!(
+                                "range exceeds {} cell evaluation cap",
+                                crate::constants::MAX_FORMULA_RANGE_CELLS
+                            ),
                         ));
                     }
                     for r in r0..=r1 {
@@ -890,6 +909,17 @@ impl<'a> Parser<'a> {
                 let r1 = start.row.max(end.row);
                 let c0 = start.col.min(end.col);
                 let c1 = start.col.max(end.col);
+                if u64::from(r1 - r0 + 1) * u64::from(c1 - c0 + 1)
+                    > crate::constants::MAX_FORMULA_RANGE_CELLS
+                {
+                    return Err(EvalOutcome::err(
+                        FormulaErrorKind::Num,
+                        format!(
+                            "lookup range exceeds {} cell evaluation cap",
+                            crate::constants::MAX_FORMULA_RANGE_CELLS
+                        ),
+                    ));
+                }
                 let mut rows = Vec::with_capacity((r1 - r0 + 1) as usize);
                 for r in r0..=r1 {
                     let mut row = Vec::with_capacity(usize::from(c1 - c0 + 1));

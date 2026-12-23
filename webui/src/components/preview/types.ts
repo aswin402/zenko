@@ -162,6 +162,17 @@ export function classifyFilePreviewKind(ext: string): GlobalPreviewKind {
   return 'code'
 }
 
+const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'])
+
+export function isLoopbackWebsiteUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url)
+    return LOOPBACK_HOSTNAMES.has(parsed.hostname.toLowerCase())
+  } catch {
+    return false
+  }
+}
+
 export function normalizeSafeWebsiteUrl(raw: string): string | null {
   const trimmed = raw.trim()
   if (!trimmed) return null
@@ -175,6 +186,10 @@ export function normalizeSafeWebsiteUrl(raw: string): string | null {
     const parsed = new URL(candidate)
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
     if (!parsed.hostname) return null
+    // Block self-embedding Zenko's own WebUI origin to prevent same-origin sandbox escape.
+    if (typeof window !== 'undefined' && parsed.origin === window.location.origin) {
+      return null
+    }
     return parsed.toString()
   } catch {
     return null

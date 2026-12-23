@@ -5,8 +5,12 @@
 //! - `{{^section}}...{{/section}}` (inverted sections when falsy/empty)
 //! Reports both exact substitution count and any unresolved placeholder keys.
 
+use crate::constants::{
+    MAX_TEMPLATE_DEPTH, MAX_TEMPLATE_ITERATIONS, MAX_TEMPLATE_OUTPUT_BYTES,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TemplateRenderResult {
@@ -15,169 +19,228 @@ pub struct TemplateRenderResult {
     pub unresolved_keys: Vec<String>,
 }
 
+struct RenderCtx<'a> {
+    root: &'a Value,
+    substitutions: usize,
+    iterations: usize,
+    unresolved: Vec<String>,
+    unresolved_set: HashSet<String>,
+}
+
+impl<'a> RenderCtx<'a> {
+    fn new(root: &'a Value) -> Self {
+        Self {
+            root,
+            substitutions: 0,
+            iterations: 0,
+            unresolved: Vec::new(),
+            unresolved_set: HashSet::new(),
+        }
+    }
+
+    fn record_unresolved(&mut self, key: &str) {
+        if self.unresolved_set.insert(key.to_string()) {
+            self.unresolved.push(key.to_string());
+        }
+    }
+
+    fn push_bounded(out: &mut String, text: &str) -> bool {
+        if out.len().saturating_add(text.len()) > MAX_TEMPLATE_OUTPUT_BYTES {
+            let remaining = MAX_TEMPLATE_OUTPUT_BYTES.saturating_sub(out.len());
+            if remaining > 0 {
+                let mut cut = remaining;
+                while cut > 0 && !text.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                out.push_str(&text[..cut]);
+            }
+            return false;
+        }
+        out.push_str(text);
+        true
+    }
+}
+
+enum TemplateTag<'a> {
+    If(&'a str),
+    Each(&'a str),
+    Section(&'a str),
+    Inverted(&'a str),
+    Variable(&'a str),
+    Verbatim,
+}
+
+fn classify_template_tag(tag: &str) -> TemplateTag<'_> {
+    if let Some(rest) = tag.strip_prefix("#if")
+        && rest.starts_with(char::is_whitespace)
+    {
+        return TemplateTag::If(rest.trim());
+    }
+    if let Some(rest) = tag.strip_prefix("#each")
+        && rest.starts_with(char::is_whitespace)
+    {
+        return TemplateTag::Each(rest.trim());
+    }
+    if let Some(rest) = tag.strip_prefix('#') {
+        let key = rest.trim();
+        if !key.is_empty() {
+            return TemplateTag::Section(key);
+        }
+    }
+    if let Some(rest) = tag.strip_prefix('^') {
+        let key = rest.trim();
+        if !key.is_empty() {
+            return TemplateTag::Inverted(key);
+        }
+    }
+    if !tag.is_empty() && !tag.starts_with('/') {
+        return TemplateTag::Variable(tag);
+    }
+    TemplateTag::Verbatim
+}
+
 pub fn render_template(template: &str, vars: &Value) -> TemplateRenderResult {
-    let mut substitutions = 0usize;
-    let mut unresolved = Vec::new();
-    let rendered = render_slice(template, vars, vars, &mut substitutions, &mut unresolved, 0);
+    let mut ctx = RenderCtx::new(vars);
+    let mut out = String::with_capacity(template.len().min(65_536));
+    render_slice(template, vars, &mut ctx, &mut out, 0);
     TemplateRenderResult {
-        rendered,
-        substitutions,
-        unresolved_keys: unresolved,
+        rendered: out,
+        substitutions: ctx.substitutions,
+        unresolved_keys: ctx.unresolved,
     }
 }
 
 fn render_slice(
     input: &str,
-    root: &Value,
     scope: &Value,
-    substitutions: &mut usize,
-    unresolved: &mut Vec<String>,
+    ctx: &mut RenderCtx<'_>,
+    out: &mut String,
     depth: usize,
-) -> String {
-    if depth > 24 || !input.contains("{{") {
-        return input.to_string();
+) {
+    if depth > MAX_TEMPLATE_DEPTH
+        || ctx.iterations >= MAX_TEMPLATE_ITERATIONS
+        || out.len() >= MAX_TEMPLATE_OUTPUT_BYTES
+        || !input.contains("{{")
+    {
+        let _ = RenderCtx::push_bounded(out, input);
+        return;
     }
-    let mut out = String::with_capacity(input.len());
-    let mut pos = 0usize;
 
+    let mut pos = 0usize;
     while pos < input.len() {
+        if ctx.iterations >= MAX_TEMPLATE_ITERATIONS || out.len() >= MAX_TEMPLATE_OUTPUT_BYTES {
+            break;
+        }
         let Some(open_rel) = input[pos..].find("{{") else {
-            out.push_str(&input[pos..]);
+            let _ = RenderCtx::push_bounded(out, &input[pos..]);
             break;
         };
         let open = pos + open_rel;
-        out.push_str(&input[pos..open]);
+        if !RenderCtx::push_bounded(out, &input[pos..open]) {
+            break;
+        }
 
         let Some(close_rel) = input[open + 2..].find("}}") else {
-            out.push_str(&input[open..]);
+            let _ = RenderCtx::push_bounded(out, &input[open..]);
             break;
         };
         let close = open + 2 + close_rel;
         let tag = input[open + 2..close].trim();
         let after_tag = close + 2;
 
-        if let Some(cond_expr) = tag.strip_prefix("#if ") {
-            let key = cond_expr.trim();
-            if let Some((body, else_body, end_pos)) = find_block_split(input, after_tag, "if", true)
-            {
-                let truthy = resolve_in_scope(scope, root, key).is_some_and(is_truthy);
-                let chosen = match truthy {
-                    true => body,
-                    false => else_body.unwrap_or(""),
-                };
-                *substitutions += 1;
-                out.push_str(&render_slice(
-                    chosen,
-                    root,
-                    scope,
-                    substitutions,
-                    unresolved,
-                    depth + 1,
-                ));
-                pos = end_pos;
-                continue;
-            }
-        } else if let Some(each_expr) = tag.strip_prefix("#each ") {
-            let key = each_expr.trim();
-            if let Some((body, _, end_pos)) = find_block_split(input, after_tag, "each", false) {
-                if let Some(Value::Array(items)) = resolve_in_scope(scope, root, key) {
-                    *substitutions += 1;
-                    for item in items {
-                        out.push_str(&render_slice(
-                            body,
-                            root,
-                            item,
-                            substitutions,
-                            unresolved,
-                            depth + 1,
-                        ));
-                    }
-                } else {
-                    *substitutions += 1;
+        match classify_template_tag(tag) {
+            TemplateTag::If(key) => {
+                if let Some((body, else_body, end_pos)) =
+                    find_block_split(input, after_tag, "if", true)
+                {
+                    let truthy = resolve_in_scope(scope, ctx.root, key).is_some_and(is_truthy);
+                    let chosen = match truthy {
+                        true => body,
+                        false => else_body.unwrap_or(""),
+                    };
+                    ctx.substitutions += 1;
+                    ctx.iterations += 1;
+                    render_slice(chosen, scope, ctx, out, depth + 1);
+                    pos = end_pos;
+                    continue;
                 }
-                pos = end_pos;
-                continue;
             }
-        } else if let Some(sec_name) = tag.strip_prefix('#') {
-            let key = sec_name.trim();
-            if !key.is_empty()
-                && let Some((body, _, end_pos)) = find_block_split(input, after_tag, key, false)
-            {
-                *substitutions += 1;
-                match resolve_in_scope(scope, root, key) {
-                    Some(Value::Array(items)) => {
+            TemplateTag::Each(key) => {
+                if let Some((body, _, end_pos)) = find_block_split(input, after_tag, "each", false)
+                {
+                    ctx.substitutions += 1;
+                    if let Some(Value::Array(items)) = resolve_in_scope(scope, ctx.root, key) {
                         for item in items {
-                            out.push_str(&render_slice(
-                                body,
-                                root,
-                                item,
-                                substitutions,
-                                unresolved,
-                                depth + 1,
-                            ));
+                            if ctx.iterations >= MAX_TEMPLATE_ITERATIONS
+                                || out.len() >= MAX_TEMPLATE_OUTPUT_BYTES
+                            {
+                                break;
+                            }
+                            ctx.iterations += 1;
+                            render_slice(body, item, ctx, out, depth + 1);
                         }
                     }
-                    Some(val) if is_truthy(val) => {
-                        let next_scope = match val.is_object() {
-                            true => val,
-                            false => scope,
-                        };
-                        out.push_str(&render_slice(
-                            body,
-                            root,
-                            next_scope,
-                            substitutions,
-                            unresolved,
-                            depth + 1,
-                        ));
+                    pos = end_pos;
+                    continue;
+                }
+            }
+            TemplateTag::Section(key) => {
+                if let Some((body, _, end_pos)) = find_block_split(input, after_tag, key, false) {
+                    ctx.substitutions += 1;
+                    match resolve_in_scope(scope, ctx.root, key) {
+                        Some(Value::Array(items)) => {
+                            for item in items {
+                                if ctx.iterations >= MAX_TEMPLATE_ITERATIONS
+                                    || out.len() >= MAX_TEMPLATE_OUTPUT_BYTES
+                                {
+                                    break;
+                                }
+                                ctx.iterations += 1;
+                                render_slice(body, item, ctx, out, depth + 1);
+                            }
+                        }
+                        Some(val) if is_truthy(val) => {
+                            ctx.iterations += 1;
+                            let next_scope = if val.is_object() { val } else { scope };
+                            render_slice(body, next_scope, ctx, out, depth + 1);
+                        }
+                        _ => {}
                     }
-                    _ => {}
+                    pos = end_pos;
+                    continue;
                 }
-                pos = end_pos;
+            }
+            TemplateTag::Inverted(key) => {
+                if let Some((body, _, end_pos)) = find_block_split(input, after_tag, key, false) {
+                    ctx.substitutions += 1;
+                    let truthy = resolve_in_scope(scope, ctx.root, key).is_some_and(is_truthy);
+                    if !truthy {
+                        ctx.iterations += 1;
+                        render_slice(body, scope, ctx, out, depth + 1);
+                    }
+                    pos = end_pos;
+                    continue;
+                }
+            }
+            TemplateTag::Variable(var_key) => {
+                if let Some(val) = resolve_in_scope(scope, ctx.root, var_key) {
+                    let formatted = format_json_value(val);
+                    let _ = RenderCtx::push_bounded(out, &formatted);
+                    ctx.substitutions += 1;
+                } else {
+                    let _ = RenderCtx::push_bounded(out, &input[open..after_tag]);
+                    ctx.record_unresolved(var_key);
+                }
+                pos = after_tag;
                 continue;
             }
-        } else if let Some(inv_name) = tag.strip_prefix('^') {
-            let key = inv_name.trim();
-            if !key.is_empty()
-                && let Some((body, _, end_pos)) = find_block_split(input, after_tag, key, false)
-            {
-                *substitutions += 1;
-                let truthy = resolve_in_scope(scope, root, key).is_some_and(is_truthy);
-                if !truthy {
-                    out.push_str(&render_slice(
-                        body,
-                        root,
-                        scope,
-                        substitutions,
-                        unresolved,
-                        depth + 1,
-                    ));
-                }
-                pos = end_pos;
-                continue;
-            }
-        } else if !tag.is_empty() && !tag.starts_with('/') {
-            if let Some(val) = resolve_in_scope(scope, root, tag) {
-                out.push_str(&format_json_value(val));
-                *substitutions += 1;
-            } else {
-                // Keep untouched placeholder and record it for agent QA visibility
-                out.push_str(&input[open..after_tag]);
-                let key_s = tag.to_string();
-                if !unresolved.contains(&key_s) {
-                    unresolved.push(key_s);
-                }
-            }
-            pos = after_tag;
-            continue;
+            TemplateTag::Verbatim => {}
         }
 
         // Unmatched or malformed tag: copy verbatim
-        out.push_str(&input[open..after_tag]);
+        let _ = RenderCtx::push_bounded(out, &input[open..after_tag]);
         pos = after_tag;
     }
-
-    out
 }
 
 /// Locates matching `{{/<block_name>}}` (and optional top-level `{{else}}` when `allow_else`)

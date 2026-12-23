@@ -3820,4 +3820,115 @@ Prepared for **{{client}}** using *pure Rust* and `krilla` without ~~Chromium~~ 
             Some("Emphasize zero-copy caching and pure-Rust rendering.")
         );
     }
+
+    #[test]
+    fn wave1_panics_zip_bombs_depth_and_template_bombs_are_bounded() {
+        // 1. Non-ASCII 6-byte string must NOT panic in Rgb8::from_hex
+        assert_eq!(crate::constants::Rgb8::from_hex("日本"), None);
+        assert_eq!(crate::constants::Rgb8::from_hex("ééé"), None);
+        assert_eq!(
+            crate::constants::Rgb8::from_hex("#ea5829"),
+            Some(crate::constants::Rgb8::new(234, 88, 41))
+        );
+
+        // 2. PDF search matching the very last 2 characters of a long line must NOT panic
+        let (pdf_bytes, _) = build_pdf_bytes(&PdfCreateSpec {
+            title: Some("End-Of-Line Search Test".into()),
+            blocks: vec![ZCraftBlock::Paragraph {
+                text: "This is a long sentence ending with unique token ZZ".into(),
+                bold: false,
+                italic: false,
+                muted: false,
+            }],
+            ..Default::default()
+        })
+        .expect("build search pdf");
+        let hits = search_pdf_bytes(&pdf_bytes, "ZZ", true, Some(10)).expect("search end of line");
+        assert!(!hits.hits.is_empty(), "expected end-of-line match without panic");
+
+        // 3. Narrow line chart with long category labels must NOT panic on clamp
+        let (chart_pdf, _) = build_pdf_bytes(&PdfCreateSpec {
+            blocks: vec![ZCraftBlock::Columns {
+                columns: vec![
+                    vec![ZCraftBlock::Chart {
+                        chart: ChartSpec {
+                            kind: ChartKind::Line,
+                            title: Some("Narrow".into()),
+                            categories: vec!["VeryLongCategoryName".into()],
+                            series: vec![ChartSeries {
+                                name: "S".into(),
+                                values: vec![10.0],
+                            }],
+                            ..Default::default()
+                        },
+                    }],
+                    vec![ZCraftBlock::Paragraph {
+                        text: "Right".into(),
+                        bold: false,
+                        italic: false,
+                        muted: false,
+                    }],
+                    vec![ZCraftBlock::Paragraph {
+                        text: "Col3".into(),
+                        bold: false,
+                        italic: false,
+                        muted: false,
+                    }],
+                    vec![ZCraftBlock::Paragraph {
+                        text: "Col4".into(),
+                        bold: false,
+                        italic: false,
+                        muted: false,
+                    }],
+                ],
+                ratios: vec![0.1, 0.3, 0.3, 0.3],
+                gap_pt: Some(10.0),
+            }],
+            ..Default::default()
+        })
+        .expect("narrow chart must not panic");
+        assert!(!chart_pdf.is_empty());
+
+        // 4. Deeply nested LaTeX & OMML must not stack-overflow
+        let deep_latex = format!("{}x{}", "{".repeat(200), "}".repeat(200));
+        let _ = latex_to_omml(&deep_latex, false);
+        let deep_omml = format!("{}<m:t>x</m:t>{}", "<m:e>".repeat(200), "</m:e>".repeat(200));
+        let _ = omml_to_latex(&deep_omml);
+
+        // 5. Exponential nested `{{#each}}` template bomb must stay bounded & fast
+        let bomb = "{{#each a}}{{#each a}}{{#each a}}{{#each a}}{{#each a}}{{#each a}}X{{/each}}{{/each}}{{/each}}{{/each}}{{/each}}{{/each}}";
+        let vars = json!({ "a": [1,2,3,4,5,6,7,8,9,10] });
+        let rendered = render_template(bomb, &vars);
+        assert!(rendered.rendered.len() <= crate::constants::MAX_TEMPLATE_OUTPUT_BYTES);
+
+        // 6. Formula parser deep nesting & lookup range cap must return errors instead of crashing
+        let mut wb = WorkbookModel {
+            title: None,
+            sheets: vec![SheetGrid {
+                name: "S".into(),
+                cells: BTreeMap::from([
+                    (
+                        CellCoord::new(0, 0),
+                        CellData {
+                            value: CellValue::Empty,
+                            formula: Some(format!("{}1{}", "(".repeat(120), ")".repeat(120))),
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        CellCoord::new(1, 0),
+                        CellData {
+                            value: CellValue::Empty,
+                            formula: Some(r#"VLOOKUP("x", A1:Z50000, 2, FALSE)"#.into()),
+                            ..Default::default()
+                        },
+                    ),
+                ]),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let check = evaluate_workbook_formulas(&mut wb, false);
+        assert!(check.errors.len() >= 2, "expected bounded formula errors: {:?}", check.errors);
+    }
 }

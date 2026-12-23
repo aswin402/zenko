@@ -7,12 +7,13 @@
 
 use crate::constants::{
     MAX_ZIP_ENTRIES, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_EXPANSION_RATIO,
-    MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES,
+    MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES, ZIP_RATIO_CHECK_MIN_BYTES,
 };
 use crate::error::{ZCraftError, ZCraftResult};
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 use flate2::{Compression, Crc};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 
@@ -49,6 +50,9 @@ pub struct OoxmlArchiveView<'a> {
     bytes: &'a [u8],
     entries: BTreeMap<String, ArchiveEntryRef>,
     order: Vec<String>,
+    max_entry_bytes: usize,
+    max_total_bytes: u64,
+    decompressed_so_far: Cell<u64>,
 }
 
 impl<'a> OoxmlArchiveView<'a> {
@@ -195,6 +199,9 @@ impl<'a> OoxmlArchiveView<'a> {
             bytes,
             entries,
             order,
+            max_entry_bytes,
+            max_total_bytes,
+            decompressed_so_far: Cell::new(0),
         })
     }
 
@@ -214,7 +221,28 @@ impl<'a> OoxmlArchiveView<'a> {
             )
         })?;
         let raw = &self.bytes[entry.data_start..entry.data_end];
-        decompress_zip_slice(name, entry.compression_method, entry.uncompressed_size, raw)
+        let out = decompress_zip_slice(
+            name,
+            entry.compression_method,
+            entry.uncompressed_size,
+            raw,
+            self.max_entry_bytes,
+        )?;
+        let next_total = self
+            .decompressed_so_far
+            .get()
+            .saturating_add(out.len() as u64);
+        if next_total > self.max_total_bytes {
+            return Err(ZCraftError::security(
+                format!(
+                    "cumulative decompressed bytes ({next_total}) exceeded archive cap ({})",
+                    self.max_total_bytes
+                ),
+                "Refusing potential zip-bomb archive.",
+            ));
+        }
+        self.decompressed_so_far.set(next_total);
+        Ok(out)
     }
 
     pub fn read_entry_utf8(&self, name: &str) -> ZCraftResult<String> {
@@ -223,7 +251,8 @@ impl<'a> OoxmlArchiveView<'a> {
     }
 
     /// Opens an incremental streaming reader (`STORED` or `DEFLATE`) directly over the borrowed
-    /// ZIP member slice without decompressing the entire entry into heap memory.
+    /// ZIP member slice without decompressing the entire entry into heap memory, enforcing
+    /// real-time decompressed byte and expansion-ratio caps against spoofed ZIP headers.
     pub fn open_entry_reader(&self, name: &str) -> ZCraftResult<Box<dyn Read + 'a>> {
         let entry = self.entries.get(name).ok_or_else(|| {
             ZCraftError::format(
@@ -232,14 +261,79 @@ impl<'a> OoxmlArchiveView<'a> {
             )
         })?;
         let raw = &self.bytes[entry.data_start..entry.data_end];
+        let max_bytes = self.max_entry_bytes as u64;
+        let compressed_len = raw.len() as u64;
         match entry.compression_method {
-            ZIP_METHOD_STORED => Ok(Box::new(std::io::Cursor::new(raw))),
-            ZIP_METHOD_DEFLATE => Ok(Box::new(DeflateDecoder::new(raw))),
+            ZIP_METHOD_STORED => {
+                if raw.len() > self.max_entry_bytes {
+                    return Err(ZCraftError::security(
+                        format!(
+                            "stored member `{name}` ({} B) exceeds cap ({} B)",
+                            raw.len(),
+                            self.max_entry_bytes
+                        ),
+                        "Refusing oversized archive member.",
+                    ));
+                }
+                Ok(Box::new(BoundedZipReader::new(
+                    std::io::Cursor::new(raw),
+                    max_bytes,
+                    compressed_len,
+                )))
+            }
+            ZIP_METHOD_DEFLATE => Ok(Box::new(BoundedZipReader::new(
+                DeflateDecoder::new(raw),
+                max_bytes,
+                compressed_len,
+            ))),
             other => Err(ZCraftError::format(
                 format!("unsupported ZIP compression method {other} for `{name}`"),
                 "Only STORED (0) and DEFLATE (8) OOXML packages are supported.",
             )),
         }
+    }
+}
+
+struct BoundedZipReader<R> {
+    inner: R,
+    max_bytes: u64,
+    compressed_len: u64,
+    bytes_read: u64,
+}
+
+impl<R> BoundedZipReader<R> {
+    fn new(inner: R, max_bytes: u64, compressed_len: u64) -> Self {
+        Self {
+            inner,
+            max_bytes,
+            compressed_len,
+            bytes_read: 0,
+        }
+    }
+}
+
+impl<R: Read> Read for BoundedZipReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.bytes_read = self.bytes_read.saturating_add(n as u64);
+        if self.bytes_read > self.max_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("decompressed stream exceeded {} B cap", self.max_bytes),
+            ));
+        }
+        if self.compressed_len > 0
+            && self.bytes_read > ZIP_RATIO_CHECK_MIN_BYTES
+            && self.bytes_read > self.compressed_len.saturating_mul(MAX_ZIP_EXPANSION_RATIO)
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "decompressed stream exceeded {MAX_ZIP_EXPANSION_RATIO}x zip-bomb ratio cap"
+                ),
+            ));
+        }
+        Ok(n)
     }
 }
 
@@ -276,18 +370,43 @@ fn decompress_zip_slice(
     compression_method: u16,
     uncompressed_size: u32,
     raw: &[u8],
+    max_entry_bytes: usize,
 ) -> ZCraftResult<Vec<u8>> {
     match compression_method {
-        ZIP_METHOD_STORED => Ok(raw.to_vec()),
+        ZIP_METHOD_STORED => {
+            if raw.len() > max_entry_bytes {
+                return Err(ZCraftError::security(
+                    format!(
+                        "stored `{name}` ({} B) exceeded max cap ({max_entry_bytes} B)",
+                        raw.len()
+                    ),
+                    "Refusing oversized archive member.",
+                ));
+            }
+            Ok(raw.to_vec())
+        }
         ZIP_METHOD_DEFLATE => {
             let mut decoder = DeflateDecoder::new(raw);
             let mut out = Vec::with_capacity((uncompressed_size as usize).min(65_536));
-            let cap = (MAX_ZIP_ENTRY_BYTES + 1) as u64;
+            let cap = (max_entry_bytes.saturating_add(1)) as u64;
             let mut limited = (&mut decoder).take(cap);
             limited.read_to_end(&mut out)?;
-            if out.len() > MAX_ZIP_ENTRY_BYTES {
+            if out.len() > max_entry_bytes {
                 return Err(ZCraftError::security(
-                    format!("decompressed `{name}` exceeded max cap ({MAX_ZIP_ENTRY_BYTES} B)"),
+                    format!("decompressed `{name}` exceeded max cap ({max_entry_bytes} B)"),
+                    "Refusing potential zip-bomb stream.",
+                ));
+            }
+            let out_len = out.len() as u64;
+            let raw_len = raw.len() as u64;
+            if raw_len > 0
+                && out_len > ZIP_RATIO_CHECK_MIN_BYTES
+                && out_len > raw_len.saturating_mul(MAX_ZIP_EXPANSION_RATIO)
+            {
+                return Err(ZCraftError::security(
+                    format!(
+                        "decompressed `{name}` ({out_len} B from {raw_len} B) exceeded {MAX_ZIP_EXPANSION_RATIO}x zip-bomb ratio cap"
+                    ),
                     "Refusing potential zip-bomb stream.",
                 ));
             }
@@ -469,6 +588,7 @@ impl OoxmlArchive {
             entry.compression_method,
             entry.uncompressed_size,
             entry.raw_compressed.as_slice(),
+            MAX_ZIP_ENTRY_BYTES,
         )
     }
 
@@ -602,14 +722,19 @@ impl OoxmlArchive {
 }
 
 fn validate_archive_entry_name(name: &str) -> ZCraftResult<()> {
-    if name.contains('\0')
+    let has_drive_prefix = name.as_bytes().len() >= 2
+        && name.as_bytes()[0].is_ascii_alphabetic()
+        && name.as_bytes()[1] == b':';
+    if name.is_empty()
+        || name.contains('\0')
         || name.starts_with('/')
         || name.starts_with('\\')
+        || has_drive_prefix
         || name.split(['/', '\\']).any(|seg| seg == "..")
     {
         return Err(ZCraftError::security(
             format!("unsafe ZIP member path `{name}`"),
-            "Archive members cannot contain absolute paths, null bytes, or `..` traversal.",
+            "Archive members cannot be empty or contain absolute paths, drive letters, null bytes, or `..` traversal.",
         ));
     }
     Ok(())

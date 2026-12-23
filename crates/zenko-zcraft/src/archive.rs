@@ -5,6 +5,7 @@
 //! `.docx`, `.xlsx`, `.pptx`, `.csv`, and text/Markdown members through ZCraft's native
 //! inspectors so an agent can digest an entire document bundle in one deterministic call.
 
+use crate::constants::MAX_NESTED_ARCHIVES;
 use crate::error::ZCraftResult;
 use crate::ooxml::OoxmlArchiveView;
 use crate::pdf::inspect_pdf_bytes;
@@ -109,8 +110,14 @@ fn digest_level(
             break;
         }
 
-        let Ok(member_bytes) = archive.read_entry(&name) else {
-            continue;
+        let member_bytes = match archive.read_entry(&name) {
+            Ok(b) => b,
+            Err(err) => {
+                state
+                    .warnings
+                    .push(format!("Skipped unreadable archive member `{name}`: {err}"));
+                continue;
+            }
         };
         if state.total_bytes.saturating_add(member_bytes.len() as u64) > MAX_ARCHIVE_TOTAL_BYTES {
             state.truncated = true;
@@ -129,6 +136,13 @@ fn digest_level(
         let ext = ext_lower_str(&name);
 
         if ext == "zip" {
+            if state.nested_archives >= MAX_NESTED_ARCHIVES {
+                state.truncated = true;
+                state.warnings.push(format!(
+                    "Skipped nested archive `{full_path}`: nested archive cap ({MAX_NESTED_ARCHIVES}) reached."
+                ));
+                continue;
+            }
             state.nested_archives += 1;
             if depth < state.depth_limit {
                 if let Err(err) = digest_level(&member_bytes, &full_path, depth + 1, state) {

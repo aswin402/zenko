@@ -15,6 +15,16 @@ pub const MAX_MERGE_INPUTS: usize = 32;
 pub const MAX_IMAGES_TO_PDF: usize = 64;
 pub const MAX_RENDER_PAGES: usize = 8;
 pub const MAX_BLOCKS_PER_DOC: usize = 4096;
+pub const MAX_BATCH_OPS: usize = 64;
+pub const MAX_NESTED_ARCHIVES: usize = 16;
+pub const MAX_FORMULA_RANGE_CELLS: u64 = 100_000;
+pub const MAX_FORMULA_DEPTH: usize = 64;
+pub const MAX_MATH_DEPTH: usize = 64;
+pub const MAX_DUMP_DENSE_CELLS: u64 = 250_000;
+pub const MAX_TEMPLATE_DEPTH: usize = 24;
+pub const MAX_TEMPLATE_ITERATIONS: usize = 50_000;
+pub const MAX_TEMPLATE_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+pub const ZIP_RATIO_CHECK_MIN_BYTES: u64 = 1024 * 1024;
 pub const DEFAULT_PREVIEW_DPI: f32 = 144.0;
 pub const MIN_PREVIEW_DPI: f32 = 72.0;
 pub const MAX_PREVIEW_DPI: f32 = 300.0;
@@ -128,9 +138,12 @@ impl Rgb8 {
         format!("FF{:02X}{:02X}{:02X}", self.r, self.g, self.b)
     }
 
-    /// Parses `#RRGGBB`, `RRGGBB`, `#RGB`, or `RGB` hex strings without regex.
+    /// Parses `#RRGGBB`, `RRGGBB`, `#RGB`, or `RGB` hex strings without regex or panics.
     pub fn from_hex(raw: &str) -> Option<Self> {
         let hex = raw.trim().trim_start_matches('#');
+        if !hex.is_ascii() {
+            return None;
+        }
         match hex.len() {
             6 => Some(Self {
                 r: u8::from_str_radix(&hex[0..2], 16).ok()?,

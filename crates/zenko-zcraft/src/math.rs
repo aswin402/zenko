@@ -172,7 +172,11 @@ pub fn parse_latex_math(input: &str) -> MathNode {
         .trim_end_matches('$')
         .trim();
     let chars: Vec<char> = trimmed.chars().collect();
-    let mut parser = LatexParser { chars: &chars, pos: 0 };
+    let mut parser = LatexParser {
+        chars: &chars,
+        pos: 0,
+        depth: 0,
+    };
     parser.parse_seq(None)
 }
 
@@ -243,7 +247,7 @@ pub fn split_top_level_fraction_for_pdf(latex: &str) -> Option<(String, String, 
 pub fn omml_to_latex(omml_xml: &str) -> String {
     let events = scan_xml_events(omml_xml);
     let mut idx = 0usize;
-    let out = parse_omml_children(&events, &mut idx, None);
+    let out = parse_omml_children(&events, &mut idx, None, 0);
     out.trim().to_string()
 }
 
@@ -252,6 +256,7 @@ pub fn omml_to_latex(omml_xml: &str) -> String {
 struct LatexParser<'a> {
     chars: &'a [char],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> LatexParser<'a> {
@@ -276,6 +281,10 @@ impl<'a> LatexParser<'a> {
     }
 
     fn parse_seq(&mut self, stop_char: Option<char>) -> MathNode {
+        if self.depth >= crate::constants::MAX_MATH_DEPTH {
+            return MathNode::Seq(Vec::new());
+        }
+        self.depth += 1;
         let mut nodes = Vec::new();
         while self.pos < self.chars.len() {
             self.skip_ws();
@@ -296,6 +305,7 @@ impl<'a> LatexParser<'a> {
                 break;
             }
         }
+        self.depth = self.depth.saturating_sub(1);
         if nodes.len() == 1 {
             nodes.into_iter().next().unwrap_or(MathNode::Seq(Vec::new()))
         } else {
@@ -864,7 +874,16 @@ fn to_unicode_subscript(s: &str) -> String {
 
 // ── Reverse OMML XML -> LaTeX Converter ──────────────────────────────────────
 
-fn parse_omml_children(events: &[XmlEvent<'_>], idx: &mut usize, end_tag: Option<&str>) -> String {
+fn parse_omml_children(
+    events: &[XmlEvent<'_>],
+    idx: &mut usize,
+    end_tag: Option<&str>,
+    depth: usize,
+) -> String {
+    if depth >= crate::constants::MAX_MATH_DEPTH {
+        *idx = events.len();
+        return String::new();
+    }
     let mut out = String::new();
     while *idx < events.len() {
         match events[*idx] {
@@ -878,13 +897,13 @@ fn parse_omml_children(events: &[XmlEvent<'_>], idx: &mut usize, end_tag: Option
                 let loc = local_name(name);
                 *idx += 1;
                 match loc {
-                    "f" => out.push_str(&parse_omml_frac(events, idx)),
-                    "rad" => out.push_str(&parse_omml_rad(events, idx)),
-                    "sSup" => out.push_str(&parse_omml_script(events, idx, "sSup")),
-                    "sSub" => out.push_str(&parse_omml_script(events, idx, "sSub")),
-                    "sSubSup" => out.push_str(&parse_omml_script(events, idx, "sSubSup")),
-                    "nary" => out.push_str(&parse_omml_nary(events, idx)),
-                    "d" => out.push_str(&parse_omml_delim(events, idx)),
+                    "f" => out.push_str(&parse_omml_frac(events, idx, depth + 1)),
+                    "rad" => out.push_str(&parse_omml_rad(events, idx, depth + 1)),
+                    "sSup" => out.push_str(&parse_omml_script(events, idx, "sSup", depth + 1)),
+                    "sSub" => out.push_str(&parse_omml_script(events, idx, "sSub", depth + 1)),
+                    "sSubSup" => out.push_str(&parse_omml_script(events, idx, "sSubSup", depth + 1)),
+                    "nary" => out.push_str(&parse_omml_nary(events, idx, depth + 1)),
+                    "d" => out.push_str(&parse_omml_delim(events, idx, depth + 1)),
                     "t" => {
                         let txt = collect_omml_text(events, idx);
                         out.push_str(&unicode_math_to_latex(&txt));
@@ -894,7 +913,7 @@ fn parse_omml_children(events: &[XmlEvent<'_>], idx: &mut usize, end_tag: Option
                         skip_omml_element(events, idx, loc);
                     }
                     _ => {
-                        out.push_str(&parse_omml_children(events, idx, Some(loc)));
+                        out.push_str(&parse_omml_children(events, idx, Some(loc), depth + 1));
                     }
                 }
             }
@@ -938,7 +957,7 @@ fn skip_omml_element(events: &[XmlEvent<'_>], idx: &mut usize, tag: &str) {
     }
 }
 
-fn parse_omml_frac(events: &[XmlEvent<'_>], idx: &mut usize) -> String {
+fn parse_omml_frac(events: &[XmlEvent<'_>], idx: &mut usize, depth: usize) -> String {
     let mut num = String::new();
     let mut den = String::new();
     while *idx < events.len() {
@@ -951,8 +970,8 @@ fn parse_omml_frac(events: &[XmlEvent<'_>], idx: &mut usize) -> String {
                 let loc = local_name(name);
                 *idx += 1;
                 match loc {
-                    "num" => num = parse_omml_children(events, idx, Some("num")),
-                    "den" => den = parse_omml_children(events, idx, Some("den")),
+                    "num" => num = parse_omml_children(events, idx, Some("num"), depth + 1),
+                    "den" => den = parse_omml_children(events, idx, Some("den"), depth + 1),
                     _ => skip_omml_element(events, idx, loc),
                 }
             }
@@ -962,7 +981,7 @@ fn parse_omml_frac(events: &[XmlEvent<'_>], idx: &mut usize) -> String {
     format!("\\frac{{{num}}}{{{den}}}")
 }
 
-fn parse_omml_rad(events: &[XmlEvent<'_>], idx: &mut usize) -> String {
+fn parse_omml_rad(events: &[XmlEvent<'_>], idx: &mut usize, depth: usize) -> String {
     let mut deg = String::new();
     let mut body = String::new();
     while *idx < events.len() {
@@ -975,8 +994,8 @@ fn parse_omml_rad(events: &[XmlEvent<'_>], idx: &mut usize) -> String {
                 let loc = local_name(name);
                 *idx += 1;
                 match loc {
-                    "deg" => deg = parse_omml_children(events, idx, Some("deg")),
-                    "e" => body = parse_omml_children(events, idx, Some("e")),
+                    "deg" => deg = parse_omml_children(events, idx, Some("deg"), depth + 1),
+                    "e" => body = parse_omml_children(events, idx, Some("e"), depth + 1),
                     _ => skip_omml_element(events, idx, loc),
                 }
             }
@@ -990,7 +1009,7 @@ fn parse_omml_rad(events: &[XmlEvent<'_>], idx: &mut usize) -> String {
     }
 }
 
-fn parse_omml_script(events: &[XmlEvent<'_>], idx: &mut usize, tag: &str) -> String {
+fn parse_omml_script(events: &[XmlEvent<'_>], idx: &mut usize, tag: &str, depth: usize) -> String {
     let mut base = String::new();
     let mut sub = String::new();
     let mut sup = String::new();
@@ -1004,9 +1023,9 @@ fn parse_omml_script(events: &[XmlEvent<'_>], idx: &mut usize, tag: &str) -> Str
                 let loc = local_name(name);
                 *idx += 1;
                 match loc {
-                    "e" => base = parse_omml_children(events, idx, Some("e")),
-                    "sub" => sub = parse_omml_children(events, idx, Some("sub")),
-                    "sup" => sup = parse_omml_children(events, idx, Some("sup")),
+                    "e" => base = parse_omml_children(events, idx, Some("e"), depth + 1),
+                    "sub" => sub = parse_omml_children(events, idx, Some("sub"), depth + 1),
+                    "sup" => sup = parse_omml_children(events, idx, Some("sup"), depth + 1),
                     _ => skip_omml_element(events, idx, loc),
                 }
             }
@@ -1023,7 +1042,7 @@ fn parse_omml_script(events: &[XmlEvent<'_>], idx: &mut usize, tag: &str) -> Str
     out
 }
 
-fn parse_omml_nary(events: &[XmlEvent<'_>], idx: &mut usize) -> String {
+fn parse_omml_nary(events: &[XmlEvent<'_>], idx: &mut usize, depth: usize) -> String {
     let mut op_sym = "∫".to_string();
     let mut sub = String::new();
     let mut sup = String::new();
@@ -1071,9 +1090,9 @@ fn parse_omml_nary(events: &[XmlEvent<'_>], idx: &mut usize) -> String {
                             }
                         }
                     }
-                    "sub" => sub = parse_omml_children(events, idx, Some("sub")),
-                    "sup" => sup = parse_omml_children(events, idx, Some("sup")),
-                    "e" => body = parse_omml_children(events, idx, Some("e")),
+                    "sub" => sub = parse_omml_children(events, idx, Some("sub"), depth + 1),
+                    "sup" => sup = parse_omml_children(events, idx, Some("sup"), depth + 1),
+                    "e" => body = parse_omml_children(events, idx, Some("e"), depth + 1),
                     _ => skip_omml_element(events, idx, loc),
                 }
             }
@@ -1099,7 +1118,7 @@ fn parse_omml_nary(events: &[XmlEvent<'_>], idx: &mut usize) -> String {
     out
 }
 
-fn parse_omml_delim(events: &[XmlEvent<'_>], idx: &mut usize) -> String {
+fn parse_omml_delim(events: &[XmlEvent<'_>], idx: &mut usize, depth: usize) -> String {
     let mut open = "(".to_string();
     let mut close = ")".to_string();
     let mut inner = String::new();
@@ -1140,7 +1159,12 @@ fn parse_omml_delim(events: &[XmlEvent<'_>], idx: &mut usize) -> String {
                             }
                         }
                     }
-                    "e" => inner.push_str(&parse_omml_children(events, idx, Some("e"))),
+                    "e" => {
+                        if !inner.is_empty() {
+                            inner.push_str(", ");
+                        }
+                        inner.push_str(&parse_omml_children(events, idx, Some("e"), depth + 1));
+                    }
                     _ => skip_omml_element(events, idx, loc),
                 }
             }
@@ -1153,6 +1177,10 @@ fn parse_omml_delim(events: &[XmlEvent<'_>], idx: &mut usize) -> String {
 fn unicode_math_to_latex(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
+        if ch.is_ascii() {
+            out.push(ch);
+            continue;
+        }
         if ch == '−' {
             out.push('-');
             continue;

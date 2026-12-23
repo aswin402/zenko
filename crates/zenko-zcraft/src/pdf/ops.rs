@@ -480,7 +480,8 @@ pub fn fill_pdf_forms(
         })?;
 
     let mut field_map = HashMap::new();
-    build_field_id_map(&doc, &fields_arr, "", &mut field_map);
+    let mut visited = std::collections::HashSet::new();
+    build_field_id_map(&doc, &fields_arr, "", &mut field_map, 0, &mut visited);
 
     let mut filled = 0usize;
     let mut missing = Vec::new();
@@ -1788,11 +1789,19 @@ fn build_field_id_map(
     fields: &[Object],
     parent_name: &str,
     map: &mut HashMap<String, ObjectId>,
+    depth: usize,
+    visited: &mut std::collections::HashSet<ObjectId>,
 ) {
+    if depth > 16 {
+        return;
+    }
     for item in fields {
         let Ok(obj_id) = item.as_reference() else {
             continue;
         };
+        if !visited.insert(obj_id) {
+            continue;
+        }
         let Ok(dict) = doc.get_dictionary(obj_id) else {
             continue;
         };
@@ -1807,7 +1816,7 @@ fn build_field_id_map(
             (false, false) => format!("{parent_name}.{partial}"),
         };
         if let Ok(kids) = dict.get(b"Kids").and_then(Object::as_array) {
-            build_field_id_map(doc, kids, &full_name, map);
+            build_field_id_map(doc, kids, &full_name, map, depth + 1, visited);
         }
         if !full_name.is_empty() {
             map.insert(full_name, obj_id);

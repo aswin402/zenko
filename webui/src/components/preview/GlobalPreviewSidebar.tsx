@@ -48,6 +48,7 @@ import {
   PREVIEW_WIDTH_DESKTOP,
   createFilePreviewItem,
   createWebsitePreviewItem,
+  isLoopbackWebsiteUrl,
   normalizeSafeWebsiteUrl,
   resolvePreviewSidebarConfig,
   type GlobalPreviewItem,
@@ -853,7 +854,11 @@ export function GlobalPreviewSidebar({
               key={`${target.id}-${safeUrl}-${iframeReloadKey}`}
               src={safeUrl}
               title={target.title}
-              sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
+              sandbox={
+                isLoopbackWebsiteUrl(safeUrl)
+                  ? 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox'
+                  : 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox'
+              }
               referrerPolicy="no-referrer"
               className="h-full w-full border-0"
             />

@@ -12,10 +12,11 @@ use axum::extract::ConnectInfo;
 use axum::http::{Extensions, HeaderMap};
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
-use std::path::{Path as StdPath, PathBuf};
+use std::path::{Component, Path as StdPath, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
+use tokio::io::AsyncReadExt;
 use tokio::sync::watch;
 use zenko_zcraft::constants::MAX_DOC_FILE_BYTES;
 use zenko_zcraft::{
@@ -48,6 +49,11 @@ pub struct ZCraftFileQuery {
 }
 
 const ZCRAFT_PREVIEWABLE_EXTS: &[&str] = &["pdf", "docx", "xlsx", "pptx"];
+const ZCRAFT_OPENABLE_EXTS: &[&str] = &[
+    "pdf", "docx", "doc", "odt", "rtf", "xlsx", "xls", "ods", "csv", "tsv", "pptx", "ppt", "odp",
+    "md", "markdown", "txt", "json", "yaml", "yml", "toml", "xml", "tex", "epub", "ipynb", "png",
+    "jpg", "jpeg", "webp", "gif", "svg", "mp3", "wav", "mp4", "zip",
+];
 const ZCRAFT_URI_PREFIXES: &[&str] = &["file://localhost", "file://", "sandbox:", "computer://"];
 const PROXY_FORWARD_HEADERS: &[&str] = &[
     "x-forwarded-for",
@@ -55,6 +61,12 @@ const PROXY_FORWARD_HEADERS: &[&str] = &[
     "cf-connecting-ip",
     "true-client-ip",
 ];
+
+pub(crate) fn has_parent_dir_component(rel: &str) -> bool {
+    StdPath::new(rel)
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+}
 
 fn hex_nibble(b: u8) -> Option<u8> {
     match b {
@@ -168,7 +180,7 @@ fn resolve_jailed_zcraft_path(
         .or_else(|| trimmed.strip_prefix("hub/"))
     {
         let rel = rest.trim_start_matches('/');
-        if rel.is_empty() || rel.contains("..") {
+        if rel.is_empty() || has_parent_dir_component(rel) {
             return Err((
                 StatusCode::FORBIDDEN,
                 Json(json!({ "error": "path traversal rejected" })),
@@ -211,7 +223,7 @@ fn resolve_jailed_zcraft_path(
     }
 
     let rel = trimmed.trim_start_matches("./");
-    if rel.is_empty() || rel.contains("..") {
+    if rel.is_empty() || has_parent_dir_component(rel) {
         return Err((
             StatusCode::FORBIDDEN,
             Json(json!({ "error": "path traversal rejected" })),
@@ -238,6 +250,7 @@ fn resolve_jailed_zcraft_path(
     Err(last_err)
 }
 
+#[cfg(test)]
 fn is_loopback_host_header(headers: &HeaderMap) -> bool {
     let Some(raw) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
         return false;
@@ -263,7 +276,10 @@ fn is_loopback_request(connect_info: Option<SocketAddr>, headers: &HeaderMap) ->
     }
     match connect_info {
         Some(addr) => addr.ip().is_loopback(),
+        #[cfg(test)]
         None => is_loopback_host_header(headers),
+        #[cfg(not(test))]
+        None => false,
     }
 }
 
@@ -291,8 +307,16 @@ fn resolve_hub_ref(state: &WebState, canon: &StdPath) -> Option<String> {
     Some(format!("hub:{}", rel.display()))
 }
 
-async fn read_jailed_bytes(path: &StdPath) -> std::result::Result<Vec<u8>, (StatusCode, Json<Value>)> {
-    let meta = tokio::fs::metadata(path).await.map_err(|_| {
+async fn read_jailed_bytes_with_key(
+    path: &StdPath,
+) -> std::result::Result<(Vec<u8>, DocVersionKey), (StatusCode, Json<Value>)> {
+    let mut file = tokio::fs::File::open(path).await.map_err(|_| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "document not found" })),
+        )
+    })?;
+    let meta = file.metadata().await.map_err(|_| {
         (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "document not found" })),
@@ -301,15 +325,72 @@ async fn read_jailed_bytes(path: &StdPath) -> std::result::Result<Vec<u8>, (Stat
     if meta.len() > MAX_DOC_FILE_BYTES {
         return Err((
             StatusCode::PAYLOAD_TOO_LARGE,
-            Json(json!({ "error": "document exceeds 32 MiB ZCraft size cap" })),
+            Json(json!({
+                "error": format!(
+                    "document exceeds {} MiB ZCraft size cap",
+                    MAX_DOC_FILE_BYTES / (1024 * 1024)
+                )
+            })),
         ));
     }
-    tokio::fs::read(path).await.map_err(|_| {
+    let mut buf = Vec::with_capacity((meta.len() as usize).min(256 * 1024));
+    let mut limited = (&mut file).take(MAX_DOC_FILE_BYTES.saturating_add(1));
+    limited.read_to_end(&mut buf).await.map_err(|_| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": "failed to read document" })),
         )
-    })
+    })?;
+    if (buf.len() as u64) > MAX_DOC_FILE_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({
+                "error": format!(
+                    "document exceeds {} MiB ZCraft size cap",
+                    MAX_DOC_FILE_BYTES / (1024 * 1024)
+                )
+            })),
+        ));
+    }
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let doc_key = DocVersionKey {
+        path: path.to_path_buf(),
+        mtime_ns,
+        len: buf.len() as u64,
+    };
+    Ok((buf, doc_key))
+}
+
+async fn read_jailed_bytes(path: &StdPath) -> std::result::Result<Vec<u8>, (StatusCode, Json<Value>)> {
+    read_jailed_bytes_with_key(path).await.map(|(b, _)| b)
+}
+
+async fn write_jailed_file_no_symlink(
+    dir_canon: &StdPath,
+    safe_name: &str,
+    bytes: &[u8],
+) -> std::result::Result<PathBuf, (StatusCode, Json<Value>)> {
+    let final_path = dir_canon.join(safe_name);
+    if let Ok(meta) = tokio::fs::symlink_metadata(&final_path).await
+        && meta.file_type().is_symlink()
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "refusing to overwrite symlink destination" })),
+        ));
+    }
+    tokio::fs::write(&final_path, bytes).await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("failed to write document: {e}") })),
+        )
+    })?;
+    Ok(final_path)
 }
 
 fn sanitize_filename(name: &str) -> String {
@@ -374,8 +455,9 @@ pub async fn api_zcraft_file(
 }
 
 const MAX_CACHED_PREVIEW_PDFS: usize = 8;
+const MAX_CACHED_PREVIEW_PDF_BYTES: usize = 48 * 1024 * 1024;
 const MAX_CACHED_PREVIEW_PNG_BYTES: usize = 24 * 1024 * 1024;
-const PREVIEW_WARMUP_WINDOW_SIZE: u32 = 8;
+const PREVIEW_WARMUP_WINDOW_SIZE: u32 = zenko_zcraft::constants::MAX_RENDER_PAGES as u32;
 const PREVIEW_MAX_PAGE: u32 = 50;
 const PREVIEW_WARMUP_LOOKAHEAD_TRIGGER: u32 = 2;
 /// Route `.xlsx` files at or above 2 MiB through O(1)-RAM streaming preview inspection
@@ -423,34 +505,186 @@ impl From<RenderedPagePng> for CachedPreviewPng {
     }
 }
 
+type PdfFlightTx = watch::Sender<Option<std::result::Result<CachedPreviewPdf, String>>>;
 type PdfFlightRx = watch::Receiver<Option<std::result::Result<CachedPreviewPdf, String>>>;
+type PageFlightTx = watch::Sender<Option<std::result::Result<(CachedPreviewPng, u32), String>>>;
+type PageFlightRx = watch::Receiver<Option<std::result::Result<(CachedPreviewPng, u32), String>>>;
 type WarmupWindowKey = (DocVersionKey, u16, u32);
+
+/// RAII guard guaranteeing `in_flight_pdfs` is cleaned up even if the lead HTTP request is aborted.
+struct PdfFlightGuard {
+    key: DocVersionKey,
+    tx: PdfFlightTx,
+    completed: bool,
+}
+
+impl PdfFlightGuard {
+    fn finish(mut self, outcome: std::result::Result<CachedPreviewPdf, String>) {
+        self.completed = true;
+        {
+            let mut guard = preview_cache()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Ok(ref pdf) = outcome {
+                guard.insert_pdf(self.key.clone(), pdf.clone());
+            }
+            guard.in_flight_pdfs.remove(&self.key);
+        }
+        let _ = self.tx.send(Some(outcome));
+    }
+}
+
+impl Drop for PdfFlightGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            {
+                let mut guard = preview_cache()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.in_flight_pdfs.remove(&self.key);
+            }
+            let _ = self
+                .tx
+                .send(Some(Err("preview PDF conversion cancelled".to_string())));
+        }
+    }
+}
+
+/// RAII guard guaranteeing `in_flight_pages` is cleaned up even if the lead render request is aborted.
+struct PageFlightGuard {
+    key: PageCacheKey,
+    tx: PageFlightTx,
+    completed: bool,
+}
+
+impl PageFlightGuard {
+    fn finish(mut self, outcome: std::result::Result<(CachedPreviewPng, u32), String>) {
+        self.completed = true;
+        {
+            let mut guard = preview_cache()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Ok((ref frame, total_pages)) = outcome {
+                guard.insert_png(self.key.clone(), frame.clone());
+                if let Some(pdf) = guard.pdfs.get_mut(&self.key.doc) {
+                    pdf.total_pages = total_pages.max(1);
+                }
+            }
+            guard.in_flight_pages.remove(&self.key);
+        }
+        let _ = self.tx.send(Some(outcome));
+    }
+}
+
+impl Drop for PageFlightGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            {
+                let mut guard = preview_cache()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.in_flight_pages.remove(&self.key);
+            }
+            let _ = self
+                .tx
+                .send(Some(Err("preview page render cancelled".to_string())));
+        }
+    }
+}
+
+/// RAII guard guaranteeing `in_flight_warmups` is cleaned up if a warmup worker aborts or panics.
+struct WarmupFlightGuard {
+    key: WarmupWindowKey,
+    tx: watch::Sender<bool>,
+}
+
+impl Drop for WarmupFlightGuard {
+    fn drop(&mut self) {
+        {
+            let mut guard = preview_cache()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.in_flight_warmups.remove(&self.key);
+        }
+        let _ = self.tx.send(true);
+    }
+}
 
 #[derive(Default)]
 struct PreviewCacheState {
     pdfs: HashMap<DocVersionKey, CachedPreviewPdf>,
     pdf_order: VecDeque<DocVersionKey>,
+    pdf_total_bytes: usize,
     pngs: HashMap<PageCacheKey, CachedPreviewPng>,
     png_order: VecDeque<PageCacheKey>,
     png_total_bytes: usize,
     in_flight_pdfs: HashMap<DocVersionKey, PdfFlightRx>,
+    in_flight_pages: HashMap<PageCacheKey, PageFlightRx>,
     in_flight_warmups: HashMap<WarmupWindowKey, watch::Receiver<bool>>,
 }
 
 impl PreviewCacheState {
+    fn touch_pdf(&mut self, key: &DocVersionKey) {
+        if let Some(pos) = self.pdf_order.iter().position(|k| k == key)
+            && let Some(item) = self.pdf_order.remove(pos)
+        {
+            self.pdf_order.push_back(item);
+        }
+    }
+
+    fn touch_png(&mut self, key: &PageCacheKey) {
+        if let Some(pos) = self.png_order.iter().position(|k| k == key)
+            && let Some(item) = self.png_order.remove(pos)
+        {
+            self.png_order.push_back(item);
+        }
+    }
+
+    fn get_pdf_lru(&mut self, key: &DocVersionKey) -> Option<CachedPreviewPdf> {
+        let hit = self.pdfs.get(key).cloned();
+        if hit.is_some() {
+            self.touch_pdf(key);
+        }
+        hit
+    }
+
+    fn get_png_lru(&mut self, key: &PageCacheKey) -> Option<CachedPreviewPng> {
+        let hit = self.pngs.get(key).cloned();
+        if hit.is_some() {
+            self.touch_png(key);
+        }
+        hit
+    }
+
     fn insert_pdf(&mut self, key: DocVersionKey, pdf: CachedPreviewPdf) {
-        if self.pdfs.contains_key(&key) {
-            self.pdfs.insert(key, pdf);
+        let pdf_bytes = pdf.bytes.len();
+        if pdf_bytes > MAX_CACHED_PREVIEW_PDF_BYTES {
             return;
         }
-        while self.pdfs.len() >= MAX_CACHED_PREVIEW_PDFS {
+        if let Some(prev) = self.pdfs.insert(key.clone(), pdf) {
+            self.pdf_total_bytes = self
+                .pdf_total_bytes
+                .saturating_sub(prev.bytes.len())
+                .saturating_add(pdf_bytes);
+            self.touch_pdf(&key);
+        } else {
+            self.pdf_order.push_back(key.clone());
+            self.pdf_total_bytes = self.pdf_total_bytes.saturating_add(pdf_bytes);
+        }
+        while self.pdfs.len() > MAX_CACHED_PREVIEW_PDFS
+            || self.pdf_total_bytes > MAX_CACHED_PREVIEW_PDF_BYTES
+        {
             let Some(evict) = self.pdf_order.pop_front() else {
                 break;
             };
-            self.pdfs.remove(&evict);
+            if evict == key && self.pdfs.len() == 1 {
+                self.pdf_order.push_back(evict);
+                break;
+            }
+            if let Some(removed) = self.pdfs.remove(&evict) {
+                self.pdf_total_bytes = self.pdf_total_bytes.saturating_sub(removed.bytes.len());
+            }
         }
-        self.pdf_order.push_back(key.clone());
-        self.pdfs.insert(key, pdf);
     }
 
     fn insert_png(&mut self, key: PageCacheKey, frame: CachedPreviewPng) {
@@ -463,18 +697,23 @@ impl PreviewCacheState {
                 .png_total_bytes
                 .saturating_sub(prev.png.len())
                 .saturating_add(frame_bytes);
-            return;
+            self.touch_png(&key);
+        } else {
+            self.png_order.push_back(key.clone());
+            self.png_total_bytes = self.png_total_bytes.saturating_add(frame_bytes);
         }
-        while self.png_total_bytes.saturating_add(frame_bytes) > MAX_CACHED_PREVIEW_PNG_BYTES {
+        while self.png_total_bytes > MAX_CACHED_PREVIEW_PNG_BYTES {
             let Some(evict) = self.png_order.pop_front() else {
                 break;
             };
+            if evict == key && self.pngs.len() == 1 {
+                self.png_order.push_back(evict);
+                break;
+            }
             if let Some(removed) = self.pngs.remove(&evict) {
                 self.png_total_bytes = self.png_total_bytes.saturating_sub(removed.png.len());
             }
         }
-        self.png_order.push_back(key);
-        self.png_total_bytes = self.png_total_bytes.saturating_add(frame_bytes);
     }
 }
 
@@ -545,21 +784,25 @@ async fn get_or_build_preview_pdf(
     enum Lookup {
         Hit(CachedPreviewPdf),
         Wait(PdfFlightRx),
-        Lead(watch::Sender<Option<std::result::Result<CachedPreviewPdf, String>>>),
+        Lead(PdfFlightGuard),
     }
 
     let action = {
         let mut guard = preview_cache()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(cached) = guard.pdfs.get(doc_key) {
-            Lookup::Hit(cached.clone())
+        if let Some(cached) = guard.get_pdf_lru(doc_key) {
+            Lookup::Hit(cached)
         } else if let Some(rx) = guard.in_flight_pdfs.get(doc_key) {
             Lookup::Wait(rx.clone())
         } else {
             let (tx, rx) = watch::channel(None);
             guard.in_flight_pdfs.insert(doc_key.clone(), rx);
-            Lookup::Lead(tx)
+            Lookup::Lead(PdfFlightGuard {
+                key: doc_key.clone(),
+                tx,
+                completed: false,
+            })
         }
     };
 
@@ -577,19 +820,13 @@ async fn get_or_build_preview_pdf(
                 )),
             }
         }
-        Lookup::Lead(tx) => {
+        Lookup::Lead(flight) => {
             let source_arc = match preloaded_bytes {
                 Some(existing) => existing,
                 None => match read_jailed_bytes(&doc_key.path).await {
                     Ok(b) => Arc::new(b),
                     Err(err) => {
-                        {
-                            let mut guard = preview_cache()
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner());
-                            guard.in_flight_pdfs.remove(doc_key);
-                        }
-                        let _ = tx.send(Some(Err("failed to read document".to_string())));
+                        flight.finish(Err("failed to read document".to_string()));
                         return Err(err);
                     }
                 },
@@ -615,39 +852,27 @@ async fn get_or_build_preview_pdf(
             })
             .await;
 
-            let result = match converted {
-                Ok(Ok((pdf_arc, total_pages))) => Ok(CachedPreviewPdf {
-                    bytes: pdf_arc,
-                    total_pages: total_pages.max(1),
-                }),
-                Ok(Err(err)) => Err((StatusCode::BAD_REQUEST, err.to_string())),
-                Err(join_err) => Err((
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("preview conversion worker failed: {join_err}"),
-                )),
-            };
-
-            match result {
-                Ok(cached_pdf) => {
-                    {
-                        let mut guard = preview_cache()
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        guard.insert_pdf(doc_key.clone(), cached_pdf.clone());
-                        guard.in_flight_pdfs.remove(doc_key);
-                    }
-                    let _ = tx.send(Some(Ok(cached_pdf.clone())));
+            match converted {
+                Ok(Ok((pdf_arc, total_pages))) => {
+                    let cached_pdf = CachedPreviewPdf {
+                        bytes: pdf_arc,
+                        total_pages: total_pages.max(1),
+                    };
+                    flight.finish(Ok(cached_pdf.clone()));
                     Ok(cached_pdf)
                 }
-                Err((status, msg)) => {
-                    {
-                        let mut guard = preview_cache()
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        guard.in_flight_pdfs.remove(doc_key);
-                    }
-                    let _ = tx.send(Some(Err(msg.clone())));
-                    Err((status, Json(json!({ "error": msg }))))
+                Ok(Err(err)) => {
+                    let msg = err.to_string();
+                    flight.finish(Err(msg.clone()));
+                    Err((StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))))
+                }
+                Err(join_err) => {
+                    let msg = format!("preview conversion worker failed: {join_err}");
+                    flight.finish(Err(msg.clone()));
+                    Err((
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": msg })),
+                    ))
                 }
             }
         }
@@ -668,7 +893,7 @@ fn spawn_preview_window_warmup(
     };
 
     let warmup_key: WarmupWindowKey = (doc_key.clone(), dpi_tenths, window_idx);
-    let tx = {
+    let flight = {
         let mut guard = preview_cache()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -687,10 +912,14 @@ fn spawn_preview_window_warmup(
         }
         let (tx, rx) = watch::channel(false);
         guard.in_flight_warmups.insert(warmup_key.clone(), rx);
-        tx
+        WarmupFlightGuard {
+            key: warmup_key,
+            tx,
+        }
     };
 
     tokio::spawn(async move {
+        let _flight_guard = flight;
         let range = if start_page == end_page {
             start_page.to_string()
         } else {
@@ -701,26 +930,25 @@ fn spawn_preview_window_warmup(
         })
         .await;
 
-        {
+        if let Ok(Ok((actual_total, frames))) = rendered {
             let mut guard = preview_cache()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Ok(Ok((_, frames))) = rendered {
-                for frame in frames {
-                    let page_num = frame.page;
-                    guard.insert_png(
-                        PageCacheKey {
-                            doc: doc_key.clone(),
-                            page: page_num,
-                            dpi_tenths,
-                        },
-                        CachedPreviewPng::from(frame),
-                    );
-                }
+            if let Some(pdf) = guard.pdfs.get_mut(&doc_key) {
+                pdf.total_pages = actual_total.max(1);
             }
-            guard.in_flight_warmups.remove(&warmup_key);
+            for frame in frames {
+                let page_num = frame.page;
+                guard.insert_png(
+                    PageCacheKey {
+                        doc: doc_key.clone(),
+                        page: page_num,
+                        dpi_tenths,
+                    },
+                    CachedPreviewPng::from(frame),
+                );
+            }
         }
-        let _ = tx.send(true);
     });
 }
 
@@ -777,17 +1005,20 @@ pub async fn api_zcraft_preview(
     // Fast path 1: Instant zero-copy `Bytes` PNG cache hit (<0.3ms, zero file read or memcpy).
     enum FastLookup {
         Hit(CachedPreviewPng, Option<CachedPreviewPdf>),
+        WaitPage(PageFlightRx),
         WaitWarmup(watch::Receiver<bool>),
         Miss,
     }
 
     let fast = {
-        let guard = preview_cache()
+        let mut guard = preview_cache()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let cached_pdf = guard.pdfs.get(&doc_key).cloned();
-        if let Some(hit) = guard.pngs.get(&page_key).cloned() {
+        let cached_pdf = guard.get_pdf_lru(&doc_key);
+        if let Some(hit) = guard.get_png_lru(&page_key) {
             FastLookup::Hit(hit, cached_pdf)
+        } else if let Some(rx) = guard.in_flight_pages.get(&page_key).cloned() {
+            FastLookup::WaitPage(rx)
         } else if let Some(rx) = guard
             .in_flight_warmups
             .get(&(doc_key.clone(), dpi_tenths, page_window_idx))
@@ -814,16 +1045,20 @@ pub async fn api_zcraft_preview(
             }
             return build_preview_png_response(&hit, total_pages, "hit");
         }
+        FastLookup::WaitPage(mut rx) => {
+            let _ = rx.wait_for(Option::is_some).await;
+            let borrowed = rx.borrow();
+            if let Some(Ok((ref frame, total_pages))) = *borrowed {
+                return build_preview_png_response(frame, Some(total_pages), "hit");
+            }
+        }
         FastLookup::WaitWarmup(mut rx) => {
             let _ = rx.wait_for(|done| *done).await;
             let (hit, cached_pdf) = {
-                let guard = preview_cache()
+                let mut guard = preview_cache()
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                (
-                    guard.pngs.get(&page_key).cloned(),
-                    guard.pdfs.get(&doc_key).cloned(),
-                )
+                (guard.get_png_lru(&page_key), guard.get_pdf_lru(&doc_key))
             };
             if let Some(frame) = hit {
                 let total_pages = cached_pdf.as_ref().map(|p| p.total_pages);
@@ -849,24 +1084,61 @@ pub async fn api_zcraft_preview(
         Err(e) => return e.into_response(),
     };
 
-    // Re-check cache after PDF conversion in case a sibling warmup populated this page.
-    {
-        let guard = preview_cache()
+    // Single-flight per-page rasterization dedup (eliminates duplicate CPU work on eager loads).
+    enum PageFlight {
+        Hit(CachedPreviewPng, u32),
+        Wait(PageFlightRx),
+        Lead(PageFlightGuard),
+    }
+
+    let page_flight = {
+        let mut guard = preview_cache()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(hit) = guard.pngs.get(&page_key).cloned() {
-            drop(guard);
+        if let Some(hit) = guard.get_png_lru(&page_key) {
+            PageFlight::Hit(hit, cached_pdf.total_pages)
+        } else if let Some(rx) = guard.in_flight_pages.get(&page_key).cloned() {
+            PageFlight::Wait(rx)
+        } else {
+            let (tx, rx) = watch::channel(None);
+            guard.in_flight_pages.insert(page_key.clone(), rx);
+            PageFlight::Lead(PageFlightGuard {
+                key: page_key.clone(),
+                tx,
+                completed: false,
+            })
+        }
+    };
+
+    let lead_guard = match page_flight {
+        PageFlight::Hit(hit, total) => {
             spawn_preview_window_warmup(
                 doc_key,
                 Arc::clone(&cached_pdf.bytes),
                 page,
-                cached_pdf.total_pages,
+                total,
                 dpi,
                 dpi_tenths,
             );
-            return build_preview_png_response(&hit, Some(cached_pdf.total_pages), "hit");
+            return build_preview_png_response(&hit, Some(total), "hit");
         }
-    }
+        PageFlight::Wait(mut rx) => {
+            let _ = rx.wait_for(Option::is_some).await;
+            let borrowed = rx.borrow();
+            return match borrowed.as_ref() {
+                Some(Ok((frame, total))) => build_preview_png_response(frame, Some(*total), "hit"),
+                Some(Err(msg)) => {
+                    (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
+                }
+                None => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": "preview page render cancelled" })),
+                )
+                    .into_response(),
+            };
+        }
+        PageFlight::Lead(g) => g,
+    };
 
     let pdf_for_render = Arc::clone(&cached_pdf.bytes);
     let page_spec = page.to_string();
@@ -878,19 +1150,12 @@ pub async fn api_zcraft_preview(
     match rendered {
         Ok(Ok((total_pages, pages))) => {
             let Some(frame) = pages.into_iter().next() else {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({ "error": format!("page {page} not rendered") })),
-                )
-                    .into_response();
+                let msg = format!("page {page} not rendered");
+                lead_guard.finish(Err(msg.clone()));
+                return (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response();
             };
             let cached_frame = CachedPreviewPng::from(frame);
-            {
-                let mut guard = preview_cache()
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                guard.insert_png(page_key, cached_frame.clone());
-            }
+            lead_guard.finish(Ok((cached_frame.clone(), total_pages)));
             spawn_preview_window_warmup(
                 doc_key,
                 Arc::clone(&cached_pdf.bytes),
@@ -901,16 +1166,20 @@ pub async fn api_zcraft_preview(
             );
             build_preview_png_response(&cached_frame, Some(total_pages), "miss")
         }
-        Ok(Err(err)) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": err.to_string() })),
-        )
-            .into_response(),
-        Err(join_err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": format!("preview worker failed: {join_err}") })),
-        )
-            .into_response(),
+        Ok(Err(err)) => {
+            let msg = err.to_string();
+            lead_guard.finish(Err(msg.clone()));
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
+        }
+        Err(join_err) => {
+            let msg = format!("preview worker failed: {join_err}");
+            lead_guard.finish(Err(msg.clone()));
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": msg })),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -1015,9 +1284,8 @@ pub async fn api_zcraft_inspect(
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
-    let doc_key_opt = stat_doc_version_key(&path).await.ok();
-    let raw_bytes = match read_jailed_bytes(&path).await {
-        Ok(b) => b,
+    let (raw_bytes, doc_key) = match read_jailed_bytes_with_key(&path).await {
+        Ok(v) => v,
         Err(e) => return e.into_response(),
     };
     let byte_len = raw_bytes.len();
@@ -1027,17 +1295,12 @@ pub async fn api_zcraft_inspect(
     let requested_range = q.range.clone();
 
     // For DOCX files, compute exact rendered PDF page count through the shared single-flight
-    // preview PDF cache — reusing the already-read `Arc<Vec<u8>>` with zero second disk read!
+    // preview PDF cache — reusing the already-read `Arc<Vec<u8>>` and atomic FD `DocVersionKey`!
     let exact_docx_pages: Option<u32> = if ext == "docx" {
-        match doc_key_opt {
-            Some(ref doc_key) => {
-                get_or_build_preview_pdf(doc_key, "docx", Some(Arc::clone(&bytes)))
-                    .await
-                    .ok()
-                    .map(|p| p.total_pages)
-            }
-            None => None,
-        }
+        get_or_build_preview_pdf(&doc_key, "docx", Some(Arc::clone(&bytes)))
+            .await
+            .ok()
+            .map(|p| p.total_pages)
     } else {
         None
     };
@@ -1349,16 +1612,56 @@ pub async fn api_zcraft_copy(
         },
     };
 
-    let mut dest_dir = dest_root.clone();
+    // Ensure destination root exists and canonicalize BEFORE validating/creating any subdir.
+    if let Err(e) = tokio::fs::create_dir_all(&dest_root).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("failed to prepare destination root: {e}") })),
+        )
+            .into_response();
+    }
+    let Ok(root_canon) = std::fs::canonicalize(&dest_root) else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "failed to verify destination root" })),
+        )
+            .into_response();
+    };
+
+    let mut dest_dir = root_canon.clone();
     if let Some(sub) = req.subdir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        if sub.contains("..") || sub.contains('\0') || StdPath::new(sub).is_absolute() {
+        if has_parent_dir_component(sub) || sub.contains('\0') || StdPath::new(sub).is_absolute() {
             return (
                 StatusCode::FORBIDDEN,
                 Json(json!({ "error": "invalid destination subdir" })),
             )
                 .into_response();
         }
-        dest_dir = dest_dir.join(sub);
+        // Walk each path component and reject any pre-existing symlink before creating subdirs.
+        for comp in StdPath::new(sub).components() {
+            match comp {
+                Component::Normal(seg) => {
+                    dest_dir.push(seg);
+                    if let Ok(meta) = tokio::fs::symlink_metadata(&dest_dir).await
+                        && meta.file_type().is_symlink()
+                    {
+                        return (
+                            StatusCode::FORBIDDEN,
+                            Json(json!({ "error": "symlink component in destination subdir rejected" })),
+                        )
+                            .into_response();
+                    }
+                }
+                Component::CurDir => {}
+                _ => {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({ "error": "invalid destination subdir component" })),
+                    )
+                        .into_response();
+                }
+            }
+        }
     }
 
     let raw_fname = req
@@ -1367,15 +1670,15 @@ pub async fn api_zcraft_copy(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(&default_name);
-    if raw_fname.contains('/') || raw_fname.contains('\\') || raw_fname.contains("..") {
+    if raw_fname.contains('/') || raw_fname.contains('\\') || raw_fname == "." || raw_fname == ".." {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "filename must not contain path separators or `..`" })),
+            Json(json!({ "error": "filename must not contain path separators or `.`/`..`" })),
         )
             .into_response();
     }
     let safe_name = sanitize_filename(raw_fname);
-    if safe_name.is_empty() {
+    if safe_name.is_empty() || safe_name == "." || safe_name == ".." {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "empty filename" })),
@@ -1390,13 +1693,6 @@ pub async fn api_zcraft_copy(
         )
             .into_response();
     }
-    let Ok(root_canon) = std::fs::canonicalize(&dest_root) else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "failed to verify destination root" })),
-        )
-            .into_response();
-    };
     let Ok(dir_canon) = std::fs::canonicalize(&dest_dir) else {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1412,14 +1708,10 @@ pub async fn api_zcraft_copy(
             .into_response();
     }
 
-    let final_path = dir_canon.join(&safe_name);
-    if let Err(e) = tokio::fs::write(&final_path, &bytes).await {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": format!("failed to save copy: {e}") })),
-        )
-            .into_response();
-    }
+    let final_path = match write_jailed_file_no_symlink(&dir_canon, &safe_name, &bytes).await {
+        Ok(p) => p,
+        Err(e) => return e.into_response(),
+    };
 
     let display_path = format!("{display_prefix}/{safe_name}");
     (
@@ -1826,13 +2118,15 @@ pub async fn api_zcraft_quick_op(
         )
             .into_response();
     }
-    let out_path = vault_dir.join(&out_name);
-    if let Err(e) = tokio::fs::write(&out_path, &out_bytes).await {
+    let Ok(vault_canon) = std::fs::canonicalize(&vault_dir) else {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": format!("failed to write quick-op output: {e}") })),
+            Json(json!({ "error": "failed to verify ZCraft vault directory" })),
         )
             .into_response();
+    };
+    if let Err(e) = write_jailed_file_no_symlink(&vault_canon, &out_name, &out_bytes).await {
+        return e.into_response();
     }
 
     let hub_ref = format!("hub:{}/{out_name}", zenko_core::HUB_SUBDIR_ZCRAFT);
@@ -2044,13 +2338,15 @@ pub async fn api_zcraft_from_template(
         )
             .into_response();
     }
-    let out_path = vault_dir.join(&out_name);
-    if let Err(e) = tokio::fs::write(&out_path, &bytes).await {
+    let Ok(vault_canon) = std::fs::canonicalize(&vault_dir) else {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": format!("failed to save generated document: {e}") })),
+            Json(json!({ "error": "failed to verify ZCraft vault directory" })),
         )
             .into_response();
+    };
+    if let Err(e) = write_jailed_file_no_symlink(&vault_canon, &out_name, &bytes).await {
+        return e.into_response();
     }
 
     let hub_ref = format!("hub:{}/{out_name}", zenko_core::HUB_SUBDIR_ZCRAFT);
@@ -2188,16 +2484,22 @@ fn spawn_os_opener(
         c
     };
 
-    cmd.stdin(Stdio::null())
+    let mut child = cmd
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
-        .map(|_| ())
+        .spawn()?;
+    // Reap spawned opener asynchronously so zero zombie processes leak on Unix.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 /// `POST /api/zcraft/open`
 /// Opens a strictly jailed ZCraft document or reveals its local containing directory via the OS
-/// desktop opener. Restricted strictly to direct loopback sessions (never proxied/LAN clients).
+/// desktop opener. Restricted strictly to direct loopback sessions (never proxied/LAN clients)
+/// and non-executable document/media extensions.
 pub async fn api_zcraft_open(
     State(state): State<WebState>,
     extensions: Extensions,
@@ -2217,6 +2519,18 @@ pub async fn api_zcraft_open(
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
+    if req.mode == ZCraftOpenMode::File {
+        let ext = ext_lower(&canon);
+        if !ZCRAFT_OPENABLE_EXTS.contains(&ext.as_str()) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": format!("opening `.{ext}` files via desktop opener is not permitted; reveal the folder instead")
+                })),
+            )
+                .into_response();
+        }
+    }
     let parent = canon.parent().unwrap_or(&canon);
 
     if !req.dry_run {

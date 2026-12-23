@@ -464,11 +464,22 @@ async fn write_output_with_vault(
             }
         })
         .collect();
-    let vault_target = vault_dir.join(&safe_name);
+    if safe_name.is_empty() || safe_name == "." || safe_name == ".." {
+        return Ok(None);
+    }
     if tokio::fs::create_dir_all(&vault_dir).await.is_ok()
-        && tokio::fs::write(&vault_target, bytes).await.is_ok()
+        && let Ok(hub_canon) = std::fs::canonicalize(&ctx.hub_dir)
+        && let Ok(vault_canon) = std::fs::canonicalize(&vault_dir)
+        && vault_canon.starts_with(&hub_canon)
     {
-        return Ok(Some(format!("hub:{HUB_SUBDIR_ZCRAFT}/{safe_name}")));
+        let vault_target = vault_canon.join(&safe_name);
+        // Reject overwriting a pre-existing symlink inside the vault directory.
+        let is_symlink = tokio::fs::symlink_metadata(&vault_target)
+            .await
+            .is_ok_and(|m| m.file_type().is_symlink());
+        if !is_symlink && tokio::fs::write(&vault_target, bytes).await.is_ok() {
+            return Ok(Some(format!("hub:{HUB_SUBDIR_ZCRAFT}/{safe_name}")));
+        }
     }
     Ok(None)
 }
@@ -593,7 +604,15 @@ async fn resolve_markdown_and_blocks(
 
     jail_block_images(ctx, &mut blocks)?;
     if let Some(ref md) = markdown {
-        markdown = Some(jail_markdown_image_paths(ctx, md)?);
+        // Expand template variables BEFORE jailing Markdown image paths so `![x]({{p}})`
+        // with `{"p": "../../secret.png"}` can never bypass the workspace/hub sandbox!
+        let expanded_md = match args.get("variables").filter(|v| !v.is_null()) {
+            Some(vars) if md.contains("{{") => {
+                zenko_zcraft::render_template(md, vars).rendered
+            }
+            _ => md.clone(),
+        };
+        markdown = Some(jail_markdown_image_paths(ctx, &expanded_md)?);
     }
     Ok((markdown, blocks))
 }
@@ -622,9 +641,25 @@ fn jail_block_images(
     Ok(())
 }
 
+fn jail_slide_images(
+    ctx: &ToolContext,
+    slides: &mut [SlideSpec],
+) -> std::result::Result<(), ZCraftError> {
+    for slide in slides {
+        if let Some(ref img_raw) = slide.image
+            && !img_raw.trim().is_empty()
+        {
+            let safe = resolve_input(ctx, img_raw)?;
+            slide.image = Some(safe.display().to_string());
+        }
+    }
+    Ok(())
+}
+
 /// Zero-regex deterministic scanner that jails every Markdown image target `![alt](target)`
-/// through Zenko's workspace/hub/artifact sandbox, rejecting path-traversal escapes while leaving
-/// remote `http(s)://` and `data:` URIs untouched.
+/// through Zenko's workspace/hub/artifact sandbox, rejecting path-traversal escapes and
+/// unresolved template placeholders inside local image targets while leaving remote
+/// `http(s)://` and `data:` URIs untouched.
 fn jail_markdown_image_paths(
     ctx: &ToolContext,
     md: &str,
@@ -640,44 +675,81 @@ fn jail_markdown_image_paths(
         };
         let bang = cursor + rel_bang;
         out.push_str(&md[cursor..bang]);
-        let Some(close_bracket_rel) = md[bang + 2..].find("](") else {
+        // Find matching `]` on the same line (avoid swallowing unrelated `[link](url)` later!)
+        let rest_alt = &md[bang + 2..];
+        let Some(close_bracket_rel) = rest_alt.find(']') else {
             out.push_str("![");
             cursor = bang + 2;
             continue;
         };
-        let target_start = bang + 2 + close_bracket_rel + 2;
-        let Some(close_paren_rel) = md[target_start..].find(')') else {
+        let after_bracket = bang + 2 + close_bracket_rel + 1;
+        if bytes.get(after_bracket) != Some(&b'(') {
+            out.push_str(&md[bang..after_bracket]);
+            cursor = after_bracket;
+            continue;
+        }
+        let target_start = after_bracket + 1;
+        // Scan balanced parentheses for `target_end` so filenames like `chart(1).png` work cleanly.
+        let mut paren_depth = 0usize;
+        let mut target_end_opt = None;
+        for (off, ch) in md[target_start..].char_indices() {
+            match ch {
+                '(' => paren_depth += 1,
+                ')' => {
+                    if paren_depth == 0 {
+                        target_end_opt = Some(target_start + off);
+                        break;
+                    }
+                    paren_depth -= 1;
+                }
+                '\n' => break,
+                _ => {}
+            }
+        }
+        let Some(target_end) = target_end_opt else {
             out.push_str(&md[bang..target_start]);
             cursor = target_start;
             continue;
         };
-        let target_end = target_start + close_paren_rel;
         let raw_target = md[target_start..target_end].trim();
-        let unquoted = raw_target
-            .strip_prefix('<')
-            .and_then(|s| s.strip_suffix('>'))
-            .unwrap_or(raw_target)
-            .split_whitespace()
-            .next()
-            .unwrap_or("");
+        let (path_part, trailing_title) = if let Some(after_lt) = raw_target.strip_prefix('<')
+            && let Some(gt_idx) = after_lt.find('>')
+        {
+            (&after_lt[..gt_idx], after_lt[gt_idx + 1..].trim())
+        } else if let Some(ws_idx) = raw_target.find(char::is_whitespace) {
+            (&raw_target[..ws_idx], raw_target[ws_idx..].trim())
+        } else {
+            (raw_target, "")
+        };
+        let lower_prefix = path_part.to_ascii_lowercase();
 
-        let rewritten = if unquoted.is_empty()
-            || unquoted.starts_with("http://")
-            || unquoted.starts_with("https://")
-            || unquoted.starts_with("data:")
+        let rewritten = if path_part.is_empty()
+            || lower_prefix.starts_with("http://")
+            || lower_prefix.starts_with("https://")
+            || lower_prefix.starts_with("data:")
         {
             raw_target.to_string()
         } else {
+            if path_part.contains("{{") || path_part.contains("}}") {
+                return Err(ZCraftError::security(
+                    format!("unresolved template placeholder in local image path `{path_part}`"),
+                    "Provide all template variables before embedding local image paths.",
+                ));
+            }
             let safe = resolve_readable_path_for_session(
                 &ctx.workspace_dir,
                 &ctx.hub_dir,
                 &ctx.data_dir,
                 &ctx.session_id,
-                unquoted,
-                false,
+                path_part,
+                true,
             )
             .map_err(map_zenko_err)?;
-            safe.display().to_string()
+            if trailing_title.is_empty() {
+                safe.display().to_string()
+            } else {
+                format!("<{}> {trailing_title}", safe.display())
+            }
         };
 
         out.push_str(&md[bang..target_start]);
@@ -994,7 +1066,7 @@ async fn handle_create_pdf(
         embedded_media: BTreeMap::new(),
     };
 
-    let spec = match template_id {
+    let mut spec = match template_id {
         Some(tid) => {
             let data = args
                 .get("data")
@@ -1004,6 +1076,10 @@ async fn handle_create_pdf(
         }
         None => base_spec,
     };
+    jail_block_images(ctx, &mut spec.blocks)?;
+    if let Some(ref md) = spec.markdown {
+        spec.markdown = Some(jail_markdown_image_paths(ctx, md)?);
+    }
 
     let (pdf_bytes, receipt) = tokio::task::spawn_blocking(move || build_pdf_bytes(&spec))
         .await
@@ -1107,7 +1183,7 @@ async fn handle_create_docx(
         variables: args.get("variables").filter(|v| !v.is_null()).cloned(),
     };
 
-    let spec = match template_ref {
+    let mut spec = match template_ref {
         Some(tid) => {
             let data = args
                 .get("data")
@@ -1117,6 +1193,10 @@ async fn handle_create_docx(
         }
         None => base_spec,
     };
+    jail_block_images(ctx, &mut spec.blocks)?;
+    if let Some(ref md) = spec.markdown {
+        spec.markdown = Some(jail_markdown_image_paths(ctx, md)?);
+    }
 
     let (docx_bytes, receipt) = tokio::task::spawn_blocking(move || build_docx_bytes(&spec))
         .await
@@ -1901,7 +1981,7 @@ async fn handle_create_pptx(
         template_pptx,
     };
 
-    let spec = match builtin_preset {
+    let mut spec = match builtin_preset {
         Some(tid) => {
             let data = args
                 .get("data")
@@ -1911,6 +1991,10 @@ async fn handle_create_pptx(
         }
         None => base_spec,
     };
+    jail_slide_images(ctx, &mut spec.slides)?;
+    if let Some(ref md) = spec.markdown {
+        spec.markdown = Some(jail_markdown_image_paths(ctx, md)?);
+    }
 
     let (pptx_bytes, receipt) = tokio::task::spawn_blocking(move || build_pptx_bytes(&spec))
         .await
