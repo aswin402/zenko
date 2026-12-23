@@ -1563,21 +1563,100 @@ fn extract_element_slice<'a>(xml: &'a str, open_prefix: &str, close_tag: &str) -
     Some(&xml[start..close])
 }
 
+fn extract_slide_part_number(slide_xml_path: &str, fallback_index: usize) -> usize {
+    slide_xml_path
+        .rsplit('/')
+        .next()
+        .and_then(|f| f.strip_prefix("slide"))
+        .and_then(|s| s.strip_suffix(".xml"))
+        .and_then(|n| n.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(fallback_index + 1)
+}
+
+fn find_next_notes_number(archive: &OoxmlArchive) -> usize {
+    let mut max_num = 0usize;
+    for name in archive.entry_names() {
+        if let Some(rest) = name.strip_prefix("ppt/notesSlides/notesSlide")
+            && let Some(num_str) = rest.strip_suffix(".xml")
+            && let Ok(n) = num_str.parse::<usize>()
+        {
+            max_num = max_num.max(n);
+        }
+    }
+    max_num + 1
+}
+
+fn find_existing_notes_target(rels_xml: &str) -> Option<String> {
+    for ev in scan_xml_events(rels_xml) {
+        let attrs_raw = match ev {
+            XmlEvent::StartTag { name, attrs_raw } | XmlEvent::EmptyTag { name, attrs_raw }
+                if local_name(name) == "Relationship" =>
+            {
+                attrs_raw
+            }
+            _ => continue,
+        };
+        if let Some(ty) = extract_xml_attr(attrs_raw, "Type")
+            && ty.ends_with("/notesSlide")
+            && let Some(target) = extract_xml_attr(attrs_raw, "Target")
+        {
+            return Some(target);
+        }
+    }
+    None
+}
+
 fn apply_slide_notes_update(
     archive: &mut OoxmlArchive,
     slide_index: usize,
     slide_xml_path: &str,
     notes: &str,
 ) -> ZCraftResult<()> {
-    let s_num = slide_index + 1;
-    let notes_path = format!("ppt/notesSlides/notesSlide{s_num}.xml");
-    archive.write_entry(&notes_path, render_notes_slide_xml(notes, s_num).as_bytes())?;
+    let slide_part_num = extract_slide_part_number(slide_xml_path, slide_index);
+    let s_rels_path = slide_rels_path(slide_xml_path);
+
+    // Reuse the slide's existing linked notesSlide target if present (prevents overwriting another
+    // slide's notes on reordered decks!), otherwise allocate a fresh non-colliding notesSlideN.
+    let existing_target = if archive.contains(&s_rels_path)
+        && let Ok(rels_xml) = archive.read_entry_utf8(&s_rels_path)
+    {
+        find_existing_notes_target(&rels_xml)
+    } else {
+        None
+    };
+
+    let (notes_num, notes_path, notes_rel_target) = if let Some(target) = existing_target {
+        let file_name = target.rsplit('/').next().unwrap_or("notesSlide1.xml");
+        let parsed_n = file_name
+            .strip_prefix("notesSlide")
+            .and_then(|s| s.strip_suffix(".xml"))
+            .and_then(|n| n.parse::<usize>().ok())
+            .unwrap_or(slide_part_num);
+        (
+            parsed_n,
+            format!("ppt/notesSlides/{file_name}"),
+            target,
+        )
+    } else {
+        let next_n = find_next_notes_number(archive);
+        (
+            next_n,
+            format!("ppt/notesSlides/notesSlide{next_n}.xml"),
+            format!("../notesSlides/notesSlide{next_n}.xml"),
+        )
+    };
+
     archive.write_entry(
-        &format!("ppt/notesSlides/_rels/notesSlide{s_num}.xml.rels"),
-        render_notes_rels(s_num).as_bytes(),
+        &notes_path,
+        render_notes_slide_xml(notes, slide_index + 1).as_bytes(),
+    )?;
+    let notes_file = notes_path.rsplit('/').next().unwrap_or("notesSlide1.xml");
+    archive.write_entry(
+        &format!("ppt/notesSlides/_rels/{notes_file}.rels"),
+        render_notes_rels(slide_part_num).as_bytes(),
     )?;
 
-    let s_rels_path = slide_rels_path(slide_xml_path);
     if archive.contains(&s_rels_path) {
         let mut rels = archive.read_entry_utf8(&s_rels_path)?;
         if !rels.contains("notesSlide")
@@ -1586,7 +1665,8 @@ fn apply_slide_notes_update(
             rels.insert_str(
                 pos,
                 &format!(
-                    r#"<Relationship Id="rIdZCraftNotes{s_num}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide{s_num}.xml"/>"#
+                    r#"<Relationship Id="rIdZCraftNotes{notes_num}" Type="{rel_notes}" Target="{notes_rel_target}"/>"#,
+                    rel_notes = ooxml_ns::REL_TYPE_NOTES_SLIDE,
                 ),
             );
             archive.write_entry(&s_rels_path, rels.as_bytes())?;
@@ -1594,20 +1674,21 @@ fn apply_slide_notes_update(
     } else {
         archive.write_entry(
             &s_rels_path,
-            render_slide_rels(true, s_num, None, None).as_bytes(),
+            render_slide_rels(true, notes_num, None, None).as_bytes(),
         )?;
     }
 
     if archive.contains("[Content_Types].xml") {
         let mut ct = archive.read_entry_utf8("[Content_Types].xml")?;
-        let part = format!("/ppt/notesSlides/notesSlide{s_num}.xml");
+        let part = format!("/{notes_path}");
         if !ct.contains(&part)
             && let Some(pos) = ct.rfind("</Types>")
         {
             ct.insert_str(
                 pos,
                 &format!(
-                    r#"<Override PartName="{part}" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>"#
+                    r#"<Override PartName="{part}" ContentType="{ct_notes}"/>"#,
+                    ct_notes = ooxml_ns::CT_NOTES_SLIDE,
                 ),
             );
             archive.write_entry("[Content_Types].xml", ct.as_bytes())?;
@@ -1648,14 +1729,24 @@ fn register_added_slides(
     added_notes_nums: &[usize],
     added_media_exts: &BTreeSet<String>,
 ) -> ZCraftResult<()> {
-    // 1. ppt/presentation.xml
+    // 1. ppt/presentation.xml — compute max existing `p:sldId` so added IDs never collide!
     let mut pres = archive.read_entry_utf8("ppt/presentation.xml")?;
+    let mut max_sld_id: u32 = 255;
+    for ev in scan_xml_events(&pres) {
+        if let XmlEvent::StartTag { name, attrs_raw } | XmlEvent::EmptyTag { name, attrs_raw } = ev
+            && local_name(name) == "sldId"
+            && let Some(id_val) = extract_xml_attr(attrs_raw, "id")
+                .and_then(|s| s.parse::<u32>().ok())
+        {
+            max_sld_id = max_sld_id.max(id_val);
+        }
+    }
     if let Some(pos) = pres.rfind("</p:sldIdLst>") {
         let mut insert = String::new();
-        for &n in added_slide_nums {
+        for (i, &n) in added_slide_nums.iter().enumerate() {
+            let next_id = max_sld_id.saturating_add((i + 1) as u32);
             insert.push_str(&format!(
-                r#"<p:sldId id="{}" r:id="rIdZCraftSlide{n}"/>"#,
-                500 + n
+                r#"<p:sldId id="{next_id}" r:id="rIdZCraftSlide{n}"/>"#
             ));
         }
         pres.insert_str(pos, &insert);

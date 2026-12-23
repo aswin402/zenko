@@ -7,8 +7,8 @@
 //! - Optional running header (`word/header1.xml`) and native `PAGE` / `NUMPAGES` footer (`word/footer1.xml`)
 
 use crate::constants::{
-    DEFAULT_MARGIN_PT, DocumentTheme, Rgb8, lookup_image_mime, ooxml_ns, resolve_page_size,
-    resolve_theme,
+    DEFAULT_MARGIN_PT, DocumentTheme, QR_INK_DARK, QR_QUIET_LIGHT, Rgb8, lookup_image_mime,
+    ooxml_ns, resolve_page_size, resolve_theme,
 };
 use crate::error::{ZCraftError, ZCraftResult};
 use crate::ir::{CellAlign, ZCraftBlock, parse_markdown_to_blocks_rich};
@@ -23,7 +23,7 @@ use crate::slides::model::pt_to_emu;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DocxCreateSpec {
     #[serde(default)]
     pub title: Option<String>,
@@ -54,6 +54,25 @@ pub struct DocxCreateSpec {
 
 fn default_true() -> bool {
     true
+}
+
+impl Default for DocxCreateSpec {
+    fn default() -> Self {
+        Self {
+            title: None,
+            subtitle: None,
+            author: None,
+            subject: None,
+            header_text: None,
+            theme: None,
+            page_size: None,
+            page_numbers: true,
+            toc: false,
+            markdown: None,
+            blocks: Vec::new(),
+            variables: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -678,7 +697,7 @@ fn render_block(
         } => {
             let dim = size_pt.unwrap_or(92.0).clamp(48.0, 220.0);
             if let Ok(qr) = encode_qr_matrix(data)
-                && let Ok(png) = qr_matrix_to_png(&qr, 6, 4, theme.ink_primary, Rgb8::new(255, 255, 255))
+                && let Ok(png) = qr_matrix_to_png(&qr, 6, 4, QR_INK_DARK, QR_QUIET_LIGHT)
                 && let Some(img) = parse_raster_image_bytes(&png)
             {
                 emit_inline_image_xml(out, img, dim, dim, label.as_deref(), &muted, state);

@@ -13,7 +13,7 @@ use crate::error::{ZCraftError, ZCraftResult};
 use crate::ooxml::{OoxmlArchive, escape_xml};
 use crate::sheets::formula::{FormulaCheckReport, evaluate_workbook_formulas};
 use crate::sheets::model::{
-    CellCoord, CellData, CellValue, SheetGrid, WorkbookModel, format_a1, format_number_clean,
+    CellCoord, CellData, CellValue, SheetGrid, WorkbookModel, format_a1, format_number_xml,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -479,7 +479,7 @@ pub(crate) fn render_cell_xml(row: u32, col: u16, cell: &CellData) -> String {
         return match &cell.value {
             CellValue::Number(n) if n.is_finite() => format!(
                 r#"<c r="{r_ref}"{s_attr}><f>{f_esc}</f><v>{}</v></c>"#,
-                format_number_clean(*n)
+                format_number_xml(*n)
             ),
             CellValue::Number(_) => {
                 format!(r#"<c r="{r_ref}"{s_attr} t="e"><f>{f_esc}</f><v>#NUM!</v></c>"#)
@@ -503,7 +503,7 @@ pub(crate) fn render_cell_xml(row: u32, col: u16, cell: &CellData) -> String {
     match &cell.value {
         CellValue::Empty => format!(r#"<c r="{r_ref}"{s_attr}/>"#),
         CellValue::Number(n) if n.is_finite() => {
-            format!(r#"<c r="{r_ref}"{s_attr}><v>{}</v></c>"#, format_number_clean(*n))
+            format!(r#"<c r="{r_ref}"{s_attr}><v>{}</v></c>"#, format_number_xml(*n))
         }
         CellValue::Number(_) => format!(r#"<c r="{r_ref}"{s_attr} t="e"><v>#NUM!</v></c>"#),
         CellValue::Bool(b) => {

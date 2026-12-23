@@ -590,32 +590,29 @@ pub fn protect_pdf_bytes(
     ))
 }
 
-/// Decrypts a password-protected PDF cleanly into a standard unencrypted PDF.
+/// Decrypts a password-protected PDF cleanly into a standard unencrypted PDF
+/// (supporting both standard encryption and PDF 1.5+/2.0 encrypted `/ObjStm` streams).
 pub fn unlock_pdf_bytes(
     source_bytes: &[u8],
     password: &str,
 ) -> ZCraftResult<(Vec<u8>, PdfUnlockReceipt)> {
-    let was_encrypted = Document::load_mem(source_bytes)
-        .map(|d| d.is_encrypted())
-        .unwrap_or(false);
-    let mut doc = if was_encrypted {
-        Document::load_mem_with_options(
-            source_bytes,
-            lopdf::LoadOptions::with_password(password),
-        )
-        .map_err(|e| {
-            ZCraftError::security(
-                format!("PDF decryption failed: {e}"),
-                "Verify the supplied password is correct.",
+    let (mut doc, was_encrypted) = match Document::load_mem(source_bytes) {
+        Ok(d) if !d.is_encrypted() && !d.trailer.has(b"Encrypt") => (d, false),
+        Ok(_) | Err(_) => {
+            // Either standard encryption or encrypted PDF 1.5+/2.0 `/ObjStm` (which fails
+            // passwordless `load_mem`) — load and decrypt with the supplied password.
+            let decrypted = Document::load_mem_with_options(
+                source_bytes,
+                lopdf::LoadOptions::with_password(password),
             )
-        })?
-    } else {
-        Document::load_mem(source_bytes).map_err(|e| {
-            ZCraftError::format(
-                format!("failed to parse PDF: {e}"),
-                "Ensure the file is a valid PDF.",
-            )
-        })?
+            .map_err(|e| {
+                ZCraftError::security(
+                    format!("PDF decryption failed: {e}"),
+                    "Verify the file is a valid PDF and the supplied password is correct.",
+                )
+            })?;
+            (decrypted, true)
+        }
     };
 
     if let Some(Object::Reference(enc_id)) = doc.trailer.remove(b"Encrypt") {
@@ -892,37 +889,63 @@ pub fn add_pdf_form_fields_bytes(
         .and_then(|c| c.get(b"AcroForm").ok())
         .cloned();
 
+    let merge_into_acro = |doc: &mut Document, acro: &mut Dictionary| -> usize {
+        let mut arr = match acro.get(b"Fields").ok().cloned() {
+            Some(Object::Array(a)) => a,
+            Some(Object::Reference(arr_id)) => doc
+                .get_object(arr_id)
+                .ok()
+                .and_then(|o| o.as_array().ok())
+                .cloned()
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        arr.extend(new_field_refs.iter().cloned());
+        let count = arr.len();
+        acro.set("Fields", Object::Array(arr));
+        acro.set("NeedAppearances", Object::Boolean(true));
+        if !acro.has(b"DA") {
+            acro.set(
+                "DA",
+                Object::String(b"/Helv 10 Tf 0 g".to_vec(), StringFormat::Literal),
+            );
+        }
+        // Ensure `/Helv` is registered in `/AcroForm/DR/Font` so newly added fields render cleanly.
+        let mut dr = match acro.get(b"DR").ok().cloned() {
+            Some(Object::Dictionary(d)) => d,
+            Some(Object::Reference(dr_id)) => doc.get_dictionary(dr_id).cloned().unwrap_or_default(),
+            _ => Dictionary::new(),
+        };
+        let mut font_dict = match dr.get(b"Font").ok().cloned() {
+            Some(Object::Dictionary(d)) => d,
+            Some(Object::Reference(fid)) => doc.get_dictionary(fid).cloned().unwrap_or_default(),
+            _ => Dictionary::new(),
+        };
+        if !font_dict.has(b"Helv") {
+            font_dict.set("Helv", Object::Reference(helv_id));
+        }
+        dr.set("Font", Object::Dictionary(font_dict));
+        acro.set("DR", Object::Dictionary(dr));
+        count
+    };
+
     let total_form_fields = match existing_acro {
         Some(Object::Reference(acro_id)) => {
-            let mut count = new_field_refs.len();
-            if let Ok(acro) = doc.get_object_mut(acro_id).and_then(Object::as_dict_mut) {
-                let mut arr = acro
-                    .get(b"Fields")
-                    .ok()
-                    .and_then(|o| o.as_array().ok())
-                    .cloned()
-                    .unwrap_or_default();
-                arr.extend(new_field_refs.iter().cloned());
-                count = arr.len();
-                acro.set("Fields", Object::Array(arr));
-                acro.set("NeedAppearances", Object::Boolean(true));
+            let mut acro = doc.get_dictionary(acro_id).cloned().unwrap_or_default();
+            let count = merge_into_acro(&mut doc, &mut acro);
+            doc.objects.insert(acro_id, Object::Dictionary(acro));
+            count
+        }
+        Some(Object::Dictionary(mut acro)) => {
+            let count = merge_into_acro(&mut doc, &mut acro);
+            if let Ok(cat) = doc.get_object_mut(root_id).and_then(Object::as_dict_mut) {
+                cat.set("AcroForm", Object::Dictionary(acro));
             }
             count
         }
         _ => {
-            let count = new_field_refs.len();
-            let dr = Dictionary::from_iter([(
-                b"Font".to_vec(),
-                Object::Dictionary(Dictionary::from_iter([(
-                    b"Helv".to_vec(),
-                    Object::Reference(helv_id),
-                )])),
-            )]);
             let mut acro = Dictionary::new();
-            acro.set("Fields", Object::Array(new_field_refs.clone()));
-            acro.set("NeedAppearances", Object::Boolean(true));
-            acro.set("DA", Object::String(b"/Helv 10 Tf 0 g".to_vec(), StringFormat::Literal));
-            acro.set("DR", Object::Dictionary(dr));
+            let count = merge_into_acro(&mut doc, &mut acro);
             let acro_id = doc.add_object(Object::Dictionary(acro));
             if let Ok(cat) = doc.get_object_mut(root_id).and_then(Object::as_dict_mut) {
                 cat.set("AcroForm", Object::Reference(acro_id));

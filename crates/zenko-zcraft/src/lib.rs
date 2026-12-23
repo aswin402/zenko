@@ -3931,4 +3931,164 @@ Prepared for **{{client}}** using *pure Rust* and `krilla` without ~~Chromium~~ 
         let check = evaluate_workbook_formulas(&mut wb, false);
         assert!(check.errors.len() >= 2, "expected bounded formula errors: {:?}", check.errors);
     }
+
+    #[test]
+    fn wave2_engine_correctness_pdf_docx_pptx_xlsx_charts_ipynb_and_presets() {
+        // 1. Jupyter `.ipynb` `text/plain` outputs must NOT be dropped by broken JSON pointer
+        let nb = json!({
+            "nbformat": 4,
+            "metadata": { "kernelspec": { "language": "python" } },
+            "cells": [{
+                "cell_type": "code",
+                "source": ["print(42)\n"],
+                "outputs": [{
+                    "output_type": "execute_result",
+                    "data": { "text/plain": ["42"] }
+                }]
+            }]
+        })
+        .to_string();
+        let ingested =
+            convert_bytes_to_markdown("demo.ipynb", nb.as_bytes(), 0, None).expect("ingest ipynb");
+        assert!(
+            ingested.markdown.contains("42"),
+            "expected Jupyter text/plain output in markdown: {}",
+            ingested.markdown
+        );
+
+        // 2. Charts with no title emit exactly ONE `<c:autoTitleDeleted` element (valid ECMA-376)
+        let chart_xml = render_chart_space_xml(
+            &ChartSpec {
+                kind: ChartKind::Column,
+                title: None,
+                categories: vec!["Q1".into(), "Q2".into()],
+                series: vec![ChartSeries {
+                    name: "Net".into(),
+                    values: vec![10.0, 20.0],
+                }],
+                ..Default::default()
+            },
+            resolve_theme(None),
+        );
+        assert_eq!(chart_xml.matches("autoTitleDeleted").count(), 1);
+
+        // 3. `numfmt` must NOT misclassify `#,##0 USD` or `0.00 ms` as dates
+        assert_eq!(format_excel_number(1250.0, "#,##0 USD"), "1,250 USD");
+        assert_eq!(format_excel_number(4.5, "0.00 ms"), "4.50 ms");
+
+        // 4. Formula engine: `IFERROR(MissingSheet!A1, 99)`, left-associative `2^3^2 == 64`,
+        //    and `COUNTIF(A1:A3, ">10")` must NOT count text headers as > 10!
+        let mut wb = WorkbookModel {
+            title: None,
+            sheets: vec![SheetGrid {
+                name: "Data".into(),
+                cells: BTreeMap::from([
+                    (
+                        CellCoord::new(0, 0),
+                        CellData {
+                            value: CellValue::Text("Revenue".into()),
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        CellCoord::new(1, 0),
+                        CellData {
+                            value: CellValue::Number(5.0),
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        CellCoord::new(2, 0),
+                        CellData {
+                            value: CellValue::Number(25.0),
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        CellCoord::new(0, 1),
+                        CellData {
+                            value: CellValue::Empty,
+                            formula: Some("IFERROR(MissingSheet!A1, 99)".into()),
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        CellCoord::new(1, 1),
+                        CellData {
+                            value: CellValue::Empty,
+                            formula: Some("2^3^2".into()),
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        CellCoord::new(2, 1),
+                        CellData {
+                            value: CellValue::Empty,
+                            formula: Some(r#"COUNTIF(A1:A3, ">10")"#.into()),
+                            ..Default::default()
+                        },
+                    ),
+                ]),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let eval = evaluate_workbook_formulas(&mut wb, true);
+        assert!(eval.errors.is_empty(), "unexpected formula errors: {:?}", eval.errors);
+        assert_eq!(
+            wb.sheets[0].cells.get(&CellCoord::new(0, 1)).map(|c| &c.value),
+            Some(&CellValue::Number(99.0))
+        );
+        assert_eq!(
+            wb.sheets[0].cells.get(&CellCoord::new(1, 1)).map(|c| &c.value),
+            Some(&CellValue::Number(64.0))
+        );
+        assert_eq!(
+            wb.sheets[0].cells.get(&CellCoord::new(2, 1)).map(|c| &c.value),
+            Some(&CellValue::Number(1.0))
+        );
+
+        // 5. SVG `<defs><style>...</style><clipPath><rect/></clipPath></defs>` must not leak clip rect
+        let svg = r##"<svg viewBox="0 0 100 100"><defs><style>.a{fill:red}</style><clipPath id="c"><rect x="0" y="0" width="50" height="50"/></clipPath></defs><circle cx="50" cy="50" r="20" fill="#ea5829"/></svg>"##;
+        let canvas = parse_svg_canvas(svg, resolve_theme(None));
+        assert_eq!(
+            canvas.primitives.len(),
+            1,
+            "nested <defs><clipPath><rect/> must not render visibly: {:?}",
+            canvas.primitives
+        );
+
+        // 6. Template preset defaults keep page/slide numbers ON and honor explicit `null` omission
+        let inv_spec = compile_pdf_from_template(
+            "invoice",
+            Some(&json!({ "payment_url": null, "notes": null })),
+            PdfCreateSpec::default(),
+        )
+        .expect("compile invoice with null payment_url");
+        assert!(inv_spec.page_numbers, "default PdfCreateSpec should preserve page_numbers=true");
+        assert!(
+            !inv_spec.blocks.iter().any(|b| matches!(b, ZCraftBlock::QrCode { .. })),
+            "explicit payment_url: null should not leak sample payment QR"
+        );
+        let deck_spec =
+            compile_pptx_from_template("pitch_deck", None, PptxCreateSpec::default())
+                .expect("compile pitch_deck");
+        assert!(deck_spec.slide_numbers, "default PptxCreateSpec should preserve slide_numbers=true");
+
+        // 7. XLSX numeric XML persistence preserves sub-1e-10 scientific precision
+        let (xlsx_bytes, _) = build_xlsx_bytes(&XlsxCreateSpec {
+            sheets: vec![SheetSpec {
+                name: "Prec".into(),
+                rows: vec![vec![json!(1.25e-12)]],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .expect("build precision xlsx");
+        let parsed_wb = parse_xlsx_workbook(&xlsx_bytes).expect("parse precision xlsx");
+        match parsed_wb.sheets[0].cells.get(&CellCoord::new(0, 0)).map(|c| &c.value) {
+            Some(CellValue::Number(v)) => assert!((*v - 1.25e-12).abs() < 1e-16, "got {v}"),
+            other => panic!("expected preserved float, got {other:?}"),
+        }
+    }
 }

@@ -73,12 +73,14 @@ pub fn edit_xlsx_bytes(
     let mut cells_updated = 0usize;
     let mut rows_appended = 0usize;
 
-    // 1. Add requested new sheets
+    // 1. Add requested new sheets (allocate non-colliding sheetN.xml paths!)
+    let mut next_sheet_num = find_next_worksheet_file_num(&archive, &wb);
     for raw_name in &req.add_sheets {
         let name = sanitize_sheet_name(raw_name, wb.sheets.len() + 1);
         if wb.sheet(&name).is_none() {
             let new_idx = wb.sheets.len();
-            let xml_path = format!("xl/worksheets/sheet{}.xml", new_idx + 1);
+            let xml_path = format!("xl/worksheets/sheet{next_sheet_num}.xml");
+            next_sheet_num += 1;
             wb.sheets.push(SheetGrid {
                 name,
                 xml_path,
@@ -247,18 +249,65 @@ pub(crate) fn replace_sheet_data_preserving_chrome(orig_xml: &str, grid: &SheetG
     render_worksheet_xml(grid, false, &[], &[], false)
 }
 
+/// Computes the next unused `sheetN.xml` number across both the ZIP archive and in-memory sheets
+/// so newly added worksheets never overwrite an existing `sheetN.xml` after earlier sheet deletions.
+pub(crate) fn find_next_worksheet_file_num(
+    archive: &OoxmlArchive,
+    wb: &crate::sheets::model::WorkbookModel,
+) -> usize {
+    let parse_sheet_num = |path: &str| -> Option<usize> {
+        path.rsplit('/')
+            .next()
+            .and_then(|f| f.strip_prefix("sheet"))
+            .and_then(|s| s.strip_suffix(".xml"))
+            .and_then(|n| n.parse::<usize>().ok())
+    };
+    let mut max_num = wb.sheets.len();
+    for name in archive.entry_names() {
+        if let Some(n) = parse_sheet_num(name) {
+            max_num = max_num.max(n);
+        }
+    }
+    for sh in &wb.sheets {
+        if let Some(n) = parse_sheet_num(&sh.xml_path) {
+            max_num = max_num.max(n);
+        }
+    }
+    max_num + 1
+}
+
 pub(crate) fn register_added_sheets(
     archive: &mut OoxmlArchive,
     wb: &crate::sheets::model::WorkbookModel,
     added_indices: &[usize],
 ) -> ZCraftResult<()> {
-    // 1. xl/workbook.xml
+    // 1. xl/workbook.xml — scan existing `sheetId` attributes so new IDs never collide!
     let mut wb_xml = archive.read_entry_utf8("xl/workbook.xml")?;
+    let mut max_sheet_id: usize = wb.sheets.len();
+    for ev in crate::ooxml::scan_xml_events(&wb_xml) {
+        if let crate::ooxml::XmlEvent::StartTag { name, attrs_raw }
+        | crate::ooxml::XmlEvent::EmptyTag { name, attrs_raw } = ev
+            && crate::word::inspect::local_name(name) == "sheet"
+            && let Some(id_val) = crate::word::inspect::extract_xml_attr(attrs_raw, "sheetId")
+                .and_then(|s| s.parse::<usize>().ok())
+        {
+            max_sheet_id = max_sheet_id.max(id_val);
+        }
+    }
+    let assigned: Vec<(usize, usize, String)> = added_indices
+        .iter()
+        .enumerate()
+        .map(|(offset, &idx)| {
+            let sid = max_sheet_id + offset + 1;
+            let xml_path = wb.sheets[idx].xml_path.clone();
+            (idx, sid, xml_path)
+        })
+        .collect();
+
     if let Some(pos) = wb_xml.rfind("</sheets>") {
         let mut insert = String::new();
-        for &idx in added_indices {
+        for &(idx, sid, _) in &assigned {
             let sheet = &wb.sheets[idx];
-            let sid = idx + 1;
             insert.push_str(&format!(
                 r#"<sheet name="{}" sheetId="{sid}" r:id="rIdZCraftSheet{sid}"/>"#,
                 escape_xml(&sheet.name)
@@ -274,10 +323,11 @@ pub(crate) fn register_added_sheets(
         let mut rels = archive.read_entry_utf8(rels_path)?;
         if let Some(pos) = rels.rfind("</Relationships>") {
             let mut insert = String::new();
-            for &idx in added_indices {
-                let sid = idx + 1;
+            for &(_, sid, ref xml_path) in &assigned {
+                let rel_target = xml_path.strip_prefix("xl/").unwrap_or(xml_path.as_str());
                 insert.push_str(&format!(
-                    r#"<Relationship Id="rIdZCraftSheet{sid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{sid}.xml"/>"#
+                    r#"<Relationship Id="rIdZCraftSheet{sid}" Type="{rel_ws}" Target="{rel_target}"/>"#,
+                    rel_ws = crate::constants::ooxml_ns::REL_TYPE_WORKSHEET,
                 ));
             }
             rels.insert_str(pos, &insert);
@@ -290,12 +340,12 @@ pub(crate) fn register_added_sheets(
         let mut ct = archive.read_entry_utf8("[Content_Types].xml")?;
         if let Some(pos) = ct.rfind("</Types>") {
             let mut insert = String::new();
-            for &idx in added_indices {
-                let sid = idx + 1;
-                let part = format!("/xl/worksheets/sheet{sid}.xml");
+            for &(_, _, ref xml_path) in &assigned {
+                let part = format!("/{xml_path}");
                 if !ct.contains(&part) {
                     insert.push_str(&format!(
-                        r#"<Override PartName="{part}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"#
+                        r#"<Override PartName="{part}" ContentType="{ct_ws}"/>"#,
+                        ct_ws = crate::constants::ooxml_ns::CT_WORKSHEET,
                     ));
                 }
             }

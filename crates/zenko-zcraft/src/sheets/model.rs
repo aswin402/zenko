@@ -141,6 +141,17 @@ impl CellValue {
     }
 }
 
+/// Serializes a finite IEEE-754 number for XML `<v>` persistence without losing sub-`1e-10` precision.
+pub fn format_number_xml(n: f64) -> String {
+    if !n.is_finite() {
+        return "#NUM!".to_string();
+    }
+    if n == 0.0 {
+        return "0".to_string();
+    }
+    format!("{n}")
+}
+
 pub fn format_number_clean(n: f64) -> String {
     if !n.is_finite() {
         return "#NUM!".to_string();

@@ -624,15 +624,16 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_power(&mut self) -> Result<ExprVal, EvalOutcome> {
-        let lhs = self.parse_unary()?;
-        if matches!(self.peek(), Some(Token::Caret)) {
+        // Excel `^` is left-associative: `2^3^2 == (2^3)^2 == 64`.
+        let mut lhs = self.parse_unary()?;
+        while matches!(self.peek(), Some(Token::Caret)) {
             self.pos += 1;
-            let rhs = self.parse_power()?;
-            return Ok(ExprVal::Scalar(apply_binary_arith(
+            let rhs = self.parse_unary()?;
+            lhs = ExprVal::Scalar(apply_binary_arith(
                 lhs.into_scalar(),
                 rhs.into_scalar(),
                 &Token::Caret,
-            )));
+            ));
         }
         Ok(lhs)
     }
@@ -649,8 +650,10 @@ impl<'a> Parser<'a> {
                 if inner.error_kind.is_some() {
                     return Ok(ExprVal::Scalar(inner));
                 }
-                let n = coerce_num(&inner.value)?;
-                Ok(ExprVal::Scalar(EvalOutcome::ok(CellValue::Number(-n))))
+                match coerce_num(&inner.value) {
+                    Ok(n) => Ok(ExprVal::Scalar(EvalOutcome::ok(CellValue::Number(-n)))),
+                    Err(err_val) => Ok(ExprVal::Scalar(err_val)),
+                }
             }
             _ => self.parse_primary(),
         }
@@ -690,8 +693,13 @@ impl<'a> Parser<'a> {
                         "expected `!` after quoted sheet name",
                     ));
                 }
-                let target_sheet = self.resolve_sheet_index(&sheet_name)?;
-                self.parse_cell_or_range_on_sheet(target_sheet)
+                match self.resolve_sheet_index(&sheet_name) {
+                    Ok(target_sheet) => self.parse_cell_or_range_on_sheet(target_sheet),
+                    Err(ref_err) => {
+                        self.skip_cell_or_range_tokens();
+                        Ok(ExprVal::Scalar(ref_err))
+                    }
+                }
             }
             Token::Ident(ident) => {
                 // Function call: `IDENT(...)`
@@ -725,8 +733,13 @@ impl<'a> Parser<'a> {
                 // Cross-sheet reference: `Sheet2!A1` or `Sheet2!A1:B5`
                 if matches!(self.peek(), Some(Token::Bang)) {
                     self.pos += 1;
-                    let target_sheet = self.resolve_sheet_index(&ident)?;
-                    return self.parse_cell_or_range_on_sheet(target_sheet);
+                    return match self.resolve_sheet_index(&ident) {
+                        Ok(target_sheet) => self.parse_cell_or_range_on_sheet(target_sheet),
+                        Err(ref_err) => {
+                            self.skip_cell_or_range_tokens();
+                            Ok(ExprVal::Scalar(ref_err))
+                        }
+                    };
                 }
 
                 // Lexically scoped `LET` variable binding
@@ -779,15 +792,30 @@ impl<'a> Parser<'a> {
                     return Ok(ExprVal::Scalar(outcome));
                 }
 
-                Err(EvalOutcome::err(
+                // Return `#NAME?` as a scalar value so `IFERROR`/`ISERROR` can catch it.
+                Ok(ExprVal::Scalar(EvalOutcome::err(
                     FormulaErrorKind::Name,
                     format!("unknown identifier `{ident}`"),
-                ))
+                )))
             }
             other => Err(EvalOutcome::err(
                 FormulaErrorKind::Syntax,
                 format!("unexpected token `{other:?}`"),
             )),
+        }
+    }
+
+    /// Consumes a trailing `A1` or `A1:B5` coordinate pair after a missing sheet `#REF!`
+    /// so `IFERROR(MissingSheet!A1, 0)` parses cleanly to the `,` separator.
+    fn skip_cell_or_range_tokens(&mut self) {
+        if matches!(self.peek(), Some(Token::Ident(_))) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(Token::Colon)) {
+                self.pos += 1;
+                if matches!(self.peek(), Some(Token::Ident(_))) {
+                    self.pos += 1;
+                }
+            }
         }
     }
 
@@ -2801,31 +2829,56 @@ fn compare_values(a: &CellValue, b: &CellValue, op: &Token) -> bool {
 }
 
 fn matches_criteria(cell: &CellValue, criteria: &CellValue) -> bool {
+    const CRITERIA_PREFIXES: &[(&str, Token)] = &[
+        (">=", Token::Ge),
+        ("<=", Token::Le),
+        ("<>", Token::Ne),
+        (">", Token::Gt),
+        ("<", Token::Lt),
+        ("=", Token::Eq),
+    ];
+
     if let CellValue::Text(spec) = criteria {
         let s = spec.trim();
-        let (op, rhs_str) = if let Some(r) = s.strip_prefix(">=") {
-            (Token::Ge, r.trim())
-        } else if let Some(r) = s.strip_prefix("<=") {
-            (Token::Le, r.trim())
-        } else if let Some(r) = s.strip_prefix("<>") {
-            (Token::Ne, r.trim())
-        } else if let Some(r) = s.strip_prefix('>') {
-            (Token::Gt, r.trim())
-        } else if let Some(r) = s.strip_prefix('<') {
-            (Token::Lt, r.trim())
-        } else if let Some(r) = s.strip_prefix('=') {
-            (Token::Eq, r.trim())
-        } else {
-            if s.contains('*') || s.contains('?') {
-                return wildcard_match_ci(&cell.display_string(), s);
+        let parsed_op = CRITERIA_PREFIXES
+            .iter()
+            .find_map(|(pfx, tok)| s.strip_prefix(pfx).map(|r| (tok.clone(), r.trim())));
+        let (op, rhs_str) = match parsed_op {
+            Some(pair) => pair,
+            None => {
+                if s.contains('*') || s.contains('?') {
+                    return match cell {
+                        CellValue::Text(t) => wildcard_match_ci(t, s),
+                        CellValue::Empty => wildcard_match_ci("", s),
+                        _ => wildcard_match_ci(&cell.display_string(), s),
+                    };
+                }
+                if let Ok(n) = s.parse::<f64>() {
+                    return matches!(cell, CellValue::Number(x) if (x - n).abs() <= 1e-11);
+                }
+                return compare_values(cell, criteria, &Token::Eq);
             }
-            return compare_values(cell, criteria, &Token::Eq);
         };
-        let rhs = match rhs_str.parse::<f64>() {
-            Ok(n) => CellValue::Number(n),
-            Err(_) => CellValue::Text(rhs_str.to_string()),
-        };
-        return compare_values(cell, &rhs, &op);
+
+        if let Ok(n) = rhs_str.parse::<f64>() {
+            // Excel relational criteria against numbers ONLY match numeric cells (never text headers!).
+            return match op {
+                Token::Ne => match cell {
+                    CellValue::Number(x) => (x - n).abs() > 1e-11,
+                    _ => true,
+                },
+                _ => match cell {
+                    CellValue::Number(x) => compare_values(&CellValue::Number(*x), &CellValue::Number(n), &op),
+                    _ => false,
+                },
+            };
+        }
+
+        if (op == Token::Eq || op == Token::Ne) && (rhs_str.contains('*') || rhs_str.contains('?')) {
+            let matched = wildcard_match_ci(&cell.display_string(), rhs_str);
+            return if op == Token::Ne { !matched } else { matched };
+        }
+        return compare_values(cell, &CellValue::Text(rhs_str.to_string()), &op);
     }
     compare_values(cell, criteria, &Token::Eq)
 }

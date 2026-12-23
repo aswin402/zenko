@@ -110,7 +110,8 @@ pub fn render_chart_space_xml(spec: &ChartSpec, theme: &DocumentTheme) -> String
             ink = hex_rgb(theme.ink_primary),
             title = escape_xml(t),
         ),
-        None => r#"<c:autoTitleDeleted val="1"/>"#.to_string(),
+        // `<c:autoTitleDeleted val="{auto_del}"/>` is already emitted once in `<c:chart>` below.
+        None => String::new(),
     };
 
     let cat_count = spec.categories.len();

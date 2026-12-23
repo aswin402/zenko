@@ -246,7 +246,9 @@ pub fn merge_pdf_bytes(inputs: &[&[u8]]) -> ZCraftResult<(Vec<u8>, PdfMergeRecei
     }
 
     let mut max_id: u32 = 1;
-    let mut merged_pages: BTreeMap<ObjectId, Object> = BTreeMap::new();
+    // Preserve exact document/page order (never sort by ascending `ObjectId` via BTreeMap!).
+    let mut merged_pages: Vec<(ObjectId, Object)> = Vec::new();
+    let mut merged_page_ids: std::collections::HashSet<ObjectId> = std::collections::HashSet::new();
     let mut merged_objects: BTreeMap<ObjectId, Object> = BTreeMap::new();
     let mut merged_version = String::from("1.7");
 
@@ -271,12 +273,18 @@ pub fn merge_pdf_bytes(inputs: &[&[u8]]) -> ZCraftResult<(Vec<u8>, PdfMergeRecei
 
         let page_ids: Vec<ObjectId> = doc.get_pages().into_values().collect();
         for pid in page_ids {
-            if let Ok(obj) = doc.get_object(pid) {
-                merged_pages.insert(pid, obj.clone());
+            if let Ok(mut obj) = doc.get_object(pid).cloned() {
+                // Materialize inheritable `/MediaBox`, `/CropBox`, `/Resources`, and `/Rotate`
+                // from ancestor `/Pages` nodes before flattening `/Parent` to the new root.
+                if let Ok(page_dict) = obj.as_dict_mut() {
+                    materialize_inherited_page_props(&doc, pid, page_dict);
+                }
+                merged_page_ids.insert(pid);
+                merged_pages.push((pid, obj));
             }
         }
         for (oid, obj) in doc.objects {
-            if !merged_pages.contains_key(&oid) {
+            if !merged_page_ids.contains(&oid) {
                 let is_catalog_or_pages = obj
                     .as_dict()
                     .ok()
@@ -1473,22 +1481,62 @@ fn replace_ascii_ci(haystack: &str, needle: &str, replacement: &str) -> (String,
     (out, hits)
 }
 
+/// Copies inheritable PDF page-tree properties (`/MediaBox`, `/CropBox`, `/Resources`, `/Rotate`)
+/// from ancestor `/Pages` nodes onto `page_dict` when absent on the leaf page itself.
+fn materialize_inherited_page_props(
+    doc: &Document,
+    page_id: ObjectId,
+    page_dict: &mut Dictionary,
+) {
+    const INHERITABLE_KEYS: &[&[u8]] = &[b"MediaBox", b"CropBox", b"Resources", b"Rotate"];
+    for &key in INHERITABLE_KEYS {
+        if page_dict.has(key) {
+            continue;
+        }
+        if let Some(inherited) = find_inherited_page_attr(doc, page_id, key) {
+            page_dict.set(key.to_vec(), inherited);
+        }
+    }
+}
+
+fn find_inherited_page_attr(doc: &Document, page_id: ObjectId, key: &[u8]) -> Option<Object> {
+    let mut current = doc
+        .get_dictionary(page_id)
+        .ok()
+        .and_then(|d| d.get(b"Parent").ok())
+        .and_then(|o| o.as_reference().ok());
+    for _ in 0..16 {
+        let id = current?;
+        let dict = doc.get_dictionary(id).ok()?;
+        if let Ok(val) = dict.get(key) {
+            return Some(val.clone());
+        }
+        current = dict.get(b"Parent").ok().and_then(|o| o.as_reference().ok());
+    }
+    None
+}
+
+fn resolve_page_resources_dict(doc: &Document, page_id: ObjectId) -> Dictionary {
+    let raw = doc
+        .get_dictionary(page_id)
+        .ok()
+        .and_then(|d| d.get(b"Resources").ok())
+        .cloned()
+        .or_else(|| find_inherited_page_attr(doc, page_id, b"Resources"));
+    match raw {
+        Some(Object::Dictionary(d)) => d,
+        Some(Object::Reference(rid)) => doc.get_dictionary(rid).cloned().unwrap_or_default(),
+        _ => Dictionary::new(),
+    }
+}
+
 fn attach_named_font_resource(
     doc: &mut Document,
     page_id: ObjectId,
     font_name: &str,
     font_id: ObjectId,
 ) -> ZCraftResult<()> {
-    let existing_res = doc
-        .get_dictionary(page_id)
-        .ok()
-        .and_then(|d| d.get(b"Resources").ok())
-        .cloned();
-    let mut res_dict = match existing_res {
-        Some(Object::Dictionary(d)) => d,
-        Some(Object::Reference(rid)) => doc.get_dictionary(rid).cloned().unwrap_or_default(),
-        _ => Dictionary::new(),
-    };
+    let mut res_dict = resolve_page_resources_dict(doc, page_id);
     let mut font_dict = match res_dict.get(b"Font").ok().cloned() {
         Some(Object::Dictionary(d)) => d,
         Some(Object::Reference(rid)) => doc.get_dictionary(rid).cloned().unwrap_or_default(),
@@ -1589,17 +1637,7 @@ fn attach_watermark_resources(
     font_id: ObjectId,
     gs_id: ObjectId,
 ) -> ZCraftResult<()> {
-    let existing_res = doc
-        .get_dictionary(page_id)
-        .ok()
-        .and_then(|d| d.get(b"Resources").ok())
-        .cloned();
-
-    let mut res_dict = match existing_res {
-        Some(Object::Dictionary(d)) => d,
-        Some(Object::Reference(rid)) => doc.get_dictionary(rid).cloned().unwrap_or_default(),
-        _ => Dictionary::new(),
-    };
+    let mut res_dict = resolve_page_resources_dict(doc, page_id);
 
     let mut font_dict = match res_dict.get(b"Font").ok().cloned() {
         Some(Object::Dictionary(d)) => d,
@@ -1633,13 +1671,28 @@ fn append_page_content_stream(
         .ok()
         .and_then(|d| d.get(b"Contents").ok())
         .cloned();
+    // Isolate existing page content streams inside `q ... Q` so non-identity CTM/graphics state
+    // never flips, rotates, or shifts appended overlays (watermarks / Bates stamps).
     let new_contents = match existing {
         Some(Object::Reference(cid)) => {
-            Object::Array(vec![Object::Reference(cid), Object::Reference(overlay_id)])
+            let q_id = doc.add_object(Stream::new(Dictionary::new(), b"q\n".to_vec()));
+            let big_q_id = doc.add_object(Stream::new(Dictionary::new(), b"\nQ\n".to_vec()));
+            Object::Array(vec![
+                Object::Reference(q_id),
+                Object::Reference(cid),
+                Object::Reference(big_q_id),
+                Object::Reference(overlay_id),
+            ])
         }
-        Some(Object::Array(mut arr)) => {
-            arr.push(Object::Reference(overlay_id));
-            Object::Array(arr)
+        Some(Object::Array(arr)) => {
+            let q_id = doc.add_object(Stream::new(Dictionary::new(), b"q\n".to_vec()));
+            let big_q_id = doc.add_object(Stream::new(Dictionary::new(), b"\nQ\n".to_vec()));
+            let mut wrapped = Vec::with_capacity(arr.len() + 3);
+            wrapped.push(Object::Reference(q_id));
+            wrapped.extend(arr);
+            wrapped.push(Object::Reference(big_q_id));
+            wrapped.push(Object::Reference(overlay_id));
+            Object::Array(wrapped)
         }
         _ => Object::Reference(overlay_id),
     };

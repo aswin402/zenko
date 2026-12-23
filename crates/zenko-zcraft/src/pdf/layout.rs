@@ -91,7 +91,7 @@ fn default_margin_pt() -> f32 {
     DEFAULT_MARGIN_PT
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PdfCreateSpec {
     #[serde(default)]
     pub title: Option<String>,
@@ -139,6 +139,33 @@ pub struct PdfCreateSpec {
 
 fn default_true() -> bool {
     true
+}
+
+impl Default for PdfCreateSpec {
+    fn default() -> Self {
+        Self {
+            title: None,
+            subtitle: None,
+            author: None,
+            subject: None,
+            header_text: None,
+            footer_text: None,
+            theme: None,
+            page_size: None,
+            orientation: None,
+            margin_pt: None,
+            margins: None,
+            page_numbers: true,
+            toc: false,
+            cover_page: false,
+            watermark: None,
+            conformance: None,
+            markdown: None,
+            blocks: Vec::new(),
+            variables: None,
+            embedded_media: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

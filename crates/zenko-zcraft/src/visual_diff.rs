@@ -133,7 +133,8 @@ pub fn visual_diff_pdf_bytes(
         let same = sum_total_px.saturating_sub(sum_changed_px) as f64;
         ((same / sum_total_px as f64) * 10_000.0).round() / 100.0
     };
-    let identical = pages_a == pages_b && sum_changed_px == 0;
+    let compared_all_pages = pages_a == pages_b && page_reports.len() == pages_a as usize;
+    let identical = compared_all_pages && sum_changed_px == 0;
 
     Ok(VisualDiffReport {
         pages_a,

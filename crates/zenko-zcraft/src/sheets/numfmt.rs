@@ -263,6 +263,10 @@ fn strip_bracket_directives(section: &str) -> String {
 }
 
 fn is_date_time_format(cleaned: &str) -> bool {
+    // Strip quoted literals and backslash-escaped chars, then inspect remaining unquoted tokens.
+    // Formats containing numeric placeholders (`#` or `0`) like `#,##0 USD`, `#,##0 CAD`, `0.00 ms`
+    // are numeric formats — NOT date/time — unless they contain explicit multi-char date/time tokens.
+    let mut unquoted = String::with_capacity(cleaned.len());
     let mut in_quotes = false;
     let mut escaped = false;
     for ch in cleaned.chars() {
@@ -273,22 +277,18 @@ fn is_date_time_format(cleaned: &str) -> bool {
         match ch {
             '\\' if !in_quotes => escaped = true,
             '"' => in_quotes = !in_quotes,
-            _ if !in_quotes => {
-                if matches!(ch.to_ascii_lowercase(), 'y' | 'd' | 'h' | 's') {
-                    return true;
-                }
-                // `m` only signals month/minute when not accompanied by `#` or `0` numeric patterns
-                if ch.to_ascii_lowercase() == 'm'
-                    && !cleaned.contains('#')
-                    && !cleaned.contains('0')
-                {
-                    return true;
-                }
-            }
+            _ if !in_quotes => unquoted.push(ch.to_ascii_lowercase()),
             _ => {}
         }
     }
-    false
+    let has_numeric_skeleton = unquoted.contains('#') || unquoted.contains('0');
+    if has_numeric_skeleton {
+        const EXPLICIT_DT_TOKENS: &[&str] = &["yyyy", "yy", "dd", "hh", ":mm", "mm:", ":ss", "ss."];
+        return EXPLICIT_DT_TOKENS.iter().any(|tok| unquoted.contains(tok));
+    }
+    unquoted
+        .chars()
+        .any(|c| matches!(c, 'y' | 'd' | 'h' | 's' | 'm'))
 }
 
 fn format_excel_numeric(val: f64, cleaned: &str, force_abs: bool) -> String {

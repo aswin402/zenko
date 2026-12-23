@@ -1343,7 +1343,10 @@ impl DocumentConverter for IpynbConverter {
                         for out in outputs {
                             if let Some(txt) = out.get("text") {
                                 out_buf.push_str(&join_json_lines(Some(txt)));
-                            } else if let Some(plain) = out.pointer("/data/text/plain") {
+                            } else if let Some(plain) = out
+                                .get("data")
+                                .and_then(|d| d.get("text/plain"))
+                            {
                                 out_buf.push_str(&join_json_lines(Some(plain)));
                                 out_buf.push('\n');
                             } else if let Some(ename) = out.get("ename").and_then(Value::as_str) {

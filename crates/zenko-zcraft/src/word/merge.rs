@@ -198,13 +198,8 @@ pub fn mail_merge_docx_bytes(
             (b, filenames.len())
         }
         MailMergeOutputMode::MergedPdf => {
-            if pdf_buffers.len() == 1 {
-                (pdf_buffers.remove(0), 1)
-            } else {
-                let slices: Vec<&[u8]> = pdf_buffers.iter().map(Vec::as_slice).collect();
-                let (merged, _) = merge_pdf_bytes(&slices)?;
-                (merged, 1)
-            }
+            let merged = merge_pdf_buffers_chunked(pdf_buffers)?;
+            (merged, 1)
         }
     };
 
@@ -221,6 +216,44 @@ pub fn mail_merge_docx_bytes(
             filenames,
         },
     ))
+}
+
+/// Hierarchically merges up to `MAX_MAIL_MERGE_RECORDS` PDF buffers in bounded chunks of
+/// `MAX_MERGE_INPUTS` (32) so 33–100 record mail merges never trip `merge_pdf_bytes`'s per-call cap.
+fn merge_pdf_buffers_chunked(mut buffers: Vec<Vec<u8>>) -> ZCraftResult<Vec<u8>> {
+    if buffers.is_empty() {
+        return Err(ZCraftError::invalid_arg(
+            "no PDF records produced for merged_pdf mail merge",
+            "Supply at least one record.",
+        ));
+    }
+    let chunk_cap = crate::constants::MAX_MERGE_INPUTS.max(2);
+    while buffers.len() > 1 {
+        let mut next_round = Vec::with_capacity(buffers.len().div_ceil(chunk_cap));
+        let mut iter = buffers.into_iter();
+        loop {
+            let chunk: Vec<Vec<u8>> = iter.by_ref().take(chunk_cap).collect();
+            if chunk.is_empty() {
+                break;
+            }
+            if chunk.len() == 1 {
+                if let Some(single) = chunk.into_iter().next() {
+                    next_round.push(single);
+                }
+            } else {
+                let slices: Vec<&[u8]> = chunk.iter().map(Vec::as_slice).collect();
+                let (merged, _) = merge_pdf_bytes(&slices)?;
+                next_round.push(merged);
+            }
+        }
+        buffers = next_round;
+    }
+    buffers.into_iter().next().ok_or_else(|| {
+        ZCraftError::io(
+            "failed to finalize merged PDF output",
+            "Retry mail_merge.",
+        )
+    })
 }
 
 fn derive_record_stem(record: &Value, field: Option<&str>, one_based: usize) -> String {

@@ -188,6 +188,10 @@ pub struct DocumentTheme {
 pub const DEFAULT_THEME_ID: &str = "vermilion_print";
 pub const DEFAULT_PRINT_THEME_ID: &str = DEFAULT_THEME_ID;
 pub const DEFAULT_DECK_THEME_ID: &str = "obsidian_vermilion";
+/// High-contrast QR module ink and quiet-zone canvas shared by PDF & DOCX renderers
+/// (guarantees scannable dark-on-light contrast even under dark themes like `obsidian_vermilion`).
+pub const QR_INK_DARK: Rgb8 = Rgb8::new(10, 10, 11);
+pub const QR_QUIET_LIGHT: Rgb8 = Rgb8::new(255, 255, 255);
 
 pub const DOCUMENT_THEMES: &[DocumentTheme] = &[
     // Crisp print-ready Zenko edition: 60% white paper, 30% obsidian neutrals, 10% #ea5829 vermilion
@@ -583,6 +587,12 @@ pub mod ooxml_ns {
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings";
     pub const REL_TYPE_IMAGE: &str =
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
+    pub const REL_TYPE_WORKSHEET: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet";
+    pub const REL_TYPE_SLIDE: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide";
+    pub const REL_TYPE_COMMENTS: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments";
 
     pub const CT_CHART: &str =
         "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";

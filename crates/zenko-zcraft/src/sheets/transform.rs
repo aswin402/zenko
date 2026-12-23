@@ -19,7 +19,9 @@ use crate::sheets::model::{
     CellCoord, CellData, CellValue, SheetGrid, WorkbookModel, format_a1, parse_a1,
 };
 use crate::sheets::numfmt::format_cell_value_with_numfmt;
-use crate::sheets::surgical::{register_added_sheets, replace_sheet_data_preserving_chrome};
+use crate::sheets::surgical::{
+    find_next_worksheet_file_num, register_added_sheets, replace_sheet_data_preserving_chrome,
+};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -457,7 +459,8 @@ pub fn transform_xlsx_bytes(
             } else {
                 let clean_name = sanitize_sheet_name(t_name, wb.sheets.len() + 1);
                 let new_idx = wb.sheets.len();
-                let xml_path = format!("xl/worksheets/sheet{}.xml", new_idx + 1);
+                let next_num = find_next_worksheet_file_num(&archive, &wb);
+                let xml_path = format!("xl/worksheets/sheet{next_num}.xml");
                 wb.sheets.push(SheetGrid {
                     name: clean_name.clone(),
                     xml_path,
@@ -722,6 +725,17 @@ pub fn pivot_xlsx_bytes(
     let mut cells: BTreeMap<CellCoord, CellData> = BTreeMap::new();
     let has_cross_tab = col_col_idx.is_some();
 
+    // Only apply ZCraft's styled `cellXfs` indices (1/2/9) when the target workbook's `styles.xml`
+    // actually defines >= 10 `xf` entries (avoids Excel repair dialogs on third-party workbooks!).
+    let has_zcraft_styles = wb.style_formats.len() >= 10;
+    let pick_style = |idx: u32| -> Option<u32> { has_zcraft_styles.then_some(idx) };
+    let summary_fn = match agg {
+        PivotAgg::Avg => "AVERAGE",
+        PivotAgg::Min => "MIN",
+        PivotAgg::Max => "MAX",
+        PivotAgg::Sum | PivotAgg::Count => "SUM",
+    };
+
     // Row 0: Pivot headers
     cells.insert(
         CellCoord::new(0, 0),
@@ -734,7 +748,7 @@ pub fn pivot_xlsx_bytes(
                     .unwrap_or_else(|| req.row_field.clone()),
             ),
             formula: None,
-            style_idx: Some(1),
+            style_idx: pick_style(1),
         },
     );
     for (ci, ck) in col_keys.iter().enumerate() {
@@ -743,7 +757,7 @@ pub fn pivot_xlsx_bytes(
             CellData {
                 value: CellValue::Text(ck.clone()),
                 formula: None,
-                style_idx: Some(1),
+                style_idx: pick_style(1),
             },
         );
     }
@@ -754,7 +768,7 @@ pub fn pivot_xlsx_bytes(
             CellData {
                 value: CellValue::Text("Total".to_string()),
                 formula: None,
-                style_idx: Some(1),
+                style_idx: pick_style(1),
             },
         );
     }
@@ -769,7 +783,7 @@ pub fn pivot_xlsx_bytes(
             CellData {
                 value: CellValue::Text(rk.clone()),
                 formula: None,
-                style_idx: Some(if zebra { 2 } else { 0 }),
+                style_idx: pick_style(if zebra { 2 } else { 0 }),
             },
         );
 
@@ -803,7 +817,7 @@ pub fn pivot_xlsx_bytes(
                 CellData {
                     value: CellValue::Number(computed),
                     formula,
-                    style_idx: Some(if zebra { 2 } else { 0 }),
+                    style_idx: pick_style(if zebra { 2 } else { 0 }),
                 },
             );
         }
@@ -815,8 +829,8 @@ pub fn pivot_xlsx_bytes(
                 CellCoord::new(r, tci),
                 CellData {
                     value: CellValue::Empty,
-                    formula: Some(format!("SUM({first_c}:{last_c})")),
-                    style_idx: Some(9),
+                    formula: Some(format!("{summary_fn}({first_c}:{last_c})")),
+                    style_idx: pick_style(9),
                 },
             );
         }
@@ -829,25 +843,19 @@ pub fn pivot_xlsx_bytes(
         CellData {
             value: CellValue::Text("Grand Total".to_string()),
             formula: None,
-            style_idx: Some(1),
+            style_idx: pick_style(1),
         },
     );
     let last_val_col = total_col_idx.unwrap_or(col_keys.len() as u16);
     for c in 1..=last_val_col {
         let top = format_a1(1, c);
         let bot = format_a1(row_keys.len() as u32, c);
-        let summary_fn = match agg {
-            PivotAgg::Avg => "AVERAGE",
-            PivotAgg::Min => "MIN",
-            PivotAgg::Max => "MAX",
-            PivotAgg::Sum | PivotAgg::Count => "SUM",
-        };
         cells.insert(
             CellCoord::new(total_r, c),
             CellData {
                 value: CellValue::Empty,
                 formula: Some(format!("{summary_fn}({top}:{bot})")),
-                style_idx: Some(9),
+                style_idx: pick_style(9),
             },
         );
     }
@@ -872,7 +880,8 @@ pub fn pivot_xlsx_bytes(
     } else {
         let clean = sanitize_sheet_name(raw_target, wb.sheets.len() + 1);
         let new_idx = wb.sheets.len();
-        let xml_path = format!("xl/worksheets/sheet{}.xml", new_idx + 1);
+        let next_num = find_next_worksheet_file_num(&archive, &wb);
+        let xml_path = format!("xl/worksheets/sheet{next_num}.xml");
         wb.sheets.push(SheetGrid {
             name: clean.clone(),
             xml_path,

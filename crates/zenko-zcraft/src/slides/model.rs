@@ -350,7 +350,7 @@ impl SlideSpec {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PptxCreateSpec {
     #[serde(default)]
     pub title: Option<String>,
@@ -381,6 +381,25 @@ pub struct PptxCreateSpec {
 
 fn default_true() -> bool {
     true
+}
+
+impl Default for PptxCreateSpec {
+    fn default() -> Self {
+        Self {
+            title: None,
+            subtitle: None,
+            author: None,
+            theme: None,
+            aspect: None,
+            slide_numbers: true,
+            default_transition: None,
+            default_animation: None,
+            markdown: None,
+            slides: Vec::new(),
+            variables: None,
+            template_pptx: None,
+        }
+    }
 }
 
 // ── Lossless Parsed Presentation Model (Inspect / Validate / PDF Render) ─────

@@ -130,19 +130,33 @@ pub fn parse_svg_canvas(svg: &str, theme: &DocumentTheme) -> ParsedSvgCanvas {
         primitives: Vec::new(),
     };
     let mut tx_stack: Vec<(f32, f32)> = vec![(0.0, 0.0)];
-    let mut in_defs = false;
+    let mut defs_depth: usize = 0;
     let mut in_text = false;
     let mut pending_text: Option<(f32, f32, f32, bool, String, SvgColor, String)> = None;
+
+    const NON_RENDERING_CONTAINERS: &[&str] = &[
+        "defs",
+        "style",
+        "metadata",
+        "title",
+        "desc",
+        "clippath",
+        "mask",
+        "lineargradient",
+        "radialgradient",
+        "pattern",
+        "filter",
+    ];
 
     for ev in scan_xml_events(svg) {
         match ev {
             XmlEvent::StartTag { name, attrs_raw } => {
                 let tag = local_name(name).to_ascii_lowercase();
-                if matches!(tag.as_str(), "defs" | "style" | "metadata" | "title" | "desc") {
-                    in_defs = true;
+                if NON_RENDERING_CONTAINERS.contains(&tag.as_str()) {
+                    defs_depth += 1;
                     continue;
                 }
-                if in_defs {
+                if defs_depth > 0 {
                     continue;
                 }
                 let (cur_tx, cur_ty) = tx_stack.last().copied().unwrap_or((0.0, 0.0));
@@ -174,7 +188,7 @@ pub fn parse_svg_canvas(svg: &str, theme: &DocumentTheme) -> ParsedSvgCanvas {
                 }
             }
             XmlEvent::EmptyTag { name, attrs_raw } => {
-                if in_defs {
+                if defs_depth > 0 {
                     continue;
                 }
                 let tag = local_name(name).to_ascii_lowercase();
@@ -187,35 +201,46 @@ pub fn parse_svg_canvas(svg: &str, theme: &DocumentTheme) -> ParsedSvgCanvas {
                 let next_t = (cur_tx + dtx, cur_ty + dty);
                 emit_shape_primitive(&tag, attrs_raw, next_t, theme, &mut canvas.primitives);
             }
-            XmlEvent::Text(raw) if in_text => {
+            XmlEvent::Text(raw) if in_text && defs_depth == 0 => {
                 if let Some(ref mut pt) = pending_text {
                     pt.6.push_str(&decode_xml_entities(raw));
                 }
             }
-            XmlEvent::EndTag { name } => match local_name(name).to_ascii_lowercase().as_str() {
-                "defs" | "style" | "metadata" | "title" | "desc" => in_defs = false,
-                "g" if tx_stack.len() > 1 => {
-                    tx_stack.pop();
+            XmlEvent::EndTag { name } => {
+                let tag = local_name(name).to_ascii_lowercase();
+                if NON_RENDERING_CONTAINERS.contains(&tag.as_str()) {
+                    defs_depth = defs_depth.saturating_sub(1);
+                    continue;
                 }
-                "text" => {
-                    in_text = false;
-                    if let Some((x, y, font_size, bold, anchor, fill, text)) = pending_text.take() {
-                        let clean = text.trim().to_string();
-                        if !clean.is_empty() {
-                            canvas.primitives.push(SvgPrimitive::Text {
-                                x,
-                                y,
-                                text: clean,
-                                font_size,
-                                bold,
-                                anchor,
-                                fill,
-                            });
+                if defs_depth > 0 {
+                    continue;
+                }
+                match tag.as_str() {
+                    "g" if tx_stack.len() > 1 => {
+                        tx_stack.pop();
+                    }
+                    "text" => {
+                        in_text = false;
+                        if let Some((x, y, font_size, bold, anchor, fill, text)) =
+                            pending_text.take()
+                        {
+                            let clean = text.trim().to_string();
+                            if !clean.is_empty() {
+                                canvas.primitives.push(SvgPrimitive::Text {
+                                    x,
+                                    y,
+                                    text: clean,
+                                    font_size,
+                                    bold,
+                                    anchor,
+                                    fill,
+                                });
+                            }
                         }
                     }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             XmlEvent::Text(_) => {}
         }
     }

@@ -519,10 +519,13 @@ impl<'a> FieldBag<'a> {
     }
 
     fn lookup(&self, key: &str) -> Option<&'a Value> {
-        self.primary
-            .and_then(|v| v.get(key))
-            .filter(|v| !v.is_null())
-            .or_else(|| self.fallback.get(key).filter(|v| !v.is_null()))
+        // Respect explicit `null` in caller data (allows omitting optional fields like `payment_url`
+        // without leaking sample data), falling back only when the key is absent.
+        match self.primary.and_then(|v| v.get(key)) {
+            Some(Value::Null) => None,
+            Some(val) => Some(val),
+            None => self.fallback.get(key).filter(|v| !v.is_null()),
+        }
     }
 
     fn str_val(&self, key: &str, default: &str) -> String {

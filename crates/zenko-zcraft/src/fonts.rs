@@ -365,8 +365,9 @@ fn collect_font_dirs() -> Vec<PathBuf> {
 }
 
 fn find_and_load(dirs: &[PathBuf], candidates: &[&str]) -> Option<LoadedFont> {
-    for candidate in candidates {
-        for dir in dirs {
+    // Iterate directories outer so user `ZENKO_ZCRAFT_FONT_DIR` always takes priority over system fonts.
+    for dir in dirs {
+        for candidate in candidates {
             if let Some(found) = find_file_in_tree(dir, candidate, 3)
                 && let Ok(bytes) = std::fs::read(&found)
                 && let Ok(loaded) = LoadedFont::from_bytes(found.display().to_string(), bytes)
