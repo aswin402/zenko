@@ -2402,6 +2402,7 @@ export function ChatStream({
                   chatSlot={chatSlot}
                   onRetryTool={onRetryTool}
                   dockedApprovals={true}
+                  activeModel={grp.model}
                 />
                 {planPlacement === 'below_markdown' && grp.plan && grp.plan.steps.length > 0 ? (
                   <div className="mt-3">
@@ -2687,6 +2688,7 @@ export function ChatStream({
                         externalVerticalHeader={pinVerticalThinkingHeader}
                         verticalThoughtsOpen={liveVerticalThoughtsOpen}
                         dockedApprovals={true}
+                        activeModel={activeModel}
                       />
                     </div>
                   </>

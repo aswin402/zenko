@@ -28,6 +28,8 @@ import {
   ChangedFilesManifestBody,
 } from '@/components/chat/ZenkoActivityBadges'
 import { ZCraftArtifactCard } from '@/components/chat/ZCraftArtifactCard'
+import { MediaToolRenderCard } from '@/components/chat/MediaGenerationSurface'
+import { classifyMediaGenerationTool } from '@/lib/media-generation'
 import { resolveComponentChrome } from '@/lib/chrome'
 import { HANDOFF_VARIANT_CLASS } from '@/lib/variant-styles'
 import { cn } from '@/lib/utils'
@@ -765,6 +767,7 @@ const SPECIALIZED_KIND_MAP: Readonly<Record<string, SpecializedKind>> = {
   plan_approved: 'plan_approved',
   changed_files: 'changed_files',
   zcraft: 'zcraft_artifact',
+  zstudio: 'zcraft_artifact',
 }
 
 const BROWSER_ACTION_MAP: Readonly<Record<string, BrowserActionKind>> = {
@@ -1370,9 +1373,25 @@ const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => Rea
     if (files.length === 0) return null
     return <ChangedFilesManifestBody files={files} chatSlot={chatSlot} className="mt-0" />
   },
-  zcraft_artifact: ({ tool, args, base }) => (
-    <ZCraftArtifactCard tool={tool} args={args} className={base.className} />
-  ),
+  zcraft_artifact: ({ tool, args, base, chatSlot }) => {
+    const mediaDesc =
+      chatSlot?.chatcn_media_gen_enabled === false
+        ? null
+        : classifyMediaGenerationTool(tool.name, args)
+    if (mediaDesc) {
+      return (
+        <MediaToolRenderCard
+          tool={tool}
+          args={args}
+          descriptor={mediaDesc}
+          chatSlot={chatSlot}
+          sizeOverride="compact"
+          className={base.className}
+        />
+      )
+    }
+    return <ZCraftArtifactCard tool={tool} args={args} className={base.className} />
+  },
 }
 
 /**

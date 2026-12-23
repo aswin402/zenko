@@ -64,7 +64,19 @@ import {
   unwrapNormalizedTool,
 } from '@/components/chat/ChatCnToolRenderer'
 import { ZCraftArtifactCard } from '@/components/chat/ZCraftArtifactCard'
-import { ZCRAFT_OUTPUT_ACTIONS, normalizeZCraftAction } from '@/lib/zcraft-links'
+import {
+  LiveModelMediaGenerationCard,
+  MediaToolRenderCard,
+} from '@/components/chat/MediaGenerationSurface'
+import {
+  classifyMediaGenerationModel,
+  classifyMediaGenerationTool,
+  mediaKindFromExt,
+  type ImageGenAnimationVariant,
+  type MediaGenSizePreset,
+  type MediaGenerationDescriptor,
+} from '@/lib/media-generation'
+import { ZCRAFT_OUTPUT_ACTIONS, extFromPath, normalizeZCraftAction } from '@/lib/zcraft-links'
 import { Markdown } from '@/components/ui/chatcn/markdown'
 import { ToolCall } from '@/components/ui/chatcn/tool-call'
 import { ShimmerText } from '@/components/ui/chatcn/shimmer-text'
@@ -4551,6 +4563,13 @@ function expandNormalizedZCraftCandidates(
     return [{ tool: unwrapped, args }]
   }
 
+  // Also surface completed external / MCP image, SVG, or video generation tools.
+  const directArgs = parseJsonObjectSafe(unwrapped.raw_args ?? unwrapped.args_preview)
+  const directOut = parseJsonObjectSafe(unwrapped.content)
+  if (classifyMediaGenerationTool(lowerName, directArgs, directOut)) {
+    return [{ tool: unwrapped, args: directArgs, inferredOutput: true }]
+  }
+
   if (lowerName === 'batch_tools') {
     const outer = parseJsonObjectSafe(unwrapped.raw_args ?? unwrapped.args_preview)
     const calls = Array.isArray(outer.calls) ? outer.calls : []
@@ -4623,6 +4642,77 @@ function expandNormalizedZCraftCandidates(
   return []
 }
 
+interface SurfacedLiveMediaGen {
+  key: string
+  tool: NormalizedToolStep
+  args: Record<string, unknown>
+  descriptor: MediaGenerationDescriptor
+}
+
+/**
+ * Extracts active (`running`) media generation tools (`zstudio` renders AND third-party/MCP
+ * image/SVG/video generation tools, including inside `invoke_tool` or `batch_tools`) so live
+ * animations surface directly in the response stream even when the tool trace is collapsed.
+ */
+function extractActiveMediaTools(tools: readonly NormalizedToolStep[]): SurfacedLiveMediaGen[] {
+  const out: SurfacedLiveMediaGen[] = []
+  const seen = new Set<string>()
+
+  const pushCandidate = (
+    key: string,
+    tool: NormalizedToolStep,
+    args: Record<string, unknown>,
+  ) => {
+    const descriptor = classifyMediaGenerationTool(tool.name, args)
+    if (!descriptor || seen.has(key)) return
+    seen.add(key)
+    out.push({ key, tool, args, descriptor })
+  }
+
+  for (let idx = 0; idx < tools.length; idx++) {
+    const rawTool = tools[idx]
+    if (rawTool.status !== 'running') continue
+    const unwrapped = unwrapNormalizedTool(rawTool)
+    const lowerName = (unwrapped.name || '').trim().toLowerCase()
+    const args = parseJsonObjectSafe(unwrapped.raw_args ?? unwrapped.args_preview)
+
+    if (lowerName === 'batch_tools') {
+      const calls = Array.isArray(args.calls) ? args.calls : []
+      for (let i = 0; i < calls.length; i++) {
+        const entry = calls[i]
+        if (!entry || typeof entry !== 'object') continue
+        const rec = entry as Record<string, unknown>
+        let innerName = String(rec.tool ?? rec.name ?? rec.tool_name ?? '')
+          .trim()
+          .toLowerCase()
+        let innerArgs = parseJsonObjectSafe(rec.args ?? rec.arguments ?? rec.input)
+        if (innerName === 'invoke_tool') {
+          const nested = String(innerArgs.tool ?? innerArgs.name ?? innerArgs.tool_name ?? '')
+            .trim()
+            .toLowerCase()
+          if (nested) {
+            innerName = nested
+            innerArgs = parseJsonObjectSafe(
+              innerArgs.args ?? innerArgs.arguments ?? innerArgs.input,
+            )
+          }
+        }
+        if (!innerName) continue
+        pushCandidate(
+          `live-media-${idx}-${i}-${innerName}`,
+          { ...unwrapped, name: innerName, raw_args: innerArgs, args_preview: '' },
+          innerArgs,
+        )
+      }
+      continue
+    }
+
+    pushCandidate(`live-media-${idx}-${lowerName}`, unwrapped, args)
+  }
+
+  return out
+}
+
 /**
  * Extracts completed, deduplicated ZCraft output artifacts from a turn's tool trace (direct
  * `zcraft`, `invoke_tool("zcraft")`, and `batch_tools` batches) so they surface directly beneath
@@ -4658,6 +4748,10 @@ function extractSurfacedZCraftOutputs(
       const artifactPath =
         (typeof out.output === 'string' && out.output.trim()) ||
         (typeof out.vault_path === 'string' && out.vault_path.trim()) ||
+        (typeof out.image_url === 'string' && out.image_url.trim()) ||
+        (typeof out.video_url === 'string' && out.video_url.trim()) ||
+        (typeof out.media_url === 'string' && out.media_url.trim()) ||
+        (typeof out.data_url === 'string' && out.data_url.trim()) ||
         (typeof normalizedArgs.output === 'string' && normalizedArgs.output.trim()) ||
         extractJsonStringField(tool.args_preview, ['output']) ||
         ''
@@ -4701,6 +4795,8 @@ export interface AgentResponseFlowProps {
   verticalThoughtsOpen?: boolean
   /** When true, interactive approval controls live in ComposerActionDrawer; trace rows only show status. */
   dockedApprovals?: boolean
+  /** Active model ID for the turn (used to detect direct image/video generation models while streaming). */
+  activeModel?: string
 }
 
 export const AgentResponseFlow = memo(function AgentResponseFlow({
@@ -4724,6 +4820,7 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
   externalVerticalHeader = false,
   verticalThoughtsOpen,
   dockedApprovals = false,
+  activeModel,
 }: AgentResponseFlowProps) {
   const markdownDensity = (chatSlot.chatcn_markdown_density || 'default') as 'default' | 'comfortable'
   const cadence = chatSlot.chatcn_streaming_cadence !== false
@@ -4759,6 +4856,8 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
   const jsonChrome = resolveComponentChrome(chatSlot, 'chatcn_json_viewer')
   const ansiChrome = resolveComponentChrome(chatSlot, 'chatcn_ansi_output')
   const promptCardChrome = resolveComponentChrome(chatSlot, 'chatcn_prompt_card')
+  const mediaGenChrome = resolveComponentChrome(chatSlot, 'chatcn_media_generation')
+  const mediaGenEnabled = chatSlot.chatcn_media_gen_enabled !== false
   const richBlockOpts = useMemo(
     () => ({
       enableMath: chatSlot.chatcn_enable_math !== false,
@@ -4776,6 +4875,14 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
       jsonChrome,
       ansiChrome,
       promptCardChrome,
+      mediaGen: {
+        enabled: mediaGenEnabled,
+        imageVariant: (chatSlot.chatcn_image_gen_variant as ImageGenAnimationVariant) || 'beui_dither',
+        size: (chatSlot.chatcn_media_gen_size as MediaGenSizePreset) || 'balanced',
+        interactive: chatSlot.chatcn_media_gen_interactive !== false,
+        showPrompt: chatSlot.chatcn_media_gen_show_prompt !== false,
+        chromeClass: mediaGenChrome,
+      },
     }),
     [
       chatSlot.chatcn_enable_math,
@@ -4788,11 +4895,17 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
       chatSlot.chatcn_json_viewer_variant,
       chatSlot.chatcn_ansi_output_variant,
       chatSlot.chatcn_prompt_card_variant,
+      chatSlot.chatcn_image_gen_variant,
+      chatSlot.chatcn_media_gen_size,
+      chatSlot.chatcn_media_gen_interactive,
+      chatSlot.chatcn_media_gen_show_prompt,
+      mediaGenEnabled,
       mathChrome,
       mermaidChrome,
       jsonChrome,
       ansiChrome,
       promptCardChrome,
+      mediaGenChrome,
     ],
   )
 
@@ -5259,6 +5372,17 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
         : 'chatcn-flow-interleaved'
 
   const hasFinalAnswer = finalText.trim().length > 0
+  const activeMediaTools = useMemo(
+    () => (mediaGenEnabled && !isTurnComplete ? extractActiveMediaTools(aggregatedTools) : []),
+    [mediaGenEnabled, isTurnComplete, aggregatedTools],
+  )
+  const liveModelMediaKind = useMemo(() => {
+    if (!mediaGenEnabled || !isLive || !isRunning) return null
+    if (activeMediaTools.length > 0) return null
+    if (finalText.includes('![') || finalText.includes('data:image/')) return null
+    return classifyMediaGenerationModel(activeModel)
+  }, [mediaGenEnabled, isLive, isRunning, activeMediaTools.length, finalText, activeModel])
+
   const surfacedZCraftOutputs = useMemo(
     () => extractSurfacedZCraftOutputs(aggregatedTools),
     [aggregatedTools],
@@ -5313,6 +5437,33 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
         <div className={cn('min-w-0', hasFinalAnswer && 'mb-3')}>{unmatchedApprovalsNode}</div>
       ) : null}
 
+      {activeMediaTools.length > 0 ? (
+        <div
+          data-slot="zenko-live-media-generation"
+          className="mb-3 flex min-w-0 flex-col gap-3"
+        >
+          {activeMediaTools.map((item) => (
+            <MediaToolRenderCard
+              key={item.key}
+              tool={item.tool}
+              args={item.args}
+              descriptor={item.descriptor}
+              chatSlot={chatSlot}
+            />
+          ))}
+        </div>
+      ) : null}
+
+      {liveModelMediaKind ? (
+        <div data-slot="zenko-live-model-media-generation" className="mb-3 min-w-0">
+          <LiveModelMediaGenerationCard
+            mediaKind={liveModelMediaKind}
+            modelName={activeModel}
+            chatSlot={chatSlot}
+          />
+        </div>
+      ) : null}
+
       {hasFinalAnswer ? (
         <div key="zenko-final-answer" className="min-w-0">
           {renderMarkdown(finalText, !isTurnComplete && isLive && isRunning)}
@@ -5334,16 +5485,49 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
       {showSurfacedZCraftOutputs ? (
         <div
           data-slot="zenko-output-files"
-          className={cn('flex min-w-0 flex-col gap-2', (hasFinalAnswer || latestVerticalInterimNote) && 'mt-3')}
+          className={cn('flex min-w-0 flex-col gap-2.5', (hasFinalAnswer || latestVerticalInterimNote) && 'mt-3')}
         >
-          {surfacedZCraftOutputs.map((item) => (
-            <ZCraftArtifactCard
-              key={item.key}
-              tool={item.tool}
-              args={item.args}
-              surface="output"
-            />
-          ))}
+          {surfacedZCraftOutputs.map((item) => {
+            const parsedOut = parseJsonObjectSafe(item.tool.content)
+            const outExt = extFromPath(
+              (typeof parsedOut.output === 'string' && parsedOut.output) ||
+                (typeof parsedOut.vault_path === 'string' && parsedOut.vault_path) ||
+                item.key,
+            )
+            const mediaDesc = mediaGenEnabled
+              ? classifyMediaGenerationTool(item.tool.name, item.args, parsedOut) ??
+                (() => {
+                  const inferredKind = mediaKindFromExt(outExt)
+                  if (!inferredKind) return null
+                  return {
+                    kind: inferredKind,
+                    action: String(item.args.action || 'zstudio'),
+                    resolution: inferredKind === 'video' ? '1280 × 720' : '1200 × 750',
+                    aspectRatio: inferredKind === 'video' ? '16 / 9' : '16 / 10',
+                  }
+                })()
+              : null
+
+            if (mediaDesc) {
+              return (
+                <MediaToolRenderCard
+                  key={item.key}
+                  tool={item.tool}
+                  args={item.args}
+                  descriptor={mediaDesc}
+                  chatSlot={chatSlot}
+                />
+              )
+            }
+            return (
+              <ZCraftArtifactCard
+                key={item.key}
+                tool={item.tool}
+                args={item.args}
+                surface="output"
+              />
+            )
+          })}
         </div>
       ) : null}
     </div>

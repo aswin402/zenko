@@ -402,18 +402,33 @@ export function buildZCraftMetaUrl(path: string): string {
   return `${ZCRAFT_API.meta}?path=${encodeURIComponent(path)}`
 }
 
+const SAFE_RASTER_DATA_IMAGE_PREFIXES: readonly string[] = [
+  'data:image/png;base64,',
+  'data:image/jpeg;base64,',
+  'data:image/jpg;base64,',
+  'data:image/webp;base64,',
+  'data:image/gif;base64,',
+]
+
 /**
  * Custom `urlTransform` for `<ReactMarkdown>` that preserves safe web protocols plus
  * local/vault file schemes (`file:`, `hub:`, `sandbox:`, `computer:`) so `MarkdownLink`
- * can safely rewrite them to jailed `/api/zcraft/file?path=...` links, while strictly
- * blocking `javascript:`, `vbscript:`, `data:`, and control-character injections.
+ * can safely rewrite them to jailed `/api/zcraft/file?path=...` links, and permits inert
+ * base64 raster `data:image/*` exclusively on image `src` attributes while strictly
+ * blocking `javascript:`, `vbscript:`, `data:image/svg+xml`, and control characters.
  */
-export function zenkoMarkdownUrlTransform(url: string): string {
+export function zenkoMarkdownUrlTransform(url: string, key?: string): string {
   const trimmed = url.trim()
   if (!trimmed) return ''
   for (let i = 0; i < trimmed.length; i++) {
     const code = trimmed.charCodeAt(i)
     if (code <= 0x1f || code === 0x7f) return ''
+  }
+  if (key === 'src') {
+    const low = trimmed.toLowerCase()
+    if (SAFE_RASTER_DATA_IMAGE_PREFIXES.some((prefix) => low.startsWith(prefix))) {
+      return trimmed
+    }
   }
   const scheme = extractUrlScheme(trimmed)
   if (!scheme) return trimmed

@@ -2183,6 +2183,49 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 ],
             },
             StudioSubComponent {
+                id: "chatcn_media_generation",
+                group: "Markdown & Rich Content",
+                label: "Media Generation Animations",
+                description: "Zero-layout-shift progressive rendering animations (@beui/image-generation + cinema video variants) while ZStudio or image/video models generate images, SVGs, and videos.",
+                preview: "chatcn_media_generation",
+                controls: &[
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_media_gen_enabled",
+                        "Animate Image, SVG & Video Rendering",
+                        "Show live progressive generation surfaces while images, SVGs, diagrams, or videos render.",
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_image_gen_variant",
+                        "Image & SVG Animation Style",
+                        "beUI Dither Field, Diffusion Latent Veil, Vector Scanline Sweep, Quantized Tile Matrix, or Studio Silk Shimmer.",
+                        OPT_CHATCN_IMAGE_GEN_VARIANT,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_video_gen_variant",
+                        "Video & Motion Animation Style",
+                        "Cinema Dither Reel, Keyframes Filmstrip, Studio Timeline & DSP, Cinema Aperture Iris, or Broadcast Scanline Reel.",
+                        OPT_CHATCN_VIDEO_GEN_VARIANT,
+                    ),
+                    cards_ctrl(
+                        "components.chat_page.chatcn_media_gen_size",
+                        "Render Canvas Size",
+                        "Compact (270px), Balanced (420px), or Full Width container.",
+                        OPT_CHATCN_MEDIA_GEN_SIZE,
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_media_gen_interactive",
+                        "Interactive Pointer Field",
+                        "Let active dither dots & diffusion glows gently follow cursor movement.",
+                    ),
+                    toggle_ctrl(
+                        "components.chat_page.chatcn_media_gen_show_prompt",
+                        "Show Resolution Pill & Prompt Caption",
+                        "Display target dimensions/FPS badge and quoted prompt below the frame.",
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.chatcn_media_generation"),
+                ],
+            },
+            StudioSubComponent {
                 id: "chatcn_math",
                 group: "Markdown & Rich Content",
                 label: "Math (KaTeX)",
@@ -4358,6 +4401,12 @@ mod tests {
         assert_eq!(defaults.components.chat_page.chatcn_prompt_card_variant, "chatgpt_canvas");
         assert_eq!(defaults.components.chat_page.chatcn_zcraft_card_variant, "chatgpt_minimal");
         assert_eq!(defaults.components.chat_page.chatcn_zcraft_icon_style, "colored");
+        assert!(defaults.components.chat_page.chatcn_media_gen_enabled);
+        assert_eq!(defaults.components.chat_page.chatcn_image_gen_variant, "beui_dither");
+        assert_eq!(defaults.components.chat_page.chatcn_video_gen_variant, "beui_cinema_dither");
+        assert_eq!(defaults.components.chat_page.chatcn_media_gen_size, "balanced");
+        assert!(defaults.components.chat_page.chatcn_media_gen_interactive);
+        assert!(defaults.components.chat_page.chatcn_media_gen_show_prompt);
         assert_eq!(defaults.components.preview_sidebar.shell_style, "attached_split");
         assert_eq!(defaults.components.preview_sidebar.tab_style, "pill_tabs");
         assert_eq!(defaults.components.preview_sidebar.width_preset, "balanced");
@@ -4395,6 +4444,23 @@ mod tests {
                 .controls
                 .iter()
                 .any(|c| c.path == "components.chat_page.chatcn_zcraft_icon_style")
+        );
+        let media_gen = chat_cat
+            .sub_components
+            .iter()
+            .find(|s| s.id == "chatcn_media_generation")
+            .expect("chatcn_media_generation sub-component");
+        assert!(
+            media_gen
+                .controls
+                .iter()
+                .any(|c| c.path == "components.chat_page.chatcn_image_gen_variant")
+        );
+        assert!(
+            media_gen
+                .controls
+                .iter()
+                .any(|c| c.path == "components.chat_page.chatcn_video_gen_variant")
         );
         let prompt_card = chat_cat
             .sub_components

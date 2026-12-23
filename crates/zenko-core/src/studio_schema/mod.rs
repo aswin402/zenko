@@ -569,6 +569,28 @@ pub(crate) const OPT_CHATCN_ZCRAFT_ICON_STYLE: &[StudioOption] = &[
     StudioOption { value: "soft_tile", label: "Soft Neutral Tile", hint: "Non-colored icon resting inside a subtle recessed neutral tile" },
 ];
 
+pub(crate) const OPT_CHATCN_IMAGE_GEN_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "beui_dither", label: "beUI Dither Field", hint: "Official @beui/image-generation interactive Canvas dot-field ripple with rotating 2x2 mark and blur-to-sharp reveal (Default)" },
+    StudioOption { value: "diffusion_veil", label: "Diffusion Latent Veil", hint: "Soft radial latent haze with subtle pointer-tracking accent glow that crystallizes smoothly into the image" },
+    StudioOption { value: "laser_scanline", label: "Vector Scanline Sweep", hint: "Precision architectural blueprint grid with an oscillating accent laser scanner beam ideal for SVGs & diagrams" },
+    StudioOption { value: "pixel_matrix", label: "Quantized Tile Matrix", hint: "Deterministic Canvas 2D harmonic mosaic tiles resolving smoothly from coarse blocks to full detail" },
+    StudioOption { value: "aurora_shimmer", label: "Studio Silk Shimmer", hint: "Quiet editorial glass sheen gliding diagonally across an elevated surface frame" },
+];
+
+pub(crate) const OPT_CHATCN_VIDEO_GEN_VARIANT: &[StudioOption] = &[
+    StudioOption { value: "beui_cinema_dither", label: "Cinema Dither Reel", hint: "beUI magnetic dot-field paired with film sprocket rails, live SMPTE timecode, and bottom render scrubber (Default)" },
+    StudioOption { value: "filmstrip_frames", label: "Keyframes Filmstrip", hint: "Gliding cinema storyboard frames sliding past a live center playhead with ticking frame counter" },
+    StudioOption { value: "timeline_waveform", label: "Studio Timeline & DSP", hint: "Pulsing studio audio waveform bars paired with dual video/audio encode progress tracks" },
+    StudioOption { value: "shutter_aperture", label: "Cinema Aperture Iris", hint: "Minimal camera viewfinder with corner reticles, rotating dashed iris ring, and ENC timecode readout" },
+    StudioOption { value: "scan_reel", label: "Broadcast Scanline Reel", hint: "Broadcast monitor safe-zone guide with sweeping scan beam and live progress telemetry" },
+];
+
+pub(crate) const OPT_CHATCN_MEDIA_GEN_SIZE: &[StudioOption] = &[
+    StudioOption { value: "compact", label: "Compact (270px)", hint: "Tight card footprint ideal for dense engineering conversations" },
+    StudioOption { value: "balanced", label: "Balanced (420px)", hint: "Comfortable widescreen canvas balancing chat prose and media previews (Default)" },
+    StudioOption { value: "fluid", label: "Full Width", hint: "Spans the full assistant column width for large cinema & diagram inspection" },
+];
+
 pub(crate) const OPT_PREVIEW_SIDEBAR_SHELL: &[StudioOption] = &[
     StudioOption { value: "attached_split", label: "Attached Split", hint: "Claude-Artifacts-style flush split panel framed by a crisp hairline divider (Default)" },
     StudioOption { value: "floating_sheet", label: "Floating Sheet", hint: "Inset rounded preview sheet floating softly above the workspace canvas" },

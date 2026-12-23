@@ -1288,6 +1288,18 @@ pub struct ChatPageSlotConfig {
     #[serde(default = "default_chatcn_zcraft_icon_style")]
     pub chatcn_zcraft_icon_style: String,
     #[serde(default = "default_true_ui")]
+    pub chatcn_media_gen_enabled: bool,
+    #[serde(default = "default_chatcn_image_gen_variant")]
+    pub chatcn_image_gen_variant: String,
+    #[serde(default = "default_chatcn_video_gen_variant")]
+    pub chatcn_video_gen_variant: String,
+    #[serde(default = "default_chatcn_media_gen_size")]
+    pub chatcn_media_gen_size: String,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_media_gen_interactive: bool,
+    #[serde(default = "default_true_ui")]
+    pub chatcn_media_gen_show_prompt: bool,
+    #[serde(default = "default_true_ui")]
     pub chatcn_show_todo_list: bool,
     #[serde(default = "default_todo_drawer_max_rows")]
     pub todo_drawer_max_rows: u8,
@@ -1851,6 +1863,12 @@ impl Default for ChatPageSlotConfig {
             chatcn_prompt_card_variant: default_chatcn_prompt_card_variant(),
             chatcn_zcraft_card_variant: default_chatcn_zcraft_card_variant(),
             chatcn_zcraft_icon_style: default_chatcn_zcraft_icon_style(),
+            chatcn_media_gen_enabled: true,
+            chatcn_image_gen_variant: default_chatcn_image_gen_variant(),
+            chatcn_video_gen_variant: default_chatcn_video_gen_variant(),
+            chatcn_media_gen_size: default_chatcn_media_gen_size(),
+            chatcn_media_gen_interactive: true,
+            chatcn_media_gen_show_prompt: true,
             chatcn_show_todo_list: true,
             todo_drawer_max_rows: default_todo_drawer_max_rows(),
             todo_drawer_auto_hide_done: true,
@@ -2330,6 +2348,9 @@ fn default_chatcn_clarification_trace_style() -> String { "qa_compact".into() }
 fn default_chatcn_prompt_card_variant() -> String { "chatgpt_canvas".into() }
 fn default_chatcn_zcraft_card_variant() -> String { "chatgpt_minimal".into() }
 fn default_chatcn_zcraft_icon_style() -> String { "colored".into() }
+fn default_chatcn_image_gen_variant() -> String { "beui_dither".into() }
+fn default_chatcn_video_gen_variant() -> String { "beui_cinema_dither".into() }
+fn default_chatcn_media_gen_size() -> String { "balanced".into() }
 fn default_chatcn_task_variant() -> String { "ai_elements_task".into() }
 fn default_chatcn_checkpoint_variant() -> String { "ai_elements_checkpoint".into() }
 fn default_chatcn_commit_variant() -> String { "chatcn".into() }

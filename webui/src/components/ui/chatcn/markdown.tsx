@@ -42,7 +42,15 @@ import { useChatcnCadence } from "@/hooks/use-chatcn-cadence"
 import { CheckIcon } from "@/lib/chatcn-icons"
 import { PanelRightOpen } from "lucide-react"
 import { safeHref } from "@/components/assistant-ui/utils/href"
-import { resolveLocalFileLink, zenkoMarkdownUrlTransform } from "@/lib/zcraft-links"
+import {
+  buildZCraftDownloadUrl,
+  buildZCraftInlineMediaUrl,
+  extFromPath,
+  resolveLocalFileLink,
+  zenkoMarkdownUrlTransform,
+} from "@/lib/zcraft-links"
+import { MediaGenerationSurface } from "@/components/chat/MediaGenerationSurface"
+import type { ImageGenAnimationVariant, MediaGenSizePreset } from "@/lib/media-generation"
 import { ZenkoTooltip } from "@/components/ui/Tooltip"
 import { useGlobalPreview } from "@/components/preview/GlobalPreviewContext"
 import { cn } from "@/lib/utils"
@@ -71,6 +79,14 @@ interface MarkdownRichOptions {
   jsonChrome?: string
   ansiChrome?: string
   promptCardChrome?: string
+  mediaGen?: {
+    enabled?: boolean
+    imageVariant?: ImageGenAnimationVariant
+    size?: MediaGenSizePreset
+    interactive?: boolean
+    showPrompt?: boolean
+    chromeClass?: string
+  }
 }
 
 interface MarkdownTableOptions {
@@ -880,6 +896,85 @@ function MarkdownTable({ children }: { children?: React.ReactNode }) {
   )
 }
 
+function MarkdownImage({
+  src,
+  alt,
+  title,
+}: React.ComponentPropsWithoutRef<"img">) {
+  const { richBlocks } = React.useContext(SettingsContext)
+  const previewCtx = useGlobalPreview()
+  const [loadState, setLoadState] = React.useState<"generating" | "complete" | "error">("generating")
+  const imgRef = React.useRef<HTMLImageElement>(null)
+
+  const rawSrc = typeof src === "string" ? src.trim() : ""
+  const localFile = React.useMemo(() => resolveLocalFileLink(rawSrc), [rawSrc])
+  const resolvedSrc = localFile ? buildZCraftInlineMediaUrl(localFile.path) : rawSrc
+
+  React.useEffect(() => {
+    const el = imgRef.current
+    if (el && el.complete && el.naturalWidth > 0) {
+      setLoadState("complete")
+    } else {
+      setLoadState("generating")
+    }
+  }, [resolvedSrc])
+
+  if (!resolvedSrc) return null
+
+  const ext = localFile ? localFile.ext : extFromPath(resolvedSrc)
+  const isSvg = ext === "svg"
+  const mediaCfg = richBlocks.mediaGen
+  if (mediaCfg?.enabled === false) {
+    return (
+      <img
+        src={resolvedSrc}
+        alt={alt || ""}
+        title={title}
+        loading="lazy"
+        decoding="async"
+        className="my-3 max-w-full rounded-xl border border-[var(--border)] bg-[var(--surface)]"
+      />
+    )
+  }
+
+  return (
+    <div className="my-3">
+      <MediaGenerationSurface
+        mediaKind={isSvg ? "svg" : "image"}
+        status={loadState}
+        imageVariant={mediaCfg?.imageVariant ?? "beui_dither"}
+        size={mediaCfg?.size ?? "balanced"}
+        interactive={mediaCfg?.interactive !== false}
+        showPrompt={mediaCfg?.showPrompt !== false}
+        showStatus={loadState !== "complete"}
+        prompt={alt || title || localFile?.filename}
+        resolution={isSvg ? "SVG · Vector" : ""}
+        aspectRatio="16 / 10"
+        chromeClass={mediaCfg?.chromeClass}
+        onOpenPreview={
+          localFile
+            ? () => previewCtx.openFile(localFile.path, { title: localFile.filename })
+            : undefined
+        }
+        downloadUrl={localFile ? buildZCraftDownloadUrl(localFile.path) : resolvedSrc}
+        downloadFilename={localFile?.filename || alt || "generated-image.png"}
+      >
+        <img
+          ref={imgRef}
+          src={resolvedSrc}
+          alt={alt || "Generated visual"}
+          title={title}
+          loading="eager"
+          decoding="async"
+          onLoad={() => setLoadState("complete")}
+          onError={() => setLoadState("error")}
+          className="size-full bg-[var(--bg)] object-contain"
+        />
+      </MediaGenerationSurface>
+    </div>
+  )
+}
+
 const baseComponents: Components = {
   h1: ({ children }) => <h1 className={cn(heading, "chatcn-text-24 mt-8 mb-4")}>{children}</h1>,
   h2: ({ children }) => <h2 className={cn(heading, "chatcn-text-20 mt-8 mb-3")}>{children}</h2>,
@@ -891,6 +986,7 @@ const baseComponents: Components = {
   ),
   p: ({ children }) => <p className="my-4 text-pretty">{children}</p>,
   a: MarkdownLink,
+  img: MarkdownImage,
   strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
   em: ({ children }) => <em className="italic">{children}</em>,
   del: ({ children }) => (

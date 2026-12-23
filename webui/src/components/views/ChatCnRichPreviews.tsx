@@ -34,6 +34,13 @@ import { StreamingResponse as BeuiStreamingResponse } from '@/components/beui-ki
 import { Markdown } from '@/components/ui/chatcn/markdown'
 import { PromptCard } from '@/components/ui/chatcn/prompt-card'
 import { ZCraftDocumentCard } from '@/components/chat/ZCraftArtifactCard'
+import { MediaGenerationSurface } from '@/components/chat/MediaGenerationSurface'
+import type { ImageGenerationStatus } from '@/components/beui-kit/components/agents/image-generation'
+import type {
+  ImageGenAnimationVariant,
+  MediaGenSizePreset,
+  VideoGenAnimationVariant,
+} from '@/lib/media-generation'
 import type { ZCraftCardVariant, ZCraftIconStyle } from '@/components/chat/ZCraftFileIcon'
 import {
   ClarificationTraceView,
@@ -1029,6 +1036,151 @@ function DockedRecoveryInteractivePreview({
   )
 }
 
+function MediaGenerationStudioPreview({
+  ui,
+  chatSlot,
+}: {
+  ui: UiCustomization
+  chatSlot: UiCustomization['components']['chat_page']
+}) {
+  const [stage, setStage] = useState<ImageGenerationStatus>('generating')
+  const [tab, setTab] = useState<'both' | 'image' | 'video'>('both')
+
+  const enabled = chatSlot.chatcn_media_gen_enabled !== false
+  const imageVariant =
+    (chatSlot.chatcn_image_gen_variant as ImageGenAnimationVariant) || 'beui_dither'
+  const videoVariant =
+    (chatSlot.chatcn_video_gen_variant as VideoGenAnimationVariant) || 'beui_cinema_dither'
+  const size = (chatSlot.chatcn_media_gen_size as MediaGenSizePreset) || 'balanced'
+  const interactive = chatSlot.chatcn_media_gen_interactive !== false
+  const showPrompt = chatSlot.chatcn_media_gen_show_prompt !== false
+  const chrome = resolveComponentChrome(chatSlot, 'chatcn_media_generation')
+
+  const stages: readonly { id: ImageGenerationStatus; label: string }[] = [
+    { id: 'generating', label: 'Generating' },
+    { id: 'refining', label: 'Refining' },
+    { id: 'complete', label: 'Complete' },
+    { id: 'error', label: 'Error' },
+  ]
+
+  const sampleArtwork = (label: string, sub: string) => (
+    <div className="relative flex size-full flex-col justify-between overflow-hidden bg-[var(--bg)] p-4 text-[var(--fg)]">
+      <div
+        className="pointer-events-none absolute inset-0 opacity-60"
+        style={{
+          background:
+            'radial-gradient(circle at 78% 22%, color-mix(in srgb, var(--accent) 28%, transparent) 0%, transparent 56%)',
+        }}
+      />
+      <div className="relative z-10 flex items-center gap-1.5">
+        <span className="size-1.5 rounded-full bg-[var(--accent)]" />
+        <span className="font-mono text-[9.5px] tracking-widest uppercase text-[var(--muted)]">
+          Zenko ZStudio
+        </span>
+      </div>
+      <div className="relative z-10">
+        <div className="text-[14px] font-semibold leading-tight text-[var(--fg)]">{label}</div>
+        <div className="mt-0.5 text-[11px] text-[var(--muted)]">{sub}</div>
+      </div>
+    </div>
+  )
+
+  return (
+    <ChatCnPreviewStage ui={ui}>
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5">
+            {(['both', 'image', 'video'] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => setTab(mode)}
+                className={cn(
+                  'rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
+                  tab === mode
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg,white)]'
+                    : 'text-[var(--muted)] hover:text-[var(--fg)]',
+                )}
+              >
+                {mode === 'both' ? 'Image + Video' : mode === 'image' ? 'Image / SVG' : 'Video'}
+              </button>
+            ))}
+          </div>
+
+          <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5">
+            {stages.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => setStage(s.id)}
+                className={cn(
+                  'rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
+                  stage === s.id
+                    ? 'bg-[var(--bg)] text-[var(--fg)] shadow-xs'
+                    : 'text-[var(--muted)] hover:text-[var(--fg)]',
+                )}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {!enabled ? (
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-3 text-[12px] text-[var(--muted)]">
+            Media generation animations are disabled — completed images, SVGs, and videos appear as
+            compact output cards.
+          </div>
+        ) : (
+          <div
+            className={cn(
+              'grid gap-4',
+              tab === 'both' ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1',
+            )}
+          >
+            {tab !== 'video' ? (
+              <MediaGenerationSurface
+                mediaKind="image"
+                status={stage}
+                imageVariant={imageVariant}
+                size={tab === 'both' ? 'fluid' : size}
+                interactive={interactive}
+                showPrompt={showPrompt}
+                prompt="Obsidian Vermilion architecture poster"
+                resolution="1200 × 630"
+                aspectRatio="16 / 10"
+                chromeClass={chrome}
+                onRetry={() => setStage('generating')}
+              >
+                {sampleArtwork('Obsidian Architecture', 'Pure-Rust Vello CPU · SVG + PNG')}
+              </MediaGenerationSurface>
+            ) : null}
+
+            {tab !== 'image' ? (
+              <MediaGenerationSurface
+                mediaKind="video"
+                status={stage}
+                videoVariant={videoVariant}
+                size={tab === 'both' ? 'fluid' : size}
+                interactive={interactive}
+                showPrompt={showPrompt}
+                prompt="Product launch motion reel (H.264 MP4)"
+                resolution="1280 × 720 · 24 FPS"
+                aspectRatio="16 / 9"
+                fps={24}
+                chromeClass={chrome}
+                onRetry={() => setStage('generating')}
+              >
+                {sampleArtwork('Launch Motion Reel', 'Fast-Start H.264 MP4 · Kokoro Audio')}
+              </MediaGenerationSurface>
+            ) : null}
+          </div>
+        )}
+      </div>
+    </ChatCnPreviewStage>
+  )
+}
+
 export function renderChatCnRichStudioPreview(
   previewKey: string,
   ui: UiCustomization,
@@ -1305,6 +1457,9 @@ export function renderChatCnRichStudioPreview(
         </ChatCnPreviewStage>
       )
     },
+    chatcn_media_generation: () => (
+      <MediaGenerationStudioPreview ui={ui} chatSlot={chatSlot} />
+    ),
     chatcn_math: () => {
       const mVar = chatSlot.chatcn_math_variant || 'clean_block'
       return (
@@ -3326,6 +3481,7 @@ export function renderChatCnRichStudioPreview(
     'chatcn_table',
     'chatcn_prompt_card',
     'chatcn_zcraft_card',
+    'chatcn_media_generation',
     'chatcn_file_card',
     'chatcn_snippet',
     'chatcn_sources',

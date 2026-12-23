@@ -1342,6 +1342,22 @@ export interface ComponentSlots {
       | 'hairline_row'
       | 'accent_rail'
     chatcn_zcraft_icon_style?: 'colored' | 'monochrome' | 'theme_accent' | 'soft_tile'
+    chatcn_media_gen_enabled?: boolean
+    chatcn_image_gen_variant?:
+      | 'beui_dither'
+      | 'diffusion_veil'
+      | 'laser_scanline'
+      | 'pixel_matrix'
+      | 'aurora_shimmer'
+    chatcn_video_gen_variant?:
+      | 'beui_cinema_dither'
+      | 'filmstrip_frames'
+      | 'timeline_waveform'
+      | 'shutter_aperture'
+      | 'scan_reel'
+    chatcn_media_gen_size?: 'compact' | 'balanced' | 'fluid'
+    chatcn_media_gen_interactive?: boolean
+    chatcn_media_gen_show_prompt?: boolean
     chatcn_show_todo_list?: boolean
     todo_drawer_max_rows?: number
     todo_drawer_auto_hide_done?: boolean
