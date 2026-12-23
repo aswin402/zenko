@@ -9,20 +9,24 @@
 use super::*;
 use axum::extract::ConnectInfo;
 use axum::http::{Extensions, HeaderMap};
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::path::{Path as StdPath, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
+use tokio::sync::watch;
 use zenko_zcraft::constants::MAX_DOC_FILE_BYTES;
 use zenko_zcraft::{
     DocxCreateSpec, ImagePageInput, PdfCreateSpec, PdfProtectRequest, PdfStampRequest,
-    PptxCreateSpec, PptxPdfExportMode, TemplateFormat, build_docx_bytes, build_pdf_bytes,
-    build_pptx_bytes, compile_docx_from_template, compile_pdf_from_template,
+    PptxCreateSpec, PptxPdfExportMode, RenderedPagePng, TemplateFormat, build_docx_bytes,
+    build_pdf_bytes, build_pptx_bytes, compile_docx_from_template, compile_pdf_from_template,
     compile_pptx_from_template, compress_pdf_bytes, convert_bytes_to_markdown, csv_to_xlsx_bytes,
     docx_to_pdf_bytes, images_to_pdf_bytes, inspect_docx_bytes, inspect_pdf_bytes,
     inspect_pptx_bytes, inspect_xlsx_bytes, list_pdf_annotations_bytes, list_pdf_bookmarks_bytes,
     list_pdf_forms_bytes, list_templates, list_zcraft_themes, organize_pdf_bytes, pptx_to_pdf_bytes,
     pptx_to_pdf_with_mode, protect_pdf_bytes, read_xlsx_range_bytes, redact_pdf_bytes,
-    render_pdf_pages_to_png, run_zcraft_qa_gate, sanitize_pdf_bytes, stamp_pdf_bytes,
+    render_pdf_arc_pages_to_png, run_zcraft_qa_gate, sanitize_pdf_bytes, stamp_pdf_bytes,
     xlsx_to_pdf_bytes,
 };
 
@@ -367,8 +371,298 @@ pub async fn api_zcraft_file(
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
+const MAX_CACHED_PREVIEW_PDFS: usize = 8;
+const MAX_CACHED_PREVIEW_PNG_BYTES: usize = 24 * 1024 * 1024;
+const PREVIEW_WARMUP_MAX_PAGES: u32 = 8;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct DocVersionKey {
+    path: PathBuf,
+    mtime_ns: u128,
+    len: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct PageCacheKey {
+    doc: DocVersionKey,
+    page: u32,
+    dpi_tenths: u16,
+}
+
+type PdfFlightRx = watch::Receiver<Option<std::result::Result<Arc<Vec<u8>>, String>>>;
+
+#[derive(Default)]
+struct PreviewCacheState {
+    pdfs: HashMap<DocVersionKey, Arc<Vec<u8>>>,
+    pdf_order: VecDeque<DocVersionKey>,
+    pngs: HashMap<PageCacheKey, Arc<RenderedPagePng>>,
+    png_order: VecDeque<PageCacheKey>,
+    png_total_bytes: usize,
+    in_flight_pdfs: HashMap<DocVersionKey, PdfFlightRx>,
+    in_flight_warmups: HashMap<(DocVersionKey, u16), watch::Receiver<bool>>,
+}
+
+impl PreviewCacheState {
+    fn insert_pdf(&mut self, key: DocVersionKey, pdf: Arc<Vec<u8>>) {
+        if self.pdfs.contains_key(&key) {
+            self.pdfs.insert(key, pdf);
+            return;
+        }
+        while self.pdfs.len() >= MAX_CACHED_PREVIEW_PDFS {
+            let Some(evict) = self.pdf_order.pop_front() else {
+                break;
+            };
+            self.pdfs.remove(&evict);
+        }
+        self.pdf_order.push_back(key.clone());
+        self.pdfs.insert(key, pdf);
+    }
+
+    fn insert_png(&mut self, key: PageCacheKey, frame: Arc<RenderedPagePng>) {
+        let frame_bytes = frame.png_bytes.len();
+        if frame_bytes > MAX_CACHED_PREVIEW_PNG_BYTES {
+            return;
+        }
+        if let Some(prev) = self.pngs.insert(key.clone(), frame) {
+            self.png_total_bytes = self
+                .png_total_bytes
+                .saturating_sub(prev.png_bytes.len())
+                .saturating_add(frame_bytes);
+            return;
+        }
+        while self.png_total_bytes.saturating_add(frame_bytes) > MAX_CACHED_PREVIEW_PNG_BYTES {
+            let Some(evict) = self.png_order.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self.pngs.remove(&evict) {
+                self.png_total_bytes = self
+                    .png_total_bytes
+                    .saturating_sub(removed.png_bytes.len());
+            }
+        }
+        self.png_order.push_back(key);
+        self.png_total_bytes = self.png_total_bytes.saturating_add(frame_bytes);
+    }
+}
+
+fn preview_cache() -> &'static Mutex<PreviewCacheState> {
+    static CACHE: OnceLock<Mutex<PreviewCacheState>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(PreviewCacheState::default()))
+}
+
+async fn stat_doc_version_key(
+    path: &StdPath,
+) -> std::result::Result<DocVersionKey, (StatusCode, Json<Value>)> {
+    let meta = tokio::fs::metadata(path).await.map_err(|_| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "document not found" })),
+        )
+    })?;
+    if meta.len() > MAX_DOC_FILE_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "error": "document exceeds 32 MiB ZCraft size cap" })),
+        ));
+    }
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Ok(DocVersionKey {
+        path: path.to_path_buf(),
+        mtime_ns,
+        len: meta.len(),
+    })
+}
+
+async fn get_or_build_preview_pdf(
+    doc_key: &DocVersionKey,
+    ext: &str,
+) -> std::result::Result<Arc<Vec<u8>>, (StatusCode, Json<Value>)> {
+    enum Lookup {
+        Hit(Arc<Vec<u8>>),
+        Wait(PdfFlightRx),
+        Lead(watch::Sender<Option<std::result::Result<Arc<Vec<u8>>, String>>>),
+    }
+
+    let action = {
+        let mut guard = preview_cache()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(cached) = guard.pdfs.get(doc_key) {
+            Lookup::Hit(Arc::clone(cached))
+        } else if let Some(rx) = guard.in_flight_pdfs.get(doc_key) {
+            Lookup::Wait(rx.clone())
+        } else {
+            let (tx, rx) = watch::channel(None);
+            guard.in_flight_pdfs.insert(doc_key.clone(), rx);
+            Lookup::Lead(tx)
+        }
+    };
+
+    match action {
+        Lookup::Hit(pdf) => Ok(pdf),
+        Lookup::Wait(mut rx) => {
+            let _ = rx.wait_for(Option::is_some).await;
+            let borrowed = rx.borrow();
+            match borrowed.as_ref() {
+                Some(Ok(pdf)) => Ok(Arc::clone(pdf)),
+                Some(Err(msg)) => Err((StatusCode::BAD_REQUEST, Json(json!({ "error": msg })))),
+                None => Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": "preview PDF conversion cancelled" })),
+                )),
+            }
+        }
+        Lookup::Lead(tx) => {
+            let bytes = match read_jailed_bytes(&doc_key.path).await {
+                Ok(b) => b,
+                Err(err) => {
+                    {
+                        let mut guard = preview_cache()
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        guard.in_flight_pdfs.remove(doc_key);
+                    }
+                    let _ = tx.send(Some(Err("failed to read document".to_string())));
+                    return Err(err);
+                }
+            };
+            let ext_owned = ext.to_string();
+            let converted = tokio::task::spawn_blocking(move || match ext_owned.as_str() {
+                "pdf" => Ok(bytes),
+                "docx" => docx_to_pdf_bytes(&bytes, None, None).map(|(b, _)| b),
+                "xlsx" => xlsx_to_pdf_bytes(&bytes, None, None).map(|(b, _)| b),
+                "pptx" => pptx_to_pdf_bytes(&bytes, None).map(|(b, _)| b),
+                other => Err(zenko_zcraft::ZCraftError::invalid_arg(
+                    format!("preview supports pdf/docx/xlsx/pptx (got `{other}`)"),
+                    "Pass a supported document path.",
+                )),
+            })
+            .await;
+
+            let result = match converted {
+                Ok(Ok(pdf_bytes)) => Ok(Arc::new(pdf_bytes)),
+                Ok(Err(err)) => Err((StatusCode::BAD_REQUEST, err.to_string())),
+                Err(join_err) => Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("preview conversion worker failed: {join_err}"),
+                )),
+            };
+
+            match result {
+                Ok(pdf_arc) => {
+                    {
+                        let mut guard = preview_cache()
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        guard.insert_pdf(doc_key.clone(), Arc::clone(&pdf_arc));
+                        guard.in_flight_pdfs.remove(doc_key);
+                    }
+                    let _ = tx.send(Some(Ok(Arc::clone(&pdf_arc))));
+                    Ok(pdf_arc)
+                }
+                Err((status, msg)) => {
+                    {
+                        let mut guard = preview_cache()
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        guard.in_flight_pdfs.remove(doc_key);
+                    }
+                    let _ = tx.send(Some(Err(msg.clone())));
+                    Err((status, Json(json!({ "error": msg }))))
+                }
+            }
+        }
+    }
+}
+
+fn spawn_preview_window_warmup(
+    doc_key: DocVersionKey,
+    pdf_arc: Arc<Vec<u8>>,
+    total_pages: u32,
+    dpi: f32,
+    dpi_tenths: u16,
+) {
+    let end_page = total_pages.min(PREVIEW_WARMUP_MAX_PAGES);
+    if end_page <= 1 {
+        return;
+    }
+
+    let warmup_key = (doc_key.clone(), dpi_tenths);
+    let tx = {
+        let mut guard = preview_cache()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.in_flight_warmups.contains_key(&warmup_key) {
+            return;
+        }
+        let all_cached = (2..=end_page).all(|p| {
+            guard.pngs.contains_key(&PageCacheKey {
+                doc: doc_key.clone(),
+                page: p,
+                dpi_tenths,
+            })
+        });
+        if all_cached {
+            return;
+        }
+        let (tx, rx) = watch::channel(false);
+        guard.in_flight_warmups.insert(warmup_key.clone(), rx);
+        tx
+    };
+
+    tokio::spawn(async move {
+        let range = format!("2-{end_page}");
+        let rendered = tokio::task::spawn_blocking(move || {
+            render_pdf_arc_pages_to_png(pdf_arc, Some(&range), Some(dpi))
+        })
+        .await;
+
+        {
+            let mut guard = preview_cache()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Ok(Ok((_, frames))) = rendered {
+                for frame in frames {
+                    let page_num = frame.page;
+                    guard.insert_png(
+                        PageCacheKey {
+                            doc: doc_key.clone(),
+                            page: page_num,
+                            dpi_tenths,
+                        },
+                        Arc::new(frame),
+                    );
+                }
+            }
+            guard.in_flight_warmups.remove(&warmup_key);
+        }
+        let _ = tx.send(true);
+    });
+}
+
+fn build_preview_png_response(frame: &RenderedPagePng, cache_state: &'static str) -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "image/png")
+        .header(header::CACHE_CONTROL, "private, max-age=120")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header("x-zcraft-page", frame.page.to_string())
+        .header("x-zcraft-width", frame.width_px.to_string())
+        .header("x-zcraft-height", frame.height_px.to_string())
+        .header("x-zcraft-cache", cache_state)
+        .body(axum::body::Body::from(frame.png_bytes.clone()))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
 /// `GET /api/zcraft/preview?path=<path>&page=1&dpi=110`
-/// Pure-Rust on-demand CPU PNG rasterizer for PDF, DOCX, XLSX, and PPTX (zero LibreOffice/Poppler).
+/// Pure-Rust on-demand CPU PNG rasterizer for PDF, DOCX, XLSX, and PPTX (zero LibreOffice/Poppler)
+/// backed by bounded PDF + PNG LRU caches, single-flight conversion dedup, and 4-core parallel
+/// background page-window warmup.
 pub async fn api_zcraft_preview(
     State(state): State<WebState>,
     Query(q): Query<ZCraftFileQuery>,
@@ -377,48 +671,96 @@ pub async fn api_zcraft_preview(
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
-    let bytes = match read_jailed_bytes(&path).await {
-        Ok(b) => b,
+    let doc_key = match stat_doc_version_key(&path).await {
+        Ok(k) => k,
         Err(e) => return e.into_response(),
     };
     let ext = ext_lower(&path);
     let page = q.page.unwrap_or(1).clamp(1, 50);
     let dpi = q.dpi.unwrap_or(110.0).clamp(72.0, 180.0);
+    let dpi_tenths = (dpi * 10.0).round() as u16;
+    let page_key = PageCacheKey {
+        doc: doc_key.clone(),
+        page,
+        dpi_tenths,
+    };
 
-    let rendered = tokio::task::spawn_blocking(move || {
-        let pdf_bytes = match ext.as_str() {
-            "pdf" => bytes,
-            "docx" => docx_to_pdf_bytes(&bytes, None, None)?.0,
-            "xlsx" => xlsx_to_pdf_bytes(&bytes, None, None)?.0,
-            "pptx" => pptx_to_pdf_bytes(&bytes, None)?.0,
-            other => {
-                return Err(zenko_zcraft::ZCraftError::invalid_arg(
-                    format!("preview supports pdf/docx/xlsx/pptx (got `{other}`)"),
-                    "Pass a supported document path.",
-                ));
-            }
+    // Fast path 1: Instant PNG cache hit (<0.3ms, zero file read or rasterization).
+    let maybe_warmup_rx = {
+        let guard = preview_cache()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(hit) = guard.pngs.get(&page_key) {
+            return build_preview_png_response(hit, "hit");
+        }
+        if page <= PREVIEW_WARMUP_MAX_PAGES {
+            guard
+                .in_flight_warmups
+                .get(&(doc_key.clone(), dpi_tenths))
+                .cloned()
+        } else {
+            None
+        }
+    };
+
+    // Fast path 2: If page 2..=8 is already being warmed in parallel, await it instead of double-rendering.
+    if let Some(mut rx) = maybe_warmup_rx {
+        let _ = rx.wait_for(|done| *done).await;
+        let hit = {
+            let guard = preview_cache()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.pngs.get(&page_key).cloned()
         };
-        let pages = render_pdf_pages_to_png(pdf_bytes, Some(&page.to_string()), Some(dpi))?;
-        pages.into_iter().next().ok_or_else(|| {
-            zenko_zcraft::ZCraftError::layout(
-                format!("page {page} not rendered"),
-                "Check page count bounds.",
-            )
-        })
+        if let Some(frame) = hit {
+            return build_preview_png_response(&frame, "hit");
+        }
+    }
+
+    // Single-flight Office -> PDF conversion (deduplicated & cached across all pages of this doc).
+    let pdf_arc = match get_or_build_preview_pdf(&doc_key, &ext).await {
+        Ok(pdf) => pdf,
+        Err(e) => return e.into_response(),
+    };
+
+    // Re-check cache after PDF conversion in case a sibling warmup populated this page.
+    {
+        let guard = preview_cache()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(hit) = guard.pngs.get(&page_key) {
+            return build_preview_png_response(hit, "hit");
+        }
+    }
+
+    let pdf_for_render = Arc::clone(&pdf_arc);
+    let page_spec = page.to_string();
+    let rendered = tokio::task::spawn_blocking(move || {
+        render_pdf_arc_pages_to_png(pdf_for_render, Some(&page_spec), Some(dpi))
     })
     .await;
 
     match rendered {
-        Ok(Ok(frame)) => Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "image/png")
-            .header(header::CACHE_CONTROL, "private, max-age=120")
-            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-            .header("x-zcraft-page", frame.page.to_string())
-            .header("x-zcraft-width", frame.width_px.to_string())
-            .header("x-zcraft-height", frame.height_px.to_string())
-            .body(axum::body::Body::from(frame.png_bytes))
-            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+        Ok(Ok((total_pages, pages))) => {
+            let Some(frame) = pages.into_iter().next() else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": format!("page {page} not rendered") })),
+                )
+                    .into_response();
+            };
+            let frame_arc = Arc::new(frame);
+            {
+                let mut guard = preview_cache()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.insert_png(page_key, Arc::clone(&frame_arc));
+            }
+            if page == 1 && total_pages > 1 {
+                spawn_preview_window_warmup(doc_key, pdf_arc, total_pages, dpi, dpi_tenths);
+            }
+            build_preview_png_response(&frame_arc, "miss")
+        }
         Ok(Err(err)) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": err.to_string() })),

@@ -20,6 +20,27 @@ export const ZCRAFT_PREVIEWABLE_EXTS: ReadonlySet<string> = new Set([
   'pptx',
 ])
 
+/**
+ * Adaptive preview DPI tuned per document format:
+ * - Widescreen slides (`13.33"x7.5"` = `960x540 pt`): `100 DPI` renders `1333x750` (2x Retina-sharp
+ *   inside the split preview pane while cutting CPU raster pixels by >2x vs `144 DPI`).
+ * - Portrait print docs (`8.5"x11"`): `112 DPI` renders crisp `952x1232` pages.
+ */
+const PREVIEW_DPI_BY_EXT: Readonly<Record<string, number>> = {
+  pptx: 100,
+  ppt: 100,
+  odp: 100,
+  pdf: 112,
+  docx: 112,
+  xlsx: 112,
+}
+
+const DEFAULT_PREVIEW_DPI = 108
+
+export function getPreviewDpiForExt(ext: string): number {
+  return PREVIEW_DPI_BY_EXT[ext.trim().toLowerCase()] ?? DEFAULT_PREVIEW_DPI
+}
+
 export const LOCAL_DOWNLOADABLE_FILE_EXTS: ReadonlySet<string> = new Set([
   'pdf',
   'docx',

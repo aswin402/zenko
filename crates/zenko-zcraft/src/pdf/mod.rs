@@ -21,7 +21,7 @@ pub use ops::{
     inspect_pdf_bytes, list_pdf_forms_bytes, merge_pdf_bytes, organize_pdf_bytes, redact_pdf_bytes,
     sanitize_pdf_bytes, split_pdf_bytes, stamp_pdf_bytes, watermark_pdf_bytes,
 };
-pub use render::{RenderedPagePng, render_pdf_pages_to_png};
+pub use render::{RenderedPagePng, render_pdf_arc_pages_to_png, render_pdf_pages_to_png};
 pub use spatial::{
     PdfBBox, PdfRagChunk, PdfSpatialBlock, PdfSpatialOptions, PdfSpatialReport, SpatialBlockKind,
     extract_pdf_spatial,

@@ -1374,6 +1374,44 @@ mod tests {
             .expect("file uri resp");
         assert_eq!(file_uri_resp.status(), StatusCode::OK);
 
+        // Regression test: /api/zcraft/preview caches PNGs & PDFs so repeat renders hit in <1ms
+        let prev_miss = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/zcraft/preview?path={generated_hub}&page=1&dpi=100"))
+                    .body(Body::empty())
+                    .expect("prev miss req"),
+            )
+            .await
+            .expect("prev miss resp");
+        assert_eq!(prev_miss.status(), StatusCode::OK);
+        assert_eq!(
+            prev_miss
+                .headers()
+                .get("x-zcraft-cache")
+                .and_then(|v| v.to_str().ok()),
+            Some("miss")
+        );
+        let prev_hit = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/zcraft/preview?path={generated_hub}&page=1&dpi=100"))
+                    .body(Body::empty())
+                    .expect("prev hit req"),
+            )
+            .await
+            .expect("prev hit resp");
+        assert_eq!(prev_hit.status(), StatusCode::OK);
+        assert_eq!(
+            prev_hit
+                .headers()
+                .get("x-zcraft-cache")
+                .and_then(|v| v.to_str().ok()),
+            Some("hit")
+        );
+
         // POST /api/zcraft/open succeeds on loopback (dry_run) for file and folder modes
         let open_ok = app
             .clone()

@@ -45,6 +45,7 @@ import {
   buildZCraftPreviewUrl,
   dirNameFromPath,
   fetchZCraftFileMeta,
+  getPreviewDpiForExt,
   openLocalZCraftPath,
   type ZCraftFileMeta,
 } from '@/lib/zcraft-links'
@@ -69,6 +70,7 @@ const PANEL_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1]
 
 function PreviewPageFrame({
   path,
+  ext,
   filename,
   page,
   totalPages,
@@ -76,6 +78,7 @@ function PreviewPageFrame({
   onInvalidPage,
 }: {
   path: string
+  ext: string
   filename: string
   page: number
   totalPages: number
@@ -84,12 +87,13 @@ function PreviewPageFrame({
 }) {
   const [loaded, setLoaded] = useState(false)
   const [failed, setFailed] = useState(false)
-  const src = buildZCraftPreviewUrl(path, page, 144)
+  const dpi = getPreviewDpiForExt(ext)
+  const src = buildZCraftPreviewUrl(path, page, dpi)
 
   useEffect(() => {
     setLoaded(false)
     setFailed(false)
-  }, [path, page])
+  }, [path, page, dpi])
 
   if (failed) return null
 
@@ -103,7 +107,8 @@ function PreviewPageFrame({
       <img
         src={src}
         alt={`${filename} ${unitPrefix} ${page}`}
-        loading={page <= 2 ? 'eager' : 'lazy'}
+        loading={page <= 6 ? 'eager' : 'lazy'}
+        decoding="async"
         onLoad={() => setLoaded(true)}
         onError={() => {
           setFailed(true)
@@ -759,6 +764,7 @@ export function ZCraftPreviewPane({
                 <PreviewPageFrame
                   key={`${target.path}-${pageNum}`}
                   path={target.path}
+                  ext={target.ext}
                   filename={target.filename}
                   page={pageNum}
                   totalPages={totalPages}

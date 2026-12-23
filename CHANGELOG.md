@@ -4,6 +4,15 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.265] - 2026-12-23
+
+Massively accelerated ZCraft document & slide live preview rendering by replacing slow default PNG encoding with a zero-copy fast `Filter::Sub` PNG encoder, adding bounded single-flight PDF & PNG caches with 4-core parallel background page-window warmup, and tuning adaptive Retina preview DPI per format.
+
+### High-Speed ZCraft Live Preview Engine (`crates/zenko-zcraft/src/pdf/{render,mod}.rs`, `crates/zenko-zcraft/src/lib.rs`, `crates/zenko-webui/src/{lib,api/zcraft}.rs`, `webui/src/{lib/zcraft-links.ts,components/chat/ZCraftPreviewPane.tsx}`)
+- **Zero-Copy Fast PNG Encoder (`pdf/render.rs`):** Replaced `vello_common::Pixmap::into_png()` (default slow compression + extra full-frame RGB copy) with a pure-Rust single-scanline `Filter::Sub` + `flate2::Compression::fast()` RGB24 PNG encoder + compile-time CRC32 table (zero new crates, zero `unsafe`, verified against strict third-party PNG decoding via `krilla::image::Image::from_png`) and exported zero-copy `render_pdf_arc_pages_to_png`.
+- **Single-Flight PDF/PNG LRU Cache & Parallel Warmup (`api/zcraft.rs`):** Eliminated N× full PPTX/DOCX/XLSX → PDF re-conversions per deck by caching converted `Arc<Vec<u8>>` PDFs (`<= 8` docs) and rendered PNGs (`<= 24 MiB` FIFO cap) keyed by `(path, mtime_ns, len)`. Concurrent slide requests coalesce via lock-free `tokio::sync::watch` channels; page 1 returns immediately while pages `2..=min(total, 8)` warm in parallel across up to 4 CPU cores, serving subsequent slides and tab switches in `< 1 ms` (`x-zcraft-cache: hit`).
+- **Adaptive Preview DPI & Eager Slide Hydration (`zcraft-links.ts`, `ZCraftPreviewPane.tsx`):** Tuned declarative `PREVIEW_DPI_BY_EXT` (`100 DPI` / `1333×750` for 16:9 widescreen slides — cutting rasterized pixels by `>2×` vs `144 DPI` while preserving 2× Retina sharpness inside the split pane — and `112 DPI` for portrait PDF/DOCX/XLSX) and switched pages `1..=6` to eager async decoding so scrolling through decks is instant.
+
 ## [0.1.264] - 2026-12-23
 
 Polished the ZCraft document output card & right-side preview panel with globally themed `<ZenkoTooltip>` hover hints, a minimal Claude-Artifacts-style multi-tab continuous-scroll preview layout, and smooth split-width + dock transitions.

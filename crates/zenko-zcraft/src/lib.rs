@@ -100,7 +100,8 @@ pub use pdf::{
     build_pdf_bytes, compress_pdf_bytes, extract_pdf_spatial, fill_pdf_forms, images_to_pdf_bytes,
     inspect_pdf_bytes, list_pdf_annotations_bytes, list_pdf_bookmarks_bytes, list_pdf_forms_bytes,
     merge_pdf_bytes, organize_pdf_bytes, parse_inline_spans, protect_pdf_bytes, redact_pdf_bytes,
-    render_pdf_pages_to_png, sanitize_pdf_bytes, search_pdf_bytes, set_pdf_bookmarks_bytes,
+    render_pdf_arc_pages_to_png, render_pdf_pages_to_png, sanitize_pdf_bytes, search_pdf_bytes,
+    set_pdf_bookmarks_bytes,
     set_pdf_page_labels_bytes, split_pdf_bytes, stamp_pdf_bytes, unlock_pdf_bytes,
     validate_pdf_bytes, watermark_pdf_bytes,
 };
@@ -3582,5 +3583,29 @@ Prepared for **{{client}}** using *pure Rust* and `krilla` without ~~Chromium~~ 
         let inspected = inspect_pdf_bytes(&bytes, None).expect("inspect custom invoice");
         let plain = inspected.plain_text();
         assert!(plain.contains("INV-CUSTOM-999") && plain.contains("Helios Quantum"));
+    }
+
+    #[test]
+    fn fast_png_encoder_and_shared_arc_render_matches_spec_on_multislide_deck() {
+        let pptx_spec = compile_pptx_from_template("pitch_deck", None, PptxCreateSpec::default())
+            .expect("compile pitch_deck");
+        let (pptx_bytes, rcpt) = build_pptx_bytes(&pptx_spec).expect("build pitch_deck");
+        assert_eq!(rcpt.slide_count, 6);
+
+        let (pdf_bytes, _) = pptx_to_pdf_bytes(&pptx_bytes, None).expect("pptx to pdf");
+        let shared = std::sync::Arc::new(pdf_bytes);
+        let (total, frames) =
+            render_pdf_arc_pages_to_png(shared, Some("1-6"), Some(100.0)).expect("render 1-6");
+        assert_eq!(total, 6);
+        assert_eq!(frames.len(), 6);
+        for (idx, frame) in frames.iter().enumerate() {
+            assert_eq!(frame.page, (idx + 1) as u32);
+            assert!(frame.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+            // Strict third-party PNG decode via `krilla::image::Image::from_png` proves spec compliance.
+            let decoded = krilla::image::Image::from_png(frame.png_bytes.clone().into(), true)
+                .expect("fast PNG must decode strictly");
+            assert_eq!(decoded.size().0, u32::from(frame.width_px));
+            assert_eq!(decoded.size().1, u32::from(frame.height_px));
+        }
     }
 }
