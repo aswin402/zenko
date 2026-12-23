@@ -35,7 +35,8 @@ use crate::{
     TOOL_ARCH_MAP, TOOL_KNOWLEDGE_GRAPH,
     TOOL_SKILL_MANAGE, TOOL_SKILL_VIEW,
     TOOL_DELEGATE_CODEX, TOOL_DELEGATE_GEMINI, TOOL_SPAWN_AGENT, TOOL_TOKEN_ECONOMY, TOOL_TOOL_SEARCH, TOOL_WEB_FETCH, TOOL_WEB_SEARCH,
-    TOOL_WRITE_FILE, TOOL_ZBROWSER, TOOL_ZCRAFT, TOOL_ZCRAWL, TOOL_ZPOWERS, TOOL_ZSEARCH, TOOL_ZSEARCH_RECALL,
+    TOOL_WRITE_FILE, TOOL_ZBROWSER, TOOL_ZCRAFT, TOOL_ZCRAWL, TOOL_ZPOWERS, TOOL_ZSEARCH,
+    TOOL_ZSEARCH_RECALL, TOOL_ZSTUDIO,
     PROVIDER_ID_OPENAI_CODEX, ResearchVolatility, ToolSet,
     VAULT_KEY_ANTHROPIC, VAULT_KEY_BRAVE_SEARCH, VAULT_KEY_CEREBRAS, VAULT_KEY_CLOUDFLARE, VAULT_KEY_COHERE,
     VAULT_KEY_CUSTOM_PROVIDER, VAULT_KEY_DEEPSEEK, VAULT_KEY_FIREWORKS, VAULT_KEY_GEMINI,
@@ -404,6 +405,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_ZCRAWL,
             TOOL_ZBROWSER,
             TOOL_ZCRAFT,
+            TOOL_ZSTUDIO,
             TOOL_MEMORY,
             TOOL_PROJECT_BRAIN,
             TOOL_KNOWLEDGE_CATALOG,
@@ -463,6 +465,7 @@ pub const SUBAGENT_ROLE_REGISTRY: &[SubagentRoleDescriptor] = &[
             TOOL_ZCRAWL,
             TOOL_ZBROWSER,
             TOOL_ZCRAFT,
+            TOOL_ZSTUDIO,
             TOOL_MEMORY,
             TOOL_PROJECT_BRAIN,
             TOOL_KNOWLEDGE_CATALOG,
@@ -4501,6 +4504,7 @@ pub fn is_scoped_tool_call_mutating(tool_name: &str, arguments: &serde_json::Val
         TOOL_LSP => crate::is_lsp_tool_args_mutating(arguments),
         TOOL_ZBROWSER => crate::is_zbrowser_args_mutating(arguments),
         TOOL_ZCRAFT => crate::is_zcraft_args_mutating(arguments),
+        TOOL_ZSTUDIO => crate::is_zstudio_args_mutating(arguments),
         TOOL_SKILL_MANAGE => crate::is_skill_manage_args_mutating(arguments),
         TOOL_SKILL_COMPILE => crate::is_skill_compile_args_mutating(arguments),
         TOOL_SKILL_EVAL => crate::is_skill_eval_args_mutating(arguments),
@@ -4782,6 +4786,11 @@ pub const TOOL_DOMAIN_POLICY_REGISTRY: &[ToolDomainPolicyDescriptor] = &[
         domain_id: "documents",
         tools: &[TOOL_ZCRAFT],
         policy: crate::ZCRAFT_ENVIRONMENT_POLICY,
+    },
+    ToolDomainPolicyDescriptor {
+        domain_id: "studio",
+        tools: &[TOOL_ZSTUDIO],
+        policy: crate::ZSTUDIO_ENVIRONMENT_POLICY,
     },
     ToolDomainPolicyDescriptor {
         domain_id: "host_env",
@@ -5280,6 +5289,14 @@ mod tests {
         assert!(!is_scoped_tool_call_mutating(
             TOOL_ZCRAFT,
             &serde_json::json!({ "action": "preview", "path": "a.pdf" })
+        ));
+        assert!(!is_scoped_tool_call_mutating(
+            TOOL_ZSTUDIO,
+            &serde_json::json!({ "action": "list_templates" })
+        ));
+        assert!(is_scoped_tool_call_mutating(
+            TOOL_ZSTUDIO,
+            &serde_json::json!({ "action": "create_diagram", "output": "arch.svg" })
         ));
         assert!(!is_scoped_tool_call_mutating(
             TOOL_MEMORY,

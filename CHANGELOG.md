@@ -4,6 +4,16 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.273] - 2026-12-23
+
+Shipped **Zenko ZStudio Phase 1 (`zenko-zstudio`)** — a 100% pure-Rust, browserless visual media, SVG, and deterministic diagram engine with zero external runtimes and zero new crate downloads.
+
+### Pure-Rust ZStudio Core Graphics, SVG & Diagram Engine (`crates/zenko-zstudio/src/{constants,error,scene,layout,diagram,templates,render_raster,render_svg,svg_path,text_shape,lib}.rs`, `crates/zenko-core/src/{constants,types,registry}.rs`, `crates/zenko-tools/src/{zstudio_tool,lib}.rs`, `crates/zenko-webui/src/api/zcraft.rs`, `webui/src/{lib/zcraft-links.ts,components/chat/{ZCraftArtifactCard,AgentResponseFlow}.tsx}`)
+- **Unified Declarative Scene Graph & Deterministic Layout Solver (`scene.rs`, `layout.rs`):** Added typed `StudioCanvasSpec` + `SceneNode` IR (`row`, `column`, `grid`, `stack`, `card`, `spacer`, `text`, `badge`, `stat_tile`, `progress_bar`, `code_block`, `terminal`, `rect`, `circle`, `ellipse`, `line`, `path`, `chart`, `qr_code`, `svg_embed`, `image`) inheriting Zenko's 60/30/10 themes (`obsidian_vermilion` default) and `FontBundle`, compiling to a single backend-agnostic `ResolvedScene` display list with built-in overflow, text-clipping, and WCAG contrast auditing (`LayoutAudit`).
+- **Direct SIMD `vello_cpu` Rasterizer + OpenType Shaping + Clean SVG 1.1/2.0 (`render_raster.rs`, `render_svg.rs`, `text_shape.rs`, `svg_path.rs`):** Rendered `ResolvedScene` directly to PNG & WebP via `vello_cpu 0.4` + `rustybuzz` HarfBuzz shaping (gradients, `fill_blurred_rounded_rect` drop shadows, dashed strokes, syntax-highlighted code windows, native charts, QR codes, embedded PNG/WebP) and to standalone XML-escaped SVG, plus a zero-regex SVG path `d` parser with elliptical-arc conversion and parametric Bezier trimming (`trim_bez_path`).
+- **Deterministic Sugiyama Multi-Diagram Engine (`diagram.rs`):** Built cycle-safe Sugiyama layered graph layout (iterative DFS cycle removal, longest-path ranking, 4-pass barycenter crossing reduction, cluster bounding boxes, cubic Bezier edge routing) supporting `flowchart`, `architecture`, `sequence`, `state`, `erd`, and `mindmap` diagrams across SVG, PNG, and WebP.
+- **8 Built-In 60/30/10 Templates & Full Tool/WebUI Integration (`templates.rs`, `zstudio_tool.rs`, `AgentResponseFlow.tsx`):** Added `og_card`, `code_showcase`, `terminal_card`, `kpi_dashboard`, `architecture_poster`, `quote_card`, `comparison_card`, and `changelog_card`; wired deferred tool `zstudio` with dedicated `hub:zstudio/` vault mirroring, progressive `ZSTUDIO_ENVIRONMENT_POLICY` disclosure, multimodal PNG/WebP self-verification metadata, and clickable output cards opening in the Global Preview Sidebar.
+
 ## [0.1.272] - 2026-12-23
 
 Fixed the multi-page preview deadlock where pages 3+ stayed stuck loading indefinitely across PDF, PPTX, DOCX, and XLSX Print previews in the Global Preview Sidebar.

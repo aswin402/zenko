@@ -1,0 +1,646 @@
+//! Unified declarative Scene Graph IR shared across ZStudio static images, SVGs,
+//! deterministic diagrams, and animated motion-graphics video frames.
+
+use crate::constants::{
+    DEFAULT_CANVAS_HEIGHT, DEFAULT_CANVAS_WIDTH, MAX_CANVAS_DIM, MAX_CANVAS_PIXELS,
+    MIN_CANVAS_DIM, Rgba8, resolve_canvas_preset,
+};
+use crate::error::{ZStudioError, ZStudioResult};
+use serde::{Deserialize, Serialize};
+use zenko_zcraft::charts::ChartSpec;
+use zenko_zcraft::constants::{DEFAULT_DECK_THEME_ID, DocumentTheme, resolve_theme};
+
+/// Top-level specification for rendering a single ZStudio visual canvas (SVG / PNG / WebP).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StudioCanvasSpec {
+    /// Named preset (`og_card`, `hd_1080p`, `hd_720p`, `square`, `portrait_reel`, `diagram`, etc.).
+    #[serde(default)]
+    pub preset: Option<String>,
+    /// Explicit pixel width (overrides `preset`).
+    #[serde(default)]
+    pub width: Option<u32>,
+    /// Explicit pixel height (overrides `preset`).
+    #[serde(default)]
+    pub height: Option<u32>,
+    /// Shared Zenko 60/30/10 theme ID (defaults to `obsidian_vermilion`).
+    #[serde(default)]
+    pub theme: Option<String>,
+    /// Optional document/SVG `<title>` metadata.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Canvas background (solid, gradient, dot-grid, or line-grid).
+    #[serde(default)]
+    pub background: Option<BackgroundSpec>,
+    /// Outer padding in pixels around `root` (defaults to `48.0`).
+    #[serde(default)]
+    pub padding: Option<f32>,
+    /// Primary Flexbox/Grid/Stack root node.
+    #[serde(default)]
+    pub root: Option<SceneNode>,
+    /// Optional absolute/composited layers drawn after `root` (useful for overlays, watermarks, diagrams).
+    #[serde(default)]
+    pub layers: Vec<SceneNode>,
+}
+
+impl StudioCanvasSpec {
+    pub fn resolve_dimensions(&self) -> ZStudioResult<(u32, u32)> {
+        let preset = self.preset.as_deref().and_then(resolve_canvas_preset);
+        let w = self
+            .width
+            .or_else(|| preset.map(|p| p.width))
+            .unwrap_or(DEFAULT_CANVAS_WIDTH);
+        let h = self
+            .height
+            .or_else(|| preset.map(|p| p.height))
+            .unwrap_or(DEFAULT_CANVAS_HEIGHT);
+        if !(MIN_CANVAS_DIM..=MAX_CANVAS_DIM).contains(&w)
+            || !(MIN_CANVAS_DIM..=MAX_CANVAS_DIM).contains(&h)
+        {
+            return Err(ZStudioError::DimensionLimit {
+                message: format!(
+                    "canvas {w}x{h} outside allowed range {MIN_CANVAS_DIM}..={MAX_CANVAS_DIM}"
+                ),
+            });
+        }
+        if u64::from(w) * u64::from(h) > MAX_CANVAS_PIXELS {
+            return Err(ZStudioError::DimensionLimit {
+                message: format!("canvas {w}x{h} exceeds max pixel budget ({MAX_CANVAS_PIXELS})"),
+            });
+        }
+        Ok((w, h))
+    }
+
+    pub fn resolve_theme_ref(&self) -> &'static DocumentTheme {
+        resolve_theme(self.theme.as_deref().or(Some(DEFAULT_DECK_THEME_ID)))
+    }
+}
+
+/// Declarative canvas background style.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BackgroundSpec {
+    Solid {
+        color: String,
+    },
+    LinearGradient {
+        #[serde(default = "default_grad_angle")]
+        angle_deg: f32,
+        stops: Vec<GradientStopSpec>,
+    },
+    RadialGradient {
+        #[serde(default = "default_half")]
+        cx: f32,
+        #[serde(default = "default_half")]
+        cy: f32,
+        #[serde(default = "default_radial_r")]
+        radius: f32,
+        stops: Vec<GradientStopSpec>,
+    },
+    DotGrid {
+        #[serde(default = "default_bg_token")]
+        color: String,
+        #[serde(default = "default_border_token")]
+        dot_color: String,
+        #[serde(default = "default_grid_spacing")]
+        spacing: f32,
+        #[serde(default = "default_dot_radius")]
+        dot_radius: f32,
+    },
+    LineGrid {
+        #[serde(default = "default_bg_token")]
+        color: String,
+        #[serde(default = "default_border_token")]
+        line_color: String,
+        #[serde(default = "default_grid_spacing")]
+        spacing: f32,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GradientStopSpec {
+    pub offset: f32,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PaintSpec {
+    Color(String),
+    Gradient(GradientPaintSpec),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GradientPaintSpec {
+    Linear {
+        #[serde(default = "default_grad_angle")]
+        angle_deg: f32,
+        stops: Vec<GradientStopSpec>,
+    },
+    Radial {
+        #[serde(default = "default_half")]
+        cx: f32,
+        #[serde(default = "default_half")]
+        cy: f32,
+        #[serde(default = "default_radial_r")]
+        radius: f32,
+        stops: Vec<GradientStopSpec>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlexAlign {
+    #[default]
+    Stretch,
+    Start,
+    Center,
+    End,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlexJustify {
+    #[default]
+    Start,
+    Center,
+    End,
+    Between,
+    Around,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct ShadowSpec {
+    #[serde(default)]
+    pub dx: f32,
+    #[serde(default = "default_shadow_dy")]
+    pub dy: f32,
+    #[serde(default = "default_shadow_blur")]
+    pub blur: f32,
+    #[serde(default = "default_shadow_alpha")]
+    pub alpha: f32,
+}
+
+impl Default for ShadowSpec {
+    fn default() -> Self {
+        Self {
+            dx: 0.0,
+            dy: 8.0,
+            blur: 18.0,
+            alpha: 0.35,
+        }
+    }
+}
+
+/// Optional common box/transform properties available on any layout or vector node.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BoxStyle {
+    /// Explicit absolute X position (when placed inside `layers` or `Stack`).
+    #[serde(default)]
+    pub x: Option<f32>,
+    /// Explicit absolute Y position.
+    #[serde(default)]
+    pub y: Option<f32>,
+    /// Explicit fixed width in pixels.
+    #[serde(default)]
+    pub width: Option<f32>,
+    /// Explicit fixed height in pixels.
+    #[serde(default)]
+    pub height: Option<f32>,
+    /// Flex grow weight inside `Row` or `Column`.
+    #[serde(default)]
+    pub flex: Option<f32>,
+    /// Inner padding (uniform).
+    #[serde(default)]
+    pub padding: Option<f32>,
+    /// Corner radius in pixels.
+    #[serde(default)]
+    pub radius: Option<f32>,
+    /// Background paint (`"surface"`, `"#141417"`, or gradient).
+    #[serde(default)]
+    pub fill: Option<PaintSpec>,
+    /// Stroke color token/hex.
+    #[serde(default)]
+    pub stroke: Option<String>,
+    /// Stroke width in pixels.
+    #[serde(default)]
+    pub stroke_width: Option<f32>,
+    /// Optional drop shadow.
+    #[serde(default)]
+    pub shadow: Option<ShadowSpec>,
+    /// Opacity `[0.0, 1.0]` (defaults to `1.0`).
+    #[serde(default)]
+    pub opacity: Option<f32>,
+    /// Rotation around element center in degrees (for motion graphics & decorative shapes).
+    #[serde(default)]
+    pub rotation_deg: Option<f32>,
+    /// Scale multiplier around element center (`1.0` default).
+    #[serde(default)]
+    pub scale: Option<f32>,
+    /// Optional semantic ID for targeting/animation in Phase 2/3.
+    #[serde(default)]
+    pub id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TerminalEntry {
+    /// Command line (rendered after prompt `$ `).
+    pub command: String,
+    /// Multi-line stdout/result text.
+    #[serde(default)]
+    pub output: Option<String>,
+    /// Highlight output in accent tint (e.g. success/summary line).
+    #[serde(default)]
+    pub accent_output: bool,
+}
+
+/// Declarative Scene Graph node (`#[serde(tag = "kind", rename_all = "snake_case")]`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SceneNode {
+    Row {
+        #[serde(default)]
+        gap: Option<f32>,
+        #[serde(default)]
+        align: FlexAlign,
+        #[serde(default)]
+        justify: FlexJustify,
+        #[serde(flatten)]
+        style: BoxStyle,
+        #[serde(default)]
+        children: Vec<SceneNode>,
+    },
+    Column {
+        #[serde(default)]
+        gap: Option<f32>,
+        #[serde(default)]
+        align: FlexAlign,
+        #[serde(default)]
+        justify: FlexJustify,
+        #[serde(flatten)]
+        style: BoxStyle,
+        #[serde(default)]
+        children: Vec<SceneNode>,
+    },
+    Grid {
+        #[serde(default = "default_grid_cols")]
+        columns: usize,
+        #[serde(default)]
+        gap: Option<f32>,
+        #[serde(flatten)]
+        style: BoxStyle,
+        #[serde(default)]
+        children: Vec<SceneNode>,
+    },
+    Stack {
+        #[serde(flatten)]
+        style: BoxStyle,
+        #[serde(default)]
+        children: Vec<SceneNode>,
+    },
+    Card {
+        #[serde(default)]
+        eyebrow: Option<String>,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        subtitle: Option<String>,
+        #[serde(default)]
+        accent_bar: bool,
+        #[serde(default)]
+        gap: Option<f32>,
+        #[serde(flatten)]
+        style: BoxStyle,
+        #[serde(default)]
+        children: Vec<SceneNode>,
+    },
+    Spacer {
+        #[serde(default)]
+        width: Option<f32>,
+        #[serde(default)]
+        height: Option<f32>,
+        #[serde(default)]
+        flex: Option<f32>,
+    },
+    Text {
+        text: String,
+        #[serde(default)]
+        size: Option<f32>,
+        #[serde(default)]
+        bold: bool,
+        #[serde(default)]
+        italic: bool,
+        #[serde(default)]
+        mono: bool,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default)]
+        align: TextAlign,
+        #[serde(default)]
+        line_height: Option<f32>,
+        #[serde(default)]
+        max_lines: Option<usize>,
+        #[serde(default)]
+        letter_spacing: Option<f32>,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    Badge {
+        text: String,
+        #[serde(default)]
+        accent: bool,
+        #[serde(default)]
+        size: Option<f32>,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    StatTile {
+        label: String,
+        value: String,
+        #[serde(default)]
+        delta: Option<String>,
+        #[serde(default)]
+        accent: bool,
+        #[serde(default)]
+        sparkline: Vec<f64>,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    ProgressBar {
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        value_label: Option<String>,
+        /// Fraction in `[0.0, 1.0]`.
+        progress: f32,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    CodeBlock {
+        code: String,
+        #[serde(default)]
+        language: Option<String>,
+        #[serde(default)]
+        filename: Option<String>,
+        #[serde(default = "default_true")]
+        line_numbers: bool,
+        #[serde(default)]
+        highlight_lines: Vec<usize>,
+        #[serde(default)]
+        font_size: Option<f32>,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    Terminal {
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        prompt: Option<String>,
+        #[serde(default)]
+        entries: Vec<TerminalEntry>,
+        #[serde(default)]
+        font_size: Option<f32>,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    Rect {
+        #[serde(default)]
+        dash: Vec<f32>,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    Circle {
+        cx: f32,
+        cy: f32,
+        r: f32,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    Ellipse {
+        cx: f32,
+        cy: f32,
+        rx: f32,
+        ry: f32,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    Line {
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        #[serde(default)]
+        arrow_end: bool,
+        #[serde(default)]
+        arrow_start: bool,
+        #[serde(default)]
+        dashed: bool,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    Path {
+        /// SVG `d` command string (`M/L/C/Q/A/Z`).
+        d: String,
+        /// Optional parametric trim `[0.0, 1.0]` for stroke draw-on effects.
+        #[serde(default)]
+        trim_start: Option<f32>,
+        #[serde(default)]
+        trim_end: Option<f32>,
+        #[serde(default)]
+        dashed: bool,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    Chart {
+        chart: ChartSpec,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    QrCode {
+        data: String,
+        #[serde(default)]
+        caption: Option<String>,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    SvgEmbed {
+        /// Inline `<svg>...</svg>` markup compiled via pure-Rust SVG parser.
+        svg: String,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    Image {
+        /// Base64-encoded PNG/WebP bytes (or pre-decoded path resolved by tool layer).
+        #[serde(default)]
+        png_base64: Option<String>,
+        #[serde(default)]
+        fit: ImageFit,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageFit {
+    #[default]
+    Contain,
+    Cover,
+}
+
+/// Deterministic layout & visual QA audit metrics emitted alongside every render.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LayoutAudit {
+    pub node_count: usize,
+    pub draw_command_count: usize,
+    pub overflow_count: usize,
+    pub clipped_text_count: usize,
+    pub min_contrast_ratio: f32,
+    pub warnings: Vec<String>,
+}
+
+/// Structured receipt returned after rendering any ZStudio image/SVG/diagram.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StudioRenderReceipt {
+    pub format: String,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: usize,
+    pub theme: String,
+    pub audit: LayoutAudit,
+}
+
+/// Resolved RGBA paint ready for both `vello_cpu` rasterizer and SVG serializer.
+#[derive(Debug, Clone)]
+pub enum ResolvedPaint {
+    Solid(Rgba8),
+    LinearGradient {
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        stops: Vec<(f32, Rgba8)>,
+    },
+    RadialGradient {
+        cx: f32,
+        cy: f32,
+        r: f32,
+        stops: Vec<(f32, Rgba8)>,
+    },
+}
+
+impl ResolvedPaint {
+    pub fn from_spec(
+        spec: &PaintSpec,
+        rect: (f32, f32, f32, f32),
+        theme: &DocumentTheme,
+    ) -> Option<Self> {
+        let (x, y, w, h) = rect;
+        match spec {
+            PaintSpec::Color(tok) => Some(Self::Solid(Rgba8::resolve(tok, theme)?)),
+            PaintSpec::Gradient(GradientPaintSpec::Linear { angle_deg, stops }) => {
+                let resolved_stops = resolve_stops(stops, theme);
+                if resolved_stops.is_empty() {
+                    return None;
+                }
+                let (x0, y0, x1, y1) = gradient_line_for_angle(x, y, w, h, *angle_deg);
+                Some(Self::LinearGradient {
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    stops: resolved_stops,
+                })
+            }
+            PaintSpec::Gradient(GradientPaintSpec::Radial { cx, cy, radius, stops }) => {
+                let resolved_stops = resolve_stops(stops, theme);
+                if resolved_stops.is_empty() {
+                    return None;
+                }
+                Some(Self::RadialGradient {
+                    cx: x + w * cx.clamp(0.0, 1.0),
+                    cy: y + h * cy.clamp(0.0, 1.0),
+                    r: w.max(h) * radius.clamp(0.05, 2.0),
+                    stops: resolved_stops,
+                })
+            }
+        }
+    }
+}
+
+pub fn resolve_stops(stops: &[GradientStopSpec], theme: &DocumentTheme) -> Vec<(f32, Rgba8)> {
+    let mut out = Vec::with_capacity(stops.len());
+    for s in stops {
+        if let Some(c) = Rgba8::resolve(&s.color, theme) {
+            out.push((s.offset.clamp(0.0, 1.0), c));
+        }
+    }
+    out
+}
+
+pub fn gradient_line_for_angle(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    angle_deg: f32,
+) -> (f32, f32, f32, f32) {
+    let rad = angle_deg.to_radians();
+    let dx = rad.cos();
+    let dy = rad.sin();
+    let cx = x + w * 0.5;
+    let cy = y + h * 0.5;
+    let half_span = (w * dx.abs() + h * dy.abs()) * 0.5;
+    (
+        cx - dx * half_span,
+        cy - dy * half_span,
+        cx + dx * half_span,
+        cy + dy * half_span,
+    )
+}
+
+fn default_grad_angle() -> f32 {
+    135.0
+}
+fn default_half() -> f32 {
+    0.5
+}
+fn default_radial_r() -> f32 {
+    0.75
+}
+fn default_bg_token() -> String {
+    "bg".to_string()
+}
+fn default_border_token() -> String {
+    "border".to_string()
+}
+fn default_grid_spacing() -> f32 {
+    28.0
+}
+fn default_dot_radius() -> f32 {
+    1.25
+}
+fn default_grid_cols() -> usize {
+    2
+}
+fn default_shadow_dy() -> f32 {
+    8.0
+}
+fn default_shadow_blur() -> f32 {
+    18.0
+}
+fn default_shadow_alpha() -> f32 {
+    0.35
+}
+fn default_true() -> bool {
+    true
+}

@@ -25,6 +25,7 @@ pub const HUB_SUBDIR_ARTIFACTS_FLOWS: &str = "artifacts/flows";
 pub const HUB_SUBDIR_ARTIFACTS_DIAGRAMS: &str = "artifacts/diagrams";
 pub const HUB_SUBDIR_ZCRAFT: &str = "zcraft";
 pub const HUB_SUBDIR_ZCRAFT_TEMPLATES: &str = "zcraft/templates";
+pub const HUB_SUBDIR_ZSTUDIO: &str = "zstudio";
 pub const HUB_SUBDIR_RESEARCH: &str = "research";
 pub const HUB_REQUIRED_SUBDIRS: &[&str] = &[
     HUB_SUBDIR_PROJECTS,
@@ -42,6 +43,7 @@ pub const HUB_REQUIRED_SUBDIRS: &[&str] = &[
     HUB_SUBDIR_ARTIFACTS_DIAGRAMS,
     HUB_SUBDIR_ZCRAFT,
     HUB_SUBDIR_ZCRAFT_TEMPLATES,
+    HUB_SUBDIR_ZSTUDIO,
     HUB_SUBDIR_RESEARCH,
 ];
 pub const DEFAULT_LOG_LEVEL: &str = "info";
@@ -436,6 +438,7 @@ pub const TOOL_RESEARCH_VAULT: &str = "research_vault";
 pub const TOOL_ZCRAWL: &str = "zcrawl";
 pub const TOOL_ZBROWSER: &str = "zbrowser";
 pub const TOOL_ZCRAFT: &str = "zcraft";
+pub const TOOL_ZSTUDIO: &str = "zstudio";
 pub const TOOL_LSP: &str = "lsp_tool";
 pub const TOOL_MCP_RESOURCE: &str = "mcp_resource";
 pub const MCP_TOOL_PREFIX: &str = "mcp__";
@@ -1626,6 +1629,11 @@ pub const TOOL_NAME_ALIASES: &[(&str, &str)] = &[
     ("document_tool", TOOL_ZCRAFT),
     ("pdf_tool", TOOL_ZCRAFT),
     ("opendoc", TOOL_ZCRAFT),
+    ("studio", TOOL_ZSTUDIO),
+    ("diagram_tool", TOOL_ZSTUDIO),
+    ("svg_tool", TOOL_ZSTUDIO),
+    ("image_studio", TOOL_ZSTUDIO),
+    ("video_studio", TOOL_ZSTUDIO),
     ("workflow", TOOL_WORKFLOW),
     (TOOL_WEB_SEARCH, TOOL_ZSEARCH),
     (TOOL_JOB_LIST, TOOL_JOB_TOOL),
@@ -2523,6 +2531,7 @@ pub const READ_LESS_DEDUP_EXTRA_TOOLS: &[&str] = &[
     TOOL_ZCRAWL,
     TOOL_ZBROWSER,
     TOOL_ZCRAFT,
+    TOOL_ZSTUDIO,
     TOOL_ARCH_MAP,
     TOOL_KNOWLEDGE_GRAPH,
     TOOL_CODE_REFACTOR,
@@ -2964,6 +2973,7 @@ pub const PLAN_MODE_SCOPED_TOOLS: &[&str] = &[
     TOOL_ZPOWERS,
     TOOL_ZBROWSER,
     TOOL_ZCRAFT,
+    TOOL_ZSTUDIO,
     TOOL_JOB_TOOL,
     TOOL_AGENT_CONTROL,
 ];
@@ -2991,6 +3001,7 @@ pub const MICROCOMPACTABLE_TOOLS: &[&str] = &[
     TOOL_ZCRAWL,
     TOOL_ZBROWSER,
     TOOL_ZCRAFT,
+    TOOL_ZSTUDIO,
     TOOL_MCP_RESOURCE,
     TOOL_JOB_READ,
     TOOL_SCRIPT_BLOCK,
@@ -3363,6 +3374,7 @@ pub const ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS: &[&str] = &[
     TOOL_HOST_ENV,
     TOOL_DESKTOP_OPEN,
     TOOL_ZCRAFT,
+    TOOL_ZSTUDIO,
 ];
 
 // Provider protocol constants
@@ -4140,6 +4152,10 @@ pub const TOOL_INPUT_EXAMPLES: &[(&str, &str)] = &[
         TOOL_ZCRAFT,
         r##"{"action":"create_pdf","output":"report.pdf","title":"Summary","markdown":"# Overview\n..."}"##,
     ),
+    (
+        TOOL_ZSTUDIO,
+        r#"{"action":"render_template","template":"og_card","output":"launch.png","data":{"eyebrow":"RELEASE","title":"Zenko ZStudio"}}"#,
+    ),
 ];
 
 /// Returns the curated canonical JSON input example for `tool_name` (if registered).
@@ -4153,7 +4169,7 @@ pub fn lookup_tool_input_example(tool_name: &str) -> Option<&'static str> {
         })
 }
 pub const APPLY_PATCH_BLOCK_ANCHOR_MIN_SIMILARITY: f64 = 0.80;
-pub const SPECIALIZED_DOMAINS_INDEX_POLICY: &str = "specialized_domains_index: Specialized domains are progressively disclosed on demand (zero upfront bloat). Call `tool_search(query=...)` then `invoke_tool(tool, args)` to load full schemas + guidance for: live browser (`zbrowser`), native pure-Rust PDF & office documents (`zcraft`), persistent research dossiers (`research_vault`, `zcrawl`, `web_fetch`), machine apps & folders (`host_env`, `desktop_open`), codebase topology & HTML diagrams (`arch_map`), unified graph (`knowledge_graph`), skill compilation & evals (`skill_compile`, `skill_eval`, `skill_manage`), git/LSP/refactoring (`git_tool`, `lsp_tool`, `code_refactor`), and memory/brain (`memory_tool`, `project_brain`, `knowledge_catalog`).";
+pub const SPECIALIZED_DOMAINS_INDEX_POLICY: &str = "specialized_domains_index: Specialized domains are progressively disclosed on demand (zero upfront bloat). Call `tool_search(query=...)` then `invoke_tool(tool, args)` to load full schemas + guidance for: live browser (`zbrowser`), native pure-Rust PDF & office documents (`zcraft`), pure-Rust programmatic SVG/image/diagram/motion studio (`zstudio`), persistent research dossiers (`research_vault`, `zcrawl`, `web_fetch`), machine apps & folders (`host_env`, `desktop_open`), codebase topology & HTML diagrams (`arch_map`), unified graph (`knowledge_graph`), skill compilation & evals (`skill_compile`, `skill_eval`, `skill_manage`), git/LSP/refactoring (`git_tool`, `lsp_tool`, `code_refactor`), and memory/brain (`memory_tool`, `project_brain`, `knowledge_catalog`).";
 pub const ORCH_STAGE_MODEL_BOOSTER: &str = "model_booster";
 pub const IPC_METHOD_MODEL_RELIABILITY: &str = "models.reliability";
 // Deterministic Self-Improvement Benchmark & Regression Eval Harness
@@ -5406,6 +5422,8 @@ pub const MEMORY_SUPERSEDE_CONTRADICTION_MARKERS: &[&str] = &[
 ];
 
 // ─── Native Pure-Rust Office & PDF Suite (Zenko ZCraft) Constants ───────────
+
+pub const ZSTUDIO_ENVIRONMENT_POLICY: &str = "zstudio_policy: Zenko ZStudio (`zstudio`) is a 100% pure-Rust browserless visual media engine for crisp SVG, PNG, WebP graphics, deterministic diagrams, and studio cards (zero Chromium, zero Node.js, zero Python). Outputs default to `hub:zstudio/` when `output` is omitted and automatically mirror into `hub:zstudio/` (unless `save_to_vault: false`), surfacing as clickable preview cards below your reply. Actions: `list_templates`, `list_presets`, `render_template` (`og_card|code_showcase|terminal_card|kpi_dashboard|architecture_poster|quote_card|comparison_card|changelog_card`), `create_diagram` (`kind: flowchart|architecture|sequence|state|erd|mindmap`, `direction: top_down|left_right|bottom_up|right_left`, `nodes`, `edges`, `groups`, `actors`, `messages`), `create_svg`, and `create_image` (direct Vello CPU SIMD PNG/WebP with OpenType text shaping; `root`/`layers` node `kind` values: `row|column|grid|stack|card|spacer|text|badge|stat_tile|progress_bar|code_block|terminal|rect|circle|ellipse|line|path|chart|qr_code|svg_embed|image`; semantic color tokens `bg|surface|fg|muted|accent|border|accent_soft|transparent` strictly inheriting Zenko's 60/30/10 theme).";
 
 pub const ZCRAFT_ENVIRONMENT_POLICY: &str = "zcraft_policy: Zenko ZCraft (`zcraft`) is a 100% pure-Rust Office & PDF suite for PDF, DOCX/ODT/RTF/LaTeX, XLSX/ODS/CSV, PPTX, ZIP, EPUB, Jupyter `.ipynb`, HTML/RSS/Atom, `.eml` email, and image EXIF metadata (zero Python, Node.js, LibreOffice, or Poppler). Outputs default to Zenko's dedicated ZCraft vault (`hub:zcraft/`) when `output` is omitted and automatically mirror a copy to `hub:zcraft/` (unless `save_to_vault: false`) so users can browse, preview, open locally, download, or copy them anywhere from the WebUI — and the WebUI automatically surfaces an interactive file output card directly below your final reply (so never emit broken `sandbox:/` links; if linking a generated file in prose, use `hub:zcraft/<filename>` or `/api/zcraft/file?path=<encoded>`). Use `zcraft` for styled publication-grade PDF/DOCX/XLSX/PPTX creation: first call `list_templates(query=..., target_format=...)` or pass `template` + `data` directly to `create_pdf` / `create_docx` / `create_pptx` to leverage Zenko's 12 built-in 60/30/10 executive templates (`invoice`, `resume`, `executive_report`, `proposal`, `contract_nda`, `technical_spec`, `meeting_brief`, `pitch_deck`, `quarterly_review`, `architecture_deck`, `project_roadmap`, `sales_deck` — defaulting to Zenko's canonical 60/30/10 theme unless the user selects another theme) as well as any custom user templates stored in `hub:zcraft/templates/`. Also supports custom creation (`create_pdf` with native `conformance: standard|pdf_a2b|pdf_a3b|pdf_ua1|pdf_a2b_ua1` Tagged/Archival PDF, `create_docx`, `create_xlsx`, `create_pptx` with corporate `template_path` SlideMaster/Theme cloning; exact `blocks` item `kind` values: `heading|paragraph|bullet_list|ordered_list|task_list|table|callout|code_block|divider|page_break|key_value|card|columns|equation|qr_code|chart|image` — never grep Zenko's source code to check block/slide schemas; exact `slides` item `layout` values: `title|section|bullets|two_column|metrics|table|chart|svg_canvas|image|diagram|code|quote`, 60/30/10 themes, true inline Markdown formatting `**bold**`/`*italic*`/`` `code` ``/`~~strike~~`/clickable `[label](https://...)` URI links/`[^fn]` footnotes across PDF/DOCX/PPTX, vector GFM task checkboxes, 2-pass clickable Table of Contents `toc: true` + native PDF Outline/Bookmarks & Word `TOC` fields, dedicated `cover_page: true`, asymmetric `margins`/`orientation`/`a3`, custom `footer_text` with `{{page}}/{{total}}`, (including `equation` LaTeX↔OMML math blocks & inline `$...$` equations, `qr_code`/`card`/`columns` flex layout blocks, smart PPTX `diagram` layouts `timeline|process|funnel|matrix_2x2`, corporate `template_path` SlideMaster/Theme cloning, streaming O(1)-RAM `stream_xlsx` for 100k+ row workbooks, and `zenko zcraft mcp` outbound MCP stdio server), data-driven `variables` templates directly on PDF/DOCX/PPTX, native editable DrawingML charts `column|bar|line|pie|area` in Excel/PPTX/PDF, inline `<svg>` vector diagrams compiled into editable PowerPoint DrawingML shapes via `svg_canvas`, Excel `<dataValidations>` dropdown lists, PowerPoint `fade|push|wipe|morph` slide transitions & `<p:timing>` entrance animations `appear|fade|fly_in|wipe` with `animate_by_paragraph`, and TrueType slide overflow fitting), lossless surgical editing preserving untouched charts/SlideMasters/styles byte-for-byte (`edit_docx`, `edit_xlsx`, `edit_pptx`, `organize_pptx` lossless slide reorder/duplicate/delete), deterministic Excel analytics (`read_range` targeted A1 slices with Excel `numfmt` rendering, `transform_xlsx` filter/sort/deduplicate, `pivot_xlsx` GroupBy cross-tabs with live `=SUMIFS`/`=COUNTIFS`/`=AVERAGEIFS` formulas, and `formula_check` across 90+ Excel functions), Word review & bulk generation (`redline_docx`, `review_docx` accept/reject tracked changes & resolve margin comments, `mail_merge` bulk CSV/JSON -> `merged_pdf`/`zip_docx`/`zip_pdf`), atomic multi-operation transactions with automatic OPC/OOXML schema checks and byte-identical rollback (`batch`), portable round-trip JSON blueprint export + addressable node maps (`dump`), unified bounded-chunk Markdown ingestion (`to_markdown` across PDF/Office/ODS/ODT/RTF/LaTeX/EPUB/IPYNB/HTML/RSS/Atom/EML/ZIP/Image EXIF — with Marker-inspired spatial PDF XY-Cut multi-column reading order, repeating header/footer stripping, font-size heading inference, coordinate-cluster GFM table reconstruction, `needs_vision_ocr_pages` scanned-page detection for selective `preview` VLM OCR, and `output_mode: markdown|chunks|json` grounded RAG chunks), lossless cross-run template filling on DOCX & PPTX (`fill_template`), zip-bomb-safe recursive archive digestion (`digest_archive` or `inspect` on `.zip`), pure-Rust conversion (`convert`, including DOCX embedded images -> PDF and PPTX -> PDF `slides|notes_pages|handouts_2|handouts_3|handouts_4|handouts_6` export modes), full pure-Rust PDF workbench (`merge_pdf`, `split_pdf`, `organize_pdf`, `compress_pdf`, destructive `redact_pdf`, `images_to_pdf`, `stamp_pdf`, `sanitize_pdf`, `watermark_pdf`, coordinate-grounded `search_pdf`, `list_annotations`, `annotate_pdf` with auto-highlight `/QuadPoints`, PDF 2.0 AES-256 `protect_pdf`/`unlock_pdf`, `list_bookmarks`, `set_bookmarks`, `set_page_labels`), AcroForms (`list_forms`, `add_form_fields`, `fill_form`), pure-Rust CPU PNG previews (`preview` on PDF/DOCX/XLSX/PPTX, auto-attached for multimodal QA), unified closed-loop 0-100 QA + Arlington PDF / ECMA-376 OPC schema gating (`verify`), text diffing (`diff`), and pure-Rust visual pixel-diff + Vermilion heatmap overlays (`visual_diff`).";
 

@@ -4546,7 +4546,7 @@ function expandNormalizedZCraftCandidates(
   const unwrapped = unwrapNormalizedTool(rawTool)
   const lowerName = (unwrapped.name || '').trim().toLowerCase()
 
-  if (lowerName === 'zcraft') {
+  if (lowerName === 'zcraft' || lowerName === 'zstudio') {
     const args = parseJsonObjectSafe(unwrapped.raw_args ?? unwrapped.args_preview)
     return [{ tool: unwrapped, args }]
   }
@@ -4570,7 +4570,7 @@ function expandNormalizedZCraftCandidates(
           .trim()
           .toLowerCase()
         let innerArgs = parseJsonObjectSafe(rec.args ?? rec.arguments ?? rec.input)
-        // Unwrap nested `invoke_tool` calls inside `batch_tools` (e.g. `{ tool: "invoke_tool", args: { tool: "zcraft", args: ... } }`).
+        // Unwrap nested `invoke_tool` calls inside `batch_tools` (e.g. `{ tool: "invoke_tool", args: { tool: "zcraft" | "zstudio", args: ... } }`).
         if (innerName === 'invoke_tool') {
           const nestedTool = String(innerArgs.tool ?? innerArgs.name ?? innerArgs.tool_name ?? '')
             .trim()
@@ -4582,13 +4582,13 @@ function expandNormalizedZCraftCandidates(
             )
           }
         }
-        if (innerName !== 'zcraft') continue
+        if (innerName !== 'zcraft' && innerName !== 'zstudio') continue
         const sec = sectionMap.get(i)
         if (sec && !sec.ok) continue
         expanded.push({
           tool: {
             ...unwrapped,
-            name: 'zcraft',
+            name: innerName,
             raw_args: innerArgs,
             args_preview: '',
             content: sec?.body ?? '',
@@ -4599,15 +4599,15 @@ function expandNormalizedZCraftCandidates(
       return expanded
     }
 
-    // Fallback when `raw_args` was truncated/absent: recover produced files straight from OK `zcraft` result sections.
+    // Fallback when `raw_args` was truncated/absent: recover produced files straight from OK `zcraft`/`zstudio` result sections.
     for (const [, sec] of sectionMap.entries()) {
-      if (sec.toolName !== 'zcraft' || !sec.ok) continue
+      if ((sec.toolName !== 'zcraft' && sec.toolName !== 'zstudio') || !sec.ok) continue
       const parsedOut = parseJsonObjectSafe(sec.body)
       if (parsedOut.success === true && (parsedOut.output || parsedOut.vault_path)) {
         expanded.push({
           tool: {
             ...unwrapped,
-            name: 'zcraft',
+            name: sec.toolName,
             raw_args: {},
             args_preview: '',
             content: sec.body,

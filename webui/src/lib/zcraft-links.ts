@@ -151,6 +151,18 @@ const ZCRAFT_ACTION_ALIASES: Readonly<Record<string, string>> = {
   export: 'convert',
   pivot: 'pivot_xlsx',
   transform: 'transform_xlsx',
+  image: 'create_image',
+  png: 'create_image',
+  webp: 'create_image',
+  svg: 'create_svg',
+  diagram: 'create_diagram',
+  flowchart: 'create_diagram',
+  architecture: 'create_diagram',
+  sequence: 'create_diagram',
+  erd: 'create_diagram',
+  mindmap: 'create_diagram',
+  template: 'render_template',
+  card: 'render_template',
 }
 
 export function normalizeZCraftAction(raw: string): string {
@@ -193,6 +205,10 @@ export const ZCRAFT_OUTPUT_ACTIONS: ReadonlySet<string> = new Set([
   'fill_form',
   'batch',
   'visual_diff',
+  'create_image',
+  'create_svg',
+  'create_diagram',
+  'render_template',
 ])
 
 const ALLOWED_MARKDOWN_SCHEMES: ReadonlySet<string> = new Set([

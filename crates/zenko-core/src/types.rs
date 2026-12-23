@@ -1729,6 +1729,12 @@ pub const HUB_CATEGORIES: &[HubCategoryMeta] = &[
         subdir: crate::constants::HUB_SUBDIR_ZCRAFT,
         description: "Generated PDFs, Word docs, Excel workbooks, PowerPoint decks & exports",
     },
+    HubCategoryMeta {
+        id: "zstudio",
+        label: "ZStudio",
+        subdir: crate::constants::HUB_SUBDIR_ZSTUDIO,
+        description: "Generated SVGs, images, diagrams, motion graphics & videos",
+    },
 ];
 
 /// Declarative token-prefix rules for deterministic, zero-regex `TaskKind` inference.
@@ -10300,6 +10306,70 @@ pub fn is_zcraft_args_mutating(args: &serde_json::Value) -> bool {
         .and_then(serde_json::Value::as_str)
         .and_then(ZCraftAction::parse)
         .map(ZCraftAction::is_mutating)
+        .unwrap_or(true)
+}
+
+pub const ZSTUDIO_ACTIONS: &[&str] = &[
+    "list_templates",
+    "list_presets",
+    "create_image",
+    "create_svg",
+    "create_diagram",
+    "render_template",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZStudioAction {
+    ListTemplates,
+    ListPresets,
+    CreateImage,
+    CreateSvg,
+    CreateDiagram,
+    RenderTemplate,
+}
+
+impl ZStudioAction {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "list_templates" | "templates" => Some(Self::ListTemplates),
+            "list_presets" | "presets" => Some(Self::ListPresets),
+            "create_image" | "image" | "png" | "webp" | "render" => Some(Self::CreateImage),
+            "create_svg" | "svg" => Some(Self::CreateSvg),
+            "create_diagram" | "diagram" | "flowchart" | "architecture" | "sequence" | "erd"
+            | "mindmap" => Some(Self::CreateDiagram),
+            "render_template" | "template" | "card" => Some(Self::RenderTemplate),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ListTemplates => "list_templates",
+            Self::ListPresets => "list_presets",
+            Self::CreateImage => "create_image",
+            Self::CreateSvg => "create_svg",
+            Self::CreateDiagram => "create_diagram",
+            Self::RenderTemplate => "render_template",
+        }
+    }
+
+    pub const fn is_mutating(self) -> bool {
+        match self {
+            Self::ListTemplates | Self::ListPresets => false,
+            Self::CreateImage
+            | Self::CreateSvg
+            | Self::CreateDiagram
+            | Self::RenderTemplate => true,
+        }
+    }
+}
+
+pub fn is_zstudio_args_mutating(args: &serde_json::Value) -> bool {
+    args.get("action")
+        .and_then(serde_json::Value::as_str)
+        .and_then(ZStudioAction::parse)
+        .map(ZStudioAction::is_mutating)
         .unwrap_or(true)
 }
 

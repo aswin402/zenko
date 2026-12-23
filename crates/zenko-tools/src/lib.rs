@@ -56,6 +56,7 @@ pub mod zcraft_tool;
 pub mod zcrawl;
 pub mod zpowers_tool;
 pub mod zsearch;
+pub mod zstudio_tool;
 #[cfg(test)]
 mod search_bench;
 
@@ -200,6 +201,7 @@ impl ToolRegistry {
         reg.register(Arc::new(fs_tools::ApplyPatchTool));
         reg.register(Arc::new(fs_tools::WriteFileTool));
         reg.register(Arc::new(zcraft_tool::ZCraftTool::new()));
+        reg.register(Arc::new(zstudio_tool::ZStudioTool::new()));
         reg.register(Arc::new(fs_tools::ListDirTool::with_context_fs(
             store.clone(),
             deps.skills_cfg.clone(),

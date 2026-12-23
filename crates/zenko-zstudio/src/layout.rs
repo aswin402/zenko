@@ -1,0 +1,2675 @@
+//! Deterministic CSS Flexbox/Grid/Stack layout solver & display-list compiler.
+//!
+//! Compiles a `StudioCanvasSpec` into a single backend-agnostic `ResolvedScene` (`Vec<DrawCmd>`)
+//! so `render_raster.rs` (`vello_cpu`) and `render_svg.rs` (SVG 1.1/2.0) produce pixel-aligned
+//! geometry, exact text wrapping, syntax tokens, charts, and QR codes with zero duplicated logic.
+
+use crate::constants::{
+    DEFAULT_CARD_RADIUS_PX, DEFAULT_FONT_SIZE_PX, DEFAULT_GAP_PX, DEFAULT_LINE_HEIGHT_MULT,
+    DEFAULT_PADDING_PX, MAX_SCENE_NODES, MAX_TREE_DEPTH, Rgba8, is_code_keyword,
+};
+use crate::error::{ZStudioError, ZStudioResult};
+use crate::scene::{
+    BackgroundSpec, BoxStyle, FlexAlign, FlexJustify, ImageFit, LayoutAudit, PaintSpec,
+    ResolvedPaint, SceneNode, ShadowSpec, StudioCanvasSpec, TerminalEntry, TextAlign,
+    gradient_line_for_angle, resolve_stops,
+};
+use crate::svg_path::{parse_svg_path_d, trim_bez_path};
+use crate::text_shape::{StudioFontSet, StudioFontStyle};
+use std::f32::consts::PI;
+use std::sync::Arc;
+use vello_cpu::kurbo::BezPath;
+use zenko_zcraft::charts::{ChartKind, ChartSpec, chart_series_color, nice_axis_ceil};
+use zenko_zcraft::constants::{DocumentTheme, QR_INK_DARK, QR_QUIET_LIGHT};
+use zenko_zcraft::qr::encode_qr_matrix;
+use zenko_zcraft::slides::svg_compile::{SvgColor, SvgPrimitive, parse_svg_canvas};
+
+#[derive(Debug, Clone)]
+pub struct ResolvedScene {
+    pub width: u32,
+    pub height: u32,
+    pub title: Option<String>,
+    pub theme_id: &'static str,
+    pub commands: Vec<DrawCmd>,
+    pub audit: LayoutAudit,
+}
+
+#[derive(Debug, Clone)]
+pub enum DrawCmd {
+    FillRect {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        paint: ResolvedPaint,
+        opacity: f32,
+        rotation_deg: f32,
+    },
+    StrokeRect {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        color: Rgba8,
+        width: f32,
+        dash: Vec<f32>,
+        opacity: f32,
+        rotation_deg: f32,
+    },
+    BlurredShadow {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        blur: f32,
+        color: Rgba8,
+    },
+    Circle {
+        cx: f32,
+        cy: f32,
+        r: f32,
+        fill: Option<ResolvedPaint>,
+        stroke: Option<(Rgba8, f32)>,
+        opacity: f32,
+    },
+    Ellipse {
+        cx: f32,
+        cy: f32,
+        rx: f32,
+        ry: f32,
+        fill: Option<ResolvedPaint>,
+        stroke: Option<(Rgba8, f32)>,
+        opacity: f32,
+    },
+    Line {
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        color: Rgba8,
+        width: f32,
+        dashed: bool,
+        opacity: f32,
+    },
+    Path {
+        path: BezPath,
+        fill: Option<ResolvedPaint>,
+        stroke: Option<(Rgba8, f32, bool)>,
+        opacity: f32,
+    },
+    TextLine {
+        text: String,
+        x: f32,
+        baseline_y: f32,
+        size_px: f32,
+        style: StudioFontStyle,
+        color: Rgba8,
+        letter_spacing: f32,
+        opacity: f32,
+    },
+    RasterImage {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        png_bytes: Arc<Vec<u8>>,
+        fit: ImageFit,
+        opacity: f32,
+    },
+}
+
+struct LayoutCtx<'a> {
+    theme: &'static DocumentTheme,
+    fonts: &'a StudioFontSet,
+    canvas_w: f32,
+    canvas_h: f32,
+    commands: Vec<DrawCmd>,
+    audit: LayoutAudit,
+}
+
+impl<'a> LayoutCtx<'a> {
+    fn visit_node(&mut self, depth: usize) -> ZStudioResult<()> {
+        if depth > MAX_TREE_DEPTH {
+            return Err(ZStudioError::SceneLimit {
+                message: format!("scene tree depth exceeded {MAX_TREE_DEPTH}"),
+            });
+        }
+        self.audit.node_count += 1;
+        if self.audit.node_count > MAX_SCENE_NODES {
+            return Err(ZStudioError::SceneLimit {
+                message: format!("scene node count exceeded {MAX_SCENE_NODES}"),
+            });
+        }
+        Ok(())
+    }
+
+    fn record_contrast(&mut self, fg: Rgba8, bg: Rgba8) {
+        if fg.a < 32 || bg.a < 32 {
+            return;
+        }
+        let ratio = fg.contrast_ratio(bg);
+        if self.audit.min_contrast_ratio == 0.0 || ratio < self.audit.min_contrast_ratio {
+            self.audit.min_contrast_ratio = ratio;
+        }
+    }
+
+    fn record_bounds_check(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        if x + w > self.canvas_w + 4.0 || y + h > self.canvas_h + 4.0 || x < -4.0 || y < -4.0 {
+            self.audit.overflow_count += 1;
+        }
+    }
+}
+
+/// Resolves a `StudioCanvasSpec` into a deterministic display list & visual QA audit.
+pub fn resolve_scene(spec: &StudioCanvasSpec) -> ZStudioResult<ResolvedScene> {
+    let (width, height) = spec.resolve_dimensions()?;
+    let theme = spec.resolve_theme_ref();
+    let fonts = StudioFontSet::load_cached()?;
+
+    let mut ctx = LayoutCtx {
+        theme,
+        fonts: &fonts,
+        canvas_w: width as f32,
+        canvas_h: height as f32,
+        commands: Vec::with_capacity(128),
+        audit: LayoutAudit::default(),
+    };
+
+    emit_background(&mut ctx, spec.background.as_ref());
+
+    let pad = spec.padding.unwrap_or(DEFAULT_PADDING_PX).clamp(0.0, 240.0);
+    let inner_x = pad;
+    let inner_y = pad;
+    let inner_w = (width as f32 - pad * 2.0).max(16.0);
+    let inner_h = (height as f32 - pad * 2.0).max(16.0);
+    let bg_color = Rgba8::from_rgb(theme.page_bg);
+
+    if let Some(root) = &spec.root {
+        layout_node(&mut ctx, root, inner_x, inner_y, inner_w, inner_h, bg_color, 1.0, 0)?;
+    }
+
+    for layer in &spec.layers {
+        layout_node(
+            &mut ctx,
+            layer,
+            0.0,
+            0.0,
+            width as f32,
+            height as f32,
+            bg_color,
+            1.0,
+            0,
+        )?;
+    }
+
+    if ctx.audit.overflow_count > 0 {
+        ctx.audit.warnings.push(format!(
+            "{} element(s) extend outside the {}x{} canvas bounds",
+            ctx.audit.overflow_count, width, height
+        ));
+    }
+    if ctx.audit.clipped_text_count > 0 {
+        ctx.audit.warnings.push(format!(
+            "{} text block(s) were truncated to max_lines",
+            ctx.audit.clipped_text_count
+        ));
+    }
+    if ctx.audit.min_contrast_ratio > 0.0 && ctx.audit.min_contrast_ratio < 3.0 {
+        ctx.audit.warnings.push(format!(
+            "low text contrast ratio detected ({:.2}:1 < 3.0:1)",
+            ctx.audit.min_contrast_ratio
+        ));
+    }
+    ctx.audit.draw_command_count = ctx.commands.len();
+
+    Ok(ResolvedScene {
+        width,
+        height,
+        title: spec.title.clone(),
+        theme_id: theme.id,
+        commands: ctx.commands,
+        audit: ctx.audit,
+    })
+}
+
+fn emit_background(ctx: &mut LayoutCtx<'_>, bg: Option<&BackgroundSpec>) {
+    let w = ctx.canvas_w;
+    let h = ctx.canvas_h;
+    match bg {
+        None => {
+            ctx.commands.push(DrawCmd::FillRect {
+                x: 0.0,
+                y: 0.0,
+                w,
+                h,
+                radius: 0.0,
+                paint: ResolvedPaint::Solid(Rgba8::from_rgb(ctx.theme.page_bg)),
+                opacity: 1.0,
+                rotation_deg: 0.0,
+            });
+        }
+        Some(BackgroundSpec::Solid { color }) => {
+            let c = Rgba8::resolve(color, ctx.theme).unwrap_or_else(|| Rgba8::from_rgb(ctx.theme.page_bg));
+            ctx.commands.push(DrawCmd::FillRect {
+                x: 0.0,
+                y: 0.0,
+                w,
+                h,
+                radius: 0.0,
+                paint: ResolvedPaint::Solid(c),
+                opacity: 1.0,
+                rotation_deg: 0.0,
+            });
+        }
+        Some(BackgroundSpec::LinearGradient { angle_deg, stops }) => {
+            let resolved = resolve_stops(stops, ctx.theme);
+            let paint = if resolved.is_empty() {
+                ResolvedPaint::Solid(Rgba8::from_rgb(ctx.theme.page_bg))
+            } else {
+                let (x0, y0, x1, y1) = gradient_line_for_angle(0.0, 0.0, w, h, *angle_deg);
+                ResolvedPaint::LinearGradient {
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    stops: resolved,
+                }
+            };
+            ctx.commands.push(DrawCmd::FillRect {
+                x: 0.0,
+                y: 0.0,
+                w,
+                h,
+                radius: 0.0,
+                paint,
+                opacity: 1.0,
+                rotation_deg: 0.0,
+            });
+        }
+        Some(BackgroundSpec::RadialGradient { cx, cy, radius, stops }) => {
+            let resolved = resolve_stops(stops, ctx.theme);
+            let paint = if resolved.is_empty() {
+                ResolvedPaint::Solid(Rgba8::from_rgb(ctx.theme.page_bg))
+            } else {
+                ResolvedPaint::RadialGradient {
+                    cx: w * cx.clamp(0.0, 1.0),
+                    cy: h * cy.clamp(0.0, 1.0),
+                    r: w.max(h) * radius.clamp(0.05, 2.0),
+                    stops: resolved,
+                }
+            };
+            ctx.commands.push(DrawCmd::FillRect {
+                x: 0.0,
+                y: 0.0,
+                w,
+                h,
+                radius: 0.0,
+                paint,
+                opacity: 1.0,
+                rotation_deg: 0.0,
+            });
+        }
+        Some(BackgroundSpec::DotGrid {
+            color,
+            dot_color,
+            spacing,
+            dot_radius,
+        }) => {
+            let base = Rgba8::resolve(color, ctx.theme).unwrap_or_else(|| Rgba8::from_rgb(ctx.theme.page_bg));
+            let dot = Rgba8::resolve(dot_color, ctx.theme)
+                .unwrap_or_else(|| Rgba8::from_rgb(ctx.theme.border))
+                .with_alpha(120);
+            ctx.commands.push(DrawCmd::FillRect {
+                x: 0.0,
+                y: 0.0,
+                w,
+                h,
+                radius: 0.0,
+                paint: ResolvedPaint::Solid(base),
+                opacity: 1.0,
+                rotation_deg: 0.0,
+            });
+            let step = spacing.clamp(14.0, 160.0);
+            let r = dot_radius.clamp(0.6, 4.0);
+            let mut y = step * 0.5;
+            while y < h {
+                let mut x = step * 0.5;
+                while x < w {
+                    ctx.commands.push(DrawCmd::Circle {
+                        cx: x,
+                        cy: y,
+                        r,
+                        fill: Some(ResolvedPaint::Solid(dot)),
+                        stroke: None,
+                        opacity: 1.0,
+                    });
+                    x += step;
+                }
+                y += step;
+            }
+        }
+        Some(BackgroundSpec::LineGrid {
+            color,
+            line_color,
+            spacing,
+        }) => {
+            let base = Rgba8::resolve(color, ctx.theme).unwrap_or_else(|| Rgba8::from_rgb(ctx.theme.page_bg));
+            let lc = Rgba8::resolve(line_color, ctx.theme)
+                .unwrap_or_else(|| Rgba8::from_rgb(ctx.theme.border))
+                .with_alpha(85);
+            ctx.commands.push(DrawCmd::FillRect {
+                x: 0.0,
+                y: 0.0,
+                w,
+                h,
+                radius: 0.0,
+                paint: ResolvedPaint::Solid(base),
+                opacity: 1.0,
+                rotation_deg: 0.0,
+            });
+            let step = spacing.clamp(18.0, 180.0);
+            let mut x = step;
+            while x < w {
+                ctx.commands.push(DrawCmd::Line {
+                    x1: x,
+                    y1: 0.0,
+                    x2: x,
+                    y2: h,
+                    color: lc,
+                    width: 1.0,
+                    dashed: false,
+                    opacity: 1.0,
+                });
+                x += step;
+            }
+            let mut y = step;
+            while y < h {
+                ctx.commands.push(DrawCmd::Line {
+                    x1: 0.0,
+                    y1: y,
+                    x2: w,
+                    y2: y,
+                    color: lc,
+                    width: 1.0,
+                    dashed: false,
+                    opacity: 1.0,
+                });
+                y += step;
+            }
+        }
+    }
+}
+
+fn node_flex(node: &SceneNode) -> f32 {
+    match node {
+        SceneNode::Row { style, .. }
+        | SceneNode::Column { style, .. }
+        | SceneNode::Grid { style, .. }
+        | SceneNode::Stack { style, .. }
+        | SceneNode::Card { style, .. }
+        | SceneNode::Text { style, .. }
+        | SceneNode::Badge { style, .. }
+        | SceneNode::StatTile { style, .. }
+        | SceneNode::ProgressBar { style, .. }
+        | SceneNode::CodeBlock { style, .. }
+        | SceneNode::Terminal { style, .. }
+        | SceneNode::Rect { style, .. }
+        | SceneNode::Chart { style, .. }
+        | SceneNode::QrCode { style, .. }
+        | SceneNode::SvgEmbed { style, .. }
+        | SceneNode::Image { style, .. } => style.flex.unwrap_or(0.0).max(0.0),
+        SceneNode::Spacer { flex, .. } => flex.unwrap_or(0.0).max(0.0),
+        SceneNode::Circle { .. }
+        | SceneNode::Ellipse { .. }
+        | SceneNode::Line { .. }
+        | SceneNode::Path { .. } => 0.0,
+    }
+}
+
+/// Measures a node's intrinsic `(width, height)` inside an available box `(avail_w, avail_h)`.
+fn measure_node(ctx: &LayoutCtx<'_>, node: &SceneNode, avail_w: f32, avail_h: f32) -> (f32, f32) {
+    match node {
+        SceneNode::Spacer { width, height, .. } => (width.unwrap_or(0.0), height.unwrap_or(0.0)),
+        SceneNode::Text {
+            text,
+            size,
+            bold,
+            italic,
+            mono,
+            line_height,
+            max_lines,
+            style,
+            ..
+        } => {
+            let sz = size.unwrap_or(DEFAULT_FONT_SIZE_PX).clamp(8.0, 240.0);
+            let lh = sz * line_height.unwrap_or(DEFAULT_LINE_HEIGHT_MULT).clamp(1.0, 3.0);
+            let fs = StudioFontStyle::from_flags(*bold, *italic, *mono);
+            let pad = style.padding.unwrap_or(0.0);
+            let box_w = style.width.unwrap_or(avail_w).max(16.0);
+            let inner_w = (box_w - pad * 2.0).max(16.0);
+            let (lines, _) = ctx.fonts.wrap_lines(text, sz, inner_w, fs, *max_lines);
+            let max_line_w = lines
+                .iter()
+                .map(|l| ctx.fonts.measure_width_px(l, sz, fs))
+                .fold(0.0_f32, f32::max);
+            let natural_w = style.width.unwrap_or_else(|| (max_line_w + pad * 2.0).min(avail_w));
+            let natural_h = style
+                .height
+                .unwrap_or_else(|| (lines.len().max(1) as f32) * lh + pad * 2.0);
+            (natural_w, natural_h)
+        }
+        SceneNode::Badge { text, size, style, .. } => {
+            let sz = size.unwrap_or(13.0).clamp(9.0, 48.0);
+            let text_w = ctx.fonts.measure_width_px(text, sz, StudioFontStyle::Bold);
+            let w = style.width.unwrap_or(text_w + 24.0);
+            let h = style.height.unwrap_or(sz + 14.0);
+            (w, h)
+        }
+        SceneNode::StatTile {
+            delta,
+            sparkline,
+            style,
+            ..
+        } => {
+            let w = style.width.unwrap_or(avail_w.min(280.0));
+            let base_h = 98.0 + if delta.is_some() { 22.0 } else { 0.0 } + if sparkline.len() >= 2 { 34.0 } else { 0.0 };
+            let h = style.height.unwrap_or(base_h);
+            (w, h)
+        }
+        SceneNode::ProgressBar { label, style, .. } => {
+            let w = style.width.unwrap_or(avail_w);
+            let h = style.height.unwrap_or(if label.is_some() { 38.0 } else { 14.0 });
+            (w, h)
+        }
+        SceneNode::CodeBlock {
+            code,
+            filename,
+            language,
+            font_size,
+            style,
+            ..
+        } => {
+            let sz = font_size.unwrap_or(14.5).clamp(10.0, 32.0);
+            let lh = sz * 1.52;
+            let header_h = if filename.is_some() || language.is_some() {
+                38.0
+            } else {
+                0.0
+            };
+            let line_count = code.lines().count().max(1);
+            let w = style.width.unwrap_or(avail_w);
+            let h = style
+                .height
+                .unwrap_or(header_h + 28.0 + (line_count as f32) * lh);
+            (w, h)
+        }
+        SceneNode::Terminal {
+            title,
+            entries,
+            font_size,
+            style,
+            ..
+        } => {
+            let sz = font_size.unwrap_or(14.0).clamp(10.0, 28.0);
+            let lh = sz * 1.5;
+            let header_h = if title.is_some() { 38.0 } else { 32.0 };
+            let total_lines: usize = entries
+                .iter()
+                .map(|e| {
+                    1 + e
+                        .output
+                        .as_deref()
+                        .map_or(0, |o| o.lines().count().max(1))
+                })
+                .sum::<usize>()
+                .max(1);
+            let w = style.width.unwrap_or(avail_w);
+            let h = style
+                .height
+                .unwrap_or(header_h + 28.0 + (total_lines as f32) * lh);
+            (w, h)
+        }
+        SceneNode::Chart { style, .. } => {
+            (style.width.unwrap_or(avail_w), style.height.unwrap_or(280.0))
+        }
+        SceneNode::QrCode { caption, style, .. } => {
+            let s = style.width.or(style.height).unwrap_or(140.0);
+            let cap_h = if caption.is_some() { 24.0 } else { 0.0 };
+            (s, s + cap_h)
+        }
+        SceneNode::SvgEmbed { style, .. } | SceneNode::Image { style, .. } => {
+            (style.width.unwrap_or(avail_w), style.height.unwrap_or(240.0))
+        }
+        SceneNode::Rect { style, .. } => {
+            (style.width.unwrap_or(avail_w), style.height.unwrap_or(80.0))
+        }
+        SceneNode::Circle { r, .. } => (r * 2.0, r * 2.0),
+        SceneNode::Ellipse { rx, ry, .. } => (rx * 2.0, ry * 2.0),
+        SceneNode::Line { x1, y1, x2, y2, .. } => ((x2 - x1).abs(), (y2 - y1).abs()),
+        SceneNode::Path { style, .. } => {
+            (style.width.unwrap_or(avail_w), style.height.unwrap_or(160.0))
+        }
+        SceneNode::Card {
+            eyebrow,
+            title,
+            subtitle,
+            gap,
+            style,
+            children,
+            ..
+        } => {
+            let pad = style.padding.unwrap_or(24.0);
+            let g = gap.unwrap_or(12.0);
+            let w = style.width.unwrap_or(avail_w);
+            let inner_w = (w - pad * 2.0).max(16.0);
+            let mut h = pad * 2.0;
+            let mut parts = 0usize;
+            if eyebrow.is_some() {
+                h += 18.0;
+                parts += 1;
+            }
+            if let Some(t) = title {
+                let (lines, _) = ctx
+                    .fonts
+                    .wrap_lines(t, 22.0, inner_w, StudioFontStyle::Bold, Some(3));
+                h += (lines.len().max(1) as f32) * 28.0;
+                parts += 1;
+            }
+            if let Some(sub) = subtitle {
+                let (lines, _) = ctx
+                    .fonts
+                    .wrap_lines(sub, 15.0, inner_w, StudioFontStyle::Regular, Some(4));
+                h += (lines.len().max(1) as f32) * 22.0;
+                parts += 1;
+            }
+            for ch in children {
+                let (_, ch_h) = measure_node(ctx, ch, inner_w, avail_h);
+                h += ch_h;
+                parts += 1;
+            }
+            if parts > 1 {
+                h += g * ((parts - 1) as f32);
+            }
+            (w, style.height.unwrap_or(h))
+        }
+        SceneNode::Column {
+            gap,
+            style,
+            children,
+            ..
+        } => {
+            let pad = style.padding.unwrap_or(0.0);
+            let g = gap.unwrap_or(DEFAULT_GAP_PX);
+            let w = style.width.unwrap_or(avail_w);
+            let inner_w = (w - pad * 2.0).max(16.0);
+            let mut total_h = pad * 2.0;
+            let mut max_w = 0.0_f32;
+            for (i, ch) in children.iter().enumerate() {
+                let (cw, ch_h) = measure_node(ctx, ch, inner_w, avail_h);
+                max_w = max_w.max(cw);
+                total_h += ch_h;
+                if i + 1 < children.len() {
+                    total_h += g;
+                }
+            }
+            (
+                style.width.unwrap_or_else(|| (max_w + pad * 2.0).min(avail_w)),
+                style.height.unwrap_or(total_h),
+            )
+        }
+        SceneNode::Row {
+            gap,
+            style,
+            children,
+            ..
+        } => {
+            let pad = style.padding.unwrap_or(0.0);
+            let g = gap.unwrap_or(DEFAULT_GAP_PX);
+            let w = style.width.unwrap_or(avail_w);
+            let inner_w = (w - pad * 2.0).max(16.0);
+            let n = children.len().max(1);
+            let each_w = ((inner_w - g * ((n - 1) as f32)) / n as f32).max(16.0);
+            let mut sum_w = pad * 2.0;
+            let mut max_h = 0.0_f32;
+            for (i, ch) in children.iter().enumerate() {
+                let (cw, ch_h) = measure_node(ctx, ch, each_w, avail_h);
+                sum_w += cw;
+                max_h = max_h.max(ch_h);
+                if i + 1 < children.len() {
+                    sum_w += g;
+                }
+            }
+            (
+                style.width.unwrap_or_else(|| sum_w.min(avail_w)),
+                style.height.unwrap_or(max_h + pad * 2.0),
+            )
+        }
+        SceneNode::Grid {
+            columns,
+            gap,
+            style,
+            children,
+            ..
+        } => {
+            let cols = (*columns).clamp(1, 12);
+            let pad = style.padding.unwrap_or(0.0);
+            let g = gap.unwrap_or(DEFAULT_GAP_PX);
+            let w = style.width.unwrap_or(avail_w);
+            let inner_w = (w - pad * 2.0).max(16.0);
+            let cell_w = ((inner_w - g * ((cols - 1) as f32)) / cols as f32).max(16.0);
+            let mut total_h = pad * 2.0;
+            let rows = children.chunks(cols).collect::<Vec<_>>();
+            for (r_idx, row_slice) in rows.iter().enumerate() {
+                let row_h = row_slice
+                    .iter()
+                    .map(|ch| measure_node(ctx, ch, cell_w, avail_h).1)
+                    .fold(0.0_f32, f32::max);
+                total_h += row_h;
+                if r_idx + 1 < rows.len() {
+                    total_h += g;
+                }
+            }
+            (w, style.height.unwrap_or(total_h))
+        }
+        SceneNode::Stack { style, children } => {
+            let w = style.width.unwrap_or(avail_w);
+            let mut max_h = 0.0_f32;
+            for ch in children {
+                max_h = max_h.max(measure_node(ctx, ch, w, avail_h).1);
+            }
+            (w, style.height.unwrap_or(max_h.max(avail_h)))
+        }
+    }
+}
+
+fn emit_box_chrome(
+    ctx: &mut LayoutCtx<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    style: &BoxStyle,
+    default_radius: f32,
+    opacity: f32,
+) -> Option<Rgba8> {
+    let radius = style.radius.unwrap_or(default_radius).max(0.0);
+    let rot = style.rotation_deg.unwrap_or(0.0);
+    if let Some(sh) = style.shadow {
+        let shadow_color = Rgba8::BLACK.with_alpha_f32(sh.alpha * opacity);
+        ctx.commands.push(DrawCmd::BlurredShadow {
+            x: x + sh.dx,
+            y: y + sh.dy,
+            w,
+            h,
+            radius,
+            blur: sh.blur.clamp(1.0, 64.0),
+            color: shadow_color,
+        });
+    }
+    let mut solid_fill = None;
+    if let Some(fill_spec) = &style.fill
+        && let Some(paint) = ResolvedPaint::from_spec(fill_spec, (x, y, w, h), ctx.theme)
+    {
+        if let ResolvedPaint::Solid(c) = paint {
+            solid_fill = Some(c);
+        }
+        ctx.commands.push(DrawCmd::FillRect {
+            x,
+            y,
+            w,
+            h,
+            radius,
+            paint,
+            opacity,
+            rotation_deg: rot,
+        });
+    }
+    if let Some(stroke_tok) = &style.stroke
+        && let Some(stroke_c) = Rgba8::resolve(stroke_tok, ctx.theme)
+    {
+        let sw = style.stroke_width.unwrap_or(1.25).max(0.5);
+        ctx.commands.push(DrawCmd::StrokeRect {
+            x,
+            y,
+            w,
+            h,
+            radius,
+            color: stroke_c,
+            width: sw,
+            dash: Vec::new(),
+            opacity,
+            rotation_deg: rot,
+        });
+    }
+    solid_fill
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_node(
+    ctx: &mut LayoutCtx<'_>,
+    node: &SceneNode,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    parent_bg: Rgba8,
+    parent_opacity: f32,
+    depth: usize,
+) -> ZStudioResult<()> {
+    ctx.visit_node(depth)?;
+    match node {
+        SceneNode::Spacer { .. } => Ok(()),
+        SceneNode::Row {
+            gap,
+            align,
+            justify,
+            style,
+            children,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let bh = style.height.unwrap_or(h);
+            let local_bg = emit_box_chrome(ctx, bx, by, bw, bh, style, 0.0, op).unwrap_or(parent_bg);
+            if children.is_empty() {
+                return Ok(());
+            }
+            let pad = style.padding.unwrap_or(0.0);
+            let g = gap.unwrap_or(DEFAULT_GAP_PX);
+            let inner_x = bx + pad;
+            let inner_y = by + pad;
+            let inner_w = (bw - pad * 2.0).max(1.0);
+            let inner_h = (bh - pad * 2.0).max(1.0);
+            let total_gaps = g * (children.len().saturating_sub(1) as f32);
+
+            let flex_sum: f32 = children.iter().map(node_flex).sum();
+            let mut fixed_w = 0.0_f32;
+            let mut intrinsic: Vec<(f32, f32)> = Vec::with_capacity(children.len());
+            let approx_slot = ((inner_w - total_gaps) / children.len() as f32).max(16.0);
+            for ch in children {
+                let m = measure_node(ctx, ch, approx_slot, inner_h);
+                if node_flex(ch) <= 0.0 {
+                    fixed_w += m.0;
+                }
+                intrinsic.push(m);
+            }
+            let rem_w = (inner_w - total_gaps - fixed_w).max(0.0);
+            let widths: Vec<f32> = children
+                .iter()
+                .enumerate()
+                .map(|(i, ch)| {
+                    let f = node_flex(ch);
+                    if f > 0.0 && flex_sum > 0.0 {
+                        rem_w * (f / flex_sum)
+                    } else {
+                        intrinsic[i].0
+                    }
+                })
+                .collect();
+            let used_w: f32 = widths.iter().sum::<f32>() + total_gaps;
+            let extra = (inner_w - used_w).max(0.0);
+            let (mut cursor_x, dynamic_gap) = match justify {
+                FlexJustify::Start => (inner_x, g),
+                FlexJustify::Center => (inner_x + extra * 0.5, g),
+                FlexJustify::End => (inner_x + extra, g),
+                FlexJustify::Between if children.len() > 1 => {
+                    (inner_x, g + extra / ((children.len() - 1) as f32))
+                }
+                FlexJustify::Around => {
+                    let step = extra / (children.len() as f32);
+                    (inner_x + step * 0.5, g + step)
+                }
+                _ => (inner_x, g),
+            };
+            for (i, ch) in children.iter().enumerate() {
+                let cw = widths[i].max(1.0);
+                let natural_h = measure_node(ctx, ch, cw, inner_h).1.min(inner_h);
+                let (cy, ch_h) = match align {
+                    FlexAlign::Stretch => (inner_y, inner_h),
+                    FlexAlign::Start => (inner_y, natural_h),
+                    FlexAlign::Center => (inner_y + (inner_h - natural_h) * 0.5, natural_h),
+                    FlexAlign::End => (inner_y + inner_h - natural_h, natural_h),
+                };
+                layout_node(ctx, ch, cursor_x, cy, cw, ch_h, local_bg, op, depth + 1)?;
+                cursor_x += cw + dynamic_gap;
+            }
+            Ok(())
+        }
+        SceneNode::Column {
+            gap,
+            align,
+            justify,
+            style,
+            children,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let bh = style.height.unwrap_or(h);
+            let local_bg = emit_box_chrome(ctx, bx, by, bw, bh, style, 0.0, op).unwrap_or(parent_bg);
+            if children.is_empty() {
+                return Ok(());
+            }
+            let pad = style.padding.unwrap_or(0.0);
+            let g = gap.unwrap_or(DEFAULT_GAP_PX);
+            let inner_x = bx + pad;
+            let inner_y = by + pad;
+            let inner_w = (bw - pad * 2.0).max(1.0);
+            let inner_h = (bh - pad * 2.0).max(1.0);
+            let total_gaps = g * (children.len().saturating_sub(1) as f32);
+
+            let flex_sum: f32 = children.iter().map(node_flex).sum();
+            let mut fixed_h = 0.0_f32;
+            let mut intrinsic: Vec<(f32, f32)> = Vec::with_capacity(children.len());
+            for ch in children {
+                let m = measure_node(ctx, ch, inner_w, inner_h);
+                if node_flex(ch) <= 0.0 {
+                    fixed_h += m.1;
+                }
+                intrinsic.push(m);
+            }
+            let rem_h = (inner_h - total_gaps - fixed_h).max(0.0);
+            let heights: Vec<f32> = children
+                .iter()
+                .enumerate()
+                .map(|(i, ch)| {
+                    let f = node_flex(ch);
+                    if f > 0.0 && flex_sum > 0.0 {
+                        rem_h * (f / flex_sum)
+                    } else {
+                        intrinsic[i].1
+                    }
+                })
+                .collect();
+            let used_h: f32 = heights.iter().sum::<f32>() + total_gaps;
+            let extra = (inner_h - used_h).max(0.0);
+            let (mut cursor_y, dynamic_gap) = match justify {
+                FlexJustify::Start => (inner_y, g),
+                FlexJustify::Center => (inner_y + extra * 0.5, g),
+                FlexJustify::End => (inner_y + extra, g),
+                FlexJustify::Between if children.len() > 1 => {
+                    (inner_y, g + extra / ((children.len() - 1) as f32))
+                }
+                FlexJustify::Around => {
+                    let step = extra / (children.len() as f32);
+                    (inner_y + step * 0.5, g + step)
+                }
+                _ => (inner_y, g),
+            };
+            for (i, ch) in children.iter().enumerate() {
+                let ch_h = heights[i].max(1.0);
+                let nat_w = intrinsic[i].0.min(inner_w);
+                let (cx, cw) = match align {
+                    FlexAlign::Stretch => (inner_x, inner_w),
+                    FlexAlign::Start => (inner_x, nat_w),
+                    FlexAlign::Center => (inner_x + (inner_w - nat_w) * 0.5, nat_w),
+                    FlexAlign::End => (inner_x + inner_w - nat_w, nat_w),
+                };
+                layout_node(ctx, ch, cx, cursor_y, cw, ch_h, local_bg, op, depth + 1)?;
+                cursor_y += ch_h + dynamic_gap;
+            }
+            Ok(())
+        }
+        SceneNode::Grid {
+            columns,
+            gap,
+            style,
+            children,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let bh = style.height.unwrap_or(h);
+            let local_bg = emit_box_chrome(ctx, bx, by, bw, bh, style, 0.0, op).unwrap_or(parent_bg);
+            if children.is_empty() {
+                return Ok(());
+            }
+            let cols = (*columns).clamp(1, 12);
+            let pad = style.padding.unwrap_or(0.0);
+            let g = gap.unwrap_or(DEFAULT_GAP_PX);
+            let inner_x = bx + pad;
+            let inner_y = by + pad;
+            let inner_w = (bw - pad * 2.0).max(1.0);
+            let inner_h = (bh - pad * 2.0).max(1.0);
+            let cell_w = ((inner_w - g * ((cols - 1) as f32)) / cols as f32).max(16.0);
+            let row_slices: Vec<&[SceneNode]> = children.chunks(cols).collect();
+            let row_count = row_slices.len().max(1);
+            let mut row_heights: Vec<f32> = row_slices
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|ch| measure_node(ctx, ch, cell_w, inner_h).1)
+                        .fold(0.0_f32, f32::max)
+                })
+                .collect();
+            let sum_rows: f32 =
+                row_heights.iter().sum::<f32>() + g * (row_count.saturating_sub(1) as f32);
+            if sum_rows < inner_h && style.flex.unwrap_or(0.0) > 0.0 {
+                let extra = (inner_h - sum_rows) / row_count as f32;
+                for rh in &mut row_heights {
+                    *rh += extra;
+                }
+            }
+            let mut cy = inner_y;
+            for (r_idx, row) in row_slices.iter().enumerate() {
+                let rh = row_heights[r_idx].max(16.0);
+                for (c_idx, ch) in row.iter().enumerate() {
+                    let cx = inner_x + (c_idx as f32) * (cell_w + g);
+                    layout_node(ctx, ch, cx, cy, cell_w, rh, local_bg, op, depth + 1)?;
+                }
+                cy += rh + g;
+            }
+            Ok(())
+        }
+        SceneNode::Stack { style, children } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let bh = style.height.unwrap_or(h);
+            let local_bg = emit_box_chrome(ctx, bx, by, bw, bh, style, 0.0, op).unwrap_or(parent_bg);
+            for ch in children {
+                layout_node(ctx, ch, bx, by, bw, bh, local_bg, op, depth + 1)?;
+            }
+            Ok(())
+        }
+        SceneNode::Card {
+            eyebrow,
+            title,
+            subtitle,
+            accent_bar,
+            gap,
+            style,
+            children,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let bh = style.height.unwrap_or(h);
+            let radius = style.radius.unwrap_or(DEFAULT_CARD_RADIUS_PX);
+            let pad = style.padding.unwrap_or(24.0);
+            let g = gap.unwrap_or(12.0);
+            let mut eff_style = style.clone();
+            if eff_style.fill.is_none() {
+                eff_style.fill = Some(PaintSpec::Color("surface".into()));
+            }
+            if eff_style.stroke.is_none() {
+                eff_style.stroke = Some("border".into());
+            }
+            if eff_style.shadow.is_none() {
+                eff_style.shadow = Some(ShadowSpec {
+                    dx: 0.0,
+                    dy: 10.0,
+                    blur: 22.0,
+                    alpha: 0.28,
+                });
+            }
+            let local_bg =
+                emit_box_chrome(ctx, bx, by, bw, bh, &eff_style, radius, op).unwrap_or(parent_bg);
+            if *accent_bar {
+                ctx.commands.push(DrawCmd::FillRect {
+                    x: bx + 1.0,
+                    y: by + 1.0,
+                    w: (bw - 2.0).max(1.0),
+                    h: 4.0,
+                    radius: 2.0,
+                    paint: ResolvedPaint::Solid(Rgba8::from_rgb(ctx.theme.accent)),
+                    opacity: op,
+                    rotation_deg: 0.0,
+                });
+            }
+            let inner_x = bx + pad;
+            let inner_w = (bw - pad * 2.0).max(16.0);
+            let mut cy = by + pad + if *accent_bar { 6.0 } else { 0.0 };
+
+            if let Some(eb) = eyebrow {
+                let c = Rgba8::from_rgb(ctx.theme.accent);
+                ctx.record_contrast(c, local_bg);
+                ctx.commands.push(DrawCmd::TextLine {
+                    text: eb.to_uppercase(),
+                    x: inner_x,
+                    baseline_y: cy + 12.0,
+                    size_px: 11.5,
+                    style: StudioFontStyle::Bold,
+                    color: c,
+                    letter_spacing: 1.2,
+                    opacity: op,
+                });
+                cy += 18.0 + g;
+            }
+            if let Some(t) = title {
+                let c = Rgba8::from_rgb(ctx.theme.ink_primary);
+                ctx.record_contrast(c, local_bg);
+                let (lines, trunc) =
+                    ctx.fonts
+                        .wrap_lines(t, 22.0, inner_w, StudioFontStyle::Bold, Some(3));
+                if trunc {
+                    ctx.audit.clipped_text_count += 1;
+                }
+                for line in lines {
+                    ctx.commands.push(DrawCmd::TextLine {
+                        text: line,
+                        x: inner_x,
+                        baseline_y: cy + 20.0,
+                        size_px: 22.0,
+                        style: StudioFontStyle::Bold,
+                        color: c,
+                        letter_spacing: 0.0,
+                        opacity: op,
+                    });
+                    cy += 28.0;
+                }
+                cy += g;
+            }
+            if let Some(sub) = subtitle {
+                let c = Rgba8::from_rgb(ctx.theme.ink_muted);
+                ctx.record_contrast(c, local_bg);
+                let (lines, trunc) =
+                    ctx.fonts
+                        .wrap_lines(sub, 15.0, inner_w, StudioFontStyle::Regular, Some(4));
+                if trunc {
+                    ctx.audit.clipped_text_count += 1;
+                }
+                for line in lines {
+                    ctx.commands.push(DrawCmd::TextLine {
+                        text: line,
+                        x: inner_x,
+                        baseline_y: cy + 14.0,
+                        size_px: 15.0,
+                        style: StudioFontStyle::Regular,
+                        color: c,
+                        letter_spacing: 0.0,
+                        opacity: op,
+                    });
+                    cy += 22.0;
+                }
+                cy += g;
+            }
+            let rem_h = (by + bh - pad - cy).max(16.0);
+            if !children.is_empty() {
+                let col_wrapper = SceneNode::Column {
+                    gap: Some(g),
+                    align: FlexAlign::Stretch,
+                    justify: FlexJustify::Start,
+                    style: BoxStyle::default(),
+                    children: children.clone(),
+                };
+                layout_node(ctx, &col_wrapper, inner_x, cy, inner_w, rem_h, local_bg, op, depth + 1)?;
+            }
+            ctx.record_bounds_check(bx, by, bw, bh);
+            Ok(())
+        }
+        SceneNode::Text {
+            text,
+            size,
+            bold,
+            italic,
+            mono,
+            color,
+            align,
+            line_height,
+            max_lines,
+            letter_spacing,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let bh = style.height.unwrap_or(h);
+            let local_bg = emit_box_chrome(ctx, bx, by, bw, bh, style, 0.0, op).unwrap_or(parent_bg);
+            let pad = style.padding.unwrap_or(0.0);
+            let sz = size.unwrap_or(DEFAULT_FONT_SIZE_PX).clamp(8.0, 240.0);
+            let lh = sz * line_height.unwrap_or(DEFAULT_LINE_HEIGHT_MULT).clamp(1.0, 3.0);
+            let ls = letter_spacing.unwrap_or(0.0);
+            let fs = StudioFontStyle::from_flags(*bold, *italic, *mono);
+            let col = color
+                .as_deref()
+                .and_then(|t| Rgba8::resolve(t, ctx.theme))
+                .unwrap_or_else(|| Rgba8::from_rgb(ctx.theme.ink_primary));
+            ctx.record_contrast(col, local_bg);
+
+            let inner_w = (bw - pad * 2.0).max(16.0);
+            let (lines, trunc) = ctx.fonts.wrap_lines(text, sz, inner_w, fs, *max_lines);
+            if trunc {
+                ctx.audit.clipped_text_count += 1;
+            }
+            let ascent = sz * 0.82;
+            for (idx, line) in lines.into_iter().enumerate() {
+                let lw = ctx.fonts.measure_width_px(&line, sz, fs)
+                    + ls * (line.chars().count().saturating_sub(1) as f32);
+                let tx = match align {
+                    TextAlign::Left => bx + pad,
+                    TextAlign::Center => bx + pad + ((inner_w - lw) * 0.5).max(0.0),
+                    TextAlign::Right => bx + pad + (inner_w - lw).max(0.0),
+                };
+                let baseline_y = by + pad + ascent + (idx as f32) * lh;
+                ctx.commands.push(DrawCmd::TextLine {
+                    text: line,
+                    x: tx,
+                    baseline_y,
+                    size_px: sz,
+                    style: fs,
+                    color: col,
+                    letter_spacing: ls,
+                    opacity: op,
+                });
+            }
+            ctx.record_bounds_check(bx, by, bw, bh);
+            Ok(())
+        }
+        SceneNode::Badge {
+            text,
+            accent,
+            size,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let sz = size.unwrap_or(13.0).clamp(9.0, 48.0);
+            let tw = ctx.fonts.measure_width_px(text, sz, StudioFontStyle::Bold);
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(tw + 24.0);
+            let bh = style.height.unwrap_or(sz + 14.0);
+            let fill_c = if *accent {
+                Rgba8::from_rgb(ctx.theme.accent).with_alpha(44)
+            } else {
+                Rgba8::from_rgb(ctx.theme.surface)
+            };
+            let stroke_c = if *accent {
+                Rgba8::from_rgb(ctx.theme.accent).with_alpha(150)
+            } else {
+                Rgba8::from_rgb(ctx.theme.border)
+            };
+            let text_c = if *accent {
+                Rgba8::from_rgb(ctx.theme.accent)
+            } else {
+                Rgba8::from_rgb(ctx.theme.ink_primary)
+            };
+            ctx.commands.push(DrawCmd::FillRect {
+                x: bx,
+                y: by,
+                w: bw,
+                h: bh,
+                radius: bh * 0.5,
+                paint: ResolvedPaint::Solid(fill_c),
+                opacity: op,
+                rotation_deg: 0.0,
+            });
+            ctx.commands.push(DrawCmd::StrokeRect {
+                x: bx,
+                y: by,
+                w: bw,
+                h: bh,
+                radius: bh * 0.5,
+                color: stroke_c,
+                width: 1.0,
+                dash: Vec::new(),
+                opacity: op,
+                rotation_deg: 0.0,
+            });
+            ctx.commands.push(DrawCmd::TextLine {
+                text: text.clone(),
+                x: bx + (bw - tw) * 0.5,
+                baseline_y: by + bh * 0.5 + sz * 0.34,
+                size_px: sz,
+                style: StudioFontStyle::Bold,
+                color: text_c,
+                letter_spacing: 0.3,
+                opacity: op,
+            });
+            ctx.record_bounds_check(bx, by, bw, bh);
+            Ok(())
+        }
+        SceneNode::StatTile {
+            label,
+            value,
+            delta,
+            accent,
+            sparkline,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let bh = style.height.unwrap_or(h);
+            let mut eff = style.clone();
+            if eff.fill.is_none() {
+                eff.fill = Some(PaintSpec::Color("surface".into()));
+            }
+            if eff.stroke.is_none() {
+                eff.stroke = Some(if *accent { "accent".into() } else { "border".into() });
+            }
+            let local_bg = emit_box_chrome(ctx, bx, by, bw, bh, &eff, 14.0, op).unwrap_or(parent_bg);
+            let pad = style.padding.unwrap_or(20.0);
+            let muted = Rgba8::from_rgb(ctx.theme.ink_muted);
+            let fg = if *accent {
+                Rgba8::from_rgb(ctx.theme.accent)
+            } else {
+                Rgba8::from_rgb(ctx.theme.ink_primary)
+            };
+            ctx.record_contrast(fg, local_bg);
+
+            ctx.commands.push(DrawCmd::TextLine {
+                text: label.to_uppercase(),
+                x: bx + pad,
+                baseline_y: by + pad + 11.0,
+                size_px: 11.5,
+                style: StudioFontStyle::Bold,
+                color: muted,
+                letter_spacing: 0.9,
+                opacity: op,
+            });
+            ctx.commands.push(DrawCmd::TextLine {
+                text: value.clone(),
+                x: bx + pad,
+                baseline_y: by + pad + 52.0,
+                size_px: 34.0,
+                style: StudioFontStyle::Bold,
+                color: fg,
+                letter_spacing: -0.5,
+                opacity: op,
+            });
+            if let Some(d) = delta {
+                ctx.commands.push(DrawCmd::TextLine {
+                    text: d.clone(),
+                    x: bx + pad,
+                    baseline_y: by + pad + 74.0,
+                    size_px: 13.0,
+                    style: StudioFontStyle::Mono,
+                    color: Rgba8::from_rgb(ctx.theme.accent),
+                    letter_spacing: 0.0,
+                    opacity: op,
+                });
+            }
+            if sparkline.len() >= 2 {
+                let sx = bx + pad;
+                let sy = by + bh - pad - 24.0;
+                let sw = (bw - pad * 2.0).max(24.0);
+                let sh = 24.0;
+                let lo = sparkline.iter().copied().fold(f64::INFINITY, f64::min);
+                let hi = sparkline.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                let span = (hi - lo).abs().max(1e-6);
+                let mut sp = BezPath::new();
+                for (i, &val) in sparkline.iter().enumerate() {
+                    let px = sx + sw * (i as f32 / (sparkline.len() - 1) as f32);
+                    let py = sy + sh - sh * (((val - lo) / span) as f32);
+                    if i == 0 {
+                        sp.move_to((f64::from(px), f64::from(py)));
+                    } else {
+                        sp.line_to((f64::from(px), f64::from(py)));
+                    }
+                }
+                ctx.commands.push(DrawCmd::Path {
+                    path: sp,
+                    fill: None,
+                    stroke: Some((Rgba8::from_rgb(ctx.theme.accent), 2.2, false)),
+                    opacity: op,
+                });
+            }
+            ctx.record_bounds_check(bx, by, bw, bh);
+            Ok(())
+        }
+        SceneNode::ProgressBar {
+            label,
+            value_label,
+            progress,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let frac = progress.clamp(0.0, 1.0);
+            let mut track_y = by;
+            if let Some(lbl) = label {
+                ctx.commands.push(DrawCmd::TextLine {
+                    text: lbl.clone(),
+                    x: bx,
+                    baseline_y: by + 13.0,
+                    size_px: 13.5,
+                    style: StudioFontStyle::Bold,
+                    color: Rgba8::from_rgb(ctx.theme.ink_primary),
+                    letter_spacing: 0.0,
+                    opacity: op,
+                });
+                let v_str = value_label
+                    .clone()
+                    .unwrap_or_else(|| format!("{:.0}%", frac * 100.0));
+                let vw = ctx.fonts.measure_width_px(&v_str, 13.0, StudioFontStyle::Mono);
+                ctx.commands.push(DrawCmd::TextLine {
+                    text: v_str,
+                    x: bx + (bw - vw).max(0.0),
+                    baseline_y: by + 13.0,
+                    size_px: 13.0,
+                    style: StudioFontStyle::Mono,
+                    color: Rgba8::from_rgb(ctx.theme.accent),
+                    letter_spacing: 0.0,
+                    opacity: op,
+                });
+                track_y += 22.0;
+            }
+            let bar_h = 10.0;
+            ctx.commands.push(DrawCmd::FillRect {
+                x: bx,
+                y: track_y,
+                w: bw,
+                h: bar_h,
+                radius: bar_h * 0.5,
+                paint: ResolvedPaint::Solid(Rgba8::from_rgb(ctx.theme.border)),
+                opacity: op,
+                rotation_deg: 0.0,
+            });
+            if frac > 0.0 {
+                ctx.commands.push(DrawCmd::FillRect {
+                    x: bx,
+                    y: track_y,
+                    w: (bw * frac).max(bar_h),
+                    h: bar_h,
+                    radius: bar_h * 0.5,
+                    paint: ResolvedPaint::Solid(Rgba8::from_rgb(ctx.theme.accent)),
+                    opacity: op,
+                    rotation_deg: 0.0,
+                });
+            }
+            Ok(())
+        }
+        SceneNode::CodeBlock {
+            code,
+            language,
+            filename,
+            line_numbers,
+            highlight_lines,
+            font_size,
+            style,
+        } => {
+            emit_code_block(
+                ctx,
+                x,
+                y,
+                w,
+                h,
+                code,
+                language.as_deref(),
+                filename.as_deref(),
+                *line_numbers,
+                highlight_lines,
+                font_size.unwrap_or(14.5),
+                style,
+                parent_opacity,
+            );
+            Ok(())
+        }
+        SceneNode::Terminal {
+            title,
+            prompt,
+            entries,
+            font_size,
+            style,
+        } => {
+            emit_terminal_window(
+                ctx,
+                x,
+                y,
+                w,
+                h,
+                title.as_deref(),
+                prompt.as_deref().unwrap_or("$"),
+                entries,
+                font_size.unwrap_or(14.0),
+                style,
+                parent_opacity,
+            );
+            Ok(())
+        }
+        SceneNode::Rect { dash, style } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let bh = style.height.unwrap_or(h);
+            let radius = style.radius.unwrap_or(0.0);
+            let rot = style.rotation_deg.unwrap_or(0.0);
+            if let Some(sh) = style.shadow {
+                ctx.commands.push(DrawCmd::BlurredShadow {
+                    x: bx + sh.dx,
+                    y: by + sh.dy,
+                    w: bw,
+                    h: bh,
+                    radius,
+                    blur: sh.blur.clamp(1.0, 64.0),
+                    color: Rgba8::BLACK.with_alpha_f32(sh.alpha * op),
+                });
+            }
+            if let Some(fill_spec) = &style.fill
+                && let Some(paint) = ResolvedPaint::from_spec(fill_spec, (bx, by, bw, bh), ctx.theme)
+            {
+                ctx.commands.push(DrawCmd::FillRect {
+                    x: bx,
+                    y: by,
+                    w: bw,
+                    h: bh,
+                    radius,
+                    paint,
+                    opacity: op,
+                    rotation_deg: rot,
+                });
+            }
+            if let Some(stroke_tok) = &style.stroke
+                && let Some(sc) = Rgba8::resolve(stroke_tok, ctx.theme)
+            {
+                ctx.commands.push(DrawCmd::StrokeRect {
+                    x: bx,
+                    y: by,
+                    w: bw,
+                    h: bh,
+                    radius,
+                    color: sc,
+                    width: style.stroke_width.unwrap_or(1.5).max(0.5),
+                    dash: dash.clone(),
+                    opacity: op,
+                    rotation_deg: rot,
+                });
+            }
+            Ok(())
+        }
+        SceneNode::Circle { cx, cy, r, style } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let fill = style
+                .fill
+                .as_ref()
+                .and_then(|s| ResolvedPaint::from_spec(s, (cx - r, cy - r, r * 2.0, r * 2.0), ctx.theme));
+            let stroke = style
+                .stroke
+                .as_deref()
+                .and_then(|s| Rgba8::resolve(s, ctx.theme))
+                .map(|c| (c, style.stroke_width.unwrap_or(1.5).max(0.5)));
+            ctx.commands.push(DrawCmd::Circle {
+                cx: *cx,
+                cy: *cy,
+                r: r.max(0.5),
+                fill,
+                stroke,
+                opacity: op,
+            });
+            Ok(())
+        }
+        SceneNode::Ellipse {
+            cx,
+            cy,
+            rx,
+            ry,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let fill = style.fill.as_ref().and_then(|s| {
+                ResolvedPaint::from_spec(s, (cx - rx, cy - ry, rx * 2.0, ry * 2.0), ctx.theme)
+            });
+            let stroke = style
+                .stroke
+                .as_deref()
+                .and_then(|s| Rgba8::resolve(s, ctx.theme))
+                .map(|c| (c, style.stroke_width.unwrap_or(1.5).max(0.5)));
+            ctx.commands.push(DrawCmd::Ellipse {
+                cx: *cx,
+                cy: *cy,
+                rx: rx.max(0.5),
+                ry: ry.max(0.5),
+                fill,
+                stroke,
+                opacity: op,
+            });
+            Ok(())
+        }
+        SceneNode::Line {
+            x1,
+            y1,
+            x2,
+            y2,
+            arrow_end,
+            arrow_start,
+            dashed,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let color = style
+                .stroke
+                .as_deref()
+                .and_then(|s| Rgba8::resolve(s, ctx.theme))
+                .unwrap_or_else(|| Rgba8::from_rgb(ctx.theme.border));
+            let sw = style.stroke_width.unwrap_or(2.0).max(0.5);
+            ctx.commands.push(DrawCmd::Line {
+                x1: *x1,
+                y1: *y1,
+                x2: *x2,
+                y2: *y2,
+                color,
+                width: sw,
+                dashed: *dashed,
+                opacity: op,
+            });
+            if *arrow_end {
+                emit_arrowhead(&mut ctx.commands, *x1, *y1, *x2, *y2, color, sw, op);
+            }
+            if *arrow_start {
+                emit_arrowhead(&mut ctx.commands, *x2, *y2, *x1, *y1, color, sw, op);
+            }
+            Ok(())
+        }
+        SceneNode::Path {
+            d,
+            trim_start,
+            trim_end,
+            dashed,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let mut parsed = parse_svg_path_d(d);
+            if trim_start.is_some() || trim_end.is_some() {
+                parsed = trim_bez_path(
+                    &parsed,
+                    f64::from(trim_start.unwrap_or(0.0)),
+                    f64::from(trim_end.unwrap_or(1.0)),
+                );
+            }
+            let fill = style.fill.as_ref().and_then(|s| {
+                ResolvedPaint::from_spec(s, (x, y, w, h), ctx.theme)
+            });
+            let stroke = style
+                .stroke
+                .as_deref()
+                .and_then(|s| Rgba8::resolve(s, ctx.theme))
+                .map(|c| (c, style.stroke_width.unwrap_or(2.0).max(0.5), *dashed));
+            ctx.commands.push(DrawCmd::Path {
+                path: parsed,
+                fill,
+                stroke,
+                opacity: op,
+            });
+            Ok(())
+        }
+        SceneNode::Chart { chart, style } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let bh = style.height.unwrap_or(h);
+            emit_chart(ctx, bx, by, bw, bh, chart, op);
+            Ok(())
+        }
+        SceneNode::QrCode {
+            data,
+            caption,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let size = style.width.or(style.height).unwrap_or(w.min(h)).clamp(48.0, 512.0);
+            if let Ok(matrix) = encode_qr_matrix(data) {
+                let quiet = 2usize;
+                let total_mods = matrix.size + quiet * 2;
+                let cell = size / (total_mods as f32);
+                ctx.commands.push(DrawCmd::FillRect {
+                    x: bx,
+                    y: by,
+                    w: size,
+                    h: size,
+                    radius: style.radius.unwrap_or(10.0),
+                    paint: ResolvedPaint::Solid(Rgba8::from_rgb(QR_QUIET_LIGHT)),
+                    opacity: op,
+                    rotation_deg: 0.0,
+                });
+                let dark = Rgba8::from_rgb(QR_INK_DARK);
+                for row in 0..matrix.size {
+                    for col in 0..matrix.size {
+                        if matrix.get(row, col) {
+                            ctx.commands.push(DrawCmd::FillRect {
+                                x: bx + ((col + quiet) as f32) * cell,
+                                y: by + ((row + quiet) as f32) * cell,
+                                w: cell + 0.2,
+                                h: cell + 0.2,
+                                radius: 0.0,
+                                paint: ResolvedPaint::Solid(dark),
+                                opacity: op,
+                                rotation_deg: 0.0,
+                            });
+                        }
+                    }
+                }
+                if let Some(cap) = caption {
+                    let cw = ctx.fonts.measure_width_px(cap, 12.0, StudioFontStyle::Mono);
+                    ctx.commands.push(DrawCmd::TextLine {
+                        text: cap.clone(),
+                        x: bx + (size - cw) * 0.5,
+                        baseline_y: by + size + 16.0,
+                        size_px: 12.0,
+                        style: StudioFontStyle::Mono,
+                        color: Rgba8::from_rgb(ctx.theme.ink_muted),
+                        letter_spacing: 0.0,
+                        opacity: op,
+                    });
+                }
+            }
+            Ok(())
+        }
+        SceneNode::SvgEmbed { svg, style } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let bh = style.height.unwrap_or(h);
+            emit_svg_embed(ctx, bx, by, bw, bh, svg, op);
+            Ok(())
+        }
+        SceneNode::Image {
+            png_base64,
+            fit,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            if let Some(b64) = png_base64
+                && let Some(bytes) = decode_base64_clean(b64)
+            {
+                let bx = style.x.unwrap_or(x);
+                let by = style.y.unwrap_or(y);
+                let bw = style.width.unwrap_or(w);
+                let bh = style.height.unwrap_or(h);
+                ctx.commands.push(DrawCmd::RasterImage {
+                    x: bx,
+                    y: by,
+                    w: bw,
+                    h: bh,
+                    radius: style.radius.unwrap_or(0.0),
+                    png_bytes: Arc::new(bytes),
+                    fit: *fit,
+                    opacity: op,
+                });
+            }
+            Ok(())
+        }
+    }
+}
+
+pub fn emit_arrowhead(
+    commands: &mut Vec<DrawCmd>,
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+    color: Rgba8,
+    stroke_w: f32,
+    opacity: f32,
+) {
+    let dx = x2 - x1;
+    let dy = y2 - y1;
+    let len = (dx * dx + dy * dy).sqrt();
+    if len < 1e-3 {
+        return;
+    }
+    let ux = dx / len;
+    let uy = dy / len;
+    let head_len = (stroke_w * 4.5).clamp(8.0, 16.0);
+    let head_half = head_len * 0.48;
+    let bx = x2 - ux * head_len;
+    let by = y2 - uy * head_len;
+    let px = -uy * head_half;
+    let py = ux * head_half;
+    let mut tri = BezPath::new();
+    tri.move_to((f64::from(x2), f64::from(y2)));
+    tri.line_to((f64::from(bx + px), f64::from(by + py)));
+    tri.line_to((f64::from(bx - px), f64::from(by - py)));
+    tri.close_path();
+    commands.push(DrawCmd::Path {
+        path: tri,
+        fill: Some(ResolvedPaint::Solid(color)),
+        stroke: None,
+        opacity,
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_code_block(
+    ctx: &mut LayoutCtx<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    code: &str,
+    language: Option<&str>,
+    filename: Option<&str>,
+    line_numbers: bool,
+    highlight_lines: &[usize],
+    font_size: f32,
+    style: &BoxStyle,
+    parent_opacity: f32,
+) {
+    let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+    let bx = style.x.unwrap_or(x);
+    let by = style.y.unwrap_or(y);
+    let bw = style.width.unwrap_or(w);
+    let bh = style.height.unwrap_or(h);
+    let radius = style.radius.unwrap_or(14.0);
+    let mut eff = style.clone();
+    if eff.fill.is_none() {
+        eff.fill = Some(PaintSpec::Color("surface".into()));
+    }
+    if eff.stroke.is_none() {
+        eff.stroke = Some("border".into());
+    }
+    if eff.shadow.is_none() {
+        eff.shadow = Some(ShadowSpec::default());
+    }
+    let local_bg = emit_box_chrome(ctx, bx, by, bw, bh, &eff, radius, op)
+        .unwrap_or_else(|| Rgba8::from_rgb(ctx.theme.surface));
+
+    let has_header = filename.is_some() || language.is_some();
+    let header_h = if has_header { 38.0 } else { 0.0 };
+    if has_header {
+        ctx.commands.push(DrawCmd::Line {
+            x1: bx,
+            y1: by + header_h,
+            x2: bx + bw,
+            y2: by + header_h,
+            color: Rgba8::from_rgb(ctx.theme.border),
+            width: 1.0,
+            dashed: false,
+            opacity: op,
+        });
+        // Minimal neutral 60/30/10 window indicator dots (accent + 2 subtle border dots).
+        let dots = [
+            Rgba8::from_rgb(ctx.theme.accent),
+            Rgba8::from_rgb(ctx.theme.border),
+            Rgba8::from_rgb(ctx.theme.border),
+        ];
+        for (i, dc) in dots.iter().enumerate() {
+            ctx.commands.push(DrawCmd::Circle {
+                cx: bx + 18.0 + (i as f32) * 14.0,
+                cy: by + header_h * 0.5,
+                r: 4.5,
+                fill: Some(ResolvedPaint::Solid(*dc)),
+                stroke: None,
+                opacity: op,
+            });
+        }
+        if let Some(fname) = filename {
+            ctx.commands.push(DrawCmd::TextLine {
+                text: fname.to_string(),
+                x: bx + 68.0,
+                baseline_y: by + header_h * 0.5 + 4.5,
+                size_px: 12.5,
+                style: StudioFontStyle::Mono,
+                color: Rgba8::from_rgb(ctx.theme.ink_primary),
+                letter_spacing: 0.0,
+                opacity: op,
+            });
+        }
+        if let Some(lang) = language {
+            let lw = ctx.fonts.measure_width_px(lang, 11.5, StudioFontStyle::Mono);
+            ctx.commands.push(DrawCmd::TextLine {
+                text: lang.to_uppercase(),
+                x: bx + bw - lw - 18.0,
+                baseline_y: by + header_h * 0.5 + 4.0,
+                size_px: 11.0,
+                style: StudioFontStyle::Mono,
+                color: Rgba8::from_rgb(ctx.theme.ink_muted),
+                letter_spacing: 0.8,
+                opacity: op,
+            });
+        }
+    }
+
+    let sz = font_size.clamp(10.0, 32.0);
+    let lh = sz * 1.52;
+    let gutter_w = if line_numbers { 42.0 } else { 0.0 };
+    let code_x = bx + 18.0 + gutter_w;
+    let max_y = by + bh - 12.0;
+    let fg = Rgba8::from_rgb(ctx.theme.ink_primary);
+    let muted = Rgba8::from_rgb(ctx.theme.ink_muted);
+    let accent = Rgba8::from_rgb(ctx.theme.accent);
+    let string_tint = fg.lerp(accent, 0.42);
+    ctx.record_contrast(fg, local_bg);
+
+    for (idx, raw_line) in code.lines().enumerate() {
+        let line_no = idx + 1;
+        let row_y = by + header_h + 14.0 + (idx as f32) * lh;
+        if row_y + lh > max_y + 4.0 {
+            ctx.audit.clipped_text_count += 1;
+            break;
+        }
+        if highlight_lines.contains(&line_no) {
+            ctx.commands.push(DrawCmd::FillRect {
+                x: bx + 2.0,
+                y: row_y - 2.0,
+                w: (bw - 4.0).max(1.0),
+                h: lh,
+                radius: 0.0,
+                paint: ResolvedPaint::Solid(accent.with_alpha(32)),
+                opacity: op,
+                rotation_deg: 0.0,
+            });
+            ctx.commands.push(DrawCmd::FillRect {
+                x: bx + 2.0,
+                y: row_y - 2.0,
+                w: 3.0,
+                h: lh,
+                radius: 0.0,
+                paint: ResolvedPaint::Solid(accent),
+                opacity: op,
+                rotation_deg: 0.0,
+            });
+        }
+        let baseline_y = row_y + sz * 0.84;
+        if line_numbers {
+            let num = format!("{line_no:>3}");
+            ctx.commands.push(DrawCmd::TextLine {
+                text: num,
+                x: bx + 14.0,
+                baseline_y,
+                size_px: sz * 0.9,
+                style: StudioFontStyle::Mono,
+                color: muted.with_alpha(175),
+                letter_spacing: 0.0,
+                opacity: op,
+            });
+        }
+        let clean_line = raw_line.replace('\t', "    ");
+        let mut cursor_x = code_x;
+        for (tok_text, tok_kind) in tokenize_code_line(&clean_line) {
+            let tok_color = match tok_kind {
+                CodeTokKind::Keyword => accent,
+                CodeTokKind::StringLit => string_tint,
+                CodeTokKind::Comment => muted,
+                CodeTokKind::Number => accent.lerp(fg, 0.25),
+                CodeTokKind::Plain => fg,
+            };
+            let adv = ctx.fonts.measure_width_px(tok_text, sz, StudioFontStyle::Mono);
+            if cursor_x < bx + bw - 16.0 {
+                ctx.commands.push(DrawCmd::TextLine {
+                    text: tok_text.to_string(),
+                    x: cursor_x,
+                    baseline_y,
+                    size_px: sz,
+                    style: StudioFontStyle::Mono,
+                    color: tok_color,
+                    letter_spacing: 0.0,
+                    opacity: op,
+                });
+            }
+            cursor_x += adv;
+        }
+    }
+    ctx.record_bounds_check(bx, by, bw, bh);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodeTokKind {
+    Keyword,
+    StringLit,
+    Comment,
+    Number,
+    Plain,
+}
+
+/// Deterministic zero-regex syntax tokenizer for `CodeBlock` lines.
+fn tokenize_code_line(line: &str) -> Vec<(&str, CodeTokKind)> {
+    let bytes = line.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        // Line comments: `//`, `#`, `--`
+        if (b == b'/' && bytes.get(i + 1) == Some(&b'/'))
+            || (b == b'-' && bytes.get(i + 1) == Some(&b'-'))
+            || (b == b'#' && bytes.get(i + 1) != Some(&b'[') && bytes.get(i + 1) != Some(&b'!'))
+        {
+            out.push((&line[i..], CodeTokKind::Comment));
+            break;
+        }
+        // Quoted strings
+        if b == b'"' || b == b'\'' || b == b'`' {
+            let quote = b;
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            out.push((&line[start..i], CodeTokKind::StringLit));
+            continue;
+        }
+        // Identifiers / keywords
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = &line[start..i];
+            let kind = if is_code_keyword(word) {
+                CodeTokKind::Keyword
+            } else {
+                CodeTokKind::Plain
+            };
+            out.push((word, kind));
+            continue;
+        }
+        // Numeric literals
+        if b.is_ascii_digit() {
+            let start = i;
+            i += 1;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'_')
+            {
+                i += 1;
+            }
+            out.push((&line[start..i], CodeTokKind::Number));
+            continue;
+        }
+        // Plain punctuation / whitespace run
+        let start = i;
+        let ch_len = line[i..].chars().next().map_or(1, char::len_utf8);
+        i += ch_len;
+        while i < bytes.len() {
+            let nb = bytes[i];
+            if nb.is_ascii_alphanumeric()
+                || matches!(nb, b'_' | b'"' | b'\'' | b'`' | b'/' | b'#' | b'-')
+            {
+                break;
+            }
+            let step = line[i..].chars().next().map_or(1, char::len_utf8);
+            i += step;
+        }
+        out.push((&line[start..i], CodeTokKind::Plain));
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_terminal_window(
+    ctx: &mut LayoutCtx<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    title: Option<&str>,
+    prompt: &str,
+    entries: &[TerminalEntry],
+    font_size: f32,
+    style: &BoxStyle,
+    parent_opacity: f32,
+) {
+    let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+    let bx = style.x.unwrap_or(x);
+    let by = style.y.unwrap_or(y);
+    let bw = style.width.unwrap_or(w);
+    let bh = style.height.unwrap_or(h);
+    let mut eff = style.clone();
+    if eff.fill.is_none() {
+        eff.fill = Some(PaintSpec::Color("surface".into()));
+    }
+    if eff.stroke.is_none() {
+        eff.stroke = Some("border".into());
+    }
+    if eff.shadow.is_none() {
+        eff.shadow = Some(ShadowSpec::default());
+    }
+    emit_box_chrome(ctx, bx, by, bw, bh, &eff, 14.0, op);
+
+    let header_h = 36.0;
+    ctx.commands.push(DrawCmd::Line {
+        x1: bx,
+        y1: by + header_h,
+        x2: bx + bw,
+        y2: by + header_h,
+        color: Rgba8::from_rgb(ctx.theme.border),
+        width: 1.0,
+        dashed: false,
+        opacity: op,
+    });
+    let dots = [
+        Rgba8::from_rgb(ctx.theme.accent),
+        Rgba8::from_rgb(ctx.theme.border),
+        Rgba8::from_rgb(ctx.theme.border),
+    ];
+    for (i, dc) in dots.iter().enumerate() {
+        ctx.commands.push(DrawCmd::Circle {
+            cx: bx + 18.0 + (i as f32) * 14.0,
+            cy: by + header_h * 0.5,
+            r: 4.5,
+            fill: Some(ResolvedPaint::Solid(*dc)),
+            stroke: None,
+            opacity: op,
+        });
+    }
+    if let Some(t) = title {
+        let tw = ctx.fonts.measure_width_px(t, 12.0, StudioFontStyle::Mono);
+        ctx.commands.push(DrawCmd::TextLine {
+            text: t.to_string(),
+            x: bx + (bw - tw) * 0.5,
+            baseline_y: by + header_h * 0.5 + 4.0,
+            size_px: 12.0,
+            style: StudioFontStyle::Mono,
+            color: Rgba8::from_rgb(ctx.theme.ink_muted),
+            letter_spacing: 0.0,
+            opacity: op,
+        });
+    }
+
+    let sz = font_size.clamp(10.0, 28.0);
+    let lh = sz * 1.5;
+    let fg = Rgba8::from_rgb(ctx.theme.ink_primary);
+    let muted = Rgba8::from_rgb(ctx.theme.ink_muted);
+    let accent = Rgba8::from_rgb(ctx.theme.accent);
+    let prompt_str = format!("{prompt} ");
+    let prompt_w = ctx.fonts.measure_width_px(&prompt_str, sz, StudioFontStyle::Mono);
+    let mut cy = by + header_h + 16.0;
+    let max_y = by + bh - 12.0;
+
+    for entry in entries {
+        if cy + lh > max_y + 4.0 {
+            break;
+        }
+        ctx.commands.push(DrawCmd::TextLine {
+            text: prompt_str.clone(),
+            x: bx + 20.0,
+            baseline_y: cy + sz * 0.84,
+            size_px: sz,
+            style: StudioFontStyle::Mono,
+            color: accent,
+            letter_spacing: 0.0,
+            opacity: op,
+        });
+        ctx.commands.push(DrawCmd::TextLine {
+            text: entry.command.clone(),
+            x: bx + 20.0 + prompt_w,
+            baseline_y: cy + sz * 0.84,
+            size_px: sz,
+            style: StudioFontStyle::Mono,
+            color: fg,
+            letter_spacing: 0.0,
+            opacity: op,
+        });
+        cy += lh;
+        if let Some(out) = &entry.output {
+            let out_c = if entry.accent_output { accent } else { muted };
+            for line in out.lines() {
+                if cy + lh > max_y + 4.0 {
+                    break;
+                }
+                ctx.commands.push(DrawCmd::TextLine {
+                    text: line.to_string(),
+                    x: bx + 20.0,
+                    baseline_y: cy + sz * 0.84,
+                    size_px: sz * 0.94,
+                    style: StudioFontStyle::Mono,
+                    color: out_c,
+                    letter_spacing: 0.0,
+                    opacity: op,
+                });
+                cy += lh;
+            }
+        }
+        cy += 4.0;
+    }
+    ctx.record_bounds_check(bx, by, bw, bh);
+}
+
+fn emit_chart(
+    ctx: &mut LayoutCtx<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    chart: &ChartSpec,
+    opacity: f32,
+) {
+    let surface = Rgba8::from_rgb(ctx.theme.surface);
+    let border = Rgba8::from_rgb(ctx.theme.border);
+    let fg = Rgba8::from_rgb(ctx.theme.ink_primary);
+    let muted = Rgba8::from_rgb(ctx.theme.ink_muted);
+
+    ctx.commands.push(DrawCmd::FillRect {
+        x,
+        y,
+        w,
+        h,
+        radius: 14.0,
+        paint: ResolvedPaint::Solid(surface),
+        opacity,
+        rotation_deg: 0.0,
+    });
+    ctx.commands.push(DrawCmd::StrokeRect {
+        x,
+        y,
+        w,
+        h,
+        radius: 14.0,
+        color: border,
+        width: 1.0,
+        dash: Vec::new(),
+        opacity,
+        rotation_deg: 0.0,
+    });
+
+    let mut top = y + 20.0;
+    if let Some(title) = &chart.title {
+        ctx.commands.push(DrawCmd::TextLine {
+            text: title.clone(),
+            x: x + 22.0,
+            baseline_y: top + 14.0,
+            size_px: 16.0,
+            style: StudioFontStyle::Bold,
+            color: fg,
+            letter_spacing: 0.0,
+            opacity,
+        });
+        top += 28.0;
+    }
+
+    if chart.series.is_empty() || chart.categories.is_empty() {
+        return;
+    }
+
+    // Legend row
+    if chart.show_legend && chart.series.len() > 1 {
+        let mut lx = x + 22.0;
+        for (idx, s) in chart.series.iter().enumerate() {
+            let sc = Rgba8::from_rgb(chart_series_color(ctx.theme, idx));
+            ctx.commands.push(DrawCmd::FillRect {
+                x: lx,
+                y: top + 2.0,
+                w: 10.0,
+                h: 10.0,
+                radius: 3.0,
+                paint: ResolvedPaint::Solid(sc),
+                opacity,
+                rotation_deg: 0.0,
+            });
+            ctx.commands.push(DrawCmd::TextLine {
+                text: s.name.clone(),
+                x: lx + 15.0,
+                baseline_y: top + 11.0,
+                size_px: 12.0,
+                style: StudioFontStyle::Regular,
+                color: muted,
+                letter_spacing: 0.0,
+                opacity,
+            });
+            lx += 28.0 + ctx.fonts.measure_width_px(&s.name, 12.0, StudioFontStyle::Regular);
+        }
+        top += 24.0;
+    }
+
+    let plot_x = x + 56.0;
+    let plot_y = top + 6.0;
+    let plot_w = (w - 78.0).max(40.0);
+    let plot_h = (y + h - 38.0 - plot_y).max(40.0);
+    let max_raw = chart
+        .series
+        .iter()
+        .flat_map(|s| s.values.iter().copied())
+        .fold(0.0_f64, f64::max);
+    let axis_max = nice_axis_ceil(max_raw.max(1.0), 4);
+
+    match chart.kind {
+        ChartKind::Pie => {
+            let values = &chart.series[0].values;
+            let total: f64 = values.iter().map(|v| v.max(0.0)).sum::<f64>().max(1e-6);
+            let cx = x + w * 0.4;
+            let cy = plot_y + plot_h * 0.5;
+            let r = (plot_w.min(plot_h) * 0.42).max(20.0);
+            let mut angle = -PI * 0.5;
+            for (i, &val) in values.iter().enumerate() {
+                let sweep = ((val.max(0.0) / total) as f32) * 2.0 * PI;
+                let end = angle + sweep;
+                let mut wedge = BezPath::new();
+                wedge.move_to((f64::from(cx), f64::from(cy)));
+                let steps = ((sweep.abs() / 0.2).ceil() as usize).clamp(4, 36);
+                for s in 0..=steps {
+                    let a = angle + sweep * (s as f32 / steps as f32);
+                    wedge.line_to((f64::from(cx + r * a.cos()), f64::from(cy + r * a.sin())));
+                }
+                wedge.close_path();
+                let sc = Rgba8::from_rgb(chart_series_color(ctx.theme, i));
+                ctx.commands.push(DrawCmd::Path {
+                    path: wedge,
+                    fill: Some(ResolvedPaint::Solid(sc)),
+                    stroke: Some((surface, 1.5, false)),
+                    opacity,
+                });
+                angle = end;
+            }
+            // Side labels
+            let mut ly = plot_y + 12.0;
+            for (i, cat) in chart.categories.iter().enumerate() {
+                let val = values.get(i).copied().unwrap_or(0.0);
+                let pct = (val.max(0.0) / total) * 100.0;
+                let sc = Rgba8::from_rgb(chart_series_color(ctx.theme, i));
+                ctx.commands.push(DrawCmd::FillRect {
+                    x: cx + r + 28.0,
+                    y: ly,
+                    w: 10.0,
+                    h: 10.0,
+                    radius: 3.0,
+                    paint: ResolvedPaint::Solid(sc),
+                    opacity,
+                    rotation_deg: 0.0,
+                });
+                ctx.commands.push(DrawCmd::TextLine {
+                    text: format!("{cat} ({pct:.0}%)"),
+                    x: cx + r + 44.0,
+                    baseline_y: ly + 9.0,
+                    size_px: 12.5,
+                    style: StudioFontStyle::Regular,
+                    color: fg,
+                    letter_spacing: 0.0,
+                    opacity,
+                });
+                ly += 22.0;
+            }
+        }
+        ChartKind::Bar => {
+            let n_cats = chart.categories.len().max(1);
+            let n_ser = chart.series.len().max(1);
+            let group_h = plot_h / n_cats as f32;
+            let bar_h = ((group_h * 0.68) / n_ser as f32).clamp(4.0, 26.0);
+            for (c_idx, cat) in chart.categories.iter().enumerate() {
+                let gy = plot_y + (c_idx as f32) * group_h;
+                ctx.commands.push(DrawCmd::TextLine {
+                    text: cat.clone(),
+                    x: x + 16.0,
+                    baseline_y: gy + group_h * 0.5 + 4.0,
+                    size_px: 11.5,
+                    style: StudioFontStyle::Regular,
+                    color: muted,
+                    letter_spacing: 0.0,
+                    opacity,
+                });
+                for (s_idx, s) in chart.series.iter().enumerate() {
+                    let v = s.values.get(c_idx).copied().unwrap_or(0.0).max(0.0);
+                    let bw_bar = (plot_w * ((v / axis_max) as f32)).clamp(2.0, plot_w);
+                    let by_bar = gy + group_h * 0.16 + (s_idx as f32) * (bar_h + 2.0);
+                    ctx.commands.push(DrawCmd::FillRect {
+                        x: plot_x,
+                        y: by_bar,
+                        w: bw_bar,
+                        h: bar_h,
+                        radius: 4.0,
+                        paint: ResolvedPaint::Solid(Rgba8::from_rgb(chart_series_color(
+                            ctx.theme, s_idx,
+                        ))),
+                        opacity,
+                        rotation_deg: 0.0,
+                    });
+                }
+            }
+        }
+        ChartKind::Column | ChartKind::Line | ChartKind::Area => {
+            // Horizontal gridlines & Y ticks
+            for step in 0..=4 {
+                let frac = step as f32 / 4.0;
+                let gy = plot_y + plot_h * (1.0 - frac);
+                ctx.commands.push(DrawCmd::Line {
+                    x1: plot_x,
+                    y1: gy,
+                    x2: plot_x + plot_w,
+                    y2: gy,
+                    color: border.with_alpha(if step == 0 { 220 } else { 110 }),
+                    width: 1.0,
+                    dashed: step > 0,
+                    opacity,
+                });
+                let tick_val = axis_max * f64::from(frac);
+                let tick_lbl = if tick_val >= 1000.0 {
+                    format!("{:.1}k", tick_val / 1000.0)
+                } else {
+                    format!("{tick_val:.0}")
+                };
+                ctx.commands.push(DrawCmd::TextLine {
+                    text: tick_lbl,
+                    x: x + 14.0,
+                    baseline_y: gy + 4.0,
+                    size_px: 10.5,
+                    style: StudioFontStyle::Mono,
+                    color: muted,
+                    letter_spacing: 0.0,
+                    opacity,
+                });
+            }
+            let n_cats = chart.categories.len().max(1);
+            let group_w = plot_w / n_cats as f32;
+            if matches!(chart.kind, ChartKind::Column) {
+                let n_ser = chart.series.len().max(1);
+                let bar_w = ((group_w * 0.66) / n_ser as f32).clamp(4.0, 48.0);
+                for (c_idx, cat) in chart.categories.iter().enumerate() {
+                    let gx = plot_x + (c_idx as f32) * group_w;
+                    let total_bars_w = (n_ser as f32) * bar_w + ((n_ser - 1) as f32) * 3.0;
+                    let start_x = gx + (group_w - total_bars_w) * 0.5;
+                    for (s_idx, s) in chart.series.iter().enumerate() {
+                        let v = s.values.get(c_idx).copied().unwrap_or(0.0).max(0.0);
+                        let bh_bar = (plot_h * ((v / axis_max) as f32)).clamp(2.0, plot_h);
+                        let bx_bar = start_x + (s_idx as f32) * (bar_w + 3.0);
+                        ctx.commands.push(DrawCmd::FillRect {
+                            x: bx_bar,
+                            y: plot_y + plot_h - bh_bar,
+                            w: bar_w,
+                            h: bh_bar,
+                            radius: 4.0,
+                            paint: ResolvedPaint::Solid(Rgba8::from_rgb(chart_series_color(
+                                ctx.theme, s_idx,
+                            ))),
+                            opacity,
+                            rotation_deg: 0.0,
+                        });
+                    }
+                    let tw = ctx.fonts.measure_width_px(cat, 11.0, StudioFontStyle::Regular);
+                    ctx.commands.push(DrawCmd::TextLine {
+                        text: cat.clone(),
+                        x: (gx + (group_w - tw) * 0.5).clamp(plot_x, (plot_x + plot_w - tw).max(plot_x)),
+                        baseline_y: plot_y + plot_h + 18.0,
+                        size_px: 11.0,
+                        style: StudioFontStyle::Regular,
+                        color: muted,
+                        letter_spacing: 0.0,
+                        opacity,
+                    });
+                }
+            } else {
+                // Line / Area
+                for (s_idx, s) in chart.series.iter().enumerate() {
+                    let sc = Rgba8::from_rgb(chart_series_color(ctx.theme, s_idx));
+                    let mut line_path = BezPath::new();
+                    let mut area_path = BezPath::new();
+                    let mut pts = Vec::with_capacity(n_cats);
+                    for c_idx in 0..n_cats {
+                        let v = s.values.get(c_idx).copied().unwrap_or(0.0).max(0.0);
+                        let px = if n_cats == 1 {
+                            plot_x + plot_w * 0.5
+                        } else {
+                            plot_x + plot_w * (c_idx as f32 / (n_cats - 1) as f32)
+                        };
+                        let py = plot_y + plot_h * (1.0 - (v / axis_max) as f32);
+                        pts.push((px, py));
+                        if c_idx == 0 {
+                            line_path.move_to((f64::from(px), f64::from(py)));
+                            area_path.move_to((f64::from(px), f64::from(plot_y + plot_h)));
+                            area_path.line_to((f64::from(px), f64::from(py)));
+                        } else {
+                            line_path.line_to((f64::from(px), f64::from(py)));
+                            area_path.line_to((f64::from(px), f64::from(py)));
+                        }
+                    }
+                    if matches!(chart.kind, ChartKind::Area)
+                        && let Some(&(last_x, _)) = pts.last()
+                    {
+                        area_path.line_to((f64::from(last_x), f64::from(plot_y + plot_h)));
+                        area_path.close_path();
+                        ctx.commands.push(DrawCmd::Path {
+                            path: area_path,
+                            fill: Some(ResolvedPaint::Solid(sc.with_alpha(52))),
+                            stroke: None,
+                            opacity,
+                        });
+                    }
+                    ctx.commands.push(DrawCmd::Path {
+                        path: line_path,
+                        fill: None,
+                        stroke: Some((sc, 2.5, false)),
+                        opacity,
+                    });
+                    for (px, py) in pts {
+                        ctx.commands.push(DrawCmd::Circle {
+                            cx: px,
+                            cy: py,
+                            r: 4.0,
+                            fill: Some(ResolvedPaint::Solid(sc)),
+                            stroke: Some((surface, 1.5)),
+                            opacity,
+                        });
+                    }
+                }
+                for (c_idx, cat) in chart.categories.iter().enumerate() {
+                    let px = if n_cats == 1 {
+                        plot_x + plot_w * 0.5
+                    } else {
+                        plot_x + plot_w * (c_idx as f32 / (n_cats - 1) as f32)
+                    };
+                    let tw = ctx.fonts.measure_width_px(cat, 11.0, StudioFontStyle::Regular);
+                    ctx.commands.push(DrawCmd::TextLine {
+                        text: cat.clone(),
+                        x: (px - tw * 0.5).clamp(plot_x, (plot_x + plot_w - tw).max(plot_x)),
+                        baseline_y: plot_y + plot_h + 18.0,
+                        size_px: 11.0,
+                        style: StudioFontStyle::Regular,
+                        color: muted,
+                        letter_spacing: 0.0,
+                        opacity,
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn svg_color_to_rgba(c: &SvgColor) -> Rgba8 {
+    Rgba8::new(c.r, c.g, c.b, (c.alpha.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+fn emit_svg_embed(
+    ctx: &mut LayoutCtx<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    svg: &str,
+    opacity: f32,
+) {
+    let canvas = parse_svg_canvas(svg, ctx.theme);
+    let vb_w = canvas.vb_w.max(1.0);
+    let vb_h = canvas.vb_h.max(1.0);
+    let scale = (w / vb_w).min(h / vb_h);
+    let ox = x + (w - vb_w * scale) * 0.5 - canvas.vb_x * scale;
+    let oy = y + (h - vb_h * scale) * 0.5 - canvas.vb_y * scale;
+
+    for prim in canvas.primitives {
+        match prim {
+            SvgPrimitive::Rect {
+                x: rx,
+                y: ry,
+                w: rw,
+                h: rh,
+                rx: cr,
+                fill,
+                stroke,
+                stroke_width,
+            } => {
+                if let Some(f) = fill {
+                    ctx.commands.push(DrawCmd::FillRect {
+                        x: ox + rx * scale,
+                        y: oy + ry * scale,
+                        w: rw * scale,
+                        h: rh * scale,
+                        radius: cr * scale,
+                        paint: ResolvedPaint::Solid(svg_color_to_rgba(&f)),
+                        opacity,
+                        rotation_deg: 0.0,
+                    });
+                }
+                if let Some(s) = stroke {
+                    ctx.commands.push(DrawCmd::StrokeRect {
+                        x: ox + rx * scale,
+                        y: oy + ry * scale,
+                        w: rw * scale,
+                        h: rh * scale,
+                        radius: cr * scale,
+                        color: svg_color_to_rgba(&s),
+                        width: (stroke_width * scale).max(0.8),
+                        dash: Vec::new(),
+                        opacity,
+                        rotation_deg: 0.0,
+                    });
+                }
+            }
+            SvgPrimitive::Ellipse {
+                cx,
+                cy,
+                rx,
+                ry,
+                fill,
+                stroke,
+                stroke_width,
+            } => {
+                ctx.commands.push(DrawCmd::Ellipse {
+                    cx: ox + cx * scale,
+                    cy: oy + cy * scale,
+                    rx: rx * scale,
+                    ry: ry * scale,
+                    fill: fill.map(|c| ResolvedPaint::Solid(svg_color_to_rgba(&c))),
+                    stroke: stroke.map(|c| (svg_color_to_rgba(&c), (stroke_width * scale).max(0.8))),
+                    opacity,
+                });
+            }
+            SvgPrimitive::Line {
+                x1,
+                y1,
+                x2,
+                y2,
+                stroke,
+                stroke_width,
+                arrow_end,
+            } => {
+                let c = stroke
+                    .as_ref()
+                    .map(svg_color_to_rgba)
+                    .unwrap_or_else(|| Rgba8::from_rgb(ctx.theme.border));
+                let sw = (stroke_width * scale).max(1.0);
+                let sx1 = ox + x1 * scale;
+                let sy1 = oy + y1 * scale;
+                let sx2 = ox + x2 * scale;
+                let sy2 = oy + y2 * scale;
+                ctx.commands.push(DrawCmd::Line {
+                    x1: sx1,
+                    y1: sy1,
+                    x2: sx2,
+                    y2: sy2,
+                    color: c,
+                    width: sw,
+                    dashed: false,
+                    opacity,
+                });
+                if arrow_end {
+                    emit_arrowhead(&mut ctx.commands, sx1, sy1, sx2, sy2, c, sw, opacity);
+                }
+            }
+            SvgPrimitive::Polyline {
+                points,
+                closed,
+                fill,
+                stroke,
+                stroke_width,
+            } => {
+                if points.len() >= 2 {
+                    let mut p = BezPath::new();
+                    for (i, &(px, py)) in points.iter().enumerate() {
+                        let gx = f64::from(ox + px * scale);
+                        let gy = f64::from(oy + py * scale);
+                        if i == 0 {
+                            p.move_to((gx, gy));
+                        } else {
+                            p.line_to((gx, gy));
+                        }
+                    }
+                    if closed {
+                        p.close_path();
+                    }
+                    ctx.commands.push(DrawCmd::Path {
+                        path: p,
+                        fill: fill.map(|c| ResolvedPaint::Solid(svg_color_to_rgba(&c))),
+                        stroke: stroke
+                            .map(|c| (svg_color_to_rgba(&c), (stroke_width * scale).max(0.8), false)),
+                        opacity,
+                    });
+                }
+            }
+            SvgPrimitive::Text {
+                x: tx,
+                y: ty,
+                text,
+                font_size,
+                bold,
+                anchor,
+                fill,
+            } => {
+                let sz = (font_size * scale).clamp(8.0, 120.0);
+                let fs = if bold {
+                    StudioFontStyle::Bold
+                } else {
+                    StudioFontStyle::Regular
+                };
+                let tw = ctx.fonts.measure_width_px(&text, sz, fs);
+                let shift = match anchor.as_str() {
+                    "middle" => tw * 0.5,
+                    "end" => tw,
+                    _ => 0.0,
+                };
+                ctx.commands.push(DrawCmd::TextLine {
+                    text,
+                    x: ox + tx * scale - shift,
+                    baseline_y: oy + ty * scale,
+                    size_px: sz,
+                    style: fs,
+                    color: svg_color_to_rgba(&fill),
+                    letter_spacing: 0.0,
+                    opacity,
+                });
+            }
+        }
+    }
+}
+
+/// Minimal zero-dep RFC 4648 Base64 decoder (ignores whitespace) for inline PNG/WebP data.
+fn decode_base64_clean(raw: &str) -> Option<Vec<u8>> {
+    let trimmed = raw
+        .trim()
+        .strip_prefix("data:image/png;base64,")
+        .or_else(|| raw.trim().strip_prefix("data:image/webp;base64,"))
+        .unwrap_or(raw.trim());
+    let mut out = Vec::with_capacity((trimmed.len() / 4) * 3);
+    let mut buf = 0u32;
+    let mut bits = 0u8;
+    for b in trimmed.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b'\n' | b'\r' | b' ' | b'\t' => continue,
+            _ => return None,
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Some(out)
+}

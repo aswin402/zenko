@@ -73,6 +73,10 @@ const ACTION_LABELS: Readonly<Record<string, string>> = {
   preview: 'Rasterized Preview',
   verify: 'Verified Document',
   digest_archive: 'Digested Archive',
+  create_image: 'Rendered Image',
+  create_svg: 'Created Vector SVG',
+  create_diagram: 'Generated Diagram',
+  render_template: 'Rendered Studio Card',
   diff: 'Compared Documents',
   visual_diff: 'Visual Diff',
 }

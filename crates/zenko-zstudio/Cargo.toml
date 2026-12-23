@@ -1,0 +1,21 @@
+[package]
+name = "zenko-zstudio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Zenko ZStudio — 100% pure-Rust browserless visual media, SVG, diagram, and motion graphics engine"
+
+[dependencies]
+flate2.workspace = true
+gif.workspace = true
+image-webp.workspace = true
+png.workspace = true
+rustybuzz.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+vello_cpu.workspace = true
+zenko-zcraft.workspace = true

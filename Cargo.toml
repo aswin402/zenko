@@ -5,6 +5,7 @@ members = [
     "crates/zenko-memory",
     "crates/zenko-providers",
     "crates/zenko-zcraft",
+    "crates/zenko-zstudio",
     "crates/zenko-tools",
     "crates/zenko-runtime",
     "crates/zenko-gateways",
@@ -14,7 +15,7 @@ members = [
 default-members = ["crates/zenko-cli"]
 
 [workspace.package]
-version = "0.1.272"
+version = "0.1.273"
 edition = "2024"
 license = "MIT"
 authors = ["Aswin <aswin402>"]
@@ -29,6 +30,7 @@ zenko-providers = { path = "crates/zenko-providers" }
 zenko-browser-core = { path = "../zenko-browser/crates/zenko-browser-core" }
 zenko-browser = { path = "../zenko-browser/crates/zenko-browser" }
 zenko-zcraft = { path = "crates/zenko-zcraft" }
+zenko-zstudio = { path = "crates/zenko-zstudio" }
 zenko-tools = { path = "crates/zenko-tools" }
 zenko-runtime = { path = "crates/zenko-runtime" }
 zenko-gateways = { path = "crates/zenko-gateways" }
@@ -100,6 +102,13 @@ krilla = { version = "0.8.2", default-features = false, features = ["raster-imag
 hayro = { version = "0.10.0", features = ["embed-fonts", "embed-cmaps"] }
 lopdf = "0.48.0"
 ttf-parser = "0.25.1"
+
+# Pure-Rust programmatic visual media & motion engine (Zenko ZStudio — reuses already-locked graphics crates)
+vello_cpu = { version = "0.4.0", default-features = false, features = ["std", "png", "text", "u8_pipeline"] }
+rustybuzz = "0.20.1"
+image-webp = "0.2.5"
+gif = "0.14.2"
+png = "0.18.1"
 
 # CLI, TUI & Allocator
 clap = { version = "4.5", features = ["derive", "env"] }
