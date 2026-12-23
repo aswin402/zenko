@@ -19,39 +19,53 @@ use async_trait::async_trait;
 use chrono::Utc;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
-    HUB_SUBDIR_ZSTUDIO, Result, RiskLevel, TOOL_ZSTUDIO, Tool, ToolConcurrency, ToolContext,
-    ToolExposure, ToolOutput, ToolSet, ToolSpec, VOICE_KOKORO_DEFAULT_MODEL_ID,
-    VOICE_KOKORO_DEFAULT_VOICE, ZCRAFT_VISION_MAX_IMAGE_BYTES, ZSTUDIO_ACTIONS, ZStudioAction,
-    ZenkoError, is_zstudio_args_mutating,
+    BrowserDisplayMode, BrowserEmulateSpec, HUB_SUBDIR_ZSTUDIO, Result, RiskLevel, TOOL_ZSTUDIO,
+    Tool, ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet, ToolSpec,
+    VOICE_KOKORO_DEFAULT_MODEL_ID, VOICE_KOKORO_DEFAULT_VOICE, ZCRAFT_VISION_MAX_IMAGE_BYTES,
+    ZSTUDIO_ACTIONS, ZStudioAction, ZenkoError, is_zstudio_args_mutating,
 };
 use zenko_providers::{
     is_local_voice_model_installed, strip_markdown_for_speech, synthesize_native_tts,
 };
-use zenko_zcraft::constants::{DOCUMENT_THEMES, MAX_DOC_FILE_BYTES};
+use zenko_zcraft::constants::{
+    DEFAULT_DECK_THEME_ID, DOCUMENT_THEMES, MAX_DOC_FILE_BYTES, resolve_theme,
+};
 use zenko_zstudio::{
     BrandKitSpec, CANVAS_PRESETS, CaptionStyle, DIAGRAM_KIND_NAMES, DeckToVideoOptions,
-    DiagramSpec, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS, STUDIO_RECIPES, STUDIO_TEMPLATES,
-    STUDIO_VIDEO_FORMATS, SafeZoneProfile, SceneTransitionKind, SfxEvent, StudioAnimFormat,
-    StudioCanvasSpec, StudioImageFormat, StudioMotionSpec, StudioVideoFormat, VideoEncoderMode,
-    ZStudioError, analyze_reference_gif_bytes, analyze_reference_rgba_sequence, analyze_wav_audio,
-    apply_brand_kit_to_motion, compare_png_renders, compile_markdown_to_motion_spec,
-    compile_pdf_to_motion_spec, compile_pptx_to_motion_spec, compile_studio_recipe,
-    compile_website_to_motion_spec, concat_scene_wav_tracks, decode_png_to_rgba8,
-    extract_brand_from_html_or_css, ffmpeg_is_available, list_studio_recipes,
-    list_studio_templates, mix_voice_bgm_and_sfx, parse_srt, parse_vtt,
+    DiagramSpec, HtmlCompileOptions, HtmlRenderEngineMode, MAX_ANIM_FRAMES, STUDIO_ANIM_FORMATS,
+    STUDIO_IMAGE_FORMATS, STUDIO_RECIPES, STUDIO_TEMPLATES, STUDIO_VIDEO_FORMATS, SafeZoneProfile,
+    SceneTransitionKind, SfxEvent, StudioAnimFormat, StudioCanvasSpec, StudioImageFormat,
+    StudioMotionSpec, StudioVideoFormat, VideoEncoderMode, ZStudioError,
+    analyze_reference_gif_bytes, analyze_reference_rgba_sequence, analyze_wav_audio,
+    apply_brand_kit_to_motion, compare_png_renders, compile_html_to_canvas, compile_html_to_motion,
+    compile_markdown_to_motion_spec, compile_pdf_to_motion_spec, compile_pptx_to_motion_spec,
+    compile_studio_recipe, compile_website_to_motion_spec, concat_scene_wav_tracks,
+    decode_png_to_rgba8, detect_browser_required_features, encode_pixmaps_to_animated_webp,
+    encode_pixmaps_to_apng, encode_pixmaps_to_gif, encode_pixmaps_to_video, encode_rgba8_to_webp,
+    extract_brand_from_html_or_css, ffmpeg_is_available, html_has_scene_blocks,
+    list_studio_recipes, list_studio_templates, mix_voice_bgm_and_sfx, parse_srt, parse_vtt,
     reflow_motion_spec_for_preset, render_motion_storyboard_with_safe_zone, render_snapshot_frames,
     render_studio_animation, render_studio_diagram, render_studio_scene, render_studio_template,
-    render_studio_video, sanitize_slug, serialize_srt, split_text_to_caption_cues,
-    wav_duration_sec,
+    render_studio_video, resolve_canvas_preset, rgba8_to_premul_pixmap, sanitize_slug,
+    serialize_srt, split_text_to_caption_cues, wav_duration_sec, wrap_html_for_browser_capture,
 };
 
-pub struct ZStudioTool;
+pub struct ZStudioTool {
+    browser: Option<Arc<zenko_browser::BrowserManager>>,
+}
 
 impl ZStudioTool {
     pub fn new() -> Self {
-        Self
+        Self { browser: None }
+    }
+
+    pub fn with_browser(mut self, browser: Arc<zenko_browser::BrowserManager>) -> Self {
+        self.browser = Some(browser);
+        self
     }
 }
 
@@ -83,7 +97,9 @@ impl Tool for ZStudioTool {
         let templates: Vec<&str> = STUDIO_TEMPLATES.iter().map(|t| t.id).collect();
         let themes: Vec<&str> = DOCUMENT_THEMES.iter().map(|t| t.id).collect();
         let props: serde_json::Map<String, Value> = [
-            ("action", json!({ "type": "string", "enum": ZSTUDIO_ACTIONS, "description": "Studio action: `list_templates`, `list_presets`, `render_template`, `create_diagram`, `create_svg`, `create_image`, `render_storyboard`, `create_animation`, `create_video`, or `deck_to_video`." })),
+            ("action", json!({ "type": "string", "enum": ZSTUDIO_ACTIONS, "description": "Studio action: `list_templates`, `list_presets`, `list_recipes`, `render_template`, `render_recipe`, `render_html`, `create_diagram`, `create_svg`, `create_image`, `render_storyboard`, `snapshot_frames`, `compare_renders`, `create_animation`, `create_video`, `deck_to_video`, `website_to_video`, `brand_kit`, `analyze_audio`, or `analyze_reference`." })),
+            ("engine", json!({ "type": "string", "enum": ["auto", "pure_rust", "browser"], "description": "Execution engine for `render_html`: `auto` compiles standard HTML/CSS/Tailwind in pure Rust (~5-15ms, zero browser) and routes `<canvas>`/`<script>`/`backdrop-filter`/3D CSS/`@keyframes` through headless `zenko-browser`; `pure_rust` forces pure-Rust compilation; `browser` forces headless `zenko-browser` capture." })),
+            ("duration_sec", json!({ "type": "number", "description": "Total duration in seconds for browser-captured animated `render_html` (when HTML uses JS/CSS animations instead of `<section data-scene data-duration>`)." })),
             ("output", json!({ "type": "string", "description": "Optional output path (defaults to `hub:zstudio/<slug>_<timestamp>.<ext>`). Extension infers format (`svg`, `png`, `webp`, `gif`, `mp4`, `webm`)." })),
             ("format", json!({ "type": "string", "enum": ["svg", "png", "webp", "gif", "apng", "animated_svg", "mp4", "webm"], "description": "Explicit output format (`svg`, `png`, `webp` for stills; `gif`, `apng`, `webp`, `animated_svg` for animations; `mp4`, `webm` for videos)." })),
             ("encoder", json!({ "type": "string", "enum": ["auto", "pure_rust", "ffmpeg"], "description": "Video encoder mode (`auto` uses host ffmpeg when available and pure-Rust H.264 Baseline MP4 otherwise; `pure_rust` forces zero-external-dep pure-Rust MP4)." })),
@@ -133,7 +149,7 @@ impl Tool for ZStudioTool {
             ("path_a", json!({ "type": "string", "description": "First PNG render path for `compare_renders`." })),
             ("path_b", json!({ "type": "string", "description": "Second PNG render path for `compare_renders`." })),
             ("url", json!({ "type": "string", "description": "Public `https://` website URL for `website_to_video` or `brand_kit` (`op: extract`)." })),
-            ("html", json!({ "type": "string", "description": "Optional inline HTML/CSS string for `website_to_video` or `brand_kit` (`op: extract`)." })),
+            ("html", json!({ "type": "string", "description": "Inline HTML + `<style>` CSS + Tailwind string for `render_html` (supports single-frame SVG/PNG/WebP and `<section data-scene data-duration data-transition data-entrance data-caption>` animated GIF/APNG/WebP/MP4/WebM), `website_to_video`, or `brand_kit` (`op: extract`)." })),
             ("screenshot_path", json!({ "type": "string", "description": "Optional local PNG screenshot path embedded inside `website_to_video` browser mockup." })),
             ("layers", json!({ "type": "array", "items": { "type": "object" }, "description": "Optional absolute/overlay `SceneNode` layers." })),
             ("kind", json!({ "type": "string", "enum": DIAGRAM_KIND_NAMES, "description": "Diagram kind for `create_diagram`." })),
@@ -152,7 +168,7 @@ impl Tool for ZStudioTool {
         .collect();
         ToolSpec {
             name: TOOL_ZSTUDIO.into(),
-            description: "100% pure-Rust browserless visual media, motion graphics & video studio (ZStudio): generate crisp SVG, PNG, and WebP graphics, syntax-highlighted code/terminal cards, KPI dashboards, social OG cards, Sugiyama diagrams, multi-scene animations (GIF, APNG, Animated WebP, Animated SVG), 3x3 Storyboard QA sheets, fast-start H.264 MP4/WebM videos with optional local Kokoro TTS voiceover, and ZCraft PPTX/PDF/Markdown deck-to-video compilation.".into(),
+            description: "Hybrid pure-Rust visual media, HTML/CSS/Tailwind compiler, motion graphics & video studio (ZStudio): generate crisp SVG, PNG, and WebP graphics, render arbitrary HTML + CSS/Tailwind (`render_html`, pure-Rust by default with automatic headless `zenko-browser` fallback for `<canvas>`/JS/3D CSS/WebGL), syntax-highlighted code/terminal cards, KPI dashboards, social OG cards, Sugiyama diagrams, multi-scene animations (GIF, APNG, Animated WebP, Animated SVG), 3x3 Storyboard QA sheets, fast-start H.264 MP4/WebM videos with local Kokoro TTS voiceover + studio audio DSP, and ZCraft PPTX/PDF/Markdown deck-to-video compilation.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": props,
@@ -182,6 +198,9 @@ impl Tool for ZStudioTool {
             ZStudioAction::ListRecipes => Ok(handle_list_recipes(&args)),
             ZStudioAction::RenderTemplate => handle_render_template(ctx, &args).await,
             ZStudioAction::RenderRecipe => handle_render_recipe(ctx, &args).await,
+            ZStudioAction::RenderHtml => {
+                Box::pin(handle_render_html(ctx, self.browser.as_deref(), &args)).await
+            }
             ZStudioAction::CreateDiagram => handle_create_diagram(ctx, &args).await,
             ZStudioAction::CreateSvg => handle_create_scene(ctx, &args, StudioImageFormat::Svg).await,
             ZStudioAction::CreateImage => {
@@ -419,6 +438,8 @@ fn parse_motion_spec(args: &Value) -> std::result::Result<StudioMotionSpec, ZStu
             "path_b",
             "url",
             "html",
+            "engine",
+            "duration_sec",
             "screenshot_path",
             "save_to_vault",
             "attach_preview",
@@ -1598,6 +1619,792 @@ async fn handle_analyze_reference(
         })
         .to_string(),
     ))
+}
+
+#[derive(Debug, Clone, Copy)]
+enum HtmlTargetKind {
+    Still(StudioImageFormat),
+    Anim(StudioAnimFormat),
+    Video(StudioVideoFormat),
+}
+
+impl HtmlTargetKind {
+    fn is_vector(self) -> bool {
+        matches!(
+            self,
+            Self::Still(StudioImageFormat::Svg) | Self::Anim(StudioAnimFormat::AnimatedSvg)
+        )
+    }
+}
+
+fn resolve_html_target(args: &Value, is_multi_frame_hint: bool) -> HtmlTargetKind {
+    let raw = args
+        .get("format")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .or_else(|| {
+            args.get("output")
+                .and_then(Value::as_str)
+                .and_then(|p| Path::new(p).extension().and_then(|e| e.to_str()))
+                .map(|s| s.trim().to_ascii_lowercase())
+        });
+    match raw.as_deref() {
+        Some("svg") => HtmlTargetKind::Still(StudioImageFormat::Svg),
+        Some("png") => HtmlTargetKind::Still(StudioImageFormat::Png),
+        Some("webp") => {
+            if is_multi_frame_hint {
+                HtmlTargetKind::Anim(StudioAnimFormat::Webp)
+            } else {
+                HtmlTargetKind::Still(StudioImageFormat::Webp)
+            }
+        }
+        Some("gif") => HtmlTargetKind::Anim(StudioAnimFormat::Gif),
+        Some("apng") => HtmlTargetKind::Anim(StudioAnimFormat::Apng),
+        Some("animated_svg" | "asvg") => HtmlTargetKind::Anim(StudioAnimFormat::AnimatedSvg),
+        Some("mp4" | "m4v") => HtmlTargetKind::Video(StudioVideoFormat::Mp4),
+        Some("webm") => HtmlTargetKind::Video(StudioVideoFormat::Webm),
+        _ => {
+            if is_multi_frame_hint {
+                HtmlTargetKind::Video(StudioVideoFormat::Mp4)
+            } else {
+                HtmlTargetKind::Still(StudioImageFormat::Png)
+            }
+        }
+    }
+}
+
+fn resolve_html_target_dims(args: &Value) -> (u32, u32) {
+    let preset = args
+        .get("preset")
+        .and_then(Value::as_str)
+        .and_then(resolve_canvas_preset);
+    let w = args
+        .get("width")
+        .and_then(Value::as_u64)
+        .map(|v| v as u32)
+        .or_else(|| preset.map(|p| p.width))
+        .unwrap_or(1200)
+        .clamp(64, 4096);
+    let h = args
+        .get("height")
+        .and_then(Value::as_u64)
+        .map(|v| v as u32)
+        .or_else(|| preset.map(|p| p.height))
+        .unwrap_or(630)
+        .clamp(64, 4096);
+    (w, h)
+}
+
+const BROWSER_CAPTURE_MAX_FRAMES: u32 = 240;
+
+async fn capture_html_frames_via_browser(
+    browser: &zenko_browser::BrowserManager,
+    wrapped_html: String,
+    width: u32,
+    height: u32,
+    fps: u16,
+    frame_count: u32,
+) -> std::result::Result<Vec<Vec<u8>>, ZStudioError> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| ZStudioError::render(format!("ephemeral loopback bind failed: {e}")))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| ZStudioError::render(format!("ephemeral loopback addr failed: {e}")))?
+        .port();
+
+    let body = wrapped_html.into_bytes();
+    let mut http_resp = Vec::with_capacity(body.len() + 160);
+    http_resp.extend_from_slice(
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .as_bytes(),
+    );
+    http_resp.extend_from_slice(&body);
+    let resp_arc = Arc::new(http_resp);
+
+    let server_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let resp = resp_arc.clone();
+            tokio::spawn(async move {
+                let mut req_buf = [0u8; 2048];
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_millis(750),
+                    stream.read(&mut req_buf),
+                )
+                .await;
+                let _ = stream.write_all(&resp).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    let local_url = format!("http://127.0.0.1:{port}/index.html");
+    let ws_name = "zstudio";
+
+    let open_res = browser
+        .open(
+            Some(BrowserDisplayMode::Headless),
+            None,
+            None,
+            None,
+            Some((width, height)),
+            None,
+        )
+        .await;
+    if let Err(err) = open_res {
+        server_task.abort();
+        return Err(ZStudioError::render(format!(
+            "zenko-browser headless launch failed: {err}"
+        )));
+    }
+
+    let _ = browser
+        .emulate(
+            &BrowserEmulateSpec {
+                viewport_width: Some(width),
+                viewport_height: Some(height),
+                device_scale_factor: Some(1.0),
+                ..Default::default()
+            },
+            Some(ws_name),
+        )
+        .await;
+
+    let nav_res = browser
+        .navigate(&local_url, true, Some(ws_name), true)
+        .await;
+    let (_final_url, _title, tab_info) = match nav_res {
+        Ok(tuple) => tuple,
+        Err(err) => {
+            server_task.abort();
+            return Err(ZStudioError::render(format!(
+                "zenko-browser loopback capture blocked or failed (ensure `[browser].allow_localhost = true`): {err}"
+            )));
+        }
+    };
+
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+
+    let safe_frames = frame_count.clamp(1, BROWSER_CAPTURE_MAX_FRAMES.min(MAX_ANIM_FRAMES));
+    let safe_fps = fps.clamp(1, 60);
+    let mut captured: Vec<Vec<u8>> = Vec::with_capacity(safe_frames as usize);
+    let mut capture_err: Option<ZStudioError> = None;
+
+    for idx in 0..safe_frames {
+        let t_sec = f64::from(idx) / f64::from(safe_fps);
+        let seek_js = format!(
+            "window.__zenkoSeek && window.__zenkoSeek({t_sec:.5}, {idx}, {safe_fps})"
+        );
+        let _ = browser.eval_js(&seek_js, Some(ws_name)).await;
+        if safe_frames > 1 {
+            tokio::time::sleep(std::time::Duration::from_millis(16)).await;
+        }
+        match browser.screenshot(false, false, Some(ws_name)).await {
+            Ok((png_bytes, _, _, _)) => captured.push(png_bytes),
+            Err(err) => {
+                capture_err = Some(ZStudioError::render(format!(
+                    "zenko-browser screenshot failed at frame {idx}: {err}"
+                )));
+                break;
+            }
+        }
+    }
+
+    let _ = browser.close_tab(Some(&tab_info.id)).await;
+    server_task.abort();
+
+    if let Some(err) = capture_err {
+        return Err(err);
+    }
+    if captured.is_empty() {
+        return Err(ZStudioError::render(
+            "zenko-browser capture yielded 0 frames",
+        ));
+    }
+    Ok(captured)
+}
+
+#[inline(never)]
+async fn handle_render_html(
+    ctx: &ToolContext,
+    browser: Option<&zenko_browser::BrowserManager>,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    let (html_text, default_stem) = if let Some(inline_html) = args
+        .get("html")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        (
+            inline_html.to_string(),
+            args.get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("html-render")
+                .to_string(),
+        )
+    } else if let Some(raw_path) = args
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let (resolved, bytes) = read_jailed_media_bytes(ctx, raw_path).await?;
+        let stem = resolved
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("html-render")
+            .to_string();
+        (String::from_utf8_lossy(&bytes).into_owned(), stem)
+    } else {
+        return Err(ZStudioError::invalid_arg(
+            "missing required `html` string or jailed `.html` `path` for `render_html`",
+            "Pass `html: \"<div class='bg-[#0a0a0b] p-8'>...</div>\"` or `path: \"card.html\"`.",
+        ));
+    };
+
+    let engine_mode = args
+        .get("engine")
+        .and_then(Value::as_str)
+        .and_then(HtmlRenderEngineMode::parse)
+        .unwrap_or(HtmlRenderEngineMode::Auto);
+    let browser_features = detect_browser_required_features(&html_text);
+    let has_scenes = html_has_scene_blocks(&html_text);
+    let explicit_duration = args
+        .get("duration_sec")
+        .and_then(Value::as_f64)
+        .map(|d| d.clamp(0.25, 30.0));
+    let target = resolve_html_target(args, has_scenes || explicit_duration.is_some());
+
+    if target.is_vector() && matches!(engine_mode, HtmlRenderEngineMode::Browser) {
+        return Err(ZStudioError::invalid_arg(
+            "vector SVG output is only supported by `engine: \"pure_rust\"` (or `\"auto\"`)",
+            "Use `engine: \"pure_rust\"` for crisp SVG or switch `format` to `png`/`webp`/`mp4` for browser capture.",
+        ));
+    }
+
+    let wants_browser = !target.is_vector()
+        && match engine_mode {
+            HtmlRenderEngineMode::Browser => true,
+            HtmlRenderEngineMode::PureRust => false,
+            HtmlRenderEngineMode::Auto => !browser_features.is_empty() && browser.is_some(),
+        };
+
+    let mut fallback_note: Option<String> = None;
+
+    if wants_browser {
+        match browser {
+            Some(bm) => {
+                let (width, height) = resolve_html_target_dims(args);
+                let fps = args
+                    .get("fps")
+                    .and_then(Value::as_u64)
+                    .map(|v| (v as u16).clamp(1, 30))
+                    .unwrap_or(15);
+                let dur_sec = explicit_duration.unwrap_or(3.0);
+                let frame_count = match target {
+                    HtmlTargetKind::Still(_) => 1,
+                    HtmlTargetKind::Anim(_) | HtmlTargetKind::Video(_) => {
+                        ((dur_sec * f64::from(fps)).round() as u32)
+                            .clamp(2, BROWSER_CAPTURE_MAX_FRAMES.min(MAX_ANIM_FRAMES))
+                    }
+                };
+                let theme = resolve_theme(
+                    args.get("theme")
+                        .and_then(Value::as_str)
+                        .or(Some(DEFAULT_DECK_THEME_ID)),
+                );
+                let bg_hex = format!(
+                    "#{:02x}{:02x}{:02x}",
+                    theme.page_bg.r, theme.page_bg.g, theme.page_bg.b
+                );
+                let wrapped = wrap_html_for_browser_capture(&html_text, width, height, &bg_hex);
+                match capture_html_frames_via_browser(bm, wrapped, width, height, fps, frame_count)
+                    .await
+                {
+                    Ok(png_frames) => {
+                        return finalize_browser_html_capture(
+                            ctx,
+                            args,
+                            &default_stem,
+                            target,
+                            png_frames,
+                            width,
+                            height,
+                            fps,
+                            &browser_features,
+                        )
+                        .await;
+                    }
+                    Err(err) if matches!(engine_mode, HtmlRenderEngineMode::Browser) => {
+                        return Err(err);
+                    }
+                    Err(err) => {
+                        fallback_note = Some(format!(
+                            "Auto-fallback to pure-Rust HTML compiler (browser capture unavailable: {err})"
+                        ));
+                    }
+                }
+            }
+            None => {
+                let msg = "zenko-browser runtime is not attached to this tool registry";
+                if matches!(engine_mode, HtmlRenderEngineMode::Browser) {
+                    return Err(ZStudioError::render(msg));
+                }
+                fallback_note = Some(format!("Auto-fallback to pure-Rust HTML compiler ({msg})"));
+            }
+        }
+    }
+
+    // ── Path A: 100% Pure-Rust HTML + CSS + Tailwind Compiler ────────────────
+    let opts = HtmlCompileOptions {
+        preset: args.get("preset").and_then(Value::as_str).map(ToOwned::to_owned),
+        width: args.get("width").and_then(Value::as_u64).map(|v| v as u32),
+        height: args.get("height").and_then(Value::as_u64).map(|v| v as u32),
+        theme: args.get("theme").and_then(Value::as_str).map(ToOwned::to_owned),
+        title: args.get("title").and_then(Value::as_str).map(ToOwned::to_owned),
+        fps: args.get("fps").and_then(Value::as_u64).map(|v| v as u16),
+    };
+
+    match target {
+        HtmlTargetKind::Still(fmt) => {
+            let html_owned = html_text;
+            let (bytes, receipt) = tokio::task::spawn_blocking(move || {
+                let canvas = compile_html_to_canvas(&html_owned, &opts)?;
+                render_studio_scene(&canvas, fmt)
+            })
+            .await
+            .map_err(|e| ZStudioError::render(format!("render_html worker failed: {e}")))??;
+
+            let mut out = finalize_studio_artifact(
+                ctx,
+                args,
+                "render_html",
+                &default_stem,
+                fmt,
+                bytes,
+                receipt,
+            )
+            .await?;
+            annotate_html_engine_fields(
+                &mut out,
+                "pure_rust",
+                &browser_features,
+                fallback_note.as_deref(),
+            );
+            Ok(out)
+        }
+        HtmlTargetKind::Anim(anim_fmt) => {
+            let brand = load_optional_brand_kit(ctx, args).await?;
+            let html_owned = html_text;
+            let (bytes, receipt) = tokio::task::spawn_blocking(move || {
+                let (mut motion, _) = compile_html_to_motion(&html_owned, &opts)?;
+                if let Some(ref kit) = brand {
+                    apply_brand_kit_to_motion(&mut motion, kit);
+                }
+                render_studio_animation(&motion, anim_fmt)
+            })
+            .await
+            .map_err(|e| ZStudioError::render(format!("render_html animation worker failed: {e}")))??;
+
+            let raw_out = args
+                .get("output")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| default_vault_output(&default_stem, anim_fmt.extension()));
+            let out_path = resolve_output_path(ctx, &raw_out)?;
+            let vault_ref = write_output_with_vault(ctx, args, &out_path, &bytes).await?;
+            let display_out =
+                format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+
+            let mut output = ToolOutput::ok(
+                json!({
+                    "success": true,
+                    "action": "render_html",
+                    "engine_used": "pure_rust",
+                    "browser_features_detected": browser_features,
+                    "engine_fallback_note": fallback_note,
+                    "output": display_out,
+                    "vault_path": vault_ref,
+                    "format": receipt.format,
+                    "mime_type": anim_fmt.mime_type(),
+                    "width": receipt.width,
+                    "height": receipt.height,
+                    "fps": receipt.fps,
+                    "total_frames": receipt.total_frames,
+                    "duration_sec": receipt.duration_sec,
+                    "scene_count": receipt.scene_count,
+                    "bytes": receipt.bytes,
+                })
+                .to_string(),
+            );
+            output.metadata = Some(json!({
+                "path": out_path.display().to_string(),
+                "hub_path": vault_ref,
+                "bytes": bytes.len(),
+                "vision_attached": false,
+            }));
+            Ok(output)
+        }
+        HtmlTargetKind::Video(vid_fmt) => {
+            let html_owned = html_text;
+            let (mut motion, mut scripts) = tokio::task::spawn_blocking(move || {
+                compile_html_to_motion(&html_owned, &opts)
+            })
+            .await
+            .map_err(|e| ZStudioError::render(format!("render_html compile worker failed: {e}")))??;
+
+            if let Some(brand) = load_optional_brand_kit(ctx, args).await? {
+                apply_brand_kit_to_motion(&mut motion, &brand);
+            }
+            let overrides = extract_narration_overrides(args, motion.scenes.len());
+            scripts.resize(motion.scenes.len(), None);
+            for (slot, ov) in scripts.iter_mut().zip(overrides.into_iter()) {
+                if ov.is_some() {
+                    *slot = ov;
+                }
+            }
+
+            let stem = motion.title.clone().unwrap_or(default_stem);
+            let encoder_mode = resolve_video_encoder_mode(args);
+            let voiceover = synthesize_scene_voiceover(ctx, args, &mut motion, &scripts).await;
+            let (wav_for_render, srt_text) =
+                prepare_audio_and_subtitles(ctx, args, &mut motion, voiceover.wav_bytes.clone())
+                    .await?;
+
+            if let Some(variants) = extract_variants_list(args) {
+                let mut out = render_multi_aspect_variants(
+                    ctx,
+                    args,
+                    "render_html",
+                    &stem,
+                    &motion,
+                    &variants,
+                    vid_fmt,
+                    encoder_mode,
+                    wav_for_render.as_deref(),
+                    voiceover,
+                )
+                .await?;
+                annotate_html_engine_fields(
+                    &mut out,
+                    "pure_rust",
+                    &browser_features,
+                    fallback_note.as_deref(),
+                );
+                return Ok(out);
+            }
+
+            let (bytes, receipt) = tokio::task::spawn_blocking(move || {
+                render_studio_video(&motion, vid_fmt, encoder_mode, wav_for_render.as_deref())
+            })
+            .await
+            .map_err(|e| ZStudioError::render(format!("render_html video worker failed: {e}")))??;
+
+            let mut out = finalize_video_output(
+                ctx,
+                args,
+                "render_html",
+                &stem,
+                vid_fmt,
+                bytes,
+                receipt,
+                voiceover,
+                srt_text,
+            )
+            .await?;
+            annotate_html_engine_fields(
+                &mut out,
+                "pure_rust",
+                &browser_features,
+                fallback_note.as_deref(),
+            );
+            Ok(out)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finalize_browser_html_capture(
+    ctx: &ToolContext,
+    args: &Value,
+    stem: &str,
+    target: HtmlTargetKind,
+    png_frames: Vec<Vec<u8>>,
+    width: u32,
+    height: u32,
+    fps: u16,
+    browser_features: &[&'static str],
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    match target {
+        HtmlTargetKind::Still(fmt) => {
+            let first_png = png_frames
+                .into_iter()
+                .next()
+                .ok_or_else(|| ZStudioError::render("browser capture returned no frame"))?;
+            let bytes = tokio::task::spawn_blocking(move || -> std::result::Result<Vec<u8>, ZStudioError> {
+                let (pw, ph, rgba) = decode_png_to_rgba8(&first_png)?;
+                match fmt {
+                    StudioImageFormat::Png => {
+                        if pw == width && ph == height {
+                            Ok(first_png)
+                        } else {
+                            let pm = rgba8_to_premul_pixmap(pw, ph, &rgba, width, height)?;
+                            pm.into_png()
+                                .map_err(|e| ZStudioError::encode(format!("PNG encode failed: {e}")))
+                        }
+                    }
+                    StudioImageFormat::Webp => {
+                        if pw == width && ph == height {
+                            encode_rgba8_to_webp(pw, ph, &rgba)
+                        } else {
+                            let pm = rgba8_to_premul_pixmap(pw, ph, &rgba, width, height)?;
+                            let straight = zenko_zstudio::pixmap_to_straight_rgba8(&pm);
+                            encode_rgba8_to_webp(width, height, &straight)
+                        }
+                    }
+                    StudioImageFormat::Svg => Err(ZStudioError::invalid_arg(
+                        "vector SVG cannot be encoded from browser pixel capture",
+                        "Use `engine: \"pure_rust\"`.",
+                    )),
+                }
+            })
+            .await
+            .map_err(|e| ZStudioError::render(format!("browser still decode failed: {e}")))??;
+
+            let raw_out = args
+                .get("output")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| default_vault_output(stem, fmt.extension()));
+            let out_path = resolve_output_path(ctx, &raw_out)?;
+            let vault_ref = write_output_with_vault(ctx, args, &out_path, &bytes).await?;
+            let display_out =
+                format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+
+            let attach_preview = args
+                .get("attach_preview")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let vision_attached =
+                attach_preview && !bytes.is_empty() && bytes.len() <= ZCRAFT_VISION_MAX_IMAGE_BYTES;
+            let mut output = ToolOutput::ok(
+                json!({
+                    "success": true,
+                    "action": "render_html",
+                    "engine_used": "zenko_browser",
+                    "browser_features_detected": browser_features,
+                    "output": display_out,
+                    "vault_path": vault_ref,
+                    "format": fmt.extension(),
+                    "mime_type": fmt.mime_type(),
+                    "width": width,
+                    "height": height,
+                    "bytes": bytes.len(),
+                })
+                .to_string(),
+            );
+            output.metadata = Some(json!({
+                "path": out_path.display().to_string(),
+                "hub_path": vault_ref,
+                "bytes": bytes.len(),
+                "vision_attached": vision_attached,
+            }));
+            Ok(output)
+        }
+        HtmlTargetKind::Anim(anim_fmt) => {
+            let total_frames = png_frames.len() as u32;
+            let bytes = tokio::task::spawn_blocking(move || -> std::result::Result<Vec<u8>, ZStudioError> {
+                let mut pixmaps = Vec::with_capacity(png_frames.len());
+                for png in &png_frames {
+                    let (pw, ph, rgba) = decode_png_to_rgba8(png)?;
+                    pixmaps.push(rgba8_to_premul_pixmap(pw, ph, &rgba, width, height)?);
+                }
+                match anim_fmt {
+                    StudioAnimFormat::Gif => encode_pixmaps_to_gif(&pixmaps, width, height, fps),
+                    StudioAnimFormat::Apng => encode_pixmaps_to_apng(&pixmaps, width, height, fps),
+                    StudioAnimFormat::Webp => {
+                        encode_pixmaps_to_animated_webp(&pixmaps, width, height, fps)
+                    }
+                    StudioAnimFormat::AnimatedSvg => Err(ZStudioError::invalid_arg(
+                        "animated SVG cannot be encoded from browser pixel capture",
+                        "Use `engine: \"pure_rust\"`.",
+                    )),
+                }
+            })
+            .await
+            .map_err(|e| ZStudioError::render(format!("browser anim encode failed: {e}")))??;
+
+            let raw_out = args
+                .get("output")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| default_vault_output(stem, anim_fmt.extension()));
+            let out_path = resolve_output_path(ctx, &raw_out)?;
+            let vault_ref = write_output_with_vault(ctx, args, &out_path, &bytes).await?;
+            let display_out =
+                format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+
+            let mut output = ToolOutput::ok(
+                json!({
+                    "success": true,
+                    "action": "render_html",
+                    "engine_used": "zenko_browser",
+                    "browser_features_detected": browser_features,
+                    "output": display_out,
+                    "vault_path": vault_ref,
+                    "format": anim_fmt.extension(),
+                    "mime_type": anim_fmt.mime_type(),
+                    "width": width,
+                    "height": height,
+                    "fps": fps,
+                    "total_frames": total_frames,
+                    "duration_sec": f64::from(total_frames) / f64::from(fps.max(1)),
+                    "bytes": bytes.len(),
+                })
+                .to_string(),
+            );
+            output.metadata = Some(json!({
+                "path": out_path.display().to_string(),
+                "hub_path": vault_ref,
+                "bytes": bytes.len(),
+                "vision_attached": false,
+            }));
+            Ok(output)
+        }
+        HtmlTargetKind::Video(vid_fmt) => {
+            let total_frames = png_frames.len() as u32;
+            let duration_sec = f64::from(total_frames) / f64::from(fps.max(1));
+            let encoder_mode = resolve_video_encoder_mode(args);
+
+            // Optional BGM / SFX mix for browser-captured video
+            let bgm_wav = if let Some(bgm_raw) = args
+                .get("bgm_path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let (_, b) = read_jailed_media_bytes(ctx, bgm_raw).await?;
+                Some(b)
+            } else {
+                None
+            };
+            let sfx: Vec<SfxEvent> = args
+                .get("sfx_events")
+                .and_then(|v| serde_json::from_value::<Vec<SfxEvent>>(v.clone()).ok())
+                .unwrap_or_default();
+            let audio_wav = if bgm_wav.is_some() || !sfx.is_empty() {
+                let bgm_base_db = args
+                    .get("bgm_base_db")
+                    .and_then(Value::as_f64)
+                    .map(|v| v as f32)
+                    .unwrap_or(-16.0);
+                let bgm_duck_db = args
+                    .get("bgm_duck_db")
+                    .and_then(Value::as_f64)
+                    .map(|v| v as f32)
+                    .unwrap_or(-12.0);
+                let mixed = tokio::task::spawn_blocking(move || {
+                    mix_voice_bgm_and_sfx(
+                        None,
+                        bgm_wav.as_deref(),
+                        &sfx,
+                        duration_sec.max(0.5),
+                        bgm_base_db,
+                        bgm_duck_db,
+                    )
+                })
+                .await
+                .map_err(|e| ZStudioError::render(format!("audio mix failed: {e}")))??;
+                Some(mixed)
+            } else {
+                None
+            };
+
+            let (bytes, encoder_used, has_audio) = tokio::task::spawn_blocking(move || {
+                let mut pixmaps = Vec::with_capacity(png_frames.len());
+                for png in &png_frames {
+                    let (pw, ph, rgba) = decode_png_to_rgba8(png)?;
+                    pixmaps.push(rgba8_to_premul_pixmap(pw, ph, &rgba, width, height)?);
+                }
+                encode_pixmaps_to_video(
+                    &pixmaps,
+                    width,
+                    height,
+                    fps,
+                    vid_fmt,
+                    encoder_mode,
+                    audio_wav.as_deref(),
+                )
+            })
+            .await
+            .map_err(|e| ZStudioError::render(format!("browser video encode failed: {e}")))??;
+
+            let receipt = zenko_zstudio::StudioVideoReceipt {
+                format: vid_fmt.extension().to_string(),
+                encoder_used: encoder_used.to_string(),
+                width,
+                height,
+                fps,
+                total_frames,
+                duration_sec,
+                scene_count: 1,
+                has_audio,
+                bytes: bytes.len(),
+            };
+            let voiceover = VoiceoverBuildOutcome {
+                wav_bytes: None,
+                voiceover_status: "disabled",
+                voiceover_note: None,
+            };
+            let mut out = finalize_video_output(
+                ctx,
+                args,
+                "render_html",
+                stem,
+                vid_fmt,
+                bytes,
+                receipt,
+                voiceover,
+                None,
+            )
+            .await?;
+            annotate_html_engine_fields(&mut out, "zenko_browser", browser_features, None);
+            Ok(out)
+        }
+    }
+}
+
+fn annotate_html_engine_fields(
+    output: &mut ToolOutput,
+    engine_used: &str,
+    browser_features: &[&'static str],
+    fallback_note: Option<&str>,
+) {
+    if let Ok(mut parsed) = serde_json::from_str::<Value>(&output.content)
+        && let Some(obj) = parsed.as_object_mut()
+    {
+        obj.insert("engine_used".into(), json!(engine_used));
+        obj.insert("browser_features_detected".into(), json!(browser_features));
+        if let Some(note) = fallback_note {
+            obj.insert("engine_fallback_note".into(), json!(note));
+        }
+        output.content = parsed.to_string();
+    }
 }
 
 async fn handle_website_to_video(

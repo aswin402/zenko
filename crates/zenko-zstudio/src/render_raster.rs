@@ -87,11 +87,124 @@ pub fn render_scene_to_webp(scene: &ResolvedScene) -> ZStudioResult<Vec<u8>> {
     let w = u32::from(pixmap.width());
     let h = u32::from(pixmap.height());
     let rgba = pixmap.take_rgba8(ImageAlphaType::Alpha);
-    let mut out = Vec::with_capacity((w as usize * h as usize) / 4);
+    encode_rgba8_to_webp(w, h, &rgba)
+}
+
+/// Encodes straight RGBA8 pixels directly to pure-Rust lossless WebP bytes.
+pub fn encode_rgba8_to_webp(width: u32, height: u32, rgba: &[u8]) -> ZStudioResult<Vec<u8>> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| ZStudioError::DimensionLimit {
+            message: format!("WebP dimensions {width}x{height} overflow"),
+        })?;
+    if rgba.len() != expected {
+        return Err(ZStudioError::encode(format!(
+            "RGBA8 buffer length {} does not match {}x{} ({expected} bytes)",
+            rgba.len(),
+            width,
+            height
+        )));
+    }
+    let mut out = Vec::with_capacity((expected / 16).max(1024));
     WebPEncoder::new(&mut out)
-        .encode(&rgba, w, h, WebpColorType::Rgba8)
+        .encode(rgba, width, height, WebpColorType::Rgba8)
         .map_err(|e| ZStudioError::encode(format!("WebP encoding failed: {e}")))?;
     Ok(out)
+}
+
+/// Converts straight RGBA8 pixels (bilinearly resized if source and target dimensions differ)
+/// into a premultiplied `vello_cpu::Pixmap` ready for GIF/APNG/WebP/MP4 encoding.
+pub fn rgba8_to_premul_pixmap(
+    src_w: u32,
+    src_h: u32,
+    rgba: &[u8],
+    target_w: u32,
+    target_h: u32,
+) -> ZStudioResult<Pixmap> {
+    let expected = (src_w as usize)
+        .checked_mul(src_h as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| ZStudioError::DimensionLimit {
+            message: format!("source dimensions {src_w}x{src_h} overflow"),
+        })?;
+    if rgba.len() != expected {
+        return Err(ZStudioError::render(format!(
+            "RGBA8 buffer length {} does not match {}x{} ({expected} bytes)",
+            rgba.len(),
+            src_w,
+            src_h
+        )));
+    }
+    let tw = u16::try_from(target_w).map_err(|_| ZStudioError::DimensionLimit {
+        message: format!("width {target_w} exceeds u16 rasterizer limit"),
+    })?;
+    let th = u16::try_from(target_h).map_err(|_| ZStudioError::DimensionLimit {
+        message: format!("height {target_h} exceeds u16 rasterizer limit"),
+    })?;
+    if tw == 0 || th == 0 || src_w == 0 || src_h == 0 {
+        return Err(ZStudioError::DimensionLimit {
+            message: "zero-dimension RGBA8 frame cannot be converted to Pixmap".into(),
+        });
+    }
+
+    let resized_owned;
+    let src_buf: &[u8] = if src_w == target_w && src_h == target_h {
+        rgba
+    } else {
+        resized_owned = resize_rgba8_bilinear(rgba, src_w, src_h, target_w, target_h);
+        &resized_owned
+    };
+
+    let mut pm = Pixmap::new(tw, th);
+    let dst = pm.data_as_u8_slice_mut();
+    for (d, s) in dst.chunks_exact_mut(4).zip(src_buf.chunks_exact(4)) {
+        let a = u16::from(s[3]);
+        d[0] = ((u16::from(s[0]) * a + 127) / 255) as u8;
+        d[1] = ((u16::from(s[1]) * a + 127) / 255) as u8;
+        d[2] = ((u16::from(s[2]) * a + 127) / 255) as u8;
+        d[3] = s[3];
+    }
+    Ok(pm)
+}
+
+fn resize_rgba8_bilinear(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
+    let sw_i = sw as usize;
+    let sh_i = sh as usize;
+    let dw_i = dw as usize;
+    let dh_i = dh as usize;
+    let mut out = vec![0u8; dw_i * dh_i * 4];
+    let scale_x = f64::from(sw) / f64::from(dw.max(1));
+    let scale_y = f64::from(sh) / f64::from(dh.max(1));
+
+    for dy in 0..dh_i {
+        let sy = ((dy as f64 + 0.5) * scale_y - 0.5).clamp(0.0, (sh_i.saturating_sub(1)) as f64);
+        let y0 = sy.floor() as usize;
+        let y1 = (y0 + 1).min(sh_i - 1);
+        let fy = sy - (y0 as f64);
+        let iy = 1.0 - fy;
+
+        for dx in 0..dw_i {
+            let sx = ((dx as f64 + 0.5) * scale_x - 0.5).clamp(0.0, (sw_i.saturating_sub(1)) as f64);
+            let x0 = sx.floor() as usize;
+            let x1 = (x0 + 1).min(sw_i - 1);
+            let fx = sx - (x0 as f64);
+            let ix = 1.0 - fx;
+
+            let i00 = (y0 * sw_i + x0) * 4;
+            let i10 = (y0 * sw_i + x1) * 4;
+            let i01 = (y1 * sw_i + x0) * 4;
+            let i11 = (y1 * sw_i + x1) * 4;
+            let dst_i = (dy * dw_i + dx) * 4;
+
+            for c in 0..4 {
+                let top = f64::from(src[i00 + c]) * ix + f64::from(src[i10 + c]) * fx;
+                let bot = f64::from(src[i01 + c]) * ix + f64::from(src[i11 + c]) * fx;
+                out[dst_i + c] = (top * iy + bot * fy).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    out
 }
 
 /// Blends multiple sub-frame premultiplied RGBA8 `Pixmap`s equally for deterministic shutter-angle

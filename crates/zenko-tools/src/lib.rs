@@ -347,6 +347,9 @@ impl ToolRegistry {
         self.register(Arc::new(
             web::WebFetchTool::new(http).with_browser(browser.clone()),
         ));
+        self.register(Arc::new(
+            zstudio_tool::ZStudioTool::new().with_browser(browser.clone()),
+        ));
         self.register(Arc::new(browser_tool::ZBrowserTool::new(browser)));
         // Note: legacy `web_search` aliases cleanly to `zsearch` via `TOOL_NAME_ALIASES`
         // (zero duplicate search tool schemas in `tool_search` or `<deferred_tools>`).

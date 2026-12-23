@@ -10318,6 +10318,7 @@ pub const ZSTUDIO_ACTIONS: &[&str] = &[
     "create_diagram",
     "render_template",
     "render_recipe",
+    "render_html",
     "create_animation",
     "render_storyboard",
     "snapshot_frames",
@@ -10341,6 +10342,7 @@ pub enum ZStudioAction {
     CreateDiagram,
     RenderTemplate,
     RenderRecipe,
+    RenderHtml,
     CreateAnimation,
     RenderStoryboard,
     SnapshotFrames,
@@ -10365,6 +10367,9 @@ impl ZStudioAction {
             | "mindmap" => Some(Self::CreateDiagram),
             "render_template" | "template" | "card" => Some(Self::RenderTemplate),
             "render_recipe" | "recipe" => Some(Self::RenderRecipe),
+            "render_html" | "html" | "html_to_image" | "html_to_video" | "html_to_svg" => {
+                Some(Self::RenderHtml)
+            }
             "create_animation" | "animate" | "animation" | "gif" | "apng" | "motion" => {
                 Some(Self::CreateAnimation)
             }
@@ -10396,6 +10401,7 @@ impl ZStudioAction {
             Self::CreateDiagram => "create_diagram",
             Self::RenderTemplate => "render_template",
             Self::RenderRecipe => "render_recipe",
+            Self::RenderHtml => "render_html",
             Self::CreateAnimation => "create_animation",
             Self::RenderStoryboard => "render_storyboard",
             Self::SnapshotFrames => "snapshot_frames",
@@ -10421,6 +10427,7 @@ impl ZStudioAction {
             | Self::CreateDiagram
             | Self::RenderTemplate
             | Self::RenderRecipe
+            | Self::RenderHtml
             | Self::CreateAnimation
             | Self::RenderStoryboard
             | Self::SnapshotFrames

@@ -19,6 +19,7 @@ pub mod diagram;
 pub mod encode_anim;
 pub mod encode_video;
 pub mod error;
+pub mod html_compile;
 pub mod layout;
 pub mod motion;
 pub mod qa_diff;
@@ -71,6 +72,10 @@ pub use encode_video::{
     encode_pixmaps_to_video, ffmpeg_is_available, render_studio_video, wav_duration_sec,
 };
 pub use error::{ZStudioError, ZStudioResult};
+pub use html_compile::{
+    HtmlCompileOptions, HtmlRenderEngineMode, compile_html_to_canvas, compile_html_to_motion,
+    detect_browser_required_features, html_has_scene_blocks, wrap_html_for_browser_capture,
+};
 pub use layout::{DrawCmd, ResolvedScene, format_counter_number, resolve_scene};
 pub use motion::{
     EasingKind, FrameClock, SpringConfig, StudioRng, eval_cubic_bezier, eval_spring,
@@ -84,8 +89,8 @@ pub use qa_diff::{
     render_snapshot_frames,
 };
 pub use render_raster::{
-    StudioRasterSession, blend_pixmaps_average, composite_pixmaps_transition,
-    render_scene_to_pixmap, render_scene_to_png, render_scene_to_webp,
+    StudioRasterSession, blend_pixmaps_average, composite_pixmaps_transition, encode_rgba8_to_webp,
+    render_scene_to_pixmap, render_scene_to_png, render_scene_to_webp, rgba8_to_premul_pixmap,
 };
 pub use render_svg::render_scene_to_svg;
 pub use scene::{
@@ -1125,5 +1130,120 @@ mod tests {
         assert!(pacing.shot_count >= 1);
         assert!(pacing.extracted_palette.bg.starts_with('#'));
         assert!(pacing.extracted_palette.accent.starts_with('#'));
+    }
+
+    #[test]
+    fn hybrid_html_css_tailwind_single_and_multi_scene_and_feature_routing() {
+        // 1. Pure-Rust HTML + <style> :root vars + Tailwind classes + inline <svg> + data-counter-to + data-device
+        let poster_html = r##"<!doctype html><html><head><title>Zenko Hybrid HTML</title>
+            <style>
+              :root { --brand: #ea5829; --panel: #141417; }
+              .hero-card { background: var(--panel); border: 1px solid #2a2a30; border-radius: 16px; }
+              .pill { background: var(--brand); color: #ffffff; }
+            </style></head>
+            <body class="bg-[#0a0a0b] p-8 flex flex-col gap-6">
+              <div class="hero-card p-6 flex flex-row justify-between items-center gap-6">
+                <div class="flex flex-col gap-3 flex-1">
+                  <span class="pill px-3 py-1 rounded-full text-xs font-bold uppercase">ZSTUDIO HYBRID</span>
+                  <h1 class="text-4xl font-bold text-white" data-fit-text="true">HTML + Tailwind in Pure Rust</h1>
+                  <p class="text-base text-zinc-400">Zero headless browser required for standard CSS & Tailwind layouts.</p>
+                  <div data-counter-to="98500" data-prefix="$" data-suffix="/mo" data-label="Run Rate"></div>
+                </div>
+                <div data-device="browser_frame" data-title="Preview" data-url="https://zenko.dev">
+                  <svg viewBox="0 0 80 80" width="80" height="80">
+                    <circle cx="40" cy="40" r="32" fill="#ea5829" />
+                  </svg>
+                </div>
+              </div>
+            </body></html>"##;
+
+        assert!(detect_browser_required_features(poster_html).is_empty());
+        assert!(!html_has_scene_blocks(poster_html));
+
+        let opts = HtmlCompileOptions {
+            width: Some(800),
+            height: Some(420),
+            ..Default::default()
+        };
+        let canvas = compile_html_to_canvas(poster_html, &opts).expect("compile html canvas");
+        assert_eq!(canvas.width, Some(800));
+        assert_eq!(canvas.height, Some(420));
+        assert_eq!(canvas.title.as_deref(), Some("Zenko Hybrid HTML"));
+
+        let (svg_bytes, _) = render_studio_scene(&canvas, StudioImageFormat::Svg).expect("html->svg");
+        let svg_str = String::from_utf8(svg_bytes).expect("utf8 svg");
+        assert!(
+            svg_str.contains("HTML + Tailwind in Pure Rust"),
+            "missing headline in SVG:\n{svg_str}"
+        );
+        assert!(svg_str.contains("$98,500/mo"), "missing counter in SVG:\n{svg_str}");
+        assert!(svg_str.contains("https://zenko.dev"), "missing device URL in SVG:\n{svg_str}");
+
+        let (png_bytes, _) = render_studio_scene(&canvas, StudioImageFormat::Png).expect("html->png");
+        assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let (webp_bytes, _) = render_studio_scene(&canvas, StudioImageFormat::Webp).expect("html->webp");
+        assert_eq!(&webp_bytes[0..4], b"RIFF");
+        assert_eq!(&webp_bytes[8..12], b"WEBP");
+
+        // Verify rgba8_to_premul_pixmap round-trip + bilinear rescale + encode_rgba8_to_webp
+        let (pw, ph, rgba) = decode_png_to_rgba8(&png_bytes).expect("decode rendered png");
+        let scaled_pm = rgba8_to_premul_pixmap(pw, ph, &rgba, 400, 210).expect("rescale pixmap");
+        assert_eq!(scaled_pm.width(), 400);
+        assert_eq!(scaled_pm.height(), 210);
+        let direct_webp = encode_rgba8_to_webp(pw, ph, &rgba).expect("direct webp");
+        assert_eq!(&direct_webp[8..12], b"WEBP");
+
+        // 2. HyperFrames-style <section data-scene> multi-scene HTML -> pure-Rust H.264 MP4!
+        let timeline_html = r##"<body class="bg-[#0a0a0b] p-8">
+            <section data-scene data-duration="0.5" data-entrance="fade_up" data-caption="Scene one pure Rust HTML">
+              <div class="flex flex-col gap-4">
+                <h1 class="text-3xl font-bold text-white">Launch Day</h1>
+                <p class="text-sm text-zinc-400">Compiled from HTML sections.</p>
+              </div>
+            </section>
+            <section data-scene data-duration="0.5" data-transition="wipe_left" data-entrance="spring_pop" data-caption="Scene two wipe transition">
+              <div class="flex flex-col gap-4">
+                <h1 class="text-3xl font-bold text-[#ea5829]">Zero Browser</h1>
+                <pre><code>fn main() { println!("Zenko"); }</code></pre>
+              </div>
+            </section>
+        </body>"##;
+        assert!(html_has_scene_blocks(timeline_html));
+        let (motion, scripts) = compile_html_to_motion(
+            timeline_html,
+            &HtmlCompileOptions {
+                width: Some(320),
+                height: Some(180),
+                fps: Some(6),
+                ..Default::default()
+            },
+        )
+        .expect("compile html motion");
+        assert_eq!(motion.scenes.len(), 2);
+        assert_eq!(scripts[0].as_deref(), Some("Scene one pure Rust HTML"));
+        assert_eq!(scripts[1].as_deref(), Some("Scene two wipe transition"));
+
+        let (mp4_bytes, mp4_rcpt) = render_studio_video(
+            &motion,
+            StudioVideoFormat::Mp4,
+            VideoEncoderMode::PureRust,
+            None,
+        )
+        .expect("html motion -> pure rust mp4");
+        assert_eq!(mp4_rcpt.scene_count, 2);
+        assert_eq!(&mp4_bytes[4..8], b"ftyp");
+
+        // 3. Browser feature detector & virtual-clock wrapper
+        let adv_html = r##"<div style="backdrop-filter: blur(12px); transform: rotateY(20deg);"><canvas id="c"></canvas><script>window.renderFrame=()=>{}()</script></div>"##;
+        let feats = detect_browser_required_features(adv_html);
+        assert!(feats.contains(&"html_canvas"));
+        assert!(feats.contains(&"javascript"));
+        assert!(feats.contains(&"css_backdrop_filter"));
+        assert!(feats.contains(&"css_3d_transform"));
+
+        let wrapped = wrap_html_for_browser_capture(adv_html, 1280, 720, "#0a0a0b");
+        assert!(wrapped.contains("window.__zenkoSeek"));
+        assert!(wrapped.contains("width:1280px;height:720px"));
     }
 }
