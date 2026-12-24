@@ -571,11 +571,16 @@ export function classifyMediaGenerationTool(
   const lower = rawToolName.trim().toLowerCase()
   if (!lower) return null
 
-  // 1. Native Zenko ZStudio tool
-  if (lower === 'zstudio') {
+  // 1. Native Zenko ZStudio tool (and ZData `visualize` -> ZStudio media renders)
+  if (lower === 'zstudio' || lower === 'zdata') {
     const rawAction = pickFirstString(args, ['action']) ?? ''
     const action = normalizeZCraftAction(rawAction)
-    let kind: MediaGenKind | undefined = ZSTUDIO_ACTION_MEDIA_KIND[action]
+    let kind: MediaGenKind | undefined =
+      lower === 'zdata'
+        ? action === 'visualize'
+          ? 'image'
+          : undefined
+        : ZSTUDIO_ACTION_MEDIA_KIND[action]
     if (!kind) return null
 
     const fmtHint = (

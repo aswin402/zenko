@@ -771,6 +771,7 @@ const SPECIALIZED_KIND_MAP: Readonly<Record<string, SpecializedKind>> = {
   changed_files: 'changed_files',
   zcraft: 'zcraft_artifact',
   zstudio: 'zcraft_artifact',
+  zdata: 'zcraft_artifact',
 }
 
 const BROWSER_ACTION_MAP: Readonly<Record<string, BrowserActionKind>> = {

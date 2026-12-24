@@ -4,6 +4,16 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.292] - 2026-12-24
+
+Shipped **Zenko ZData Wave 3 — 1-Click Pure-Rust Productivity Trifecta BI Bridge (`visualize` -> ZStudio & `build_report` -> ZCraft) + WebUI Artifact & Live Animation Surfacing**, completing all 18 actions of Zenko ZData (zero new external crates, zero Python/pandas/matplotlib, zero regex, zero production `.unwrap()`/`.expect()`/`panic!`).
+
+### 1-Click ZData → ZStudio & ZData → ZCraft BI Bridge (`crates/zenko-zdata/src/bi_bridge.rs`, `crates/zenko-tools/src/zdata_tool.rs`, `crates/zenko-core/src/{constants,types,registry}.rs`, `crates/zenko-runtime/src/tool_eval.rs`)
+- **`visualize` (ZData → ZStudio, action #17):** Compiles any supported dataset directly into publication-grade 60/30/10 ZStudio visual cards (`column`, `bar`, `line`, `area`, `pie`, `kpi_dashboard`, `forecast_chart`, or `auto`) across `png`, `webp`, `svg`, and vector `pdf` — or 2-scene animated data stories (`gif`, `mp4`, `webm` with optional built-in `soundtrack`) featuring KPI sparkline strips, smart GroupBy aggregation, Holt-Winters forecast overlays, multimodal `vision_attached` self-QA, and `hub:zdata/` vault mirroring.
+- **`build_report` (ZData → ZCraft, action #18):** Automatically profiles a dataset, computes Pearson correlations, runs MAD anomaly detection, runs optional Holt-Winters forecasting, compiles a primary chart, and emits a complete multi-section Executive BI Report in **`pdf`** (with TOC + vector charts + tables), **`pptx`** (widescreen 16:9 deck with KPI metrics, native editable DrawingML chart, speaker notes & fade transitions), **`docx`**, **`xlsx`** (multi-sheet workbook with embedded chart + `Raw Data`), or **`md`** — mirrored directly into `hub:zdata/`.
+- **WebUI Artifact Cards & Live Media Generation Animations (`webui/src/lib/{zcraft-links,media-generation}.ts`, `webui/src/components/chat/{ZCraftArtifactCard,AgentResponseFlow,ChatCnToolRenderer}.tsx`):** Wired `zdata` file outputs (`visualize`, `build_report`, `convert`, `redact_pii`, `query_sql`, `transform`, `forecast`, `cluster`) into interactive chat preview/download cards and live media generation animations during `zdata(action="visualize")` renders.
+- **Catalog & Eval Benchmark:** 56-tool catalog audit hits `Top-1 = 37/38 (97.4%)`, `Recall@3 = 38/38 (100.0%)`, `MRR = 0.987`, `sibling_collisions = 0`, `black_hole_tools = 0`, `schema_issues = 0`.
+
 ## [0.1.291] - 2026-12-24
 
 Shipped **Zenko ZData Wave 2 — Pure-Rust Statistical Modeling, Anomaly Detection, OLS Regression, A/B Hypothesis Testing, Holt-Winters Forecasting, K-Means++ Clustering & Cohort/Funnel Analytics** (7 new actions on `zdata`, zero new external crates, zero Python/scipy/sklearn, zero regex, zero production `.unwrap()`/`.expect()`/`panic!`).

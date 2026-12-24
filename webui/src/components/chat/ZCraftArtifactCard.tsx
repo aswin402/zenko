@@ -89,6 +89,13 @@ const ACTION_LABELS: Readonly<Record<string, string>> = {
   snapshot_frames: 'Captured Keyframe Snapshots',
   compare_renders: 'Visual Diff Heatmap',
   website_to_video: 'Generated Website Promo',
+  visualize: 'Visualized Data',
+  build_report: 'Built Executive BI Report',
+  redact_pii: 'Redacted PII Dataset',
+  query_sql: 'Exported SQL Query',
+  transform: 'Transformed Dataset',
+  forecast: 'Exported Forecast',
+  cluster: 'Clustered Dataset',
   diff: 'Compared Documents',
   visual_diff: 'Visual Diff',
 }

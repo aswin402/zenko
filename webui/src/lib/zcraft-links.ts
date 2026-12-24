@@ -206,6 +206,13 @@ const ZCRAFT_ACTION_ALIASES: Readonly<Record<string, string>> = {
   compare: 'compare_renders',
   url_to_video: 'website_to_video',
   capture_to_video: 'website_to_video',
+  plot: 'visualize',
+  chart: 'visualize',
+  dashboard: 'visualize',
+  kpi_dashboard: 'visualize',
+  report: 'build_report',
+  bi_report: 'build_report',
+  executive_report: 'build_report',
 }
 
 export function normalizeZCraftAction(raw: string): string {
@@ -264,6 +271,13 @@ export const ZCRAFT_OUTPUT_ACTIONS: ReadonlySet<string> = new Set([
   'snapshot_frames',
   'compare_renders',
   'website_to_video',
+  'visualize',
+  'build_report',
+  'redact_pii',
+  'query_sql',
+  'transform',
+  'forecast',
+  'cluster',
 ])
 
 const ALLOWED_MARKDOWN_SCHEMES: ReadonlySet<string> = new Set([

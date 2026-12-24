@@ -4563,6 +4563,15 @@ function expandNormalizedZCraftCandidates(
     return [{ tool: unwrapped, args }]
   }
 
+  if (lowerName === 'zdata') {
+    const directOut = parseJsonObjectSafe(unwrapped.content)
+    if (directOut.output || directOut.vault_path) {
+      const args = parseJsonObjectSafe(unwrapped.raw_args ?? unwrapped.args_preview)
+      return [{ tool: unwrapped, args }]
+    }
+    return []
+  }
+
   // Also surface completed write_file, Python/shell_exec/script_block, and external/MCP media renders.
   const directArgs = parseJsonObjectSafe(unwrapped.raw_args ?? unwrapped.args_preview)
   const directOut = parseJsonObjectSafe(unwrapped.content)
@@ -4604,11 +4613,21 @@ function expandNormalizedZCraftCandidates(
         const sec = sectionMap.get(i)
         if (sec && !sec.ok) continue
         const secOut = parseJsonObjectSafe(sec?.body)
+        const isZDataFileOutput =
+          innerName === 'zdata' && Boolean(secOut.output || secOut.vault_path)
         const isMediaCandidate =
           innerName !== 'zcraft' &&
           innerName !== 'zstudio' &&
+          !isZDataFileOutput &&
           Boolean(classifyMediaGenerationTool(innerName, innerArgs, secOut, sec?.body))
-        if (innerName !== 'zcraft' && innerName !== 'zstudio' && !isMediaCandidate) continue
+        if (
+          innerName !== 'zcraft' &&
+          innerName !== 'zstudio' &&
+          !isZDataFileOutput &&
+          !isMediaCandidate
+        ) {
+          continue
+        }
         expanded.push({
           tool: {
             ...unwrapped,
@@ -4624,9 +4643,14 @@ function expandNormalizedZCraftCandidates(
       return expanded
     }
 
-    // Fallback when `raw_args` was truncated/absent: recover produced files straight from OK `zcraft`/`zstudio` result sections.
+    // Fallback when `raw_args` was truncated/absent: recover produced files straight from OK `zcraft`/`zstudio`/`zdata` result sections.
     for (const [, sec] of sectionMap.entries()) {
-      if ((sec.toolName !== 'zcraft' && sec.toolName !== 'zstudio') || !sec.ok) continue
+      if (
+        (sec.toolName !== 'zcraft' && sec.toolName !== 'zstudio' && sec.toolName !== 'zdata') ||
+        !sec.ok
+      ) {
+        continue
+      }
       const parsedOut = parseJsonObjectSafe(sec.body)
       if (parsedOut.success === true && (parsedOut.output || parsedOut.vault_path)) {
         expanded.push({

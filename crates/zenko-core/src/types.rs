@@ -10499,6 +10499,8 @@ pub const ZDATA_ACTIONS: &[&str] = &[
     "forecast",
     "cluster",
     "cohort_funnel",
+    "visualize",
+    "build_report",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -10520,6 +10522,8 @@ pub enum ZDataAction {
     Forecast,
     Cluster,
     CohortFunnel,
+    Visualize,
+    BuildReport,
 }
 
 impl ZDataAction {
@@ -10555,6 +10559,12 @@ impl ZDataAction {
             "cohort_funnel" | "cohort" | "funnel" | "retention" | "conversion_funnel" => {
                 Some(Self::CohortFunnel)
             }
+            "visualize" | "plot" | "chart" | "graph" | "dashboard" | "kpi_dashboard" => {
+                Some(Self::Visualize)
+            }
+            "build_report" | "report" | "bi_report" | "executive_report" | "data_report" => {
+                Some(Self::BuildReport)
+            }
             _ => None,
         }
     }
@@ -10577,6 +10587,8 @@ impl ZDataAction {
             Self::Forecast => "forecast",
             Self::Cluster => "cluster",
             Self::CohortFunnel => "cohort_funnel",
+            Self::Visualize => "visualize",
+            Self::BuildReport => "build_report",
         }
     }
 
@@ -10597,7 +10609,9 @@ impl ZDataAction {
             | Self::RedactPii
             | Self::Convert
             | Self::Forecast
-            | Self::Cluster => true,
+            | Self::Cluster
+            | Self::Visualize
+            | Self::BuildReport => true,
         }
     }
 }
@@ -10629,7 +10643,10 @@ pub fn is_zdata_args_mutating(args: &serde_json::Value) -> bool {
         | ZDataAction::CohortFunnel => false,
         ZDataAction::QuerySql | ZDataAction::Forecast => has_output && !dry_run,
         ZDataAction::Transform | ZDataAction::Cluster => (has_output || save_flag) && !dry_run,
-        ZDataAction::RedactPii | ZDataAction::Convert => !dry_run,
+        ZDataAction::RedactPii
+        | ZDataAction::Convert
+        | ZDataAction::Visualize
+        | ZDataAction::BuildReport => !dry_run,
     }
 }
 

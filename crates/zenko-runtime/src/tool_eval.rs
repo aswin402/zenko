@@ -94,6 +94,7 @@ const FULL_CATALOG_DISCOVERY_CASES: &[(&str, &[&str])] = &[
     ("profile csv dataset sql query join analytics pivot", &[TOOL_ZDATA]),
     ("scan redact pii credit card ssn email dataset", &[TOOL_ZDATA]),
     ("correlation anomaly regression ab test forecast kmeans clustering", &[TOOL_ZDATA]),
+    ("visualize csv kpi dashboard chart executive bi report from data", &[TOOL_ZDATA]),
     ("crawl documentation pages structured extraction", &[TOOL_ZCRAWL]),
     ("persistent research vault recall dossier", &[TOOL_RESEARCH_VAULT]),
     ("fetch web page url markdown", &[TOOL_WEB_FETCH]),

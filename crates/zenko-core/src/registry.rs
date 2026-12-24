@@ -5334,6 +5334,14 @@ mod tests {
             TOOL_ZDATA,
             &serde_json::json!({ "action": "cluster", "path": "users.csv", "output": "clustered.csv" })
         ));
+        assert!(is_scoped_tool_call_mutating(
+            TOOL_ZDATA,
+            &serde_json::json!({ "action": "visualize", "path": "sales.csv" })
+        ));
+        assert!(is_scoped_tool_call_mutating(
+            TOOL_ZDATA,
+            &serde_json::json!({ "action": "build_report", "path": "sales.csv", "format": "pdf" })
+        ));
         assert!(!is_scoped_tool_call_mutating(
             TOOL_MEMORY,
             &serde_json::json!({ "action": "consolidate", "dry_run": true })

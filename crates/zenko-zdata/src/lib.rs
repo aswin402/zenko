@@ -3,6 +3,7 @@
 //!
 //! Zero external Python/Node runtimes, zero regex, zero production `.unwrap()`/`.expect()`/`panic!`.
 
+pub mod bi_bridge;
 pub mod constants;
 pub mod error;
 pub mod frame;
@@ -11,6 +12,11 @@ pub mod profile;
 pub mod sql;
 pub mod stats;
 pub mod transform;
+
+pub use bi_bridge::{
+    BiReportFormat, BiReportReceipt, BiReportSpec, VisualizeChartType, VisualizeOutputFormat,
+    VisualizeReceipt, VisualizeSpec, build_bi_report, visualize_dataframe,
+};
 
 pub use constants::{
     DEFAULT_ANOMALY_THRESHOLD, DEFAULT_CLUSTER_MAX_ITERS, DEFAULT_FORECAST_HORIZON,
@@ -484,5 +490,105 @@ mod tests {
         } else {
             panic!("expected cohort report");
         }
+    }
+
+    #[test]
+    fn bi_bridge_visualize_studio_and_zcraft_executive_reports() {
+        let csv = "month,region,revenue,profit\n\
+                   2026-01-01,US,12000,4100\n\
+                   2026-02-01,US,13500,4600\n\
+                   2026-03-01,US,15200,5400\n\
+                   2026-04-01,EU,16800,6100\n\
+                   2026-05-01,EU,18400,6800\n\
+                   2026-06-01,APAC,21000,7900\n";
+        let df = DataFrame::from_csv_bytes(csv.as_bytes(), "q1_sales", None, true).unwrap();
+
+        // 1. ZData -> ZStudio PNG & SVG & Forecast Chart
+        let (png_bytes, png_rec) = visualize_dataframe(
+            &df,
+            &VisualizeSpec {
+                chart_type: VisualizeChartType::KpiDashboard,
+                format: VisualizeOutputFormat::Png,
+                x_column: Some("region".into()),
+                y_columns: vec!["revenue".into(), "profit".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(png_bytes.starts_with(b"\x89PNG"));
+        assert_eq!(png_rec.categories_plotted, 3);
+
+        let (svg_bytes, _) = visualize_dataframe(
+            &df,
+            &VisualizeSpec {
+                chart_type: VisualizeChartType::ForecastChart,
+                format: VisualizeOutputFormat::Svg,
+                x_column: Some("month".into()),
+                y_columns: vec!["revenue".into()],
+                horizon: Some(3),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(String::from_utf8_lossy(&svg_bytes).contains("<svg"));
+
+        // 2. ZData -> ZCraft Executive Reports (PDF, PPTX, DOCX, XLSX, MD)
+        let (pdf_bytes, pdf_rec) = build_bi_report(
+            &df,
+            &BiReportSpec {
+                format: BiReportFormat::Pdf,
+                include_forecast: Some(true),
+                forecast_column: Some("revenue".into()),
+                forecast_horizon: Some(3),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(pdf_bytes.starts_with(b"%PDF-"));
+        assert!(pdf_rec.pages.unwrap_or(0) >= 1);
+        assert_eq!(pdf_rec.forecast_steps, 3);
+
+        let (pptx_bytes, pptx_rec) = build_bi_report(
+            &df,
+            &BiReportSpec {
+                format: BiReportFormat::Pptx,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(pptx_bytes.starts_with(b"PK"));
+        assert!(pptx_rec.slide_count.unwrap_or(0) >= 4);
+
+        let (docx_bytes, _) = build_bi_report(
+            &df,
+            &BiReportSpec {
+                format: BiReportFormat::Docx,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(docx_bytes.starts_with(b"PK"));
+
+        let (xlsx_bytes, xlsx_rec) = build_bi_report(
+            &df,
+            &BiReportSpec {
+                format: BiReportFormat::Xlsx,
+                include_forecast: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(xlsx_bytes.starts_with(b"PK"));
+        assert!(xlsx_rec.sheet_count.unwrap_or(0) >= 3);
+
+        let (md_bytes, _) = build_bi_report(
+            &df,
+            &BiReportSpec {
+                format: BiReportFormat::Markdown,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(String::from_utf8_lossy(&md_bytes).contains("## Statistical Profile"));
     }
 }

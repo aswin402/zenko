@@ -13,18 +13,19 @@ use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
     HUB_SUBDIR_ZDATA, Result, RiskLevel, TOOL_ZDATA, Tool, ToolConcurrency, ToolContext,
-    ToolExposure, ToolOutput, ToolSet, ToolSpec, ZDATA_ACTIONS, ZDataAction, ZenkoError,
-    is_zdata_args_mutating,
+    ToolExposure, ToolOutput, ToolSet, ToolSpec, ZCRAFT_VISION_MAX_IMAGE_BYTES, ZDATA_ACTIONS,
+    ZDataAction, ZenkoError, is_zdata_args_mutating,
 };
 use zenko_zcraft::constants::DOCUMENT_THEMES;
 use zenko_zdata::{
-    AbTestMethod, AnomalyMethod, Column, CorrelationMethod, DEFAULT_PREVIEW_ROWS, DataFormat,
-    DataFrame, DataType, ForecastModelKind, MAX_PREVIEW_ROWS, MAX_SQL_RESULT_ROWS, PiiKind,
-    RedactMode, SUPPORTED_DATA_FORMATS, Scalar, TransformOp, ZDataError, ab_test_dataframe,
-    ab_test_proportions, analyze_cohort_retention, analyze_funnel, apply_transforms,
-    compute_correlation_matrix, detect_anomalies, diff_datasets, execute_sql_on_tables,
-    forecast_series, kmeans_cluster, ols_regress, profile_dataframe, redact_dataframe_pii,
-    sanitize_table_ident, scan_dataframe_pii,
+    AbTestMethod, AnomalyMethod, BiReportFormat, BiReportSpec, Column, CorrelationMethod,
+    DEFAULT_PREVIEW_ROWS, DataFormat, DataFrame, DataType, ForecastModelKind, MAX_PREVIEW_ROWS,
+    MAX_SQL_RESULT_ROWS, PiiKind, PivotAggOp, RedactMode, SUPPORTED_DATA_FORMATS, Scalar,
+    TransformOp, VisualizeChartType, VisualizeOutputFormat, VisualizeSpec, ZDataError,
+    ab_test_dataframe, ab_test_proportions, analyze_cohort_retention, analyze_funnel,
+    apply_transforms, build_bi_report, compute_correlation_matrix, detect_anomalies, diff_datasets,
+    execute_sql_on_tables, forecast_series, kmeans_cluster, ols_regress, profile_dataframe,
+    redact_dataframe_pii, sanitize_table_ident, scan_dataframe_pii, visualize_dataframe,
 };
 
 pub struct ZDataTool;
@@ -64,7 +65,7 @@ impl Tool for ZDataTool {
             ("action", json!({
                 "type": "string",
                 "enum": ZDATA_ACTIONS,
-                "description": "Data action: `profile`, `preview`, `query_sql`, `transform`, `scan_pii`, `redact_pii`, `diff_datasets`, `convert`, `list_tables`, `correlate`, `detect_anomalies`, `regress`, `ab_test`, `forecast`, `cluster`, or `cohort_funnel`."
+                "description": "Data action: `profile`, `preview`, `query_sql`, `transform`, `scan_pii`, `redact_pii`, `diff_datasets`, `convert`, `list_tables`, `correlate`, `detect_anomalies`, `regress`, `ab_test`, `forecast`, `cluster`, `cohort_funnel`, `visualize`, or `build_report`."
             })),
             ("path", json!({
                 "type": "string",
@@ -276,6 +277,55 @@ impl Tool for ZDataTool {
                 "enum": ["day", "week", "month"],
                 "description": "Cohort period bucket size for `cohort_funnel` (`mode: cohort`, default `month`)."
             })),
+            ("chart_type", json!({
+                "type": "string",
+                "enum": ["auto", "column", "bar", "line", "area", "pie", "kpi_dashboard", "forecast_chart"],
+                "description": "Chart / visual layout for `visualize` (default `auto`)."
+            })),
+            ("x_column", json!({
+                "type": "string",
+                "description": "Category or date axis column for `visualize` or `build_report`."
+            })),
+            ("y_columns", json!({
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "One or more numeric metric columns to plot in `visualize` or `build_report`."
+            })),
+            ("agg", json!({
+                "type": "string",
+                "enum": ["sum", "mean", "count", "min", "max"],
+                "description": "Aggregation when grouping repeated `x_column` values in `visualize` or `build_report` (default `sum`)."
+            })),
+            ("title", json!({
+                "type": "string",
+                "description": "Custom chart or executive BI report title for `visualize` / `build_report`."
+            })),
+            ("subtitle", json!({
+                "type": "string",
+                "description": "Optional subtitle for `visualize` / `build_report`."
+            })),
+            ("soundtrack", json!({
+                "type": "string",
+                "enum": ["warm_ambient", "lofi_pad", "purr_lullaby", "pulse_synth", "cinematic_swell", "soft_rain"],
+                "description": "Optional built-in pure-Rust soundtrack bed when `visualize` outputs `mp4` or `webm`."
+            })),
+            ("include_forecast", json!({
+                "type": "boolean",
+                "description": "Include an automated Holt-Winters forecast section in `build_report` (default false unless `forecast_column` is set)."
+            })),
+            ("forecast_column", json!({
+                "type": "string",
+                "description": "Numeric column to forecast inside `build_report`."
+            })),
+            ("executive_notes", json!({
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Optional executive bullet highlights included at the top of `build_report`."
+            })),
+            ("attach_preview", json!({
+                "type": "boolean",
+                "description": "Attach PNG/WebP chart output from `visualize` for multimodal visual verification (default true when <= 3 MiB)."
+            })),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
@@ -283,7 +333,7 @@ impl Tool for ZDataTool {
 
         ToolSpec {
             name: TOOL_ZDATA.into(),
-            description: "Pure-Rust local data science, SQL analytics, and statistical modeling engine (ZData): profile datasets, run multi-file ANSI SQL joins/CTEs/windows, clean/pivot ETL pipelines, scan/redact PII, diff datasets, and run correlation, anomaly detection, OLS regression, A/B tests, Holt-Winters forecasts, K-Means++ clustering, and cohort/funnel analysis.".into(),
+            description: "Pure-Rust local data science, SQL analytics, statistical modeling, and BI engine (ZData): profile datasets, run multi-file ANSI SQL joins/CTEs/windows, clean/pivot ETL pipelines, scan/redact PII, run correlation, anomalies, OLS regression, A/B tests, Holt-Winters forecasts, K-Means++ clustering, cohort/funnels, render charts/dashboards/videos (`visualize`), and build executive PDF/PPTX/DOCX/XLSX/MD BI reports (`build_report`).".into(),
             parameters: json!({
                 "type": "object",
                 "properties": props,
@@ -324,6 +374,8 @@ impl Tool for ZDataTool {
             ZDataAction::Forecast => handle_forecast(ctx, &args).await,
             ZDataAction::Cluster => handle_cluster(ctx, &args).await,
             ZDataAction::CohortFunnel => handle_cohort_funnel(ctx, raw_action, &args).await,
+            ZDataAction::Visualize => handle_visualize(ctx, raw_action, &args).await,
+            ZDataAction::BuildReport => handle_build_report(ctx, &args).await,
         };
 
         match res {
@@ -1490,6 +1542,262 @@ async fn handle_cohort_funnel(
     ))
 }
 
+// ── Wave 3: 1-Click Trifecta BI Bridge (`visualize` -> ZStudio, `build_report` -> ZCraft) ──
+
+async fn handle_visualize(
+    ctx: &ToolContext,
+    raw_action: &str,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZDataError> {
+    let (df, source_display) = load_primary_dataset(ctx, args).await?;
+    let chart_hint = args
+        .get("chart_type")
+        .or_else(|| args.get("kind"))
+        .and_then(Value::as_str)
+        .or_else(|| match raw_action.trim().to_ascii_lowercase().as_str() {
+            "dashboard" | "kpi_dashboard" => Some("kpi_dashboard"),
+            _ => None,
+        });
+    let chart_type = VisualizeChartType::parse(chart_hint);
+
+    let fmt = args
+        .get("format")
+        .and_then(Value::as_str)
+        .and_then(VisualizeOutputFormat::from_str_or_ext)
+        .or_else(|| {
+            args.get("output")
+                .and_then(Value::as_str)
+                .and_then(|p| Path::new(p).extension().and_then(|e| e.to_str()))
+                .and_then(VisualizeOutputFormat::from_str_or_ext)
+        })
+        .unwrap_or(VisualizeOutputFormat::Png);
+
+    let y_columns: Vec<String> = args
+        .get("y_columns")
+        .or_else(|| args.get("columns"))
+        .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+        .or_else(|| {
+            args.get("y_column")
+                .or_else(|| args.get("column"))
+                .and_then(Value::as_str)
+                .map(|s| vec![s.to_string()])
+        })
+        .unwrap_or_default();
+
+    let agg = args
+        .get("agg")
+        .and_then(|v| serde_json::from_value::<PivotAggOp>(v.clone()).ok())
+        .unwrap_or(PivotAggOp::Sum);
+
+    let spec = VisualizeSpec {
+        chart_type,
+        format: fmt,
+        title: args.get("title").and_then(Value::as_str).map(ToOwned::to_owned),
+        subtitle: args.get("subtitle").and_then(Value::as_str).map(ToOwned::to_owned),
+        x_column: args
+            .get("x_column")
+            .or_else(|| args.get("date_column"))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        y_columns,
+        agg,
+        max_categories: args
+            .get("max_categories")
+            .or_else(|| args.get("limit"))
+            .and_then(Value::as_u64)
+            .map(|n| n as usize),
+        horizon: args
+            .get("horizon")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize),
+        theme: args.get("theme").and_then(Value::as_str).map(ToOwned::to_owned),
+        preset: args.get("preset").and_then(Value::as_str).map(ToOwned::to_owned),
+        width: args.get("width").and_then(Value::as_u64).map(|n| n as u32),
+        height: args.get("height").and_then(Value::as_u64).map(|n| n as u32),
+        fps: args.get("fps").and_then(Value::as_u64).map(|n| n as u16),
+        soundtrack: args
+            .get("soundtrack")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+    };
+
+    let stem = format!("{}_chart", sanitize_table_ident(&df.name));
+    let (bytes, receipt) = tokio::task::spawn_blocking(move || visualize_dataframe(&df, &spec))
+        .await
+        .map_err(|e| ZDataError::format(format!("visualize worker failed: {e}")))??;
+
+    let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+    if dry_run {
+        return Ok(ToolOutput::ok(
+            json!({
+                "success": true,
+                "action": "visualize",
+                "dry_run": true,
+                "source": source_display,
+                "receipt": receipt,
+            })
+            .to_string(),
+        ));
+    }
+
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| default_vault_output(&stem, fmt.extension()));
+    let out_path = resolve_output_path(ctx, &raw_out)?;
+    let vault_ref = write_output_with_vault(ctx, args, &out_path, &bytes).await?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+
+    let payload = json!({
+        "success": true,
+        "action": "visualize",
+        "source": source_display,
+        "output": display_out,
+        "vault_path": vault_ref,
+        "format": receipt.format,
+        "mime_type": receipt.mime_type,
+        "width": receipt.width,
+        "height": receipt.height,
+        "fps": receipt.fps,
+        "duration_sec": receipt.duration_sec,
+        "bytes": receipt.bytes,
+        "receipt": receipt,
+    })
+    .to_string();
+
+    let attach_preview = args
+        .get("attach_preview")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let vision_attached = attach_preview
+        && matches!(fmt, VisualizeOutputFormat::Png | VisualizeOutputFormat::Webp)
+        && !bytes.is_empty()
+        && bytes.len() <= ZCRAFT_VISION_MAX_IMAGE_BYTES;
+
+    let mut out = ToolOutput::ok(payload);
+    out.metadata = Some(json!({
+        "path": out_path.display().to_string(),
+        "hub_path": vault_ref,
+        "bytes": bytes.len(),
+        "vision_attached": vision_attached,
+    }));
+    Ok(out)
+}
+
+async fn handle_build_report(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZDataError> {
+    let (df, source_display) = load_primary_dataset(ctx, args).await?;
+    let fmt = args
+        .get("format")
+        .and_then(Value::as_str)
+        .and_then(BiReportFormat::from_str_or_ext)
+        .or_else(|| {
+            args.get("output")
+                .and_then(Value::as_str)
+                .and_then(|p| Path::new(p).extension().and_then(|e| e.to_str()))
+                .and_then(BiReportFormat::from_str_or_ext)
+        })
+        .unwrap_or(BiReportFormat::Pdf);
+
+    let y_columns: Vec<String> = args
+        .get("y_columns")
+        .or_else(|| args.get("columns"))
+        .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+        .unwrap_or_default();
+    let agg = args
+        .get("agg")
+        .and_then(|v| serde_json::from_value::<PivotAggOp>(v.clone()).ok())
+        .unwrap_or(PivotAggOp::Sum);
+    let executive_notes: Vec<String> = args
+        .get("executive_notes")
+        .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+        .unwrap_or_default();
+
+    let spec = BiReportSpec {
+        format: fmt,
+        title: args.get("title").and_then(Value::as_str).map(ToOwned::to_owned),
+        subtitle: args.get("subtitle").and_then(Value::as_str).map(ToOwned::to_owned),
+        author: args.get("author").and_then(Value::as_str).map(ToOwned::to_owned),
+        theme: args.get("theme").and_then(Value::as_str).map(ToOwned::to_owned),
+        x_column: args.get("x_column").and_then(Value::as_str).map(ToOwned::to_owned),
+        y_columns,
+        agg,
+        include_correlations: args.get("include_correlations").and_then(Value::as_bool),
+        include_anomalies: args.get("include_anomalies").and_then(Value::as_bool),
+        include_forecast: args.get("include_forecast").and_then(Value::as_bool),
+        forecast_column: args
+            .get("forecast_column")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        date_column: args
+            .get("date_column")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        forecast_horizon: args
+            .get("forecast_horizon")
+            .or_else(|| args.get("horizon"))
+            .and_then(Value::as_u64)
+            .map(|n| n as usize),
+        executive_notes,
+    };
+
+    let stem = format!("{}_bi_report", sanitize_table_ident(&df.name));
+    let (bytes, receipt) = tokio::task::spawn_blocking(move || build_bi_report(&df, &spec))
+        .await
+        .map_err(|e| ZDataError::format(format!("build_report worker failed: {e}")))??;
+
+    let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+    if dry_run {
+        return Ok(ToolOutput::ok(
+            json!({
+                "success": true,
+                "action": "build_report",
+                "dry_run": true,
+                "source": source_display,
+                "receipt": receipt,
+            })
+            .to_string(),
+        ));
+    }
+
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| default_vault_output(&stem, fmt.extension()));
+    let out_path = resolve_output_path(ctx, &raw_out)?;
+    let vault_ref = write_output_with_vault(ctx, args, &out_path, &bytes).await?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+
+    let payload = json!({
+        "success": true,
+        "action": "build_report",
+        "source": source_display,
+        "output": display_out,
+        "vault_path": vault_ref,
+        "format": receipt.format,
+        "mime_type": receipt.mime_type,
+        "bytes": receipt.bytes,
+        "receipt": receipt,
+    })
+    .to_string();
+
+    let mut out = ToolOutput::ok(payload);
+    out.metadata = Some(json!({
+        "path": out_path.display().to_string(),
+        "hub_path": vault_ref,
+        "bytes": bytes.len(),
+    }));
+    Ok(out)
+}
+
 // ── Shared Loading, Normalization & Vault Export Helpers ─────────────────────
 
 async fn load_primary_dataset(
@@ -1895,6 +2203,43 @@ mod tests {
         assert!(!cl_out.is_error, "{}", cl_out.content);
         assert!(ctx.workspace_dir.join("clustered.csv").exists());
         assert!(ctx.hub_dir.join(HUB_SUBDIR_ZDATA).join("clustered.csv").exists());
+
+        // 7. Wave 3 1-click Trifecta BI Bridge (`visualize` PNG + `build_report` PDF & PPTX)
+        let vis_out = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "visualize",
+                    "path": "sales.csv",
+                    "chart_type": "kpi_dashboard",
+                    "x_column": "region",
+                    "y_columns": ["revenue"],
+                    "output": "sales_dash.png"
+                }),
+                cancel.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(!vis_out.is_error, "{}", vis_out.content);
+        assert!(ctx.workspace_dir.join("sales_dash.png").exists());
+        assert!(ctx.hub_dir.join(HUB_SUBDIR_ZDATA).join("sales_dash.png").exists());
+
+        let rep_out = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "build_report",
+                    "path": "sales.csv",
+                    "format": "pdf",
+                    "output": "sales_brief.pdf"
+                }),
+                cancel.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(!rep_out.is_error, "{}", rep_out.content);
+        assert!(ctx.workspace_dir.join("sales_brief.pdf").exists());
+        assert!(ctx.hub_dir.join(HUB_SUBDIR_ZDATA).join("sales_brief.pdf").exists());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
