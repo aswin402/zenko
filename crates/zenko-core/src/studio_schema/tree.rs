@@ -4448,8 +4448,8 @@ mod tests {
         assert_eq!(defaults.components.chat_page.chatcn_clarification_trace_style, "qa_compact");
         assert!(defaults.components.chat_page.chatcn_enable_prompt_cards);
         assert_eq!(defaults.components.chat_page.chatcn_prompt_card_variant, "chatgpt_canvas");
-        assert_eq!(defaults.components.chat_page.chatcn_zcraft_card_variant, "chatgpt_minimal");
-        assert_eq!(defaults.components.chat_page.chatcn_zcraft_icon_style, "colored");
+        assert_eq!(defaults.components.chat_page.chatcn_zcraft_card_variant, "soft_pill");
+        assert_eq!(defaults.components.chat_page.chatcn_zcraft_icon_style, "monochrome");
         assert!(defaults.components.chat_page.chatcn_media_gen_enabled);
         assert!(defaults.components.chat_page.chatcn_image_gen_enabled);
         assert_eq!(defaults.components.chat_page.chatcn_image_gen_variant, "beui_dither");
@@ -4459,7 +4459,7 @@ mod tests {
         assert!(defaults.components.chat_page.chatcn_image_gen_show_prompt);
         assert!(defaults.components.chat_page.chatcn_video_gen_enabled);
         assert_eq!(defaults.components.chat_page.chatcn_video_gen_variant, "beui_cinema_dither");
-        assert_eq!(defaults.components.chat_page.chatcn_video_player_style, "floating_pill");
+        assert_eq!(defaults.components.chat_page.chatcn_video_player_style, "minimal_bar");
         assert_eq!(defaults.components.chat_page.chatcn_video_gen_size, "balanced");
         assert_eq!(defaults.components.chat_page.chatcn_video_gen_badge_visibility, "hover_only");
         assert!(defaults.components.chat_page.chatcn_video_gen_interactive);

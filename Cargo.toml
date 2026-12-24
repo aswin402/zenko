@@ -12,11 +12,12 @@ members = [
     "crates/zenko-gateways",
     "crates/zenko-webui",
     "crates/zenko-cli",
+    "crates/zenko-desktop",
 ]
 default-members = ["crates/zenko-cli"]
 
 [workspace.package]
-version = "0.1.293"
+version = "0.1.294"
 edition = "2024"
 license = "MIT"
 authors = ["Aswin <aswin402>"]
@@ -112,12 +113,14 @@ image-webp = "0.2.5"
 gif = "0.14.2"
 png = "0.18.1"
 
-# CLI, TUI & Allocator
+# CLI, TUI, Desktop & Allocator
 clap = { version = "4.5", features = ["derive", "env"] }
 libc = "0.2"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 crossterm = "0.29"
 mimalloc = { version = "0.1", default-features = false, features = ["no_thp"] }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-build = "2"
 
 [profile.dev]
 # Keep exact file:line backtraces for workspace crates at ~15% of full DWARF size,

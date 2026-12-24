@@ -1,0 +1,32 @@
+[package]
+name = "zenko-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Native lightweight Tauri v2 desktop application for Zenko (embedded Rust runtime + WebUI)"
+
+[[bin]]
+name = "zenko-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+mimalloc.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+tauri.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+zenko-core.workspace = true
+zenko-runtime.workspace = true
+zenko-webui.workspace = true

@@ -12,7 +12,7 @@
   </p>
 
   <p>
-    <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.1.293-ea5829?style=flat-square" alt="Version 0.1.293" /></a>
+    <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.1.294-d95b26?style=flat-square" alt="Version 0.1.294" /></a>
     <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.88%2B-141417?style=flat-square&logo=rust&logoColor=f5f5f6" alt="Rust 1.88+" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-141417?style=flat-square" alt="MIT License" /></a>
     <img src="https://img.shields.io/badge/runtime-Zero%20Node%20%7C%20Zero%20Python%20%7C%20rustls-141417?style=flat-square" alt="Zero Runtime Dependencies" />
@@ -88,7 +88,11 @@ cd webui && bun install && cd ..
 # 2. Launch the 24/7 daemon & embedded WebUI (http://127.0.0.1:7878)
 ./target/release/zenko web
 
-# 3. Optional: health check, terminal chat, or headless JSON execution
+# 3. Or launch the native Tauri v2 Desktop App (in-process runtime + Kitsune tray)
+just desktop              # dev desktop launch
+just desktop-install      # build release binary + install OS launcher & icon
+
+# 4. Optional: health check, terminal chat, or headless JSON execution
 ./target/release/zenko doctor
 ./target/release/zenko chat
 ./target/release/zenko ask --json "Inspect workspace architecture"
@@ -129,24 +133,28 @@ crates/
 ├── zenko-memory     # SQLite WAL + FTS5/RRF/SimHash search, snapshots, Dream consolidation
 ├── zenko-providers  # Streaming OpenRouter, MiniMax, Anthropic, OpenAI, Gemini, Ollama
 ├── zenko-tools      # FS/hash-edit, shell, glob, git, web search, LSP pool, MCP client
+├── zenko-zcraft     # Native Rust document engine (PDF, DOCX, PPTX, XLSX, Markdown)
+├── zenko-zstudio    # Native Rust programmatic visual media & motion engine (PNG, SVG, MP4)
+├── zenko-zdata      # Native Rust local data science, SQL analytics, forecasting & BI bridge
 ├── zenko-runtime    # ReAct loop, scheduler, orchestrator, subagents, checkpoints, goals
 ├── zenko-gateways   # Telegram bot gateway & HMAC webhook router
 ├── zenko-webui      # Axum REST/SSE API, dashboard analytics & embedded SPA (rust-embed)
-└── zenko-cli        # Single native binary, Ratatui setup TUI, REPL, IPC & outbound MCP
+├── zenko-cli        # Single native binary, Ratatui setup TUI, REPL, IPC & outbound MCP
+└── zenko-desktop    # Native Tauri v2 desktop app (embedded runtime + Kitsune system tray)
 ```
 
 ---
 
 ## Design System
 
-Zenko's WebUI and TUI follow a strict **60 / 30 / 10** visual hierarchy (default **Obsidian Vermilion**), with every surface, chart, tooltip, icon family, font, and avatar customizable live in Theme Studio (`⌘.`).
+Zenko's WebUI, Desktop App, and TUI follow a strict **60 / 30 / 10** visual hierarchy (default **Warm Terracotta**), with every surface, chart, tooltip, icon family, font, and Kitsune logo dynamically adapting live in Theme Studio (`⌘.`).
 
 | Role | Share | Token | Default Value | Usage |
 | :--- | :---: | :--- | :--- | :--- |
-| **Dominant Canvas** | 60% | `--bg` | `#0a0a0b` | Matte primary workspace backdrop |
-| **Secondary Surface** | 30% | `--surface` / `--card` | `#0f0f11` / `#141417` | Sidebars, docks, top-hairline cards |
-| **Primary / Muted Text** | — | `--fg` / `--muted` | `#f5f5f6` / `#8a8a93` | Editorial prose & tabular metadata |
-| **Single Accent** | 10% | `--accent` | `#ea5829` | Active indicators, fox emblem, heatmap ramp |
+| **Dominant Canvas** | 60% | `--bg` | `#0e0c0a` | Warm matte obsidian primary backdrop |
+| **Secondary Surface** | 30% | `--surface` / `--card` | `#15120f` / `#1c1814` | Sidebars, docks, ghost-hairline cards |
+| **Primary / Muted Text** | — | `--fg` / `--muted` | `#f8f4ef` / `#9d9287` | Editorial Obel Mono prose & metadata |
+| **Single Accent** | 10% | `--accent` | `#d95b26` | Active indicators, theme-adaptive Kitsune emblem, heatmap ramp |
 
 - **Typography:** Inter / Obel Mono / JetBrains Mono / Fontzz typefaces + custom local font uploads.
 - **Surfaces:** Minimal top-hairline cards by default (`minimal_top`) with 9 selectable global card surface styles and borderless data tables.

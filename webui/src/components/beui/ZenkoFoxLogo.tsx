@@ -1,4 +1,55 @@
+import { type CSSProperties, useEffect } from 'react'
+import {
+  ZENKO_KITSUNE_RUNS,
+  ZENKO_KITSUNE_VIEWBOX,
+  resolveKitsuneCssVars,
+} from '@/lib/zenko-logo-data'
 import { cn } from '@/lib/utils'
+
+const KITSUNE_DEFS_HOST_ID = 'zenko-kitsune-svg-defs'
+const KITSUNE_SYMBOL_ID = 'zenko-kitsune-mark-symbol'
+const SVG_NS = 'http://www.w3.org/2000/svg'
+
+let defsMounted = false
+
+function ensureKitsuneSymbolMounted(): boolean {
+  if (typeof document === 'undefined') return false
+  if (defsMounted && document.getElementById(KITSUNE_SYMBOL_ID)) return true
+  if (document.getElementById(KITSUNE_SYMBOL_ID)) {
+    defsMounted = true
+    return true
+  }
+
+  const svg = document.createElementNS(SVG_NS, 'svg')
+  svg.id = KITSUNE_DEFS_HOST_ID
+  svg.setAttribute('aria-hidden', 'true')
+  svg.setAttribute('width', '0')
+  svg.setAttribute('height', '0')
+  svg.style.position = 'absolute'
+  svg.style.width = '0'
+  svg.style.height = '0'
+  svg.style.overflow = 'hidden'
+  svg.style.pointerEvents = 'none'
+
+  const defs = document.createElementNS(SVG_NS, 'defs')
+  const symbol = document.createElementNS(SVG_NS, 'symbol')
+  symbol.id = KITSUNE_SYMBOL_ID
+  symbol.setAttribute('viewBox', ZENKO_KITSUNE_VIEWBOX)
+
+  for (let i = 0; i < ZENKO_KITSUNE_RUNS.length; i++) {
+    const [layer, d] = ZENKO_KITSUNE_RUNS[i]
+    const path = document.createElementNS(SVG_NS, 'path')
+    path.setAttribute('d', d)
+    path.setAttribute('fill', `var(--zk-${layer})`)
+    symbol.appendChild(path)
+  }
+
+  defs.appendChild(symbol)
+  svg.appendChild(defs)
+  document.body.appendChild(svg)
+  defsMounted = true
+  return true
+}
 
 interface ZenkoFoxLogoProps {
   className?: string
@@ -9,9 +60,10 @@ interface ZenkoFoxLogoProps {
 }
 
 /**
- * Iconic vector 🦊 Zenko Fox mark & agent emblem.
- * Pure solid silhouette strictly styled in the active theme's dynamic `--accent` color
- * (or `--primary-fg` when seated on an accent-filled badge).
+ * Canonical Zenko nine-tailed Kitsune vector mark.
+ * Automatically adapts its 8 tonal flame, shadow, and fur layers to the active theme's
+ * dynamic `--accent` token (or `var(--destructive)` on error / explicit `fillColor` override)
+ * using a singleton shared `<symbol>` so every instance renders with a single `<use>` node.
  */
 export function ZenkoFoxLogo({
   className,
@@ -20,16 +72,24 @@ export function ZenkoFoxLogo({
   variant = 'fox',
   fillColor,
 }: ZenkoFoxLogoProps) {
+  useEffect(() => {
+    ensureKitsuneSymbolMounted()
+  }, [])
+
   if (variant === 'hidden') return null
 
-  const resolvedFill = fillColor || (status === 'error' ? 'var(--destructive)' : 'var(--accent)')
+  const resolvedAccent =
+    fillColor || (status === 'error' ? 'var(--destructive)' : 'var(--accent)')
+  const cssVars = resolveKitsuneCssVars(resolvedAccent) as CSSProperties
+  const canUseSymbol = typeof document !== 'undefined' && ensureKitsuneSymbolMounted()
 
   return (
     <svg
       width={size}
       height={size}
-      viewBox="0 0 32 32"
+      viewBox={ZENKO_KITSUNE_VIEWBOX}
       fill="none"
+      style={cssVars}
       className={cn(
         'shrink-0 transition-transform duration-200',
         status === 'running' && 'animate-pulse',
@@ -37,11 +97,13 @@ export function ZenkoFoxLogo({
       )}
       aria-hidden="true"
     >
-      {/* Clean solid Zenko fox silhouette — pure theme accent (no dark eye/nose dots) */}
-      <path
-        d="M16 8.2C19.2 8.2 22.8 5.2 25.4 3.2C26.2 2.6 27.1 3.1 27.2 4.1C27.4 7.4 27 10.6 26.5 12.5C28.5 14.3 29.6 16.5 29 18.8C28.1 22.1 22.4 26.6 17.4 28.4C16.5 28.7 15.5 28.7 14.6 28.4C9.6 26.6 3.9 22.1 3 18.8C2.4 16.5 3.5 14.3 5.5 12.5C5 10.6 4.6 7.4 4.8 4.1C4.9 3.1 5.8 2.6 6.6 3.2C9.2 5.2 12.8 8.2 16 8.2Z"
-        fill={resolvedFill}
-      />
+      {canUseSymbol ? (
+        <use href={`#${KITSUNE_SYMBOL_ID}`} />
+      ) : (
+        ZENKO_KITSUNE_RUNS.map(([layer, d], idx) => (
+          <path key={idx} d={d} fill={`var(--zk-${layer})`} />
+        ))
+      )}
     </svg>
   )
 }

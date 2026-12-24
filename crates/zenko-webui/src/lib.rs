@@ -1,4 +1,5 @@
 pub mod api;
+pub mod daemon;
 pub mod middleware;
 
 use axum::Router;
@@ -643,6 +644,65 @@ pub fn build_router(state: WebState) -> Router {
         .with_state(state)
 }
 
+/// Running handle for an embedded Zenko WebUI server bound to a local socket.
+pub struct EmbeddedServerHandle {
+    pub addr: SocketAddr,
+    pub task: tokio::task::JoinHandle<Result<()>>,
+}
+
+/// Bind an HTTP listener on `bind_addr` (pass port `0` for an ephemeral loopback port)
+/// and spawn the embedded Zenko WebUI Axum router until `cancel` is triggered.
+pub async fn spawn_embedded(
+    runtime: Arc<AgentRuntime>,
+    telegram_reload: Arc<Notify>,
+    cancel: CancellationToken,
+    bind_addr: SocketAddr,
+) -> Result<EmbeddedServerHandle> {
+    let state = WebState {
+        runtime,
+        telegram_reload,
+        shutdown: cancel.clone(),
+        oauth: api::OpenAiOAuthFlowManager::default(),
+    };
+    let app = build_router(state);
+
+    let listener = tokio::net::TcpListener::bind(bind_addr).await?;
+    let local_addr = listener.local_addr()?;
+    info!(url = %format!("http://{local_addr}"), "zenko WebUI listening (embedded static bundle)");
+
+    let task = tokio::spawn(async move {
+        let srv_cancel = cancel.clone();
+        let mut server = Box::pin(
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async move {
+                srv_cancel.cancelled().await;
+            })
+            .into_future(),
+        );
+
+        let grace = Duration::from_secs(DEFAULT_SHUTDOWN_GRACE_SECS);
+        tokio::select! {
+            res = &mut server => {
+                res.map_err(|e| ZenkoError::Gateway(format!("webui server error: {e}")))?;
+            }
+            _ = cancel.cancelled() => {
+                if let Ok(res) = tokio::time::timeout(grace, &mut server).await {
+                    res.map_err(|e| ZenkoError::Gateway(format!("webui server error: {e}")))?;
+                }
+            }
+        }
+        Ok(())
+    });
+
+    Ok(EmbeddedServerHandle {
+        addr: local_addr,
+        task,
+    })
+}
+
 pub async fn serve(
     runtime: Arc<AgentRuntime>,
     telegram_reload: Arc<Notify>,
@@ -654,42 +714,11 @@ pub async fn serve(
         .parse()
         .map_err(|e| ZenkoError::Config(format!("invalid webui bind `{addr_str}`: {e}")))?;
 
-    let state = WebState {
-        runtime,
-        telegram_reload,
-        shutdown: cancel.clone(),
-        oauth: api::OpenAiOAuthFlowManager::default(),
-    };
-    let app = build_router(state);
-
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    info!(url = %format!("http://{addr}"), "zenko WebUI listening (embedded static bundle)");
-
-    let srv_cancel = cancel.clone();
-    let mut server = Box::pin(
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(async move {
-            srv_cancel.cancelled().await;
-        })
-        .into_future(),
-    );
-
-    let grace = Duration::from_secs(DEFAULT_SHUTDOWN_GRACE_SECS);
-    tokio::select! {
-        res = &mut server => {
-            res.map_err(|e| ZenkoError::Gateway(format!("webui server error: {e}")))?;
-        }
-        _ = cancel.cancelled() => {
-            if let Ok(res) = tokio::time::timeout(grace, &mut server).await {
-                res.map_err(|e| ZenkoError::Gateway(format!("webui server error: {e}")))?;
-            }
-        }
-    }
-
-    Ok(())
+    let handle = spawn_embedded(runtime, telegram_reload, cancel, addr).await?;
+    handle
+        .task
+        .await
+        .map_err(|e| ZenkoError::Gateway(format!("webui server task panicked: {e}")))?
 }
 
 #[cfg(test)]
@@ -809,6 +838,26 @@ mod tests {
         assert!(schema_cats.iter().any(|c| c["id"] == "left_menubar"));
         assert!(schema_cats.iter().any(|c| c["id"] == "right_menubar"));
         assert!(schema_cats.iter().any(|c| c["id"] == "preview_sidebar"));
+
+        // Verify fresh installs default to Warm Terracotta and serve the embedded Kitsune SVG favicon
+        let initial_active = rt.store.get_active_ui_profile().expect("initial profile");
+        assert_eq!(initial_active.config.preset_id, "warm_terracotta");
+        let fav_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/favicon.svg")
+                    .body(Body::empty())
+                    .expect("favicon req"),
+            )
+            .await
+            .expect("favicon resp");
+        assert_eq!(fav_resp.status(), StatusCode::OK);
+        let fav_bytes = axum::body::to_bytes(fav_resp.into_body(), 256 * 1024)
+            .await
+            .expect("favicon body");
+        let fav_str = std::str::from_utf8(&fav_bytes).expect("favicon utf8");
+        assert!(fav_str.contains("<svg") && fav_str.contains("viewBox=\"0 0 256 256\""));
 
         let preset_resp = app
             .clone()

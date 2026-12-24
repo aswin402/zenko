@@ -6,6 +6,10 @@ import {
 } from './fonts'
 import { syncComponentChromeStyleTag } from './chrome'
 import { SIGNATURE_COMPONENT_CHROME } from './zenko-styles'
+import {
+  ZENKO_DEFAULT_ACCENT_HEX,
+  buildThemedKitsuneFaviconSvg,
+} from './zenko-logo-data'
 
 export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
   composer: {
@@ -92,7 +96,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     chat_header_border: 'hairline',
     chat_header_bg: 'transparent',
     mode_indicator_style: 'top_hairline',
-    mode_float_menu_style: 'minimal_chip',
+    mode_float_menu_style: 'drawer_plan_bar',
     mode_float_menu_position: 'top_center',
     turn_spacing: 'balanced',
     prose_density: 'comfortable',
@@ -117,7 +121,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     emphasis_style: 'accent',
     heading_style: 'accent_underline',
     message_actions_style: 'beui_inline',
-    approval_style: 'drawer_minimal',
+    approval_style: 'drawer_hold_confirm',
     activity_style: 'aui_tool_call_icon',
     loading_style: 'beui_loader',
     diff_style: 'chatcn_diff',
@@ -150,7 +154,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     show_intermediate_notes: true,
     chain_auto_expand_live: true,
     chain_collapse_on_complete: true,
-    chain_default_open: false,
+    chain_default_open: true,
     split_cards_layout: 'stacked',
     element_border_style: 'inherit',
     element_bg_style: 'inherit',
@@ -167,10 +171,10 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     agent_message_layout: 'flat',
     context_meter_menu_style: 'kokonut_dithered',
     composer_loader_style: 'libraries_border_beam',
-    thinking_orb_state: 'auto',
+    thinking_orb_state: 'working',
     send_button_effect: 'default',
     inline_chip_style: 'chatcn',
-    agent_tree_rail_color_tone: 'theme_border',
+    agent_tree_rail_color_tone: 'custom',
     chatcn_tool_bash_variant: 'chatcn',
     chatcn_tool_web_search_variant: 'chatcn',
     chatcn_reasoning_variant: 'inline',
@@ -225,8 +229,8 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     chatcn_clarification_trace_style: 'qa_compact',
     chatcn_enable_prompt_cards: true,
     chatcn_prompt_card_variant: 'chatgpt_canvas',
-    chatcn_zcraft_card_variant: 'chatgpt_minimal',
-    chatcn_zcraft_icon_style: 'colored',
+    chatcn_zcraft_card_variant: 'soft_pill',
+    chatcn_zcraft_icon_style: 'monochrome',
     chatcn_media_gen_enabled: true,
     chatcn_image_gen_enabled: true,
     chatcn_image_gen_variant: 'beui_dither',
@@ -236,7 +240,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     chatcn_image_gen_show_prompt: true,
     chatcn_video_gen_enabled: true,
     chatcn_video_gen_variant: 'beui_cinema_dither',
-    chatcn_video_player_style: 'floating_pill',
+    chatcn_video_player_style: 'minimal_bar',
     chatcn_video_gen_size: 'balanced',
     chatcn_video_gen_badge_visibility: 'hover_only',
     chatcn_video_gen_interactive: true,
@@ -247,15 +251,15 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     chatcn_show_todo_list: true,
     todo_drawer_max_rows: 4,
     todo_drawer_auto_hide_done: true,
-    composer_queue_style: 'drawer_queue_rows',
+    composer_queue_style: 'drawer_mono_stack',
     composer_drawer_auto_expand_blocking: true,
     composer_drawer_show_switcher: true,
     composer_drawer_switcher_style: 'minimal_text',
     composer_drawer_header_divider: false,
     composer_drawer_animation: 'inherit',
-    composer_drawer_button_shape: 'inherit',
-    composer_drawer_button_style: 'inherit',
-    composer_drawer_button_size: 'inherit',
+    composer_drawer_button_shape: 'pill',
+    composer_drawer_button_style: 'ghost',
+    composer_drawer_button_size: 'balanced',
     chatcn_show_subagents: true,
     chatcn_show_commit_cards: true,
     chatcn_enable_math: true,
@@ -288,7 +292,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     composer_menu_animation: 'blur_rise',
     composer_menu_density: 'compact',
     chatcn_mode_switcher_variant: 'menu_chips',
-    chatcn_inline_code_variant: 'accent',
+    chatcn_inline_code_variant: 'accent_solid',
     chatcn_table_variant: 'aui_data_table',
     chatcn_snippet_variant: 'aimran_copy_command',
     chatcn_changed_files_variant: 'aui_file_tree',
@@ -298,7 +302,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     chatcn_task_variant: 'ai_elements_task',
     chatcn_checkpoint_variant: 'ai_elements_checkpoint',
     chatcn_commit_variant: 'chatcn',
-    chatcn_questionnaire_variant: 'minimal_hairline',
+    chatcn_questionnaire_variant: 'drawer_option_list',
     chatcn_research_variant: 'ai_elements_cot',
     chatcn_retrieved_chunks_variant: 'score',
     chatcn_follow_ups_variant: 'list',
@@ -328,7 +332,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     uistacks_prompt_attachments_style: 'strip',
     uistacks_mention_prompt_style: 'pills',
     chatcn_memory_chip_variant: 'minimal_outline',
-    chatcn_error_state_variant: 'drawer_recovery_bar',
+    chatcn_error_state_variant: 'drawer_minimal_strip',
     composer_loader_color_tone: 'iridescent',
     composer_loader_speed: 'normal',
     composer_loader_strength: 0.75,
@@ -365,7 +369,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     composer_cursor_style: 'skiper106_smooth',
     composer_cursor_speed: 'smooth',
     composer_input_animation: 'skiper106_focus',
-    composer_focus_style: 'accent_border',
+    composer_focus_style: 'libraries_border_beam',
     composer_focus_color: 'custom',
     composer_focus_custom_color: '#ea5829',
     composer_focus_speed: 'normal',
@@ -377,7 +381,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     composer_loader_glow: true,
     chatcn_sources_variant: 'chatcn_source_document',
     composer_backdrop_style: 'soft_blur_shadow',
-    composer_backdrop_blur_px: 12,
+    composer_backdrop_blur_px: 6,
     composer_backdrop_shadow: true,
     composer_backdrop_shadow_density: 100,
     chat_page_max_width_px: 960,
@@ -415,7 +419,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     empty_greeting_allow_agent: true,
     fabrickit_more_trigger_style: 'corner_dots',
     fabrickit_more_menu_style: 'clean_stack',
-    prompt_attach_menu_style: 'workbench',
+    prompt_attach_menu_style: 'minimal_icons',
     prompt_attach_menu_show_uploads: true,
     prompt_attach_menu_show_workspace: true,
     prompt_attach_menu_show_context: true,
@@ -566,7 +570,7 @@ export function normalizeUiCustomization(cfg: UiCustomization): UiCustomization 
 
   return {
     ...cfg,
-    preset_id: cfg.preset_id || 'pure_oled',
+    preset_id: cfg.preset_id || 'warm_terracotta',
     zenko_style_preset: cfg.zenko_style_preset || 'zenko_signature',
     colors: unifiedAccent
       ? { ...cfg.colors, primary: unifiedAccent, accent: unifiedAccent }
@@ -905,7 +909,7 @@ export function applyUiCustomization(cfg: UiCustomization) {
 
 function sanitizeSvgColor(raw: string): string {
   const trimmed = String(raw || '').trim()
-  if (!trimmed || trimmed.length > 64) return '#ea5829'
+  if (!trimmed || trimmed.length > 64) return ZENKO_DEFAULT_ACCENT_HEX
   for (let i = 0; i < trimmed.length; i += 1) {
     const ch = trimmed.charCodeAt(i)
     const ok =
@@ -921,19 +925,23 @@ function sanitizeSvgColor(raw: string): string {
       ch === 32 || // space
       ch === 45 || // -
       ch === 47 // /
-    if (!ok) return '#ea5829'
+    if (!ok) return ZENKO_DEFAULT_ACCENT_HEX
   }
   const lower = trimmed.toLowerCase()
   if (lower.includes('url(') || lower.includes('expression(') || lower.includes('//')) {
-    return '#ea5829'
+    return ZENKO_DEFAULT_ACCENT_HEX
   }
   return trimmed
 }
 
+let lastFaviconAccent = ''
+
 function updateDynamicFoxFavicon(accent: string) {
   if (typeof document === 'undefined') return
   const safeAccent = sanitizeSvgColor(accent)
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M16 8.2C19.2 8.2 22.8 5.2 25.4 3.2C26.2 2.6 27.1 3.1 27.2 4.1C27.4 7.4 27 10.6 26.5 12.5C28.5 14.3 29.6 16.5 29 18.8C28.1 22.1 22.4 26.6 17.4 28.4C16.5 28.7 15.5 28.7 14.6 28.4C9.6 26.6 3.9 22.1 3 18.8C2.4 16.5 3.5 14.3 5.5 12.5C5 10.6 4.6 7.4 4.8 4.1C4.9 3.1 5.8 2.6 6.6 3.2C9.2 5.2 12.8 8.2 16 8.2Z" fill="${safeAccent}"/></svg>`
+  if (safeAccent === lastFaviconAccent) return
+  lastFaviconAccent = safeAccent
+  const svg = buildThemedKitsuneFaviconSvg(safeAccent)
   let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
   if (!link) {
     link = document.createElement('link')

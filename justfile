@@ -60,6 +60,22 @@ release *args:
 dev *args:
     ./scripts/build.sh dev {{args}}
 
+# Build & launch native Tauri v2 Zenko desktop app (dev)
+desktop *args:
+    ./scripts/build.sh desktop {{args}}
+
+# Build native Tauri v2 Zenko desktop binary (dev)
+desktop-build *args:
+    ./scripts/build.sh desktop-build {{args}}
+
+# Build stripped release native Tauri v2 Zenko desktop binary
+desktop-release *args:
+    ./scripts/build.sh desktop-release {{args}}
+
+# Build release Zenko desktop app and install OS launcher + Kitsune app icon
+desktop-install *args:
+    ./scripts/build.sh desktop-install {{args}}
+
 # Launch interactive Zenko TUI setup wizard
 setup *args:
     ./scripts/build.sh setup {{args}}

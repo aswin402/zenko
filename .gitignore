@@ -1,5 +1,6 @@
 # Rust build artifacts
 /target/
+crates/zenko-desktop/gen/
 sweep.timestamp
 **/*.rs.bk
 *.pdb

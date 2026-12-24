@@ -22,16 +22,16 @@
 @font-face { font-family: 'Fathom'; src: url('/fonts/Fathom-VF.woff2') format('woff2'); font-weight: 100 900; font-style: normal; font-display: swap; }
 
 :root {
-  --bg: #0a0a0b;
-  --surface: #0e0e10;
-  --card: #131316;
-  --border: #1f1f24;
+  --bg: #0e0c0a;
+  --surface: #15120f;
+  --card: #1c1814;
+  --border: #2e2721;
   --border-strong: color-mix(in srgb, var(--fg) 18%, var(--border));
-  --fg: #f5f5f6;
-  --muted: #8a8a93;
-  --primary: #ea5829;
+  --fg: #f8f4ef;
+  --muted: #9d9287;
+  --primary: #d95b26;
   --primary-fg: #ffffff;
-  --accent: #ea5829;
+  --accent: #d95b26;
   --destructive: #ef4444;
   --success: #22c55e;
   --warning: #f59e0b;
@@ -42,11 +42,11 @@
   --popover: var(--surface);
   --popover-foreground: var(--fg);
   --ring: var(--accent);
-  --radius: 10px;
+  --radius: 9px;
   --radius-sm: 6px;
-  --radius-lg: 16px;
-  --font-sans: 'Plus Jakarta Sans', 'Space Grotesk', ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --font-display: 'Space Grotesk', 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif;
+  --radius-lg: 15px;
+  --font-sans: 'Obel Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-display: 'Obel Mono', 'Space Grotesk', ui-sans-serif, system-ui, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   --text-base: 14px;
   --icon-size: 16px;

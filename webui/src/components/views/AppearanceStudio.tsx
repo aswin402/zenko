@@ -1918,10 +1918,10 @@ export function AppearanceStudio({
             </ZenkoTooltip>
           )}
           {selected.kind === 'global_theme' && selected.section === 'themes' && (
-            <ZenkoTooltip label="Reset global theme to Pure OLED" side="bottom">
+            <ZenkoTooltip label="Reset global theme to Warm Terracotta" side="bottom">
               <button
                 type="button"
-                onClick={() => onSelectPreset('pure_oled', 'dark')}
+                onClick={() => onSelectPreset('warm_terracotta', 'dark')}
                 className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[var(--border)]/80 bg-[var(--surface)]/70 px-3 text-[11.5px] text-[var(--muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg)]"
               >
                 <RotateCcw size={11.5} /> Reset
@@ -2169,7 +2169,7 @@ export function AppearanceStudio({
               </div>
               <button
                 type="button"
-                onClick={() => onSelectPreset(ui.preset_id || 'pure_oled', activeMode)}
+                onClick={() => onSelectPreset(ui.preset_id || 'warm_terracotta', activeMode)}
                 className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-[11px] text-[var(--muted)] hover:text-[var(--fg)]"
               >
                 <RotateCcw size={11} /> Restore

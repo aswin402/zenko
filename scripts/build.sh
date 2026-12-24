@@ -376,6 +376,69 @@ case "${cmd}" in
     build_external_browser_bins debug
     exec "${TARGET_DIR}/debug/zenko" web "$@"
     ;;
+  desktop-build)
+    preflight_disk_guard
+    build_webui
+    if using_forge && [[ "${ZENKO_BUILD_LLVM}" == "1" ]]; then
+      cargo_run build --llvm -p zenko-desktop "$@"
+    else
+      cargo_run build -p zenko-desktop "$@"
+    fi
+    sweep_stale_artifacts
+    ;;
+  desktop)
+    preflight_disk_guard
+    if [[ ! -f "${ROOT_DIR}/webui/dist/index.html" ]]; then
+      build_webui
+    fi
+    if using_forge && [[ "${ZENKO_BUILD_LLVM}" == "1" ]]; then
+      cargo_run build --llvm -p zenko-desktop
+    else
+      cargo_run build -p zenko-desktop
+    fi
+    exec "${TARGET_DIR}/debug/zenko-desktop" "$@"
+    ;;
+  desktop-release)
+    preflight_disk_guard
+    build_webui
+    if using_forge; then
+      cargo_run build --llvm --release -p zenko-desktop "$@"
+    else
+      cargo_run build --release -p zenko-desktop "$@"
+    fi
+    sweep_stale_artifacts
+    if [[ -f "${TARGET_DIR}/release/zenko-desktop" ]]; then
+      echo "[zenko-build] Desktop release binary: ${TARGET_DIR}/release/zenko-desktop ($(du -sh "${TARGET_DIR}/release/zenko-desktop" | awk '{print $1}'))"
+    fi
+    ;;
+  desktop-install)
+    preflight_disk_guard
+    build_webui
+    if using_forge; then
+      cargo_run build --llvm --release -p zenko-desktop "$@"
+    else
+      cargo_run build --release -p zenko-desktop "$@"
+    fi
+    install -Dm755 "${TARGET_DIR}/release/zenko-desktop" "${HOME}/.local/bin/zenko-desktop"
+    install -Dm644 "${ROOT_DIR}/crates/zenko-desktop/icons/128x128@2x.png" "${HOME}/.local/share/icons/hicolor/256x256/apps/zenko.png"
+    install -Dm644 "${ROOT_DIR}/assets/logo.svg" "${HOME}/.local/share/icons/hicolor/scalable/apps/zenko.svg"
+    mkdir -p "${HOME}/.local/share/applications"
+    cat > "${HOME}/.local/share/applications/zenko.desktop" <<DESKTOP_EOF
+[Desktop Entry]
+Name=Zenko
+Comment=Local-first Rust AI Agent Desktop Workspace
+Exec=${HOME}/.local/bin/zenko-desktop
+Icon=zenko
+Terminal=false
+Type=Application
+Categories=Development;Utility;
+StartupWMClass=zenko-desktop
+DESKTOP_EOF
+    if has_cmd update-desktop-database; then
+      update-desktop-database "${HOME}/.local/share/applications" 2>/dev/null || true
+    fi
+    echo "[zenko-build] Installed Zenko Desktop launcher (~/.local/share/applications/zenko.desktop + ~/.local/bin/zenko-desktop)"
+    ;;
   setup)
     preflight_disk_guard
     cargo_run build -p zenko-cli --bin zenko
@@ -416,6 +479,10 @@ Commands:
   build         Build WebUI + lean dev binary + sweep stale artifacts
   release       Build WebUI + stripped release binary + drop target/debug + sweep
   dev           Launch Zenko web server/UI (lean dev profile)
+  desktop       Build & launch native Tauri v2 Zenko desktop app (dev)
+  desktop-build Build native Tauri v2 Zenko desktop app binary (dev)
+  desktop-release Build stripped release native Tauri v2 Zenko desktop app
+  desktop-install Build release desktop app & install Linux .desktop launcher + Kitsune icon
   setup         Launch Zenko interactive TUI setup wizard
   verify        Full pre-ship verification (webui + check + test + sweep + disk report)
   watch         Continuous Forge file watcher (`forge watch`, default: check)

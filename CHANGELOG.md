@@ -4,6 +4,25 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.294] - 2026-12-24
+
+Shipped **Zenko Native Desktop App (`crates/zenko-desktop` on Tauri v2)**, replaced the brand mark and live favicon with a **theme-adaptive nine-tailed Kitsune vector emblem**, and promoted the user's **Warm Terracotta + Zenko Signature** customization profile to Zenko's canonical default.
+
+### Theme-Adaptive Nine-Tailed Kitsune Logo & Favicon (`assets/logo.svg`, `webui/public/favicon.svg`, `webui/src/lib/zenko-logo-data.ts`, `webui/src/components/beui/ZenkoFoxLogo.tsx`, `webui/src/lib/api.ts`, `webui/index.html`)
+- **Clean Vector Optimization:** Stripped the solid black background rectangle and bottom-right corner watermark from the canonical nine-tailed Kitsune artwork, cropped tightly to a square `0 0 256 256` viewBox, quantized into 8 semantic tonal layers (`ink`, `fur_light`, `fur_mid`, `fur_shadow`, `accent_hi`, `accent_mid`, `accent_deep`, `accent_dark`) in exact painter's order, and compressed `690 KB` → `59 KB` (`assets/logo.svg` + `webui/public/favicon.svg`).
+- **Live Theme Color Adaptation:** Replaced `ZenkoFoxLogo` with a singleton shared `<symbol>` + `<use>` SVG renderer bound to CSS `color-mix(in srgb, var(--accent) ...)` variables so switching themes or custom accent colors instantly recolors the Kitsune's flame coat & tails across the entire UI; upgraded `updateDynamicFoxFavicon` with deterministic RGB shade mixing (`buildThemedKitsuneFaviconSvg`) so browser tab favicons recolor live with zero hardcoded theme branches.
+
+### Warm Terracotta & Active Studio Defaults (`crates/zenko-core/src/{constants,ui}.rs`, `webui/src/{index.css,lib/api.ts,lib/zenko-styles.ts,components/views/AppearanceStudio.tsx}`)
+- **Canonical Warm Terracotta Theme:** Promoted `DEFAULT_THEME_PRESET` from `pure_oled` to `warm_terracotta` (`#0e0c0a` canvas, `#15120f` surface, `#1c1814` card, `#2e2721` border, `#f8f4ef` foreground, `#9d9287` muted, `#d95b26` accent, `Obel Mono` + `JetBrains Mono`, `9px` radius) across Rust `UiCustomization::default()`, WebUI CSS `:root` fallbacks, initial `index.html` body paint, and Appearance Studio reset controls.
+- **Full Style & Component Chrome Parity:** Synced all 19 customized component defaults (`libraries_border_beam` composer focus, `6px` composer backdrop blur, `drawer_hold_confirm` approvals, `drawer_plan_bar` mode menu, `soft_pill` + `monochrome` ZCraft cards, `minimal_bar` video player, `drawer_mono_stack` queue, `pill`/`ghost`/`balanced` drawer buttons, `accent_solid` inline code, `drawer_option_list` questionnaire, `drawer_minimal_strip` error state, `minimal_icons` attach menu, `chain_default_open = true`, `chatcn_show_feedback = true`) and all 57 borderless `component_chrome` slots into both Rust and WebUI defaults.
+
+### Native Tauri v2 Desktop App (`crates/zenko-desktop`, `crates/zenko-webui/src/{daemon,lib}.rs`, `crates/zenko-cli/src/daemon.rs`, `scripts/build.sh`, `justfile`)
+- **Zero-Duplication Shared Embedded Runtime (`zenko-webui::daemon` + `spawn_embedded`):** Extracted background service supervision (cron, dream, goals, watchers, Shield preflight, IPC, Telegram gateway, model warmup) and `spawn_embedded(...)` out of `zenko-cli` into `zenko-webui` so both `zenko web` and `zenko-desktop` execute one canonical path.
+- **Lightweight Native Desktop Shell (`crates/zenko-desktop`):** Built a pure-Rust **Tauri v2** (`2.12.7` + `tray-icon` + `wry` + `mimalloc`, zero Electron, zero Node.js at runtime) desktop application with:
+  - Automatic daemon detection (`http://127.0.0.1:<port>/api/health` attach) or full in-process `AgentRuntime` + embedded Axum WebUI loopback server (with ephemeral port fallback).
+  - Pre-rendered Kitsune icon pack (`32x32`, `128x128`, `128x128@2x`, `icon.png`, `icon.ico`, transparent `tray.png`), `#0e0c0a` zero-flash dark window init, external link handoff to OS browser, native System Tray (`Show Zenko`, `Hide to Tray`, `Reload Workspace`, `Open in Browser`, `Quit Zenko`), close-to-tray 24/7 background persistence, and headless `--check` self-verification.
+  - Added `just desktop`, `just desktop-build`, `just desktop-release`, and `just desktop-install` (installs `~/.local/bin/zenko-desktop`, `~/.local/share/applications/zenko.desktop`, and hicolor Kitsune app icons).
+
 ## [0.1.293] - 2026-12-24
 
 Fixed all 7 real-world schema, SQL, forecasting, and chart layout bugs uncovered during live 3-scenario end-to-end Zenko ZData agent dogfooding (`01MAMCT6MNANYAMYT9PKQ54G45`, `01MAMCYCJHAEXYMG4ZAG4E7F7G`, `01MAMD1TT3A8X8RQMFE2DQAQEV`, `01MAMDVQ3J13823CS1E1P8Y530`).
