@@ -4,6 +4,25 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.299] - 2026-12-25
+
+Fixed Right Dock overlap, Right Preview tab horizontal scrollbar clipping, and Linux WebKitGTK desktop animation smoothness, and added auto-hide, independent logo/title toggles, and left-sidebar-integrated window controls for **Zenko Desktop**.
+
+### Right Preview Menu & Dock Clearance (`webui/src/components/preview/GlobalPreviewSidebar.tsx`, `webui/src/components/beui/FloatingDock.tsx`, `webui/src/index.css`)
+- **Minimal Themed Horizontal Tab Scrollbar:** Replaced the broken `.no-scrollbar` class on preview & spreadsheet tab bars with `.zenko-micro-scroll-x` (2px transparent-track, theme-matched hairline thumb sitting strictly below tab pills with bottom clearance — zero overlap on badges/pills on hover), added mouse-wheel vertical-to-horizontal tab gliding, and moved the `+` new-tab popover outside the scrolling strip so it never clips or scrolls offscreen.
+- **Zero Top Bar / Right Dock Overlap (`--zenko-topbar-offset`):** Exposed live `--zenko-topbar-offset` (`height_px` when pinned, `0px` when auto-hidden or sidebar-integrated) and anchored `FloatingDock` (all 6 styles + collapsed toggle), `Sidebar` minimal toggle, narrow preview overlay, and Quick Customizer strictly beneath it.
+
+### Window Top Bar Modes & Granular Visibility (`crates/zenko-core/src/{ui,studio_schema/*}.rs`, `webui/src/components/desktop/DesktopTitlebar.tsx`, `webui/src/components/chat/Sidebar.tsx`, `webui/src/components/views/StudioPreviews.tsx`)
+- **Three Declarative Top Bar Modes (`layout_mode`):**
+  - `pinned`: Full themed top bar pinned cleanly above workspace and docks.
+  - `auto_hide`: Full canvas height with zero top offset; moving cursor to the top edge glides the top bar smoothly down via GPU-composited `translate3d`.
+  - `sidebar_integrated`: Hides the full top bar completely and places minimal theme-matched Minimize / Maximize-Restore / Close buttons + drag grip directly at the top of the Left Menubar across all 5 sidebar frame styles (including slim collapsed rails & minimal toggle, with unobtrusive auto-hide fallback on full-screen Studio/Settings views).
+- **Independent Logo & Title Visibility:** Split `show_brand` into independent `show_logo` (Kitsune emblem) and `show_title` (`"Zenko"` wordmark) toggles alongside `show_active_context` in **Appearance Studio → Window Top Bar**, with live interactive previews of all 3 layout modes.
+
+### 60fps Linux WebKitGTK Desktop Animation Smoothness (`crates/zenko-desktop/`, `webui/src/components/{chat/Sidebar,motion-brew/sidebar-nav,ui/responsive-sidebar,preview/GlobalPreviewSidebar}.tsx`)
+- **Native WebKitGTK Hardware Acceleration:** Configured `webkit2gtk::HardwareAccelerationPolicy::Always` and `enable_smooth_scrolling(true)` on Linux Tauri WebViews (reusing the existing `webkit2gtk` crate in `Cargo.lock`, zero new downloads).
+- **Eliminated Layout Thrashing & 120-Chat Remount Stutter:** Removed per-frame JS Framer Motion `width` mutations, `filter: blur(4px)` software repaints, and `<AnimatePresence mode="wait">` unmounting of the chat list in Left Sidebar & Global Preview Sidebar; replaced with native C++ CSS compositor width/transform transitions, locked fixed-width inner containers, and `[data-zenko-desktop="true"]` `contain: layout style` isolation.
+
 ## [0.1.298] - 2026-12-25
 
 Upgraded the **Zenko Native Desktop App** with a Warm Terracotta obsidian-squircle icon backdrop, a fully customizable theme-matched frameless window top bar, and independent Total App + Chat Page zoom controls.

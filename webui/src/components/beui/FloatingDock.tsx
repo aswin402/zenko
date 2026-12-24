@@ -39,15 +39,15 @@ const DOCK_ITEMS: DockEntry[] = [
 
 const DOCK_SHELL_CLASS: Record<ComponentSlots['right_menubar']['dock_style'], string> = {
   floating_capsule:
-    'fixed right-4 top-4 z-30 rounded-[18px] border border-[var(--border)] bg-[var(--surface)]/96 p-1.5 shadow-[0_12px_36px_rgba(0,0,0,0.42)]',
+    'fixed right-4 top-[calc(var(--zenko-topbar-offset,0px)+14px)] z-30 rounded-[18px] border border-[var(--border)] bg-[var(--surface)]/96 p-1.5 shadow-[0_12px_36px_rgba(0,0,0,0.42)]',
   attached_rail:
-    'fixed right-0 top-0 z-30 h-full justify-start border-l border-[var(--border)] bg-[var(--surface)] px-1.5 py-3',
+    'fixed right-0 top-[var(--zenko-topbar-offset,0px)] bottom-0 z-30 justify-start border-l border-[var(--border)] bg-[var(--surface)] px-1.5 py-3',
   glass_pill:
-    'fixed right-4 top-4 z-30 rounded-full border border-[var(--border)] bg-[var(--card)]/72 p-1.5 shadow-[0_14px_40px_rgba(0,0,0,0.36)] backdrop-blur-md',
-  vengeance_glass_dock: 'fixed right-4 top-4 z-30',
-  skiper98_vtooltip: 'fixed right-4 top-4 z-30',
+    'fixed right-4 top-[calc(var(--zenko-topbar-offset,0px)+14px)] z-30 rounded-full border border-[var(--border)] bg-[var(--card)]/72 p-1.5 shadow-[0_14px_40px_rgba(0,0,0,0.36)] backdrop-blur-md',
+  vengeance_glass_dock: 'fixed right-4 top-[calc(var(--zenko-topbar-offset,0px)+14px)] z-30',
+  skiper98_vtooltip: 'fixed right-4 top-[calc(var(--zenko-topbar-offset,0px)+14px)] z-30',
   minimal_strip:
-    'fixed right-3 top-4 z-30 rounded-xl border border-transparent bg-transparent p-1',
+    'fixed right-3 top-[calc(var(--zenko-topbar-offset,0px)+14px)] z-30 rounded-xl border border-transparent bg-transparent p-1',
 }
 
 const DOCK_PREVIEW_SHELL_CLASS: Record<ComponentSlots['right_menubar']['dock_style'], string> = {
@@ -313,7 +313,7 @@ export const FloatingDock = memo(function FloatingDock({
 
   if (collapsed && !inlinePreview) {
     return (
-      <div className="fixed right-4 top-4 z-30">
+      <div className="fixed right-4 top-[calc(var(--zenko-topbar-offset,0px)+14px)] z-30">
         <ZenkoTooltip label="Expand navigation dock" side="left">
           <button
             type="button"

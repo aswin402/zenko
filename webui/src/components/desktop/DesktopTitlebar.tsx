@@ -1,5 +1,5 @@
-import { useEffect, useState, type MouseEvent } from 'react'
-import { Copy, Minus, Plus, Square, X } from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
+import { Copy, GripHorizontal, Minus, Plus, Square, X } from 'lucide-react'
 import { ZenkoFoxLogo } from '@/components/beui/ZenkoFoxLogo'
 import { resolveComponentChrome } from '@/lib/chrome'
 import {
@@ -20,6 +20,9 @@ import {
 import type { ComponentSlots, UiCustomization } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
+export type DesktopTitlebarLayoutMode = NonNullable<
+  ComponentSlots['desktop_titlebar']
+>['layout_mode']
 export type DesktopTitlebarStyle = NonNullable<ComponentSlots['desktop_titlebar']>['style']
 export type DesktopTitlebarControlsStyle = NonNullable<
   ComponentSlots['desktop_titlebar']
@@ -29,14 +32,22 @@ export type DesktopTitlebarControlsSide = NonNullable<
 >['controls_side']
 
 export interface ResolvedDesktopTitlebarConfig {
+  layoutMode: NonNullable<DesktopTitlebarLayoutMode>
   style: NonNullable<DesktopTitlebarStyle>
   controlsStyle: NonNullable<DesktopTitlebarControlsStyle>
   controlsSide: NonNullable<DesktopTitlebarControlsSide>
   heightPx: number
-  showBrand: boolean
+  showLogo: boolean
+  showTitle: boolean
   showActiveContext: boolean
   showZoomControls: boolean
   showInBrowser: boolean
+}
+
+const VALID_LAYOUT_MODES: Readonly<Record<string, NonNullable<DesktopTitlebarLayoutMode>>> = {
+  pinned: 'pinned',
+  auto_hide: 'auto_hide',
+  sidebar_integrated: 'sidebar_integrated',
 }
 
 export function resolveDesktopTitlebarConfig(
@@ -46,23 +57,35 @@ export function resolveDesktopTitlebarConfig(
   const heightPx = Number.isFinite(heightRaw)
     ? Math.min(46, Math.max(28, Math.round(heightRaw)))
     : 34
+  const legacyBrand = slot?.show_brand !== false
   return {
+    layoutMode: VALID_LAYOUT_MODES[slot?.layout_mode || 'pinned'] || 'pinned',
     style: slot?.style || 'minimal',
     controlsStyle: slot?.controls_style || 'minimal_icons',
     controlsSide: slot?.controls_side === 'left' ? 'left' : 'right',
     heightPx,
-    showBrand: slot?.show_brand !== false,
+    showLogo: slot?.show_logo === undefined ? legacyBrand : slot.show_logo,
+    showTitle: slot?.show_title === undefined ? legacyBrand : slot.show_title,
     showActiveContext: slot?.show_active_context !== false,
     showZoomControls: slot?.show_zoom_controls !== false,
     showInBrowser: Boolean(slot?.show_in_browser),
   }
 }
 
+export function shouldShowSidebarWindowControls(
+  ui: UiCustomization,
+  inlinePreview = false,
+): boolean {
+  const cfg = resolveDesktopTitlebarConfig(ui.components?.desktop_titlebar)
+  if (cfg.layoutMode !== 'sidebar_integrated') return false
+  return inlinePreview || isZenkoDesktop() || cfg.showInBrowser
+}
+
 const BAR_SURFACE_CLASS: Record<NonNullable<DesktopTitlebarStyle>, string> = {
   minimal: 'bg-[var(--bg)] border-b border-[var(--border)]/65',
   surface_bar: 'bg-[var(--surface)] border-b border-[var(--border)]',
   glass_bar:
-    'bg-[color-mix(in_srgb,var(--surface)_78%,transparent)] backdrop-blur-md border-b border-[var(--border)]/75',
+    'bg-[color-mix(in_srgb,var(--surface)_88%,transparent)] border-b border-[var(--border)]/75',
   accent_line:
     'bg-[var(--bg)] border-b border-[color-mix(in_srgb,var(--accent)_42%,var(--border))]',
 }
@@ -70,7 +93,10 @@ const BAR_SURFACE_CLASS: Record<NonNullable<DesktopTitlebarStyle>, string> = {
 interface ControlClassSpec {
   base: string
   close: string
+  compactBase: string
+  compactClose: string
   iconSize: number
+  compactIconSize: number
 }
 
 const CONTROL_STYLE_SPECS: Record<NonNullable<DesktopTitlebarControlsStyle>, ControlClassSpec> = {
@@ -78,31 +104,56 @@ const CONTROL_STYLE_SPECS: Record<NonNullable<DesktopTitlebarControlsStyle>, Con
     base: 'h-6 w-7 rounded-[var(--radius-sm)] text-[var(--muted)] hover:bg-[var(--card)] hover:text-[var(--fg)]',
     close:
       'h-6 w-7 rounded-[var(--radius-sm)] text-[var(--muted)] hover:bg-[color-mix(in_srgb,var(--accent)_18%,var(--card))] hover:text-[var(--accent)]',
+    compactBase:
+      'h-[22px] w-[22px] rounded-[var(--radius-sm)] text-[var(--muted)] hover:bg-[var(--card)] hover:text-[var(--fg)]',
+    compactClose:
+      'h-[22px] w-[22px] rounded-[var(--radius-sm)] text-[var(--muted)] hover:bg-[color-mix(in_srgb,var(--accent)_18%,var(--card))] hover:text-[var(--accent)]',
     iconSize: 13,
+    compactIconSize: 11,
   },
   soft_pills: {
     base: 'h-6 w-8 rounded-full bg-[var(--card)]/70 text-[var(--muted)] hover:bg-[var(--card)] hover:text-[var(--fg)]',
     close:
       'h-6 w-8 rounded-full bg-[var(--card)]/70 text-[var(--muted)] hover:bg-[var(--accent)] hover:text-[var(--primary-fg)]',
+    compactBase:
+      'h-[20px] w-[22px] rounded-full bg-[var(--card)]/70 text-[var(--muted)] hover:bg-[var(--card)] hover:text-[var(--fg)]',
+    compactClose:
+      'h-[20px] w-[22px] rounded-full bg-[var(--card)]/70 text-[var(--muted)] hover:bg-[var(--accent)] hover:text-[var(--primary-fg)]',
     iconSize: 12,
+    compactIconSize: 10,
   },
   bordered_keys: {
     base: 'h-6 w-7 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--border-strong)] hover:text-[var(--fg)]',
     close:
       'h-6 w-7 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--accent)] hover:bg-[color-mix(in_srgb,var(--accent)_14%,var(--surface))] hover:text-[var(--accent)]',
+    compactBase:
+      'h-[21px] w-[21px] rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--border-strong)] hover:text-[var(--fg)]',
+    compactClose:
+      'h-[21px] w-[21px] rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--accent)] hover:bg-[color-mix(in_srgb,var(--accent)_14%,var(--surface))] hover:text-[var(--accent)]',
     iconSize: 12,
+    compactIconSize: 10,
   },
   accent_close: {
     base: 'h-6 w-7 rounded-[var(--radius-sm)] text-[var(--muted)] hover:bg-[var(--card)] hover:text-[var(--fg)]',
     close:
       'h-6 w-7 rounded-[var(--radius-sm)] bg-[color-mix(in_srgb,var(--accent)_18%,var(--surface))] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--primary-fg)]',
+    compactBase:
+      'h-[22px] w-[22px] rounded-[var(--radius-sm)] text-[var(--muted)] hover:bg-[var(--card)] hover:text-[var(--fg)]',
+    compactClose:
+      'h-[22px] w-[22px] rounded-[var(--radius-sm)] bg-[color-mix(in_srgb,var(--accent)_18%,var(--surface))] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--primary-fg)]',
     iconSize: 13,
+    compactIconSize: 11,
   },
   macos_dots: {
     base: 'h-3.5 w-3.5 rounded-full border border-[var(--border-strong)] bg-[var(--card)] text-transparent hover:border-[var(--fg)]/60 hover:bg-[var(--fg)]/25 hover:text-[var(--fg)]',
     close:
       'h-3.5 w-3.5 rounded-full border border-[color-mix(in_srgb,var(--accent)_65%,var(--border))] bg-[color-mix(in_srgb,var(--accent)_78%,var(--card))] text-transparent hover:bg-[var(--accent)] hover:text-[var(--primary-fg)]',
+    compactBase:
+      'h-3 w-3 rounded-full border border-[var(--border-strong)] bg-[var(--card)] text-transparent hover:border-[var(--fg)]/60 hover:bg-[var(--fg)]/25 hover:text-[var(--fg)]',
+    compactClose:
+      'h-3 w-3 rounded-full border border-[color-mix(in_srgb,var(--accent)_65%,var(--border))] bg-[color-mix(in_srgb,var(--accent)_78%,var(--card))] text-transparent hover:bg-[var(--accent)] hover:text-[var(--primary-fg)]',
     iconSize: 8,
+    compactIconSize: 7,
   },
 }
 
@@ -117,10 +168,246 @@ const RESIZE_EDGE_SPECS: ReadonlyArray<{ dir: ResizeDirection; className: string
   { dir: 'SouthEast', className: 'bottom-0 right-0 h-2.5 w-2.5 cursor-nwse-resize' },
 ]
 
+const CONTROL_ORDER_BY_SIDE: Readonly<
+  Record<NonNullable<DesktopTitlebarControlsSide>, ReadonlyArray<'minimize' | 'maximize' | 'close'>>
+> = {
+  left: ['close', 'minimize', 'maximize'],
+  right: ['minimize', 'maximize', 'close'],
+}
+
+const AUTO_HIDE_LEAVE_MS = 280
+
+function useDesktopMaximized(desktop: boolean) {
+  const [maximized, setMaximized] = useState(false)
+  useEffect(() => {
+    if (!desktop) return
+    desktopIsMaximized().then(setMaximized).catch(() => {})
+    return subscribeDesktopResized(setMaximized)
+  }, [desktop])
+  return [maximized, setMaximized] as const
+}
+
+function handleDragSurfaceMouseDown(
+  e: MouseEvent<HTMLElement>,
+  enabled: boolean,
+  onToggleMax: () => void,
+) {
+  if (!enabled || e.button !== 0) return
+  const target = e.target as HTMLElement | null
+  if (target?.closest('[data-no-window-drag="true"]')) return
+  if (e.detail === 2) {
+    onToggleMax()
+    return
+  }
+  void desktopStartDragging()
+}
+
+export function DesktopWindowControls({
+  controlsStyle,
+  controlsSide,
+  maximized,
+  onToggleMaximize,
+  compact = false,
+  inlinePreview = false,
+  className,
+}: {
+  controlsStyle: NonNullable<DesktopTitlebarControlsStyle>
+  controlsSide: NonNullable<DesktopTitlebarControlsSide>
+  maximized: boolean
+  onToggleMaximize: () => void
+  compact?: boolean
+  inlinePreview?: boolean
+  className?: string
+}) {
+  const spec = CONTROL_STYLE_SPECS[controlsStyle] || CONTROL_STYLE_SPECS.minimal_icons
+  const isDots = controlsStyle === 'macos_dots'
+  const iconSize = compact ? spec.compactIconSize : spec.iconSize
+  const ordered = CONTROL_ORDER_BY_SIDE[controlsSide] || CONTROL_ORDER_BY_SIDE.right
+
+  const actions: Readonly<
+    Record<'minimize' | 'maximize' | 'close', { label: string; run: () => void }>
+  > = {
+    minimize: {
+      label: 'Minimize',
+      run: () => {
+        if (!inlinePreview) void desktopMinimize()
+      },
+    },
+    maximize: {
+      label: maximized ? 'Restore' : 'Maximize',
+      run: onToggleMaximize,
+    },
+    close: {
+      label: 'Close',
+      run: () => {
+        if (!inlinePreview) void desktopClose()
+      },
+    },
+  }
+
+  return (
+    <div
+      data-no-window-drag="true"
+      className={cn(
+        'flex shrink-0 items-center',
+        isDots ? (compact ? 'gap-1.5' : 'gap-2 px-1') : compact ? 'gap-0.5' : 'gap-1',
+        className,
+      )}
+    >
+      {ordered.map((kind) => {
+        const isClose = kind === 'close'
+        const btnClass = compact
+          ? isClose
+            ? spec.compactClose
+            : spec.compactBase
+          : isClose
+            ? spec.close
+            : spec.base
+        const action = actions[kind]
+        return (
+          <button
+            key={kind}
+            type="button"
+            data-no-window-drag="true"
+            title={action.label}
+            aria-label={action.label}
+            onClick={action.run}
+            className={cn(
+              'flex shrink-0 cursor-pointer items-center justify-center transition-colors duration-150',
+              btnClass,
+            )}
+          >
+            {kind === 'minimize' && <Minus style={{ width: iconSize, height: iconSize }} />}
+            {kind === 'maximize' &&
+              (maximized ? (
+                <Copy
+                  style={{ width: Math.max(7, iconSize - 1), height: Math.max(7, iconSize - 1) }}
+                />
+              ) : (
+                <Square
+                  style={{ width: Math.max(7, iconSize - 2), height: Math.max(7, iconSize - 2) }}
+                />
+              ))}
+            {kind === 'close' && <X style={{ width: iconSize, height: iconSize }} />}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+/**
+ * Minimal window control strip integrated directly into the top of the Left Menubar
+ * whenever `desktop_titlebar.layout_mode === 'sidebar_integrated'`.
+ */
+export function DesktopSidebarControlsBar({
+  ui,
+  collapsed = false,
+  inlinePreview = false,
+  className,
+}: {
+  ui: UiCustomization
+  collapsed?: boolean
+  inlinePreview?: boolean
+  className?: string
+}) {
+  const cfg = resolveDesktopTitlebarConfig(ui.components?.desktop_titlebar)
+  const visible = shouldShowSidebarWindowControls(ui, inlinePreview)
+  const desktop = !inlinePreview && isZenkoDesktop()
+  const [maximized, setMaximized] = useDesktopMaximized(desktop && visible)
+
+  if (!visible) return null
+
+  const toggleMax = () => {
+    if (inlinePreview) {
+      setMaximized((prev) => !prev)
+    } else {
+      void desktopToggleMaximize().then(setMaximized)
+    }
+  }
+
+  if (collapsed) {
+    return (
+      <div
+        data-slot="zenko-sidebar-window-controls"
+        data-tauri-drag-region={!inlinePreview ? '' : undefined}
+        onMouseDown={(e) => handleDragSurfaceMouseDown(e, desktop, toggleMax)}
+        className={cn(
+          'flex w-full shrink-0 items-center justify-center px-1 pb-2 pt-0.5 select-none',
+          className,
+        )}
+      >
+        <DesktopWindowControls
+          controlsStyle={cfg.controlsStyle}
+          controlsSide={cfg.controlsSide}
+          maximized={maximized}
+          onToggleMaximize={toggleMax}
+          compact
+          inlinePreview={inlinePreview}
+        />
+      </div>
+    )
+  }
+
+  const isLeft = cfg.controlsSide === 'left'
+
+  return (
+    <div
+      data-slot="zenko-sidebar-window-controls"
+      data-tauri-drag-region={!inlinePreview ? '' : undefined}
+      onMouseDown={(e) => handleDragSurfaceMouseDown(e, desktop, toggleMax)}
+      className={cn(
+        'flex w-full shrink-0 items-center justify-between gap-2 px-3 pb-1.5 pt-1 select-none',
+        className,
+      )}
+    >
+      {isLeft ? (
+        <>
+          <DesktopWindowControls
+            controlsStyle={cfg.controlsStyle}
+            controlsSide="left"
+            maximized={maximized}
+            onToggleMaximize={toggleMax}
+            compact
+            inlinePreview={inlinePreview}
+          />
+          <span
+            aria-hidden="true"
+            title="Drag window"
+            className="flex flex-1 cursor-grab items-center justify-end text-[var(--muted)]/45 active:cursor-grabbing"
+          >
+            <GripHorizontal className="size-3.5" />
+          </span>
+        </>
+      ) : (
+        <>
+          <span
+            aria-hidden="true"
+            title="Drag window"
+            className="flex flex-1 cursor-grab items-center justify-start text-[var(--muted)]/45 active:cursor-grabbing"
+          >
+            <GripHorizontal className="size-3.5" />
+          </span>
+          <DesktopWindowControls
+            controlsStyle={cfg.controlsStyle}
+            controlsSide="right"
+            maximized={maximized}
+            onToggleMaximize={toggleMax}
+            compact
+            inlinePreview={inlinePreview}
+          />
+        </>
+      )}
+    </div>
+  )
+}
+
 interface DesktopTitlebarProps {
   ui: UiCustomization
   contextLabel?: string
   onChangeAppZoom?: (nextPercent: number) => void
+  /** True when the Left Menubar is currently rendered on screen (used by `sidebar_integrated` mode). */
+  sidebarVisible?: boolean
   /** Renders a self-contained interactive studio preview without calling native OS window APIs. */
   inlinePreview?: boolean
 }
@@ -129,52 +416,121 @@ export function DesktopTitlebar({
   ui,
   contextLabel = 'Zenko Workspace',
   onChangeAppZoom,
+  sidebarVisible = true,
   inlinePreview = false,
 }: DesktopTitlebarProps) {
   const cfg = resolveDesktopTitlebarConfig(ui.components?.desktop_titlebar)
   const desktop = !inlinePreview && isZenkoDesktop()
-  const [maximized, setMaximized] = useState(false)
+  const active = inlinePreview || desktop || cfg.showInBrowser
+  const [maximized, setMaximized] = useDesktopMaximized(desktop)
+  const [autoHideRevealed, setAutoHideRevealed] = useState(inlinePreview)
+  const hideTimerRef = useRef<number | null>(null)
   const appZoom = clampAppZoom(ui.layout?.app_zoom_percent)
 
-  useEffect(() => {
-    if (!desktop) return
-    desktopIsMaximized().then(setMaximized).catch(() => {})
-    return subscribeDesktopResized(setMaximized)
-  }, [desktop])
+  // Effective layout behavior:
+  // - pinned: occupies normal top flow and exposes `--zenko-topbar-offset` so fixed docks never overlap.
+  // - auto_hide: zero layout offset; smoothly slides down over canvas when hovering top edge.
+  // - sidebar_integrated: hides full top bar completely while left sidebar is mounted; falls back
+  //   to an unobtrusive auto-hide hover bar on full-screen views (Studio, Settings, Graph, Telemetry)
+  //   so the user is never stranded without Close / Minimize / Restore / Drag.
+  const effectiveMode: 'pinned' | 'auto_hide' | 'hidden' = !active
+    ? 'hidden'
+    : cfg.layoutMode === 'pinned'
+      ? 'pinned'
+      : cfg.layoutMode === 'auto_hide'
+        ? 'auto_hide'
+        : sidebarVisible
+          ? 'hidden'
+          : 'auto_hide'
 
-  if (!inlinePreview && !desktop && !cfg.showInBrowser) {
-    return null
+  useLayoutEffect(() => {
+    if (inlinePreview || typeof document === 'undefined') return
+    const offset = effectiveMode === 'pinned' ? `${cfg.heightPx}px` : '0px'
+    document.documentElement.style.setProperty('--zenko-topbar-offset', offset)
+    return () => {
+      document.documentElement.style.setProperty('--zenko-topbar-offset', '0px')
+    }
+  }, [inlinePreview, effectiveMode, cfg.heightPx])
+
+  const clearHideTimer = useCallback(() => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current)
+      hideTimerRef.current = null
+    }
+  }, [])
+
+  const revealAutoHide = useCallback(() => {
+    clearHideTimer()
+    setAutoHideRevealed(true)
+  }, [clearHideTimer])
+
+  const scheduleAutoHide = useCallback(() => {
+    clearHideTimer()
+    hideTimerRef.current = window.setTimeout(() => {
+      setAutoHideRevealed(false)
+      hideTimerRef.current = null
+    }, AUTO_HIDE_LEAVE_MS)
+  }, [clearHideTimer])
+
+  useEffect(() => () => clearHideTimer(), [clearHideTimer])
+
+  useEffect(() => {
+    if (inlinePreview) {
+      setAutoHideRevealed(true)
+    } else if (effectiveMode === 'auto_hide') {
+      setAutoHideRevealed(false)
+    }
+  }, [inlinePreview, effectiveMode])
+
+  const resizeStrips =
+    desktop && !maximized
+      ? RESIZE_EDGE_SPECS.map((edge) => (
+          <div
+            key={edge.dir}
+            aria-hidden="true"
+            onMouseDown={(e) => {
+              if (e.button !== 0) return
+              e.preventDefault()
+              void desktopStartResizeDragging(edge.dir)
+            }}
+            className={cn('fixed z-[460]', edge.className)}
+          />
+        ))
+      : null
+
+  if (effectiveMode === 'hidden') {
+    return <>{resizeStrips}</>
   }
 
   const barChrome = resolveComponentChrome(ui.components?.chat_page, 'desktop_titlebar')
   const zoomChrome = resolveComponentChrome(ui.components?.chat_page, 'desktop_zoom_pill')
-  const controlSpec = CONTROL_STYLE_SPECS[cfg.controlsStyle] || CONTROL_STYLE_SPECS.minimal_icons
   const surfaceClass = BAR_SURFACE_CLASS[cfg.style] || BAR_SURFACE_CLASS.minimal
-  const isDots = cfg.controlsStyle === 'macos_dots'
 
-  const handleDragMouseDown = (e: MouseEvent<HTMLDivElement>) => {
-    if (inlinePreview || !desktop || e.button !== 0) return
-    const target = e.target as HTMLElement | null
-    if (target?.closest('[data-no-window-drag="true"]')) return
-    if (e.detail === 2) {
+  const toggleMax = () => {
+    if (inlinePreview) {
+      setMaximized((prev) => !prev)
+    } else {
       void desktopToggleMaximize().then(setMaximized)
-      return
     }
-    void desktopStartDragging()
   }
 
   const adjustZoom = (delta: number) => {
     onChangeAppZoom?.(clampAppZoom(appZoom + delta))
   }
 
-  const brandBlock = cfg.showBrand ? (
-    <div className="flex shrink-0 items-center gap-2 select-none">
-      <ZenkoFoxLogo size={Math.max(15, Math.min(20, cfg.heightPx - 16))} />
-      <span className="font-mono text-[11.5px] font-semibold tracking-tight text-[var(--fg)]">
-        Zenko
-      </span>
-    </div>
-  ) : null
+  const brandBlock =
+    cfg.showLogo || cfg.showTitle ? (
+      <div className="flex shrink-0 items-center gap-2 select-none">
+        {cfg.showLogo ? (
+          <ZenkoFoxLogo size={Math.max(15, Math.min(20, cfg.heightPx - 16))} />
+        ) : null}
+        {cfg.showTitle ? (
+          <span className="font-mono text-[11.5px] font-semibold tracking-tight text-[var(--fg)]">
+            Zenko
+          </span>
+        ) : null}
+      </div>
+    ) : null
 
   const zoomBlock = cfg.showZoomControls ? (
     <div
@@ -218,120 +574,77 @@ export function DesktopTitlebar({
     </div>
   ) : null
 
-  const renderControlBtn = (
-    key: 'minimize' | 'maximize' | 'close',
-    label: string,
-    onClick: () => void,
-  ) => {
-    const isClose = key === 'close'
-    const iconSize = controlSpec.iconSize
-    return (
-      <button
-        key={key}
-        type="button"
-        data-no-window-drag="true"
-        title={label}
-        aria-label={label}
-        onClick={onClick}
-        className={cn(
-          'flex shrink-0 cursor-pointer items-center justify-center transition-colors duration-150',
-          isClose ? controlSpec.close : controlSpec.base,
-        )}
-      >
-        {key === 'minimize' && <Minus style={{ width: iconSize, height: iconSize }} />}
-        {key === 'maximize' &&
-          (maximized ? (
-            <Copy style={{ width: Math.max(8, iconSize - 1), height: Math.max(8, iconSize - 1) }} />
-          ) : (
-            <Square style={{ width: Math.max(8, iconSize - 2), height: Math.max(8, iconSize - 2) }} />
-          ))}
-        {key === 'close' && <X style={{ width: iconSize, height: iconSize }} />}
-      </button>
-    )
-  }
-
-  const orderedControls: Array<'minimize' | 'maximize' | 'close'> =
-    cfg.controlsSide === 'left' ? ['close', 'minimize', 'maximize'] : ['minimize', 'maximize', 'close']
-
   const controlsBlock = (
-    <div
-      data-no-window-drag="true"
+    <DesktopWindowControls
+      controlsStyle={cfg.controlsStyle}
+      controlsSide={cfg.controlsSide}
+      maximized={maximized}
+      onToggleMaximize={toggleMax}
+      inlinePreview={inlinePreview}
+    />
+  )
+
+  const headerBar = (
+    <header
+      data-slot="zenko-desktop-titlebar"
+      data-layout-mode={effectiveMode}
+      data-tauri-drag-region={!inlinePreview ? '' : undefined}
+      onMouseDown={(e) => handleDragSurfaceMouseDown(e, desktop, toggleMax)}
+      onMouseEnter={effectiveMode === 'auto_hide' && !inlinePreview ? revealAutoHide : undefined}
+      onMouseLeave={effectiveMode === 'auto_hide' && !inlinePreview ? scheduleAutoHide : undefined}
+      style={{
+        height: `${cfg.heightPx}px`,
+        ...(effectiveMode === 'auto_hide' && !inlinePreview
+          ? {
+              transform: autoHideRevealed ? 'translate3d(0, 0, 0)' : 'translate3d(0, -104%, 0)',
+              opacity: autoHideRevealed ? 1 : 0,
+            }
+          : null),
+      }}
       className={cn(
-        'flex shrink-0 items-center',
-        isDots ? 'gap-2 px-1' : 'gap-1',
+        'flex w-full shrink-0 items-center justify-between gap-2 px-3 select-none',
+        effectiveMode === 'auto_hide' && !inlinePreview
+          ? 'fixed top-0 left-0 right-0 z-[440] shadow-[0_10px_28px_rgba(0,0,0,0.42)] transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform'
+          : 'relative z-[420] transition-colors',
+        effectiveMode === 'auto_hide' && !inlinePreview && !autoHideRevealed && 'pointer-events-none',
+        surfaceClass,
+        barChrome,
       )}
     >
-      {orderedControls.map((kind) => {
-        if (kind === 'minimize') {
-          return renderControlBtn('minimize', 'Minimize', () => {
-            if (!inlinePreview) void desktopMinimize()
-          })
-        }
-        if (kind === 'maximize') {
-          return renderControlBtn('maximize', maximized ? 'Restore' : 'Maximize', () => {
-            if (inlinePreview) {
-              setMaximized((prev) => !prev)
-            } else {
-              void desktopToggleMaximize().then(setMaximized)
-            }
-          })
-        }
-        return renderControlBtn('close', 'Close', () => {
-          if (!inlinePreview) void desktopClose()
-        })
-      })}
-    </div>
+      <div className="flex min-w-0 items-center gap-2.5">
+        {cfg.controlsSide === 'left' ? controlsBlock : brandBlock}
+        {cfg.controlsSide === 'left' && brandBlock}
+      </div>
+
+      {cfg.showActiveContext ? (
+        <div className="pointer-events-none flex min-w-0 flex-1 items-center justify-center px-2">
+          <span className="truncate font-mono text-[11px] text-[var(--muted)]">
+            {contextLabel}
+          </span>
+        </div>
+      ) : (
+        <div className="flex-1" />
+      )}
+
+      <div className="flex shrink-0 items-center gap-2">
+        {zoomBlock}
+        {cfg.controlsSide === 'right' ? controlsBlock : null}
+      </div>
+    </header>
   )
 
   return (
     <>
-      <header
-        data-slot="zenko-desktop-titlebar"
-        data-tauri-drag-region={!inlinePreview ? '' : undefined}
-        onMouseDown={handleDragMouseDown}
-        style={{ height: `${cfg.heightPx}px` }}
-        className={cn(
-          'relative z-[420] flex w-full shrink-0 items-center justify-between gap-2 px-3 select-none transition-colors',
-          surfaceClass,
-          barChrome,
-        )}
-      >
-        <div className="flex min-w-0 items-center gap-2.5">
-          {cfg.controlsSide === 'left' ? controlsBlock : brandBlock}
-          {cfg.controlsSide === 'left' && brandBlock}
-        </div>
-
-        {cfg.showActiveContext ? (
-          <div className="pointer-events-none flex min-w-0 flex-1 items-center justify-center px-2">
-            <span className="truncate font-mono text-[11px] text-[var(--muted)]">
-              {contextLabel}
-            </span>
-          </div>
-        ) : (
-          <div className="flex-1" />
-        )}
-
-        <div className="flex shrink-0 items-center gap-2">
-          {zoomBlock}
-          {cfg.controlsSide === 'right' ? controlsBlock : null}
-        </div>
-      </header>
-
-      {/* Frameless Linux edge/corner resize strips (disabled when maximized or in inline Studio preview) */}
-      {desktop && !maximized
-        ? RESIZE_EDGE_SPECS.map((edge) => (
-            <div
-              key={edge.dir}
-              aria-hidden="true"
-              onMouseDown={(e) => {
-                if (e.button !== 0) return
-                e.preventDefault()
-                void desktopStartResizeDragging(edge.dir)
-              }}
-              className={cn('fixed z-[460]', edge.className)}
-            />
-          ))
-        : null}
+      {effectiveMode === 'auto_hide' && !inlinePreview ? (
+        <div
+          aria-hidden="true"
+          data-slot="zenko-titlebar-hover-sensor"
+          onMouseEnter={revealAutoHide}
+          className="fixed top-0 left-0 right-0 z-[435] h-[6px]"
+        />
+      ) : null}
+      {headerBar}
+      {resizeStrips}
     </>
   )
 }

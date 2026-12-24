@@ -1,8 +1,8 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { FolderKanban, FolderPlus, MessageSquare, Search } from 'lucide-react'
-import { motion, AnimatePresence } from 'motion/react'
-import { EASE_DRAWER, SPRING_PRESS } from '@/lib/ease'
+import { motion } from 'motion/react'
+import { SPRING_PRESS } from '@/lib/ease'
 import type {
   ActiveView,
   ChatProject,
@@ -15,6 +15,10 @@ import { cn } from '@/lib/utils'
 import { resolveComponentChrome } from '@/lib/chrome'
 import { ZenkoFoxLogo } from '@/components/beui/ZenkoFoxLogo'
 import { ZenkoIcon } from '@/components/beui/ZenkoIcon'
+import {
+  DesktopSidebarControlsBar,
+  shouldShowSidebarWindowControls,
+} from '@/components/desktop/DesktopTitlebar'
 import { SidebarNav, type SidebarSection } from '@/components/motion-brew/sidebar-nav'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { ResponsiveSidebar } from '@/components/ui/responsive-sidebar'
@@ -361,15 +365,28 @@ function CollapsedSidebarRail({
   const newChatChrome = resolveComponentChrome(ui.components.chat_page, 'new_session_btn')
 
   if (collapsedStyle === 'minimal_toggle') {
+    const showControls = shouldShowSidebarWindowControls(ui, inlinePreview)
     return (
       <div
         data-slot="sidebar-collapsed-rail"
         data-collapsed-style="minimal_toggle"
         className={cn(
           'flex items-center gap-1.5',
-          inlinePreview ? 'relative' : 'fixed left-3.5 top-3.5 z-30',
+          inlinePreview
+            ? 'relative'
+            : 'fixed left-3.5 top-[calc(var(--zenko-topbar-offset,0px)+14px)] z-30',
         )}
       >
+        {showControls && (
+          <div className="flex h-9 items-center rounded-xl border border-[var(--border)] bg-[var(--surface)]/95 px-1.5 shadow-[0_8px_24px_rgba(0,0,0,0.28)]">
+            <DesktopSidebarControlsBar
+              ui={ui}
+              collapsed
+              inlinePreview={inlinePreview}
+              className="w-auto px-0 py-0"
+            />
+          </div>
+        )}
         <ZenkoTooltip label="Expand Zenko sidebar" side="right" disabled={inlinePreview}>
           <motion.button
             type="button"
@@ -412,17 +429,13 @@ function CollapsedSidebarRail({
   }
 
   return (
-    <motion.aside
+    <aside
       key="collapsed-rail"
       data-slot="sidebar-collapsed-rail"
       data-collapsed-style={collapsedStyle}
-      initial={inlinePreview ? false : { width: 0, opacity: 0, x: -10 }}
-      animate={{ width: 58, opacity: 1, x: 0 }}
-      exit={{ width: 0, opacity: 0, x: -10 }}
-      transition={{ duration: 0.22, ease: EASE_DRAWER }}
       aria-label="Collapsed navigation rail"
       className={cn(
-        'flex shrink-0 flex-col items-center overflow-hidden py-3.5',
+        'zenko-desktop-panel flex w-[58px] shrink-0 flex-col items-center overflow-hidden py-3',
         inlinePreview && 'h-[360px]',
         railFrame,
         borderOverride,
@@ -430,6 +443,8 @@ function CollapsedSidebarRail({
         collapsedRailChrome,
       )}
     >
+      <DesktopSidebarControlsBar ui={ui} collapsed inlinePreview={inlinePreview} />
+
       <ZenkoTooltip label="Expand sidebar" side="right">
         <motion.button
           type="button"
@@ -510,7 +525,7 @@ function CollapsedSidebarRail({
           </motion.button>
         </ZenkoTooltip>
       </div>
-    </motion.aside>
+    </aside>
   )
 }
 
@@ -745,6 +760,17 @@ export const Sidebar = memo(function Sidebar({
       sessionItemChrome={resolveComponentChrome(ui.components.chat_page, 'session_items')}
         smoothScroll={ui.motion.smooth_scroll !== false}
         inlinePreview={inlinePreview}
+        collapsed={inlinePreview ? undefined : !open}
+        onCollapsedChange={
+          inlinePreview
+            ? undefined
+            : (nextCollapsed) => {
+                if (nextCollapsed === open) onToggle()
+              }
+        }
+        topSlot={(c) => (
+          <DesktopSidebarControlsBar ui={ui} collapsed={c} inlinePreview={inlinePreview} />
+        )}
         onSelectItem={onSelectSession}
         onDeleteItem={!inlinePreview ? onDeleteSession : undefined}
         customBody={() => explorerNode}
@@ -846,47 +872,48 @@ export const Sidebar = memo(function Sidebar({
       />
     )
     if (inlinePreview) return respNode
-    return (
-      <AnimatePresence mode="wait" initial={false}>
-        {open ? (
-          <motion.div
-            key="resp-open"
-            initial={{ opacity: 0, x: -14 }}
-            animate={{ opacity: 1, x: 0 }}
-            exit={{ opacity: 0, x: -14 }}
-            transition={{ duration: 0.2, ease: EASE_DRAWER }}
-            className="flex h-full shrink-0"
+    if ((slot.collapsed_rail_style || 'floating_pill') === 'minimal_toggle') {
+      return (
+        <>
+          <div
+            style={{ width: open ? frameWidth : 0, opacity: open ? 1 : 0 }}
+            className={cn(
+              'zenko-desktop-panel flex h-full shrink-0 overflow-hidden transition-[width,opacity] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
+              !open && 'pointer-events-none',
+            )}
           >
             {respNode}
-          </motion.div>
-        ) : (
-          <CollapsedSidebarRail
-            frameStyle={slot.frame_style}
-            chatCount={rootSessions.length}
-            projects={projects}
-            projectChatCounts={projectChatCounts}
-            activeView={activeView}
-            ui={ui}
-            onToggle={onToggle}
-            onNewChat={onNewSession}
-            onExpandToSearch={() => {
-              onToggle()
-              setFocusSearchNonce((n) => n + 1)
-            }}
-            onExpandToProject={(projectId) => {
-              onToggle()
-              setExpandProjectRequest({ id: projectId, nonce: Date.now() })
-            }}
-            onExpandToNewProject={() => {
-              onToggle()
-              setStartCreateProjectNonce((n) => n + 1)
-            }}
-            onOpenSettings={onOpenSettings}
-            onClearActiveChat={onClearActiveSession}
-          />
-        )}
-      </AnimatePresence>
-    )
+          </div>
+          {!open ? (
+            <CollapsedSidebarRail
+              frameStyle={slot.frame_style}
+              chatCount={rootSessions.length}
+              projects={projects}
+              projectChatCounts={projectChatCounts}
+              activeView={activeView}
+              ui={ui}
+              onToggle={onToggle}
+              onNewChat={onNewSession}
+              onExpandToSearch={() => {
+                onToggle()
+                setFocusSearchNonce((n) => n + 1)
+              }}
+              onExpandToProject={(projectId) => {
+                onToggle()
+                setExpandProjectRequest({ id: projectId, nonce: Date.now() })
+              }}
+              onExpandToNewProject={() => {
+                onToggle()
+                setStartCreateProjectNonce((n) => n + 1)
+              }}
+              onOpenSettings={onOpenSettings}
+              onClearActiveChat={onClearActiveSession}
+            />
+          ) : null}
+        </>
+      )
+    }
+    return <div className="flex h-full shrink-0">{respNode}</div>
   }
 
   if (slot.frame_style === 'motion_brew_nav') {
@@ -899,6 +926,17 @@ export const Sidebar = memo(function Sidebar({
         defaultOpen={['__chats_group__']}
         mobile="sidebar"
         user={null}
+        collapsed={inlinePreview ? undefined : !open}
+        onCollapsedChange={
+          inlinePreview
+            ? undefined
+            : (nextCollapsed) => {
+                if (nextCollapsed === open) onToggle()
+              }
+        }
+        topSlot={(c) => (
+          <DesktopSidebarControlsBar ui={ui} collapsed={c} inlinePreview={inlinePreview} />
+        )}
         sessionItemStyle={slot.session_item_style}
       sessionItemChrome={resolveComponentChrome(ui.components.chat_page, 'session_items')}
         smoothScroll={ui.motion.smooth_scroll !== false}
@@ -1005,52 +1043,58 @@ export const Sidebar = memo(function Sidebar({
       />
     )
     if (inlinePreview) return navNode
-    return (
-      <AnimatePresence mode="wait" initial={false}>
-        {open ? (
-          <motion.div
-            key="mb-open"
-            initial={{ opacity: 0, x: -14 }}
-            animate={{ opacity: 1, x: 0 }}
-            exit={{ opacity: 0, x: -14 }}
-            transition={{ duration: 0.2, ease: EASE_DRAWER }}
-            className="flex h-full shrink-0 p-2"
+    if ((slot.collapsed_rail_style || 'floating_pill') === 'minimal_toggle') {
+      return (
+        <>
+          <div
+            style={{ width: open ? frameWidth + 16 : 0, opacity: open ? 1 : 0 }}
+            className={cn(
+              'zenko-desktop-panel flex h-full shrink-0 overflow-hidden transition-[width,opacity] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
+              !open && 'pointer-events-none',
+            )}
           >
-            {navNode}
-          </motion.div>
-        ) : (
-          <CollapsedSidebarRail
-            frameStyle={slot.frame_style}
-            chatCount={rootSessions.length}
-            projects={projects}
-            projectChatCounts={projectChatCounts}
-            activeView={activeView}
-            ui={ui}
-            onToggle={onToggle}
-            onNewChat={onNewSession}
-            onExpandToSearch={() => {
-              onToggle()
-              setFocusSearchNonce((n) => n + 1)
-            }}
-            onExpandToProject={(projectId) => {
-              onToggle()
-              setExpandProjectRequest({ id: projectId, nonce: Date.now() })
-            }}
-            onExpandToNewProject={() => {
-              onToggle()
-              setStartCreateProjectNonce((n) => n + 1)
-            }}
-            onOpenSettings={onOpenSettings}
-            onClearActiveChat={onClearActiveSession}
-          />
-        )}
-      </AnimatePresence>
-    )
+            <div className="flex h-full shrink-0 p-2">{navNode}</div>
+          </div>
+          {!open ? (
+            <CollapsedSidebarRail
+              frameStyle={slot.frame_style}
+              chatCount={rootSessions.length}
+              projects={projects}
+              projectChatCounts={projectChatCounts}
+              activeView={activeView}
+              ui={ui}
+              onToggle={onToggle}
+              onNewChat={onNewSession}
+              onExpandToSearch={() => {
+                onToggle()
+                setFocusSearchNonce((n) => n + 1)
+              }}
+              onExpandToProject={(projectId) => {
+                onToggle()
+                setExpandProjectRequest({ id: projectId, nonce: Date.now() })
+              }}
+              onExpandToNewProject={() => {
+                onToggle()
+                setStartCreateProjectNonce((n) => n + 1)
+              }}
+              onOpenSettings={onOpenSettings}
+              onClearActiveChat={onClearActiveSession}
+            />
+          ) : null}
+        </>
+      )
+    }
+    return <div className="flex h-full shrink-0 p-2">{navNode}</div>
   }
 
   const innerContent = (
     <>
-      <div className="flex items-center justify-between px-4 pb-3 pt-4">
+      <DesktopSidebarControlsBar
+        ui={ui}
+        inlinePreview={inlinePreview}
+        className="px-4 pt-3 pb-0"
+      />
+      <div className="flex items-center justify-between px-4 pb-3 pt-3.5">
         <div className="flex items-center gap-2">
           <span
             className="text-[16px] font-bold tracking-[-0.025em] text-[var(--fg)]"
@@ -1138,45 +1182,67 @@ export const Sidebar = memo(function Sidebar({
     )
   }
 
+  const collapsedStyle = slot.collapsed_rail_style || 'floating_pill'
+  const isMinimalToggle = collapsedStyle === 'minimal_toggle'
+  const collapsedWidth = collapsedStyle === 'flush_rail' ? 58 : 74
+  const targetOuterWidth = open
+    ? frameWidth + (slot.frame_style === 'floating_card' ? 20 : 0)
+    : isMinimalToggle
+      ? 0
+      : collapsedWidth
+
+  const collapsedRailNode = (
+    <CollapsedSidebarRail
+      frameStyle={slot.frame_style}
+      chatCount={rootSessions.length}
+      projects={projects}
+      projectChatCounts={projectChatCounts}
+      activeView={activeView}
+      ui={ui}
+      onToggle={onToggle}
+      onNewChat={onNewSession}
+      onExpandToSearch={() => {
+        onToggle()
+        setFocusSearchNonce((n) => n + 1)
+      }}
+      onExpandToProject={(projectId) => {
+        onToggle()
+        setExpandProjectRequest({ id: projectId, nonce: Date.now() })
+      }}
+      onExpandToNewProject={() => {
+        onToggle()
+        setStartCreateProjectNonce((n) => n + 1)
+      }}
+      onOpenSettings={onOpenSettings}
+      onClearActiveChat={onClearActiveSession}
+    />
+  )
+
   return (
-    <AnimatePresence mode="wait" initial={false}>
-      {open ? (
-        <motion.aside
-          key="std-open"
-          initial={{ width: 0, opacity: 0 }}
-          animate={{ width: frameWidth, opacity: 1 }}
-          exit={{ width: 0, opacity: 0 }}
-          transition={{ duration: 0.22, ease: EASE_DRAWER }}
-          className={cn('flex shrink-0 flex-col overflow-hidden', frameClass)}
+    <>
+      <div
+        style={{ width: targetOuterWidth }}
+        className="zenko-desktop-panel relative flex h-full shrink-0 overflow-hidden transition-[width] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+      >
+        <aside
+          aria-hidden={!open}
+          style={{
+            width: frameWidth,
+            transform: open ? 'translate3d(0, 0, 0)' : 'translate3d(-12px, 0, 0)',
+            opacity: open ? 1 : 0,
+          }}
+          className={cn(
+            'flex shrink-0 flex-col overflow-hidden transition-[transform,opacity] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[transform,opacity]',
+            !open && 'pointer-events-none invisible absolute inset-y-0 left-0',
+            frameClass,
+          )}
         >
           {innerContent}
-        </motion.aside>
-      ) : (
-        <CollapsedSidebarRail
-          frameStyle={slot.frame_style}
-          chatCount={rootSessions.length}
-          projects={projects}
-          projectChatCounts={projectChatCounts}
-          activeView={activeView}
-          ui={ui}
-          onToggle={onToggle}
-          onNewChat={onNewSession}
-          onExpandToSearch={() => {
-            onToggle()
-            setFocusSearchNonce((n) => n + 1)
-          }}
-          onExpandToProject={(projectId) => {
-            onToggle()
-            setExpandProjectRequest({ id: projectId, nonce: Date.now() })
-          }}
-          onExpandToNewProject={() => {
-            onToggle()
-            setStartCreateProjectNonce((n) => n + 1)
-          }}
-          onOpenSettings={onOpenSettings}
-          onClearActiveChat={onClearActiveSession}
-        />
-      )}
-    </AnimatePresence>
+        </aside>
+
+        {!open && !isMinimalToggle ? collapsedRailNode : null}
+      </div>
+      {!open && isMinimalToggle ? collapsedRailNode : null}
+    </>
   )
 })

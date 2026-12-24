@@ -46,6 +46,8 @@ export interface ResponsiveSidebarProps {
   onSelectItem?: (id: string) => void
   /** Optional delete action per item. */
   onDeleteItem?: (id: string) => void
+  /** Optional minimal top slot above the brand row (e.g. integrated desktop window controls). */
+  topSlot?: (collapsed: boolean) => ReactNode
   /** Optional top primary CTA slot (e.g. New Chat button) receiving collapsed flag. */
   headerAction?: (collapsed: boolean) => ReactNode
   /** Optional custom scrollable body rendered when expanded. */
@@ -96,6 +98,7 @@ export function ResponsiveSidebar({
   onCollapsedChange,
   onSelectItem,
   onDeleteItem,
+  topSlot,
   headerAction,
   customBody,
   collapsedBody,
@@ -143,11 +146,13 @@ export function ResponsiveSidebar({
       data-responsive-sidebar=""
       aria-label={ariaLabel}
       className={cn(
-        'relative flex h-full shrink-0 flex-col overflow-hidden border-r border-[var(--border)]/80 bg-[var(--surface)]/78 text-[var(--fg)] shadow-[0_12px_36px_rgba(0,0,0,0.22)] backdrop-blur-xl transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
+        'zenko-desktop-panel relative flex h-full shrink-0 flex-col overflow-hidden border-r border-[var(--border)]/80 bg-[var(--surface)]/92 text-[var(--fg)] shadow-[0_12px_36px_rgba(0,0,0,0.22)] transition-[width] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
         isCollapsed ? 'w-[68px]' : 'w-[258px]',
         className,
       )}
     >
+      {topSlot ? <div className="shrink-0 pt-2">{topSlot(isCollapsed)}</div> : null}
+
       {/* Top Brand Header + Collapse Toggle */}
       <div
         className={cn(
@@ -196,8 +201,25 @@ export function ResponsiveSidebar({
         className="min-h-0 flex-1"
         viewportClassName={cn('py-1.5', isCollapsed ? 'px-2' : 'px-2.5 pr-3.5')}
       >
-        {customBody && !isCollapsed ? (
-          customBody(isCollapsed)
+        {customBody ? (
+          <div className="relative">
+            <div
+              aria-hidden={isCollapsed}
+              className={cn(
+                'w-[234px] transition-opacity duration-150',
+                isCollapsed
+                  ? 'pointer-events-none invisible absolute inset-x-0 top-0 h-0 overflow-hidden opacity-0'
+                  : 'opacity-100',
+              )}
+            >
+              {customBody(false)}
+            </div>
+            {isCollapsed && collapsedBody ? (
+              <div className="flex flex-col items-center">
+                {collapsedBody(() => setCollapsed(false))}
+              </div>
+            ) : null}
+          </div>
         ) : isCollapsed && collapsedBody ? (
           <div className="flex flex-col items-center">
             {collapsedBody(() => setCollapsed(false))}

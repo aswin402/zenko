@@ -755,11 +755,14 @@ export interface ComponentSlots {
     open_local_links_in_sidebar?: boolean
   }
   desktop_titlebar?: {
+    layout_mode?: 'pinned' | 'auto_hide' | 'sidebar_integrated'
     style?: 'minimal' | 'surface_bar' | 'glass_bar' | 'accent_line'
     controls_style?: 'minimal_icons' | 'soft_pills' | 'bordered_keys' | 'accent_close' | 'macos_dots'
     controls_side?: 'right' | 'left'
     height_px?: number
     show_brand?: boolean
+    show_logo?: boolean
+    show_title?: boolean
     show_active_context?: boolean
     show_zoom_controls?: boolean
     show_in_browser?: boolean

@@ -2886,6 +2886,9 @@ fn default_preview_page_badge_style() -> String { "floating_pill".into() }
 /// Custom themed Desktop App Top Bar (Minimize / Maximize / Restore / Close + Drag Strip + Zoom Pill).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DesktopTitlebarSlotConfig {
+    /// Display placement mode: `pinned` | `auto_hide` | `sidebar_integrated`
+    #[serde(default = "default_desktop_titlebar_layout_mode")]
+    pub layout_mode: String,
     /// Bar surface variant: `minimal` | `surface_bar` | `glass_bar` | `accent_line`
     #[serde(default = "default_desktop_titlebar_style")]
     pub style: String,
@@ -2898,9 +2901,15 @@ pub struct DesktopTitlebarSlotConfig {
     /// Titlebar height in pixels (`28..=46`, default `34`)
     #[serde(default = "default_desktop_titlebar_height_px")]
     pub height_px: u16,
-    /// Show the theme-adaptive Kitsune emblem & Zenko wordmark in the titlebar
+    /// Legacy combined brand toggle retained for backwards-compatible deserialization
     #[serde(default = "default_true_ui")]
     pub show_brand: bool,
+    /// Show the theme-adaptive Kitsune emblem icon in the top bar
+    #[serde(default = "default_true_ui")]
+    pub show_logo: bool,
+    /// Show the Zenko wordmark title in the top bar
+    #[serde(default = "default_true_ui")]
+    pub show_title: bool,
     /// Show the active chat title or active workspace view centered in the drag strip
     #[serde(default = "default_true_ui")]
     pub show_active_context: bool,
@@ -2915,11 +2924,14 @@ pub struct DesktopTitlebarSlotConfig {
 impl Default for DesktopTitlebarSlotConfig {
     fn default() -> Self {
         Self {
+            layout_mode: default_desktop_titlebar_layout_mode(),
             style: default_desktop_titlebar_style(),
             controls_style: default_desktop_titlebar_controls_style(),
             controls_side: default_desktop_titlebar_controls_side(),
             height_px: default_desktop_titlebar_height_px(),
             show_brand: true,
+            show_logo: true,
+            show_title: true,
             show_active_context: true,
             show_zoom_controls: true,
             show_in_browser: false,
@@ -2927,6 +2939,7 @@ impl Default for DesktopTitlebarSlotConfig {
     }
 }
 
+fn default_desktop_titlebar_layout_mode() -> String { "pinned".into() }
 fn default_desktop_titlebar_style() -> String { "minimal".into() }
 fn default_desktop_titlebar_controls_style() -> String { "minimal_icons".into() }
 fn default_desktop_titlebar_controls_side() -> String { "right".into() }

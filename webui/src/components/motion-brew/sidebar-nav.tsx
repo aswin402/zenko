@@ -2480,6 +2480,8 @@ export interface SidebarNavProps {
   /** Pass `null` to omit the account profile footer completely. */
   user?: { name: string; email?: string; avatar?: string } | null;
   onSettings?: () => void;
+  /** Optional minimal top slot above the brand row (e.g. integrated desktop window controls). */
+  topSlot?: (collapsed: boolean) => React.ReactNode;
   /** Optional themed action button rendered below the brand row (e.g. New Chat CTA). */
   headerAction?: (collapsed: boolean) => React.ReactNode;
   /** Optional custom scrollable body replacing sections when expanded. */
@@ -2514,25 +2516,22 @@ const GLIDE = [0.22, 1, 0.36, 1] as const;
 const PILL = { type: "spring", stiffness: 520, damping: 40 } as const;
 const TIP = { type: "spring", stiffness: 600, damping: 42 } as const;
 const FOLD = (still: boolean) =>
-  still ? { duration: 0 } : { duration: 0.45, ease: GLIDE };
+  still ? { duration: 0 } : { duration: 0.24, ease: GLIDE };
 
 const CARD: Variants = {
-  hidden: { opacity: 0, y: 16, scale: 0.98 },
+  hidden: { opacity: 0, y: 6 },
   shown: {
     opacity: 1,
     y: 0,
-    scale: 1,
     transition: {
-      duration: 0.55,
+      duration: 0.22,
       ease: GLIDE,
-      staggerChildren: 0.035,
-      delayChildren: 0.1,
     },
   },
 };
 const ROW: Variants = {
-  hidden: { opacity: 0, y: 8 },
-  shown: { opacity: 1, y: 0, transition: { duration: 0.4, ease: GLIDE } },
+  hidden: { opacity: 0 },
+  shown: { opacity: 1, transition: { duration: 0.18, ease: GLIDE } },
 };
 
 type IconType = React.ComponentType<{ active?: boolean; className?: string }>;
@@ -2756,6 +2755,7 @@ export const SidebarNav = React.forwardRef<HTMLElement, SidebarNavProps>(
       onCollapsedChange,
       user = DEFAULT_USER,
       onSettings,
+      topSlot,
       headerAction,
       customBody,
       collapsedBody,
@@ -2834,13 +2834,13 @@ export const SidebarNav = React.forwardRef<HTMLElement, SidebarNavProps>(
 
     const fade = (order: number) => ({
       animate: collapsed
-        ? { opacity: 0, x: -6, filter: "blur(4px)" }
-        : { opacity: 1, x: 0, filter: "blur(0px)" },
+        ? { opacity: 0, x: -6 }
+        : { opacity: 1, x: 0 },
       transition: still
         ? { duration: 0 }
         : collapsed
-          ? { duration: 0.16, ease: "easeOut" as const }
-          : { duration: 0.32, ease: GLIDE, delay: 0.1 + order * 0.02 },
+          ? { duration: 0.14, ease: "easeOut" as const }
+          : { duration: 0.22, ease: GLIDE, delay: Math.min(0.08, order * 0.015) },
     });
 
     const pill = (layout: string, tone: string) => (
@@ -2890,16 +2890,19 @@ export const SidebarNav = React.forwardRef<HTMLElement, SidebarNavProps>(
         initial={still ? false : "hidden"}
         animate={inView || still ? "shown" : "hidden"}
         className={cn(
-          "relative isolate flex h-full flex-col rounded-2xl border border-[var(--border)] bg-[var(--surface)] py-3 text-[var(--fg)]",
+          "zenko-desktop-panel relative isolate flex h-full flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] py-3 text-[var(--fg)]",
           className,
         )}
       >
-        <motion.div
-          className="flex min-h-0 flex-1 flex-col"
-          initial={false}
-          animate={{ width: collapsed ? SLIM : WIDE }}
-          transition={FOLD(still)}
+        <div
+          style={{ width: collapsed ? SLIM : WIDE }}
+          className={cn(
+            "flex min-h-0 flex-1 flex-col overflow-hidden",
+            !still && "transition-[width] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)]",
+          )}
         >
+          {topSlot ? topSlot(collapsed) : null}
+
           {/* Brand: the logo and wordmark, and the fold button. */}
           <motion.div variants={ROW} className="relative px-3">
             <div className="flex h-10 items-center">
@@ -2920,11 +2923,12 @@ export const SidebarNav = React.forwardRef<HTMLElement, SidebarNavProps>(
               </div>
             </div>
             {/* Room under the logo for the fold button while the rail is slim. */}
-            <motion.div
+            <div
               aria-hidden
-              initial={false}
-              animate={{ height: collapsed ? 48 : 0 }}
-              transition={FOLD(still)}
+              style={{ height: collapsed ? 48 : 0 }}
+              className={cn(
+                !still && "transition-[height] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)]",
+              )}
             />
             {/* One button that glides from the end of the brand row to just under the logo. */}
             <motion.button
@@ -2986,8 +2990,26 @@ export const SidebarNav = React.forwardRef<HTMLElement, SidebarNavProps>(
             className="mt-1 min-h-0 flex-1"
             viewportClassName={collapsed && collapsedBody ? "px-2 pb-2" : "px-3 pb-2 pr-3.5"}
           >
-            {customBody && !collapsed ? (
-              <div className="pt-2">{customBody(collapsed)}</div>
+            {customBody ? (
+              <div className="relative">
+                <div
+                  aria-hidden={collapsed}
+                  style={{ width: WIDE - 24 }}
+                  className={cn(
+                    "pt-2 transition-opacity duration-150",
+                    collapsed
+                      ? "pointer-events-none invisible absolute inset-x-0 top-0 h-0 overflow-hidden opacity-0"
+                      : "opacity-100",
+                  )}
+                >
+                  {customBody(false)}
+                </div>
+                {collapsed && collapsedBody ? (
+                  <div className="flex flex-col items-center pt-1">
+                    {collapsedBody(() => setCollapsed(false))}
+                  </div>
+                ) : null}
+              </div>
             ) : collapsed && collapsedBody ? (
               <div className="flex flex-col items-center pt-1">
                 {collapsedBody(() => setCollapsed(false))}
@@ -3358,7 +3380,7 @@ export const SidebarNav = React.forwardRef<HTMLElement, SidebarNavProps>(
               </div>
             </motion.div>
           ) : null}
-        </motion.div>
+        </div>
 
         {/* The slim rail's tooltip, one for every row, sliding between them. */}
         <AnimatePresence>

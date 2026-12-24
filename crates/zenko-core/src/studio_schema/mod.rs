@@ -636,6 +636,12 @@ pub(crate) const OPT_PREVIEW_SIDEBAR_PAGE_BADGE: &[StudioOption] = &[
     StudioOption { value: "hidden", label: "Hidden", hint: "Hide page and slide overlay badges completely" },
 ];
 
+pub(crate) const OPT_DESKTOP_TITLEBAR_LAYOUT_MODE: &[StudioOption] = &[
+    StudioOption { value: "pinned", label: "Pinned Top Bar", hint: "Full themed window bar pinned above the workspace with clean dock clearance (Default)" },
+    StudioOption { value: "auto_hide", label: "Auto-Hide Top Bar", hint: "Hides the top bar automatically for full canvas height; glide cursor to the top edge to reveal" },
+    StudioOption { value: "sidebar_integrated", label: "Left Sidebar Controls", hint: "Hides the full top bar and places minimal Minimize / Restore / Close controls at the top of the Left Menubar" },
+];
+
 pub(crate) const OPT_DESKTOP_TITLEBAR_STYLE: &[StudioOption] = &[
     StudioOption { value: "minimal", label: "Minimal Canvas", hint: "Seamless theme canvas strip separated by a quiet hairline bottom rule (Default)" },
     StudioOption { value: "surface_bar", label: "Elevated Surface", hint: "Solid secondary theme surface bar framing the desktop window cleanly" },

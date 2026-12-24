@@ -146,6 +146,19 @@ fn main() -> Result<()> {
             })
             .build()?;
 
+            #[cfg(target_os = "linux")]
+            {
+                let _ = window.with_webview(|webview| {
+                    use webkit2gtk::{HardwareAccelerationPolicy, SettingsExt, WebViewExt};
+                    if let Some(settings) = webview.inner().settings() {
+                        settings.set_hardware_acceleration_policy(
+                            HardwareAccelerationPolicy::Always,
+                        );
+                        settings.set_enable_smooth_scrolling(true);
+                    }
+                });
+            }
+
             if enable_tray {
                 // Best-effort tray setup (still launch cleanly on minimal window managers without StatusNotifier).
                 let tray_ok =

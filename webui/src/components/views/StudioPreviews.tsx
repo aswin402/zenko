@@ -49,7 +49,11 @@ import { cn } from '@/lib/utils'
 import { StreamingResponse } from '@/components/agents/streaming-response'
 import { Stretchtext } from '@/components/aimran/stretchtext'
 import { FloatingDock } from '@/components/beui/FloatingDock'
-import { DesktopTitlebar } from '@/components/desktop/DesktopTitlebar'
+import {
+  DesktopSidebarControlsBar,
+  DesktopTitlebar,
+  resolveDesktopTitlebarConfig,
+} from '@/components/desktop/DesktopTitlebar'
 import { GlobalPreviewSidebar } from '@/components/preview/GlobalPreviewSidebar'
 import { DESKTOP_ZOOM_PRESETS, clampAppZoom, clampChatZoom } from '@/lib/desktop'
 import { TweenlyNotificationFeedItem } from '@/components/ui/TweenlyNotificationFeed'
@@ -3714,40 +3718,87 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
       </div>
     ),
 
-    desktop_titlebar: () => (
-      <div className="flex w-full max-w-[660px] flex-col gap-3">
-        <div className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--bg)] shadow-lg">
-          <DesktopTitlebar
-            inlinePreview
-            ui={ui}
-            contextLabel="Zenko Desktop · Active Session"
-            onChangeAppZoom={(nextPct) =>
-              ctx.onPatchUi?.((d) => {
-                d.layout.app_zoom_percent = nextPct
-              })
-            }
-          />
-          <div className="flex h-[136px] items-center justify-between gap-4 bg-[var(--bg)] px-5 py-4">
-            <div className="flex h-full w-32 flex-col gap-2 rounded-[var(--radius)] border border-[var(--border)]/70 bg-[var(--surface)] p-2.5">
-              <div className="h-2 w-16 rounded-full bg-[var(--fg)]/20" />
-              <div className="h-2 w-20 rounded-full bg-[var(--accent)]/45" />
-              <div className="h-2 w-14 rounded-full bg-[var(--fg)]/12" />
-            </div>
-            <div className="flex flex-1 flex-col gap-2">
-              <div className="text-[12.5px] font-medium text-[var(--fg)]">
-                Themed Frameless Desktop Window
+    desktop_titlebar: () => {
+      const cfg = resolveDesktopTitlebarConfig(ui.components?.desktop_titlebar)
+      const isSidebarMode = cfg.layoutMode === 'sidebar_integrated'
+      const isAutoHideMode = cfg.layoutMode === 'auto_hide'
+      return (
+        <div className="flex w-full max-w-[660px] flex-col gap-3">
+          <div className="group/tb-preview relative overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--bg)] shadow-lg">
+            {isAutoHideMode ? (
+              <div className="pointer-events-auto absolute inset-x-0 top-0 z-20 -translate-y-full opacity-0 transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover/tb-preview:translate-y-0 group-hover/tb-preview:opacity-100">
+                <DesktopTitlebar
+                  inlinePreview
+                  ui={ui}
+                  contextLabel="Zenko Desktop · Active Session"
+                  onChangeAppZoom={(nextPct) =>
+                    ctx.onPatchUi?.((d) => {
+                      d.layout.app_zoom_percent = nextPct
+                    })
+                  }
+                />
               </div>
-              <div className="text-[11px] leading-relaxed text-[var(--muted)]">
-                Minimize, maximize/restore, close, drag strip, and zoom controls strictly inherit your active 60/30/10 theme.
+            ) : !isSidebarMode ? (
+              <DesktopTitlebar
+                inlinePreview
+                ui={ui}
+                contextLabel="Zenko Desktop · Active Session"
+                onChangeAppZoom={(nextPct) =>
+                  ctx.onPatchUi?.((d) => {
+                    d.layout.app_zoom_percent = nextPct
+                  })
+                }
+              />
+            ) : null}
+            <div className="flex h-[154px] items-stretch justify-between gap-4 bg-[var(--bg)] p-3">
+              <div className="flex h-full w-40 shrink-0 flex-col gap-2 rounded-[var(--radius)] border border-[var(--border)]/75 bg-[var(--surface)] pb-2.5 pt-1.5">
+                {isSidebarMode ? (
+                  <DesktopSidebarControlsBar inlinePreview ui={ui} className="px-2.5 pb-1 pt-0.5" />
+                ) : null}
+                <div className="flex flex-col gap-2 px-2.5 pt-0.5">
+                  <div className="flex items-center gap-1.5">
+                    <ZenkoFoxLogo size={14} />
+                    <span className="font-mono text-[11px] font-semibold text-[var(--fg)]">
+                      Zenko
+                    </span>
+                  </div>
+                  <div className="h-2 w-20 rounded-full bg-[var(--accent)]/45" />
+                  <div className="h-2 w-24 rounded-full bg-[var(--fg)]/18" />
+                  <div className="h-2 w-16 rounded-full bg-[var(--fg)]/12" />
+                </div>
+              </div>
+              <div className="flex flex-1 flex-col justify-center gap-1.5 px-1">
+                <div className="text-[12.5px] font-medium text-[var(--fg)]">
+                  {isSidebarMode
+                    ? 'Full Top Bar Hidden · Controls in Left Menubar'
+                    : isAutoHideMode
+                      ? 'Auto-Hide Top Bar (Hover Preview to Reveal)'
+                      : 'Pinned Themed Desktop Top Bar'}
+                </div>
+                <div className="text-[11px] leading-relaxed text-[var(--muted)]">
+                  {isSidebarMode
+                    ? 'Maximum vertical space — minimal Close, Minimize & Restore controls + drag grip sit cleanly at the top of the Left Sidebar.'
+                    : isAutoHideMode
+                      ? 'Zero top offset while working — glide your cursor to the top edge of the window to slide the bar smoothly down.'
+                      : 'Window controls, drag strip, and zoom pill inherit your active 60/30/10 theme while keeping the Right Dock cleanly below.'}
+                </div>
+              </div>
+              <div className="flex flex-col items-center gap-1.5 self-start rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1.5">
+                <span className="size-3 rounded bg-[var(--fg)]/20" />
+                <span className="size-3 rounded bg-[var(--accent)]/60" />
+                <span className="size-3 rounded bg-[var(--fg)]/15" />
+                <span className="size-3 rounded bg-[var(--fg)]/15" />
               </div>
             </div>
           </div>
+          <span className="text-center text-[11px] text-[var(--muted)]">
+            {isAutoHideMode
+              ? 'Hover over the preview window above to test the smooth auto-hide top bar reveal.'
+              : 'Changes apply live to Zenko Desktop — switch Top Bar Mode above to compare Pinned, Auto-Hide, and Left Sidebar Controls.'}
+          </span>
         </div>
-        <span className="text-center text-[11px] text-[var(--muted)]">
-          Click the zoom buttons or maximize toggle in the live preview bar above — changes apply immediately to Zenko Desktop.
-        </span>
-      </div>
-    ),
+      )
+    },
 
     display_zoom: () => {
       const appZoom = clampAppZoom(ui.layout?.app_zoom_percent)

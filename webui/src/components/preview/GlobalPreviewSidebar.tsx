@@ -14,8 +14,9 @@ import {
   useState,
   type FormEvent,
   type MouseEvent,
+  type WheelEvent,
 } from 'react'
-import { AnimatePresence, motion, useReducedMotion, type Transition } from 'motion/react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
   AlertTriangle,
   Check,
@@ -133,11 +134,43 @@ interface QuickOpenFileEntry {
 
 const PANEL_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1]
 
-const TRANSITION_BY_STYLE: Readonly<Record<PreviewAnimationStyle, Transition>> = {
-  smooth_glide: { duration: 0.34, ease: PANEL_EASE },
-  spring_snap: { type: 'spring', stiffness: 380, damping: 32, mass: 0.85 },
-  crisp_fade: { duration: 0.18, ease: 'easeOut' },
-  instant: { duration: 0 },
+const PANEL_DURATION_MS: Readonly<Record<PreviewAnimationStyle, number>> = {
+  smooth_glide: 260,
+  spring_snap: 290,
+  crisp_fade: 170,
+  instant: 0,
+}
+
+const DESKTOP_SHELL_TRANSITION_CLASS: Readonly<Record<PreviewAnimationStyle, string>> = {
+  smooth_glide: 'transition-[width,opacity] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
+  spring_snap: 'transition-[width,opacity] duration-[290ms] ease-[cubic-bezier(0.34,1.22,0.64,1)]',
+  crisp_fade: 'transition-[width,opacity] duration-[170ms] ease-out',
+  instant: 'transition-none',
+}
+
+const DESKTOP_INNER_TRANSITION_CLASS: Readonly<Record<PreviewAnimationStyle, string>> = {
+  smooth_glide:
+    'transition-[transform,opacity] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[transform,opacity]',
+  spring_snap:
+    'transition-[transform,opacity] duration-[290ms] ease-[cubic-bezier(0.34,1.22,0.64,1)] will-change-[transform,opacity]',
+  crisp_fade:
+    'transition-[transform,opacity] duration-[170ms] ease-out will-change-[transform,opacity]',
+  instant: 'transition-none',
+}
+
+const MOBILE_OVERLAY_TRANSITION_CLASS: Readonly<Record<PreviewAnimationStyle, string>> = {
+  smooth_glide:
+    'transition-[transform,opacity] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[transform,opacity]',
+  spring_snap:
+    'transition-[transform,opacity] duration-[290ms] ease-[cubic-bezier(0.34,1.22,0.64,1)] will-change-[transform,opacity]',
+  crisp_fade: 'transition-opacity duration-[170ms] ease-out',
+  instant: 'transition-none',
+}
+
+function handleHorizontalWheel(e: WheelEvent<HTMLDivElement>) {
+  if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.currentTarget.scrollWidth > e.currentTarget.clientWidth) {
+    e.currentTarget.scrollLeft += e.deltaY
+  }
 }
 
 const STUDIO_DEMO_TABS: readonly GlobalPreviewItem[] = [
@@ -472,7 +505,10 @@ function SheetGridViewer({
   return (
     <div className="flex h-full flex-col">
       {sheets.length > 1 ? (
-        <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-[var(--border)] bg-[var(--surface)]/45 px-3 py-1.5 no-scrollbar">
+        <div
+          onWheel={handleHorizontalWheel}
+          className="zenko-micro-scroll-x flex shrink-0 items-center gap-1 overflow-x-auto border-b border-[var(--border)] bg-[var(--surface)]/45 px-3 pt-1.5 pb-2"
+        >
           {sheets.map((sh) => {
             const selected = (activeSheet || inspectData?.active_sheet) === sh.name
             return (
@@ -552,10 +588,12 @@ export function GlobalPreviewSidebar({
   inlinePreview = false,
   uiOverride,
   hidden = false,
+  openPhase = true,
 }: {
   inlinePreview?: boolean
   uiOverride?: UiCustomization
   hidden?: boolean
+  openPhase?: boolean
 }) {
   const ctx = useGlobalPreview()
   const reducedMotion = useReducedMotion()
@@ -588,10 +626,16 @@ export function GlobalPreviewSidebar({
         : '')
     : ctx.sidebarToolbarChrome
 
-  const tabs = inlinePreview ? demoTabs : ctx.openTabs
-  const target = inlinePreview
+  const lastTabsRef = useRef<readonly GlobalPreviewItem[]>([])
+  const lastTargetRef = useRef<GlobalPreviewItem | null>(null)
+  const liveTabs = inlinePreview ? demoTabs : ctx.openTabs
+  const liveTarget = inlinePreview
     ? (demoTabs.find((t) => t.id === demoActiveId) ?? demoTabs[0] ?? null)
     : ctx.activeItem
+  if (liveTabs.length > 0) lastTabsRef.current = liveTabs
+  if (liveTarget) lastTargetRef.current = liveTarget
+  const tabs = liveTabs.length > 0 ? liveTabs : !openPhase ? lastTabsRef.current : []
+  const target = liveTarget ?? (!openPhase ? lastTargetRef.current : null)
 
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
@@ -1048,9 +1092,9 @@ export function GlobalPreviewSidebar({
   const showSourceToggle =
     target.kind !== 'website' && target.kind !== 'image' && target.kind !== 'video'
   const desktopWidth = expanded ? '100%' : PREVIEW_WIDTH_DESKTOP[previewConfig.widthPreset]
-  const panelTransition: Transition = reducedMotion
-    ? { duration: 0.08 }
-    : TRANSITION_BY_STYLE[previewConfig.animationStyle]
+  const effectiveAnimStyle: PreviewAnimationStyle = reducedMotion
+    ? 'instant'
+    : previewConfig.animationStyle
 
   const renderActiveContent = () => {
     if (target.kind === 'website') {
@@ -1317,11 +1361,14 @@ export function GlobalPreviewSidebar({
       {/* Row 1: Minimal Multi-Tab Header Bar */}
       <div
         className={cn(
-          'flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] px-2.5',
+          'flex min-h-[44px] shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border)] px-2.5 pt-1.5 pb-0.5',
           sidebarTabsChrome,
         )}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto no-scrollbar">
+        <div
+          onWheel={handleHorizontalWheel}
+          className="zenko-micro-scroll-x flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pt-0.5 pb-1.5"
+        >
           {tabs.map((tab) => {
             const isActive = tab.id === target.id
             return (
@@ -1393,7 +1440,9 @@ export function GlobalPreviewSidebar({
               </div>
             )
           })}
+        </div>
 
+        <div className="mb-1 flex shrink-0 items-center gap-0.5">
           {previewConfig.showOpenNewTabButton ? (
             <div ref={newTabRef} className="relative shrink-0">
               <ZenkoTooltip label="Open website URL or file" side="bottom">
@@ -1414,7 +1463,7 @@ export function GlobalPreviewSidebar({
                     animate={{ opacity: 1, y: 0, scale: 1 }}
                     exit={{ opacity: 0, y: -4, scale: 0.97 }}
                     transition={{ duration: 0.16, ease: PANEL_EASE }}
-                    className="absolute top-full left-0 z-50 mt-1.5 w-72 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] p-2 text-[12px] text-[var(--fg)] shadow-[0_14px_34px_rgba(0,0,0,0.42)]"
+                    className="absolute top-full right-0 z-50 mt-1.5 w-72 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] p-2 text-[12px] text-[var(--fg)] shadow-[0_14px_34px_rgba(0,0,0,0.42)]"
                   >
                     <form onSubmit={handleQuickOpenSubmit} className="flex items-center gap-1.5">
                       <input
@@ -1465,9 +1514,7 @@ export function GlobalPreviewSidebar({
               </AnimatePresence>
             </div>
           ) : null}
-        </div>
 
-        <div className="flex shrink-0 items-center gap-0.5">
           {!inlinePreview && isDesktop ? (
             <ZenkoTooltip label={expanded ? 'Split view' : 'Expand preview'} side="bottom">
               <button
@@ -1857,70 +1904,98 @@ export function GlobalPreviewSidebar({
     )
   }
 
+  const lockedDesktopInnerWidth = expanded ? '100%' : `min(${desktopWidth}, 820px)`
+
   return (
-    <motion.aside
+    <aside
       data-slot="global-preview-sidebar"
       data-shell-style={previewConfig.shellStyle}
       data-tab-style={previewConfig.tabStyle}
-      initial={
-        reducedMotion || previewConfig.animationStyle === 'instant'
-          ? { opacity: 0 }
-          : isDesktop
-            ? { width: 0, opacity: 0 }
-            : { x: '100%', opacity: 0 }
+      style={
+        isDesktop
+          ? {
+              width: openPhase ? desktopWidth : '0px',
+              opacity: openPhase ? 1 : 0,
+            }
+          : {
+              transform: openPhase ? 'translate3d(0, 0, 0)' : 'translate3d(100%, 0, 0)',
+              opacity: openPhase ? 1 : 0,
+            }
       }
-      animate={
-        reducedMotion || previewConfig.animationStyle === 'instant'
-          ? { opacity: 1, width: isDesktop ? desktopWidth : '100%' }
-          : isDesktop
-            ? { width: desktopWidth, opacity: 1 }
-            : { x: 0, opacity: 1 }
-      }
-      exit={
-        reducedMotion || previewConfig.animationStyle === 'instant'
-          ? { opacity: 0 }
-          : isDesktop
-            ? { width: 0, opacity: 0 }
-            : { x: '100%', opacity: 0 }
-      }
-      transition={panelTransition}
       className={cn(
-        'fixed inset-0 z-40 flex h-full flex-col overflow-hidden text-[var(--fg)] lg:static lg:z-auto lg:shrink-0',
+        'zenko-desktop-panel fixed inset-x-0 bottom-0 top-[var(--zenko-topbar-offset,0px)] z-40 flex flex-col overflow-hidden text-[var(--fg)] lg:static lg:z-auto lg:h-full lg:shrink-0',
+        isDesktop
+          ? DESKTOP_SHELL_TRANSITION_CLASS[effectiveAnimStyle]
+          : MOBILE_OVERLAY_TRANSITION_CLASS[effectiveAnimStyle],
+        !openPhase && 'pointer-events-none',
         PREVIEW_SHELL_CLASSES[previewConfig.shellStyle],
         isDesktop && !expanded && 'lg:max-w-[820px]',
         sidebarChrome,
       )}
     >
-      <motion.div
-        initial={
-          reducedMotion || previewConfig.animationStyle === 'instant'
-            ? false
-            : { x: 14, opacity: 0.65 }
+      <div
+        style={
+          isDesktop
+            ? {
+                width: lockedDesktopInnerWidth,
+                transform: openPhase ? 'translate3d(0, 0, 0)' : 'translate3d(14px, 0, 0)',
+                opacity: openPhase ? 1 : 0.72,
+              }
+            : undefined
         }
-        animate={{ x: 0, opacity: 1 }}
-        exit={
-          reducedMotion || previewConfig.animationStyle === 'instant'
-            ? undefined
-            : { x: 14, opacity: 0 }
-        }
-        transition={panelTransition}
-        className="flex h-full w-full flex-col"
+        className={cn(
+          'flex h-full shrink-0 flex-col',
+          isDesktop ? DESKTOP_INNER_TRANSITION_CLASS[effectiveAnimStyle] : 'w-full',
+        )}
       >
         {innerBody}
-      </motion.div>
-    </motion.aside>
+      </div>
+    </aside>
   )
 }
 
-/** Mounts the animated Global Right Preview Sidebar as a sibling of `<main>` at the App root. */
+/** Mounts the native-CSS-composited Global Right Preview Sidebar as a sibling of `<main>` at the App root. */
 export function GlobalPreviewHost({ hidden = false }: { hidden?: boolean }) {
-  const { isOpen } = useGlobalPreview()
+  const { isOpen, previewConfig } = useGlobalPreview()
+  const reducedMotion = useReducedMotion()
+  const active = isOpen && !hidden
+  const durationMs = reducedMotion ? 0 : PANEL_DURATION_MS[previewConfig.animationStyle]
+  const [rendered, setRendered] = useState(active)
+  const [openPhase, setOpenPhase] = useState(active)
+
+  useEffect(() => {
+    if (active) {
+      setRendered(true)
+      if (durationMs === 0) {
+        setOpenPhase(true)
+        return
+      }
+      let raf2 = 0
+      const raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => setOpenPhase(true))
+      })
+      return () => {
+        window.cancelAnimationFrame(raf1)
+        if (raf2) window.cancelAnimationFrame(raf2)
+      }
+    }
+    setOpenPhase(false)
+    if (!rendered) return
+    if (durationMs === 0) {
+      setRendered(false)
+      return
+    }
+    const timer = window.setTimeout(() => setRendered(false), durationMs + 30)
+    return () => window.clearTimeout(timer)
+  }, [active, durationMs, rendered])
+
+  if (!rendered) return null
   return (
-    <AnimatePresence initial={false}>
-      {isOpen && !hidden ? (
-        <GlobalPreviewSidebar key="zenko-global-preview-sidebar" hidden={hidden} />
-      ) : null}
-    </AnimatePresence>
+    <GlobalPreviewSidebar
+      key="zenko-global-preview-sidebar"
+      hidden={hidden}
+      openPhase={openPhase}
+    />
   )
 }
 

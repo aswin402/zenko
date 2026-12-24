@@ -3250,6 +3250,12 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                 preview: "desktop_titlebar",
                 controls: &[
                     cards_ctrl(
+                        "components.desktop_titlebar.layout_mode",
+                        "Top Bar Mode",
+                        "Pinned full top bar, auto-hide on top-edge hover, or hide full top bar and place minimal controls in the Left Menubar top.",
+                        OPT_DESKTOP_TITLEBAR_LAYOUT_MODE,
+                    ),
+                    cards_ctrl(
                         "components.desktop_titlebar.style",
                         "Top Bar Surface Style",
                         "Seamless minimal canvas, elevated surface bar, frosted glass, or accent hairline.",
@@ -3279,9 +3285,14 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         unit: "px",
                     },
                     toggle_ctrl(
-                        "components.desktop_titlebar.show_brand",
-                        "Show Kitsune Logo & Brand",
-                        "Display the theme-adaptive Kitsune emblem and Zenko wordmark in the top bar.",
+                        "components.desktop_titlebar.show_logo",
+                        "Show Kitsune Logo",
+                        "Display the theme-adaptive Kitsune emblem icon in the top bar (turn off to hide logo).",
+                    ),
+                    toggle_ctrl(
+                        "components.desktop_titlebar.show_title",
+                        "Show \"Zenko\" Title",
+                        "Display the Zenko brand wordmark text in the top bar (turn off to hide title).",
                     ),
                     toggle_ctrl(
                         "components.desktop_titlebar.show_active_context",
@@ -4617,10 +4628,13 @@ mod tests {
         );
         assert_eq!(defaults.layout.app_zoom_percent, 100);
         assert_eq!(defaults.layout.chat_zoom_percent, 100);
+        assert_eq!(defaults.components.desktop_titlebar.layout_mode, "pinned");
         assert_eq!(defaults.components.desktop_titlebar.style, "minimal");
         assert_eq!(defaults.components.desktop_titlebar.controls_style, "minimal_icons");
         assert_eq!(defaults.components.desktop_titlebar.controls_side, "right");
         assert_eq!(defaults.components.desktop_titlebar.height_px, 34);
+        assert!(defaults.components.desktop_titlebar.show_logo);
+        assert!(defaults.components.desktop_titlebar.show_title);
         assert!(
             STUDIO_SCHEMA
                 .iter()

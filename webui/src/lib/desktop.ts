@@ -138,9 +138,12 @@ export function applyAppZoom(percent?: number | null): number {
   return clamped
 }
 
-/** Restores cached zoom immediately on cold boot before profile bootstrap finishes. */
+/** Restores cached zoom and tags the desktop root attribute immediately on cold boot. */
 export function applyCachedAppZoomOnBoot() {
   if (typeof window === 'undefined') return
+  if (isZenkoDesktop()) {
+    document.documentElement.dataset.zenkoDesktop = 'true'
+  }
   try {
     const raw = window.localStorage.getItem(STORAGE_ZOOM_KEY)
     if (!raw) return

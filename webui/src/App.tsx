@@ -1863,6 +1863,11 @@ export default function App() {
                   : 'Settings & Setup'
 
   const chatZoomPercent = clampChatZoom(ui.layout?.chat_zoom_percent)
+  const sidebarVisibleOnPage =
+    activeView !== 'appearance' &&
+    activeView !== 'setup' &&
+    activeView !== 'graph' &&
+    activeView !== 'telemetry'
 
   return (
     <ZenkoIconProvider value={ui.icons}>
@@ -1875,6 +1880,7 @@ export default function App() {
     <DesktopTitlebar
       ui={ui}
       contextLabel={activeTitlebarContext}
+      sidebarVisible={sidebarVisibleOnPage}
       onChangeAppZoom={(nextPercent) => {
         patchUi((d) => {
           d.layout.app_zoom_percent = clampAppZoom(nextPercent)
@@ -1883,10 +1889,7 @@ export default function App() {
     />
     <div className="zenko-canvas flex min-h-0 w-full flex-1 overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
       {/* Left Minimal Session Sidebar — hides automatically in full-screen Studios & canvases */}
-      {activeView !== 'appearance' &&
-        activeView !== 'setup' &&
-        activeView !== 'graph' &&
-        activeView !== 'telemetry' && (
+      {sidebarVisibleOnPage && (
         <Sidebar
           open={sidebarOpen}
           onToggle={() => setSidebarOpen((o) => !o)}
@@ -1946,7 +1949,7 @@ export default function App() {
       )}
 
       {/* Main Open Canvas — zero top header chrome, optional Incognito/Plan FloatingModeMenu + clean ChatStream */}
-      <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+      <main className="zenko-main-stage relative flex min-w-0 flex-1 flex-col overflow-hidden">
         {activeView === 'chat' && (() => {
           const isEmptyChat =
             !isSessionLoading &&
@@ -2840,7 +2843,7 @@ export default function App() {
       <AnimatePresence>
         {quickCustomizerOpen && (
           <div
-            className="fixed inset-0 z-50 flex justify-end bg-[color-mix(in_srgb,var(--bg)_62%,transparent)] backdrop-blur-xs"
+            className="fixed inset-x-0 bottom-0 top-[var(--zenko-topbar-offset,0px)] z-50 flex justify-end bg-[color-mix(in_srgb,var(--bg)_62%,transparent)] backdrop-blur-xs"
             onClick={(e) => e.target === e.currentTarget && setQuickCustomizerOpen(false)}
           >
             <motion.div

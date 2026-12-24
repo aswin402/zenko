@@ -1146,6 +1146,7 @@
 
 /* Slim theme-colored scrollbars across WebKit & Firefox (customizable globally via --scrollbar-*) */
 :root {
+  --zenko-topbar-offset: 0px;
   --scrollbar-size: 4px;
   --scrollbar-thumb-height: 20px;
   --scrollbar-h-thumb-width: 36px;
@@ -1231,14 +1232,51 @@
   height: 3px;
 }
 
-.scrollbar-hide {
+.scrollbar-hide,
+.no-scrollbar {
   -ms-overflow-style: none !important;
   scrollbar-width: none !important;
 }
-.scrollbar-hide::-webkit-scrollbar {
+.scrollbar-hide::-webkit-scrollbar,
+.no-scrollbar::-webkit-scrollbar {
   display: none !important;
   width: 0 !important;
   height: 0 !important;
+}
+
+/* Ultra-minimal theme-matched horizontal micro-scrollbar (sits cleanly beneath tab pills, never overlaps) */
+.zenko-micro-scroll-x {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--border-strong) 55%, transparent) transparent;
+  scrollbar-gutter: stable;
+}
+.zenko-micro-scroll-x:hover {
+  scrollbar-color: color-mix(in srgb, var(--accent) 82%, transparent) transparent;
+}
+.zenko-micro-scroll-x::-webkit-scrollbar {
+  height: 2px !important;
+  width: 2px !important;
+}
+.zenko-micro-scroll-x::-webkit-scrollbar-track,
+.zenko-micro-scroll-x::-webkit-scrollbar-corner {
+  background: transparent !important;
+}
+.zenko-micro-scroll-x::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--border-strong) 55%, transparent) !important;
+  border-radius: 9999px !important;
+  transition: background-color 140ms ease;
+}
+.zenko-micro-scroll-x:hover::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--accent) 84%, transparent) !important;
+}
+
+/* Desktop WebKitGTK compositor containment — prevents full-tree repaints during panel transitions */
+[data-zenko-desktop="true"] .zenko-main-stage {
+  contain: layout style;
+}
+[data-zenko-desktop="true"] .zenko-desktop-panel {
+  contain: layout style;
+  transform: translateZ(0);
 }
 
 @keyframes z-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
