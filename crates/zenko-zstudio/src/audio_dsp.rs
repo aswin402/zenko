@@ -25,6 +25,49 @@ pub enum SfxKind {
     Riser,
 }
 
+/// Built-in pure-Rust procedural soundtrack / ambient music beds (zero external audio plugins).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SoundtrackKind {
+    WarmAmbient,
+    LofiPad,
+    PurrLullaby,
+    PulseSynth,
+    CinematicSwell,
+    SoftRain,
+}
+
+pub const SOUNDTRACK_KINDS: &[&str] = &[
+    "warm_ambient",
+    "lofi_pad",
+    "purr_lullaby",
+    "pulse_synth",
+    "cinematic_swell",
+    "soft_rain",
+];
+
+impl SoundtrackKind {
+    /// Parses a soundtrack identifier or descriptive mood alias deterministically (zero regex).
+    pub fn parse(raw: &str) -> Option<Self> {
+        let key = raw.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+        match key.as_str() {
+            "warm_ambient" | "ambient" | "warm" | "calm" | "gentle" => Some(Self::WarmAmbient),
+            "lofi_pad" | "lofi" | "lo_fi" | "chill" | "pad" => Some(Self::LofiPad),
+            "purr_lullaby" | "purr" | "lullaby" | "cat" | "cozy" | "sleepy" | "sleep" => {
+                Some(Self::PurrLullaby)
+            }
+            "pulse_synth" | "pulse" | "synth" | "tech" | "upbeat" | "electronic" => {
+                Some(Self::PulseSynth)
+            }
+            "cinematic_swell" | "cinematic" | "swell" | "epic" | "dramatic" => {
+                Some(Self::CinematicSwell)
+            }
+            "soft_rain" | "rain" | "nature" | "soothing" => Some(Self::SoftRain),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SfxEvent {
     pub kind: SfxKind,
@@ -435,16 +478,25 @@ pub fn mix_voice_bgm_and_sfx(
         false
     };
 
-    // 2. Compute smooth voice activity envelope (40ms attack / 250ms release) for sidechain BGM ducking
+    // 2. Compute smooth voice activity envelope (40ms attack / 250ms release) for sidechain BGM ducking.
+    //    When no voiceover is present, play standalone BGM/soundtrack at full broadcast loudness (-16 LUFS)
+    //    instead of attenuating it as background speech underscore.
     let duck_lin = 10.0_f32.powf(bgm_duck_db.clamp(-24.0, 0.0) / 20.0);
-    let bgm_base_lin = 10.0_f32.powf(bgm_base_db.clamp(-36.0, -3.0) / 20.0);
+    let bgm_base_lin = match has_voice {
+        true => 10.0_f32.powf(bgm_base_db.clamp(-36.0, -3.0) / 20.0),
+        false => 1.0_f32,
+    };
     let mut mix = voice_buf.clone();
 
     if let Some(bw) = bgm_wav {
         let dec = decode_wav_mono_f32(bw)?;
         let mut bgm = resample_mono_linear(&dec.samples, dec.sample_rate, sr);
         if !bgm.is_empty() {
-            normalize_lufs_with_limiter(&mut bgm, sr, -18.0);
+            let target_bgm_lufs = match has_voice {
+                true => -18.0,
+                false => -16.0,
+            };
+            normalize_lufs_with_limiter(&mut bgm, sr, target_bgm_lufs);
             let attack_coeff = (-1.0 / (0.040 * f64::from(sr))).exp() as f32;
             let release_coeff = (-1.0 / (0.250 * f64::from(sr))).exp() as f32;
             let fade_out_samples = ((0.6 * f64::from(sr)) as usize).min(total_samples / 3);
@@ -730,4 +782,162 @@ pub fn synthesize_sfx_pcm(kind: SfxKind, sample_rate: u32, seed: u64) -> Vec<f32
             out
         }
     }
+}
+
+// ── Zero-Asset Procedural Soundtrack / Ambient Synthesizer ───────────────────
+
+/// Synthesizes a smooth, musical pure-Rust procedural soundtrack / ambient bed (`-16 LUFS` WAV)
+/// for videos rendered without external audio plugins or BGM files.
+pub fn synthesize_soundtrack_wav(
+    kind: SoundtrackKind,
+    duration_sec: f64,
+    sample_rate: u32,
+    seed: u64,
+) -> Vec<u8> {
+    let sr_u32 = sample_rate.clamp(8_000, 96_000);
+    let sr = f64::from(sr_u32);
+    let dur = duration_sec.clamp(0.5, 180.0);
+    let total = (dur * sr).round().max(1.0) as usize;
+    let fade_in = ((0.25 * sr) as usize).min(total / 4).max(1);
+    let fade_out = ((0.55 * sr) as usize).min(total / 3).max(1);
+
+    let mut samples = vec![0.0_f32; total];
+    let mut rng = StudioRng::new(seed ^ 0x5354_4B5F);
+    let mut lp_state = 0.0_f64;
+    let mut lp_state2 = 0.0_f64;
+
+    // Gentle chord progressions (Hz) selected purely by soundtrack table
+    const WARM_CHORDS: &[[f64; 3]] = &[
+        [174.61, 220.00, 261.63], // Fmaj
+        [196.00, 246.94, 293.66], // Gmaj
+        [164.81, 196.00, 246.94], // Emin
+        [220.00, 261.63, 329.63], // Amin
+    ];
+    const LOFI_CHORDS: &[[f64; 4]] = &[
+        [146.83, 220.00, 261.63, 329.63], // Dm9
+        [196.00, 246.94, 293.66, 349.23], // G7
+        [130.81, 196.00, 246.94, 293.66], // Cmaj9
+        [164.81, 220.00, 261.63, 329.63], // Am7
+    ];
+    const LULLABY_NOTES: &[f64] = &[523.25, 659.25, 783.99, 659.25, 587.33, 659.25, 523.25, 440.00];
+
+    for (i, slot) in samples.iter_mut().enumerate() {
+        let t = (i as f64) / sr;
+        let u = (i as f64) / (total as f64);
+
+        let raw = match kind {
+            SoundtrackKind::WarmAmbient => {
+                let chord_idx = ((t / 2.5).floor() as usize) % WARM_CHORDS.len();
+                let chord = WARM_CHORDS[chord_idx];
+                let breathe = 0.78 + 0.22 * (TAU * 0.22 * t).sin();
+                let shimmer = 0.14 * (TAU * (chord[2] * 2.0) * t).sin() * (0.5 + 0.5 * (TAU * 0.35 * t).sin());
+                let pad = (TAU * chord[0] * t).sin() * 0.42
+                    + (TAU * (chord[1] * 1.002) * t).sin() * 0.30
+                    + (TAU * (chord[2] * 0.998) * t).sin() * 0.24
+                    + shimmer;
+                pad * breathe
+            }
+            SoundtrackKind::LofiPad => {
+                let chord_idx = ((t / 2.0).floor() as usize) % LOFI_CHORDS.len();
+                let chord = LOFI_CHORDS[chord_idx];
+                let wow = 1.0 + 0.0025 * (TAU * 0.7 * t).sin();
+                let mut sum = 0.0_f64;
+                for (n_idx, &f) in chord.iter().enumerate() {
+                    let f_w = f * wow;
+                    sum += ((TAU * f_w * t).sin() * 0.75 + (TAU * f_w * 2.0 * t).sin() * 0.15)
+                        * (0.30 - 0.03 * (n_idx as f64));
+                }
+                // Soft vinyl warmth (low-passed noise)
+                let white = f64::from(rng.next_f32()) * 2.0 - 1.0;
+                lp_state += 0.06 * (white - lp_state);
+                let beat_phase = (t * 1.4).fract();
+                let soft_pulse = 1.0 - 0.18 * (-beat_phase * 7.0).exp();
+                (sum * soft_pulse) + lp_state * 0.045
+            }
+            SoundtrackKind::PurrLullaby => {
+                // Organic breathing feline purr (~26 Hz fundamental + warm harmonic rumble)
+                // synced to a ~0.28 Hz breath cycle + sparse music-box chime notes.
+                let breath = 0.5 + 0.5 * (TAU * 0.28 * t - std::f64::consts::FRAC_PI_2).sin();
+                let purr_env = 0.32 + 0.68 * breath.powf(1.3);
+                let purr_f0 = 25.5 + 1.5 * breath;
+                let purr = (TAU * purr_f0 * t).sin() * 0.45
+                    + (TAU * purr_f0 * 2.0 * t).sin() * 0.32
+                    + (TAU * purr_f0 * 3.0 * t).sin() * 0.20
+                    + (TAU * purr_f0 * 4.0 * t).sin() * 0.10;
+                // Soft filtered breath texture
+                let white = f64::from(rng.next_f32()) * 2.0 - 1.0;
+                lp_state += 0.045 * (white - lp_state);
+                let breath_air = lp_state * (0.08 + 0.14 * breath);
+                // Delicate warm lullaby celesta notes every 1.25s
+                let step = 1.25_f64;
+                let note_idx = ((t / step).floor() as usize) % LULLABY_NOTES.len();
+                let local_t = t % step;
+                let note_env = (1.0 - (-local_t * 60.0).exp()) * (-local_t * 2.4).exp();
+                let nf = LULLABY_NOTES[note_idx];
+                let chime = ((TAU * nf * t).sin() * 0.70 + (TAU * nf * 2.0 * t).sin() * 0.16)
+                    * note_env
+                    * 0.30;
+                // Warm low cushion drone (C3 + G3)
+                let pad = ((TAU * 130.81 * t).sin() * 0.22 + (TAU * 196.00 * t).sin() * 0.14)
+                    * (0.75 + 0.25 * breath);
+                purr * purr_env * 0.58 + breath_air + chime + pad
+            }
+            SoundtrackKind::PulseSynth => {
+                // Crisp modern 116 BPM tech pulse bass + gentle arpeggio
+                let beat_sec = 60.0 / 116.0;
+                let beat_pos = (t / beat_sec).fract();
+                let step_idx = ((t / (beat_sec * 0.5)).floor() as usize) % 8;
+                const ARP: &[f64] = &[220.0, 261.63, 329.63, 392.0, 329.63, 261.63, 293.66, 329.63];
+                let bass_f = match (step_idx / 4) % 2 {
+                    0 => 55.0,
+                    _ => 65.41,
+                };
+                let kick_env = (-beat_pos * 12.0).exp();
+                let kick = (TAU * (46.0 + 70.0 * (-beat_pos * 18.0).exp()) * beat_pos).sin()
+                    * kick_env
+                    * 0.42;
+                let sidechain = 0.45 + 0.55 * (1.0 - (-beat_pos * 8.0).exp());
+                let bass = ((TAU * bass_f * t).sin() * 0.6 + (TAU * bass_f * 2.0 * t).sin() * 0.25)
+                    * sidechain
+                    * 0.42;
+                let arp_local = (t % (beat_sec * 0.5)) / (beat_sec * 0.5);
+                let arp_env = (1.0 - (-arp_local * 40.0).exp()) * (-arp_local * 5.0).exp();
+                let arp = (TAU * ARP[step_idx] * t).sin() * arp_env * 0.28;
+                kick + bass + arp
+            }
+            SoundtrackKind::CinematicSwell => {
+                // Slow orchestral-like fifths + harmonic bloom rising across the clip
+                let swell = (0.35 + 0.65 * (u * std::f64::consts::PI).sin().powf(0.85))
+                    * (0.85 + 0.15 * (TAU * 0.35 * t).sin());
+                let sub = (TAU * 65.41 * t).sin() * 0.42;
+                let fifth = (TAU * 98.00 * t).sin() * 0.28 + (TAU * 130.81 * t).sin() * 0.26;
+                let highs = ((TAU * 261.63 * t).sin() * 0.18 + (TAU * 392.00 * t).sin() * 0.14)
+                    * (0.3 + 0.7 * u);
+                (sub + fifth + highs) * swell
+            }
+            SoundtrackKind::SoftRain => {
+                // Two-stage low-pass pink/rain noise + occasional soft distant droplet chimes
+                let white = f64::from(rng.next_f32()) * 2.0 - 1.0;
+                lp_state += 0.14 * (white - lp_state);
+                lp_state2 += 0.035 * (lp_state - lp_state2);
+                let mod_env = 0.78 + 0.22 * (TAU * 0.17 * t).sin();
+                let bed = (lp_state * 0.38 + lp_state2 * 0.95) * mod_env;
+                let cushion = (TAU * 146.83 * t).sin() * 0.10 + (TAU * 220.00 * t).sin() * 0.07;
+                bed + cushion
+            }
+        };
+
+        let in_env = match i < fade_in {
+            true => (i as f64) / (fade_in as f64),
+            false => 1.0,
+        };
+        let out_env = match i >= total.saturating_sub(fade_out) {
+            true => ((total - i) as f64) / (fade_out as f64),
+            false => 1.0,
+        };
+        *slot = (raw * in_env * out_env).clamp(-1.0, 1.0) as f32;
+    }
+
+    normalize_lufs_with_limiter(&mut samples, sr_u32, -16.0);
+    encode_mono_f32_to_wav(&samples, sr_u32)
 }

@@ -1189,18 +1189,27 @@ fn compact_deferred_brief(desc: &str, max_chars: usize) -> String {
         let mut selected: Vec<ToolSpec> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
         if let Ok(map) = self.tools.read() {
+            let explicit_names = !names.is_empty();
             for (name, tool) in map.iter() {
                 if effective_exposure(tool.as_ref(), name, demoted_tools) != ToolExposure::Deferred
                     || !tool.is_available(avail)
                 {
                     continue;
                 }
-                let matches_set = activate_all || toolset.is_some_and(|ts| tool.toolset() == ts);
                 let matches_name = names.iter().any(|n| {
                     let canon = zenko_core::resolve_tool_name_alias(n.trim());
                     n.eq_ignore_ascii_case(name) || canon.eq_ignore_ascii_case(name)
                 });
-                if !matches_set && !matches_name {
+                // When explicit `names` are passed (e.g. `names: ["zstudio"], toolset: "core_fs"`),
+                // narrow strictly to those requested names instead of dumping the entire `toolset`.
+                let matches_scope = if activate_all {
+                    true
+                } else if explicit_names {
+                    matches_name
+                } else {
+                    toolset.is_some_and(|ts| tool.toolset() == ts)
+                };
+                if !matches_scope {
                     continue;
                 }
                 let spec = tool.spec();
@@ -1438,6 +1447,22 @@ mod tests {
         );
         assert_eq!(by_name.len(), 1);
         assert_eq!(by_name[0].name, "zsearch");
+
+        // Regression test (session 01MAKMQJAWKYZ3HX0THQWNWMRT): passing explicit `names`
+        // together with a different `toolset` must narrow strictly to `names`, NOT OR-dump
+        // every deferred tool from `toolset`.
+        let narrowed = reg.select_deferred_by_scope_with_demotions(
+            Some(ToolSet::Automation),
+            false,
+            &["zsearch".to_string()],
+            None,
+            5,
+            &demoted,
+            &avail,
+            |_| true,
+        );
+        assert_eq!(narrowed.len(), 1);
+        assert_eq!(narrowed[0].name, "zsearch");
 
         let sets = reg.list_toolsets_with_demotions(&demoted, &avail, |_| true);
         let web_set = sets.iter().find(|s| s.id == "web").expect("web toolset");

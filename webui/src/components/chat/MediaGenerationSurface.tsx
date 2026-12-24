@@ -29,22 +29,27 @@ import {
 import { IconSwap } from '@/components/beui-kit/components/agents/icon-swap'
 import { EASE_IN_OUT, EASE_OUT, SPRING_PRESS } from '@/components/beui-kit/lib/ease'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
+import { ZenkoVideoPlayer } from '@/components/ui/ZenkoVideoPlayer'
 import { useZCraftPreview } from '@/components/chat/ZCraftPreviewContext'
 import { buildZCraftTargetFromTool } from '@/components/chat/ZCraftArtifactCard'
 import type { NormalizedToolStep } from '@/components/chat/ChatElements'
-import { resolveComponentChrome } from '@/lib/chrome'
 import {
   MEDIA_GEN_VIDEO_PREVIEW_EXTS,
+  resolveMediaGenOptions,
   type ImageGenAnimationVariant,
+  type MediaBadgeVisibility,
   type MediaGenKind,
   type MediaGenSizePreset,
   type MediaGenerationDescriptor,
   type VideoGenAnimationVariant,
+  type VideoPlayerStyle,
 } from '@/lib/media-generation'
 import type { ComponentSlots } from '@/lib/types'
 import {
+  baseNameFromPath,
   buildZCraftDownloadUrl,
   buildZCraftInlineMediaUrl,
+  extFromPath,
   openLocalZCraftPath,
 } from '@/lib/zcraft-links'
 import { cn } from '@/lib/utils'
@@ -55,6 +60,8 @@ export interface MediaGenerationSurfaceProps {
   imageVariant?: ImageGenAnimationVariant
   videoVariant?: VideoGenAnimationVariant
   size?: MediaGenSizePreset
+  badgeVisibility?: MediaBadgeVisibility
+  videoPlayerStyle?: VideoPlayerStyle
   interactive?: boolean
   showPrompt?: boolean
   showStatus?: boolean
@@ -71,6 +78,13 @@ export interface MediaGenerationSurfaceProps {
   downloadUrl?: string
   downloadFilename?: string
   onRetry?: () => void
+}
+
+const SURFACE_BADGE_VISIBILITY_CLASS: Readonly<Record<MediaBadgeVisibility, string>> = {
+  hover_only:
+    'opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100',
+  always: 'opacity-100',
+  hidden: 'hidden',
 }
 
 const SIZE_CONTAINER_CLASS: Readonly<Record<MediaGenSizePreset, string>> = {
@@ -168,7 +182,7 @@ function DiffusionVeilOverlay({
           })
         }
       }}
-      className="absolute inset-0 overflow-hidden bg-[var(--surface)]"
+      className="absolute inset-0 overflow-hidden bg-transparent"
     >
       <motion.div
         animate={
@@ -217,7 +231,7 @@ function LaserScanlineOverlay({
       initial={false}
       animate={{ opacity: IMAGE_GEN_OVERLAY_OPACITY[status] }}
       transition={{ duration: reduce ? 0 : 0.38, ease: EASE_OUT }}
-      className="absolute inset-0 overflow-hidden bg-[var(--surface)]"
+      className="absolute inset-0 overflow-hidden bg-transparent"
     >
       <div
         className="absolute inset-0 opacity-50"
@@ -320,7 +334,7 @@ function PixelMatrixOverlay({
       initial={false}
       animate={{ opacity: IMAGE_GEN_OVERLAY_OPACITY[status] }}
       transition={{ duration: reduce ? 0 : 0.4, ease: EASE_OUT }}
-      className="absolute inset-0 overflow-hidden bg-[var(--surface)]"
+      className="absolute inset-0 overflow-hidden bg-transparent"
     >
       <canvas ref={canvasRef} className="absolute inset-0 size-full" />
     </motion.div>
@@ -340,7 +354,7 @@ function AuroraShimmerOverlay({
       initial={false}
       animate={{ opacity: IMAGE_GEN_OVERLAY_OPACITY[status] }}
       transition={{ duration: reduce ? 0 : 0.4, ease: EASE_OUT }}
-      className="absolute inset-0 overflow-hidden bg-[var(--surface)]"
+      className="absolute inset-0 overflow-hidden bg-transparent"
     >
       <motion.div
         animate={reduce ? undefined : { x: ['-60%', '140%'] }}
@@ -382,7 +396,7 @@ function CinemaDitherReelOverlay({
       initial={false}
       animate={{ opacity: IMAGE_GEN_OVERLAY_OPACITY[status] }}
       transition={{ duration: reduce ? 0 : 0.4, ease: EASE_OUT }}
-      className="absolute inset-0 overflow-hidden bg-[var(--surface)]"
+      className="absolute inset-0 overflow-hidden bg-transparent"
     >
       <BeuiDitherField
         interactive={interactive}
@@ -436,7 +450,7 @@ function FilmstripFramesOverlay({
       initial={false}
       animate={{ opacity: IMAGE_GEN_OVERLAY_OPACITY[status] }}
       transition={{ duration: reduce ? 0 : 0.4, ease: EASE_OUT }}
-      className="absolute inset-0 flex flex-col justify-between overflow-hidden bg-[var(--bg)]/95 p-3"
+      className="absolute inset-0 flex flex-col justify-between overflow-hidden bg-transparent p-3"
     >
       <div className="flex items-center justify-between font-mono text-[10px] text-[var(--muted)] tabular-nums">
         <span className="inline-flex items-center gap-1.5 text-[var(--fg)]">
@@ -493,7 +507,7 @@ function TimelineWaveformOverlay({
       initial={false}
       animate={{ opacity: IMAGE_GEN_OVERLAY_OPACITY[status] }}
       transition={{ duration: reduce ? 0 : 0.4, ease: EASE_OUT }}
-      className="absolute inset-0 flex flex-col justify-between overflow-hidden bg-[var(--surface)] p-3.5"
+      className="absolute inset-0 flex flex-col justify-between overflow-hidden bg-transparent p-3.5"
     >
       <div className="flex items-center justify-between font-mono text-[10px] tabular-nums">
         <span className="rounded border border-[var(--border)] bg-[var(--bg)]/80 px-1.5 py-0.5 text-[var(--fg)]">
@@ -559,7 +573,7 @@ function ShutterApertureOverlay({
       initial={false}
       animate={{ opacity: IMAGE_GEN_OVERLAY_OPACITY[status] }}
       transition={{ duration: reduce ? 0 : 0.4, ease: EASE_OUT }}
-      className="absolute inset-0 flex items-center justify-center overflow-hidden bg-[var(--surface)]"
+      className="absolute inset-0 flex items-center justify-center overflow-hidden bg-transparent"
     >
       {/* Viewfinder corner reticles */}
       <span className="absolute top-3 left-3 size-3.5 border-t-2 border-l-2 border-[var(--fg)]/35" />
@@ -606,7 +620,7 @@ function ScanReelOverlay({
       initial={false}
       animate={{ opacity: IMAGE_GEN_OVERLAY_OPACITY[status] }}
       transition={{ duration: reduce ? 0 : 0.4, ease: EASE_OUT }}
-      className="absolute inset-0 overflow-hidden bg-[var(--surface)]"
+      className="absolute inset-0 overflow-hidden bg-transparent"
     >
       {/* Safe-zone broadcast guide */}
       <div className="absolute inset-4 rounded border border-[var(--border)]/65" />
@@ -679,6 +693,7 @@ export function MediaGenerationSurface({
   imageVariant = 'beui_dither',
   videoVariant = 'beui_cinema_dither',
   size = 'balanced',
+  badgeVisibility = 'hover_only',
   interactive = true,
   showPrompt = true,
   showStatus = true,
@@ -701,7 +716,9 @@ export function MediaGenerationSurface({
   const resolvedAspect =
     aspectRatio ?? (mediaKind === 'video' ? '16 / 9' : mediaKind === 'svg' ? '16 / 10' : '1 / 1')
   const resolvedResolution =
-    showPrompt ? (resolution ?? (mediaKind === 'video' ? '1280 × 720' : '1024 × 1024')) : ''
+    badgeVisibility !== 'hidden'
+      ? (resolution ?? (mediaKind === 'video' ? '1280 × 720' : '1024 × 1024'))
+      : ''
   const resolvedStatusText = statusText ?? STATUS_LABELS[mediaKind][status]
   const resolvedPrompt = showPrompt ? prompt : undefined
   const widthClass = SIZE_CONTAINER_CLASS[size] ?? SIZE_CONTAINER_CLASS.balanced
@@ -714,9 +731,9 @@ export function MediaGenerationSurface({
 
   const actionsSlot =
     status === 'complete' && (onOpenPreview || onOpenDesktop || downloadUrl) ? (
-      <div className="absolute right-2 bottom-2 z-20 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
+      <div className="absolute top-2.5 right-2.5 z-30 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
         {onOpenPreview ? (
-          <ZenkoTooltip label="Open in Preview Sidebar" side="top">
+          <ZenkoTooltip label="Open in Preview Sidebar" side="bottom">
             <button
               type="button"
               onClick={(e) => {
@@ -724,14 +741,14 @@ export function MediaGenerationSurface({
                 onOpenPreview()
               }}
               aria-label="Open in Preview Sidebar"
-              className="inline-flex size-7 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg)]/85 text-[var(--fg)] backdrop-blur-sm transition-colors hover:border-[var(--accent)]/60"
+              className="inline-flex size-7 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg)]/85 text-[var(--fg)] backdrop-blur-sm transition-colors hover:border-[var(--accent)]/60 hover:text-[var(--accent)]"
             >
               <Eye className="size-3.5" />
             </button>
           </ZenkoTooltip>
         ) : null}
         {onOpenDesktop ? (
-          <ZenkoTooltip label="Open in desktop app" side="top">
+          <ZenkoTooltip label="Open in desktop app" side="bottom">
             <button
               type="button"
               onClick={(e) => {
@@ -739,20 +756,20 @@ export function MediaGenerationSurface({
                 onOpenDesktop()
               }}
               aria-label="Open in desktop app"
-              className="inline-flex size-7 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg)]/85 text-[var(--fg)] backdrop-blur-sm transition-colors hover:border-[var(--accent)]/60"
+              className="inline-flex size-7 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg)]/85 text-[var(--fg)] backdrop-blur-sm transition-colors hover:border-[var(--accent)]/60 hover:text-[var(--accent)]"
             >
               <ExternalLink className="size-3.5" />
             </button>
           </ZenkoTooltip>
         ) : null}
         {downloadUrl ? (
-          <ZenkoTooltip label={`Download ${downloadFilename || 'file'}`} side="top">
+          <ZenkoTooltip label={`Download ${downloadFilename || 'file'}`} side="bottom">
             <a
               href={downloadUrl}
               download={downloadFilename}
               onClick={(e) => e.stopPropagation()}
               aria-label={`Download ${downloadFilename || 'file'}`}
-              className="inline-flex size-7 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg)]/85 text-[var(--fg)] backdrop-blur-sm transition-colors hover:border-[var(--accent)]/60"
+              className="inline-flex size-7 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg)]/85 text-[var(--fg)] backdrop-blur-sm transition-colors hover:border-[var(--accent)]/60 hover:text-[var(--accent)]"
             >
               <Download className="size-3.5" />
             </a>
@@ -773,7 +790,6 @@ export function MediaGenerationSurface({
           'w-full',
           widthClass,
           status === 'complete' && onOpenPreview && 'cursor-pointer',
-          chromeClass,
           className,
         )}
       >
@@ -781,12 +797,14 @@ export function MediaGenerationSurface({
           status={status}
           prompt={resolvedPrompt}
           resolution={resolvedResolution}
+          badgeVisibility={badgeVisibility}
           aspectRatio={resolvedAspect}
           size="fluid"
           interactive={interactive}
           statusText={resolvedStatusText}
           showStatus={showStatus}
           onRetry={onRetry}
+          frameClassName={chromeClass}
           actionsSlot={actionsSlot}
         >
           {children}
@@ -837,12 +855,11 @@ export function MediaGenerationSurface({
       data-variant={mediaKind === 'video' ? videoVariant : imageVariant}
       data-state={status}
       aria-busy={active}
-      onClick={status === 'complete' ? onOpenPreview : undefined}
+      onClick={status === 'complete' && mediaKind !== 'video' ? onOpenPreview : undefined}
       className={cn(
         'w-full',
         widthClass,
-        status === 'complete' && onOpenPreview && 'cursor-pointer',
-        chromeClass,
+        status === 'complete' && mediaKind !== 'video' && onOpenPreview && 'cursor-pointer',
         className,
       )}
     >
@@ -850,7 +867,10 @@ export function MediaGenerationSurface({
         role="img"
         aria-label={resolvedPrompt ? `${resolvedStatusText}: ${resolvedPrompt}` : resolvedStatusText}
         style={{ aspectRatio: resolvedAspect }}
-        className="group relative isolate w-full overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)]"
+        className={cn(
+          'group relative isolate w-full overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)]',
+          chromeClass,
+        )}
       >
         <motion.div
           aria-hidden={children ? undefined : true}
@@ -865,7 +885,7 @@ export function MediaGenerationSurface({
                 }
           }
           transition={reduce ? { duration: 0 } : { duration: 0.4, ease: EASE_OUT }}
-          className="absolute inset-0 [&>*]:size-full [&>*]:object-cover [&_img]:size-full [&_img]:object-cover [&_video]:size-full [&_video]:object-cover"
+          className="absolute inset-0 [&>*]:size-full [&_img]:size-full [&_img]:object-contain"
         >
           {children}
         </motion.div>
@@ -885,8 +905,13 @@ export function MediaGenerationSurface({
           ) : null}
         </AnimatePresence>
 
-        {resolvedResolution ? (
-          <span className="pointer-events-none absolute top-2 right-2 z-10 rounded-full border border-[var(--border)]/80 bg-[var(--bg)]/80 px-2 py-0.5 font-mono text-[10.5px] tabular-nums text-[var(--muted)] backdrop-blur-sm">
+        {resolvedResolution && badgeVisibility !== 'hidden' ? (
+          <span
+            className={cn(
+              'pointer-events-none absolute top-2.5 left-2.5 z-20 rounded-full border border-[var(--border)]/80 bg-[var(--bg)]/82 px-2 py-0.5 font-mono text-[10.5px] tabular-nums text-[var(--muted)] backdrop-blur-sm',
+              SURFACE_BADGE_VISIBILITY_CLASS[badgeVisibility],
+            )}
+          >
             {resolvedResolution}
           </span>
         ) : null}
@@ -1016,7 +1041,17 @@ export function MediaToolRenderCard({
   }, [tool.status])
 
   const out = parseJsonSafe(tool.content)
-  const target = buildZCraftTargetFromTool(tool, args)
+  const rawTarget = buildZCraftTargetFromTool(tool, args)
+  const effectivePath = rawTarget.path || descriptor.outputPath || ''
+  const target =
+    effectivePath && effectivePath !== rawTarget.path
+      ? {
+          ...rawTarget,
+          path: effectivePath,
+          ext: extFromPath(effectivePath),
+          filename: baseNameFromPath(effectivePath),
+        }
+      : rawTarget
   const hasLocalTarget = target.path.length > 0
   const externalUrl = hasLocalTarget ? null : resolveExternalMediaUrl(out)
   const inlineMediaUrl = hasLocalTarget ? buildZCraftInlineMediaUrl(target.path) : externalUrl
@@ -1058,13 +1093,8 @@ export function MediaToolRenderCard({
   const aspectRatio =
     resolvedWidth && resolvedHeight ? `${resolvedWidth} / ${resolvedHeight}` : descriptor.aspectRatio
 
-  const imageVariant = (chatSlot?.chatcn_image_gen_variant as ImageGenAnimationVariant) || 'beui_dither'
-  const videoVariant =
-    (chatSlot?.chatcn_video_gen_variant as VideoGenAnimationVariant) || 'beui_cinema_dither'
-  const size = sizeOverride ?? ((chatSlot?.chatcn_media_gen_size as MediaGenSizePreset) || 'balanced')
-  const interactive = chatSlot?.chatcn_media_gen_interactive !== false
-  const showPrompt = chatSlot?.chatcn_media_gen_show_prompt !== false
-  const chromeClass = chatSlot ? resolveComponentChrome(chatSlot, 'chatcn_media_generation') : ''
+  const opts = resolveMediaGenOptions(chatSlot, descriptor.kind)
+  const size = sizeOverride ?? opts.size
 
   const errorSnippet =
     tool.status === 'error'
@@ -1077,17 +1107,19 @@ export function MediaToolRenderCard({
     <MediaGenerationSurface
       mediaKind={descriptor.kind}
       status={effectiveStatus}
-      imageVariant={imageVariant}
-      videoVariant={videoVariant}
+      imageVariant={opts.imageVariant}
+      videoVariant={opts.videoVariant}
+      videoPlayerStyle={opts.videoPlayerStyle}
       size={size}
-      interactive={interactive}
-      showPrompt={showPrompt}
+      badgeVisibility={opts.badgeVisibility}
+      interactive={opts.interactive}
+      showPrompt={opts.showPrompt}
       prompt={descriptor.prompt || target.filename}
       resolution={resolutionText}
       aspectRatio={aspectRatio}
       fps={descriptor.fps}
       statusText={errorSnippet}
-      chromeClass={chromeClass}
+      chromeClass={opts.chromeClass}
       className={className}
       onOpenPreview={hasLocalTarget ? () => previewCtx.openPreview(target) : undefined}
       onOpenDesktop={
@@ -1105,16 +1137,13 @@ export function MediaToolRenderCard({
     >
       {tool.status === 'ok' && inlineMediaUrl ? (
         isVideoElement ? (
-          <video
+          <ZenkoVideoPlayer
             src={inlineMediaUrl}
-            controls
-            muted
+            playerStyle={opts.videoPlayerStyle}
+            defaultMuted={false}
             loop
-            playsInline
-            preload="metadata"
             onLoadedData={() => setMediaLoaded(true)}
             onError={() => setMediaLoaded(true)}
-            className="size-full bg-[var(--bg)] object-contain"
           />
         ) : (
           <img
@@ -1124,7 +1153,7 @@ export function MediaToolRenderCard({
             decoding="async"
             onLoad={() => setMediaLoaded(true)}
             onError={() => setMediaLoaded(true)}
-            className="size-full bg-[var(--bg)] object-contain"
+            className="size-full bg-transparent object-contain"
           />
         )
       ) : null}
@@ -1154,27 +1183,23 @@ export function LiveModelMediaGenerationCard({
     return () => window.clearTimeout(timer)
   }, [])
 
-  const imageVariant = (chatSlot?.chatcn_image_gen_variant as ImageGenAnimationVariant) || 'beui_dither'
-  const videoVariant =
-    (chatSlot?.chatcn_video_gen_variant as VideoGenAnimationVariant) || 'beui_cinema_dither'
-  const size = (chatSlot?.chatcn_media_gen_size as MediaGenSizePreset) || 'balanced'
-  const interactive = chatSlot?.chatcn_media_gen_interactive !== false
-  const showPrompt = chatSlot?.chatcn_media_gen_show_prompt !== false
-  const chromeClass = chatSlot ? resolveComponentChrome(chatSlot, 'chatcn_media_generation') : ''
+  const opts = resolveMediaGenOptions(chatSlot, mediaKind)
 
   return (
     <MediaGenerationSurface
       mediaKind={mediaKind}
       status={refining ? 'refining' : 'generating'}
-      imageVariant={imageVariant}
-      videoVariant={videoVariant}
-      size={size}
-      interactive={interactive}
-      showPrompt={showPrompt}
+      imageVariant={opts.imageVariant}
+      videoVariant={opts.videoVariant}
+      videoPlayerStyle={opts.videoPlayerStyle}
+      size={opts.size}
+      badgeVisibility={opts.badgeVisibility}
+      interactive={opts.interactive}
+      showPrompt={opts.showPrompt}
       prompt={modelName ? `Model · ${modelName}` : undefined}
       resolution={mediaKind === 'video' ? '1280 × 720 · 24 FPS' : '1024 × 1024'}
       aspectRatio={mediaKind === 'video' ? '16 / 9' : '1 / 1'}
-      chromeClass={chromeClass}
+      chromeClass={opts.chromeClass}
       className={className}
     />
   )

@@ -35,23 +35,25 @@ use zenko_zcraft::constants::{
     DEFAULT_DECK_THEME_ID, DOCUMENT_THEMES, MAX_DOC_FILE_BYTES, resolve_theme,
 };
 use zenko_zstudio::{
-    BrandKitSpec, CANVAS_PRESETS, CaptionStyle, DIAGRAM_KIND_NAMES, DeckToVideoOptions,
-    DiagramSpec, HtmlCompileOptions, HtmlRenderEngineMode, MAX_ANIM_FRAMES, STUDIO_ANIM_FORMATS,
-    STUDIO_IMAGE_FORMATS, STUDIO_RECIPES, STUDIO_TEMPLATES, STUDIO_VIDEO_FORMATS, SafeZoneProfile,
-    SceneTransitionKind, SfxEvent, StudioAnimFormat, StudioCanvasSpec, StudioImageFormat,
-    StudioMotionSpec, StudioVideoFormat, VideoEncoderMode, ZStudioError,
-    analyze_reference_gif_bytes, analyze_reference_rgba_sequence, analyze_wav_audio,
-    apply_brand_kit_to_motion, compare_png_renders, compile_html_to_canvas, compile_html_to_motion,
-    compile_markdown_to_motion_spec, compile_pdf_to_motion_spec, compile_pptx_to_motion_spec,
-    compile_studio_recipe, compile_website_to_motion_spec, concat_scene_wav_tracks,
-    decode_png_to_rgba8, detect_browser_required_features, encode_pixmaps_to_animated_webp,
-    encode_pixmaps_to_apng, encode_pixmaps_to_gif, encode_pixmaps_to_video, encode_rgba8_to_webp,
-    extract_brand_from_html_or_css, ffmpeg_is_available, html_has_scene_blocks,
-    list_studio_recipes, list_studio_templates, mix_voice_bgm_and_sfx, parse_srt, parse_vtt,
-    reflow_motion_spec_for_preset, render_motion_storyboard_with_safe_zone, render_snapshot_frames,
-    render_studio_animation, render_studio_diagram, render_studio_scene, render_studio_template,
-    render_studio_video, resolve_canvas_preset, rgba8_to_premul_pixmap, sanitize_slug,
-    serialize_srt, split_text_to_caption_cues, wav_duration_sec, wrap_html_for_browser_capture,
+    BrandKitSpec, CANVAS_PRESETS, CaptionStyle, DEFAULT_STUDIO_AUDIO_RATE, DIAGRAM_KIND_NAMES,
+    DeckToVideoOptions, DiagramSpec, HtmlCompileOptions, HtmlRenderEngineMode, MAX_ANIM_FRAMES,
+    SOUNDTRACK_KINDS, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS, STUDIO_RECIPES, STUDIO_TEMPLATES,
+    STUDIO_VIDEO_FORMATS, SafeZoneProfile, SceneTransitionKind, SfxEvent, SfxKind, SoundtrackKind,
+    StudioAnimFormat, StudioCanvasSpec, StudioImageFormat, StudioMotionSpec, StudioVideoFormat,
+    VideoEncoderMode, ZStudioError, analyze_reference_gif_bytes, analyze_reference_rgba_sequence,
+    analyze_wav_audio, apply_brand_kit_to_motion, compare_png_renders, compile_html_to_canvas,
+    compile_html_to_motion, compile_markdown_to_motion_spec, compile_pdf_to_motion_spec,
+    compile_pptx_to_motion_spec, compile_studio_recipe, compile_website_to_motion_spec,
+    concat_scene_wav_tracks, decode_png_to_rgba8, detect_browser_required_features,
+    encode_pixmaps_to_animated_webp, encode_pixmaps_to_apng, encode_pixmaps_to_gif,
+    encode_pixmaps_to_video, encode_rgba8_to_webp, extract_brand_from_html_or_css,
+    ffmpeg_is_available, html_has_scene_blocks, list_studio_recipes, list_studio_templates,
+    mix_voice_bgm_and_sfx, parse_srt, parse_vtt, reflow_motion_spec_for_preset,
+    render_motion_storyboard_with_safe_zone, render_snapshot_frames, render_studio_animation,
+    render_studio_diagram, render_studio_scene, render_studio_template, render_studio_video,
+    resolve_canvas_preset, rgba8_to_premul_pixmap, sanitize_slug, serialize_srt,
+    split_text_to_caption_cues, synthesize_soundtrack_wav, wav_duration_sec,
+    wrap_html_for_browser_capture,
 };
 
 pub struct ZStudioTool {
@@ -132,7 +134,8 @@ impl Tool for ZStudioTool {
             ("root", json!({ "type": "object", "description": "Root `SceneNode` tree (`kind`: `row|column|grid|stack|card|spacer|text|badge|stat_tile|progress_bar|code_block|terminal|rect|circle|ellipse|line|path|chart|qr_code|svg_embed|image|animated_counter|device_mockup|spotlight_callout|audio_visualizer`)." })),
             ("caption_style", json!({ "type": "string", "enum": ["lower_third", "karaoke_pill", "kinetic_slam"], "description": "Burned caption style (`lower_third`, word-highlighted `karaoke_pill`, or Reels/Shorts `kinetic_slam`)." })),
             ("bgm_path", json!({ "type": "string", "description": "Optional `.wav` background music path mixed under voiceover with automatic sidechain ducking & LUFS normalization." })),
-            ("bgm_base_db", json!({ "type": "number", "description": "Base BGM gain in dB (default `-16.0`)." })),
+            ("soundtrack", json!({ "type": "string", "enum": SOUNDTRACK_KINDS, "description": "Built-in 100% pure-Rust procedural soundtrack / ambient audio bed (`warm_ambient`, `lofi_pad`, `purr_lullaby`, `pulse_synth`, `cinematic_swell`, `soft_rain`) muxed directly into MP4/WebM with zero external plugins." })),
+            ("bgm_base_db", json!({ "type": "number", "description": "Base BGM gain in dB under voiceover (default `-16.0`; standalone soundtracks normalize cleanly to `-16 LUFS`)." })),
             ("bgm_duck_db", json!({ "type": "number", "description": "Sidechain BGM duck amount under speech in dB (default `-12.0`)." })),
             ("auto_sfx", json!({ "type": "boolean", "description": "Synthesize subtle procedural transition `whoosh` and `pop` SFX automatically (default false)." })),
             ("sfx_events", json!({ "type": "array", "items": { "type": "object" }, "description": "Explicit procedural SFX cues (`kind`: `whoosh|pop|click|chime|sub_drop|riser`, `time_sec`, `gain_db`)." })),
@@ -422,6 +425,8 @@ fn parse_motion_spec(args: &Value) -> std::result::Result<StudioMotionSpec, ZStu
             "voice",
             "speech_rate",
             "bgm_path",
+            "soundtrack",
+            "ambient_sound",
             "bgm_base_db",
             "bgm_duck_db",
             "sfx_events",
@@ -733,7 +738,15 @@ async fn prepare_audio_and_subtitles(
         spec.apply_global_captions(&cues);
     }
 
-    // Load optional BGM WAV & optionally snap scene cuts onto its real beat grid
+    // Compute total duration from compiled scene durations
+    let total_dur_sec: f64 = spec
+        .scenes
+        .iter()
+        .map(|s| f64::from(s.duration_sec.unwrap_or(2.5).clamp(0.25, 30.0)))
+        .sum::<f64>()
+        .max(0.5);
+
+    // Load optional BGM WAV OR synthesize a built-in pure-Rust procedural soundtrack bed!
     let bgm_wav = if let Some(bgm_raw) = args
         .get("bgm_path")
         .and_then(Value::as_str)
@@ -742,6 +755,18 @@ async fn prepare_audio_and_subtitles(
     {
         let (_, bytes) = read_jailed_media_bytes(ctx, bgm_raw).await?;
         Some(bytes)
+    } else if let Some(st_kind) = args
+        .get("soundtrack")
+        .or_else(|| args.get("ambient_sound"))
+        .and_then(Value::as_str)
+        .and_then(SoundtrackKind::parse)
+    {
+        let wav = tokio::task::spawn_blocking(move || {
+            synthesize_soundtrack_wav(st_kind, total_dur_sec, DEFAULT_STUDIO_AUDIO_RATE, 42)
+        })
+        .await
+        .map_err(|e| ZStudioError::render(format!("soundtrack synth failed: {e}")))?;
+        Some(wav)
     } else {
         None
     };
@@ -773,14 +798,6 @@ async fn prepare_audio_and_subtitles(
     if want_auto_sfx {
         sfx.extend(spec.build_auto_sfx_events());
     }
-
-    // Compute total duration from compiled scene durations
-    let total_dur_sec: f64 = spec
-        .scenes
-        .iter()
-        .map(|s| f64::from(s.duration_sec.unwrap_or(2.5).clamp(0.25, 30.0)))
-        .sum::<f64>()
-        .max(0.5);
 
     let bgm_base_db = args
         .get("bgm_base_db")
@@ -2291,7 +2308,61 @@ async fn finalize_browser_html_capture(
             let duration_sec = f64::from(total_frames) / f64::from(fps.max(1));
             let encoder_mode = resolve_video_encoder_mode(args);
 
-            // Optional BGM / SFX mix for browser-captured video
+            // Optional voiceover + BGM/procedural soundtrack + auto/explicit SFX mix for browser-captured video
+            let mut voiceover = VoiceoverBuildOutcome {
+                wav_bytes: None,
+                voiceover_status: "disabled",
+                voiceover_note: None,
+            };
+            let scripts = extract_narration_overrides(args, 1);
+            let want_vo = args.get("voiceover").and_then(Value::as_bool).unwrap_or(false)
+                || args.get("narration").is_some();
+            if want_vo && let Some(spoken) = scripts.first().and_then(|o| o.as_deref()) {
+                let models_root = ctx.data_dir.join("models").join("voice");
+                if is_local_voice_model_installed(&models_root, VOICE_KOKORO_DEFAULT_MODEL_ID) {
+                    let voice = args
+                        .get("voice")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(VOICE_KOKORO_DEFAULT_VOICE)
+                        .to_string();
+                    let rate = args
+                        .get("speech_rate")
+                        .and_then(Value::as_f64)
+                        .map(|v| (v as f32).clamp(0.5, 2.0))
+                        .unwrap_or(1.0);
+                    let cleaned = strip_markdown_for_speech(spoken);
+                    if !cleaned.trim().is_empty() {
+                        match synthesize_native_tts(
+                            models_root,
+                            VOICE_KOKORO_DEFAULT_MODEL_ID.to_string(),
+                            cleaned,
+                            voice,
+                            rate,
+                            120,
+                        )
+                        .await
+                        {
+                            Ok(audio) => {
+                                voiceover.wav_bytes = Some(audio.bytes);
+                                voiceover.voiceover_status = "kokoro_local_synced";
+                            }
+                            Err(err) => {
+                                voiceover.voiceover_status = "fallback_silent_captioned";
+                                voiceover.voiceover_note =
+                                    Some(format!("Kokoro TTS fallback: {err}"));
+                            }
+                        }
+                    }
+                } else {
+                    voiceover.voiceover_status = "fallback_silent_captioned";
+                    voiceover.voiceover_note = Some(format!(
+                        "Local Kokoro TTS model `{VOICE_KOKORO_DEFAULT_MODEL_ID}` is not installed."
+                    ));
+                }
+            }
+
             let bgm_wav = if let Some(bgm_raw) = args
                 .get("bgm_path")
                 .and_then(Value::as_str)
@@ -2300,14 +2371,42 @@ async fn finalize_browser_html_capture(
             {
                 let (_, b) = read_jailed_media_bytes(ctx, bgm_raw).await?;
                 Some(b)
+            } else if let Some(st_kind) = args
+                .get("soundtrack")
+                .or_else(|| args.get("ambient_sound"))
+                .and_then(Value::as_str)
+                .and_then(SoundtrackKind::parse)
+            {
+                let dur = duration_sec.max(0.5);
+                let wav = tokio::task::spawn_blocking(move || {
+                    synthesize_soundtrack_wav(st_kind, dur, DEFAULT_STUDIO_AUDIO_RATE, 42)
+                })
+                .await
+                .map_err(|e| ZStudioError::render(format!("soundtrack synth failed: {e}")))?;
+                Some(wav)
             } else {
                 None
             };
-            let sfx: Vec<SfxEvent> = args
+            let mut sfx: Vec<SfxEvent> = args
                 .get("sfx_events")
                 .and_then(|v| serde_json::from_value::<Vec<SfxEvent>>(v.clone()).ok())
                 .unwrap_or_default();
-            let audio_wav = if bgm_wav.is_some() || !sfx.is_empty() {
+            if args.get("auto_sfx").and_then(Value::as_bool).unwrap_or(false) {
+                sfx.push(SfxEvent {
+                    kind: SfxKind::Whoosh,
+                    time_sec: 0.05,
+                    gain_db: -12.0,
+                });
+                if duration_sec >= 2.0 {
+                    sfx.push(SfxEvent {
+                        kind: SfxKind::Chime,
+                        time_sec: (duration_sec * 0.5).min(duration_sec - 0.5),
+                        gain_db: -14.0,
+                    });
+                }
+            }
+            let vo_move = voiceover.wav_bytes.clone();
+            let audio_wav = if vo_move.is_some() || bgm_wav.is_some() || !sfx.is_empty() {
                 let bgm_base_db = args
                     .get("bgm_base_db")
                     .and_then(Value::as_f64)
@@ -2320,7 +2419,7 @@ async fn finalize_browser_html_capture(
                     .unwrap_or(-12.0);
                 let mixed = tokio::task::spawn_blocking(move || {
                     mix_voice_bgm_and_sfx(
-                        None,
+                        vo_move.as_deref(),
                         bgm_wav.as_deref(),
                         &sfx,
                         duration_sec.max(0.5),
@@ -2365,11 +2464,6 @@ async fn finalize_browser_html_capture(
                 scene_count: 1,
                 has_audio,
                 bytes: bytes.len(),
-            };
-            let voiceover = VoiceoverBuildOutcome {
-                wav_bytes: None,
-                voiceover_status: "disabled",
-                voiceover_note: None,
             };
             let mut out = finalize_video_output(
                 ctx,

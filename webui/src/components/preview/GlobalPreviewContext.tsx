@@ -16,6 +16,7 @@ import {
 import type { UiCustomization } from '@/lib/types'
 import { resolveComponentChrome } from '@/lib/chrome'
 import type { ZCraftCardVariant, ZCraftIconStyle } from '@/components/chat/ZCraftFileIcon'
+import type { VideoPlayerStyle } from '@/lib/media-generation'
 import {
   DEFAULT_PREVIEW_SIDEBAR_CONFIG,
   createFilePreviewItem,
@@ -46,6 +47,7 @@ export interface GlobalPreviewContextValue {
   previewConfig: ResolvedPreviewSidebarConfig
   cardVariant: ZCraftCardVariant
   iconStyle: ZCraftIconStyle
+  videoPlayerStyle: VideoPlayerStyle
   cardChrome: string
   sidebarChrome: string
   sidebarTabsChrome: string
@@ -69,6 +71,7 @@ const DEFAULT_CONTEXT: GlobalPreviewContextValue = {
   previewConfig: DEFAULT_PREVIEW_SIDEBAR_CONFIG,
   cardVariant: 'chatgpt_minimal',
   iconStyle: 'colored',
+  videoPlayerStyle: 'floating_pill',
   cardChrome: '',
   sidebarChrome: '',
   sidebarTabsChrome: '',
@@ -198,6 +201,8 @@ export function GlobalPreviewProvider({
       previewConfig,
       cardVariant: (chatSlot?.chatcn_zcraft_card_variant as ZCraftCardVariant) || 'chatgpt_minimal',
       iconStyle: (chatSlot?.chatcn_zcraft_icon_style as ZCraftIconStyle) || 'colored',
+      videoPlayerStyle:
+        (chatSlot?.chatcn_video_player_style as VideoPlayerStyle) || 'floating_pill',
       cardChrome: chatSlot ? resolveComponentChrome(chatSlot, 'chatcn_zcraft_card') : '',
       sidebarChrome: chatSlot ? resolveComponentChrome(chatSlot, 'preview_sidebar') : '',
       sidebarTabsChrome: chatSlot ? resolveComponentChrome(chatSlot, 'preview_sidebar_tabs') : '',

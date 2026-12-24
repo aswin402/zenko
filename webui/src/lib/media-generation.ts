@@ -4,7 +4,9 @@
  * Zero ad-hoc regexes; single source of truth shared by Chat, Tool Traces, Markdown, and Studio.
  */
 
-import { extFromPath, normalizeZCraftAction } from '@/lib/zcraft-links'
+import { baseNameFromPath, extFromPath, normalizeZCraftAction } from '@/lib/zcraft-links'
+import { getComponentChrome, hasCustomChrome, resolveComponentChrome } from '@/lib/chrome'
+import type { ComponentSlots } from '@/lib/types'
 
 export type ImageGenAnimationVariant =
   | 'beui_dither'
@@ -21,6 +23,8 @@ export type VideoGenAnimationVariant =
   | 'scan_reel'
 
 export type MediaGenSizePreset = 'compact' | 'balanced' | 'fluid'
+export type MediaBadgeVisibility = 'hover_only' | 'always' | 'hidden'
+export type VideoPlayerStyle = 'floating_pill' | 'minimal_bar' | 'cinema_dock'
 export type MediaGenKind = 'image' | 'svg' | 'video'
 
 export interface MediaGenerationDescriptor {
@@ -31,6 +35,7 @@ export interface MediaGenerationDescriptor {
   aspectRatio: string
   fps?: number
   formatHint?: string
+  outputPath?: string
 }
 
 interface PresetSpec {
@@ -290,14 +295,274 @@ function extractPromptSummary(args: Record<string, unknown>, action: string): st
   return action ? action.replace(/_/g, ' ') : undefined
 }
 
+const FILE_WRITE_MEDIA_TOOLS: ReadonlySet<string> = new Set([
+  'write_file',
+  'hash_edit',
+  'edit_file',
+])
+
+const SHELL_RENDER_TOOLS: ReadonlySet<string> = new Set([
+  'shell_exec',
+  'script_block',
+  'bash',
+  'run_command',
+])
+
+const READ_ONLY_MEDIA_PROBES: readonly string[] = [
+  'ffprobe',
+  'mediainfo',
+  'identify',
+  'exiftool',
+  'file ',
+  'stat ',
+  'ls ',
+  'rm ',
+  'cat ',
+  'head ',
+  'tail ',
+  'rg ',
+  'grep ',
+  'wc ',
+  'md5sum',
+  'sha256sum',
+]
+
+const MEDIA_RENDER_PRODUCER_CUES: readonly string[] = [
+  'ffmpeg',
+  'melt ',
+  'manim',
+  'moviepy',
+  'videowriter',
+  'write_videofile',
+  'imageio',
+  'mimsave',
+  'imwrite',
+  'savefig',
+  'matplotlib',
+  'pyplot',
+  'pillow',
+  'from pil',
+  'import pil',
+  'image.new',
+  '.save(',
+  'svgwrite',
+  'cairosvg',
+  'rsvg-convert',
+  'inkscape',
+  'magick ',
+  'convert ',
+  'graphviz',
+  'mmdc ',
+  'blender',
+  'write_text',
+  'write_bytes',
+  'fs.writefile',
+  'writefilesync',
+  'open(',
+  ' > ',
+  '>>',
+  'tee ',
+  '<<',
+  '<svg',
+]
+
+function isMediaDelim(ch: string): boolean {
+  return (
+    ch === ' ' ||
+    ch === '\t' ||
+    ch === '\n' ||
+    ch === '\r' ||
+    ch === '"' ||
+    ch === "'" ||
+    ch === '`' ||
+    ch === '(' ||
+    ch === ')' ||
+    ch === '[' ||
+    ch === ']' ||
+    ch === '{' ||
+    ch === '}' ||
+    ch === ',' ||
+    ch === ';' ||
+    ch === '=' ||
+    ch === '<' ||
+    ch === '>' ||
+    ch === '|'
+  )
+}
+
 /**
- * Classifies a tool invocation (`zstudio`, `mcp__*`, or third-party image/video tool)
- * into a declarative `MediaGenerationDescriptor`, or returns `null` for non-media tools.
+ * Normalizes a rendered media file path into a Zenko-servable path:
+ * - Strips outer quotes/punctuation
+ * - Maps `/.../zenko_hub/<rel>`, `~/zenko_hub/<rel>`, `$HOME/zenko_hub/<rel>` -> `hub:<rel>`
+ */
+export function normalizeRenderedMediaPath(raw: string): string {
+  let s = raw.trim()
+  while (
+    s.length > 0 &&
+    (s[0] === '"' || s[0] === "'" || s[0] === '`' || s[0] === '(' || s[0] === '[')
+  ) {
+    s = s.slice(1)
+  }
+  while (
+    s.length > 0 &&
+    (s[s.length - 1] === '"' ||
+      s[s.length - 1] === "'" ||
+      s[s.length - 1] === '`' ||
+      s[s.length - 1] === ')' ||
+      s[s.length - 1] === ']' ||
+      s[s.length - 1] === ',' ||
+      s[s.length - 1] === ';' ||
+      s[s.length - 1] === ':')
+  ) {
+    s = s.slice(0, -1)
+  }
+  if (!s) return ''
+  if (s.startsWith('hub:')) return s
+  const hubMarker = 'zenko_hub/'
+  const hubIdx = s.indexOf(hubMarker)
+  if (hubIdx >= 0) {
+    const rel = s.slice(hubIdx + hubMarker.length).replace(/^\/+/, '')
+    if (rel) return `hub:${rel}`
+  }
+  return s
+}
+
+function isPlausibleMediaToken(token: string): boolean {
+  if (!token || token.length > 260) return false
+  if (
+    token.startsWith('http://') ||
+    token.startsWith('https://') ||
+    token.startsWith('data:') ||
+    token.startsWith('--') ||
+    token.startsWith('*.')
+  ) {
+    return false
+  }
+  const ext = extFromPath(token)
+  if (!mediaKindFromExt(ext)) return false
+  // Ignore bare extension fragments like ".png" or "foo.svg" only if base name is empty
+  const base = baseNameFromPath(token)
+  const dotIdx = base.lastIndexOf('.')
+  if (dotIdx <= 0) return false
+  return true
+}
+
+function scanMediaTokensFromText(text: string): string[] {
+  const found: string[] = []
+  let start = -1
+  for (let i = 0; i <= text.length; i++) {
+    const endOfStr = i === text.length
+    const delim = endOfStr || isMediaDelim(text[i])
+    if (delim) {
+      if (start >= 0) {
+        const raw = text.slice(start, i)
+        const norm = normalizeRenderedMediaPath(raw)
+        if (isPlausibleMediaToken(norm)) {
+          found.push(norm)
+        }
+        start = -1
+      }
+    } else if (start < 0) {
+      start = i
+    }
+  }
+
+  // Reconstruct Python Path.home() / 'zenko_hub' / 'media' / 'file.svg' chains deterministically
+  const low = text.toLowerCase()
+  let searchPos = 0
+  while (searchPos < low.length) {
+    const idx = low.indexOf('zenko_hub', searchPos)
+    if (idx < 0) break
+    const snippet = text.slice(idx, Math.min(text.length, idx + 220))
+    const segments: string[] = []
+    let qStart = -1
+    let qChar = ''
+    for (let j = 0; j < snippet.length; j++) {
+      const ch = snippet[j]
+      if (ch === '\n' || ch === '\r' || ch === ';') break
+      if (qStart < 0) {
+        if (ch === "'" || ch === '"') {
+          qStart = j + 1
+          qChar = ch
+        }
+      } else if (ch === qChar) {
+        const seg = snippet.slice(qStart, j).trim()
+        qStart = -1
+        if (seg && seg !== 'zenko_hub') {
+          segments.push(seg.replace(/^\/+|\/+$/g, ''))
+          if (mediaKindFromExt(extFromPath(seg))) {
+            const joined = `hub:${segments.join('/')}`
+            if (isPlausibleMediaToken(joined)) {
+              found.push(joined)
+            }
+            break
+          }
+        }
+      }
+    }
+    searchPos = idx + 9
+  }
+
+  return found
+}
+
+function isMediaProducingCommand(command: string): boolean {
+  const trimmed = command.trim()
+  if (!trimmed) return false
+  const low = trimmed.toLowerCase()
+  const hasProducerCue = MEDIA_RENDER_PRODUCER_CUES.some((cue) => low.includes(cue))
+  if (!hasProducerCue) return false
+
+  // Reject single-command read-only probes (e.g. `ffprobe out.mp4`, `ls foo.png`)
+  const isChained = low.includes('&&') || low.includes(';') || low.includes('\n')
+  if (!isChained && READ_ONLY_MEDIA_PROBES.some((prefix) => low.startsWith(prefix))) {
+    return false
+  }
+  return true
+}
+
+/**
+ * Deterministically extracts a rendered image/SVG/video output path from a `shell_exec` or
+ * `script_block` invocation (e.g. Python PIL/matplotlib/SVG script, FFmpeg, ImageMagick, Graphviz).
+ * Returns `null` for read-only probe commands or non-media scripts.
+ */
+export function extractMediaFilePathFromCommand(
+  command: string,
+  stdout?: string,
+): string | null {
+  if (!isMediaProducingCommand(command)) return null
+
+  // Prefer explicit media paths emitted in stdout when completed (exact resolved path),
+  // falling back to paths parsed from the command/script while still running.
+  if (stdout && stdout.trim().length > 0) {
+    const outPaths = scanMediaTokensFromText(stdout)
+    for (let i = outPaths.length - 1; i >= 0; i--) {
+      if (outPaths[i].includes('/') || outPaths[i].startsWith('hub:')) {
+        return outPaths[i]
+      }
+    }
+    if (outPaths.length > 0) return outPaths[outPaths.length - 1]
+  }
+
+  const cmdPaths = scanMediaTokensFromText(command)
+  for (let i = cmdPaths.length - 1; i >= 0; i--) {
+    if (cmdPaths[i].includes('/') || cmdPaths[i].startsWith('hub:')) {
+      return cmdPaths[i]
+    }
+  }
+  return cmdPaths.length > 0 ? cmdPaths[cmdPaths.length - 1] : null
+}
+
+/**
+ * Classifies a tool invocation (`zstudio`, `write_file`, `shell_exec`, `script_block`,
+ * `mcp__*`, or third-party image/video tool) into a declarative `MediaGenerationDescriptor`,
+ * or returns `null` for non-media tools.
  */
 export function classifyMediaGenerationTool(
   rawToolName: string,
   args: Record<string, unknown>,
   rawOut?: Record<string, unknown>,
+  rawContent?: string,
 ): MediaGenerationDescriptor | null {
   const lower = rawToolName.trim().toLowerCase()
   if (!lower) return null
@@ -335,6 +600,9 @@ export function classifyMediaGenerationTool(
     const { aspectRatio, resolution } = parseAspectAndResolution(args, kind)
     const fps = pickNumber(args, 'fps') ?? (rawOut ? pickNumber(rawOut, 'fps') : undefined)
     const prompt = extractPromptSummary(args, action)
+    const outPath =
+      (rawOut ? pickFirstString(rawOut, ['output', 'vault_path']) : undefined) ??
+      pickFirstString(args, ['output'])
     return {
       kind,
       action,
@@ -346,10 +614,56 @@ export function classifyMediaGenerationTool(
       aspectRatio,
       fps,
       formatHint: fmtHint,
+      outputPath: outPath ? normalizeRenderedMediaPath(outPath) : undefined,
     }
   }
 
-  // 2. External / MCP / custom image, SVG, or video generation tools
+  // 2. Direct file write / edit creating an SVG, image, or video artifact (e.g. write_file("hub:media/cat.svg"))
+  if (FILE_WRITE_MEDIA_TOOLS.has(lower)) {
+    const rawPath =
+      pickFirstString(args, ['path', 'file_path', 'output']) ??
+      (rawOut ? pickFirstString(rawOut, ['path', 'output', 'vault_path']) : undefined)
+    if (!rawPath) return null
+    const normPath = normalizeRenderedMediaPath(rawPath)
+    const ext = extFromPath(normPath)
+    const kind = mediaKindFromExt(ext)
+    if (!kind) return null
+    const { aspectRatio, resolution } = parseAspectAndResolution(args, kind)
+    return {
+      kind,
+      action: lower,
+      prompt: baseNameFromPath(normPath),
+      resolution,
+      aspectRatio,
+      formatHint: ext,
+      outputPath: normPath,
+    }
+  }
+
+  // 3. Python / FFmpeg / ImageMagick / Node shell or script renders producing SVG, image, or video files
+  if (SHELL_RENDER_TOOLS.has(lower)) {
+    const cmd = pickFirstString(args, ['command', 'cmd', 'script', 'code']) ?? ''
+    if (!cmd) return null
+    const stdoutText =
+      (rawOut ? pickFirstString(rawOut, ['stdout', 'output', 'result']) : undefined) ?? rawContent
+    const mediaPath = extractMediaFilePathFromCommand(cmd, stdoutText)
+    if (!mediaPath) return null
+    const ext = extFromPath(mediaPath)
+    const kind = mediaKindFromExt(ext)
+    if (!kind) return null
+    const { aspectRatio, resolution } = parseAspectAndResolution(args, kind)
+    return {
+      kind,
+      action: lower,
+      prompt: baseNameFromPath(mediaPath),
+      resolution,
+      aspectRatio,
+      formatHint: ext,
+      outputPath: mediaPath,
+    }
+  }
+
+  // 4. External / MCP / custom image, SVG, or video generation tools
   const normTool = lower.replace(/-/g, '_')
   let extKind: MediaGenKind | null = null
   if (EXTERNAL_VIDEO_TOOL_SEGMENTS.some((seg) => normTool.includes(seg))) {
@@ -369,6 +683,91 @@ export function classifyMediaGenerationTool(
     resolution,
     aspectRatio,
     fps: pickNumber(args, 'fps'),
+  }
+}
+
+/**
+ * Resolves independent Image/SVG vs Video animation toggle from `chatSlot` with backward-compatible
+ * fallback to legacy `chatcn_media_gen_enabled`.
+ */
+export function resolveMediaGenEnabled(
+  chatSlot: ComponentSlots['chat_page'] | undefined,
+  kind: MediaGenKind,
+): boolean {
+  if (!chatSlot) return true
+  if (kind === 'video') {
+    if (typeof chatSlot.chatcn_video_gen_enabled === 'boolean') {
+      return chatSlot.chatcn_video_gen_enabled
+    }
+    return chatSlot.chatcn_media_gen_enabled !== false
+  }
+  if (typeof chatSlot.chatcn_image_gen_enabled === 'boolean') {
+    return chatSlot.chatcn_image_gen_enabled
+  }
+  return chatSlot.chatcn_media_gen_enabled !== false
+}
+
+/**
+ * Resolves independent frame chrome (`border`, `radius`, `bg`, `opacity`) for Image/SVG vs Video
+ * cards, falling back to legacy `chatcn_media_generation` only if the dedicated key has no override.
+ */
+export function resolveMediaGenChrome(
+  chatSlot: ComponentSlots['chat_page'] | undefined,
+  kind: MediaGenKind,
+): string {
+  if (!chatSlot) return ''
+  const dedicatedKey = kind === 'video' ? 'chatcn_video_generation' : 'chatcn_image_generation'
+  if (hasCustomChrome(getComponentChrome(chatSlot, dedicatedKey))) {
+    return resolveComponentChrome(chatSlot, dedicatedKey)
+  }
+  return resolveComponentChrome(chatSlot, 'chatcn_media_generation')
+}
+
+export function resolveMediaGenOptions(
+  chatSlot: ComponentSlots['chat_page'] | undefined,
+  kind: MediaGenKind,
+): {
+  enabled: boolean
+  imageVariant: ImageGenAnimationVariant
+  videoVariant: VideoGenAnimationVariant
+  videoPlayerStyle: VideoPlayerStyle
+  size: MediaGenSizePreset
+  badgeVisibility: MediaBadgeVisibility
+  interactive: boolean
+  showPrompt: boolean
+  chromeClass: string
+} {
+  const isVideo = kind === 'video'
+  const size =
+    ((isVideo ? chatSlot?.chatcn_video_gen_size : chatSlot?.chatcn_image_gen_size) as
+      | MediaGenSizePreset
+      | undefined) ??
+    (chatSlot?.chatcn_media_gen_size as MediaGenSizePreset | undefined) ??
+    'balanced'
+  const badgeVisibility =
+    ((isVideo
+      ? chatSlot?.chatcn_video_gen_badge_visibility
+      : chatSlot?.chatcn_image_gen_badge_visibility) as MediaBadgeVisibility | undefined) ??
+    'hover_only'
+  const interactive = isVideo
+    ? (chatSlot?.chatcn_video_gen_interactive ?? chatSlot?.chatcn_media_gen_interactive) !== false
+    : (chatSlot?.chatcn_image_gen_interactive ?? chatSlot?.chatcn_media_gen_interactive) !== false
+  const showPrompt = isVideo
+    ? (chatSlot?.chatcn_video_gen_show_prompt ?? chatSlot?.chatcn_media_gen_show_prompt) !== false
+    : (chatSlot?.chatcn_image_gen_show_prompt ?? chatSlot?.chatcn_media_gen_show_prompt) !== false
+  return {
+    enabled: resolveMediaGenEnabled(chatSlot, kind),
+    imageVariant:
+      (chatSlot?.chatcn_image_gen_variant as ImageGenAnimationVariant) || 'beui_dither',
+    videoVariant:
+      (chatSlot?.chatcn_video_gen_variant as VideoGenAnimationVariant) || 'beui_cinema_dither',
+    videoPlayerStyle:
+      (chatSlot?.chatcn_video_player_style as VideoPlayerStyle) || 'floating_pill',
+    size,
+    badgeVisibility,
+    interactive,
+    showPrompt,
+    chromeClass: resolveMediaGenChrome(chatSlot, kind),
   }
 }
 

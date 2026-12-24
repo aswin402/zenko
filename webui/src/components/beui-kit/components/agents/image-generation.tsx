@@ -19,6 +19,8 @@ export type ImageGenerationStatus =
   | "complete"
   | "error";
 
+export type ImageBadgeVisibility = "hover_only" | "always" | "hidden";
+
 export interface ImageGenerationProps {
   /** The completed media. Pass an img, canvas, video, or custom preview. */
   children?: ReactNode;
@@ -28,8 +30,10 @@ export interface ImageGenerationProps {
   label?: string;
   /** The prompt, shown in quotes under the status line. */
   prompt?: string;
-  /** Badge in the top right corner. Default: "1024 × 1024" */
+  /** Badge in the top left corner. Default: "1024 × 1024" */
   resolution?: string;
+  /** Controls resolution badge visibility: "hover_only" (default), "always", or "hidden". */
+  badgeVisibility?: ImageBadgeVisibility;
   /** CSS aspect ratio reserved before generated media is available. */
   aspectRatio?: CSSProperties["aspectRatio"];
   /** "compact" caps the width at 208px, "fluid" fills the container. Default: "compact" */
@@ -46,6 +50,8 @@ export interface ImageGenerationProps {
   labels?: Partial<ImageGenerationMessages>;
   /** Classes merged onto the root element. */
   className?: string;
+  /** Classes merged directly onto the visual media frame (borders, corner radius, background). */
+  frameClassName?: string;
   /** Classes merged onto the layer that holds the media. */
   mediaClassName?: string;
   /** Classes merged onto the status line. */
@@ -265,7 +271,7 @@ export function BeuiDitherField({
       initial={false}
       animate={{ opacity: IMAGE_GEN_OVERLAY_OPACITY[status] }}
       transition={{ duration: reduce ? 0 : 0.4, ease: EASE_OUT }}
-      className="absolute inset-0 overflow-hidden bg-[var(--surface)]"
+      className="absolute inset-0 overflow-hidden bg-transparent"
     >
       <canvas
         ref={canvasRef}
@@ -275,12 +281,20 @@ export function BeuiDitherField({
   );
 }
 
+const BADGE_VISIBILITY_CLASS: Readonly<Record<ImageBadgeVisibility, string>> = {
+  hover_only:
+    "opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100",
+  always: "opacity-100",
+  hidden: "hidden",
+};
+
 export function ImageGeneration({
   children,
   status = "generating",
   label,
   prompt,
   resolution = "1024 × 1024",
+  badgeVisibility = "hover_only",
   aspectRatio = "1 / 1",
   size = "compact",
   interactive = true,
@@ -289,6 +303,7 @@ export function ImageGeneration({
   onRetry,
   labels,
   className,
+  frameClassName,
   mediaClassName,
   statusClassName,
   actionsSlot,
@@ -317,7 +332,10 @@ export function ImageGeneration({
           role="img"
           aria-label={resolvedLabel}
           style={{ aspectRatio }}
-          className="group relative isolate w-full overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)]"
+          className={cn(
+            "group relative isolate w-full overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)]",
+            frameClassName,
+          )}
         >
           <motion.div
             aria-hidden={children ? undefined : true}
@@ -362,8 +380,13 @@ export function ImageGeneration({
             ) : null}
           </AnimatePresence>
 
-          {resolution ? (
-            <span className="pointer-events-none absolute top-2 right-2 z-10 rounded-full border border-[var(--border)]/80 bg-[var(--bg)]/80 px-2 py-0.5 font-mono text-[10.5px] tabular-nums text-[var(--muted)] backdrop-blur-sm">
+          {resolution && badgeVisibility !== "hidden" ? (
+            <span
+              className={cn(
+                "pointer-events-none absolute top-2.5 left-2.5 z-10 rounded-full border border-[var(--border)]/80 bg-[var(--bg)]/82 px-2 py-0.5 font-mono text-[10.5px] tabular-nums text-[var(--muted)] backdrop-blur-sm",
+                BADGE_VISIBILITY_CLASS[badgeVisibility],
+              )}
+            >
               {resolution}
             </span>
           ) : null}

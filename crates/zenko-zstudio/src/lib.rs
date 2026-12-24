@@ -33,10 +33,11 @@ pub mod text_shape;
 pub mod timeline;
 
 pub use audio_dsp::{
-    AudioAnalysisReport, DEFAULT_STUDIO_AUDIO_RATE, DecodedMonoAudio, SfxEvent, SfxKind,
-    SilenceWindow, analyze_wav_audio, decode_wav_mono_f32, encode_mono_f32_to_wav,
-    extract_frame_spectrum, extract_frame_waveform, fft_radix2_magnitudes, measure_lufs_and_peak,
-    mix_voice_bgm_and_sfx, normalize_lufs_with_limiter, resample_mono_linear, synthesize_sfx_pcm,
+    AudioAnalysisReport, DEFAULT_STUDIO_AUDIO_RATE, DecodedMonoAudio, SOUNDTRACK_KINDS, SfxEvent,
+    SfxKind, SilenceWindow, SoundtrackKind, analyze_wav_audio, decode_wav_mono_f32,
+    encode_mono_f32_to_wav, extract_frame_spectrum, extract_frame_waveform, fft_radix2_magnitudes,
+    measure_lufs_and_peak, mix_voice_bgm_and_sfx, normalize_lufs_with_limiter,
+    resample_mono_linear, synthesize_sfx_pcm, synthesize_soundtrack_wav,
 };
 pub use brand_recipes::{
     BrandKitSpec, BrandMotionTone, ExtractedWebBrand, STUDIO_RECIPES, StudioRecipeDescriptor,
@@ -965,6 +966,26 @@ mod tests {
         let dec_mix = decode_wav_mono_f32(&mixed_wav).expect("decode mixed");
         let (lufs, peak) = measure_lufs_and_peak(&dec_mix.samples, dec_mix.sample_rate);
         assert!(lufs > -35.0 && peak <= 0.1);
+
+        // Verify all 6 pure-Rust procedural soundtracks synthesize clearly audible WAV beds (~-16 LUFS)
+        for st_kind in [
+            SoundtrackKind::WarmAmbient,
+            SoundtrackKind::LofiPad,
+            SoundtrackKind::PurrLullaby,
+            SoundtrackKind::PulseSynth,
+            SoundtrackKind::CinematicSwell,
+            SoundtrackKind::SoftRain,
+        ] {
+            let st_wav = synthesize_soundtrack_wav(st_kind, 2.0, sr, 42);
+            let st_dec = decode_wav_mono_f32(&st_wav).expect("decode soundtrack");
+            let (st_lufs, _) = measure_lufs_and_peak(&st_dec.samples, st_dec.sample_rate);
+            assert!(st_lufs > -22.0, "soundtrack {st_kind:?} too quiet: {st_lufs}");
+            let bgm_only = mix_voice_bgm_and_sfx(None, Some(&st_wav), &[], 2.0, -16.0, -12.0)
+                .expect("mix standalone soundtrack");
+            let bm_dec = decode_wav_mono_f32(&bgm_only).expect("decode bgm_only");
+            let (bm_lufs, _) = measure_lufs_and_peak(&bm_dec.samples, bm_dec.sample_rate);
+            assert!(bm_lufs > -22.0, "standalone soundtrack mix too quiet: {bm_lufs}");
+        }
 
         // 4. Zero-regex SRT / VTT parsing, round-trip serialization, and TikTok Karaoke pagination
         let srt = "1\n00:00:00,200 --> 00:00:02,400\n<b>Zenko</b> renders pure Rust video fast!\n\n2\n00:00:02,500 --> 00:00:04,000\nZero Chromium required.\n";

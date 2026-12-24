@@ -72,8 +72,8 @@ import {
   classifyMediaGenerationModel,
   classifyMediaGenerationTool,
   mediaKindFromExt,
-  type ImageGenAnimationVariant,
-  type MediaGenSizePreset,
+  resolveMediaGenEnabled,
+  resolveMediaGenOptions,
   type MediaGenerationDescriptor,
 } from '@/lib/media-generation'
 import { ZCRAFT_OUTPUT_ACTIONS, extFromPath, normalizeZCraftAction } from '@/lib/zcraft-links'
@@ -4563,10 +4563,10 @@ function expandNormalizedZCraftCandidates(
     return [{ tool: unwrapped, args }]
   }
 
-  // Also surface completed external / MCP image, SVG, or video generation tools.
+  // Also surface completed write_file, Python/shell_exec/script_block, and external/MCP media renders.
   const directArgs = parseJsonObjectSafe(unwrapped.raw_args ?? unwrapped.args_preview)
   const directOut = parseJsonObjectSafe(unwrapped.content)
-  if (classifyMediaGenerationTool(lowerName, directArgs, directOut)) {
+  if (classifyMediaGenerationTool(lowerName, directArgs, directOut, unwrapped.content)) {
     return [{ tool: unwrapped, args: directArgs, inferredOutput: true }]
   }
 
@@ -4601,9 +4601,14 @@ function expandNormalizedZCraftCandidates(
             )
           }
         }
-        if (innerName !== 'zcraft' && innerName !== 'zstudio') continue
         const sec = sectionMap.get(i)
         if (sec && !sec.ok) continue
+        const secOut = parseJsonObjectSafe(sec?.body)
+        const isMediaCandidate =
+          innerName !== 'zcraft' &&
+          innerName !== 'zstudio' &&
+          Boolean(classifyMediaGenerationTool(innerName, innerArgs, secOut, sec?.body))
+        if (innerName !== 'zcraft' && innerName !== 'zstudio' && !isMediaCandidate) continue
         expanded.push({
           tool: {
             ...unwrapped,
@@ -4613,6 +4618,7 @@ function expandNormalizedZCraftCandidates(
             content: sec?.body ?? '',
           },
           args: innerArgs,
+          inferredOutput: isMediaCandidate || undefined,
         })
       }
       return expanded
@@ -4741,10 +4747,17 @@ function extractSurfacedZCraftOutputs(
         out.rolled_back === true ||
         out.committed === false ||
         receipt?.rolled_back === true ||
-        receipt?.committed === false
+        receipt?.committed === false ||
+        (typeof out.exit_code === 'number' && out.exit_code !== 0)
       ) {
         continue
       }
+      const mediaDescHint = classifyMediaGenerationTool(
+        tool.name,
+        normalizedArgs,
+        out,
+        tool.content,
+      )
       const artifactPath =
         (typeof out.output === 'string' && out.output.trim()) ||
         (typeof out.vault_path === 'string' && out.vault_path.trim()) ||
@@ -4752,13 +4765,19 @@ function extractSurfacedZCraftOutputs(
         (typeof out.video_url === 'string' && out.video_url.trim()) ||
         (typeof out.media_url === 'string' && out.media_url.trim()) ||
         (typeof out.data_url === 'string' && out.data_url.trim()) ||
+        mediaDescHint?.outputPath ||
         (typeof normalizedArgs.output === 'string' && normalizedArgs.output.trim()) ||
-        extractJsonStringField(tool.args_preview, ['output']) ||
+        (typeof normalizedArgs.path === 'string' && normalizedArgs.path.trim()) ||
+        extractJsonStringField(tool.args_preview, ['output', 'path']) ||
         ''
       if (!artifactPath) continue
+      const enrichedArgs: Record<string, unknown> =
+        !normalizedArgs.output && artifactPath
+          ? { ...normalizedArgs, output: artifactPath }
+          : normalizedArgs
       const dedupKey = artifactPath.toLowerCase()
       if (byPath.has(dedupKey)) byPath.delete(dedupKey)
-      byPath.set(dedupKey, { key: dedupKey, tool, args: normalizedArgs })
+      byPath.set(dedupKey, { key: dedupKey, tool, args: enrichedArgs })
     }
   }
   return Array.from(byPath.values())
@@ -4856,8 +4875,7 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
   const jsonChrome = resolveComponentChrome(chatSlot, 'chatcn_json_viewer')
   const ansiChrome = resolveComponentChrome(chatSlot, 'chatcn_ansi_output')
   const promptCardChrome = resolveComponentChrome(chatSlot, 'chatcn_prompt_card')
-  const mediaGenChrome = resolveComponentChrome(chatSlot, 'chatcn_media_generation')
-  const mediaGenEnabled = chatSlot.chatcn_media_gen_enabled !== false
+  const imageGenOpts = resolveMediaGenOptions(chatSlot, 'image')
   const richBlockOpts = useMemo(
     () => ({
       enableMath: chatSlot.chatcn_enable_math !== false,
@@ -4876,12 +4894,13 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
       ansiChrome,
       promptCardChrome,
       mediaGen: {
-        enabled: mediaGenEnabled,
-        imageVariant: (chatSlot.chatcn_image_gen_variant as ImageGenAnimationVariant) || 'beui_dither',
-        size: (chatSlot.chatcn_media_gen_size as MediaGenSizePreset) || 'balanced',
-        interactive: chatSlot.chatcn_media_gen_interactive !== false,
-        showPrompt: chatSlot.chatcn_media_gen_show_prompt !== false,
-        chromeClass: mediaGenChrome,
+        enabled: imageGenOpts.enabled,
+        imageVariant: imageGenOpts.imageVariant,
+        size: imageGenOpts.size,
+        badgeVisibility: imageGenOpts.badgeVisibility,
+        interactive: imageGenOpts.interactive,
+        showPrompt: imageGenOpts.showPrompt,
+        chromeClass: imageGenOpts.chromeClass,
       },
     }),
     [
@@ -4895,17 +4914,18 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
       chatSlot.chatcn_json_viewer_variant,
       chatSlot.chatcn_ansi_output_variant,
       chatSlot.chatcn_prompt_card_variant,
-      chatSlot.chatcn_image_gen_variant,
-      chatSlot.chatcn_media_gen_size,
-      chatSlot.chatcn_media_gen_interactive,
-      chatSlot.chatcn_media_gen_show_prompt,
-      mediaGenEnabled,
+      imageGenOpts.enabled,
+      imageGenOpts.imageVariant,
+      imageGenOpts.size,
+      imageGenOpts.badgeVisibility,
+      imageGenOpts.interactive,
+      imageGenOpts.showPrompt,
+      imageGenOpts.chromeClass,
       mathChrome,
       mermaidChrome,
       jsonChrome,
       ansiChrome,
       promptCardChrome,
-      mediaGenChrome,
     ],
   )
 
@@ -5372,16 +5392,19 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
         : 'chatcn-flow-interleaved'
 
   const hasFinalAnswer = finalText.trim().length > 0
-  const activeMediaTools = useMemo(
-    () => (mediaGenEnabled && !isTurnComplete ? extractActiveMediaTools(aggregatedTools) : []),
-    [mediaGenEnabled, isTurnComplete, aggregatedTools],
-  )
+  const activeMediaTools = useMemo(() => {
+    if (isTurnComplete) return []
+    return extractActiveMediaTools(aggregatedTools).filter((item) =>
+      resolveMediaGenEnabled(chatSlot, item.descriptor.kind),
+    )
+  }, [chatSlot, isTurnComplete, aggregatedTools])
   const liveModelMediaKind = useMemo(() => {
-    if (!mediaGenEnabled || !isLive || !isRunning) return null
+    if (!isLive || !isRunning) return null
     if (activeMediaTools.length > 0) return null
     if (finalText.includes('![') || finalText.includes('data:image/')) return null
-    return classifyMediaGenerationModel(activeModel)
-  }, [mediaGenEnabled, isLive, isRunning, activeMediaTools.length, finalText, activeModel])
+    const kind = classifyMediaGenerationModel(activeModel)
+    return kind && resolveMediaGenEnabled(chatSlot, kind) ? kind : null
+  }, [chatSlot, isLive, isRunning, activeMediaTools.length, finalText, activeModel])
 
   const surfacedZCraftOutputs = useMemo(
     () => extractSurfacedZCraftOutputs(aggregatedTools),
@@ -5494,19 +5517,23 @@ export const AgentResponseFlow = memo(function AgentResponseFlow({
                 (typeof parsedOut.vault_path === 'string' && parsedOut.vault_path) ||
                 item.key,
             )
-            const mediaDesc = mediaGenEnabled
-              ? classifyMediaGenerationTool(item.tool.name, item.args, parsedOut) ??
-                (() => {
-                  const inferredKind = mediaKindFromExt(outExt)
-                  if (!inferredKind) return null
-                  return {
-                    kind: inferredKind,
-                    action: String(item.args.action || 'zstudio'),
-                    resolution: inferredKind === 'video' ? '1280 × 720' : '1200 × 750',
-                    aspectRatio: inferredKind === 'video' ? '16 / 9' : '16 / 10',
-                  }
-                })()
-              : null
+            const rawMediaDesc =
+              classifyMediaGenerationTool(item.tool.name, item.args, parsedOut, item.tool.content) ??
+              (() => {
+                const inferredKind = mediaKindFromExt(outExt)
+                if (!inferredKind) return null
+                return {
+                  kind: inferredKind,
+                  action: String(item.args.action || 'zstudio'),
+                  resolution: inferredKind === 'video' ? '1280 × 720' : '1200 × 750',
+                  aspectRatio: inferredKind === 'video' ? '16 / 9' : '16 / 10',
+                  outputPath: item.key,
+                }
+              })()
+            const mediaDesc =
+              rawMediaDesc && resolveMediaGenEnabled(chatSlot, rawMediaDesc.kind)
+                ? rawMediaDesc
+                : null
 
             if (mediaDesc) {
               return (

@@ -43,6 +43,8 @@ import {
 import type { UiCustomization } from '@/lib/types'
 import { resolveComponentChrome } from '@/lib/chrome'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
+import { ZenkoVideoPlayer } from '@/components/ui/ZenkoVideoPlayer'
+import type { VideoPlayerStyle } from '@/lib/media-generation'
 import { Markdown } from '@/components/ui/chatcn/markdown'
 import {
   ZCraftFileIcon,
@@ -568,6 +570,10 @@ export function GlobalPreviewSidebar({
   const iconStyle: ZCraftIconStyle = inlinePreview
     ? ((uiOverride?.components.chat_page.chatcn_zcraft_icon_style as ZCraftIconStyle) || 'colored')
     : ctx.iconStyle
+  const videoPlayerStyle: VideoPlayerStyle = inlinePreview
+    ? ((uiOverride?.components.chat_page.chatcn_video_player_style as VideoPlayerStyle) ||
+      'floating_pill')
+    : ctx.videoPlayerStyle
   const sidebarChrome = inlinePreview
     ? (uiOverride ? resolveComponentChrome(uiOverride.components.chat_page, 'preview_sidebar') : '')
     : ctx.sidebarChrome
@@ -1114,14 +1120,16 @@ export function GlobalPreviewSidebar({
       return (
         <div className="flex h-full flex-col items-center justify-center gap-3 overflow-auto p-5">
           {videoUrl ? (
-            <video
-              key={videoUrl}
-              src={videoUrl}
-              controls
-              playsInline
-              preload="metadata"
-              className="max-h-[78vh] max-w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] shadow-sm"
-            />
+            <div className="w-full max-w-3xl overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-sm">
+              <ZenkoVideoPlayer
+                key={videoUrl}
+                src={videoUrl}
+                playerStyle={videoPlayerStyle}
+                defaultMuted={false}
+                loop={false}
+                videoClassName="max-h-[72vh] w-full object-contain"
+              />
+            </div>
           ) : (
             <div className="py-8 text-xs text-[var(--muted)]">Video source unavailable.</div>
           )}

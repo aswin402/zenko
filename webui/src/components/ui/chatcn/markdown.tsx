@@ -50,7 +50,11 @@ import {
   zenkoMarkdownUrlTransform,
 } from "@/lib/zcraft-links"
 import { MediaGenerationSurface } from "@/components/chat/MediaGenerationSurface"
-import type { ImageGenAnimationVariant, MediaGenSizePreset } from "@/lib/media-generation"
+import type {
+  ImageGenAnimationVariant,
+  MediaBadgeVisibility,
+  MediaGenSizePreset,
+} from "@/lib/media-generation"
 import { ZenkoTooltip } from "@/components/ui/Tooltip"
 import { useGlobalPreview } from "@/components/preview/GlobalPreviewContext"
 import { cn } from "@/lib/utils"
@@ -83,6 +87,7 @@ interface MarkdownRichOptions {
     enabled?: boolean
     imageVariant?: ImageGenAnimationVariant
     size?: MediaGenSizePreset
+    badgeVisibility?: MediaBadgeVisibility
     interactive?: boolean
     showPrompt?: boolean
     chromeClass?: string
@@ -944,6 +949,7 @@ function MarkdownImage({
         status={loadState}
         imageVariant={mediaCfg?.imageVariant ?? "beui_dither"}
         size={mediaCfg?.size ?? "balanced"}
+        badgeVisibility={mediaCfg?.badgeVisibility ?? "hover_only"}
         interactive={mediaCfg?.interactive !== false}
         showPrompt={mediaCfg?.showPrompt !== false}
         showStatus={loadState !== "complete"}
@@ -968,7 +974,7 @@ function MarkdownImage({
           decoding="async"
           onLoad={() => setLoadState("complete")}
           onError={() => setLoadState("error")}
-          className="size-full bg-[var(--bg)] object-contain"
+          className="size-full bg-transparent object-contain"
         />
       </MediaGenerationSurface>
     </div>

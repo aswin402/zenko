@@ -29,7 +29,10 @@ import {
 } from '@/components/chat/ZenkoActivityBadges'
 import { ZCraftArtifactCard } from '@/components/chat/ZCraftArtifactCard'
 import { MediaToolRenderCard } from '@/components/chat/MediaGenerationSurface'
-import { classifyMediaGenerationTool } from '@/lib/media-generation'
+import {
+  classifyMediaGenerationTool,
+  resolveMediaGenEnabled,
+} from '@/lib/media-generation'
 import { resolveComponentChrome } from '@/lib/chrome'
 import { HANDOFF_VARIANT_CLASS } from '@/lib/variant-styles'
 import { cn } from '@/lib/utils'
@@ -1374,10 +1377,9 @@ const SPECIALIZED_RENDERERS: Record<SpecializedKind, (ctx: ToolRenderCtx) => Rea
     return <ChangedFilesManifestBody files={files} chatSlot={chatSlot} className="mt-0" />
   },
   zcraft_artifact: ({ tool, args, base, chatSlot }) => {
+    const rawDesc = classifyMediaGenerationTool(tool.name, args, undefined, tool.content)
     const mediaDesc =
-      chatSlot?.chatcn_media_gen_enabled === false
-        ? null
-        : classifyMediaGenerationTool(tool.name, args)
+      rawDesc && resolveMediaGenEnabled(chatSlot, rawDesc.kind) ? rawDesc : null
     if (mediaDesc) {
       return (
         <MediaToolRenderCard

@@ -1343,18 +1343,29 @@ export interface ComponentSlots {
       | 'accent_rail'
     chatcn_zcraft_icon_style?: 'colored' | 'monochrome' | 'theme_accent' | 'soft_tile'
     chatcn_media_gen_enabled?: boolean
+    chatcn_image_gen_enabled?: boolean
     chatcn_image_gen_variant?:
       | 'beui_dither'
       | 'diffusion_veil'
       | 'laser_scanline'
       | 'pixel_matrix'
       | 'aurora_shimmer'
+    chatcn_image_gen_size?: 'compact' | 'balanced' | 'fluid'
+    chatcn_image_gen_badge_visibility?: 'hover_only' | 'always' | 'hidden'
+    chatcn_image_gen_interactive?: boolean
+    chatcn_image_gen_show_prompt?: boolean
+    chatcn_video_gen_enabled?: boolean
     chatcn_video_gen_variant?:
       | 'beui_cinema_dither'
       | 'filmstrip_frames'
       | 'timeline_waveform'
       | 'shutter_aperture'
       | 'scan_reel'
+    chatcn_video_player_style?: 'floating_pill' | 'minimal_bar' | 'cinema_dock'
+    chatcn_video_gen_size?: 'compact' | 'balanced' | 'fluid'
+    chatcn_video_gen_badge_visibility?: 'hover_only' | 'always' | 'hidden'
+    chatcn_video_gen_interactive?: boolean
+    chatcn_video_gen_show_prompt?: boolean
     chatcn_media_gen_size?: 'compact' | 'balanced' | 'fluid'
     chatcn_media_gen_interactive?: boolean
     chatcn_media_gen_show_prompt?: boolean

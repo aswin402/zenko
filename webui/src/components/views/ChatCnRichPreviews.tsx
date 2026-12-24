@@ -35,12 +35,9 @@ import { Markdown } from '@/components/ui/chatcn/markdown'
 import { PromptCard } from '@/components/ui/chatcn/prompt-card'
 import { ZCraftDocumentCard } from '@/components/chat/ZCraftArtifactCard'
 import { MediaGenerationSurface } from '@/components/chat/MediaGenerationSurface'
+import { ZenkoVideoPlayer } from '@/components/ui/ZenkoVideoPlayer'
 import type { ImageGenerationStatus } from '@/components/beui-kit/components/agents/image-generation'
-import type {
-  ImageGenAnimationVariant,
-  MediaGenSizePreset,
-  VideoGenAnimationVariant,
-} from '@/lib/media-generation'
+import { resolveMediaGenOptions } from '@/lib/media-generation'
 import type { ZCraftCardVariant, ZCraftIconStyle } from '@/components/chat/ZCraftFileIcon'
 import {
   ClarificationTraceView,
@@ -1036,37 +1033,17 @@ function DockedRecoveryInteractivePreview({
   )
 }
 
-function MediaGenerationStudioPreview({
-  ui,
-  chatSlot,
+function StudioMediaSampleArtwork({
+  label,
+  sub,
 }: {
-  ui: UiCustomization
-  chatSlot: UiCustomization['components']['chat_page']
+  label: string
+  sub: string
 }) {
-  const [stage, setStage] = useState<ImageGenerationStatus>('generating')
-  const [tab, setTab] = useState<'both' | 'image' | 'video'>('both')
-
-  const enabled = chatSlot.chatcn_media_gen_enabled !== false
-  const imageVariant =
-    (chatSlot.chatcn_image_gen_variant as ImageGenAnimationVariant) || 'beui_dither'
-  const videoVariant =
-    (chatSlot.chatcn_video_gen_variant as VideoGenAnimationVariant) || 'beui_cinema_dither'
-  const size = (chatSlot.chatcn_media_gen_size as MediaGenSizePreset) || 'balanced'
-  const interactive = chatSlot.chatcn_media_gen_interactive !== false
-  const showPrompt = chatSlot.chatcn_media_gen_show_prompt !== false
-  const chrome = resolveComponentChrome(chatSlot, 'chatcn_media_generation')
-
-  const stages: readonly { id: ImageGenerationStatus; label: string }[] = [
-    { id: 'generating', label: 'Generating' },
-    { id: 'refining', label: 'Refining' },
-    { id: 'complete', label: 'Complete' },
-    { id: 'error', label: 'Error' },
-  ]
-
-  const sampleArtwork = (label: string, sub: string) => (
-    <div className="relative flex size-full flex-col justify-between overflow-hidden bg-[var(--bg)] p-4 text-[var(--fg)]">
+  return (
+    <div className="relative flex size-full flex-col justify-between overflow-hidden bg-transparent p-4 text-[var(--fg)]">
       <div
-        className="pointer-events-none absolute inset-0 opacity-60"
+        className="pointer-events-none absolute inset-0 opacity-65"
         style={{
           background:
             'radial-gradient(circle at 78% 22%, color-mix(in srgb, var(--accent) 28%, transparent) 0%, transparent 56%)',
@@ -1078,31 +1055,50 @@ function MediaGenerationStudioPreview({
           Zenko ZStudio
         </span>
       </div>
-      <div className="relative z-10">
+      <div className="relative z-10 pb-6">
         <div className="text-[14px] font-semibold leading-tight text-[var(--fg)]">{label}</div>
         <div className="mt-0.5 text-[11px] text-[var(--muted)]">{sub}</div>
       </div>
     </div>
   )
+}
+
+function ImageGenerationStudioPreview({
+  ui,
+  chatSlot,
+}: {
+  ui: UiCustomization
+  chatSlot: UiCustomization['components']['chat_page']
+}) {
+  const [stage, setStage] = useState<ImageGenerationStatus>('generating')
+  const [kind, setKind] = useState<'image' | 'svg'>('image')
+  const opts = resolveMediaGenOptions(chatSlot, kind)
+
+  const stages: readonly { id: ImageGenerationStatus; label: string }[] = [
+    { id: 'generating', label: 'Generating' },
+    { id: 'refining', label: 'Refining' },
+    { id: 'complete', label: 'Complete' },
+    { id: 'error', label: 'Error' },
+  ]
 
   return (
     <ChatCnPreviewStage ui={ui}>
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5">
-            {(['both', 'image', 'video'] as const).map((mode) => (
+            {(['image', 'svg'] as const).map((m) => (
               <button
-                key={mode}
+                key={m}
                 type="button"
-                onClick={() => setTab(mode)}
+                onClick={() => setKind(m)}
                 className={cn(
                   'rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
-                  tab === mode
+                  kind === m
                     ? 'bg-[var(--accent)] text-[var(--accent-fg,white)]'
                     : 'text-[var(--muted)] hover:text-[var(--fg)]',
                 )}
               >
-                {mode === 'both' ? 'Image + Video' : mode === 'image' ? 'Image / SVG' : 'Video'}
+                {m === 'image' ? 'Image (PNG/WebP)' : 'Vector (SVG)'}
               </button>
             ))}
           </div>
@@ -1126,55 +1122,147 @@ function MediaGenerationStudioPreview({
           </div>
         </div>
 
-        {!enabled ? (
+        {!opts.enabled ? (
           <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-3 text-[12px] text-[var(--muted)]">
-            Media generation animations are disabled — completed images, SVGs, and videos appear as
+            Image &amp; SVG generation animations are disabled — completed outputs appear as compact
+            file cards.
+          </div>
+        ) : (
+          <MediaGenerationSurface
+            mediaKind={kind}
+            status={stage}
+            imageVariant={opts.imageVariant}
+            size={opts.size}
+            badgeVisibility={opts.badgeVisibility}
+            interactive={opts.interactive}
+            showPrompt={opts.showPrompt}
+            prompt={
+              kind === 'svg'
+                ? 'sleepy-orange-tabby.svg — cozy vector illustration'
+                : 'Obsidian Vermilion architecture poster'
+            }
+            resolution={kind === 'svg' ? 'SVG · Vector' : '1200 × 630'}
+            aspectRatio="16 / 10"
+            chromeClass={opts.chromeClass}
+            onOpenPreview={() => {}}
+            onOpenDesktop={() => {}}
+            downloadUrl="#demo-download"
+            downloadFilename={kind === 'svg' ? 'sleepy-orange-tabby.svg' : 'poster.png'}
+            onRetry={() => setStage('generating')}
+          >
+            <StudioMediaSampleArtwork
+              label={kind === 'svg' ? 'Cozy Vector SVG' : 'Obsidian Architecture'}
+              sub={
+                kind === 'svg'
+                  ? 'Hover frame for badge & top-right actions'
+                  : 'Pure-Rust Vello CPU · Hover for badge & actions'
+              }
+            />
+          </MediaGenerationSurface>
+        )}
+      </div>
+    </ChatCnPreviewStage>
+  )
+}
+
+function VideoGenerationStudioPreview({
+  ui,
+  chatSlot,
+}: {
+  ui: UiCustomization
+  chatSlot: UiCustomization['components']['chat_page']
+}) {
+  const opts = resolveMediaGenOptions(chatSlot, 'video')
+  const [stage, setStage] = useState<ImageGenerationStatus>('complete')
+  const prevVariantRef = useRef(opts.videoVariant)
+  const prevPlayerRef = useRef(opts.videoPlayerStyle)
+
+  // Auto-switch stage cleanly when the user picks an animation variant vs a player bar style
+  useEffect(() => {
+    if (prevVariantRef.current !== opts.videoVariant) {
+      prevVariantRef.current = opts.videoVariant
+      setStage('generating')
+    }
+  }, [opts.videoVariant])
+
+  useEffect(() => {
+    if (prevPlayerRef.current !== opts.videoPlayerStyle) {
+      prevPlayerRef.current = opts.videoPlayerStyle
+      setStage('complete')
+    }
+  }, [opts.videoPlayerStyle])
+
+  const stages: readonly { id: ImageGenerationStatus; label: string }[] = [
+    { id: 'generating', label: 'Generating' },
+    { id: 'refining', label: 'Refining' },
+    { id: 'complete', label: 'Complete (Player)' },
+    { id: 'error', label: 'Error' },
+  ]
+
+  return (
+    <ChatCnPreviewStage ui={ui}>
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-mono text-[10.5px] text-[var(--muted)]">
+            Hover video for top-left resolution &amp; top-right actions
+          </span>
+          <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5">
+            {stages.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => setStage(s.id)}
+                className={cn(
+                  'rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
+                  stage === s.id
+                    ? 'bg-[var(--bg)] text-[var(--fg)] shadow-xs'
+                    : 'text-[var(--muted)] hover:text-[var(--fg)]',
+                )}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {!opts.enabled ? (
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-3 text-[12px] text-[var(--muted)]">
+            Video &amp; motion generation animations are disabled — completed videos appear as
             compact output cards.
           </div>
         ) : (
-          <div
-            className={cn(
-              'grid gap-4',
-              tab === 'both' ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1',
-            )}
+          <MediaGenerationSurface
+            mediaKind="video"
+            status={stage}
+            videoVariant={opts.videoVariant}
+            videoPlayerStyle={opts.videoPlayerStyle}
+            size={opts.size}
+            badgeVisibility={opts.badgeVisibility}
+            interactive={opts.interactive}
+            showPrompt={opts.showPrompt}
+            prompt="sleepingcat.mp4 — cozy purr_lullaby motion reel"
+            resolution="512 × 512 · 24 FPS"
+            aspectRatio="16 / 9"
+            fps={24}
+            chromeClass={opts.chromeClass}
+            onOpenPreview={() => {}}
+            onOpenDesktop={() => {}}
+            downloadUrl="#demo-video"
+            downloadFilename="sleepingcat.mp4"
+            onRetry={() => setStage('generating')}
           >
-            {tab !== 'video' ? (
-              <MediaGenerationSurface
-                mediaKind="image"
-                status={stage}
-                imageVariant={imageVariant}
-                size={tab === 'both' ? 'fluid' : size}
-                interactive={interactive}
-                showPrompt={showPrompt}
-                prompt="Obsidian Vermilion architecture poster"
-                resolution="1200 × 630"
-                aspectRatio="16 / 10"
-                chromeClass={chrome}
-                onRetry={() => setStage('generating')}
-              >
-                {sampleArtwork('Obsidian Architecture', 'Pure-Rust Vello CPU · SVG + PNG')}
-              </MediaGenerationSurface>
-            ) : null}
-
-            {tab !== 'image' ? (
-              <MediaGenerationSurface
-                mediaKind="video"
-                status={stage}
-                videoVariant={videoVariant}
-                size={tab === 'both' ? 'fluid' : size}
-                interactive={interactive}
-                showPrompt={showPrompt}
-                prompt="Product launch motion reel (H.264 MP4)"
-                resolution="1280 × 720 · 24 FPS"
-                aspectRatio="16 / 9"
-                fps={24}
-                chromeClass={chrome}
-                onRetry={() => setStage('generating')}
-              >
-                {sampleArtwork('Launch Motion Reel', 'Fast-Start H.264 MP4 · Kokoro Audio')}
-              </MediaGenerationSurface>
-            ) : null}
-          </div>
+            <ZenkoVideoPlayer
+              playerStyle={opts.videoPlayerStyle}
+              defaultMuted={false}
+              demoDurationSec={8}
+              demoSlot={
+                <StudioMediaSampleArtwork
+                  label="Launch Motion Reel"
+                  sub="60/30/10 Zenko Video Player · Audio On"
+                />
+              }
+            />
+          </MediaGenerationSurface>
         )}
       </div>
     </ChatCnPreviewStage>
@@ -1457,8 +1545,14 @@ export function renderChatCnRichStudioPreview(
         </ChatCnPreviewStage>
       )
     },
+    chatcn_image_generation: () => (
+      <ImageGenerationStudioPreview ui={ui} chatSlot={chatSlot} />
+    ),
+    chatcn_video_generation: () => (
+      <VideoGenerationStudioPreview ui={ui} chatSlot={chatSlot} />
+    ),
     chatcn_media_generation: () => (
-      <MediaGenerationStudioPreview ui={ui} chatSlot={chatSlot} />
+      <ImageGenerationStudioPreview ui={ui} chatSlot={chatSlot} />
     ),
     chatcn_math: () => {
       const mVar = chatSlot.chatcn_math_variant || 'clean_block'
@@ -3481,6 +3575,8 @@ export function renderChatCnRichStudioPreview(
     'chatcn_table',
     'chatcn_prompt_card',
     'chatcn_zcraft_card',
+    'chatcn_image_generation',
+    'chatcn_video_generation',
     'chatcn_media_generation',
     'chatcn_file_card',
     'chatcn_snippet',

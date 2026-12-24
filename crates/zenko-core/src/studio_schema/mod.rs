@@ -591,6 +591,18 @@ pub(crate) const OPT_CHATCN_MEDIA_GEN_SIZE: &[StudioOption] = &[
     StudioOption { value: "fluid", label: "Full Width", hint: "Spans the full assistant column width for large cinema & diagram inspection" },
 ];
 
+pub(crate) const OPT_CHATCN_MEDIA_BADGE_VISIBILITY: &[StudioOption] = &[
+    StudioOption { value: "hover_only", label: "Show on Hover", hint: "Keeps the canvas clean and reveals the resolution/FPS pill smoothly on hover (Default)" },
+    StudioOption { value: "always", label: "Always Visible", hint: "Pins the resolution/FPS pill in the top-left corner at all times" },
+    StudioOption { value: "hidden", label: "Hidden", hint: "Hides the resolution/FPS pill completely for a pure distraction-free frame" },
+];
+
+pub(crate) const OPT_CHATCN_VIDEO_PLAYER_STYLE: &[StudioOption] = &[
+    StudioOption { value: "floating_pill", label: "Floating Theme Pill", hint: "Translucent 60/30/10 floating capsule dock with accent scrubber, volume & fullscreen (Default)" },
+    StudioOption { value: "minimal_bar", label: "Minimal Bottom Scrim", hint: "Sleek full-width translucent gradient scrim anchored neatly to the bottom edge" },
+    StudioOption { value: "cinema_dock", label: "Cinema Studio Dock", hint: "Dedicated elevated transport bar docked cleanly below the video frame with zero frame overlap" },
+];
+
 pub(crate) const OPT_PREVIEW_SIDEBAR_SHELL: &[StudioOption] = &[
     StudioOption { value: "attached_split", label: "Attached Split", hint: "Claude-Artifacts-style flush split panel framed by a crisp hairline divider (Default)" },
     StudioOption { value: "floating_sheet", label: "Floating Sheet", hint: "Inset rounded preview sheet floating softly above the workspace canvas" },
