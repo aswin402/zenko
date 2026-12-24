@@ -185,7 +185,7 @@ impl Tool for ZStudioTool {
         .collect();
         ToolSpec {
             name: TOOL_ZSTUDIO.into(),
-            description: "Hybrid pure-Rust visual media, non-destructive photo editor (`edit_image`), HTML/CSS/Tailwind compiler (`render_html`), patchable project bus (`patch_project`), motion graphics, nonlinear video editor (`edit_video` + OpenTimelineIO `.otio`), and built-in zero-dependency audio synthesizer (ZStudio): generate crisp SVG, PNG, WebP, and direct Vector PDF graphics; edit/grade photos & videos; create multi-scene animations and fast-start H.264 MP4/WebM videos with built-in pure-Rust synthesized `soundtrack` beds (`warm_ambient|lofi_pad|purr_lullaby|pulse_synth|cinematic_swell|soft_rain`), procedural `sfx_events`/`auto_sfx`, and local Kokoro TTS voiceover (no external audio plugin needed).".into(),
+            description: "Pure-Rust visual media, HTML/CSS/Tailwind renderer, photo/video editor, and motion graphics studio (ZStudio): create or edit SVG, PNG, WebP, Vector PDF, diagrams, GIF/APNG animations, and MP4/WebM videos (with `.otio` export and `.zstudio.json` projects) plus built-in synthesized `soundtrack`, `sfx_events`, and Kokoro TTS audio.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": props,

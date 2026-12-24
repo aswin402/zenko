@@ -54,6 +54,7 @@ pub mod web_search;
 pub mod workflow_tool;
 pub mod zcraft_tool;
 pub mod zcrawl;
+pub mod zdata_tool;
 pub mod zpowers_tool;
 pub mod zsearch;
 pub mod zstudio_tool;
@@ -202,6 +203,7 @@ impl ToolRegistry {
         reg.register(Arc::new(fs_tools::WriteFileTool));
         reg.register(Arc::new(zcraft_tool::ZCraftTool::new()));
         reg.register(Arc::new(zstudio_tool::ZStudioTool::new()));
+        reg.register(Arc::new(zdata_tool::ZDataTool::new()));
         reg.register(Arc::new(fs_tools::ListDirTool::with_context_fs(
             store.clone(),
             deps.skills_cfg.clone(),

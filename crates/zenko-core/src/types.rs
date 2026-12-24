@@ -1735,6 +1735,12 @@ pub const HUB_CATEGORIES: &[HubCategoryMeta] = &[
         subdir: crate::constants::HUB_SUBDIR_ZSTUDIO,
         description: "Generated SVGs, images, diagrams, motion graphics & videos",
     },
+    HubCategoryMeta {
+        id: "zdata",
+        label: "ZData",
+        subdir: crate::constants::HUB_SUBDIR_ZDATA,
+        description: "Cleaned datasets, SQL query exports, redacted tables & data reports",
+    },
 ];
 
 /// Declarative token-prefix rules for deterministic, zero-regex `TaskKind` inference.
@@ -10474,6 +10480,106 @@ pub fn is_zstudio_args_mutating(args: &serde_json::Value) -> bool {
         return false;
     }
     action.is_mutating()
+}
+
+pub const ZDATA_ACTIONS: &[&str] = &[
+    "profile",
+    "preview",
+    "query_sql",
+    "transform",
+    "scan_pii",
+    "redact_pii",
+    "diff_datasets",
+    "convert",
+    "list_tables",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZDataAction {
+    Profile,
+    Preview,
+    QuerySql,
+    Transform,
+    ScanPii,
+    RedactPii,
+    DiffDatasets,
+    Convert,
+    ListTables,
+}
+
+impl ZDataAction {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "profile" | "analyze" | "summary" | "describe" | "audit" | "stats_summary" => {
+                Some(Self::Profile)
+            }
+            "preview" | "head" | "sample" | "inspect" | "schema" | "peek" => Some(Self::Preview),
+            "query_sql" | "sql" | "query" | "join" | "aggregate" => Some(Self::QuerySql),
+            "transform" | "clean" | "etl" | "pipeline" | "filter" | "pivot" | "dedup"
+            | "derive" => Some(Self::Transform),
+            "scan_pii" | "pii" | "detect_pii" | "privacy_scan" => Some(Self::ScanPii),
+            "redact_pii" | "anonymize" | "mask_pii" | "scrub_pii" | "clean_pii" => {
+                Some(Self::RedactPii)
+            }
+            "diff_datasets" | "diff" | "compare" | "compare_datasets" => Some(Self::DiffDatasets),
+            "convert" | "export" | "save" | "to_xlsx" | "to_csv" | "to_json" | "to_sqlite"
+            | "to_markdown" => Some(Self::Convert),
+            "list_tables" | "tables" | "sheets" | "list_sheets" => Some(Self::ListTables),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Profile => "profile",
+            Self::Preview => "preview",
+            Self::QuerySql => "query_sql",
+            Self::Transform => "transform",
+            Self::ScanPii => "scan_pii",
+            Self::RedactPii => "redact_pii",
+            Self::DiffDatasets => "diff_datasets",
+            Self::Convert => "convert",
+            Self::ListTables => "list_tables",
+        }
+    }
+
+    pub const fn is_mutating(self) -> bool {
+        match self {
+            Self::Profile
+            | Self::Preview
+            | Self::ScanPii
+            | Self::DiffDatasets
+            | Self::ListTables => false,
+            Self::QuerySql | Self::Transform | Self::RedactPii | Self::Convert => true,
+        }
+    }
+}
+
+pub fn is_zdata_args_mutating(args: &serde_json::Value) -> bool {
+    let Some(action) = args
+        .get("action")
+        .and_then(serde_json::Value::as_str)
+        .and_then(ZDataAction::parse)
+    else {
+        return true;
+    };
+    let has_output = args
+        .get("output")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let save_flag = args.get("save").and_then(serde_json::Value::as_bool) == Some(true);
+    let dry_run = args.get("dry_run").and_then(serde_json::Value::as_bool) == Some(true);
+    match action {
+        ZDataAction::Profile
+        | ZDataAction::Preview
+        | ZDataAction::ScanPii
+        | ZDataAction::DiffDatasets
+        | ZDataAction::ListTables => false,
+        ZDataAction::QuerySql => has_output && !dry_run,
+        ZDataAction::Transform => (has_output || save_flag) && !dry_run,
+        ZDataAction::RedactPii | ZDataAction::Convert => !dry_run,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

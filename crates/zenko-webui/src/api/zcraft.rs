@@ -234,11 +234,12 @@ fn resolve_jailed_zcraft_path(
         ));
     }
 
-    // Check active workspace first, then ZCraft & ZStudio vaults, then Hub root.
+    // Check active workspace first, then ZCraft, ZStudio & ZData vaults, then Hub root.
     let roots = [
         workspace_root,
         hub_root.join(zenko_core::HUB_SUBDIR_ZCRAFT),
         hub_root.join(zenko_core::HUB_SUBDIR_ZSTUDIO),
+        hub_root.join(zenko_core::HUB_SUBDIR_ZDATA),
         hub_root,
     ];
     let mut last_err = (

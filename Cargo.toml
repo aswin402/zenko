@@ -6,6 +6,7 @@ members = [
     "crates/zenko-providers",
     "crates/zenko-zcraft",
     "crates/zenko-zstudio",
+    "crates/zenko-zdata",
     "crates/zenko-tools",
     "crates/zenko-runtime",
     "crates/zenko-gateways",
@@ -15,7 +16,7 @@ members = [
 default-members = ["crates/zenko-cli"]
 
 [workspace.package]
-version = "0.1.289"
+version = "0.1.290"
 edition = "2024"
 license = "MIT"
 authors = ["Aswin <aswin402>"]
@@ -31,6 +32,7 @@ zenko-browser-core = { path = "../zenko-browser/crates/zenko-browser-core" }
 zenko-browser = { path = "../zenko-browser/crates/zenko-browser" }
 zenko-zcraft = { path = "crates/zenko-zcraft" }
 zenko-zstudio = { path = "crates/zenko-zstudio" }
+zenko-zdata = { path = "crates/zenko-zdata" }
 zenko-tools = { path = "crates/zenko-tools" }
 zenko-runtime = { path = "crates/zenko-runtime" }
 zenko-gateways = { path = "crates/zenko-gateways" }

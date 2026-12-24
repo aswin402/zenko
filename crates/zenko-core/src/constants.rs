@@ -26,6 +26,7 @@ pub const HUB_SUBDIR_ARTIFACTS_DIAGRAMS: &str = "artifacts/diagrams";
 pub const HUB_SUBDIR_ZCRAFT: &str = "zcraft";
 pub const HUB_SUBDIR_ZCRAFT_TEMPLATES: &str = "zcraft/templates";
 pub const HUB_SUBDIR_ZSTUDIO: &str = "zstudio";
+pub const HUB_SUBDIR_ZDATA: &str = "zdata";
 pub const HUB_SUBDIR_RESEARCH: &str = "research";
 pub const HUB_REQUIRED_SUBDIRS: &[&str] = &[
     HUB_SUBDIR_PROJECTS,
@@ -44,6 +45,7 @@ pub const HUB_REQUIRED_SUBDIRS: &[&str] = &[
     HUB_SUBDIR_ZCRAFT,
     HUB_SUBDIR_ZCRAFT_TEMPLATES,
     HUB_SUBDIR_ZSTUDIO,
+    HUB_SUBDIR_ZDATA,
     HUB_SUBDIR_RESEARCH,
 ];
 pub const DEFAULT_LOG_LEVEL: &str = "info";
@@ -439,6 +441,7 @@ pub const TOOL_ZCRAWL: &str = "zcrawl";
 pub const TOOL_ZBROWSER: &str = "zbrowser";
 pub const TOOL_ZCRAFT: &str = "zcraft";
 pub const TOOL_ZSTUDIO: &str = "zstudio";
+pub const TOOL_ZDATA: &str = "zdata";
 pub const TOOL_LSP: &str = "lsp_tool";
 pub const TOOL_MCP_RESOURCE: &str = "mcp_resource";
 pub const MCP_TOOL_PREFIX: &str = "mcp__";
@@ -1634,6 +1637,12 @@ pub const TOOL_NAME_ALIASES: &[(&str, &str)] = &[
     ("svg_tool", TOOL_ZSTUDIO),
     ("image_studio", TOOL_ZSTUDIO),
     ("video_studio", TOOL_ZSTUDIO),
+    ("data", TOOL_ZDATA),
+    ("data_tool", TOOL_ZDATA),
+    ("analytics", TOOL_ZDATA),
+    ("sql_tool", TOOL_ZDATA),
+    ("csv_tool", TOOL_ZDATA),
+    ("dataframe", TOOL_ZDATA),
     ("workflow", TOOL_WORKFLOW),
     (TOOL_WEB_SEARCH, TOOL_ZSEARCH),
     (TOOL_JOB_LIST, TOOL_JOB_TOOL),
@@ -2540,6 +2549,7 @@ pub const READ_LESS_DEDUP_EXTRA_TOOLS: &[&str] = &[
     TOOL_ZBROWSER,
     TOOL_ZCRAFT,
     TOOL_ZSTUDIO,
+    TOOL_ZDATA,
     TOOL_ARCH_MAP,
     TOOL_KNOWLEDGE_GRAPH,
     TOOL_CODE_REFACTOR,
@@ -2982,6 +2992,7 @@ pub const PLAN_MODE_SCOPED_TOOLS: &[&str] = &[
     TOOL_ZBROWSER,
     TOOL_ZCRAFT,
     TOOL_ZSTUDIO,
+    TOOL_ZDATA,
     TOOL_JOB_TOOL,
     TOOL_AGENT_CONTROL,
 ];
@@ -3010,6 +3021,7 @@ pub const MICROCOMPACTABLE_TOOLS: &[&str] = &[
     TOOL_ZBROWSER,
     TOOL_ZCRAFT,
     TOOL_ZSTUDIO,
+    TOOL_ZDATA,
     TOOL_MCP_RESOURCE,
     TOOL_JOB_READ,
     TOOL_SCRIPT_BLOCK,
@@ -3383,6 +3395,7 @@ pub const ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS: &[&str] = &[
     TOOL_DESKTOP_OPEN,
     TOOL_ZCRAFT,
     TOOL_ZSTUDIO,
+    TOOL_ZDATA,
 ];
 
 // Provider protocol constants
@@ -4164,6 +4177,10 @@ pub const TOOL_INPUT_EXAMPLES: &[(&str, &str)] = &[
         TOOL_ZSTUDIO,
         r#"{"action":"render_template","template":"og_card","output":"launch.png","data":{"eyebrow":"RELEASE","title":"Zenko ZStudio"}}"#,
     ),
+    (
+        TOOL_ZDATA,
+        r#"{"action":"query_sql","path":"sales.csv","sql":"SELECT region, SUM(revenue) AS total FROM data GROUP BY region ORDER BY total DESC"}"#,
+    ),
 ];
 
 /// Returns the curated canonical JSON input example for `tool_name` (if registered).
@@ -4177,7 +4194,7 @@ pub fn lookup_tool_input_example(tool_name: &str) -> Option<&'static str> {
         })
 }
 pub const APPLY_PATCH_BLOCK_ANCHOR_MIN_SIMILARITY: f64 = 0.80;
-pub const SPECIALIZED_DOMAINS_INDEX_POLICY: &str = "specialized_domains_index: Specialized domains are progressively disclosed on demand (zero upfront bloat). Call `tool_search(query=...)` then `invoke_tool(tool, args)` to load full schemas + guidance for: live browser (`zbrowser`), native pure-Rust PDF & office documents (`zcraft`), pure-Rust programmatic SVG/image/diagram/motion studio (`zstudio`), persistent research dossiers (`research_vault`, `zcrawl`, `web_fetch`), machine apps & folders (`host_env`, `desktop_open`), codebase topology & HTML diagrams (`arch_map`), unified graph (`knowledge_graph`), skill compilation & evals (`skill_compile`, `skill_eval`, `skill_manage`), git/LSP/refactoring (`git_tool`, `lsp_tool`, `code_refactor`), and memory/brain (`memory_tool`, `project_brain`, `knowledge_catalog`).";
+pub const SPECIALIZED_DOMAINS_INDEX_POLICY: &str = "specialized_domains_index: Specialized domains are progressively disclosed on demand (zero upfront bloat). Call `tool_search(query=...)` then `invoke_tool(tool, args)` to load full schemas + guidance for: live browser (`zbrowser`), native pure-Rust PDF & office documents (`zcraft`), pure-Rust programmatic SVG/image/diagram/motion studio (`zstudio`), pure-Rust local data science, SQL analytics, profiling, ETL & PII redaction (`zdata`), persistent research dossiers (`research_vault`, `zcrawl`, `web_fetch`), machine apps & folders (`host_env`, `desktop_open`), codebase topology & HTML diagrams (`arch_map`), unified graph (`knowledge_graph`), skill compilation & evals (`skill_compile`, `skill_eval`, `skill_manage`), git/LSP/refactoring (`git_tool`, `lsp_tool`, `code_refactor`), and memory/brain (`memory_tool`, `project_brain`, `knowledge_catalog`).";
 pub const ORCH_STAGE_MODEL_BOOSTER: &str = "model_booster";
 pub const IPC_METHOD_MODEL_RELIABILITY: &str = "models.reliability";
 // Deterministic Self-Improvement Benchmark & Regression Eval Harness
@@ -5430,6 +5447,8 @@ pub const MEMORY_SUPERSEDE_CONTRADICTION_MARKERS: &[&str] = &[
 ];
 
 // ─── Native Pure-Rust Office & PDF Suite (Zenko ZCraft) Constants ───────────
+
+pub const ZDATA_ENVIRONMENT_POLICY: &str = "zdata_policy: Zenko ZData (`zdata`) is a 100% pure-Rust local data science, multi-file SQL analytics, statistical profiling, deterministic PII scanner/redactor, and declarative ETL engine (zero Python, zero pandas, zero external binaries). Supported formats: `.csv`, `.tsv`, `.json`, `.jsonl`/`.ndjson`, `.xlsx`, `.md` (pipe tables), and `.sqlite`/`.db` (strict read-only). Outputs default to `hub:zdata/` and mirror into `hub:zdata/` (unless `save_to_vault: false`). Prefer `zdata` over writing throwaway Python/shell scripts whenever inspecting, profiling, joining, querying, cleaning, diffing, redacting, or converting tabular datasets. Actions: `profile` (Welford mean/stddev/skewness/kurtosis, p01..p99 quantiles, 10-bin histograms, cardinality, entropy, PK candidates, duplicate count, PII & quality warnings), `preview` (schema + sample rows / Markdown table), `query_sql` (bundled SQLite 3 in-memory ANSI SQL — CTEs, Window Functions, multi-file `JOIN` across `tables: { alias: \"file.csv\", ... }` or single `path` accessible as both its filename stem and `data`; strictly read-only with step budget), `transform` (non-destructive declarative ETL pipeline `ops`: `select|drop|rename|cast|fill_null|drop_nulls|dedup|filter|sort|limit|sample|derive|pivot|redact_pii`), `scan_pii` (zero-regex deterministic email, Luhn-validated credit card, SSN, phone, IPv4, API key detection), `redact_pii` (`mask|hash|redact|drop_column` into a clean file copy), `diff_datasets` (schema drift + key-based or row-index added/removed/modified cells & numeric deltas), `convert` (lossless conversion across CSV/TSV/JSON/JSONL/XLSX/Markdown/SQLite), and `list_tables` (inspect tables/views in `.sqlite`/`.db` or worksheets in `.xlsx`).";
 
 pub const ZSTUDIO_ENVIRONMENT_POLICY: &str = "zstudio_policy: Zenko ZStudio (`zstudio`) is a hybrid pure-Rust visual media, non-destructive photo/pixel editor, HTML/CSS/Tailwind compiler, motion graphics, studio audio DSP, and video engine (zero Chromium, zero Node.js, zero Python by default, with an automatic headless `zenko-browser` escape hatch for `<canvas>`/JS/3D CSS/WebGL in `render_html`). Outputs default to `hub:zstudio/` and automatically mirror into `hub:zstudio/` (unless `save_to_vault: false`), surfacing as inline interactive media cards below your reply. NEVER grep Zenko's source code to inspect ZStudio schemas, and NEVER search for external Sound/audiogen plugins — `zstudio` natively synthesizes pure-Rust audio! Built-in audio parameters (use directly on `create_video`, `edit_video`, `deck_to_video`, `render_recipe`, `website_to_video`, AND `render_html` — no external audio plugin is ever required): `soundtrack: warm_ambient|lofi_pad|purr_lullaby|pulse_synth|cinematic_swell|soft_rain` (zero-dependency synthesized music/ambient bed muxed into AAC/Opus audio), `auto_sfx: true` (procedural transition/accent SFX), `sfx_events: [{kind: whoosh|pop|click|chime|sub_drop|riser, time_sec, gain_db}]`, `bgm_path` (`.wav` with automatic sidechain ducking + LUFS normalization), and local Kokoro TTS `voiceover: true` + `narration`. Exact `create_svg`/`create_image` canvas fields: `width`, `height`, `background: {kind: \"solid\"|\"linear_gradient\"|\"radial_gradient\"|\"dot_grid\", color}`, `layers` / `root` nodes (`{kind:\"circle\",cx,cy,r,fill}`, `{kind:\"ellipse\",cx,cy,rx,ry,fill}`, `{kind:\"rect\",x,y,width,height,radius,fill,stroke,stroke_width}`, `{kind:\"line\",x1,y1,x2,y2,stroke,stroke_width}`, `{kind:\"path\",d,fill,stroke,stroke_width}`, `{kind:\"path_boolean\",op:\"unite\"|\"subtract\"|\"intersect\"|\"exclude\",paths:[\"M...Z\",...],offset_px,simplify_px,fill,stroke}`, `{kind:\"repeater\",mode:\"radial\"|\"grid\"|\"mirror_x\"|\"mirror_y\"|\"mirror_xy\",count,radius,center_x,center_y,child:{...}}` [place `child` centered at `(center_x, center_y)`], `{kind:\"text_on_path\",text,d,size,bold,color,align,baseline_shift}`, `{kind:\"particles\",preset:\"confetti\"|\"snow\"|\"sparks\"|\"stars\"|\"bokeh\"|\"bubbles\"|\"float_text\"|\"embers\",count,speed,size_scale,seed,glyph,colors}`, `{kind:\"masked_group\",reveal:\"wipe_left\"|\"wipe_right\"|\"wipe_up\"|\"wipe_down\"|\"circle_iris\"|\"rounded_rect\",mask_path,progress,children:[...]}`, `{kind:\"text\",text,x,y,size,bold,color}`, `{kind:\"svg_embed\",svg}`, plus `row|column|grid|stack|card|badge|code_block|terminal|chart|qr_code|animated_counter|device_mockup|spotlight_callout|audio_visualizer`). Motion tracks support `loop_mode: \"clamp\"|\"cycle\"|\"ping_pong\"|\"continue\"` and zero-regex procedural `expression: {kind:\"wiggle\"|\"sine\"|\"bounce\"|\"beat_pulse\"|\"linear_rate\", ...}` plus `property: \"progress\"` on `masked_group`. Still formats: `svg`, `png`, `webp`, and direct vector `pdf` (`format: \"pdf\"`). Actions (22): `list_templates`, `list_presets`, `list_recipes`, `render_template`, `render_recipe`, `render_html` (author arbitrary HTML + `<style>` CSS + Tailwind -> SVG/PNG/WebP stills or `<section data-scene data-duration>` / JS `window.renderFrame(tSec,frame,fps)` GIF/APNG/WebP/MP4/WebM videos; `engine: auto|pure_rust|browser`), `create_diagram` (`flowchart|architecture|sequence|state|erd|mindmap`), `create_svg`, `create_image`, `edit_image` (pure-Rust non-destructive photo/screenshot pipeline with `path` + `ops`: `resize|crop|trim|rotate|flip|adjust|curves|levels|auto_levels|color_grade` [presets `obsidian_cinema|vermilion_warm|arctic_cool|matte_film|high_contrast_bw|golden_hour`]|`lut_cube`|`blur`|`sharpen`|`vignette`|`grain`|`duotone`|`rounded_corners`|`border`|`chroma_key`|`overlay` with 16 blend modes), `patch_project` (persistent undoable `.zstudio.json` command bus under `hub:zstudio/projects/` with `op: create|inspect|patch|undo|redo|render|list`, transactional `patches`: `set_theme|set_title|set_dimensions|set_fps|set_background|set_node|replace_node|add_layer|remove_node|add_scene|remove_scene|update_scene|reorder_scenes|add_track|remove_tracks|add_caption|clear_captions`, and optional one-shot `render: true`), `render_storyboard`, `snapshot_frames`, `compare_renders`, `create_animation` (`gif|apng|webp|animated_svg`), `create_video` (`mp4|webm`, optional `export_otio: true`), `edit_video` (nonlinear video editor with `clips` trim/split/stitch/speed-ramp `0.25..4.0x`/transitions `cut|crossfade|fade_black|wipe_left|wipe_up|slide_left|iris`/crop/rotate/flip/`grade`+`.cube` LUTs, timed PNG or inline ZStudio `overlays`, `soundtrack`/`bgm_path`/`sfx_events` audio mixing, and OpenTimelineIO `.otio` export via `export_otio: true` or `format: \"otio\"`), `deck_to_video` (`.pptx`/`.pdf`/`.md` -> video), `website_to_video`, `brand_kit` (`op: list|get|save|extract`), `analyze_audio`, and `analyze_reference`.";
 
