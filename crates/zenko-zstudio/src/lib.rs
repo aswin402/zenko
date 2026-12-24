@@ -22,7 +22,9 @@ pub mod error;
 pub mod html_compile;
 pub mod layout;
 pub mod motion;
+pub mod nle;
 pub mod photo_ops;
+pub mod project;
 pub mod qa_diff;
 pub mod render_raster;
 pub mod render_svg;
@@ -85,11 +87,20 @@ pub use motion::{
     EasingKind, FrameClock, SpringConfig, StudioRng, eval_cubic_bezier, eval_spring,
     eval_track_local_time, fbm_2d, interpolate_clamped, interpolate_rgba_oklab, noise_2d, noise_3d,
 };
+pub use nle::{
+    MAX_NLE_CLIPS, MAX_NLE_OVERLAYS, NleClip, NleColorGrade, NleEditSpec, NleOverlay, NleReceipt,
+    NleTransitionKind, export_motion_to_otio_json, export_nle_to_otio_json, render_nle_edit,
+};
 pub use photo_ops::{
     BLEND_MODE_NAMES, BlendMode, ImageHistogram, Lut3D, PHOTO_LUT_PRESETS, PhotoEditReceipt,
     PhotoOp, RgbaImage, apply_photo_pipeline, blend_rgb, build_curve_lut, composite_layer,
     composite_premul_source_over, decode_image_rgba, gaussian_blur_in_place, oklab_to_srgb,
     pixmap_to_rgba_image, srgb_to_oklab,
+};
+pub use project::{
+    MAX_PROJECT_HISTORY, NodePatchFields, PROJECT_SCHEMA_VERSION, ProjectInspectSummary,
+    ProjectPatchOp, ProjectPatchReceipt, StudioProjectFile, StudioProjectPayload,
+    apply_project_patches, inspect_project,
 };
 pub use qa_diff::{
     ExtractedPalette603010, ReferencePacingReport, ReferenceShotSegment, SafeZoneAudit,
@@ -1968,5 +1979,354 @@ LUT_3D_SIZE 2
             render_studio_animation(&motion, StudioAnimFormat::Gif).expect("wave3 gif");
         assert!(gif_bytes.starts_with(b"GIF89a"));
         assert_eq!(gif_rcpt.total_frames, 6);
+    }
+
+    #[test]
+    fn wave4_patchable_projects_nle_video_editing_and_otio_export() {
+        // 1. Patchable `.zstudio.json` Canvas Project: create -> inspect -> patch -> transactional error -> undo -> redo -> render
+        let base_canvas = StudioCanvasSpec {
+            width: Some(480),
+            height: Some(320),
+            title: Some("Initial Card".into()),
+            layers: vec![
+                SceneNode::Text {
+                    text: "Hello Wave 4".into(),
+                    size: Some(32.0),
+                    bold: true,
+                    italic: false,
+                    mono: false,
+                    color: Some("fg".into()),
+                    align: TextAlign::Left,
+                    line_height: None,
+                    max_lines: None,
+                    letter_spacing: None,
+                    style: BoxStyle {
+                        id: Some("headline".into()),
+                        x: Some(32.0),
+                        y: Some(60.0),
+                        ..Default::default()
+                    },
+                },
+                SceneNode::Circle {
+                    cx: 400.0,
+                    cy: 160.0,
+                    r: 36.0,
+                    style: BoxStyle {
+                        id: Some("accent_dot".into()),
+                        fill: Some(PaintSpec::Color("accent".into())),
+                        ..Default::default()
+                    },
+                },
+            ],
+            ..Default::default()
+        };
+        let mut proj = StudioProjectFile::new_canvas("wave4-demo", base_canvas);
+        let summary0 = inspect_project(&proj);
+        assert_eq!(summary0.kind, "canvas");
+        assert_eq!(summary0.revision, 1);
+        assert!(summary0.node_ids.contains(&"headline".to_string()));
+        assert!(summary0.node_ids.contains(&"accent_dot".to_string()));
+
+        let patch_rcpt = apply_project_patches(
+            &mut proj,
+            &[
+                ProjectPatchOp::SetTitle {
+                    title: "Patched Card".into(),
+                },
+                ProjectPatchOp::SetTheme {
+                    theme: "midnight_cyan".into(),
+                },
+                ProjectPatchOp::SetNode {
+                    target_id: "headline".into(),
+                    scene_idx: None,
+                    fields: NodePatchFields {
+                        text: Some("Surgically Patched!".into()),
+                        size: Some(36.0),
+                        ..Default::default()
+                    },
+                },
+                ProjectPatchOp::AddLayer {
+                    scene_idx: None,
+                    node: SceneNode::Particles {
+                        preset: ParticlePreset::Stars,
+                        shape: None,
+                        count: 12,
+                        time_sec: Some(0.5),
+                        speed: 1.0,
+                        gravity: None,
+                        size_scale: 1.0,
+                        seed: 9,
+                        colors: Vec::new(),
+                        glyph: None,
+                        style: BoxStyle {
+                            id: Some("sparkle_fx".into()),
+                            ..Default::default()
+                        },
+                    },
+                },
+            ],
+        )
+        .expect("apply canvas patch");
+        assert_eq!(patch_rcpt.revision, 2);
+        assert_eq!(patch_rcpt.ops_applied, 4);
+        assert_eq!(patch_rcpt.undo_depth, 1);
+
+        // Transactional safety: invalid op in a multi-op batch leaves project completely unchanged!
+        let err = apply_project_patches(
+            &mut proj,
+            &[
+                ProjectPatchOp::SetTitle {
+                    title: "Should Roll Back".into(),
+                },
+                ProjectPatchOp::SetNode {
+                    target_id: "does_not_exist".into(),
+                    scene_idx: None,
+                    fields: NodePatchFields {
+                        text: Some("nope".into()),
+                        ..Default::default()
+                    },
+                },
+            ],
+        );
+        assert!(err.is_err());
+        assert_eq!(proj.revision, 2);
+        assert_eq!(inspect_project(&proj).title.as_deref(), Some("Patched Card"));
+
+        // Undo & Redo
+        assert_eq!(proj.undo(1).expect("undo"), 1);
+        assert_eq!(inspect_project(&proj).title.as_deref(), Some("Initial Card"));
+        assert_eq!(proj.redo_stack.len(), 1);
+        assert_eq!(proj.redo(1).expect("redo"), 1);
+        assert_eq!(inspect_project(&proj).title.as_deref(), Some("Patched Card"));
+
+        // JSON round-trip & render patched canvas
+        let json_str = serde_json::to_string(&proj).expect("serialize project");
+        let reloaded: StudioProjectFile = serde_json::from_str(&json_str).expect("deserialize project");
+        if let StudioProjectPayload::Canvas(ref c) = reloaded.project {
+            let (png, _) = render_studio_scene(c, StudioImageFormat::Png).expect("render patched canvas");
+            assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        } else {
+            panic!("expected canvas payload");
+        }
+
+        // 2. Patchable Motion Project: AddScene, UpdateScene, ReorderScenes, AddTrack, AddCaption
+        let mut mproj = StudioProjectFile::new_motion(
+            "wave4-motion",
+            StudioMotionSpec {
+                width: Some(320),
+                height: Some(180),
+                fps: Some(6),
+                title: Some("Motion Proj".into()),
+                scenes: vec![MotionSceneSpec {
+                    id: Some("s0".into()),
+                    duration_sec: Some(0.8),
+                    template: Some("og_card".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        apply_project_patches(
+            &mut mproj,
+            &[
+                ProjectPatchOp::AddScene {
+                    index: None,
+                    scene: MotionSceneSpec {
+                        id: Some("s1".into()),
+                        duration_sec: Some(1.0),
+                        template: Some("quote_card".into()),
+                        transition_in: SceneTransitionKind::Crossfade,
+                        ..Default::default()
+                    },
+                },
+                ProjectPatchOp::UpdateScene {
+                    scene_idx: 0,
+                    duration_sec: Some(1.2),
+                    entrance: Some(EntrancePreset::SpringPop),
+                    transition_in: None,
+                    transition_sec: None,
+                },
+                ProjectPatchOp::ReorderScenes { order: vec![1, 0] },
+                ProjectPatchOp::AddCaption {
+                    scene_idx: 0,
+                    cue: CaptionCue {
+                        start_sec: 0.1,
+                        end_sec: 0.8,
+                        text: "Reordered first scene".into(),
+                    },
+                },
+            ],
+        )
+        .expect("patch motion project");
+        let m_summary = inspect_project(&mproj);
+        assert_eq!(m_summary.scene_count, 2);
+
+        // Motion OpenTimelineIO export validation
+        if let StudioProjectPayload::Motion(ref ms) = mproj.project {
+            let otio_str = export_motion_to_otio_json(ms, Some("hub:zstudio/demo.mp4"))
+                .expect("export motion otio");
+            let otio_val: serde_json::Value = serde_json::from_str(&otio_str).expect("parse motion otio");
+            assert_eq!(otio_val["OTIO_SCHEMA"], "Timeline.1");
+            assert_eq!(otio_val["tracks"]["children"][0]["kind"], "Video");
+        }
+
+        // 3. Pure-Rust NLE Video Editor (GIF + PNG clip stitch, trim, speed ramp, grade, inline ZStudio overlay) + OTIO
+        let tmp_dir = std::env::temp_dir().join(format!("zenko_wave4_nle_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir tmp");
+        let clip0_gif = tmp_dir.join("clip0.gif");
+        let clip1_png = tmp_dir.join("clip1.png");
+
+        let tiny_motion = StudioMotionSpec {
+            width: Some(240),
+            height: Some(160),
+            fps: Some(6),
+            scenes: vec![MotionSceneSpec {
+                duration_sec: Some(0.8),
+                template: Some("quote_card".into()),
+                entrance: EntrancePreset::FadeUp,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let (gif_bytes, _) =
+            render_studio_animation(&tiny_motion, StudioAnimFormat::Gif).expect("gen clip0 gif");
+        std::fs::write(&clip0_gif, &gif_bytes).expect("write clip0");
+
+        let (png_bytes, _) = render_studio_template(
+            "og_card",
+            Some(&json!({ "eyebrow": "CLIP 2", "title": "NLE Stitch" })),
+            None,
+            Some("avatar".into()),
+            StudioImageFormat::Png,
+        )
+        .expect("gen clip1 png");
+        std::fs::write(&clip1_png, &png_bytes).expect("write clip1");
+
+        let nle_spec = NleEditSpec {
+            title: Some("Wave 4 NLE Showcase".into()),
+            width: Some(320),
+            height: Some(180),
+            fps: Some(6),
+            clips: vec![
+                NleClip {
+                    path: clip0_gif.display().to_string(),
+                    label: Some("Intro GIF".into()),
+                    start_sec: Some(0.0),
+                    duration_sec: Some(0.6),
+                    speed: Some(1.5),
+                    grade: Some(NleColorGrade {
+                        preset: Some("obsidian_cinema".into()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                NleClip {
+                    path: clip1_png.display().to_string(),
+                    label: Some("Outro Card".into()),
+                    duration_sec: Some(0.5),
+                    transition_in: NleTransitionKind::Crossfade,
+                    transition_sec: Some(0.25),
+                    flip_h: true,
+                    ..Default::default()
+                },
+            ],
+            overlays: vec![NleOverlay {
+                path: None,
+                canvas: Some(StudioCanvasSpec {
+                    width: Some(96),
+                    height: Some(32),
+                    background: Some(BackgroundSpec::Solid {
+                        color: "accent".into(),
+                    }),
+                    root: Some(SceneNode::Text {
+                        text: "LIVE".into(),
+                        size: Some(14.0),
+                        bold: true,
+                        italic: false,
+                        mono: false,
+                        color: Some("accent_fg".into()),
+                        align: TextAlign::Center,
+                        line_height: None,
+                        max_lines: None,
+                        letter_spacing: None,
+                        style: BoxStyle::default(),
+                    }),
+                    ..Default::default()
+                }),
+                x: 12,
+                y: 12,
+                width: None,
+                height: None,
+                start_sec: Some(0.0),
+                end_sec: Some(1.2),
+                opacity: Some(0.9),
+            }],
+            grade: Some(NleColorGrade {
+                preset: Some("vermilion_warm".into()),
+                ..Default::default()
+            }),
+            captions: vec![CaptionCue {
+                start_sec: 0.0,
+                end_sec: 0.8,
+                text: "Pure-Rust NLE edit".into(),
+            }],
+            ..Default::default()
+        };
+
+        // Pure-Rust NLE -> fast-start MP4
+        let (pure_mp4, pure_rcpt) = render_nle_edit(
+            &nle_spec,
+            StudioVideoFormat::Mp4,
+            VideoEncoderMode::PureRust,
+            None,
+        )
+        .expect("pure-rust NLE mp4");
+        assert_eq!(&pure_mp4[4..8], b"ftyp");
+        assert_eq!(pure_rcpt.clip_count, 2);
+        assert_eq!(pure_rcpt.overlay_count, 1);
+        assert!(pure_rcpt.duration_sec >= 0.4);
+
+        // OpenTimelineIO export from NleEditSpec
+        let nle_otio = export_nle_to_otio_json(&nle_spec).expect("export nle otio");
+        let nle_otio_val: serde_json::Value = serde_json::from_str(&nle_otio).expect("parse nle otio");
+        assert_eq!(nle_otio_val["OTIO_SCHEMA"], "Timeline.1");
+        let tracks = nle_otio_val["tracks"]["children"].as_array().expect("tracks");
+        assert_eq!(tracks.len(), 2, "expected V1 + V2_Overlays tracks");
+        assert_eq!(tracks[0]["markers"][0]["OTIO_SCHEMA"], "Marker.2");
+        assert_eq!(
+            tracks[0]["children"][0]["effects"][0]["OTIO_SCHEMA"],
+            "LinearTimeWarp.1"
+        );
+        assert_eq!(tracks[0]["children"][1]["OTIO_SCHEMA"], "Transition.1");
+
+        // If host `ffmpeg` is available, ALSO test the full FFmpeg NLE filtergraph + soundtrack WAV!
+        if ffmpeg_is_available() {
+            let wav = synthesize_soundtrack_wav(
+                SoundtrackKind::WarmAmbient,
+                2.0,
+                DEFAULT_STUDIO_AUDIO_RATE,
+                42,
+            );
+            let (ff_mp4, ff_rcpt) = render_nle_edit(
+                &nle_spec,
+                StudioVideoFormat::Mp4,
+                VideoEncoderMode::Ffmpeg,
+                Some(&wav),
+            )
+            .expect("ffmpeg NLE mp4");
+            assert_eq!(&ff_mp4[4..8], b"ftyp");
+            assert!(ff_rcpt.has_audio);
+            let out_verify = tmp_dir.join("verify_nle.mp4");
+            std::fs::write(&out_verify, &ff_mp4).expect("write verify mp4");
+            let status = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(&out_verify)
+                .args(["-f", "null", "-"])
+                .status()
+                .expect("run ffmpeg verify");
+            assert!(status.success(), "FFmpeg NLE MP4 must decode cleanly");
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

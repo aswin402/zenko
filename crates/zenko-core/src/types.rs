@@ -10315,6 +10315,7 @@ pub const ZSTUDIO_ACTIONS: &[&str] = &[
     "list_recipes",
     "create_image",
     "edit_image",
+    "patch_project",
     "create_svg",
     "create_diagram",
     "render_template",
@@ -10325,6 +10326,7 @@ pub const ZSTUDIO_ACTIONS: &[&str] = &[
     "snapshot_frames",
     "compare_renders",
     "create_video",
+    "edit_video",
     "deck_to_video",
     "website_to_video",
     "brand_kit",
@@ -10340,6 +10342,7 @@ pub enum ZStudioAction {
     ListRecipes,
     CreateImage,
     EditImage,
+    PatchProject,
     CreateSvg,
     CreateDiagram,
     RenderTemplate,
@@ -10350,6 +10353,7 @@ pub enum ZStudioAction {
     SnapshotFrames,
     CompareRenders,
     CreateVideo,
+    EditVideo,
     DeckToVideo,
     WebsiteToVideo,
     BrandKit,
@@ -10367,6 +10371,8 @@ impl ZStudioAction {
             "edit_image" | "photo_edit" | "filter_image" | "grade_image" | "retouch" => {
                 Some(Self::EditImage)
             }
+            "patch_project" | "project" | "studio_project" | "edit_project" | "undo_project"
+            | "redo_project" => Some(Self::PatchProject),
             "create_svg" | "svg" => Some(Self::CreateSvg),
             "create_diagram" | "diagram" | "flowchart" | "architecture" | "sequence" | "erd"
             | "mindmap" => Some(Self::CreateDiagram),
@@ -10384,6 +10390,8 @@ impl ZStudioAction {
             "snapshot_frames" | "snapshot" | "snapshots" => Some(Self::SnapshotFrames),
             "compare_renders" | "compare" | "visual_diff" => Some(Self::CompareRenders),
             "create_video" | "video" | "mp4" | "webm" => Some(Self::CreateVideo),
+            "edit_video" | "video_edit" | "nle" | "trim_video" | "stitch_video"
+            | "grade_video" | "export_otio" => Some(Self::EditVideo),
             "deck_to_video" | "pptx_to_video" | "slides_to_video" | "pdf_to_video"
             | "md_to_video" => Some(Self::DeckToVideo),
             "website_to_video" | "url_to_video" | "capture_to_video" => Some(Self::WebsiteToVideo),
@@ -10403,6 +10411,7 @@ impl ZStudioAction {
             Self::ListRecipes => "list_recipes",
             Self::CreateImage => "create_image",
             Self::EditImage => "edit_image",
+            Self::PatchProject => "patch_project",
             Self::CreateSvg => "create_svg",
             Self::CreateDiagram => "create_diagram",
             Self::RenderTemplate => "render_template",
@@ -10413,6 +10422,7 @@ impl ZStudioAction {
             Self::SnapshotFrames => "snapshot_frames",
             Self::CompareRenders => "compare_renders",
             Self::CreateVideo => "create_video",
+            Self::EditVideo => "edit_video",
             Self::DeckToVideo => "deck_to_video",
             Self::WebsiteToVideo => "website_to_video",
             Self::BrandKit => "brand_kit",
@@ -10430,6 +10440,7 @@ impl ZStudioAction {
             | Self::AnalyzeReference => false,
             Self::CreateImage
             | Self::EditImage
+            | Self::PatchProject
             | Self::CreateSvg
             | Self::CreateDiagram
             | Self::RenderTemplate
@@ -10440,6 +10451,7 @@ impl ZStudioAction {
             | Self::SnapshotFrames
             | Self::CompareRenders
             | Self::CreateVideo
+            | Self::EditVideo
             | Self::DeckToVideo
             | Self::WebsiteToVideo
             | Self::BrandKit => true,
@@ -10448,11 +10460,20 @@ impl ZStudioAction {
 }
 
 pub fn is_zstudio_args_mutating(args: &serde_json::Value) -> bool {
-    args.get("action")
+    let Some(action) = args
+        .get("action")
         .and_then(serde_json::Value::as_str)
         .and_then(ZStudioAction::parse)
-        .map(ZStudioAction::is_mutating)
-        .unwrap_or(true)
+    else {
+        return true;
+    };
+    if matches!(action, ZStudioAction::PatchProject)
+        && let Some(op) = args.get("op").and_then(serde_json::Value::as_str)
+        && matches!(op.trim().to_ascii_lowercase().as_str(), "list" | "inspect")
+    {
+        return false;
+    }
+    action.is_mutating()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

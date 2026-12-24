@@ -37,20 +37,24 @@ use zenko_zcraft::constants::{
 use zenko_zstudio::{
     BLEND_MODE_NAMES, BlendMode, BrandKitSpec, CANVAS_PRESETS, CaptionStyle,
     DEFAULT_STUDIO_AUDIO_RATE, DIAGRAM_KIND_NAMES, DeckToVideoOptions, DiagramSpec,
-    HtmlCompileOptions, HtmlRenderEngineMode, MAX_ANIM_FRAMES, PHOTO_LUT_PRESETS, PhotoOp,
-    SOUNDTRACK_KINDS, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS, STUDIO_RECIPES, STUDIO_TEMPLATES,
+    HtmlCompileOptions, HtmlRenderEngineMode, MAX_ANIM_FRAMES, NleClip, NleColorGrade,
+    NleEditSpec, NleOverlay, PHOTO_LUT_PRESETS, PhotoOp, ProjectPatchOp, SOUNDTRACK_KINDS,
+    STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS, STUDIO_RECIPES, STUDIO_TEMPLATES,
     STUDIO_VIDEO_FORMATS, SafeZoneProfile, SceneTransitionKind, SfxEvent, SfxKind, SoundtrackKind,
-    StudioAnimFormat, StudioCanvasSpec, StudioImageFormat, StudioMotionSpec, StudioVideoFormat,
-    VideoEncoderMode, ZStudioError, analyze_reference_gif_bytes, analyze_reference_rgba_sequence,
-    analyze_wav_audio, apply_brand_kit_to_motion, apply_photo_pipeline, compare_png_renders,
+    StudioAnimFormat, StudioCanvasSpec, StudioImageFormat, StudioMotionSpec, StudioProjectFile,
+    StudioProjectPayload, StudioVideoFormat, VideoEncoderMode, ZStudioError,
+    analyze_reference_gif_bytes, analyze_reference_rgba_sequence, analyze_wav_audio,
+    apply_brand_kit_to_motion, apply_photo_pipeline, apply_project_patches, compare_png_renders,
     compile_html_to_canvas, compile_html_to_motion, compile_markdown_to_motion_spec,
     compile_pdf_to_motion_spec, compile_pptx_to_motion_spec, compile_studio_recipe,
-    compile_website_to_motion_spec, concat_scene_wav_tracks, decode_image_rgba,
-    decode_png_to_rgba8, detect_browser_required_features, encode_pixmaps_to_animated_webp,
-    encode_pixmaps_to_apng, encode_pixmaps_to_gif, encode_pixmaps_to_video, encode_rgba8_to_webp,
-    extract_brand_from_html_or_css, ffmpeg_is_available, html_has_scene_blocks,
-    list_studio_recipes, list_studio_templates, mix_voice_bgm_and_sfx, parse_srt, parse_vtt,
-    reflow_motion_spec_for_preset, render_motion_storyboard_with_safe_zone, render_snapshot_frames,
+    compile_studio_template, compile_website_to_motion_spec, concat_scene_wav_tracks,
+    decode_image_rgba, decode_png_to_rgba8, detect_browser_required_features,
+    encode_pixmaps_to_animated_webp, encode_pixmaps_to_apng, encode_pixmaps_to_gif,
+    encode_pixmaps_to_video, encode_rgba8_to_webp, export_motion_to_otio_json,
+    export_nle_to_otio_json, extract_brand_from_html_or_css, ffmpeg_is_available,
+    html_has_scene_blocks, inspect_project, list_studio_recipes, list_studio_templates,
+    mix_voice_bgm_and_sfx, parse_srt, parse_vtt, reflow_motion_spec_for_preset,
+    render_motion_storyboard_with_safe_zone, render_nle_edit, render_snapshot_frames,
     render_studio_animation, render_studio_diagram, render_studio_scene, render_studio_template,
     render_studio_video, resolve_canvas_preset, rgba8_to_premul_pixmap, sanitize_slug,
     serialize_srt, split_text_to_caption_cues, synthesize_soundtrack_wav, wav_duration_sec,
@@ -100,12 +104,20 @@ impl Tool for ZStudioTool {
         let templates: Vec<&str> = STUDIO_TEMPLATES.iter().map(|t| t.id).collect();
         let themes: Vec<&str> = DOCUMENT_THEMES.iter().map(|t| t.id).collect();
         let props: serde_json::Map<String, Value> = [
-            ("action", json!({ "type": "string", "enum": ZSTUDIO_ACTIONS, "description": "Studio action: `list_templates`, `list_presets`, `list_recipes`, `render_template`, `render_recipe`, `render_html`, `create_diagram`, `create_svg`, `create_image`, `edit_image`, `render_storyboard`, `snapshot_frames`, `compare_renders`, `create_animation`, `create_video`, `deck_to_video`, `website_to_video`, `brand_kit`, `analyze_audio`, or `analyze_reference`." })),
+            ("action", json!({ "type": "string", "enum": ZSTUDIO_ACTIONS, "description": "Studio action: `list_templates`, `list_presets`, `list_recipes`, `render_template`, `render_recipe`, `render_html`, `create_diagram`, `create_svg`, `create_image`, `edit_image`, `patch_project`, `render_storyboard`, `snapshot_frames`, `compare_renders`, `create_animation`, `create_video`, `edit_video`, `deck_to_video`, `website_to_video`, `brand_kit`, `analyze_audio`, or `analyze_reference`." })),
             ("ops", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered non-destructive photo ops for `edit_image` (`resize`, `crop`, `trim`, `rotate`, `flip`, `adjust`, `curves`, `levels`, `auto_levels`, `color_grade` [presets: obsidian_cinema|vermilion_warm|arctic_cool|matte_film|high_contrast_bw|golden_hour], `lut_cube` [inline `cube_text` or `.cube` `path`], `blur`, `sharpen`, `vignette`, `grain`, `duotone`, `rounded_corners`, `border`, `chroma_key`, `overlay` [`path`, `x`, `y`, `opacity`, `blend_mode`])." })),
+            ("project", json!({ "type": "string", "description": "Project slug or `.zstudio.json` path for `patch_project` (defaults to `hub:zstudio/projects/<slug>.zstudio.json`)." })),
+            ("patches", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered surgical patch ops for `patch_project` (`set_theme`, `set_title`, `set_dimensions`, `set_fps`, `set_background`, `set_node`, `replace_node`, `add_layer`, `remove_node`, `add_scene`, `remove_scene`, `update_scene`, `reorder_scenes`, `add_track`, `remove_tracks`, `add_caption`, `clear_captions`)." })),
+            ("render", json!({ "type": "boolean", "description": "For `patch_project`: immediately render the created/patched/undone project to an image/SVG/PDF/video in the same call." })),
+            ("steps", json!({ "type": "integer", "description": "Number of undo/redo steps for `patch_project` (`op: undo|redo`, default 1)." })),
+            ("clips", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered video/GIF/image clips for `edit_video` (`path`, `start_sec`, `end_sec`, `duration_sec`, `speed` [0.25..4.0], `mute`, `volume_db`, `transition_in` [cut|crossfade|fade_black|wipe_left|wipe_up|slide_left|iris], `transition_sec`, `crop`, `rotate_deg`, `flip_h`, `flip_v`, `grade`)." })),
+            ("overlays", json!({ "type": "array", "items": { "type": "object" }, "description": "Timed PNG/WebP or inline ZStudio `canvas` overlays for `edit_video` (`path`|`canvas`, `x`, `y`, `width`, `height`, `start_sec`, `end_sec`, `opacity`)." })),
+            ("grade", json!({ "type": "object", "description": "Master color grade for `edit_video` (`preset`, `exposure`, `contrast`, `saturation`, `gamma`, `lut_cube_path`, `lut_cube_text`, `strength`)." })),
+            ("export_otio", json!({ "type": "boolean", "description": "Export a sibling OpenTimelineIO (`.otio`) timeline file alongside `create_video` or `edit_video` (importable in DaVinci Resolve, Premiere Pro, Kdenlive, Blender)." })),
             ("engine", json!({ "type": "string", "enum": ["auto", "pure_rust", "browser"], "description": "Execution engine for `render_html`: `auto` compiles standard HTML/CSS/Tailwind in pure Rust (~5-15ms, zero browser) and routes `<canvas>`/`<script>`/`backdrop-filter`/3D CSS/`@keyframes` through headless `zenko-browser`; `pure_rust` forces pure-Rust compilation; `browser` forces headless `zenko-browser` capture." })),
             ("duration_sec", json!({ "type": "number", "description": "Total duration in seconds for browser-captured animated `render_html` (when HTML uses JS/CSS animations instead of `<section data-scene data-duration>`)." })),
             ("output", json!({ "type": "string", "description": "Optional output path (defaults to `hub:zstudio/<slug>_<timestamp>.<ext>`). Extension infers format (`svg`, `png`, `webp`, `pdf`, `gif`, `mp4`, `webm`)." })),
-            ("format", json!({ "type": "string", "enum": ["svg", "png", "webp", "pdf", "gif", "apng", "animated_svg", "mp4", "webm"], "description": "Explicit output format (`svg`, `png`, `webp`, `pdf` for vector/raster stills; `gif`, `apng`, `webp`, `animated_svg` for animations; `mp4`, `webm` for videos)." })),
+            ("format", json!({ "type": "string", "enum": ["svg", "png", "webp", "pdf", "gif", "apng", "animated_svg", "mp4", "webm", "otio"], "description": "Explicit output format (`svg`, `png`, `webp`, `pdf` for vector/raster stills; `gif`, `apng`, `webp`, `animated_svg` for animations; `mp4`, `webm` for videos; `otio` for OpenTimelineIO timeline export)." })),
             ("encoder", json!({ "type": "string", "enum": ["auto", "pure_rust", "ffmpeg"], "description": "Video encoder mode (`auto` uses host ffmpeg when available and pure-Rust H.264 Baseline MP4 otherwise; `pure_rust` forces zero-external-dep pure-Rust MP4)." })),
             ("voiceover", json!({ "type": "boolean", "description": "Synthesize local Kokoro TTS narration audio per scene and auto-sync scene durations (gracefully falls back to silent + captions if Kokoro weights are not downloaded)." })),
             ("narration", json!({ "description": "Optional narration text (`string` for scene 0 or `string[]` mapped 1:1 to scenes) used for Kokoro TTS voiceover and/or burned captions." })),
@@ -146,7 +158,7 @@ impl Tool for ZStudioTool {
             ("export_srt", json!({ "type": "boolean", "description": "Write a sibling `.srt` subtitle file alongside the rendered video." })),
             ("recipe", json!({ "type": "string", "enum": STUDIO_RECIPES.iter().map(|r| r.id).collect::<Vec<_>>(), "description": "Named multi-scene recipe for `render_recipe`." })),
             ("brand_kit", json!({ "type": "string", "description": "Reusable Brand Kit slug stored under `hub:zstudio/brand_kits/<slug>.json`." })),
-            ("op", json!({ "type": "string", "enum": ["list", "get", "save", "extract"], "description": "Operation for `brand_kit` (`list`, `get`, `save`, `extract`)." })),
+            ("op", json!({ "type": "string", "enum": ["list", "get", "save", "extract", "create", "inspect", "patch", "undo", "redo", "render"], "description": "Sub-operation for `brand_kit` (`list`, `get`, `save`, `extract`) or `patch_project` (`create`, `inspect`, `patch`, `undo`, `redo`, `render`, `list`)." })),
             ("variants", json!({ "type": "array", "items": { "type": "string" }, "description": "Multi-aspect reflow presets exported in one pass (e.g. `[\"hd_720p\", \"portrait_reel\", \"square\"]`)." })),
             ("safe_zone", json!({ "type": "string", "enum": ["auto", "none", "youtube_16x9", "tiktok_9x16", "reels_9x16", "youtube_shorts_9x16", "square_1x1"], "description": "Platform safe-zone profile for `render_storyboard` QA audit." })),
             ("at_sec", json!({ "type": "array", "items": { "type": "number" }, "description": "Arbitrary timestamp list (seconds) for `snapshot_frames`." })),
@@ -213,11 +225,13 @@ impl Tool for ZStudioTool {
                 handle_create_scene(ctx, &args, fmt).await
             }
             ZStudioAction::EditImage => handle_edit_image(ctx, &args).await,
+            ZStudioAction::PatchProject => handle_patch_project(ctx, raw_action, &args).await,
             ZStudioAction::CreateAnimation => handle_create_animation(ctx, &args).await,
             ZStudioAction::RenderStoryboard => handle_render_storyboard(ctx, &args).await,
             ZStudioAction::SnapshotFrames => handle_snapshot_frames(ctx, &args).await,
             ZStudioAction::CompareRenders => handle_compare_renders(ctx, &args).await,
             ZStudioAction::CreateVideo => handle_create_video(ctx, &args).await,
+            ZStudioAction::EditVideo => handle_edit_video(ctx, raw_action, &args).await,
             ZStudioAction::DeckToVideo => handle_deck_to_video(ctx, &args).await,
             ZStudioAction::WebsiteToVideo => handle_website_to_video(ctx, &args).await,
             ZStudioAction::BrandKit => handle_brand_kit(ctx, &args).await,
@@ -435,9 +449,17 @@ fn parse_motion_spec(args: &Value) -> std::result::Result<StudioMotionSpec, ZStu
             "sfx_events",
             "srt_path",
             "export_srt",
+            "export_otio",
             "recipe",
             "brand_kit",
             "op",
+            "project",
+            "patches",
+            "render",
+            "steps",
+            "clips",
+            "overlays",
+            "grade",
             "variants",
             "safe_zone",
             "at_sec",
@@ -948,13 +970,19 @@ async fn handle_create_video(
         .await;
     }
 
+    let want_otio = args
+        .get("export_otio")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let spec_for_otio = want_otio.then(|| spec.clone());
+
     let (bytes, receipt) = tokio::task::spawn_blocking(move || {
         render_studio_video(&spec, fmt, encoder_mode, wav_for_render.as_deref())
     })
     .await
     .map_err(|e| ZStudioError::render(format!("zstudio video worker failed: {e}")))??;
 
-    finalize_video_output(
+    let mut out = finalize_video_output(
         ctx,
         args,
         "create_video",
@@ -965,7 +993,12 @@ async fn handle_create_video(
         voiceover,
         srt_text,
     )
-    .await
+    .await?;
+
+    if let Some(otio_spec) = spec_for_otio {
+        attach_motion_otio_sibling(ctx, args, &mut out, &otio_spec).await;
+    }
+    Ok(out)
 }
 
 fn extract_variants_list(args: &Value) -> Option<Vec<String>> {
@@ -3286,6 +3319,1009 @@ async fn handle_edit_image(
         "vision_attached": vision_attached,
     }));
     Ok(output)
+}
+
+// ── Wave 4: Patchable `.zstudio.json` Project Command Bus ────────────────────
+
+fn zstudio_projects_dir(ctx: &ToolContext) -> PathBuf {
+    ctx.hub_dir.join(HUB_SUBDIR_ZSTUDIO).join("projects")
+}
+
+fn resolve_project_path(
+    ctx: &ToolContext,
+    args: &Value,
+    must_exist: bool,
+) -> std::result::Result<(String, PathBuf), ZStudioError> {
+    let raw = args
+        .get("project")
+        .or_else(|| args.get("path"))
+        .or_else(|| args.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ZStudioError::invalid_arg(
+                "missing `project` (slug or `.zstudio.json` path) for `patch_project`",
+                "Pass `project: \"my-promo\"` or `path: \"hub:zstudio/projects/my-promo.zstudio.json\"`.",
+            )
+        })?;
+
+    if raw.contains('/') || raw.contains(':') || raw.ends_with(".json") {
+        let resolved = if must_exist {
+            resolve_readable_path_for_session(
+                &ctx.workspace_dir,
+                &ctx.hub_dir,
+                &ctx.data_dir,
+                &ctx.session_id,
+                raw,
+                true,
+            )
+            .map_err(|e| {
+                ZStudioError::invalid_arg(
+                    format!("project path `{raw}` rejected: {e}"),
+                    "Provide a valid `.zstudio.json` path inside workspace or `hub:zstudio/projects/`.",
+                )
+            })?
+        } else {
+            resolve_output_path(ctx, raw)?
+        };
+        let stem = resolved
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(|s| s.trim_end_matches(".zstudio"))
+            .filter(|s| !s.is_empty())
+            .unwrap_or("project")
+            .to_string();
+        Ok((stem, resolved))
+    } else {
+        let slug = sanitize_slug(raw);
+        let rel = format!("hub:{HUB_SUBDIR_ZSTUDIO}/projects/{slug}.zstudio.json");
+        let resolved = resolve_output_path(ctx, &rel)?;
+        if must_exist && !resolved.exists() {
+            return Err(ZStudioError::invalid_arg(
+                format!("project `{slug}` not found at `{rel}`"),
+                "Create it first with `patch_project` (`op: \"create\"`) or run `op: \"list\"`.",
+            ));
+        }
+        Ok((slug, resolved))
+    }
+}
+
+async fn write_project_file_atomic(
+    path: &Path,
+    file: &StudioProjectFile,
+) -> std::result::Result<usize, ZStudioError> {
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let is_symlink = tokio::fs::symlink_metadata(path)
+        .await
+        .is_ok_and(|m| m.file_type().is_symlink());
+    if is_symlink {
+        return Err(ZStudioError::invalid_arg(
+            "refusing to overwrite symlink project path",
+            "Write `.zstudio.json` to a regular file path.",
+        ));
+    }
+    let serialized = serde_json::to_string_pretty(file)
+        .map_err(|e| ZStudioError::encode(format!("project JSON serialization failed: {e}")))?;
+    let len = serialized.len();
+    tokio::fs::write(path, serialized.as_bytes()).await?;
+    Ok(len)
+}
+
+async fn read_project_file(path: &Path) -> std::result::Result<StudioProjectFile, ZStudioError> {
+    let bytes = tokio::fs::read(path).await?;
+    if bytes.len() as u64 > MAX_DOC_FILE_BYTES {
+        return Err(ZStudioError::invalid_arg(
+            "project file exceeds 32 MiB limit",
+            "Keep `.zstudio.json` projects under 32 MiB.",
+        ));
+    }
+    serde_json::from_slice(&bytes).map_err(|e| {
+        ZStudioError::invalid_arg(
+            format!("invalid `.zstudio.json` project file: {e}"),
+            "Ensure the file was created by `zstudio` (`patch_project`).",
+        )
+    })
+}
+
+async fn render_project_payload(
+    ctx: &ToolContext,
+    args: &Value,
+    file: &StudioProjectFile,
+    project_display: &str,
+    extra_meta: Value,
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    match &file.project {
+        StudioProjectPayload::Canvas(spec) => {
+            let fmt = resolve_format(args, StudioImageFormat::Png);
+            let spec_owned = spec.clone();
+            let (bytes, receipt) =
+                tokio::task::spawn_blocking(move || render_studio_scene(&spec_owned, fmt))
+                    .await
+                    .map_err(|e| ZStudioError::render(format!("project render failed: {e}")))??;
+
+            let stem = spec
+                .title
+                .as_deref()
+                .unwrap_or(&file.name)
+                .to_string();
+            let raw_out = args
+                .get("output")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| default_vault_output(&stem, fmt.extension()));
+            let out_path = resolve_output_path(ctx, &raw_out)?;
+            let vault_ref = write_output_with_vault(ctx, args, &out_path, &bytes).await?;
+            let display_out =
+                format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+
+            let attach_preview = args
+                .get("attach_preview")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let vision_attached = attach_preview
+                && matches!(fmt, StudioImageFormat::Png | StudioImageFormat::Webp)
+                && !bytes.is_empty()
+                && bytes.len() <= ZCRAFT_VISION_MAX_IMAGE_BYTES;
+
+            let mut obj = json!({
+                "success": true,
+                "action": "patch_project",
+                "project_path": project_display,
+                "project": file.name,
+                "revision": file.revision,
+                "rendered": true,
+                "output": display_out,
+                "vault_path": vault_ref,
+                "format": receipt.format,
+                "mime_type": fmt.mime_type(),
+                "width": receipt.width,
+                "height": receipt.height,
+                "bytes": receipt.bytes,
+                "audit": receipt.audit,
+            });
+            if let (Some(dst), Some(src)) = (obj.as_object_mut(), extra_meta.as_object()) {
+                for (k, v) in src {
+                    dst.insert(k.clone(), v.clone());
+                }
+            }
+            let mut out = ToolOutput::ok(obj.to_string());
+            out.metadata = Some(json!({
+                "path": out_path.display().to_string(),
+                "hub_path": vault_ref,
+                "bytes": bytes.len(),
+                "vision_attached": vision_attached,
+            }));
+            Ok(out)
+        }
+        StudioProjectPayload::Motion(spec) => {
+            let mut motion_spec = spec.clone();
+            let raw_fmt = args
+                .get("format")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_else(|| "mp4".into());
+
+            if matches!(raw_fmt.as_str(), "gif" | "apng" | "webp" | "animated_svg") {
+                let anim_fmt = match raw_fmt.as_str() {
+                    "apng" => StudioAnimFormat::Apng,
+                    "webp" => StudioAnimFormat::Webp,
+                    "animated_svg" => StudioAnimFormat::AnimatedSvg,
+                    _ => StudioAnimFormat::Gif,
+                };
+                let (bytes, receipt) = tokio::task::spawn_blocking(move || {
+                    render_studio_animation(&motion_spec, anim_fmt)
+                })
+                .await
+                .map_err(|e| ZStudioError::render(format!("project anim worker failed: {e}")))??;
+                let raw_out = args
+                    .get("output")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| default_vault_output(&file.name, anim_fmt.extension()));
+                let out_path = resolve_output_path(ctx, &raw_out)?;
+                let vault_ref = write_output_with_vault(ctx, args, &out_path, &bytes).await?;
+                let display_out =
+                    format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+                let mut obj = json!({
+                    "success": true,
+                    "action": "patch_project",
+                    "project_path": project_display,
+                    "project": file.name,
+                    "revision": file.revision,
+                    "rendered": true,
+                    "output": display_out,
+                    "vault_path": vault_ref,
+                    "format": receipt.format,
+                    "mime_type": anim_fmt.mime_type(),
+                    "width": receipt.width,
+                    "height": receipt.height,
+                    "fps": receipt.fps,
+                    "total_frames": receipt.total_frames,
+                    "duration_sec": receipt.duration_sec,
+                    "bytes": receipt.bytes,
+                });
+                if let (Some(dst), Some(src)) = (obj.as_object_mut(), extra_meta.as_object()) {
+                    for (k, v) in src {
+                        dst.insert(k.clone(), v.clone());
+                    }
+                }
+                let mut out = ToolOutput::ok(obj.to_string());
+                out.metadata = Some(json!({
+                    "path": out_path.display().to_string(),
+                    "hub_path": vault_ref,
+                    "bytes": bytes.len(),
+                    "vision_attached": false,
+                }));
+                Ok(out)
+            } else {
+                let vfmt = resolve_video_format(args, StudioVideoFormat::Mp4);
+                let encoder_mode = resolve_video_encoder_mode(args);
+                let scripts = extract_narration_overrides(args, motion_spec.scenes.len());
+                let voiceover =
+                    synthesize_scene_voiceover(ctx, args, &mut motion_spec, &scripts).await;
+                let (wav_for_render, srt_text) = prepare_audio_and_subtitles(
+                    ctx,
+                    args,
+                    &mut motion_spec,
+                    voiceover.wav_bytes.clone(),
+                )
+                .await?;
+                let want_otio = args
+                    .get("export_otio")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let otio_spec = want_otio.then(|| motion_spec.clone());
+                let (bytes, receipt) = tokio::task::spawn_blocking(move || {
+                    render_studio_video(&motion_spec, vfmt, encoder_mode, wav_for_render.as_deref())
+                })
+                .await
+                .map_err(|e| ZStudioError::render(format!("project video worker failed: {e}")))??;
+                let mut out = finalize_video_output(
+                    ctx,
+                    args,
+                    "patch_project",
+                    &file.name,
+                    vfmt,
+                    bytes,
+                    receipt,
+                    voiceover,
+                    srt_text,
+                )
+                .await?;
+                if let Some(ref os) = otio_spec {
+                    attach_motion_otio_sibling(ctx, args, &mut out, os).await;
+                }
+                if let Ok(mut parsed) = serde_json::from_str::<Value>(&out.content)
+                    && let Some(dst) = parsed.as_object_mut()
+                {
+                    dst.insert("project_path".into(), json!(project_display));
+                    dst.insert("project".into(), json!(file.name));
+                    dst.insert("revision".into(), json!(file.revision));
+                    dst.insert("rendered".into(), json!(true));
+                    if let Some(src) = extra_meta.as_object() {
+                        for (k, v) in src {
+                            dst.insert(k.clone(), v.clone());
+                        }
+                    }
+                    out.content = parsed.to_string();
+                }
+                Ok(out)
+            }
+        }
+    }
+}
+
+async fn handle_patch_project(
+    ctx: &ToolContext,
+    raw_action: &str,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    let raw_op = args
+        .get("op")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| match raw_action.trim().to_ascii_lowercase().as_str() {
+            "undo_project" => "undo".into(),
+            "redo_project" => "redo".into(),
+            _ if args.get("patches").and_then(Value::as_array).is_some() => "patch".into(),
+            _ if args.get("scenes").is_some()
+                || args.get("root").is_some()
+                || args.get("layers").is_some()
+                || args.get("canvas").is_some()
+                || args.get("template").is_some() =>
+            {
+                "create".into()
+            }
+            _ if args.get("project").is_some() || args.get("path").is_some() => "inspect".into(),
+            _ => "list".into(),
+        });
+
+    match raw_op.as_str() {
+        "list" => {
+            let dir = zstudio_projects_dir(ctx);
+            let mut items = Vec::new();
+            if let Ok(mut rd) = tokio::fs::read_dir(&dir).await {
+                while let Ok(Some(ent)) = rd.next_entry().await {
+                    let p = ent.path();
+                    if p.extension().and_then(|e| e.to_str()) != Some("json") {
+                        continue;
+                    }
+                    if let Ok(proj) = read_project_file(&p).await {
+                        let summary = inspect_project(&proj);
+                        let rel = format_display_rel_path(
+                            &p,
+                            &ctx.workspace_dir,
+                            &ctx.hub_dir,
+                            &p.display().to_string(),
+                        );
+                        items.push(json!({
+                            "name": summary.name,
+                            "path": rel,
+                            "kind": summary.kind,
+                            "revision": summary.revision,
+                            "scene_count": summary.scene_count,
+                            "node_ids": summary.node_ids,
+                            "undo_depth": summary.undo_depth,
+                        }));
+                    }
+                }
+            }
+            Ok(ToolOutput::ok(
+                json!({
+                    "success": true,
+                    "action": "patch_project",
+                    "op": "list",
+                    "count": items.len(),
+                    "projects": items,
+                })
+                .to_string(),
+            ))
+        }
+        "create" | "save" => {
+            let (name, path) = resolve_project_path(ctx, args, false)?;
+            let file = if args.get("scenes").and_then(Value::as_array).is_some() {
+                let spec = parse_motion_spec(args)?;
+                StudioProjectFile::new_motion(name.clone(), spec)
+            } else if let Some(tpl) = args
+                .get("template")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let theme = args
+                    .get("theme")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                let preset = args
+                    .get("preset")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                let canvas = compile_studio_template(tpl, args.get("data"), theme, preset)?;
+                StudioProjectFile::new_canvas(name.clone(), canvas)
+            } else {
+                let canvas_val = if let Some(c) = args.get("canvas") {
+                    c.clone()
+                } else {
+                    let mut v = args.clone();
+                    if let Some(obj) = v.as_object_mut() {
+                        for k in [
+                            "action",
+                            "op",
+                            "project",
+                            "path",
+                            "name",
+                            "patches",
+                            "render",
+                            "output",
+                            "format",
+                            "save_to_vault",
+                            "attach_preview",
+                            "export_otio",
+                        ] {
+                            obj.remove(k);
+                        }
+                    }
+                    v
+                };
+                let canvas: StudioCanvasSpec = serde_json::from_value(canvas_val).map_err(|e| {
+                    ZStudioError::invalid_arg(
+                        format!("invalid canvas project spec: {e}"),
+                        "Pass `root`/`layers`, `template`, `canvas`, or `scenes` (for motion projects).",
+                    )
+                })?;
+                StudioProjectFile::new_canvas(name.clone(), canvas)
+            };
+
+            let bytes_written = write_project_file_atomic(&path, &file).await?;
+            let display_proj = format_display_rel_path(
+                &path,
+                &ctx.workspace_dir,
+                &ctx.hub_dir,
+                &path.display().to_string(),
+            );
+            let summary = inspect_project(&file);
+
+            if args.get("render").and_then(Value::as_bool).unwrap_or(false) {
+                return render_project_payload(
+                    ctx,
+                    args,
+                    &file,
+                    &display_proj,
+                    json!({ "op": "create", "summary": summary }),
+                )
+                .await;
+            }
+
+            Ok(ToolOutput::ok(
+                json!({
+                    "success": true,
+                    "action": "patch_project",
+                    "op": "create",
+                    "project_path": display_proj,
+                    "bytes": bytes_written,
+                    "summary": summary,
+                })
+                .to_string(),
+            ))
+        }
+        "inspect" | "get" => {
+            let (_, path) = resolve_project_path(ctx, args, true)?;
+            let file = read_project_file(&path).await?;
+            let summary = inspect_project(&file);
+            let display_proj = format_display_rel_path(
+                &path,
+                &ctx.workspace_dir,
+                &ctx.hub_dir,
+                &path.display().to_string(),
+            );
+            Ok(ToolOutput::ok(
+                json!({
+                    "success": true,
+                    "action": "patch_project",
+                    "op": "inspect",
+                    "project_path": display_proj,
+                    "summary": summary,
+                })
+                .to_string(),
+            ))
+        }
+        "patch" => {
+            let (_, path) = resolve_project_path(ctx, args, true)?;
+            let mut file = read_project_file(&path).await?;
+            let raw_patches = args
+                .get("patches")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    ZStudioError::invalid_arg(
+                        "missing `patches` array for `patch_project` (`op: \"patch\"`)",
+                        "Pass `patches: [{ op: \"set_node\", target_id: \"...\", ... }]`.",
+                    )
+                })?;
+            let mut ops: Vec<ProjectPatchOp> = Vec::with_capacity(raw_patches.len());
+            for (idx, item) in raw_patches.iter().enumerate() {
+                let parsed: ProjectPatchOp = serde_json::from_value(item.clone()).map_err(|e| {
+                    ZStudioError::invalid_arg(
+                        format!("invalid patch at patches[{idx}]: {e}"),
+                        "Check op name (`set_theme`, `set_title`, `set_dimensions`, `set_fps`, `set_background`, `set_node`, `replace_node`, `add_layer`, `remove_node`, `add_scene`, `remove_scene`, `update_scene`, `reorder_scenes`, `add_track`, `remove_tracks`, `add_caption`, `clear_captions`).",
+                    )
+                })?;
+                ops.push(parsed);
+            }
+            let receipt = apply_project_patches(&mut file, &ops)?;
+            write_project_file_atomic(&path, &file).await?;
+            let display_proj = format_display_rel_path(
+                &path,
+                &ctx.workspace_dir,
+                &ctx.hub_dir,
+                &path.display().to_string(),
+            );
+
+            let want_render = args.get("render").and_then(Value::as_bool).unwrap_or_else(|| {
+                args.get("output").is_some() || args.get("format").is_some()
+            });
+            if want_render {
+                return render_project_payload(
+                    ctx,
+                    args,
+                    &file,
+                    &display_proj,
+                    json!({ "op": "patch", "patch_receipt": receipt }),
+                )
+                .await;
+            }
+
+            Ok(ToolOutput::ok(
+                json!({
+                    "success": true,
+                    "action": "patch_project",
+                    "op": "patch",
+                    "project_path": display_proj,
+                    "patch_receipt": receipt,
+                    "summary": inspect_project(&file),
+                })
+                .to_string(),
+            ))
+        }
+        "undo" => {
+            let (_, path) = resolve_project_path(ctx, args, true)?;
+            let mut file = read_project_file(&path).await?;
+            let steps = args.get("steps").and_then(Value::as_u64).unwrap_or(1) as usize;
+            let undone = file.undo(steps)?;
+            write_project_file_atomic(&path, &file).await?;
+            let display_proj = format_display_rel_path(
+                &path,
+                &ctx.workspace_dir,
+                &ctx.hub_dir,
+                &path.display().to_string(),
+            );
+            if args.get("render").and_then(Value::as_bool).unwrap_or(false) {
+                return render_project_payload(
+                    ctx,
+                    args,
+                    &file,
+                    &display_proj,
+                    json!({ "op": "undo", "steps_undone": undone }),
+                )
+                .await;
+            }
+            Ok(ToolOutput::ok(
+                json!({
+                    "success": true,
+                    "action": "patch_project",
+                    "op": "undo",
+                    "steps_undone": undone,
+                    "project_path": display_proj,
+                    "summary": inspect_project(&file),
+                })
+                .to_string(),
+            ))
+        }
+        "redo" => {
+            let (_, path) = resolve_project_path(ctx, args, true)?;
+            let mut file = read_project_file(&path).await?;
+            let steps = args.get("steps").and_then(Value::as_u64).unwrap_or(1) as usize;
+            let redone = file.redo(steps)?;
+            write_project_file_atomic(&path, &file).await?;
+            let display_proj = format_display_rel_path(
+                &path,
+                &ctx.workspace_dir,
+                &ctx.hub_dir,
+                &path.display().to_string(),
+            );
+            if args.get("render").and_then(Value::as_bool).unwrap_or(false) {
+                return render_project_payload(
+                    ctx,
+                    args,
+                    &file,
+                    &display_proj,
+                    json!({ "op": "redo", "steps_redone": redone }),
+                )
+                .await;
+            }
+            Ok(ToolOutput::ok(
+                json!({
+                    "success": true,
+                    "action": "patch_project",
+                    "op": "redo",
+                    "steps_redone": redone,
+                    "project_path": display_proj,
+                    "summary": inspect_project(&file),
+                })
+                .to_string(),
+            ))
+        }
+        "render" => {
+            let (_, path) = resolve_project_path(ctx, args, true)?;
+            let file = read_project_file(&path).await?;
+            let display_proj = format_display_rel_path(
+                &path,
+                &ctx.workspace_dir,
+                &ctx.hub_dir,
+                &path.display().to_string(),
+            );
+            render_project_payload(ctx, args, &file, &display_proj, json!({ "op": "render" })).await
+        }
+        other => Err(ZStudioError::invalid_arg(
+            format!("unknown `patch_project` op `{other}`"),
+            "Valid ops: `create`, `inspect`, `patch`, `undo`, `redo`, `render`, `list`.",
+        )),
+    }
+}
+
+// ── Wave 4: Nonlinear Video Editor (`edit_video`) + OpenTimelineIO (.otio) ───
+
+async fn attach_motion_otio_sibling(
+    ctx: &ToolContext,
+    args: &Value,
+    out: &mut ToolOutput,
+    spec: &StudioMotionSpec,
+) {
+    let Ok(mut parsed) = serde_json::from_str::<Value>(&out.content) else {
+        return;
+    };
+    let video_path = out
+        .metadata
+        .as_ref()
+        .and_then(|m| m.get("path"))
+        .and_then(Value::as_str);
+    let Some(vp) = video_path else {
+        return;
+    };
+    let otio_path = Path::new(vp).with_extension("otio");
+    let media_url = parsed.get("output").and_then(Value::as_str);
+    let Ok(otio_json) = export_motion_to_otio_json(spec, media_url) else {
+        return;
+    };
+    if write_output_with_vault(ctx, args, &otio_path, otio_json.as_bytes())
+        .await
+        .is_ok()
+    {
+        let display_otio = format_display_rel_path(
+            &otio_path,
+            &ctx.workspace_dir,
+            &ctx.hub_dir,
+            &otio_path.display().to_string(),
+        );
+        if let Some(obj) = parsed.as_object_mut() {
+            obj.insert("otio_output".into(), json!(display_otio));
+            out.content = parsed.to_string();
+        }
+    }
+}
+
+fn resolve_jailed_clip_file(
+    ctx: &ToolContext,
+    raw: &str,
+) -> std::result::Result<String, ZStudioError> {
+    let resolved = resolve_readable_path_for_session(
+        &ctx.workspace_dir,
+        &ctx.hub_dir,
+        &ctx.data_dir,
+        &ctx.session_id,
+        raw,
+        true,
+    )
+    .map_err(|e| {
+        ZStudioError::invalid_arg(
+            format!("clip/media path `{raw}` rejected: {e}"),
+            "Provide a valid file inside workspace, `hub:`, or `artifact:`.",
+        )
+    })?;
+    Ok(resolved.display().to_string())
+}
+
+fn jail_nle_grade(
+    ctx: &ToolContext,
+    grade: &mut NleColorGrade,
+) -> std::result::Result<(), ZStudioError> {
+    if let Some(ref raw_lut) = grade.lut_cube_path.clone()
+        && !raw_lut.trim().is_empty()
+    {
+        grade.lut_cube_path = Some(resolve_jailed_clip_file(ctx, raw_lut)?);
+    }
+    Ok(())
+}
+
+async fn handle_edit_video(
+    ctx: &ToolContext,
+    raw_action: &str,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    // Parse clips array OR single-clip shorthand (`path` + `start_sec`/`end_sec`/`speed`/etc.)
+    let mut clips: Vec<NleClip> = if let Some(arr) = args.get("clips").and_then(Value::as_array) {
+        let mut out = Vec::with_capacity(arr.len());
+        for (i, item) in arr.iter().enumerate() {
+            let parsed: NleClip = serde_json::from_value(item.clone()).map_err(|e| {
+                ZStudioError::invalid_arg(
+                    format!("invalid clip at clips[{i}]: {e}"),
+                    "Each clip requires `path` and optional `start_sec`, `end_sec`, `duration_sec`, `speed`, `mute`, `volume_db`, `transition_in`, `transition_sec`, `crop`, `rotate_deg`, `flip_h`, `flip_v`, `grade`.",
+                )
+            })?;
+            out.push(parsed);
+        }
+        out
+    } else if let Some(single_path) = args
+        .get("path")
+        .or_else(|| args.get("input"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let mut single = NleClip {
+            path: single_path.to_string(),
+            start_sec: args.get("start_sec").and_then(Value::as_f64),
+            end_sec: args.get("end_sec").and_then(Value::as_f64),
+            duration_sec: args.get("duration_sec").and_then(Value::as_f64),
+            speed: args.get("speed").and_then(Value::as_f64).map(|v| v as f32),
+            mute: args.get("mute").and_then(Value::as_bool).unwrap_or(false),
+            volume_db: args.get("volume_db").and_then(Value::as_f64).map(|v| v as f32),
+            rotate_deg: args
+                .get("rotate_deg")
+                .and_then(Value::as_i64)
+                .map(|v| v as i32),
+            flip_h: args.get("flip_h").and_then(Value::as_bool).unwrap_or(false),
+            flip_v: args.get("flip_v").and_then(Value::as_bool).unwrap_or(false),
+            ..Default::default()
+        };
+        if let Some(crop_val) = args.get("crop")
+            && let Ok(c) = serde_json::from_value::<[u32; 4]>(crop_val.clone())
+        {
+            single.crop = Some(c);
+        }
+        vec![single]
+    } else {
+        return Err(ZStudioError::invalid_arg(
+            "missing `clips` array (or `path`) for `edit_video`",
+            "Pass `clips: [{ path: \"hub:zstudio/clip.mp4\", start_sec: 0.0, end_sec: 3.0 }]`.",
+        ));
+    };
+
+    for clip in &mut clips {
+        clip.path = resolve_jailed_clip_file(ctx, &clip.path)?;
+        if let Some(ref mut g) = clip.grade {
+            jail_nle_grade(ctx, g)?;
+        }
+    }
+
+    let mut overlays: Vec<NleOverlay> = if let Some(arr) = args.get("overlays").and_then(Value::as_array) {
+        let mut out = Vec::with_capacity(arr.len());
+        for (i, item) in arr.iter().enumerate() {
+            let mut ov: NleOverlay = serde_json::from_value(item.clone()).map_err(|e| {
+                ZStudioError::invalid_arg(
+                    format!("invalid overlay at overlays[{i}]: {e}"),
+                    "Each overlay takes `path` or `canvas`, plus `x`, `y`, `width`, `height`, `start_sec`, `end_sec`, `opacity`.",
+                )
+            })?;
+            if let Some(ref raw_ov) = ov.path.clone()
+                && !raw_ov.trim().is_empty()
+            {
+                ov.path = Some(resolve_jailed_clip_file(ctx, raw_ov)?);
+            }
+            out.push(ov);
+        }
+        out
+    } else {
+        Vec::new()
+    };
+
+    let mut master_grade: Option<NleColorGrade> = args
+        .get("grade")
+        .and_then(|v| serde_json::from_value::<NleColorGrade>(v.clone()).ok());
+    if let Some(ref mut g) = master_grade {
+        jail_nle_grade(ctx, g)?;
+    }
+
+    let mut captions: Vec<zenko_zstudio::CaptionCue> = args
+        .get("captions")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    if let Some(srt_raw) = args
+        .get("srt_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let (srt_resolved, srt_bytes) = read_jailed_media_bytes(ctx, srt_raw).await?;
+        let text = String::from_utf8_lossy(&srt_bytes);
+        let parsed = if srt_resolved
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("vtt"))
+        {
+            parse_vtt(&text)
+        } else {
+            parse_srt(&text)
+        };
+        captions.extend(parsed);
+    }
+
+    let spec = NleEditSpec {
+        title: args
+            .get("title")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        preset: args
+            .get("preset")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        width: args.get("width").and_then(Value::as_u64).map(|v| v as u32),
+        height: args.get("height").and_then(Value::as_u64).map(|v| v as u32),
+        fps: args.get("fps").and_then(Value::as_u64).map(|v| v as u16),
+        theme: args
+            .get("theme")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        clips,
+        overlays: std::mem::take(&mut overlays),
+        grade: master_grade,
+        captions,
+    };
+
+    let stem = spec
+        .title
+        .as_deref()
+        .unwrap_or("edited-video")
+        .to_string();
+
+    let raw_fmt = args
+        .get("format")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+
+    // Direct OpenTimelineIO (.otio) export mode
+    if raw_fmt == "otio" || raw_action.trim().eq_ignore_ascii_case("export_otio") {
+        let otio_json = export_nle_to_otio_json(&spec)?;
+        let raw_out = args
+            .get("output")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| default_vault_output(&stem, "otio"));
+        let out_path = resolve_output_path(ctx, &raw_out)?;
+        let vault_ref = write_output_with_vault(ctx, args, &out_path, otio_json.as_bytes()).await?;
+        let display_out =
+            format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+        let mut out = ToolOutput::ok(
+            json!({
+                "success": true,
+                "action": "edit_video",
+                "output": display_out,
+                "vault_path": vault_ref,
+                "format": "otio",
+                "clip_count": spec.clips.len(),
+                "overlay_count": spec.overlays.len(),
+                "bytes": otio_json.len(),
+            })
+            .to_string(),
+        );
+        out.metadata = Some(json!({
+            "path": out_path.display().to_string(),
+            "hub_path": vault_ref,
+            "bytes": otio_json.len(),
+            "vision_attached": false,
+        }));
+        return Ok(out);
+    }
+
+    // Optional soundtrack / BGM / SFX audio mix for edited video
+    let est_dur = spec.estimate_duration_sec();
+    let bgm_wav = if let Some(bgm_raw) = args
+        .get("bgm_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let (_, bytes) = read_jailed_media_bytes(ctx, bgm_raw).await?;
+        Some(bytes)
+    } else if let Some(st_kind) = args
+        .get("soundtrack")
+        .or_else(|| args.get("ambient_sound"))
+        .and_then(Value::as_str)
+        .and_then(SoundtrackKind::parse)
+    {
+        let wav = tokio::task::spawn_blocking(move || {
+            synthesize_soundtrack_wav(st_kind, est_dur + 1.0, DEFAULT_STUDIO_AUDIO_RATE, 42)
+        })
+        .await
+        .map_err(|e| ZStudioError::render(format!("soundtrack synth failed: {e}")))?;
+        Some(wav)
+    } else {
+        None
+    };
+
+    let sfx: Vec<SfxEvent> = args
+        .get("sfx_events")
+        .and_then(|v| serde_json::from_value::<Vec<SfxEvent>>(v.clone()).ok())
+        .unwrap_or_default();
+    let bgm_base_db = args
+        .get("bgm_base_db")
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .unwrap_or(-16.0);
+    let audio_wav = if bgm_wav.is_some() || !sfx.is_empty() {
+        let mixed = tokio::task::spawn_blocking(move || {
+            mix_voice_bgm_and_sfx(None, bgm_wav.as_deref(), &sfx, est_dur + 1.0, bgm_base_db, -12.0)
+        })
+        .await
+        .map_err(|e| ZStudioError::render(format!("NLE audio mix failed: {e}")))??;
+        Some(mixed)
+    } else {
+        None
+    };
+
+    let fmt = resolve_video_format(args, StudioVideoFormat::Mp4);
+    let encoder_mode = resolve_video_encoder_mode(args);
+    let spec_for_worker = spec.clone();
+
+    let (bytes, receipt) = tokio::task::spawn_blocking(move || {
+        render_nle_edit(&spec_for_worker, fmt, encoder_mode, audio_wav.as_deref())
+    })
+    .await
+    .map_err(|e| ZStudioError::render(format!("edit_video worker failed: {e}")))??;
+
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| default_vault_output(&stem, fmt.extension()));
+    let out_path = resolve_output_path(ctx, &raw_out)?;
+    let vault_ref = write_output_with_vault(ctx, args, &out_path, &bytes).await?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+
+    let otio_display = if args
+        .get("export_otio")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        && let Ok(otio_json) = export_nle_to_otio_json(&spec)
+    {
+        let otio_path = out_path.with_extension("otio");
+        let _ = write_output_with_vault(ctx, args, &otio_path, otio_json.as_bytes()).await;
+        Some(format_display_rel_path(
+            &otio_path,
+            &ctx.workspace_dir,
+            &ctx.hub_dir,
+            &otio_path.display().to_string(),
+        ))
+    } else {
+        None
+    };
+
+    let srt_display = if args.get("export_srt").and_then(Value::as_bool).unwrap_or(false)
+        && !spec.captions.is_empty()
+    {
+        let srt = serialize_srt(&spec.captions);
+        let srt_path = out_path.with_extension("srt");
+        let _ = write_output_with_vault(ctx, args, &srt_path, srt.as_bytes()).await;
+        Some(format_display_rel_path(
+            &srt_path,
+            &ctx.workspace_dir,
+            &ctx.hub_dir,
+            &srt_path.display().to_string(),
+        ))
+    } else {
+        None
+    };
+
+    let payload = json!({
+        "success": true,
+        "action": "edit_video",
+        "output": display_out,
+        "vault_path": vault_ref,
+        "otio_output": otio_display,
+        "srt_output": srt_display,
+        "format": receipt.format,
+        "mime_type": fmt.mime_type(),
+        "encoder_used": receipt.encoder_used,
+        "width": receipt.width,
+        "height": receipt.height,
+        "fps": receipt.fps,
+        "clip_count": receipt.clip_count,
+        "overlay_count": receipt.overlay_count,
+        "duration_sec": receipt.duration_sec,
+        "has_audio": receipt.has_audio,
+        "bytes": receipt.bytes,
+    })
+    .to_string();
+
+    let mut out = ToolOutput::ok(payload);
+    out.metadata = Some(json!({
+        "path": out_path.display().to_string(),
+        "hub_path": vault_ref,
+        "bytes": bytes.len(),
+        "vision_attached": false,
+    }));
+    Ok(out)
 }
 
 fn resolve_output_path(ctx: &ToolContext, raw: &str) -> std::result::Result<PathBuf, ZStudioError> {

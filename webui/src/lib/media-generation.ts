@@ -64,6 +64,7 @@ const CANVAS_PRESET_MAP: Readonly<Record<string, PresetSpec>> = {
 const ZSTUDIO_ACTION_MEDIA_KIND: Readonly<Record<string, MediaGenKind>> = {
   create_image: 'image',
   edit_image: 'image',
+  patch_project: 'image',
   render_template: 'image',
   render_storyboard: 'image',
   snapshot_frames: 'image',
@@ -73,6 +74,7 @@ const ZSTUDIO_ACTION_MEDIA_KIND: Readonly<Record<string, MediaGenKind>> = {
   create_diagram: 'svg',
   create_animation: 'video',
   create_video: 'video',
+  edit_video: 'video',
   deck_to_video: 'video',
   render_recipe: 'video',
   website_to_video: 'video',
@@ -95,6 +97,7 @@ const IMAGE_FORMAT_EXTS: ReadonlySet<string> = new Set(['png', 'webp', 'jpg', 'j
 const EXTERNAL_VIDEO_TOOL_SEGMENTS: readonly string[] = [
   'generate_video',
   'create_video',
+  'edit_video',
   'video_gen',
   'video_generation',
   'text_to_video',
