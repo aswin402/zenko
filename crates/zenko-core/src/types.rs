@@ -10314,6 +10314,7 @@ pub const ZSTUDIO_ACTIONS: &[&str] = &[
     "list_presets",
     "list_recipes",
     "create_image",
+    "edit_image",
     "create_svg",
     "create_diagram",
     "render_template",
@@ -10338,6 +10339,7 @@ pub enum ZStudioAction {
     ListPresets,
     ListRecipes,
     CreateImage,
+    EditImage,
     CreateSvg,
     CreateDiagram,
     RenderTemplate,
@@ -10362,6 +10364,9 @@ impl ZStudioAction {
             "list_presets" | "presets" => Some(Self::ListPresets),
             "list_recipes" | "recipes" => Some(Self::ListRecipes),
             "create_image" | "image" | "png" | "webp" | "render" => Some(Self::CreateImage),
+            "edit_image" | "photo_edit" | "filter_image" | "grade_image" | "retouch" => {
+                Some(Self::EditImage)
+            }
             "create_svg" | "svg" => Some(Self::CreateSvg),
             "create_diagram" | "diagram" | "flowchart" | "architecture" | "sequence" | "erd"
             | "mindmap" => Some(Self::CreateDiagram),
@@ -10397,6 +10402,7 @@ impl ZStudioAction {
             Self::ListPresets => "list_presets",
             Self::ListRecipes => "list_recipes",
             Self::CreateImage => "create_image",
+            Self::EditImage => "edit_image",
             Self::CreateSvg => "create_svg",
             Self::CreateDiagram => "create_diagram",
             Self::RenderTemplate => "render_template",
@@ -10423,6 +10429,7 @@ impl ZStudioAction {
             | Self::AnalyzeAudio
             | Self::AnalyzeReference => false,
             Self::CreateImage
+            | Self::EditImage
             | Self::CreateSvg
             | Self::CreateDiagram
             | Self::RenderTemplate

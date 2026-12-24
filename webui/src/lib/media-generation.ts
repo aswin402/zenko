@@ -63,6 +63,7 @@ const CANVAS_PRESET_MAP: Readonly<Record<string, PresetSpec>> = {
 
 const ZSTUDIO_ACTION_MEDIA_KIND: Readonly<Record<string, MediaGenKind>> = {
   create_image: 'image',
+  edit_image: 'image',
   render_template: 'image',
   render_storyboard: 'image',
   snapshot_frames: 'image',

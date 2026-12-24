@@ -22,6 +22,7 @@ pub mod error;
 pub mod html_compile;
 pub mod layout;
 pub mod motion;
+pub mod photo_ops;
 pub mod qa_diff;
 pub mod render_raster;
 pub mod render_svg;
@@ -81,6 +82,12 @@ pub use layout::{DrawCmd, ResolvedScene, format_counter_number, resolve_scene};
 pub use motion::{
     EasingKind, FrameClock, SpringConfig, StudioRng, eval_cubic_bezier, eval_spring,
     eval_track_local_time, fbm_2d, interpolate_clamped, interpolate_rgba_oklab, noise_2d, noise_3d,
+};
+pub use photo_ops::{
+    BLEND_MODE_NAMES, BlendMode, ImageHistogram, Lut3D, PHOTO_LUT_PRESETS, PhotoEditReceipt,
+    PhotoOp, RgbaImage, apply_photo_pipeline, blend_rgb, build_curve_lut, composite_layer,
+    composite_premul_source_over, decode_image_rgba, gaussian_blur_in_place, oklab_to_srgb,
+    pixmap_to_rgba_image, srgb_to_oklab,
 };
 pub use qa_diff::{
     ExtractedPalette603010, ReferencePacingReport, ReferenceShotSegment, SafeZoneAudit,
@@ -1266,5 +1273,225 @@ mod tests {
         let wrapped = wrap_html_for_browser_capture(adv_html, 1280, 720, "#0a0a0b");
         assert!(wrapped.contains("window.__zenkoSeek"));
         assert!(wrapped.contains("width:1280px;height:720px"));
+    }
+
+    #[test]
+    fn wave1_photo_ops_pipeline_and_static_layer_cache_parity() {
+        let theme = zenko_zcraft::constants::resolve_theme(Some(
+            zenko_zcraft::constants::DEFAULT_DECK_THEME_ID,
+        ));
+
+        // 1. Build a gradient + chroma-key test image and verify PNG + WebP round-trip
+        let mut base = RgbaImage::new_solid(120, 80, Rgba8::new(30, 60, 120, 255)).expect("base");
+        for y in 0..80u32 {
+            for x in 0..120u32 {
+                let i = ((y as usize) * 120 + (x as usize)) * 4;
+                base.pixels[i] = ((x * 2) % 256) as u8;
+                base.pixels[i + 1] = ((y * 3) % 256) as u8;
+                base.pixels[i + 2] = 160;
+                base.pixels[i + 3] = 255;
+            }
+        }
+        let png_bytes = base.encode_png().expect("encode png");
+        let dec_png = decode_image_rgba(&png_bytes).expect("decode png");
+        assert_eq!((dec_png.width, dec_png.height), (120, 80));
+        assert_eq!(dec_png.pixels, base.pixels);
+
+        let webp_bytes = base.encode_webp().expect("encode webp");
+        let dec_webp = decode_image_rgba(&webp_bytes).expect("decode webp");
+        assert_eq!((dec_webp.width, dec_webp.height), (120, 80));
+
+        // 2. Verify all 16 blend modes produce valid finite channels in 0..=1
+        for mode in [
+            BlendMode::Normal,
+            BlendMode::Multiply,
+            BlendMode::Screen,
+            BlendMode::Overlay,
+            BlendMode::SoftLight,
+            BlendMode::HardLight,
+            BlendMode::ColorDodge,
+            BlendMode::ColorBurn,
+            BlendMode::Darken,
+            BlendMode::Lighten,
+            BlendMode::Difference,
+            BlendMode::Exclusion,
+            BlendMode::Hue,
+            BlendMode::Saturation,
+            BlendMode::Color,
+            BlendMode::Luminosity,
+        ] {
+            let (r, g, b) = blend_rgb(mode, (0.35, 0.55, 0.75), (0.80, 0.40, 0.25));
+            assert!(r.is_finite() && (0.0..=1.0).contains(&r), "mode {mode:?} r={r}");
+            assert!(g.is_finite() && (0.0..=1.0).contains(&g), "mode {mode:?} g={g}");
+            assert!(b.is_finite() && (0.0..=1.0).contains(&b), "mode {mode:?} b={b}");
+        }
+
+        // 3. Monotone cubic spline Curves LUT stays strictly within 0..=255 and honors endpoints
+        let curve_lut = build_curve_lut(&[[0.0, 0.05], [0.5, 0.72], [1.0, 0.96]]);
+        assert!((i32::from(curve_lut[0]) - 13).abs() <= 1);
+        assert!(curve_lut[128] > 165);
+        assert!(curve_lut[255] >= 242);
+
+        // 4. .cube 3D LUT parser + exact tetrahedral interpolation (identity + invert check)
+        let cube_invert = "\
+TITLE \"Invert2\"
+LUT_3D_SIZE 2
+0.0 0.0 0.0
+1.0 0.0 0.0
+0.0 1.0 0.0
+1.0 1.0 0.0
+0.0 0.0 1.0
+1.0 0.0 1.0
+0.0 1.0 1.0
+1.0 1.0 1.0
+";
+        let lut = Lut3D::parse_cube(cube_invert).expect("parse identity cube");
+        let sample = lut.lookup_tetrahedral([0.25, 0.50, 0.75]);
+        assert!((sample[0] - 0.25).abs() < 1e-4);
+        assert!((sample[1] - 0.50).abs() < 1e-4);
+        assert!((sample[2] - 0.75).abs() < 1e-4);
+
+        // 5. Full multi-op pipeline: Adjust, Curves, AutoLevels, ColorGrade preset, Blur, Sharpen,
+        //    Vignette, Grain, Duotone, RoundedCorners, Border, Resize, Crop, Rotate, Flip
+        let ops = vec![
+            PhotoOp::Adjust {
+                exposure: 0.2,
+                brightness: 0.02,
+                contrast: 0.1,
+                saturation: 0.15,
+                vibrance: 0.2,
+                temperature: 0.1,
+                tint: -0.05,
+                gamma: 1.0,
+                hue_deg: 12.0,
+            },
+            PhotoOp::Curves {
+                rgb: Some(vec![[0.0, 0.0], [0.5, 0.58], [1.0, 1.0]]),
+                r: None,
+                g: None,
+                b: None,
+            },
+            PhotoOp::AutoLevels { clip_percent: 1.0 },
+            PhotoOp::ColorGrade {
+                lift: [0.0; 3],
+                gamma: [0.0; 3],
+                gain: [0.0; 3],
+                preset: Some("obsidian_cinema".into()),
+                strength: 0.65,
+            },
+            PhotoOp::Blur { radius: 2.0 },
+            PhotoOp::Sharpen {
+                amount: 0.9,
+                radius: 1.2,
+                threshold: 0.01,
+            },
+            PhotoOp::Vignette {
+                strength: 0.35,
+                softness: 0.6,
+            },
+            PhotoOp::Grain {
+                amount: 0.05,
+                seed: 7,
+            },
+            PhotoOp::Duotone {
+                dark: "bg".into(),
+                light: "fg".into(),
+                accent: Some("accent".into()),
+                strength: 0.4,
+            },
+            PhotoOp::RoundedCorners { radius_px: 14.0 },
+            PhotoOp::Border {
+                width_px: 4,
+                color: "accent".into(),
+                radius_px: Some(16.0),
+            },
+            PhotoOp::Flip {
+                horizontal: true,
+                vertical: false,
+            },
+            PhotoOp::Rotate { degrees: 90 },
+            PhotoOp::Resize {
+                width: 64,
+                height: 64,
+                fit: Some(ImageFit::Cover),
+            },
+        ];
+        let (edited, rcpt) = apply_photo_pipeline(base, &ops, theme).expect("apply pipeline");
+        assert_eq!((edited.width, edited.height), (64, 64));
+        assert_eq!(rcpt.ops_applied, ops.len());
+
+        // 6. ChromaKey + Auto-Trim check
+        let mut green_box = RgbaImage::new_solid(40, 40, Rgba8::new(0, 255, 0, 255)).expect("green");
+        let patch = RgbaImage::new_solid(12, 12, Rgba8::new(234, 88, 41, 255)).expect("patch");
+        composite_layer(&mut green_box, &patch, 14, 14, 1.0, BlendMode::Normal);
+        let (keyed, _) = apply_photo_pipeline(
+            green_box,
+            &[
+                PhotoOp::ChromaKey {
+                    color: "#00ff00".into(),
+                    tolerance: 0.15,
+                    feather: 0.05,
+                },
+                PhotoOp::Trim {
+                    tolerance: 10,
+                    padding: 2,
+                },
+            ],
+            theme,
+        )
+        .expect("chroma + trim");
+        assert_eq!((keyed.width, keyed.height), (16, 16));
+        assert_eq!(keyed.pixels[3], 0, "corner pixel should remain keyed transparent");
+
+        // 7. Static-prefix & full-frame caching in StudioRasterSession + exact pixel parity
+        let mut scene1 = compile_studio_template(
+            "og_card",
+            Some(&json!({ "title": "Cache Parity", "eyebrow": "WAVE 1" })),
+            None,
+            Some("avatar".into()),
+        )
+        .expect("compile template");
+        scene1.layers.push(SceneNode::Circle {
+            cx: 120.0,
+            cy: 120.0,
+            r: 24.0,
+            style: BoxStyle {
+                fill: Some(PaintSpec::Color("accent".into())),
+                ..Default::default()
+            },
+        });
+        let mut scene2 = scene1.clone();
+        if let Some(SceneNode::Circle { cx, .. }) = scene2.layers.last_mut() {
+            *cx = 220.0;
+        }
+        let mut scene3 = scene1.clone();
+        if let Some(SceneNode::Circle { cx, .. }) = scene3.layers.last_mut() {
+            *cx = 320.0;
+        }
+
+        let res1 = resolve_scene(&scene1).expect("resolve 1");
+        let res2 = resolve_scene(&scene2).expect("resolve 2");
+        let res3 = resolve_scene(&scene3).expect("resolve 3");
+
+        let mut cached_session = StudioRasterSession::new(512, 512).expect("session");
+        let _pm1 = cached_session.render_pixmap(&res1).expect("pm1");
+        let _pm1_repeat = cached_session.render_pixmap(&res1).expect("pm1 repeat");
+        assert_eq!(cached_session.full_cache_hits, 1);
+        let _pm2 = cached_session.render_pixmap(&res2).expect("pm2 (primes prefix cache)");
+        let pm3_cached = cached_session.render_pixmap(&res3).expect("pm3 (prefix cache hit)");
+        assert_eq!(cached_session.prefix_cache_hits, 1);
+
+        let pm3_fresh = render_scene_to_pixmap(&res3).expect("pm3 fresh");
+        let diff_max = pm3_cached
+            .data_as_u8_slice()
+            .iter()
+            .zip(pm3_fresh.data_as_u8_slice().iter())
+            .map(|(&a, &b)| a.abs_diff(b))
+            .max()
+            .unwrap_or(0);
+        assert!(
+            diff_max <= 1,
+            "static-prefix cache diverged from fresh render by {diff_max} LSB"
+        );
     }
 }

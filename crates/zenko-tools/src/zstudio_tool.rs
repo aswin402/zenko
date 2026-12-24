@@ -35,24 +35,25 @@ use zenko_zcraft::constants::{
     DEFAULT_DECK_THEME_ID, DOCUMENT_THEMES, MAX_DOC_FILE_BYTES, resolve_theme,
 };
 use zenko_zstudio::{
-    BrandKitSpec, CANVAS_PRESETS, CaptionStyle, DEFAULT_STUDIO_AUDIO_RATE, DIAGRAM_KIND_NAMES,
-    DeckToVideoOptions, DiagramSpec, HtmlCompileOptions, HtmlRenderEngineMode, MAX_ANIM_FRAMES,
+    BLEND_MODE_NAMES, BlendMode, BrandKitSpec, CANVAS_PRESETS, CaptionStyle,
+    DEFAULT_STUDIO_AUDIO_RATE, DIAGRAM_KIND_NAMES, DeckToVideoOptions, DiagramSpec,
+    HtmlCompileOptions, HtmlRenderEngineMode, MAX_ANIM_FRAMES, PHOTO_LUT_PRESETS, PhotoOp,
     SOUNDTRACK_KINDS, STUDIO_ANIM_FORMATS, STUDIO_IMAGE_FORMATS, STUDIO_RECIPES, STUDIO_TEMPLATES,
     STUDIO_VIDEO_FORMATS, SafeZoneProfile, SceneTransitionKind, SfxEvent, SfxKind, SoundtrackKind,
     StudioAnimFormat, StudioCanvasSpec, StudioImageFormat, StudioMotionSpec, StudioVideoFormat,
     VideoEncoderMode, ZStudioError, analyze_reference_gif_bytes, analyze_reference_rgba_sequence,
-    analyze_wav_audio, apply_brand_kit_to_motion, compare_png_renders, compile_html_to_canvas,
-    compile_html_to_motion, compile_markdown_to_motion_spec, compile_pdf_to_motion_spec,
-    compile_pptx_to_motion_spec, compile_studio_recipe, compile_website_to_motion_spec,
-    concat_scene_wav_tracks, decode_png_to_rgba8, detect_browser_required_features,
-    encode_pixmaps_to_animated_webp, encode_pixmaps_to_apng, encode_pixmaps_to_gif,
-    encode_pixmaps_to_video, encode_rgba8_to_webp, extract_brand_from_html_or_css,
-    ffmpeg_is_available, html_has_scene_blocks, list_studio_recipes, list_studio_templates,
-    mix_voice_bgm_and_sfx, parse_srt, parse_vtt, reflow_motion_spec_for_preset,
-    render_motion_storyboard_with_safe_zone, render_snapshot_frames, render_studio_animation,
-    render_studio_diagram, render_studio_scene, render_studio_template, render_studio_video,
-    resolve_canvas_preset, rgba8_to_premul_pixmap, sanitize_slug, serialize_srt,
-    split_text_to_caption_cues, synthesize_soundtrack_wav, wav_duration_sec,
+    analyze_wav_audio, apply_brand_kit_to_motion, apply_photo_pipeline, compare_png_renders,
+    compile_html_to_canvas, compile_html_to_motion, compile_markdown_to_motion_spec,
+    compile_pdf_to_motion_spec, compile_pptx_to_motion_spec, compile_studio_recipe,
+    compile_website_to_motion_spec, concat_scene_wav_tracks, decode_image_rgba,
+    decode_png_to_rgba8, detect_browser_required_features, encode_pixmaps_to_animated_webp,
+    encode_pixmaps_to_apng, encode_pixmaps_to_gif, encode_pixmaps_to_video, encode_rgba8_to_webp,
+    extract_brand_from_html_or_css, ffmpeg_is_available, html_has_scene_blocks,
+    list_studio_recipes, list_studio_templates, mix_voice_bgm_and_sfx, parse_srt, parse_vtt,
+    reflow_motion_spec_for_preset, render_motion_storyboard_with_safe_zone, render_snapshot_frames,
+    render_studio_animation, render_studio_diagram, render_studio_scene, render_studio_template,
+    render_studio_video, resolve_canvas_preset, rgba8_to_premul_pixmap, sanitize_slug,
+    serialize_srt, split_text_to_caption_cues, synthesize_soundtrack_wav, wav_duration_sec,
     wrap_html_for_browser_capture,
 };
 
@@ -99,7 +100,8 @@ impl Tool for ZStudioTool {
         let templates: Vec<&str> = STUDIO_TEMPLATES.iter().map(|t| t.id).collect();
         let themes: Vec<&str> = DOCUMENT_THEMES.iter().map(|t| t.id).collect();
         let props: serde_json::Map<String, Value> = [
-            ("action", json!({ "type": "string", "enum": ZSTUDIO_ACTIONS, "description": "Studio action: `list_templates`, `list_presets`, `list_recipes`, `render_template`, `render_recipe`, `render_html`, `create_diagram`, `create_svg`, `create_image`, `render_storyboard`, `snapshot_frames`, `compare_renders`, `create_animation`, `create_video`, `deck_to_video`, `website_to_video`, `brand_kit`, `analyze_audio`, or `analyze_reference`." })),
+            ("action", json!({ "type": "string", "enum": ZSTUDIO_ACTIONS, "description": "Studio action: `list_templates`, `list_presets`, `list_recipes`, `render_template`, `render_recipe`, `render_html`, `create_diagram`, `create_svg`, `create_image`, `edit_image`, `render_storyboard`, `snapshot_frames`, `compare_renders`, `create_animation`, `create_video`, `deck_to_video`, `website_to_video`, `brand_kit`, `analyze_audio`, or `analyze_reference`." })),
+            ("ops", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered non-destructive photo ops for `edit_image` (`resize`, `crop`, `trim`, `rotate`, `flip`, `adjust`, `curves`, `levels`, `auto_levels`, `color_grade` [presets: obsidian_cinema|vermilion_warm|arctic_cool|matte_film|high_contrast_bw|golden_hour], `lut_cube` [inline `cube_text` or `.cube` `path`], `blur`, `sharpen`, `vignette`, `grain`, `duotone`, `rounded_corners`, `border`, `chroma_key`, `overlay` [`path`, `x`, `y`, `opacity`, `blend_mode`])." })),
             ("engine", json!({ "type": "string", "enum": ["auto", "pure_rust", "browser"], "description": "Execution engine for `render_html`: `auto` compiles standard HTML/CSS/Tailwind in pure Rust (~5-15ms, zero browser) and routes `<canvas>`/`<script>`/`backdrop-filter`/3D CSS/`@keyframes` through headless `zenko-browser`; `pure_rust` forces pure-Rust compilation; `browser` forces headless `zenko-browser` capture." })),
             ("duration_sec", json!({ "type": "number", "description": "Total duration in seconds for browser-captured animated `render_html` (when HTML uses JS/CSS animations instead of `<section data-scene data-duration>`)." })),
             ("output", json!({ "type": "string", "description": "Optional output path (defaults to `hub:zstudio/<slug>_<timestamp>.<ext>`). Extension infers format (`svg`, `png`, `webp`, `gif`, `mp4`, `webm`)." })),
@@ -210,6 +212,7 @@ impl Tool for ZStudioTool {
                 let fmt = resolve_format(&args, StudioImageFormat::Png);
                 handle_create_scene(ctx, &args, fmt).await
             }
+            ZStudioAction::EditImage => handle_edit_image(ctx, &args).await,
             ZStudioAction::CreateAnimation => handle_create_animation(ctx, &args).await,
             ZStudioAction::RenderStoryboard => handle_render_storyboard(ctx, &args).await,
             ZStudioAction::SnapshotFrames => handle_snapshot_frames(ctx, &args).await,
@@ -3042,6 +3045,245 @@ fn default_vault_output(stem_hint: &str, ext: &str) -> String {
     let final_stem = if clean.is_empty() { "studio" } else { clean };
     let ts = Utc::now().format("%Y%m%d_%H%M%S");
     format!("hub:{HUB_SUBDIR_ZSTUDIO}/{final_stem}_{ts}.{ext}")
+}
+
+/// Decodes PNG/WebP/GIF directly in pure Rust, with an optional host `ffmpeg` fallback for JPEG/TIFF inputs.
+async fn decode_jailed_raster_rgba(
+    ctx: &ToolContext,
+    raw_path: &str,
+) -> std::result::Result<(PathBuf, zenko_zstudio::RgbaImage), ZStudioError> {
+    let (resolved, bytes) = read_jailed_media_bytes(ctx, raw_path).await?;
+    let bytes_clone = bytes.clone();
+    let decoded = tokio::task::spawn_blocking(move || decode_image_rgba(&bytes_clone))
+        .await
+        .map_err(|e| ZStudioError::render(format!("image decode task failed: {e}")))?;
+    match decoded {
+        Ok(img) => Ok((resolved, img)),
+        Err(native_err) => {
+            // Optional fallback for JPEG/BMP/TIFF when host `ffmpeg` is available
+            if ffmpeg_is_available() {
+                let out = tokio::process::Command::new("ffmpeg")
+                    .args([
+                        "-v",
+                        "error",
+                        "-i",
+                        &resolved.display().to_string(),
+                        "-frames:v",
+                        "1",
+                        "-f",
+                        "image2pipe",
+                        "-vcodec",
+                        "png",
+                        "-",
+                    ])
+                    .output()
+                    .await;
+                if let Ok(proc_out) = out
+                    && proc_out.status.success()
+                    && !proc_out.stdout.is_empty()
+                {
+                    let png_bytes = proc_out.stdout;
+                    let img = tokio::task::spawn_blocking(move || decode_image_rgba(&png_bytes))
+                        .await
+                        .map_err(|e| ZStudioError::render(format!("ffmpeg PNG decode failed: {e}")))??;
+                    return Ok((resolved, img));
+                }
+            }
+            Err(native_err)
+        }
+    }
+}
+
+async fn handle_edit_image(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZStudioError> {
+    let raw_path = args
+        .get("path")
+        .or_else(|| args.get("input"))
+        .or_else(|| args.get("source"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ZStudioError::invalid_arg(
+                "missing `path` for `edit_image`",
+                "Pass `path` pointing to an existing PNG/WebP/GIF/JPEG image plus an `ops` array.",
+            )
+        })?;
+
+    let raw_ops = args
+        .get("ops")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            ZStudioError::invalid_arg(
+                "missing `ops` array for `edit_image`",
+                format!(
+                    "Pass `ops: [...]` (supported: resize, crop, trim, rotate, flip, adjust, curves, levels, auto_levels, color_grade [presets: {}], lut_cube, blur, sharpen, vignette, grain, duotone, rounded_corners, border, chroma_key, overlay [blend_modes: {}]).",
+                    PHOTO_LUT_PRESETS.join(", "),
+                    BLEND_MODE_NAMES.join(", "),
+                ),
+            )
+        })?;
+    if raw_ops.is_empty() {
+        return Err(ZStudioError::invalid_arg(
+            "`ops` array must contain at least one photo operation",
+            "Add one or more operations such as `adjust`, `curves`, `color_grade`, `blur`, `sharpen`, `resize`, or `overlay`.",
+        ));
+    }
+
+    let (src_path, source_img) = decode_jailed_raster_rgba(ctx, raw_path).await?;
+    let mut parsed_ops: Vec<PhotoOp> = Vec::with_capacity(raw_ops.len());
+
+    for (idx, item) in raw_ops.iter().enumerate() {
+        let op_name = item
+            .get("op")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+
+        match op_name.as_str() {
+            "overlay" | "composite" | "watermark" => {
+                let ov_path = item
+                    .get("path")
+                    .or_else(|| item.get("source"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ZStudioError::invalid_arg(
+                            format!("ops[{idx}] (`overlay`) requires `path`"),
+                            "Provide a jailed workspace/hub image path for the overlay layer.",
+                        )
+                    })?;
+                let (_, overlay_img) = decode_jailed_raster_rgba(ctx, ov_path).await?;
+                let x = item.get("x").and_then(Value::as_i64).unwrap_or(0) as i32;
+                let y = item.get("y").and_then(Value::as_i64).unwrap_or(0) as i32;
+                let opacity = item.get("opacity").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+                let blend_mode = item
+                    .get("blend_mode")
+                    .and_then(|v| serde_json::from_value::<BlendMode>(v.clone()).ok())
+                    .unwrap_or(BlendMode::Normal);
+                parsed_ops.push(PhotoOp::CompositeOverlay {
+                    overlay: overlay_img,
+                    x,
+                    y,
+                    opacity,
+                    blend_mode,
+                });
+            }
+            "lut_cube" | "lut" => {
+                let cube_text = if let Some(inline) = item
+                    .get("cube_text")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    inline.to_string()
+                } else if let Some(lut_path) = item
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let (_, bytes) = read_jailed_media_bytes(ctx, lut_path).await?;
+                    String::from_utf8(bytes).map_err(|_| {
+                        ZStudioError::invalid_arg(
+                            format!("ops[{idx}] `.cube` LUT file is not valid UTF-8"),
+                            "Supply a standard ASCII/UTF-8 Adobe `.cube` 3D LUT file.",
+                        )
+                    })?
+                } else {
+                    return Err(ZStudioError::invalid_arg(
+                        format!("ops[{idx}] (`lut_cube`) requires `cube_text` or `path`"),
+                        "Pass inline `.cube` text in `cube_text` or a `.cube` file in `path`.",
+                    ));
+                };
+                let strength = item.get("strength").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+                parsed_ops.push(PhotoOp::LutCube {
+                    cube_text,
+                    strength,
+                });
+            }
+            _ => {
+                let parsed: PhotoOp = serde_json::from_value(item.clone()).map_err(|e| {
+                    ZStudioError::invalid_arg(
+                        format!("invalid photo op at ops[{idx}]: {e}"),
+                        "Check op name and field types (`resize`, `crop`, `trim`, `rotate`, `flip`, `adjust`, `curves`, `levels`, `auto_levels`, `color_grade`, `lut_cube`, `blur`, `sharpen`, `vignette`, `grain`, `duotone`, `rounded_corners`, `border`, `chroma_key`, `overlay`).",
+                    )
+                })?;
+                parsed_ops.push(parsed);
+            }
+        }
+    }
+
+    let theme_id = args
+        .get("theme")
+        .and_then(Value::as_str);
+    let theme = resolve_theme(theme_id);
+    let fmt = match resolve_format(args, StudioImageFormat::Png) {
+        StudioImageFormat::Webp => StudioImageFormat::Webp,
+        _ => StudioImageFormat::Png,
+    };
+
+    let (encoded, receipt) = tokio::task::spawn_blocking(move || {
+        let (edited, rcpt) = apply_photo_pipeline(source_img, &parsed_ops, theme)?;
+        let bytes = match fmt {
+            StudioImageFormat::Webp => edited.encode_webp()?,
+            _ => edited.encode_png()?,
+        };
+        Ok::<_, ZStudioError>((bytes, rcpt))
+    })
+    .await
+    .map_err(|e| ZStudioError::render(format!("edit_image worker failed: {e}")))??;
+
+    let default_stem = src_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(|s| format!("{s}-edited"))
+        .unwrap_or_else(|| "edited-image".into());
+    let raw_out = args
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| default_vault_output(&default_stem, fmt.extension()));
+
+    let out_path = resolve_output_path(ctx, &raw_out)?;
+    let vault_ref = write_output_with_vault(ctx, args, &out_path, &encoded).await?;
+    let display_out = format_display_rel_path(&out_path, &ctx.workspace_dir, &ctx.hub_dir, &raw_out);
+
+    let payload = json!({
+        "success": true,
+        "action": "edit_image",
+        "output": display_out,
+        "vault_path": vault_ref,
+        "format": fmt.extension(),
+        "mime_type": fmt.mime_type(),
+        "width": receipt.width,
+        "height": receipt.height,
+        "bytes": encoded.len(),
+        "ops_applied": receipt.ops_applied,
+        "histogram_before": receipt.histogram_before,
+        "histogram_after": receipt.histogram_after,
+    })
+    .to_string();
+
+    let attach_preview = args
+        .get("attach_preview")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let mut output = ToolOutput::ok(payload);
+    let vision_attached =
+        attach_preview && !encoded.is_empty() && encoded.len() <= ZCRAFT_VISION_MAX_IMAGE_BYTES;
+    output.metadata = Some(json!({
+        "path": out_path.display().to_string(),
+        "hub_path": vault_ref,
+        "bytes": encoded.len(),
+        "vision_attached": vision_attached,
+    }));
+    Ok(output)
 }
 
 fn resolve_output_path(ctx: &ToolContext, raw: &str) -> std::result::Result<PathBuf, ZStudioError> {

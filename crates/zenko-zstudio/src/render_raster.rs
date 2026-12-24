@@ -4,13 +4,14 @@
 use crate::constants::Rgba8;
 use crate::error::{ZStudioError, ZStudioResult};
 use crate::layout::{DrawCmd, ResolvedScene};
+use crate::photo_ops::composite_premul_source_over;
 use crate::scene::{ImageFit, ResolvedPaint};
-use crate::text_shape::StudioFontSet;
+use crate::text_shape::{StudioFontSet, StudioFontStyle};
 use crate::timeline::SceneTransitionKind;
 use image_webp::{ColorType as WebpColorType, WebPEncoder};
 use std::io::Cursor;
 use std::sync::Arc;
-use vello_cpu::kurbo::{Affine, Circle, Ellipse, Line, Point, Rect, RoundedRect, Shape, Stroke};
+use vello_cpu::kurbo::{Affine, Circle, Ellipse, Line, PathEl, Point, Rect, RoundedRect, Shape, Stroke};
 use vello_cpu::peniko::{
     ColorStop, ColorStops, Extend, Gradient, ImageAlphaType, ImageSampler, LinearGradientPosition,
     RadialGradientPosition,
@@ -20,12 +21,20 @@ use vello_cpu::{
     RenderSettings, Resources,
 };
 
-/// Reusable CPU rasterizer session (eliminates buffer reallocations across animation frames).
+/// Reusable CPU rasterizer session with deterministic full-frame & static-prefix dirty-layer
+/// caching (eliminates buffer reallocations and skips re-rasterizing unchanged background/static
+/// layers across animation frames; bounded to at most 2 cached `Pixmap`s).
 pub struct StudioRasterSession {
     pub ctx: RenderContext,
     pub resources: Resources,
     pub width: u16,
     pub height: u16,
+    last_full_hash: Option<u64>,
+    last_full_pixmap: Option<Pixmap>,
+    last_cmd_hashes: Vec<u64>,
+    prefix_cache: Option<(usize, u64, Pixmap)>,
+    pub full_cache_hits: u64,
+    pub prefix_cache_hits: u64,
 }
 
 impl StudioRasterSession {
@@ -45,14 +54,18 @@ impl StudioRasterSession {
             resources: Resources::new(),
             width: w,
             height: h,
+            last_full_hash: None,
+            last_full_pixmap: None,
+            last_cmd_hashes: Vec::new(),
+            prefix_cache: None,
+            full_cache_hits: 0,
+            prefix_cache_hits: 0,
         })
     }
 
-    /// Renders `scene` into a newly allocated `Pixmap` (reusing `self.ctx` and `self.resources`).
-    pub fn render_pixmap(&mut self, scene: &ResolvedScene) -> ZStudioResult<Pixmap> {
-        let fonts = StudioFontSet::load_cached()?;
+    fn rasterize_slice(&mut self, fonts: &StudioFontSet, cmds: &[DrawCmd]) -> Pixmap {
         self.ctx.reset();
-        draw_resolved_scene(&mut self.ctx, &mut self.resources, &fonts, scene);
+        draw_command_slice(&mut self.ctx, &mut self.resources, fonts, cmds);
         self.ctx.flush();
         let mut pixmap = Pixmap::new(self.width, self.height);
         self.ctx.render_with(
@@ -63,6 +76,57 @@ impl StudioRasterSession {
                 ..Default::default()
             },
         );
+        pixmap
+    }
+
+    /// Renders `scene` into a `Pixmap`, reusing cached full frames and unchanged static prefixes
+    /// across sequential animation frames with exact premultiplied SourceOver parity.
+    pub fn render_pixmap(&mut self, scene: &ResolvedScene) -> ZStudioResult<Pixmap> {
+        let fonts = StudioFontSet::load_cached()?;
+        let cmd_hashes: Vec<u64> = scene.commands.iter().map(hash_draw_cmd).collect();
+        let full_hash = fold_command_hashes(self.width, self.height, &cmd_hashes);
+
+        // 1. Exact full-frame hit (hold frames, paused scenes, static slides)
+        if self.last_full_hash == Some(full_hash)
+            && let Some(ref cached) = self.last_full_pixmap
+        {
+            self.full_cache_hits += 1;
+            return Ok(cached.clone());
+        }
+
+        // 2. Compute longest unchanged command prefix against previous frame
+        let shared_prefix = cmd_hashes
+            .iter()
+            .zip(self.last_cmd_hashes.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
+
+        let pixmap = if shared_prefix >= 2 && shared_prefix < scene.commands.len() {
+            let prefix_hash =
+                fold_command_hashes(self.width, self.height, &cmd_hashes[..shared_prefix]);
+            let mut base = if let Some((cached_len, cached_hash, ref cached_pm)) = self.prefix_cache
+                && cached_len == shared_prefix
+                && cached_hash == prefix_hash
+            {
+                self.prefix_cache_hits += 1;
+                cached_pm.clone()
+            } else {
+                let rendered_prefix =
+                    self.rasterize_slice(&fonts, &scene.commands[..shared_prefix]);
+                self.prefix_cache = Some((shared_prefix, prefix_hash, rendered_prefix.clone()));
+                rendered_prefix
+            };
+            let dynamic_layer = self.rasterize_slice(&fonts, &scene.commands[shared_prefix..]);
+            composite_premul_source_over(&mut base, &dynamic_layer);
+            base
+        } else {
+            self.prefix_cache = None;
+            self.rasterize_slice(&fonts, &scene.commands)
+        };
+
+        self.last_full_hash = Some(full_hash);
+        self.last_full_pixmap = Some(pixmap.clone());
+        self.last_cmd_hashes = cmd_hashes;
         Ok(pixmap)
     }
 }
@@ -452,13 +516,366 @@ fn separable_box_blur_rgba8(src: &[u8], w: usize, h: usize, radius: usize) -> Ve
     out
 }
 
-fn draw_resolved_scene(
+struct Fnv64(u64);
+
+impl Fnv64 {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+
+    #[inline]
+    fn new() -> Self {
+        Self(Self::OFFSET)
+    }
+
+    #[inline]
+    fn bytes(&mut self, data: &[u8]) {
+        for &b in data {
+            self.0 ^= u64::from(b);
+            self.0 = self.0.wrapping_mul(Self::PRIME);
+        }
+    }
+
+    #[inline]
+    fn u8(&mut self, v: u8) {
+        self.bytes(&[v]);
+    }
+
+    #[inline]
+    fn u32(&mut self, v: u32) {
+        self.bytes(&v.to_le_bytes());
+    }
+
+    #[inline]
+    fn u64(&mut self, v: u64) {
+        self.bytes(&v.to_le_bytes());
+    }
+
+    #[inline]
+    fn f32(&mut self, v: f32) {
+        let canonical = if v == 0.0 { 0.0_f32 } else { v };
+        self.u32(canonical.to_bits());
+    }
+
+    #[inline]
+    fn f64(&mut self, v: f64) {
+        let canonical = if v == 0.0 { 0.0_f64 } else { v };
+        self.u64(canonical.to_bits());
+    }
+
+    #[inline]
+    fn rgba(&mut self, c: Rgba8) {
+        self.bytes(&[c.r, c.g, c.b, c.a]);
+    }
+
+    #[inline]
+    fn paint(&mut self, p: &ResolvedPaint) {
+        match p {
+            ResolvedPaint::Solid(c) => {
+                self.u8(1);
+                self.rgba(*c);
+            }
+            ResolvedPaint::LinearGradient {
+                x0,
+                y0,
+                x1,
+                y1,
+                stops,
+            } => {
+                self.u8(2);
+                self.f32(*x0);
+                self.f32(*y0);
+                self.f32(*x1);
+                self.f32(*y1);
+                self.u32(stops.len() as u32);
+                for &(off, col) in stops {
+                    self.f32(off);
+                    self.rgba(col);
+                }
+            }
+            ResolvedPaint::RadialGradient { cx, cy, r, stops } => {
+                self.u8(3);
+                self.f32(*cx);
+                self.f32(*cy);
+                self.f32(*r);
+                self.u32(stops.len() as u32);
+                for &(off, col) in stops {
+                    self.f32(off);
+                    self.rgba(col);
+                }
+            }
+        }
+    }
+}
+
+fn fold_command_hashes(w: u16, h: u16, hashes: &[u64]) -> u64 {
+    let mut hasher = Fnv64::new();
+    hasher.u32(u32::from(w));
+    hasher.u32(u32::from(h));
+    hasher.u32(hashes.len() as u32);
+    for &item in hashes {
+        hasher.u64(item);
+    }
+    hasher.0
+}
+
+fn hash_draw_cmd(cmd: &DrawCmd) -> u64 {
+    let mut h = Fnv64::new();
+    match cmd {
+        DrawCmd::FillRect {
+            x,
+            y,
+            w,
+            h: rh,
+            radius,
+            paint,
+            opacity,
+            rotation_deg,
+        } => {
+            h.u8(1);
+            h.f32(*x);
+            h.f32(*y);
+            h.f32(*w);
+            h.f32(*rh);
+            h.f32(*radius);
+            h.paint(paint);
+            h.f32(*opacity);
+            h.f32(*rotation_deg);
+        }
+        DrawCmd::StrokeRect {
+            x,
+            y,
+            w,
+            h: rh,
+            radius,
+            color,
+            width,
+            dash,
+            opacity,
+            rotation_deg,
+        } => {
+            h.u8(2);
+            h.f32(*x);
+            h.f32(*y);
+            h.f32(*w);
+            h.f32(*rh);
+            h.f32(*radius);
+            h.rgba(*color);
+            h.f32(*width);
+            h.u32(dash.len() as u32);
+            for &d in dash {
+                h.f32(d);
+            }
+            h.f32(*opacity);
+            h.f32(*rotation_deg);
+        }
+        DrawCmd::BlurredShadow {
+            x,
+            y,
+            w,
+            h: rh,
+            radius,
+            blur,
+            color,
+        } => {
+            h.u8(3);
+            h.f32(*x);
+            h.f32(*y);
+            h.f32(*w);
+            h.f32(*rh);
+            h.f32(*radius);
+            h.f32(*blur);
+            h.rgba(*color);
+        }
+        DrawCmd::Circle {
+            cx,
+            cy,
+            r,
+            fill,
+            stroke,
+            opacity,
+        } => {
+            h.u8(4);
+            h.f32(*cx);
+            h.f32(*cy);
+            h.f32(*r);
+            if let Some(f) = fill {
+                h.u8(1);
+                h.paint(f);
+            } else {
+                h.u8(0);
+            }
+            if let Some((c, sw)) = stroke {
+                h.u8(1);
+                h.rgba(*c);
+                h.f32(*sw);
+            } else {
+                h.u8(0);
+            }
+            h.f32(*opacity);
+        }
+        DrawCmd::Ellipse {
+            cx,
+            cy,
+            rx,
+            ry,
+            fill,
+            stroke,
+            opacity,
+        } => {
+            h.u8(5);
+            h.f32(*cx);
+            h.f32(*cy);
+            h.f32(*rx);
+            h.f32(*ry);
+            if let Some(f) = fill {
+                h.u8(1);
+                h.paint(f);
+            } else {
+                h.u8(0);
+            }
+            if let Some((c, sw)) = stroke {
+                h.u8(1);
+                h.rgba(*c);
+                h.f32(*sw);
+            } else {
+                h.u8(0);
+            }
+            h.f32(*opacity);
+        }
+        DrawCmd::Line {
+            x1,
+            y1,
+            x2,
+            y2,
+            color,
+            width,
+            dashed,
+            opacity,
+        } => {
+            h.u8(6);
+            h.f32(*x1);
+            h.f32(*y1);
+            h.f32(*x2);
+            h.f32(*y2);
+            h.rgba(*color);
+            h.f32(*width);
+            h.u8(u8::from(*dashed));
+            h.f32(*opacity);
+        }
+        DrawCmd::Path {
+            path,
+            fill,
+            stroke,
+            opacity,
+        } => {
+            h.u8(7);
+            for el in path.elements() {
+                match el {
+                    PathEl::MoveTo(p) => {
+                        h.u8(1);
+                        h.f64(p.x);
+                        h.f64(p.y);
+                    }
+                    PathEl::LineTo(p) => {
+                        h.u8(2);
+                        h.f64(p.x);
+                        h.f64(p.y);
+                    }
+                    PathEl::QuadTo(p1, p2) => {
+                        h.u8(3);
+                        h.f64(p1.x);
+                        h.f64(p1.y);
+                        h.f64(p2.x);
+                        h.f64(p2.y);
+                    }
+                    PathEl::CurveTo(p1, p2, p3) => {
+                        h.u8(4);
+                        h.f64(p1.x);
+                        h.f64(p1.y);
+                        h.f64(p2.x);
+                        h.f64(p2.y);
+                        h.f64(p3.x);
+                        h.f64(p3.y);
+                    }
+                    PathEl::ClosePath => h.u8(5),
+                }
+            }
+            if let Some(f) = fill {
+                h.u8(1);
+                h.paint(f);
+            } else {
+                h.u8(0);
+            }
+            if let Some((c, sw, dashed)) = stroke {
+                h.u8(1);
+                h.rgba(*c);
+                h.f32(*sw);
+                h.u8(u8::from(*dashed));
+            } else {
+                h.u8(0);
+            }
+            h.f32(*opacity);
+        }
+        DrawCmd::TextLine {
+            text,
+            x,
+            baseline_y,
+            size_px,
+            style,
+            color,
+            letter_spacing,
+            opacity,
+        } => {
+            h.u8(8);
+            h.bytes(text.as_bytes());
+            h.f32(*x);
+            h.f32(*baseline_y);
+            h.f32(*size_px);
+            h.u8(match style {
+                StudioFontStyle::Regular => 1,
+                StudioFontStyle::Bold => 2,
+                StudioFontStyle::Italic => 3,
+                StudioFontStyle::Mono => 4,
+            });
+            h.rgba(*color);
+            h.f32(*letter_spacing);
+            h.f32(*opacity);
+        }
+        DrawCmd::RasterImage {
+            x,
+            y,
+            w,
+            h: rh,
+            radius,
+            png_bytes,
+            fit,
+            opacity,
+        } => {
+            h.u8(9);
+            h.f32(*x);
+            h.f32(*y);
+            h.f32(*w);
+            h.f32(*rh);
+            h.f32(*radius);
+            h.u64(Arc::as_ptr(png_bytes) as usize as u64);
+            h.u32(png_bytes.len() as u32);
+            h.u8(match fit {
+                ImageFit::Contain => 1,
+                ImageFit::Cover => 2,
+            });
+            h.f32(*opacity);
+        }
+    }
+    h.0
+}
+
+fn draw_command_slice(
     ctx: &mut RenderContext,
     resources: &mut Resources,
     fonts: &StudioFontSet,
-    scene: &ResolvedScene,
+    commands: &[DrawCmd],
 ) {
-    for cmd in &scene.commands {
+    for cmd in commands {
         ctx.set_transform(Affine::IDENTITY);
         ctx.set_paint_transform(Affine::IDENTITY);
 

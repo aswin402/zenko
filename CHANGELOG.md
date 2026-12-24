@@ -4,6 +4,15 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.284] - 2026-12-24
+
+Shipped **Zenko ZStudio ArtCraft Wave 1 — Pure-Rust Photo & Pixel Pipeline (`edit_image`) + Static-Layer Dirty-Prefix Frame Caching** (inspired by `storytold/photocraft` & `storytold/filmcraft`, zero new external crates, zero regex).
+
+### Non-Destructive Photo Pipeline & Static-Layer Caching (`crates/zenko-zstudio/src/{photo_ops,render_raster,lib}.rs`, `crates/zenko-core/src/{types,constants}.rs`, `crates/zenko-tools/src/zstudio_tool.rs`, `webui/src/{lib/{zcraft-links,media-generation}.ts,components/chat/ZCraftArtifactCard.tsx}`)
+- **Pure-Rust Photo & Pixel Engine (`photo_ops.rs`):** Added `RgbaImage` native PNG/WebP/GIF decoder & PNG/WebP encoder (plus optional host `ffmpeg` fallback for JPEG/TIFF), **16 Photoshop/W3C blend modes** (`normal`, `multiply`, `screen`, `overlay`, `soft_light`, `hard_light`, `color_dodge`, `color_burn`, `darken`, `lighten`, `difference`, `exclusion`, `hue`, `saturation`, `color`, `luminosity`), **Fritsch-Carlson monotone cubic spline Curves** (256-entry LUT), **Levels & Auto-Levels** (cumulative histogram percentiles), **Oklab perceptual adjustments** (`exposure`, `brightness`, `contrast`, `saturation`, `vibrance`, `temperature`, `tint`, `gamma`, `hue_deg`), **3-way Lift/Gamma/Gain color grading + 6 built-in presets** (`obsidian_cinema`, `vermilion_warm`, `arctic_cool`, `matte_film`, `high_contrast_bw`, `golden_hour`), zero-regex Adobe **`.cube` 3D LUT tetrahedral interpolation**, $O(W\times H)$ 3-pass separable Box-Gaussian **Blur**, detail-preserving **Unsharp Mask / Smart Sharpen**, **Vignette**, seeded **Film Grain**, **60/30/10 Duotone**, anti-aliased **SDF Rounded Corners**, **Border**, Oklab **Chroma-Key** background removal, **Area-Average Resize**, **Crop**, **Auto-Trim**, **Rotate**, **Flip**, and multi-layer **`overlay`** compositing.
+- **Static-Prefix Dirty-Layer Caching (`render_raster.rs`):** Added deterministic FNV-1a display-list fingerprinting (`StudioRasterSession`) caching both full hold frames and unchanged static command prefixes, compositing only moving dynamic layers via premultiplied `composite_premul_source_over` with verified $\le 1$ LSB pixel parity against fresh renders.
+- **Tool, Policy & WebUI Surfacing (`types.rs`, `constants.rs`, `zstudio_tool.rs`, WebUI):** Added `edit_image` (action #20, aliases `photo_edit`/`filter_image`/`grade_image`/`retouch`) with jailed overlay/LUT resolution, before/after histogram telemetry, vault mirroring, multimodal preview attachment, and inline WebUI animation/surfacing.
+
 ## [0.1.283] - 2026-12-24
 
 Fixed the video player Play/Pause icon collision bug where playing and paused states showed the exact same play-triangle button in the default `itshover` icon pack.

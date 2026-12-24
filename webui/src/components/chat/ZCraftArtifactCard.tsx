@@ -74,6 +74,7 @@ const ACTION_LABELS: Readonly<Record<string, string>> = {
   verify: 'Verified Document',
   digest_archive: 'Digested Archive',
   create_image: 'Rendered Image',
+  edit_image: 'Edited Image',
   create_svg: 'Created Vector SVG',
   create_diagram: 'Generated Diagram',
   render_template: 'Rendered Studio Card',
