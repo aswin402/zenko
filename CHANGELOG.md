@@ -4,6 +4,14 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.283] - 2026-12-24
+
+Fixed the video player Play/Pause icon collision bug where playing and paused states showed the exact same play-triangle button in the default `itshover` icon pack.
+
+### Video Player Play/Pause & Icon Pack Fix (`webui/src/lib/{icon-packs.ts,themed-lucide.tsx}`, `webui/src/components/{beui/ZenkoIcon.tsx,ui/ZenkoVideoPlayer.tsx}`)
+- **Fixed `itshover` Stop/Play/Pause Glyphs (`icon-packs.ts`):** Corrected the mis-mapped `itshover.stop` glyph (which previously contained a play triangle instead of a stop square) and added dedicated `itshover.play` (triangle) and `itshover.pause` (dual vertical bars) glyphs.
+- **Dedicated `pause` Icon Slot (`themed-lucide.tsx`, `ZenkoIcon.tsx`, `ZenkoVideoPlayer.tsx`):** Decoupled `Pause` from the `'stop'` slot (`createThemedIcon('pause', PauseRaw)`), added explicit pixel-pack `play` and `pause` SVGs, and keyed the `ZenkoVideoPlayer` Play/Pause icon cleanly so every icon pack renders distinct Play (`▶`), Pause (`||`), and Stop (`■`) controls.
+
 ## [0.1.282] - 2026-12-24
 
 Separated Image/SVG vs Video customization controls in Appearance Studio, fixed broken media frame chrome (borders, corner radius, background), replaced native browser video controls with a custom 60/30/10 theme-bound `ZenkoVideoPlayer`, resolved hover-button overlap and silent video audio (session `01MAKMQJAWKYZ3HX0THQWNWMRT`), and extended live media generation animations & chat surfacing to Python/shell/`write_file` renders.

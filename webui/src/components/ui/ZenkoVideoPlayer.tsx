@@ -162,12 +162,13 @@ export function ZenkoVideoPlayer({
         type="button"
         onClick={togglePlay}
         aria-label={playing ? 'Pause video' : 'Play video'}
+        aria-pressed={playing}
         className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent)]/14 text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-fg,white)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent)]"
       >
         {playing ? (
-          <Pause className="size-3.5 fill-current" />
+          <Pause key="pause" className="size-3.5 fill-current" />
         ) : (
-          <Play className="size-3.5 translate-x-[0.5px] fill-current" />
+          <Play key="play" className="size-3.5 translate-x-[0.5px] fill-current" />
         )}
       </button>
 

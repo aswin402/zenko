@@ -331,6 +331,13 @@ export const ZenkoIcon = forwardRef<SVGSVGElement, ZenkoIconProps>(function Zenk
         {resolved === 'plus' && <path d="M12 4v16M4 12h16" />}
         {resolved === 'send' && <path d="M3 12l18-8-4 16-5-5-9-3z" />}
         {resolved === 'stop' && <rect x="5" y="5" width="14" height="14" />}
+        {resolved === 'play' && <polygon points="6,4 20,12 6,20" />}
+        {resolved === 'pause' && (
+          <>
+            <rect x="6" y="4" width="4" height="16" />
+            <rect x="14" y="4" width="4" height="16" />
+          </>
+        )}
         {resolved === 'grid' && (
           <>
             <rect x="4" y="4" width="6" height="6" />
@@ -339,7 +346,7 @@ export const ZenkoIcon = forwardRef<SVGSVGElement, ZenkoIconProps>(function Zenk
             <rect x="14" y="14" width="6" height="6" />
           </>
         )}
-        {!['chat', 'plus', 'send', 'stop', 'grid'].includes(resolved) && (
+        {!['chat', 'plus', 'send', 'stop', 'play', 'pause', 'grid'].includes(resolved) && (
           <rect x="5" y="5" width="14" height="14" />
         )}
       </svg>
