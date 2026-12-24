@@ -164,6 +164,8 @@ pub struct VisualizeSpec {
     #[serde(default)]
     pub horizon: Option<usize>,
     #[serde(default)]
+    pub season_length: Option<usize>,
+    #[serde(default)]
     pub theme: Option<String>,
     #[serde(default)]
     pub preset: Option<String>,
@@ -192,6 +194,8 @@ pub struct VisualizeReceipt {
     pub duration_sec: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fps: Option<u16>,
+    #[serde(default)]
+    pub has_audio: bool,
 }
 
 /// Compiles `df` directly into a publication-grade 60/30/10 ZStudio visual (`PNG`, `WebP`, `SVG`,
@@ -275,11 +279,11 @@ pub fn visualize_dataframe(
             ..Default::default()
         };
 
-        let (bytes, dur_sec) = match spec.format {
+        let (bytes, dur_sec, has_audio) = match spec.format {
             VisualizeOutputFormat::Gif => {
                 let (b, rec) = render_studio_animation(&motion_spec, StudioAnimFormat::Gif)
                     .map_err(|e| ZDataError::format(format!("ZStudio GIF render failed: {e}")))?;
-                (b, rec.duration_sec)
+                (b, rec.duration_sec, false)
             }
             VisualizeOutputFormat::Mp4 | VisualizeOutputFormat::Webm => {
                 let vfmt = if spec.format == VisualizeOutputFormat::Webm {
@@ -301,7 +305,7 @@ pub fn visualize_dataframe(
                     audio_wav.as_deref(),
                 )
                 .map_err(|e| ZDataError::format(format!("ZStudio video render failed: {e}")))?;
-                (b, rec.duration_sec)
+                (b, rec.duration_sec, rec.has_audio)
             }
             _ => unreachable!(),
         };
@@ -318,6 +322,7 @@ pub fn visualize_dataframe(
             bytes: bytes.len(),
             duration_sec: Some(dur_sec as f32),
             fps: Some(fps),
+            has_audio,
         };
         return Ok((bytes, receipt));
     }
@@ -358,6 +363,7 @@ pub fn visualize_dataframe(
         bytes: bytes.len(),
         duration_sec: None,
         fps: None,
+        has_audio: false,
     };
     Ok((bytes, receipt))
 }
@@ -425,6 +431,8 @@ pub struct BiReportSpec {
     #[serde(default)]
     pub y_columns: Vec<String>,
     #[serde(default)]
+    pub chart_type: Option<VisualizeChartType>,
+    #[serde(default)]
     pub agg: PivotAggOp,
     #[serde(default)]
     pub include_correlations: Option<bool>,
@@ -438,6 +446,8 @@ pub struct BiReportSpec {
     pub date_column: Option<String>,
     #[serde(default)]
     pub forecast_horizon: Option<usize>,
+    #[serde(default)]
+    pub season_length: Option<usize>,
     #[serde(default)]
     pub executive_notes: Vec<String>,
 }
@@ -600,7 +610,17 @@ fn build_chart_from_dataframe(
     }
 
     let y_cols: Vec<String> = if spec.y_columns.is_empty() {
-        numeric_cols.iter().take(2).cloned().collect()
+        let non_id: Vec<String> = numeric_cols
+            .iter()
+            .filter(|n| !is_likely_identifier_column(n, &[]))
+            .cloned()
+            .collect();
+        let pool = if non_id.is_empty() {
+            &numeric_cols
+        } else {
+            &non_id
+        };
+        pool.iter().take(2).cloned().collect()
     } else {
         for yc in &spec.y_columns {
             let _ = df.column(yc)?;
@@ -623,7 +643,7 @@ fn build_chart_from_dataframe(
             date_col,
             spec.horizon,
             ForecastModelKind::Auto,
-            None,
+            spec.season_length,
         )?;
         let raw_col = df.column(primary_y)?;
         let hist_vals: Vec<f64> = raw_col.values.iter().filter_map(|v| v.as_f64()).collect();
@@ -681,7 +701,7 @@ fn build_chart_from_dataframe(
             "Trend: {} · Horizon: +{} · In-sample RMSE: {}",
             fc.trend_direction,
             fc.horizon,
-            format_clean_f64(fc.in_sample_rmse)
+            format_report_num(fc.in_sample_rmse)
         ));
         return Ok((
             chart,
@@ -1100,10 +1120,12 @@ fn analyze_for_bi_report(df: &DataFrame, spec: &BiReportSpec) -> AnalyzedBiBundl
     let mut sections = vec!["executive_summary".to_string(), "statistical_profile".to_string()];
 
     let vis_spec = VisualizeSpec {
-        chart_type: VisualizeChartType::Auto,
+        chart_type: spec.chart_type.unwrap_or(VisualizeChartType::Auto),
         x_column: spec.x_column.clone(),
         y_columns: spec.y_columns.clone(),
         agg: spec.agg,
+        horizon: spec.forecast_horizon,
+        season_length: spec.season_length,
         ..Default::default()
     };
     let chart = build_chart_from_dataframe(df, &vis_spec).ok().map(|(c, _, _, _, _)| {
@@ -1158,7 +1180,7 @@ fn analyze_for_bi_report(df: &DataFrame, spec: &BiReportSpec) -> AnalyzedBiBundl
                 dcol,
                 spec.forecast_horizon,
                 ForecastModelKind::Auto,
-                None,
+                spec.season_length,
             )
             .ok()
             .inspect(|_| sections.push("forecast".to_string()))
@@ -1502,7 +1524,25 @@ fn build_pptx_report_slides(
             delta: Some(format!("{} duplicates", b.profile.duplicate_rows)),
         },
     ];
-    for c in b.profile.columns.iter().filter(|c| c.numeric.is_some()).take(2) {
+    let non_id_numeric: Vec<_> = b
+        .profile
+        .columns
+        .iter()
+        .filter(|c| {
+            c.numeric.is_some()
+                && !is_likely_identifier_column(&c.name, &b.profile.primary_key_candidates)
+        })
+        .collect();
+    let kpi_source: Vec<_> = if non_id_numeric.is_empty() {
+        b.profile
+            .columns
+            .iter()
+            .filter(|c| c.numeric.is_some())
+            .collect()
+    } else {
+        non_id_numeric
+    };
+    for c in kpi_source.into_iter().take(2) {
         if let Some(num) = &c.numeric {
             metrics.push(SlideMetric {
                 label: humanize_ident(&c.name),
@@ -1897,6 +1937,17 @@ fn build_markdown_report(
     out.push_str("## Sample Preview\n\n");
     out.push_str(&df.to_markdown_table(10));
     out
+}
+
+fn is_likely_identifier_column(name: &str, pk_candidates: &[String]) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    if matches!(low.as_str(), "id" | "rowid" | "row_id" | "index" | "idx" | "pk" | "key") {
+        return true;
+    }
+    if low.ends_with("_id") || low.starts_with("id_") {
+        return true;
+    }
+    low.ends_with("id") && pk_candidates.iter().any(|pk| pk.eq_ignore_ascii_case(name))
 }
 
 fn aggregate_slice(nums: &[f64], agg: PivotAggOp) -> f64 {

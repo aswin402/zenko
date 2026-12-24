@@ -574,6 +574,15 @@ fn draw_column_chart(
     let bar_w = (inner_w / n_ser as f32).clamp(3.0, 42.0);
     let total_bars_w = bar_w * n_ser as f32;
 
+    // Precompute final label left edge so interior labels never collide with the right-clamped end tick.
+    let last_cat_left = spec.categories.get(n_cats.saturating_sub(1)).map_or(px + pw, |cat| {
+        let clipped = clip_label(cat, 12);
+        let tw = fonts.face(FontRole::Regular).measure_width_pt(8.0, &clipped);
+        let max_lx = (px + pw - tw).max(px);
+        (px + ((n_cats.saturating_sub(1)) as f32 + 0.5) * group_w - tw * 0.5).clamp(px, max_lx)
+    });
+    let mut last_right_x = f32::NEG_INFINITY;
+
     for c in 0..n_cats {
         let gx = px + (c as f32) * group_w + (group_w - total_bars_w) * 0.5;
         for (s_idx, ser) in spec.series.iter().enumerate() {
@@ -607,17 +616,24 @@ fn draw_column_chart(
         if let Some(cat) = spec.categories.get(c) {
             let clipped = clip_label(cat, 12);
             let tw = fonts.face(FontRole::Regular).measure_width_pt(8.0, &clipped);
-            let cx = px + (c as f32 + 0.5) * group_w - tw * 0.5;
-            draw_text_simple(
-                surface,
-                fonts,
-                FontRole::Regular,
-                8.0,
-                cx.max(px),
-                py + ph + 13.0,
-                &clipped,
-                theme.ink_muted,
-            );
+            let max_lx = (px + pw - tw).max(px);
+            let cx = (px + (c as f32 + 0.5) * group_w - tw * 0.5).clamp(px, max_lx);
+            let is_last = c + 1 == n_cats;
+            let fits_prev = cx >= last_right_x + 8.0;
+            let fits_end = is_last || (cx + tw + 8.0 <= last_cat_left);
+            if fits_prev && fits_end {
+                draw_text_simple(
+                    surface,
+                    fonts,
+                    FontRole::Regular,
+                    8.0,
+                    cx,
+                    py + ph + 13.0,
+                    &clipped,
+                    theme.ink_muted,
+                );
+                last_right_x = cx + tw;
+            }
         }
     }
 }
@@ -766,11 +782,26 @@ fn draw_line_or_area_chart(
         }
     }
 
+    let n_lbls = spec.categories.len();
+    let last_lbl_left = spec.categories.last().map_or(px + pw, |cat| {
+        let clipped = clip_label(cat, 10);
+        let tw = fonts.face(FontRole::Regular).measure_width_pt(8.0, &clipped);
+        let max_lx = (px + pw - tw).max(px);
+        (px + ((n_lbls.saturating_sub(1)) as f32) * step_x - tw * 0.5).clamp(px, max_lx)
+    });
+    let mut last_right_x = f32::NEG_INFINITY;
+
     for (i, cat) in spec.categories.iter().enumerate() {
         let clipped = clip_label(cat, 10);
         let tw = fonts.face(FontRole::Regular).measure_width_pt(8.0, &clipped);
         let max_lx = (px + pw - tw).max(px);
         let lx = (px + (i as f32) * step_x - tw * 0.5).clamp(px, max_lx);
+        let is_last = i + 1 == n_lbls;
+        let fits_prev = lx >= last_right_x + 10.0;
+        let fits_end = is_last || (lx + tw + 10.0 <= last_lbl_left);
+        if !fits_prev || !fits_end {
+            continue;
+        }
         draw_text_simple(
             surface,
             fonts,
@@ -781,6 +812,7 @@ fn draw_line_or_area_chart(
             &clipped,
             theme.ink_muted,
         );
+        last_right_x = lx + tw;
     }
 }
 

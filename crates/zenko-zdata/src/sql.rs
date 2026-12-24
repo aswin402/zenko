@@ -139,20 +139,27 @@ pub fn execute_sql_on_tables(
         "PRAGMA cache_size = {SQLITE_TEMP_CACHE_KIB}; PRAGMA temp_store = MEMORY; PRAGMA synchronous = OFF;"
     ));
 
-    let mut mounted_names = Vec::with_capacity(tables.len());
-    for (alias, df) in tables {
-        let mounted = load_dataframe_into_sqlite(&conn, alias, df)?;
-        mounted_names.push(mounted);
-    }
-
-    // Ergonomic zero-RAM alias: when querying a single file (e.g. `sales.csv`), allow BOTH
-    // `FROM sales` and `FROM data` without duplicating rows in memory.
-    if mounted_names.len() == 1 && mounted_names[0] != "data" {
-        let q_src = quote_sqlite_ident(&mounted_names[0]);
-        let _ = conn.execute(
-            &format!("CREATE TEMP VIEW IF NOT EXISTS \"data\" AS SELECT * FROM {q_src}"),
-            [],
-        );
+    let mut mounted_names = Vec::with_capacity(tables.len() + 1);
+    if tables.len() == 1 {
+        let (alias, df) = &tables[0];
+        let stem = sanitize_table_ident(alias);
+        // Mount single-file inputs directly as real table `"data"` so SQLite `rowid` works
+        // natively on `FROM data`, and alias `<stem>` as a zero-RAM TEMP VIEW when distinct.
+        load_dataframe_into_sqlite(&conn, "data", df)?;
+        if stem != "data" {
+            let q_stem = quote_sqlite_ident(&stem);
+            let _ = conn.execute(
+                &format!("CREATE TEMP VIEW IF NOT EXISTS {q_stem} AS SELECT * FROM \"data\""),
+                [],
+            );
+            mounted_names.push(stem);
+        }
+        mounted_names.push("data".to_string());
+    } else {
+        for (alias, df) in tables {
+            let mounted = load_dataframe_into_sqlite(&conn, alias, df)?;
+            mounted_names.push(mounted);
+        }
     }
 
     // Lock the connection strictly read-only & attach a deterministic step-budget circuit breaker!

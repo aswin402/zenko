@@ -247,15 +247,24 @@ mod tests {
         assert_eq!(res.column("total_rev").unwrap().values[0].as_f64(), Some(300.0));
         assert_eq!(res.column("rk").unwrap().values[0].as_i64(), Some(1));
 
-        // Single-table ergonomic `FROM data` view alias (zero row duplication)
+        // Single-table ergonomic `FROM data` real table (supports native `rowid`!) AND filename stem view
         let (single_res, _) = execute_sql_on_tables(
-            &[("orders".into(), orders)],
-            "SELECT COUNT(*) AS cnt, SUM(amount) AS total FROM data",
+            &[("orders".into(), orders.clone())],
+            "SELECT COUNT(*) AS cnt, SUM(amount) AS total, MAX(rowid) AS max_rid FROM data",
             Some(10),
         )
         .unwrap();
         assert_eq!(single_res.column("cnt").unwrap().values[0].as_i64(), Some(3));
         assert_eq!(single_res.column("total").unwrap().values[0].as_f64(), Some(500.0));
+        assert_eq!(single_res.column("max_rid").unwrap().values[0].as_i64(), Some(3));
+
+        let (stem_res, _) = execute_sql_on_tables(
+            &[("orders".into(), orders)],
+            "SELECT COUNT(*) AS cnt FROM orders",
+            Some(10),
+        )
+        .unwrap();
+        assert_eq!(stem_res.column("cnt").unwrap().values[0].as_i64(), Some(3));
 
         // Strict read-only SQL guards (zero-regex lexical scanner)
         assert!(validate_readonly_sql("DROP TABLE orders").is_err());
@@ -590,5 +599,27 @@ mod tests {
         )
         .unwrap();
         assert!(String::from_utf8_lossy(&md_bytes).contains("## Statistical Profile"));
+
+        // 3. ZData -> ZStudio Animated MP4 with built-in pure-Rust `warm_ambient` soundtrack
+        let (mp4_bytes, mp4_rec) = visualize_dataframe(
+            &df,
+            &VisualizeSpec {
+                chart_type: VisualizeChartType::Column,
+                format: VisualizeOutputFormat::Mp4,
+                x_column: Some("region".into()),
+                y_columns: vec!["revenue".into()],
+                width: Some(480),
+                height: Some(320),
+                fps: Some(8),
+                soundtrack: Some("warm_ambient".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(mp4_bytes.len() > 2_000);
+        assert!(mp4_rec.duration_sec.unwrap_or(0.0) > 4.0);
+        if zenko_zstudio::ffmpeg_is_available() {
+            assert!(mp4_rec.has_audio, "MP4 with warm_ambient soundtrack must mux audio");
+        }
     }
 }

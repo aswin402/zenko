@@ -4,6 +4,16 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.293] - 2026-12-24
+
+Fixed all 7 real-world schema, SQL, forecasting, and chart layout bugs uncovered during live 3-scenario end-to-end Zenko ZData agent dogfooding (`01MAMCT6MNANYAMYT9PKQ54G45`, `01MAMCYCJHAEXYMG4ZAG4E7F7G`, `01MAMD1TT3A8X8RQMFE2DQAQEV`, `01MAMDVQ3J13823CS1E1P8Y530`).
+
+### Live-Agent ZData Hardening & Visual Polish (`crates/zenko-zdata/src/{sql,bi_bridge,lib}.rs`, `crates/zenko-tools/src/zdata_tool.rs`, `crates/zenko-core/src/constants.rs`, `crates/zenko-zcraft/src/charts.rs`, `crates/zenko-zstudio/src/layout.rs`)
+- **Schema Completeness (`zdata_tool.rs`):** Expanded `mode` enum to include `funnel` & `cohort` (alongside `mask|hash|redact|drop_column`), expanded `format` enum to include all BI/visual targets (`pdf|pptx|docx|png|webp|svg|gif|mp4|webm`), declared ergonomic `y_column` & `event_column` aliases in `ToolSpec`, and enabled `tables` in `query_sql` to accept both `{ alias: "path" }` object maps and `[{ alias, path, sheet|table }]` arrays — cutting live batch errors to `0/6`.
+- **Single-File SQL `rowid` Support (`sql.rs`):** Mounted single-file `query_sql` inputs directly as real SQLite table `"data"` (enabling native `rowid` in window functions/dedup queries) with a zero-RAM `TEMP VIEW` for the filename stem.
+- **Seasonal Forecast & Soundtrack Propagation (`bi_bridge.rs`, `zdata_tool.rs`, `constants.rs`):** Wired `season_length` and `chart_type` through `VisualizeSpec` & `BiReportSpec` so `forecast_chart` and `build_report(include_forecast: true)` honor explicit seasonal periods, added `has_audio: bool` to `VisualizeReceipt` (verified with an MP4 + `warm_ambient` audio muxing test), and clarified built-in pure-Rust soundtrack synthesis in `ZDATA_ENVIRONMENT_POLICY`.
+- **Zero-Overlap Dense Chart Axes & Smart KPI Selection (`charts.rs`, `layout.rs`, `bi_bridge.rs`):** Added pixel-exact greedy collision avoidance for X-axis category/date labels across both ZCraft PDF charts and ZStudio PNG/SVG/MP4 charts (guaranteeing zero overlap on dense 28+ week timelines while preserving start/end ticks), and filtered primary-key/`*_id` columns out of auto-selected PPTX KPI cards and default Y-axis series.
+
 ## [0.1.292] - 2026-12-24
 
 Shipped **Zenko ZData Wave 3 — 1-Click Pure-Rust Productivity Trifecta BI Bridge (`visualize` -> ZStudio & `build_report` -> ZCraft) + WebUI Artifact & Live Animation Surfacing**, completing all 18 actions of Zenko ZData (zero new external crates, zero Python/pandas/matplotlib, zero regex, zero production `.unwrap()`/`.expect()`/`panic!`).

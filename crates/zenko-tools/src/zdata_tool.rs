@@ -20,8 +20,8 @@ use zenko_zcraft::constants::DOCUMENT_THEMES;
 use zenko_zdata::{
     AbTestMethod, AnomalyMethod, BiReportFormat, BiReportSpec, Column, CorrelationMethod,
     DEFAULT_PREVIEW_ROWS, DataFormat, DataFrame, DataType, ForecastModelKind, MAX_PREVIEW_ROWS,
-    MAX_SQL_RESULT_ROWS, PiiKind, PivotAggOp, RedactMode, SUPPORTED_DATA_FORMATS, Scalar,
-    TransformOp, VisualizeChartType, VisualizeOutputFormat, VisualizeSpec, ZDataError,
+    MAX_SQL_RESULT_ROWS, PiiKind, PivotAggOp, RedactMode, Scalar, TransformOp,
+    VisualizeChartType, VisualizeOutputFormat, VisualizeSpec, ZDataError,
     ab_test_dataframe, ab_test_proportions, analyze_cohort_retention, analyze_funnel,
     apply_transforms, build_bi_report, compute_correlation_matrix, detect_anomalies, diff_datasets,
     execute_sql_on_tables, forecast_series, kmeans_cluster, ols_regress, profile_dataframe,
@@ -91,8 +91,7 @@ impl Tool for ZDataTool {
                 "description": "Optional inline Markdown pipe-table text when `path` is omitted."
             })),
             ("tables", json!({
-                "type": "object",
-                "description": "For `query_sql` multi-file joins: map of `{ table_alias: \"path/to/file.csv\" }` (or `{ alias: { path, sheet } }`). Supports heterogeneous joins across CSV, JSON, XLSX, Markdown, and SQLite."
+                "description": "For `query_sql` multi-file joins: object map `{ table_alias: \"path/to/file.csv\" }` (or `{ alias: { path, sheet|table } }`) OR array `[{ alias, path, sheet|table }]`. Supports heterogeneous joins across CSV, JSON, XLSX, Markdown, and SQLite."
             })),
             ("sql", json!({
                 "type": "string",
@@ -105,8 +104,8 @@ impl Tool for ZDataTool {
             })),
             ("mode", json!({
                 "type": "string",
-                "enum": ["mask", "hash", "redact", "drop_column"],
-                "description": "Redaction strategy for `redact_pii` (default `mask`)."
+                "enum": ["mask", "hash", "redact", "drop_column", "funnel", "cohort"],
+                "description": "Strategy for `redact_pii` (`mask|hash|redact|drop_column`, default `mask`) OR analysis mode for `cohort_funnel` (`funnel|cohort`)."
             })),
             ("columns", json!({
                 "type": "array",
@@ -136,8 +135,8 @@ impl Tool for ZDataTool {
             })),
             ("format", json!({
                 "type": "string",
-                "enum": SUPPORTED_DATA_FORMATS,
-                "description": "Explicit output format (`csv`, `tsv`, `json`, `jsonl`, `xlsx`, `md`, `sqlite`)."
+                "enum": ["csv", "tsv", "json", "jsonl", "xlsx", "md", "sqlite", "pdf", "pptx", "docx", "png", "webp", "svg", "gif", "mp4", "webm"],
+                "description": "Explicit output format (`csv|tsv|json|jsonl|xlsx|md|sqlite` for data exports; `png|webp|svg|pdf|gif|mp4|webm` for `visualize`; `pdf|pptx|docx|xlsx|md` for `build_report`)."
             })),
             ("theme", json!({
                 "type": "string",
@@ -263,6 +262,10 @@ impl Tool for ZDataTool {
                 "type": "string",
                 "description": "Event/stage column for `cohort_funnel` (`mode: funnel`)."
             })),
+            ("event_column", json!({
+                "type": "string",
+                "description": "Alias for `step_column` in `cohort_funnel`."
+            })),
             ("steps", json!({
                 "type": "array",
                 "items": { "type": "string" },
@@ -290,6 +293,10 @@ impl Tool for ZDataTool {
                 "type": "array",
                 "items": { "type": "string" },
                 "description": "One or more numeric metric columns to plot in `visualize` or `build_report`."
+            })),
+            ("y_column", json!({
+                "type": "string",
+                "description": "Single numeric metric column alias for `y_columns` in `visualize` or `build_report`."
             })),
             ("agg", json!({
                 "type": "string",
@@ -333,7 +340,7 @@ impl Tool for ZDataTool {
 
         ToolSpec {
             name: TOOL_ZDATA.into(),
-            description: "Pure-Rust local data science, SQL analytics, statistical modeling, and BI engine (ZData): profile datasets, run multi-file ANSI SQL joins/CTEs/windows, clean/pivot ETL pipelines, scan/redact PII, run correlation, anomalies, OLS regression, A/B tests, Holt-Winters forecasts, K-Means++ clustering, cohort/funnels, render charts/dashboards/videos (`visualize`), and build executive PDF/PPTX/DOCX/XLSX/MD BI reports (`build_report`).".into(),
+            description: "Pure-Rust local data science, SQL analytics, statistical modeling, and BI engine (ZData): profile, query multi-file ANSI SQL, clean/pivot ETL, scan/redact PII, run correlations, anomalies, OLS regression, A/B tests, Holt-Winters forecasts, K-Means++ clustering, cohort/funnels, render charts/dashboards/videos (`visualize` with built-in synthesized `soundtrack`), and build PDF/PPTX/DOCX/XLSX/MD BI reports (`build_report`).".into(),
             parameters: json!({
                 "type": "object",
                 "properties": props,
@@ -471,47 +478,94 @@ async fn handle_query_sql(
     let mut mounted_inputs: Vec<(String, DataFrame)> = Vec::new();
     let mut primary_stem = "query_result".to_string();
 
-    if let Some(Value::Object(table_map)) = args.get("tables") {
-        if table_map.is_empty() {
-            return Err(ZDataError::invalid_arg(
-                "`tables` map is empty",
-                "Provide `{ alias: \"path.csv\", ... }` or single-file `path`.",
-            ));
-        }
-        for (alias, spec_val) in table_map {
-            let (raw_path, sheet) = match spec_val {
-                Value::String(s) => (s.as_str(), None),
-                Value::Object(o) => {
-                    let p = o
-                        .get("path")
+    if let Some(tables_val) = args.get("tables") {
+        let mut entries: Vec<(String, String, Option<String>)> = Vec::new();
+        match tables_val {
+            Value::Object(table_map) => {
+                for (alias, spec_val) in table_map {
+                    match spec_val {
+                        Value::String(s) => entries.push((alias.clone(), s.clone(), None)),
+                        Value::Object(o) => {
+                            let p = o
+                                .get("path")
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| {
+                                    ZDataError::invalid_arg(
+                                        format!("table `{alias}` object missing `path`"),
+                                        "Use `{ alias: \"file.csv\" }` or `{ alias: { path: \"file.xlsx\", sheet: \"Sheet1\" } }`.",
+                                    )
+                                })?;
+                            let sh = o
+                                .get("sheet")
+                                .or_else(|| o.get("table"))
+                                .and_then(Value::as_str)
+                                .map(ToOwned::to_owned);
+                            entries.push((alias.clone(), p.to_string(), sh));
+                        }
+                        _ => {
+                            return Err(ZDataError::invalid_arg(
+                                format!("invalid table entry for `{alias}`"),
+                                "Table entries must be file path strings or `{ path, sheet }` objects.",
+                            ));
+                        }
+                    }
+                }
+            }
+            Value::Array(arr) => {
+                for (i, item) in arr.iter().enumerate() {
+                    let Some(o) = item.as_object() else {
+                        return Err(ZDataError::invalid_arg(
+                            format!("`tables[{i}]` must be an object with `alias`/`name` and `path`"),
+                            "Prefer `{ alias: \"file.csv\" }` or `[{ alias: \"orders\", path: \"orders.csv\" }]`.",
+                        ));
+                    };
+                    let p = o.get("path").and_then(Value::as_str).ok_or_else(|| {
+                        ZDataError::invalid_arg(
+                            format!("`tables[{i}]` missing `path`"),
+                            "Pass `{ alias: \"orders\", path: \"orders.csv\" }`.",
+                        )
+                    })?;
+                    let alias = o
+                        .get("alias")
+                        .or_else(|| o.get("name"))
                         .and_then(Value::as_str)
-                        .ok_or_else(|| {
-                            ZDataError::invalid_arg(
-                                format!("table `{alias}` object missing `path`"),
-                                "Use `{ alias: \"file.csv\" }` or `{ alias: { path: \"file.xlsx\", sheet: \"Sheet1\" } }`.",
-                            )
-                        })?;
+                        .map(ToOwned::to_owned)
+                        .unwrap_or_else(|| {
+                            Path::new(p)
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("t")
+                                .to_string()
+                        });
                     let sh = o
                         .get("sheet")
                         .or_else(|| o.get("table"))
-                        .and_then(Value::as_str);
-                    (p, sh)
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned);
+                    entries.push((alias, p.to_string(), sh));
                 }
-                _ => {
-                    return Err(ZDataError::invalid_arg(
-                        format!("invalid table entry for `{alias}`"),
-                        "Table entries must be file path strings or `{ path, sheet }` objects.",
-                    ));
-                }
-            };
-            let resolved = resolve_input_path(ctx, raw_path)?;
-            let sh_owned = sheet.map(ToOwned::to_owned);
+            }
+            _ => {
+                return Err(ZDataError::invalid_arg(
+                    "`tables` must be an object map `{ alias: \"path.csv\" }` or array of `{ alias, path }`",
+                    "Pass `tables: { orders: \"orders.csv\", users: \"users.json\" }`.",
+                ));
+            }
+        }
+        if entries.is_empty() {
+            return Err(ZDataError::invalid_arg(
+                "`tables` is empty",
+                "Provide `{ alias: \"path.csv\", ... }` or single-file `path`.",
+            ));
+        }
+        for (alias, raw_path, sh_owned) in entries {
+            let resolved = resolve_input_path(ctx, &raw_path)?;
             let df = tokio::task::spawn_blocking(move || {
                 DataFrame::from_file(&resolved, sh_owned.as_deref())
             })
             .await
             .map_err(|e| ZDataError::format(format!("table load failed: {e}")))??;
-            mounted_inputs.push((alias.clone(), df));
+            mounted_inputs.push((alias, df));
         }
     } else {
         let (df, _) = load_primary_dataset(ctx, args).await?;
@@ -1463,6 +1517,7 @@ async fn handle_cohort_funnel(
         "funnel" | "conversion_funnel" => {
             let step_col = args
                 .get("step_column")
+                .or_else(|| args.get("event_column"))
                 .or_else(|| args.get("column"))
                 .and_then(Value::as_str)
                 .map(str::trim)
@@ -1610,6 +1665,10 @@ async fn handle_visualize(
             .get("horizon")
             .and_then(Value::as_u64)
             .map(|n| n as usize),
+        season_length: args
+            .get("season_length")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize),
         theme: args.get("theme").and_then(Value::as_str).map(ToOwned::to_owned),
         preset: args.get("preset").and_then(Value::as_str).map(ToOwned::to_owned),
         width: args.get("width").and_then(Value::as_u64).map(|n| n as u32),
@@ -1663,6 +1722,7 @@ async fn handle_visualize(
         "height": receipt.height,
         "fps": receipt.fps,
         "duration_sec": receipt.duration_sec,
+        "has_audio": receipt.has_audio,
         "bytes": receipt.bytes,
         "receipt": receipt,
     })
@@ -1708,7 +1768,17 @@ async fn handle_build_report(
         .get("y_columns")
         .or_else(|| args.get("columns"))
         .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+        .or_else(|| {
+            args.get("y_column")
+                .or_else(|| args.get("column"))
+                .and_then(Value::as_str)
+                .map(|s| vec![s.to_string()])
+        })
         .unwrap_or_default();
+    let chart_type = args
+        .get("chart_type")
+        .and_then(Value::as_str)
+        .map(|s| VisualizeChartType::parse(Some(s)));
     let agg = args
         .get("agg")
         .and_then(|v| serde_json::from_value::<PivotAggOp>(v.clone()).ok())
@@ -1726,6 +1796,7 @@ async fn handle_build_report(
         theme: args.get("theme").and_then(Value::as_str).map(ToOwned::to_owned),
         x_column: args.get("x_column").and_then(Value::as_str).map(ToOwned::to_owned),
         y_columns,
+        chart_type,
         agg,
         include_correlations: args.get("include_correlations").and_then(Value::as_bool),
         include_anomalies: args.get("include_anomalies").and_then(Value::as_bool),
@@ -1741,6 +1812,10 @@ async fn handle_build_report(
         forecast_horizon: args
             .get("forecast_horizon")
             .or_else(|| args.get("horizon"))
+            .and_then(Value::as_u64)
+            .map(|n| n as usize),
+        season_length: args
+            .get("season_length")
             .and_then(Value::as_u64)
             .map(|n| n as usize),
         executive_notes,

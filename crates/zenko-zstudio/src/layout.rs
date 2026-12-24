@@ -3297,6 +3297,12 @@ fn emit_chart(
             if matches!(chart.kind, ChartKind::Column) {
                 let n_ser = chart.series.len().max(1);
                 let bar_w = ((group_w * 0.66) / n_ser as f32).clamp(4.0, 48.0);
+                let last_cat_left = chart.categories.last().map_or(plot_x + plot_w, |cat| {
+                    let tw = ctx.fonts.measure_width_px(cat, 11.0, StudioFontStyle::Regular);
+                    let gx = plot_x + ((n_cats.saturating_sub(1)) as f32) * group_w;
+                    (gx + (group_w - tw) * 0.5).clamp(plot_x, (plot_x + plot_w - tw).max(plot_x))
+                });
+                let mut last_right_x = f32::NEG_INFINITY;
                 for (c_idx, cat) in chart.categories.iter().enumerate() {
                     let gx = plot_x + (c_idx as f32) * group_w;
                     let total_bars_w = (n_ser as f32) * bar_w + ((n_ser - 1) as f32) * 3.0;
@@ -3319,16 +3325,22 @@ fn emit_chart(
                         });
                     }
                     let tw = ctx.fonts.measure_width_px(cat, 11.0, StudioFontStyle::Regular);
-                    ctx.commands.push(DrawCmd::TextLine {
-                        text: cat.clone(),
-                        x: (gx + (group_w - tw) * 0.5).clamp(plot_x, (plot_x + plot_w - tw).max(plot_x)),
-                        baseline_y: plot_y + plot_h + 18.0,
-                        size_px: 11.0,
-                        style: StudioFontStyle::Regular,
-                        color: muted,
-                        letter_spacing: 0.0,
-                        opacity,
-                    });
+                    let lx = (gx + (group_w - tw) * 0.5)
+                        .clamp(plot_x, (plot_x + plot_w - tw).max(plot_x));
+                    let is_last = c_idx + 1 == n_cats;
+                    if lx >= last_right_x + 12.0 && (is_last || lx + tw + 12.0 <= last_cat_left) {
+                        ctx.commands.push(DrawCmd::TextLine {
+                            text: cat.clone(),
+                            x: lx,
+                            baseline_y: plot_y + plot_h + 18.0,
+                            size_px: 11.0,
+                            style: StudioFontStyle::Regular,
+                            color: muted,
+                            letter_spacing: 0.0,
+                            opacity,
+                        });
+                        last_right_x = lx + tw;
+                    }
                 }
             } else {
                 // Line / Area
@@ -3384,6 +3396,16 @@ fn emit_chart(
                         });
                     }
                 }
+                let last_cat_left = chart.categories.last().map_or(plot_x + plot_w, |cat| {
+                    let tw = ctx.fonts.measure_width_px(cat, 11.0, StudioFontStyle::Regular);
+                    let px = if n_cats == 1 {
+                        plot_x + plot_w * 0.5
+                    } else {
+                        plot_x + plot_w
+                    };
+                    (px - tw * 0.5).clamp(plot_x, (plot_x + plot_w - tw).max(plot_x))
+                });
+                let mut last_right_x = f32::NEG_INFINITY;
                 for (c_idx, cat) in chart.categories.iter().enumerate() {
                     let px = if n_cats == 1 {
                         plot_x + plot_w * 0.5
@@ -3391,16 +3413,21 @@ fn emit_chart(
                         plot_x + plot_w * (c_idx as f32 / (n_cats - 1) as f32)
                     };
                     let tw = ctx.fonts.measure_width_px(cat, 11.0, StudioFontStyle::Regular);
-                    ctx.commands.push(DrawCmd::TextLine {
-                        text: cat.clone(),
-                        x: (px - tw * 0.5).clamp(plot_x, (plot_x + plot_w - tw).max(plot_x)),
-                        baseline_y: plot_y + plot_h + 18.0,
-                        size_px: 11.0,
-                        style: StudioFontStyle::Regular,
-                        color: muted,
-                        letter_spacing: 0.0,
-                        opacity,
-                    });
+                    let lx = (px - tw * 0.5).clamp(plot_x, (plot_x + plot_w - tw).max(plot_x));
+                    let is_last = c_idx + 1 == n_cats;
+                    if lx >= last_right_x + 14.0 && (is_last || lx + tw + 14.0 <= last_cat_left) {
+                        ctx.commands.push(DrawCmd::TextLine {
+                            text: cat.clone(),
+                            x: lx,
+                            baseline_y: plot_y + plot_h + 18.0,
+                            size_px: 11.0,
+                            style: StudioFontStyle::Regular,
+                            color: muted,
+                            letter_spacing: 0.0,
+                            opacity,
+                        });
+                        last_right_x = lx + tw;
+                    }
                 }
             }
         }
