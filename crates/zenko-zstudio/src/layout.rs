@@ -1729,7 +1729,6 @@ fn layout_node(
             count,
             cols,
             rows,
-            radius,
             spacing_x,
             spacing_y,
             center_x,
@@ -1757,7 +1756,7 @@ fn layout_node(
                 (*count).clamp(1, 128),
                 *cols,
                 *rows,
-                radius.unwrap_or(0.0),
+                style.radius.unwrap_or(0.0),
                 spacing_x.unwrap_or(48.0),
                 spacing_y.unwrap_or(48.0),
                 start_angle_deg.unwrap_or(0.0),
@@ -1902,7 +1901,6 @@ fn layout_node(
             mask_path,
             reveal,
             progress,
-            radius,
             style,
             children,
         } => {
@@ -1921,7 +1919,7 @@ fn layout_node(
                     bw,
                     bh,
                     progress.unwrap_or(1.0),
-                    radius.unwrap_or(style.radius.unwrap_or(DEFAULT_CARD_RADIUS_PX)),
+                    style.radius.unwrap_or(DEFAULT_CARD_RADIUS_PX),
                 )
             };
             ctx.commands.push(DrawCmd::PushClip { path: clip_path });

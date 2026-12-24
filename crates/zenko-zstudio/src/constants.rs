@@ -6,7 +6,7 @@ use zenko_zcraft::constants::{DocumentTheme, Rgb8};
 
 /// Hard safety bounds to prevent OOM and runaway render loops.
 pub const MAX_CANVAS_DIM: u32 = 4096;
-pub const MIN_CANVAS_DIM: u32 = 32;
+pub const MIN_CANVAS_DIM: u32 = 16;
 pub const MAX_CANVAS_PIXELS: u64 = 4096 * 4096;
 pub const MAX_SCENE_NODES: usize = 2048;
 pub const MAX_TREE_DEPTH: usize = 32;

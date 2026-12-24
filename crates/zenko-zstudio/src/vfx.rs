@@ -83,6 +83,7 @@ pub enum LoopMode {
     #[default]
     Clamp,
     Cycle,
+    #[serde(alias = "pingpong")]
     PingPong,
     Continue,
 }

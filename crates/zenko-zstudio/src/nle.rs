@@ -22,7 +22,7 @@ use crate::photo_ops::{
 };
 use crate::render_raster::{composite_pixmaps_transition, rgba8_to_premul_pixmap};
 use crate::render_studio_scene;
-use crate::scene::{ImageFit, StudioCanvasSpec};
+use crate::scene::{BackgroundSpec, ImageFit, StudioCanvasSpec};
 use crate::timeline::{CaptionCue, SceneTransitionKind, StudioMotionSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -364,6 +364,19 @@ fn is_still_image_path(path: &str) -> bool {
     matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "bmp")
 }
 
+fn prepare_overlay_canvas(canvas: &StudioCanvasSpec) -> StudioCanvasSpec {
+    let mut prepared = canvas.clone();
+    if prepared.background.is_none() {
+        prepared.background = Some(BackgroundSpec::Solid {
+            color: "#00000000".into(),
+        });
+    }
+    if prepared.padding.is_none() {
+        prepared.padding = Some(0.0);
+    }
+    prepared
+}
+
 // ── Path A: Structured Host FFmpeg Filtergraph DAG ───────────────────────────
 
 #[derive(Debug, Clone, Copy)]
@@ -489,7 +502,8 @@ fn render_nle_with_ffmpeg(
                 cmd.args(["-i", p]);
                 overlay_paths.push(pb);
             } else if let Some(ref canvas) = ov.canvas {
-                let (png, _) = render_studio_scene(canvas, StudioImageFormat::Png)?;
+                let prepared = prepare_overlay_canvas(canvas);
+                let (png, _) = render_studio_scene(&prepared, StudioImageFormat::Png)?;
                 let p = tmp_dir.join(format!("overlay_{oi}.png"));
                 std::fs::write(&p, png)?;
                 cmd.arg("-i").arg(&p);
@@ -868,7 +882,8 @@ fn render_nle_pure_rust(
             let bytes = std::fs::read(p)?;
             decode_image_rgba(&bytes)?
         } else if let Some(ref canvas) = ov.canvas {
-            let (png, _) = render_studio_scene(canvas, StudioImageFormat::Png)?;
+            let prepared = prepare_overlay_canvas(canvas);
+            let (png, _) = render_studio_scene(&prepared, StudioImageFormat::Png)?;
             decode_image_rgba(&png)?
         } else {
             return Err(ZStudioError::invalid_arg(

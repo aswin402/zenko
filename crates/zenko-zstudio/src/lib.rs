@@ -1599,7 +1599,6 @@ LUT_3D_SIZE 2
                     count: 12,
                     cols: None,
                     rows: None,
-                    radius: Some(150.0),
                     spacing_x: None,
                     spacing_y: None,
                     center_x: Some(300.0),
@@ -1618,7 +1617,10 @@ LUT_3D_SIZE 2
                             ..Default::default()
                         },
                     }),
-                    style: BoxStyle::default(),
+                    style: BoxStyle {
+                        radius: Some(150.0),
+                        ..Default::default()
+                    },
                 },
                 SceneNode::TextOnPath {
                     text: "ZENKO PRO VECTOR ENGINE".into(),
@@ -1799,13 +1801,13 @@ LUT_3D_SIZE 2
                     mask_path: None,
                     reveal: Some(MaskRevealKind::CircleIris),
                     progress: Some(prog),
-                    radius: Some(16.0),
                     style: BoxStyle {
                         id: Some("hero_mask".into()),
                         x: Some(40.0),
                         y: Some(40.0),
                         width: Some(400.0),
                         height: Some(240.0),
+                        radius: Some(16.0),
                         ..Default::default()
                     },
                     children: vec![
@@ -1893,13 +1895,13 @@ LUT_3D_SIZE 2
                         mask_path: None,
                         reveal: Some(MaskRevealKind::WipeLeft),
                         progress: Some(0.0),
-                        radius: Some(12.0),
                         style: BoxStyle {
                             id: Some("reveal_box".into()),
                             x: Some(20.0),
                             y: Some(20.0),
                             width: Some(320.0),
                             height: Some(200.0),
+                            radius: Some(12.0),
                             ..Default::default()
                         },
                         children: vec![SceneNode::Rect {
@@ -2099,15 +2101,89 @@ LUT_3D_SIZE 2
         assert_eq!(proj.redo(1).expect("redo"), 1);
         assert_eq!(inspect_project(&proj).title.as_deref(), Some("Patched Card"));
 
-        // JSON round-trip & render patched canvas
-        let json_str = serde_json::to_string(&proj).expect("serialize project");
-        let reloaded: StudioProjectFile = serde_json::from_str(&json_str).expect("deserialize project");
+        // JSON round-trip & render patched canvas (also proves MaskedGroup & Repeater have zero duplicate `radius` keys!)
+        apply_project_patches(
+            &mut proj,
+            &[
+                ProjectPatchOp::AddLayer {
+                    scene_idx: None,
+                    node: SceneNode::MaskedGroup {
+                        mask_path: None,
+                        reveal: Some(MaskRevealKind::CircleIris),
+                        progress: Some(0.85),
+                        style: BoxStyle {
+                            id: Some("roundtrip_mask".into()),
+                            radius: Some(18.0),
+                            ..Default::default()
+                        },
+                        children: Vec::new(),
+                    },
+                },
+                ProjectPatchOp::AddLayer {
+                    scene_idx: None,
+                    node: SceneNode::Repeater {
+                        mode: RepeaterMode::Radial,
+                        count: 6,
+                        cols: None,
+                        rows: None,
+                        spacing_x: None,
+                        spacing_y: None,
+                        center_x: Some(240.0),
+                        center_y: Some(160.0),
+                        start_angle_deg: None,
+                        sweep_deg: 360.0,
+                        rotate_items: true,
+                        scale_step: None,
+                        opacity_step: None,
+                        child: Box::new(SceneNode::Circle {
+                            cx: 240.0,
+                            cy: 160.0,
+                            r: 4.0,
+                            style: BoxStyle::default(),
+                        }),
+                        style: BoxStyle {
+                            id: Some("roundtrip_rep".into()),
+                            radius: Some(80.0),
+                            ..Default::default()
+                        },
+                    },
+                },
+            ],
+        )
+        .expect("add masked_group + repeater");
+        let json_str = serde_json::to_string_pretty(&proj).expect("serialize project");
+        let reloaded: StudioProjectFile =
+            serde_json::from_str(&json_str).expect("deserialize project with masked_group + repeater");
+        assert!(inspect_project(&reloaded).node_ids.contains(&"roundtrip_mask".to_string()));
+        assert!(inspect_project(&reloaded).node_ids.contains(&"roundtrip_rep".to_string()));
         if let StudioProjectPayload::Canvas(ref c) = reloaded.project {
             let (png, _) = render_studio_scene(c, StudioImageFormat::Png).expect("render patched canvas");
             assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
         } else {
             panic!("expected canvas payload");
         }
+
+        // Ergonomic Serde aliases discovered during live-agent testing
+        let lm_a: LoopMode = serde_json::from_value(json!("ping_pong")).expect("ping_pong");
+        let lm_b: LoopMode = serde_json::from_value(json!("pingpong")).expect("pingpong alias");
+        assert_eq!(lm_a, LoopMode::PingPong);
+        assert_eq!(lm_b, LoopMode::PingPong);
+        let trk: MotionTrack = serde_json::from_value(json!({
+            "target": "hero",
+            "property": "x",
+            "from": 0.0,
+            "to": 40.0,
+            "loop_mode": "pingpong"
+        }))
+        .expect("motion track aliases");
+        assert_eq!(trk.target_id, "hero");
+        assert_eq!(trk.property, MotionProperty::TranslateX);
+        let rc_op: PhotoOp = serde_json::from_value(json!({ "op": "rounded_corners", "radius": 24 }))
+            .expect("rounded_corners radius alias");
+        let bd_op: PhotoOp = serde_json::from_value(json!({ "op": "border" }))
+            .expect("border default width_px");
+        assert!(matches!(rc_op, PhotoOp::RoundedCorners { radius_px } if (radius_px - 24.0).abs() < 1e-3));
+        assert!(matches!(bd_op, PhotoOp::Border { width_px: 3, .. }));
 
         // 2. Patchable Motion Project: AddScene, UpdateScene, ReorderScenes, AddTrack, AddCaption
         let mut mproj = StudioProjectFile::new_motion(

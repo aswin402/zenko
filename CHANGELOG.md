@@ -4,6 +4,15 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.288] - 2026-12-24
+
+Fixed five real-world schema and serialization bugs uncovered during live end-to-end Zenko agent verification across ZStudio ArtCraft Waves 1–4.
+
+### Live-Agent Dogfooding Fixes (`crates/zenko-zstudio/src/{scene,layout,project,vfx,timeline,photo_ops,nle,constants,lib}.rs`, `crates/zenko-tools/src/zstudio_tool.rs`, `crates/zenko-core/src/constants.rs`)
+- **Fixed `BoxStyle` Flatten Collision on `MaskedGroup` & `Repeater` (`scene.rs`, `layout.rs`, `project.rs`):** Removed the redundant `radius` fields from `SceneNode::MaskedGroup` and `SceneNode::Repeater` so both read `style.radius` directly — eliminating duplicate `"radius"` keys that previously broke `.zstudio.json` deserialization on `inspect`/`patch`/`undo`/`redo`. Added `skip_serializing_if = "Option::is_none"` on `BoxStyle` fields for cleaner, smaller `.zstudio.json` files.
+- **Ergonomic Serde Aliases for LLMs/SLMs (`vfx.rs`, `timeline.rs`, `photo_ops.rs`, `project.rs`, `zstudio_tool.rs`):** Added `#[serde(alias = "pingpong")]` on `LoopMode::PingPong`, `target`/`id` aliases on `MotionTrack::target_id` and `ProjectPatchOp` targets, `x`/`y`/`rotation` aliases on `MotionProperty`, `radius`/`width` aliases and sensible defaults on `PhotoOp::{RoundedCorners, Border}`, automatic `"kind"` → `"op"` normalization on `edit_image` and `patch_project`, and automatic flattening of nested `props`/`fields`/`patch` maps inside `set_node`.
+- **Small Inline Video Overlay Badges & Soundtrack Visibility (`constants.rs`, `nle.rs`, `zstudio_tool.rs`):** Lowered `MIN_CANVAS_DIM` from `32` to `16` px, defaulted inline `NleOverlay::canvas` background to transparent (`#00000000`) and padding to `0.0` when omitted, and promoted built-in zero-dependency `soundtrack` synthesis + `repeater` child-centering directly into `ToolSpec.description` and `ZSTUDIO_ENVIRONMENT_POLICY`.
+
 ## [0.1.287] - 2026-12-24
 
 Shipped **Zenko ZStudio ArtCraft Wave 4 — Patchable `.zstudio.json` Project Command Bus (`patch_project`) + Nonlinear Video Editor (`edit_video`) & OpenTimelineIO (`.otio`) Export** (inspired by `storytold/filmcraft` & `storytold/*craft`, zero new external crates, zero regex).

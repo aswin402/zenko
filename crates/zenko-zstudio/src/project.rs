@@ -209,6 +209,7 @@ pub enum ProjectPatchOp {
     },
     /// Surgically updates fields on every `SceneNode` matching `target_id` across the project (or `scene_idx`).
     SetNode {
+        #[serde(alias = "target", alias = "id")]
         target_id: String,
         #[serde(default)]
         scene_idx: Option<usize>,
@@ -217,6 +218,7 @@ pub enum ProjectPatchOp {
     },
     /// Replaces a `SceneNode` matching `target_id` with a full new `SceneNode`.
     ReplaceNode {
+        #[serde(alias = "target", alias = "id")]
         target_id: String,
         #[serde(default)]
         scene_idx: Option<usize>,
@@ -230,6 +232,7 @@ pub enum ProjectPatchOp {
     },
     /// Recursively removes any node whose `BoxStyle::id == target_id`.
     RemoveNode {
+        #[serde(alias = "target", alias = "id")]
         target_id: String,
         #[serde(default)]
         scene_idx: Option<usize>,
@@ -270,6 +273,7 @@ pub enum ProjectPatchOp {
     RemoveTracks {
         #[serde(default)]
         scene_idx: usize,
+        #[serde(alias = "target", alias = "id")]
         target_id: String,
     },
     /// Appends a timed caption cue onto `scene_idx`.
@@ -1010,7 +1014,6 @@ fn apply_fields_to_node(node: &mut SceneNode, f: &NodePatchFields) {
             mask_path,
             reveal,
             progress,
-            radius,
             ..
         } => {
             if let Some(ref mp) = f.mask_path {
@@ -1021,9 +1024,6 @@ fn apply_fields_to_node(node: &mut SceneNode, f: &NodePatchFields) {
             }
             if let Some(p) = f.progress {
                 *progress = Some(p.clamp(0.0, 1.0));
-            }
-            if let Some(r) = f.radius {
-                *radius = Some(r);
             }
         }
         SceneNode::AnimatedCounter {

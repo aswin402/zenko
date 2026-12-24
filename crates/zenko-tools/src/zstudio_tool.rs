@@ -132,7 +132,7 @@ impl Tool for ZStudioTool {
             ("burn_notes_captions", json!({ "type": "boolean", "description": "Burn PPTX speaker notes / Markdown narration as lower-third captions (default true)." })),
             ("max_slides", json!({ "type": "integer", "description": "Max slides/pages to compile in `deck_to_video` (1..=32, default 24)." })),
             ("fps", json!({ "type": "integer", "description": "Animation or video frames per second (1..=60, default 24)." })),
-            ("scenes", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered motion scenes for `create_animation` / `create_video` / `render_storyboard` (`duration_sec`, `template`, `data`, `diagram`, `root`, `layers`, `entrance`, `transition_in`, `transition_sec`, `tracks` [with `loop_mode`: `clamp|cycle|pingpong|continue` and `expression`: `{kind: wiggle|sine|bounce|beat_pulse|linear_rate, ...}`], `captions`)." })),
+            ("scenes", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered motion scenes for `create_animation` / `create_video` / `render_storyboard` (`duration_sec`, `template`, `data`, `diagram`, `root`, `layers`, `entrance`, `transition_in`, `transition_sec`, `tracks` [with `target_id`, `property`, `loop_mode`: `clamp|cycle|ping_pong|continue` and `expression`: `{kind: wiggle|sine|bounce|beat_pulse|linear_rate, ...}`], `captions`)." })),
             ("cols", json!({ "type": "integer", "description": "Storyboard contact sheet columns (1..=5, default 3)." })),
             ("rows", json!({ "type": "integer", "description": "Storyboard contact sheet rows (1..=5, default 3)." })),
             ("template", json!({ "type": "string", "enum": templates, "description": "Named 60/30/10 template for `render_template` (or optional shortcut on `create_image`/`create_svg`)." })),
@@ -185,7 +185,7 @@ impl Tool for ZStudioTool {
         .collect();
         ToolSpec {
             name: TOOL_ZSTUDIO.into(),
-            description: "Hybrid pure-Rust visual media, HTML/CSS/Tailwind compiler, motion graphics & video studio (ZStudio): generate crisp SVG, PNG, and WebP graphics, render arbitrary HTML + CSS/Tailwind (`render_html`, pure-Rust by default with automatic headless `zenko-browser` fallback for `<canvas>`/JS/3D CSS/WebGL), syntax-highlighted code/terminal cards, KPI dashboards, social OG cards, Sugiyama diagrams, multi-scene animations (GIF, APNG, Animated WebP, Animated SVG), 3x3 Storyboard QA sheets, fast-start H.264 MP4/WebM videos with local Kokoro TTS voiceover + studio audio DSP, and ZCraft PPTX/PDF/Markdown deck-to-video compilation.".into(),
+            description: "Hybrid pure-Rust visual media, non-destructive photo editor (`edit_image`), HTML/CSS/Tailwind compiler (`render_html`), patchable project bus (`patch_project`), motion graphics, nonlinear video editor (`edit_video` + OpenTimelineIO `.otio`), and built-in zero-dependency audio synthesizer (ZStudio): generate crisp SVG, PNG, WebP, and direct Vector PDF graphics; edit/grade photos & videos; create multi-scene animations and fast-start H.264 MP4/WebM videos with built-in pure-Rust synthesized `soundtrack` beds (`warm_ambient|lofi_pad|purr_lullaby|pulse_synth|cinematic_swell|soft_rain`), procedural `sfx_events`/`auto_sfx`, and local Kokoro TTS voiceover (no external audio plugin needed).".into(),
             parameters: json!({
                 "type": "object",
                 "properties": props,
@@ -3170,7 +3170,8 @@ async fn handle_edit_image(
     let (src_path, source_img) = decode_jailed_raster_rgba(ctx, raw_path).await?;
     let mut parsed_ops: Vec<PhotoOp> = Vec::with_capacity(raw_ops.len());
 
-    for (idx, item) in raw_ops.iter().enumerate() {
+    for (idx, raw_item) in raw_ops.iter().enumerate() {
+        let item = normalize_op_tag(raw_item);
         let op_name = item
             .get("op")
             .and_then(Value::as_str)
@@ -3805,8 +3806,9 @@ async fn handle_patch_project(
                     )
                 })?;
             let mut ops: Vec<ProjectPatchOp> = Vec::with_capacity(raw_patches.len());
-            for (idx, item) in raw_patches.iter().enumerate() {
-                let parsed: ProjectPatchOp = serde_json::from_value(item.clone()).map_err(|e| {
+            for (idx, raw_item) in raw_patches.iter().enumerate() {
+                let item = normalize_op_tag(raw_item);
+                let parsed: ProjectPatchOp = serde_json::from_value(item).map_err(|e| {
                     ZStudioError::invalid_arg(
                         format!("invalid patch at patches[{idx}]: {e}"),
                         "Check op name (`set_theme`, `set_title`, `set_dimensions`, `set_fps`, `set_background`, `set_node`, `replace_node`, `add_layer`, `remove_node`, `add_scene`, `remove_scene`, `update_scene`, `reorder_scenes`, `add_track`, `remove_tracks`, `add_caption`, `clear_captions`).",
@@ -4322,6 +4324,29 @@ async fn handle_edit_video(
         "vision_attached": false,
     }));
     Ok(out)
+}
+
+fn normalize_op_tag(raw: &Value) -> Value {
+    let mut cloned = raw.clone();
+    if let Some(obj) = cloned.as_object_mut() {
+        if !obj.contains_key("op")
+            && let Some(kind_val) = obj.remove("kind")
+        {
+            obj.insert("op".into(), kind_val);
+        }
+        // Flatten optional nested `props` / `fields` / `patch` maps on `set_node` so both
+        // flat `{op:"set_node",target_id:"x",text:"hi"}` and nested `{op:"set_node",target_id:"x",props:{text:"hi"}}` work cleanly.
+        if obj.get("op").and_then(Value::as_str) == Some("set_node") {
+            for wrapper in ["props", "fields", "patch"] {
+                if let Some(Value::Object(nested)) = obj.remove(wrapper) {
+                    for (k, v) in nested {
+                        obj.entry(k).or_insert(v);
+                    }
+                }
+            }
+        }
+    }
+    cloned
 }
 
 fn resolve_output_path(ctx: &ToolContext, raw: &str) -> std::result::Result<PathBuf, ZStudioError> {

@@ -221,13 +221,15 @@ pub enum PhotoOp {
         strength: f32,
     },
     RoundedCorners {
+        #[serde(default = "default_rounded_radius", alias = "radius")]
         radius_px: f32,
     },
     Border {
+        #[serde(default = "default_border_width_px", alias = "width")]
         width_px: u32,
         #[serde(default = "default_border_token")]
         color: String,
-        #[serde(default)]
+        #[serde(default, alias = "radius")]
         radius_px: Option<f32>,
     },
     ChromaKey {
@@ -251,6 +253,12 @@ pub enum PhotoOp {
 
 fn default_trim_tolerance() -> u8 {
     10
+}
+fn default_rounded_radius() -> f32 {
+    16.0
+}
+fn default_border_width_px() -> u32 {
+    3
 }
 fn default_one_f32() -> f32 {
     1.0

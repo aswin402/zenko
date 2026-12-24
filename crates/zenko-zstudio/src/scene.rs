@@ -207,55 +207,55 @@ impl Default for ShadowSpec {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BoxStyle {
     /// Explicit absolute X position (when placed inside `layers` or `Stack`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x: Option<f32>,
     /// Explicit absolute Y position.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub y: Option<f32>,
     /// Explicit fixed width in pixels.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<f32>,
     /// Explicit fixed height in pixels.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<f32>,
     /// Flex grow weight inside `Row` or `Column`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flex: Option<f32>,
     /// Inner padding (uniform).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub padding: Option<f32>,
-    /// Corner radius in pixels.
-    #[serde(default)]
+    /// Corner radius (or radial orbit radius on `SceneNode::Repeater`) in pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radius: Option<f32>,
     /// Background paint (`"surface"`, `"#141417"`, or gradient).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill: Option<PaintSpec>,
     /// Stroke color token/hex.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke: Option<String>,
     /// Stroke width in pixels.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke_width: Option<f32>,
     /// Optional drop shadow.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<ShadowSpec>,
     /// Opacity `[0.0, 1.0]` (defaults to `1.0`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opacity: Option<f32>,
     /// Rotation around element center in degrees (for motion graphics & decorative shapes).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation_deg: Option<f32>,
     /// Scale multiplier around element center (`1.0` default).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<f32>,
     /// Optional semantic ID for targeting/animation in Phase 2/3.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// Auto-fit text font size inside its container via deterministic binary search (`fitText`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fit_text: bool,
     /// Minimum font size floor in pixels when `fit_text` is enabled (defaults to `12.0`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_font_size: Option<f32>,
 }
 
@@ -523,8 +523,6 @@ pub enum SceneNode {
         #[serde(default)]
         rows: Option<u32>,
         #[serde(default)]
-        radius: Option<f32>,
-        #[serde(default)]
         spacing_x: Option<f32>,
         #[serde(default)]
         spacing_y: Option<f32>,
@@ -610,8 +608,6 @@ pub enum SceneNode {
         reveal: Option<MaskRevealKind>,
         #[serde(default)]
         progress: Option<f32>,
-        #[serde(default)]
-        radius: Option<f32>,
         #[serde(flatten)]
         style: BoxStyle,
         #[serde(default)]

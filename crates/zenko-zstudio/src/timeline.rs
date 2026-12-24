@@ -164,8 +164,11 @@ pub struct MotionSceneSpec {
 #[serde(rename_all = "snake_case")]
 pub enum MotionProperty {
     Opacity,
+    #[serde(alias = "x")]
     TranslateX,
+    #[serde(alias = "y")]
     TranslateY,
+    #[serde(alias = "rotation")]
     RotationDeg,
     Scale,
     TrimEnd,
@@ -182,6 +185,7 @@ pub enum MotionProperty {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MotionTrack {
     /// Target `BoxStyle::id` or `"*"` for all top-level children/layers.
+    #[serde(alias = "target", alias = "id")]
     pub target_id: String,
     pub property: MotionProperty,
     #[serde(default)]
