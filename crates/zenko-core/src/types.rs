@@ -10492,6 +10492,13 @@ pub const ZDATA_ACTIONS: &[&str] = &[
     "diff_datasets",
     "convert",
     "list_tables",
+    "correlate",
+    "detect_anomalies",
+    "regress",
+    "ab_test",
+    "forecast",
+    "cluster",
+    "cohort_funnel",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -10506,6 +10513,13 @@ pub enum ZDataAction {
     DiffDatasets,
     Convert,
     ListTables,
+    Correlate,
+    DetectAnomalies,
+    Regress,
+    AbTest,
+    Forecast,
+    Cluster,
+    CohortFunnel,
 }
 
 impl ZDataAction {
@@ -10526,6 +10540,21 @@ impl ZDataAction {
             "convert" | "export" | "save" | "to_xlsx" | "to_csv" | "to_json" | "to_sqlite"
             | "to_markdown" => Some(Self::Convert),
             "list_tables" | "tables" | "sheets" | "list_sheets" => Some(Self::ListTables),
+            "correlate" | "correlation" | "corr" | "pearson" | "spearman" => Some(Self::Correlate),
+            "detect_anomalies" | "anomalies" | "outliers" | "anomaly" | "detect_outliers"
+            | "mad" | "iqr" => Some(Self::DetectAnomalies),
+            "regress" | "regression" | "ols" | "linear_regression" | "predict" => {
+                Some(Self::Regress)
+            }
+            "ab_test" | "hypothesis_test" | "ttest" | "t_test" | "z_test" | "mann_whitney"
+            | "experiment" => Some(Self::AbTest),
+            "forecast" | "time_series" | "holt_winters" | "ets" | "predict_series" => {
+                Some(Self::Forecast)
+            }
+            "cluster" | "kmeans" | "k_means" | "segment" | "segments" => Some(Self::Cluster),
+            "cohort_funnel" | "cohort" | "funnel" | "retention" | "conversion_funnel" => {
+                Some(Self::CohortFunnel)
+            }
             _ => None,
         }
     }
@@ -10541,6 +10570,13 @@ impl ZDataAction {
             Self::DiffDatasets => "diff_datasets",
             Self::Convert => "convert",
             Self::ListTables => "list_tables",
+            Self::Correlate => "correlate",
+            Self::DetectAnomalies => "detect_anomalies",
+            Self::Regress => "regress",
+            Self::AbTest => "ab_test",
+            Self::Forecast => "forecast",
+            Self::Cluster => "cluster",
+            Self::CohortFunnel => "cohort_funnel",
         }
     }
 
@@ -10550,8 +10586,18 @@ impl ZDataAction {
             | Self::Preview
             | Self::ScanPii
             | Self::DiffDatasets
-            | Self::ListTables => false,
-            Self::QuerySql | Self::Transform | Self::RedactPii | Self::Convert => true,
+            | Self::ListTables
+            | Self::Correlate
+            | Self::DetectAnomalies
+            | Self::Regress
+            | Self::AbTest
+            | Self::CohortFunnel => false,
+            Self::QuerySql
+            | Self::Transform
+            | Self::RedactPii
+            | Self::Convert
+            | Self::Forecast
+            | Self::Cluster => true,
         }
     }
 }
@@ -10575,9 +10621,14 @@ pub fn is_zdata_args_mutating(args: &serde_json::Value) -> bool {
         | ZDataAction::Preview
         | ZDataAction::ScanPii
         | ZDataAction::DiffDatasets
-        | ZDataAction::ListTables => false,
-        ZDataAction::QuerySql => has_output && !dry_run,
-        ZDataAction::Transform => (has_output || save_flag) && !dry_run,
+        | ZDataAction::ListTables
+        | ZDataAction::Correlate
+        | ZDataAction::DetectAnomalies
+        | ZDataAction::Regress
+        | ZDataAction::AbTest
+        | ZDataAction::CohortFunnel => false,
+        ZDataAction::QuerySql | ZDataAction::Forecast => has_output && !dry_run,
+        ZDataAction::Transform | ZDataAction::Cluster => (has_output || save_flag) && !dry_run,
         ZDataAction::RedactPii | ZDataAction::Convert => !dry_run,
     }
 }

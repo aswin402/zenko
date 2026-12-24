@@ -9,12 +9,16 @@ pub mod frame;
 pub mod pii;
 pub mod profile;
 pub mod sql;
+pub mod stats;
 pub mod transform;
 
 pub use constants::{
-    DEFAULT_HISTOGRAM_BINS, DEFAULT_PREVIEW_ROWS, DEFAULT_TOP_K_VALUES, DataFormat,
-    MAX_DATA_COLS, MAX_DATA_FILE_BYTES, MAX_DATA_ROWS, MAX_PREVIEW_ROWS, MAX_SQL_RESULT_ROWS,
-    MAX_SQL_STEPS, SUPPORTED_DATA_FORMATS,
+    DEFAULT_ANOMALY_THRESHOLD, DEFAULT_CLUSTER_MAX_ITERS, DEFAULT_FORECAST_HORIZON,
+    DEFAULT_HISTOGRAM_BINS, DEFAULT_IQR_MULTIPLIER, DEFAULT_PREVIEW_ROWS, DEFAULT_ROLLING_WINDOW,
+    DEFAULT_SIGNIFICANCE_ALPHA, DEFAULT_TOP_K_VALUES, DataFormat, MAX_ANOMALY_REPORT_ROWS,
+    MAX_CLUSTER_K, MAX_COHORT_PERIODS, MAX_CORRELATION_COLS, MAX_DATA_COLS, MAX_DATA_FILE_BYTES,
+    MAX_DATA_ROWS, MAX_FORECAST_HORIZON, MAX_PREVIEW_ROWS, MAX_REGRESSION_FEATURES,
+    MAX_SQL_RESULT_ROWS, MAX_SQL_STEPS, SUPPORTED_DATA_FORMATS,
 };
 pub use error::{ZDataError, ZDataResult};
 pub use frame::{Column, DataFrame, DataType, Scalar, quote_sqlite_ident, sanitize_table_ident};
@@ -27,6 +31,15 @@ pub use profile::{
     profile_dataframe, quantile_sorted,
 };
 pub use sql::{execute_sql_on_tables, load_dataframe_into_sqlite, validate_readonly_sql};
+pub use stats::{
+    AbTestMethod, AbTestReport, AnomalyEntry, AnomalyMethod, AnomalyReport, ClusterProfile,
+    ClusterReport, CohortFunnelReport, CohortRetentionRow, CorrelationMethod, CorrelationPair,
+    CorrelationReport, FeatureCoefficient, ForecastModelKind, ForecastPoint, ForecastReport,
+    FunnelStepResult, GroupSummary, RegressionPrediction, RegressionReport, ab_test_dataframe,
+    ab_test_proportions, analyze_cohort_retention, analyze_funnel, compute_correlation_matrix,
+    detect_anomalies, f_upper_tail_p, forecast_series, kmeans_cluster, normal_cdf, normal_inv_cdf,
+    normal_two_tailed_p, ols_regress, student_t_critical, student_t_two_tailed_p,
+};
 pub use transform::{
     CellDiffEntry, DatasetDiffReport, DeriveOp, FillStrategy, FilterOperator, PivotAggOp,
     TransformOp, TransformReceipt, apply_transforms, diff_datasets,
@@ -337,5 +350,139 @@ mod tests {
         assert_eq!(diff.modified_rows, 1);
         assert_eq!(diff.sample_changes.len(), 1);
         assert_eq!(diff.sample_changes[0].numeric_delta, Some(5.0));
+    }
+
+    #[test]
+    fn stats_correlation_anomalies_and_ols_regression() {
+        // Perfect linear relationship y = 5 + 2*x1 - 3*x2 + tiny deterministic jitter
+        let mut csv = String::from("id,x1,x2,y\n");
+        let jitter = [0.1, -0.1, 0.05, -0.05, 0.08, -0.08, 0.02, -0.02, 0.04, -0.04, 0.06, -0.06];
+        for i in 0..12 {
+            let x1 = (i + 1) as f64;
+            let x2 = ((i % 4) + 1) as f64;
+            let y = 5.0 + 2.0 * x1 - 3.0 * x2 + jitter[i];
+            csv.push_str(&format!("{i},{x1},{x2},{y:.4}\n"));
+        }
+        let df = DataFrame::from_csv_bytes(csv.as_bytes(), "reg", None, true).unwrap();
+
+        // Pearson & Spearman correlation (y = 5 + 2*x1 - 3*x2 -> true marginal r(x1,y) ~ 0.88)
+        let corr = compute_correlation_matrix(&df, Some(&["x1".into(), "y".into()]), CorrelationMethod::Pearson, 5).unwrap();
+        assert!(corr.top_pairs[0].r > 0.80);
+        assert!(corr.top_pairs[0].p_value < 0.01);
+        let spearman = compute_correlation_matrix(&df, Some(&["x1".into(), "y".into()]), CorrelationMethod::Spearman, 5).unwrap();
+        assert!(spearman.top_pairs[0].r > 0.75);
+
+        // OLS Multiple Linear Regression via Householder QR + prediction interval
+        let reg = ols_regress(
+            &df,
+            "y",
+            &["x1".into(), "x2".into()],
+            Some(&[json!({"x1": 10.0, "x2": 2.0})]),
+        )
+        .unwrap();
+        assert!(reg.r_squared > 0.999);
+        assert!((reg.coefficients[0].coefficient - 5.0).abs() < 0.1);
+        assert!((reg.coefficients[1].coefficient - 2.0).abs() < 0.05);
+        assert!((reg.coefficients[2].coefficient + 3.0).abs() < 0.05);
+        assert!(reg.coefficients[1].significant_05);
+        assert_eq!(reg.predictions.len(), 1);
+        // Expected 5 + 20 - 6 = 19.0
+        assert!((reg.predictions[0].predicted - 19.0).abs() < 0.2);
+        assert!(reg.predictions[0].lower_95 < reg.predictions[0].predicted);
+        assert!(reg.predictions[0].upper_95 > reg.predictions[0].predicted);
+
+        // Anomaly detection (MAD, IQR, RollingZscore)
+        let anom_csv = "day,latency_ms\n\
+                        d1,100\nd2,102\nd3,98\nd4,101\nd5,99\nd6,103\nd7,97\nd8,100\nd9,450\nd10,101\n";
+        let anom_df = DataFrame::from_csv_bytes(anom_csv.as_bytes(), "lat", None, true).unwrap();
+        let mad = detect_anomalies(&anom_df, "latency_ms", AnomalyMethod::Mad, None, None, Some("day"), 10).unwrap();
+        assert_eq!(mad.anomaly_count, 1);
+        assert_eq!(mad.anomalies[0].label.as_deref(), Some("d9"));
+        let iqr = detect_anomalies(&anom_df, "latency_ms", AnomalyMethod::Iqr, None, None, Some("day"), 10).unwrap();
+        assert_eq!(iqr.anomaly_count, 1);
+        let roll = detect_anomalies(&anom_df, "latency_ms", AnomalyMethod::RollingZscore, Some(3.0), Some(6), Some("day"), 10).unwrap();
+        assert_eq!(roll.anomaly_count, 1);
+        assert_eq!(roll.anomalies[0].label.as_deref(), Some("d9"));
+    }
+
+    #[test]
+    fn stats_ab_testing_forecasting_clustering_and_cohort_funnel() {
+        // 1. Two-proportion Z-test (clear significant winner: 10% vs 15% on n=1000)
+        let prop = ab_test_proportions("control", 100, 1000, "variant", 150, 1000, None).unwrap();
+        assert!(prop.significant);
+        assert_eq!(prop.verdict, "statistically_significant_increase");
+        assert!(prop.p_value < 0.001);
+        assert!((prop.relative_lift_pct.unwrap() - 50.0).abs() < 0.1);
+
+        // 2. Welch t-test & Mann-Whitney U on continuous DataFrame
+        let ab_csv = "group,rev\n\
+                      A,10\nA,11\nA,9\nA,10\nA,12\nA,10\nA,9\nA,11\n\
+                      B,18\nB,20\nB,19\nB,21\nB,17\nB,22\nB,19\nB,20\n";
+        let ab_df = DataFrame::from_csv_bytes(ab_csv.as_bytes(), "exp", None, true).unwrap();
+        let welch = ab_test_dataframe(&ab_df, "group", "rev", Some("A"), Some("B"), AbTestMethod::WelchT, None).unwrap();
+        assert!(welch.significant);
+        assert!(welch.p_value < 0.001);
+        let mwu = ab_test_dataframe(&ab_df, "group", "rev", Some("A"), Some("B"), AbTestMethod::MannWhitneyU, None).unwrap();
+        assert!(mwu.significant);
+
+        // 3. Holt-Winters seasonal forecasting with monthly ISO date extrapolation
+        let mut ts_csv = String::from("date,sales\n");
+        let seasonal = [10.0, 20.0, 35.0, 15.0];
+        for i in 0..16 {
+            let year = 2024 + (i / 12);
+            let month = (i % 12) + 1;
+            let val = 100.0 + (i as f64) * 5.0 + seasonal[i % 4];
+            ts_csv.push_str(&format!("{year:04}-{month:02}-01,{val:.2}\n"));
+        }
+        let ts_df = DataFrame::from_csv_bytes(ts_csv.as_bytes(), "ts", None, true).unwrap();
+        let fc = forecast_series(&ts_df, "sales", Some("date"), Some(4), ForecastModelKind::Auto, Some(4)).unwrap();
+        assert_eq!(fc.forecast.len(), 4);
+        assert_eq!(fc.trend_direction, "upward");
+        assert_eq!(fc.forecast[0].date.as_deref(), Some("2025-05-01"));
+        assert!(fc.forecast[0].lower_95 < fc.forecast[0].point);
+        assert!(fc.forecast[0].upper_95 > fc.forecast[0].point);
+
+        // 4. Deterministic K-Means++ clustering with auto-K selection
+        let cl_csv = "x,y\n\
+                      0,0\n0.2,0.1\n-0.1,0.2\n0.1,-0.1\n\
+                      10,10\n10.2,9.9\n9.8,10.1\n10.1,10.2\n\
+                      0,10\n0.1,9.8\n-0.2,10.1\n0.2,10.2\n";
+        let cl_df = DataFrame::from_csv_bytes(cl_csv.as_bytes(), "pts", None, true).unwrap();
+        let (cl_rep, labeled) = kmeans_cluster(&cl_df, None, None, 42, None).unwrap();
+        assert_eq!(cl_rep.k, 3);
+        assert!(cl_rep.auto_k_selected);
+        assert!(cl_rep.silhouette_score > 0.85);
+        assert!(labeled.column("cluster_id").is_ok());
+
+        // 5. Funnel & Cohort Retention
+        let fun_csv = "user,event,date\n\
+                       u1,visit,2026-01-05\nu1,signup,2026-01-06\nu1,paid,2026-02-10\n\
+                       u2,visit,2026-01-08\nu2,signup,2026-01-09\n\
+                       u3,visit,2026-02-02\nu3,signup,2026-02-03\nu3,paid,2026-03-04\n";
+        let fun_df = DataFrame::from_csv_bytes(fun_csv.as_bytes(), "events", None, true).unwrap();
+        let funnel = analyze_funnel(
+            &fun_df,
+            "event",
+            &["visit".into(), "signup".into(), "paid".into()],
+            Some("user"),
+        )
+        .unwrap();
+        if let CohortFunnelReport::Funnel { steps, .. } = funnel {
+            assert_eq!(steps[0].users, 3);
+            assert_eq!(steps[1].users, 3);
+            assert_eq!(steps[2].users, 2);
+        } else {
+            panic!("expected funnel report");
+        }
+
+        let cohort = analyze_cohort_retention(&fun_df, "user", "date", Some("month")).unwrap();
+        if let CohortFunnelReport::Cohort { cohorts, .. } = cohort {
+            assert_eq!(cohorts.len(), 2);
+            assert_eq!(cohorts[0].cohort, "2026-01");
+            assert_eq!(cohorts[0].cohort_size, 2);
+            assert_eq!(cohorts[0].retained_counts[1], 1); // u1 active in 2026-02 (50%)
+        } else {
+            panic!("expected cohort report");
+        }
     }
 }

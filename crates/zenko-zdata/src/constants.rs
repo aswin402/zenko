@@ -14,6 +14,21 @@ pub const DEFAULT_TOP_K_VALUES: usize = 8;
 pub const DEFAULT_HISTOGRAM_BINS: usize = 10;
 pub const SQLITE_TEMP_CACHE_KIB: i64 = -16_384; // 16 MiB bounded SQLite page cache
 
+/// Statistical modeling & ML safety bounds (Wave 2).
+pub const DEFAULT_ANOMALY_THRESHOLD: f64 = 3.5;
+pub const DEFAULT_IQR_MULTIPLIER: f64 = 1.5;
+pub const DEFAULT_ROLLING_WINDOW: usize = 7;
+pub const MAX_ANOMALY_REPORT_ROWS: usize = 100;
+pub const MAX_REGRESSION_FEATURES: usize = 32;
+pub const MAX_CORRELATION_COLS: usize = 48;
+pub const MAX_FORECAST_HORIZON: usize = 365;
+pub const DEFAULT_FORECAST_HORIZON: usize = 12;
+pub const MAX_CLUSTER_K: usize = 16;
+pub const DEFAULT_CLUSTER_MAX_ITERS: usize = 100;
+pub const MAX_SILHOUETTE_SAMPLE: usize = 1_500;
+pub const DEFAULT_SIGNIFICANCE_ALPHA: f64 = 0.05;
+pub const MAX_COHORT_PERIODS: usize = 36;
+
 /// Supported tabular file formats for ZData import/export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]

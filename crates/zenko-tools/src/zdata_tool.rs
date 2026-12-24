@@ -18,10 +18,13 @@ use zenko_core::{
 };
 use zenko_zcraft::constants::DOCUMENT_THEMES;
 use zenko_zdata::{
-    DEFAULT_PREVIEW_ROWS, DataFormat, DataFrame, MAX_PREVIEW_ROWS, MAX_SQL_RESULT_ROWS, PiiKind,
-    RedactMode, SUPPORTED_DATA_FORMATS, TransformOp, ZDataError, apply_transforms, diff_datasets,
-    execute_sql_on_tables, profile_dataframe, redact_dataframe_pii, sanitize_table_ident,
-    scan_dataframe_pii,
+    AbTestMethod, AnomalyMethod, Column, CorrelationMethod, DEFAULT_PREVIEW_ROWS, DataFormat,
+    DataFrame, DataType, ForecastModelKind, MAX_PREVIEW_ROWS, MAX_SQL_RESULT_ROWS, PiiKind,
+    RedactMode, SUPPORTED_DATA_FORMATS, Scalar, TransformOp, ZDataError, ab_test_dataframe,
+    ab_test_proportions, analyze_cohort_retention, analyze_funnel, apply_transforms,
+    compute_correlation_matrix, detect_anomalies, diff_datasets, execute_sql_on_tables,
+    forecast_series, kmeans_cluster, ols_regress, profile_dataframe, redact_dataframe_pii,
+    sanitize_table_ident, scan_dataframe_pii,
 };
 
 pub struct ZDataTool;
@@ -61,7 +64,7 @@ impl Tool for ZDataTool {
             ("action", json!({
                 "type": "string",
                 "enum": ZDATA_ACTIONS,
-                "description": "Data action: `profile`, `preview`, `query_sql`, `transform`, `scan_pii`, `redact_pii`, `diff_datasets`, `convert`, or `list_tables`."
+                "description": "Data action: `profile`, `preview`, `query_sql`, `transform`, `scan_pii`, `redact_pii`, `diff_datasets`, `convert`, `list_tables`, `correlate`, `detect_anomalies`, `regress`, `ab_test`, `forecast`, `cluster`, or `cohort_funnel`."
             })),
             ("path", json!({
                 "type": "string",
@@ -160,6 +163,119 @@ impl Tool for ZDataTool {
                 "type": "boolean",
                 "description": "Mirror saved output files to `hub:zdata/` (default true)."
             })),
+            ("method", json!({
+                "type": "string",
+                "description": "Statistical method: `pearson|spearman` (`correlate`), `mad|iqr|rolling_zscore` (`detect_anomalies`), or `auto|welch_t|two_proportion_z|mann_whitney_u` (`ab_test`)."
+            })),
+            ("column", json!({
+                "type": "string",
+                "description": "Target numeric column for `detect_anomalies` or `forecast`."
+            })),
+            ("label_column", json!({
+                "type": "string",
+                "description": "Optional identifier/date column attached to each hit in `detect_anomalies`."
+            })),
+            ("threshold", json!({
+                "type": "number",
+                "description": "Anomaly sensitivity threshold (default 3.5 for MAD, 1.5 for IQR, 3.0 for Rolling Z-score)."
+            })),
+            ("window", json!({
+                "type": "integer",
+                "description": "Trailing rolling window size for `detect_anomalies` (`rolling_zscore`, default 7)."
+            })),
+            ("target", json!({
+                "type": "string",
+                "description": "Dependent numeric target column for `regress`."
+            })),
+            ("features", json!({
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Independent numeric feature columns for `regress` or `cluster`."
+            })),
+            ("predict_rows", json!({
+                "type": "array",
+                "items": { "type": "object" },
+                "description": "Optional feature maps (`[{x1: 10, x2: 2}]`) for out-of-sample OLS predictions + 95% intervals in `regress`."
+            })),
+            ("group_column", json!({
+                "type": "string",
+                "description": "Variant/arm column (e.g. `control`/`treatment`) for `ab_test`."
+            })),
+            ("metric_column", json!({
+                "type": "string",
+                "description": "Numeric or binary (0/1) outcome column for `ab_test`."
+            })),
+            ("control_label", json!({
+                "type": "string",
+                "description": "Baseline variant label for `ab_test`."
+            })),
+            ("treatment_label", json!({
+                "type": "string",
+                "description": "Challenger variant label for `ab_test`."
+            })),
+            ("control_conversions", json!({
+                "type": "integer",
+                "description": "Direct control conversion count for fileless `ab_test` calculator mode."
+            })),
+            ("control_total", json!({
+                "type": "integer",
+                "description": "Direct control sample size for fileless `ab_test` calculator mode."
+            })),
+            ("treatment_conversions", json!({
+                "type": "integer",
+                "description": "Direct treatment conversion count for fileless `ab_test` calculator mode."
+            })),
+            ("treatment_total", json!({
+                "type": "integer",
+                "description": "Direct treatment sample size for fileless `ab_test` calculator mode."
+            })),
+            ("alpha", json!({
+                "type": "number",
+                "description": "Significance level for `ab_test` (default 0.05)."
+            })),
+            ("date_column", json!({
+                "type": "string",
+                "description": "ISO date/timestamp column for `forecast` date extrapolation or `cohort_funnel` cohort retention."
+            })),
+            ("horizon", json!({
+                "type": "integer",
+                "description": "Number of future steps to forecast (1..=365, default 12)."
+            })),
+            ("model", json!({
+                "type": "string",
+                "enum": ["auto", "simple", "holt_damped", "holt_winters_additive", "holt_winters_multiplicative"],
+                "description": "Exponential smoothing model family for `forecast` (default `auto`)."
+            })),
+            ("season_length", json!({
+                "type": "integer",
+                "description": "Optional seasonal period (e.g. 7 for daily-weekly, 12 for monthly-annual) for `forecast`."
+            })),
+            ("k", json!({
+                "type": "integer",
+                "description": "Cluster count for `cluster` (2..=16; omit for Silhouette auto-K selection)."
+            })),
+            ("seed", json!({
+                "type": "integer",
+                "description": "Deterministic PRNG seed for `cluster` (default 42)."
+            })),
+            ("step_column", json!({
+                "type": "string",
+                "description": "Event/stage column for `cohort_funnel` (`mode: funnel`)."
+            })),
+            ("steps", json!({
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Ordered funnel stages (e.g. `[\"visit\", \"signup\", \"paid\"]`) for `cohort_funnel`."
+            })),
+            ("user_column", json!({
+                "type": "string",
+                "description": "User ID column for `cohort_funnel` deduplicated funnels and cohort retention."
+            })),
+            ("granularity", json!({
+                "type": "string",
+                "enum": ["day", "week", "month"],
+                "description": "Cohort period bucket size for `cohort_funnel` (`mode: cohort`, default `month`)."
+            })),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
@@ -167,7 +283,7 @@ impl Tool for ZDataTool {
 
         ToolSpec {
             name: TOOL_ZDATA.into(),
-            description: "100% pure-Rust local data science, multi-file ANSI SQL analytics (CTEs, Window Functions, heterogeneous CSV/JSON/XLSX/Markdown/SQLite joins), Welford statistical profiling, deterministic zero-regex PII scanning/redaction (email, Luhn credit cards, SSN, phone, IPv4, API keys), declarative ETL transforms (`fill_null`, `filter`, `dedup`, `derive`, `pivot`), dataset diffing, and lossless format conversion (zero Python/pandas needed).".into(),
+            description: "Pure-Rust local data science, SQL analytics, and statistical modeling engine (ZData): profile datasets, run multi-file ANSI SQL joins/CTEs/windows, clean/pivot ETL pipelines, scan/redact PII, diff datasets, and run correlation, anomaly detection, OLS regression, A/B tests, Holt-Winters forecasts, K-Means++ clustering, and cohort/funnel analysis.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": props,
@@ -201,6 +317,13 @@ impl Tool for ZDataTool {
             ZDataAction::DiffDatasets => handle_diff_datasets(ctx, &args).await,
             ZDataAction::Convert => handle_convert(ctx, raw_action, &args).await,
             ZDataAction::ListTables => handle_list_tables(ctx, &args).await,
+            ZDataAction::Correlate => handle_correlate(ctx, &args).await,
+            ZDataAction::DetectAnomalies => handle_detect_anomalies(ctx, raw_action, &args).await,
+            ZDataAction::Regress => handle_regress(ctx, &args).await,
+            ZDataAction::AbTest => handle_ab_test(ctx, raw_action, &args).await,
+            ZDataAction::Forecast => handle_forecast(ctx, &args).await,
+            ZDataAction::Cluster => handle_cluster(ctx, &args).await,
+            ZDataAction::CohortFunnel => handle_cohort_funnel(ctx, raw_action, &args).await,
         };
 
         match res {
@@ -777,6 +900,596 @@ async fn handle_list_tables(
     ))
 }
 
+// ── Wave 2: Statistical Modeling, Anomaly, Regression, A/B, Forecast, Cluster & Cohort ──
+
+async fn handle_correlate(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZDataError> {
+    let (df, source_display) = load_primary_dataset(ctx, args).await?;
+    let columns: Option<Vec<String>> = args
+        .get("columns")
+        .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok());
+    let method = match args
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or("pearson")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "spearman" | "rank" => CorrelationMethod::Spearman,
+        _ => CorrelationMethod::Pearson,
+    };
+    let top_k = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(15);
+
+    let report = tokio::task::spawn_blocking(move || {
+        compute_correlation_matrix(&df, columns.as_deref(), method, top_k)
+    })
+    .await
+    .map_err(|e| ZDataError::format(format!("correlate worker failed: {e}")))??;
+
+    Ok(ToolOutput::ok(
+        json!({
+            "success": true,
+            "action": "correlate",
+            "source": source_display,
+            "report": report,
+        })
+        .to_string(),
+    ))
+}
+
+async fn handle_detect_anomalies(
+    ctx: &ToolContext,
+    raw_action: &str,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZDataError> {
+    let (df, source_display) = load_primary_dataset(ctx, args).await?;
+    let column = args
+        .get("column")
+        .or_else(|| args.get("metric_column"))
+        .or_else(|| args.get("target"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ZDataError::invalid_arg(
+                "missing required `column` for `detect_anomalies`",
+                "Pass `column: \"revenue\"` (any numeric column).",
+            )
+        })?
+        .to_string();
+    let method_str = args
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| match raw_action.trim().to_ascii_lowercase().as_str() {
+            "iqr" => "iqr",
+            _ => "mad",
+        });
+    let method = match method_str.trim().to_ascii_lowercase().as_str() {
+        "iqr" | "tukey" => AnomalyMethod::Iqr,
+        "rolling_zscore" | "rolling" | "zscore" | "rolling_z" => AnomalyMethod::RollingZscore,
+        _ => AnomalyMethod::Mad,
+    };
+    let threshold = args.get("threshold").and_then(Value::as_f64);
+    let window = args
+        .get("window")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
+    let label_col = args
+        .get("label_column")
+        .or_else(|| args.get("date_column"))
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let max_anomalies = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(25);
+
+    let report = tokio::task::spawn_blocking(move || {
+        detect_anomalies(
+            &df,
+            &column,
+            method,
+            threshold,
+            window,
+            label_col.as_deref(),
+            max_anomalies,
+        )
+    })
+    .await
+    .map_err(|e| ZDataError::format(format!("anomaly worker failed: {e}")))??;
+
+    Ok(ToolOutput::ok(
+        json!({
+            "success": true,
+            "action": "detect_anomalies",
+            "source": source_display,
+            "report": report,
+        })
+        .to_string(),
+    ))
+}
+
+async fn handle_regress(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZDataError> {
+    let (df, source_display) = load_primary_dataset(ctx, args).await?;
+    let target = args
+        .get("target")
+        .or_else(|| args.get("y"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ZDataError::invalid_arg(
+                "missing required `target` numeric column for `regress`",
+                "Pass `target: \"price\"` and `features: [\"sqft\", \"bedrooms\"]`.",
+            )
+        })?
+        .to_string();
+    let features: Vec<String> = args
+        .get("features")
+        .or_else(|| args.get("columns"))
+        .or_else(|| args.get("x"))
+        .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| {
+            ZDataError::invalid_arg(
+                "missing non-empty `features` list for `regress`",
+                "Pass `features: [\"col_a\", \"col_b\"]`.",
+            )
+        })?;
+    let predict_rows: Option<Vec<Value>> = args
+        .get("predict_rows")
+        .or_else(|| args.get("predict"))
+        .and_then(Value::as_array)
+        .cloned();
+
+    let report = tokio::task::spawn_blocking(move || {
+        ols_regress(&df, &target, &features, predict_rows.as_deref())
+    })
+    .await
+    .map_err(|e| ZDataError::format(format!("regression worker failed: {e}")))??;
+
+    Ok(ToolOutput::ok(
+        json!({
+            "success": true,
+            "action": "regress",
+            "source": source_display,
+            "report": report,
+        })
+        .to_string(),
+    ))
+}
+
+async fn handle_ab_test(
+    ctx: &ToolContext,
+    raw_action: &str,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZDataError> {
+    let alpha = args.get("alpha").and_then(Value::as_f64);
+
+    // Direct zero-file two-proportion A/B calculator mode when summary counts are supplied
+    if let (Some(c_conv), Some(c_tot), Some(t_conv), Some(t_tot)) = (
+        args.get("control_conversions").and_then(Value::as_u64),
+        args.get("control_total").and_then(Value::as_u64),
+        args.get("treatment_conversions").and_then(Value::as_u64),
+        args.get("treatment_total").and_then(Value::as_u64),
+    ) {
+        let ctrl_label = args
+            .get("control_label")
+            .and_then(Value::as_str)
+            .unwrap_or("control");
+        let treat_label = args
+            .get("treatment_label")
+            .and_then(Value::as_str)
+            .unwrap_or("treatment");
+        let report = ab_test_proportions(
+            ctrl_label,
+            c_conv as usize,
+            c_tot as usize,
+            treat_label,
+            t_conv as usize,
+            t_tot as usize,
+            alpha,
+        )?;
+        return Ok(ToolOutput::ok(
+            json!({
+                "success": true,
+                "action": "ab_test",
+                "source": "<summary_counts>",
+                "report": report,
+            })
+            .to_string(),
+        ));
+    }
+
+    let (df, source_display) = load_primary_dataset(ctx, args).await?;
+    let group_col = args
+        .get("group_column")
+        .or_else(|| args.get("variant_column"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ZDataError::invalid_arg(
+                "missing `group_column` (or summary counts `control_conversions`/`control_total`/`treatment_conversions`/`treatment_total`)",
+                "Pass `group_column` + `metric_column` on a dataset, or pass direct conversion counts.",
+            )
+        })?
+        .to_string();
+    let metric_col = args
+        .get("metric_column")
+        .or_else(|| args.get("column"))
+        .or_else(|| args.get("target"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ZDataError::invalid_arg(
+                "missing required `metric_column` for `ab_test`",
+                "Pass `metric_column` (numeric or 0/1 conversion column).",
+            )
+        })?
+        .to_string();
+    let ctrl_label = args
+        .get("control_label")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let treat_label = args
+        .get("treatment_label")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let method_str = args
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| match raw_action.trim().to_ascii_lowercase().as_str() {
+            "ttest" | "t_test" => "welch_t",
+            "z_test" => "two_proportion_z",
+            "mann_whitney" => "mann_whitney_u",
+            _ => "auto",
+        });
+    let method = match method_str.trim().to_ascii_lowercase().as_str() {
+        "welch_t" | "ttest" | "t_test" => AbTestMethod::WelchT,
+        "two_proportion_z" | "proportion" | "z_test" => AbTestMethod::TwoProportionZ,
+        "mann_whitney_u" | "mann_whitney" | "mwu" | "rank" => AbTestMethod::MannWhitneyU,
+        _ => AbTestMethod::Auto,
+    };
+
+    let report = tokio::task::spawn_blocking(move || {
+        ab_test_dataframe(
+            &df,
+            &group_col,
+            &metric_col,
+            ctrl_label.as_deref(),
+            treat_label.as_deref(),
+            method,
+            alpha,
+        )
+    })
+    .await
+    .map_err(|e| ZDataError::format(format!("ab_test worker failed: {e}")))??;
+
+    Ok(ToolOutput::ok(
+        json!({
+            "success": true,
+            "action": "ab_test",
+            "source": source_display,
+            "report": report,
+        })
+        .to_string(),
+    ))
+}
+
+async fn handle_forecast(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZDataError> {
+    let (df, source_display) = load_primary_dataset(ctx, args).await?;
+    let val_col = args
+        .get("column")
+        .or_else(|| args.get("value_column"))
+        .or_else(|| args.get("target"))
+        .or_else(|| args.get("metric_column"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ZDataError::invalid_arg(
+                "missing required `column` (numeric series column) for `forecast`",
+                "Pass `column: \"revenue\"` and optional `date_column`, `horizon`, `season_length`.",
+            )
+        })?
+        .to_string();
+    let date_col = args
+        .get("date_column")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let horizon = args
+        .get("horizon")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
+    let season_len = args
+        .get("season_length")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
+    let model = match args
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("auto")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "simple" | "ses" => ForecastModelKind::Simple,
+        "holt_damped" | "holt" | "linear" => ForecastModelKind::HoltDamped,
+        "holt_winters_additive" | "additive" => ForecastModelKind::HoltWintersAdditive,
+        "holt_winters_multiplicative" | "multiplicative" => {
+            ForecastModelKind::HoltWintersMultiplicative
+        }
+        _ => ForecastModelKind::Auto,
+    };
+    let stem = format!("{}_forecast", sanitize_table_ident(&df.name));
+
+    let report = tokio::task::spawn_blocking(move || {
+        forecast_series(&df, &val_col, date_col.as_deref(), horizon, model, season_len)
+    })
+    .await
+    .map_err(|e| ZDataError::format(format!("forecast worker failed: {e}")))??;
+
+    let mut payload = json!({
+        "success": true,
+        "action": "forecast",
+        "source": source_display,
+        "report": report,
+    });
+
+    let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+    let has_output = args
+        .get("output")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+
+    if has_output && !dry_run {
+        let fc_df = forecast_points_to_dataframe(&stem, &report.forecast)?;
+        let fmt = resolve_target_format(args, DataFormat::Csv);
+        let (display_out, vault_ref, out_path, byte_len) =
+            export_dataframe_to_disk(ctx, args, &fc_df, &stem, fmt).await?;
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("output".into(), Value::String(display_out));
+            obj.insert("vault_path".into(), json!(vault_ref));
+            obj.insert("format".into(), Value::String(fmt.extension().into()));
+            obj.insert("bytes".into(), json!(byte_len));
+        }
+        let mut out = ToolOutput::ok(payload.to_string());
+        out.metadata = Some(json!({
+            "path": out_path.display().to_string(),
+            "hub_path": vault_ref,
+            "bytes": byte_len,
+        }));
+        return Ok(out);
+    }
+
+    Ok(ToolOutput::ok(payload.to_string()))
+}
+
+fn forecast_points_to_dataframe(
+    name: &str,
+    points: &[zenko_zdata::ForecastPoint],
+) -> std::result::Result<DataFrame, ZDataError> {
+    let has_dates = points.iter().any(|p| p.date.is_some());
+    let mut cols = vec![Column {
+        name: "step".into(),
+        dtype: DataType::Int,
+        values: points.iter().map(|p| Scalar::Int(p.step as i64)).collect(),
+    }];
+    if has_dates {
+        cols.push(Column {
+            name: "date".into(),
+            dtype: DataType::Date,
+            values: points
+                .iter()
+                .map(|p| p.date.clone().map_or(Scalar::Null, Scalar::Text))
+                .collect(),
+        });
+    }
+    cols.push(Column {
+        name: "point".into(),
+        dtype: DataType::Float,
+        values: points.iter().map(|p| Scalar::Float(p.point)).collect(),
+    });
+    cols.push(Column {
+        name: "lower_80".into(),
+        dtype: DataType::Float,
+        values: points.iter().map(|p| Scalar::Float(p.lower_80)).collect(),
+    });
+    cols.push(Column {
+        name: "upper_80".into(),
+        dtype: DataType::Float,
+        values: points.iter().map(|p| Scalar::Float(p.upper_80)).collect(),
+    });
+    cols.push(Column {
+        name: "lower_95".into(),
+        dtype: DataType::Float,
+        values: points.iter().map(|p| Scalar::Float(p.lower_95)).collect(),
+    });
+    cols.push(Column {
+        name: "upper_95".into(),
+        dtype: DataType::Float,
+        values: points.iter().map(|p| Scalar::Float(p.upper_95)).collect(),
+    });
+    DataFrame::new(name, cols)
+}
+
+async fn handle_cluster(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZDataError> {
+    let (df, source_display) = load_primary_dataset(ctx, args).await?;
+    let features: Option<Vec<String>> = args
+        .get("features")
+        .or_else(|| args.get("columns"))
+        .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok());
+    let k = args.get("k").and_then(Value::as_u64).map(|n| n as usize);
+    let seed = args.get("seed").and_then(Value::as_u64).unwrap_or(42);
+    let max_iters = args
+        .get("max_iters")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
+    let stem = format!("{}_clustered", sanitize_table_ident(&df.name));
+
+    let (report, labeled_df) = tokio::task::spawn_blocking(move || {
+        kmeans_cluster(&df, features.as_deref(), k, seed, max_iters)
+    })
+    .await
+    .map_err(|e| ZDataError::format(format!("cluster worker failed: {e}")))??;
+
+    let mut payload = json!({
+        "success": true,
+        "action": "cluster",
+        "source": source_display,
+        "report": report,
+    });
+
+    let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+    let wants_save = args
+        .get("output")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+        || args.get("save").and_then(Value::as_bool) == Some(true);
+
+    if wants_save && !dry_run {
+        let default_fmt = infer_source_format(args).unwrap_or(DataFormat::Csv);
+        let fmt = resolve_target_format(args, default_fmt);
+        let (display_out, vault_ref, out_path, byte_len) =
+            export_dataframe_to_disk(ctx, args, &labeled_df, &stem, fmt).await?;
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("output".into(), Value::String(display_out));
+            obj.insert("vault_path".into(), json!(vault_ref));
+            obj.insert("format".into(), Value::String(fmt.extension().into()));
+            obj.insert("bytes".into(), json!(byte_len));
+        }
+        let mut out = ToolOutput::ok(payload.to_string());
+        out.metadata = Some(json!({
+            "path": out_path.display().to_string(),
+            "hub_path": vault_ref,
+            "bytes": byte_len,
+        }));
+        return Ok(out);
+    }
+
+    Ok(ToolOutput::ok(payload.to_string()))
+}
+
+async fn handle_cohort_funnel(
+    ctx: &ToolContext,
+    raw_action: &str,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZDataError> {
+    let (df, source_display) = load_primary_dataset(ctx, args).await?;
+    let inferred_mode = match args.get("mode").and_then(Value::as_str) {
+        Some(m) => m.trim().to_ascii_lowercase(),
+        None => match raw_action.trim().to_ascii_lowercase().as_str() {
+            "funnel" | "conversion_funnel" => "funnel".to_string(),
+            "cohort" | "retention" => "cohort".to_string(),
+            _ if args.get("steps").is_some() || args.get("step_column").is_some() => {
+                "funnel".to_string()
+            }
+            _ => "cohort".to_string(),
+        },
+    };
+
+    let report = match inferred_mode.as_str() {
+        "funnel" | "conversion_funnel" => {
+            let step_col = args
+                .get("step_column")
+                .or_else(|| args.get("column"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    ZDataError::invalid_arg(
+                        "missing required `step_column` for funnel analysis",
+                        "Pass `step_column: \"event\"`, `steps: [\"visit\", \"signup\", \"paid\"]`, and optional `user_column`.",
+                    )
+                })?
+                .to_string();
+            let steps: Vec<String> = args
+                .get("steps")
+                .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+                .filter(|s| s.len() >= 2)
+                .ok_or_else(|| {
+                    ZDataError::invalid_arg(
+                        "missing `steps` array (>= 2 stages) for funnel analysis",
+                        "Pass `steps: [\"visit\", \"signup\", \"paid\"]`.",
+                    )
+                })?;
+            let user_col = args
+                .get("user_column")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            tokio::task::spawn_blocking(move || {
+                analyze_funnel(&df, &step_col, &steps, user_col.as_deref())
+            })
+            .await
+            .map_err(|e| ZDataError::format(format!("funnel worker failed: {e}")))??
+        }
+        _ => {
+            let user_col = args
+                .get("user_column")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    ZDataError::invalid_arg(
+                        "missing required `user_column` for cohort retention analysis",
+                        "Pass `user_column: \"user_id\"` and `date_column: \"event_date\"`.",
+                    )
+                })?
+                .to_string();
+            let date_col = args
+                .get("date_column")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    ZDataError::invalid_arg(
+                        "missing required `date_column` for cohort retention analysis",
+                        "Pass `date_column: \"event_date\"` (ISO `YYYY-MM-DD` or `YYYY-MM`).",
+                    )
+                })?
+                .to_string();
+            let gran = args
+                .get("granularity")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            tokio::task::spawn_blocking(move || {
+                analyze_cohort_retention(&df, &user_col, &date_col, gran.as_deref())
+            })
+            .await
+            .map_err(|e| ZDataError::format(format!("cohort worker failed: {e}")))??
+        }
+    };
+
+    Ok(ToolOutput::ok(
+        json!({
+            "success": true,
+            "action": "cohort_funnel",
+            "source": source_display,
+            "report": report,
+        })
+        .to_string(),
+    ))
+}
+
 // ── Shared Loading, Normalization & Vault Export Helpers ─────────────────────
 
 async fn load_primary_dataset(
@@ -1148,6 +1861,40 @@ mod tests {
             .unwrap();
         assert!(!etl_out.is_error, "{}", etl_out.content);
         assert!(etl_out.content.contains("\"rows_after\":2"));
+
+        // 6. Wave 2 fileless A/B calculator + OLS regression + K-Means export
+        let ab_out = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "ab_test",
+                    "control_conversions": 120,
+                    "control_total": 1000,
+                    "treatment_conversions": 175,
+                    "treatment_total": 1000
+                }),
+                cancel.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(!ab_out.is_error, "{}", ab_out.content);
+        assert!(ab_out.content.contains("statistically_significant_increase"));
+
+        let cl_out = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "cluster",
+                    "csv": "x,y\n0,0\n0.1,0.1\n0.2,0\n10,10\n10.1,9.9\n9.9,10.1\n",
+                    "output": "clustered.csv"
+                }),
+                cancel.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(!cl_out.is_error, "{}", cl_out.content);
+        assert!(ctx.workspace_dir.join("clustered.csv").exists());
+        assert!(ctx.hub_dir.join(HUB_SUBDIR_ZDATA).join("clustered.csv").exists());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

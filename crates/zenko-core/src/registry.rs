@@ -5323,6 +5323,18 @@ mod tests {
             &serde_json::json!({ "action": "redact_pii", "path": "users.csv" })
         ));
         assert!(!is_scoped_tool_call_mutating(
+            TOOL_ZDATA,
+            &serde_json::json!({ "action": "regress", "path": "sales.csv", "target": "y", "features": ["x"] })
+        ));
+        assert!(!is_scoped_tool_call_mutating(
+            TOOL_ZDATA,
+            &serde_json::json!({ "action": "cluster", "path": "users.csv" })
+        ));
+        assert!(is_scoped_tool_call_mutating(
+            TOOL_ZDATA,
+            &serde_json::json!({ "action": "cluster", "path": "users.csv", "output": "clustered.csv" })
+        ));
+        assert!(!is_scoped_tool_call_mutating(
             TOOL_MEMORY,
             &serde_json::json!({ "action": "consolidate", "dry_run": true })
         ));
