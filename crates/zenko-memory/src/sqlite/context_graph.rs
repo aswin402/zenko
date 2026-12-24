@@ -16,7 +16,8 @@ use zenko_core::{
     CONTEXT_OUTCOME_MIN_UTILITY, CONTEXT_RELATION_EDGE_MAX_WEIGHT,
     CONTEXT_RELATION_EDGE_MIN_WEIGHT, CONTEXT_RELATION_EDGE_REINFORCE_STEP,
     CONTEXT_RELATION_MAX_PER_URI, CONTEXT_URI_SCHEME, ContextAlias, ContextOutcomeRecord,
-    ContextRelation, ContextRelationKind, MEMORY_CONSOLIDATE_JACCARD_THRESHOLD,
+    ContextRelation, ContextRelationKind, GraphEdgeConfidence, KG_COACCESS_MAX_URIS_PER_TURN,
+    KG_COACCESS_TOTAL_TURNS_KV_KEY, KnowledgeGraphEdge, MEMORY_CONSOLIDATE_JACCARD_THRESHOLD,
     MEMORY_CONSOLIDATE_MAX_CLUSTERS, MEMORY_CONSOLIDATE_MAX_SCAN,
     MEMORY_CONSOLIDATE_SIMHASH_MAX_HAMMING, MEMORY_DEFAULT_BELIEF, MEMORY_DEFAULT_UNCERTAINTY,
     MemoryConsolidationCluster, MemoryConsolidationReport, MemoryEntry, Result,
@@ -468,9 +469,10 @@ impl SqliteStore {
         let mut visited: BTreeSet<String> = BTreeSet::new();
         let mut frontier: VecDeque<(String, usize)> = VecDeque::new();
         visited.insert(seed.to_ascii_lowercase());
-        frontier.push_back((seed, 0));
+        frontier.push_back((seed.clone(), 0));
 
         let mut affected = 0usize;
+        let mut touched_uris: Vec<String> = vec![seed];
         self.with_conn(|conn| {
             let mut dep_stmt = conn.prepare(
                 "SELECT DISTINCT from_uri
@@ -491,6 +493,7 @@ impl SqliteStore {
                     if !visited.insert(norm_dep.to_ascii_lowercase()) {
                         continue;
                     }
+                    touched_uris.push(norm_dep.clone());
                     if let Some(mem_id) = norm_dep.strip_prefix(&mem_prefix) {
                         let stored: Option<(f64, f64)> = conn
                             .query_row(
@@ -520,6 +523,14 @@ impl SqliteStore {
                     }
                     frontier.push_back((norm_dep, depth + 1));
                 }
+            }
+            // Invalidate any standing `MentalModel` citing the superseded or affected URIs
+            for uri in &touched_uris {
+                let pattern = format!("%\"{uri}\"%");
+                let _ = conn.execute(
+                    "UPDATE mental_models SET stale = 1 WHERE stale = 0 AND source_uris_json LIKE ?1",
+                    params![pattern],
+                );
             }
             Ok(affected)
         })
@@ -841,7 +852,125 @@ impl SqliteStore {
                 }
                 updated += 1;
             }
+
+            // Record co-accessed pairs + global turn count for automatic PMI edge discovery
+            let prev_turns: u64 = conn
+                .query_row(
+                    "SELECT v FROM kv_state WHERE k = ?1",
+                    params![KG_COACCESS_TOTAL_TURNS_KV_KEY],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .unwrap_or(0);
+            let next_turns = prev_turns.saturating_add(1);
+            conn.execute(
+                "INSERT INTO kv_state (k, v, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(k) DO UPDATE SET v = excluded.v, updated_at = excluded.updated_at",
+                params![KG_COACCESS_TOTAL_TURNS_KV_KEY, next_turns.to_string(), now_str],
+            )?;
+
+            let co_uris: Vec<&String> = canonical_uris
+                .iter()
+                .take(KG_COACCESS_MAX_URIS_PER_TURN)
+                .collect();
+            if co_uris.len() >= 2 {
+                for i in 0..co_uris.len() {
+                    for j in (i + 1)..co_uris.len() {
+                        conn.execute(
+                            "INSERT INTO context_coaccess_pairs (uri_a, uri_b, count, updated_at)
+                             VALUES (?1, ?2, 1, ?3)
+                             ON CONFLICT(uri_a, uri_b) DO UPDATE SET
+                                count = count + 1,
+                                updated_at = excluded.updated_at",
+                            params![co_uris[i], co_uris[j], now_str],
+                        )?;
+                    }
+                }
+            }
+
             Ok(updated)
+        })
+    }
+
+    /// Discovers statistically significant `co_accessed` Knowledge Graph edges via Pointwise
+    /// Mutual Information: `PMI(a, b) = ln((count(a,b) * N) / (recalls(a) * recalls(b)))`.
+    pub fn discover_coaccessed_pmi_edges(
+        &self,
+        min_count: u64,
+        min_pmi: f64,
+        limit: usize,
+    ) -> Result<Vec<KnowledgeGraphEdge>> {
+        let cap = limit.clamp(1, 200) as i64;
+        let min_c = min_count.max(1) as i64;
+        self.with_conn(|conn| {
+            let total_turns: f64 = conn
+                .query_row(
+                    "SELECT v FROM kv_state WHERE k = ?1",
+                    params![KG_COACCESS_TOTAL_TURNS_KV_KEY],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .unwrap_or(1)
+                .max(1) as f64;
+
+            let mut stmt = conn.prepare(
+                "SELECT p.uri_a, p.uri_b, p.count,
+                        COALESCE(oa.recalls, p.count),
+                        COALESCE(ob.recalls, p.count)
+                 FROM context_coaccess_pairs p
+                 LEFT JOIN context_outcomes oa ON oa.uri = p.uri_a
+                 LEFT JOIN context_outcomes ob ON ob.uri = p.uri_b
+                 WHERE p.count >= ?1
+                 ORDER BY p.count DESC, p.updated_at DESC
+                 LIMIT ?2",
+            )?;
+            let rows: Vec<(String, String, u64, u64, u64)> = stmt
+                .query_map(params![min_c, cap.saturating_mul(2)], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?.max(1) as u64,
+                        r.get::<_, i64>(3)?.max(1) as u64,
+                        r.get::<_, i64>(4)?.max(1) as u64,
+                    ))
+                })?
+                .filter_map(std::result::Result::ok)
+                .collect();
+
+            let mut scored: Vec<(f64, KnowledgeGraphEdge)> = Vec::new();
+            for (uri_a, uri_b, count, rec_a, rec_b) in rows {
+                let c = count as f64;
+                let denom = (rec_a as f64) * (rec_b as f64);
+                if denom <= f64::EPSILON {
+                    continue;
+                }
+                let pmi = ((c * total_turns.max(c)) / denom).ln();
+                if pmi >= min_pmi {
+                    let weight = (0.45 + 0.22 * pmi).clamp(0.45, 1.45);
+                    scored.push((
+                        pmi,
+                        KnowledgeGraphEdge {
+                            id: format!("pmi:{uri_a}<->{uri_b}"),
+                            from: uri_a,
+                            to: uri_b,
+                            kind: "co_accessed".into(),
+                            confidence: GraphEdgeConfidence::Inferred,
+                            weight,
+                            reason: format!("Co-accessed {count}x across turns (PMI={pmi:.2})"),
+                            is_surprising: false,
+                            persisted: true,
+                        },
+                    ));
+                }
+            }
+            scored.sort_by(|a, b| {
+                b.0.total_cmp(&a.0)
+                    .then_with(|| a.1.id.cmp(&b.1.id))
+            });
+            scored.truncate(limit.clamp(1, 200));
+            Ok(scored.into_iter().map(|(_, e)| e).collect())
         })
     }
 

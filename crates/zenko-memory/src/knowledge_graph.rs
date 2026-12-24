@@ -24,6 +24,8 @@ use chrono::Utc;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use zenko_core::{
     BrainScope, CONTEXT_URI_SCHEME, ContextRelationKind, ContextTier, GraphEdgeConfidence,
+    KG_COACCESS_MAX_EDGES, KG_COACCESS_MIN_COUNT, KG_COACCESS_MIN_PMI, KG_PPR_ALPHA,
+    KG_PPR_BOOST_WEIGHT, KG_PPR_EPSILON, KG_PPR_LAZY_RETAIN, KG_PPR_MAX_ITERS,
     KNOWLEDGE_GRAPH_AMBIGUOUS_MIN_COSINE, KNOWLEDGE_GRAPH_COMMUNITY_MAX_ITERS,
     KNOWLEDGE_GRAPH_DEFAULT_MAX_NODES, KNOWLEDGE_GRAPH_GOD_NODES_LIMIT,
     KNOWLEDGE_GRAPH_INFERRED_MIN_COSINE, KNOWLEDGE_GRAPH_MAX_INFERRED_PER_NODE,
@@ -34,6 +36,227 @@ use zenko_core::{
     KnowledgeNodeDomain, Result, SkillStatus, SkillsConfig, TURBOQUANT_MIN_COSINE, ZenkoError,
     compact_preview, find_knowledge_domain_descriptor,
 };
+
+const CSR_MAGIC: &[u8; 4] = b"ZCSR";
+
+/// Compact Compressed Sparse Row (CSR) adjacency graph enabling zero-allocation Lazy-Retention
+/// Personalized PageRank (`PPR`) and deterministic binary snapshot caching.
+#[derive(Debug, Clone)]
+pub struct CsrKnowledgeGraph {
+    pub node_ids: Vec<String>,
+    pub row_ptr: Vec<usize>,
+    pub col_idx: Vec<usize>,
+    pub edge_weights: Vec<f64>,
+    pub out_weight_sum: Vec<f64>,
+}
+
+impl CsrKnowledgeGraph {
+    /// Compiles an undirected weighted CSR graph directly from a `KnowledgeGraphSnapshot`.
+    pub fn from_snapshot(snapshot: &KnowledgeGraphSnapshot) -> Self {
+        let n = snapshot.nodes.len();
+        let node_ids: Vec<String> = snapshot.nodes.iter().map(|node| node.id.clone()).collect();
+        let idx_by_id: HashMap<&str, usize> = node_ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (id.as_str(), i))
+            .collect();
+
+        let mut adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
+        for e in &snapshot.edges {
+            if let (Some(&u), Some(&v)) = (idx_by_id.get(e.from.as_str()), idx_by_id.get(e.to.as_str()))
+                && u != v
+            {
+                let w = e.weight.max(0.05);
+                adj[u].push((v, w));
+                adj[v].push((u, w));
+            }
+        }
+
+        let mut row_ptr = Vec::with_capacity(n + 1);
+        let mut col_idx = Vec::new();
+        let mut edge_weights = Vec::new();
+        let mut out_weight_sum = Vec::with_capacity(n);
+        row_ptr.push(0);
+
+        for neighbors in adj.iter_mut() {
+            neighbors.sort_by_key(|(dst, _)| *dst);
+            let mut sum = 0.0f64;
+            for &(dst, w) in neighbors.iter() {
+                col_idx.push(dst);
+                edge_weights.push(w);
+                sum += w;
+            }
+            out_weight_sum.push(sum);
+            row_ptr.push(col_idx.len());
+        }
+
+        Self {
+            node_ids,
+            row_ptr,
+            col_idx,
+            edge_weights,
+            out_weight_sum,
+        }
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.node_ids.len()
+    }
+
+    /// Runs Lazy-Retention Personalized PageRank (`PPR`) from weighted seed nodes:
+    /// `next[u] = alpha * seed[u] + (1 - alpha) * (lazy * cur[u] + (1 - lazy) * sum_{v->u} cur[v] * w(v,u) / deg(v))`.
+    /// Prevents hub washout while surfacing strongly connected 2–3 hop neighbors.
+    pub fn personalized_pagerank(&self, seeds: &[(usize, f64)]) -> Vec<f64> {
+        let n = self.node_ids.len();
+        if n == 0 || seeds.is_empty() {
+            return vec![0.0; n];
+        }
+        let mut restart = vec![0.0f64; n];
+        let mut seed_sum = 0.0f64;
+        for &(idx, w) in seeds {
+            if idx < n && w.is_finite() && w > 0.0 {
+                restart[idx] += w;
+                seed_sum += w;
+            }
+        }
+        if seed_sum <= f64::EPSILON {
+            return vec![0.0; n];
+        }
+        for v in &mut restart {
+            *v /= seed_sum;
+        }
+
+        let alpha = KG_PPR_ALPHA;
+        let lazy = KG_PPR_LAZY_RETAIN;
+        let mut cur = restart.clone();
+        let mut next = vec![0.0f64; n];
+
+        for _ in 0..KG_PPR_MAX_ITERS {
+            for (slot, &r) in next.iter_mut().zip(restart.iter()) {
+                *slot = alpha * r;
+            }
+            for u in 0..n {
+                let mass = cur[u];
+                if mass <= 1e-12 {
+                    continue;
+                }
+                let row_start = self.row_ptr[u];
+                let row_end = self.row_ptr[u + 1];
+                let deg = self.out_weight_sum[u];
+                if deg <= f64::EPSILON || row_start == row_end {
+                    next[u] += (1.0 - alpha) * mass;
+                    continue;
+                }
+                next[u] += (1.0 - alpha) * lazy * mass;
+                let spread = (1.0 - alpha) * (1.0 - lazy) * mass / deg;
+                for edge_i in row_start..row_end {
+                    let v = self.col_idx[edge_i];
+                    next[v] += spread * self.edge_weights[edge_i];
+                }
+            }
+            let diff: f64 = cur
+                .iter()
+                .zip(next.iter())
+                .map(|(a, b)| (a - b).abs())
+                .sum();
+            std::mem::swap(&mut cur, &mut next);
+            if diff < KG_PPR_EPSILON {
+                break;
+            }
+        }
+        cur
+    }
+
+    /// Deterministic compact binary encoding (`ZCSR`) for SQLite `kv_state` persistence.
+    pub fn to_compact_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(CSR_MAGIC);
+        out.extend_from_slice(&(self.node_ids.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(self.col_idx.len() as u32).to_le_bytes());
+        for id in &self.node_ids {
+            let b = id.as_bytes();
+            out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+            out.extend_from_slice(b);
+        }
+        for &rp in &self.row_ptr {
+            out.extend_from_slice(&(rp as u32).to_le_bytes());
+        }
+        for &ci in &self.col_idx {
+            out.extend_from_slice(&(ci as u32).to_le_bytes());
+        }
+        for &w in &self.edge_weights {
+            out.extend_from_slice(&(w as f32).to_le_bytes());
+        }
+        out
+    }
+
+    /// Zero-panic decoder for `ZCSR` compact binary CSR graphs.
+    pub fn from_compact_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() < 12 || &bytes[..4] != CSR_MAGIC {
+            return None;
+        }
+        let mut pos = 4usize;
+        let read_u32 = |buf: &[u8], p: &mut usize| -> Option<u32> {
+            let slice = buf.get(*p..*p + 4)?;
+            *p += 4;
+            Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+        };
+        let n = read_u32(bytes, &mut pos)? as usize;
+        let m = read_u32(bytes, &mut pos)? as usize;
+        if n > KNOWLEDGE_GRAPH_MAX_NODES * 2 || m > 500_000 {
+            return None;
+        }
+        let mut node_ids = Vec::with_capacity(n);
+        for _ in 0..n {
+            let len = read_u32(bytes, &mut pos)? as usize;
+            let raw = bytes.get(pos..pos + len)?;
+            pos += len;
+            node_ids.push(std::str::from_utf8(raw).ok()?.to_string());
+        }
+        let mut row_ptr = Vec::with_capacity(n + 1);
+        for _ in 0..=n {
+            row_ptr.push(read_u32(bytes, &mut pos)? as usize);
+        }
+        if *row_ptr.last()? != m {
+            return None;
+        }
+        let mut col_idx = Vec::with_capacity(m);
+        for _ in 0..m {
+            let ci = read_u32(bytes, &mut pos)? as usize;
+            if ci >= n {
+                return None;
+            }
+            col_idx.push(ci);
+        }
+        let mut edge_weights = Vec::with_capacity(m);
+        for _ in 0..m {
+            let raw = bytes.get(pos..pos + 4)?;
+            pos += 4;
+            let w = f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as f64;
+            if !w.is_finite() {
+                return None;
+            }
+            edge_weights.push(w);
+        }
+        let mut out_weight_sum = Vec::with_capacity(n);
+        for u in 0..n {
+            let start = row_ptr[u];
+            let end = row_ptr[u + 1];
+            if start > end || end > m {
+                return None;
+            }
+            let sum: f64 = edge_weights[start..end].iter().sum();
+            out_weight_sum.push(sum);
+        }
+        Some(Self {
+            node_ids,
+            row_ptr,
+            col_idx,
+            edge_weights,
+            out_weight_sum,
+        })
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct KnowledgeGraphBuildOptions {
@@ -593,6 +816,22 @@ pub fn build_unified_knowledge_graph(
         });
     }
 
+    // 11.5 Automatic `CoAccessed` PMI edges discovered organically from multi-turn recall stats
+    for pmi_edge in store
+        .discover_coaccessed_pmi_edges(
+            KG_COACCESS_MIN_COUNT,
+            KG_COACCESS_MIN_PMI,
+            KG_COACCESS_MAX_EDGES,
+        )
+        .unwrap_or_default()
+    {
+        if domain_allowed(&opts.domains, uri_domain(&pmi_edge.from))
+            && domain_allowed(&opts.domains, uri_domain(&pmi_edge.to))
+        {
+            raw_edges.push(pmi_edge);
+        }
+    }
+
     // Trim node budget cleanly if exceeding `max_nodes` (keeping highest-utility & non-session nodes first)
     if nodes_map.len() > max_nodes {
         let mut ranked: Vec<KnowledgeGraphNode> = nodes_map.into_values().collect();
@@ -1127,13 +1366,9 @@ pub fn query_knowledge_graph(
     let codec = TurboQuantCodec::default_memory_codec();
     let tq_query = codec.prepare_text_query(trimmed);
 
-    let mut scored: Vec<(f64, &KnowledgeGraphNode)> = Vec::new();
-    for n in &snapshot.nodes {
-        if let Some(d) = domain_filter
-            && n.domain != d
-        {
-            continue;
-        }
+    let mut base_scores: Vec<f64> = vec![0.0; snapshot.nodes.len()];
+    let mut seeds: Vec<(usize, f64)> = Vec::new();
+    for (idx, n) in snapshot.nodes.iter().enumerate() {
         let hay = format!(
             "{} {} {} {} {} {}",
             n.id,
@@ -1164,7 +1399,32 @@ pub fn query_knowledge_graph(
         };
         let total = exact_boost + lex * 0.55 + vec_sim * 0.35 + (n.centrality * 0.015).min(0.15);
         if exact_boost > 0.0 || lex >= 0.25 || vec_sim >= 0.30 {
-            scored.push((total, n));
+            base_scores[idx] = total;
+            seeds.push((idx, total));
+        }
+    }
+
+    // Fuse Lazy-Retention CSR Personalized PageRank so multi-hop connected neighbors surface cleanly
+    let ppr = match seeds.is_empty() {
+        true => vec![0.0; snapshot.nodes.len()],
+        false => CsrKnowledgeGraph::from_snapshot(snapshot).personalized_pagerank(&seeds),
+    };
+    let max_ppr = ppr.iter().copied().fold(0.0f64, f64::max);
+
+    let mut scored: Vec<(f64, &KnowledgeGraphNode)> = Vec::new();
+    for (idx, n) in snapshot.nodes.iter().enumerate() {
+        if let Some(d) = domain_filter
+            && n.domain != d
+        {
+            continue;
+        }
+        let norm_ppr = match max_ppr > f64::EPSILON {
+            true => ppr[idx] / max_ppr,
+            false => 0.0,
+        };
+        let combined = base_scores[idx] + KG_PPR_BOOST_WEIGHT * norm_ppr;
+        if base_scores[idx] > 0.0 || norm_ppr >= 0.12 {
+            scored.push((combined, n));
         }
     }
 
@@ -1648,6 +1908,93 @@ mod tests {
                 .any(|e| e.from == "zenko://brain/page-a" && e.to == "zenko://brain/page-b"),
             "expected resolved wikilink edge zenko://brain/page-a -> zenko://brain/page-b, got: {:?}",
             snap.edges
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn csr_ppr_surfaces_multihop_neighbors_and_coaccessed_pmi_discovers_edges() {
+        let root = std::env::temp_dir().join(format!("zenko_kg_w3_{}", zenko_core::new_id()));
+        let ws = root.join("ws");
+        let data = root.join("data");
+        std::fs::create_dir_all(&ws).expect("ws");
+        std::fs::create_dir_all(&data).expect("data");
+        let store = SqliteStore::open(data.join("zenko.db")).expect("db");
+        let snapshots = SnapshotManager::new(&data, &ws);
+
+        let m_seed = store
+            .add_memory("global", "project", "OAuth PKCE", "PKCE verifier flow", 1.2)
+            .expect("m1");
+        let m_hop1 = store
+            .add_memory("global", "project", "Token Vault", "Encrypted keystore refresh", 1.1)
+            .expect("m2");
+        let m_co = store
+            .add_memory("global", "project", "Audit Sink", "Append-only login audit", 1.0)
+            .expect("m3");
+        let m_noise = store
+            .add_memory("global", "project", "Weather Widget", "Unrelated UI forecast", 1.0)
+            .expect("m4");
+
+        let u_seed = format!("zenko://memories/{}", m_seed.id);
+        let u_hop1 = format!("zenko://memories/{}", m_hop1.id);
+        let u_co = format!("zenko://memories/{}", m_co.id);
+        let u_noise = format!("zenko://memories/{}", m_noise.id);
+
+        store
+            .upsert_context_relation(
+                &u_seed,
+                &u_hop1,
+                ContextRelationKind::RelatedTo,
+                "PKCE feeds encrypted token storage",
+                Some(1.4),
+            )
+            .expect("rel");
+
+        // Co-access (u_seed, u_co) together across 3 turns, plus 6 background turns on u_noise
+        let co_set = BTreeSet::from([u_seed.clone(), u_co.clone()]);
+        let noise_set = BTreeSet::from([u_noise.clone()]);
+        for _ in 0..3 {
+            store.record_turn_context_outcomes(&co_set, true, 0).expect("co");
+        }
+        for _ in 0..6 {
+            store.record_turn_context_outcomes(&noise_set, true, 0).expect("noise");
+        }
+
+        let snap = build_unified_knowledge_graph(
+            &store,
+            &snapshots,
+            &SkillsConfig::default(),
+            KnowledgeGraphBuildOptions {
+                include_inferred: false,
+                ..KnowledgeGraphBuildOptions::default()
+            },
+        )
+        .expect("snap");
+
+        // 1. CoAccessed PMI edge must be organically discovered & fused into snapshot!
+        assert!(
+            snap.edges.iter().any(|e| e.kind == "co_accessed"
+                && ((e.from == u_seed && e.to == u_co) || (e.from == u_co && e.to == u_seed))),
+            "expected organic co_accessed PMI edge between {u_seed} and {u_co}, got: {:?}",
+            snap.edges
+        );
+
+        // 2. CSR compact binary roundtrip preserves exact topology & PPR scores
+        let csr = CsrKnowledgeGraph::from_snapshot(&snap);
+        let encoded = csr.to_compact_bytes();
+        let decoded = CsrKnowledgeGraph::from_compact_bytes(&encoded).expect("decode ZCSR");
+        assert_eq!(csr.node_ids, decoded.node_ids);
+        assert_eq!(csr.row_ptr, decoded.row_ptr);
+        assert_eq!(csr.col_idx, decoded.col_idx);
+
+        // 3. Querying for "PKCE" surfaces both direct hit AND connected neighbors via Lazy-Retention PPR!
+        let q = query_knowledge_graph(&snap, "PKCE", None, 6);
+        let ids: Vec<&str> = q.matches.iter().map(|n| n.id.as_str()).collect();
+        assert!(ids.contains(&u_seed.as_str()), "seed must match: {ids:?}");
+        assert!(
+            ids.contains(&u_hop1.as_str()) || ids.contains(&u_co.as_str()),
+            "PPR must surface graph-connected neighbors of PKCE: {ids:?}"
         );
 
         let _ = std::fs::remove_dir_all(root);

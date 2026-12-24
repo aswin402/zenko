@@ -4,6 +4,26 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.297] - 2026-12-25
+
+Shipped **Graph Intelligence, Hash-Pinned Charts, Episodic Causality & Standing Mental Models Wave 3** (completing all 3 waves inspired by `agent_wiki_rs` `v0.26.0` — 100% pure Rust, zero new crates, zero regex, zero production `.unwrap()`/`.expect()`).
+
+### SHA-256 Hash-Pinned Charts & Rich Symbol Bodies (`crates/zenko-memory/src/{okf,brain}.rs`, `crates/zenko-tools/src/outline.rs`)
+- **Content-Addressable Chart Pinning (`#sha256=<16-hex>`):** Added streaming workspace-jailed SHA-256 source pinning (`parse_source_pin`, `compute_workspace_file_sha256`, `pin_workspace_sources_sha256`) across both OKF concepts (`upsert_okf_concept`) and repo-native Project Brain pages (`create_brain_page_scoped`), eliminating `git checkout`/`touch` mtime false positives while immediately flagging real byte edits in `audit_okf_freshness` and `lint_brain` (`BrainLintIssueKind::StalePage`).
+- **Rich Symbol Body Outlines (`OutlineEntry`):** Enriched `extract_outline` and `format_outline_report` with visibility (`pub`, `pub(crate)`, `export`, `private`), preceding docstring/comment summaries (`///`, `/**`, `#`, Python `"""..."""`), bounded container member lists (Rust struct fields / enum variants / trait methods, TS/JS class & interface members, Python class methods), and exact `body_lines` span lengths.
+
+### CSR Knowledge Graph, Lazy-Retention PPR & Organic `CoAccessed` PMI (`crates/zenko-memory/src/{knowledge_graph,sqlite/mod,sqlite/context_graph}.rs`)
+- **Compact CSR Graph (`CsrKnowledgeGraph`) + Lazy-Retention Personalized PageRank (`personalized_pagerank`):** Compiled undirected weighted CSR adjacency arrays with deterministic `ZCSR` binary serialization (`to_compact_bytes`/`from_compact_bytes`) and integrated Lazy-Retention PPR (`alpha = 0.20`, `lazy_retain = 0.25`) directly into `query_knowledge_graph` (`understand`) so multi-hop connected neighbors surface alongside lexical/vector seeds without hub washout.
+- **Organic `CoAccessed` PMI Edge Discovery (`context_coaccess_pairs`, `discover_coaccessed_pmi_edges`):** Persisted canonical co-recalled URI pair counts inside `record_turn_context_outcomes`, computed Pointwise Mutual Information `PMI(a, b) = ln((c * N) / (recalls(a) * recalls(b)))`, and fused statistically significant `co_accessed` edges directly into `build_unified_knowledge_graph`.
+
+### `EM-LLM` Surprise-Boundary Episodes & `AMA-Bench` Causal Trajectory Tracing (`crates/zenko-memory/src/{episode,resources}.rs`)
+- **Scale-Invariant Surprise Segmentation (`segment_turns_by_surprise`):** Partitioned flat session streams into coherent episodic chunks using bounded `[0.0, 1.0]` online surprisal (unseen-token rate + inverse-frequency novelty + rolling episode Jaccard shift) with Welford running variance (`gamma = 1.15`).
+- **Causal Execution Tracing (`extract_causal_trajectory`):** Linked `(State -> Action -> Observation -> Fix -> Outcome)` causal steps deterministically and rendered compact episodic/causal overviews into committed session L1 archives (`commit_session_window`).
+
+### Standing $O(1)$ `MentalModel`s & Read-Time Faithfulness Critic (`crates/zenko-memory/src/mental_model.rs`, `crates/zenko-memory/src/sqlite/{mod,context_graph}.rs`, `crates/zenko-tools/src/memory_cron.rs`)
+- **Standing $O(1)$ `MentalModel`s (`mental_models` table, `get_or_refresh_mental_model`):** Synthesized and cached grounded domain briefs in SQLite for constant-time repeat reads, with automatic `stale = 1` invalidation inside `propagate_supersession_staleness` whenever any cited memory or structured claim is superseded.
+- **Read-Time Faithfulness Critic (`audit_claim_faithfulness`):** Decomposed synthesized summaries into atomic factual claims and verified both content-token recall and exact numeric/version literal grounding against raw evidence; exposed both `mental_model` and `audit_faithfulness` read-only actions on `memory_tool`.
+
 ## [0.1.296] - 2026-12-25
 
 Shipped **Semantic Recall & Bi-Temporal Truth Wave 2** (pure Rust, zero Python/ONNX, zero new crates, zero regex, zero production `.unwrap()`/`.expect()`).

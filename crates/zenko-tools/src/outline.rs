@@ -6,7 +6,10 @@
 
 use crate::fs_tools::line_hash;
 use std::path::Path;
-use zenko_core::{OUTLINE_MAX_BRACE_DEPTH, OUTLINE_MAX_ENTRIES, OUTLINE_MAX_SIGNATURE_CHARS};
+use zenko_core::{
+    OUTLINE_MAX_BRACE_DEPTH, OUTLINE_MAX_DOC_SUMMARY_CHARS, OUTLINE_MAX_ENTRIES,
+    OUTLINE_MAX_MEMBER_NAMES, OUTLINE_MAX_SIGNATURE_CHARS,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutlineSyntax {
@@ -117,6 +120,10 @@ pub struct OutlineEntry {
     pub kind: &'static str,
     pub depth: usize,
     pub signature: String,
+    pub visibility: &'static str,
+    pub doc_summary: Option<String>,
+    pub members: Vec<String>,
+    pub body_lines: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -133,7 +140,7 @@ pub fn extract_outline(path: &Path, content: &str, max_entries: usize) -> Outlin
     let total_lines = lines.len();
     let cap = max_entries.clamp(1, OUTLINE_MAX_ENTRIES);
 
-    let all_entries = match syntax {
+    let mut all_entries = match syntax {
         Some(
             s @ (OutlineSyntax::BraceRust
             | OutlineSyntax::BraceJsTs
@@ -145,6 +152,10 @@ pub fn extract_outline(path: &Path, content: &str, max_entries: usize) -> Outlin
         Some(OutlineSyntax::ConfigToml) => extract_toml_outline(&lines),
         None => Vec::new(),
     };
+
+    if let Some(syn) = syntax {
+        enrich_symbol_bodies(&lines, syn, &mut all_entries);
+    }
 
     let truncated = all_entries.len() > cap;
     let entries = all_entries.into_iter().take(cap).collect();
@@ -175,11 +186,19 @@ pub fn format_outline_report(req_path: &str, report: &OutlineReport) -> String {
     for entry in &report.entries {
         let indent = "  ".repeat(entry.depth.min(4));
         let span = match entry.end_line > entry.line {
-            true => format!(" (L{}..L{})", entry.line, entry.end_line),
+            true => format!(" (L{}..L{}, {}L)", entry.line, entry.end_line, entry.body_lines),
             false => String::new(),
         };
+        let members_str = match entry.members.is_empty() {
+            true => String::new(),
+            false => format!(" {{{}}}", entry.members.join(", ")),
+        };
+        let doc_str = match entry.doc_summary.as_deref() {
+            Some(doc) if !doc.is_empty() => format!(" — {doc}"),
+            _ => String::new(),
+        };
         out.push_str(&format!(
-            "{}:{}| {indent}[{}] {}{span}\n",
+            "{}:{}| {indent}[{}] {}{span}{members_str}{doc_str}\n",
             entry.line, entry.hash, entry.kind, entry.signature
         ));
     }
@@ -311,6 +330,10 @@ fn extract_brace_outline(lines: &[&str], syntax: OutlineSyntax) -> Vec<OutlineEn
                 kind,
                 depth: nesting,
                 signature: compact_signature(&sig),
+                visibility: detect_visibility(&sig, syntax),
+                doc_summary: None,
+                members: Vec::new(),
+                body_lines: 1,
             });
 
             let has_semicolon_only = opens == 0 && trimmed.ends_with(';');
@@ -701,6 +724,10 @@ fn extract_python_outline(lines: &[&str]) -> Vec<OutlineEntry> {
                 kind,
                 depth,
                 signature: compact_signature(trimmed),
+                visibility: detect_visibility(trimmed, OutlineSyntax::IndentPython),
+                doc_summary: None,
+                members: Vec::new(),
+                body_lines: 1,
             });
             stack.push((entry_idx, indent));
         }
@@ -751,6 +778,10 @@ fn extract_markdown_outline(lines: &[&str]) -> Vec<OutlineEntry> {
                 kind: "heading",
                 depth: hashes.saturating_sub(1),
                 signature: compact_signature(trimmed),
+                visibility: "pub",
+                doc_summary: None,
+                members: Vec::new(),
+                body_lines: 1,
             });
             open_headings.push((entry_idx, hashes));
         }
@@ -784,6 +815,10 @@ fn extract_toml_outline(lines: &[&str]) -> Vec<OutlineEntry> {
                     false => 0,
                 },
                 signature: compact_signature(trimmed),
+                visibility: "pub",
+                doc_summary: None,
+                members: Vec::new(),
+                body_lines: 1,
             });
         }
     }
@@ -801,6 +836,225 @@ fn compact_signature(sig: &str) -> String {
             format!("{cut}...")
         }
         false => cleaned.to_string(),
+    }
+}
+
+fn detect_visibility(sig: &str, syntax: OutlineSyntax) -> &'static str {
+    let trimmed = sig.trim_start();
+    match syntax {
+        OutlineSyntax::BraceRust => match () {
+            _ if trimmed.starts_with("pub(crate)") => "pub(crate)",
+            _ if trimmed.starts_with("pub(super)") => "pub(super)",
+            _ if trimmed.starts_with("pub(in ") => "pub(in)",
+            _ if trimmed.starts_with("pub ") => "pub",
+            _ => "private",
+        },
+        OutlineSyntax::BraceJsTs => match () {
+            _ if trimmed.starts_with("export ") => "export",
+            _ if trimmed.starts_with("private ") => "private",
+            _ if trimmed.starts_with("protected ") => "protected",
+            _ if trimmed.starts_with("public ") => "pub",
+            _ => "default",
+        },
+        OutlineSyntax::BraceGo => {
+            let ident = signature_identifier_tokens(trimmed).into_iter().nth(1).unwrap_or("");
+            match ident.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                true => "pub",
+                false => "private",
+            }
+        }
+        OutlineSyntax::IndentPython => {
+            let ident = signature_identifier_tokens(trimmed)
+                .into_iter()
+                .find(|t| !matches!(*t, "async" | "def" | "class"))
+                .unwrap_or("");
+            match ident.starts_with('_') {
+                true => "private",
+                false => "pub",
+            }
+        }
+        OutlineSyntax::BraceCLike => match () {
+            _ if trimmed.starts_with("public ") => "pub",
+            _ if trimmed.starts_with("private ") => "private",
+            _ if trimmed.starts_with("protected ") => "protected",
+            _ => "default",
+        },
+        _ => "pub",
+    }
+}
+
+fn compact_doc_line(raw: &str) -> Option<String> {
+    let clean = raw
+        .trim()
+        .trim_start_matches("///")
+        .trim_start_matches("//!")
+        .trim_start_matches("/**")
+        .trim_start_matches("/*")
+        .trim_end_matches("*/")
+        .trim_start_matches('*')
+        .trim_start_matches('#')
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim();
+    if clean.is_empty() || clean.starts_with('@') || clean.starts_with("#[") {
+        return None;
+    }
+    let out = match clean.chars().count() > OUTLINE_MAX_DOC_SUMMARY_CHARS {
+        true => {
+            let cut: String = clean.chars().take(OUTLINE_MAX_DOC_SUMMARY_CHARS).collect();
+            format!("{cut}...")
+        }
+        false => clean.to_string(),
+    };
+    Some(out)
+}
+
+fn extract_preceding_doc(lines: &[&str], decl_line: usize, syntax: OutlineSyntax) -> Option<String> {
+    if decl_line <= 1 {
+        return None;
+    }
+    // Python docstrings appear immediately INSIDE the declaration on the following line
+    if syntax == OutlineSyntax::IndentPython {
+        for raw in lines.iter().skip(decl_line).take(3) {
+            let t = raw.trim();
+            if t.is_empty() {
+                continue;
+            }
+            if t.starts_with("\"\"\"") || t.starts_with("'''") {
+                return compact_doc_line(t);
+            }
+            break;
+        }
+    }
+    // Walk upwards skipping attributes (`#[...]`, `@decorator`) and blank lines within 1 line
+    let mut doc_lines: Vec<&str> = Vec::new();
+    let mut idx = decl_line - 1;
+    let mut attrs_skipped = 0usize;
+    while idx > 0 {
+        idx -= 1;
+        let t = lines[idx].trim();
+        if t.is_empty() {
+            if !doc_lines.is_empty() {
+                break;
+            }
+            continue;
+        }
+        if (t.starts_with("#[") || t.starts_with('@')) && doc_lines.is_empty() && attrs_skipped < 6 {
+            attrs_skipped += 1;
+            continue;
+        }
+        let is_doc = match syntax {
+            OutlineSyntax::BraceRust => t.starts_with("///") || t.starts_with("/**") || t.starts_with('*'),
+            OutlineSyntax::BraceJsTs | OutlineSyntax::BraceCLike | OutlineSyntax::BraceGo => {
+                t.starts_with("///") || t.starts_with("/**") || t.starts_with('*') || t.starts_with("//")
+            }
+            OutlineSyntax::IndentPython => t.starts_with('#'),
+            _ => false,
+        };
+        if is_doc {
+            doc_lines.push(t);
+            if doc_lines.len() >= 8 {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    doc_lines.reverse();
+    doc_lines.into_iter().find_map(compact_doc_line)
+}
+
+fn extract_container_members(
+    lines: &[&str],
+    start_line: usize,
+    end_line: usize,
+    kind: &str,
+    syntax: OutlineSyntax,
+) -> Vec<String> {
+    if !matches!(kind, "struct" | "enum" | "trait" | "interface" | "class")
+        || end_line <= start_line
+    {
+        return Vec::new();
+    }
+    let mut members: Vec<String> = Vec::new();
+    let start_idx = start_line.min(lines.len());
+    let end_idx = end_line.saturating_sub(1).min(lines.len());
+    for &raw in &lines[start_idx..end_idx] {
+        if members.len() >= OUTLINE_MAX_MEMBER_NAMES {
+            break;
+        }
+        let t = raw.trim();
+        if t.is_empty()
+            || t.starts_with("//")
+            || t.starts_with("/*")
+            || t.starts_with('*')
+            || t.starts_with('#')
+            || t.starts_with('}')
+            || t.starts_with('{')
+        {
+            continue;
+        }
+        let candidate = match (syntax, kind) {
+            (OutlineSyntax::BraceRust, "struct") => {
+                let core = strip_rust_visibility(t);
+                core.split_once(':').map(|(name, _)| name.trim())
+            }
+            (OutlineSyntax::BraceRust, "enum") => {
+                let head = t
+                    .split(['(', '{', '=', ','])
+                    .next()
+                    .map(str::trim)
+                    .unwrap_or("");
+                match head.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                    true => Some(head),
+                    false => None,
+                }
+            }
+            (OutlineSyntax::BraceRust, "trait") => {
+                let core = strip_rust_visibility(t);
+                core.strip_prefix("fn ")
+                    .and_then(|rest| rest.split(['(', '<', ' ']).next())
+                    .map(str::trim)
+            }
+            (OutlineSyntax::BraceJsTs, "interface" | "class") => {
+                let core = strip_prefix_table(t, JS_MODIFIER_PREFIXES);
+                core.split([':', '(', '?'])
+                    .next()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty() && !name.contains(' '))
+            }
+            (OutlineSyntax::IndentPython, "class") => t
+                .strip_prefix("def ")
+                .or_else(|| t.strip_prefix("async def "))
+                .and_then(|rest| rest.split('(').next())
+                .map(str::trim),
+            _ => None,
+        };
+        if let Some(name) = candidate {
+            let valid = !name.is_empty()
+                && !CONTROL_FLOW_HEADS.contains(&name)
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'));
+            if valid && !members.iter().any(|m| m == name) {
+                members.push(name.to_string());
+            }
+        }
+    }
+    members
+}
+
+/// Populates `body_lines`, `doc_summary`, and container `members` deterministically in one pass.
+fn enrich_symbol_bodies(lines: &[&str], syntax: OutlineSyntax, entries: &mut [OutlineEntry]) {
+    for entry in entries.iter_mut() {
+        entry.body_lines = entry.end_line.saturating_sub(entry.line) + 1;
+        if entry.doc_summary.is_none() {
+            entry.doc_summary = extract_preceding_doc(lines, entry.line, syntax);
+        }
+        if entry.members.is_empty() {
+            entry.members =
+                extract_container_members(lines, entry.line, entry.end_line, entry.kind, syntax);
+        }
     }
 }
 
@@ -906,5 +1160,47 @@ async def run_all():
         assert_eq!(rep.entries.len(), 2, "md={:?}", rep.entries);
         assert_eq!(rep.entries[0].signature, "# Top — Overview");
         assert_eq!(rep.entries[1].signature, "## Sub");
+    }
+
+    #[test]
+    fn enriches_symbol_bodies_with_visibility_doc_summary_and_members() {
+        let rust_src = r#"
+/// Manages bi-temporal belief state for memory claims.
+#[derive(Debug, Clone)]
+pub struct BeliefEngine {
+    pub belief: f64,
+    pub uncertainty: f64,
+    claim_key: String,
+}
+
+/// Epistemic revision outcome.
+pub(crate) enum Decision {
+    InsertNew,
+    SupersedeOld,
+    QuarantineDisputed,
+}
+"#;
+        let rep = extract_outline(Path::new("belief.rs"), rust_src, 32);
+        assert_eq!(rep.entries.len(), 2);
+        let s = &rep.entries[0];
+        assert_eq!(s.visibility, "pub");
+        assert_eq!(
+            s.doc_summary.as_deref(),
+            Some("Manages bi-temporal belief state for memory claims.")
+        );
+        assert_eq!(s.members, vec!["belief", "uncertainty", "claim_key"]);
+        assert!(s.body_lines >= 5);
+
+        let e = &rep.entries[1];
+        assert_eq!(e.visibility, "pub(crate)");
+        assert_eq!(e.doc_summary.as_deref(), Some("Epistemic revision outcome."));
+        assert_eq!(
+            e.members,
+            vec!["InsertNew", "SupersedeOld", "QuarantineDisputed"]
+        );
+
+        let formatted = format_outline_report("belief.rs", &rep);
+        assert!(formatted.contains("{belief, uncertainty, claim_key}"));
+        assert!(formatted.contains("Manages bi-temporal belief state"));
     }
 }

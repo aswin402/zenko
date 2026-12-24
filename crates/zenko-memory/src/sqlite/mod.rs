@@ -95,7 +95,7 @@ impl SqliteStore {
         Ok(store)
     }
 
-    fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
+    pub(crate) fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
         let guard = self
             .conn
             .lock()
@@ -646,6 +646,30 @@ impl SqliteStore {
                 );
                 CREATE INDEX IF NOT EXISTS idx_tame_trust_safety
                     ON tame_trust_ledger(safety_ema ASC, safety_violations DESC);
+
+                CREATE TABLE IF NOT EXISTS context_coaccess_pairs (
+                    uri_a TEXT NOT NULL,
+                    uri_b TEXT NOT NULL,
+                    count INTEGER NOT NULL DEFAULT 1,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (uri_a, uri_b)
+                );
+                CREATE INDEX IF NOT EXISTS idx_context_coaccess_count
+                    ON context_coaccess_pairs(count DESC, updated_at DESC);
+
+                CREATE TABLE IF NOT EXISTS mental_models (
+                    domain_key TEXT PRIMARY KEY,
+                    scope TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    source_uris_json TEXT NOT NULL DEFAULT '[]',
+                    content_sha256 TEXT NOT NULL DEFAULT '',
+                    faithfulness_score REAL NOT NULL DEFAULT 1.0,
+                    stale INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_mental_models_scope
+                    ON mental_models(scope, stale ASC, updated_at DESC);
 
                 CREATE TABLE IF NOT EXISTS workflow_runs (
                     id TEXT PRIMARY KEY,

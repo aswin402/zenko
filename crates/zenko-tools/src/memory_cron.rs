@@ -17,9 +17,10 @@ use zenko_core::{
     ToolOutput, ToolSpec, ZenkoError, new_id,
 };
 use zenko_memory::{
-    SnapshotManager, SourceTrust, SqliteStore, build_context_manifest, commit_session_window,
-    hierarchical_retrieve, mount_resource_tree, parse_since_window, project_scope_for_workspace,
-    resolve_context_uri, resolve_git_root, sanitize_resource_slug,
+    SnapshotManager, SourceTrust, SqliteStore, audit_claim_faithfulness, build_context_manifest,
+    commit_session_window, get_or_refresh_mental_model, hierarchical_retrieve, mount_resource_tree,
+    parse_since_window, project_scope_for_workspace, resolve_context_uri, resolve_git_root,
+    sanitize_resource_slug,
 };
 
 fn parse_bitemporal_timestamp(raw: &str, end_of_day: bool) -> Result<DateTime<Utc>> {
@@ -131,7 +132,8 @@ impl Tool for MemoryTool {
         match args.get("action").and_then(Value::as_str) {
             Some(
                 "search" | "list" | "list_entries" | "read_snapshot" | "history" | "get_var"
-                | "list_vars" | "browse" | "manifest" | "outcomes" | "retrieve" | "relations",
+                | "list_vars" | "browse" | "manifest" | "outcomes" | "retrieve" | "relations"
+                | "mental_model" | "audit_faithfulness",
             ) => ToolConcurrency::Shared,
             _ => ToolConcurrency::Global,
         }
@@ -143,51 +145,61 @@ impl Tool for MemoryTool {
             .iter()
             .map(|p| p.category.as_str())
             .collect();
+        let mut props = match json!({
+            "action": {
+                "type": "string",
+                "enum": MEMORY_TOOL_ACTIONS
+            },
+            "id": { "type": "string", "description": "Memory entry ID (for update_entry / delete_entry)" },
+            "uri": { "type": "string", "description": "Unified `zenko://...` (or `zenko://id/<stable_id>`) context URI (for `browse`, `manifest`, or `relations`, default `zenko://`)" },
+            "tier": { "type": "string", "enum": ["l0", "l1", "l2"], "description": "Progressive tier for `browse` (`l0` abstract, `l1` overview default, `l2` full)" },
+            "max_tokens": { "type": "integer", "description": format!("Token budget for `manifest` packing (default {CONTEXT_MANIFEST_DEFAULT_MAX_TOKENS})") },
+            "from_uri": { "type": "string", "description": "Source `zenko://...` URI (for `link` / `unlink`)" },
+            "to_uri": { "type": "string", "description": "Target `zenko://...` URI (for `link` / `unlink`)" },
+            "relation_kind": { "type": "string", "enum": ["derived_from", "implements", "cites", "supersedes", "contradicts", "applies_to", "related_to"], "description": "Typed cross-store relation kind (for `link` / `unlink`)" },
+            "reason": { "type": "string", "description": "Concise explanation of why the relation edge exists (for `link`)" },
+            "weight": { "type": "number", "description": "Optional relation boost weight 0.1..2.0 (for `link`)" },
+            "retrieve_mode": { "type": "string", "enum": ["quick", "deep"], "description": "Retrieval depth for `retrieve` (`quick` fast L0 scan or `deep` L1 + 1-hop graph discovery)" },
+            "key": { "type": "string", "description": "Session scratchpad variable name (for set_var / get_var / delete_var)" },
+            "value": { "type": "string", "description": "Session scratchpad payload surviving Stage-B compaction (for set_var)" },
+            "summary": { "type": "string", "description": "Optional 1-line description shown in post-compaction `<session_vars>` index (for set_var)" },
+            "query": { "type": "string", "description": "Search query (for `search` / `retrieve` / `mental_model`) or optional focus topic (for `manifest`)" },
+            "scope": { "type": "string", "description": "For `search`/`consolidate`/`mental_model`: project | global | all; for `retrieve`/`manifest`: optional `zenko://...` scope URI (default `zenko://`)" },
+            "kind": { "type": "string", "enum": kinds },
+            "category": { "type": "string", "enum": categories, "description": "Optional OpenViking typed memory lifecycle category (`event` immutable, `preference`/`profile` topic-supersede, `entity`/`case`/`pattern` additive merge)" },
+            "title": { "type": "string" },
+            "content": { "type": "string" },
+            "salience": { "type": "number", "description": "Importance weight 0.1..3.0 (default 1.0)" }
+        }) {
+            Value::Object(m) => m,
+            _ => serde_json::Map::new(),
+        };
+        if let Value::Object(extra) = json!({
+            "claim_key": { "type": "string", "description": "Optional structured claim key (`subject::predicate::scope`) enabling guarded AGM bi-temporal belief revision & StateMem staleness cascade on `add_entry`" },
+            "source_trust": { "type": "string", "enum": ["unverified", "agent_inferred", "internal_workspace", "human_spec", "verified_tool", "verified_test"], "description": "Optional epistemic authority level for structured `claim_key` writes on `add_entry`" },
+            "valid_from": { "type": "string", "description": "Optional RFC3339 timestamp or `YYYY-MM-DD` when a structured claim became true (for `add_entry`)" },
+            "as_of": { "type": "string", "description": "Optional RFC3339 timestamp or `YYYY-MM-DD` for bi-temporal point-in-time recall on `search`" },
+            "doc": { "type": "string", "enum": ["USER.md", "MEMORY.md", "PROJECT_MEMORY.md", "ZENKO.md"] },
+            "mode": { "type": "string", "enum": CONCISE_MODES, "description": "English compression intensity for `compress_doc` (`lite`, `full` default, or `ultra`)" },
+            "dry_run": { "type": "boolean", "description": "When true on `compress_doc` or `consolidate`, previews changes without mutating storage" },
+            "old_text": { "type": "string", "description": "Exact unique substring to replace (for patch_doc)" },
+            "new_text": { "type": "string", "description": "Replacement text (for patch_doc)" },
+            "snapshot_id": { "type": "string", "description": "History snapshot ID (for rollback_doc)" },
+            "path": { "type": "string", "description": "Readable local file or directory path to index under `zenko://resources/<slug>` (for `mount_resource`)" },
+            "slug": { "type": "string", "description": "Resource mount slug (for `mount_resource` / `unmount_resource`)" },
+            "notes": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit durable takeaways to extract during `session_commit`" },
+            "evidence": { "type": "array", "items": { "type": "string" }, "description": "Optional raw evidence snippets to verify `content` against during `audit_faithfulness`" },
+            "force_refresh": { "type": "boolean", "description": "When true on `mental_model`, bypasses the standing O(1) cache and resynthesizes" },
+            "limit": { "type": "integer", "description": "Max entries to return (default 10; for `mount_resource`: max files to index)" }
+        }) {
+            props.extend(extra);
+        }
         ToolSpec {
             name: TOOL_MEMORY.into(),
-            description: "Manage long-term persistent memory (`search`, `add_entry`, `update_entry`, `delete_entry`, `consolidate`), progressive `zenko://` context `manifest`/`retrieve`/`browse`, typed `relations`/`link`, external `mount_resource`, session scratchpad vars (`set_var`/`get_var`), and doc compression.".into(),
+            description: "Manage long-term persistent memory (`search`, `add_entry`, `update_entry`, `delete_entry`, `consolidate`), standing `mental_model` briefs & `audit_faithfulness` critic, progressive `zenko://` context `manifest`/`retrieve`/`browse`, typed `relations`/`link`, external `mount_resource`, session scratchpad vars (`set_var`/`get_var`), and doc compression.".into(),
             parameters: json!({
                 "type": "object",
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": MEMORY_TOOL_ACTIONS
-                    },
-                    "id": { "type": "string", "description": "Memory entry ID (for update_entry / delete_entry)" },
-                    "uri": { "type": "string", "description": "Unified `zenko://...` (or `zenko://id/<stable_id>`) context URI (for `browse`, `manifest`, or `relations`, default `zenko://`)" },
-                    "tier": { "type": "string", "enum": ["l0", "l1", "l2"], "description": "Progressive tier for `browse` (`l0` abstract, `l1` overview default, `l2` full)" },
-                    "max_tokens": { "type": "integer", "description": format!("Token budget for `manifest` packing (default {CONTEXT_MANIFEST_DEFAULT_MAX_TOKENS})") },
-                    "from_uri": { "type": "string", "description": "Source `zenko://...` URI (for `link` / `unlink`)" },
-                    "to_uri": { "type": "string", "description": "Target `zenko://...` URI (for `link` / `unlink`)" },
-                    "relation_kind": { "type": "string", "enum": ["derived_from", "implements", "cites", "supersedes", "contradicts", "applies_to", "related_to"], "description": "Typed cross-store relation kind (for `link` / `unlink`)" },
-                    "reason": { "type": "string", "description": "Concise explanation of why the relation edge exists (for `link`)" },
-                    "weight": { "type": "number", "description": "Optional relation boost weight 0.1..2.0 (for `link`)" },
-                    "retrieve_mode": { "type": "string", "enum": ["quick", "deep"], "description": "Retrieval depth for `retrieve` (`quick` fast L0 scan or `deep` L1 + 1-hop graph discovery)" },
-                    "key": { "type": "string", "description": "Session scratchpad variable name (for set_var / get_var / delete_var)" },
-                    "value": { "type": "string", "description": "Session scratchpad payload surviving Stage-B compaction (for set_var)" },
-                    "summary": { "type": "string", "description": "Optional 1-line description shown in post-compaction `<session_vars>` index (for set_var)" },
-                    "query": { "type": "string", "description": "Search query (for `search` / `retrieve`) or optional focus topic (for `manifest`)" },
-                    "scope": { "type": "string", "description": "For `search`/`consolidate`: project | global | all; for `retrieve`/`manifest`: optional `zenko://...` scope URI (default `zenko://`)" },
-                    "kind": { "type": "string", "enum": kinds },
-                    "category": { "type": "string", "enum": categories, "description": "Optional OpenViking typed memory lifecycle category (`event` immutable, `preference`/`profile` topic-supersede, `entity`/`case`/`pattern` additive merge)" },
-                    "title": { "type": "string" },
-                    "content": { "type": "string" },
-                    "salience": { "type": "number", "description": "Importance weight 0.1..3.0 (default 1.0)" },
-                    "claim_key": { "type": "string", "description": "Optional structured claim key (`subject::predicate::scope`) enabling guarded AGM bi-temporal belief revision & StateMem staleness cascade on `add_entry`" },
-                    "source_trust": { "type": "string", "enum": ["unverified", "agent_inferred", "internal_workspace", "human_spec", "verified_tool", "verified_test"], "description": "Optional epistemic authority level for structured `claim_key` writes on `add_entry`" },
-                    "valid_from": { "type": "string", "description": "Optional RFC3339 timestamp or `YYYY-MM-DD` when a structured claim became true (for `add_entry`)" },
-                    "as_of": { "type": "string", "description": "Optional RFC3339 timestamp or `YYYY-MM-DD` for bi-temporal point-in-time recall on `search`" },
-                    "doc": { "type": "string", "enum": ["USER.md", "MEMORY.md", "PROJECT_MEMORY.md", "ZENKO.md"] },
-                    "mode": { "type": "string", "enum": CONCISE_MODES, "description": "English compression intensity for `compress_doc` (`lite`, `full` default, or `ultra`)" },
-                    "dry_run": { "type": "boolean", "description": "When true on `compress_doc` or `consolidate`, previews changes without mutating storage" },
-                    "old_text": { "type": "string", "description": "Exact unique substring to replace (for patch_doc)" },
-                    "new_text": { "type": "string", "description": "Replacement text (for patch_doc)" },
-                    "snapshot_id": { "type": "string", "description": "History snapshot ID (for rollback_doc)" },
-                    "path": { "type": "string", "description": "Readable local file or directory path to index under `zenko://resources/<slug>` (for `mount_resource`)" },
-                    "slug": { "type": "string", "description": "Resource mount slug (for `mount_resource` / `unmount_resource`)" },
-                    "notes": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit durable takeaways to extract during `session_commit`" },
-                    "limit": { "type": "integer", "description": "Max entries to return (default 10; for `mount_resource`: max files to index)" }
-                },
+                "properties": Value::Object(props),
                 "required": ["action"]
             }),
             risk: RiskLevel::Safe,
@@ -1232,6 +1244,128 @@ impl Tool for MemoryTool {
                         report.memories_superseded,
                         report.l0_abstract
                     ),
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&report).ok(),
+                })
+            }
+            "mental_model" => {
+                let topic = args
+                    .get("query")
+                    .or_else(|| args.get("title"))
+                    .or_else(|| args.get("key"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ZenkoError::Tool("`mental_model` requires `query` (or `title`/`key`)".into())
+                    })?;
+                let force_refresh = args
+                    .get("force_refresh")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let (scope_opt, include_global) = match args
+                    .get("scope")
+                    .and_then(Value::as_str)
+                    .unwrap_or("current")
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "global" => (None, false),
+                    "project" => (Some(proj_scope.as_str()), false),
+                    "all" => (None, true),
+                    _ => (Some(proj_scope.as_str()), true),
+                };
+                let model = get_or_refresh_mental_model(
+                    &self.store,
+                    scope_opt,
+                    include_global,
+                    Some(&ctx.workspace_dir),
+                    topic,
+                    force_refresh,
+                )?;
+                let mode_tag = match model.cache_hit {
+                    true => "O(1) cached",
+                    false => "freshly synthesized",
+                };
+                Ok(ToolOutput {
+                    content: format!(
+                        "{} [{} | {} sources | faithfulness={:.0}%]\n\n{}",
+                        model.title,
+                        mode_tag,
+                        model.source_uris.len(),
+                        model.faithfulness_score * 100.0,
+                        model.summary
+                    ),
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&model).ok(),
+                })
+            }
+            "audit_faithfulness" => {
+                let candidate = args
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ZenkoError::Tool("`audit_faithfulness` requires `content`".into())
+                    })?;
+                let explicit_ev: Vec<String> = args
+                    .get("evidence")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let owned_evidence: Vec<String> = match explicit_ev.is_empty() {
+                    false => explicit_ev,
+                    true => {
+                        let q = args
+                            .get("query")
+                            .and_then(Value::as_str)
+                            .unwrap_or(candidate);
+                        self.store
+                            .search_memory_hybrid(
+                                q,
+                                Some(proj_scope.as_str()),
+                                true,
+                                Some(&ctx.workspace_dir),
+                                12,
+                            )?
+                            .into_iter()
+                            .map(|h| format!("{} {}", h.entry.title, h.entry.content))
+                            .collect()
+                    }
+                };
+                let ev_refs: Vec<&str> = owned_evidence.iter().map(String::as_str).collect();
+                let report = audit_claim_faithfulness(candidate, &ev_refs);
+                let status = match report.passed {
+                    true => "PASS",
+                    false => "FAIL",
+                };
+                let mut text = format!(
+                    "Faithfulness Critic: {status} ({}/{} claims supported, score={:.0}%)",
+                    report.supported_claims,
+                    report.total_claims,
+                    report.overall_score * 100.0
+                );
+                if !report.numeric_mismatches.is_empty() {
+                    text.push_str(&format!(
+                        "\nUngrounded numbers/versions: {}",
+                        report.numeric_mismatches.join(", ")
+                    ));
+                }
+                if !report.unsupported_claims.is_empty() {
+                    text.push_str("\nUnsupported claims:\n- ");
+                    text.push_str(&report.unsupported_claims.join("\n- "));
+                }
+                Ok(ToolOutput {
+                    content: text,
                     is_error: false,
                     diff: None,
                     metadata: serde_json::to_value(&report).ok(),

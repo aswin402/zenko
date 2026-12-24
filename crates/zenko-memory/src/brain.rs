@@ -12,6 +12,7 @@
 use crate::algorithms::{sanitize_memory_text_with_secrets, tokenize_terms};
 use crate::okf::{
     evaluate_freshness, evaluate_source_provenance, evaluate_trust_tier, extract_markdown_links,
+    pin_workspace_sources_sha256,
 };
 use crate::turboquant::TurboQuantCodec;
 use chrono::Utc;
@@ -924,7 +925,12 @@ pub fn create_brain_page_scoped(
         stale_after: None,
         sources: match clean_source.is_empty() {
             true => Vec::new(),
-            false => vec![clean_source.clone()],
+            false => match scope {
+                BrainScope::Workspace => {
+                    pin_workspace_sources_sha256(workspace_dir, &[clean_source.clone()])
+                }
+                BrainScope::Hub => vec![clean_source.clone()],
+            },
         },
         compiled_truth: clean_truth,
         timeline: vec![BrainTimelineEntry {
@@ -1503,7 +1509,8 @@ pub fn lint_brain(workspace_dir: &Path, hub_dir: &Path, scope: BrainScope) -> Br
                     candidate_sources.push(ev.source.clone());
                 }
             }
-            let (missing, _) = evaluate_source_provenance(ws, &candidate_sources, None);
+            let (missing, drifted) =
+                evaluate_source_provenance(ws, &candidate_sources, page.verified_at.as_deref());
             for m in missing {
                 // Only flag file-like local paths (contain `/` or `.`) so freeform notes like "audit" aren't false positives
                 if (m.contains('/') || m.contains('.')) && missing_source_files.insert(m.clone()) {
@@ -1513,6 +1520,13 @@ pub fn lint_brain(workspace_dir: &Path, hub_dir: &Path, scope: BrainScope) -> Br
                         format!("Page `{}` cites missing local source `{m}`", page.id),
                     );
                 }
+            }
+            for d in drifted {
+                push_issue(
+                    BrainLintIssueKind::StalePage,
+                    page.id.clone(),
+                    format!("Pinned source `{d}` changed since page `{}` was recorded", page.id),
+                );
             }
         }
     }

@@ -3,6 +3,7 @@
 
 use crate::algorithms::{extract_searchable_event_text, sanitize_memory_text_with_secrets};
 use crate::context_tiers::{synthesize_l0_abstract, synthesize_l1_overview};
+use crate::episode::{EpisodeTurnInput, format_episodes_overview, segment_turns_by_surprise};
 use crate::sqlite::SqliteStore;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -379,14 +380,29 @@ pub fn commit_session_window(
     let mut transcript_lines = Vec::new();
     let mut user_highlights = Vec::new();
     let mut candidate_memories: Vec<(&'static str, String, String)> = Vec::new();
+    let mut episode_turns: Vec<EpisodeTurnInput> = Vec::new();
 
-    for ev in &tail {
+    for (turn_idx, ev) in tail.iter().enumerate() {
         let extracted = extract_searchable_event_text(ev.role, ev.kind, &ev.content_json);
         let raw = extracted.trim();
         if raw.is_empty() {
             continue;
         }
         let clean = sanitize_memory_text_with_secrets(raw, known_secrets);
+        let is_tool_call = matches!(ev.kind, zenko_core::EventKind::ToolCall);
+        let is_error = matches!(ev.kind, zenko_core::EventKind::ToolResult)
+            && ev
+                .content_json
+                .get("is_error")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+        episode_turns.push(EpisodeTurnInput {
+            turn_index: turn_idx,
+            role: ev.role.as_str().to_string(),
+            text: clean.clone(),
+            is_tool_call,
+            is_error,
+        });
         match ev.role {
             EventRole::User => {
                 transcript_lines.push(format!("[USER] {}", compact_preview(&clean, 360)));
@@ -428,7 +444,13 @@ pub fn commit_session_window(
         ),
         340,
     );
-    let l1 = synthesize_l1_overview(&format!("Session Archive {session_id}"), &body, &[], &[]);
+    let episodes = segment_turns_by_surprise(&episode_turns);
+    let episode_block = format_episodes_overview(&episodes);
+    let base_l1 = synthesize_l1_overview(&format!("Session Archive {session_id}"), &body, &[], &[]);
+    let l1 = match episode_block.is_empty() {
+        true => base_l1,
+        false => format!("{base_l1}\n\n{episode_block}"),
+    };
 
     let mut extracted_ids = Vec::new();
     let mut seen_titles = BTreeSet::new();

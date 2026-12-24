@@ -14,7 +14,9 @@ use crate::algorithms::{is_stopword, sanitize_memory_text_with_secrets, tokenize
 use crate::brain::sanitize_brain_slug;
 use crate::turboquant::TurboQuantCodec;
 use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use zenko_core::{
     CONTEXT_FRONTMATTER_STABLE_ID_KEY, MEMORY_RRF_K, OKF_DEFAULT_WRITE_DIR, OKF_DISCOVERY_DIRS,
@@ -24,7 +26,9 @@ use zenko_core::{
     OKF_KEY_STATUS, OKF_KEY_SUMMARY,
     OKF_KEY_TAGS, OKF_KEY_TITLE, OKF_KEY_TYPE, OKF_KEY_VERIFIED, OKF_KEY_VERIFIED_AT,
     OKF_KEY_VERIFIED_BY, OKF_MAX_FILE_BYTES, OKF_MAX_FILES_SCAN, OKF_MAX_GRAPH_HOPS,
-    OKF_MAX_LINKS_PER_DOC, OKF_MAX_SOURCES_PER_DOC, OKF_RECON_MAX_HITS, OKF_SUMMARY_PREVIEW_CHARS,
+    OKF_MAX_LINKS_PER_DOC, OKF_MAX_SOURCES_PER_DOC, OKF_RECON_MAX_HITS,
+    OKF_SOURCE_SHA256_ANCHOR, OKF_SOURCE_SHA256_MAX_BYTES, OKF_SOURCE_SHA256_PREFIX_HEX,
+    OKF_SUMMARY_PREVIEW_CHARS,
     OkfAuditIssue, OkfAuditIssueKind, OkfConcept, OkfConceptSummary, OkfDocStatus,
     OkfFreshnessAuditReport, OkfFreshnessState, OkfGraphNeighborhood, OkfSearchHit, OkfTrustTier,
     Result, TURBOQUANT_MIN_COSINE, TURBOQUANT_RRF_WEIGHT, ZenkoError, compact_preview, new_id,
@@ -67,7 +71,82 @@ fn is_external_uri(raw: &str) -> bool {
         || lower.starts_with('#')
 }
 
-/// Verifies local workspace `sources:` entries for missing paths and post-verification mtime drift.
+/// Splits an optional SHA-256 content pin (`path/to/file.rs#sha256=<hex>`) cleanly without regex.
+pub fn parse_source_pin(raw: &str) -> (&str, Option<&str>) {
+    let trimmed = raw.trim();
+    match trimmed.split_once(OKF_SOURCE_SHA256_ANCHOR) {
+        Some((path_part, hex_part)) => {
+            let p = path_part.trim();
+            let h = hex_part.trim();
+            let valid_hex = h.len() >= 8
+                && h.len() <= 64
+                && h.bytes().all(|b| b.is_ascii_hexdigit());
+            match valid_hex {
+                true => (p, Some(h)),
+                false => (trimmed, None),
+            }
+        }
+        None => (trimmed, None),
+    }
+}
+
+/// Computes a workspace-jailed streaming SHA-256 hex digest for a local source file.
+pub fn compute_workspace_file_sha256(workspace_dir: &Path, rel_path: &str) -> Option<String> {
+    let (clean_path, _) = parse_source_pin(rel_path);
+    if clean_path.is_empty()
+        || is_external_uri(clean_path)
+        || clean_path.split(['/', '\\']).any(|seg| seg == "..")
+        || Path::new(clean_path).is_absolute()
+    {
+        return None;
+    }
+    let canon_ws = std::fs::canonicalize(workspace_dir).ok()?;
+    let canon = std::fs::canonicalize(workspace_dir.join(clean_path)).ok()?;
+    if !canon.starts_with(&canon_ws) || !canon.is_file() {
+        return None;
+    }
+    let meta = std::fs::metadata(&canon).ok()?;
+    if meta.len() > OKF_SOURCE_SHA256_MAX_BYTES {
+        return None;
+    }
+    let mut file = std::fs::File::open(&canon).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Some(hex::encode(hasher.finalize()))
+}
+
+/// Automatically stamps `#sha256=<16-hex>` onto existing local workspace source paths while
+/// preserving external URLs, already-pinned paths, and non-file references unchanged.
+pub fn pin_workspace_sources_sha256(workspace_dir: &Path, sources: &[String]) -> Vec<String> {
+    sources
+        .iter()
+        .take(OKF_MAX_SOURCES_PER_DOC)
+        .map(|raw| {
+            let trimmed = raw.trim();
+            let (base_path, existing_pin) = parse_source_pin(trimmed);
+            if existing_pin.is_some() || base_path.is_empty() || is_external_uri(base_path) {
+                return trimmed.to_string();
+            }
+            match compute_workspace_file_sha256(workspace_dir, base_path) {
+                Some(digest) => {
+                    let prefix: String = digest.chars().take(OKF_SOURCE_SHA256_PREFIX_HEX).collect();
+                    format!("{base_path}{OKF_SOURCE_SHA256_ANCHOR}{prefix}")
+                }
+                None => trimmed.to_string(),
+            }
+        })
+        .collect()
+}
+
+/// Verifies local workspace `sources:` entries for missing paths, SHA-256 content-hash drift
+/// (immune to `git checkout` / `touch` mtime noise), and legacy mtime fallback when unpinned.
 pub fn evaluate_source_provenance(
     workspace_dir: &Path,
     sources: &[String],
@@ -79,7 +158,7 @@ pub fn evaluate_source_provenance(
     let mut drifted = Vec::new();
 
     for src in sources.iter().take(OKF_MAX_SOURCES_PER_DOC) {
-        let trimmed = src.trim();
+        let (trimmed, pinned_sha) = parse_source_pin(src);
         if trimmed.is_empty() || is_external_uri(trimmed) {
             continue;
         }
@@ -89,6 +168,15 @@ pub fn evaluate_source_provenance(
         let candidate = workspace_dir.join(trimmed);
         match std::fs::canonicalize(&candidate) {
             Ok(canon) if canon.starts_with(&canon_ws) => {
+                if let Some(pin) = pinned_sha {
+                    if let Some(live_sha) = compute_workspace_file_sha256(workspace_dir, trimmed) {
+                        let pin_low = pin.to_ascii_lowercase();
+                        if !live_sha.starts_with(&pin_low) {
+                            drifted.push(trimmed.to_string());
+                        }
+                    }
+                    continue;
+                }
                 if let (Some(vdt), Ok(meta)) = (verified_dt, std::fs::metadata(&canon))
                     && let Ok(modified) = meta.modified()
                 {
@@ -1248,9 +1336,10 @@ pub fn upsert_okf_concept(
             .map(|s| sanitize_single_line(s, known_secrets))
             .filter(|s| !s.is_empty())
             .collect();
-        if !clean_sources.is_empty() {
+        let pinned_sources = pin_workspace_sources_sha256(workspace_dir, &clean_sources);
+        if !pinned_sources.is_empty() {
             out.push_str(&format!("{OKF_KEY_SOURCES}:\n"));
-            for src in clean_sources {
+            for src in pinned_sources {
                 out.push_str(&format!("  - {OKF_KEY_RESOURCE}: \"{src}\"\n"));
             }
         }
@@ -1364,6 +1453,55 @@ Handles payment retries and links to [Broken](missing.md).
             .expect("parsed edited doc");
         assert_eq!(parsed.trust_tier, OkfTrustTier::Unverified);
         assert!(parsed.summary.contains("[UNVERIFIED_AFTER_EDIT]"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn okf_sha256_hash_pinning_resists_mtime_noise_and_detects_real_byte_drift() {
+        let base = std::env::temp_dir().join(format!("zenko_okf_pin_{}", new_id()));
+        let src_dir = base.join("src");
+        let _ = std::fs::create_dir_all(&src_dir);
+        let target = src_dir.join("engine.rs");
+        std::fs::write(&target, "pub const RATE: u32 = 60;\n").expect("write v1");
+
+        let authored = upsert_okf_concept(
+            &base,
+            OkfUpsertRequest {
+                slug: "engine-spec",
+                doc_type: "spec",
+                title: "Engine Spec",
+                summary: "Pinned source contract",
+                status: OkfDocStatus::Active,
+                owner: Some("core"),
+                tags: &["engine".into()],
+                verified_by: Some("human:aswin"),
+                verified_at: Some("2020-01-01T00:00:00Z"),
+                stale_after: Some("2099-01-01"),
+                sources: &["src/engine.rs".into()],
+                body: "Pinned to `src/engine.rs`.",
+            },
+            &[],
+        )
+        .expect("upsert");
+
+        assert!(
+            authored
+                .sources
+                .iter()
+                .any(|s| s.starts_with("src/engine.rs#sha256=")),
+            "upsert must stamp #sha256= pin onto local workspace sources: {:?}",
+            authored.sources
+        );
+        // Even though verified_at is 2020 (older than file mtime!), matching SHA-256 must stay Verified!
+        assert_eq!(authored.trust_tier, OkfTrustTier::Verified);
+        assert!(authored.drifted_sources.is_empty());
+
+        // Real byte edit breaks the SHA-256 pin immediately -> SourceDrifted!
+        std::fs::write(&target, "pub const RATE: u32 = 120;\n").expect("write v2");
+        let reread = read_okf_concept(&base, "engine-spec").expect("reread");
+        assert_eq!(reread.trust_tier, OkfTrustTier::SourceDrifted);
+        assert_eq!(reread.drifted_sources, vec!["src/engine.rs"]);
 
         let _ = std::fs::remove_dir_all(&base);
     }

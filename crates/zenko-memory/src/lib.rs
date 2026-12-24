@@ -5,9 +5,11 @@ pub mod builtin_skills;
 pub mod compress;
 pub mod context_fs;
 pub mod context_tiers;
+pub mod episode;
 pub mod greeting;
 pub mod host_probe;
 pub mod knowledge_graph;
+pub mod mental_model;
 pub mod model2vec;
 pub mod okf;
 pub mod packer;
@@ -49,11 +51,20 @@ pub use context_fs::{
 pub use context_tiers::{
     extract_context_links, render_context_tier, synthesize_l0_abstract, synthesize_l1_overview,
 };
+pub use episode::{
+    CausalPhase, CausalStep, EpisodeSegment, EpisodeTurnInput, extract_causal_trajectory,
+    format_episodes_overview, segment_turns_by_surprise,
+};
 pub use greeting::{PersonaGreetingSnapshot, clean_greeting_line, derive_persona_greeting};
 pub use host_probe::{
     find_binary_on_path, format_compact_machine_fingerprint, parse_desktop_exec_argv,
     parse_mimeapps_defaults, parse_xdg_user_dirs, probe_host_apps, probe_host_dirs,
     probe_host_profile, sync_host_environment,
+};
+pub use knowledge_graph::CsrKnowledgeGraph;
+pub use mental_model::{
+    FaithfulnessReport, MentalModelRecord, audit_claim_faithfulness, get_or_refresh_mental_model,
+    invalidate_mental_models_for_scope, normalize_mental_model_key,
 };
 pub use model2vec::{Model2VecModel, discover_local_model2vec, global_model2vec};
 pub use packs::{

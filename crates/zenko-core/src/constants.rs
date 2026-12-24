@@ -1396,6 +1396,8 @@ pub const MEMORY_MUTATING_ACTIONS: &[&str] = &[
     "mount_resource",
     "unmount_resource",
     "session_commit",
+    "mental_model",
+    "audit_faithfulness",
 ];
 
 pub fn is_memory_mutating_action(action: &str) -> bool {
@@ -2042,6 +2044,8 @@ pub const MEMORY_TOOL_ACTIONS: &[&str] = &[
     "mount_resource",
     "unmount_resource",
     "session_commit",
+    "mental_model",
+    "audit_faithfulness",
 ];
 pub const TOOL_COERCE_MAX_DEPTH: usize = 8;
 pub const TOOL_COERCE_MAX_JSON_REPAIR_BYTES: usize = 256 * 1024;
@@ -5971,3 +5975,32 @@ pub const BELIEF_REVISION_DOMINANCE_MARGIN: f64 = 0.10;
 pub const BELIEF_TRUST_GAP_QUARANTINE: u8 = 2;
 pub const STATEMEM_BELIEF_UNCERTAINTY_SHIFT: f64 = 0.35;
 pub const STATEMEM_MAX_CASCADE_DEPTH: usize = 3;
+
+/// Wave 3: SHA-256 Hash-Pinned Charts & Rich Symbol Body Outlines.
+pub const OKF_SOURCE_SHA256_ANCHOR: &str = "#sha256=";
+pub const OKF_SOURCE_SHA256_PREFIX_HEX: usize = 16;
+pub const OKF_SOURCE_SHA256_MAX_BYTES: u64 = 4 * 1024 * 1024;
+pub const OUTLINE_MAX_MEMBER_NAMES: usize = 8;
+pub const OUTLINE_MAX_DOC_SUMMARY_CHARS: usize = 100;
+
+/// Wave 3: CSR Knowledge Graph, Lazy-Retention Personalized PageRank (PPR) & `CoAccessed` PMI.
+pub const KG_PPR_ALPHA: f64 = 0.20;
+pub const KG_PPR_LAZY_RETAIN: f64 = 0.25;
+pub const KG_PPR_MAX_ITERS: usize = 20;
+pub const KG_PPR_EPSILON: f64 = 1e-5;
+pub const KG_PPR_BOOST_WEIGHT: f64 = 0.65;
+pub const KG_COACCESS_MAX_URIS_PER_TURN: usize = 8;
+pub const KG_COACCESS_MIN_COUNT: u64 = 2;
+pub const KG_COACCESS_MIN_PMI: f64 = 0.35;
+pub const KG_COACCESS_MAX_EDGES: usize = 48;
+pub const KG_COACCESS_TOTAL_TURNS_KV_KEY: &str = "kg_coaccess_total_turns_v1";
+
+/// Wave 3: `EM-LLM` Surprise-Boundary Episode Segmentation & `AMA-Bench` Causal Trajectory Tracing.
+pub const EPISODE_SURPRISE_GAMMA: f64 = 1.15;
+pub const EPISODE_MIN_TURNS: usize = 2;
+pub const EPISODE_MAX_TURNS: usize = 14;
+
+/// Wave 3: Standing $O(1)$ `MentalModel`s & Read-Time Faithfulness Critic.
+pub const MENTAL_MODEL_MAX_SOURCES: usize = 12;
+pub const FAITHFULNESS_MIN_TOKEN_RECALL: f64 = 0.45;
+pub const FAITHFULNESS_PASS_THRESHOLD: f64 = 0.75;
