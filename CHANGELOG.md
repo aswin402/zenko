@@ -4,6 +4,21 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.298] - 2026-12-25
+
+Upgraded the **Zenko Native Desktop App** with a Warm Terracotta obsidian-squircle icon backdrop, a fully customizable theme-matched frameless window top bar, and independent Total App + Chat Page zoom controls.
+
+### Desktop App Icon Backdrop (`crates/zenko-desktop/icons/*`)
+- **Themed Obsidian-Terracotta Squircle Badge:** Generated dedicated `zenko-app-icon.svg` (wrapping the nine-tailed Kitsune inside a rounded `#15120f`/`#1b1511` espresso-obsidian squircle with `#231914` inner ember halo and `#3d2d23` hairline rim) and rebuilt `32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.png`, `tray.png`, and `icon.ico` so the desktop launcher, dock, taskbar, and system tray icons stay crisp on both light and dark Linux themes.
+
+### Customizable Frameless Window Top Bar (`crates/zenko-desktop/`, `crates/zenko-core/src/{constants,ui,studio_schema/*}.rs`, `webui/src/components/desktop/DesktopTitlebar.tsx`)
+- **Frameless Native Window (`decorations(false)` + Tauri v2 Capabilities):** Replaced the unthemed OS titlebar with a theme-inheriting Zenko top bar (`DesktopTitlebar`) backed by Tauri v2 window IPC (`withGlobalTauri: true`, loopback `remote.urls`, minimize/maximize/restore/close/drag + frameless Linux 8-direction edge/corner resize strips).
+- **Full Appearance Studio Customization (`Window Top Bar` category):** Added declarative controls for top bar surface style (`minimal`, `surface_bar`, `glass_bar`, `accent_line`), window button style (`minimal_icons`, `soft_pills`, `bordered_keys`, `accent_close`, `macos_dots`), control side (`right` / `left`), bar height (`28px–46px`), Kitsune brand toggle, centered active chat/view label toggle, quick zoom pill toggle, optional browser display toggle, and independent `component_chrome.{desktop_titlebar, desktop_zoom_pill}` Border/Radius/Background customization.
+
+### Total App Zoom & Independent Chat Page Zoom (`webui/src/lib/desktop.ts`, `webui/src/lib/api.ts`, `webui/src/App.tsx`, `webui/src/components/views/StudioPreviews.tsx`)
+- **Total App Zoom (`layout.app_zoom_percent`, `75%–150%`):** Drives native Tauri v2 WebKitGTK `setZoom(factor)` inside Zenko Desktop (matching crisp browser 120% zoom) and clean root CSS zoom in browsers, with persisted `localStorage` boot hydration, `- 100% +` titlebar controls, Quick Customizer 1-click presets (`90%–130%`), Appearance Studio slider + interactive preview, and `Ctrl+=` / `Ctrl+-` / `Ctrl+0` shortcuts.
+- **Chat Page Zoom (`layout.chat_zoom_percent`, `80%–150%`):** Scales the Chat workspace stream, markdown prose, artifacts, and composer independently of sidebars and settings.
+
 ## [0.1.297] - 2026-12-25
 
 Shipped **Graph Intelligence, Hash-Pinned Charts, Episodic Causality & Standing Mental Models Wave 3** (completing all 3 waves inspired by `agent_wiki_rs` `v0.26.0` — 100% pure Rust, zero new crates, zero regex, zero production `.unwrap()`/`.expect()`).

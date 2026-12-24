@@ -420,8 +420,14 @@ case "${cmd}" in
       cargo_run build --release -p zenko-desktop "$@"
     fi
     install -Dm755 "${TARGET_DIR}/release/zenko-desktop" "${HOME}/.local/bin/zenko-desktop"
+    install -Dm644 "${ROOT_DIR}/crates/zenko-desktop/icons/32x32.png" "${HOME}/.local/share/icons/hicolor/32x32/apps/zenko.png"
+    install -Dm644 "${ROOT_DIR}/crates/zenko-desktop/icons/128x128.png" "${HOME}/.local/share/icons/hicolor/128x128/apps/zenko.png"
     install -Dm644 "${ROOT_DIR}/crates/zenko-desktop/icons/128x128@2x.png" "${HOME}/.local/share/icons/hicolor/256x256/apps/zenko.png"
-    install -Dm644 "${ROOT_DIR}/assets/logo.svg" "${HOME}/.local/share/icons/hicolor/scalable/apps/zenko.svg"
+    install -Dm644 "${ROOT_DIR}/crates/zenko-desktop/icons/icon.png" "${HOME}/.local/share/icons/hicolor/512x512/apps/zenko.png"
+    install -Dm644 "${ROOT_DIR}/crates/zenko-desktop/icons/zenko-app-icon.svg" "${HOME}/.local/share/icons/hicolor/scalable/apps/zenko.svg"
+    if has_cmd gtk-update-icon-cache; then
+      gtk-update-icon-cache -f -t "${HOME}/.local/share/icons/hicolor" 2>/dev/null || true
+    fi
     mkdir -p "${HOME}/.local/share/applications"
     cat > "${HOME}/.local/share/applications/zenko.desktop" <<DESKTOP_EOF
 [Desktop Entry]

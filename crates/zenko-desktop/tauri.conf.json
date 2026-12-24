@@ -1,13 +1,13 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Zenko",
-  "version": "0.1.297",
+  "version": "0.1.298",
   "identifier": "dev.zenko.desktop",
   "build": {
     "frontendDist": "./dist"
   },
   "app": {
-    "withGlobalTauri": false,
+    "withGlobalTauri": true,
     "windows": [],
     "security": {
       "csp": null

@@ -10,6 +10,7 @@ import {
   ZENKO_DEFAULT_ACCENT_HEX,
   buildThemedKitsuneFaviconSvg,
 } from './zenko-logo-data'
+import { applyAppZoom, clampAppZoom, clampChatZoom } from './desktop'
 
 export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
   composer: {
@@ -83,6 +84,16 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     show_open_new_tab_button: true,
     show_website_preview_trigger: true,
     open_local_links_in_sidebar: true,
+  },
+  desktop_titlebar: {
+    style: 'minimal',
+    controls_style: 'minimal_icons',
+    controls_side: 'right',
+    height_px: 34,
+    show_brand: true,
+    show_active_context: true,
+    show_zoom_controls: true,
+    show_in_browser: false,
   },
   chat_page: {
     chat_style_preset: 'split_workbench',
@@ -617,6 +628,11 @@ export function normalizeUiCustomization(cfg: UiCustomization): UiCustomization 
           ? 'hidden'
           : (cfg.motion?.orb_style ?? 'hidden'),
     },
+    layout: {
+      ...(cfg.layout || {}),
+      app_zoom_percent: clampAppZoom(cfg.layout?.app_zoom_percent),
+      chat_zoom_percent: clampChatZoom(cfg.layout?.chat_zoom_percent),
+    },
     components: {
       composer: { ...DEFAULT_COMPONENT_SLOTS.composer, ...(c?.composer || {}) },
       left_menubar: { ...DEFAULT_COMPONENT_SLOTS.left_menubar, ...(c?.left_menubar || {}) },
@@ -624,6 +640,10 @@ export function normalizeUiCustomization(cfg: UiCustomization): UiCustomization 
       preview_sidebar: {
         ...DEFAULT_COMPONENT_SLOTS.preview_sidebar,
         ...(c?.preview_sidebar || {}),
+      },
+      desktop_titlebar: {
+        ...DEFAULT_COMPONENT_SLOTS.desktop_titlebar,
+        ...(c?.desktop_titlebar || {}),
       },
       chat_page: {
         ...DEFAULT_COMPONENT_SLOTS.chat_page,
@@ -905,6 +925,7 @@ export function applyUiCustomization(cfg: UiCustomization) {
 
   syncComponentChromeStyleTag(cfg.components?.chat_page?.component_chrome)
   updateDynamicFoxFavicon(c.accent)
+  applyAppZoom(cfg.layout?.app_zoom_percent ?? 100)
 }
 
 function sanitizeSvgColor(raw: string): string {

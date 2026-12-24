@@ -188,6 +188,37 @@ pub const GLOBAL_THEME_SCHEMA: &[StudioSubComponent] = &[
             },
         ],
     },
+    StudioSubComponent {
+        id: "display_zoom",
+        group: "Display & Zoom",
+        label: "App & Chat Zoom",
+        description: "Scale the entire Zenko Desktop / WebUI viewport (like browser 120% zoom) and fine-tune the Chat page scale independently.",
+        preview: "display_zoom",
+        controls: &[
+            StudioControl {
+                path: "layout.app_zoom_percent",
+                label: "Total App Zoom",
+                description: "Native WebView zoom in Zenko Desktop (or global viewport zoom in browsers). Tip: 120% matches browser 120% zoom; shortcuts Ctrl+= / Ctrl+- / Ctrl+0.",
+                kind: ControlKind::Range,
+                options: &[],
+                min: Some(75.0),
+                max: Some(150.0),
+                step: Some(5.0),
+                unit: "%",
+            },
+            StudioControl {
+                path: "layout.chat_zoom_percent",
+                label: "Chat Page Zoom",
+                description: "Independent zoom scale for the Chat conversation messages, markdown prose, cards, and prompt composer.",
+                kind: ControlKind::Range,
+                options: &[],
+                min: Some(80.0),
+                max: Some(150.0),
+                step: Some(5.0),
+                unit: "%",
+            },
+        ],
+    },
 ];
 
 /// Declarative 6-domain hierarchical Appearance & Component Studio tree served via `/api/bootstrap`.
@@ -3204,6 +3235,107 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
         ],
     },
 
+    // ─── 3c. WINDOW TOP BAR & ZOOM (DESKTOP SHELL) ────────────────────────────
+    StudioCategory {
+        id: "desktop_titlebar",
+        label: "Window Top Bar",
+        description: "Themed custom desktop window titlebar (Minimize, Maximize/Restore, Close, drag strip, and live zoom controls) plus independent Total App & Chat Page zoom.",
+        preview: "desktop_titlebar",
+        sub_components: &[
+            StudioSubComponent {
+                id: "desktop_titlebar_shell",
+                group: "Titlebar Chrome & Controls",
+                label: "Top Bar & Window Controls",
+                description: "Customize the desktop app top bar surface, height, control placement (left/right), button style, brand emblem, and independent surface chrome.",
+                preview: "desktop_titlebar",
+                controls: &[
+                    cards_ctrl(
+                        "components.desktop_titlebar.style",
+                        "Top Bar Surface Style",
+                        "Seamless minimal canvas, elevated surface bar, frosted glass, or accent hairline.",
+                        OPT_DESKTOP_TITLEBAR_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.desktop_titlebar.controls_style",
+                        "Window Control Button Style",
+                        "Minimal monochrome icons, soft pills, bordered keys, accent close, or theme-matched dots.",
+                        OPT_DESKTOP_TITLEBAR_CONTROLS_STYLE,
+                    ),
+                    cards_ctrl(
+                        "components.desktop_titlebar.controls_side",
+                        "Window Controls Placement",
+                        "Place Minimize / Maximize / Close on the right (Linux/Windows) or left (macOS).",
+                        OPT_DESKTOP_TITLEBAR_CONTROLS_SIDE,
+                    ),
+                    StudioControl {
+                        path: "components.desktop_titlebar.height_px",
+                        label: "Top Bar Height",
+                        description: "Vertical thickness of the frameless desktop window titlebar.",
+                        kind: ControlKind::Range,
+                        options: &[],
+                        min: Some(28.0),
+                        max: Some(46.0),
+                        step: Some(2.0),
+                        unit: "px",
+                    },
+                    toggle_ctrl(
+                        "components.desktop_titlebar.show_brand",
+                        "Show Kitsune Logo & Brand",
+                        "Display the theme-adaptive Kitsune emblem and Zenko wordmark in the top bar.",
+                    ),
+                    toggle_ctrl(
+                        "components.desktop_titlebar.show_active_context",
+                        "Show Active Chat / View Title",
+                        "Display the active conversation or workspace view name centered in the drag strip.",
+                    ),
+                    toggle_ctrl(
+                        "components.desktop_titlebar.show_zoom_controls",
+                        "Show Quick Zoom Controls",
+                        "Pin compact `- 100% +` zoom buttons inside the top bar for 1-click scaling.",
+                    ),
+                    toggle_ctrl(
+                        "components.desktop_titlebar.show_in_browser",
+                        "Show Top Bar in Browser Too",
+                        "Keep the themed Zenko top bar visible when opened in a regular browser (always shown in Zenko Desktop).",
+                    ),
+                    surface_chrome("components.chat_page.component_chrome.desktop_titlebar"),
+                ],
+            },
+            StudioSubComponent {
+                id: "desktop_zoom_scale",
+                group: "Viewport & Zoom",
+                label: "App & Chat Page Zoom",
+                description: "Tune Total App Zoom (native desktop WebView scaling like browser 120%) and independent Chat Page Zoom.",
+                preview: "display_zoom",
+                controls: &[
+                    StudioControl {
+                        path: "layout.app_zoom_percent",
+                        label: "Total App Zoom",
+                        description: "Scales the entire desktop app or browser workspace (75%–150%; 120% matches browser 120% zoom).",
+                        kind: ControlKind::Range,
+                        options: &[],
+                        min: Some(75.0),
+                        max: Some(150.0),
+                        step: Some(5.0),
+                        unit: "%",
+                    },
+                    StudioControl {
+                        path: "layout.chat_zoom_percent",
+                        label: "Chat Page Zoom",
+                        description: "Independent zoom scale for Chat messages, markdown prose, artifacts, and composer (80%–150%).",
+                        kind: ControlKind::Range,
+                        options: &[],
+                        min: Some(80.0),
+                        max: Some(150.0),
+                        step: Some(5.0),
+                        unit: "%",
+                    },
+                    surface_chrome("components.chat_page.component_chrome.desktop_zoom_pill"),
+                ],
+            },
+        ],
+    },
+
     // ─── 4. FOUNDATION & PRIMITIVES ────────────────────────────────────────────
     StudioCategory {
         id: "foundation",
@@ -4482,6 +4614,17 @@ mod tests {
                 .sub_components
                 .iter()
                 .any(|s| s.id == "preview_sidebar_shell")
+        );
+        assert_eq!(defaults.layout.app_zoom_percent, 100);
+        assert_eq!(defaults.layout.chat_zoom_percent, 100);
+        assert_eq!(defaults.components.desktop_titlebar.style, "minimal");
+        assert_eq!(defaults.components.desktop_titlebar.controls_style, "minimal_icons");
+        assert_eq!(defaults.components.desktop_titlebar.controls_side, "right");
+        assert_eq!(defaults.components.desktop_titlebar.height_px, 34);
+        assert!(
+            STUDIO_SCHEMA
+                .iter()
+                .any(|c| c.id == "desktop_titlebar")
         );
 
         let chat_cat = STUDIO_SCHEMA

@@ -575,7 +575,15 @@ impl ChatLayout {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+fn default_app_zoom_percent() -> u16 {
+    crate::constants::DEFAULT_APP_ZOOM_PERCENT
+}
+
+fn default_chat_zoom_percent() -> u16 {
+    crate::constants::DEFAULT_CHAT_ZOOM_PERCENT
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LayoutCustomization {
     #[serde(default)]
     pub density: DensityMode,
@@ -585,6 +593,25 @@ pub struct LayoutCustomization {
     pub chat_layout: ChatLayout,
     #[serde(default)]
     pub show_inspector: bool,
+    /// Global app viewport zoom percentage (75..=150; drives native Tauri webview zoom on desktop & CSS zoom in browsers).
+    #[serde(default = "default_app_zoom_percent")]
+    pub app_zoom_percent: u16,
+    /// Independent Chat page zoom percentage (80..=150; scales chat stream, markdown prose & composer).
+    #[serde(default = "default_chat_zoom_percent")]
+    pub chat_zoom_percent: u16,
+}
+
+impl Default for LayoutCustomization {
+    fn default() -> Self {
+        Self {
+            density: DensityMode::default(),
+            sidebar_mode: SidebarMode::default(),
+            chat_layout: ChatLayout::default(),
+            show_inspector: false,
+            app_zoom_percent: default_app_zoom_percent(),
+            chat_zoom_percent: default_chat_zoom_percent(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -2856,6 +2883,57 @@ fn default_preview_width_preset() -> String { "balanced".into() }
 fn default_preview_animation_style() -> String { "smooth_glide".into() }
 fn default_preview_page_badge_style() -> String { "floating_pill".into() }
 
+/// Custom themed Desktop App Top Bar (Minimize / Maximize / Restore / Close + Drag Strip + Zoom Pill).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopTitlebarSlotConfig {
+    /// Bar surface variant: `minimal` | `surface_bar` | `glass_bar` | `accent_line`
+    #[serde(default = "default_desktop_titlebar_style")]
+    pub style: String,
+    /// Window control button variant: `minimal_icons` | `soft_pills` | `bordered_keys` | `accent_close` | `macos_dots`
+    #[serde(default = "default_desktop_titlebar_controls_style")]
+    pub controls_style: String,
+    /// Placement of window controls: `right` | `left`
+    #[serde(default = "default_desktop_titlebar_controls_side")]
+    pub controls_side: String,
+    /// Titlebar height in pixels (`28..=46`, default `34`)
+    #[serde(default = "default_desktop_titlebar_height_px")]
+    pub height_px: u16,
+    /// Show the theme-adaptive Kitsune emblem & Zenko wordmark in the titlebar
+    #[serde(default = "default_true_ui")]
+    pub show_brand: bool,
+    /// Show the active chat title or active workspace view centered in the drag strip
+    #[serde(default = "default_true_ui")]
+    pub show_active_context: bool,
+    /// Show compact `- 100% +` zoom quick controls inside the top bar
+    #[serde(default = "default_true_ui")]
+    pub show_zoom_controls: bool,
+    /// Also display the themed top bar when opened in a regular web browser (always active in Zenko Desktop)
+    #[serde(default)]
+    pub show_in_browser: bool,
+}
+
+impl Default for DesktopTitlebarSlotConfig {
+    fn default() -> Self {
+        Self {
+            style: default_desktop_titlebar_style(),
+            controls_style: default_desktop_titlebar_controls_style(),
+            controls_side: default_desktop_titlebar_controls_side(),
+            height_px: default_desktop_titlebar_height_px(),
+            show_brand: true,
+            show_active_context: true,
+            show_zoom_controls: true,
+            show_in_browser: false,
+        }
+    }
+}
+
+fn default_desktop_titlebar_style() -> String { "minimal".into() }
+fn default_desktop_titlebar_controls_style() -> String { "minimal_icons".into() }
+fn default_desktop_titlebar_controls_side() -> String { "right".into() }
+fn default_desktop_titlebar_height_px() -> u16 {
+    crate::constants::DEFAULT_DESKTOP_TITLEBAR_HEIGHT_PX
+}
+
 /// Per-component structural customization (colors & fonts strictly inherit global theme).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ComponentSlots {
@@ -2867,6 +2945,8 @@ pub struct ComponentSlots {
     pub right_menubar: RightMenubarSlotConfig,
     #[serde(default)]
     pub preview_sidebar: PreviewSidebarSlotConfig,
+    #[serde(default)]
+    pub desktop_titlebar: DesktopTitlebarSlotConfig,
     #[serde(default)]
     pub chat_page: ChatPageSlotConfig,
     #[serde(default)]

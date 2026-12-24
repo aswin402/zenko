@@ -754,6 +754,16 @@ export interface ComponentSlots {
     show_website_preview_trigger?: boolean
     open_local_links_in_sidebar?: boolean
   }
+  desktop_titlebar?: {
+    style?: 'minimal' | 'surface_bar' | 'glass_bar' | 'accent_line'
+    controls_style?: 'minimal_icons' | 'soft_pills' | 'bordered_keys' | 'accent_close' | 'macos_dots'
+    controls_side?: 'right' | 'left'
+    height_px?: number
+    show_brand?: boolean
+    show_active_context?: boolean
+    show_zoom_controls?: boolean
+    show_in_browser?: boolean
+  }
   chat_page: {
     chat_style_preset?: string
     agent_flow_pillar?: AgentFlowPillar
@@ -2318,6 +2328,8 @@ export interface UiCustomization {
       | 'terminal_stream'
       | 'uistacks_ai_column'
     show_inspector: boolean
+    app_zoom_percent?: number
+    chat_zoom_percent?: number
   }
   motion: {
     preset: 'snappy' | 'fluid_spring' | 'reduced' | 'instant'

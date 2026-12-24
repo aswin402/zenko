@@ -6004,3 +6004,14 @@ pub const EPISODE_MAX_TURNS: usize = 14;
 pub const MENTAL_MODEL_MAX_SOURCES: usize = 12;
 pub const FAITHFULNESS_MIN_TOKEN_RECALL: f64 = 0.45;
 pub const FAITHFULNESS_PASS_THRESHOLD: f64 = 0.75;
+
+/// Desktop Window Titlebar & Global / Chat Viewport Zoom defaults and bounds.
+pub const DEFAULT_APP_ZOOM_PERCENT: u16 = 100;
+pub const MIN_APP_ZOOM_PERCENT: u16 = 75;
+pub const MAX_APP_ZOOM_PERCENT: u16 = 150;
+pub const DEFAULT_CHAT_ZOOM_PERCENT: u16 = 100;
+pub const MIN_CHAT_ZOOM_PERCENT: u16 = 80;
+pub const MAX_CHAT_ZOOM_PERCENT: u16 = 150;
+pub const DEFAULT_DESKTOP_TITLEBAR_HEIGHT_PX: u16 = 34;
+pub const MIN_DESKTOP_TITLEBAR_HEIGHT_PX: u16 = 28;
+pub const MAX_DESKTOP_TITLEBAR_HEIGHT_PX: u16 = 46;

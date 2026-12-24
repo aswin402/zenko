@@ -49,7 +49,9 @@ import { cn } from '@/lib/utils'
 import { StreamingResponse } from '@/components/agents/streaming-response'
 import { Stretchtext } from '@/components/aimran/stretchtext'
 import { FloatingDock } from '@/components/beui/FloatingDock'
+import { DesktopTitlebar } from '@/components/desktop/DesktopTitlebar'
 import { GlobalPreviewSidebar } from '@/components/preview/GlobalPreviewSidebar'
+import { DESKTOP_ZOOM_PRESETS, clampAppZoom, clampChatZoom } from '@/lib/desktop'
 import { TweenlyNotificationFeedItem } from '@/components/ui/TweenlyNotificationFeed'
 import { AgentAvatar, UserAvatar } from '@/components/beui/ZenkoAvatars'
 import { ZenkoFoxLogo } from '@/components/beui/ZenkoFoxLogo'
@@ -249,6 +251,7 @@ export interface StudioPreviewContext {
   setPreviewAlertOpen: (v: boolean) => void
   replayTick?: number
   onTestToast?: (msg: string, kind?: 'info' | 'success' | 'error') => void
+  onPatchUi?: (mutator: (draft: UiCustomization) => void) => void
 }
 
 const PREVIEW_PROJECTS = [
@@ -3710,6 +3713,125 @@ export function renderStudioPreview(previewKey: string, ctx: StudioPreviewContex
         </span>
       </div>
     ),
+
+    desktop_titlebar: () => (
+      <div className="flex w-full max-w-[660px] flex-col gap-3">
+        <div className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--bg)] shadow-lg">
+          <DesktopTitlebar
+            inlinePreview
+            ui={ui}
+            contextLabel="Zenko Desktop · Active Session"
+            onChangeAppZoom={(nextPct) =>
+              ctx.onPatchUi?.((d) => {
+                d.layout.app_zoom_percent = nextPct
+              })
+            }
+          />
+          <div className="flex h-[136px] items-center justify-between gap-4 bg-[var(--bg)] px-5 py-4">
+            <div className="flex h-full w-32 flex-col gap-2 rounded-[var(--radius)] border border-[var(--border)]/70 bg-[var(--surface)] p-2.5">
+              <div className="h-2 w-16 rounded-full bg-[var(--fg)]/20" />
+              <div className="h-2 w-20 rounded-full bg-[var(--accent)]/45" />
+              <div className="h-2 w-14 rounded-full bg-[var(--fg)]/12" />
+            </div>
+            <div className="flex flex-1 flex-col gap-2">
+              <div className="text-[12.5px] font-medium text-[var(--fg)]">
+                Themed Frameless Desktop Window
+              </div>
+              <div className="text-[11px] leading-relaxed text-[var(--muted)]">
+                Minimize, maximize/restore, close, drag strip, and zoom controls strictly inherit your active 60/30/10 theme.
+              </div>
+            </div>
+          </div>
+        </div>
+        <span className="text-center text-[11px] text-[var(--muted)]">
+          Click the zoom buttons or maximize toggle in the live preview bar above — changes apply immediately to Zenko Desktop.
+        </span>
+      </div>
+    ),
+
+    display_zoom: () => {
+      const appZoom = clampAppZoom(ui.layout?.app_zoom_percent)
+      const chatZoom = clampChatZoom(ui.layout?.chat_zoom_percent)
+      return (
+        <div className="flex w-full max-w-[620px] flex-col gap-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="flex flex-col gap-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[12px] font-medium text-[var(--fg)]">Total App Zoom</span>
+                <span className="font-mono text-[11.5px] font-semibold text-[var(--accent)]">
+                  {appZoom}%
+                </span>
+              </div>
+              <div className="flex gap-1">
+                {DESKTOP_ZOOM_PRESETS.map((pct) => (
+                  <button
+                    key={pct}
+                    type="button"
+                    onClick={() =>
+                      ctx.onPatchUi?.((d) => {
+                        d.layout.app_zoom_percent = pct
+                      })
+                    }
+                    className={cn(
+                      'flex-1 cursor-pointer rounded-[var(--radius-sm)] border py-1 font-mono text-[10.5px] transition-colors',
+                      appZoom === pct
+                        ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_14%,var(--card))] font-semibold text-[var(--accent)]'
+                        : 'border-[var(--border)] bg-[var(--bg)] text-[var(--muted)] hover:text-[var(--fg)]',
+                    )}
+                  >
+                    {pct}%
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[12px] font-medium text-[var(--fg)]">Chat Page Zoom</span>
+                <span className="font-mono text-[11.5px] font-semibold text-[var(--accent)]">
+                  {chatZoom}%
+                </span>
+              </div>
+              <div className="flex gap-1">
+                {DESKTOP_ZOOM_PRESETS.map((pct) => (
+                  <button
+                    key={pct}
+                    type="button"
+                    onClick={() =>
+                      ctx.onPatchUi?.((d) => {
+                        d.layout.chat_zoom_percent = pct
+                      })
+                    }
+                    className={cn(
+                      'flex-1 cursor-pointer rounded-[var(--radius-sm)] border py-1 font-mono text-[10.5px] transition-colors',
+                      chatZoom === pct
+                        ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_14%,var(--card))] font-semibold text-[var(--accent)]'
+                        : 'border-[var(--border)] bg-[var(--bg)] text-[var(--muted)] hover:text-[var(--fg)]',
+                    )}
+                  >
+                    {pct}%
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--bg)] p-4">
+            <div
+              className="flex flex-col gap-1.5"
+              style={chatZoom !== 100 ? { zoom: `${chatZoom}%` } : undefined}
+            >
+              <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--accent)]">
+                Chat Scale Preview ({chatZoom}%)
+              </span>
+              <p className="text-[13px] leading-relaxed text-[var(--fg)]">
+                Zenko scales the full desktop viewport natively via WebView zoom and lets you tune Chat reading scale independently.
+              </p>
+            </div>
+          </div>
+        </div>
+      )
+    },
 
     canvas_texture: () => (
       <div className="zenko-canvas flex h-[210px] w-full max-w-[600px] flex-col items-center justify-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-6 text-center">

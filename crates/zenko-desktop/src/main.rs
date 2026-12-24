@@ -122,6 +122,8 @@ fn main() -> Result<()> {
             .title(DESKTOP_WINDOW_TITLE)
             .inner_size(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)
             .min_inner_size(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+            .decorations(false)
+            .resizable(true)
             .background_color(bg_color)
             .icon(window_icon)?
             .center()

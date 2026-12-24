@@ -516,6 +516,8 @@ export function AppearanceStudio({
     'preview_sidebar::Sidebar Shell & Layout': true,
     'preview_sidebar::Tabs & Reader': true,
     'preview_sidebar::Global Integration': true,
+    'desktop_titlebar::Titlebar Chrome & Controls': true,
+    'desktop_titlebar::Viewport & Zoom': true,
     'foundation::Surfaces, Borders & Spacing': true,
     'foundation::Global Typography': true,
     'foundation::Icons & Glyphs': true,
@@ -1682,6 +1684,7 @@ export function AppearanceStudio({
     setPreviewAlertOpen,
     replayTick,
     onTestToast,
+    onPatchUi,
   }
 
   /** Renders the serene single Hero Showcase Canvas (inspired by ultra-minimal dark-room stages). */

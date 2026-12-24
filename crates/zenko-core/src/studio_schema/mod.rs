@@ -636,6 +636,26 @@ pub(crate) const OPT_PREVIEW_SIDEBAR_PAGE_BADGE: &[StudioOption] = &[
     StudioOption { value: "hidden", label: "Hidden", hint: "Hide page and slide overlay badges completely" },
 ];
 
+pub(crate) const OPT_DESKTOP_TITLEBAR_STYLE: &[StudioOption] = &[
+    StudioOption { value: "minimal", label: "Minimal Canvas", hint: "Seamless theme canvas strip separated by a quiet hairline bottom rule (Default)" },
+    StudioOption { value: "surface_bar", label: "Elevated Surface", hint: "Solid secondary theme surface bar framing the desktop window cleanly" },
+    StudioOption { value: "glass_bar", label: "Frosted Glass", hint: "Translucent blurred theme header matching Zenko's glass surfaces" },
+    StudioOption { value: "accent_line", label: "Accent Hairline", hint: "Canvas-matched top bar finished with a subtle global-accent bottom edge" },
+];
+
+pub(crate) const OPT_DESKTOP_TITLEBAR_CONTROLS_STYLE: &[StudioOption] = &[
+    StudioOption { value: "minimal_icons", label: "Minimal Icons", hint: "Clean theme-matched minimize, maximize/restore, and close icons (Default)" },
+    StudioOption { value: "soft_pills", label: "Soft Pills", hint: "Rounded hover capsules inheriting your active theme surface and accent" },
+    StudioOption { value: "bordered_keys", label: "Bordered Keys", hint: "Precision framed keycap buttons with crisp hairline borders" },
+    StudioOption { value: "accent_close", label: "Accent Close", hint: "Quiet minimize/maximize icons paired with a global-accent close button" },
+    StudioOption { value: "macos_dots", label: "Theme Dots", hint: "Minimalist circular window pips strictly adhering to your active 60/30/10 theme" },
+];
+
+pub(crate) const OPT_DESKTOP_TITLEBAR_CONTROLS_SIDE: &[StudioOption] = &[
+    StudioOption { value: "right", label: "Right Side", hint: "Standard Linux / Windows placement (Minimize, Maximize, Close on right — Default)" },
+    StudioOption { value: "left", label: "Left Side", hint: "macOS-style placement (Close, Minimize, Maximize on left; brand & zoom on right)" },
+];
+
 pub(crate) const OPT_TURN_ARTIFACT_PLACEMENT: &[StudioOption] = &[
     StudioOption { value: "agent_activity", label: "Agent Activity", hint: "Fold cleanly into the turn's Agent Activity trace like a tool call, keeping chat output uncluttered (Default)" },
     StudioOption { value: "below_markdown", label: "Below Markdown", hint: "Render as a standalone card below the assistant's Markdown reply" },

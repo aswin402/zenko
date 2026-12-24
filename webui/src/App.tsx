@@ -73,7 +73,14 @@ import type {
 } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { FloatingDock } from '@/components/beui/FloatingDock'
+import { DesktopTitlebar } from '@/components/desktop/DesktopTitlebar'
 import { ZenkoIconProvider } from '@/components/beui/ZenkoIcon'
+import {
+  APP_ZOOM_STEP,
+  DESKTOP_ZOOM_PRESETS,
+  clampAppZoom,
+  clampChatZoom,
+} from '@/lib/desktop'
 import {
   Alert as EaseAlert,
   AlertDescription as EaseAlertDescription,
@@ -490,7 +497,7 @@ export default function App() {
     bootstrap()
   }, [bootstrap])
 
-  // Keyboard shortcuts: Cmd/Ctrl+K (Command Palette) & Cmd/Ctrl+. (Quick Customizer)
+  // Keyboard shortcuts: Cmd/Ctrl+K (Command Palette), Cmd/Ctrl+. (Quick Customizer), & Ctrl+=/Ctrl+-/Ctrl+0 (App Zoom)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -499,6 +506,47 @@ export default function App() {
       } else if ((e.metaKey || e.ctrlKey) && e.key === '.') {
         e.preventDefault()
         setQuickCustomizerOpen((o) => !o)
+      } else if ((e.metaKey || e.ctrlKey) && (e.key === '=' || e.key === '+')) {
+        e.preventDefault()
+        setUi((prev) => {
+          if (!prev) return prev
+          const nextZoom = clampAppZoom((prev.layout?.app_zoom_percent ?? 100) + APP_ZOOM_STEP)
+          const next = normalizeUiCustomization({
+            ...prev,
+            layout: { ...prev.layout, app_zoom_percent: nextZoom },
+          })
+          applyUiCustomization(next)
+          void api('/api/ui/customization', { method: 'PATCH', body: JSON.stringify(next) }).catch(() => {})
+          toast(`App Zoom · ${nextZoom}%`, 'info')
+          return next
+        })
+      } else if ((e.metaKey || e.ctrlKey) && (e.key === '-' || e.key === '_')) {
+        e.preventDefault()
+        setUi((prev) => {
+          if (!prev) return prev
+          const nextZoom = clampAppZoom((prev.layout?.app_zoom_percent ?? 100) - APP_ZOOM_STEP)
+          const next = normalizeUiCustomization({
+            ...prev,
+            layout: { ...prev.layout, app_zoom_percent: nextZoom },
+          })
+          applyUiCustomization(next)
+          void api('/api/ui/customization', { method: 'PATCH', body: JSON.stringify(next) }).catch(() => {})
+          toast(`App Zoom · ${nextZoom}%`, 'info')
+          return next
+        })
+      } else if ((e.metaKey || e.ctrlKey) && e.key === '0') {
+        e.preventDefault()
+        setUi((prev) => {
+          if (!prev) return prev
+          const next = normalizeUiCustomization({
+            ...prev,
+            layout: { ...prev.layout, app_zoom_percent: 100 },
+          })
+          applyUiCustomization(next)
+          void api('/api/ui/customization', { method: 'PATCH', body: JSON.stringify(next) }).catch(() => {})
+          toast('App Zoom · 100%', 'info')
+          return next
+        })
       } else if (e.key === 'Escape') {
         setCmdKOpen(false)
         setQuickCustomizerOpen(false)
@@ -506,7 +554,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [toast])
 
   // Live Daemon SSE Subscription with rAF-coalesced streaming buffers (max 1 React commit/frame)
   useEffect(() => {
@@ -1797,6 +1845,25 @@ export default function App() {
     return <LoginGate onLoggedIn={bootstrap} />
   }
 
+  const activeTitlebarContext =
+    activeView === 'chat'
+      ? activeSession?.title?.trim() || 'New Chat'
+      : activeView === 'appearance'
+        ? 'Customization Studio'
+        : activeView === 'telemetry'
+          ? 'Dashboard & Telemetry'
+          : activeView === 'graph'
+            ? 'Knowledge Graph'
+            : activeView === 'memory'
+              ? 'Memory & Brain'
+              : activeView === 'automation'
+                ? 'Automation & Workflows'
+                : activeView === 'gateways'
+                  ? 'Gateways & Channels'
+                  : 'Settings & Setup'
+
+  const chatZoomPercent = clampChatZoom(ui.layout?.chat_zoom_percent)
+
   return (
     <ZenkoIconProvider value={ui.icons}>
     <ZenkoTooltipProvider
@@ -1804,7 +1871,17 @@ export default function App() {
       override={{ chromeClass: resolveComponentChrome(ui.components.chat_page, 'hover_hints') }}
     >
     <GlobalPreviewProvider ui={ui}>
-    <div className="zenko-canvas flex h-full w-full overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
+    <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
+    <DesktopTitlebar
+      ui={ui}
+      contextLabel={activeTitlebarContext}
+      onChangeAppZoom={(nextPercent) => {
+        patchUi((d) => {
+          d.layout.app_zoom_percent = clampAppZoom(nextPercent)
+        })
+      }}
+    />
+    <div className="zenko-canvas flex min-h-0 w-full flex-1 overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
       {/* Left Minimal Session Sidebar — hides automatically in full-screen Studios & canvases */}
       {activeView !== 'appearance' &&
         activeView !== 'setup' &&
@@ -2147,6 +2224,8 @@ export default function App() {
             data-chat-bg={ui.components.chat_page.background}
             data-chat-skin={ui.components.chat_page.background_skin || 'none'}
             data-temp-chat={isTemporaryChat ? 'true' : undefined}
+            data-chat-zoom={chatZoomPercent}
+            style={chatZoomPercent !== 100 ? { zoom: `${chatZoomPercent}%` } : undefined}
             className="zenko-chat-bg relative flex min-h-0 flex-1 flex-col overflow-hidden"
           >
             <AnimatePresence initial={false}>
@@ -2867,6 +2946,68 @@ export default function App() {
                     </div>
                   </div>
 
+                  {/* Quick Total App & Chat Page Zoom */}
+                  <div className="flex flex-col gap-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                        Total App Zoom
+                      </span>
+                      <span className="font-mono text-[10.5px] text-[var(--accent)]">
+                        {clampAppZoom(ui.layout?.app_zoom_percent)}%
+                      </span>
+                    </div>
+                    <div className="flex rounded-lg border border-[var(--border)] bg-[var(--bg)] p-0.5">
+                      {DESKTOP_ZOOM_PRESETS.map((pct) => (
+                        <button
+                          key={pct}
+                          type="button"
+                          onClick={() =>
+                            patchUi((d) => {
+                              d.layout.app_zoom_percent = pct
+                            })
+                          }
+                          className={cn(
+                            'flex-1 cursor-pointer rounded-md py-1 font-mono text-[10px] transition-colors',
+                            clampAppZoom(ui.layout?.app_zoom_percent) === pct
+                              ? 'bg-[var(--card)] font-medium text-[var(--accent)]'
+                              : 'text-[var(--muted)] hover:text-[var(--fg)]',
+                          )}
+                        >
+                          {pct}%
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center justify-between pt-0.5">
+                      <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                        Chat Page Zoom
+                      </span>
+                      <span className="font-mono text-[10.5px] text-[var(--accent)]">
+                        {chatZoomPercent}%
+                      </span>
+                    </div>
+                    <div className="flex rounded-lg border border-[var(--border)] bg-[var(--bg)] p-0.5">
+                      {DESKTOP_ZOOM_PRESETS.map((pct) => (
+                        <button
+                          key={pct}
+                          type="button"
+                          onClick={() =>
+                            patchUi((d) => {
+                              d.layout.chat_zoom_percent = pct
+                            })
+                          }
+                          className={cn(
+                            'flex-1 cursor-pointer rounded-md py-1 font-mono text-[10px] transition-colors',
+                            chatZoomPercent === pct
+                              ? 'bg-[var(--card)] font-medium text-[var(--accent)]'
+                              : 'text-[var(--muted)] hover:text-[var(--fg)]',
+                          )}
+                        >
+                          {pct}%
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   {/* Quick Reading Width & Density */}
                   <div className="grid grid-cols-2 gap-3">
                     <div className="flex flex-col gap-1.5">
@@ -3394,6 +3535,7 @@ export default function App() {
             </div>
           )
       })()}
+    </div>
     </div>
     </GlobalPreviewProvider>
     </ZenkoTooltipProvider>

@@ -1,0 +1,238 @@
+/**
+ * Native Tauri v2 desktop window & hardware WebView zoom bridge.
+ * Gracefully degrades to zero-throw no-ops / CSS viewport zoom inside standard browsers.
+ */
+
+export const APP_ZOOM_MIN = 75
+export const APP_ZOOM_MAX = 150
+export const APP_ZOOM_STEP = 5
+export const CHAT_ZOOM_MIN = 80
+export const CHAT_ZOOM_MAX = 150
+export const DESKTOP_ZOOM_PRESETS = [90, 100, 110, 120, 130] as const
+
+const STORAGE_ZOOM_KEY = 'zenko_app_zoom_percent'
+
+export type ResizeDirection =
+  | 'North'
+  | 'South'
+  | 'East'
+  | 'West'
+  | 'NorthEast'
+  | 'NorthWest'
+  | 'SouthEast'
+  | 'SouthWest'
+
+interface TauriWindowHandle {
+  minimize?: () => Promise<void>
+  toggleMaximize?: () => Promise<void>
+  isMaximized?: () => Promise<boolean>
+  close?: () => Promise<void>
+  startDragging?: () => Promise<void>
+  startResizeDragging?: (direction: ResizeDirection) => Promise<void>
+  onResized?: (cb: () => void) => Promise<() => void>
+}
+
+interface TauriWebviewHandle {
+  setZoom?: (scaleFactor: number) => Promise<void>
+}
+
+interface TauriGlobal {
+  core?: {
+    invoke?: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>
+  }
+  window?: {
+    getCurrentWindow?: () => TauriWindowHandle
+  }
+  webview?: {
+    getCurrentWebview?: () => TauriWebviewHandle
+  }
+}
+
+function getTauriGlobal(): TauriGlobal | null {
+  if (typeof window === 'undefined') return null
+  const g = (window as unknown as { __TAURI__?: TauriGlobal; __TAURI_INTERNALS__?: unknown }).__TAURI__
+  return g ?? null
+}
+
+/** True exclusively when running inside the native Zenko Tauri v2 desktop shell. */
+export function isZenkoDesktop(): boolean {
+  if (typeof window === 'undefined') return false
+  const win = window as unknown as { __TAURI__?: TauriGlobal; __TAURI_INTERNALS__?: unknown }
+  return Boolean(win.__TAURI__?.window?.getCurrentWindow || win.__TAURI_INTERNALS__)
+}
+
+export function clampAppZoom(raw?: number | null): number {
+  const n = Number(raw)
+  if (!Number.isFinite(n)) return 100
+  return Math.min(APP_ZOOM_MAX, Math.max(APP_ZOOM_MIN, Math.round(n)))
+}
+
+export function clampChatZoom(raw?: number | null): number {
+  const n = Number(raw)
+  if (!Number.isFinite(n)) return 100
+  return Math.min(CHAT_ZOOM_MAX, Math.max(CHAT_ZOOM_MIN, Math.round(n)))
+}
+
+function currentWindow(): TauriWindowHandle | null {
+  try {
+    return getTauriGlobal()?.window?.getCurrentWindow?.() ?? null
+  } catch {
+    return null
+  }
+}
+
+function currentWebview(): TauriWebviewHandle | null {
+  try {
+    return getTauriGlobal()?.webview?.getCurrentWebview?.() ?? null
+  } catch {
+    return null
+  }
+}
+
+let lastAppliedZoom = -1
+
+/**
+ * Applies Total App Zoom natively via Tauri WebView `setZoom(factor)` inside `zenko-desktop`
+ * (zero blur, identical to browser zoom) or cleanly via CSS root zoom inside regular browsers.
+ */
+export function applyAppZoom(percent?: number | null): number {
+  const clamped = clampAppZoom(percent)
+  if (typeof window === 'undefined') return clamped
+
+  try {
+    window.localStorage.setItem(STORAGE_ZOOM_KEY, String(clamped))
+  } catch {
+    // ignore private storage restrictions
+  }
+
+  if (clamped === lastAppliedZoom) return clamped
+  lastAppliedZoom = clamped
+
+  const factor = clamped / 100
+  const desktop = isZenkoDesktop()
+  const root = document.documentElement
+
+  if (desktop) {
+    // Clear CSS zoom so native WebKitGTK hardware zoom handles scaling without double-zooming
+    root.style.zoom = ''
+    const wv = currentWebview()
+    if (wv?.setZoom) {
+      wv.setZoom(factor).catch(() => {
+        root.style.zoom = clamped === 100 ? '' : `${clamped}%`
+      })
+    } else {
+      const invoke = getTauriGlobal()?.core?.invoke
+      if (invoke) {
+        invoke('plugin:webview|set_webview_zoom', { value: factor }).catch(() => {
+          root.style.zoom = clamped === 100 ? '' : `${clamped}%`
+        })
+      } else {
+        root.style.zoom = clamped === 100 ? '' : `${clamped}%`
+      }
+    }
+  } else {
+    root.style.zoom = clamped === 100 ? '' : `${clamped}%`
+  }
+
+  root.dataset.appZoom = String(clamped)
+  return clamped
+}
+
+/** Restores cached zoom immediately on cold boot before profile bootstrap finishes. */
+export function applyCachedAppZoomOnBoot() {
+  if (typeof window === 'undefined') return
+  try {
+    const raw = window.localStorage.getItem(STORAGE_ZOOM_KEY)
+    if (!raw) return
+    const parsed = Number(raw)
+    if (Number.isFinite(parsed) && parsed !== 100) {
+      applyAppZoom(parsed)
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export async function desktopMinimize(): Promise<void> {
+  try {
+    await currentWindow()?.minimize?.()
+  } catch {
+    // no-op outside desktop
+  }
+}
+
+export async function desktopToggleMaximize(): Promise<boolean> {
+  try {
+    const win = currentWindow()
+    if (!win?.toggleMaximize) return false
+    await win.toggleMaximize()
+    return (await win.isMaximized?.()) ?? false
+  } catch {
+    return false
+  }
+}
+
+export async function desktopIsMaximized(): Promise<boolean> {
+  try {
+    return (await currentWindow()?.isMaximized?.()) ?? false
+  } catch {
+    return false
+  }
+}
+
+export async function desktopClose(): Promise<void> {
+  try {
+    await currentWindow()?.close?.()
+  } catch {
+    // no-op outside desktop
+  }
+}
+
+export async function desktopStartDragging(): Promise<void> {
+  try {
+    await currentWindow()?.startDragging?.()
+  } catch {
+    // no-op outside desktop
+  }
+}
+
+export async function desktopStartResizeDragging(direction: ResizeDirection): Promise<void> {
+  try {
+    await currentWindow()?.startResizeDragging?.(direction)
+  } catch {
+    // no-op outside desktop
+  }
+}
+
+export function subscribeDesktopResized(onState: (maximized: boolean) => void): () => void {
+  const win = currentWindow()
+  if (!win?.onResized) return () => {}
+  let disposed = false
+  let unlisten: (() => void) | null = null
+
+  const refresh = () => {
+    win
+      .isMaximized?.()
+      .then((max) => {
+        if (!disposed) onState(Boolean(max))
+      })
+      .catch(() => {})
+  }
+
+  refresh()
+  win
+    .onResized(() => refresh())
+    .then((fn) => {
+      if (disposed) {
+        fn()
+      } else {
+        unlisten = fn
+      }
+    })
+    .catch(() => {})
+
+  return () => {
+    disposed = true
+    unlisten?.()
+  }
+}
