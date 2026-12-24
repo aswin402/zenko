@@ -2233,7 +2233,8 @@ pub const TOOL_PATH_FILE_EXTENSIONS: &[&str] = &[
 
 /// Document/web extensions whose format semantics remain informative after path stripping.
 pub const TOOL_FORMAT_PRESERVE_EXTENSIONS: &[&str] = &[
-    "pdf", "docx", "pptx", "xlsx", "csv", "html", "htm", "svg", "png",
+    "pdf", "docx", "pptx", "xlsx", "csv", "html", "htm", "svg", "png", "webp", "gif", "apng",
+    "mp4", "webm", "srt", "vtt", "wav",
 ];
 
 /// Strictly destructive verbs (irreversible / teardown / resolution actions) that should be
@@ -2377,6 +2378,13 @@ pub const TOOL_CONCEPT_CLUSTERS: &[&[&str]] = &[
     &["notify", "notification", "notifications", "send", "post", "message", "messages", "alert", "broadcast", "ping"],
     // 34: Read-only SQL / inspection intent (distinct from DDL migrations / dropping tables!)
     &["readonly", "select", "rows", "records", "peek", "inspect", "read", "safe"],
+    // 35: Visual media, SVG, diagrams, motion graphics, HTML-to-image/video (ZStudio)
+    &[
+        "zstudio", "studio", "video", "videos", "mp4", "webm", "gif", "apng", "webp", "animation",
+        "animate", "motion", "svg", "svgs", "vector", "poster", "banner", "thumbnail",
+        "storyboard", "flowchart", "sequence", "erd", "mindmap", "voiceover", "caption",
+        "captions", "waveform", "visualizer", "tailwind", "render", "visual", "media",
+    ],
 ];
 /// Maximum entries shown when `read_file` gracefully falls back to listing an in-workspace directory.
 pub const READ_FILE_DIR_FALLBACK_MAX_ENTRIES: usize = 60;
@@ -4073,21 +4081,21 @@ pub const ZMODE_ULTRA_SKILL_CATALOG_MAX_TOKENS: usize = 240;
 pub const CHAT_FAST_PATH_STRUCTURAL_MARKERS: &[&str] = &[
     "`", "/", "\\", "--", "http://", "https://", "www.",
 ];
-/// Declarative action/domain cues that disqualify a fresh Turn-1 prompt from the zero-tool
-/// conversational fast path so coding, search, browser, memory, and inspection prompts always
-/// receive tools immediately.
-pub const CHAT_FAST_PATH_ACTION_CUES: &[&str] = &[
-    "read", "write", "edit", "fix", "patch", "run", "exec", "build", "test", "check", "search",
-    "find", "grep", "browse", "open", "fetch", "crawl", "git", "commit", "push", "pull",
-    "install", "deploy", "create", "delete", "remove", "refactor", "debug", "inspect", "list",
-    "show", "tool", "tools", "schema", "schemas", "skill", "skills", "memory", "memories",
-    "browser", "file", "files", "code", "repo", "crate", "crates", "server", "api", "benchmark",
-    "analyze", "audit", "plan", "task", "tasks", "todo", "status", "diff", "log", "logs",
-    "error", "bug", "bugs", "crash", "context", "token", "tokens", "config", "settings",
-    "download", "upload", "screenshot", "website", "url", "http", "https", "rust", "cargo",
-    "forge", "npm", "webui", "update", "upgrade", "implement", "add", "change", "rename",
-    "remember", "memorize", "forget", "save", "store", "remind", "schedule", "cron",
-    "weather", "news", "price", "latest", "today", "current", "time", "date",
+/// Maximum prompt length (characters) eligible for the zero-tool Turn-1 phatic greeting fast path.
+pub const CHAT_FAST_PATH_MAX_CHARS: usize = 48;
+/// Maximum word count eligible for the zero-tool Turn-1 phatic greeting fast path.
+pub const CHAT_FAST_PATH_MAX_WORDS: usize = 6;
+/// Strict closed positive allowlist of pure phatic greeting/pleasantry words for the zero-tool
+/// Turn-1 fast path. Using a positive allowlist (rather than an open-ended action denylist)
+/// guarantees that ANY imperative request, new tool name (`zstudio`, `zcraft`, MCP tools),
+/// media/file verb, or non-English prompt ALWAYS retains full tools and `<deferred_tools>`.
+pub const CHAT_FAST_PATH_PHATIC_WORDS: &[&str] = &[
+    "hi", "hii", "hiii", "hey", "heyy", "hello", "hola", "yo", "sup", "namaste", "vanakkam",
+    "good", "morning", "afternoon", "evening", "night", "thanks", "thank", "you", "thx", "ty",
+    "a", "lot", "so", "much", "ok", "okay", "kk", "cool", "nice", "great", "awesome", "bye",
+    "goodbye", "see", "ya", "later", "how", "are", "doing", "u", "whats", "what", "up", "zenko",
+    "there", "please", "buddy", "bro", "friend", "who", "is", "your", "name", "do", "know", "my",
+    "am", "i", "welcome", "cheers",
 ];
 pub const TOOL_BUDGET_PRIOR_TURNS: f64 = 2.0;
 pub const TOOL_BUDGET_PRIOR_CALLS: f64 = 6.0;

@@ -4,6 +4,15 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.281] - 2026-12-24
+
+Fixed Turn-1 zero-tool false-positive stripping (session `01MAJ70DF9FXCWMDXHCQVFNC62`) where explicit `zstudio` / media / document prompts were stripped of all tools, and strengthened `tool_search` visual media retrieval.
+
+### Turn-1 Tool Availability & ZStudio Discovery (`crates/zenko-core/src/{constants,registry}.rs`, `crates/zenko-runtime/src/{orchestrator/triage.rs,runtime/turn.rs,tool_eval.rs}`, `crates/zenko-tools/src/lib.rs`)
+- **Strict Positive Phatic-Greeting Allowlist (`constants.rs`, `triage.rs`):** Replaced the fragile open-ended `CHAT_FAST_PATH_ACTION_CUES` denylist with a closed positive allowlist (`CHAT_FAST_PATH_PHATIC_WORDS`, `CHAT_FAST_PATH_MAX_WORDS = 6`, `CHAT_FAST_PATH_MAX_CHARS = 48`) rejecting digits, non-ASCII, and structural markers. Imperative requests, media verbs (`make`, `render`, `generate`, `draw`), and tool names (`zstudio`, `zcraft`, MCP tools) now always keep all eager tools and `<deferred_tools>` attached on Turn 1.
+- **Dynamic Registered-Tool Guard (`zenko-tools/src/lib.rs`, `turn.rs`):** Added `ToolRegistry::prompt_mentions_registered_tool` (checking all live registered tools and canonical aliases with zero hardcoding) as defense-in-depth on `fresh_chat_fast_path`.
+- **ZStudio Retrieval Cluster & Eval Coverage (`constants.rs`, `tool_eval.rs`, `registry.rs`):** Added media extensions (`webp`, `gif`, `apng`, `mp4`, `webm`, `srt`, `vtt`, `wav`) to `TOOL_FORMAT_PRESERVE_EXTENSIONS`, added ZStudio concept cluster #35 (`TOOL_CONCEPT_CLUSTERS`), added ZStudio queries to `FULL_CATALOG_DISCOVERY_CASES`, deduplicated `TOOL_ZCRAFT` in `explorer`/`architect`, and added `TOOL_ZSTUDIO` to `critic`.
+
 ## [0.1.280] - 2026-12-23
 
 Shipped **Progressive Media Generation Animations (`@beui/image-generation` + 5 Image/SVG & 5 Cinema Video Variants + Full Customization Studio Controls)** across ZStudio renders, external/MCP image & video tools, direct image/video models, and Markdown images.

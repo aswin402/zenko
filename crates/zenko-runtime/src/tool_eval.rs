@@ -24,6 +24,7 @@ use zenko_core::{
     TOOL_READ_FILE, TOOL_RESEARCH_VAULT, TOOL_SCRIPT_BLOCK, TOOL_SESSION_SEARCH, TOOL_SHELL_EXEC,
     TOOL_SKILL_COMPILE, TOOL_SKILL_EVAL, TOOL_SKILL_MANAGE, TOOL_TOKEN_ECONOMY, TOOL_TOOL_SEARCH,
     TOOL_WEB_FETCH, TOOL_WORKFLOW, TOOL_WRITE_FILE, TOOL_ZBROWSER, TOOL_ZCRAFT, TOOL_ZCRAWL,
+    TOOL_ZSTUDIO,
     ToolAvailabilityContext, ZenkoError, find_subagent_role, resolve_tool_name_alias,
 };
 use zenko_memory::{SnapshotManager, SnapshotPolicyFlags};
@@ -87,6 +88,9 @@ const FULL_CATALOG_DISCOVERY_CASES: &[(&str, &[&str])] = &[
     ("redline word docx tracked changes fill template", &[TOOL_ZCRAFT]),
     ("build excel xlsx spreadsheet audit formulas", &[TOOL_ZCRAFT]),
     ("create powerpoint pptx presentation slides deck", &[TOOL_ZCRAFT]),
+    ("create image svg poster diagram webp", &[TOOL_ZSTUDIO]),
+    ("render 10s mp4 video animation storyboard voiceover", &[TOOL_ZSTUDIO]),
+    ("render html css tailwind card or scene video", &[TOOL_ZSTUDIO]),
     ("crawl documentation pages structured extraction", &[TOOL_ZCRAWL]),
     ("persistent research vault recall dossier", &[TOOL_RESEARCH_VAULT]),
     ("fetch web page url markdown", &[TOOL_WEB_FETCH]),

@@ -183,10 +183,14 @@ pub fn is_short_trivial_turn(
         && nonempty_lines <= SHORT_TASK_MAX_NONEMPTY_LINES
 }
 
-/// Returns `true` strictly on Turn 1 of a fresh session when the prompt is a short,
-/// pure-chat greeting or question with zero attachments, zero open tasks, zero URLs/code/flags,
-/// and zero action/domain cues (`CHAT_FAST_PATH_ACTION_CUES`).
-/// Never triggers after Turn 1 so an established KV tool-schema prefix is never busted.
+/// Returns `true` strictly on Turn 1 of a fresh session when the prompt is an unmistakable
+/// tiny pure-phatic greeting or pleasantry (zero attachments, zero open tasks, zero URLs/code/
+/// digits/non-ASCII, `<= CHAT_FAST_PATH_MAX_WORDS` words, and EVERY word belongs to the closed
+/// `CHAT_FAST_PATH_PHATIC_WORDS` positive allowlist).
+///
+/// Using a strict positive allowlist instead of a keyword denylist guarantees that NO imperative
+/// prompt, new built-in tool (`zstudio`, `zcraft`, `zbrowser`), MCP server tool, media verb, or
+/// non-English request can ever be falsely stripped of tools on Turn 1.
 pub fn is_fresh_conversational_turn(
     prompt: &str,
     triage: &TriageReport,
@@ -203,19 +207,27 @@ pub fn is_fresh_conversational_turn(
         return false;
     }
     let trimmed = prompt.trim();
-    let lower = trimmed.to_ascii_lowercase();
     if trimmed.is_empty()
-        || zenko_core::CHAT_FAST_PATH_STRUCTURAL_MARKERS
-            .iter()
-            .any(|marker| lower.contains(marker))
+        || trimmed.chars().count() > zenko_core::CHAT_FAST_PATH_MAX_CHARS
+        || trimmed
+            .chars()
+            .any(|ch| !ch.is_ascii() || ch.is_ascii_digit())
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if zenko_core::CHAT_FAST_PATH_STRUCTURAL_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
     {
         return false;
     }
     let words = tokenize_words(trimmed);
     !words.is_empty()
-        && !words
+        && words.len() <= zenko_core::CHAT_FAST_PATH_MAX_WORDS
+        && words
             .iter()
-            .any(|w| zenko_core::CHAT_FAST_PATH_ACTION_CUES.contains(&w.as_str()))
+            .all(|w| zenko_core::CHAT_FAST_PATH_PHATIC_WORDS.contains(&w.as_str()))
 }
 
 #[cfg(test)]
@@ -348,6 +360,12 @@ mod tests {
             );
         }
         for tool_prompt in [
+            "use zstudio and make a example images,svgs and 10s videos and more",
+            "make a pitch deck",
+            "generate a 10s video",
+            "draw an architecture svg",
+            "render html tailwind card to png",
+            "use zcraft to make a pdf invoice",
             "check our tools",
             "read Cargo.toml",
             "remember my email",

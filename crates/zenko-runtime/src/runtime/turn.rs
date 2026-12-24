@@ -833,6 +833,7 @@ impl AgentRuntime {
             && opts.output_schema.is_none()
             && !effective_custom_read_only
             && custom_tool_subset.is_empty()
+            && !self.tools.prompt_mentions_registered_tool(user_text)
             && crate::orchestrator::triage::is_fresh_conversational_turn(
                 user_text,
                 &orch.triage,

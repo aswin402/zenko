@@ -700,6 +700,28 @@ fn compact_deferred_brief(desc: &str, max_chars: usize) -> String {
         self.deferred_catalog_text_with_options(demoted_tools, avail, false, allow)
     }
 
+    /// Returns `true` when any whitespace/punctuation-delimited word in `text` directly names
+    /// a registered tool (or canonical tool alias), guaranteeing zero-tool fast paths never blind
+    /// an explicit tool request.
+    pub fn prompt_mentions_registered_tool(&self, text: &str) -> bool {
+        let Ok(map) = self.tools.read() else {
+            return false;
+        };
+        let mut cur = String::new();
+        for ch in text.chars().chain(std::iter::once(' ')) {
+            if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+                cur.push(ch.to_ascii_lowercase());
+            } else if !cur.is_empty() {
+                let tok = std::mem::take(&mut cur);
+                let canon = zenko_core::resolve_tool_name_alias(&tok);
+                if map.contains_key(&tok) || map.contains_key(canon) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Formats `<deferred_tools>` in either detailed mode (`compact_names_only = false`) or
     /// ultra-compact ToolSet-grouped name-only index mode (`compact_names_only = true`), which
     /// trims ~70% of Tier-2 catalog tokens while keeping every permitted tool discoverable via
