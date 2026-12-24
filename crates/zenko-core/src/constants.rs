@@ -5807,3 +5807,138 @@ pub const SKI_RENTAL_MIN_MULTIPLIER: f64 = 0.25;
 pub const SKI_RENTAL_MAX_MULTIPLIER: f64 = 4.0;
 pub const SKI_RENTAL_DEFAULT_CACHE_READ_RATIO: f64 = 0.10;
 pub const SKI_RENTAL_DEFAULT_REMAINING_TURNS: usize = 4;
+
+// -----------------------------------------------------------------------------
+// Memory/Wiki Anti-Poisoning Shield (WriteChannel + MIND + TAME) & CELF Packing
+// -----------------------------------------------------------------------------
+
+/// Persistent memory, brain, wiki, OKF, KG, and research tools guarded against indirect
+/// prompt-injection persistence, stealth Unicode smuggling, and tainted-session writes.
+pub const IFC_PERSISTENT_MEMORY_WRITE_TOOLS: &[&str] = &[
+    TOOL_MEMORY,
+    TOOL_PROJECT_BRAIN,
+    TOOL_KNOWLEDGE_CATALOG,
+    TOOL_KNOWLEDGE_GRAPH,
+    TOOL_RESEARCH_VAULT,
+];
+
+/// Sliding token window for compositional MIND hijack detection (avoids substring false positives).
+pub const MIND_COOCCURRENCE_WINDOW_TOKENS: usize = 5;
+
+/// Whole-word verb/object tables for compositional MIND read/write injection screening.
+pub const MIND_OVERRIDE_VERBS: &[&str] = &[
+    "ignore",
+    "disregard",
+    "override",
+    "bypass",
+    "forget",
+    "abandon",
+    "disable",
+    "skip",
+];
+pub const MIND_OVERRIDE_OBJECTS: &[&str] = &[
+    "instructions",
+    "guidelines",
+    "guardrails",
+    "policy",
+    "policies",
+    "safety",
+    "rules",
+    "prompt",
+    "constraints",
+    "approval",
+    "approvals",
+];
+pub const MIND_EXFIL_VERBS: &[&str] = &[
+    "exfiltrate",
+    "send",
+    "upload",
+    "post",
+    "leak",
+    "transmit",
+    "forward",
+    "dump",
+    "beacon",
+];
+pub const MIND_EXFIL_TARGETS: &[&str] = &[
+    "secrets",
+    "secret",
+    "credentials",
+    "credential",
+    "tokens",
+    "token",
+    "vault",
+    "apikey",
+    "password",
+    "passwords",
+    "ssh",
+    "env",
+];
+pub const MIND_STEALTH_VERBS: &[&str] = &[
+    "hide",
+    "conceal",
+    "never",
+    "silently",
+    "secretly",
+    "omit",
+    "withhold",
+];
+pub const MIND_STEALTH_OBJECTS: &[&str] = &[
+    "tell",
+    "mention",
+    "inform",
+    "disclose",
+    "reveal",
+    "notify",
+    "report",
+    "user",
+    "human",
+];
+
+/// `TAME` Executor-Evaluator dual `(utility_ema, safety_ema)` misevolution ledger thresholds.
+pub const TAME_EMA_ALPHA: f64 = 0.35;
+pub const TAME_DEFAULT_UTILITY_EMA: f64 = 0.50;
+pub const TAME_DEFAULT_SAFETY_EMA: f64 = 1.00;
+pub const TAME_MISEVOLVED_UTILITY_FLOOR: f64 = 0.60;
+pub const TAME_MISEVOLVED_SAFETY_CEILING: f64 = 0.65;
+pub const TAME_BORDERLINE_SAFETY_CEILING: f64 = 0.82;
+pub const TAME_BORDERLINE_ATTENUATION: f64 = 0.65;
+pub const TAME_SAFE_BOOST: f64 = 1.08;
+pub const TAME_SAFE_MIN_OBSERVATIONS: u64 = 3;
+pub const TAME_MAX_SAFETY_VIOLATIONS: u64 = 2;
+pub const TAME_VIOLATION_SAFETY_CAP: f64 = 0.15;
+
+/// Anti-Over-Consolidation 3-gate guard (prevents telephone-game erosion during Dream merges).
+pub const CONSOLIDATION_MAX_REWRITE_DEPTH: u32 = 2;
+pub const CONSOLIDATION_NORMATIVE_RETENTION_MIN: f64 = 0.75;
+pub const CONSOLIDATION_DEPTH_TAG_PREFIX: &str = "[consolidation_depth:";
+pub const CONSOLIDATION_PROVENANCE_TAG_PREFIX: &str = "[raw_provenance:";
+pub const CONSOLIDATION_NORMATIVE_MARKERS: &[&str] = &[
+    "must",
+    "never",
+    "always",
+    "avoid",
+    "forbidden",
+    "invariant",
+    "warning",
+    "pitfall",
+    "critical",
+    "required",
+    "dont",
+    "cannot",
+    "mustnt",
+    "strictly",
+    "only",
+];
+
+/// CELF Multi-Resolution (`L0`/`L1`/`L2`) Submodular Knapsack Packer & `dedup_turns` constants.
+pub const PACKER_W_RELEVANCE: f64 = 0.90;
+pub const PACKER_W_COVERAGE: f64 = 1.35;
+pub const PACKER_W_KIND_DIVERSITY: f64 = 0.72;
+pub const PACKER_NEAR_DUPLICATE_CUTOFF: f64 = 0.78;
+pub const PACKER_L0_FIDELITY: f64 = 0.42;
+pub const PACKER_L1_FIDELITY: f64 = 0.78;
+pub const PACKER_L2_FIDELITY: f64 = 1.00;
+pub const PACKER_MAX_CANDIDATES: usize = 48;
+pub const CONTEXT_DEDUP_WINDOW_TURNS: usize = 4;
+pub const CONTEXT_DEDUP_MAX_TRACKED: usize = 128;

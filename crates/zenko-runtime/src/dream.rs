@@ -382,6 +382,18 @@ pub(crate) fn auto_compress_bloated_memory_docs(
         if preview.bytes_saved < DREAM_AUTO_COMPRESS_MIN_SAVED_BYTES {
             continue;
         }
+        // Anti-Over-Consolidation gate: never apply automatic compression if it erodes
+        // normative/pitfall tokens below the retention floor.
+        if let Ok(compressed_outcome) =
+            zenko_memory::compress_markdown_doc(&current, effective_mode)
+            && !zenko_memory::evaluate_consolidation_guard(
+                &[current.as_str()],
+                &compressed_outcome.compressed,
+            )
+            .allowed
+        {
+            continue;
+        }
         if let Ok(applied) = mgr.compress_doc(doc_name, effective_mode, false)
             && applied.bytes_saved >= DREAM_AUTO_COMPRESS_MIN_SAVED_BYTES
         {
@@ -422,16 +434,35 @@ async fn execute_dream_stages(
     rec.docs_patched += stage0_compressed;
 
     // Deterministic Karpathy Wiki lint across active Project Brain & Personal Hub Wiki (zero tokens)
+    let mut stage0_wiki_lint_lines: Vec<String> = Vec::new();
     let ws_wiki_issues = match zenko_memory::brain::has_project_brain(&ws) {
-        true => zenko_memory::brain::lint_brain(&ws, &hub, zenko_core::BrainScope::Workspace)
-            .issues
-            .len(),
+        true => {
+            let rep = zenko_memory::brain::lint_brain(&ws, &hub, zenko_core::BrainScope::Workspace);
+            for issue in rep.issues.iter().take(4) {
+                stage0_wiki_lint_lines.push(format!(
+                    "- [workspace/{:?}] `{}`: {}",
+                    issue.kind,
+                    issue.target,
+                    compact_preview(&issue.detail, 120)
+                ));
+            }
+            rep.issues.len()
+        }
         false => 0,
     };
     let hub_wiki_issues = match zenko_memory::brain::has_hub_wiki(&hub) {
-        true => zenko_memory::brain::lint_brain(&ws, &hub, zenko_core::BrainScope::Hub)
-            .issues
-            .len(),
+        true => {
+            let rep = zenko_memory::brain::lint_brain(&ws, &hub, zenko_core::BrainScope::Hub);
+            for issue in rep.issues.iter().take(4) {
+                stage0_wiki_lint_lines.push(format!(
+                    "- [hub/{:?}] `{}`: {}",
+                    issue.kind,
+                    issue.target,
+                    compact_preview(&issue.detail, 120)
+                ));
+            }
+            rep.issues.len()
+        }
         false => 0,
     };
     let wiki_lint_issues = ws_wiki_issues + hub_wiki_issues;
@@ -862,6 +893,7 @@ async fn execute_dream_stages(
          <contrastive_episodes>\n{}\n</contrastive_episodes>\n\n\
          <existing_workflows>\n{}\n</existing_workflows>\n\n\
          <context_outcomes_summary>\n{}\n</context_outcomes_summary>\n\n\
+         <stage0_wiki_lint_findings>\n{}\n</stage0_wiki_lint_findings>\n\n\
          <existing_research_topics>\n{}\n</existing_research_topics>\n\n\
          <current_user_md>\n{}\n</current_user_md>\n\n\
          <current_memory_md>\n{}\n</current_memory_md>\n\n\
@@ -892,6 +924,10 @@ async fn execute_dream_stages(
         match outcome_lines.is_empty() {
             true => "(none)".to_string(),
             false => outcome_lines.join("\n"),
+        },
+        match stage0_wiki_lint_lines.is_empty() {
+            true => "(clean)".to_string(),
+            false => stage0_wiki_lint_lines.join("\n"),
         },
         match existing_research_lines.is_empty() {
             true => "(none)".to_string(),
@@ -1022,6 +1058,14 @@ async fn execute_dream_stages(
         ) {
             continue;
         }
+        // MIND Anti-Poisoning Guard: drop any Dream-extracted memory carrying stealth Unicode,
+        // Base64 smuggling, or compositional hijack directives before persistence.
+        if !zenko_core::screen_text_with_mind(&mem.title).allowed
+            || !zenko_core::screen_text_with_mind(&mem.content).allowed
+        {
+            continue;
+        }
+
         let kind = MemoryKind::from_str_loose(&mem.kind);
         let scope = match mem.scope.trim().to_ascii_lowercase().as_str() {
             "global" => MEMORY_SCOPE_GLOBAL.to_string(),
@@ -1107,6 +1151,7 @@ async fn execute_dream_stages(
             };
             if patch.new_text.trim().is_empty()
                 || text_matches_suppressed_topics(&patch.new_text, &suppressed_topics)
+                || !zenko_core::screen_text_with_mind(&patch.new_text).allowed
             {
                 continue;
             }
@@ -1119,9 +1164,22 @@ async fn execute_dream_stages(
                 .with_hub_dir(cfg.resolved_hub_dir());
             let res = match patch.action.trim().to_ascii_lowercase().as_str() {
                 "patch" => match patch.old_text.as_deref().filter(|s| !s.trim().is_empty()) {
-                    Some(old) => doc_mgr
-                        .patch_doc_with_secrets(doc_name, old, &patch.new_text, "dream", &known_secrets)
-                        .map(|(d, _)| (d, true)),
+                    Some(old) => {
+                        if !zenko_memory::evaluate_consolidation_guard(&[old], &patch.new_text)
+                            .allowed
+                        {
+                            continue;
+                        }
+                        doc_mgr
+                            .patch_doc_with_secrets(
+                                doc_name,
+                                old,
+                                &patch.new_text,
+                                "dream",
+                                &known_secrets,
+                            )
+                            .map(|(d, _)| (d, true))
+                    }
                     None => continue,
                 },
                 _ => doc_mgr

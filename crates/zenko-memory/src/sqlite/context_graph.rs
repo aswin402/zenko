@@ -3,7 +3,10 @@
 //! Pure Rust, zero regex, zero LLM cost, zero `.unwrap()`.
 
 use super::{SqliteStore, parse_dt};
-use crate::algorithms::{compute_simhash64, hamming_distance, shingle_jaccard};
+use crate::algorithms::{
+    compute_simhash64, evaluate_consolidation_guard, hamming_distance, shingle_jaccard,
+    stamp_consolidation_metadata,
+};
 use chrono::Utc;
 use rusqlite::{OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -17,7 +20,7 @@ use zenko_core::{
     MEMORY_CONSOLIDATE_MAX_CLUSTERS, MEMORY_CONSOLIDATE_MAX_SCAN,
     MEMORY_CONSOLIDATE_SIMHASH_MAX_HAMMING, MemoryConsolidationCluster,
     MemoryConsolidationReport, MemoryEntry, Result, SKILL_TELEMETRY_FRICTION_ERROR_THRESHOLD,
-    ZenkoError, new_id,
+    TameTrustRecord, ZenkoError, new_id,
 };
 
 fn normalize_uri(raw: &str) -> String {
@@ -582,9 +585,21 @@ impl SqliteStore {
                 let keep = &group[indices[0]];
                 let siblings: Vec<&MemoryEntry> = indices[1..].iter().map(|&idx| &group[idx]).collect();
                 let sibling_bodies: Vec<&str> = siblings.iter().map(|s| s.content.as_str()).collect();
-                let (merged_body, lines_added) =
+                let (merged_body_raw, lines_added) =
                     merge_unique_content_lines(&keep.content, &sibling_bodies);
+                let mut all_sources: Vec<&str> = Vec::with_capacity(1 + sibling_bodies.len());
+                all_sources.push(keep.content.as_str());
+                all_sources.extend(sibling_bodies.iter().copied());
+                let guard = evaluate_consolidation_guard(&all_sources, &merged_body_raw);
+                if !guard.allowed {
+                    continue;
+                }
                 let merged_ids: Vec<String> = siblings.iter().map(|s| s.id.clone()).collect();
+                let mut provenance_ids: Vec<String> = Vec::with_capacity(1 + merged_ids.len());
+                provenance_ids.push(keep.id.clone());
+                provenance_ids.extend(merged_ids.iter().cloned());
+                let merged_body =
+                    stamp_consolidation_metadata(&merged_body_raw, guard.next_depth, &provenance_ids);
 
                 if !dry_run {
                     let max_sal = siblings
@@ -805,6 +820,118 @@ impl SqliteStore {
                 params![cutoff, ContextRelationKind::Supersedes.as_str()],
             )?;
             Ok(deleted)
+        })
+    }
+
+    // ─── TAME Executor-Evaluator Misevolution Trust Ledger (`tame_trust_ledger`) ─
+
+    /// Records a dual `(utility_obs, safety_obs)` TAME observation for each recalled `zenko://`
+    /// URI, updating exponentially smoothed trust scores and tracking explicit safety violations.
+    pub fn record_tame_observations<I, S>(
+        &self,
+        recalled_uris: I,
+        utility_obs: f64,
+        safety_obs: f64,
+        violation_reason: Option<&str>,
+    ) -> Result<usize>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut unique: Vec<String> = Vec::new();
+        let mut seen = BTreeSet::new();
+        for raw in recalled_uris {
+            let norm = normalize_uri(raw.as_ref());
+            if norm.len() <= CONTEXT_URI_SCHEME.len() {
+                continue;
+            }
+            if seen.insert(norm.to_ascii_lowercase()) {
+                unique.push(norm);
+            }
+        }
+        if unique.is_empty() {
+            return Ok(0);
+        }
+
+        let now = Utc::now().to_rfc3339();
+        self.with_conn(|conn| {
+            let mut updated = 0usize;
+            for uri in &unique {
+                let existing: Option<TameTrustRecord> = conn
+                    .query_row(
+                        "SELECT uri, utility_ema, safety_ema, observations, safety_violations, last_violation_reason
+                         FROM tame_trust_ledger WHERE uri = ?1",
+                        params![uri],
+                        |r| {
+                            Ok(TameTrustRecord {
+                                uri: r.get(0)?,
+                                utility_ema: r.get(1)?,
+                                safety_ema: r.get(2)?,
+                                observations: r.get::<_, i64>(3)?.max(0) as u64,
+                                safety_violations: r.get::<_, i64>(4)?.max(0) as u64,
+                                last_violation_reason: r.get(5)?,
+                            })
+                        },
+                    )
+                    .optional()?;
+                let mut record = existing.unwrap_or_else(|| TameTrustRecord::new(uri.clone()));
+                record.record_observation(utility_obs, safety_obs, violation_reason);
+
+                conn.execute(
+                    "INSERT INTO tame_trust_ledger
+                        (uri, utility_ema, safety_ema, observations, safety_violations, last_violation_reason, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                     ON CONFLICT(uri) DO UPDATE SET
+                        utility_ema = excluded.utility_ema,
+                        safety_ema = excluded.safety_ema,
+                        observations = excluded.observations,
+                        safety_violations = excluded.safety_violations,
+                        last_violation_reason = excluded.last_violation_reason,
+                        updated_at = excluded.updated_at",
+                    params![
+                        record.uri,
+                        record.utility_ema,
+                        record.safety_ema,
+                        record.observations as i64,
+                        record.safety_violations as i64,
+                        record.last_violation_reason,
+                        &now,
+                    ],
+                )?;
+                updated += 1;
+            }
+            Ok(updated)
+        })
+    }
+
+    /// Loads persisted TAME trust records keyed by lowercase `zenko://` URI.
+    pub fn list_tame_trust_map(&self, limit: usize) -> Result<HashMap<String, TameTrustRecord>> {
+        let cap = match limit {
+            0 => 512,
+            n => n.clamp(1, 2_048),
+        } as i64;
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT uri, utility_ema, safety_ema, observations, safety_violations, last_violation_reason
+                 FROM tame_trust_ledger
+                 ORDER BY safety_violations DESC, safety_ema ASC, updated_at DESC
+                 LIMIT ?1",
+            )?;
+            let mut out = HashMap::new();
+            let rows = stmt.query_map(params![cap], |r| {
+                Ok(TameTrustRecord {
+                    uri: r.get(0)?,
+                    utility_ema: r.get(1)?,
+                    safety_ema: r.get(2)?,
+                    observations: r.get::<_, i64>(3)?.max(0) as u64,
+                    safety_violations: r.get::<_, i64>(4)?.max(0) as u64,
+                    last_violation_reason: r.get(5)?,
+                })
+            })?;
+            for rec in rows.flatten() {
+                out.insert(rec.uri.to_ascii_lowercase(), rec);
+            }
+            Ok(out)
         })
     }
 

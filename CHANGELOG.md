@@ -4,6 +4,23 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.295] - 2026-12-25
+
+Shipped **Memory & Wiki Security + Submodular Packing Wave 1** (inspired by `agent_wiki_rs` `v0.26.0` cognitive safety & retrieval frontier — 100% pure Rust, zero new crates, zero regex, zero production `.unwrap()`/`.expect()`).
+
+### Memory & Wiki Anti-Poisoning Shield (`crates/zenko-core/src/{constants,security}.rs`, `crates/zenko-memory/src/algorithms.rs`, `crates/zenko-runtime/src/tool_router.rs`)
+- **`WriteChannel` Trust Lattice & `evaluate_memory_write_policy`:** Guarded all mutating calls to `memory_tool`, `project_brain`, `knowledge_catalog`, `knowledge_graph`, and `research_vault` (reusing `is_scoped_tool_call_mutating` so read-only queries never prompt) — hard-blocking literal vault secrets, Reverse-CAPTCHA stealth Unicode/Bidi/UTS #39 homoglyphs/Base64 smuggling, and 3-channel sliding-window compositional **`MIND`** hijack directives (`override`, `covert_exfil`, `stealth_deception`), while escalating mutating writes in tainted sessions (`WriteChannel::UntrustedExternalTool`) to explicit HITL approval.
+- **Stealth Unicode Sanitization (`sanitize_memory_text_with_secrets`):** Stripped Unicode Tag Block, Variation Selectors Supplement, Trojan Bidi overrides, and invisible zero-width splitters on every memory write while preserving valid multilingual UTF-8.
+- **Persisted `TAME` Executor–Evaluator Misevolution Ledger (`sqlite/mod.rs`, `sqlite/context_graph.rs`, `runtime/turn.rs`):** Added SQLite `tame_trust_ledger` tracking dual `(utility_ema, safety_ema)` and `safety_violations` per `zenko://` URI — automatically excluding toxic misevolved shortcuts (`BlockMisevolved`), attenuating borderline memories with caution tags, and gently boosting proven-safe memories (`×1.08`).
+
+### CELF Multi-Resolution Submodular Context Packer, `dedup_turns` & `LongContextReorder` (`crates/zenko-memory/src/{packer,context_fs,lib}.rs`, `crates/zenko-runtime/src/runtime/{mod,turn}.rs`)
+- **CELF Submodular Knapsack (`pack_submodular_celf`):** Upgraded `build_context_manifest` from naive additive `value / est_tokens` sorting to lazy-greedy CELF submodular knapsack optimization over novelty-discounted relevance, facility-location shingle coverage, and concave cross-root diversity with hard near-duplicate exclusion (`sim >= 0.78`) and Khuller–Leskovec best-single-item comparison — paired with read-time `MIND` + `TAME` gating.
+- **Cross-Turn `dedup_turns` & `LongContextReorder`:** Added bounded per-session `SessionContextDedupWindow` (automatically reset on Stage-B compaction) collapsing recently recalled `zenko://` URIs within 4 turns into compact `[in-context @ turn T]` L0 pointers, and applied outer-edge `apply_long_context_reorder` strictly to volatile Tier-3 tail injections (`<recalled_context>`, `<context_manifest>`) while leaving Tier-1/2 KV-cached prefix ordering untouched.
+
+### Anti-Over-Consolidation Guard & Dream Lint Feedback (`crates/zenko-memory/src/{algorithms,sqlite/context_graph}.rs`, `crates/zenko-runtime/src/dream.rs`)
+- **3-Gate Anti-Over-Consolidation (`evaluate_consolidation_guard`):** Enforced `CONSOLIDATION_MAX_REWRITE_DEPTH = 2`, whole-word normative/pitfall token retention (`>= 75%`, immune to substring traps), and immutable `[raw_provenance:...]` stamping across both `consolidate_memories_in_place` and Dream's automatic doc compression / `doc_patches`.
+- **Dream Hardening & Stage-0 Wiki Lint Remediation:** Screened Dream-extracted memories and doc patches with `screen_text_with_mind`, and fed top Stage-0 Project Brain + Hub Wiki `BrainLintIssue` findings directly into the Stage-1 Dream orientation prompt (`<stage0_wiki_lint_findings>`) instead of discarding them.
+
 ## [0.1.294] - 2026-12-24
 
 Shipped **Zenko Native Desktop App (`crates/zenko-desktop` on Tauri v2)**, replaced the brand mark and live favicon with a **theme-adaptive nine-tailed Kitsune vector emblem**, and promoted the user's **Warm Terracotta + Zenko Signature** customization profile to Zenko's canonical default.

@@ -397,6 +397,40 @@ async fn authorize_and_invoke(
         zenko_core::IfcSinkVerdict::Allow => {}
     }
 
+    // Memory & Wiki Anti-Poisoning Shield (`WriteChannel` taint gate + MIND injection defense):
+    // hard-blocks secrets, stealth Unicode, Base64 smuggling, and compositional hijack payloads
+    // on persistent memory/brain/wiki/OKF/KG/research writes, and escalates tainted-session writes.
+    match zenko_core::evaluate_memory_write_policy(
+        &tc.name,
+        &tc.arguments,
+        rt.is_session_untrusted_tainted(session_id),
+        &known_vault_secrets,
+    ) {
+        zenko_core::IfcSinkVerdict::Deny(reason) => {
+            rt.emit(AgentEvent::OrchestratorUpdated {
+                session_id: session_id.to_string(),
+                stage: zenko_core::ORCH_STAGE_SECURITY_GUARD.into(),
+                tier: zenko_core::ExecutionTier::Standard,
+                detail: format!("Memory Anti-Poisoning Shield blocked `{}` write", tc.name),
+                model: None,
+            });
+            return Ok(ToolOutput::err(reason));
+        }
+        zenko_core::IfcSinkVerdict::RequireApproval(reason) => {
+            if !rt.is_session_ifc_tool_approved(session_id, &tc.name) {
+                ifc_requires_approval = true;
+                rt.emit(AgentEvent::OrchestratorUpdated {
+                    session_id: session_id.to_string(),
+                    stage: zenko_core::ORCH_STAGE_SECURITY_GUARD.into(),
+                    tier: zenko_core::ExecutionTier::Standard,
+                    detail: reason,
+                    model: None,
+                });
+            }
+        }
+        zenko_core::IfcSinkVerdict::Allow => {}
+    }
+
     let hook_res = run_hooks(
         &cfg.hooks,
         &cfg.policy,

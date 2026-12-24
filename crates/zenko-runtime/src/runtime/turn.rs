@@ -1531,25 +1531,61 @@ impl AgentRuntime {
                         zenko_core::ContextRetrieveMode::Quick,
                         zenko_core::CONTEXT_RECON_MAX_HITS,
                     ) {
-                        let filtered_hits: Vec<_> = ctx_res
-                            .hits
-                            .into_iter()
-                            .filter(|h| h.final_score >= 0.28)
-                            .filter(|h| {
-                                !matches!(h.root, zenko_core::ContextRoot::Skills)
-                                    || !turn_recommended_skills.iter().any(|slug| {
-                                        h.uri.ends_with(&format!("/{slug}"))
-                                    })
-                            })
-                            .filter(|h| {
-                                !matches!(h.root, zenko_core::ContextRoot::Workflows)
-                                    || !turn_recommended_workflows.iter().any(|slug| {
-                                        h.uri.ends_with(&format!("/{slug}"))
-                                    })
-                            })
-                            .take(zenko_core::CONTEXT_RECON_MAX_HITS)
-                            .collect();
-                        if !filtered_hits.is_empty() {
+                        let tame_map = self.store.list_tame_trust_map(512).unwrap_or_default();
+                        let mut filtered_hits: Vec<(_, Option<String>)> = ctx_res
+                                .hits
+                                .into_iter()
+                                .filter(|h| h.final_score >= 0.28)
+                                .filter(|h| {
+                                    !matches!(h.root, zenko_core::ContextRoot::Skills)
+                                        || !turn_recommended_skills.iter().any(|slug| {
+                                            h.uri.ends_with(&format!("/{slug}"))
+                                        })
+                                })
+                                .filter(|h| {
+                                    !matches!(h.root, zenko_core::ContextRoot::Workflows)
+                                        || !turn_recommended_workflows.iter().any(|slug| {
+                                            h.uri.ends_with(&format!("/{slug}"))
+                                        })
+                                })
+                                // Read-time MIND guard: block recalled snippets carrying stealth Unicode/hijack directives.
+                                .filter(|h| {
+                                    zenko_core::screen_text_with_mind(&h.snippet).allowed
+                                        && zenko_core::screen_text_with_mind(&h.title).allowed
+                                })
+                                .filter_map(|mut h| {
+                                    let key = h.uri.to_ascii_lowercase();
+                                    match tame_map.get(&key).map(|r| r.evaluate()) {
+                                        Some(zenko_core::TameVerdict::BlockMisevolved { .. }) => {
+                                            None
+                                        }
+                                        Some(zenko_core::TameVerdict::Attenuate {
+                                            factor,
+                                            warning,
+                                        }) => {
+                                            h.final_score *= factor;
+                                            Some((h, Some(warning)))
+                                        }
+                                        Some(zenko_core::TameVerdict::SafeBoost(boost)) => {
+                                            h.final_score *= boost;
+                                            Some((h, None))
+                                        }
+                                        Some(zenko_core::TameVerdict::Pass) | None => {
+                                            Some((h, None))
+                                        }
+                                    }
+                                })
+                                .take(zenko_core::CONTEXT_RECON_MAX_HITS)
+                                .collect();
+                        filtered_hits.sort_by(|a, b| {
+                            b.0.final_score
+                                .total_cmp(&a.0.final_score)
+                                .then_with(|| a.0.uri.cmp(&b.0.uri))
+                        });
+                        // Outer-edge LongContextReorder on volatile Tier-3 tail recall.
+                        let ordered_hits = zenko_memory::apply_long_context_reorder(filtered_hits);
+                        if !ordered_hits.is_empty() {
+                            let recall_turn = self.next_session_recall_turn(&session_id);
                             let traj_line: Vec<String> = ctx_res
                                 .trajectory
                                 .into_iter()
@@ -1561,18 +1597,37 @@ impl AgentRuntime {
                                  High-signal cross-store `zenko://` context auto-recalled for this turn — inspect L1/L2 on demand via `read_file(path=\"zenko://...\", mode=\"l1\"|\"l2\")`:\n",
                                 traj_line.join(" -> ")
                             );
-                            for hit in filtered_hits {
+                            for (hit, tame_warn) in ordered_hits {
                                 adaptive_loop.track_recalled_uri(hit.uri.clone());
                                 let rel_tag = match hit.relation_boost > 0.0 {
                                     true => format!(" +rel:{:.2}", hit.relation_boost),
                                     false => String::new(),
                                 };
-                                ctx_block.push_str(&format!(
-                                    "- `{}` ({:.2}{rel_tag}): {}\n",
-                                    hit.uri,
-                                    hit.final_score,
-                                    compact_preview(&hit.snippet, 120)
-                                ));
+                                let warn_tag = tame_warn
+                                    .as_deref()
+                                    .map(|w| format!(" [{w}]"))
+                                    .unwrap_or_default();
+                                match self.classify_session_context_dedup(
+                                    &session_id,
+                                    &hit.uri,
+                                    recall_turn,
+                                ) {
+                                    zenko_memory::DedupAction::CollapseToPointer { prior_turn } => {
+                                        ctx_block.push_str(&format!(
+                                            "- `{}` [in-context @ turn {prior_turn}]{warn_tag}: {}\n",
+                                            hit.uri,
+                                            compact_preview(&hit.title, 72)
+                                        ));
+                                    }
+                                    zenko_memory::DedupAction::EmitFull => {
+                                        ctx_block.push_str(&format!(
+                                            "- `{}` ({:.2}{rel_tag}){warn_tag}: {}\n",
+                                            hit.uri,
+                                            hit.final_score,
+                                            compact_preview(&hit.snippet, 120)
+                                        ));
+                                    }
+                                }
                             }
                             ctx_block.push_str("</recalled_context>");
                             tail_builder.push(
@@ -4289,6 +4344,22 @@ impl AgentRuntime {
                 adaptive_loop.recalled_uris(),
                 ended_with_final_text,
                 turn_tool_errors,
+            );
+            // Update TAME Executor-Evaluator `(utility_ema, safety_ema)` ledger for recalled URIs.
+            let tame_utility = match (ended_with_final_text, turn_tool_errors) {
+                (true, 0) => 0.90,
+                (true, _) => 0.65,
+                (false, _) => 0.25,
+            };
+            let tame_safety = match self.session_quarantined_count(&session_id) > 0 {
+                true => 0.70,
+                false => 1.0,
+            };
+            let _ = self.store.record_tame_observations(
+                adaptive_loop.recalled_uris(),
+                tame_utility,
+                tame_safety,
+                None,
             );
             let _ = self
                 .store

@@ -8,6 +8,7 @@ pub mod greeting;
 pub mod host_probe;
 pub mod knowledge_graph;
 pub mod okf;
+pub mod packer;
 pub mod packs;
 pub mod research_dossier;
 pub mod resources;
@@ -23,12 +24,14 @@ pub mod turboquant;
 pub mod workflows;
 
 pub use algorithms::{
-    FtsQueryPlan, build_fts5_queries, build_fts5_query_plan, compute_simhash64,
-    extract_memory_file_paths, extract_searchable_event_text, filter_query_terms,
-    find_missing_workspace_paths, hamming_distance, hybrid_memory_score,
-    hybrid_memory_score_with_vector, is_generic_code_term, parse_since_window,
-    project_scope_for_workspace, relaxed_term_overlap, resolve_git_root, sanitize_memory_text,
-    sanitize_memory_text_with_secrets, shingle_jaccard, tokenize_terms,
+    ConsolidationGuardVerdict, FtsQueryPlan, build_fts5_queries, build_fts5_query_plan,
+    compute_simhash64, evaluate_consolidation_guard, extract_consolidation_depth,
+    extract_consolidation_provenance, extract_memory_file_paths, extract_normative_tokens,
+    extract_searchable_event_text, filter_query_terms, find_missing_workspace_paths,
+    hamming_distance, hybrid_memory_score, hybrid_memory_score_with_vector, is_generic_code_term,
+    parse_since_window, project_scope_for_workspace, relaxed_term_overlap, resolve_git_root,
+    sanitize_memory_text, sanitize_memory_text_with_secrets, shingle_jaccard,
+    stamp_consolidation_metadata, tokenize_terms,
 };
 pub use builtin_skills::builtin_skills;
 pub use compress::{MarkdownCompressionOutcome, compress_markdown_doc};
@@ -47,6 +50,10 @@ pub use host_probe::{
 };
 pub use packs::{
     export_capability_pack, export_skill_with_adapter, import_capability_pack,
+};
+pub use packer::{
+    DedupAction, PackCandidate, PackTier, PackedItem, SessionContextDedupWindow,
+    apply_long_context_reorder, pack_submodular_celf,
 };
 pub use resources::{commit_session_window, mount_resource_tree, sanitize_resource_slug};
 pub use skill_conflict::{

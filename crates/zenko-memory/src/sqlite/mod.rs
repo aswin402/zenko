@@ -628,6 +628,18 @@ impl SqliteStore {
                 CREATE INDEX IF NOT EXISTS idx_context_outcomes_utility
                     ON context_outcomes(utility_score DESC, recalls DESC);
 
+                CREATE TABLE IF NOT EXISTS tame_trust_ledger (
+                    uri TEXT PRIMARY KEY,
+                    utility_ema REAL NOT NULL DEFAULT 0.5,
+                    safety_ema REAL NOT NULL DEFAULT 1.0,
+                    observations INTEGER NOT NULL DEFAULT 0,
+                    safety_violations INTEGER NOT NULL DEFAULT 0,
+                    last_violation_reason TEXT,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_tame_trust_safety
+                    ON tame_trust_ledger(safety_ema ASC, safety_violations DESC);
+
                 CREATE TABLE IF NOT EXISTS workflow_runs (
                     id TEXT PRIMARY KEY,
                     workflow_slug TEXT NOT NULL,

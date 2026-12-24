@@ -494,6 +494,10 @@ pub(crate) struct SessionControl {
     /// Session-scoped skills already loaded via `skill_view` since session boot or last
     /// Stage-B compaction checkpoint (enforces cross-turn Loaded-Skill Idempotence).
     loaded_skills: Mutex<BTreeSet<String>>,
+    /// Per-session cross-turn `zenko://` recall deduplication window (`dedup_turns`),
+    /// reset cleanly alongside `loaded_skills` on Stage-B compaction.
+    context_dedup: Mutex<zenko_memory::SessionContextDedupWindow>,
+    recall_turn_counter: AtomicUsize,
     last_microcompact_cut: AtomicUsize,
     last_search_query: Mutex<Option<(String, Vec<String>)>>,
     last_succeeded_tool: Mutex<Option<String>>,
@@ -5173,6 +5177,30 @@ impl AgentRuntime {
         if let Ok(mut set) = ctrl.loaded_skills.lock() {
             set.clear();
         }
+        if let Ok(mut dedup) = ctrl.context_dedup.lock() {
+            dedup.clear();
+        }
+    }
+
+    pub(crate) fn next_session_recall_turn(&self, session_id: &str) -> usize {
+        let ctrl = self.session_control(session_id);
+        ctrl.recall_turn_counter
+            .fetch_add(1, Ordering::AcqRel)
+            .saturating_add(1)
+    }
+
+    pub(crate) fn classify_session_context_dedup(
+        &self,
+        session_id: &str,
+        uri: &str,
+        turn_idx: usize,
+    ) -> zenko_memory::DedupAction {
+        let ctrl = self.session_control(session_id);
+        ctrl.context_dedup
+            .lock()
+            .ok()
+            .map(|mut win| win.classify_and_record(uri, turn_idx))
+            .unwrap_or(zenko_memory::DedupAction::EmitFull)
     }
 
     pub(crate) fn snapshot_anchored_reminders(

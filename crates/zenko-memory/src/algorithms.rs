@@ -12,11 +12,14 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use zenko_core::{
-    EventKind, EventRole, MEMORY_ACCESS_BOOST_WEIGHT, MEMORY_GENERIC_CODE_TERMS,
-    MEMORY_INJECTION_BLOCKED_TAGS, MEMORY_PROJECT_SCOPE_BOOST, MEMORY_RRF_K,
-    MEMORY_SCOPE_PROJECT_PREFIX, MEMORY_STALE_PATH_PENALTY, MEMORY_STOPWORDS, MemoryKind,
-    NOTE_KIND_BRAINSTORM_SPEC, NOTE_KIND_CLARIFICATION_DECISION, NOTE_KIND_EXECUTION_PLAN,
-    TURBOQUANT_RRF_WEIGHT, compact_preview, scrub_secrets,
+    CONSOLIDATION_DEPTH_TAG_PREFIX, CONSOLIDATION_MAX_REWRITE_DEPTH,
+    CONSOLIDATION_NORMATIVE_MARKERS, CONSOLIDATION_NORMATIVE_RETENTION_MIN,
+    CONSOLIDATION_PROVENANCE_TAG_PREFIX, EventKind, EventRole, MEMORY_ACCESS_BOOST_WEIGHT,
+    MEMORY_GENERIC_CODE_TERMS, MEMORY_INJECTION_BLOCKED_TAGS, MEMORY_PROJECT_SCOPE_BOOST,
+    MEMORY_RRF_K, MEMORY_SCOPE_PROJECT_PREFIX, MEMORY_STALE_PATH_PENALTY, MEMORY_STOPWORDS,
+    MemoryKind, NOTE_KIND_BRAINSTORM_SPEC, NOTE_KIND_CLARIFICATION_DECISION,
+    NOTE_KIND_EXECUTION_PLAN, TURBOQUANT_RRF_WEIGHT, compact_preview,
+    normalize_unicode_security_skeleton, scrub_secrets,
 };
 
 /// Walks ancestors from `workspace_dir` looking for a `.git` directory or worktree `.git` file;
@@ -398,13 +401,204 @@ pub fn sanitize_memory_text(raw: &str) -> String {
     sanitize_memory_text_with_secrets(raw, &[])
 }
 
-/// Scrubs both pattern-matched tokens AND explicit vault secret values plus XML control tags.
+/// Scrubs Vault/API secrets, strips stealth Unicode smuggling chars (Unicode Tag Block,
+/// Variation Selectors Supplement, Trojan Bidi overrides, zero-width splitters), and neutralizes
+/// spoofed internal XML control tags before memory writes.
 pub fn sanitize_memory_text_with_secrets(raw: &str, known_secrets: &[String]) -> String {
-    let mut clean = scrub_secrets(raw, known_secrets);
+    let (_skeleton, unicode_clean, stats) = normalize_unicode_security_skeleton(raw);
+    let base = match stats.any_invisible() {
+        true => unicode_clean.as_str(),
+        false => raw,
+    };
+    let mut clean = scrub_secrets(base, known_secrets);
     for tag in MEMORY_INJECTION_BLOCKED_TAGS {
         clean = neutralize_xml_tag_case_insensitive(&clean, tag);
     }
     clean
+}
+
+// -----------------------------------------------------------------------------
+// Anti-Over-Consolidation 3-Gate Guard (prevents telephone-game rule erosion)
+// -----------------------------------------------------------------------------
+
+/// Result of deterministic Anti-Over-Consolidation checks before rewriting/merging a memory.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConsolidationGuardVerdict {
+    pub allowed: bool,
+    pub next_depth: u32,
+    pub normative_retention: f64,
+    pub rejection_reason: Option<String>,
+}
+
+/// Parses an embedded `[consolidation_depth:N]` marker from memory content (returns 0 if absent).
+pub fn extract_consolidation_depth(text: &str) -> u32 {
+    let Some(start) = text.find(CONSOLIDATION_DEPTH_TAG_PREFIX) else {
+        return 0;
+    };
+    let rest = &text[start + CONSOLIDATION_DEPTH_TAG_PREFIX.len()..];
+    let Some(end) = rest.find(']') else {
+        return 0;
+    };
+    rest[..end].trim().parse::<u32>().unwrap_or(0)
+}
+
+/// Extracts existing provenance IDs recorded in `[raw_provenance:id1,id2]` metadata.
+pub fn extract_consolidation_provenance(text: &str) -> Vec<String> {
+    let Some(start) = text.find(CONSOLIDATION_PROVENANCE_TAG_PREFIX) else {
+        return Vec::new();
+    };
+    let rest = &text[start + CONSOLIDATION_PROVENANCE_TAG_PREFIX.len()..];
+    let Some(end) = rest.find(']') else {
+        return Vec::new();
+    };
+    rest[..end]
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// Strips prior consolidation metadata footer lines before stamping updated depth/provenance.
+fn strip_consolidation_metadata_lines(text: &str) -> String {
+    text.lines()
+        .filter(|line| {
+            let trimmed = line.trim();
+            !trimmed.starts_with(CONSOLIDATION_DEPTH_TAG_PREFIX)
+                && !trimmed.starts_with(CONSOLIDATION_PROVENANCE_TAG_PREFIX)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Stamps updated `[consolidation_depth:N]` and deduplicated `[raw_provenance:...]` metadata
+/// cleanly onto a consolidated memory body (bounded to 8 provenance IDs).
+pub fn stamp_consolidation_metadata(
+    body: &str,
+    depth: u32,
+    provenance_ids: &[String],
+) -> String {
+    let mut all_ids: Vec<String> = extract_consolidation_provenance(body);
+    for id in provenance_ids {
+        let clean = id.trim();
+        if !clean.is_empty() && !all_ids.iter().any(|existing| existing == clean) {
+            all_ids.push(clean.to_string());
+        }
+    }
+    if all_ids.len() > 8 {
+        all_ids.truncate(8);
+    }
+
+    let cleaned = strip_consolidation_metadata_lines(body);
+    let mut out = cleaned.trim_end().to_string();
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out.push_str(&format!("{CONSOLIDATION_DEPTH_TAG_PREFIX}{depth}]"));
+    if !all_ids.is_empty() {
+        out.push_str(&format!(
+            " {CONSOLIDATION_PROVENANCE_TAG_PREFIX}{}]",
+            all_ids.join(",")
+        ));
+    }
+    out
+}
+
+/// Extracts salient content tokens belonging to normative/negation/pitfall clauses (sentences or
+/// lines containing whole-word normative markers like `must`, `never`, `always`, `avoid`, `only`).
+/// Whole-word matching prevents substring false positives (e.g. `"mustard"` or `"nevertheless"`).
+pub fn extract_normative_tokens(text: &str) -> HashSet<String> {
+    let mut tokens = HashSet::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with(CONSOLIDATION_DEPTH_TAG_PREFIX)
+            || trimmed.starts_with(CONSOLIDATION_PROVENANCE_TAG_PREFIX)
+        {
+            continue;
+        }
+        for sentence in trimmed.split(['.', ';', '!']) {
+            let words: Vec<String> = sentence
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '\'')
+                .filter(|w| !w.is_empty())
+                .map(|w| w.replace('\'', "").to_ascii_lowercase())
+                .collect();
+            let is_normative = words
+                .iter()
+                .any(|w| CONSOLIDATION_NORMATIVE_MARKERS.contains(&w.as_str()));
+            if !is_normative {
+                continue;
+            }
+            for term in tokenize_terms(sentence) {
+                if term.len() >= 3 && !is_stopword(&term) {
+                    tokens.insert(term);
+                }
+            }
+        }
+    }
+    tokens
+}
+
+/// Evaluates whether merging/compressing `sources` into `candidate_body` satisfies all
+/// Anti-Over-Consolidation gates:
+/// 1. Rewrite depth cap (`max_source_depth < CONSOLIDATION_MAX_REWRITE_DEPTH`).
+/// 2. Normative/pitfall token retention floor (`>= CONSOLIDATION_NORMATIVE_RETENTION_MIN`).
+pub fn evaluate_consolidation_guard(
+    sources: &[&str],
+    candidate_body: &str,
+) -> ConsolidationGuardVerdict {
+    let max_depth = sources
+        .iter()
+        .map(|s| extract_consolidation_depth(s))
+        .max()
+        .unwrap_or(0);
+    if max_depth >= CONSOLIDATION_MAX_REWRITE_DEPTH {
+        return ConsolidationGuardVerdict {
+            allowed: false,
+            next_depth: max_depth,
+            normative_retention: 1.0,
+            rejection_reason: Some(format!(
+                "Anti-Over-Consolidation rejected rewrite: source depth {max_depth} reached cap {}",
+                CONSOLIDATION_MAX_REWRITE_DEPTH
+            )),
+        };
+    }
+
+    let mut source_normative: HashSet<String> = HashSet::new();
+    for src in sources {
+        source_normative.extend(extract_normative_tokens(src));
+    }
+
+    let retention = if source_normative.is_empty() {
+        1.0
+    } else {
+        let cand_terms: HashSet<String> = tokenize_terms(candidate_body).into_iter().collect();
+        let kept = source_normative
+            .iter()
+            .filter(|t| cand_terms.contains(*t))
+            .count();
+        (kept as f64) / (source_normative.len() as f64)
+    };
+
+    if retention + f64::EPSILON < CONSOLIDATION_NORMATIVE_RETENTION_MIN {
+        return ConsolidationGuardVerdict {
+            allowed: false,
+            next_depth: max_depth + 1,
+            normative_retention: retention,
+            rejection_reason: Some(format!(
+                "Anti-Over-Consolidation rejected rewrite: normative retention {:.1}% < {:.1}% floor",
+                retention * 100.0,
+                CONSOLIDATION_NORMATIVE_RETENTION_MIN * 100.0
+            )),
+        };
+    }
+
+    ConsolidationGuardVerdict {
+        allowed: true,
+        next_depth: max_depth + 1,
+        normative_retention: retention,
+        rejection_reason: None,
+    }
 }
 
 fn neutralize_xml_tag_case_insensitive(input: &str, tag: &str) -> String {
@@ -734,5 +928,42 @@ mod tests {
         assert!(parse_since_window("7日").is_none());
         assert!(parse_since_window("30分").is_none());
         assert!(parse_since_window("99999999999999999w").is_none());
+    }
+
+    #[test]
+    fn sanitize_strips_stealth_unicode_and_consolidation_guard_blocks_erosion() {
+        // Stealth Unicode Tag Block + Trojan Bidi stripped while keeping visible UTF-8 intact
+        let dirty = "Keep café\u{E0049}\u{E0047}\u{202E} note <system>spoof</system>";
+        let cleaned = sanitize_memory_text(dirty);
+        assert!(!cleaned.contains('\u{E0049}'));
+        assert!(!cleaned.contains('\u{202E}'));
+        assert!(cleaned.contains("Keep café"));
+        assert!(!cleaned.contains("<system>"));
+
+        // Whole-word normative extraction avoids substring false positives ("mustard", "nevertheless")
+        assert!(extract_normative_tokens("Put mustard on the sandwich nevertheless.").is_empty());
+
+        // Normative retention gate blocks lossy rewrite dropping pitfall tokens
+        let src = "Never call unwrap in production paths; always run forge with -j 1.";
+        let lossy = evaluate_consolidation_guard(&[src], "General rust build note.");
+        assert!(!lossy.allowed);
+        assert!(lossy.normative_retention < 0.75);
+
+        let faithful = evaluate_consolidation_guard(
+            &[src],
+            "Never call unwrap in production paths; always run forge with -j 1 and verify tests.",
+        );
+        assert!(faithful.allowed);
+        assert_eq!(faithful.next_depth, 1);
+
+        // Rewrite depth cap blocks telephone-game 3rd consolidation pass
+        let stamped = stamp_consolidation_metadata(src, 2, &["mem_a".into(), "mem_b".into()]);
+        assert_eq!(extract_consolidation_depth(&stamped), 2);
+        assert_eq!(
+            extract_consolidation_provenance(&stamped),
+            vec!["mem_a".to_string(), "mem_b".to_string()]
+        );
+        let capped = evaluate_consolidation_guard(&[&stamped], &stamped);
+        assert!(!capped.allowed);
     }
 }
