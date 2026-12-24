@@ -587,6 +587,7 @@ export function classifyMediaGenerationTool(
       ?.trim()
       .toLowerCase()
 
+    if (fmtHint === 'pdf') return null
     if (fmtHint) {
       if (VIDEO_FORMAT_EXTS.has(fmtHint)) kind = 'video'
       else if (SVG_FORMAT_EXTS.has(fmtHint)) kind = 'svg'

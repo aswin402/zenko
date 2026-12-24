@@ -32,6 +32,7 @@ pub mod svg_path;
 pub mod templates;
 pub mod text_shape;
 pub mod timeline;
+pub mod vector_ops;
 
 pub use audio_dsp::{
     AudioAnalysisReport, DEFAULT_STUDIO_AUDIO_RATE, DecodedMonoAudio, SOUNDTRACK_KINDS, SfxEvent,
@@ -121,10 +122,14 @@ pub use timeline::{
     CaptionCue, CompiledMotionTimeline, CompiledSceneEntry, EntrancePreset, MotionProperty,
     MotionSceneSpec, MotionTrack, SceneTransitionKind, StudioMotionSpec,
 };
+pub use vector_ops::{
+    PATH_BOOLEAN_OPS, PathBooleanOp, PathSample, PathSampler, RepeaterMode, boolean_bez_paths,
+    boolean_svg_d_list, offset_bez_path, render_scene_to_pdf, simplify_bez_path,
+};
 
 use serde_json::Value;
 
-/// Renders a `StudioCanvasSpec` to the requested output format (`svg`, `png`, or `webp`)
+/// Renders a `StudioCanvasSpec` to the requested output format (`svg`, `png`, `webp`, or `pdf`)
 /// along with a structured `StudioRenderReceipt` containing layout/contrast QA metrics.
 pub fn render_studio_scene(
     spec: &StudioCanvasSpec,
@@ -135,6 +140,7 @@ pub fn render_studio_scene(
         StudioImageFormat::Svg => render_scene_to_svg(&resolved).into_bytes(),
         StudioImageFormat::Png => render_scene_to_png(&resolved)?,
         StudioImageFormat::Webp => render_scene_to_webp(&resolved)?,
+        StudioImageFormat::Pdf => render_scene_to_pdf(&resolved)?,
     };
     let receipt = StudioRenderReceipt {
         format: format.extension().to_string(),
@@ -1493,5 +1499,139 @@ LUT_3D_SIZE 2
             diff_max <= 1,
             "static-prefix cache diverged from fresh render by {diff_max} LSB"
         );
+    }
+
+    #[test]
+    fn wave2_vector_booleans_offset_repeater_text_on_path_and_vector_pdf() {
+        // 1. Exact Planar Path Booleans: two overlapping 100x100 squares offset by (50, 0)
+        //    Area(A) = 10_000, Area(B) = 10_000, Intersection = 5_000, Union = 15_000,
+        //    Subtract(A-B) = 5_000, Exclude(A^B) = 10_000.
+        let sq_a = "M 100 100 L 200 100 L 200 200 L 100 200 Z".to_string();
+        let sq_b = "M 150 100 L 250 100 L 250 200 L 150 200 Z".to_string();
+
+        let area_of = |bp: &vello_cpu::kurbo::BezPath| -> f64 {
+            use vello_cpu::kurbo::Shape;
+            bp.area().abs()
+        };
+
+        let unite = boolean_svg_d_list(&[sq_a.clone(), sq_b.clone()], PathBooleanOp::Unite, None, None)
+            .expect("unite");
+        assert!(
+            (area_of(&unite) - 15_000.0).abs() < 80.0,
+            "unite area expected ~15000, got {}",
+            area_of(&unite)
+        );
+
+        let sub = boolean_svg_d_list(&[sq_a.clone(), sq_b.clone()], PathBooleanOp::Subtract, None, None)
+            .expect("subtract");
+        assert!(
+            (area_of(&sub) - 5_000.0).abs() < 80.0,
+            "subtract area expected ~5000, got {}",
+            area_of(&sub)
+        );
+
+        let inter = boolean_svg_d_list(&[sq_a.clone(), sq_b.clone()], PathBooleanOp::Intersect, None, None)
+            .expect("intersect");
+        assert!(
+            (area_of(&inter) - 5_000.0).abs() < 80.0,
+            "intersect area expected ~5000, got {}",
+            area_of(&inter)
+        );
+
+        let excl = boolean_svg_d_list(&[sq_a.clone(), sq_b.clone()], PathBooleanOp::Exclude, None, None)
+            .expect("exclude");
+        assert!(
+            (area_of(&excl) - 10_000.0).abs() < 120.0,
+            "exclude area expected ~10000, got {}",
+            area_of(&excl)
+        );
+
+        // 2. Offset Path (+10px around 100x100 square -> 120x120 = 14_400 area) & RDP simplify
+        let sq_bp = parse_svg_path_d(&sq_a);
+        let expanded = offset_bez_path(&sq_bp, 10.0, 4.0);
+        assert!(
+            (area_of(&expanded) - 14_400.0).abs() < 120.0,
+            "offset(+10) area expected ~14400, got {}",
+            area_of(&expanded)
+        );
+        let simplified = simplify_bez_path(&expanded, 0.5);
+        assert!(!simplified.elements().is_empty());
+
+        // 3. Full Scene combining PathBoolean (crescent/cutout) + Radial Repeater + MirrorXy Repeater
+        //    + TextOnPath rendered cleanly to SVG, PNG, AND direct Vector PDF!
+        let spec = StudioCanvasSpec {
+            width: Some(600),
+            height: Some(600),
+            title: Some("Wave 2 Pro Vector Badge".into()),
+            layers: vec![
+                SceneNode::PathBoolean {
+                    op: PathBooleanOp::Subtract,
+                    paths: vec![sq_a, sq_b],
+                    offset_px: Some(4.0),
+                    simplify_px: Some(0.5),
+                    dashed: false,
+                    style: BoxStyle {
+                        fill: Some(PaintSpec::Color("accent".into())),
+                        stroke: Some("fg".into()),
+                        stroke_width: Some(2.0),
+                        ..Default::default()
+                    },
+                },
+                SceneNode::Repeater {
+                    mode: RepeaterMode::Radial,
+                    count: 12,
+                    cols: None,
+                    rows: None,
+                    radius: Some(150.0),
+                    spacing_x: None,
+                    spacing_y: None,
+                    center_x: Some(300.0),
+                    center_y: Some(300.0),
+                    start_angle_deg: Some(0.0),
+                    sweep_deg: 360.0,
+                    rotate_items: true,
+                    scale_step: None,
+                    opacity_step: None,
+                    child: Box::new(SceneNode::Circle {
+                        cx: 300.0,
+                        cy: 300.0,
+                        r: 8.0,
+                        style: BoxStyle {
+                            fill: Some(PaintSpec::Color("accent".into())),
+                            ..Default::default()
+                        },
+                    }),
+                    style: BoxStyle::default(),
+                },
+                SceneNode::TextOnPath {
+                    text: "ZENKO PRO VECTOR ENGINE".into(),
+                    d: "M 140 300 A 160 160 0 1 1 460 300".into(),
+                    size: Some(20.0),
+                    bold: true,
+                    italic: false,
+                    mono: false,
+                    color: Some("fg".into()),
+                    letter_spacing: Some(2.0),
+                    start_offset: None,
+                    baseline_shift: Some(-10.0),
+                    align: TextAlign::Center,
+                    style: BoxStyle::default(),
+                },
+            ],
+            ..Default::default()
+        };
+
+        let (svg_bytes, svg_rcpt) = render_studio_scene(&spec, StudioImageFormat::Svg).expect("wave2 svg");
+        let svg_str = String::from_utf8(svg_bytes).expect("utf8 svg");
+        assert!(svg_str.contains("rotate("), "expected rotated curved glyphs in SVG");
+        assert!(svg_rcpt.audit.draw_command_count >= 30);
+
+        let (png_bytes, _) = render_studio_scene(&spec, StudioImageFormat::Png).expect("wave2 png");
+        assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let (pdf_bytes, pdf_rcpt) = render_studio_scene(&spec, StudioImageFormat::Pdf).expect("wave2 vector pdf");
+        assert!(pdf_bytes.starts_with(b"%PDF-"), "expected valid PDF header");
+        assert_eq!(pdf_rcpt.format, "pdf");
+        assert!(pdf_bytes.len() > 1024);
     }
 }

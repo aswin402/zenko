@@ -841,6 +841,31 @@ fn hash_draw_cmd(cmd: &DrawCmd) -> u64 {
             h.f32(*letter_spacing);
             h.f32(*opacity);
         }
+        DrawCmd::RotatedText {
+            text,
+            x,
+            baseline_y,
+            size_px,
+            style,
+            color,
+            rotation_deg,
+            opacity,
+        } => {
+            h.u8(10);
+            h.bytes(text.as_bytes());
+            h.f32(*x);
+            h.f32(*baseline_y);
+            h.f32(*size_px);
+            h.u8(match style {
+                StudioFontStyle::Regular => 1,
+                StudioFontStyle::Bold => 2,
+                StudioFontStyle::Italic => 3,
+                StudioFontStyle::Mono => 4,
+            });
+            h.rgba(*color);
+            h.f32(*rotation_deg);
+            h.f32(*opacity);
+        }
         DrawCmd::RasterImage {
             x,
             y,
@@ -1077,6 +1102,31 @@ fn draw_command_slice(
                 if glyphs.is_empty() {
                     continue;
                 }
+                ctx.set_paint(apply_opacity(*color, *opacity).to_vello_color());
+                let font_data = fonts.font_data(*style);
+                let _ = ctx
+                    .glyph_run(resources, font_data)
+                    .font_size(*size_px)
+                    .fill_glyphs(glyphs.into_iter());
+            }
+            DrawCmd::RotatedText {
+                text,
+                x,
+                baseline_y,
+                size_px,
+                style,
+                color,
+                rotation_deg,
+                opacity,
+            } => {
+                if *opacity <= 0.001 || text.is_empty() {
+                    continue;
+                }
+                let (glyphs, _) = fonts.shape_line(text, *size_px, *style, *x, *baseline_y, 0.0);
+                if glyphs.is_empty() {
+                    continue;
+                }
+                apply_rotation(ctx, *x, *baseline_y, *rotation_deg);
                 ctx.set_paint(apply_opacity(*color, *opacity).to_vello_color());
                 let font_data = fonts.font_data(*style);
                 let _ = ctx

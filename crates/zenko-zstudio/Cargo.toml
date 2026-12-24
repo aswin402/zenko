@@ -12,6 +12,7 @@ description = "Zenko ZStudio — 100% pure-Rust browserless visual media, SVG, d
 flate2.workspace = true
 gif.workspace = true
 image-webp.workspace = true
+krilla.workspace = true
 png.workspace = true
 rustybuzz.workspace = true
 serde.workspace = true

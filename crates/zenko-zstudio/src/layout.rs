@@ -16,9 +16,12 @@ use crate::scene::{
 };
 use crate::svg_path::{interpolate_bez_path, parse_svg_path_d, trim_bez_path};
 use crate::text_shape::{StudioFontSet, StudioFontStyle};
+use crate::vector_ops::{
+    PathSampler, RepeaterMode, boolean_svg_d_list,
+};
 use std::f32::consts::PI;
 use std::sync::Arc;
-use vello_cpu::kurbo::BezPath;
+use vello_cpu::kurbo::{Affine, BezPath};
 use zenko_zcraft::charts::{ChartKind, ChartSpec, chart_series_color, nice_axis_ceil};
 use zenko_zcraft::constants::{DocumentTheme, QR_INK_DARK, QR_QUIET_LIGHT};
 use zenko_zcraft::qr::encode_qr_matrix;
@@ -108,6 +111,16 @@ pub enum DrawCmd {
         style: StudioFontStyle,
         color: Rgba8,
         letter_spacing: f32,
+        opacity: f32,
+    },
+    RotatedText {
+        text: String,
+        x: f32,
+        baseline_y: f32,
+        size_px: f32,
+        style: StudioFontStyle,
+        color: Rgba8,
+        rotation_deg: f32,
         opacity: f32,
     },
     RasterImage {
@@ -430,7 +443,10 @@ fn node_flex(node: &SceneNode) -> f32 {
         SceneNode::Circle { .. }
         | SceneNode::Ellipse { .. }
         | SceneNode::Line { .. }
-        | SceneNode::Path { .. } => 0.0,
+        | SceneNode::Path { .. }
+        | SceneNode::PathBoolean { .. }
+        | SceneNode::Repeater { .. }
+        | SceneNode::TextOnPath { .. } => 0.0,
     }
 }
 
@@ -569,7 +585,10 @@ fn measure_node(ctx: &LayoutCtx<'_>, node: &SceneNode, avail_w: f32, avail_h: f3
         SceneNode::Circle { r, .. } => (r * 2.0, r * 2.0),
         SceneNode::Ellipse { rx, ry, .. } => (rx * 2.0, ry * 2.0),
         SceneNode::Line { x1, y1, x2, y2, .. } => ((x2 - x1).abs(), (y2 - y1).abs()),
-        SceneNode::Path { style, .. } => {
+        SceneNode::Path { style, .. }
+        | SceneNode::PathBoolean { style, .. }
+        | SceneNode::Repeater { style, .. }
+        | SceneNode::TextOnPath { style, .. } => {
             (style.width.unwrap_or(avail_w), style.height.unwrap_or(160.0))
         }
         SceneNode::AnimatedCounter { label, size, style, .. } => {
@@ -1660,6 +1679,168 @@ fn layout_node(
                 stroke,
                 opacity: op,
             });
+            Ok(())
+        }
+        SceneNode::PathBoolean {
+            op: bool_op,
+            paths,
+            offset_px,
+            simplify_px,
+            dashed,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let combined = boolean_svg_d_list(paths, *bool_op, *offset_px, *simplify_px)?;
+            let fill = style
+                .fill
+                .as_ref()
+                .and_then(|s| ResolvedPaint::from_spec(s, (x, y, w, h), ctx.theme));
+            let stroke = style
+                .stroke
+                .as_deref()
+                .and_then(|s| Rgba8::resolve(s, ctx.theme))
+                .map(|c| (c, style.stroke_width.unwrap_or(2.0).max(0.5), *dashed));
+            ctx.commands.push(DrawCmd::Path {
+                path: combined,
+                fill,
+                stroke,
+                opacity: op,
+            });
+            Ok(())
+        }
+        SceneNode::Repeater {
+            mode,
+            count,
+            cols,
+            rows,
+            radius,
+            spacing_x,
+            spacing_y,
+            center_x,
+            center_y,
+            start_angle_deg,
+            sweep_deg,
+            rotate_items,
+            scale_step,
+            opacity_step,
+            child,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let pivot_x = center_x.unwrap_or(x + w * 0.5);
+            let pivot_y = center_y.unwrap_or(y + h * 0.5);
+            let start_idx = ctx.commands.len();
+            layout_node(ctx, child, x, y, w, h, parent_bg, 1.0, depth + 1)?;
+            let template_cmds = ctx.commands.split_off(start_idx);
+            if template_cmds.is_empty() {
+                return Ok(());
+            }
+
+            let instances = build_repeater_instances(
+                *mode,
+                (*count).clamp(1, 128),
+                *cols,
+                *rows,
+                radius.unwrap_or(0.0),
+                spacing_x.unwrap_or(48.0),
+                spacing_y.unwrap_or(48.0),
+                start_angle_deg.unwrap_or(0.0),
+                *sweep_deg,
+                *rotate_items,
+                scale_step.unwrap_or(0.0),
+                opacity_step.unwrap_or(0.0),
+            );
+
+            for (dx, dy, rot_deg, sx, sy, inst_op) in instances {
+                let final_op = (op * inst_op).clamp(0.0, 1.0);
+                if final_op <= 0.001 {
+                    continue;
+                }
+                for tmpl in &template_cmds {
+                    ctx.commands.push(transform_draw_cmd(
+                        tmpl, pivot_x, pivot_y, dx, dy, rot_deg, sx, sy, final_op,
+                    ));
+                }
+            }
+            Ok(())
+        }
+        SceneNode::TextOnPath {
+            text,
+            d,
+            size,
+            bold,
+            italic,
+            mono,
+            color,
+            letter_spacing,
+            start_offset,
+            baseline_shift,
+            align,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            if text.is_empty() || op <= 0.001 {
+                return Ok(());
+            }
+            let bp = parse_svg_path_d(d);
+            let sampler = PathSampler::from_bez_path(&bp, 0.35);
+            if sampler.total_length <= 1.0 {
+                return Ok(());
+            }
+            let sz = size.unwrap_or(DEFAULT_FONT_SIZE_PX).clamp(6.0, 240.0);
+            let fs = StudioFontStyle::from_flags(*bold, *italic, *mono);
+            let ls = letter_spacing.unwrap_or(0.0);
+            let shift = baseline_shift.unwrap_or(0.0);
+            let ink = color
+                .as_deref()
+                .and_then(|c| Rgba8::resolve(c, ctx.theme))
+                .unwrap_or_else(|| Rgba8::from_rgb(ctx.theme.ink_primary));
+
+            let chars: Vec<(String, f32)> = text
+                .chars()
+                .map(|ch| {
+                    let s = ch.to_string();
+                    let adv = ctx.fonts.measure_width_px(&s, sz, fs).max(sz * 0.25) + ls;
+                    (s, adv)
+                })
+                .collect();
+            let total_text_w: f64 = chars.iter().map(|(_, adv)| f64::from(*adv)).sum();
+
+            let mut cursor = if let Some(off) = start_offset {
+                f64::from(off.clamp(0.0, 1.0)) * sampler.total_length
+            } else {
+                match align {
+                    TextAlign::Left => 0.0,
+                    TextAlign::Center => ((sampler.total_length - total_text_w) * 0.5).max(0.0),
+                    TextAlign::Right => (sampler.total_length - total_text_w).max(0.0),
+                }
+            };
+
+            for (ch_str, adv) in chars {
+                let mid_dist = cursor + f64::from(adv) * 0.5;
+                if let Some(sample) = sampler.sample_at(mid_dist) {
+                    let rad = sample.angle_deg.to_radians();
+                    let tx = rad.cos();
+                    let ty = rad.sin();
+                    // Place glyph origin half-advance behind midpoint along tangent + normal baseline shift
+                    let gx = sample.x - tx * (adv * 0.5) + sample.nx * shift;
+                    let gy = sample.y - ty * (adv * 0.5) + sample.ny * shift;
+                    ctx.commands.push(DrawCmd::RotatedText {
+                        text: ch_str,
+                        x: gx,
+                        baseline_y: gy,
+                        size_px: sz,
+                        style: fs,
+                        color: ink,
+                        rotation_deg: sample.angle_deg,
+                        opacity: op,
+                    });
+                }
+                cursor += f64::from(adv);
+                if cursor > sampler.total_length {
+                    break;
+                }
+            }
             Ok(())
         }
         SceneNode::AnimatedCounter {
@@ -3344,4 +3525,435 @@ fn decode_base64_clean(raw: &str) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_repeater_instances(
+    mode: RepeaterMode,
+    count: u32,
+    cols: Option<u32>,
+    rows: Option<u32>,
+    radius: f32,
+    spacing_x: f32,
+    spacing_y: f32,
+    start_angle_deg: f32,
+    sweep_deg: f32,
+    rotate_items: bool,
+    scale_step: f32,
+    opacity_step: f32,
+) -> Vec<(f32, f32, f32, f32, f32, f32)> {
+    match mode {
+        RepeaterMode::Radial => {
+            let n = count.clamp(1, 128);
+            let denom = if (sweep_deg.abs() - 360.0).abs() < 0.5 {
+                n as f32
+            } else {
+                (n.saturating_sub(1)).max(1) as f32
+            };
+            (0..n)
+                .map(|i| {
+                    let frac = (i as f32) / denom;
+                    let ang = start_angle_deg + sweep_deg * frac;
+                    let rad = ang.to_radians();
+                    let dx = radius * rad.cos();
+                    let dy = radius * rad.sin();
+                    let rot = if rotate_items { ang + 90.0 } else { 0.0 };
+                    let sc = (1.0 + scale_step * (i as f32)).clamp(0.05, 8.0);
+                    let op = (1.0 + opacity_step * (i as f32)).clamp(0.0, 1.0);
+                    (dx, dy, rot, sc, sc, op)
+                })
+                .collect()
+        }
+        RepeaterMode::Grid => {
+            let c = cols.unwrap_or_else(|| ((count as f32).sqrt().ceil() as u32).max(1)).clamp(1, 16);
+            let r = rows.unwrap_or_else(|| count.div_ceil(c)).clamp(1, 16);
+            let mut out = Vec::with_capacity((c * r) as usize);
+            let mut idx = 0u32;
+            for ry in 0..r {
+                for cx in 0..c {
+                    if idx >= count.min(128) {
+                        break;
+                    }
+                    let dx = (cx as f32 - ((c - 1) as f32) * 0.5) * spacing_x;
+                    let dy = (ry as f32 - ((r - 1) as f32) * 0.5) * spacing_y;
+                    let sc = (1.0 + scale_step * (idx as f32)).clamp(0.05, 8.0);
+                    let op = (1.0 + opacity_step * (idx as f32)).clamp(0.0, 1.0);
+                    out.push((dx, dy, 0.0, sc, sc, op));
+                    idx += 1;
+                }
+            }
+            out
+        }
+        RepeaterMode::MirrorX => vec![
+            (0.0, 0.0, 0.0, 1.0, 1.0, 1.0),
+            (0.0, 0.0, 0.0, -1.0, 1.0, (1.0 + opacity_step).clamp(0.0, 1.0)),
+        ],
+        RepeaterMode::MirrorY => vec![
+            (0.0, 0.0, 0.0, 1.0, 1.0, 1.0),
+            (0.0, 0.0, 0.0, 1.0, -1.0, (1.0 + opacity_step).clamp(0.0, 1.0)),
+        ],
+        RepeaterMode::MirrorXy => vec![
+            (0.0, 0.0, 0.0, 1.0, 1.0, 1.0),
+            (0.0, 0.0, 0.0, -1.0, 1.0, (1.0 + opacity_step).clamp(0.0, 1.0)),
+            (0.0, 0.0, 0.0, 1.0, -1.0, (1.0 + opacity_step).clamp(0.0, 1.0)),
+            (0.0, 0.0, 0.0, -1.0, -1.0, (1.0 + opacity_step).clamp(0.0, 1.0)),
+        ],
+    }
+}
+
+#[inline]
+fn xform_point(
+    px: f32,
+    py: f32,
+    pivot_x: f32,
+    pivot_y: f32,
+    dx: f32,
+    dy: f32,
+    rot_deg: f32,
+    sx: f32,
+    sy: f32,
+) -> (f32, f32) {
+    let lx = (px - pivot_x) * sx;
+    let ly = (py - pivot_y) * sy;
+    let rad = rot_deg.to_radians();
+    let c = rad.cos();
+    let s = rad.sin();
+    (
+        pivot_x + (lx * c - ly * s) + dx,
+        pivot_y + (lx * s + ly * c) + dy,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn transform_draw_cmd(
+    cmd: &DrawCmd,
+    pivot_x: f32,
+    pivot_y: f32,
+    dx: f32,
+    dy: f32,
+    rot_deg: f32,
+    sx: f32,
+    sy: f32,
+    op_mul: f32,
+) -> DrawCmd {
+    let affine = Affine::translate((f64::from(pivot_x + dx), f64::from(pivot_y + dy)))
+        * Affine::rotate(f64::from(rot_deg).to_radians())
+        * Affine::scale_non_uniform(f64::from(sx), f64::from(sy))
+        * Affine::translate((-f64::from(pivot_x), -f64::from(pivot_y)));
+    let abs_sx = sx.abs().max(0.05);
+    let abs_sy = sy.abs().max(0.05);
+    let avg_s = (abs_sx + abs_sy) * 0.5;
+
+    match cmd.clone() {
+        DrawCmd::FillRect {
+            x,
+            y,
+            w,
+            h,
+            radius,
+            mut paint,
+            opacity,
+            rotation_deg,
+        } => {
+            let (ncx, ncy) = xform_point(
+                x + w * 0.5,
+                y + h * 0.5,
+                pivot_x,
+                pivot_y,
+                dx,
+                dy,
+                rot_deg,
+                sx,
+                sy,
+            );
+            let nw = w * abs_sx;
+            let nh = h * abs_sy;
+            xform_paint(&mut paint, pivot_x, pivot_y, dx, dy, rot_deg, sx, sy);
+            DrawCmd::FillRect {
+                x: ncx - nw * 0.5,
+                y: ncy - nh * 0.5,
+                w: nw,
+                h: nh,
+                radius: radius * avg_s,
+                paint,
+                opacity: opacity * op_mul,
+                rotation_deg: rotation_deg + rot_deg,
+            }
+        }
+        DrawCmd::StrokeRect {
+            x,
+            y,
+            w,
+            h,
+            radius,
+            color,
+            width,
+            dash,
+            opacity,
+            rotation_deg,
+        } => {
+            let (ncx, ncy) = xform_point(
+                x + w * 0.5,
+                y + h * 0.5,
+                pivot_x,
+                pivot_y,
+                dx,
+                dy,
+                rot_deg,
+                sx,
+                sy,
+            );
+            let nw = w * abs_sx;
+            let nh = h * abs_sy;
+            DrawCmd::StrokeRect {
+                x: ncx - nw * 0.5,
+                y: ncy - nh * 0.5,
+                w: nw,
+                h: nh,
+                radius: radius * avg_s,
+                color,
+                width: width * avg_s,
+                dash,
+                opacity: opacity * op_mul,
+                rotation_deg: rotation_deg + rot_deg,
+            }
+        }
+        DrawCmd::BlurredShadow {
+            x,
+            y,
+            w,
+            h,
+            radius,
+            blur,
+            color,
+        } => {
+            let (ncx, ncy) = xform_point(
+                x + w * 0.5,
+                y + h * 0.5,
+                pivot_x,
+                pivot_y,
+                dx,
+                dy,
+                rot_deg,
+                sx,
+                sy,
+            );
+            let nw = w * abs_sx;
+            let nh = h * abs_sy;
+            DrawCmd::BlurredShadow {
+                x: ncx - nw * 0.5,
+                y: ncy - nh * 0.5,
+                w: nw,
+                h: nh,
+                radius: radius * avg_s,
+                blur: blur * avg_s,
+                color,
+            }
+        }
+        DrawCmd::Circle {
+            cx,
+            cy,
+            r,
+            mut fill,
+            stroke,
+            opacity,
+        } => {
+            let (ncx, ncy) = xform_point(cx, cy, pivot_x, pivot_y, dx, dy, rot_deg, sx, sy);
+            if let Some(ref mut p) = fill {
+                xform_paint(p, pivot_x, pivot_y, dx, dy, rot_deg, sx, sy);
+            }
+            DrawCmd::Circle {
+                cx: ncx,
+                cy: ncy,
+                r: r * avg_s,
+                fill,
+                stroke: stroke.map(|(c, sw)| (c, sw * avg_s)),
+                opacity: opacity * op_mul,
+            }
+        }
+        DrawCmd::Ellipse {
+            cx,
+            cy,
+            rx,
+            ry,
+            mut fill,
+            stroke,
+            opacity,
+        } => {
+            let (ncx, ncy) = xform_point(cx, cy, pivot_x, pivot_y, dx, dy, rot_deg, sx, sy);
+            if let Some(ref mut p) = fill {
+                xform_paint(p, pivot_x, pivot_y, dx, dy, rot_deg, sx, sy);
+            }
+            DrawCmd::Ellipse {
+                cx: ncx,
+                cy: ncy,
+                rx: rx * abs_sx,
+                ry: ry * abs_sy,
+                fill,
+                stroke: stroke.map(|(c, sw)| (c, sw * avg_s)),
+                opacity: opacity * op_mul,
+            }
+        }
+        DrawCmd::Line {
+            x1,
+            y1,
+            x2,
+            y2,
+            color,
+            width,
+            dashed,
+            opacity,
+        } => {
+            let (nx1, ny1) = xform_point(x1, y1, pivot_x, pivot_y, dx, dy, rot_deg, sx, sy);
+            let (nx2, ny2) = xform_point(x2, y2, pivot_x, pivot_y, dx, dy, rot_deg, sx, sy);
+            DrawCmd::Line {
+                x1: nx1,
+                y1: ny1,
+                x2: nx2,
+                y2: ny2,
+                color,
+                width: width * avg_s,
+                dashed,
+                opacity: opacity * op_mul,
+            }
+        }
+        DrawCmd::Path {
+            mut path,
+            mut fill,
+            stroke,
+            opacity,
+        } => {
+            path.apply_affine(affine);
+            if let Some(ref mut p) = fill {
+                xform_paint(p, pivot_x, pivot_y, dx, dy, rot_deg, sx, sy);
+            }
+            DrawCmd::Path {
+                path,
+                fill,
+                stroke: stroke.map(|(c, sw, d)| (c, sw * avg_s, d)),
+                opacity: opacity * op_mul,
+            }
+        }
+        DrawCmd::TextLine {
+            text,
+            x,
+            baseline_y,
+            size_px,
+            style,
+            color,
+            letter_spacing,
+            opacity,
+        } => {
+            let (nx, ny) = xform_point(x, baseline_y, pivot_x, pivot_y, dx, dy, rot_deg, sx, sy);
+            if rot_deg.abs() > 1e-3 {
+                DrawCmd::RotatedText {
+                    text,
+                    x: nx,
+                    baseline_y: ny,
+                    size_px: size_px * avg_s,
+                    style,
+                    color,
+                    rotation_deg: rot_deg,
+                    opacity: opacity * op_mul,
+                }
+            } else {
+                DrawCmd::TextLine {
+                    text,
+                    x: nx,
+                    baseline_y: ny,
+                    size_px: size_px * avg_s,
+                    style,
+                    color,
+                    letter_spacing,
+                    opacity: opacity * op_mul,
+                }
+            }
+        }
+        DrawCmd::RotatedText {
+            text,
+            x,
+            baseline_y,
+            size_px,
+            style,
+            color,
+            rotation_deg,
+            opacity,
+        } => {
+            let (nx, ny) = xform_point(x, baseline_y, pivot_x, pivot_y, dx, dy, rot_deg, sx, sy);
+            DrawCmd::RotatedText {
+                text,
+                x: nx,
+                baseline_y: ny,
+                size_px: size_px * avg_s,
+                style,
+                color,
+                rotation_deg: rotation_deg + rot_deg,
+                opacity: opacity * op_mul,
+            }
+        }
+        DrawCmd::RasterImage {
+            x,
+            y,
+            w,
+            h,
+            radius,
+            png_bytes,
+            fit,
+            opacity,
+        } => {
+            let (ncx, ncy) = xform_point(
+                x + w * 0.5,
+                y + h * 0.5,
+                pivot_x,
+                pivot_y,
+                dx,
+                dy,
+                rot_deg,
+                sx,
+                sy,
+            );
+            let nw = w * abs_sx;
+            let nh = h * abs_sy;
+            DrawCmd::RasterImage {
+                x: ncx - nw * 0.5,
+                y: ncy - nh * 0.5,
+                w: nw,
+                h: nh,
+                radius: radius * avg_s,
+                png_bytes,
+                fit,
+                opacity: opacity * op_mul,
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn xform_paint(
+    paint: &mut ResolvedPaint,
+    pivot_x: f32,
+    pivot_y: f32,
+    dx: f32,
+    dy: f32,
+    rot_deg: f32,
+    sx: f32,
+    sy: f32,
+) {
+    match paint {
+        ResolvedPaint::Solid(_) => {}
+        ResolvedPaint::LinearGradient { x0, y0, x1, y1, .. } => {
+            let (nx0, ny0) = xform_point(*x0, *y0, pivot_x, pivot_y, dx, dy, rot_deg, sx, sy);
+            let (nx1, ny1) = xform_point(*x1, *y1, pivot_x, pivot_y, dx, dy, rot_deg, sx, sy);
+            *x0 = nx0;
+            *y0 = ny0;
+            *x1 = nx1;
+            *y1 = ny1;
+        }
+        ResolvedPaint::RadialGradient { cx, cy, r, .. } => {
+            let (ncx, ncy) = xform_point(*cx, *cy, pivot_x, pivot_y, dx, dy, rot_deg, sx, sy);
+            *cx = ncx;
+            *cy = ncy;
+            *r *= (sx.abs() + sy.abs()) * 0.5;
+        }
+    }
 }

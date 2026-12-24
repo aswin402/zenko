@@ -224,13 +224,14 @@ pub fn resolve_canvas_preset(id: &str) -> Option<&'static CanvasPreset> {
     CANVAS_PRESETS.iter().find(|p| p.id == low)
 }
 
-/// Supported Phase 1 still image / vector output formats.
+/// Supported still image / vector output formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StudioImageFormat {
     Svg,
     Png,
     Webp,
+    Pdf,
 }
 
 impl StudioImageFormat {
@@ -239,6 +240,7 @@ impl StudioImageFormat {
             "svg" => Some(Self::Svg),
             "png" => Some(Self::Png),
             "webp" => Some(Self::Webp),
+            "pdf" => Some(Self::Pdf),
             _ => None,
         }
     }
@@ -248,6 +250,7 @@ impl StudioImageFormat {
             Self::Svg => "svg",
             Self::Png => "png",
             Self::Webp => "webp",
+            Self::Pdf => "pdf",
         }
     }
 
@@ -256,11 +259,12 @@ impl StudioImageFormat {
             Self::Svg => "image/svg+xml",
             Self::Png => "image/png",
             Self::Webp => "image/webp",
+            Self::Pdf => "application/pdf",
         }
     }
 }
 
-pub const STUDIO_IMAGE_FORMATS: &[&str] = &["svg", "png", "webp"];
+pub const STUDIO_IMAGE_FORMATS: &[&str] = &["svg", "png", "webp", "pdf"];
 
 /// Supported pure-Rust deterministic diagram kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

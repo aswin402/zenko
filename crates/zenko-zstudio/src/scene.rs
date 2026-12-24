@@ -6,6 +6,7 @@ use crate::constants::{
     MIN_CANVAS_DIM, Rgba8, resolve_canvas_preset,
 };
 use crate::error::{ZStudioError, ZStudioResult};
+use crate::vector_ops::{PathBooleanOp, RepeaterMode};
 use serde::{Deserialize, Serialize};
 use zenko_zcraft::charts::ChartSpec;
 use zenko_zcraft::constants::{DEFAULT_DECK_THEME_ID, DocumentTheme, resolve_theme};
@@ -494,6 +495,83 @@ pub enum SceneNode {
         #[serde(flatten)]
         style: BoxStyle,
     },
+    /// Exact pure-Rust planar pathfinder boolean (`unite`, `subtract`, `intersect`, `exclude`)
+    /// with optional parallel offset & simplification.
+    PathBoolean {
+        #[serde(default)]
+        op: PathBooleanOp,
+        paths: Vec<String>,
+        #[serde(default)]
+        offset_px: Option<f32>,
+        #[serde(default)]
+        simplify_px: Option<f32>,
+        #[serde(default)]
+        dashed: bool,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    /// Declarative vector repeater (`radial`, `grid`, `mirror_x`, `mirror_y`, `mirror_xy`) for
+    /// symmetrical logos, emblems, gears, starbursts, and geometric patterns.
+    Repeater {
+        #[serde(default)]
+        mode: RepeaterMode,
+        #[serde(default = "default_repeater_count")]
+        count: u32,
+        #[serde(default)]
+        cols: Option<u32>,
+        #[serde(default)]
+        rows: Option<u32>,
+        #[serde(default)]
+        radius: Option<f32>,
+        #[serde(default)]
+        spacing_x: Option<f32>,
+        #[serde(default)]
+        spacing_y: Option<f32>,
+        #[serde(default)]
+        center_x: Option<f32>,
+        #[serde(default)]
+        center_y: Option<f32>,
+        #[serde(default)]
+        start_angle_deg: Option<f32>,
+        #[serde(default = "default_full_sweep")]
+        sweep_deg: f32,
+        #[serde(default = "default_true")]
+        rotate_items: bool,
+        #[serde(default)]
+        scale_step: Option<f32>,
+        #[serde(default)]
+        opacity_step: Option<f32>,
+        child: Box<SceneNode>,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    /// Curved / circular / arched typography placed along any SVG `d` Bezier path.
+    TextOnPath {
+        text: String,
+        d: String,
+        #[serde(default)]
+        size: Option<f32>,
+        #[serde(default)]
+        bold: bool,
+        #[serde(default)]
+        italic: bool,
+        #[serde(default)]
+        mono: bool,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default)]
+        letter_spacing: Option<f32>,
+        /// Normalized starting position along path `[0.0, 1.0]`.
+        #[serde(default)]
+        start_offset: Option<f32>,
+        /// Normal shift perpendicular to path in pixels (`< 0` lifts above path).
+        #[serde(default)]
+        baseline_shift: Option<f32>,
+        #[serde(default)]
+        align: TextAlign,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
     /// Smoothly animated KPI / metric counter (rolls from `from` -> `to` via `progress`).
     AnimatedCounter {
         #[serde(default)]
@@ -746,4 +824,10 @@ fn default_shadow_alpha() -> f32 {
 }
 fn default_true() -> bool {
     true
+}
+fn default_repeater_count() -> u32 {
+    8
+}
+fn default_full_sweep() -> f32 {
+    360.0
 }

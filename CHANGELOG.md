@@ -4,6 +4,18 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.285] - 2026-12-24
+
+Shipped **Zenko ZStudio ArtCraft Wave 2 — Pro Vector Engine (`vector_ops.rs`: Planar Path Booleans, Offset Path, `Repeater`, `TextOnPath` & Direct Vector PDF Export)** (inspired by `storytold/vectorcraft`, zero new external crates, zero regex).
+
+### Pro Vector Pathfinder, Symmetry Repeaters, Curved Typography & Vector PDF (`crates/zenko-zstudio/src/{vector_ops,scene,layout,render_raster,render_svg,timeline,constants,lib}.rs`, `crates/zenko-core/src/constants.rs`, `crates/zenko-tools/src/zstudio_tool.rs`, `webui/src/lib/media-generation.ts`)
+- **Planar-Arrangement Path Booleans & Offset Path (`vector_ops.rs`):** Implemented exact multi-path boolean ops (`PathBooleanOp`: `unite`, `subtract`, `intersect`, `exclude`) via de Casteljau adaptive curve flattening, pairwise edge-intersection subdivision, midpoint-normal winding-number classification, and closed contour stitching — plus miter-limited bevel **Offset Path** expansion/contraction (`offset_bez_path`) and Ramer-Douglas-Peucker **Path Simplification** (`simplify_bez_path`).
+- **3 New Declarative Vector `SceneNode`s (`scene.rs`, `layout.rs`, `render_raster.rs`, `render_svg.rs`, `timeline.rs`):**
+  - `path_boolean`: Composes arbitrary compound vector shapes, cutouts, crescents, and icons with optional `offset_px` and `simplify_px`.
+  - `repeater`: Declarative `radial`, `grid`, `mirror_x`, `mirror_y`, and `mirror_xy` symmetry/tiling transforming any child node with optional rotation, progressive `scale_step`, and `opacity_step`.
+  - `text_on_path`: Arc-length parameterized (`PathSampler`) curved, circular, and arched typography rendered pixel-consistently across PNG, WebP, SVG, Video, and PDF via `DrawCmd::RotatedText`.
+- **Direct Pure-Rust Vector PDF Export (`vector_ops.rs`, `constants.rs`, `zstudio_tool.rs`, `media-generation.ts`):** Added `StudioImageFormat::Pdf` (`format: "pdf"`) reusing workspace `krilla` + embedded TrueType fonts, cubic Bezier vector paths, linear/radial gradients, and rotated glyphs so ZStudio posters, badges, diagrams, and HTML compiles export directly as crisp print-ready Vector PDFs (opening cleanly in the Global Preview Sidebar).
+
 ## [0.1.284] - 2026-12-24
 
 Shipped **Zenko ZStudio ArtCraft Wave 1 — Pure-Rust Photo & Pixel Pipeline (`edit_image`) + Static-Layer Dirty-Prefix Frame Caching** (inspired by `storytold/photocraft` & `storytold/filmcraft`, zero new external crates, zero regex).

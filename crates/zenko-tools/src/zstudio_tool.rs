@@ -104,8 +104,8 @@ impl Tool for ZStudioTool {
             ("ops", json!({ "type": "array", "items": { "type": "object" }, "description": "Ordered non-destructive photo ops for `edit_image` (`resize`, `crop`, `trim`, `rotate`, `flip`, `adjust`, `curves`, `levels`, `auto_levels`, `color_grade` [presets: obsidian_cinema|vermilion_warm|arctic_cool|matte_film|high_contrast_bw|golden_hour], `lut_cube` [inline `cube_text` or `.cube` `path`], `blur`, `sharpen`, `vignette`, `grain`, `duotone`, `rounded_corners`, `border`, `chroma_key`, `overlay` [`path`, `x`, `y`, `opacity`, `blend_mode`])." })),
             ("engine", json!({ "type": "string", "enum": ["auto", "pure_rust", "browser"], "description": "Execution engine for `render_html`: `auto` compiles standard HTML/CSS/Tailwind in pure Rust (~5-15ms, zero browser) and routes `<canvas>`/`<script>`/`backdrop-filter`/3D CSS/`@keyframes` through headless `zenko-browser`; `pure_rust` forces pure-Rust compilation; `browser` forces headless `zenko-browser` capture." })),
             ("duration_sec", json!({ "type": "number", "description": "Total duration in seconds for browser-captured animated `render_html` (when HTML uses JS/CSS animations instead of `<section data-scene data-duration>`)." })),
-            ("output", json!({ "type": "string", "description": "Optional output path (defaults to `hub:zstudio/<slug>_<timestamp>.<ext>`). Extension infers format (`svg`, `png`, `webp`, `gif`, `mp4`, `webm`)." })),
-            ("format", json!({ "type": "string", "enum": ["svg", "png", "webp", "gif", "apng", "animated_svg", "mp4", "webm"], "description": "Explicit output format (`svg`, `png`, `webp` for stills; `gif`, `apng`, `webp`, `animated_svg` for animations; `mp4`, `webm` for videos)." })),
+            ("output", json!({ "type": "string", "description": "Optional output path (defaults to `hub:zstudio/<slug>_<timestamp>.<ext>`). Extension infers format (`svg`, `png`, `webp`, `pdf`, `gif`, `mp4`, `webm`)." })),
+            ("format", json!({ "type": "string", "enum": ["svg", "png", "webp", "pdf", "gif", "apng", "animated_svg", "mp4", "webm"], "description": "Explicit output format (`svg`, `png`, `webp`, `pdf` for vector/raster stills; `gif`, `apng`, `webp`, `animated_svg` for animations; `mp4`, `webm` for videos)." })),
             ("encoder", json!({ "type": "string", "enum": ["auto", "pure_rust", "ffmpeg"], "description": "Video encoder mode (`auto` uses host ffmpeg when available and pure-Rust H.264 Baseline MP4 otherwise; `pure_rust` forces zero-external-dep pure-Rust MP4)." })),
             ("voiceover", json!({ "type": "boolean", "description": "Synthesize local Kokoro TTS narration audio per scene and auto-sync scene durations (gracefully falls back to silent + captions if Kokoro weights are not downloaded)." })),
             ("narration", json!({ "description": "Optional narration text (`string` for scene 0 or `string[]` mapped 1:1 to scenes) used for Kokoro TTS voiceover and/or burned captions." })),
@@ -133,7 +133,7 @@ impl Tool for ZStudioTool {
             ("subtitle", json!({ "type": "string", "description": "Optional diagram subtitle." })),
             ("background", json!({ "type": "object", "description": "Background spec (`kind`: `solid|linear_gradient|radial_gradient|dot_grid|line_grid`)." })),
             ("padding", json!({ "type": "number", "description": "Outer canvas padding in pixels." })),
-            ("root", json!({ "type": "object", "description": "Root `SceneNode` tree (`kind`: `row|column|grid|stack|card|spacer|text|badge|stat_tile|progress_bar|code_block|terminal|rect|circle|ellipse|line|path|chart|qr_code|svg_embed|image|animated_counter|device_mockup|spotlight_callout|audio_visualizer`)." })),
+            ("root", json!({ "type": "object", "description": "Root `SceneNode` tree (`kind`: `row|column|grid|stack|card|spacer|text|badge|stat_tile|progress_bar|code_block|terminal|rect|circle|ellipse|line|path|path_boolean|repeater|text_on_path|chart|qr_code|svg_embed|image|animated_counter|device_mockup|spotlight_callout|audio_visualizer`)." })),
             ("caption_style", json!({ "type": "string", "enum": ["lower_third", "karaoke_pill", "kinetic_slam"], "description": "Burned caption style (`lower_third`, word-highlighted `karaoke_pill`, or Reels/Shorts `kinetic_slam`)." })),
             ("bgm_path", json!({ "type": "string", "description": "Optional `.wav` background music path mixed under voiceover with automatic sidechain ducking & LUFS normalization." })),
             ("soundtrack", json!({ "type": "string", "enum": SOUNDTRACK_KINDS, "description": "Built-in 100% pure-Rust procedural soundtrack / ambient audio bed (`warm_ambient`, `lofi_pad`, `purr_lullaby`, `pulse_synth`, `cinematic_swell`, `soft_rain`) muxed directly into MP4/WebM with zero external plugins." })),
@@ -1652,7 +1652,8 @@ impl HtmlTargetKind {
     fn is_vector(self) -> bool {
         matches!(
             self,
-            Self::Still(StudioImageFormat::Svg) | Self::Anim(StudioAnimFormat::AnimatedSvg)
+            Self::Still(StudioImageFormat::Svg | StudioImageFormat::Pdf)
+                | Self::Anim(StudioAnimFormat::AnimatedSvg)
         )
     }
 }
@@ -1670,6 +1671,7 @@ fn resolve_html_target(args: &Value, is_multi_frame_hint: bool) -> HtmlTargetKin
         });
     match raw.as_deref() {
         Some("svg") => HtmlTargetKind::Still(StudioImageFormat::Svg),
+        Some("pdf") => HtmlTargetKind::Still(StudioImageFormat::Pdf),
         Some("png") => HtmlTargetKind::Still(StudioImageFormat::Png),
         Some("webp") => {
             if is_multi_frame_hint {
@@ -2193,8 +2195,8 @@ async fn finalize_browser_html_capture(
                             encode_rgba8_to_webp(width, height, &straight)
                         }
                     }
-                    StudioImageFormat::Svg => Err(ZStudioError::invalid_arg(
-                        "vector SVG cannot be encoded from browser pixel capture",
+                    StudioImageFormat::Svg | StudioImageFormat::Pdf => Err(ZStudioError::invalid_arg(
+                        "vector SVG/PDF cannot be encoded from browser pixel capture",
                         "Use `engine: \"pure_rust\"`.",
                     )),
                 }

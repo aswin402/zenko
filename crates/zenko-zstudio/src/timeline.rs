@@ -1358,6 +1358,12 @@ fn transform_draw_cmd(cmd: &mut DrawCmd, dx: f32, dy: f32, opacity_mult: f32) {
             baseline_y,
             opacity,
             ..
+        }
+        | DrawCmd::RotatedText {
+            x,
+            baseline_y,
+            opacity,
+            ..
         } => {
             *x += dx;
             *baseline_y += dy;
@@ -1405,6 +1411,9 @@ fn node_style_ref(node: &SceneNode) -> Option<&BoxStyle> {
         | SceneNode::Ellipse { style, .. }
         | SceneNode::Line { style, .. }
         | SceneNode::Path { style, .. }
+        | SceneNode::PathBoolean { style, .. }
+        | SceneNode::Repeater { style, .. }
+        | SceneNode::TextOnPath { style, .. }
         | SceneNode::Chart { style, .. }
         | SceneNode::QrCode { style, .. }
         | SceneNode::SvgEmbed { style, .. }
@@ -1478,6 +1487,9 @@ fn node_style_mut(node: &mut SceneNode) -> Option<&mut BoxStyle> {
         | SceneNode::Ellipse { style, .. }
         | SceneNode::Line { style, .. }
         | SceneNode::Path { style, .. }
+        | SceneNode::PathBoolean { style, .. }
+        | SceneNode::Repeater { style, .. }
+        | SceneNode::TextOnPath { style, .. }
         | SceneNode::Chart { style, .. }
         | SceneNode::QrCode { style, .. }
         | SceneNode::SvgEmbed { style, .. }

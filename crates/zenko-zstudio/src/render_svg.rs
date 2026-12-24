@@ -212,6 +212,33 @@ pub fn render_scene_to_svg(scene: &ResolvedScene) -> String {
                     escape_xml(text),
                 );
             }
+            DrawCmd::RotatedText {
+                text,
+                x,
+                baseline_y,
+                size_px,
+                style,
+                color,
+                rotation_deg,
+                opacity,
+            } => {
+                if *opacity <= 0.001 || text.is_empty() {
+                    continue;
+                }
+                let (hex, op) = apply_opacity(*color, *opacity).to_svg_fill_and_opacity();
+                let op_attr = op
+                    .map(|o| format!(r#" fill-opacity="{o}""#))
+                    .unwrap_or_default();
+                let tf = svg_rotate_attr(*x, *baseline_y, *rotation_deg);
+                let _ = writeln!(
+                    body,
+                    r#"  <text x="{x:.2}" y="{baseline_y:.2}" font-family="{}" font-size="{size_px:.2}" font-weight="{}" font-style="{}" fill="{hex}"{op_attr}{tf} xml:space="preserve">{}</text>"#,
+                    escape_xml(style.svg_family()),
+                    style.svg_weight(),
+                    style.svg_style(),
+                    escape_xml(text),
+                );
+            }
             DrawCmd::RasterImage {
                 x,
                 y,
