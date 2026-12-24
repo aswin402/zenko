@@ -4,6 +4,18 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.289] - 2026-12-24
+
+Fixed `tool_search` `toolset: "all"` over-activation so semantic queries, explicit `names`, and bare `toolset: "all"` calls remain strictly bounded within `limit` instead of dumping all 46 deferred tools into the prompt.
+
+### Tool Search Scope & Limit Enforcement (`crates/zenko-tools/src/{lib,context_tools}.rs`)
+- **Declarative 5-Arm Scope Dispatch (`select_deferred_by_scope_with_overrides`):** Replaced the unconditional `if activate_all { true }` branch with an explicit `match (!names.is_empty(), trimmed_query, toolset, activate_all)`:
+  - `query + toolset: "all"` now runs Goldilocks hybrid retrieval across all permitted domains strictly bounded by `limit`.
+  - `query + toolset: Some(ts)` scopes Goldilocks hybrid retrieval strictly to domain `ts` (`search_deferred_goldilocks_in_toolset`).
+  - `names + toolset: "all"` narrows strictly to the requested tool names.
+  - Bare `toolset: "all"` (no `query`, no `names`) sorts deterministically and truncates to `limit`.
+- **Schema Clarification (`context_tools.rs`):** Updated `tool_search`'s `toolset` property description to clarify it acts as a domain filter (`all` searches across all permitted domains within `limit`).
+
 ## [0.1.288] - 2026-12-24
 
 Fixed five real-world schema and serialization bugs uncovered during live end-to-end Zenko agent verification across ZStudio ArtCraft Waves 1–4.

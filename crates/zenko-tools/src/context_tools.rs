@@ -276,7 +276,7 @@ impl Tool for ToolSearchTool {
                 "properties": {
                     "action": { "type": "string", "enum": ["search", "list_toolsets"], "description": "`search` (default) or `list_toolsets`" },
                     "query": { "type": "string", "description": "Keywords describing tool capability or name" },
-                    "toolset": { "type": "string", "enum": toolset_enum, "description": "ToolSet domain to inspect (`all` for every permitted domain)" },
+                    "toolset": { "type": "string", "enum": toolset_enum, "description": "Optional ToolSet domain filter (omit or pass `all` to search across every permitted domain within `limit`)" },
                     "names": {
                         "type": "array",
                         "items": { "type": "string" },

@@ -1020,6 +1020,31 @@ fn compact_deferred_brief(desc: &str, max_chars: usize) -> String {
     where
         F: Fn(&ToolSpec) -> bool,
     {
+        self.search_deferred_goldilocks_in_toolset(
+            query,
+            limit,
+            None,
+            demoted_tools,
+            avail,
+            allow,
+            overrides,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn search_deferred_goldilocks_in_toolset<F>(
+        &self,
+        query: &str,
+        limit: usize,
+        toolset_filter: Option<ToolSet>,
+        demoted_tools: &BTreeSet<String>,
+        avail: &ToolAvailabilityContext,
+        allow: F,
+        overrides: &HybridSearchOverrides,
+    ) -> (Vec<ToolSpec>, GoldilocksSelectionMetrics)
+    where
+        F: Fn(&ToolSpec) -> bool,
+    {
         if limit == 0 {
             return (Vec::new(), GoldilocksSelectionMetrics::default());
         }
@@ -1032,6 +1057,7 @@ fn compact_deferred_brief(desc: &str, max_chars: usize) -> String {
                     .filter(|(name, t)| {
                         effective_exposure(t.as_ref(), name, demoted_tools) == ToolExposure::Deferred
                             && t.is_available(avail)
+                            && toolset_filter.is_none_or(|ts| t.toolset() == ts)
                     })
                     .filter_map(|(name, _)| {
                         index
@@ -1188,44 +1214,109 @@ fn compact_deferred_brief(desc: &str, max_chars: usize) -> String {
     {
         let mut selected: Vec<ToolSpec> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
-        if let Ok(map) = self.tools.read() {
-            let explicit_names = !names.is_empty();
-            for (name, tool) in map.iter() {
-                if effective_exposure(tool.as_ref(), name, demoted_tools) != ToolExposure::Deferred
-                    || !tool.is_available(avail)
-                {
-                    continue;
+        let trimmed_query = query.map(str::trim).filter(|q| !q.is_empty());
+
+        match (!names.is_empty(), trimmed_query, toolset, activate_all) {
+            // 1. Explicit `names` provided (with or without `toolset` / `"all"`):
+            //    Narrow strictly to requested names; if `query` is also given, fill up to `limit`.
+            (true, opt_q, ts, _) => {
+                if let Ok(map) = self.tools.read() {
+                    for (name, tool) in map.iter() {
+                        if effective_exposure(tool.as_ref(), name, demoted_tools)
+                            != ToolExposure::Deferred
+                            || !tool.is_available(avail)
+                        {
+                            continue;
+                        }
+                        let matches_name = names.iter().any(|n| {
+                            let canon = zenko_core::resolve_tool_name_alias(n.trim());
+                            n.eq_ignore_ascii_case(name) || canon.eq_ignore_ascii_case(name)
+                        });
+                        if !matches_name {
+                            continue;
+                        }
+                        let spec = tool.spec();
+                        if allow(&spec) && seen.insert(spec.name.clone()) {
+                            selected.push(spec);
+                        }
+                    }
                 }
-                let matches_name = names.iter().any(|n| {
-                    let canon = zenko_core::resolve_tool_name_alias(n.trim());
-                    n.eq_ignore_ascii_case(name) || canon.eq_ignore_ascii_case(name)
-                });
-                // When explicit `names` are passed (e.g. `names: ["zstudio"], toolset: "core_fs"`),
-                // narrow strictly to those requested names instead of dumping the entire `toolset`.
-                let matches_scope = if activate_all {
-                    true
-                } else if explicit_names {
-                    matches_name
-                } else {
-                    toolset.is_some_and(|ts| tool.toolset() == ts)
-                };
-                if !matches_scope {
-                    continue;
-                }
-                let spec = tool.spec();
-                if allow(&spec) && seen.insert(spec.name.clone()) {
-                    selected.push(spec);
+                if let Some(q) = opt_q {
+                    let remaining = limit.saturating_sub(selected.len());
+                    if remaining > 0 {
+                        let (hits, _) = self.search_deferred_goldilocks_in_toolset(
+                            q,
+                            remaining,
+                            ts,
+                            demoted_tools,
+                            avail,
+                            &allow,
+                            overrides,
+                        );
+                        for spec in hits {
+                            if seen.insert(spec.name.clone()) {
+                                selected.push(spec);
+                            }
+                        }
+                    }
                 }
             }
-        }
-        if let Some(q) = query {
-            for spec in
-                self.search_deferred_hybrid(q, limit, demoted_tools, avail, &allow, overrides)
-            {
-                if seen.insert(spec.name.clone()) {
-                    selected.push(spec);
-                }
+            // 2. Semantic/BM25 `query` provided (`toolset: "all"` means search across ALL domains
+            //    within `limit`, NEVER unconditionally activate every deferred tool in the registry).
+            (false, Some(q), ts, _) => {
+                let (hits, _) = self.search_deferred_goldilocks_in_toolset(
+                    q,
+                    limit,
+                    ts,
+                    demoted_tools,
+                    avail,
+                    &allow,
+                    overrides,
+                );
+                selected = hits;
             }
+            // 3. Domain browse only (`toolset: Some(ts)`, no `names`, no `query`):
+            //    Activate permitted deferred tools in domain `ts`.
+            (false, None, Some(ts), _) => {
+                if let Ok(map) = self.tools.read() {
+                    for (name, tool) in map.iter() {
+                        if effective_exposure(tool.as_ref(), name, demoted_tools)
+                            != ToolExposure::Deferred
+                            || !tool.is_available(avail)
+                            || tool.toolset() != ts
+                        {
+                            continue;
+                        }
+                        let spec = tool.spec();
+                        if allow(&spec) && seen.insert(spec.name.clone()) {
+                            selected.push(spec);
+                        }
+                    }
+                }
+                selected.sort_by(|a, b| a.name.cmp(&b.name));
+            }
+            // 4. Bare `toolset: "all"` with NO `names` and NO `query`:
+            //    Deterministically bound to `limit` so it can never blow up prompt context with 40+ tools.
+            (false, None, None, true) => {
+                if let Ok(map) = self.tools.read() {
+                    for (name, tool) in map.iter() {
+                        if effective_exposure(tool.as_ref(), name, demoted_tools)
+                            != ToolExposure::Deferred
+                            || !tool.is_available(avail)
+                        {
+                            continue;
+                        }
+                        let spec = tool.spec();
+                        if allow(&spec) && seen.insert(spec.name.clone()) {
+                            selected.push(spec);
+                        }
+                    }
+                }
+                selected.sort_by(|a, b| a.name.cmp(&b.name));
+                selected.truncate(limit);
+            }
+            // 5. Nothing specified -> empty
+            (false, None, None, false) => {}
         }
         selected
     }
@@ -1463,6 +1554,63 @@ mod tests {
         );
         assert_eq!(narrowed.len(), 1);
         assert_eq!(narrowed[0].name, "zsearch");
+
+        // Regression test (session 01MAM48DSE01FERF0Q28M68WDM): `toolset: "all"` (`activate_all = true`)
+        // combined with `query` or `names` must NEVER dump all deferred tools unconditionally,
+        // and bare `toolset: "all"` must respect `limit`.
+        let all_with_query = reg.select_deferred_by_scope_with_demotions(
+            None,
+            true,
+            &[],
+            Some("schedule recurring jobs"),
+            5,
+            &demoted,
+            &avail,
+            |_| true,
+        );
+        assert_eq!(all_with_query.len(), 1);
+        assert_eq!(all_with_query[0].name, "cron_tool");
+
+        let all_with_names = reg.select_deferred_by_scope_with_demotions(
+            None,
+            true,
+            &["zsearch".to_string()],
+            None,
+            5,
+            &demoted,
+            &avail,
+            |_| true,
+        );
+        assert_eq!(all_with_names.len(), 1);
+        assert_eq!(all_with_names[0].name, "zsearch");
+
+        let scoped_query = reg.select_deferred_by_scope_with_demotions(
+            Some(ToolSet::Web),
+            false,
+            &[],
+            Some("schedule recurring jobs"),
+            5,
+            &demoted,
+            &avail,
+            |_| true,
+        );
+        assert!(
+            scoped_query.is_empty(),
+            "query scoped to Web must not return Automation tools: {:?}",
+            scoped_query.iter().map(|s| &s.name).collect::<Vec<_>>()
+        );
+
+        let bare_all_capped = reg.select_deferred_by_scope_with_demotions(
+            None,
+            true,
+            &[],
+            None,
+            1,
+            &demoted,
+            &avail,
+            |_| true,
+        );
+        assert_eq!(bare_all_capped.len(), 1);
 
         let sets = reg.list_toolsets_with_demotions(&demoted, &avail, |_| true);
         let web_set = sets.iter().find(|s| s.id == "web").expect("web toolset");
