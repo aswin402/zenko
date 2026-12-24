@@ -4,6 +4,25 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.296] - 2026-12-25
+
+Shipped **Semantic Recall & Bi-Temporal Truth Wave 2** (pure Rust, zero Python/ONNX, zero new crates, zero regex, zero production `.unwrap()`/`.expect()`).
+
+### Pure-Rust Group-32 4-Bit `Model2Vec-Q4` & Cached `ColBERT MaxSim` Reranking (`crates/zenko-memory/src/model2vec.rs`, `crates/zenko-core/src/constants.rs`)
+- **Zero-Dependency Local Neural Embeddings (`Model2VecModel`):** Added streaming HuggingFace `model.safetensors` (`F32`/`F16`/`BF16`) -> Group-32 symmetric 4-bit (`Q4_0`, `~6.4×` RAM reduction) loader with compact single-file `M2V4` binary cache persistence (`model.m2v4`) and lazy process-wide `global_model2vec()` auto-discovery (`ZENKO_MODEL2VEC_PATH` or `~/.zenko/models/model2vec/`), gracefully falling back to lexical `TurboQuant` when no local model is installed.
+- **Cached 4-Bit Token-Level `ColBERT MaxSim` (`maxsim_scores`):** Added bounded sub-millisecond token-level late-interaction reranking over `search_memory_hybrid` and `search_memory_as_of` candidate pools (`MODEL2VEC_MAXSIM_RERANK_WEIGHT = 0.35`) without dequantizing the embedding table.
+
+### Uncapped Compact Quantized Vector Index (`crates/zenko-memory/src/sqlite/{mod,memories}.rs`)
+- **2-Phase BLOB-Only Vector Scan (`MEMORY_VECTOR_MAX_SCAN = 16_384`):** Replaced the `LIMIT 512` full-row `memory_entries` vector scan with a compact `(id, vec_blob, model_tag)` scan across up to `16,384` active memories (zero `TEXT` column reads during scan), hydrating full `MemoryEntry` structs only for top-K vector hits plus bounded lazy backfill (`256` rows/query) with automatic `model_tag` separation (`lexical_tq1` vs `m2v4:<model>`) so lexical and neural vector spaces never collide.
+
+### Write-Time Relative-Date Temporal Anchoring (`crates/zenko-memory/src/temporal_anchor.rs`, `crates/zenko-memory/src/sqlite/memories.rs`)
+- **Howard Hinnant Gregorian Calendar Resolver:** Deterministically resolves relative date expressions (`"yesterday"`, `"day before yesterday"`, `"tomorrow"`, `"last Friday"`, `"last weekend"`, `"N days/weeks/months/years ago"`, `"last month/year"`) against any embedded date or the write timestamp, idempotently appending `[resolved_date: YYYY-MM-DD]` on memory writes (skipping erasure tombstones) so exact-date recall hits later.
+
+### Guarded Bi-Temporal Belief Revision, `StateMem` Cascade & Point-in-Time Recall (`crates/zenko-memory/src/belief.rs`, `crates/zenko-memory/src/sqlite/{mod,memories,context_graph}.rs`, `crates/zenko-core/src/types.rs`, `crates/zenko-tools/src/memory_cron.rs`)
+- **Subjective Logic (`Opinion(b, d, u, a)`) & Guarded AGM Revision (`upsert_structured_claim`):** Added safe idempotent SQLite migrations (`valid_from`, `valid_until`, `claim_key`, `source_trust`, `belief`, `uncertainty`, `needs_reverification`, `idx_memory_claim_key`) and strictly opt-in structured claim revision (`claim_key = subject::predicate::scope`) that cumulatively corroborates identical values, quarantines low-trust poisoning attempts (`QuarantineDisputed`) without touching verified truth, flags equal-authority conflicts, and closes `valid_until` on supersession.
+- **`StateMem` Downstream Staleness Cascade (`propagate_supersession_staleness`):** Bounded 3-hop BFS over dependent `context_relations` (`derived_from`, `cites`, `implements`, `applies_to`, `related_to`) on every supersession, flagging active dependent memories `needs_reverification = true` (`0.85×` recall penalty) and shifting `35%` of `belief` into `uncertainty`.
+- **Bi-Temporal Point-in-Time Recall (`search_memory_as_of` & `memory_tool`):** Exposed optional `claim_key`, `source_trust`, `valid_from` on `memory_tool(action="add_entry")` and `as_of` (`RFC3339` or `YYYY-MM-DD`) on `memory_tool(action="search")` to query historical validity intervals `[valid_from, valid_until)` cleanly.
+
 ## [0.1.295] - 2026-12-25
 
 Shipped **Memory & Wiki Security + Submodular Packing Wave 1** (inspired by `agent_wiki_rs` `v0.26.0` cognitive safety & retrieval frontier — 100% pure Rust, zero new crates, zero regex, zero production `.unwrap()`/`.expect()`).

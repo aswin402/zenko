@@ -4,7 +4,13 @@ use crate::algorithms::{
     hybrid_memory_score_with_vector, relaxed_term_overlap, sanitize_memory_text_with_secrets,
     shingle_jaccard,
 };
-use crate::turboquant::{TurboQuantCodec, TurboQuantVector};
+use crate::belief::{
+    BeliefRevisionDecision, Opinion, SourceTrust, canonical_claim_key,
+    evaluate_structured_claim_revision,
+};
+use crate::model2vec::{Model2VecModel, global_model2vec};
+use crate::temporal_anchor::{CalendarDate, append_temporal_anchor_if_needed};
+use crate::turboquant::{PreparedTurboQuery, TurboQuantCodec, TurboQuantVector};
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, HashMap};
@@ -20,21 +26,22 @@ use zenko_core::{
     GOAL_LOOP_RUNS_DEFAULT_LIMIT, GatewayPeer, GoalLoopRecord, GoalLoopRun, GoalLoopStatus,
     JOB_MAX_HISTORY, LOG_SQLITE_MAX_ROWS, LOG_SQLITE_PRUNE_INTERVAL, LogEntry, LogFilter,
     MEMORY_ARCHIVE_INACTIVE_DAYS, MEMORY_ARCHIVE_MAX_SALIENCE, MEMORY_DEDUP_JACCARD_THRESHOLD,
-    MEMORY_DEDUP_SIMHASH_MAX_HAMMING, MEMORY_KIND_SUPPRESSION_TOMBSTONE,
-    MEMORY_RELAXED_MIN_OVERLAP, MEMORY_SCOPE_GLOBAL,
-    MEMORY_STALE_SALIENCE_DEMOTION, MemoryEntry, MemoryHygieneReport, MemoryKind,
-    MemoryUpsertResult, ModelUsageStat, PairingCode, PeerRole, PermissionMode, QueuedPrompt,
-    Result, RiskLevel, SESSION_CONTEXT_MAX_WINDOW, SESSION_QUEUE_MAX_ITEMS,
-    SESSION_SEARCH_DEFAULT_LIMIT, SESSION_SEARCH_MAX_LIMIT, SESSION_TASK_MAX_ITEMS,
-    SESSION_VAR_MAX_ITEMS, SESSION_VAR_MAX_KEY_CHARS, SESSION_VAR_MAX_VALUE_BYTES,
-    SESSION_VAR_PREVIEW_CHARS, SUBAGENT_LIST_DEFAULT_LIMIT, SUBAGENT_MAILBOX_MAX_MESSAGES,
-    SQLITE_JOURNAL_SIZE_LIMIT_BYTES, SQLITE_VACUUM_FREELIST_MIN_BYTES, ScoredMemoryHit, Session,
-    SessionContextTurn, SessionContextWindow, SessionEvent, SessionRolloutSummary,
-    SessionSearchFilter, SessionSearchHit, SessionStatus, SessionTask, SessionTaskStatus,
-    SessionVarEntry, SubagentRecord, SubagentStatus, SubagentWorkspaceMode, TURBOQUANT_MIN_COSINE,
-    TURBOQUANT_SQLITE_SCAN_LIMIT, TaskKind, ToolHealthRecord, ToolJargonAliasRecord,
-    ToolTransitionRecord, ToolUsageStat, UiCustomization, UiProfile, UsageStats,
-    WorkspaceCheckpoint, ZenkoError, compact_preview, new_id,
+    MEMORY_DEDUP_SIMHASH_MAX_HAMMING, MEMORY_DEFAULT_BELIEF, MEMORY_DEFAULT_UNCERTAINTY,
+    MEMORY_KIND_SUPPRESSION_TOMBSTONE, MEMORY_RELAXED_MIN_OVERLAP, MEMORY_REVERIFICATION_PENALTY,
+    MEMORY_SCOPE_GLOBAL, MEMORY_STALE_SALIENCE_DEMOTION, MEMORY_VECTOR_LAZY_BACKFILL_BATCH,
+    MEMORY_VECTOR_LEXICAL_MODEL_TAG, MEMORY_VECTOR_MAX_SCAN, MODEL2VEC_MAXSIM_RERANK_WEIGHT,
+    MemoryEntry, MemoryHygieneReport, MemoryKind, MemoryUpsertResult, ModelUsageStat, PairingCode,
+    PeerRole, PermissionMode, QueuedPrompt, Result, RiskLevel, SESSION_CONTEXT_MAX_WINDOW,
+    SESSION_QUEUE_MAX_ITEMS, SESSION_SEARCH_DEFAULT_LIMIT, SESSION_SEARCH_MAX_LIMIT,
+    SESSION_TASK_MAX_ITEMS, SESSION_VAR_MAX_ITEMS, SESSION_VAR_MAX_KEY_CHARS,
+    SESSION_VAR_MAX_VALUE_BYTES, SESSION_VAR_PREVIEW_CHARS, SQLITE_JOURNAL_SIZE_LIMIT_BYTES,
+    SQLITE_VACUUM_FREELIST_MIN_BYTES, STATEMEM_MAX_CASCADE_DEPTH, SUBAGENT_LIST_DEFAULT_LIMIT,
+    SUBAGENT_MAILBOX_MAX_MESSAGES, ScoredMemoryHit, Session, SessionContextTurn,
+    SessionContextWindow, SessionEvent, SessionRolloutSummary, SessionSearchFilter,
+    SessionSearchHit, SessionStatus, SessionTask, SessionTaskStatus, SessionVarEntry,
+    SubagentRecord, SubagentStatus, SubagentWorkspaceMode, TURBOQUANT_MIN_COSINE, TaskKind,
+    ToolHealthRecord, ToolJargonAliasRecord, ToolTransitionRecord, ToolUsageStat, UiCustomization,
+    UiProfile, UsageStats, WorkspaceCheckpoint, ZenkoError, compact_preview, new_id,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -1132,6 +1139,14 @@ impl SqliteStore {
                 ("host_apps", "companion_clis_json", "TEXT NOT NULL DEFAULT '[]'"),
                 ("host_app_patterns", "notes", "TEXT NOT NULL DEFAULT ''"),
                 ("approvals", "args_hash", "TEXT NOT NULL DEFAULT ''"),
+                ("memory_entries", "valid_from", "TEXT"),
+                ("memory_entries", "valid_until", "TEXT"),
+                ("memory_entries", "claim_key", "TEXT"),
+                ("memory_entries", "source_trust", "TEXT NOT NULL DEFAULT 'agent_inferred'"),
+                ("memory_entries", "belief", "REAL NOT NULL DEFAULT 0.72"),
+                ("memory_entries", "uncertainty", "REAL NOT NULL DEFAULT 0.28"),
+                ("memory_entries", "needs_reverification", "INTEGER NOT NULL DEFAULT 0"),
+                ("memory_vectors", "model_tag", "TEXT NOT NULL DEFAULT 'lexical_tq1'"),
             ] {
                 ensure_column(conn, table, col, def)?;
             }
@@ -1149,6 +1164,8 @@ impl SqliteStore {
                     ON background_jobs(kind, started_at DESC);
                  CREATE INDEX IF NOT EXISTS idx_memory_scope_archived
                     ON memory_entries(scope, archived, created_at DESC);
+                 CREATE INDEX IF NOT EXISTS idx_memory_claim_key
+                    ON memory_entries(scope, claim_key, archived);
                  CREATE INDEX IF NOT EXISTS idx_sessions_workspace
                     ON sessions(workspace_dir, updated_at DESC);
                  CREATE INDEX IF NOT EXISTS idx_sessions_parent
@@ -1523,6 +1540,12 @@ fn row_to_peer(r: &rusqlite::Row<'_>) -> rusqlite::Result<GatewayPeer> {
     })
 }
 
+pub(super) const MEMORY_SELECT_COLS: &str =
+    "id, scope, kind, title, content, salience, access_count, last_accessed_at, updated_at, content_simhash, source_session_id, source_event_id, archived, created_at, category, owner_scope, valid_from, valid_until, claim_key, belief, uncertainty, needs_reverification";
+
+pub(super) const MEMORY_SELECT_COLS_M: &str =
+    "m.id, m.scope, m.kind, m.title, m.content, m.salience, m.access_count, m.last_accessed_at, m.updated_at, m.content_simhash, m.source_session_id, m.source_event_id, m.archived, m.created_at, m.category, m.owner_scope, m.valid_from, m.valid_until, m.claim_key, m.belief, m.uncertainty, m.needs_reverification";
+
 fn row_to_memory(r: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryEntry> {
     Ok(MemoryEntry {
         id: r.get(0)?,
@@ -1541,6 +1564,26 @@ fn row_to_memory(r: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryEntry> {
         source_event_id: r.get(11)?,
         archived: r.get::<_, i64>(12)? != 0,
         created_at: parse_dt(&r.get::<_, String>(13)?),
+        valid_from: r
+            .get::<_, Option<String>>("valid_from")
+            .ok()
+            .flatten()
+            .map(|s| parse_dt(&s)),
+        valid_until: r
+            .get::<_, Option<String>>("valid_until")
+            .ok()
+            .flatten()
+            .map(|s| parse_dt(&s)),
+        claim_key: r.get::<_, Option<String>>("claim_key").ok().flatten(),
+        belief: r
+            .get::<_, f64>("belief")
+            .unwrap_or(MEMORY_DEFAULT_BELIEF)
+            .clamp(0.0, 1.0),
+        uncertainty: r
+            .get::<_, f64>("uncertainty")
+            .unwrap_or(MEMORY_DEFAULT_UNCERTAINTY)
+            .clamp(0.0, 1.0),
+        needs_reverification: r.get::<_, i64>("needs_reverification").unwrap_or(0) != 0,
     })
 }
 

@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use croner::Cron;
 use serde_json::{Value, json};
 use std::sync::{Arc, RwLock};
@@ -17,10 +17,28 @@ use zenko_core::{
     ToolOutput, ToolSpec, ZenkoError, new_id,
 };
 use zenko_memory::{
-    SnapshotManager, SqliteStore, build_context_manifest, commit_session_window,
+    SnapshotManager, SourceTrust, SqliteStore, build_context_manifest, commit_session_window,
     hierarchical_retrieve, mount_resource_tree, parse_since_window, project_scope_for_workspace,
     resolve_context_uri, resolve_git_root, sanitize_resource_slug,
 };
+
+fn parse_bitemporal_timestamp(raw: &str, end_of_day: bool) -> Result<DateTime<Utc>> {
+    let trimmed = raw.trim();
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return Ok(dt.with_timezone(&Utc));
+    }
+    if let Ok(date) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
+        let naive = match end_of_day {
+            true => date.and_hms_opt(23, 59, 59),
+            false => date.and_hms_opt(0, 0, 0),
+        }
+        .ok_or_else(|| ZenkoError::Tool(format!("invalid calendar date `{trimmed}`")))?;
+        return Ok(Utc.from_utc_datetime(&naive));
+    }
+    Err(ZenkoError::Tool(format!(
+        "invalid timestamp `{trimmed}` (expected RFC3339 or YYYY-MM-DD)"
+    )))
+}
 
 pub struct MemoryTool {
     store: SqliteStore,
@@ -155,6 +173,10 @@ impl Tool for MemoryTool {
                     "title": { "type": "string" },
                     "content": { "type": "string" },
                     "salience": { "type": "number", "description": "Importance weight 0.1..3.0 (default 1.0)" },
+                    "claim_key": { "type": "string", "description": "Optional structured claim key (`subject::predicate::scope`) enabling guarded AGM bi-temporal belief revision & StateMem staleness cascade on `add_entry`" },
+                    "source_trust": { "type": "string", "enum": ["unverified", "agent_inferred", "internal_workspace", "human_spec", "verified_tool", "verified_test"], "description": "Optional epistemic authority level for structured `claim_key` writes on `add_entry`" },
+                    "valid_from": { "type": "string", "description": "Optional RFC3339 timestamp or `YYYY-MM-DD` when a structured claim became true (for `add_entry`)" },
+                    "as_of": { "type": "string", "description": "Optional RFC3339 timestamp or `YYYY-MM-DD` for bi-temporal point-in-time recall on `search`" },
                     "doc": { "type": "string", "enum": ["USER.md", "MEMORY.md", "PROJECT_MEMORY.md", "ZENKO.md"] },
                     "mode": { "type": "string", "enum": CONCISE_MODES, "description": "English compression intensity for `compress_doc` (`lite`, `full` default, or `ultra`)" },
                     "dry_run": { "type": "boolean", "description": "When true on `compress_doc` or `consolidate`, previews changes without mutating storage" },
@@ -212,13 +234,26 @@ impl Tool for MemoryTool {
                     "all" => (None, true),
                     _ => (Some(proj_scope.as_str()), true),
                 };
-                let hits = self.store.search_memory_hybrid(
-                    query,
-                    scope_opt,
-                    include_global,
-                    Some(&ctx.workspace_dir),
-                    limit,
-                )?;
+                let as_of_dt = match args.get("as_of").and_then(Value::as_str).map(str::trim) {
+                    Some(raw) if !raw.is_empty() => Some(parse_bitemporal_timestamp(raw, true)?),
+                    _ => None,
+                };
+                let hits = match as_of_dt {
+                    Some(ts) => self.store.search_memory_as_of(
+                        query,
+                        ts,
+                        scope_opt,
+                        include_global,
+                        limit,
+                    )?,
+                    None => self.store.search_memory_hybrid(
+                        query,
+                        scope_opt,
+                        include_global,
+                        Some(&ctx.workspace_dir),
+                        limit,
+                    )?,
+                };
                 if hits.is_empty() {
                     return Ok(ToolOutput::ok("No matching memory entries found."));
                 }
@@ -233,14 +268,29 @@ impl Tool for MemoryTool {
                                 h.stale_paths.join(", ")
                             ),
                         };
+                        let reverif_note = match m.needs_reverification {
+                            true => " [needs_reverification: upstream dependency changed]",
+                            false => "",
+                        };
+                        let valid_note = match (as_of_dt.is_some(), m.valid_from, m.valid_until) {
+                            (true, Some(vf), Some(vu)) => format!(
+                                " [valid: {}..{}]",
+                                vf.format("%Y-%m-%d"),
+                                vu.format("%Y-%m-%d")
+                            ),
+                            (true, Some(vf), None) => {
+                                format!(" [valid: {}..present]", vf.format("%Y-%m-%d"))
+                            }
+                            _ => String::new(),
+                        };
                         let cite = m
                             .source_session_id
                             .as_deref()
                             .map(|s| format!(" (session={})", zenko_core::truncate_utf8_prefix(s, 12)))
                             .unwrap_or_default();
                         format!(
-                            "- [id={}] [{}][{}] {}: {}{}{}",
-                            m.id, m.scope, m.kind, m.title, m.content, cite, stale_note
+                            "- [id={}] [{}][{}] {}: {}{}{}{}{}",
+                            m.id, m.scope, m.kind, m.title, m.content, cite, valid_note, reverif_note, stale_note
                         )
                     })
                     .collect::<Vec<_>>()
@@ -276,6 +326,73 @@ impl Tool for MemoryTool {
                 };
                 let salience = args.get("salience").and_then(Value::as_f64).unwrap_or(1.0);
                 let secrets = self.known_secrets();
+
+                if let Some(claim_key) = args
+                    .get("claim_key")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let source_trust = args
+                        .get("source_trust")
+                        .and_then(Value::as_str)
+                        .map(SourceTrust::parse)
+                        .unwrap_or(SourceTrust::AgentInferred);
+                    let valid_from = match args
+                        .get("valid_from")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                    {
+                        Some(raw) if !raw.is_empty() => {
+                            Some(parse_bitemporal_timestamp(raw, false)?)
+                        }
+                        _ => None,
+                    };
+                    let (entry, decision, cascaded) = self.store.upsert_structured_claim(
+                        &scope,
+                        policy_kind,
+                        claim_key,
+                        title,
+                        content,
+                        salience,
+                        source_trust,
+                        valid_from,
+                        Some(&ctx.session_id),
+                        &secrets,
+                    )?;
+                    let mem_uri = format!("{CONTEXT_URI_SCHEME}memories/{}", entry.id);
+                    let _ = self.store.ensure_stable_id_for_uri(&mem_uri);
+                    if !ctx.session_id.trim().is_empty()
+                        && self.store.get_session(&ctx.session_id).ok().flatten().is_some()
+                    {
+                        let _ = self.store.upsert_context_relation(
+                            &mem_uri,
+                            &format!("{CONTEXT_URI_SCHEME}sessions/{}", ctx.session_id),
+                            ContextRelationKind::DerivedFrom,
+                            "Recorded structured claim during active session",
+                            None,
+                        );
+                    }
+                    return Ok(ToolOutput {
+                        content: format!(
+                            "Structured claim {} ({}, belief={:.2}, uncertainty={:.2}, cascaded_stale={}): {}.",
+                            entry.id,
+                            decision.as_str(),
+                            entry.belief,
+                            entry.uncertainty,
+                            cascaded,
+                            entry.title
+                        ),
+                        is_error: false,
+                        diff: None,
+                        metadata: Some(json!({
+                            "entry": entry,
+                            "decision": decision.as_str(),
+                            "cascaded_stale": cascaded,
+                        })),
+                    });
+                }
+
                 let res = self.store.upsert_memory_dedup_with_secrets(
                     &scope,
                     policy_kind,

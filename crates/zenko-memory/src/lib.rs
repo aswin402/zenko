@@ -1,4 +1,5 @@
 pub mod algorithms;
+pub mod belief;
 pub mod brain;
 pub mod builtin_skills;
 pub mod compress;
@@ -7,6 +8,7 @@ pub mod context_tiers;
 pub mod greeting;
 pub mod host_probe;
 pub mod knowledge_graph;
+pub mod model2vec;
 pub mod okf;
 pub mod packer;
 pub mod packs;
@@ -20,6 +22,7 @@ pub mod skill_splitter;
 pub mod snapshot;
 pub mod sqlite;
 pub mod starter_packs;
+pub mod temporal_anchor;
 pub mod turboquant;
 pub mod workflows;
 
@@ -32,6 +35,10 @@ pub use algorithms::{
     parse_since_window, project_scope_for_workspace, relaxed_term_overlap, resolve_git_root,
     sanitize_memory_text, sanitize_memory_text_with_secrets, shingle_jaccard,
     stamp_consolidation_metadata, tokenize_terms,
+};
+pub use belief::{
+    BeliefRevisionDecision, Opinion, SourceTrust, canonical_claim_key,
+    evaluate_structured_claim_revision,
 };
 pub use builtin_skills::builtin_skills;
 pub use compress::{MarkdownCompressionOutcome, compress_markdown_doc};
@@ -48,6 +55,7 @@ pub use host_probe::{
     parse_mimeapps_defaults, parse_xdg_user_dirs, probe_host_apps, probe_host_dirs,
     probe_host_profile, sync_host_environment,
 };
+pub use model2vec::{Model2VecModel, discover_local_model2vec, global_model2vec};
 pub use packs::{
     export_capability_pack, export_skill_with_adapter, import_capability_pack,
 };
@@ -77,6 +85,9 @@ pub use starter_packs::{
     all_starter_pack_skill_templates, auto_active_starter_skills, auto_active_starter_workflows,
     build_starter_pack, build_starter_pack_for_workspace, find_starter_pack_skill,
     recommend_starter_packs, starter_pack_companion_skill,
+};
+pub use temporal_anchor::{
+    CalendarDate, append_temporal_anchor_if_needed, extract_embedded_date, resolve_relative_dates,
 };
 pub use turboquant::{
     PreparedTurboQuery, TurboQuantCodec, TurboQuantVector, fwht_inplace, normalize_turboquant_dim,

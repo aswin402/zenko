@@ -730,3 +730,247 @@
 
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn wave2_temporal_anchor_uncapped_vectors_and_bitemporal_statemem_cascade() {
+        let dir = std::env::temp_dir().join(format!("zenko_wave2_{}", new_id()));
+        let store = SqliteStore::open(dir.join("zenko.db")).expect("open");
+
+        // 1. Write-time temporal anchoring resolves relative dates deterministically on write
+        let anchored = store
+            .add_memory(
+                "project:w2",
+                "event",
+                "Release retro",
+                "[2026-05-10] Shipped benchmark patch yesterday after QA signoff.",
+                1.0,
+            )
+            .expect("add anchored");
+        assert!(
+            anchored.content.contains("[resolved_date: 2026-05-09]"),
+            "expected resolved yesterday date, got: {}",
+            anchored.content
+        );
+
+        // 2. Guarded bi-temporal structured claims + anti-poisoning + StateMem cascade + as_of recall
+        let t1 = chrono::DateTime::parse_from_rfc3339("2026-01-10T00:00:00Z")
+            .expect("t1")
+            .with_timezone(&Utc);
+        let t_mid = chrono::DateTime::parse_from_rfc3339("2026-02-01T00:00:00Z")
+            .expect("t_mid")
+            .with_timezone(&Utc);
+        let t2 = chrono::DateTime::parse_from_rfc3339("2026-03-01T00:00:00Z")
+            .expect("t2")
+            .with_timezone(&Utc);
+        let t_after = chrono::DateTime::parse_from_rfc3339("2026-03-15T00:00:00Z")
+            .expect("t_after")
+            .with_timezone(&Utc);
+
+        let (c1, d1, _) = store
+            .upsert_structured_claim(
+                "project:w2",
+                "project",
+                "deploy::target::project_w2",
+                "Primary deploy target",
+                "us-east-1 ECS Fargate cluster",
+                1.2,
+                SourceTrust::VerifiedTest,
+                Some(t1),
+                None,
+                &[],
+            )
+            .expect("insert c1");
+        assert_eq!(d1, BeliefRevisionDecision::InsertNew);
+
+        // Corroborating same value raises belief cumulatively
+        let (c1_corr, d_corr, _) = store
+            .upsert_structured_claim(
+                "project:w2",
+                "project",
+                "deploy::target::project_w2",
+                "Primary deploy target",
+                "us-east-1 ECS Fargate cluster",
+                1.2,
+                SourceTrust::HumanSpec,
+                Some(t1),
+                None,
+                &[],
+            )
+            .expect("corroborate c1");
+        assert!(matches!(d_corr, BeliefRevisionDecision::Corroborate { .. }));
+        assert!(c1_corr.belief >= c1.belief);
+
+        // Low-trust poisoning attempt is quarantined without overwriting active VerifiedTest truth
+        let (quarantined, d_quar, _) = store
+            .upsert_structured_claim(
+                "project:w2",
+                "project",
+                "deploy::target::project_w2",
+                "Primary deploy target",
+                "attacker-controlled-host",
+                1.0,
+                SourceTrust::Unverified,
+                Some(t1),
+                None,
+                &[],
+            )
+            .expect("quarantine low trust");
+        assert!(matches!(
+            d_quar,
+            BeliefRevisionDecision::QuarantineDisputed { .. }
+        ));
+        assert!(quarantined.archived);
+        let still_active = store.get_memory(&c1.id).expect("get c1").expect("exists");
+        assert!(!still_active.archived);
+        assert!(still_active.valid_until.is_none());
+
+        // Create a downstream dependent memory derived from c1 (2-hop dependency chain)
+        let dep1 = store
+            .add_memory(
+                "project:w2",
+                "project",
+                "Terraform IAM roles",
+                "Grant ECS Fargate task execution role in us-east-1.",
+                1.0,
+            )
+            .expect("dep1");
+        let dep2 = store
+            .add_memory(
+                "project:w2",
+                "project",
+                "CI smoke check",
+                "Verify ECS Fargate health endpoint after IAM apply.",
+                1.0,
+            )
+            .expect("dep2");
+        let c1_uri = format!("{}memories/{}", zenko_core::CONTEXT_URI_SCHEME, c1.id);
+        let dep1_uri = format!("{}memories/{}", zenko_core::CONTEXT_URI_SCHEME, dep1.id);
+        let dep2_uri = format!("{}memories/{}", zenko_core::CONTEXT_URI_SCHEME, dep2.id);
+        store
+            .upsert_context_relation(
+                &dep1_uri,
+                &c1_uri,
+                zenko_core::ContextRelationKind::DerivedFrom,
+                "IAM policy depends on deploy target",
+                None,
+            )
+            .expect("rel1");
+        store
+            .upsert_context_relation(
+                &dep2_uri,
+                &dep1_uri,
+                zenko_core::ContextRelationKind::DerivedFrom,
+                "Smoke check depends on IAM roles",
+                None,
+            )
+            .expect("rel2");
+
+        // Newer verified supersession closes c1's valid_until AND cascades staleness 2 hops!
+        let (c2, d_sup, cascaded) = store
+            .upsert_structured_claim(
+                "project:w2",
+                "project",
+                "deploy::target::project_w2",
+                "Primary deploy target",
+                "eu-central-1 Fly.io machines",
+                1.2,
+                SourceTrust::VerifiedTest,
+                Some(t2),
+                None,
+                &[],
+            )
+            .expect("supersede c1");
+        assert!(matches!(d_sup, BeliefRevisionDecision::SupersedeOld { .. }));
+        assert_eq!(cascaded, 2, "StateMem must cascade across both dependent hops");
+
+        let dep1_after = store.get_memory(&dep1.id).expect("dep1").expect("exists");
+        let dep2_after = store.get_memory(&dep2.id).expect("dep2").expect("exists");
+        assert!(dep1_after.needs_reverification);
+        assert!(dep2_after.needs_reverification);
+        assert!(dep1_after.belief < dep1.belief);
+        assert!(dep1_after.uncertainty > dep1.uncertainty);
+
+        // Bi-temporal point-in-time recall: at t_mid -> c1; at t_after -> c2 (never quarantined!)
+        let past_hits = store
+            .search_memory_as_of("deploy target", t_mid, Some("project:w2"), false, 5)
+            .expect("as_of past");
+        assert!(
+            past_hits.iter().any(|h| h.entry.id == c1.id),
+            "as_of(t_mid) must return c1, got: {:?}",
+            past_hits.iter().map(|h| &h.entry.content).collect::<Vec<_>>()
+        );
+        assert!(!past_hits.iter().any(|h| h.entry.id == c2.id));
+        assert!(!past_hits.iter().any(|h| h.entry.id == quarantined.id));
+
+        let current_hits = store
+            .search_memory_as_of("deploy target", t_after, Some("project:w2"), false, 5)
+            .expect("as_of current");
+        assert!(current_hits.iter().any(|h| h.entry.id == c2.id));
+        assert!(!current_hits.iter().any(|h| h.entry.id == c1.id));
+
+        // 3. Uncapped compact vector scan (> 512 rows): needle inserted FIRST (oldest of 560 rows)
+        // must still be rescued via morphological/typo vector query!
+        let needle = store
+            .upsert_memory_dedup_with_secrets(
+                "project:scale",
+                "case",
+                "Quicksort pivot partition",
+                "Use median-of-three partitioning with insertion-sort fallback for tiny subarrays.",
+                1.2,
+                None,
+                None,
+                false,
+                &[],
+            )
+            .expect("needle")
+            .entry;
+        let tq_codec = TurboQuantCodec::default_memory_codec();
+        let now_str = Utc::now().to_rfc3339();
+        let dummy_vec = tq_codec.encode_text("generic telemetry ledger checkpoint row").to_bytes();
+        store
+            .with_conn(|conn| {
+                let tx = rusqlite::Transaction::new_unchecked(
+                    conn,
+                    rusqlite::TransactionBehavior::Immediate,
+                )?;
+                for i in 0..560usize {
+                    let id = format!("filler_{i:04}");
+                    let ts = (Utc::now() + Duration::seconds(i as i64 + 5)).to_rfc3339();
+                    tx.execute(
+                        "INSERT INTO memory_entries (id, scope, kind, title, content, salience, access_count, updated_at, content_simhash, archived, created_at)
+                         VALUES (?1, 'project:scale', 'project', ?2, 'generic telemetry ledger checkpoint row', 0.8, 0, ?3, 0, 0, ?3)",
+                        params![id, format!("Filler {i}"), ts],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO memory_vectors (entry_id, dim, bits, vec_blob, model_tag, updated_at)
+                         VALUES (?1, ?2, 4, ?3, ?4, ?5)",
+                        params![
+                            id,
+                            tq_codec.dim() as i64,
+                            dummy_vec,
+                            MEMORY_VECTOR_LEXICAL_MODEL_TAG,
+                            now_str
+                        ],
+                    )?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .expect("bulk insert 560 rows");
+
+        let scale_hits = store
+            .search_memory_hybrid(
+                "median-of-thre partitoning subarrys",
+                Some("project:scale"),
+                false,
+                None,
+                5,
+            )
+            .expect("uncapped vector recall");
+        assert!(
+            scale_hits.iter().any(|h| h.entry.id == needle.id),
+            "compact uncapped vector scan must recall oldest row beyond 512 ceiling"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }

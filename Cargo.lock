@@ -7883,7 +7883,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-cli"
-version = "0.1.295"
+version = "0.1.296"
 dependencies = [
  "anyhow",
  "chrono",
@@ -7911,7 +7911,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-core"
-version = "0.1.295"
+version = "0.1.296"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -7936,7 +7936,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-desktop"
-version = "0.1.295"
+version = "0.1.296"
 dependencies = [
  "anyhow",
  "clap",
@@ -7957,7 +7957,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-gateways"
-version = "0.1.295"
+version = "0.1.296"
 dependencies = [
  "chrono",
  "hex",
@@ -7977,7 +7977,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-memory"
-version = "0.1.295"
+version = "0.1.296"
 dependencies = [
  "chrono",
  "hex",
@@ -7992,7 +7992,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-providers"
-version = "0.1.295"
+version = "0.1.296"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -8021,7 +8021,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-runtime"
-version = "0.1.295"
+version = "0.1.296"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -8051,7 +8051,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-tools"
-version = "0.1.295"
+version = "0.1.296"
 dependencies = [
  "async-trait",
  "chrono",
@@ -8081,7 +8081,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-webui"
-version = "0.1.295"
+version = "0.1.296"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -8109,7 +8109,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-zcraft"
-version = "0.1.295"
+version = "0.1.296"
 dependencies = [
  "flate2",
  "hayro",
@@ -8124,7 +8124,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-zdata"
-version = "0.1.295"
+version = "0.1.296"
 dependencies = [
  "chrono",
  "hex",
@@ -8139,7 +8139,7 @@ dependencies = [
 
 [[package]]
 name = "zenko-zstudio"
-version = "0.1.295"
+version = "0.1.296"
 dependencies = [
  "flate2",
  "gif",

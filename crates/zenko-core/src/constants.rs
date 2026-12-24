@@ -5942,3 +5942,32 @@ pub const PACKER_L2_FIDELITY: f64 = 1.00;
 pub const PACKER_MAX_CANDIDATES: usize = 48;
 pub const CONTEXT_DEDUP_WINDOW_TURNS: usize = 4;
 pub const CONTEXT_DEDUP_MAX_TRACKED: usize = 128;
+
+/// Wave 2: Pure-Rust Group-32 4-bit `Model2Vec-Q4` local neural embeddings & `ColBERT MaxSim` reranker.
+pub const MODEL2VEC_Q4_GROUP_SIZE: usize = 32;
+pub const MODEL2VEC_M2V4_MAGIC: &[u8; 4] = b"M2V4";
+pub const MODEL2VEC_M2V4_CACHE_FILE: &str = "model.m2v4";
+pub const MODEL2VEC_DEFAULT_SUBDIR: &str = "models/model2vec";
+pub const MODEL2VEC_ENV_PATH: &str = "ZENKO_MODEL2VEC_PATH";
+pub const MODEL2VEC_MAXSIM_QUERY_WORDS: usize = 14;
+pub const MODEL2VEC_MAXSIM_DOC_WORDS: usize = 56;
+pub const MODEL2VEC_MAXSIM_NOISE_FLOOR: f64 = 0.22;
+pub const MODEL2VEC_MAXSIM_RERANK_WEIGHT: f64 = 0.35;
+
+/// Wave 2: Uncapped compact quantized vector index scan & lazy backfill bounds.
+pub const MEMORY_VECTOR_MAX_SCAN: usize = 16_384;
+pub const MEMORY_VECTOR_LAZY_BACKFILL_BATCH: usize = 256;
+pub const MEMORY_VECTOR_LEXICAL_MODEL_TAG: &str = "lexical_tq1";
+
+/// Wave 2: Write-time relative-date temporal anchoring tag prefix (`[resolved_date: YYYY-MM-DD]`).
+pub const TEMPORAL_ANCHOR_TAG_PREFIX: &str = "[resolved_date:";
+
+/// Wave 2: Guarded Bi-Temporal Belief Revision, Subjective Logic defaults & `StateMem` staleness cascade.
+pub const MEMORY_DEFAULT_BELIEF: f64 = 0.72;
+pub const MEMORY_DEFAULT_UNCERTAINTY: f64 = 0.28;
+pub const MEMORY_REVERIFICATION_PENALTY: f64 = 0.85;
+pub const BELIEF_AUTHORITY_WEIGHT: f64 = 0.03;
+pub const BELIEF_REVISION_DOMINANCE_MARGIN: f64 = 0.10;
+pub const BELIEF_TRUST_GAP_QUARANTINE: u8 = 2;
+pub const STATEMEM_BELIEF_UNCERTAINTY_SHIFT: f64 = 0.35;
+pub const STATEMEM_MAX_CASCADE_DEPTH: usize = 3;

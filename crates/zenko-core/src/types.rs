@@ -1389,6 +1389,14 @@ impl MemoryDedupVerdict {
     }
 }
 
+fn default_memory_belief() -> f64 {
+    crate::MEMORY_DEFAULT_BELIEF
+}
+
+fn default_memory_uncertainty() -> f64 {
+    crate::MEMORY_DEFAULT_UNCERTAINTY
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryEntry {
     pub id: String,
@@ -1416,6 +1424,18 @@ pub struct MemoryEntry {
     #[serde(default)]
     pub archived: bool,
     pub created_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_from: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim_key: Option<String>,
+    #[serde(default = "default_memory_belief")]
+    pub belief: f64,
+    #[serde(default = "default_memory_uncertainty")]
+    pub uncertainty: f64,
+    #[serde(default)]
+    pub needs_reverification: bool,
 }
 
 /// Scored recall hit from Zenko's pure-Rust RRF hybrid memory search with live path staleness flags.

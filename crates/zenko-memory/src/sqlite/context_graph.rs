@@ -9,7 +9,7 @@ use crate::algorithms::{
 };
 use chrono::Utc;
 use rusqlite::{OptionalExtension, params};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use zenko_core::{
     CONTEXT_ALIAS_DEFAULT_LIMIT, CONTEXT_ALIAS_MAX_HOPS, CONTEXT_ID_PREFIX,
     CONTEXT_OUTCOME_DEFAULT_LIMIT, CONTEXT_OUTCOME_MAX_UTILITY, CONTEXT_OUTCOME_MIN_SAMPLES,
@@ -18,9 +18,10 @@ use zenko_core::{
     CONTEXT_RELATION_MAX_PER_URI, CONTEXT_URI_SCHEME, ContextAlias, ContextOutcomeRecord,
     ContextRelation, ContextRelationKind, MEMORY_CONSOLIDATE_JACCARD_THRESHOLD,
     MEMORY_CONSOLIDATE_MAX_CLUSTERS, MEMORY_CONSOLIDATE_MAX_SCAN,
-    MEMORY_CONSOLIDATE_SIMHASH_MAX_HAMMING, MemoryConsolidationCluster,
-    MemoryConsolidationReport, MemoryEntry, Result, SKILL_TELEMETRY_FRICTION_ERROR_THRESHOLD,
-    TameTrustRecord, ZenkoError, new_id,
+    MEMORY_CONSOLIDATE_SIMHASH_MAX_HAMMING, MEMORY_DEFAULT_BELIEF, MEMORY_DEFAULT_UNCERTAINTY,
+    MemoryConsolidationCluster, MemoryConsolidationReport, MemoryEntry, Result,
+    SKILL_TELEMETRY_FRICTION_ERROR_THRESHOLD, STATEMEM_MAX_CASCADE_DEPTH, TameTrustRecord,
+    ZenkoError, new_id,
 };
 
 fn normalize_uri(raw: &str) -> String {
@@ -442,6 +443,85 @@ impl SqliteStore {
                 )?,
             };
             Ok(changed > 0)
+        })
+    }
+
+    /// `StateMem` downstream staleness cascade: when `superseded_uri` is superseded by newer
+    /// truth, traverses up to `max_depth` (`<= STATEMEM_MAX_CASCADE_DEPTH`) hops of dependent
+    /// `context_relations` (`derived_from`, `cites`, `implements`, `applies_to`, `related_to`),
+    /// marking each active dependent `zenko://memories/<id>` entry `needs_reverification = 1`
+    /// and shifting `STATEMEM_BELIEF_UNCERTAINTY_SHIFT` of its Subjective Logic `belief` mass into
+    /// `uncertainty` without mutating unrelated or superseding entries.
+    pub fn propagate_supersession_staleness(
+        &self,
+        superseded_uri: &str,
+        max_depth: usize,
+    ) -> Result<usize> {
+        let seed = normalize_uri(superseded_uri);
+        if seed.is_empty() {
+            return Ok(0);
+        }
+        let depth_cap = max_depth.clamp(1, STATEMEM_MAX_CASCADE_DEPTH);
+        let mem_prefix = format!("{CONTEXT_URI_SCHEME}memories/");
+        let now_str = Utc::now().to_rfc3339();
+
+        let mut visited: BTreeSet<String> = BTreeSet::new();
+        let mut frontier: VecDeque<(String, usize)> = VecDeque::new();
+        visited.insert(seed.to_ascii_lowercase());
+        frontier.push_back((seed, 0));
+
+        let mut affected = 0usize;
+        self.with_conn(|conn| {
+            let mut dep_stmt = conn.prepare(
+                "SELECT DISTINCT from_uri
+                 FROM context_relations
+                 WHERE to_uri = ?1
+                   AND relation_kind IN ('derived_from', 'cites', 'implements', 'applies_to', 'related_to')",
+            )?;
+            while let Some((cur_uri, depth)) = frontier.pop_front() {
+                if depth >= depth_cap {
+                    continue;
+                }
+                let dependents: Vec<String> = dep_stmt
+                    .query_map(params![cur_uri], |r| r.get::<_, String>(0))?
+                    .filter_map(std::result::Result::ok)
+                    .collect();
+                for dep_uri in dependents {
+                    let norm_dep = normalize_uri(&dep_uri);
+                    if !visited.insert(norm_dep.to_ascii_lowercase()) {
+                        continue;
+                    }
+                    if let Some(mem_id) = norm_dep.strip_prefix(&mem_prefix) {
+                        let stored: Option<(f64, f64)> = conn
+                            .query_row(
+                                "SELECT belief, uncertainty FROM memory_entries WHERE id = ?1 AND archived = 0",
+                                params![mem_id],
+                                |r| {
+                                    Ok((
+                                        r.get::<_, f64>(0).unwrap_or(MEMORY_DEFAULT_BELIEF),
+                                        r.get::<_, f64>(1).unwrap_or(MEMORY_DEFAULT_UNCERTAINTY),
+                                    ))
+                                },
+                            )
+                            .optional()?;
+                        if let Some((b, u)) = stored {
+                            let next = crate::belief::Opinion::from_stored(b, u)
+                                .attenuate_for_stale_dependency();
+                            let updated = conn.execute(
+                                "UPDATE memory_entries
+                                 SET belief = ?1, uncertainty = ?2, needs_reverification = 1, updated_at = ?3
+                                 WHERE id = ?4 AND archived = 0",
+                                params![next.belief, next.uncertainty, now_str, mem_id],
+                            )?;
+                            if updated > 0 {
+                                affected += 1;
+                            }
+                        }
+                    }
+                    frontier.push_back((norm_dep, depth + 1));
+                }
+            }
+            Ok(affected)
         })
     }
 
