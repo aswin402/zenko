@@ -94,12 +94,26 @@ impl StudioRasterSession {
             return Ok(cached.clone());
         }
 
-        // 2. Compute longest unchanged command prefix against previous frame
-        let shared_prefix = cmd_hashes
+        // 2. Compute longest unchanged command prefix against previous frame,
+        //    clamped back to a balanced clip boundary (net clip_depth == 0) so
+        //    a PushClip/PopClip pair is never split across cached prefix & dynamic overlay.
+        let raw_prefix = cmd_hashes
             .iter()
             .zip(self.last_cmd_hashes.iter())
             .take_while(|(a, b)| a == b)
             .count();
+        let mut shared_prefix = 0usize;
+        let mut clip_depth = 0usize;
+        for (idx, cmd) in scene.commands.iter().take(raw_prefix).enumerate() {
+            match cmd {
+                DrawCmd::PushClip { .. } => clip_depth += 1,
+                DrawCmd::PopClip => clip_depth = clip_depth.saturating_sub(1),
+                _ => {}
+            }
+            if clip_depth == 0 {
+                shared_prefix = idx + 1;
+            }
+        }
 
         let pixmap = if shared_prefix >= 2 && shared_prefix < scene.commands.len() {
             let prefix_hash =
@@ -890,6 +904,43 @@ fn hash_draw_cmd(cmd: &DrawCmd) -> u64 {
             });
             h.f32(*opacity);
         }
+        DrawCmd::PushClip { path } => {
+            h.u8(11);
+            for el in path.elements() {
+                match el {
+                    PathEl::MoveTo(p) => {
+                        h.u8(1);
+                        h.f64(p.x);
+                        h.f64(p.y);
+                    }
+                    PathEl::LineTo(p) => {
+                        h.u8(2);
+                        h.f64(p.x);
+                        h.f64(p.y);
+                    }
+                    PathEl::QuadTo(p1, p2) => {
+                        h.u8(3);
+                        h.f64(p1.x);
+                        h.f64(p1.y);
+                        h.f64(p2.x);
+                        h.f64(p2.y);
+                    }
+                    PathEl::CurveTo(p1, p2, p3) => {
+                        h.u8(4);
+                        h.f64(p1.x);
+                        h.f64(p1.y);
+                        h.f64(p2.x);
+                        h.f64(p2.y);
+                        h.f64(p3.x);
+                        h.f64(p3.y);
+                    }
+                    PathEl::ClosePath => h.u8(5),
+                }
+            }
+        }
+        DrawCmd::PopClip => {
+            h.u8(12);
+        }
     }
     h.0
 }
@@ -900,6 +951,7 @@ fn draw_command_slice(
     fonts: &StudioFontSet,
     commands: &[DrawCmd],
 ) {
+    let mut clip_depth = 0usize;
     for cmd in commands {
         ctx.set_transform(Affine::IDENTITY);
         ctx.set_paint_transform(Affine::IDENTITY);
@@ -1180,7 +1232,21 @@ fn draw_command_slice(
                     ctx.pop_layer();
                 }
             }
+            DrawCmd::PushClip { path } => {
+                ctx.push_layer(Some(path), None, None, None, None);
+                clip_depth += 1;
+            }
+            DrawCmd::PopClip => {
+                if clip_depth > 0 {
+                    ctx.pop_layer();
+                    clip_depth -= 1;
+                }
+            }
         }
+    }
+    while clip_depth > 0 {
+        ctx.pop_layer();
+        clip_depth -= 1;
     }
 }
 

@@ -7,6 +7,7 @@ use crate::constants::{
 };
 use crate::error::{ZStudioError, ZStudioResult};
 use crate::vector_ops::{PathBooleanOp, RepeaterMode};
+use crate::vfx::{MaskRevealKind, ParticlePreset, ParticleShape};
 use serde::{Deserialize, Serialize};
 use zenko_zcraft::charts::ChartSpec;
 use zenko_zcraft::constants::{DEFAULT_DECK_THEME_ID, DocumentTheme, resolve_theme};
@@ -572,6 +573,50 @@ pub enum SceneNode {
         #[serde(flatten)]
         style: BoxStyle,
     },
+    /// Stateless, frame-seekable procedural particle emitter (`confetti`, `snow`, `sparks`,
+    /// `stars`, `bokeh`, `bubbles`, `float_text`, `embers`).
+    Particles {
+        #[serde(default)]
+        preset: ParticlePreset,
+        #[serde(default)]
+        shape: Option<ParticleShape>,
+        #[serde(default = "default_particle_count")]
+        count: u32,
+        /// Explicit evaluation timestamp in seconds (auto-populated from timeline `global_sec` during animation).
+        #[serde(default)]
+        time_sec: Option<f32>,
+        #[serde(default = "default_one_f32")]
+        speed: f32,
+        #[serde(default)]
+        gravity: Option<f32>,
+        #[serde(default = "default_one_f32")]
+        size_scale: f32,
+        #[serde(default = "default_particle_seed")]
+        seed: u64,
+        #[serde(default)]
+        colors: Vec<String>,
+        #[serde(default)]
+        glyph: Option<String>,
+        #[serde(flatten)]
+        style: BoxStyle,
+    },
+    /// Animated clip-mask / track-matte container clipping its children to an arbitrary SVG
+    /// `mask_path` or built-in `MaskRevealKind` (`wipe_left`, `circle_iris`, `rounded_rect`, etc.)
+    /// driven by `progress` (`[0.0, 1.0]`, animatable via `MotionProperty::Progress`).
+    MaskedGroup {
+        #[serde(default)]
+        mask_path: Option<String>,
+        #[serde(default)]
+        reveal: Option<MaskRevealKind>,
+        #[serde(default)]
+        progress: Option<f32>,
+        #[serde(default)]
+        radius: Option<f32>,
+        #[serde(flatten)]
+        style: BoxStyle,
+        #[serde(default)]
+        children: Vec<SceneNode>,
+    },
     /// Smoothly animated KPI / metric counter (rolls from `from` -> `to` via `progress`).
     AnimatedCounter {
         #[serde(default)]
@@ -830,4 +875,13 @@ fn default_repeater_count() -> u32 {
 }
 fn default_full_sweep() -> f32 {
     360.0
+}
+fn default_particle_count() -> u32 {
+    36
+}
+fn default_one_f32() -> f32 {
+    1.0
+}
+fn default_particle_seed() -> u64 {
+    42
 }

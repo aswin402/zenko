@@ -785,8 +785,14 @@ pub fn render_scene_to_pdf(scene: &ResolvedScene) -> ZStudioResult<Vec<u8>> {
     {
         let mut page = doc.start_page_with(settings);
         let mut surface = page.surface();
+        let mut clip_stack: Vec<bool> = Vec::new();
         for cmd in &scene.commands {
-            draw_cmd_to_pdf_surface(&mut surface, &fonts, cmd);
+            draw_cmd_to_pdf_surface(&mut surface, &fonts, cmd, &mut clip_stack);
+        }
+        while let Some(pushed) = clip_stack.pop() {
+            if pushed {
+                surface.pop();
+            }
         }
     }
 
@@ -794,7 +800,12 @@ pub fn render_scene_to_pdf(scene: &ResolvedScene) -> ZStudioResult<Vec<u8>> {
         .map_err(|e| ZStudioError::encode(format!("Vector PDF finish failed: {e:?}")))
 }
 
-fn draw_cmd_to_pdf_surface(surface: &mut Surface<'_>, fonts: &FontBundle, cmd: &DrawCmd) {
+fn draw_cmd_to_pdf_surface(
+    surface: &mut Surface<'_>,
+    fonts: &FontBundle,
+    cmd: &DrawCmd,
+    clip_stack: &mut Vec<bool>,
+) {
     match cmd {
         DrawCmd::BlurredShadow {
             x,
@@ -1041,6 +1052,19 @@ fn draw_cmd_to_pdf_surface(surface: &mut Surface<'_>, fonts: &FontBundle, cmd: &
                     surface.draw_image(k_img, sz);
                     surface.pop();
                 }
+            }
+        }
+        DrawCmd::PushClip { path } => {
+            if let Some(kp) = bez_path_to_krilla(path) {
+                surface.push_clip_path(&kp, &FillRule::NonZero);
+                clip_stack.push(true);
+            } else {
+                clip_stack.push(false);
+            }
+        }
+        DrawCmd::PopClip => {
+            if clip_stack.pop() == Some(true) {
+                surface.pop();
             }
         }
     }

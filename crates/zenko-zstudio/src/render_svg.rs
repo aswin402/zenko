@@ -13,6 +13,7 @@ pub fn render_scene_to_svg(scene: &ResolvedScene) -> String {
     let mut defs = String::new();
     let mut body = String::with_capacity(scene.commands.len() * 96);
     let mut def_counter = 0usize;
+    let mut clip_stack: Vec<bool> = Vec::new();
 
     for cmd in &scene.commands {
         match cmd {
@@ -279,6 +280,28 @@ pub fn render_scene_to_svg(scene: &ResolvedScene) -> String {
                     r#"  <image x="{x:.2}" y="{y:.2}" width="{w:.2}" height="{h:.2}" href="data:{mime};base64,{b64}" preserveAspectRatio="xMidYMid meet"{clip_attr}{op_attr}/>"#
                 );
             }
+            DrawCmd::PushClip { path } => {
+                let d = bez_path_to_svg_d(path);
+                if !d.is_empty() {
+                    def_counter += 1;
+                    let cid = format!("zs-mask-{def_counter}");
+                    let _ = write!(defs, r#"<clipPath id="{cid}"><path d="{d}"/></clipPath>"#);
+                    let _ = writeln!(body, r#"  <g clip-path="url(#{cid})">"#);
+                    clip_stack.push(true);
+                } else {
+                    clip_stack.push(false);
+                }
+            }
+            DrawCmd::PopClip => {
+                if clip_stack.pop() == Some(true) {
+                    body.push_str("  </g>\n");
+                }
+            }
+        }
+    }
+    while let Some(pushed) = clip_stack.pop() {
+        if pushed {
+            body.push_str("  </g>\n");
         }
     }
 

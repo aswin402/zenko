@@ -33,6 +33,7 @@ pub mod templates;
 pub mod text_shape;
 pub mod timeline;
 pub mod vector_ops;
+pub mod vfx;
 
 pub use audio_dsp::{
     AudioAnalysisReport, DEFAULT_STUDIO_AUDIO_RATE, DecodedMonoAudio, SOUNDTRACK_KINDS, SfxEvent,
@@ -125,6 +126,11 @@ pub use timeline::{
 pub use vector_ops::{
     PATH_BOOLEAN_OPS, PathBooleanOp, PathSample, PathSampler, RepeaterMode, boolean_bez_paths,
     boolean_svg_d_list, offset_bez_path, render_scene_to_pdf, simplify_bez_path,
+};
+pub use vfx::{
+    LoopMode, MASK_REVEAL_KINDS, MaskRevealKind, MotionExpression, PARTICLE_PRESETS,
+    ParticlePreset, ParticleShape, build_mask_reveal_path, emit_particle_commands,
+    eval_motion_expression, eval_track_value_with_loop,
 };
 
 use serde_json::Value;
@@ -1633,5 +1639,334 @@ LUT_3D_SIZE 2
         assert!(pdf_bytes.starts_with(b"%PDF-"), "expected valid PDF header");
         assert_eq!(pdf_rcpt.format, "pdf");
         assert!(pdf_bytes.len() > 1024);
+    }
+
+    #[test]
+    fn wave3_vfx_particles_masked_group_loop_modes_and_expressions() {
+        // 1. LoopMode exact math: Clamp, Cycle, PingPong, Continue
+        assert!(
+            (eval_track_value_with_loop(1.5, 0.0, 1.0, 0.0, 100.0, EasingKind::Linear, LoopMode::Clamp) - 100.0).abs()
+                < 1e-3
+        );
+        assert!(
+            (eval_track_value_with_loop(1.25, 0.0, 1.0, 0.0, 100.0, EasingKind::Linear, LoopMode::Cycle) - 25.0).abs()
+                < 1e-3
+        );
+        assert!(
+            (eval_track_value_with_loop(1.25, 0.0, 1.0, 0.0, 100.0, EasingKind::Linear, LoopMode::PingPong) - 75.0).abs()
+                < 1e-3
+        );
+        assert!(
+            (eval_track_value_with_loop(1.5, 0.0, 1.0, 0.0, 100.0, EasingKind::Linear, LoopMode::Continue) - 150.0).abs()
+                < 1e-2
+        );
+
+        // 2. All 5 declarative MotionExpression variants
+        let w1 = eval_motion_expression(
+            &MotionExpression::Wiggle {
+                freq: 2.0,
+                amp: 20.0,
+                octaves: 3,
+                seed: Some(99),
+            },
+            0.75,
+            0.0,
+            42,
+            0,
+        );
+        let w2 = eval_motion_expression(
+            &MotionExpression::Wiggle {
+                freq: 2.0,
+                amp: 20.0,
+                octaves: 3,
+                seed: Some(99),
+            },
+            0.75,
+            0.0,
+            42,
+            0,
+        );
+        assert!((w1 - w2).abs() < 1e-6 && w1.abs() <= 20.5);
+
+        let sin_q = eval_motion_expression(
+            &MotionExpression::Sine {
+                freq: 1.0,
+                amp: 10.0,
+                phase_deg: 0.0,
+            },
+            0.25,
+            0.0,
+            42,
+            0,
+        );
+        assert!((sin_q - 10.0).abs() < 1e-3);
+
+        let bounce_0 = eval_motion_expression(
+            &MotionExpression::Bounce {
+                freq: 2.0,
+                amp: 30.0,
+                decay: 1.5,
+            },
+            0.25,
+            0.0,
+            42,
+            0,
+        );
+        assert!(bounce_0 > 15.0 && bounce_0 <= 30.0);
+
+        let beat_hit = eval_motion_expression(
+            &MotionExpression::BeatPulse {
+                bpm: 120.0,
+                amp: 0.25,
+                decay: 10.0,
+                beat_times_sec: vec![0.5, 1.0],
+            },
+            0.5,
+            0.0,
+            42,
+            0,
+        );
+        assert!((beat_hit - 0.25).abs() < 1e-4);
+
+        let lin = eval_motion_expression(
+            &MotionExpression::LinearRate { per_sec: 90.0 },
+            2.0,
+            0.5,
+            42,
+            0,
+        );
+        assert!((lin - 135.0).abs() < 1e-3);
+
+        // 3. All 8 ParticlePresets emit deterministic commands & are statelessly seekable
+        let all_presets = [
+            ParticlePreset::Confetti,
+            ParticlePreset::Snow,
+            ParticlePreset::Sparks,
+            ParticlePreset::Stars,
+            ParticlePreset::Bokeh,
+            ParticlePreset::Bubbles,
+            ParticlePreset::FloatText,
+            ParticlePreset::Embers,
+        ];
+        for preset in all_presets {
+            let spec = StudioCanvasSpec {
+                width: Some(400),
+                height: Some(300),
+                layers: vec![SceneNode::Particles {
+                    preset,
+                    shape: None,
+                    count: 24,
+                    time_sec: Some(1.15),
+                    speed: 1.0,
+                    gravity: None,
+                    size_scale: 1.0,
+                    seed: 77,
+                    colors: Vec::new(),
+                    glyph: Some("Z".into()),
+                    style: BoxStyle::default(),
+                }],
+                ..Default::default()
+            };
+            let res_a = resolve_scene(&spec).expect("resolve particle preset A");
+            let res_b = resolve_scene(&spec).expect("resolve particle preset B");
+            assert_eq!(res_a.commands.len(), res_b.commands.len());
+            assert!(
+                res_a.commands.len() >= 4,
+                "preset {preset:?} emitted too few commands: {}",
+                res_a.commands.len()
+            );
+        }
+
+        // 4. MaskedGroup (CircleIris + WipeLeft + custom mask_path) across SVG, PNG, PDF & GIF
+        //    plus StudioRasterSession prefix-cache clip-boundary parity check!
+        let make_masked_spec = |prog: f32, circle_x: f32| StudioCanvasSpec {
+            width: Some(480),
+            height: Some(320),
+            title: Some("Wave 3 VFX Masked & Particles".into()),
+            layers: vec![
+                SceneNode::MaskedGroup {
+                    mask_path: None,
+                    reveal: Some(MaskRevealKind::CircleIris),
+                    progress: Some(prog),
+                    radius: Some(16.0),
+                    style: BoxStyle {
+                        id: Some("hero_mask".into()),
+                        x: Some(40.0),
+                        y: Some(40.0),
+                        width: Some(400.0),
+                        height: Some(240.0),
+                        ..Default::default()
+                    },
+                    children: vec![
+                        SceneNode::Rect {
+                            dash: Vec::new(),
+                            style: BoxStyle {
+                                x: Some(40.0),
+                                y: Some(40.0),
+                                width: Some(400.0),
+                                height: Some(240.0),
+                                fill: Some(PaintSpec::Color("surface".into())),
+                                ..Default::default()
+                            },
+                        },
+                        SceneNode::Circle {
+                            cx: circle_x,
+                            cy: 160.0,
+                            r: 48.0,
+                            style: BoxStyle {
+                                fill: Some(PaintSpec::Color("accent".into())),
+                                ..Default::default()
+                            },
+                        },
+                    ],
+                },
+                SceneNode::Particles {
+                    preset: ParticlePreset::Confetti,
+                    shape: None,
+                    count: 20,
+                    time_sec: Some(prog),
+                    speed: 1.0,
+                    gravity: None,
+                    size_scale: 1.0,
+                    seed: 42,
+                    colors: Vec::new(),
+                    glyph: None,
+                    style: BoxStyle::default(),
+                },
+            ],
+            ..Default::default()
+        };
+
+        let s1 = make_masked_spec(0.65, 180.0);
+        let s2 = make_masked_spec(0.65, 260.0);
+        let (svg_bytes, _) = render_studio_scene(&s1, StudioImageFormat::Svg).expect("wave3 svg");
+        let svg_str = String::from_utf8(svg_bytes).expect("utf8 svg");
+        assert!(svg_str.contains("<clipPath id=\"zs-mask-"));
+        assert!(svg_str.contains("clip-path=\"url(#zs-mask-"));
+
+        let (png_bytes, _) = render_studio_scene(&s1, StudioImageFormat::Png).expect("wave3 png");
+        assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let (pdf_bytes, _) = render_studio_scene(&s1, StudioImageFormat::Pdf).expect("wave3 pdf");
+        assert!(pdf_bytes.starts_with(b"%PDF-"));
+
+        // Verify StudioRasterSession never splits an open PushClip across prefix cache!
+        let r1 = resolve_scene(&s1).expect("r1");
+        let r2 = resolve_scene(&s2).expect("r2");
+        let mut sess = StudioRasterSession::new(480, 320).expect("session");
+        let _ = sess.render_pixmap(&r1).expect("pm1");
+        let pm2_cached = sess.render_pixmap(&r2).expect("pm2 cached");
+        let pm2_fresh = render_scene_to_pixmap(&r2).expect("pm2 fresh");
+        let max_diff = pm2_cached
+            .data_as_u8_slice()
+            .iter()
+            .zip(pm2_fresh.data_as_u8_slice().iter())
+            .map(|(&a, &b)| a.abs_diff(b))
+            .max()
+            .unwrap_or(0);
+        assert!(
+            max_diff <= 1,
+            "clip-boundary prefix cache diverged from fresh render by {max_diff} LSB"
+        );
+
+        // 5. Multi-frame Motion Timeline driving MaskedGroup progress + LoopMode::PingPong + Expression + Particles
+        let motion = StudioMotionSpec {
+            width: Some(360),
+            height: Some(240),
+            fps: Some(6),
+            scenes: vec![MotionSceneSpec {
+                duration_sec: Some(1.0),
+                entrance: EntrancePreset::None,
+                layers: vec![
+                    SceneNode::MaskedGroup {
+                        mask_path: None,
+                        reveal: Some(MaskRevealKind::WipeLeft),
+                        progress: Some(0.0),
+                        radius: Some(12.0),
+                        style: BoxStyle {
+                            id: Some("reveal_box".into()),
+                            x: Some(20.0),
+                            y: Some(20.0),
+                            width: Some(320.0),
+                            height: Some(200.0),
+                            ..Default::default()
+                        },
+                        children: vec![SceneNode::Rect {
+                            dash: Vec::new(),
+                            style: BoxStyle {
+                                id: Some("wiggle_card".into()),
+                                x: Some(40.0),
+                                y: Some(40.0),
+                                width: Some(280.0),
+                                height: Some(160.0),
+                                radius: Some(16.0),
+                                fill: Some(PaintSpec::Color("accent".into())),
+                                ..Default::default()
+                            },
+                        }],
+                    },
+                    SceneNode::Particles {
+                        preset: ParticlePreset::FloatText,
+                        shape: None,
+                        count: 10,
+                        time_sec: None, // auto-driven by global_sec per frame!
+                        speed: 1.0,
+                        gravity: None,
+                        size_scale: 1.0,
+                        seed: 123,
+                        colors: Vec::new(),
+                        glyph: Some("Z".into()),
+                        style: BoxStyle::default(),
+                    },
+                ],
+                tracks: vec![
+                    MotionTrack {
+                        target_id: "reveal_box".into(),
+                        property: MotionProperty::Progress,
+                        from: 0.1,
+                        to: 1.0,
+                        start_sec: 0.0,
+                        duration_sec: 0.5,
+                        easing: EasingKind::EaseOutCubic,
+                        stagger_sec: 0.0,
+                        loop_duration_sec: None,
+                        freeze_at_sec: None,
+                        color_from: None,
+                        color_to: None,
+                        noise_freq: None,
+                        loop_mode: LoopMode::PingPong,
+                        expression: None,
+                    },
+                    MotionTrack {
+                        target_id: "wiggle_card".into(),
+                        property: MotionProperty::TranslateY,
+                        from: 0.0,
+                        to: 0.0,
+                        start_sec: 0.0,
+                        duration_sec: 1.0,
+                        easing: EasingKind::Linear,
+                        stagger_sec: 0.0,
+                        loop_duration_sec: None,
+                        freeze_at_sec: None,
+                        color_from: None,
+                        color_to: None,
+                        noise_freq: None,
+                        loop_mode: LoopMode::Clamp,
+                        expression: Some(MotionExpression::Wiggle {
+                            freq: 2.5,
+                            amp: 8.0,
+                            octaves: 2,
+                            seed: Some(7),
+                        }),
+                    },
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let (gif_bytes, gif_rcpt) =
+            render_studio_animation(&motion, StudioAnimFormat::Gif).expect("wave3 gif");
+        assert!(gif_bytes.starts_with(b"GIF89a"));
+        assert_eq!(gif_rcpt.total_frames, 6);
     }
 }

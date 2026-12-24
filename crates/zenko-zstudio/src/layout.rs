@@ -19,6 +19,7 @@ use crate::text_shape::{StudioFontSet, StudioFontStyle};
 use crate::vector_ops::{
     PathSampler, RepeaterMode, boolean_svg_d_list,
 };
+use crate::vfx::{build_mask_reveal_path, emit_particle_commands};
 use std::f32::consts::PI;
 use std::sync::Arc;
 use vello_cpu::kurbo::{Affine, BezPath};
@@ -133,6 +134,10 @@ pub enum DrawCmd {
         fit: ImageFit,
         opacity: f32,
     },
+    PushClip {
+        path: BezPath,
+    },
+    PopClip,
 }
 
 struct LayoutCtx<'a> {
@@ -438,7 +443,9 @@ fn node_flex(node: &SceneNode) -> f32 {
         | SceneNode::AnimatedCounter { style, .. }
         | SceneNode::DeviceMockup { style, .. }
         | SceneNode::SpotlightCallout { style, .. }
-        | SceneNode::AudioVisualizer { style, .. } => style.flex.unwrap_or(0.0).max(0.0),
+        | SceneNode::AudioVisualizer { style, .. }
+        | SceneNode::Particles { style, .. }
+        | SceneNode::MaskedGroup { style, .. } => style.flex.unwrap_or(0.0).max(0.0),
         SceneNode::Spacer { flex, .. } => flex.unwrap_or(0.0).max(0.0),
         SceneNode::Circle { .. }
         | SceneNode::Ellipse { .. }
@@ -609,8 +616,17 @@ fn measure_node(ctx: &LayoutCtx<'_>, node: &SceneNode, avail_w: f32, avail_h: f3
             };
             (style.width.unwrap_or(def_w), style.height.unwrap_or(def_h))
         }
-        SceneNode::SpotlightCallout { style, .. } => {
+        SceneNode::SpotlightCallout { style, .. }
+        | SceneNode::Particles { style, .. } => {
             (style.width.unwrap_or(avail_w), style.height.unwrap_or(avail_h))
+        }
+        SceneNode::MaskedGroup { style, children, .. } => {
+            let w = style.width.unwrap_or(avail_w);
+            let mut max_h = 0.0_f32;
+            for ch in children {
+                max_h = max_h.max(measure_node(ctx, ch, w, avail_h).1);
+            }
+            (w, style.height.unwrap_or(max_h.max(avail_h)))
         }
         SceneNode::AudioVisualizer { style, .. } => {
             (style.width.unwrap_or(avail_w.min(480.0)), style.height.unwrap_or(110.0))
@@ -1841,6 +1857,78 @@ fn layout_node(
                     break;
                 }
             }
+            Ok(())
+        }
+        SceneNode::Particles {
+            preset,
+            shape,
+            count,
+            time_sec,
+            speed,
+            gravity,
+            size_scale,
+            seed,
+            colors,
+            glyph,
+            style,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let bh = style.height.unwrap_or(h);
+            emit_particle_commands(
+                &mut ctx.commands,
+                *preset,
+                *shape,
+                *count,
+                time_sec.unwrap_or(0.5),
+                bx,
+                by,
+                bw,
+                bh,
+                *speed,
+                *gravity,
+                *size_scale,
+                *seed,
+                colors,
+                glyph.as_deref(),
+                op,
+                ctx.theme,
+            );
+            Ok(())
+        }
+        SceneNode::MaskedGroup {
+            mask_path,
+            reveal,
+            progress,
+            radius,
+            style,
+            children,
+        } => {
+            let op = parent_opacity * style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+            let bx = style.x.unwrap_or(x);
+            let by = style.y.unwrap_or(y);
+            let bw = style.width.unwrap_or(w);
+            let bh = style.height.unwrap_or(h);
+            let clip_path = if let Some(d) = mask_path.as_deref().filter(|s| !s.trim().is_empty()) {
+                parse_svg_path_d(d)
+            } else {
+                build_mask_reveal_path(
+                    reveal.unwrap_or_default(),
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    progress.unwrap_or(1.0),
+                    radius.unwrap_or(style.radius.unwrap_or(DEFAULT_CARD_RADIUS_PX)),
+                )
+            };
+            ctx.commands.push(DrawCmd::PushClip { path: clip_path });
+            for ch in children {
+                layout_node(ctx, ch, bx, by, bw, bh, parent_bg, op, depth + 1)?;
+            }
+            ctx.commands.push(DrawCmd::PopClip);
             Ok(())
         }
         SceneNode::AnimatedCounter {
@@ -3925,6 +4013,11 @@ fn transform_draw_cmd(
                 opacity: opacity * op_mul,
             }
         }
+        DrawCmd::PushClip { mut path } => {
+            path.apply_affine(affine);
+            DrawCmd::PushClip { path }
+        }
+        DrawCmd::PopClip => DrawCmd::PopClip,
     }
 }
 

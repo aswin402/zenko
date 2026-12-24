@@ -25,6 +25,9 @@ use crate::scene::{
     ResolvedPaint, SceneNode, StudioCanvasSpec, TextAlign,
 };
 use crate::templates::compile_studio_template;
+use crate::vfx::{
+    LoopMode, MotionExpression, eval_motion_expression, eval_track_value_with_loop,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
@@ -208,6 +211,12 @@ pub struct MotionTrack {
     /// Optional spatial/temporal frequency multiplier for `NoiseDriftX` / `NoiseDriftY` (default `1.0`).
     #[serde(default)]
     pub noise_freq: Option<f32>,
+    /// After-Effects-style `loopOut` continuation mode (`clamp`, `cycle`, `pingpong`, `continue`).
+    #[serde(default)]
+    pub loop_mode: LoopMode,
+    /// Optional zero-regex procedural expression layered onto this track (`wiggle`, `sine`, `bounce`, `beat_pulse`, `linear_rate`).
+    #[serde(default)]
+    pub expression: Option<MotionExpression>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -971,14 +980,20 @@ fn apply_tracks_to_node(
             track.loop_duration_sec.map(f64::from),
             track.freeze_at_sec.map(f64::from),
         );
-        let val = interpolate_clamped(
+        let base_val = eval_track_value_with_loop(
             eff_sec,
             start,
             f64::from(track.duration_sec),
             track.from,
             track.to,
             track.easing,
+            track.loop_mode,
         );
+        let expr_delta = track
+            .expression
+            .as_ref()
+            .map_or(0.0, |e| eval_motion_expression(e, eff_sec, start, seed, sibling_idx));
+        let val = base_val + expr_delta;
         match track.property {
             MotionProperty::Opacity => {
                 if let Some(st) = node_style_mut(node) {
@@ -1017,7 +1032,8 @@ fn apply_tracks_to_node(
             }
             MotionProperty::Progress => match node {
                 SceneNode::ProgressBar { progress, .. } => *progress = val.clamp(0.0, 1.0),
-                SceneNode::AnimatedCounter { progress, .. } => *progress = Some(val.clamp(0.0, 1.0)),
+                SceneNode::AnimatedCounter { progress, .. }
+                | SceneNode::MaskedGroup { progress, .. } => *progress = Some(val.clamp(0.0, 1.0)),
                 _ => {}
             },
             MotionProperty::Typewriter => {
@@ -1084,10 +1100,14 @@ fn apply_tracks_to_node(
         | SceneNode::Grid { children, .. }
         | SceneNode::Stack { children, .. }
         | SceneNode::Card { children, .. }
-        | SceneNode::DeviceMockup { children, .. } => {
+        | SceneNode::DeviceMockup { children, .. }
+        | SceneNode::MaskedGroup { children, .. } => {
             for (ci, ch) in children.iter_mut().enumerate() {
                 apply_tracks_to_node(ch, tracks, local_sec, ci, seed, theme);
             }
+        }
+        SceneNode::Repeater { child, .. } => {
+            apply_tracks_to_node(child, tracks, local_sec, sibling_idx, seed, theme);
         }
         _ => {}
     }
@@ -1374,6 +1394,12 @@ fn transform_draw_cmd(cmd: &mut DrawCmd, dx: f32, dy: f32, opacity_mult: f32) {
             *y += dy;
             *opacity *= om;
         }
+        DrawCmd::PushClip { path } => {
+            if dx.abs() > 1e-4 || dy.abs() > 1e-4 {
+                path.apply_affine(Affine::translate((f64::from(dx), f64::from(dy))));
+            }
+        }
+        DrawCmd::PopClip => {}
     }
 }
 
@@ -1421,7 +1447,9 @@ fn node_style_ref(node: &SceneNode) -> Option<&BoxStyle> {
         | SceneNode::AnimatedCounter { style, .. }
         | SceneNode::DeviceMockup { style, .. }
         | SceneNode::SpotlightCallout { style, .. }
-        | SceneNode::AudioVisualizer { style, .. } => Some(style),
+        | SceneNode::AudioVisualizer { style, .. }
+        | SceneNode::Particles { style, .. }
+        | SceneNode::MaskedGroup { style, .. } => Some(style),
         SceneNode::Spacer { .. } => None,
     }
 }
@@ -1455,15 +1483,24 @@ fn populate_audio_visualizers(
                 };
             }
         }
+        SceneNode::Particles { time_sec, .. } => {
+            if time_sec.is_none() {
+                *time_sec = Some(global_sec as f32);
+            }
+        }
         SceneNode::Row { children, .. }
         | SceneNode::Column { children, .. }
         | SceneNode::Grid { children, .. }
         | SceneNode::Stack { children, .. }
         | SceneNode::Card { children, .. }
-        | SceneNode::DeviceMockup { children, .. } => {
+        | SceneNode::DeviceMockup { children, .. }
+        | SceneNode::MaskedGroup { children, .. } => {
             for ch in children {
                 populate_audio_visualizers(ch, audio, global_sec, seed);
             }
+        }
+        SceneNode::Repeater { child, .. } => {
+            populate_audio_visualizers(child, audio, global_sec, seed);
         }
         _ => {}
     }
@@ -1497,7 +1534,9 @@ fn node_style_mut(node: &mut SceneNode) -> Option<&mut BoxStyle> {
         | SceneNode::AnimatedCounter { style, .. }
         | SceneNode::DeviceMockup { style, .. }
         | SceneNode::SpotlightCallout { style, .. }
-        | SceneNode::AudioVisualizer { style, .. } => Some(style),
+        | SceneNode::AudioVisualizer { style, .. }
+        | SceneNode::Particles { style, .. }
+        | SceneNode::MaskedGroup { style, .. } => Some(style),
         SceneNode::Spacer { .. } => None,
     }
 }

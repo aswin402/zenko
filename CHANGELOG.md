@@ -4,6 +4,15 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.286] - 2026-12-24
+
+Shipped **Zenko ZStudio ArtCraft Wave 3 — After-Effects VFX & Procedural Motion Powerups (`vfx.rs`: Stateless Procedural Particles, Animated Clip-Mask Track Mattes, `LoopMode` & Declarative `MotionExpression`s)** (inspired by `storytold/effectcraft`, zero new external crates, zero regex).
+
+### Procedural Particle Emitter, Animated Track Mattes, Loop Modes & Motion Expressions (`crates/zenko-zstudio/src/{vfx,scene,layout,render_raster,render_svg,vector_ops,timeline,lib}.rs`, `crates/zenko-core/src/constants.rs`, `crates/zenko-tools/src/zstudio_tool.rs`)
+- **Stateless, Frame-Seekable Procedural Particles (`vfx.rs`, `scene.rs`, `layout.rs`, `timeline.rs`):** Added `SceneNode::Particles` with 8 analytical zero-state presets (`confetti`, `snow`, `sparks`, `stars`, `bokeh`, `bubbles`, `float_text`, `embers`) and 7 shapes (`dot`, `star`, `confetti`, `ring`, `diamond`, `sparkle`, `glyph`). Because every particle's position, spin, scale, and fade is solved analytically from `(seed, index, time_sec)`, multi-core parallel frame rendering and arbitrary timestamp seeking produce bit-identical results with zero simulation drift, and `time_sec` auto-binds to `global_sec` in multi-scene timelines.
+- **Animated Track Mattes & Clip Masks (`vfx.rs`, `scene.rs`, `layout.rs`, `render_raster.rs`, `render_svg.rs`, `vector_ops.rs`):** Added `SceneNode::MaskedGroup` + `DrawCmd::PushClip`/`DrawCmd::PopClip` supporting arbitrary SVG `mask_path` polygons/curves or 6 built-in reveal presets (`wipe_left`, `wipe_right`, `wipe_up`, `wipe_down`, `circle_iris`, `rounded_rect`) driven by `MotionProperty::Progress` across PNG/WebP (`vello_cpu` clip layers), standalone SVG (`<clipPath>` + `<g>`), and direct Vector PDF (`krilla` `push_clip_path`). Hardened `StudioRasterSession`'s static-prefix dirty-layer cache so `shared_prefix` always splits at a balanced clip depth (`clip_depth == 0`) with verified $\le 1$ LSB pixel parity.
+- **Zero-Regex `LoopMode` & Declarative `MotionExpression`s (`vfx.rs`, `timeline.rs`, `constants.rs`, `zstudio_tool.rs`):** Extended `MotionTrack` with After-Effects-style `loop_mode` (`clamp`, `cycle`, `pingpong`, `continue`) and 5 declarative zero-regex procedural expressions (`wiggle` multi-octave fBm, `sine`, damped `bounce`, BPM/beat-grid `beat_pulse`, and `linear_rate`), plus recursive track/visualizer/particle traversal into `MaskedGroup` and `Repeater` children.
+
 ## [0.1.285] - 2026-12-24
 
 Shipped **Zenko ZStudio ArtCraft Wave 2 — Pro Vector Engine (`vector_ops.rs`: Planar Path Booleans, Offset Path, `Repeater`, `TextOnPath` & Direct Vector PDF Export)** (inspired by `storytold/vectorcraft`, zero new external crates, zero regex).
