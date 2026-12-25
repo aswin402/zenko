@@ -107,11 +107,12 @@ import { ZenkoTooltipProvider } from '@/components/ui/Tooltip'
 import { Sidebar } from '@/components/chat/Sidebar'
 import { FloatingModeMenu } from '@/components/chat/FloatingModeMenu'
 import { ChatStream, type LiveToolItem } from '@/components/chat/ChatStream'
-import { GlobalPreviewProvider } from '@/components/preview/GlobalPreviewContext'
+import { GlobalPreviewProvider, useGlobalPreview } from '@/components/preview/GlobalPreviewContext'
 import {
   GlobalFloatingDockGuard,
   GlobalPreviewHost,
 } from '@/components/preview/GlobalPreviewSidebar'
+import { useGpuHorizontalGlide } from '@/lib/gpu-flip'
 import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionChain'
 import { PromptComposer } from '@/components/chat/PromptComposer'
 import type { ComposerAttachmentItem } from '@/components/assistant-ui/elements/composer-attachments'
@@ -175,6 +176,31 @@ const TOAST_POSITION_TO_BEUI: Record<
   bottom_left: 'bottom-left',
   bottom_center: 'bottom-center',
   bottom_right: 'bottom-right',
+}
+
+function GpuGlideMain({
+  sidebarOpen,
+  sidebarVisible,
+  children,
+}: {
+  sidebarOpen: boolean
+  sidebarVisible: boolean
+  children: React.ReactNode
+}) {
+  const { isOpen: previewOpen } = useGlobalPreview()
+  const mainRef = useRef<HTMLElement>(null)
+  useGpuHorizontalGlide(
+    mainRef,
+    `${sidebarVisible ? 1 : 0}:${sidebarOpen ? 1 : 0}:${previewOpen ? 1 : 0}`,
+  )
+  return (
+    <main
+      ref={mainRef}
+      className="zenko-main-stage relative flex min-w-0 flex-1 flex-col overflow-hidden"
+    >
+      {children}
+    </main>
+  )
 }
 
 export default function App() {
@@ -1880,14 +1906,14 @@ export default function App() {
     <DesktopTitlebar
       ui={ui}
       contextLabel={activeTitlebarContext}
-      sidebarVisible={sidebarVisibleOnPage}
+      sidebarVisible={sidebarVisibleOnPage && sidebarOpen}
       onChangeAppZoom={(nextPercent) => {
         patchUi((d) => {
           d.layout.app_zoom_percent = clampAppZoom(nextPercent)
         })
       }}
     />
-    <div className="zenko-canvas flex min-h-0 w-full flex-1 overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
+    <div className="zenko-canvas relative flex min-h-0 w-full flex-1 overflow-hidden bg-[var(--bg)] text-[var(--fg)]">
       {/* Left Minimal Session Sidebar — hides automatically in full-screen Studios & canvases */}
       {sidebarVisibleOnPage && (
         <Sidebar
@@ -1948,8 +1974,8 @@ export default function App() {
         />
       )}
 
-      {/* Main Open Canvas — zero top header chrome, optional Incognito/Plan FloatingModeMenu + clean ChatStream */}
-      <main className="zenko-main-stage relative flex min-w-0 flex-1 flex-col overflow-hidden">
+      {/* Main Open Canvas — zero top header chrome, GPU-composited FLIP horizontal glide */}
+      <GpuGlideMain sidebarOpen={sidebarOpen} sidebarVisible={sidebarVisibleOnPage}>
         {activeView === 'chat' && (() => {
           const isEmptyChat =
             !isSessionLoading &&
@@ -2689,7 +2715,7 @@ export default function App() {
           />
         )}
         </Suspense>
-      </main>
+      </GpuGlideMain>
 
       {/* Global Right Multi-Tab Live Preview Sidebar (Documents, Sheets, Markdown, Code, Images & Websites) */}
       <GlobalPreviewHost hidden={activeView === 'appearance' || activeView === 'setup'} />

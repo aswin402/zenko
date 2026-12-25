@@ -15,10 +15,7 @@ import { cn } from '@/lib/utils'
 import { resolveComponentChrome } from '@/lib/chrome'
 import { ZenkoFoxLogo } from '@/components/beui/ZenkoFoxLogo'
 import { ZenkoIcon } from '@/components/beui/ZenkoIcon'
-import {
-  DesktopSidebarControlsBar,
-  shouldShowSidebarWindowControls,
-} from '@/components/desktop/DesktopTitlebar'
+import { DesktopSidebarControlsBar } from '@/components/desktop/DesktopTitlebar'
 import { SidebarNav, type SidebarSection } from '@/components/motion-brew/sidebar-nav'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { ResponsiveSidebar } from '@/components/ui/responsive-sidebar'
@@ -365,7 +362,6 @@ function CollapsedSidebarRail({
   const newChatChrome = resolveComponentChrome(ui.components.chat_page, 'new_session_btn')
 
   if (collapsedStyle === 'minimal_toggle') {
-    const showControls = shouldShowSidebarWindowControls(ui, inlinePreview)
     return (
       <div
         data-slot="sidebar-collapsed-rail"
@@ -377,16 +373,6 @@ function CollapsedSidebarRail({
             : 'fixed left-3.5 top-[calc(var(--zenko-topbar-offset,0px)+14px)] z-30',
         )}
       >
-        {showControls && (
-          <div className="flex h-9 items-center rounded-xl border border-[var(--border)] bg-[var(--surface)]/95 px-1.5 shadow-[0_8px_24px_rgba(0,0,0,0.28)]">
-            <DesktopSidebarControlsBar
-              ui={ui}
-              collapsed
-              inlinePreview={inlinePreview}
-              className="w-auto px-0 py-0"
-            />
-          </div>
-        )}
         <ZenkoTooltip label="Expand Zenko sidebar" side="right" disabled={inlinePreview}>
           <motion.button
             type="button"
@@ -876,10 +862,15 @@ export const Sidebar = memo(function Sidebar({
       return (
         <>
           <div
-            style={{ width: open ? frameWidth : 0, opacity: open ? 1 : 0 }}
+            aria-hidden={!open}
+            style={{
+              width: open ? frameWidth : undefined,
+              transform: open ? 'translate3d(0, 0, 0)' : 'translate3d(-100%, 0, 0)',
+              opacity: open ? 1 : 0,
+            }}
             className={cn(
-              'zenko-desktop-panel flex h-full shrink-0 overflow-hidden transition-[width,opacity] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
-              !open && 'pointer-events-none',
+              'zenko-desktop-panel flex h-full shrink-0 overflow-hidden transition-[transform,opacity] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[transform,opacity]',
+              !open && 'pointer-events-none absolute inset-y-0 left-0 z-25',
             )}
           >
             {respNode}
@@ -1047,10 +1038,15 @@ export const Sidebar = memo(function Sidebar({
       return (
         <>
           <div
-            style={{ width: open ? frameWidth + 16 : 0, opacity: open ? 1 : 0 }}
+            aria-hidden={!open}
+            style={{
+              width: open ? frameWidth + 16 : undefined,
+              transform: open ? 'translate3d(0, 0, 0)' : 'translate3d(-100%, 0, 0)',
+              opacity: open ? 1 : 0,
+            }}
             className={cn(
-              'zenko-desktop-panel flex h-full shrink-0 overflow-hidden transition-[width,opacity] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
-              !open && 'pointer-events-none',
+              'zenko-desktop-panel flex h-full shrink-0 overflow-hidden transition-[transform,opacity] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[transform,opacity]',
+              !open && 'pointer-events-none absolute inset-y-0 left-0 z-25',
             )}
           >
             <div className="flex h-full shrink-0 p-2">{navNode}</div>
@@ -1222,18 +1218,18 @@ export const Sidebar = memo(function Sidebar({
     <>
       <div
         style={{ width: targetOuterWidth }}
-        className="zenko-desktop-panel relative flex h-full shrink-0 overflow-hidden transition-[width] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+        className="relative flex h-full shrink-0"
       >
         <aside
           aria-hidden={!open}
           style={{
             width: frameWidth,
-            transform: open ? 'translate3d(0, 0, 0)' : 'translate3d(-12px, 0, 0)',
+            transform: open ? 'translate3d(0, 0, 0)' : 'translate3d(-100%, 0, 0)',
             opacity: open ? 1 : 0,
           }}
           className={cn(
-            'flex shrink-0 flex-col overflow-hidden transition-[transform,opacity] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[transform,opacity]',
-            !open && 'pointer-events-none invisible absolute inset-y-0 left-0',
+            'zenko-desktop-panel flex shrink-0 flex-col overflow-hidden transition-[transform,opacity] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[transform,opacity]',
+            !open && 'pointer-events-none absolute inset-y-0 left-0 z-25',
             frameClass,
           )}
         >

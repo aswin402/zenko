@@ -30,12 +30,16 @@ export type DesktopTitlebarControlsStyle = NonNullable<
 export type DesktopTitlebarControlsSide = NonNullable<
   ComponentSlots['desktop_titlebar']
 >['controls_side']
+export type DesktopTitlebarZoomStyle = NonNullable<
+  ComponentSlots['desktop_titlebar']
+>['zoom_style']
 
 export interface ResolvedDesktopTitlebarConfig {
   layoutMode: NonNullable<DesktopTitlebarLayoutMode>
   style: NonNullable<DesktopTitlebarStyle>
   controlsStyle: NonNullable<DesktopTitlebarControlsStyle>
   controlsSide: NonNullable<DesktopTitlebarControlsSide>
+  zoomStyle: NonNullable<DesktopTitlebarZoomStyle>
   heightPx: number
   showLogo: boolean
   showTitle: boolean
@@ -48,6 +52,63 @@ const VALID_LAYOUT_MODES: Readonly<Record<string, NonNullable<DesktopTitlebarLay
   pinned: 'pinned',
   auto_hide: 'auto_hide',
   sidebar_integrated: 'sidebar_integrated',
+}
+
+const VALID_ZOOM_STYLES: Readonly<Record<string, NonNullable<DesktopTitlebarZoomStyle>>> = {
+  bordered_pill: 'bordered_pill',
+  borderless: 'borderless',
+  soft_surface: 'soft_surface',
+  minimal_ghost: 'minimal_ghost',
+  segmented: 'segmented',
+}
+
+interface ZoomStyleSpec {
+  container: string
+  stepBtn: string
+  valueBtn: string
+}
+
+const ZOOM_STYLE_SPECS: Readonly<Record<NonNullable<DesktopTitlebarZoomStyle>, ZoomStyleSpec>> = {
+  bordered_pill: {
+    container:
+      'flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border)]/80 bg-[var(--surface)]/85 px-1 py-0.5 text-[var(--muted)]',
+    stepBtn:
+      'flex h-4 w-4 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)] disabled:opacity-35',
+    valueBtn:
+      'cursor-pointer px-1 font-mono text-[10px] leading-none transition-colors hover:text-[var(--fg)]',
+  },
+  borderless: {
+    container:
+      'flex shrink-0 items-center gap-0.5 bg-transparent px-0.5 py-0.5 text-[var(--muted)]',
+    stepBtn:
+      'flex h-4 w-4 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] transition-colors hover:bg-[var(--card)]/75 hover:text-[var(--fg)] disabled:opacity-35',
+    valueBtn:
+      'cursor-pointer px-1 font-mono text-[10.5px] leading-none transition-colors hover:text-[var(--fg)]',
+  },
+  soft_surface: {
+    container:
+      'flex shrink-0 items-center gap-0.5 rounded-full bg-[var(--card)]/75 px-1 py-0.5 text-[var(--muted)]',
+    stepBtn:
+      'flex h-4 w-4 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-[var(--surface)] hover:text-[var(--fg)] disabled:opacity-35',
+    valueBtn:
+      'cursor-pointer px-1 font-mono text-[10px] leading-none transition-colors hover:text-[var(--fg)]',
+  },
+  minimal_ghost: {
+    container:
+      'group/zoom flex shrink-0 items-center gap-0.5 rounded-full px-1 py-0.5 text-[var(--muted)]/85 transition-colors hover:bg-[var(--card)]/55',
+    stepBtn:
+      'flex h-4 w-4 cursor-pointer items-center justify-center rounded-full opacity-0 transition-opacity duration-150 group-hover/zoom:opacity-100 hover:bg-[var(--card)] hover:text-[var(--fg)] disabled:opacity-25',
+    valueBtn:
+      'cursor-pointer px-0.5 font-mono text-[10px] leading-none transition-colors hover:text-[var(--fg)]',
+  },
+  segmented: {
+    container:
+      'flex shrink-0 items-center divide-x divide-[var(--border)]/75 overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border)]/85 bg-[var(--surface)]/85 text-[var(--muted)]',
+    stepBtn:
+      'flex h-5 w-5 cursor-pointer items-center justify-center transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)] disabled:opacity-35',
+    valueBtn:
+      'flex h-5 cursor-pointer items-center px-1.5 font-mono text-[10px] leading-none transition-colors hover:bg-[var(--card)]/60 hover:text-[var(--fg)]',
+  },
 }
 
 export function resolveDesktopTitlebarConfig(
@@ -63,6 +124,7 @@ export function resolveDesktopTitlebarConfig(
     style: slot?.style || 'minimal',
     controlsStyle: slot?.controls_style || 'minimal_icons',
     controlsSide: slot?.controls_side === 'left' ? 'left' : 'right',
+    zoomStyle: VALID_ZOOM_STYLES[slot?.zoom_style || 'bordered_pill'] || 'bordered_pill',
     heightPx,
     showLogo: slot?.show_logo === undefined ? legacyBrand : slot.show_logo,
     showTitle: slot?.show_title === undefined ? legacyBrand : slot.show_title,
@@ -312,10 +374,11 @@ export function DesktopSidebarControlsBar({
   className?: string
 }) {
   const cfg = resolveDesktopTitlebarConfig(ui.components?.desktop_titlebar)
-  const visible = shouldShowSidebarWindowControls(ui, inlinePreview)
+  const visible = !collapsed && shouldShowSidebarWindowControls(ui, inlinePreview)
   const desktop = !inlinePreview && isZenkoDesktop()
   const [maximized, setMaximized] = useDesktopMaximized(desktop && visible)
 
+  // Keep the collapsed/minimized left menubar rail uncluttered — hide window buttons while closed.
   if (!visible) return null
 
   const toggleMax = () => {
@@ -324,29 +387,6 @@ export function DesktopSidebarControlsBar({
     } else {
       void desktopToggleMaximize().then(setMaximized)
     }
-  }
-
-  if (collapsed) {
-    return (
-      <div
-        data-slot="zenko-sidebar-window-controls"
-        data-tauri-drag-region={!inlinePreview ? '' : undefined}
-        onMouseDown={(e) => handleDragSurfaceMouseDown(e, desktop, toggleMax)}
-        className={cn(
-          'flex w-full shrink-0 items-center justify-center px-1 pb-2 pt-0.5 select-none',
-          className,
-        )}
-      >
-        <DesktopWindowControls
-          controlsStyle={cfg.controlsStyle}
-          controlsSide={cfg.controlsSide}
-          maximized={maximized}
-          onToggleMaximize={toggleMax}
-          compact
-          inlinePreview={inlinePreview}
-        />
-      </div>
-    )
   }
 
   const isLeft = cfg.controlsSide === 'left'
@@ -532,13 +572,12 @@ export function DesktopTitlebar({
       </div>
     ) : null
 
+  const zoomSpec = ZOOM_STYLE_SPECS[cfg.zoomStyle] || ZOOM_STYLE_SPECS.bordered_pill
   const zoomBlock = cfg.showZoomControls ? (
     <div
       data-no-window-drag="true"
-      className={cn(
-        'flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border)]/80 bg-[var(--surface)]/85 px-1 py-0.5 text-[var(--muted)]',
-        zoomChrome,
-      )}
+      data-zoom-style={cfg.zoomStyle}
+      className={cn(zoomSpec.container, zoomChrome)}
     >
       <button
         type="button"
@@ -546,7 +585,7 @@ export function DesktopTitlebar({
         aria-label="Zoom out"
         disabled={appZoom <= APP_ZOOM_MIN}
         onClick={() => adjustZoom(-APP_ZOOM_STEP)}
-        className="flex h-4 w-4 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)] disabled:opacity-35"
+        className={zoomSpec.stepBtn}
       >
         <Minus className="h-2.5 w-2.5" />
       </button>
@@ -555,7 +594,7 @@ export function DesktopTitlebar({
         title="Reset app zoom to 100% (Ctrl+0)"
         onClick={() => onChangeAppZoom?.(100)}
         className={cn(
-          'cursor-pointer px-1 font-mono text-[10px] leading-none transition-colors hover:text-[var(--fg)]',
+          zoomSpec.valueBtn,
           appZoom !== 100 ? 'font-medium text-[var(--accent)]' : 'text-[var(--muted)]',
         )}
       >
@@ -567,7 +606,7 @@ export function DesktopTitlebar({
         aria-label="Zoom in"
         disabled={appZoom >= APP_ZOOM_MAX}
         onClick={() => adjustZoom(APP_ZOOM_STEP)}
-        className="flex h-4 w-4 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)] disabled:opacity-35"
+        className={zoomSpec.stepBtn}
       >
         <Plus className="h-2.5 w-2.5" />
       </button>

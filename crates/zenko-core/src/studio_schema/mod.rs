@@ -662,6 +662,14 @@ pub(crate) const OPT_DESKTOP_TITLEBAR_CONTROLS_SIDE: &[StudioOption] = &[
     StudioOption { value: "left", label: "Left Side", hint: "macOS-style placement (Close, Minimize, Maximize on left; brand & zoom on right)" },
 ];
 
+pub(crate) const OPT_DESKTOP_TITLEBAR_ZOOM_STYLE: &[StudioOption] = &[
+    StudioOption { value: "bordered_pill", label: "Bordered Pill", hint: "Compact rounded capsule with hairline theme border (Default)" },
+    StudioOption { value: "borderless", label: "Borderless", hint: "Ultra-clean zero-border inline - 100% + controls blending directly into the top bar" },
+    StudioOption { value: "soft_surface", label: "Soft Capsule", hint: "Subtle borderless filled surface pill matching your active theme" },
+    StudioOption { value: "minimal_ghost", label: "Quiet Ghost", hint: "Minimal percentage readout that gently reveals - / + controls on hover" },
+    StudioOption { value: "segmented", label: "Segmented Micro", hint: "Precision hairline-divided - | 100% | + compact keycap strip" },
+];
+
 pub(crate) const OPT_TURN_ARTIFACT_PLACEMENT: &[StudioOption] = &[
     StudioOption { value: "agent_activity", label: "Agent Activity", hint: "Fold cleanly into the turn's Agent Activity trace like a tool call, keeping chat output uncluttered (Default)" },
     StudioOption { value: "below_markdown", label: "Below Markdown", hint: "Render as a standalone card below the assistant's Markdown reply" },

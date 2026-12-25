@@ -135,35 +135,18 @@ interface QuickOpenFileEntry {
 const PANEL_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1]
 
 const PANEL_DURATION_MS: Readonly<Record<PreviewAnimationStyle, number>> = {
-  smooth_glide: 260,
-  spring_snap: 290,
-  crisp_fade: 170,
+  smooth_glide: 240,
+  spring_snap: 270,
+  crisp_fade: 160,
   instant: 0,
 }
 
-const DESKTOP_SHELL_TRANSITION_CLASS: Readonly<Record<PreviewAnimationStyle, string>> = {
-  smooth_glide: 'transition-[width,opacity] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
-  spring_snap: 'transition-[width,opacity] duration-[290ms] ease-[cubic-bezier(0.34,1.22,0.64,1)]',
-  crisp_fade: 'transition-[width,opacity] duration-[170ms] ease-out',
-  instant: 'transition-none',
-}
-
-const DESKTOP_INNER_TRANSITION_CLASS: Readonly<Record<PreviewAnimationStyle, string>> = {
+const GPU_PANEL_TRANSITION_CLASS: Readonly<Record<PreviewAnimationStyle, string>> = {
   smooth_glide:
-    'transition-[transform,opacity] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[transform,opacity]',
+    'transition-[transform,opacity] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[transform,opacity]',
   spring_snap:
-    'transition-[transform,opacity] duration-[290ms] ease-[cubic-bezier(0.34,1.22,0.64,1)] will-change-[transform,opacity]',
-  crisp_fade:
-    'transition-[transform,opacity] duration-[170ms] ease-out will-change-[transform,opacity]',
-  instant: 'transition-none',
-}
-
-const MOBILE_OVERLAY_TRANSITION_CLASS: Readonly<Record<PreviewAnimationStyle, string>> = {
-  smooth_glide:
-    'transition-[transform,opacity] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[transform,opacity]',
-  spring_snap:
-    'transition-[transform,opacity] duration-[290ms] ease-[cubic-bezier(0.34,1.22,0.64,1)] will-change-[transform,opacity]',
-  crisp_fade: 'transition-opacity duration-[170ms] ease-out',
+    'transition-[transform,opacity] duration-[270ms] ease-[cubic-bezier(0.34,1.2,0.64,1)] will-change-[transform,opacity]',
+  crisp_fade: 'transition-opacity duration-[160ms] ease-out will-change-[opacity]',
   instant: 'transition-none',
 }
 
@@ -589,11 +572,13 @@ export function GlobalPreviewSidebar({
   uiOverride,
   hidden = false,
   openPhase = true,
+  exiting = false,
 }: {
   inlinePreview?: boolean
   uiOverride?: UiCustomization
   hidden?: boolean
   openPhase?: boolean
+  exiting?: boolean
 }) {
   const ctx = useGlobalPreview()
   const reducedMotion = useReducedMotion()
@@ -1904,57 +1889,38 @@ export function GlobalPreviewSidebar({
     )
   }
 
-  const lockedDesktopInnerWidth = expanded ? '100%' : `min(${desktopWidth}, 820px)`
+  const useSlideTransform = effectiveAnimStyle !== 'crisp_fade' && effectiveAnimStyle !== 'instant'
+  const closedTransform = useSlideTransform ? 'translate3d(100%, 0, 0)' : 'translate3d(0, 0, 0)'
 
   return (
     <aside
       data-slot="global-preview-sidebar"
       data-shell-style={previewConfig.shellStyle}
       data-tab-style={previewConfig.tabStyle}
-      style={
-        isDesktop
-          ? {
-              width: openPhase ? desktopWidth : '0px',
-              opacity: openPhase ? 1 : 0,
-            }
-          : {
-              transform: openPhase ? 'translate3d(0, 0, 0)' : 'translate3d(100%, 0, 0)',
-              opacity: openPhase ? 1 : 0,
-            }
-      }
+      style={{
+        width: isDesktop ? desktopWidth : undefined,
+        transform: openPhase ? 'translate3d(0, 0, 0)' : closedTransform,
+        opacity: openPhase ? 1 : effectiveAnimStyle === 'crisp_fade' ? 0 : 0.35,
+      }}
       className={cn(
-        'zenko-desktop-panel fixed inset-x-0 bottom-0 top-[var(--zenko-topbar-offset,0px)] z-40 flex flex-col overflow-hidden text-[var(--fg)] lg:static lg:z-auto lg:h-full lg:shrink-0',
-        isDesktop
-          ? DESKTOP_SHELL_TRANSITION_CLASS[effectiveAnimStyle]
-          : MOBILE_OVERLAY_TRANSITION_CLASS[effectiveAnimStyle],
+        'zenko-desktop-panel fixed inset-x-0 bottom-0 top-[var(--zenko-topbar-offset,0px)] z-40 flex flex-col overflow-hidden text-[var(--fg)]',
+        isDesktop &&
+          (exiting
+            ? 'lg:absolute lg:inset-y-0 lg:right-0 lg:left-auto lg:top-0 lg:z-35 lg:h-full'
+            : 'lg:static lg:z-auto lg:h-full lg:shrink-0'),
+        GPU_PANEL_TRANSITION_CLASS[effectiveAnimStyle],
         !openPhase && 'pointer-events-none',
         PREVIEW_SHELL_CLASSES[previewConfig.shellStyle],
         isDesktop && !expanded && 'lg:max-w-[820px]',
         sidebarChrome,
       )}
     >
-      <div
-        style={
-          isDesktop
-            ? {
-                width: lockedDesktopInnerWidth,
-                transform: openPhase ? 'translate3d(0, 0, 0)' : 'translate3d(14px, 0, 0)',
-                opacity: openPhase ? 1 : 0.72,
-              }
-            : undefined
-        }
-        className={cn(
-          'flex h-full shrink-0 flex-col',
-          isDesktop ? DESKTOP_INNER_TRANSITION_CLASS[effectiveAnimStyle] : 'w-full',
-        )}
-      >
-        {innerBody}
-      </div>
+      <div className="flex h-full w-full flex-col">{innerBody}</div>
     </aside>
   )
 }
 
-/** Mounts the native-CSS-composited Global Right Preview Sidebar as a sibling of `<main>` at the App root. */
+/** Mounts the GPU-composited Global Right Preview Sidebar as a sibling of `<main>` at the App root. */
 export function GlobalPreviewHost({ hidden = false }: { hidden?: boolean }) {
   const { isOpen, previewConfig } = useGlobalPreview()
   const reducedMotion = useReducedMotion()
@@ -1995,6 +1961,7 @@ export function GlobalPreviewHost({ hidden = false }: { hidden?: boolean }) {
       key="zenko-global-preview-sidebar"
       hidden={hidden}
       openPhase={openPhase}
+      exiting={!active}
     />
   )
 }

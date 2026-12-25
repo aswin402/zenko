@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
   LayoutGrid,
   MessageSquare,
@@ -10,6 +10,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { useGpuEdgeGlide } from '@/lib/gpu-flip'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
 
@@ -112,6 +113,8 @@ export function ResponsiveSidebar({
 }: ResponsiveSidebarProps) {
   const [internalCollapsed, setInternalCollapsed] = useState(defaultCollapsed)
   const isCollapsed = controlledCollapsed ?? internalCollapsed
+  const asideRef = useRef<HTMLElement>(null)
+  useGpuEdgeGlide(asideRef, isCollapsed)
 
   const setCollapsed = useCallback(
     (next: boolean) => {
@@ -143,10 +146,11 @@ export function ResponsiveSidebar({
 
   return (
     <aside
+      ref={asideRef}
       data-responsive-sidebar=""
       aria-label={ariaLabel}
       className={cn(
-        'zenko-desktop-panel relative flex h-full shrink-0 flex-col overflow-hidden border-r border-[var(--border)]/80 bg-[var(--surface)]/92 text-[var(--fg)] shadow-[0_12px_36px_rgba(0,0,0,0.22)] transition-[width] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
+        'zenko-desktop-panel relative flex h-full shrink-0 flex-col overflow-hidden border-r border-[var(--border)]/80 bg-[var(--surface)]/92 text-[var(--fg)] shadow-[0_12px_36px_rgba(0,0,0,0.22)]',
         isCollapsed ? 'w-[68px]' : 'w-[258px]',
         className,
       )}

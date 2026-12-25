@@ -23,6 +23,7 @@
  */
 
 import * as React from "react";
+import { useGpuEdgeGlide } from "@/lib/gpu-flip";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { type ClassValue, clsx } from "clsx";
 import { AnimatePresence, motion, type Transition, useAnimation, useInView, useReducedMotion, type Variants } from "motion/react";
@@ -2778,6 +2779,7 @@ export const SidebarNav = React.forwardRef<HTMLElement, SidebarNavProps>(
     const [collapsedState, setCollapsedState] =
       React.useState(defaultCollapsed);
     const collapsed = collapsedProp ?? collapsedState;
+    useGpuEdgeGlide(root, collapsed);
     const setCollapsed = (next: boolean) => {
       setCollapsedState(next);
       onCollapsedChange?.(next);
@@ -2896,10 +2898,7 @@ export const SidebarNav = React.forwardRef<HTMLElement, SidebarNavProps>(
       >
         <div
           style={{ width: collapsed ? SLIM : WIDE }}
-          className={cn(
-            "flex min-h-0 flex-1 flex-col overflow-hidden",
-            !still && "transition-[width] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)]",
-          )}
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
         >
           {topSlot ? topSlot(collapsed) : null}
 
@@ -2923,13 +2922,7 @@ export const SidebarNav = React.forwardRef<HTMLElement, SidebarNavProps>(
               </div>
             </div>
             {/* Room under the logo for the fold button while the rail is slim. */}
-            <div
-              aria-hidden
-              style={{ height: collapsed ? 48 : 0 }}
-              className={cn(
-                !still && "transition-[height] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)]",
-              )}
-            />
+            <div aria-hidden style={{ height: collapsed ? 48 : 0 }} />
             {/* One button that glides from the end of the brand row to just under the logo. */}
             <motion.button
               type="button"

@@ -1270,13 +1270,23 @@
   background: color-mix(in srgb, var(--accent) 84%, transparent) !important;
 }
 
-/* Desktop WebKitGTK compositor containment — prevents full-tree repaints during panel transitions */
+/* Desktop WebKitGTK compositor containment & GPU layer hygiene */
 [data-zenko-desktop="true"] .zenko-main-stage {
   contain: layout style;
 }
 [data-zenko-desktop="true"] .zenko-desktop-panel {
   contain: layout style;
   transform: translateZ(0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+}
+/* Cap heavy multi-pass Gaussian backdrop blurs in WebKitGTK Linux so sliding panels & scrolling stay 60fps */
+[data-zenko-desktop="true"] .backdrop-blur-lg,
+[data-zenko-desktop="true"] .backdrop-blur-xl,
+[data-zenko-desktop="true"] .backdrop-blur-2xl {
+  --tw-backdrop-blur: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  backdrop-filter: blur(5px);
 }
 
 @keyframes z-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }

@@ -154,6 +154,8 @@ fn main() -> Result<()> {
                         settings.set_hardware_acceleration_policy(
                             HardwareAccelerationPolicy::Always,
                         );
+                        settings.set_enable_webgl(true);
+                        settings.set_enable_page_cache(true);
                         settings.set_enable_smooth_scrolling(true);
                     }
                 });

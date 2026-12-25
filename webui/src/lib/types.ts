@@ -765,6 +765,7 @@ export interface ComponentSlots {
     show_title?: boolean
     show_active_context?: boolean
     show_zoom_controls?: boolean
+    zoom_style?: 'bordered_pill' | 'borderless' | 'soft_surface' | 'minimal_ghost' | 'segmented'
     show_in_browser?: boolean
   }
   chat_page: {

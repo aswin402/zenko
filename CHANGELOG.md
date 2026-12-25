@@ -4,6 +4,21 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.300] - 2026-12-25
+
+Eliminated WebKitGTK Linux desktop transition stutter by migrating sidebar & preview animations from layout-thrashing `transition-[width]` to 100% GPU-composited `translate3d` + single-shot FLIP, added customizable top bar zoom button variants (`borderless`, etc.), hid sidebar window buttons when minimized, and removed the desktop app icon border.
+
+### Pure GPU-Composited Desktop Transitions (`webui/src/lib/gpu-flip.ts`, `crates/zenko-desktop/src/main.rs`, `webui/src/components/{chat/Sidebar,motion-brew/sidebar-nav,ui/responsive-sidebar,preview/GlobalPreviewSidebar,ui/CompactScrollArea,chat/PromptComposer}.tsx`, `webui/src/App.tsx`, `webui/src/index.css`)
+- **Zero Per-Frame Width/Height Reflows (GPU FLIP + `translate3d`):** Replaced every remaining `transition-[width]` / `transition-[height]` on the Left Sidebar and Right Preview Sidebar with single-layout GPU FLIP (`useGpuHorizontalGlide` on `<main>`, `useGpuEdgeGlide` on sidebar surfaces, and pure `translate3d` + `opacity` slides for opening & closing overlays) so every transition frame runs exclusively on WebKitGTK's GPU compositor thread with zero `ResizeObserver` / Skia tile repaint storms.
+- **Native WebKitGTK Scrolling & Blur Hygiene:** Bypassed JS `Lenis` wheel hijacking inside `zenko-desktop` (`CompactScrollArea.tsx`) in favor of WebKitGTK's native compositor smooth scrolling, replaced `transition-all` on `PromptComposer` shell variants with targeted property transitions, capped heavy `backdrop-blur-lg/xl/2xl` framebuffer readbacks under `[data-zenko-desktop="true"]`, and enabled `HardwareAccelerationPolicy::Always`, `set_enable_webgl(true)`, and `set_enable_page_cache(true)` on Linux WebViews.
+
+### Top Bar Zoom Button Variants & Clean Minimized Sidebar (`crates/zenko-core/src/{ui,studio_schema/*}.rs`, `webui/src/components/desktop/DesktopTitlebar.tsx`, `webui/src/components/chat/Sidebar.tsx`)
+- **Customizable Top Bar Zoom Style (`components.desktop_titlebar.zoom_style`):** Added declarative variants in **Appearance Studio → Window Top Bar** (`bordered_pill`, `borderless`, `soft_surface`, `minimal_ghost`, `segmented`) strictly inheriting your active 60/30/10 theme.
+- **Hide Left Sidebar Window Controls While Minimized:** In `sidebar_integrated` mode, minimizing/collapsing the Left Sidebar now hides the Close / Minimize / Restore buttons completely inside both slim rails and `minimal_toggle`, while preserving unobtrusive top-edge auto-hide access so you are never trapped.
+
+### Borderless Desktop App Icon (`crates/zenko-desktop/icons/*`)
+- Removed the outer stroke border and inset rim from `zenko-app-icon.svg` and regenerated `32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.png`, `tray.png`, and `icon.ico` as a clean borderless Warm Terracotta obsidian squircle.
+
 ## [0.1.299] - 2026-12-25
 
 Fixed Right Dock overlap, Right Preview tab horizontal scrollbar clipping, and Linux WebKitGTK desktop animation smoothness, and added auto-hide, independent logo/title toggles, and left-sidebar-integrated window controls for **Zenko Desktop**.

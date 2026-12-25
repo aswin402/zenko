@@ -9,6 +9,7 @@ import {
 import Lenis from 'lenis'
 import { useReducedMotion } from 'motion/react'
 import { cn } from '@/lib/utils'
+import { isZenkoDesktop } from '@/lib/desktop'
 import { ScrollEffectsOverlay } from '@/components/skiperui/scroll-effects'
 
 const MIN_THUMB_PX = 12
@@ -129,10 +130,11 @@ export function CompactScrollArea({
     )
   }, [stickToBottom, minThumbPx, maxThumbPx, insetPx])
 
-  // Optional Lenis smooth wheel scrolling bound directly to viewportRef with on-demand rAF
-  // (0% idle CPU — stops automatically once smooth scroll velocity settles).
+  // Optional Lenis smooth wheel scrolling bound directly to viewportRef with on-demand rAF.
+  // Inside Zenko Desktop (WebKitGTK), native C++ compositor smooth scrolling is already enabled,
+  // so bypassing JS Lenis avoids wheel hijacking and main-thread rAF jitter.
   useEffect(() => {
-    if (!smooth || reduceMotion) {
+    if (!smooth || reduceMotion || isZenkoDesktop()) {
       lenisRef.current = null
       wakeLenisRef.current = null
       return

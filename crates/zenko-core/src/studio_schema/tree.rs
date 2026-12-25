@@ -3304,6 +3304,12 @@ pub const STUDIO_SCHEMA: &[StudioCategory] = &[
                         "Show Quick Zoom Controls",
                         "Pin compact `- 100% +` zoom buttons inside the top bar for 1-click scaling.",
                     ),
+                    cards_ctrl(
+                        "components.desktop_titlebar.zoom_style",
+                        "Top Bar Zoom Button Style",
+                        "Choose Bordered Pill, Borderless, Soft Capsule, Quiet Ghost, or Segmented Micro style for the top bar zoom control.",
+                        OPT_DESKTOP_TITLEBAR_ZOOM_STYLE,
+                    ),
                     toggle_ctrl(
                         "components.desktop_titlebar.show_in_browser",
                         "Show Top Bar in Browser Too",
@@ -4633,6 +4639,7 @@ mod tests {
         assert_eq!(defaults.components.desktop_titlebar.controls_style, "minimal_icons");
         assert_eq!(defaults.components.desktop_titlebar.controls_side, "right");
         assert_eq!(defaults.components.desktop_titlebar.height_px, 34);
+        assert_eq!(defaults.components.desktop_titlebar.zoom_style, "bordered_pill");
         assert!(defaults.components.desktop_titlebar.show_logo);
         assert!(defaults.components.desktop_titlebar.show_title);
         assert!(

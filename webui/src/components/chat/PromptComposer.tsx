@@ -105,31 +105,31 @@ const COMPOSER_WIDTH_CLASS: Record<string, string> = {
 
 const CUSTOM_COMPOSER_SHELL_CLASS: Readonly<Record<string, string>> = {
   default:
-    'rounded-[16px] border border-[var(--border)]/85 bg-[var(--card)] shadow-[var(--composer-shell-shadow)] transition-all',
+    'rounded-[16px] border border-[var(--border)]/85 bg-[var(--card)] shadow-[var(--composer-shell-shadow)] transition-[border-color,background-color,box-shadow]',
   floating:
-    'rounded-[22px] border border-[var(--border)]/65 bg-[color-mix(in_srgb,var(--card)_56%,transparent)] backdrop-blur-2xl shadow-[var(--composer-shell-shadow),inset_0_1px_0_color-mix(in_srgb,var(--fg)_10%,transparent)] transition-all',
+    'rounded-[22px] border border-[var(--border)]/65 bg-[color-mix(in_srgb,var(--card)_56%,transparent)] backdrop-blur-2xl shadow-[var(--composer-shell-shadow),inset_0_1px_0_color-mix(in_srgb,var(--fg)_10%,transparent)] transition-[border-color,background-color,box-shadow]',
   minimal:
-    'rounded-full border border-[var(--border)] bg-[var(--card)]/92 px-2.5 py-1.5 flex-row items-center gap-1.5 shadow-[var(--composer-shell-shadow)] transition-all',
+    'rounded-full border border-[var(--border)] bg-[var(--card)]/92 px-2.5 py-1.5 flex-row items-center gap-1.5 shadow-[var(--composer-shell-shadow)] transition-[border-color,background-color,box-shadow]',
   hero:
-    'rounded-[22px] border border-[var(--border)]/90 bg-[var(--card)] p-1.5 shadow-[var(--composer-shell-shadow)] transition-all',
+    'rounded-[22px] border border-[var(--border)]/90 bg-[var(--card)] p-1.5 shadow-[var(--composer-shell-shadow)] transition-[border-color,background-color,box-shadow]',
   fabrickit_textarea:
-    'rounded-[16px] border border-[var(--border)] bg-[color-mix(in_srgb,var(--card)_72%,transparent)] backdrop-blur-md shadow-[var(--composer-shell-shadow)] transition-all',
+    'rounded-[16px] border border-[var(--border)] bg-[color-mix(in_srgb,var(--card)_72%,transparent)] backdrop-blur-md shadow-[var(--composer-shell-shadow)] transition-[border-color,background-color,box-shadow]',
   breeze_glow_prompt:
-    'zenko-breeze-glow-prompt relative rounded-[20px] border border-[color-mix(in_srgb,var(--accent)_46%,var(--border))] bg-[color-mix(in_srgb,var(--surface)_90%,var(--card))] shadow-[0_0_34px_-8px_color-mix(in_srgb,var(--accent)_48%,transparent),inset_0_1px_0_color-mix(in_srgb,var(--accent)_30%,transparent)] backdrop-blur-lg transition-all focus-within:border-[color-mix(in_srgb,var(--accent)_80%,var(--border))] focus-within:shadow-[0_0_48px_-6px_color-mix(in_srgb,var(--accent)_62%,transparent),inset_0_1px_0_color-mix(in_srgb,var(--accent)_45%,transparent)]',
+    'zenko-breeze-glow-prompt relative rounded-[20px] border border-[color-mix(in_srgb,var(--accent)_46%,var(--border))] bg-[color-mix(in_srgb,var(--surface)_90%,var(--card))] shadow-[0_0_34px_-8px_color-mix(in_srgb,var(--accent)_48%,transparent),inset_0_1px_0_color-mix(in_srgb,var(--accent)_30%,transparent)] backdrop-blur-lg transition-[border-color,background-color,box-shadow] focus-within:border-[color-mix(in_srgb,var(--accent)_80%,var(--border))] focus-within:shadow-[0_0_48px_-6px_color-mix(in_srgb,var(--accent)_62%,transparent),inset_0_1px_0_color-mix(in_srgb,var(--accent)_45%,transparent)]',
   mvpblocks_v0_chat:
-    'zenko-mvpblocks-v0-chat relative overflow-hidden rounded-[16px] border border-[var(--border-strong)] bg-[var(--card)] shadow-[var(--composer-shell-shadow)] transition-all focus-within:border-[color-mix(in_srgb,var(--fg)_28%,var(--border-strong))]',
+    'zenko-mvpblocks-v0-chat relative overflow-hidden rounded-[16px] border border-[var(--border-strong)] bg-[var(--card)] shadow-[var(--composer-shell-shadow)] transition-[border-color,background-color,box-shadow] focus-within:border-[color-mix(in_srgb,var(--fg)_28%,var(--border-strong))]',
   beui_prompt_input:
-    'rounded-[24px] border-2 border-[var(--border-strong)] bg-[color-mix(in_srgb,var(--card)_88%,var(--bg))] px-1.5 py-0.5 backdrop-blur-md shadow-[var(--composer-shell-shadow)] transition-all',
+    'rounded-[24px] border-2 border-[var(--border-strong)] bg-[color-mix(in_srgb,var(--card)_88%,var(--bg))] px-1.5 py-0.5 backdrop-blur-md shadow-[var(--composer-shell-shadow)] transition-[border-color,background-color,box-shadow]',
   uistacks_docked:
-    'rounded-t-[14px] rounded-b-none border-x-0 border-b-0 border-t-2 border-t-[color-mix(in_srgb,var(--accent)_72%,var(--border))] bg-[var(--surface)]/96 shadow-[0_-10px_28px_-14px_color-mix(in_srgb,var(--accent)_22%,transparent)] backdrop-blur-md transition-all',
+    'rounded-t-[14px] rounded-b-none border-x-0 border-b-0 border-t-2 border-t-[color-mix(in_srgb,var(--accent)_72%,var(--border))] bg-[var(--surface)]/96 shadow-[0_-10px_28px_-14px_color-mix(in_srgb,var(--accent)_22%,transparent)] backdrop-blur-md transition-[border-color,background-color,box-shadow]',
   tweenly_ai_input:
-    'rounded-[28px] border border-[color-mix(in_srgb,var(--accent)_42%,var(--border))] bg-[linear-gradient(180deg,color-mix(in_srgb,var(--card)_98%,var(--surface)),var(--surface))] px-1.5 py-0.5 ring-1 ring-inset ring-[color-mix(in_srgb,var(--accent)_18%,transparent)] shadow-[var(--composer-shell-shadow),inset_0_1px_0_color-mix(in_srgb,var(--fg)_12%,transparent)] transition-all',
+    'rounded-[28px] border border-[color-mix(in_srgb,var(--accent)_42%,var(--border))] bg-[linear-gradient(180deg,color-mix(in_srgb,var(--card)_98%,var(--surface)),var(--surface))] px-1.5 py-0.5 ring-1 ring-inset ring-[color-mix(in_srgb,var(--accent)_18%,transparent)] shadow-[var(--composer-shell-shadow),inset_0_1px_0_color-mix(in_srgb,var(--fg)_12%,transparent)] transition-[border-color,background-color,box-shadow]',
   easyui_prompt_input:
-    'rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg)] shadow-[inset_0_1px_0_color-mix(in_srgb,var(--fg)_6%,transparent)] transition-all',
+    'rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg)] shadow-[inset_0_1px_0_color-mix(in_srgb,var(--fg)_6%,transparent)] transition-[border-color,background-color,box-shadow]',
   motion_brew_prompt:
-    'rounded-[22px] border border-[var(--border)] bg-[color-mix(in_srgb,var(--fg)_3%,var(--surface))] p-1.5 shadow-[var(--composer-shell-shadow),inset_0_0_0_1px_color-mix(in_srgb,var(--fg)_6%,transparent)] transition-all',
+    'rounded-[22px] border border-[var(--border)] bg-[color-mix(in_srgb,var(--fg)_3%,var(--surface))] p-1.5 shadow-[var(--composer-shell-shadow),inset_0_0_0_1px_color-mix(in_srgb,var(--fg)_6%,transparent)] transition-[border-color,background-color,box-shadow]',
   beui_pro_input:
-    'rounded-[10px] border border-[var(--border-strong)] border-l-[3px] border-l-[var(--accent)] bg-[var(--card)] shadow-[var(--composer-shell-shadow)] transition-all',
+    'rounded-[10px] border border-[var(--border-strong)] border-l-[3px] border-l-[var(--accent)] bg-[var(--card)] shadow-[var(--composer-shell-shadow)] transition-[border-color,background-color,box-shadow]',
 }
 
 type ComposerBackdropStyle =
