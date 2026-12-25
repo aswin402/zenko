@@ -14,10 +14,11 @@ use crate::glob::CompiledGlob;
 use crate::jail::{
     format_display_rel_path, resolve_readable_path_for_session, resolve_workspace_or_hub_path,
 };
+use crate::stack_graph::with_workspace_stack_graph;
 use crate::struct_code::{
-    compute_structural_diff, extract_structural_pattern_anchor, format_structural_diff,
-    replace_in_source, rewrite_relative_imports_for_move, rewrite_structural, search_structural,
-    syntax_for_path,
+    RelationalFilter, compute_structural_diff, extract_structural_pattern_anchor,
+    format_structural_diff, replace_in_source, rewrite_relative_imports_for_move,
+    rewrite_structural, search_structural_with_relations, syntax_for_path,
 };
 use crate::trigram::{TrigramQueryPlan, query_trigram_candidates};
 use async_trait::async_trait;
@@ -28,9 +29,10 @@ use tokio_util::sync::CancellationToken;
 use zenko_core::{
     CODE_REFACTOR_ACTIONS, CODE_REFACTOR_MAX_FILES_APPLY, CODE_STATS_MAX_FILES,
     CodeRefactorAction, DEFAULT_SEARCH_MAX_FILE_BYTES, DEFAULT_SEARCH_SKIP_DIRS,
-    FS_MAX_EDIT_FILE_BYTES, Result, RiskLevel, STRUCT_SEARCH_DEFAULT_MAX_MATCHES,
-    STRUCT_SEARCH_MAX_MATCHES, TOOL_CODE_REFACTOR, Tool, ToolConcurrency, ToolContext,
-    ToolExposure, ToolOutput, ToolSet, ToolSpec, ZenkoError, is_code_refactor_args_mutating,
+    FS_MAX_EDIT_FILE_BYTES, Result, RiskLevel, STACK_GRAPH_MAX_RESULTS,
+    STRUCT_SEARCH_DEFAULT_MAX_MATCHES, STRUCT_SEARCH_MAX_MATCHES, TOOL_CODE_REFACTOR, Tool,
+    ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet, ToolSpec, ZenkoError,
+    is_code_refactor_args_mutating,
 };
 
 pub struct CodeRefactorTool;
@@ -123,20 +125,27 @@ impl Tool for CodeRefactorTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_CODE_REFACTOR.into(),
-            description: "Pure-Rust structural code intelligence & atomic refactoring toolkit (zero C/tree-sitter bloat). Read-only actions (`struct_search`, `stats`, `struct_diff`) and any `dry_run: true` preview work in Plan Mode; mutating actions (`struct_rewrite`, `replace`, `move_imports`) commit atomically via kernel `O_NOFOLLOW` two-phase writes.".into(),
+            description: "Pure-Rust structural code intelligence, zero-LSP Stack Graphs (`goto_def`/`find_refs`), CST relational search (`inside`/`not_inside`/`has`/`follows`/`precedes`), & atomic refactoring toolkit (zero C/tree-sitter deps). Read-only actions (`struct_search`, `stats`, `struct_diff`, `goto_def`, `find_refs`) and `dry_run: true` previews work in Plan Mode.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
                         "enum": CODE_REFACTOR_ACTIONS,
-                        "description": "`struct_search` ($X/$$$ARGS metavariable search), `struct_rewrite` (metavariable rewrite), `replace` (multi-file literal/code-only replace), `move_imports` (move file + rewrite relative imports), `stats` (Tokei language LOC/comment/blank breakdown), `struct_diff` (Difftastic Dijkstra semantic diff)."
+                        "description": "`struct_search` ($X/$$$ARGS + CST relational search), `struct_rewrite` (metavariable rewrite), `replace` (multi-file literal/code-only replace), `move_imports` (move file + rewrite relative imports), `stats` (Tokei LOC breakdown), `struct_diff` (Difftastic Dijkstra semantic diff), `goto_def` (zero-LSP Stack Graph scope/alias definition lookup), `find_refs` (scope-accurate reference finder)."
                     },
                     "path": { "type": "string", "description": "Target directory or file path (default '.'). For `move_imports`: source file. For `struct_diff`: left/before file." },
                     "other_path": { "type": "string", "description": "For `struct_diff`: right/after file to compare against `path`." },
                     "move_to": { "type": "string", "description": "For `move_imports`: destination file path." },
                     "file_glob": { "type": "string", "description": "Optional glob filter (e.g. `**/*.rs`, `src/**/*.{ts,tsx}`)." },
                     "pattern": { "type": "string", "description": "Structural pattern with `$X`, `$$$ARGS`, `$_` (for `struct_search` / `struct_rewrite`)." },
+                    "inside": { "type": "string", "description": "Optional CST relational filter for `struct_search`: match must lie inside CST kind (`fn`, `loop`, `impl`, `if`, `match`, `test`) or structural pattern." },
+                    "not_inside": { "type": "string", "description": "Optional CST relational filter for `struct_search`: match must NOT lie inside CST kind (e.g. `test`) or structural pattern." },
+                    "has": { "type": "string", "description": "Optional CST relational filter for `struct_search`: matched node/enclosing statement must contain CST kind or pattern." },
+                    "follows": { "type": "string", "description": "Optional CST relational filter for `struct_search`: must follow a sibling statement matching CST kind or pattern (threads `$VAR` bindings)." },
+                    "precedes": { "type": "string", "description": "Optional CST relational filter for `struct_search`: must precede a sibling statement matching CST kind or pattern (threads `$VAR` bindings)." },
+                    "symbol": { "type": "string", "description": "For `goto_def` / `find_refs`: bare or qualified symbol expression (e.g. `S::new`, `Store::new`, `parse_row`)." },
+                    "from_file": { "type": "string", "description": "Optional workspace-relative file path providing lexical & import-alias scope for `goto_def` / `find_refs`." },
                     "rewrite": { "type": "string", "description": "Rewrite template expanding `$X` / `$$$ARGS` (for `struct_rewrite`)." },
                     "find": { "type": "string", "description": "Exact text or identifier to find (for `replace`)." },
                     "replace": { "type": "string", "description": "Replacement text (for `replace`)." },
@@ -144,7 +153,7 @@ impl Tool for CodeRefactorTool {
                     "code_only": { "type": "boolean", "description": "Skip comments and string literals using language syntax FSM (for `replace`, default true)." },
                     "dry_run": { "type": "boolean", "description": "Preview unified diffs without modifying disk (default false; permitted in Plan Mode)." },
                     "with_hashes": { "type": "boolean", "description": "Include `line:hash|` anchors on `struct_search` hits (default true)." },
-                    "max_matches": { "type": "integer", "description": format!("Max matches for `struct_search` (default {STRUCT_SEARCH_DEFAULT_MAX_MATCHES}, cap {STRUCT_SEARCH_MAX_MATCHES}).") }
+                    "max_matches": { "type": "integer", "description": format!("Max matches for `struct_search`/`goto_def`/`find_refs` (default {STRUCT_SEARCH_DEFAULT_MAX_MATCHES}, cap {STRUCT_SEARCH_MAX_MATCHES}).") }
                 },
                 "required": ["action"]
             }),
@@ -275,6 +284,19 @@ impl Tool for CodeRefactorTool {
                     .and_then(Value::as_u64)
                     .unwrap_or(STRUCT_SEARCH_DEFAULT_MAX_MATCHES as u64)
                     .clamp(1, STRUCT_SEARCH_MAX_MATCHES as u64) as usize;
+                let rel_filter = RelationalFilter {
+                    inside: args.get("inside").and_then(Value::as_str).map(ToOwned::to_owned),
+                    not_inside: args
+                        .get("not_inside")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned),
+                    has: args.get("has").and_then(Value::as_str).map(ToOwned::to_owned),
+                    follows: args.get("follows").and_then(Value::as_str).map(ToOwned::to_owned),
+                    precedes: args
+                        .get("precedes")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned),
+                };
 
                 let anchor = extract_structural_pattern_anchor(syntax_for_path(&root), &pattern);
                 let files = collect_target_files(
@@ -300,7 +322,13 @@ impl Tool for CodeRefactorTool {
                     };
                     let spec = syntax_for_path(&file_path);
                     let remaining = max_matches.saturating_sub(total_hits);
-                    let hits = search_structural(spec, &content, &pattern, remaining)?;
+                    let hits = search_structural_with_relations(
+                        spec,
+                        &content,
+                        &pattern,
+                        remaining,
+                        &rel_filter,
+                    )?;
                     if hits.is_empty() {
                         continue;
                     }
@@ -588,6 +616,134 @@ impl Tool for CodeRefactorTool {
                     }),
                 ))
             }
+            CodeRefactorAction::GotoDef => {
+                let symbol = args
+                    .get("symbol")
+                    .or_else(|| args.get("find"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| ZenkoError::Tool("`goto_def` requires `symbol`".into()))?
+                    .to_string();
+                let from_file = args
+                    .get("from_file")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().trim_start_matches("./").replace('\\', "/"))
+                    .filter(|s| !s.is_empty());
+                let limit = args
+                    .get("max_matches")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(20)
+                    .clamp(1, STACK_GRAPH_MAX_RESULTS as u64) as usize;
+                let root = resolve_readable_path_for_session(
+                    &ctx.workspace_dir,
+                    &ctx.hub_dir,
+                    &ctx.data_dir,
+                    &ctx.session_id,
+                    req_path,
+                    true,
+                )?;
+                let sym_clone = symbol.clone();
+                let from_clone = from_file.clone();
+                let (defs, stats) = tokio::task::spawn_blocking(move || {
+                    with_workspace_stack_graph(&root, |sg, st| {
+                        (sg.goto_definition(from_clone.as_deref(), &sym_clone, limit), st)
+                    })
+                })
+                .await
+                .map_err(|e| ZenkoError::Tool(format!("stack_graph goto_def join error: {e}")))?;
+
+                let text = match defs.is_empty() {
+                    true => format!(
+                        "No definitions resolved for `{symbol}` (indexed {} files, {} defs).",
+                        stats.files_indexed, stats.total_definitions
+                    ),
+                    false => {
+                        let mut lines = vec![format!(
+                            "Definitions for `{symbol}` ({} hit(s) | indexed {} files, {} skipped unchanged):",
+                            defs.len(),
+                            stats.files_indexed,
+                            stats.files_skipped_unchanged
+                        )];
+                        for d in &defs {
+                            lines.push(format!(
+                                "  - {}:{} [{}] `{}` (via {})",
+                                d.file, d.line, d.kind, d.qualified_name, d.resolution_path
+                            ));
+                        }
+                        lines.join("\n")
+                    }
+                };
+                Ok(ok_meta(
+                    text,
+                    None,
+                    json!({ "symbol": symbol, "definitions": defs, "stats": stats }),
+                ))
+            }
+            CodeRefactorAction::FindRefs => {
+                let symbol = args
+                    .get("symbol")
+                    .or_else(|| args.get("find"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| ZenkoError::Tool("`find_refs` requires `symbol`".into()))?
+                    .to_string();
+                let from_file = args
+                    .get("from_file")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().trim_start_matches("./").replace('\\', "/"))
+                    .filter(|s| !s.is_empty());
+                let limit = args
+                    .get("max_matches")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(40)
+                    .clamp(1, STACK_GRAPH_MAX_RESULTS as u64) as usize;
+                let root = resolve_readable_path_for_session(
+                    &ctx.workspace_dir,
+                    &ctx.hub_dir,
+                    &ctx.data_dir,
+                    &ctx.session_id,
+                    req_path,
+                    true,
+                )?;
+                let sym_clone = symbol.clone();
+                let from_clone = from_file.clone();
+                let (refs, stats) = tokio::task::spawn_blocking(move || {
+                    with_workspace_stack_graph(&root, |sg, st| {
+                        (sg.find_references(&sym_clone, from_clone.as_deref(), limit), st)
+                    })
+                })
+                .await
+                .map_err(|e| ZenkoError::Tool(format!("stack_graph find_refs join error: {e}")))?;
+
+                let text = match refs.is_empty() {
+                    true => format!(
+                        "No references resolved for `{symbol}` (indexed {} files, {} refs).",
+                        stats.files_indexed, stats.total_references
+                    ),
+                    false => {
+                        let mut lines = vec![format!(
+                            "References for `{symbol}` ({} hit(s) | indexed {} files, {} skipped unchanged):",
+                            refs.len(),
+                            stats.files_indexed,
+                            stats.files_skipped_unchanged
+                        )];
+                        for r in &refs {
+                            lines.push(format!(
+                                "  - {}:{} [{}] `{}` -> `{}`",
+                                r.file, r.line, r.caller_scope, r.ref_expr, r.target_qualified
+                            ));
+                        }
+                        lines.join("\n")
+                    }
+                };
+                Ok(ok_meta(
+                    text,
+                    None,
+                    json!({ "symbol": symbol, "references": refs, "stats": stats }),
+                ))
+            }
         }
     }
 }
@@ -761,11 +917,67 @@ mod tests {
             .execute(
                 &ctx,
                 json!({ "action": "struct_diff", "path": "a.rs", "other_path": "b.rs" }),
-                cancel,
+                cancel.clone(),
             )
             .await
             .expect("struct_diff");
         assert!(!sd.is_error && sd.content.contains("0 semantic changes"));
+
+        // 7. Wave 5: CST relational `not_inside: "test"` + StackGraph `goto_def` / `find_refs`
+        std::fs::write(
+            dir.join("store.rs"),
+            "pub struct Store {}\nimpl Store {\n    pub fn new() -> Self { Self {} }\n}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { let _ = Some(1).unwrap(); }\n}\n",
+        )
+        .expect("store");
+        std::fs::write(
+            dir.join("caller.rs"),
+            "use crate::store::Store as S;\npub fn boot() {\n    let _ = S::new();\n    let _ = Some(2).unwrap();\n}\n",
+        )
+        .expect("caller");
+
+        let rel_search = CodeRefactorTool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "struct_search",
+                    "pattern": "$X.unwrap()",
+                    "not_inside": "test",
+                    "file_glob": "**/*.rs"
+                }),
+                cancel.clone(),
+            )
+            .await
+            .expect("rel_search");
+        assert!(!rel_search.is_error);
+        assert!(rel_search.content.contains("caller.rs"));
+        assert!(!rel_search.content.contains("store.rs"));
+
+        let gd = CodeRefactorTool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "goto_def",
+                    "symbol": "S::new",
+                    "from_file": "caller.rs"
+                }),
+                cancel.clone(),
+            )
+            .await
+            .expect("goto_def");
+        assert!(!gd.is_error && gd.content.contains("store.rs") && gd.content.contains("import_alias_stack"));
+
+        let fr = CodeRefactorTool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "find_refs",
+                    "symbol": "Store::new"
+                }),
+                cancel,
+            )
+            .await
+            .expect("find_refs");
+        assert!(!fr.is_error && fr.content.contains("caller.rs") && fr.content.contains("S::new"));
 
         let _ = std::fs::remove_dir_all(dir);
     }

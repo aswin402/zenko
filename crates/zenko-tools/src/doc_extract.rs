@@ -19,6 +19,9 @@ use zenko_core::{
     DOC_EXTRACT_MAX_OUTPUT_CHARS, DOC_EXTRACT_MAX_ZIP_ENTRIES, Result, StructuredDocFormat,
     ZenkoError, detect_doc_format_by_extension,
 };
+use zenko_memory::{
+    DocumentModalSummary, PageIndexConfig, PageIndexTree, extract_all_modalities,
+};
 
 #[derive(Debug, Clone)]
 pub struct ExtractedLocalDocument {
@@ -27,6 +30,24 @@ pub struct ExtractedLocalDocument {
     pub markdown: String,
     pub bytes_read: usize,
     pub truncated: bool,
+    pub page_index_toc: Option<String>,
+    pub modal_summary: Option<DocumentModalSummary>,
+}
+
+/// Builds a `PageIndex` v2 hierarchical tree from extracted document Markdown.
+pub fn build_document_page_index(title: &str, markdown: &str) -> PageIndexTree {
+    let (tree, _) = PageIndexTree::from_markdown_with_config(
+        title,
+        markdown,
+        &PageIndexConfig::default(),
+    );
+    tree
+}
+
+/// Extracts `RAG-Anything` tables (with numeric stats + CSV), LaTeX equations, and diagrams/figures
+/// with `±1` surrounding narrative context from extracted document Markdown.
+pub fn extract_document_modalities(markdown: &str) -> DocumentModalSummary {
+    extract_all_modalities(markdown)
 }
 
 /// Attempts to extract structured Markdown from a local document path using `DOC_FORMAT_REGISTRY`.
@@ -72,13 +93,43 @@ pub fn try_extract_local_document(
     let Some(raw_md) = extracted else {
         return Ok(None);
     };
-    let (markdown, truncated) = clamp_chars(&raw_md, cap);
+    let doc_title = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(desc.label);
+    let tree = build_document_page_index(doc_title, &raw_md);
+    let page_index_toc = match tree.nodes.len() >= 2 {
+        true => Some(tree.render_toc(32)),
+        false => None,
+    };
+    let modals = extract_document_modalities(&raw_md);
+    let modal_digest = modals.render_compact_summary();
+    let modal_summary = match modals.is_empty() {
+        true => None,
+        false => Some(modals),
+    };
+
+    let (mut markdown, truncated) = clamp_chars(&raw_md, cap);
+    if truncated {
+        let mut addendum = String::from("\n\n---\n<!-- PageIndex v2 & Modal Digest -->\n");
+        if let Some(ref toc) = page_index_toc {
+            addendum.push_str(toc);
+        }
+        if !modal_digest.is_empty() {
+            addendum.push('\n');
+            addendum.push_str(&modal_digest);
+        }
+        markdown.push_str(&addendum);
+    }
+
     Ok(Some(ExtractedLocalDocument {
         format: desc.format,
         format_label: desc.label,
         markdown,
         bytes_read: bytes.len(),
         truncated,
+        page_index_toc,
+        modal_summary,
     }))
 }
 
@@ -1094,6 +1145,10 @@ mod tests {
             .expect("xlsx");
         assert!(xlsx.markdown.contains("| Metric | Score |"));
         assert!(xlsx.markdown.contains("| Lift | 94 |"));
+        let modals = xlsx.modal_summary.expect("xlsx table modality");
+        assert_eq!(modals.tables.len(), 1);
+        assert!(modals.tables[0].numeric_stats.contains_key("Score"));
+        assert!(xlsx.page_index_toc.as_deref().unwrap_or("").contains("Sheet 1"));
 
         let openapi_yaml = b"openapi: 3.1.0\ninfo:\n  title: Zenko API\n  version: 1.2.0\npaths:\n  /v1/skills:\n    get:\n      summary: List active skills\n";
         let oa = try_extract_local_document(Path::new("api.yaml"), openapi_yaml, 8000)

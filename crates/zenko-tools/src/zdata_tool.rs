@@ -14,18 +14,19 @@ use tokio_util::sync::CancellationToken;
 use zenko_core::{
     HUB_SUBDIR_ZDATA, Result, RiskLevel, TOOL_ZDATA, Tool, ToolConcurrency, ToolContext,
     ToolExposure, ToolOutput, ToolSet, ToolSpec, ZCRAFT_VISION_MAX_IMAGE_BYTES, ZDATA_ACTIONS,
-    ZDataAction, ZenkoError, is_zdata_args_mutating,
+    ZDATA_SEMANTIC_CATALOG_FILE, ZDataAction, ZenkoError, is_zdata_args_mutating,
 };
 use zenko_zcraft::constants::DOCUMENT_THEMES;
 use zenko_zdata::{
-    AbTestMethod, AnomalyMethod, BiReportFormat, BiReportSpec, Column, CorrelationMethod,
-    DEFAULT_PREVIEW_ROWS, DataFormat, DataFrame, DataType, ForecastModelKind, MAX_PREVIEW_ROWS,
-    MAX_SQL_RESULT_ROWS, PiiKind, PivotAggOp, RedactMode, Scalar, TransformOp,
-    VisualizeChartType, VisualizeOutputFormat, VisualizeSpec, ZDataError,
-    ab_test_dataframe, ab_test_proportions, analyze_cohort_retention, analyze_funnel,
-    apply_transforms, build_bi_report, compute_correlation_matrix, detect_anomalies, diff_datasets,
-    execute_sql_on_tables, forecast_series, kmeans_cluster, ols_regress, profile_dataframe,
-    redact_dataframe_pii, sanitize_table_ident, scan_dataframe_pii, visualize_dataframe,
+    AbTestMethod, AnomalyMethod, BiReportFormat, BiReportSpec, BusinessTerm, CertifiedMetric,
+    Column, CorrelationMethod, DEFAULT_PREVIEW_ROWS, DataFormat, DataFrame, DataType,
+    ForecastModelKind, MAX_PREVIEW_ROWS, MAX_SQL_RESULT_ROWS, MetricStatus, PiiKind, PivotAggOp,
+    RedactMode, Scalar, SemanticCatalog, TransformOp, VisualizeChartType, VisualizeOutputFormat,
+    VisualizeSpec, ZDataError, ab_test_dataframe, ab_test_proportions, analyze_cohort_retention,
+    analyze_funnel, apply_transforms, build_bi_report, compute_correlation_matrix,
+    detect_anomalies, diff_datasets, execute_sql_on_tables, forecast_series, kmeans_cluster,
+    ols_regress, profile_dataframe, redact_dataframe_pii, sanitize_table_ident, scan_dataframe_pii,
+    visualize_dataframe,
 };
 
 pub struct ZDataTool;
@@ -65,7 +66,7 @@ impl Tool for ZDataTool {
             ("action", json!({
                 "type": "string",
                 "enum": ZDATA_ACTIONS,
-                "description": "Data action: `profile`, `preview`, `query_sql`, `transform`, `scan_pii`, `redact_pii`, `diff_datasets`, `convert`, `list_tables`, `correlate`, `detect_anomalies`, `regress`, `ab_test`, `forecast`, `cluster`, `cohort_funnel`, `visualize`, or `build_report`."
+                "description": "Data action: `profile`, `preview`, `query_sql`, `transform`, `scan_pii`, `redact_pii`, `diff_datasets`, `convert`, `list_tables`, `correlate`, `detect_anomalies`, `regress`, `ab_test`, `forecast`, `cluster`, `cohort_funnel`, `visualize`, `build_report`, `plan_joins` (Steiner SQL join-path planner + Fan-Out trap detector), `check_answerable` (pre-execution schema answerability gate), or `certify_metric` (register certified KPI metric / business term / DDL)."
             })),
             ("path", json!({
                 "type": "string",
@@ -333,6 +334,67 @@ impl Tool for ZDataTool {
                 "type": "boolean",
                 "description": "Attach PNG/WebP chart output from `visualize` for multimodal visual verification (default true when <= 3 MiB)."
             })),
+            ("ddl", json!({
+                "type": "string",
+                "description": "Optional SQL `CREATE TABLE ... REFERENCES ...` DDL ingested by `plan_joins`, `check_answerable`, or `certify_metric`."
+            })),
+            ("requested_tables", json!({
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Target table names for `plan_joins` Steiner join-path planning (defaults to all loaded/registered tables)."
+            })),
+            ("question", json!({
+                "type": "string",
+                "description": "Natural-language analytical question evaluated by `check_answerable` before SQL generation."
+            })),
+            ("concepts", json!({
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Explicit business concepts/metrics/columns to verify in `check_answerable`."
+            })),
+            ("require_certified", json!({
+                "type": "boolean",
+                "description": "When true in `check_answerable`, reject Draft metrics and require Certified status (default false)."
+            })),
+            ("metric_name", json!({
+                "type": "string",
+                "description": "KPI metric identifier to register in `certify_metric` (e.g. `net_revenue`)."
+            })),
+            ("metric_expression", json!({
+                "type": "string",
+                "description": "Canonical SQL expression for `certify_metric` (e.g. `SUM(orders.amount) - SUM(refunds.amount)`)."
+            })),
+            ("metric_status", json!({
+                "type": "string",
+                "enum": ["draft", "certified", "deprecated"],
+                "description": "Governance lifecycle status for `certify_metric` (default `certified`)."
+            })),
+            ("metric_tables", json!({
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Backing table names required by `metric_expression` in `certify_metric`."
+            })),
+            ("description", json!({
+                "type": "string",
+                "description": "Human-readable definition for `certify_metric`."
+            })),
+            ("business_term", json!({
+                "type": "string",
+                "description": "Optional business glossary term to map in `certify_metric` (e.g. `arr`)."
+            })),
+            ("mapped_table", json!({
+                "type": "string",
+                "description": "Backing table name for `business_term` in `certify_metric`."
+            })),
+            ("mapped_column", json!({
+                "type": "string",
+                "description": "Optional backing column name for `business_term` in `certify_metric`."
+            })),
+            ("synonyms", json!({
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Optional synonyms for `business_term` in `certify_metric`."
+            })),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
@@ -383,6 +445,9 @@ impl Tool for ZDataTool {
             ZDataAction::CohortFunnel => handle_cohort_funnel(ctx, raw_action, &args).await,
             ZDataAction::Visualize => handle_visualize(ctx, raw_action, &args).await,
             ZDataAction::BuildReport => handle_build_report(ctx, &args).await,
+            ZDataAction::PlanJoins => handle_plan_joins(ctx, &args).await,
+            ZDataAction::CheckAnswerable => handle_check_answerable(ctx, &args).await,
+            ZDataAction::CertifyMetric => handle_certify_metric(ctx, &args).await,
         };
 
         match res {
@@ -1873,6 +1938,320 @@ async fn handle_build_report(
     Ok(out)
 }
 
+// ── Wave 5 Semantic SQL Layer (`plan_joins`, `check_answerable`, `certify_metric`) ──
+
+fn semantic_catalog_path(ctx: &ToolContext) -> PathBuf {
+    ctx.hub_dir
+        .join(HUB_SUBDIR_ZDATA)
+        .join(ZDATA_SEMANTIC_CATALOG_FILE)
+}
+
+async fn load_semantic_tables(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<Vec<(String, DataFrame)>, ZDataError> {
+    let mut frames = Vec::new();
+    if let Some(tables_val) = args.get("tables") {
+        let mut entries: Vec<(String, String, Option<String>)> = Vec::new();
+        match tables_val {
+            Value::Object(map) => {
+                for (alias, spec_val) in map {
+                    match spec_val {
+                        Value::String(s) => entries.push((alias.clone(), s.clone(), None)),
+                        Value::Object(o) => {
+                            let p = o.get("path").and_then(Value::as_str).ok_or_else(|| {
+                                ZDataError::invalid_arg(
+                                    format!("table `{alias}` object missing `path`"),
+                                    "Use `{ alias: \"file.csv\" }` or `{ alias: { path, sheet } }`.",
+                                )
+                            })?;
+                            let sh = o
+                                .get("sheet")
+                                .or_else(|| o.get("table"))
+                                .and_then(Value::as_str)
+                                .map(ToOwned::to_owned);
+                            entries.push((alias.clone(), p.to_string(), sh));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Value::Array(arr) => {
+                for item in arr {
+                    if let Some(o) = item.as_object()
+                        && let Some(p) = o.get("path").and_then(Value::as_str)
+                    {
+                        let alias = o
+                            .get("alias")
+                            .or_else(|| o.get("name"))
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned)
+                            .unwrap_or_else(|| {
+                                Path::new(p)
+                                    .file_stem()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("t")
+                                    .to_string()
+                            });
+                        let sh = o
+                            .get("sheet")
+                            .or_else(|| o.get("table"))
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned);
+                        entries.push((alias, p.to_string(), sh));
+                    }
+                }
+            }
+            _ => {}
+        }
+        for (alias, raw_path, sh) in entries {
+            let resolved = resolve_input_path(ctx, &raw_path)?;
+            let df = tokio::task::spawn_blocking(move || DataFrame::from_file(&resolved, sh.as_deref()))
+                .await
+                .map_err(|e| ZDataError::format(format!("semantic table load failed: {e}")))??;
+            frames.push((alias, df));
+        }
+    } else if args
+        .get("path")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+        || args.get("csv").is_some()
+        || args.get("json_data").is_some()
+        || args.get("markdown").is_some()
+    {
+        let (df, _) = load_primary_dataset(ctx, args).await?;
+        let alias = sanitize_table_ident(&df.name);
+        frames.push((alias, df));
+    }
+    Ok(frames)
+}
+
+async fn build_active_semantic_catalog(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<(SemanticCatalog, Vec<String>), ZDataError> {
+    let cat_path = semantic_catalog_path(ctx);
+    let mut catalog = tokio::task::spawn_blocking(move || SemanticCatalog::load_or_default(&cat_path))
+        .await
+        .map_err(|e| ZDataError::format(format!("load semantic catalog failed: {e}")))?;
+
+    if let Some(ddl) = args.get("ddl").and_then(Value::as_str)
+        && !ddl.trim().is_empty()
+    {
+        catalog.ingest_sql_ddl(ddl);
+    }
+
+    let frames = load_semantic_tables(ctx, args).await?;
+    let loaded_aliases: Vec<String> = frames.iter().map(|(a, _)| a.clone()).collect();
+    if !frames.is_empty() {
+        catalog = tokio::task::spawn_blocking(move || {
+            catalog.infer_foreign_keys_from_frames(&frames);
+            catalog
+        })
+        .await
+        .map_err(|e| ZDataError::format(format!("FK inference worker failed: {e}")))?;
+    }
+    Ok((catalog, loaded_aliases))
+}
+
+async fn handle_plan_joins(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZDataError> {
+    let (catalog, loaded_aliases) = build_active_semantic_catalog(ctx, args).await?;
+    let mut requested: Vec<String> = args
+        .get("requested_tables")
+        .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+        .unwrap_or_default();
+    if requested.is_empty() {
+        requested = loaded_aliases;
+    }
+    let table_count = catalog.tables.len();
+    let fk_count = catalog.foreign_keys.len();
+    let plan = tokio::task::spawn_blocking(move || catalog.plan_join_path(&requested))
+        .await
+        .map_err(|e| ZDataError::format(format!("join planner worker failed: {e}")))?;
+
+    Ok(ToolOutput::ok(
+        json!({
+            "success": true,
+            "action": "plan_joins",
+            "tables_known": table_count,
+            "foreign_keys_known": fk_count,
+            "plan": plan,
+        })
+        .to_string(),
+    ))
+}
+
+async fn handle_check_answerable(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZDataError> {
+    let (catalog, _) = build_active_semantic_catalog(ctx, args).await?;
+    let question = args
+        .get("question")
+        .or_else(|| args.get("sql"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let concepts: Vec<String> = args
+        .get("concepts")
+        .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+        .unwrap_or_default();
+    if question.trim().is_empty() && concepts.is_empty() {
+        return Err(ZDataError::invalid_arg(
+            "`check_answerable` requires `question` or non-empty `concepts`",
+            "Pass `question: \"total revenue by region\"` and/or `concepts: [\"revenue\", \"region\"]`.",
+        ));
+    }
+    let require_certified = args
+        .get("require_certified")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let report = tokio::task::spawn_blocking(move || {
+        catalog.check_answerable(&question, &concepts, require_certified)
+    })
+    .await
+    .map_err(|e| ZDataError::format(format!("answerability worker failed: {e}")))?;
+
+    Ok(ToolOutput::ok(
+        json!({
+            "success": true,
+            "action": "check_answerable",
+            "report": report,
+        })
+        .to_string(),
+    ))
+}
+
+async fn handle_certify_metric(
+    ctx: &ToolContext,
+    args: &Value,
+) -> std::result::Result<ToolOutput, ZDataError> {
+    let (mut catalog, _) = build_active_semantic_catalog(ctx, args).await?;
+    let mut updated_metric: Option<CertifiedMetric> = None;
+    let mut updated_term: Option<BusinessTerm> = None;
+    let has_ddl = args
+        .get("ddl")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+
+    if let Some(name) = args
+        .get("metric_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let expr = args
+            .get("metric_expression")
+            .or_else(|| args.get("sql"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ZDataError::invalid_arg(
+                    "`certify_metric` with `metric_name` requires `metric_expression`",
+                    "Pass `metric_expression: \"SUM(orders.amount)\"`.",
+                )
+            })?;
+        let status = args
+            .get("metric_status")
+            .and_then(Value::as_str)
+            .map(MetricStatus::parse)
+            .unwrap_or(MetricStatus::Certified);
+        let tables: Vec<String> = args
+            .get("metric_tables")
+            .or_else(|| args.get("requested_tables"))
+            .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+            .unwrap_or_default();
+        let description = args
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let metric = CertifiedMetric {
+            name: name.to_string(),
+            expression: expr.to_string(),
+            tables,
+            description,
+            status,
+        };
+        catalog.upsert_metric(metric.clone());
+        updated_metric = Some(metric);
+    }
+
+    if let Some(term) = args
+        .get("business_term")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let mapped_table = args
+            .get("mapped_table")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ZDataError::invalid_arg(
+                    "`business_term` requires `mapped_table`",
+                    "Pass `mapped_table: \"orders\"` (and optional `mapped_column`).",
+                )
+            })?;
+        let bt = BusinessTerm {
+            term: term.to_string(),
+            mapped_table: mapped_table.to_string(),
+            mapped_column: args
+                .get("mapped_column")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            synonyms: args
+                .get("synonyms")
+                .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+                .unwrap_or_default(),
+        };
+        catalog.upsert_business_term(bt.clone());
+        updated_term = Some(bt);
+    }
+
+    if updated_metric.is_none() && updated_term.is_none() && !has_ddl && catalog.tables.is_empty() {
+        return Err(ZDataError::invalid_arg(
+            "`certify_metric` requires `metric_name`+`metric_expression`, `business_term`+`mapped_table`, `ddl`, or `tables`",
+            "Register a certified metric, business term, or DDL schema in the persistent semantic catalog.",
+        ));
+    }
+
+    let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+    let cat_path = semantic_catalog_path(ctx);
+    let summary = json!({
+        "tables": catalog.tables.len(),
+        "foreign_keys": catalog.foreign_keys.len(),
+        "metrics": catalog.metrics.len(),
+        "business_terms": catalog.business_terms.len(),
+    });
+    if !dry_run {
+        let save_path = cat_path.clone();
+        tokio::task::spawn_blocking(move || catalog.save_atomic(&save_path))
+            .await
+            .map_err(|e| ZDataError::format(format!("save semantic catalog worker failed: {e}")))??;
+    }
+
+    Ok(ToolOutput::ok(
+        json!({
+            "success": true,
+            "action": "certify_metric",
+            "dry_run": dry_run,
+            "catalog_path": format!("hub:{HUB_SUBDIR_ZDATA}/{ZDATA_SEMANTIC_CATALOG_FILE}"),
+            "metric": updated_metric,
+            "business_term": updated_term,
+            "catalog_counts": summary,
+        })
+        .to_string(),
+    ))
+}
+
 // ── Shared Loading, Normalization & Vault Export Helpers ─────────────────────
 
 async fn load_primary_dataset(
@@ -2315,6 +2694,57 @@ mod tests {
         assert!(!rep_out.is_error, "{}", rep_out.content);
         assert!(ctx.workspace_dir.join("sales_brief.pdf").exists());
         assert!(ctx.hub_dir.join(HUB_SUBDIR_ZDATA).join("sales_brief.pdf").exists());
+
+        // 8. Wave 5 Semantic SQL Layer (`certify_metric`, `plan_joins`, `check_answerable`)
+        let ddl = "CREATE TABLE customers (id INT PRIMARY KEY, name TEXT);
+                   CREATE TABLE orders (id INT PRIMARY KEY, customer_id INT REFERENCES customers(id), total REAL);
+                   CREATE TABLE refunds (id INT PRIMARY KEY, customer_id INT REFERENCES customers(id), amount REAL);";
+        let cert_out = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "certify_metric",
+                    "ddl": ddl,
+                    "metric_name": "net_revenue",
+                    "metric_expression": "SUM(orders.total) - SUM(refunds.amount)",
+                    "metric_status": "certified",
+                    "metric_tables": ["orders", "refunds"]
+                }),
+                cancel.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(!cert_out.is_error, "{}", cert_out.content);
+        assert!(ctx.hub_dir.join(HUB_SUBDIR_ZDATA).join(ZDATA_SEMANTIC_CATALOG_FILE).exists());
+
+        let plan_out = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "plan_joins",
+                    "requested_tables": ["customers", "orders", "refunds"]
+                }),
+                cancel.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(!plan_out.is_error, "{}", plan_out.content);
+        assert!(plan_out.content.contains("fan_out_trap"));
+
+        let gate_out = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "check_answerable",
+                    "question": "Compare net_revenue across customers",
+                    "require_certified": true
+                }),
+                cancel.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(!gate_out.is_error, "{}", gate_out.content);
+        assert!(gate_out.content.contains("\"verdict\":\"answerable\""));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

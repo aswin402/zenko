@@ -4,6 +4,24 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.304] - 2026-12-25
+
+Shipped **Wave 5 Semantic SQL, Structural Code Intelligence & Vectorless Document Trees** (inspired by `agent_wiki_rs` `v0.26.0` — 100% pure Rust, zero new external crates, zero regex, zero production `.unwrap()`/`.expect()`).
+
+### ZData Semantic SQL Layer & Pre-Execution Answerability Gate (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-zdata/src/{constants,semantic_layer,lib}.rs`, `crates/zenko-tools/src/zdata_tool.rs`)
+- **`NVIDIA/auto-ontology` Persistent `SemanticCatalog`:** Combines live DataFrame schema discovery, zero-regex SQL `CREATE TABLE ... REFERENCES ...` DDL ingestion, cardinality-classified FK inference (`OneToOne`, `ManyToOne`, `OneToMany`, `ManyToMany`), `CertifiedMetric` governance (`draft|certified|deprecated`), and `BusinessTerm` synonym glossaries persisted atomically to `hub:zdata/semantic_catalog.json`.
+- **Kou–Markowsky–Berman (KMB) Metric-Closure Steiner SQL Join-Path Planner (`zdata(action="plan_joins")`):** Plans minimal multi-table SQL `FROM ... JOIN ... ON` clauses across 2..N tables while detecting `FanOutTrap` chasm double-counting (`>= 2` `1:N` branches), `AmbiguousMultiPath` equal-length joins, `ManyToManyJoin` row-multiplication hazards, and `DisconnectedTables`.
+- **Pre-Execution Schema Answerability Gate (`zdata(action="check_answerable")`) & Metric Governance (`zdata(action="certify_metric")`):** Validates natural-language analytical questions and business concepts against schemas, certified metrics, and join connectivity *before* SQL generation, returning `answerable`/`partially_answerable`/`unanswerable` with closest column/metric suggestions.
+
+### Code Intelligence: `arch_graph` Topology, CST Relational Rules & Zero-LSP `StackGraphIndex` (`crates/zenko-tools/src/{arch_graph/{metrics,diff,scanner,mod},arch_map_tool,struct_code,stack_graph,refactor_tool,lib}.rs`)
+- **Dominators, Tarjan SPOF, Cycle-Breakers & Cross-Artifact Blast Radius:** Added Cooper–Harvey–Kennedy Dominator choke-points (`ArchDominatorChokePoint`), Tarjan articulation points & bridge edges (`ArchSpofBridge`), minimal SCC cycle-breaker recommendations (`ArchCycleBreakerEdge`), fixed Rust sibling `use super::` module resolution in `arch_graph/scanner.rs`, and added `ArchCrossArtifactImpact` propagating `diff_impact` into affected Brain pages, OKF concepts, and `.zenko/skills/`.
+- **Pure-Rust CST Arena & Relational Rules (`code_refactor(action="struct_search")`):** Added `CstTree`/`CstKind` (`Root`, `FunctionDecl`, `TypeDecl`, `ImplBlock`, `LoopStmt`, `CondStmt`, `MatchExpr`, `TestMod`, `Block`, `Statement`) and relational filters (`inside`, `not_inside`, `has`, `follows`, `precedes`) that thread `$VAR` metavariable bindings across ancestor, descendant, and sibling statement boundaries (e.g. `$X.unwrap()` with `not_inside: "test"`, or `$M.unlock()` with `follows: "$M.lock()"`).
+- **Zero-LSP File-Incremental `StackGraphIndex` (`code_refactor(action="goto_def" | "find_refs")`):** Keyed per file by FNV-1a content hash with cached export `PartialPath` stitching and precedence-weighted Push/Pop symbol-stack resolution (`local_scope` > `import_alias_stack` > `qualified_partial_path` > `global_export`) across Rust, TS/JS, Python, and Go without running external language servers.
+
+### `PageIndex` v2 Vectorless Forest & `RAG-Anything` Modal Extractors (`crates/zenko-memory/src/{pageindex,modal_extract,lib}.rs`, `crates/zenko-tools/src/doc_extract.rs`)
+- **`PageIndex` v2 Tree & Multi-Document `PageIndexForest`:** Builds `H1..H6` section trees with physical PDF page tracking (`[Page N]`, `<!-- page: N -->`, `--- Page N ---`, `\x0c`), code-fence & pipe-table atomic oversized-node splitting, bottom-up leaf thinning (protecting top-level chapters), printed ToC median front-matter offset auto-repair + phantom detection (`verify_toc_and_repair`), UCB1/MCTS summary-guided descent (`search_reasoned`), and two-stage corpus-wide IDF document routing (`PageIndexForest`).
+- **`RAG-Anything` Context-Aware Multimodal Extractors:** Extracts Markdown pipe tables (with per-column `min`/`max`/`mean`/`sum` numeric stats & RFC-4180 `to_csv`), display & significant inline LaTeX equations (skipping `$19.99` currency), and fenced `mermaid`/`dot`/`plantuml`/`d2` diagrams + image figures bound to `±1` surrounding narrative context — wired directly into `doc_extract` to emit navigable ToC & modal summaries on structured and truncated local documents.
+
 ## [0.1.303] - 2026-12-25
 
 Shipped **Wave 4 Cognitive Safety, Memory Precision, Sub-ms Caching & MCP 2025–2026 Leap** (inspired by `agent_wiki_rs` `v0.26.0` Tracks 47–50 — 100% pure Rust, zero new external crates, zero regex, zero production `.unwrap()`/`.expect()`).

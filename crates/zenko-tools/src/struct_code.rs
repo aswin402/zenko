@@ -828,6 +828,534 @@ pub fn search_structural(
     pattern: &str,
     max_matches: usize,
 ) -> Result<Vec<StructuralMatch>> {
+    search_structural_with_relations(
+        spec,
+        source,
+        pattern,
+        max_matches,
+        &RelationalFilter::default(),
+    )
+}
+
+// ─── 1b. Pure-Rust CST Arena & Relational Rules (`inside`, `not_inside`, `has`, `follows`, `precedes`)
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CstKind {
+    Root,
+    FunctionDecl,
+    TypeDecl,
+    ImplBlock,
+    LoopStmt,
+    CondStmt,
+    MatchExpr,
+    TestMod,
+    Block,
+    Statement,
+}
+
+impl CstKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Root => "root",
+            Self::FunctionDecl => "function_decl",
+            Self::TypeDecl => "type_decl",
+            Self::ImplBlock => "impl_block",
+            Self::LoopStmt => "loop_stmt",
+            Self::CondStmt => "cond_stmt",
+            Self::MatchExpr => "match_expr",
+            Self::TestMod => "test_mod",
+            Self::Block => "block",
+            Self::Statement => "statement",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "root" | "file" => Some(Self::Root),
+            "function_decl" | "function" | "fn" | "method" | "def" | "func" => {
+                Some(Self::FunctionDecl)
+            }
+            "type_decl" | "type" | "struct" | "enum" | "trait" | "class" | "interface" => {
+                Some(Self::TypeDecl)
+            }
+            "impl_block" | "impl" => Some(Self::ImplBlock),
+            "loop_stmt" | "loop" | "for" | "while" => Some(Self::LoopStmt),
+            "cond_stmt" | "cond" | "if" => Some(Self::CondStmt),
+            "match_expr" | "match" | "switch" => Some(Self::MatchExpr),
+            "test_mod" | "test" | "tests" => Some(Self::TestMod),
+            "block" => Some(Self::Block),
+            "statement" | "stmt" => Some(Self::Statement),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CstNode {
+    pub id: usize,
+    pub parent: Option<usize>,
+    pub sibling_index: usize,
+    pub kind: CstKind,
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub children: Vec<usize>,
+    pub tokens: Vec<TokenNode>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CstTree {
+    pub nodes: Vec<CstNode>,
+}
+
+/// Optional relational constraints threaded over the pure-Rust CST arena.
+/// Each field accepts either a [`CstKind`] alias (e.g. `"loop"`, `"test"`, `"fn"`, `"impl"`)
+/// or a structural metavariable pattern (e.g. `"fn $F($$$) -> Result<$$$>"`, `"$M.lock()"`).
+#[derive(Debug, Clone, Default)]
+pub struct RelationalFilter {
+    pub inside: Option<String>,
+    pub not_inside: Option<String>,
+    pub has: Option<String>,
+    pub follows: Option<String>,
+    pub precedes: Option<String>,
+}
+
+impl RelationalFilter {
+    pub fn is_empty(&self) -> bool {
+        self.inside.is_none()
+            && self.not_inside.is_none()
+            && self.has.is_none()
+            && self.follows.is_none()
+            && self.precedes.is_none()
+    }
+}
+
+enum RelationTarget {
+    Kind(CstKind),
+    Pattern(Vec<TokenNode>),
+}
+
+fn compile_relation_target(spec: &LanguageSyntaxSpec, raw: &str) -> Option<RelationTarget> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(kind) = CstKind::parse(trimmed) {
+        return Some(RelationTarget::Kind(kind));
+    }
+    let pat = lex_token_tree(spec, trimmed);
+    match pat.is_empty() {
+        true => None,
+        false => Some(RelationTarget::Pattern(pat)),
+    }
+}
+
+fn bracket_contains_test_marker(nodes: &[TokenNode]) -> bool {
+    nodes.iter().any(|n| match n {
+        TokenNode::Ident { text, .. } => matches!(text.as_str(), "test" | "tests"),
+        TokenNode::Group { children, .. } => bracket_contains_test_marker(children),
+        _ => false,
+    })
+}
+
+const DECL_MODIFIER_KEYWORDS: &[&str] = &[
+    "pub",
+    "async",
+    "unsafe",
+    "const",
+    "extern",
+    "export",
+    "default",
+    "static",
+    "abstract",
+    "private",
+    "public",
+    "protected",
+    "override",
+    "final",
+    "inline",
+];
+
+fn classify_statement_tokens(slice: &[TokenNode]) -> CstKind {
+    let mut i = 0usize;
+    let mut has_test_attr = false;
+
+    // Consume leading Rust `#[...]` / `#![...]` or Python/TS `@decorator` attributes.
+    while i < slice.len() {
+        match &slice[i] {
+            TokenNode::Punct { text, .. } if text == "#" => {
+                if matches!(
+                    slice.get(i + 1),
+                    Some(TokenNode::Punct { text: bang, .. }) if bang == "!"
+                ) {
+                    i += 1;
+                }
+                if let Some(TokenNode::Group {
+                    delim: DelimKind::Bracket,
+                    children,
+                    ..
+                }) = slice.get(i + 1)
+                {
+                    if bracket_contains_test_marker(children) {
+                        has_test_attr = true;
+                    }
+                    i += 2;
+                    continue;
+                }
+                break;
+            }
+            TokenNode::Punct { text, .. } if text == "@" => {
+                i += 1;
+                if let Some(TokenNode::Ident { text: dec, .. }) = slice.get(i) {
+                    if dec.to_ascii_lowercase().contains("test") {
+                        has_test_attr = true;
+                    }
+                    i += 1;
+                    if matches!(
+                        slice.get(i),
+                        Some(TokenNode::Group {
+                            delim: DelimKind::Paren,
+                            ..
+                        })
+                    ) {
+                        i += 1;
+                    }
+                    continue;
+                }
+                break;
+            }
+            _ => break,
+        }
+    }
+
+    // Consume visibility / storage / async modifiers (including `pub(crate)`).
+    while i < slice.len() {
+        match &slice[i] {
+            TokenNode::Ident { text, .. } if DECL_MODIFIER_KEYWORDS.contains(&text.as_str()) => {
+                i += 1;
+                if text == "pub"
+                    && matches!(
+                        slice.get(i),
+                        Some(TokenNode::Group {
+                            delim: DelimKind::Paren,
+                            ..
+                        })
+                    )
+                {
+                    i += 1;
+                }
+            }
+            _ => break,
+        }
+    }
+
+    let head = match slice.get(i) {
+        Some(TokenNode::Ident { text, .. }) => text.as_str(),
+        _ => return CstKind::Statement,
+    };
+
+    match head {
+        "mod" => {
+            let mod_is_tests = has_test_attr
+                || matches!(
+                    slice.get(i + 1),
+                    Some(TokenNode::Ident { text, .. })
+                        if matches!(text.as_str(), "tests" | "test")
+                );
+            match mod_is_tests {
+                true => CstKind::TestMod,
+                false => CstKind::TypeDecl,
+            }
+        }
+        "fn" | "function" | "def" | "func" => match has_test_attr {
+            true => CstKind::TestMod,
+            false => CstKind::FunctionDecl,
+        },
+        "impl" => CstKind::ImplBlock,
+        "struct" | "enum" | "trait" | "class" | "interface" | "type" => CstKind::TypeDecl,
+        "for" | "while" | "loop" => CstKind::LoopStmt,
+        "match" | "switch" => CstKind::MatchExpr,
+        "if" | "else" => CstKind::CondStmt,
+        "describe" | "it" | "test"
+            if matches!(
+                slice.get(i + 1),
+                Some(TokenNode::Group {
+                    delim: DelimKind::Paren,
+                    ..
+                })
+            ) =>
+        {
+            CstKind::TestMod
+        }
+        _ => CstKind::Statement,
+    }
+}
+
+fn split_token_statements(nodes: &[TokenNode]) -> Vec<Vec<TokenNode>> {
+    let mut stmts: Vec<Vec<TokenNode>> = Vec::new();
+    let mut cur: Vec<TokenNode> = Vec::new();
+    let mut idx = 0usize;
+
+    while idx < nodes.len() {
+        let node = &nodes[idx];
+        let is_semicolon = matches!(node, TokenNode::Punct { text, .. } if text == ";");
+        let is_brace = matches!(
+            node,
+            TokenNode::Group {
+                delim: DelimKind::Brace,
+                ..
+            }
+        );
+
+        cur.push(node.clone());
+        idx += 1;
+
+        if is_semicolon {
+            stmts.push(std::mem::take(&mut cur));
+            continue;
+        }
+        if is_brace {
+            // Keep `if ... { ... } else { ... }` or `let x = { ... };` chained cleanly.
+            let next_continues = matches!(
+                nodes.get(idx),
+                Some(TokenNode::Ident { text, .. }) if text == "else"
+            ) || matches!(
+                nodes.get(idx),
+                Some(TokenNode::Punct { text, .. }) if matches!(text.as_str(), ";" | "," | ".")
+            );
+            if !next_continues {
+                stmts.push(std::mem::take(&mut cur));
+            }
+        }
+    }
+    if !cur.is_empty() {
+        stmts.push(cur);
+    }
+    stmts
+}
+
+fn span_and_lines(slice: &[TokenNode]) -> (usize, usize, usize, usize) {
+    match (slice.first(), slice.last()) {
+        (Some(f), Some(l)) => {
+            let (sb, _) = f.span();
+            let (_, eb) = l.span();
+            let (sl, _) = f.lines();
+            let (_, el) = l.lines();
+            (sb, eb, sl, el)
+        }
+        _ => (0, 0, 1, 1),
+    }
+}
+
+fn collect_nested_braces<'a>(nodes: &'a [TokenNode], out: &mut Vec<&'a TokenNode>) {
+    for node in nodes {
+        match node {
+            TokenNode::Group {
+                delim: DelimKind::Brace,
+                ..
+            } => out.push(node),
+            TokenNode::Group { children, .. } => collect_nested_braces(children, out),
+            _ => {}
+        }
+    }
+}
+
+fn populate_cst_children(tokens: &[TokenNode], parent_id: usize, arena: &mut Vec<CstNode>) {
+    let stmts = split_token_statements(tokens);
+    for stmt_tokens in stmts {
+        let kind = classify_statement_tokens(&stmt_tokens);
+        let (start_byte, end_byte, start_line, end_line) = span_and_lines(&stmt_tokens);
+        let stmt_id = arena.len();
+        let sibling_index = arena[parent_id].children.len();
+        arena.push(CstNode {
+            id: stmt_id,
+            parent: Some(parent_id),
+            sibling_index,
+            kind,
+            start_byte,
+            end_byte,
+            start_line,
+            end_line,
+            children: Vec::new(),
+            tokens: stmt_tokens.clone(),
+        });
+        arena[parent_id].children.push(stmt_id);
+
+        let mut braces = Vec::new();
+        collect_nested_braces(&stmt_tokens, &mut braces);
+        for brace in braces {
+            if let TokenNode::Group {
+                start,
+                end,
+                line,
+                end_line: b_end_line,
+                children: inner_tokens,
+                ..
+            } = brace
+            {
+                let block_id = arena.len();
+                let block_sib = arena[stmt_id].children.len();
+                arena.push(CstNode {
+                    id: block_id,
+                    parent: Some(stmt_id),
+                    sibling_index: block_sib,
+                    kind: CstKind::Block,
+                    start_byte: *start,
+                    end_byte: *end,
+                    start_line: *line,
+                    end_line: *b_end_line,
+                    children: Vec::new(),
+                    tokens: inner_tokens.clone(),
+                });
+                arena[stmt_id].children.push(block_id);
+                populate_cst_children(inner_tokens, block_id, arena);
+            }
+        }
+    }
+}
+
+impl CstTree {
+    pub fn parse(spec: &LanguageSyntaxSpec, source: &str) -> Self {
+        let root_tokens = lex_token_tree(spec, source);
+        let end_line = source.lines().count().max(1);
+        let mut arena = vec![CstNode {
+            id: 0,
+            parent: None,
+            sibling_index: 0,
+            kind: CstKind::Root,
+            start_byte: 0,
+            end_byte: source.len(),
+            start_line: 1,
+            end_line,
+            children: Vec::new(),
+            tokens: root_tokens.clone(),
+        }];
+        populate_cst_children(&root_tokens, 0, &mut arena);
+        Self { nodes: arena }
+    }
+
+    /// Returns the tightest CST node enclosing `[start_byte, end_byte]`.
+    pub fn enclosing_node(&self, start_byte: usize, end_byte: usize) -> usize {
+        let mut cur = 0usize;
+        loop {
+            let next = self.nodes[cur]
+                .children
+                .iter()
+                .copied()
+                .find(|&cid| {
+                    let c = &self.nodes[cid];
+                    c.start_byte <= start_byte && end_byte <= c.end_byte
+                });
+            match next {
+                Some(cid) => cur = cid,
+                None => return cur,
+            }
+        }
+    }
+
+    /// Walks up from `node_id` to the nearest statement/declaration node directly inside a `Block` or `Root`.
+    fn enclosing_sibling_unit(&self, mut node_id: usize) -> usize {
+        while let Some(pid) = self.nodes[node_id].parent {
+            if matches!(self.nodes[pid].kind, CstKind::Root | CstKind::Block) {
+                return node_id;
+            }
+            node_id = pid;
+        }
+        node_id
+    }
+
+    fn node_matches_target(
+        &self,
+        node_id: usize,
+        target: &RelationTarget,
+        source: &str,
+        seed_bindings: &BTreeMap<String, String>,
+    ) -> bool {
+        let node = &self.nodes[node_id];
+        match target {
+            RelationTarget::Kind(kind) => node.kind == *kind,
+            RelationTarget::Pattern(pat) => {
+                let mut hits = Vec::new();
+                search_nodes_recursive(pat, &node.tokens, source, 32, &mut hits);
+                hits.iter().any(|h| {
+                    h.bindings.iter().all(|(k, v)| match seed_bindings.get(k) {
+                        Some(existing) => existing.trim() == v.trim(),
+                        None => true,
+                    })
+                })
+            }
+        }
+    }
+
+    fn any_ancestor_matches(
+        &self,
+        start_id: usize,
+        target: &RelationTarget,
+        source: &str,
+        bindings: &BTreeMap<String, String>,
+    ) -> bool {
+        let mut cur = Some(start_id);
+        while let Some(nid) = cur {
+            if self.node_matches_target(nid, target, source, bindings) {
+                return true;
+            }
+            cur = self.nodes[nid].parent;
+        }
+        false
+    }
+
+    fn any_descendant_matches(
+        &self,
+        start_id: usize,
+        target: &RelationTarget,
+        source: &str,
+        bindings: &BTreeMap<String, String>,
+    ) -> bool {
+        let mut stack = vec![start_id];
+        while let Some(nid) = stack.pop() {
+            if self.node_matches_target(nid, target, source, bindings) {
+                return true;
+            }
+            stack.extend(self.nodes[nid].children.iter().copied());
+        }
+        false
+    }
+
+    fn sibling_matches(
+        &self,
+        start_id: usize,
+        target: &RelationTarget,
+        source: &str,
+        bindings: &BTreeMap<String, String>,
+        look_before: bool,
+    ) -> bool {
+        let unit = self.enclosing_sibling_unit(start_id);
+        let Some(pid) = self.nodes[unit].parent else {
+            return false;
+        };
+        let pos = self.nodes[unit].sibling_index;
+        let siblings = &self.nodes[pid].children;
+        let slice = match look_before {
+            true => &siblings[..pos.min(siblings.len())],
+            false => &siblings[(pos + 1).min(siblings.len())..],
+        };
+        slice
+            .iter()
+            .any(|&sid| self.node_matches_target(sid, target, source, bindings))
+    }
+}
+
+/// Runs structural metavariable search filtered by CST relational rules (`inside`, `not_inside`,
+/// `has`, `follows`, `precedes`), threading `$VAR` bindings across relational boundaries!
+pub fn search_structural_with_relations(
+    spec: &LanguageSyntaxSpec,
+    source: &str,
+    pattern: &str,
+    max_matches: usize,
+    filter: &RelationalFilter,
+) -> Result<Vec<StructuralMatch>> {
     let pat_tree = lex_token_tree(spec, pattern);
     if pat_tree.is_empty() {
         return Err(ZenkoError::Tool(
@@ -835,9 +1363,65 @@ pub fn search_structural(
         ));
     }
     let src_tree = lex_token_tree(spec, source);
-    let mut matches = Vec::new();
-    search_nodes_recursive(&pat_tree, &src_tree, source, max_matches.max(1), &mut matches);
-    Ok(matches)
+    if filter.is_empty() {
+        let mut matches = Vec::new();
+        search_nodes_recursive(&pat_tree, &src_tree, source, max_matches.max(1), &mut matches);
+        return Ok(matches);
+    }
+
+    let inside_t = filter
+        .inside
+        .as_deref()
+        .and_then(|r| compile_relation_target(spec, r));
+    let not_inside_t = filter
+        .not_inside
+        .as_deref()
+        .and_then(|r| compile_relation_target(spec, r));
+    let has_t = filter
+        .has
+        .as_deref()
+        .and_then(|r| compile_relation_target(spec, r));
+    let follows_t = filter
+        .follows
+        .as_deref()
+        .and_then(|r| compile_relation_target(spec, r));
+    let precedes_t = filter
+        .precedes
+        .as_deref()
+        .and_then(|r| compile_relation_target(spec, r));
+
+    let cst = CstTree::parse(spec, source);
+    let mut raw_matches = Vec::new();
+    let scan_cap = max_matches.max(1).saturating_mul(8).max(64);
+    search_nodes_recursive(&pat_tree, &src_tree, source, scan_cap, &mut raw_matches);
+
+    let mut filtered = Vec::new();
+    for m in raw_matches {
+        if filtered.len() >= max_matches.max(1) {
+            break;
+        }
+        let enclosing = cst.enclosing_node(m.start_byte, m.end_byte);
+        let inside_ok = inside_t
+            .as_ref()
+            .is_none_or(|t| cst.any_ancestor_matches(enclosing, t, source, &m.bindings));
+        let not_inside_ok = not_inside_t
+            .as_ref()
+            .is_none_or(|t| !cst.any_ancestor_matches(enclosing, t, source, &m.bindings));
+        let has_ok = has_t
+            .as_ref()
+            .is_none_or(|t| cst.any_descendant_matches(enclosing, t, source, &m.bindings));
+        let follows_ok = follows_t
+            .as_ref()
+            .is_none_or(|t| cst.sibling_matches(enclosing, t, source, &m.bindings, true));
+        let precedes_ok = precedes_t
+            .as_ref()
+            .is_none_or(|t| cst.sibling_matches(enclosing, t, source, &m.bindings, false));
+
+        if inside_ok && not_inside_ok && has_ok && follows_ok && precedes_ok {
+            filtered.push(m);
+        }
+    }
+    Ok(filtered)
 }
 
 /// Expands `$NAME` and `$$$NAME` template placeholders using captured bindings.
@@ -1464,5 +2048,100 @@ fn main() {
         assert!(!sem_rep.formatting_only);
         assert_eq!(sem_rep.hunks[0].old_tokens, "+");
         assert_eq!(sem_rep.hunks[0].new_tokens, "*");
+    }
+
+    #[test]
+    fn cst_relational_rules_filter_inside_not_inside_has_follows_precedes() {
+        let rust = find_language_syntax_by_ext("rs").expect("rs");
+        let src = r#"
+pub fn prod_worker(items: &[i32]) {
+    for x in items {
+        let v = parse(x).unwrap();
+        mu.lock();
+        process(v);
+        mu.unlock();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_parse() {
+        let v = parse(1).unwrap();
+        assert_eq!(v, 1);
+    }
+}
+"#;
+        // 1. `not_inside: "test"` excludes test module `.unwrap()` and keeps only production `.unwrap()`
+        let prod_only = search_structural_with_relations(
+            rust,
+            src,
+            "$X.unwrap()",
+            10,
+            &RelationalFilter {
+                not_inside: Some("test".into()),
+                ..Default::default()
+            },
+        )
+        .expect("prod_only");
+        assert_eq!(prod_only.len(), 1);
+        assert_eq!(prod_only[0].start_line, 4);
+
+        // 2. `inside: "loop"` matches `.unwrap()` inside `for` loop
+        let in_loop = search_structural_with_relations(
+            rust,
+            src,
+            "$X.unwrap()",
+            10,
+            &RelationalFilter {
+                inside: Some("loop".into()),
+                ..Default::default()
+            },
+        )
+        .expect("in_loop");
+        assert_eq!(in_loop.len(), 1);
+
+        // 3. `follows` + `precedes` with `$M` metavariable threading across sibling statements!
+        let unlock_after_lock = search_structural_with_relations(
+            rust,
+            src,
+            "$M.unlock()",
+            10,
+            &RelationalFilter {
+                follows: Some("$M.lock()".into()),
+                ..Default::default()
+            },
+        )
+        .expect("follows");
+        assert_eq!(unlock_after_lock.len(), 1);
+        assert_eq!(unlock_after_lock[0].bindings.get("M").map(String::as_str), Some("mu"));
+
+        let lock_before_unlock = search_structural_with_relations(
+            rust,
+            src,
+            "$M.lock()",
+            10,
+            &RelationalFilter {
+                precedes: Some("$M.unlock()".into()),
+                ..Default::default()
+            },
+        )
+        .expect("precedes");
+        assert_eq!(lock_before_unlock.len(), 1);
+
+        // 4. `has` finds functions containing a `loop`
+        let fns_with_loop = search_structural_with_relations(
+            rust,
+            src,
+            "fn $NAME($$$ARGS)",
+            10,
+            &RelationalFilter {
+                has: Some("loop".into()),
+                ..Default::default()
+            },
+        )
+        .expect("has");
+        assert_eq!(fns_with_loop.len(), 1);
+        assert_eq!(fns_with_loop[0].bindings.get("NAME").map(String::as_str), Some("prod_worker"));
     }
 }

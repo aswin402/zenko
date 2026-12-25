@@ -7001,6 +7001,8 @@ pub enum CodeRefactorAction {
     MoveImports,
     Stats,
     StructDiff,
+    GotoDef,
+    FindRefs,
 }
 
 impl CodeRefactorAction {
@@ -7012,6 +7014,8 @@ impl CodeRefactorAction {
             "move_imports" | "move_file" | "move" => Some(Self::MoveImports),
             "stats" | "loc" | "languages" => Some(Self::Stats),
             "struct_diff" | "semantic_diff" | "diff" => Some(Self::StructDiff),
+            "goto_def" | "definition" | "goto_definition" | "def" => Some(Self::GotoDef),
+            "find_refs" | "references" | "find_references" | "refs" => Some(Self::FindRefs),
             _ => None,
         }
     }
@@ -7024,6 +7028,8 @@ impl CodeRefactorAction {
             Self::MoveImports => "move_imports",
             Self::Stats => "stats",
             Self::StructDiff => "struct_diff",
+            Self::GotoDef => "goto_def",
+            Self::FindRefs => "find_refs",
         }
     }
 
@@ -10657,6 +10663,9 @@ pub const ZDATA_ACTIONS: &[&str] = &[
     "cohort_funnel",
     "visualize",
     "build_report",
+    "plan_joins",
+    "check_answerable",
+    "certify_metric",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -10680,6 +10689,9 @@ pub enum ZDataAction {
     CohortFunnel,
     Visualize,
     BuildReport,
+    PlanJoins,
+    CheckAnswerable,
+    CertifyMetric,
 }
 
 impl ZDataAction {
@@ -10721,6 +10733,13 @@ impl ZDataAction {
             "build_report" | "report" | "bi_report" | "executive_report" | "data_report" => {
                 Some(Self::BuildReport)
             }
+            "plan_joins" | "join_plan" | "steiner_join" | "plan_sql_joins" => Some(Self::PlanJoins),
+            "check_answerable" | "answerable" | "schema_gate" | "validate_question" => {
+                Some(Self::CheckAnswerable)
+            }
+            "certify_metric" | "register_metric" | "semantic_metric" | "define_metric" => {
+                Some(Self::CertifyMetric)
+            }
             _ => None,
         }
     }
@@ -10745,6 +10764,9 @@ impl ZDataAction {
             Self::CohortFunnel => "cohort_funnel",
             Self::Visualize => "visualize",
             Self::BuildReport => "build_report",
+            Self::PlanJoins => "plan_joins",
+            Self::CheckAnswerable => "check_answerable",
+            Self::CertifyMetric => "certify_metric",
         }
     }
 
@@ -10759,7 +10781,9 @@ impl ZDataAction {
             | Self::DetectAnomalies
             | Self::Regress
             | Self::AbTest
-            | Self::CohortFunnel => false,
+            | Self::CohortFunnel
+            | Self::PlanJoins
+            | Self::CheckAnswerable => false,
             Self::QuerySql
             | Self::Transform
             | Self::RedactPii
@@ -10767,7 +10791,8 @@ impl ZDataAction {
             | Self::Forecast
             | Self::Cluster
             | Self::Visualize
-            | Self::BuildReport => true,
+            | Self::BuildReport
+            | Self::CertifyMetric => true,
         }
     }
 }
@@ -10796,13 +10821,16 @@ pub fn is_zdata_args_mutating(args: &serde_json::Value) -> bool {
         | ZDataAction::DetectAnomalies
         | ZDataAction::Regress
         | ZDataAction::AbTest
-        | ZDataAction::CohortFunnel => false,
+        | ZDataAction::CohortFunnel
+        | ZDataAction::PlanJoins
+        | ZDataAction::CheckAnswerable => false,
         ZDataAction::QuerySql | ZDataAction::Forecast => has_output && !dry_run,
         ZDataAction::Transform | ZDataAction::Cluster => (has_output || save_flag) && !dry_run,
         ZDataAction::RedactPii
         | ZDataAction::Convert
         | ZDataAction::Visualize
-        | ZDataAction::BuildReport => !dry_run,
+        | ZDataAction::BuildReport
+        | ZDataAction::CertifyMetric => !dry_run,
     }
 }
 
@@ -10929,6 +10957,45 @@ pub struct ArchDiagnosisIssue {
     pub evidence_files: Vec<String>,
 }
 
+/// Cooper–Harvey–Kennedy Dominator choke-point node dominating downstream architecture reachability.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchDominatorChokePoint {
+    pub node_id: String,
+    pub subsystem: String,
+    pub dominated_count: usize,
+    #[serde(default)]
+    pub sample_dominated: Vec<String>,
+}
+
+/// Tarjan undirected cut-edge (bridge) whose removal disconnects architecture components.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchSpofBridge {
+    pub from: String,
+    pub to: String,
+    pub cross_subsystem: bool,
+}
+
+/// Minimal feedback edge recommended to sever a Tarjan SCC dependency cycle.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchCycleBreakerEdge {
+    pub from: String,
+    pub to: String,
+    pub cycle_size: usize,
+    pub cross_subsystem: bool,
+    pub reason: String,
+}
+
+/// Cross-artifact blast radius linking code diffs into Project Brain pages, OKF concepts & Skills.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ArchCrossArtifactImpact {
+    #[serde(default)]
+    pub brain_pages: Vec<String>,
+    #[serde(default)]
+    pub okf_concepts: Vec<String>,
+    #[serde(default)]
+    pub skills: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArchDiagnosisReport {
     pub workspace_root: String,
@@ -10944,6 +11011,14 @@ pub struct ArchDiagnosisReport {
     pub metrics: Vec<ArchCouplingMetric>,
     pub issues: Vec<ArchDiagnosisIssue>,
     pub health_score: u8,
+    #[serde(default)]
+    pub dominators: Vec<ArchDominatorChokePoint>,
+    #[serde(default)]
+    pub spof_nodes: Vec<String>,
+    #[serde(default)]
+    pub spof_bridges: Vec<ArchSpofBridge>,
+    #[serde(default)]
+    pub cycle_breakers: Vec<ArchCycleBreakerEdge>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -10959,6 +11034,8 @@ pub struct ArchDiffImpactReport {
     pub blast_radius_pct: f64,
     pub touching_cycles: Vec<ArchCycleGroup>,
     pub risk_level: String,
+    #[serde(default)]
+    pub cross_artifact_impact: ArchCrossArtifactImpact,
 }
 
 // ─── Archify Typed DiagramIr, 4-Gate Validator & HTML/SVG Renderer Types ────

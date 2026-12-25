@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 use std::process::Command;
 use zenko_core::{
-    ARCH_DIFF_MAX_BLAST_HOPS, ArchCycleGroup, ArchDiagnosisReport, ArchDiffImpactReport,
+    ARCH_DIFF_MAX_BLAST_HOPS, ArchCrossArtifactImpact, ArchCycleGroup, ArchDiagnosisReport,
+    ArchDiffImpactReport, BrainScope,
 };
 
 /// Resolves current short git HEAD commit SHA if `root` is inside a git repository.
@@ -117,6 +118,8 @@ pub fn compute_git_diff_impact(
     }
     .to_string();
 
+    let cross_artifact_impact = compute_cross_artifact_impact(root, &visited);
+
     ArchDiffImpactReport {
         base_ref: clean_ref.to_string(),
         git_commit: report.git_commit.clone(),
@@ -128,6 +131,114 @@ pub fn compute_git_diff_impact(
         blast_radius_pct,
         touching_cycles,
         risk_level,
+        cross_artifact_impact,
+    }
+}
+
+/// Propagates code blast-radius file paths into Zenko's Project Brain pages, OKF concepts,
+/// and repo-local Skills so code changes automatically surface impacted documentation & skills.
+pub fn compute_cross_artifact_impact(
+    root: &Path,
+    impacted_files: &BTreeSet<String>,
+) -> ArchCrossArtifactImpact {
+    if impacted_files.is_empty() {
+        return ArchCrossArtifactImpact::default();
+    }
+    let needles: Vec<String> = impacted_files
+        .iter()
+        .flat_map(|p| {
+            let norm = p.replace('\\', "/").to_ascii_lowercase();
+            let base = Path::new(&norm)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_string);
+            std::iter::once(norm).chain(base.filter(|b| b.len() >= 6))
+        })
+        .collect();
+
+    let matches_any = |haystack: &str| -> bool {
+        let low = haystack.to_ascii_lowercase();
+        needles.iter().any(|n| low.contains(n))
+    };
+
+    let mut brain_pages = Vec::new();
+    if zenko_memory::brain::has_project_brain(root) {
+        for page in zenko_memory::brain::list_brain_pages_scoped(
+            root,
+            root,
+            BrainScope::Workspace,
+            None,
+            None,
+        ) {
+            let hay = format!("{} {} {}", page.id, page.title, page.truth_preview);
+            if matches_any(&hay)
+                || zenko_memory::brain::read_brain_page_scoped(
+                    root,
+                    root,
+                    BrainScope::Workspace,
+                    &page.id,
+                )
+                .ok()
+                .is_some_and(|full| {
+                    matches_any(&full.compiled_truth) || full.sources.iter().any(|s| matches_any(s))
+                })
+            {
+                brain_pages.push(page.id);
+            }
+        }
+    }
+    // Also scan top-level root brain slot markdown files (`brain/*.md`, `.zenko/brain/*.md`).
+    for brain_dir in [root.join("brain"), root.join(".zenko").join("brain")] {
+        if let Ok(entries) = std::fs::read_dir(&brain_dir) {
+            for ent in entries.flatten() {
+                let p = ent.path();
+                if p.extension().and_then(|e| e.to_str()) == Some("md")
+                    && let Ok(body) = std::fs::read_to_string(&p)
+                    && matches_any(&body)
+                {
+                    let name = ent.file_name().to_string_lossy().to_string();
+                    if !brain_pages.contains(&name) {
+                        brain_pages.push(name);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut okf_concepts = Vec::new();
+    for c in zenko_memory::okf::scan_okf_catalog(root) {
+        if c.sources.iter().any(|s| matches_any(s)) || matches_any(&c.body) {
+            okf_concepts.push(c.id);
+        }
+    }
+
+    let mut skills = Vec::new();
+    let repo_skills_dir = root.join(".zenko").join("skills");
+    if let Ok(entries) = std::fs::read_dir(&repo_skills_dir) {
+        for ent in entries.flatten() {
+            let p = ent.path();
+            let (skill_md, label) = match p.is_dir() {
+                true => (
+                    p.join("SKILL.md"),
+                    format!("{}/SKILL.md", ent.file_name().to_string_lossy()),
+                ),
+                false => (p.clone(), ent.file_name().to_string_lossy().to_string()),
+            };
+            if let Ok(body) = std::fs::read_to_string(&skill_md)
+                && matches_any(&body)
+            {
+                skills.push(label);
+            }
+        }
+    }
+
+    brain_pages.sort();
+    okf_concepts.sort();
+    skills.sort();
+    ArchCrossArtifactImpact {
+        brain_pages,
+        okf_concepts,
+        skills,
     }
 }
 

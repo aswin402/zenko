@@ -9,6 +9,7 @@ pub mod error;
 pub mod frame;
 pub mod pii;
 pub mod profile;
+pub mod semantic_layer;
 pub mod sql;
 pub mod stats;
 pub mod transform;
@@ -35,6 +36,11 @@ pub use pii::{
 pub use profile::{
     ColumnProfile, DatasetProfile, HistogramBin, NumericSummary, ValueFrequency,
     profile_dataframe, quantile_sorted,
+};
+pub use semantic_layer::{
+    AnswerabilityReport, AnswerabilityVerdict, BusinessTerm, CertifiedMetric, ForeignKeyEdge,
+    JoinCardinality, JoinPlanReport, JoinWarning, JoinWarningKind, MetricStatus, PlannedJoinStep,
+    SemanticCatalog, TableSchemaRecord,
 };
 pub use sql::{execute_sql_on_tables, load_dataframe_into_sqlite, validate_readonly_sql};
 pub use stats::{

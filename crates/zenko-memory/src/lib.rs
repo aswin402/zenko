@@ -10,10 +10,12 @@ pub mod greeting;
 pub mod host_probe;
 pub mod knowledge_graph;
 pub mod mental_model;
+pub mod modal_extract;
 pub mod model2vec;
 pub mod okf;
 pub mod packer;
 pub mod packs;
+pub mod pageindex;
 pub mod profile;
 pub mod query_intelligence;
 pub mod research_dossier;
@@ -68,6 +70,11 @@ pub use mental_model::{
     FaithfulnessReport, MentalModelRecord, audit_claim_faithfulness, get_or_refresh_mental_model,
     invalidate_mental_models_for_scope, normalize_mental_model_key,
 };
+pub use modal_extract::{
+    ColumnNumericStats, ContentModality, DocumentModalSummary, ParsedDiagram, ParsedEquation,
+    ParsedTable, extract_all_modalities, extract_markdown_diagrams, extract_markdown_equations,
+    extract_markdown_tables,
+};
 pub use model2vec::{Model2VecModel, discover_local_model2vec, global_model2vec};
 pub use packs::{
     export_capability_pack, export_skill_with_adapter, import_capability_pack,
@@ -75,6 +82,11 @@ pub use packs::{
 pub use packer::{
     DedupAction, PackCandidate, PackTier, PackedItem, SessionContextDedupWindow,
     apply_long_context_reorder, pack_submodular_celf,
+};
+pub use pageindex::{
+    ForestDocumentEntry, ForestHit, ForestSearchResult, PageIndexBuildStats, PageIndexConfig,
+    PageIndexForest, PageIndexHit, PageIndexNode, PageIndexReasonedResult, PageIndexSearchResult,
+    PageIndexTree, TocEntry, TocVerificationReport,
 };
 pub use profile::build_static_dynamic_profile;
 pub use query_intelligence::{

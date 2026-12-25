@@ -44,6 +44,7 @@ pub mod shell;
 pub mod skill_compile;
 pub mod skill_eval_tool;
 pub mod social_fastpath;
+pub mod stack_graph;
 pub mod struct_code;
 pub mod tool_graph;
 pub mod tool_health;

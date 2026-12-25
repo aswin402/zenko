@@ -413,10 +413,11 @@ fn extract_rust_imports(
     let crate_src_root = rust_src_root_for_file(rel_path);
     let cur_dir = parent_rel_dir(rel_path);
     let fname = rel_path.rsplit('/').next().unwrap_or(rel_path);
-    let mod_child_base = match fname {
-        "lib.rs" | "main.rs" | "mod.rs" => cur_dir.clone(),
-        other => {
-            let stem = other.trim_end_matches(".rs");
+    let is_mod_root = matches!(fname, "lib.rs" | "main.rs" | "mod.rs");
+    let mod_child_base = match is_mod_root {
+        true => cur_dir.clone(),
+        false => {
+            let stem = fname.trim_end_matches(".rs");
             join_rel(&cur_dir, stem)
         }
     };
@@ -458,6 +459,7 @@ fn extract_rust_imports(
                         &segments,
                         &crate_src_root,
                         &cur_dir,
+                        is_mod_root,
                         manifests,
                         known_files,
                     ) {
@@ -536,6 +538,7 @@ fn resolve_rust_use_segments(
     segments: &[String],
     crate_src_root: &str,
     cur_dir: &str,
+    is_mod_root: bool,
     manifests: &WorkspaceManifests,
     known_files: &BTreeSet<String>,
 ) -> Option<(String, String)> {
@@ -549,8 +552,17 @@ fn resolve_rust_use_segments(
         "self" => resolve_rust_module_target(cur_dir, &rest, known_files)
             .map(|t| (t, format!("use {spec}"))),
         "super" => {
-            let parent = parent_rel_dir(cur_dir);
-            resolve_rust_module_target(&parent, &rest, known_files)
+            // Inside `foo/bar.rs`, `super::` refers to sibling module `foo/*` (`cur_dir`).
+            // Inside `foo/mod.rs`, `super::` refers to parent directory `parent_rel_dir(cur_dir)`.
+            let super_base = match is_mod_root {
+                true => parent_rel_dir(cur_dir),
+                false => cur_dir.to_string(),
+            };
+            resolve_rust_module_target(&super_base, &rest, known_files)
+                .or_else(|| {
+                    let up = parent_rel_dir(cur_dir);
+                    resolve_rust_module_target(&up, &rest, known_files)
+                })
                 .map(|t| (t, format!("use {spec}")))
         }
         other => {

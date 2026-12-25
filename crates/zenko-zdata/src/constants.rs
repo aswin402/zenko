@@ -28,6 +28,8 @@ pub const DEFAULT_CLUSTER_MAX_ITERS: usize = 100;
 pub const MAX_SILHOUETTE_SAMPLE: usize = 1_500;
 pub const DEFAULT_SIGNIFICANCE_ALPHA: f64 = 0.05;
 pub const MAX_COHORT_PERIODS: usize = 36;
+/// Minimum uniqueness ratio required to treat an ID column as unique/PK during FK inference.
+pub const FK_UNIQUE_RATIO_THRESHOLD: f64 = 0.90;
 
 /// Supported tabular file formats for ZData import/export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

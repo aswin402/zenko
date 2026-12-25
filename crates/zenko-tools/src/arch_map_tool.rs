@@ -293,6 +293,34 @@ impl Tool for ArchMapTool {
                         out.push_str(&format!("- {}\n", c.nodes.join(" <-> ")));
                     }
                 }
+                let cai = &impact.cross_artifact_impact;
+                if !cai.brain_pages.is_empty()
+                    || !cai.okf_concepts.is_empty()
+                    || !cai.skills.is_empty()
+                {
+                    out.push_str("\n## Cross-Artifact Blast Radius\n");
+                    if !cai.brain_pages.is_empty() {
+                        out.push_str(&format!(
+                            "- Brain pages ({}): {}\n",
+                            cai.brain_pages.len(),
+                            cai.brain_pages.join(", ")
+                        ));
+                    }
+                    if !cai.okf_concepts.is_empty() {
+                        out.push_str(&format!(
+                            "- OKF concepts ({}): {}\n",
+                            cai.okf_concepts.len(),
+                            cai.okf_concepts.join(", ")
+                        ));
+                    }
+                    if !cai.skills.is_empty() {
+                        out.push_str(&format!(
+                            "- Skills ({}): {}\n",
+                            cai.skills.len(),
+                            cai.skills.join(", ")
+                        ));
+                    }
+                }
                 Ok(ToolOutput {
                     content: out,
                     is_error: false,

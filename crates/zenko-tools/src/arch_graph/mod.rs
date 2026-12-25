@@ -113,6 +113,54 @@ pub fn render_diagnosis_summary(report: &ArchDiagnosisReport, include_edges: boo
         }
     }
 
+    if !report.cycle_breakers.is_empty() {
+        out.push_str("\n## Recommended Cycle-Breaker Edges\n");
+        for cb in report.cycle_breakers.iter().take(8) {
+            out.push_str(&format!(
+                "- Cut `{}` -> `{}` ({})\n",
+                cb.from, cb.to, cb.reason
+            ));
+        }
+    }
+
+    if !report.dominators.is_empty() {
+        out.push_str("\n## Dominator Choke-Points\n");
+        for dom in report.dominators.iter().take(8) {
+            out.push_str(&format!(
+                "- `{}` [{}]: dominates {} downstream module(s)\n",
+                dom.node_id, dom.subsystem, dom.dominated_count
+            ));
+        }
+    }
+
+    if !report.spof_bridges.is_empty() || !report.spof_nodes.is_empty() {
+        out.push_str("\n## Single Points of Failure (SPOF)\n");
+        if !report.spof_nodes.is_empty() {
+            out.push_str(&format!(
+                "- Cut-vertices ({}): {}\n",
+                report.spof_nodes.len(),
+                report
+                    .spof_nodes
+                    .iter()
+                    .take(8)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        for br in report.spof_bridges.iter().take(6) {
+            out.push_str(&format!(
+                "- Bridge edge `{}` <-> `{}`{}\n",
+                br.from,
+                br.to,
+                match br.cross_subsystem {
+                    true => " [cross-subsystem]",
+                    false => "",
+                }
+            ));
+        }
+    }
+
     if include_edges && !report.edges.is_empty() {
         out.push_str("\n## Sample Cross-Subsystem Edges\n");
         for e in report
@@ -362,6 +410,127 @@ mod tests {
                 .any(|n| n == "src/top.rs"),
             "transitive blast radius must include top.rs via mid.rs: {:?}",
             impact
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn arch_graph_computes_dominators_spof_cycle_breakers_and_cross_artifact_impact() {
+        let root = std::env::temp_dir().join(format!("zenko_wave5_arch_{}", new_id()));
+        let src = root.join("src");
+        let gate_dir = src.join("gate");
+        let brain = root.join(".zenko/brain");
+        let skills = root.join(".zenko/skills/audit");
+        std::fs::create_dir_all(&gate_dir).expect("mkdir gate");
+        std::fs::create_dir_all(&brain).expect("mkdir brain");
+        std::fs::create_dir_all(&skills).expect("mkdir skills");
+
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"topo\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("cargo");
+        // True dominator topology: main -> gate/mod.rs -> {leaf_a, leaf_b, cyc_a <-> cyc_b}
+        std::fs::write(gate_dir.join("leaf_a.rs"), "pub fn a() {}\n").expect("leaf_a");
+        std::fs::write(gate_dir.join("leaf_b.rs"), "pub fn b() {}\n").expect("leaf_b");
+        std::fs::write(
+            gate_dir.join("cyc_a.rs"),
+            "use super::cyc_b::cb;\npub fn ca() { cb(); }\n",
+        )
+        .expect("cyc_a");
+        std::fs::write(
+            gate_dir.join("cyc_b.rs"),
+            "use super::cyc_a::ca;\npub fn cb() { ca(); }\n",
+        )
+        .expect("cyc_b");
+        std::fs::write(
+            gate_dir.join("mod.rs"),
+            "pub mod leaf_a;\npub mod leaf_b;\npub mod cyc_a;\npub mod cyc_b;\npub fn run() { leaf_a::a(); leaf_b::b(); cyc_a::ca(); }\n",
+        )
+        .expect("gate");
+        std::fs::write(
+            src.join("main.rs"),
+            "mod gate;\nfn main() { gate::run(); }\n",
+        )
+        .expect("main");
+
+        // Cross-artifact references pointing to `src/gate/mod.rs`
+        std::fs::write(
+            brain.join("architecture.md"),
+            "# Architecture\nCore choke point lives in `src/gate/mod.rs`.\n",
+        )
+        .expect("brain");
+        std::fs::write(
+            skills.join("SKILL.md"),
+            "---\nname: audit\n---\nAlways review `src/gate/mod.rs` before merge.\n",
+        )
+        .expect("skill");
+
+        let report = analyze_workspace_architecture(&root, None, 100).expect("analyze");
+        assert!(
+            !report.cycle_breakers.is_empty(),
+            "expected cycle breaker for cyc_a <-> cyc_b"
+        );
+        assert!(
+            report.dominators.iter().any(|d| d.node_id == "src/gate/mod.rs"),
+            "expected src/gate/mod.rs dominator choke-point: {:?}",
+            report.dominators
+        );
+        assert!(
+            report.spof_nodes.iter().any(|n| n == "src/gate/mod.rs"),
+            "expected src/gate/mod.rs SPOF cut-vertex: {:?}",
+            report.spof_nodes
+        );
+        assert!(
+            !report.spof_bridges.is_empty(),
+            "expected SPOF bridge edges: {:?}",
+            report.spof_bridges
+        );
+
+        let summary = render_diagnosis_summary(&report, false);
+        assert!(summary.contains("Recommended Cycle-Breaker Edges"));
+        assert!(summary.contains("Dominator Choke-Points"));
+        assert!(summary.contains("Single Points of Failure"));
+
+        // Verify cross-artifact blast radius propagates to brain & skill
+        let _ = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&root)
+            .status();
+        let _ = std::process::Command::new("git")
+            .args(["config", "user.email", "t@z.local"])
+            .current_dir(&root)
+            .status();
+        let _ = std::process::Command::new("git")
+            .args(["config", "user.name", "Z"])
+            .current_dir(&root)
+            .status();
+        let _ = std::process::Command::new("git")
+            .args(["add", "."])
+            .current_dir(&root)
+            .status();
+        let _ = std::process::Command::new("git")
+            .args(["commit", "-q", "-m", "init"])
+            .current_dir(&root)
+            .status();
+        std::fs::write(
+            gate_dir.join("mod.rs"),
+            "pub mod leaf_a;\npub mod leaf_b;\npub mod cyc_a;\npub mod cyc_b;\npub fn run() { leaf_a::a(); leaf_b::b(); cyc_a::ca(); /* changed */ }\n",
+        )
+        .expect("mod gate");
+
+        let impact = compute_diff_impact(&root, "HEAD", None, 100).expect("impact");
+        let cai = &impact.cross_artifact_impact;
+        assert!(
+            cai.brain_pages.iter().any(|p| p.contains("architecture.md")),
+            "expected brain page impact: {:?}",
+            cai
+        );
+        assert!(
+            cai.skills.iter().any(|s| s.contains("SKILL.md")),
+            "expected skill impact: {:?}",
+            cai
         );
 
         let _ = std::fs::remove_dir_all(root);

@@ -4305,6 +4305,8 @@ pub const CODE_REFACTOR_ACTIONS: &[&str] = &[
     "move_imports",
     "stats",
     "struct_diff",
+    "goto_def",
+    "find_refs",
 ];
 pub const TRIGRAM_MIN_REPO_FILES: usize = 64;
 pub const TRIGRAM_MAX_INDEXED_FILES: usize = 16_000;
@@ -6192,3 +6194,18 @@ pub const MCP_DEV_EXTRA_TOOLS: &[&str] = &[
     "zenko_eval_run",
     "zenko_checkpoints_list",
 ];
+
+/// Wave 5: ZData Semantic SQL, Code Intelligence (`Dominators`/`SPOF`/`StackGraph`),
+/// `PageIndex` v2 Forest & `RAG-Anything` Modal Extraction Constants (zero hardcoding).
+pub const ZDATA_SEMANTIC_CATALOG_FILE: &str = "zdata_semantic_catalog.json";
+pub const ZDATA_FK_UNIQUE_RATIO_THRESHOLD: f64 = 0.95;
+pub const ARCH_DOMINATOR_MIN_DOMINATED: usize = 3;
+pub const ARCH_MAX_CYCLE_BREAKERS: usize = 16;
+pub const STACK_GRAPH_MAX_FILES: usize = 4_000;
+pub const STACK_GRAPH_MAX_RESULTS: usize = 40;
+pub const PAGEINDEX_DEFAULT_MAX_TOKENS: usize = 450;
+pub const PAGEINDEX_DEFAULT_MIN_TOKENS: usize = 80;
+pub const PAGEINDEX_FOREST_TOP_DOCS: usize = 4;
+pub const MODAL_MAX_TABLES: usize = 64;
+pub const MODAL_MAX_EQUATIONS: usize = 64;
+pub const MODAL_MAX_DIAGRAMS: usize = 48;
