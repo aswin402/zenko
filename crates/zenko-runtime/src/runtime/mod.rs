@@ -3197,15 +3197,29 @@ impl AgentRuntime {
         let hub_dir = cfg.resolved_hub_dir();
         let data_dir = cfg.resolved_data_dir();
         let store = self.store.clone();
+        let recent_turns: Vec<String> = self
+            .store
+            .get_active_branch(session_id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|ev| ev.role == zenko_core::EventRole::User)
+            .filter_map(|ev| ev.content_json.get("text").and_then(Value::as_str).map(String::from))
+            .rev()
+            .take(zenko_core::QUERY_REWRITE_MAX_HISTORY_TURNS)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
         let q = query.to_string();
         tokio::task::spawn_blocking(move || {
             let mgr = SnapshotManager::new(&data_dir, &workspace_dir).with_hub_dir(&hub_dir);
-            crate::context_engine::retrieve_ranked_context(
+            crate::context_engine::retrieve_ranked_context_with_history(
                 &store,
                 &mgr,
                 &workspace_dir,
                 &hub_dir,
                 &q,
+                &recent_turns,
                 limit,
             )
         })

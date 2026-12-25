@@ -14,6 +14,8 @@ pub mod model2vec;
 pub mod okf;
 pub mod packer;
 pub mod packs;
+pub mod profile;
+pub mod query_intelligence;
 pub mod research_dossier;
 pub mod resources;
 pub mod skill_conflict;
@@ -73,6 +75,11 @@ pub use packs::{
 pub use packer::{
     DedupAction, PackCandidate, PackTier, PackedItem, SessionContextDedupWindow,
     apply_long_context_reorder, pack_submodular_celf,
+};
+pub use profile::build_static_dynamic_profile;
+pub use query_intelligence::{
+    SemanticQueryCache, assess_cousin_entity_abstention, is_faq_candidate_hit, is_faq_direct_hit,
+    rewrite_followup_query, score_faq_candidate,
 };
 pub use resources::{commit_session_window, mount_resource_tree, sanitize_resource_slug};
 pub use skill_conflict::{

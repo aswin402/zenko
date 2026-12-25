@@ -1436,6 +1436,136 @@ pub struct MemoryEntry {
     pub uncertainty: f64,
     #[serde(default)]
     pub needs_reverification: bool,
+    #[serde(default)]
+    pub immutable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forget_after: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forgotten_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forget_reason: Option<String>,
+}
+
+/// Cryptographic Proof-of-Execution Memory (`PoEM`) receipt binding verified tool/test passes
+/// to tamper-evident HMAC-SHA256 digests so forged-reasoning claims cannot fabricate `VerifiedTest`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExecutionReceipt {
+    pub id: String,
+    pub session_id: String,
+    pub tool_name: String,
+    pub command_summary: String,
+    pub command_sha256: String,
+    pub output_sha256: String,
+    pub exit_code: i32,
+    pub mac_hex: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Curated verified FAQ record (`QAnything`-inspired) served verbatim in microseconds with
+/// strict numeric-token conflict protection.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FaqEntry {
+    pub id: String,
+    pub scope: String,
+    pub question: String,
+    #[serde(default)]
+    pub variants: Vec<String>,
+    pub answer: String,
+    #[serde(default)]
+    pub verified: bool,
+    #[serde(default)]
+    pub hit_count: u64,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FaqMatchHit {
+    pub entry: FaqEntry,
+    pub score: f64,
+    pub direct_hit: bool,
+}
+
+/// Disjoint two-zone `Supermemory` context profile item (`Static` cached vs `Dynamic` rolling).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileItem {
+    pub memory_id: String,
+    pub kind: String,
+    pub title: String,
+    pub summary: String,
+    pub score: f64,
+    pub immutable: bool,
+}
+
+/// Strictly disjoint `Static` (durable KV-cached) vs `Dynamic` (48h decaying active focus) profile.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StaticDynamicProfile {
+    pub scope: String,
+    pub static_items: Vec<ProfileItem>,
+    pub dynamic_items: Vec<ProfileItem>,
+    pub rendered_static: String,
+    pub rendered_dynamic: String,
+}
+
+/// Deterministic zero-LLM follow-up coreference rewrite result.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueryRewriteResult {
+    pub original_query: String,
+    pub rewritten_query: String,
+    pub was_rewritten: bool,
+    #[serde(default)]
+    pub resolved_references: Vec<String>,
+}
+
+/// `MemR3` In-Domain Cousin-Entity Abstention assessment.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AbstentionAssessment {
+    pub should_abstain: bool,
+    pub entity_coverage: f64,
+    #[serde(default)]
+    pub missing_entities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Lean MCP tool-surface profile (`core` = 12 tools, `dev` = 24 tools, `full` = all tools).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpToolProfile {
+    #[default]
+    Core,
+    Dev,
+    Full,
+}
+
+impl McpToolProfile {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "core" | "lean" | "minimal" => Some(Self::Core),
+            "dev" | "developer" => Some(Self::Dev),
+            "full" | "all" => Some(Self::Full),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Core => "core",
+            Self::Dev => "dev",
+            Self::Full => "full",
+        }
+    }
+
+    pub fn includes_tool(self, tool_name: &str) -> bool {
+        match self {
+            Self::Full => true,
+            Self::Core => crate::MCP_CORE_TOOLS.contains(&tool_name),
+            Self::Dev => {
+                crate::MCP_CORE_TOOLS.contains(&tool_name)
+                    || crate::MCP_DEV_EXTRA_TOOLS.contains(&tool_name)
+            }
+        }
+    }
 }
 
 /// Scored recall hit from Zenko's pure-Rust RRF hybrid memory search with live path staleness flags.
@@ -4977,6 +5107,8 @@ pub enum ContextRelationKind {
     Supersedes,
     Contradicts,
     AppliesTo,
+    Extends,
+    Derives,
     #[default]
     RelatedTo,
 }
@@ -4990,6 +5122,8 @@ impl ContextRelationKind {
             "supersedes" | "replaces" => Self::Supersedes,
             "contradicts" | "conflicts" => Self::Contradicts,
             "applies_to" | "scopes" | "targets" => Self::AppliesTo,
+            "extends" | "memory_extends" | "enriches" => Self::Extends,
+            "derives" | "infers" | "synthesizes" => Self::Derives,
             _ => Self::RelatedTo,
         }
     }
@@ -5002,6 +5136,8 @@ impl ContextRelationKind {
             Self::Supersedes => "supersedes",
             Self::Contradicts => "contradicts",
             Self::AppliesTo => "applies_to",
+            Self::Extends => "extends",
+            Self::Derives => "derives",
             Self::RelatedTo => "related_to",
         }
     }
@@ -5009,8 +5145,8 @@ impl ContextRelationKind {
     pub fn default_weight(self) -> f64 {
         match self {
             Self::Implements | Self::Supersedes => 1.0,
-            Self::DerivedFrom | Self::AppliesTo => 0.9,
-            Self::Cites | Self::Contradicts => 0.85,
+            Self::DerivedFrom | Self::AppliesTo | Self::Extends => 0.9,
+            Self::Cites | Self::Contradicts | Self::Derives => 0.85,
             Self::RelatedTo => 0.75,
         }
     }

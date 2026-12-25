@@ -35,8 +35,9 @@ use zenko_core::{
     IPC_METHOD_SKILL_APPROVE, IPC_METHOD_SKILLS_LIST, IPC_METHOD_STATUS, IPC_METHOD_TASKS_DAG_LIST,
     IPC_METHOD_WORKFLOW_RUN, IPC_METHOD_WORKFLOW_SAVE, IPC_METHOD_WORKFLOWS_LIST,
     JOB_DEFAULT_LIST_LIMIT, JOB_DEFAULT_READ_BYTES, JOB_DEFAULT_WAIT_SECS, LSP_SERVER_REGISTRY,
-    LogFilter, MCP_PROTOCOL_VERSION, MCP_SERVER_NAME, MCP_SERVER_VERSION, MEMORY_KINDS,
-    MODEL_RELIABILITY_DEFAULT_LIMIT,
+    LogFilter, MCP_PIPE_MAX_STEPS, MCP_PROTOCOL_VERSION, MCP_SERVER_NAME, MCP_SERVER_VERSION,
+    MCP_TOOL_DISPATCH, MCP_TOOL_PIPE, MEMORY_KINDS, MODEL_RELIABILITY_DEFAULT_LIMIT,
+    McpToolProfile,
     PermissionMode, RewindMode, RewindRequest, SecretVault, TaskKind, ZenkoConfig, new_id,
 };
 use zenko_memory::{
@@ -794,9 +795,57 @@ const MCP_TOOLS: &[McpToolSpec] = &[
             })
         },
     },
+    McpToolSpec {
+        name: MCP_TOOL_PIPE,
+        description: "Code Mode in-process pipeline executing up to 8 chained Zenko memory/context stages (`memory_search`, `faq_match`, `profile`, `retrieve`, `expand_relations`, `filter`, `pack`, `project`) in one call with zero intermediate LLM round-trips.",
+        schema_fn: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "steps": {
+                        "type": "array",
+                        "description": "Ordered pipeline stages (max 8)",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "op": { "type": "string", "enum": ["memory_search", "faq_match", "profile", "retrieve", "expand_relations", "filter", "pack", "project"] },
+                                "query": { "type": "string" },
+                                "scope": { "type": "string" },
+                                "limit": { "type": "integer" },
+                                "min_score": { "type": "number" },
+                                "max_tokens": { "type": "integer" },
+                                "contains": { "type": "string" },
+                                "fields": { "type": "array", "items": { "type": "string" } }
+                            },
+                            "required": ["op"]
+                        }
+                    }
+                },
+                "required": ["steps"]
+            })
+        },
+    },
+    McpToolSpec {
+        name: MCP_TOOL_DISPATCH,
+        description: "Lazy meta-router over Zenko's full MCP tool catalog: `search` or `list` specialized tools on demand, or `call` any tool directly without paying full schema tokens upfront.",
+        schema_fn: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["search", "list", "call"], "description": "Meta-router action (default `call` when `tool` is provided, else `list`)" },
+                    "query": { "type": "string", "description": "Keyword filter for `search`" },
+                    "tool": { "type": "string", "description": "Target MCP tool name for `call`" },
+                    "arguments": { "type": "object", "description": "Arguments forwarded to `tool` on `call`" }
+                }
+            })
+        },
+    },
 ];
 
-pub async fn run_mcp_stdio(config_path: PathBuf) -> Result<()> {
+pub async fn run_mcp_stdio_with_profile(
+    config_path: PathBuf,
+    profile: McpToolProfile,
+) -> Result<()> {
     let cfg = ZenkoConfig::load_or_default(&config_path)?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
 
@@ -834,13 +883,14 @@ pub async fn run_mcp_stdio(config_path: PathBuf) -> Result<()> {
         }
         let req_id = id.unwrap_or(Value::Null);
 
-        let response = dispatch_mcp_request(
+        let response = dispatch_mcp_request_with_profile(
             &config_path,
             &cfg,
             &mut lazy_runtime,
             req_id,
             method,
             params,
+            profile,
         )
         .await;
         write_json_line(&stdout, &response)?;
@@ -869,9 +919,10 @@ fn jsonrpc_error(id: Value, code: i32, message: &str) -> Value {
     })
 }
 
-fn mcp_tools_list_payload() -> Value {
+fn mcp_tools_list_payload_for_profile(profile: McpToolProfile) -> Value {
     let tools: Vec<Value> = MCP_TOOLS
         .iter()
+        .filter(|spec| profile.includes_tool(spec.name))
         .map(|spec| {
             json!({
                 "name": spec.name,
@@ -880,7 +931,11 @@ fn mcp_tools_list_payload() -> Value {
             })
         })
         .collect();
-    json!({ "tools": tools })
+    json!({
+        "tools": tools,
+        "profile": profile.as_str(),
+        "totalCatalogTools": MCP_TOOLS.len(),
+    })
 }
 
 fn mcp_resources_list_payload() -> Value {
@@ -986,6 +1041,27 @@ async fn dispatch_mcp_request(
     method: &str,
     params: Value,
 ) -> Value {
+    dispatch_mcp_request_with_profile(
+        config_path,
+        cfg,
+        lazy_runtime,
+        id,
+        method,
+        params,
+        McpToolProfile::Full,
+    )
+    .await
+}
+
+async fn dispatch_mcp_request_with_profile(
+    config_path: &Path,
+    cfg: &ZenkoConfig,
+    lazy_runtime: &mut Option<Arc<AgentRuntime>>,
+    id: Value,
+    method: &str,
+    params: Value,
+    profile: McpToolProfile,
+) -> Value {
     match method {
         "initialize" => jsonrpc_ok(
             id,
@@ -998,6 +1074,7 @@ async fn dispatch_mcp_request(
                 "serverInfo": {
                     "name": MCP_SERVER_NAME,
                     "version": MCP_SERVER_VERSION,
+                    "profile": profile.as_str(),
                 }
             }),
         ),
@@ -1011,7 +1088,7 @@ async fn dispatch_mcp_request(
                 Err(e) => jsonrpc_error(id, -32002, &e.to_string()),
             }
         }
-        "tools/list" => jsonrpc_ok(id, mcp_tools_list_payload()),
+        "tools/list" => jsonrpc_ok(id, mcp_tools_list_payload_for_profile(profile)),
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params
@@ -2318,8 +2395,337 @@ async fn execute_mcp_tool(
                 }
             }
         }
+        MCP_TOOL_DISPATCH => {
+            let action = args
+                .get("action")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_else(|| {
+                    match args.get("tool").and_then(Value::as_str).is_some() {
+                        true => "call".to_string(),
+                        false => "list".to_string(),
+                    }
+                });
+            match action.as_str() {
+                "list" => {
+                    let catalog: Vec<Value> = MCP_TOOLS
+                        .iter()
+                        .map(|s| json!({ "name": s.name, "description": s.description }))
+                        .collect();
+                    Ok(json!({ "total": catalog.len(), "tools": catalog }))
+                }
+                "search" => {
+                    let q = args
+                        .get("query")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase();
+                    let terms: Vec<&str> = q.split_whitespace().filter(|t| !t.is_empty()).collect();
+                    let matches: Vec<Value> = MCP_TOOLS
+                        .iter()
+                        .filter(|s| {
+                            if terms.is_empty() {
+                                return true;
+                            }
+                            let hay = format!("{} {}", s.name, s.description).to_ascii_lowercase();
+                            terms.iter().all(|t| hay.contains(t))
+                        })
+                        .map(|s| {
+                            json!({
+                                "name": s.name,
+                                "description": s.description,
+                                "inputSchema": (s.schema_fn)(),
+                            })
+                        })
+                        .collect();
+                    Ok(json!({ "query": q, "count": matches.len(), "tools": matches }))
+                }
+                "call" => {
+                    let target = args
+                        .get("tool")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| anyhow::anyhow!("`zenko_dispatch` call requires `tool`"))?;
+                    if target == MCP_TOOL_DISPATCH {
+                        anyhow::bail!("recursive `zenko_dispatch` call is forbidden");
+                    }
+                    let inner_args = args
+                        .get("arguments")
+                        .cloned()
+                        .unwrap_or_else(|| json!({}));
+                    Box::pin(execute_mcp_tool(
+                        config_path,
+                        cfg,
+                        lazy_runtime,
+                        target,
+                        inner_args,
+                    ))
+                    .await
+                }
+                other => anyhow::bail!("unsupported `zenko_dispatch` action `{other}`"),
+            }
+        }
+        MCP_TOOL_PIPE => execute_mcp_pipe(cfg, &args),
         other => anyhow::bail!("unknown MCP tool: {other}"),
     }
+}
+
+/// Code Mode in-process multi-stage pipeline (`zenko_pipe`) eliminating intermediate LLM
+/// round-trips across chained retrieval, filtering, relation expansion, and CELF packing.
+fn execute_mcp_pipe(cfg: &ZenkoConfig, args: &Value) -> Result<Value> {
+    let steps = args
+        .get("steps")
+        .and_then(Value::as_array)
+        .ok_or_else(|| anyhow::anyhow!("`zenko_pipe` requires a `steps` array"))?;
+    if steps.is_empty() || steps.len() > MCP_PIPE_MAX_STEPS {
+        anyhow::bail!(
+            "`zenko_pipe` expects 1..={MCP_PIPE_MAX_STEPS} steps (got {})",
+            steps.len()
+        );
+    }
+
+    let store = SqliteStore::open(&cfg.db_path())?;
+    let snaps = SnapshotManager::new(cfg.resolved_data_dir(), cfg.resolved_workspace_dir())
+        .with_hub_dir(cfg.resolved_hub_dir());
+    let proj_scope = project_scope_for_workspace(&cfg.resolved_workspace_dir());
+
+    let mut items: Vec<Value> = Vec::new();
+    let mut trace: Vec<Value> = Vec::new();
+    let mut last_rendered: Option<String> = None;
+
+    for (idx, step) in steps.iter().enumerate() {
+        let op = step
+            .get("op")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let before = items.len();
+        match op.as_str() {
+            "memory_search" => {
+                let q = step.get("query").and_then(Value::as_str).unwrap_or("");
+                let limit = step.get("limit").and_then(Value::as_u64).unwrap_or(10) as usize;
+                let min_score = step.get("min_score").and_then(Value::as_f64).unwrap_or(0.0);
+                let hits = store.search_memory_hybrid_opts(
+                    q,
+                    Some(proj_scope.as_str()),
+                    true,
+                    Some(&cfg.resolved_workspace_dir()),
+                    limit,
+                    min_score,
+                    false,
+                )?;
+                items = hits
+                    .into_iter()
+                    .map(|h| {
+                        json!({
+                            "uri": format!("{CONTEXT_URI_SCHEME}memories/{}", h.entry.id),
+                            "id": h.entry.id,
+                            "kind": h.entry.kind,
+                            "title": h.entry.title,
+                            "snippet": zenko_core::compact_preview(&h.entry.content, 240),
+                            "score": h.score,
+                        })
+                    })
+                    .collect();
+            }
+            "faq_match" => {
+                let q = step.get("query").and_then(Value::as_str).unwrap_or("");
+                let limit = step.get("limit").and_then(Value::as_u64).unwrap_or(5) as usize;
+                let hits = store.match_faq(q, Some(proj_scope.as_str()), limit)?;
+                items = hits
+                    .into_iter()
+                    .map(|h| {
+                        json!({
+                            "id": h.entry.id,
+                            "question": h.entry.question,
+                            "answer": h.entry.answer,
+                            "score": h.score,
+                            "direct_hit": h.direct_hit,
+                        })
+                    })
+                    .collect();
+            }
+            "profile" => {
+                let prof = zenko_memory::build_static_dynamic_profile(&store, Some(&proj_scope))?;
+                last_rendered = Some(format!(
+                    "{}\n{}",
+                    prof.rendered_static.trim(),
+                    prof.rendered_dynamic.trim()
+                ));
+                items = prof
+                    .static_items
+                    .into_iter()
+                    .chain(prof.dynamic_items.into_iter())
+                    .map(|p| {
+                        json!({
+                            "uri": format!("{CONTEXT_URI_SCHEME}memories/{}", p.memory_id),
+                            "id": p.memory_id,
+                            "kind": p.kind,
+                            "title": p.title,
+                            "snippet": p.summary,
+                            "score": p.score,
+                        })
+                    })
+                    .collect();
+            }
+            "retrieve" => {
+                let q = step.get("query").and_then(Value::as_str).unwrap_or("");
+                let scope = step
+                    .get("scope")
+                    .and_then(Value::as_str)
+                    .unwrap_or(CONTEXT_URI_SCHEME);
+                let limit = step
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(CONTEXT_RETRIEVE_DEFAULT_LIMIT as u64)
+                    as usize;
+                let res = hierarchical_retrieve(
+                    &store,
+                    &snaps,
+                    &cfg.skills,
+                    q,
+                    scope,
+                    ContextRetrieveMode::Quick,
+                    limit,
+                )?;
+                items = res
+                    .hits
+                    .into_iter()
+                    .map(|h| {
+                        json!({
+                            "uri": h.uri,
+                            "title": h.title,
+                            "snippet": h.snippet,
+                            "score": h.final_score,
+                            "tier": h.tier.as_str(),
+                        })
+                    })
+                    .collect();
+            }
+            "expand_relations" => {
+                let limit = step.get("limit").and_then(Value::as_u64).unwrap_or(4) as usize;
+                let mut added: Vec<Value> = Vec::new();
+                for item in &items {
+                    let Some(uri) = item.get("uri").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    if let Ok(rels) = store.list_context_relations_for_uri(uri, limit) {
+                        for r in rels {
+                            let peer = match r.from_uri == uri {
+                                true => r.to_uri,
+                                false => r.from_uri,
+                            };
+                            added.push(json!({
+                                "uri": peer,
+                                "relation": r.kind.as_str(),
+                                "via": uri,
+                                "score": r.weight,
+                            }));
+                        }
+                    }
+                }
+                items.extend(added);
+            }
+            "filter" => {
+                let min_score = step.get("min_score").and_then(Value::as_f64);
+                let contains = step
+                    .get("contains")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty());
+                let limit = step.get("limit").and_then(Value::as_u64).map(|n| n as usize);
+                items.retain(|it| {
+                    let score_ok = min_score.is_none_or(|ms| {
+                        it.get("score").and_then(Value::as_f64).unwrap_or(1.0) >= ms
+                    });
+                    let text_ok = contains
+                        .as_ref()
+                        .is_none_or(|needle| it.to_string().to_ascii_lowercase().contains(needle));
+                    score_ok && text_ok
+                });
+                if let Some(lim) = limit {
+                    items.truncate(lim);
+                }
+            }
+            "pack" => {
+                let scope = step
+                    .get("scope")
+                    .and_then(Value::as_str)
+                    .unwrap_or(CONTEXT_URI_SCHEME);
+                let focus = step.get("query").and_then(Value::as_str);
+                let max_tokens = step
+                    .get("max_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(CONTEXT_MANIFEST_DEFAULT_MAX_TOKENS as u64)
+                    as usize;
+                let manifest = build_context_manifest(
+                    &store,
+                    &snaps,
+                    &cfg.skills,
+                    scope,
+                    focus,
+                    max_tokens,
+                )?;
+                last_rendered = Some(manifest.rendered);
+                items = manifest
+                    .entries
+                    .into_iter()
+                    .map(|e| {
+                        json!({
+                            "uri": e.uri,
+                            "title": e.title,
+                            "snippet": e.summary_l0,
+                            "est_tokens": e.est_tokens,
+                            "score": e.density_score,
+                        })
+                    })
+                    .collect();
+            }
+            "project" => {
+                let fields: Vec<String> = step
+                    .get("fields")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !fields.is_empty() {
+                    items = items
+                        .into_iter()
+                        .map(|it| {
+                            let mut obj = serde_json::Map::new();
+                            for f in &fields {
+                                if let Some(val) = it.get(f) {
+                                    obj.insert(f.clone(), val.clone());
+                                }
+                            }
+                            Value::Object(obj)
+                        })
+                        .collect();
+                }
+            }
+            other => anyhow::bail!("unsupported `zenko_pipe` stage `{other}`"),
+        }
+        trace.push(json!({
+            "step": idx,
+            "op": op,
+            "before": before,
+            "after": items.len(),
+        }));
+    }
+
+    Ok(json!({
+        "stages": trace,
+        "count": items.len(),
+        "items": items,
+        "rendered": last_rendered,
+    }))
 }
 
 #[cfg(test)]
@@ -2560,6 +2966,130 @@ mod tests {
         let ping = dispatch_mcp_request(&cfg_path, &cfg, &mut rt, json!(3), "ping", json!({})).await;
         assert_eq!(ping["id"], json!(3));
         assert!(ping.get("error").is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn mcp_lean_profiles_dispatch_and_code_mode_pipe() {
+        let dir = std::env::temp_dir().join(format!("zenko_mcp_w4_{}", new_id()));
+        let cfg_path = dir.join("zenko.toml");
+        let ws = dir.join("ws");
+        let _ = std::fs::create_dir_all(&ws);
+        let mut cfg = ZenkoConfig::default();
+        cfg.general.data_dir = dir.join("data").display().to_string();
+        cfg.general.hub_dir = dir.join("hub").display().to_string();
+        cfg.general.workspace_dir = ws.display().to_string();
+        let store = SqliteStore::open(&cfg.db_path()).expect("open");
+        store
+            .add_memory("global", "fact", "Wave 4 Pipe Fact", "zenko_pipe executes in-process", 1.2)
+            .expect("seed");
+        drop(store);
+        let mut rt = None;
+
+        // 1. Core profile strictly exposes 12 tools (~75%+ smaller than Full)
+        let core_list = dispatch_mcp_request_with_profile(
+            &cfg_path,
+            &cfg,
+            &mut rt,
+            json!(1),
+            "tools/list",
+            json!({}),
+            McpToolProfile::Core,
+        )
+        .await;
+        let full_list = dispatch_mcp_request_with_profile(
+            &cfg_path,
+            &cfg,
+            &mut rt,
+            json!(2),
+            "tools/list",
+            json!({}),
+            McpToolProfile::Full,
+        )
+        .await;
+        let core_tools = core_list["result"]["tools"].as_array().expect("core tools");
+        let full_tools = full_list["result"]["tools"].as_array().expect("full tools");
+        assert_eq!(core_tools.len(), 12);
+        assert!(full_tools.len() > 40);
+        let core_bytes = serde_json::to_string(&core_list).expect("ser core").len();
+        let full_bytes = serde_json::to_string(&full_list).expect("ser full").len();
+        assert!(core_bytes * 3 < full_bytes, "core ({core_bytes}B) must be dramatically leaner than full ({full_bytes}B)");
+
+        // 2. `zenko_dispatch` searches & calls hidden specialized tool, blocks recursion
+        let disp_search = dispatch_mcp_request_with_profile(
+            &cfg_path,
+            &cfg,
+            &mut rt,
+            json!(3),
+            "tools/call",
+            json!({
+                "name": MCP_TOOL_DISPATCH,
+                "arguments": { "action": "search", "query": "workflows" }
+            }),
+            McpToolProfile::Core,
+        )
+        .await;
+        assert_eq!(disp_search["result"]["isError"], json!(false));
+        assert!(disp_search["result"]["structuredContent"]["count"].as_u64().unwrap_or(0) >= 1);
+
+        let disp_call = dispatch_mcp_request_with_profile(
+            &cfg_path,
+            &cfg,
+            &mut rt,
+            json!(4),
+            "tools/call",
+            json!({
+                "name": MCP_TOOL_DISPATCH,
+                "arguments": { "action": "call", "tool": "zenko_workflows_list", "arguments": {} }
+            }),
+            McpToolProfile::Core,
+        )
+        .await;
+        assert_eq!(disp_call["result"]["isError"], json!(false));
+
+        let disp_rec = dispatch_mcp_request_with_profile(
+            &cfg_path,
+            &cfg,
+            &mut rt,
+            json!(5),
+            "tools/call",
+            json!({
+                "name": MCP_TOOL_DISPATCH,
+                "arguments": { "action": "call", "tool": MCP_TOOL_DISPATCH }
+            }),
+            McpToolProfile::Core,
+        )
+        .await;
+        assert_eq!(disp_rec["result"]["isError"], json!(true));
+
+        // 3. `zenko_pipe` chains memory_search -> filter -> project in one call
+        let pipe_res = dispatch_mcp_request_with_profile(
+            &cfg_path,
+            &cfg,
+            &mut rt,
+            json!(6),
+            "tools/call",
+            json!({
+                "name": MCP_TOOL_PIPE,
+                "arguments": {
+                    "steps": [
+                        { "op": "memory_search", "query": "Wave 4 Pipe Fact", "limit": 5 },
+                        { "op": "filter", "contains": "in-process", "limit": 2 },
+                        { "op": "project", "fields": ["title", "score"] }
+                    ]
+                }
+            }),
+            McpToolProfile::Core,
+        )
+        .await;
+        assert_eq!(pipe_res["result"]["isError"], json!(false), "pipe_res={pipe_res}");
+        let items = pipe_res["result"]["structuredContent"]["items"]
+            .as_array()
+            .expect("pipe items");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["title"], json!("Wave 4 Pipe Fact"));
+        assert!(items[0].get("snippet").is_none(), "project stage must drop unrequested fields");
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

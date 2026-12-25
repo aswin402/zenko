@@ -89,9 +89,24 @@ async fn run_single_stage(
                 .map_err(ZenkoError::PolicyDenied)?;
             let outcome = run_verify_argv(&stage.command, workspace_dir, timeout, known_secrets).await;
             let ok = outcome.exit_code == 0 && !outcome.timed_out;
+            let receipt_note = match (ok, stage.kind == WorkflowStageKind::VerifyGate) {
+                (true, true) => runtime
+                    .store
+                    .issue_and_store_execution_receipt(
+                        workflow_slug,
+                        "workflow_verify_gate",
+                        &stage.command.join(" "),
+                        &outcome.output_excerpt,
+                        0,
+                    )
+                    .ok()
+                    .map(|r| format!(" [poem_receipt: {}]", r.id))
+                    .unwrap_or_default(),
+                _ => String::new(),
+            };
             let excerpt = match outcome.output_excerpt.trim().is_empty() {
-                true => format!("exit {}", outcome.exit_code),
-                false => compact_preview(&outcome.output_excerpt, 1_500),
+                true => format!("exit {}{receipt_note}", outcome.exit_code),
+                false => format!("{}{receipt_note}", compact_preview(&outcome.output_excerpt, 1_500)),
             };
             Ok((
                 ok,

@@ -1,8 +1,8 @@
 use std::path::{Component, Path, PathBuf};
 use zenko_core::{
-    ARTIFACT_PATH_PREFIX, ARTIFACTS_DIR_NAME, HUB_PATH_PREFIX, JAIL_DIR_CREATE_MODE,
-    JAIL_MAX_SYMLINK_HOPS, JAIL_NEW_FILE_MODE, JAIL_TMP_FILE_MODE, JAIL_TMP_FILE_PREFIX, Result,
-    ZenkoError, expand_tilde,
+    ARTIFACT_PATH_PREFIX, ARTIFACTS_DIR_NAME, CCR_DIR_NAME, CCR_HANDLE_HEX_LEN, CCR_HANDLE_PREFIX,
+    HUB_PATH_PREFIX, JAIL_DIR_CREATE_MODE, JAIL_MAX_SYMLINK_HOPS, JAIL_NEW_FILE_MODE,
+    JAIL_TMP_FILE_MODE, JAIL_TMP_FILE_PREFIX, Result, ZenkoError, expand_tilde,
 };
 
 /// Formats a resolved file path cleanly for tool output: workspace-relative when under `ws_root`,
@@ -68,6 +68,23 @@ pub fn resolve_readable_path_for_session(
         }
         let artifacts_root = data_dir.join(ARTIFACTS_DIR_NAME);
         return resolve_jailed_path(&artifacts_root, rel, must_exist);
+    }
+    if let Some(hex) = trimmed.strip_prefix(CCR_HANDLE_PREFIX)
+        && hex.len() == CCR_HANDLE_HEX_LEN
+        && hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+    {
+        let caller_seg = session_id.trim();
+        if caller_seg.is_empty() {
+            return Err(ZenkoError::PolicyDenied(
+                "Session-scoped CCR handle requires an active session context.".into(),
+            ));
+        }
+        let expected_seg = sanitize_artifact_session_segment(caller_seg);
+        let ccr_root = data_dir.join(CCR_DIR_NAME);
+        let rel = format!("{expected_seg}/{trimmed}.txt");
+        return resolve_jailed_path(&ccr_root, &rel, must_exist);
     }
     resolve_workspace_or_hub_path(workspace_root, hub_root, requested, must_exist)
 }

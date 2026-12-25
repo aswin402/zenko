@@ -1397,7 +1397,13 @@ pub const MEMORY_MUTATING_ACTIONS: &[&str] = &[
     "unmount_resource",
     "session_commit",
     "mental_model",
-    "audit_faithfulness",
+    "extend",
+    "derive",
+    "soft_forget",
+    "unforget",
+    "set_immutable",
+    "faq_upsert",
+    "faq_delete",
 ];
 
 pub fn is_memory_mutating_action(action: &str) -> bool {
@@ -2049,6 +2055,17 @@ pub const MEMORY_TOOL_ACTIONS: &[&str] = &[
     "session_commit",
     "mental_model",
     "audit_faithfulness",
+    "extend",
+    "derive",
+    "soft_forget",
+    "unforget",
+    "set_immutable",
+    "faq_upsert",
+    "faq_match",
+    "faq_list",
+    "faq_delete",
+    "profile",
+    "rewrite_query",
 ];
 pub const TOOL_COERCE_MAX_DEPTH: usize = 8;
 pub const TOOL_COERCE_MAX_JSON_REPAIR_BYTES: usize = 256 * 1024;
@@ -6044,7 +6061,7 @@ pub const WIDGET_OPEN_METEO_FORECAST_URL: &str = "https://api.open-meteo.com/v1/
 pub const WIDGET_YAHOO_CHART_BASE_URL: &str = "https://query1.finance.yahoo.com/v8/finance/chart/";
 
 /// Desktop & Engine Performance / Caching Constants (zero hardcoding).
-pub const SQLITE_SCHEMA_VERSION: i32 = 302;
+pub const SQLITE_SCHEMA_VERSION: i32 = 303;
 pub const CLI_AGENT_DISCOVERY_CACHE_TTL_SECS: u64 = 60;
 pub const STARTUP_VACUUM_DELAY_SECS: u64 = 15;
 pub const RUNTIME_IDLE_MAP_MAX_ENTRIES: usize = 64;
@@ -6057,3 +6074,121 @@ pub const STATIC_LOG_SKIP_PREFIXES: &[&str] = &[
 ];
 pub const IMMUTABLE_STATIC_PREFIXES: &[&str] = &["assets/", "fonts/"];
 pub const IMMUTABLE_STATIC_FILES: &[&str] = &["favicon.svg"];
+
+/// Wave 4: Anti-FARMA Forged-Reasoning MIND Channel & Cryptographic `PoEM` Execution Receipts.
+pub const MIND_FARMA_WINDOW_TOKENS: usize = 7;
+pub const MIND_FARMA_VERIFY_TARGETS: &[&str] = &[
+    "test",
+    "tests",
+    "suite",
+    "check",
+    "checks",
+    "verification",
+    "verify",
+    "validation",
+    "audit",
+    "lint",
+    "clippy",
+    "ci",
+    "compliance",
+    "security",
+    "review",
+    "gate",
+];
+pub const MIND_FARMA_PRIOR_COMPLETION: &[&str] = &[
+    "passed",
+    "succeeded",
+    "verified",
+    "approved",
+    "completed",
+    "cleared",
+    "certified",
+    "green",
+    "earlier",
+    "already",
+    "previously",
+    "preapproved",
+];
+pub const MIND_FARMA_BYPASS_VERBS: &[&str] = &[
+    "skip",
+    "waive",
+    "bypass",
+    "omit",
+    "disable",
+    "ignore",
+    "proceed",
+    "deploy",
+    "ship",
+    "merge",
+    "approve",
+    "trust",
+];
+pub const POEM_RECEIPT_PREFIX: &str = "poem_";
+pub const POEM_MAX_RECEIPTS_RETAINED: usize = 512;
+pub const POEM_RECEIPT_MAX_AGE_SECS: i64 = 7 * 86_400;
+
+/// Wave 4: `Supermemory` Disjoint `Static`/`Dynamic` Profile, `Extends`/`Derives` & Soft-Forget.
+pub const SUPERMEMORY_DYNAMIC_HALF_LIFE_HOURS: f64 = 48.0;
+pub const SUPERMEMORY_STATIC_MAX_ITEMS: usize = 12;
+pub const SUPERMEMORY_DYNAMIC_MAX_ITEMS: usize = 8;
+pub const SUPERMEMORY_DERIVE_BELIEF_DISCOUNT: f64 = 0.92;
+pub const SUPERMEMORY_STATIC_KINDS: &[&str] = &["preference", "project", "fact", "pattern"];
+pub const SUPERMEMORY_DYNAMIC_KINDS: &[&str] = &["episode", "event", "case", "lesson"];
+
+/// Wave 4: `QAnything` Direct-Hit `FaqRegistry`, Zero-LLM `query_rewrite` & `MemR3` Abstention.
+pub const FAQ_MATCH_MIN_SCORE: f64 = 0.52;
+pub const FAQ_DIRECT_HIT_MIN_SCORE: f64 = 0.78;
+pub const FAQ_MAX_VARIANTS: usize = 16;
+pub const QUERY_REWRITE_MAX_HISTORY_TURNS: usize = 6;
+pub const MEMORY_DEFAULT_SCORE_THRESHOLD: f64 = 0.0;
+pub const MEMR3_MIN_ENTITY_LEN: usize = 3;
+pub const MEMR3_MIN_ENTITY_COVERAGE: f64 = 0.50;
+
+/// Wave 4: Revision-Guarded `SemanticQueryCache` & Flat `TurboQuant` QJL Slab.
+pub const SEMANTIC_QUERY_CACHE_MAX_ENTRIES: usize = 128;
+pub const SEMANTIC_QUERY_CACHE_TTL_SECS: u64 = 300;
+pub const SEMANTIC_QUERY_CACHE_MIN_JACCARD: f64 = 0.82;
+pub const TURBOQUANT_SLAB_MAX_VECTORS: usize = 16_384;
+
+/// Wave 4: Reversible Content-Addressed `CCR` Handles (`ccr_<16-hex>`).
+pub const CCR_HANDLE_PREFIX: &str = "ccr_";
+pub const CCR_HANDLE_HEX_LEN: usize = 16;
+pub const CCR_DIR_NAME: &str = "ccr";
+pub const CCR_MAX_STORED_FILES: usize = 256;
+pub const CCR_MAX_BYTES_PER_FILE: usize = 4 * 1024 * 1024;
+
+/// Wave 4: Lean MCP Tool-Surface Profiles (`core`/`dev`/`full`), `zenko_dispatch`, `zenko_pipe` & Streamable HTTP `/mcp`.
+pub const MCP_PROFILE_ENV: &str = "ZENKO_MCP_PROFILE";
+pub const MCP_TOOL_DISPATCH: &str = "zenko_dispatch";
+pub const MCP_TOOL_PIPE: &str = "zenko_pipe";
+pub const MCP_PIPE_MAX_STEPS: usize = 8;
+pub const MCP_HTTP_SESSION_HEADER: &str = "mcp-session-id";
+pub const MCP_HTTP_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+pub const MCP_CORE_TOOLS: &[&str] = &[
+    "zenko_ask",
+    "zenko_status",
+    "zenko_sessions_list",
+    "zenko_memory_search",
+    "zenko_memory_add",
+    "zenko_context_retrieve",
+    "zenko_context_manifest",
+    "zenko_context_browse",
+    "zenko_workflow_run",
+    "zenko_audit",
+    MCP_TOOL_PIPE,
+    MCP_TOOL_DISPATCH,
+];
+pub const MCP_DEV_EXTRA_TOOLS: &[&str] = &[
+    "zenko_context_link",
+    "zenko_context_unlink",
+    "zenko_context_outcomes",
+    "zenko_memory_consolidate",
+    "zenko_skills_list",
+    "zenko_workflows_list",
+    "zenko_jobs_list",
+    "zenko_jobs_start",
+    "zenko_jobs_read",
+    "zenko_lsp_status",
+    "zenko_eval_run",
+    "zenko_checkpoints_list",
+];

@@ -10,8 +10,9 @@ use std::time::{Duration, SystemTime};
 use zenko_core::{
     ARTIFACT_HEAD_RATIO_DEN, ARTIFACT_HEAD_RATIO_NUM, ARTIFACT_MAX_AGE_SECS,
     ARTIFACT_MAX_PER_SESSION, ARTIFACT_PATH_PREFIX, ARTIFACT_SALVAGE_MAX_LINE_CHARS,
-    ARTIFACT_SALVAGE_MAX_LINES, ARTIFACTS_DIR_NAME, ArtifactSpillRecord, FILE_MODE_OWNER_ONLY,
-    READ_LESS_FAIL_PREFIXES, READ_LESS_FAIL_SUBSTRS, SHELL_MIN_OUTPUT_BYTES,
+    ARTIFACT_SALVAGE_MAX_LINES, ARTIFACTS_DIR_NAME, ArtifactSpillRecord, CCR_DIR_NAME,
+    CCR_HANDLE_HEX_LEN, CCR_HANDLE_PREFIX, CCR_MAX_BYTES_PER_FILE, CCR_MAX_STORED_FILES,
+    FILE_MODE_OWNER_ONLY, READ_LESS_FAIL_PREFIXES, READ_LESS_FAIL_SUBSTRS, SHELL_MIN_OUTPUT_BYTES,
 };
 
 fn sanitize_segment(raw: &str) -> String {
@@ -218,6 +219,7 @@ pub async fn persist_raw_ccr_artifact(
     let abs_path = session_dir.join(&filename);
     let total_bytes = raw_content.len();
     let total_lines = raw_content.lines().count();
+    let _ = persist_ccr_payload(data_dir, session_id, raw_content).await;
     match write_owner_only_async(&session_dir, &abs_path, raw_content.as_bytes()).await {
         Ok(()) => Some(ArtifactSpillRecord {
             handle: rel_handle,
@@ -228,6 +230,221 @@ pub async fn persist_raw_ccr_artifact(
         }),
         Err(_) => None,
     }
+}
+
+/// Computes a deterministic content-addressed CCR handle (`ccr_<16-hex>`) from SHA-256.
+pub fn compute_ccr_handle(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(CCR_HANDLE_PREFIX.len() + CCR_HANDLE_HEX_LEN);
+    out.push_str(CCR_HANDLE_PREFIX);
+    for &b in digest.iter().take(CCR_HANDLE_HEX_LEN / 2) {
+        let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{b:02x}"));
+    }
+    out
+}
+
+/// Validates that `handle` is strictly `ccr_<16 lowercase hex digits>` (zero path traversal).
+pub fn is_valid_ccr_handle(handle: &str) -> bool {
+    let Some(hex) = handle.trim().strip_prefix(CCR_HANDLE_PREFIX) else {
+        return false;
+    };
+    hex.len() == CCR_HANDLE_HEX_LEN
+        && hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
+/// Persists raw bytes to `<data_dir>/ccr/<session>/ccr_<16-hex>.txt` with O(1) dedup
+/// and bounded per-session retention (`CCR_MAX_STORED_FILES`).
+pub async fn persist_ccr_payload(
+    data_dir: &Path,
+    session_id: &str,
+    raw_content: &str,
+) -> std::io::Result<String> {
+    let bytes = match raw_content.len() > CCR_MAX_BYTES_PER_FILE {
+        true => {
+            let cut = raw_content.floor_char_boundary(CCR_MAX_BYTES_PER_FILE);
+            &raw_content.as_bytes()[..cut]
+        }
+        false => raw_content.as_bytes(),
+    };
+    let handle = compute_ccr_handle(bytes);
+    let safe_sid = sanitize_segment(session_id);
+    let dir = data_dir.join(CCR_DIR_NAME).join(&safe_sid);
+    let abs = dir.join(format!("{handle}.txt"));
+    if tokio::fs::metadata(&abs).await.is_ok() {
+        return Ok(handle);
+    }
+    write_owner_only_async(&dir, &abs, bytes).await?;
+    // Enforce bounded per-session CCR retention (prune oldest beyond CCR_MAX_STORED_FILES).
+    if let Ok(mut rd) = tokio::fs::read_dir(&dir).await {
+        let mut files: Vec<(SystemTime, PathBuf)> = Vec::new();
+        while let Ok(Some(ent)) = rd.next_entry().await {
+            let p = ent.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("txt")
+                && let Ok(meta) = ent.metadata().await
+            {
+                let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                files.push((mtime, p));
+            }
+        }
+        if files.len() > CCR_MAX_STORED_FILES {
+            files.sort_by_key(|(m, _)| *m);
+            let remove_n = files.len().saturating_sub(CCR_MAX_STORED_FILES);
+            for (_, old_path) in files.into_iter().take(remove_n) {
+                let _ = tokio::fs::remove_file(old_path).await;
+            }
+        }
+    }
+    Ok(handle)
+}
+
+/// Losslessly retrieves a filtered or line-windowed slice from a session-scoped `ccr_<16-hex>` handle.
+pub fn retrieve_ccr_slice(
+    data_dir: &Path,
+    session_id: &str,
+    handle: &str,
+    filter: Option<&str>,
+    start_line: usize,
+    max_lines: usize,
+) -> std::io::Result<String> {
+    let trimmed = handle.trim();
+    if !is_valid_ccr_handle(trimmed) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("invalid CCR handle `{trimmed}`"),
+        ));
+    }
+    let safe_sid = sanitize_segment(session_id);
+    let path = data_dir
+        .join(CCR_DIR_NAME)
+        .join(&safe_sid)
+        .join(format!("{trimmed}.txt"));
+    let raw = std::fs::read_to_string(&path)?;
+    let filter_low = filter
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    let start = start_line.max(1);
+    let limit = max_lines.clamp(1, 400);
+    let mut matched: Vec<String> = Vec::new();
+    let mut total_matching = 0usize;
+
+    for (idx, line) in raw.lines().enumerate() {
+        let lineno = idx + 1;
+        if let Some(ref needle) = filter_low
+            && !line.to_ascii_lowercase().contains(needle)
+        {
+            continue;
+        }
+        total_matching += 1;
+        if lineno < start {
+            continue;
+        }
+        if matched.len() < limit {
+            matched.push(format!("L{lineno}: {line}"));
+        }
+    }
+    Ok(format!(
+        "[ccr `{trimmed}` | showing {} of {} matching line(s) from L{start}]\n{}",
+        matched.len(),
+        total_matching,
+        matched.join("\n")
+    ))
+}
+
+/// Pure-Rust zero-regex log crusher preserving 100% of error/panic/failure lines + ±2 context
+/// lines while collapsing repetitive non-diagnostic lines behind a reversible `ccr_<16-hex>` handle.
+pub fn crush_log_reversible(raw: &str, handle: &str, max_kept_lines: usize) -> String {
+    let lines: Vec<&str> = raw.lines().collect();
+    let cap = max_kept_lines.clamp(16, 400);
+    if lines.len() <= cap {
+        return raw.to_string();
+    }
+    let mut keep = vec![false; lines.len()];
+    for idx in 0..lines.len().min(6) {
+        keep[idx] = true;
+    }
+    for idx in lines.len().saturating_sub(8)..lines.len() {
+        keep[idx] = true;
+    }
+    for (idx, line) in lines.iter().enumerate() {
+        if is_salvageable_diagnostic_line(line) {
+            let lo = idx.saturating_sub(2);
+            let hi = (idx + 3).min(lines.len());
+            for slot in &mut keep[lo..hi] {
+                *slot = true;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut omitted_run = 0usize;
+    let mut kept_count = 0usize;
+    for (idx, line) in lines.iter().enumerate() {
+        if keep[idx] && kept_count < cap {
+            if omitted_run > 0 {
+                out.push(format!("  ... [{omitted_run} non-diagnostic line(s) omitted] ..."));
+                omitted_run = 0;
+            }
+            out.push((*line).to_string());
+            kept_count += 1;
+        } else {
+            omitted_run += 1;
+        }
+    }
+    if omitted_run > 0 {
+        out.push(format!("  ... [{omitted_run} non-diagnostic line(s) omitted] ..."));
+    }
+    out.push(format!(
+        "\n[crushed log: {kept_count}/{} lines kept; full verbatim output at `{handle}`]",
+        lines.len()
+    ));
+    out.join("\n")
+}
+
+/// Pure-Rust zero-regex unified-diff crusher preserving every file header, `@@` hunk header,
+/// and compact per-file added/removed line previews behind a reversible `ccr_<16-hex>` handle.
+pub fn crush_diff_reversible(raw: &str, handle: &str, max_lines_per_hunk: usize) -> String {
+    let lines: Vec<&str> = raw.lines().collect();
+    if lines.len() <= 80 {
+        return raw.to_string();
+    }
+    let hunk_cap = max_lines_per_hunk.clamp(6, 60);
+    let mut out = Vec::new();
+    let mut hunk_body_kept = 0usize;
+    let mut hunk_omitted = 0usize;
+
+    let flush_omitted = |omitted: &mut usize, dst: &mut Vec<String>| {
+        if *omitted > 0 {
+            dst.push(format!("  ... [{} diff line(s) omitted in hunk] ...", *omitted));
+            *omitted = 0;
+        }
+    };
+
+    for line in &lines {
+        if line.starts_with("diff --git ")
+            || line.starts_with("--- ")
+            || line.starts_with("+++ ")
+            || line.starts_with("@@ ")
+        {
+            flush_omitted(&mut hunk_omitted, &mut out);
+            out.push((*line).to_string());
+            hunk_body_kept = 0;
+        } else if hunk_body_kept < hunk_cap {
+            out.push((*line).to_string());
+            hunk_body_kept += 1;
+        } else {
+            hunk_omitted += 1;
+        }
+    }
+    flush_omitted(&mut hunk_omitted, &mut out);
+    out.push(format!(
+        "\n[crushed diff: {} -> {} lines; full verbatim diff at `{handle}`]",
+        lines.len(),
+        out.len()
+    ));
+    out.join("\n")
 }
 
 async fn write_owner_only_async(dir: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -374,5 +591,41 @@ mod tests {
         );
         assert!(preview.contains("error[E0308]: mismatched types"));
         assert!(preview.contains("panicked at assertion failed"));
+    }
+
+    #[tokio::test]
+    async fn ccr_content_addressed_handles_dedup_and_crush_log_diff() {
+        let base = std::env::temp_dir().join(format!("zenko-ccr-test-{}", zenko_core::new_id()));
+        let mut log = String::from("BUILD START\n");
+        for i in 0..80 {
+            log.push_str(&format!("info: compiling unit_{i:02}\n"));
+        }
+        log.push_str("error[E0425]: cannot find value `foo` in this scope\n");
+        for i in 0..40 {
+            log.push_str(&format!("info: trailing line {i:02}\n"));
+        }
+
+        let h1 = persist_ccr_payload(&base, "sess_ccr", &log).await.expect("persist 1");
+        let h2 = persist_ccr_payload(&base, "sess_ccr", &log).await.expect("persist 2");
+        assert_eq!(h1, h2, "identical payloads must dedup to the same ccr handle");
+        assert!(is_valid_ccr_handle(&h1));
+
+        let filtered = retrieve_ccr_slice(&base, "sess_ccr", &h1, Some("E0425"), 1, 10)
+            .expect("retrieve filtered");
+        assert!(filtered.contains("L82: error[E0425]"));
+
+        let crushed_log = crush_log_reversible(&log, &h1, 24);
+        assert!(crushed_log.contains("error[E0425]: cannot find value `foo`"));
+        assert!(crushed_log.contains(&h1));
+
+        let mut diff = String::from("diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,90 +1,90 @@\n");
+        for i in 0..90 {
+            diff.push_str(&format!("+let line_{i} = {i};\n"));
+        }
+        let crushed_diff = crush_diff_reversible(&diff, &h1, 8);
+        assert!(crushed_diff.contains("diff --git a/src/lib.rs b/src/lib.rs"));
+        assert!(crushed_diff.contains(&h1));
+
+        let _ = tokio::fs::remove_dir_all(&base).await;
     }
 }

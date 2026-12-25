@@ -1518,6 +1518,51 @@ impl AgentRuntime {
                             wf_block,
                         );
                     }
+                    // Wave 4: Zero-LLM multi-turn coreference rewrite + Direct-Hit FAQ + Dynamic Focus profile
+                    let recent_user_turns: Vec<String> = messages
+                        .iter()
+                        .filter(|m| m.role == EventRole::User)
+                        .map(|m| m.content.clone())
+                        .rev()
+                        .skip(1)
+                        .take(zenko_core::QUERY_REWRITE_MAX_HISTORY_TURNS)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
+                    let rewritten_q =
+                        zenko_memory::rewrite_followup_query(user_text, &recent_user_turns, &[]);
+                    let recall_query = rewritten_q.rewritten_query.as_str();
+
+                    if let Ok(faq_hits) = self.store.match_faq(recall_query, Some(&lift_scope), 1)
+                        && let Some(direct) = faq_hits.into_iter().find(|h| h.direct_hit)
+                    {
+                        tail_builder.push(
+                            zenko_core::InstructionPrecedence::ScopedMemory,
+                            "verified_faq",
+                            false,
+                            format!(
+                                "<verified_faq score=\"{:.2}\">\nQ: {}\nA: {}\n</verified_faq>",
+                                direct.score, direct.entry.question, direct.entry.answer
+                            ),
+                        );
+                    }
+
+                    if let Ok(prof) =
+                        zenko_memory::build_static_dynamic_profile(&self.store, Some(&lift_scope))
+                        && !prof.rendered_dynamic.is_empty()
+                    {
+                        tail_builder.push(
+                            zenko_core::InstructionPrecedence::ScopedMemory,
+                            "dynamic_focus_profile",
+                            false,
+                            format!(
+                                "<dynamic_focus_profile>\n{}\n</dynamic_focus_profile>",
+                                prof.rendered_dynamic.trim()
+                            ),
+                        );
+                    }
+
                     // Automatic zero-LLM cross-store `zenko://` hierarchical recall (research,
                     // cases, project brain, wiki, OKF, workflows, 2-hop linked artifacts) with zero /commands.
                     let turn_mgr = SnapshotManager::new(&tool_ctx.data_dir, &tool_ctx.workspace_dir)
@@ -1526,7 +1571,7 @@ impl AgentRuntime {
                         &self.store,
                         &turn_mgr,
                         &cfg.skills,
-                        user_text,
+                        recall_query,
                         zenko_core::CONTEXT_URI_SCHEME,
                         zenko_core::ContextRetrieveMode::Quick,
                         zenko_core::CONTEXT_RECON_MAX_HITS,

@@ -232,6 +232,17 @@ impl SqliteStore {
             }
 
             if let Some((mut prev, sim)) = best_match {
+                // 0. Immutable invariant lock: never overwrite or supersede locked entries.
+                if prev.immutable {
+                    return Ok(MemoryUpsertResult {
+                        entry: prev,
+                        merged: true,
+                        similarity: sim,
+                        verdict: zenko_core::MemoryDedupVerdict::Skip,
+                        superseded_id: None,
+                    });
+                }
+
                 // 1. Near-exact duplicate -> Skip (zero churn, preserves existing timestamp & links)
                 if sim >= policy.skip_jaccard_threshold
                     && !has_contradiction_cue
@@ -339,6 +350,7 @@ impl SqliteStore {
                         prev.content_simhash = merged_hash;
                         prev.source_session_id = merged_sid;
                         prev.source_event_id = merged_eid;
+                        self.bump_memory_revision();
                         return Ok(MemoryUpsertResult {
                             entry: prev,
                             merged: true,
@@ -374,6 +386,10 @@ impl SqliteStore {
             belief: MEMORY_DEFAULT_BELIEF,
             uncertainty: MEMORY_DEFAULT_UNCERTAINTY,
             needs_reverification: false,
+            immutable: false,
+            forget_after: None,
+            forgotten_at: None,
+            forget_reason: None,
         };
         let (entry_tq, entry_model_tag) =
             encode_memory_vector(&tq_codec, model_opt.as_deref(), &combined);
@@ -437,6 +453,7 @@ impl SqliteStore {
                 "Superseded by newer typed memory",
             );
         }
+        self.bump_memory_revision();
         let verdict = match superseded_prev_id.is_some() {
             true => zenko_core::MemoryDedupVerdict::Supersede,
             false => zenko_core::MemoryDedupVerdict::Create,
@@ -448,6 +465,53 @@ impl SqliteStore {
             verdict,
             superseded_id: superseded_prev_id,
         })
+    }
+
+    /// `PoEM`-guarded wrapper for `upsert_structured_claim`: whenever `SourceTrust::VerifiedTest`
+    /// is requested, requires a valid cryptographic `ExecutionReceipt` ID issued by a real exit-0
+    /// verification run; otherwise downgrades trust to `SourceTrust::AgentInferred` so forged
+    /// reasoning cannot fabricate verified test provenance.
+    /// Returns `(entry, decision, cascaded, receipt_verified)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_structured_claim_with_receipt(
+        &self,
+        scope: &str,
+        kind: &str,
+        claim_key: &str,
+        title: &str,
+        content: &str,
+        salience: f64,
+        requested_trust: SourceTrust,
+        poem_receipt_id: Option<&str>,
+        valid_from: Option<DateTime<Utc>>,
+        source_session_id: Option<&str>,
+        known_secrets: &[String],
+    ) -> Result<(MemoryEntry, BeliefRevisionDecision, usize, bool)> {
+        let (effective_trust, receipt_ok) = match requested_trust {
+            SourceTrust::VerifiedTest => {
+                let valid = poem_receipt_id
+                    .and_then(|rid| self.verify_execution_receipt_id(rid).ok().flatten())
+                    .is_some();
+                match valid {
+                    true => (SourceTrust::VerifiedTest, true),
+                    false => (SourceTrust::AgentInferred, false),
+                }
+            }
+            other => (other, true),
+        };
+        let (entry, decision, cascaded) = self.upsert_structured_claim(
+            scope,
+            kind,
+            claim_key,
+            title,
+            content,
+            salience,
+            effective_trust,
+            valid_from,
+            source_session_id,
+            known_secrets,
+        )?;
+        Ok((entry, decision, cascaded, receipt_ok))
     }
 
     /// Guarded bi-temporal structured claim upsert (strictly opt-in via explicit `claim_key` —
@@ -603,10 +667,23 @@ impl SqliteStore {
                 belief: incoming_opinion.belief,
                 uncertainty: incoming_opinion.uncertainty,
                 needs_reverification: false,
+                immutable: false,
+                forget_after: None,
+                forgotten_at: None,
+                forget_reason: None,
             };
             insert_claim_row(&entry, source_trust, true)?;
+            self.bump_memory_revision();
             return Ok((entry, BeliefRevisionDecision::InsertNew, 0));
         };
+
+        // Immutable invariant guard: locked claims cannot be silently superseded.
+        if existing.immutable && !existing.content.eq_ignore_ascii_case(&clean_content) {
+            return Err(ZenkoError::Storage(format!(
+                "structured claim `{}` (id `{}`) is locked `immutable` — unlock it before revision",
+                canonical_key, existing.id
+            )));
+        }
 
         let existing_opinion = Opinion::from_stored(existing.belief, existing.uncertainty);
         let existing_vf = existing.valid_from.unwrap_or(existing.created_at);
@@ -646,6 +723,7 @@ impl SqliteStore {
                 existing.uncertainty = fused.uncertainty;
                 existing.needs_reverification = false;
                 existing.updated_at = Some(now);
+                self.bump_memory_revision();
                 Ok((existing, decision, 0))
             }
             BeliefRevisionDecision::SupersedeOld { new_opinion } => {
@@ -687,8 +765,13 @@ impl SqliteStore {
                     belief: new_opinion.belief,
                     uncertainty: new_opinion.uncertainty,
                     needs_reverification: false,
+                    immutable: false,
+                    forget_after: None,
+                    forgotten_at: None,
+                    forget_reason: None,
                 };
                 insert_claim_row(&new_entry, source_trust, true)?;
+                self.bump_memory_revision();
                 let new_uri = format!("{}memories/{}", zenko_core::CONTEXT_URI_SCHEME, new_entry.id);
                 let old_uri = format!("{}memories/{}", zenko_core::CONTEXT_URI_SCHEME, existing.id);
                 let _ = self.upsert_context_relation(
@@ -733,8 +816,13 @@ impl SqliteStore {
                     belief: attenuated.belief,
                     uncertainty: attenuated.uncertainty,
                     needs_reverification: true,
+                    immutable: false,
+                    forget_after: None,
+                    forgotten_at: None,
+                    forget_reason: None,
                 };
                 insert_claim_row(&disputed, source_trust, false)?;
+                self.bump_memory_revision();
                 let disputed_uri =
                     format!("{}memories/{}", zenko_core::CONTEXT_URI_SCHEME, disputed.id);
                 let existing_uri =
@@ -789,8 +877,13 @@ impl SqliteStore {
                     belief: new_weakened.belief,
                     uncertainty: new_weakened.uncertainty,
                     needs_reverification: true,
+                    immutable: false,
+                    forget_after: None,
+                    forgotten_at: None,
+                    forget_reason: None,
                 };
                 insert_claim_row(&conflicting, source_trust, true)?;
+                self.bump_memory_revision();
                 let new_uri =
                     format!("{}memories/{}", zenko_core::CONTEXT_URI_SCHEME, conflicting.id);
                 let old_uri =
@@ -834,6 +927,11 @@ impl SqliteStore {
         let Some(mut cur) = self.get_memory(id)? else {
             return Ok(None);
         };
+        if cur.immutable {
+            return Err(ZenkoError::Storage(format!(
+                "memory `{id}` is locked `immutable` — unlock it before updating"
+            )));
+        }
         if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) {
             cur.title = sanitize_memory_text_with_secrets(t, known_secrets);
         }
@@ -909,6 +1007,7 @@ impl SqliteStore {
             tx.commit()?;
             Ok(())
         })?;
+        self.bump_memory_revision();
         Ok(Some(cur))
     }
 
@@ -920,6 +1019,9 @@ impl SqliteStore {
     }
 
     pub fn archive_memory(&self, id: &str) -> Result<bool> {
+        if self.get_memory(id)?.is_some_and(|e| e.immutable) {
+            return Ok(false);
+        }
         let now = Utc::now().to_rfc3339();
         let n = self.with_conn(|conn| {
             let tx = rusqlite::Transaction::new_unchecked(
@@ -929,12 +1031,15 @@ impl SqliteStore {
             tx.execute("DELETE FROM memory_fts WHERE entry_id = ?1", params![id])?;
             tx.execute("DELETE FROM memory_vectors WHERE entry_id = ?1", params![id])?;
             let changed = tx.execute(
-                "UPDATE memory_entries SET archived = 1, updated_at = ?1 WHERE id = ?2 AND archived = 0",
+                "UPDATE memory_entries SET archived = 1, updated_at = ?1 WHERE id = ?2 AND archived = 0 AND immutable = 0",
                 params![now, id],
             )?;
             tx.commit()?;
             Ok(changed)
         })?;
+        if n > 0 {
+            self.bump_memory_revision();
+        }
         Ok(n > 0)
     }
 
@@ -943,12 +1048,9 @@ impl SqliteStore {
         Ok(hits.into_iter().map(|h| h.entry).collect())
     }
 
-    /// Workspace-scoped pure-Rust Reciprocal Rank Fusion (RRF) memory search:
-    /// 1. 2-tier FTS5 query planner (strict AND -> relaxed OR fallback)
-    /// 2. Symbol-aware token-shingle Jaccard re-ranking
-    /// 3. Ebbinghaus temporal decay + access reinforcement + git-root project boost
-    /// 4. Live filesystem path staleness verification (when `workspace_dir` is provided)
-    /// 5. Atomic `access_count` + `last_accessed_at` reinforcement on returned hits
+    /// Workspace-scoped pure-Rust Reciprocal Rank Fusion (RRF) memory search with
+    /// revision-guarded `SemanticQueryCache`, flat Byte-LUT `TurboQuantSlab` + 1-bit QJL,
+    /// `Model2Vec-Q4` + `ColBERT MaxSim`, soft-forget isolation, and optional `min_score` floor.
     pub fn search_memory_hybrid(
         &self,
         query: &str,
@@ -957,8 +1059,54 @@ impl SqliteStore {
         workspace_dir: Option<&Path>,
         limit: usize,
     ) -> Result<Vec<ScoredMemoryHit>> {
+        self.search_memory_hybrid_opts(
+            query,
+            project_scope,
+            include_global,
+            workspace_dir,
+            limit,
+            zenko_core::MEMORY_DEFAULT_SCORE_THRESHOLD,
+            false,
+        )
+    }
+
+    /// Extended hybrid memory search with hard post-rerank `min_score` relevance floor
+    /// (`QAnything` `score_threshold`) and `show_forgotten` visibility control (`Supermemory`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_memory_hybrid_opts(
+        &self,
+        query: &str,
+        project_scope: Option<&str>,
+        include_global: bool,
+        workspace_dir: Option<&Path>,
+        limit: usize,
+        min_score: f64,
+        show_forgotten: bool,
+    ) -> Result<Vec<ScoredMemoryHit>> {
         let cap = limit.clamp(1, 50);
         let trimmed = query.trim();
+        let rev = self.memory_revision();
+        let scope_cache_key = match (project_scope, workspace_dir) {
+            (Some(ps), Some(ws)) => format!("{ps}|{}", ws.to_string_lossy()),
+            (Some(ps), None) => ps.to_string(),
+            (None, Some(ws)) => format!("*|{}", ws.to_string_lossy()),
+            (None, None) => "*".to_string(),
+        };
+
+        if !trimmed.is_empty()
+            && let Ok(mut qc) = self.query_cache.lock()
+            && let Some(cached) = qc.get(
+                rev,
+                &scope_cache_key,
+                include_global,
+                show_forgotten,
+                min_score,
+                cap,
+                trimmed,
+            )
+        {
+            return Ok(cached);
+        }
 
         let scope_matches = |entry_scope: &str| -> bool {
             match (project_scope, include_global) {
@@ -1114,132 +1262,153 @@ impl SqliteStore {
         let now = Utc::now();
         let now_str = now.to_rfc3339();
 
-        // Signal 3: Uncapped Compact Quantized Vector Index scan (up to `MEMORY_VECTOR_MAX_SCAN` = 16,384
-        // BLOB-only rows with zero `TEXT` column reads during scan + top-K hydration). Uses local
-        // `Model2Vec-Q4` neural embeddings when present, falling back seamlessly to lexical `TurboQuant`.
+        // Enforce soft-forget isolation on FTS candidates unless `show_forgotten` is requested.
+        if !show_forgotten {
+            bm25_ordered.retain(|e| {
+                e.forgotten_at.is_none() && e.forget_after.is_none_or(|exp| exp > now)
+            });
+            seen_ids = bm25_ordered.iter().map(|e| e.id.clone()).collect();
+        }
+
+        // Signal 3: Flat contiguous Byte-LUT `TurboQuantSlab` (+ 1-bit QJL shortlist rescoring)
+        // cached per `(memory_revision, active_model_tag)` to avoid per-query BLOB deserialization.
         let model_opt = global_model2vec();
         let tq_codec = TurboQuantCodec::default_memory_codec();
         let (tq_query, active_model_tag) =
             prepare_memory_query(&tq_codec, model_opt.as_deref(), trimmed);
         let mut vec_candidates: Vec<(MemoryEntry, f32)> = Vec::new();
         if !tq_query.is_zero() {
-            let scan_limit = MEMORY_VECTOR_MAX_SCAN as i64;
-            let scanned_blobs: Vec<(String, Option<Vec<u8>>, Option<String>)> =
-                self.with_conn(|conn| {
-                    let mut sql = String::from(
-                        "SELECT m.id, v.vec_blob, v.model_tag
-                         FROM memory_entries m
-                         LEFT JOIN memory_vectors v ON v.entry_id = m.id
-                         WHERE m.archived = 0 AND m.kind != ?",
-                    );
-                    let mut bind_vals: Vec<rusqlite::types::Value> = vec![
-                        rusqlite::types::Value::Text(MEMORY_KIND_SUPPRESSION_TOMBSTONE.to_string()),
-                    ];
-                    match (project_scope, include_global) {
-                        (Some(ps), true) => {
-                            sql.push_str(" AND (m.scope = ? OR m.scope = ?)");
-                            bind_vals.push(rusqlite::types::Value::Text(ps.to_string()));
-                            bind_vals.push(rusqlite::types::Value::Text(
-                                MEMORY_SCOPE_GLOBAL.to_string(),
-                            ));
-                        }
-                        (Some(ps), false) => {
-                            sql.push_str(" AND m.scope = ?");
-                            bind_vals.push(rusqlite::types::Value::Text(ps.to_string()));
-                        }
-                        (None, false) => {
-                            sql.push_str(" AND m.scope = ?");
-                            bind_vals.push(rusqlite::types::Value::Text(
-                                MEMORY_SCOPE_GLOBAL.to_string(),
-                            ));
-                        }
-                        (None, true) => {}
-                    }
-                    sql.push_str(" ORDER BY COALESCE(m.updated_at, m.created_at) DESC LIMIT ?");
-                    bind_vals.push(rusqlite::types::Value::Integer(scan_limit));
+            let need_rebuild = self
+                .vector_slab
+                .lock()
+                .ok()
+                .map(|guard| {
+                    guard.as_ref().is_none_or(|s| {
+                        s.revision != rev
+                            || s.model_tag != active_model_tag
+                            || s.dim != tq_codec.dim()
+                    })
+                })
+                .unwrap_or(true);
 
-                    let mut stmt = conn.prepare(&sql)?;
-                    let rows = stmt.query_map(rusqlite::params_from_iter(bind_vals), |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, Option<Vec<u8>>>(1)?,
-                            r.get::<_, Option<String>>(2)?,
-                        ))
+            if need_rebuild {
+                let scan_limit = MEMORY_VECTOR_MAX_SCAN.min(zenko_core::TURBOQUANT_SLAB_MAX_VECTORS) as i64;
+                let scanned_blobs: Vec<(String, String, Option<Vec<u8>>, Option<String>)> =
+                    self.with_conn(|conn| {
+                        let sql = "SELECT m.id, m.scope, v.vec_blob, v.model_tag
+                                   FROM memory_entries m
+                                   LEFT JOIN memory_vectors v ON v.entry_id = m.id
+                                   WHERE m.archived = 0 AND m.kind != ?1
+                                     AND m.forgotten_at IS NULL
+                                     AND (m.forget_after IS NULL OR m.forget_after > ?2)
+                                   ORDER BY COALESCE(m.updated_at, m.created_at) DESC LIMIT ?3";
+                        let mut stmt = conn.prepare(sql)?;
+                        let rows = stmt.query_map(
+                            params![MEMORY_KIND_SUPPRESSION_TOMBSTONE, now_str, scan_limit],
+                            |r| {
+                                Ok((
+                                    r.get::<_, String>(0)?,
+                                    r.get::<_, String>(1)?,
+                                    r.get::<_, Option<Vec<u8>>>(2)?,
+                                    r.get::<_, Option<String>>(3)?,
+                                ))
+                            },
+                        )?;
+                        Ok(rows.flatten().collect())
                     })?;
-                    Ok(rows.flatten().collect())
-                })?;
 
-            let mut scored_ids: Vec<(String, f32)> = Vec::new();
-            let mut stale_ids: Vec<String> = Vec::new();
-            for (id, maybe_blob, maybe_tag) in scanned_blobs {
-                let tag_matches = maybe_tag.as_deref() == Some(active_model_tag.as_str());
-                match (tag_matches, maybe_blob.as_deref().and_then(TurboQuantVector::from_bytes)) {
-                    (true, Some(tq_vec)) if (tq_vec.dim as usize) == tq_codec.dim() => {
-                        let cos = tq_query.cosine(&tq_vec);
-                        if cos >= TURBOQUANT_MIN_COSINE {
-                            scored_ids.push((id, cos));
+                let mut slab = TurboQuantSlab::new(
+                    rev,
+                    active_model_tag.clone(),
+                    tq_codec.dim(),
+                    scanned_blobs.len(),
+                );
+                let mut stale_ids: Vec<(String, String)> = Vec::new();
+                for (id, scope, maybe_blob, maybe_tag) in scanned_blobs {
+                    let tag_matches = maybe_tag.as_deref() == Some(active_model_tag.as_str());
+                    match (
+                        tag_matches,
+                        maybe_blob.as_deref().and_then(TurboQuantVector::from_bytes),
+                    ) {
+                        (true, Some(tq_vec)) if (tq_vec.dim as usize) == tq_codec.dim() => {
+                            slab.push(id, scope, &tq_vec);
                         }
-                    }
-                    _ => {
-                        if stale_ids.len() < MEMORY_VECTOR_LAZY_BACKFILL_BATCH {
-                            stale_ids.push(id);
+                        _ => {
+                            if stale_ids.len() < MEMORY_VECTOR_LAZY_BACKFILL_BATCH {
+                                stale_ids.push((id, scope));
+                            }
                         }
                     }
                 }
-            }
 
-            // Lazy bounded backfill for legacy or model-switched rows (hydrated & scored in one pass)
-            if !stale_ids.is_empty() {
-                let stale_rows: Vec<(String, String, String)> = self.with_conn(|conn| {
-                    let placeholders = vec!["?"; stale_ids.len()].join(",");
-                    let sql = format!(
-                        "SELECT id, title, content FROM memory_entries WHERE id IN ({placeholders})"
-                    );
-                    let mut stmt = conn.prepare(&sql)?;
-                    let binds: Vec<rusqlite::types::Value> = stale_ids
-                        .iter()
-                        .cloned()
-                        .map(rusqlite::types::Value::Text)
-                        .collect();
-                    let rows = stmt.query_map(rusqlite::params_from_iter(binds), |r| {
-                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                    })?;
-                    Ok(rows.flatten().collect())
-                })?;
-
-                let mut backfill: Vec<(String, u16, u8, Vec<u8>, String)> =
-                    Vec::with_capacity(stale_rows.len());
-                for (id, title, content) in stale_rows {
-                    let text = format!("{title} {content}");
-                    let (encoded, tag) = encode_memory_vector(&tq_codec, model_opt.as_deref(), &text);
-                    let cos = tq_query.cosine(&encoded);
-                    if cos >= TURBOQUANT_MIN_COSINE {
-                        scored_ids.push((id.clone(), cos));
-                    }
-                    backfill.push((
-                        id,
-                        encoded.dim,
-                        encoded.bits.bits_per_coord(),
-                        encoded.to_bytes(),
-                        tag,
-                    ));
-                }
-                if !backfill.is_empty() {
-                    let _ = self.with_conn(|conn| {
-                        for (id, dim, bits, blob, tag) in &backfill {
-                            let _ = conn.execute(
-                                "INSERT OR REPLACE INTO memory_vectors (entry_id, dim, bits, vec_blob, model_tag, updated_at)
-                                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                                params![id, *dim as i64, *bits as i64, blob, tag, now_str],
+                if !stale_ids.is_empty() {
+                    let stale_rows: Vec<(String, String, String, String)> =
+                        self.with_conn(|conn| {
+                            let placeholders = vec!["?"; stale_ids.len()].join(",");
+                            let sql = format!(
+                                "SELECT id, scope, title, content FROM memory_entries WHERE id IN ({placeholders})"
                             );
-                        }
-                        Ok(())
-                    });
+                            let mut stmt = conn.prepare(&sql)?;
+                            let binds: Vec<rusqlite::types::Value> = stale_ids
+                                .iter()
+                                .map(|(id, _)| rusqlite::types::Value::Text(id.clone()))
+                                .collect();
+                            let rows = stmt.query_map(rusqlite::params_from_iter(binds), |r| {
+                                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                            })?;
+                            Ok(rows.flatten().collect())
+                        })?;
+
+                    let mut backfill: Vec<(String, u16, u8, Vec<u8>, String)> =
+                        Vec::with_capacity(stale_rows.len());
+                    for (id, scope, title, content) in stale_rows {
+                        let text = format!("{title} {content}");
+                        let (encoded, tag) =
+                            encode_memory_vector(&tq_codec, model_opt.as_deref(), &text);
+                        slab.push(id.clone(), scope, &encoded);
+                        backfill.push((
+                            id,
+                            encoded.dim,
+                            encoded.bits.bits_per_coord(),
+                            encoded.to_bytes(),
+                            tag,
+                        ));
+                    }
+                    if !backfill.is_empty() {
+                        let _ = self.with_conn(|conn| {
+                            for (id, dim, bits, blob, tag) in &backfill {
+                                let _ = conn.execute(
+                                    "INSERT OR REPLACE INTO memory_vectors (entry_id, dim, bits, vec_blob, model_tag, updated_at)
+                                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                                    params![id, *dim as i64, *bits as i64, blob, tag, now_str],
+                                );
+                            }
+                            Ok(())
+                        });
+                    }
+                }
+
+                if let Ok(mut guard) = self.vector_slab.lock() {
+                    *guard = Some(slab);
                 }
             }
 
-            scored_ids.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-            scored_ids.truncate((cap * 3).max(24));
+            let scored_ids: Vec<(String, f32)> = self
+                .vector_slab
+                .lock()
+                .ok()
+                .and_then(|guard| {
+                    guard.as_ref().map(|slab| {
+                        slab.search_top_k(
+                            &tq_query,
+                            project_scope,
+                            include_global,
+                            TURBOQUANT_MIN_COSINE,
+                            (cap * 3).max(24),
+                        )
+                    })
+                })
+                .unwrap_or_default();
 
             if !scored_ids.is_empty() {
                 let hydrated_map: HashMap<String, MemoryEntry> = self.with_conn(|conn| {
@@ -1255,7 +1424,12 @@ impl SqliteStore {
                     let rows = stmt.query_map(rusqlite::params_from_iter(binds), row_to_memory)?;
                     let mut map = HashMap::with_capacity(scored_ids.len());
                     for entry in rows.flatten() {
-                        map.insert(entry.id.clone(), entry);
+                        if show_forgotten
+                            || (entry.forgotten_at.is_none()
+                                && entry.forget_after.is_none_or(|exp| exp > now))
+                        {
+                            map.insert(entry.id.clone(), entry);
+                        }
                     }
                     Ok(map)
                 })?;
@@ -1356,6 +1530,9 @@ impl SqliteStore {
             })
             .collect();
 
+        if min_score > 0.0 {
+            scored.retain(|h| h.score >= min_score);
+        }
         scored.sort_by(|a, b| {
             b.score
                 .partial_cmp(&a.score)
@@ -1377,6 +1554,19 @@ impl SqliteStore {
         for hit in &mut scored {
             hit.entry.access_count += 1;
             hit.entry.last_accessed_at = Some(now);
+        }
+
+        if let Ok(mut qc) = self.query_cache.lock() {
+            qc.put(
+                rev,
+                &scope_cache_key,
+                include_global,
+                show_forgotten,
+                min_score,
+                cap,
+                trimmed,
+                scored.clone(),
+            );
         }
 
         Ok(scored)
@@ -1520,7 +1710,11 @@ impl SqliteStore {
             let mut sql = format!("SELECT {MEMORY_SELECT_COLS} FROM memory_entries WHERE 1=1");
             let mut bind_vals: Vec<rusqlite::types::Value> = Vec::new();
             if !include_archived {
-                sql.push_str(" AND archived = 0");
+                let now_str = Utc::now().to_rfc3339();
+                sql.push_str(
+                    " AND archived = 0 AND forgotten_at IS NULL AND (forget_after IS NULL OR forget_after > ?)",
+                );
+                bind_vals.push(rusqlite::types::Value::Text(now_str));
             }
             match (project_scope, include_global) {
                 (Some(ps), true) => {
@@ -1643,11 +1837,22 @@ impl SqliteStore {
     }
 
     pub fn delete_memory(&self, id: &str) -> Result<bool> {
+        if self.get_memory(id)?.is_some_and(|e| e.immutable) {
+            return Err(ZenkoError::Storage(format!(
+                "memory `{id}` is locked `immutable` — unlock it before deleting"
+            )));
+        }
         let n = self.with_conn(|conn| {
             conn.execute("DELETE FROM memory_fts WHERE entry_id = ?1", params![id])?;
             conn.execute("DELETE FROM memory_vectors WHERE entry_id = ?1", params![id])?;
-            conn.execute("DELETE FROM memory_entries WHERE id = ?1", params![id])
+            conn.execute(
+                "DELETE FROM memory_entries WHERE id = ?1 AND immutable = 0",
+                params![id],
+            )
         })?;
+        if n > 0 {
+            self.bump_memory_revision();
+        }
         Ok(n > 0)
     }
 

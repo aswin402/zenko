@@ -253,6 +253,183 @@ impl PreparedTurboQuery {
     pub fn inner_product(&self, doc: &TurboQuantVector) -> f32 {
         self.cosine(doc) * self.norm * doc.norm
     }
+
+    /// Precomputes a `(dim/2) * 256`-entry Byte-Chunk Lookup Table for 4-bit codes so bulk
+    /// slab scanning performs pure table lookups + additions with zero per-coordinate shifts.
+    pub fn build_4bit_byte_lut(&self) -> Vec<f32> {
+        let pairs = self.dim / 2;
+        let mut lut = vec![0.0f32; pairs * 256];
+        for pair_idx in 0..pairs {
+            let q0 = self.rotated_scaled[pair_idx << 1];
+            let q1 = self.rotated_scaled[(pair_idx << 1) + 1];
+            let base = pair_idx * 256;
+            for byte in 0..256usize {
+                let c0 = byte & 0x0F;
+                let c1 = byte >> 4;
+                lut[base + byte] = q0 * TURBOQUANT_LLOYD_MAX_4BIT_CENTROIDS[c0]
+                    + q1 * TURBOQUANT_LLOYD_MAX_4BIT_CENTROIDS[c1];
+            }
+        }
+        lut
+    }
+
+    #[inline]
+    pub fn score_4bit_lut_slice(&self, lut: &[f32], packed: &[u8]) -> f32 {
+        let mut acc = 0.0f32;
+        for (pair_idx, &byte) in packed.iter().enumerate() {
+            acc += lut[(pair_idx << 8) + (byte as usize)];
+        }
+        acc
+    }
+
+    #[inline]
+    pub fn qjl_correction_slice(&self, qjl_norm: f32, qjl_signs: &[u8]) -> f32 {
+        match &self.qjl_rotated {
+            Some(q_qjl) if qjl_norm > f32::EPSILON && qjl_signs.len() == self.dim / 8 => {
+                let signed_sum = dot_1bit_signs(q_qjl, qjl_signs);
+                let factor = (std::f32::consts::FRAC_PI_2 / (self.dim as f32)).sqrt();
+                factor * qjl_norm * signed_sum
+            }
+            _ => 0.0,
+        }
+    }
+}
+
+/// Contiguous flat in-memory slab of 4-bit TurboQuant vectors (+ optional 1-bit QJL signs)
+/// keyed by SQLite `memory_revision` + `model_tag`. Eliminates per-query BLOB deserialization
+/// and executes 2-stage Byte-LUT -> shortlist QJL rescoring in microseconds.
+#[derive(Debug, Clone)]
+pub struct TurboQuantSlab {
+    pub revision: u64,
+    pub model_tag: String,
+    pub dim: usize,
+    code_stride: usize,
+    qjl_stride: usize,
+    ids: Vec<String>,
+    scopes: Vec<String>,
+    codes_slab: Vec<u8>,
+    qjl_norms: Vec<f32>,
+    qjl_signs_slab: Vec<u8>,
+    has_qjl: Vec<bool>,
+}
+
+impl TurboQuantSlab {
+    pub fn new(revision: u64, model_tag: String, dim: usize, capacity: usize) -> Self {
+        let code_stride = dim / 2;
+        let qjl_stride = dim / 8;
+        Self {
+            revision,
+            model_tag,
+            dim,
+            code_stride,
+            qjl_stride,
+            ids: Vec::with_capacity(capacity),
+            scopes: Vec::with_capacity(capacity),
+            codes_slab: Vec::with_capacity(capacity.saturating_mul(code_stride)),
+            qjl_norms: Vec::with_capacity(capacity),
+            qjl_signs_slab: Vec::with_capacity(capacity.saturating_mul(qjl_stride)),
+            has_qjl: Vec::with_capacity(capacity),
+        }
+    }
+
+    pub fn push(&mut self, id: String, scope: String, vec: &TurboQuantVector) {
+        if (vec.dim as usize) != self.dim
+            || vec.bits != TurboQuantBits::Bits4
+            || vec.packed_codes.len() != self.code_stride
+            || vec.norm <= f32::EPSILON
+        {
+            return;
+        }
+        self.ids.push(id);
+        self.scopes.push(scope);
+        self.codes_slab.extend_from_slice(&vec.packed_codes);
+        if vec.has_qjl() && vec.qjl_signs.len() == self.qjl_stride {
+            self.qjl_norms.push(vec.qjl_norm);
+            self.qjl_signs_slab.extend_from_slice(&vec.qjl_signs);
+            self.has_qjl.push(true);
+        } else {
+            self.qjl_norms.push(0.0);
+            self.qjl_signs_slab
+                .resize(self.qjl_signs_slab.len() + self.qjl_stride, 0);
+            self.has_qjl.push(false);
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    /// 2-stage search: (1) Byte-Chunk LUT over flat `codes_slab`, (2) 1-bit QJL residual
+    /// rescoring over top shortlist candidates for unbiased inner-product accuracy.
+    pub fn search_top_k(
+        &self,
+        query: &PreparedTurboQuery,
+        project_scope: Option<&str>,
+        include_global: bool,
+        min_cos: f32,
+        top_k: usize,
+    ) -> Vec<(String, f32)> {
+        if self.is_empty() || query.is_zero() || query.dim() != self.dim || top_k == 0 {
+            return Vec::new();
+        }
+        let lut = query.build_4bit_byte_lut();
+        let shortlist_cap = (top_k * 4).max(32);
+        let stage1_floor = (min_cos - 0.08).max(-1.0);
+        let mut stage1: Vec<(usize, f32)> = Vec::with_capacity(shortlist_cap.min(self.ids.len()));
+
+        for idx in 0..self.ids.len() {
+            let s = self.scopes[idx].as_str();
+            let scope_ok = match (project_scope, include_global) {
+                (Some(ps), true) => s == ps || s == zenko_core::MEMORY_SCOPE_GLOBAL,
+                (Some(ps), false) => s == ps,
+                (None, true) => true,
+                (None, false) => s == zenko_core::MEMORY_SCOPE_GLOBAL,
+            };
+            if !scope_ok {
+                continue;
+            }
+            let c_start = idx * self.code_stride;
+            let base = query.score_4bit_lut_slice(
+                &lut,
+                &self.codes_slab[c_start..c_start + self.code_stride],
+            );
+            if base >= stage1_floor {
+                stage1.push((idx, base));
+            }
+        }
+
+        if stage1.len() > shortlist_cap {
+            stage1.select_nth_unstable_by(shortlist_cap, |a, b| {
+                b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
+            });
+            stage1.truncate(shortlist_cap);
+        }
+
+        let mut rescored: Vec<(String, f32)> = Vec::with_capacity(stage1.len());
+        for (idx, base) in stage1 {
+            let corr = match self.has_qjl[idx] {
+                true => {
+                    let q_start = idx * self.qjl_stride;
+                    query.qjl_correction_slice(
+                        self.qjl_norms[idx],
+                        &self.qjl_signs_slab[q_start..q_start + self.qjl_stride],
+                    )
+                }
+                false => 0.0,
+            };
+            let cos = (base + corr).clamp(-1.0, 1.0);
+            if cos >= min_cos {
+                rescored.push((self.ids[idx].clone(), cos));
+            }
+        }
+        rescored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        rescored.truncate(top_k);
+        rescored
+    }
 }
 
 #[inline]
@@ -328,9 +505,10 @@ impl TurboQuantCodec {
         }
     }
 
-    /// Zenko's default compact 4-bit 256-dim codec (~140 bytes/vector, ~7.3x smaller than `f32`).
+    /// Zenko's default compact 4-bit 256-dim codec with unbiased 1-bit QJL residual correction
+    /// (~176 bytes/vector, ~5.8x smaller than `f32`, 100% backward-compatible with non-QJL blobs).
     pub fn default_memory_codec() -> Self {
-        Self::new(TURBOQUANT_DEFAULT_DIM, TurboQuantBits::Bits4, false)
+        Self::new(TURBOQUANT_DEFAULT_DIM, TurboQuantBits::Bits4, true)
     }
 
     pub fn dim(&self) -> usize {

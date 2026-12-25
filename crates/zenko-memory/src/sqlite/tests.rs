@@ -511,7 +511,7 @@
             )
             .expect("mem2");
 
-        // Verify compact 4-bit TurboQuant BLOB was persisted in `memory_vectors` (~140 bytes)
+        // Verify compact 4-bit + 1-bit QJL TurboQuant BLOB was persisted in `memory_vectors` (176 bytes, ~5.8x smaller than FP32)
         let blob_len: i64 = store
             .with_conn(|conn| {
                 conn.query_row(
@@ -521,7 +521,7 @@
                 )
             })
             .expect("vector row exists");
-        assert_eq!(blob_len, 140);
+        assert_eq!(blob_len, 176);
 
         // Typo + morphological query (`throttled backof rate-limiting`) that strict FTS5 misses
         // must still be rescued and ranked #1 via 4-bit TurboQuant 3-way RRF!
@@ -971,6 +971,157 @@
             scale_hits.iter().any(|h| h.entry.id == needle.id),
             "compact uncapped vector scan must recall oldest row beyond 512 ceiling"
         );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn wave4_poem_supermemory_faq_and_qjl_slab_cache_e2e() {
+        let dir = std::env::temp_dir().join(format!("zenko-wave4-mem-{}", new_id()));
+        let store = SqliteStore::open(dir.join("zenko.db")).expect("open");
+
+        // 1. PoEM cryptographic receipt enforcement
+        let receipt = store
+            .issue_and_store_execution_receipt(
+                "sess_w4",
+                "shell_exec",
+                "cargo test -p zenko-core",
+                "test result: ok. 45 passed; 0 failed",
+                0,
+            )
+            .expect("issue receipt");
+        assert!(store
+            .verify_execution_receipt_id(&receipt.id)
+            .expect("verify")
+            .is_some());
+
+        let (unbacked, _, _, unbacked_ok) = store
+            .upsert_structured_claim_with_receipt(
+                "proj:w4",
+                "fact",
+                "tests::status::proj",
+                "Tests Status",
+                "Forged claim without receipt",
+                1.0,
+                SourceTrust::VerifiedTest,
+                None,
+                None,
+                Some("sess_w4"),
+                &[],
+            )
+            .expect("unbacked upsert");
+        assert!(!unbacked_ok, "unbacked verified_test must downgrade");
+        assert!(unbacked.belief < 0.85);
+
+        let (backed, _, _, backed_ok) = store
+            .upsert_structured_claim_with_receipt(
+                "proj:w4",
+                "fact",
+                "tests::verified::proj",
+                "Verified Suite",
+                "Workspace suite green",
+                1.0,
+                SourceTrust::VerifiedTest,
+                Some(&receipt.id),
+                None,
+                Some("sess_w4"),
+                &[],
+            )
+            .expect("backed upsert");
+        assert!(backed_ok, "valid PoEM receipt must verify");
+        assert!(backed.belief >= 0.90);
+
+        // 2. Supermemory: immutable lock, Extends, Derives, Soft-Forget & Unforget, Disjoint Profile
+        let inv = store
+            .add_memory("proj:w4", "fact", "Zero Regex Invariant", "Never use regex in production Rust.", 1.5)
+            .expect("add inv");
+        assert!(store.set_memory_immutable(&inv.id, true).expect("lock"));
+        assert!(store.update_memory(&inv.id, Some("Hacked"), None, None, None, None).is_err());
+        assert!(store.soft_forget_memory(&inv.id, Some("try"), None).is_err());
+        assert!(store.delete_memory(&inv.id).is_err());
+
+        let ext = store
+            .extend_memory(&inv.id, None, "Prefer deterministic token state machines.", 1.0, &[])
+            .expect("extend");
+        let rels = store
+            .list_context_relations_for_uri(&format!("zenko://memories/entry/{}", ext.id), 10)
+            .expect("rels");
+        assert!(rels.iter().any(|r| r.kind == zenko_core::ContextRelationKind::Extends));
+
+        let derived = store
+            .derive_memory(
+                &[backed.id.clone()],
+                "proj:w4",
+                "Release Readiness",
+                "Core tests indicate readiness",
+                0.9,
+                &[],
+            )
+            .expect("derive");
+        assert!(
+            derived.belief < backed.belief,
+            "derived belief ({}) must be strictly discounted below source ({})",
+            derived.belief,
+            backed.belief
+        );
+
+        let ep = store
+            .add_memory("proj:w4", "episode", "Active Debug", "Debugging WebKitGTK transition timing", 1.1)
+            .expect("add ep");
+        let prof = crate::build_static_dynamic_profile(&store, Some("proj:w4")).expect("profile");
+        let static_ids: std::collections::HashSet<&str> =
+            prof.static_items.iter().map(|i| i.memory_id.as_str()).collect();
+        let dyn_ids: std::collections::HashSet<&str> =
+            prof.dynamic_items.iter().map(|i| i.memory_id.as_str()).collect();
+        assert!(static_ids.contains(inv.id.as_str()));
+        assert!(static_ids.is_disjoint(&dyn_ids), "static and dynamic profile zones must be strictly disjoint");
+
+        // Soft-forget hides from active search & profile, visible with show_forgotten, restored on unforget
+        assert!(store.soft_forget_memory(&ep.id, Some("done"), None).expect("soft forget"));
+        let hidden = store
+            .search_memory_hybrid_opts("WebKitGTK transition timing", Some("proj:w4"), true, None, 10, 0.0, false)
+            .expect("search hidden");
+        assert!(!hidden.iter().any(|h| h.entry.id == ep.id));
+        let shown = store
+            .search_memory_hybrid_opts("WebKitGTK transition timing", Some("proj:w4"), true, None, 10, 0.0, true)
+            .expect("search shown");
+        assert!(shown.iter().any(|h| h.entry.id == ep.id));
+        assert!(store.unforget_memory(&ep.id).expect("unforget"));
+        let restored = store
+            .search_memory_hybrid_opts("WebKitGTK transition timing", Some("proj:w4"), true, None, 10, 0.0, false)
+            .expect("search restored");
+        assert!(restored.iter().any(|h| h.entry.id == ep.id));
+
+        // 3. Verified FaqRegistry + numeric conflict guard
+        let faq = store
+            .upsert_faq(
+                "proj:w4",
+                "Which port does daemon use 8080?",
+                &["daemon port 8080".into()],
+                "Zenko daemon binds 127.0.0.1:8080 by default.",
+                true,
+                &[],
+            )
+            .expect("upsert faq");
+        let hit = store.match_faq("which port does daemon use 8080", Some("proj:w4"), 3).expect("faq hit");
+        assert_eq!(hit.len(), 1);
+        assert!(hit[0].direct_hit);
+        assert_eq!(hit[0].entry.id, faq.id);
+        let wrong_port = store.match_faq("which port does daemon use 8081", Some("proj:w4"), 3).expect("faq miss");
+        assert!(wrong_port.is_empty(), "numeric conflict guard must block port 8081 hitting 8080");
+
+        // 4. Hard min_score floor + SemanticQueryCache hit consistency
+        let first = store
+            .search_memory_hybrid_opts("Zero Regex Invariant", Some("proj:w4"), true, None, 5, 0.0, false)
+            .expect("first");
+        let cached = store
+            .search_memory_hybrid_opts("Zero Regex Invariant", Some("proj:w4"), true, None, 5, 0.0, false)
+            .expect("cached");
+        assert_eq!(first.len(), cached.len());
+        let strict = store
+            .search_memory_hybrid_opts("Zero Regex Invariant", Some("proj:w4"), true, None, 5, 99.0, false)
+            .expect("strict floor");
+        assert!(strict.is_empty(), "min_score=99.0 must drop below-threshold hits");
 
         let _ = std::fs::remove_dir_all(dir);
     }

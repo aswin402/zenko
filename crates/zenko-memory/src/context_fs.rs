@@ -2914,6 +2914,7 @@ struct RawManifestCandidate {
     root: ContextRoot,
     title: String,
     summary_l0: String,
+    detail_body: Option<String>,
     base_value: f64,
     focus_haystack: String,
 }
@@ -3000,12 +3001,15 @@ pub fn build_context_manifest(
                         _ => 1.0,
                     };
                     let summary = synthesize_l0_abstract(&m.title, &m.content, 0);
+                    let detail_body = (m.content.trim().len() > 160)
+                        .then(|| compact_preview(&m.content, 720));
                     raw_candidates.push(RawManifestCandidate {
                         uri: memory_uri(&m.id),
                         root: ContextRoot::Memories,
                         title: format!("[{}] {}", m.kind, m.title),
                         focus_haystack: format!("{} {} {}", m.kind, m.title, summary),
                         summary_l0: summary,
+                        detail_body,
                         base_value: m.salience.clamp(0.3, 3.0) * decay * case_bonus,
                     });
                 }
@@ -3016,12 +3020,15 @@ pub fn build_context_manifest(
                     {
                         continue;
                     }
+                    let detail_body = (m.l1_overview.trim().len() > 160)
+                        .then(|| compact_preview(&m.l1_overview, 720));
                     raw_candidates.push(RawManifestCandidate {
                         uri: resource_uri(&m.slug),
                         root: ContextRoot::Resources,
                         title: format!("{} [{} files]", m.title, m.file_count),
                         focus_haystack: format!("{} {} {}", m.slug, m.title, m.l0_abstract),
                         summary_l0: m.l0_abstract,
+                        detail_body,
                         base_value: 1.18,
                     });
                 }
@@ -3041,6 +3048,8 @@ pub fn build_context_manifest(
                         true => synthesize_l0_abstract(&sk.name, &sk.content, sk.subfiles.len()),
                         false => synthesize_l0_abstract(&sk.name, &sk.description, sk.subfiles.len()),
                     };
+                    let detail_body = (sk.content.trim().len() > 160)
+                        .then(|| compact_preview(&sk.content, 720));
                     raw_candidates.push(RawManifestCandidate {
                         uri: skill_uri(&sk.slug, None),
                         root: ContextRoot::Skills,
@@ -3053,6 +3062,7 @@ pub fn build_context_manifest(
                             sk.triggers.join(" ")
                         ),
                         summary_l0: summary,
+                        detail_body,
                         base_value: 1.05,
                     });
                 }
@@ -3086,6 +3096,7 @@ pub fn build_context_manifest(
                             wf.triggers.join(" ")
                         ),
                         summary_l0: summary,
+                        detail_body: None,
                         base_value: (1.15 * rel_boost).clamp(0.6, 2.0),
                     });
                 }
@@ -3107,6 +3118,8 @@ pub fn build_context_manifest(
                             continue;
                         }
                         let summary = synthesize_l0_abstract(&p.title, &p.truth_preview, 0);
+                        let detail_body = (p.truth_preview.trim().len() > 160)
+                            .then(|| compact_preview(&p.truth_preview, 720));
                         let trust_w = p.trust_tier.rank_weight() * p.freshness.rank_weight();
                         raw_candidates.push(RawManifestCandidate {
                             uri: brain_uri(bscope, &p.id),
@@ -3120,6 +3133,7 @@ pub fn build_context_manifest(
                                 summary
                             ),
                             summary_l0: summary,
+                            detail_body,
                             base_value: (1.30 * trust_w).clamp(0.4, 2.2),
                         });
                     }
@@ -3135,6 +3149,8 @@ pub fn build_context_manifest(
                         continue;
                     }
                     let summary = synthesize_l0_abstract(&t.title, &t.summary, t.source_count);
+                    let detail_body = (t.summary.trim().len() > 160)
+                        .then(|| compact_preview(&t.summary, 720));
                     let pin_w = match t.pinned {
                         true => 1.35,
                         false => 1.0,
@@ -3151,6 +3167,7 @@ pub fn build_context_manifest(
                             summary
                         ),
                         summary_l0: summary,
+                        detail_body,
                         base_value: (t.value_score.max(0.5) * t.freshness_score.max(0.35) * pin_w)
                             .clamp(0.4, 2.5),
                     });
@@ -3166,12 +3183,15 @@ pub fn build_context_manifest(
                         false => c.summary.as_str(),
                     };
                     let summary = synthesize_l0_abstract(&c.title, preview, c.outbound_links.len());
+                    let detail_body = (c.body.trim().len() > 160)
+                        .then(|| compact_preview(&c.body, 720));
                     raw_candidates.push(RawManifestCandidate {
                         uri: knowledge_uri(&c.id),
                         root: ContextRoot::Knowledge,
                         title: format!("{} [{}]", c.title, c.doc_type),
                         focus_haystack: format!("{} {} {}", c.id, c.title, summary),
                         summary_l0: summary,
+                        detail_body,
                         base_value: (1.20 * c.trust_tier.rank_weight() * c.freshness.rank_weight())
                             .clamp(0.4, 2.2),
                     });
@@ -3194,6 +3214,7 @@ pub fn build_context_manifest(
                         title: s.title.clone(),
                         focus_haystack: format!("{} {}", s.title, summary),
                         summary_l0: summary,
+                        detail_body: None,
                         base_value: 0.70,
                     });
                 }
@@ -3211,6 +3232,7 @@ pub fn build_context_manifest(
                             title: "Host System Spec".into(),
                             focus_haystack: format!("host system spec {summary}"),
                             summary_l0: summary,
+                            detail_body: None,
                             base_value: 0.78,
                         });
                     }
@@ -3222,6 +3244,7 @@ pub fn build_context_manifest(
                             title: format!("Dir: {}", d.alias),
                             focus_haystack: format!("dir {} {} {}", d.alias, d.category, d.path),
                             summary_l0: summary,
+                            detail_body: None,
                             base_value: match d.source {
                                 zenko_core::HostDirSource::User => 0.88,
                                 _ => 0.74,
@@ -3241,6 +3264,7 @@ pub fn build_context_manifest(
                             title: format!("Pattern: {}", p.label),
                             focus_haystack: format!("{} {} {}", p.intent_key, p.label, p.app_id),
                             summary_l0: summary,
+                            detail_body: None,
                             base_value: 0.86,
                         });
                     }
@@ -3266,6 +3290,7 @@ pub fn build_context_manifest(
                                 app.category.as_str()
                             ),
                             summary_l0: summary,
+                            detail_body: None,
                             base_value: if app.pinned { 0.86 } else { 0.74 },
                         });
                     }
@@ -3324,6 +3349,35 @@ pub fn build_context_manifest(
             compact_preview(&cand.summary_l0, 150)
         );
         let l0_tokens = estimate_tokens(&l0_line).max(1);
+        // Wire multi-resolution L1/L2 tiers into CELF strictly when `detail_body` carries genuinely
+        // richer content beyond L0 (>160 chars) so submodular knapsack upgrades long high-value items
+        // without wasting tokens duplicating short titles.
+        let (l1_line, l1_tokens, l2_line, l2_tokens) = match cand.detail_body.as_deref() {
+            Some(detail) if detail.len() > 160 => {
+                let l1 = format!(
+                    "- `{}`{id_tag} ({}){tame_note}: {}\n",
+                    cand.uri,
+                    compact_preview(&cand.title, 64),
+                    compact_preview(detail, 340)
+                );
+                let l1_tok = estimate_tokens(&l1).max(l0_tokens + 1);
+                let (l2, l2_tok) = match detail.len() > 380 {
+                    true => {
+                        let line = format!(
+                            "- `{}`{id_tag} ({}){tame_note}: {}\n",
+                            cand.uri,
+                            compact_preview(&cand.title, 64),
+                            compact_preview(detail, 680)
+                        );
+                        let tok = estimate_tokens(&line).max(l1_tok + 1);
+                        (Some(line), tok)
+                    }
+                    false => (None, 0),
+                };
+                (Some(l1), l1_tok, l2, l2_tok)
+            }
+            _ => (None, 0, None, 0),
+        };
         let intrinsic_value = cand.base_value * centrality * focus_boost * utility * tame_mult;
         pack_candidates.push(crate::packer::PackCandidate {
             uri: cand.uri,
@@ -3333,10 +3387,10 @@ pub fn build_context_manifest(
             summary_l0: cand.summary_l0,
             l0_line,
             l0_tokens,
-            l1_line: None,
-            l1_tokens: 0,
-            l2_line: None,
-            l2_tokens: 0,
+            l1_line,
+            l1_tokens,
+            l2_line,
+            l2_tokens,
             base_value: intrinsic_value,
             relation_degree: deg,
             similarity_text: cand.focus_haystack,

@@ -268,7 +268,11 @@ pub(crate) enum Commands {
     Doctor,
 
     /// Start Model Context Protocol (MCP) stdio server for AI-agent integration
-    Mcp,
+    Mcp {
+        /// Tool-surface profile (`core` = 12 lean tools + dispatch/pipe, `dev` = 24, `full` = all)
+        #[arg(long, default_value = "core")]
+        profile: String,
+    },
 
     /// Manage external MCP client servers (`stdio` & Streamable HTTP) and live tool discovery
     McpClient {

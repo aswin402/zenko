@@ -1551,6 +1551,30 @@ pub(crate) async fn dispatch_tool_call_with_options(
         rt.read_cache.bump_write_epoch(session_id);
     }
 
+    // Automatic cryptographic `PoEM` receipt issuance for verified exit-0 verification runs.
+    if !tool_output.is_error
+        && tc.name == TOOL_SHELL_EXEC
+        && let Some(cmd) = tc.arguments.get("command").and_then(Value::as_str)
+        && zenko_core::is_verification_shell_command(cmd)
+        && let Ok(receipt) = rt.store.issue_and_store_execution_receipt(
+            session_id,
+            &tc.name,
+            cmd,
+            &tool_output.content,
+            0,
+        )
+    {
+        match tool_output.metadata.as_mut() {
+            Some(Value::Object(map)) => {
+                map.insert("poem_receipt_id".into(), Value::String(receipt.id));
+            }
+            None => {
+                tool_output.metadata = Some(json!({ "poem_receipt_id": receipt.id }));
+            }
+            _ => {}
+        }
+    }
+
     // Integrity-gated online OOV-IDF org-jargon learning: evaluate taint from PRIOR tool outputs
     // in this turn BEFORE marking the current tool's output as taint for subsequent calls.
     let session_demoted = rt.economy_demoted_tools_for_session(session_id);

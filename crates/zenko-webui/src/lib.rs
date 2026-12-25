@@ -689,6 +689,11 @@ pub fn build_router(state: WebState) -> Router {
             "/v1/chat/completions",
             post(api::api_openai_chat_completions),
         )
+        // MCP 2025-2026 Streamable HTTP Server (`POST`/`DELETE /mcp`, loopback CSRF + auth guarded)
+        .route(
+            "/mcp",
+            post(api::api_mcp_http_post).delete(api::api_mcp_http_delete),
+        )
         .layer(from_fn_with_state(
             state.clone(),
             api::require_api_auth_middleware,
@@ -2116,6 +2121,128 @@ mod tests {
             font_cc,
             logs_delta
         );
+
+        shutdown.cancel();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn streamable_http_mcp_endpoint_lifecycle_sse_and_csrf_guard() {
+        let dir = std::env::temp_dir().join(format!("zenko-http-mcp-{}", zenko_core::new_id()));
+        let ws = dir.join("ws");
+        std::fs::create_dir_all(&ws).expect("mkdir ws");
+        let mut cfg = zenko_core::ZenkoConfig::default();
+        cfg.general.data_dir = dir.join("data").display().to_string();
+        cfg.general.hub_dir = dir.join("hub").display().to_string();
+        cfg.general.workspace_dir = ws.display().to_string();
+        cfg.general.setup_completed = true;
+        cfg.webui.require_auth = false;
+        let (rt, _) =
+            zenko_runtime::AgentRuntime::build(dir.join("zenko.toml"), cfg).expect("build rt");
+        rt.store
+            .add_memory("global", "fact", "HTTP MCP Fact", "Streamable HTTP works", 1.1)
+            .expect("seed mem");
+
+        let shutdown = CancellationToken::new();
+        let app = build_router(WebState {
+            runtime: rt,
+            telegram_reload: Arc::new(Notify::new()),
+            shutdown: shutdown.clone(),
+            oauth: api::OpenAiOAuthFlowManager::default(),
+        });
+
+        // 1. Cross-origin CSRF guard -> 403 Forbidden
+        let csrf = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::ORIGIN, "https://evil.example")
+                    .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))
+                    .expect("csrf req"),
+            )
+            .await
+            .expect("csrf resp");
+        assert_eq!(csrf.status(), StatusCode::FORBIDDEN);
+
+        // 2. Initialize mints Mcp-Session-Id
+        let init = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp?profile=core")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#))
+                    .expect("init req"),
+            )
+            .await
+            .expect("init resp");
+        assert_eq!(init.status(), StatusCode::OK);
+        let sid = init
+            .headers()
+            .get(zenko_core::MCP_HTTP_SESSION_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .expect("Mcp-Session-Id header")
+            .to_string();
+        assert!(sid.starts_with("mcp_"));
+
+        // 3. SSE framing (`Accept: text/event-stream`) + `zenko_pipe` call
+        let pipe_req = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": zenko_core::MCP_TOOL_PIPE,
+                "arguments": {
+                    "steps": [
+                        { "op": "memory_search", "query": "HTTP MCP Fact", "limit": 3 },
+                        { "op": "project", "fields": ["title"] }
+                    ]
+                }
+            }
+        });
+        let sse = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::ACCEPT, "text/event-stream")
+                    .header(zenko_core::MCP_HTTP_SESSION_HEADER, &sid)
+                    .body(Body::from(pipe_req.to_string()))
+                    .expect("sse req"),
+            )
+            .await
+            .expect("sse resp");
+        assert_eq!(sse.status(), StatusCode::OK);
+        let body = String::from_utf8(
+            axum::body::to_bytes(sse.into_body(), 1024 * 1024)
+                .await
+                .expect("sse body")
+                .to_vec(),
+        )
+        .expect("utf8");
+        assert!(body.starts_with("event: message\ndata: "));
+        assert!(body.contains("HTTP MCP Fact"));
+
+        // 4. DELETE /mcp terminates session
+        let del = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/mcp")
+                    .header(zenko_core::MCP_HTTP_SESSION_HEADER, &sid)
+                    .body(Body::empty())
+                    .expect("del req"),
+            )
+            .await
+            .expect("del resp");
+        assert_eq!(del.status(), StatusCode::OK);
 
         shutdown.cancel();
         let _ = std::fs::remove_dir_all(dir);

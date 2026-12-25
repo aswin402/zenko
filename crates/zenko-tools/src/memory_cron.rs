@@ -17,10 +17,11 @@ use zenko_core::{
     ToolOutput, ToolSpec, ZenkoError, new_id,
 };
 use zenko_memory::{
-    SnapshotManager, SourceTrust, SqliteStore, audit_claim_faithfulness, build_context_manifest,
+    SnapshotManager, SourceTrust, SqliteStore, assess_cousin_entity_abstention,
+    audit_claim_faithfulness, build_context_manifest, build_static_dynamic_profile,
     commit_session_window, get_or_refresh_mental_model, hierarchical_retrieve, mount_resource_tree,
     parse_since_window, project_scope_for_workspace, resolve_context_uri, resolve_git_root,
-    sanitize_resource_slug,
+    rewrite_followup_query, sanitize_resource_slug,
 };
 
 fn parse_bitemporal_timestamp(raw: &str, end_of_day: bool) -> Result<DateTime<Utc>> {
@@ -133,7 +134,8 @@ impl Tool for MemoryTool {
             Some(
                 "search" | "list" | "list_entries" | "read_snapshot" | "history" | "get_var"
                 | "list_vars" | "browse" | "manifest" | "outcomes" | "retrieve" | "relations"
-                | "mental_model" | "audit_faithfulness",
+                | "mental_model" | "audit_faithfulness" | "faq_match" | "faq_list" | "profile"
+                | "rewrite_query",
             ) => ToolConcurrency::Shared,
             _ => ToolConcurrency::Global,
         }
@@ -156,7 +158,7 @@ impl Tool for MemoryTool {
             "max_tokens": { "type": "integer", "description": format!("Token budget for `manifest` packing (default {CONTEXT_MANIFEST_DEFAULT_MAX_TOKENS})") },
             "from_uri": { "type": "string", "description": "Source `zenko://...` URI (for `link` / `unlink`)" },
             "to_uri": { "type": "string", "description": "Target `zenko://...` URI (for `link` / `unlink`)" },
-            "relation_kind": { "type": "string", "enum": ["derived_from", "implements", "cites", "supersedes", "contradicts", "applies_to", "related_to"], "description": "Typed cross-store relation kind (for `link` / `unlink`)" },
+            "relation_kind": { "type": "string", "enum": ["derived_from", "implements", "cites", "supersedes", "contradicts", "applies_to", "extends", "derives", "related_to"], "description": "Typed cross-store relation kind (for `link` / `unlink`)" },
             "reason": { "type": "string", "description": "Concise explanation of why the relation edge exists (for `link`)" },
             "weight": { "type": "number", "description": "Optional relation boost weight 0.1..2.0 (for `link`)" },
             "retrieve_mode": { "type": "string", "enum": ["quick", "deep"], "description": "Retrieval depth for `retrieve` (`quick` fast L0 scan or `deep` L1 + 1-hop graph discovery)" },
@@ -177,8 +179,19 @@ impl Tool for MemoryTool {
         if let Value::Object(extra) = json!({
             "claim_key": { "type": "string", "description": "Optional structured claim key (`subject::predicate::scope`) enabling guarded AGM bi-temporal belief revision & StateMem staleness cascade on `add_entry`" },
             "source_trust": { "type": "string", "enum": ["unverified", "agent_inferred", "internal_workspace", "human_spec", "verified_tool", "verified_test"], "description": "Optional epistemic authority level for structured `claim_key` writes on `add_entry`" },
+            "poem_receipt_id": { "type": "string", "description": "Optional cryptographic PoEM `poem_...` execution receipt ID proving exit-0 verification when requesting `source_trust: \"verified_test\"`" },
             "valid_from": { "type": "string", "description": "Optional RFC3339 timestamp or `YYYY-MM-DD` when a structured claim became true (for `add_entry`)" },
             "as_of": { "type": "string", "description": "Optional RFC3339 timestamp or `YYYY-MM-DD` for bi-temporal point-in-time recall on `search`" },
+            "min_score": { "type": "number", "description": "Optional hard post-rerank relevance threshold floor on `search`" },
+            "show_forgotten": { "type": "boolean", "description": "When true on `search`, includes soft-forgotten memories" },
+            "immutable": { "type": "boolean", "description": "Lock/unlock flag for `set_immutable`" },
+            "forget_after": { "type": "string", "description": "Optional RFC3339 or `YYYY-MM-DD` scheduled expiry for `soft_forget`" },
+            "source_ids": { "type": "array", "items": { "type": "string" }, "description": "Source memory IDs for provenance-discounted `derive`" },
+            "question": { "type": "string", "description": "Canonical FAQ question (for `faq_upsert`)" },
+            "variants": { "type": "array", "items": { "type": "string" }, "description": "Alternative phrasings (for `faq_upsert`)" },
+            "answer": { "type": "string", "description": "Canonical verified FAQ answer (for `faq_upsert`)" },
+            "verified": { "type": "boolean", "description": "Marks an FAQ eligible for direct-hit short-circuiting (default true)" },
+            "recent_turns": { "type": "array", "items": { "type": "string" }, "description": "Recent conversation turns for zero-LLM `rewrite_query`" },
             "doc": { "type": "string", "enum": ["USER.md", "MEMORY.md", "PROJECT_MEMORY.md", "ZENKO.md"] },
             "mode": { "type": "string", "enum": CONCISE_MODES, "description": "English compression intensity for `compress_doc` (`lite`, `full` default, or `ultra`)" },
             "dry_run": { "type": "boolean", "description": "When true on `compress_doc` or `consolidate`, previews changes without mutating storage" },
@@ -250,6 +263,20 @@ impl Tool for MemoryTool {
                     Some(raw) if !raw.is_empty() => Some(parse_bitemporal_timestamp(raw, true)?),
                     _ => None,
                 };
+                let min_score = args
+                    .get("min_score")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(zenko_core::MEMORY_DEFAULT_SCORE_THRESHOLD);
+                let show_forgotten = args
+                    .get("show_forgotten")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                // Direct-hit verified FAQ check (`QAnything`, <50µs, numeric-conflict-safe)
+                let faq_hits = match (as_of_dt.is_none(), !query.trim().is_empty()) {
+                    (true, true) => self.store.match_faq(query, scope_opt, 2).unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+                let direct_faq = faq_hits.iter().find(|f| f.direct_hit).cloned();
                 let hits = match as_of_dt {
                     Some(ts) => self.store.search_memory_as_of(
                         query,
@@ -258,16 +285,36 @@ impl Tool for MemoryTool {
                         include_global,
                         limit,
                     )?,
-                    None => self.store.search_memory_hybrid(
+                    None => self.store.search_memory_hybrid_opts(
                         query,
                         scope_opt,
                         include_global,
                         Some(&ctx.workspace_dir),
                         limit,
+                        min_score,
+                        show_forgotten,
                     )?,
                 };
-                if hits.is_empty() {
-                    return Ok(ToolOutput::ok("No matching memory entries found."));
+                let abstention = assess_cousin_entity_abstention(query, &hits);
+                if hits.is_empty() && direct_faq.is_none() {
+                    return Ok(ToolOutput {
+                        content: "No matching memory entries found.".into(),
+                        is_error: false,
+                        diff: None,
+                        metadata: Some(json!({ "hits": [], "abstention": abstention })),
+                    });
+                }
+                let mut parts: Vec<String> = Vec::new();
+                if let Some(ref faq) = direct_faq {
+                    parts.push(format!(
+                        "[Verified FAQ Direct Hit | score={:.2}] Q: {}\nA: {}",
+                        faq.score, faq.entry.question, faq.entry.answer
+                    ));
+                }
+                if abstention.should_abstain
+                    && let Some(ref reason) = abstention.reason
+                {
+                    parts.push(format!("[{reason}]"));
                 }
                 let text = hits
                     .iter()
@@ -282,6 +329,10 @@ impl Tool for MemoryTool {
                         };
                         let reverif_note = match m.needs_reverification {
                             true => " [needs_reverification: upstream dependency changed]",
+                            false => "",
+                        };
+                        let imm_note = match m.immutable {
+                            true => " [immutable]",
                             false => "",
                         };
                         let valid_note = match (as_of_dt.is_some(), m.valid_from, m.valid_until) {
@@ -301,17 +352,24 @@ impl Tool for MemoryTool {
                             .map(|s| format!(" (session={})", zenko_core::truncate_utf8_prefix(s, 12)))
                             .unwrap_or_default();
                         format!(
-                            "- [id={}] [{}][{}] {}: {}{}{}{}{}",
-                            m.id, m.scope, m.kind, m.title, m.content, cite, valid_note, reverif_note, stale_note
+                            "- [id={}] [{}][{}]{} {}: {}{}{}{}{}",
+                            m.id, m.scope, m.kind, imm_note, m.title, m.content, cite, valid_note, reverif_note, stale_note
                         )
                     })
                     .collect::<Vec<_>>()
                     .join("\n");
+                if !text.is_empty() {
+                    parts.push(text);
+                }
                 Ok(ToolOutput {
-                    content: text,
+                    content: parts.join("\n\n"),
                     is_error: false,
                     diff: None,
-                    metadata: Some(json!({ "hits": hits })),
+                    metadata: Some(json!({
+                        "hits": hits,
+                        "direct_faq": direct_faq,
+                        "abstention": abstention
+                    })),
                 })
             }
             "add_entry" => {
@@ -360,18 +418,30 @@ impl Tool for MemoryTool {
                         }
                         _ => None,
                     };
-                    let (entry, decision, cascaded) = self.store.upsert_structured_claim(
-                        &scope,
-                        policy_kind,
-                        claim_key,
-                        title,
-                        content,
-                        salience,
-                        source_trust,
-                        valid_from,
-                        Some(&ctx.session_id),
-                        &secrets,
-                    )?;
+                    let poem_receipt_id = args
+                        .get("poem_receipt_id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let (entry, decision, cascaded, receipt_verified) =
+                        self.store.upsert_structured_claim_with_receipt(
+                            &scope,
+                            policy_kind,
+                            claim_key,
+                            title,
+                            content,
+                            salience,
+                            source_trust,
+                            poem_receipt_id,
+                            valid_from,
+                            Some(&ctx.session_id),
+                            &secrets,
+                        )?;
+                    let poem_note = match (source_trust == SourceTrust::VerifiedTest, receipt_verified) {
+                        (true, false) => " [PoEM: unbacked verified_test downgraded to agent_inferred]",
+                        (true, true) => " [PoEM: receipt verified]",
+                        _ => "",
+                    };
                     let mem_uri = format!("{CONTEXT_URI_SCHEME}memories/{}", entry.id);
                     let _ = self.store.ensure_stable_id_for_uri(&mem_uri);
                     if !ctx.session_id.trim().is_empty()
@@ -387,12 +457,13 @@ impl Tool for MemoryTool {
                     }
                     return Ok(ToolOutput {
                         content: format!(
-                            "Structured claim {} ({}, belief={:.2}, uncertainty={:.2}, cascaded_stale={}): {}.",
+                            "Structured claim {} ({}, belief={:.2}, uncertainty={:.2}, cascaded_stale={}){}: {}.",
                             entry.id,
                             decision.as_str(),
                             entry.belief,
                             entry.uncertainty,
                             cascaded,
+                            poem_note,
                             entry.title
                         ),
                         is_error: false,
@@ -401,6 +472,7 @@ impl Tool for MemoryTool {
                             "entry": entry,
                             "decision": decision.as_str(),
                             "cascaded_stale": cascaded,
+                            "poem_receipt_verified": receipt_verified,
                         })),
                     });
                 }
@@ -1369,6 +1441,312 @@ impl Tool for MemoryTool {
                     is_error: false,
                     diff: None,
                     metadata: serde_json::to_value(&report).ok(),
+                })
+            }
+            "extend" => {
+                let target_id = args
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| ZenkoError::Tool("`extend` requires target memory `id`".into()))?;
+                let content = args
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| ZenkoError::Tool("`extend` requires `content`".into()))?;
+                let title = args.get("title").and_then(Value::as_str);
+                let salience = args.get("salience").and_then(Value::as_f64).unwrap_or(1.0);
+                let secrets = self.known_secrets();
+                let entry =
+                    self.store
+                        .extend_memory(target_id, title, content, salience, &secrets)?;
+                Ok(ToolOutput {
+                    content: format!(
+                        "Extended memory `{target_id}` non-destructively via `{}` ({}).",
+                        entry.id, entry.title
+                    ),
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&entry).ok(),
+                })
+            }
+            "derive" => {
+                let source_ids: Vec<String> = args
+                    .get("source_ids")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if source_ids.is_empty() {
+                    return Err(ZenkoError::Tool("`derive` requires non-empty `source_ids`".into()));
+                }
+                let title = args.get("title").and_then(Value::as_str).unwrap_or("Derived Insight");
+                let content = args
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| ZenkoError::Tool("`derive` requires `content`".into()))?;
+                let scope = match args.get("scope").and_then(Value::as_str).map(str::trim) {
+                    Some("global") => MEMORY_SCOPE_GLOBAL.to_string(),
+                    Some("project") => proj_scope,
+                    Some(custom) if !custom.is_empty() => custom.to_string(),
+                    _ => String::new(),
+                };
+                let salience = args.get("salience").and_then(Value::as_f64).unwrap_or(0.95);
+                let secrets = self.known_secrets();
+                let entry = self.store.derive_memory(
+                    &source_ids,
+                    &scope,
+                    title,
+                    content,
+                    salience,
+                    &secrets,
+                )?;
+                Ok(ToolOutput {
+                    content: format!(
+                        "Derived memory `{}` from {} source(s) (discounted belief={:.2}): {}.",
+                        entry.id,
+                        source_ids.len(),
+                        entry.belief,
+                        entry.title
+                    ),
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&entry).ok(),
+                })
+            }
+            "soft_forget" => {
+                let id = args
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| ZenkoError::Tool("`soft_forget` requires `id`".into()))?;
+                let reason = args.get("reason").and_then(Value::as_str);
+                let forget_after = match args
+                    .get("forget_after")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                {
+                    Some(raw) if !raw.is_empty() => Some(parse_bitemporal_timestamp(raw, true)?),
+                    _ => None,
+                };
+                let ok = self.store.soft_forget_memory(id, reason, forget_after)?;
+                Ok(ToolOutput::ok(match ok {
+                    true => format!("Soft-forgot memory `{id}` (auditable & reversible via `unforget`)."),
+                    false => format!("Memory `{id}` not found."),
+                }))
+            }
+            "unforget" => {
+                let id = args
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| ZenkoError::Tool("`unforget` requires `id`".into()))?;
+                let ok = self.store.unforget_memory(id)?;
+                Ok(ToolOutput::ok(match ok {
+                    true => format!("Restored soft-forgotten memory `{id}`."),
+                    false => format!("Memory `{id}` not found."),
+                }))
+            }
+            "set_immutable" => {
+                let id = args
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| ZenkoError::Tool("`set_immutable` requires `id`".into()))?;
+                let lock = args
+                    .get("immutable")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let ok = self.store.set_memory_immutable(id, lock)?;
+                Ok(ToolOutput::ok(match (ok, lock) {
+                    (true, true) => format!("Locked memory `{id}` as `immutable`."),
+                    (true, false) => format!("Unlocked `immutable` flag on memory `{id}`."),
+                    (false, _) => format!("Memory `{id}` not found."),
+                }))
+            }
+            "faq_upsert" => {
+                let question = args
+                    .get("question")
+                    .or_else(|| args.get("title"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ZenkoError::Tool("`faq_upsert` requires `question`".into()))?;
+                let answer = args
+                    .get("answer")
+                    .or_else(|| args.get("content"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ZenkoError::Tool("`faq_upsert` requires `answer`".into()))?;
+                let variants: Vec<String> = args
+                    .get("variants")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let verified = args.get("verified").and_then(Value::as_bool).unwrap_or(true);
+                let scope = match args.get("scope").and_then(Value::as_str).map(str::trim) {
+                    Some("global") => MEMORY_SCOPE_GLOBAL.to_string(),
+                    Some(custom) if !custom.is_empty() && custom != "project" => custom.to_string(),
+                    _ => proj_scope,
+                };
+                let secrets = self.known_secrets();
+                let faq =
+                    self.store
+                        .upsert_faq(&scope, question, &variants, answer, verified, &secrets)?;
+                Ok(ToolOutput {
+                    content: format!(
+                        "Saved FAQ `{}` [scope={}, verified={}]: {}",
+                        faq.id, faq.scope, faq.verified, faq.question
+                    ),
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&faq).ok(),
+                })
+            }
+            "faq_match" => {
+                let query = args
+                    .get("query")
+                    .or_else(|| args.get("question"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(5) as usize;
+                let hits = self.store.match_faq(query, Some(proj_scope.as_str()), limit)?;
+                if hits.is_empty() {
+                    return Ok(ToolOutput::ok("No matching verified FAQs found."));
+                }
+                let lines = hits
+                    .iter()
+                    .map(|h| {
+                        let tag = match h.direct_hit {
+                            true => "DIRECT HIT",
+                            false => "candidate",
+                        };
+                        format!(
+                            "- [{tag} | score={:.2} | id={}] Q: {}\n  A: {}",
+                            h.score, h.entry.id, h.entry.question, h.entry.answer
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Ok(ToolOutput {
+                    content: lines,
+                    is_error: false,
+                    diff: None,
+                    metadata: Some(json!({ "hits": hits })),
+                })
+            }
+            "faq_list" => {
+                let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(30) as usize;
+                let faqs = self.store.list_faqs(Some(proj_scope.as_str()), limit)?;
+                if faqs.is_empty() {
+                    return Ok(ToolOutput::ok("No FAQs stored in this scope."));
+                }
+                let lines = faqs
+                    .iter()
+                    .map(|f| {
+                        format!(
+                            "- [id={} | hits={} | verified={}] {} -> {}",
+                            f.id,
+                            f.hit_count,
+                            f.verified,
+                            f.question,
+                            zenko_core::compact_preview(&f.answer, 120)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Ok(ToolOutput {
+                    content: lines,
+                    is_error: false,
+                    diff: None,
+                    metadata: Some(json!({ "faqs": faqs })),
+                })
+            }
+            "faq_delete" => {
+                let id = args
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ZenkoError::Tool("`faq_delete` requires `id`".into()))?;
+                let ok = self.store.delete_faq(id)?;
+                Ok(ToolOutput::ok(match ok {
+                    true => format!("Deleted FAQ `{id}`."),
+                    false => format!("FAQ `{id}` not found."),
+                }))
+            }
+            "profile" => {
+                let raw_scope = args
+                    .get("scope")
+                    .and_then(Value::as_str)
+                    .unwrap_or("project")
+                    .trim()
+                    .to_ascii_lowercase();
+                let scope_opt = match raw_scope.as_str() {
+                    "global" | "all" => None,
+                    "project" | "current" => Some(proj_scope.as_str()),
+                    custom => Some(custom),
+                };
+                let prof = build_static_dynamic_profile(&self.store, scope_opt)?;
+                let mut rendered = String::new();
+                if !prof.rendered_static.is_empty() {
+                    rendered.push_str(&prof.rendered_static);
+                }
+                if !prof.rendered_dynamic.is_empty() {
+                    if !rendered.is_empty() {
+                        rendered.push('\n');
+                    }
+                    rendered.push_str(&prof.rendered_dynamic);
+                }
+                if rendered.is_empty() {
+                    rendered = "Static/Dynamic profile is empty for this scope.".into();
+                }
+                Ok(ToolOutput {
+                    content: rendered,
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&prof).ok(),
+                })
+            }
+            "rewrite_query" => {
+                let query = args
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ZenkoError::Tool("`rewrite_query` requires `query`".into()))?;
+                let turns: Vec<String> = args
+                    .get("recent_turns")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let res = rewrite_followup_query(query, &turns, &[]);
+                Ok(ToolOutput {
+                    content: match res.was_rewritten {
+                        true => format!(
+                            "Rewritten query: `{}` (resolved: {})",
+                            res.rewritten_query,
+                            res.resolved_references.join(", ")
+                        ),
+                        false => format!("Query is already self-contained: `{}`", res.rewritten_query),
+                    },
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&res).ok(),
                 })
             }
             other => Ok(ToolOutput::err(format!(

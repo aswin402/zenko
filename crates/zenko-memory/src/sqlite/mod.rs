@@ -9,8 +9,9 @@ use crate::belief::{
     evaluate_structured_claim_revision,
 };
 use crate::model2vec::{Model2VecModel, global_model2vec};
+use crate::query_intelligence::SemanticQueryCache;
 use crate::temporal_anchor::{CalendarDate, append_temporal_anchor_if_needed};
-use crate::turboquant::{PreparedTurboQuery, TurboQuantCodec, TurboQuantVector};
+use crate::turboquant::{PreparedTurboQuery, TurboQuantCodec, TurboQuantSlab, TurboQuantVector};
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, HashMap};
@@ -62,6 +63,9 @@ pub struct SqliteStore {
     path: PathBuf,
     conn: Arc<Mutex<Connection>>,
     log_inserts: Arc<AtomicU64>,
+    memory_revision: Arc<AtomicU64>,
+    query_cache: Arc<Mutex<SemanticQueryCache>>,
+    vector_slab: Arc<Mutex<Option<TurboQuantSlab>>>,
 }
 
 impl SqliteStore {
@@ -89,10 +93,37 @@ impl SqliteStore {
             path: path_buf,
             conn: Arc::new(Mutex::new(conn)),
             log_inserts: Arc::new(AtomicU64::new(0)),
+            memory_revision: Arc::new(AtomicU64::new(1)),
+            query_cache: Arc::new(Mutex::new(SemanticQueryCache::new())),
+            vector_slab: Arc::new(Mutex::new(None)),
         };
         store.migrate()?;
         store.ensure_default_ui_profile()?;
         Ok(store)
+    }
+
+    pub fn memory_revision(&self) -> u64 {
+        self.memory_revision.load(Ordering::Acquire)
+    }
+
+    pub fn bump_memory_revision(&self) -> u64 {
+        let next = self.memory_revision.fetch_add(1, Ordering::AcqRel) + 1;
+        if let Ok(mut qc) = self.query_cache.lock() {
+            qc.clear();
+        }
+        if let Ok(mut slab) = self.vector_slab.lock() {
+            *slab = None;
+        }
+        next
+    }
+
+    pub fn clear_memory_caches(&self) {
+        if let Ok(mut qc) = self.query_cache.lock() {
+            qc.clear();
+        }
+        if let Ok(mut slab) = self.vector_slab.lock() {
+            *slab = None;
+        }
     }
 
     pub(crate) fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
@@ -1118,6 +1149,34 @@ impl SqliteStore {
                 );
                 CREATE INDEX IF NOT EXISTS idx_session_archives_session
                     ON session_archives(session_id, archive_index DESC);
+
+                CREATE TABLE IF NOT EXISTS execution_receipts (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    tool_name TEXT NOT NULL,
+                    command_summary TEXT NOT NULL,
+                    command_sha256 TEXT NOT NULL,
+                    output_sha256 TEXT NOT NULL,
+                    exit_code INTEGER NOT NULL DEFAULT 0,
+                    mac_hex TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_execution_receipts_session
+                    ON execution_receipts(session_id, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS memory_faqs (
+                    id TEXT PRIMARY KEY,
+                    scope TEXT NOT NULL,
+                    question TEXT NOT NULL,
+                    variants_json TEXT NOT NULL DEFAULT '[]',
+                    answer TEXT NOT NULL,
+                    verified INTEGER NOT NULL DEFAULT 1,
+                    hit_count INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_memory_faqs_scope
+                    ON memory_faqs(scope, verified DESC, hit_count DESC);
                 "#,
             )?;
 
@@ -1177,6 +1236,10 @@ impl SqliteStore {
                 ("memory_entries", "belief", "REAL NOT NULL DEFAULT 0.72"),
                 ("memory_entries", "uncertainty", "REAL NOT NULL DEFAULT 0.28"),
                 ("memory_entries", "needs_reverification", "INTEGER NOT NULL DEFAULT 0"),
+                ("memory_entries", "immutable", "INTEGER NOT NULL DEFAULT 0"),
+                ("memory_entries", "forget_after", "TEXT"),
+                ("memory_entries", "forgotten_at", "TEXT"),
+                ("memory_entries", "forget_reason", "TEXT"),
                 ("memory_vectors", "model_tag", "TEXT NOT NULL DEFAULT 'lexical_tq1'"),
             ] {
                 ensure_column(conn, table, col, def)?;
@@ -1584,10 +1647,10 @@ fn row_to_peer(r: &rusqlite::Row<'_>) -> rusqlite::Result<GatewayPeer> {
 }
 
 pub(super) const MEMORY_SELECT_COLS: &str =
-    "id, scope, kind, title, content, salience, access_count, last_accessed_at, updated_at, content_simhash, source_session_id, source_event_id, archived, created_at, category, owner_scope, valid_from, valid_until, claim_key, belief, uncertainty, needs_reverification";
+    "id, scope, kind, title, content, salience, access_count, last_accessed_at, updated_at, content_simhash, source_session_id, source_event_id, archived, created_at, category, owner_scope, valid_from, valid_until, claim_key, belief, uncertainty, needs_reverification, immutable, forget_after, forgotten_at, forget_reason";
 
 pub(super) const MEMORY_SELECT_COLS_M: &str =
-    "m.id, m.scope, m.kind, m.title, m.content, m.salience, m.access_count, m.last_accessed_at, m.updated_at, m.content_simhash, m.source_session_id, m.source_event_id, m.archived, m.created_at, m.category, m.owner_scope, m.valid_from, m.valid_until, m.claim_key, m.belief, m.uncertainty, m.needs_reverification";
+    "m.id, m.scope, m.kind, m.title, m.content, m.salience, m.access_count, m.last_accessed_at, m.updated_at, m.content_simhash, m.source_session_id, m.source_event_id, m.archived, m.created_at, m.category, m.owner_scope, m.valid_from, m.valid_until, m.claim_key, m.belief, m.uncertainty, m.needs_reverification, m.immutable, m.forget_after, m.forgotten_at, m.forget_reason";
 
 fn row_to_memory(r: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryEntry> {
     Ok(MemoryEntry {
@@ -1627,6 +1690,18 @@ fn row_to_memory(r: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryEntry> {
             .unwrap_or(MEMORY_DEFAULT_UNCERTAINTY)
             .clamp(0.0, 1.0),
         needs_reverification: r.get::<_, i64>("needs_reverification").unwrap_or(0) != 0,
+        immutable: r.get::<_, i64>("immutable").unwrap_or(0) != 0,
+        forget_after: r
+            .get::<_, Option<String>>("forget_after")
+            .ok()
+            .flatten()
+            .map(|s| parse_dt(&s)),
+        forgotten_at: r
+            .get::<_, Option<String>>("forgotten_at")
+            .ok()
+            .flatten()
+            .map(|s| parse_dt(&s)),
+        forget_reason: r.get::<_, Option<String>>("forget_reason").ok().flatten(),
     })
 }
 
@@ -1676,6 +1751,7 @@ mod sessions;
 mod skills;
 mod tasks_checkpoints_goals;
 mod tool_intelligence;
+mod wave4;
 mod web_research;
 mod workflows;
 #[cfg(test)]

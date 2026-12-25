@@ -770,8 +770,15 @@ fn main() -> Result<()> {
                 commands::run_doctor(&config_path, json_out).await?;
                 Ok(EXIT_OK)
             }
-            Commands::Mcp => {
-                mcp::run_mcp_stdio(config_path).await?;
+            Commands::Mcp { profile } => {
+                let resolved = zenko_core::McpToolProfile::parse(&profile)
+                    .or_else(|| {
+                        std::env::var(zenko_core::MCP_PROFILE_ENV)
+                            .ok()
+                            .and_then(|v| zenko_core::McpToolProfile::parse(&v))
+                    })
+                    .unwrap_or(zenko_core::McpToolProfile::Core);
+                mcp::run_mcp_stdio_with_profile(config_path, resolved).await?;
                 Ok(EXIT_OK)
             }
             Commands::McpClient { action } => {

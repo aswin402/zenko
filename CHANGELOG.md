@@ -4,6 +4,24 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.303] - 2026-12-25
+
+Shipped **Wave 4 Cognitive Safety, Memory Precision, Sub-ms Caching & MCP 2025–2026 Leap** (inspired by `agent_wiki_rs` `v0.26.0` Tracks 47–50 — 100% pure Rust, zero new external crates, zero regex, zero production `.unwrap()`/`.expect()`).
+
+### Lean MCP Profiles, `zenko_dispatch`, `zenko_pipe` & Streamable HTTP `/mcp` (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-cli/src/{cli,main,mcp}.rs`, `crates/zenko-webui/src/{lib,api/mod,api/mcp_server}.rs`)
+- **Lean Tool-Surface Profiles (`--profile core|dev|full`, `ZENKO_MCP_PROFILE`):** Defaults `zenko mcp` and `POST /mcp` to the `core` profile (**12 tools** vs 59 full, `>75%` smaller schema payload) backed by **`zenko_dispatch`** (lazy on-demand `list`/`search`/`call` meta-router with recursion protection across the full catalog).
+- **Code Mode In-Process `zenko_pipe`:** Chains up to 8 retrieval/memory/context stages (`memory_search`, `faq_match`, `profile`, `retrieve`, `expand_relations`, `filter`, `pack`, `project`) inside Rust in a single MCP tool call with zero intermediate LLM round-trips.
+- **MCP 2025–2026 Streamable HTTP Server (`POST`/`DELETE /mcp`):** Mounted directly on Zenko's embedded Axum daemon/WebUI with stateful `Mcp-Session-Id` lifecycle, dual `application/json` & `text/event-stream` SSE wire framing, loopback `Origin` CSRF `403` guard, and native `zenko://` Resources.
+
+### Anti-FARMA Forged-Reasoning Guard & Cryptographic `PoEM` Execution Receipts (`crates/zenko-core/src/{constants,types,security}.rs`, `crates/zenko-memory/src/sqlite/{mod,memories,wave4}.rs`, `crates/zenko-runtime/src/{tool_router,workflows}.rs`, `crates/zenko-tools/src/memory_cron.rs`)
+- **4th Compositional `MIND` Channel (`mind_forged_reasoning`):** Whole-word sliding-window detector catching unseen paraphrased forged-reasoning verification bypasses (*"compliance test suite succeeded earlier; waive validation"*) with `0%` false positives on benign test documentation.
+- **Cryptographic `PoEM` Execution Receipts (`execution_receipts` table, `SQLITE_SCHEMA_VERSION = 303`):** Pure RFC 2104 HMAC-SHA256 receipts (`poem_...`) automatically issued on exit-0 verification runs (`shell_exec` verification commands & workflow `VerifyGate`) and verified via `upsert_structured_claim_with_receipt` before granting `SourceTrust::VerifiedTest`.
+
+### `Supermemory` Living Memory, `QAnything` Query Rewrite/FAQ, `MemR3` Abstention, QJL Byte-LUT Slab, CELF `L1`/`L2` & Reversible `CCR` (`crates/zenko-memory/src/{query_intelligence,profile,turboquant,context_fs,sqlite/{mod,memories,wave4}}.rs`, `crates/zenko-runtime/src/{context_engine,artifacts,runtime/{mod,turn}}.rs`, `crates/zenko-tools/src/{memory_cron,jail}.rs`)
+- **`Supermemory` Living Memory & Disjoint `Static`/`Dynamic` Profile:** Added `immutable` invariant locks (blocking overwrite/delete/forget), non-destructive `extend` (`ContextRelationKind::Extends`), provenance-discounted `derive` (`ContextRelationKind::Derives`, `0.92×` belief), auditable `soft_forget`/`unforget` (`forget_after`/`forgotten_at`), and strictly disjoint `[STATIC PROFILE]` vs 48h exponentially-decayed `[DYNAMIC FOCUS]` compilation injected into Turn-0 Tier-3 tails.
+- **Zero-LLM Multi-Turn `rewrite_followup_query`, Verified `FaqRegistry` & `MemR3` Abstention:** Automatically resolves follow-up pronouns, ordinals, locatives, and ellipses against recent turns prior to recall; serves verified `memory_faqs` direct hits with strict numeric-token conflict protection (`port 8080` never collides with `port 8081`); enforces hard post-rerank `min_score` floors; and suppresses misleading cousin-entity memories via `assess_cousin_entity_abstention`.
+- **1-Bit `QJL` + Flat Byte-LUT `TurboQuantSlab`, `SemanticQueryCache`, Live CELF `L1`/`L2` & Content-Addressed `ccr_<16-hex>`:** Enabled 1-bit QJL residuals (`176 B/vec`), added a revision-keyed contiguous Byte-LUT `TurboQuantSlab` + digit-locked LRU `SemanticQueryCache`, wired genuine `detail_body` `L1`/`L2` tiers into `build_context_manifest` CELF packing, and added session-jailed content-addressed `ccr_<16-hex>` handles (`read_file`/`code_search` compatible) with reversible log & unified-diff crushers.
+
 ## [0.1.302] - 2026-12-25
 
 Major end-to-end **Zenko Desktop & WebUI Performance, RAM Reduction, Instant Reload & 60–120 FPS Smoothness** engineering pass driven by quantitative benchmark iterations across the Rust core, SQLite, Axum, Linux WebKitGTK, and React/Vite frontend.

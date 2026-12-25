@@ -28,7 +28,10 @@ use zenko_core::{
 use zenko_memory::algorithms::tokenize_terms;
 use zenko_memory::brain::{has_hub_wiki, has_project_brain, search_brain_pages_scoped};
 use zenko_memory::okf::{parse_okf_timestamp, search_okf_catalog};
-use zenko_memory::{SkillDoc, SnapshotManager, SqliteStore, project_scope_for_workspace};
+use zenko_memory::{
+    SkillDoc, SnapshotManager, SqliteStore, assess_cousin_entity_abstention,
+    project_scope_for_workspace, rewrite_followup_query,
+};
 
 /// One volatile Tier-3 context fragment tagged with explicit precedence and drop policy.
 #[derive(Debug, Clone)]
@@ -188,6 +191,28 @@ fn memory_age_freshness(age_days: i64) -> f64 {
         d if d <= 90 => 0.65,
         _ => 0.45,
     }
+}
+
+/// Runs `retrieve_ranked_context` after resolving multi-turn follow-up pronouns, ordinals,
+/// locatives, and ellipses against `recent_turns` via zero-LLM `rewrite_followup_query`.
+pub fn retrieve_ranked_context_with_history(
+    store: &SqliteStore,
+    snapshots: &SnapshotManager,
+    workspace_dir: &Path,
+    hub_dir: &Path,
+    query: &str,
+    recent_turns: &[String],
+    limit: usize,
+) -> ContextRetrievalReport {
+    let rewritten = rewrite_followup_query(query, recent_turns, &[]);
+    retrieve_ranked_context(
+        store,
+        snapshots,
+        workspace_dir,
+        hub_dir,
+        &rewritten.rewritten_query,
+        limit,
+    )
 }
 
 /// Unified multi-source context retrieval across:
@@ -410,7 +435,31 @@ pub fn retrieve_ranked_context(
         }
     }
 
-    // 4. Scoped & Global SQLite Memories
+    // 3c. Verified Direct-Hit FAQs (`QAnything`, <50µs, numeric-conflict-safe)
+    if let Ok(faq_hits) = store.match_faq(trimmed, Some(&project_scope), 2) {
+        for fh in faq_hits.into_iter().filter(|h| h.direct_hit) {
+            items.push(RankedContextItem {
+                source: ContextSourceKind::ProjectMemory,
+                precedence: ContextSourceKind::ProjectMemory.precedence(),
+                id: format!("faq:{}", fh.entry.id),
+                title: format!("[Verified FAQ] {}", fh.entry.question),
+                summary: compact_preview(&fh.entry.answer, 180),
+                load_hint: format!(
+                    "invoke_tool(tool=\"{TOOL_MEMORY}\", args={{\"action\":\"faq_match\",\"query\":\"{}\"}})",
+                    compact_preview(&fh.entry.question, 48).replace('"', "'")
+                ),
+                score: 0.99,
+                relevance: fh.score,
+                scope_match: 1.0,
+                authority: 1.0,
+                freshness: 1.0,
+                confidence: 0.99,
+                tags: vec!["faq".into(), "verified".into()],
+            });
+        }
+    }
+
+    // 4. Scoped & Global SQLite Memories (guarded by `MemR3` Cousin-Entity Abstention)
     if let Ok(mem_hits) = store.search_memory_hybrid(
         trimmed,
         Some(&project_scope),
@@ -418,6 +467,11 @@ pub fn retrieve_ranked_context(
         Some(workspace_dir),
         per_source_cap,
     ) {
+        let abstention = assess_cousin_entity_abstention(trimmed, &mem_hits);
+        let mem_hits = match abstention.should_abstain {
+            true => Vec::new(),
+            false => mem_hits,
+        };
         let now = Utc::now();
         let max_mem = mem_hits.first().map(|h| h.score).unwrap_or(1.0).max(0.001);
         for h in mem_hits {
