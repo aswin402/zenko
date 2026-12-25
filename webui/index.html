@@ -5,14 +5,29 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Zenko</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap"
-      rel="stylesheet"
-    />
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem('zenko:boot:theme');
+          if (!raw) return;
+          var t = JSON.parse(raw);
+          var root = document.documentElement;
+          if (t && t.mode === 'light') {
+            root.classList.remove('dark');
+            root.dataset.mode = 'light';
+          }
+          if (t && t.bg) {
+            root.style.setProperty('--bg', t.bg);
+            root.style.backgroundColor = t.bg;
+          }
+          if (t && t.fg) {
+            root.style.setProperty('--fg', t.fg);
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body style="background:#0e0c0a;color:#f8f4ef;margin:0;">
+  <body style="background:var(--bg,#0e0c0a);color:var(--fg,#f8f4ef);margin:0;">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

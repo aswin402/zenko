@@ -32,4 +32,4 @@ zenko-runtime.workspace = true
 zenko-webui.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-webkit2gtk = "2"
+webkit2gtk = { version = "2", features = ["v2_34"] }

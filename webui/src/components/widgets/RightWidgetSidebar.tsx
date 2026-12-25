@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react'
 import { api } from '@/lib/api'
+import { prefetchView } from '@/lib/view-prefetch'
 import type { ActiveView, UiCustomization } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
@@ -333,6 +334,8 @@ export const RightWidgetSidebar = memo(function RightWidgetSidebar({
               <button
                 type="button"
                 onClick={() => onSelectView(id)}
+                onMouseEnter={() => prefetchView(id)}
+                onFocus={() => prefetchView(id)}
                 className={cn(
                   'flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition-colors',
                   activeView === id
@@ -365,6 +368,8 @@ export const RightWidgetSidebar = memo(function RightWidgetSidebar({
             <button
               type="button"
               onClick={() => onSelectView('appearance')}
+              onMouseEnter={() => prefetchView('appearance')}
+              onFocus={() => prefetchView('appearance')}
               className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)]"
             >
               <ZenkoIcon slot="palette" icons={ui.icons} size={13.5} />

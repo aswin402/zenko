@@ -156,20 +156,100 @@ function splitTokensIntoLines(flat: ChatcnToken[]): ChatcnTokenLine[] {
   return lines
 }
 
+const TOKENIZE_LRU_MAX = 128
+const tokenizeLru = new Map<string, ChatcnTokenLine[]>()
+
 export function tokenize(code: string, language?: string): ChatcnTokenLine[] | null {
   const id = resolveLanguage(language)
   const grammar = Prism.languages[id]
   if (!grammar) return null
+  const cacheKey = `${id}\0${code.length}\0${code}`
+  const hit = tokenizeLru.get(cacheKey)
+  if (hit) {
+    tokenizeLru.delete(cacheKey)
+    tokenizeLru.set(cacheKey, hit)
+    return hit
+  }
   const raw = Prism.tokenize(code, grammar)
   const flat: ChatcnToken[] = []
   flattenPrismTokens(raw as Array<string | Prism.Token>, 'plain', flat)
-  return splitTokensIntoLines(flat)
+  const lines = splitTokensIntoLines(flat)
+  if (code.length <= 64_000) {
+    tokenizeLru.set(cacheKey, lines)
+    while (tokenizeLru.size > TOKENIZE_LRU_MAX) {
+      const oldest = tokenizeLru.keys().next().value
+      if (oldest !== undefined) tokenizeLru.delete(oldest)
+      else break
+    }
+  }
+  return lines
 }
 
+function hasMultilineBoundaryToken(line: string): boolean {
+  return (
+    line.includes('/*') ||
+    line.includes('*/') ||
+    line.includes('"""') ||
+    line.includes("'''") ||
+    line.includes('`') ||
+    line.includes('<!--') ||
+    line.includes('-->')
+  )
+}
+
+/**
+ * True incremental line-cached tokenizer for streaming code blocks:
+ * re-tokenizes ONLY the dirty trailing line(s) in O(tail) whenever preceding lines are
+ * immutable and free of unclosed multi-line delimiters, falling back to full tokenize safely.
+ */
 export function createLineTokenizer(language?: string) {
+  const id = resolveLanguage(language)
+  let prevLines: string[] = []
+  let prevTokens: ChatcnTokenLine[] | null = null
+  let prevSafePrefix = 0
+
   return {
     update(code: string): ChatcnTokenLine[] | null {
-      return tokenize(code, language)
+      const grammar = Prism.languages[id]
+      if (!grammar) return null
+      const nextLines = code.split('\n')
+
+      // Fast incremental path: reuse already-tokenized immutable prefix lines
+      if (prevTokens && prevLines.length > 1 && nextLines.length >= prevLines.length) {
+        let common = 0
+        const maxCommon = Math.min(prevLines.length - 1, nextLines.length - 1, prevSafePrefix)
+        while (common < maxCommon && prevLines[common] === nextLines[common]) {
+          common += 1
+        }
+        if (common > 0) {
+          const tailSlice = nextLines.slice(common)
+          const tailUnsafe = tailSlice.some(hasMultilineBoundaryToken)
+          if (!tailUnsafe) {
+            const rawTail = Prism.tokenize(tailSlice.join('\n'), grammar)
+            const flatTail: ChatcnToken[] = []
+            flattenPrismTokens(rawTail as Array<string | Prism.Token>, 'plain', flatTail)
+            const tailTokens = splitTokensIntoLines(flatTail)
+            const merged = prevTokens.slice(0, common).concat(tailTokens)
+            prevLines = nextLines
+            prevTokens = merged
+            // Advance safe prefix across newly completed single-line entries
+            prevSafePrefix = Math.max(common, nextLines.length - 1)
+            return merged
+          }
+        }
+      }
+
+      const full = tokenize(code, id)
+      prevLines = nextLines
+      prevTokens = full
+      // Compute longest prefix free of multi-line delimiter boundaries
+      let safe = 0
+      for (let i = 0; i < nextLines.length - 1; i++) {
+        if (hasMultilineBoundaryToken(nextLines[i]!)) break
+        safe = i + 1
+      }
+      prevSafePrefix = safe
+      return full
     },
   }
 }

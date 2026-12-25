@@ -245,7 +245,104 @@ pub async fn api_login(
     }
 }
 
-pub async fn api_bootstrap(State(state): State<WebState>, headers: HeaderMap) -> Response {
+#[derive(Deserialize, Default)]
+pub struct BootstrapQuery {
+    #[serde(default)]
+    pub lite: Option<String>,
+}
+
+impl BootstrapQuery {
+    fn is_lite(&self) -> bool {
+        self.lite
+            .as_deref()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    }
+}
+
+fn static_schema_etag(bytes: &[u8]) -> String {
+    let hash = SecretVault::hash_secret(&String::from_utf8_lossy(bytes));
+    let prefix = hash.get(..16).unwrap_or(&hash);
+    format!("\"{prefix}\"")
+}
+
+fn cached_studio_schemas_bytes() -> &'static (Bytes, String) {
+    static CACHE: std::sync::OnceLock<(Bytes, String)> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        let payload = json!({
+            "presets": UiCustomization::builtin_presets(),
+            "chat_ui_presets": CHAT_UI_STYLE_PRESETS,
+            "global_theme_schema": GLOBAL_THEME_SCHEMA,
+            "studio_schema": STUDIO_SCHEMA,
+        });
+        let raw = Bytes::from(serde_json::to_vec(&payload).unwrap_or_default());
+        let etag = static_schema_etag(&raw);
+        (raw, etag)
+    })
+}
+
+fn cached_settings_static_value() -> &'static Value {
+    static CACHE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        json!({
+            "settings_schema": SETTINGS_STUDIO_SCHEMA,
+            "execution_policy_options": EXECUTION_POLICY_OPTIONS,
+            "browser_engine_options": BROWSER_ENGINE_OPTIONS,
+            "browser_launch_mode_options": BROWSER_LAUNCH_MODE_OPTIONS,
+        })
+    })
+}
+
+fn cached_full_static_schemas_value() -> &'static Value {
+    static CACHE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        json!({
+            "global_theme_schema": GLOBAL_THEME_SCHEMA,
+            "studio_schema": STUDIO_SCHEMA,
+            "settings_schema": SETTINGS_STUDIO_SCHEMA,
+        })
+    })
+}
+
+/// `GET /api/schemas/studio` — pre-serialized, immutable-ETag Studio & Theme schemas (lazy-loaded).
+pub async fn api_schemas_studio(headers: HeaderMap) -> Response {
+    let (bytes, etag) = cached_studio_schemas_bytes();
+    if let Some(inm) = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        && (inm.trim() == etag.as_str() || inm.split(',').any(|t| t.trim() == etag.as_str()))
+    {
+        return axum::response::Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(header::ETAG, etag.as_str())
+            .header(header::CACHE_CONTROL, "public, max-age=86400")
+            .body(axum::body::Body::empty())
+            .unwrap_or_else(|_| StatusCode::NOT_MODIFIED.into_response());
+    }
+    axum::response::Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ETAG, etag.as_str())
+        .header(header::CACHE_CONTROL, "public, max-age=86400")
+        .header(header::CONTENT_LENGTH, bytes.len())
+        .body(axum::body::Body::from(bytes.clone()))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// `GET /api/schemas/settings` — Settings studio schema + cached CLI agent discovery (lazy-loaded).
+pub async fn api_schemas_settings() -> Response {
+    let mut obj = cached_settings_static_value().clone();
+    if let Some(map) = obj.as_object_mut() {
+        map.insert("cli_agents".into(), json!(zenko_core::discover_cli_agents()));
+    }
+    Json(obj).into_response()
+}
+
+pub async fn api_bootstrap(
+    State(state): State<WebState>,
+    Query(q): Query<BootstrapQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let lite = q.is_lite();
     let authorized = is_authorized(&state, &headers);
     let active_profile = state
         .runtime
@@ -344,11 +441,13 @@ pub async fn api_bootstrap(State(state): State<WebState>, headers: HeaderMap) ->
         .unwrap_or(false);
     let mcp_servers = state.runtime.mcp_clients.list_status().await;
     let lsp_active = state.runtime.lsp.list_status().await;
-    let snap = state.runtime.snapshots.load_snapshot().ok();
+    // Instant O(1) snapshot summary — never blocks `/api/bootstrap` with a recursive workspace walk.
+    let (snapshot_tokens, skills_count) = state.runtime.snapshots.cached_summary();
     let log_counts = state.runtime.store.log_category_counts().unwrap_or_default();
 
     let mut payload = json!({
         "authorized": true,
+        "lite": lite,
         "config": cfg,
         "telemetry": telemetry,
         "sessions": sessions,
@@ -356,8 +455,6 @@ pub async fn api_bootstrap(State(state): State<WebState>, headers: HeaderMap) ->
         "profiles": profiles,
         "presets": UiCustomization::builtin_presets(),
         "chat_ui_presets": CHAT_UI_STYLE_PRESETS,
-        "global_theme_schema": GLOBAL_THEME_SCHEMA,
-        "studio_schema": STUDIO_SCHEMA,
         "providers": PROVIDER_REGISTRY,
         "concise_modes": CONCISE_MODE_REGISTRY,
         "minimalism_modes": CODE_MINIMALISM_REGISTRY,
@@ -381,8 +478,8 @@ pub async fn api_bootstrap(State(state): State<WebState>, headers: HeaderMap) ->
         "hub_dir": cfg.resolved_hub_dir().display().to_string(),
         "hub_categories": HUB_CATEGORIES,
         "task_kinds": TASK_KINDS,
-        "snapshot_tokens": snap.as_ref().map(|s| s.total_tokens_estimate).unwrap_or(0),
-        "skills_count": snap.as_ref().map(|s| s.skills.iter().filter(|k| k.enabled).count()).unwrap_or(0),
+        "snapshot_tokens": snapshot_tokens,
+        "skills_count": skills_count,
         "log_categories": LOG_CATEGORIES,
         "log_counts": log_counts,
         "logs_dir": state.runtime.log_sink.logs_dir().display().to_string(),
@@ -393,7 +490,6 @@ pub async fn api_bootstrap(State(state): State<WebState>, headers: HeaderMap) ->
     if let Some(obj) = payload.as_object_mut() {
         obj.insert("projects".into(), json!(projects));
         obj.insert("project_icons".into(), json!(zenko_core::CHAT_PROJECT_ICON_OPTIONS));
-        obj.insert("settings_schema".into(), json!(SETTINGS_STUDIO_SCHEMA));
         obj.insert("execution_policy_options".into(), json!(EXECUTION_POLICY_OPTIONS));
         obj.insert("browser_engine_options".into(), json!(BROWSER_ENGINE_OPTIONS));
         obj.insert("browser_launch_mode_options".into(), json!(BROWSER_LAUNCH_MODE_OPTIONS));
@@ -402,6 +498,18 @@ pub async fn api_bootstrap(State(state): State<WebState>, headers: HeaderMap) ->
             "openai_codex_oauth".into(),
             json!(state.oauth.status(&state.runtime.vault)),
         );
+        if !lite {
+            let static_schemas = cached_full_static_schemas_value();
+            if let Some(s) = static_schemas.get("global_theme_schema") {
+                obj.insert("global_theme_schema".into(), s.clone());
+            }
+            if let Some(s) = static_schemas.get("studio_schema") {
+                obj.insert("studio_schema".into(), s.clone());
+            }
+            if let Some(s) = static_schemas.get("settings_schema") {
+                obj.insert("settings_schema".into(), s.clone());
+            }
+        }
     }
     Json(payload).into_response()
 }

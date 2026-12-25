@@ -1,13 +1,52 @@
-import { createContext, forwardRef, useContext, type CSSProperties, type SVGAttributes } from 'react'
-import { motion, useReducedMotion, type TargetAndTransition } from 'motion/react'
 import {
-  ICON_PACK_META_MAP,
-  resolveVectorGlyph,
-  type IconHoverBehavior,
-  type SvgPrimitive,
-} from '@/lib/icon-packs'
+  createContext,
+  forwardRef,
+  useContext,
+  useEffect,
+  useSyncExternalStore,
+  type CSSProperties,
+  type SVGAttributes,
+} from 'react'
+import { motion, type TargetAndTransition } from 'motion/react'
+import type { IconHoverBehavior, SvgPrimitive } from '@/lib/icon-packs'
+import { useSharedReducedMotion } from '@/lib/linear-spring'
 import type { UiCustomization } from '@/lib/types'
 import { cn } from '@/lib/utils'
+
+type IconPacksModule = typeof import('@/lib/icon-packs')
+let loadedIconPacks: IconPacksModule | null = null
+let iconPacksPromise: Promise<IconPacksModule> | null = null
+const iconPacksListeners = new Set<() => void>()
+
+function ensureIconPacksLoaded(): void {
+  if (loadedIconPacks || iconPacksPromise) return
+  iconPacksPromise = import('@/lib/icon-packs').then((mod) => {
+    loadedIconPacks = mod
+    iconPacksListeners.forEach((fn) => fn())
+    return mod
+  })
+}
+
+function subscribeIconPacks(cb: () => void): () => void {
+  iconPacksListeners.add(cb)
+  return () => {
+    iconPacksListeners.delete(cb)
+  }
+}
+
+function useIconPacksModule(needed: boolean): IconPacksModule | null {
+  const mod = useSyncExternalStore(
+    subscribeIconPacks,
+    () => loadedIconPacks,
+    () => null,
+  )
+  useEffect(() => {
+    if (needed && !loadedIconPacks) {
+      ensureIconPacksLoaded()
+    }
+  }, [needed])
+  return mod
+}
 
 import ActivityRaw from 'lucide-react/dist/esm/icons/activity.js'
 import BellRaw from 'lucide-react/dist/esm/icons/bell.js'
@@ -248,11 +287,13 @@ export const ZenkoIcon = forwardRef<SVGSVGElement, ZenkoIconProps>(function Zenk
 ) {
   const ctxIcons = useZenkoIcons()
   const activeIcons = icons ?? ctxIcons
-  const reduce = useReducedMotion() ?? false
+  const reduce = useSharedReducedMotion()
 
   const resolved = activeIcons?.overrides?.[slot] || slot
   const pack = activeIcons?.pack || 'lucide'
-  const meta = ICON_PACK_META_MAP[pack]
+  const needsCustomPack = pack !== 'lucide' && pack !== 'pixel'
+  const iconPacksMod = useIconPacksModule(needsCustomPack)
+  const meta = iconPacksMod?.ICON_PACK_META_MAP[pack]
 
   const parsedExplicitStroke =
     typeof explicitStrokeWidth === 'number'
@@ -276,8 +317,8 @@ export const ZenkoIcon = forwardRef<SVGSVGElement, ZenkoIconProps>(function Zenk
         ? PULSO_HOVER_RECIPES[resolved] ?? HOVER_DEFAULT_BY_BEHAVIOR.pulso
         : HOVER_DEFAULT_BY_BEHAVIOR[hoverBehavior]
 
-  // 1. Authentic vector glyph packs (PulsoIcon, Iconsax, Hugeicons Animated, ItsHover, Tabler, AiCanvas, Humbleicons, Majesticons, Dooicons)
-  const glyph = resolveVectorGlyph(pack, resolved)
+  // 1. Authentic vector glyph packs (lazy-loaded on demand — 0 KB eager boot cost!)
+  const glyph = iconPacksMod ? iconPacksMod.resolveVectorGlyph(pack, resolved) : null
   if (glyph) {
     const isFillPack = meta?.fillMode === 'fill'
     const iconStyle = activeIcons?.style || 'outline'

@@ -17,11 +17,61 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use tower_http::CompressionLevel;
+use tower_http::compression::predicate::{DefaultPredicate, Predicate};
 use tower_http::compression::CompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
 use tracing::info;
-use zenko_core::{DEFAULT_SHUTDOWN_GRACE_SECS, Result, ZenkoError};
+use zenko_core::{
+    DEFAULT_SHUTDOWN_GRACE_SECS, IMMUTABLE_STATIC_FILES, IMMUTABLE_STATIC_PREFIXES, Result,
+    ZenkoError,
+};
 use zenko_runtime::AgentRuntime;
+
+/// Marker extension placed on zero-copy embedded assets served over loopback (`127.0.0.1` /
+/// `localhost`) so `CompressionLayer` delivers raw `.rodata` slices directly with exact
+/// `Content-Length` and zero on-the-fly `flate2` CPU/buffer overhead.
+#[derive(Clone, Copy)]
+struct LoopbackDirectAsset;
+
+#[derive(Clone, Default)]
+struct LoopbackAwareCompression {
+    inner: DefaultPredicate,
+}
+
+impl Predicate for LoopbackAwareCompression {
+    fn should_compress<B: axum::body::HttpBody>(&self, response: &axum::http::Response<B>) -> bool {
+        if response.extensions().get::<LoopbackDirectAsset>().is_some() {
+            return false;
+        }
+        if let Some(ct) = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            && (ct.starts_with("font/") || ct.starts_with("image/") || ct.starts_with("video/") || ct.starts_with("audio/"))
+        {
+            return false;
+        }
+        self.inner.should_compress(response)
+    }
+}
+
+fn is_loopback_request(headers: &HeaderMap) -> bool {
+    match headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
+        None => true,
+        Some(raw) => {
+            let host = raw
+                .strip_prefix('[')
+                .and_then(|s| s.split(']').next())
+                .unwrap_or_else(|| raw.split(':').next().unwrap_or(raw));
+            matches!(host, "127.0.0.1" | "localhost" | "::1")
+        }
+    }
+}
+
+fn is_immutable_static_path(path: &str) -> bool {
+    IMMUTABLE_STATIC_PREFIXES.iter().any(|p| path.starts_with(p))
+        || IMMUTABLE_STATIC_FILES.contains(&path)
+}
 
 #[derive(Embed)]
 #[folder = "../../webui/dist"]
@@ -66,17 +116,23 @@ fn serve_embedded_asset(
             .unwrap_or_else(|_| StatusCode::NOT_MODIFIED.into_response());
     }
     // Zero-copy static body from binary `.rodata` in release builds (`Cow::Borrowed`)
+    let content_len = asset.data.len();
     let body = match asset.data {
         Cow::Borrowed(slice) => Body::from(slice),
         Cow::Owned(vec) => Body::from(vec),
     };
-    Response::builder()
+    let mut resp = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime)
         .header(header::CACHE_CONTROL, cache_control)
         .header(header::ETAG, etag)
+        .header(header::CONTENT_LENGTH, content_len)
         .body(body)
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    if is_loopback_request(req_headers) {
+        resp.extensions_mut().insert(LoopbackDirectAsset);
+    }
+    resp
 }
 
 async fn serve_spa(headers: HeaderMap, uri: Uri) -> Response {
@@ -101,10 +157,9 @@ async fn serve_spa(headers: HeaderMap, uri: Uri) -> Response {
 
     if let Some(asset) = EmbeddedWebAssets::get(path) {
         let mime = mime_guess::from_path(path).first_or_octet_stream();
-        let cache = if path.starts_with("assets/") {
-            "public, max-age=31536000, immutable"
-        } else {
-            "no-cache"
+        let cache = match is_immutable_static_path(path) {
+            true => "public, max-age=31536000, immutable",
+            false => "no-cache",
         };
         return serve_embedded_asset(&headers, asset, mime.as_ref(), cache);
     }
@@ -126,6 +181,8 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/health", get(api::api_health))
         .route("/api/login", post(api::api_login))
         .route("/api/bootstrap", get(api::api_bootstrap))
+        .route("/api/schemas/studio", get(api::api_schemas_studio))
+        .route("/api/schemas/settings", get(api::api_schemas_settings))
         .route("/api/webhooks/{source}", post(api::api_webhook_ingest));
 
     let protected_routes = Router::new()
@@ -652,7 +709,11 @@ pub fn build_router(state: WebState) -> Router {
         .layer(RequestBodyLimitLayer::new(
             zenko_core::WEBUI_MAX_REQUEST_BODY_BYTES,
         ))
-        .layer(CompressionLayer::new().quality(CompressionLevel::Fastest))
+        .layer(
+            CompressionLayer::new()
+                .quality(CompressionLevel::Fastest)
+                .compress_when(LoopbackAwareCompression::default()),
+        )
         .with_state(state)
 }
 
@@ -842,7 +903,7 @@ mod tests {
         let global_theme_cats = boot_json["global_theme_schema"]
             .as_array()
             .expect("global_theme_schema array");
-        assert_eq!(global_theme_cats.len(), 3);
+        assert_eq!(global_theme_cats.len(), zenko_core::GLOBAL_THEME_SCHEMA.len());
         let schema_cats = boot_json["studio_schema"]
             .as_array()
             .expect("studio_schema array");
@@ -1809,5 +1870,254 @@ mod tests {
         assert!(!api::has_parent_dir_component("Q4..final.pdf"));
         assert!(api::has_parent_dir_component("../secret.pdf"));
         assert!(api::has_parent_dir_component("sub/../secret.pdf"));
+    }
+
+    #[tokio::test]
+    async fn bench_desktop_hot_paths() {
+        let dir = std::env::temp_dir().join(format!("zenko_perf_bench_{}", zenko_core::new_id()));
+        let mut cfg = ZenkoConfig::default();
+        cfg.general.data_dir = dir.display().to_string();
+        cfg.general.hub_dir = dir.join("hub").display().to_string();
+        cfg.general.workspace_dir = dir.display().to_string();
+        cfg.general.setup_completed = true;
+        cfg.webui.require_auth = false;
+
+        let (rt, _logs) =
+            AgentRuntime::build(dir.join("zenko.toml"), cfg.clone()).expect("build runtime");
+
+        // Seed 10 encrypted vault keys
+        for i in 0..10 {
+            rt.vault
+                .set(&format!("BENCH_PROVIDER_KEY_{i}"), "sk-bench-0123456789abcdef9999")
+                .expect("seed vault");
+        }
+        rt.vault
+            .set(zenko_core::VAULT_KEY_OPENROUTER, "sk-or-v1-bench-0123456789abcdef")
+            .expect("seed or");
+
+        // Seed 80 root sessions + 1 big 200-event branched session
+        for i in 0..80 {
+            let _ = rt.store.create_session(
+                &format!("Benchmark Chat #{i}"),
+                zenko_core::SESSION_CHANNEL_WEBUI,
+                None,
+                None,
+                zenko_core::PermissionMode::Autonomous,
+            );
+        }
+        let big = rt
+            .store
+            .create_session(
+                "Long Engineering Session",
+                zenko_core::SESSION_CHANNEL_WEBUI,
+                None,
+                None,
+                zenko_core::PermissionMode::Autonomous,
+            )
+            .expect("big session");
+        let mut parent: Option<String> = None;
+        for i in 0..200 {
+            let role = if i % 2 == 0 {
+                zenko_core::EventRole::User
+            } else {
+                zenko_core::EventRole::Assistant
+            };
+            let ev = rt
+                .store
+                .append_event(
+                    &big.id,
+                    parent.as_deref(),
+                    role,
+                    zenko_core::EventKind::Message,
+                    serde_json::json!({
+                        "text": format!("Turn {i}: Detailed engineering response with code and analysis payload.")
+                    }),
+                    &zenko_core::UsageStats::default(),
+                )
+                .expect("append event");
+            if i % 20 == 5 {
+                // Add an alternate sibling branch off the same parent
+                let _ = rt.store.append_event(
+                    &big.id,
+                    parent.as_deref(),
+                    role,
+                    zenko_core::EventKind::Message,
+                    serde_json::json!({ "text": format!("Alternate branch at {i}") }),
+                    &zenko_core::UsageStats::default(),
+                );
+                // Re-point head back to the primary branch event
+                let _ = rt.store.set_session_head(&big.id, Some(&ev.id));
+            }
+            parent = Some(ev.id);
+        }
+
+        let shutdown = CancellationToken::new();
+        let app = build_router(WebState {
+            runtime: rt.clone(),
+            telegram_reload: Arc::new(Notify::new()),
+            shutdown: shutdown.clone(),
+            oauth: api::OpenAiOAuthFlowManager::default(),
+        });
+
+        // 1. Vault 50x reads benchmark
+        let t_vault = std::time::Instant::now();
+        for _ in 0..25 {
+            let _ = rt.vault.has(zenko_core::VAULT_KEY_OPENROUTER);
+            let _ = rt.vault.masked_preview(zenko_core::VAULT_KEY_OPENROUTER);
+        }
+        let vault_ms = t_vault.elapsed().as_secs_f64() * 1000.0;
+
+        // 2. SQLite reopen + migrate benchmark
+        let db_path = cfg.db_path();
+        let t_db = std::time::Instant::now();
+        let _reopened = zenko_memory::SqliteStore::open(&db_path).expect("reopen sqlite");
+        let sqlite_reopen_ms = t_db.elapsed().as_secs_f64() * 1000.0;
+
+        // 3. GET /api/bootstrap benchmark (3 runs)
+        let mut boot_times = Vec::new();
+        let mut boot_bytes = 0usize;
+        for _ in 0..3 {
+            let t0 = std::time::Instant::now();
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/bootstrap")
+                        .body(Body::empty())
+                        .expect("boot req"),
+                )
+                .await
+                .expect("boot resp");
+            assert_eq!(resp.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+                .await
+                .expect("boot body");
+            boot_bytes = bytes.len();
+            boot_times.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        boot_times.sort_by(|a, b| a.total_cmp(b));
+
+        // 3b. GET /api/bootstrap?lite=1 + GET /api/schemas/studio ETag 304
+        let mut lite_times = Vec::new();
+        let mut lite_bytes = 0usize;
+        for _ in 0..3 {
+            let t0 = std::time::Instant::now();
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/bootstrap?lite=1")
+                        .body(Body::empty())
+                        .expect("lite boot req"),
+                )
+                .await
+                .expect("lite boot resp");
+            assert_eq!(resp.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+                .await
+                .expect("lite boot body");
+            lite_bytes = bytes.len();
+            lite_times.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        lite_times.sort_by(|a, b| a.total_cmp(b));
+
+        let studio_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/schemas/studio")
+                    .body(Body::empty())
+                    .expect("studio schema req"),
+            )
+            .await
+            .expect("studio schema resp");
+        assert_eq!(studio_resp.status(), StatusCode::OK);
+        let studio_etag = studio_resp
+            .headers()
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .expect("studio etag")
+            .to_string();
+        let studio_304 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/schemas/studio")
+                    .header(header::IF_NONE_MATCH, studio_etag)
+                    .body(Body::empty())
+                    .expect("studio 304 req"),
+            )
+            .await
+            .expect("studio 304 resp");
+        assert_eq!(studio_304.status(), StatusCode::NOT_MODIFIED);
+
+        // 4. GET /api/sessions/{big.id} benchmark (3 runs, 200 events + 10 branches)
+        let mut sess_times = Vec::new();
+        let mut sess_bytes = 0usize;
+        for _ in 0..3 {
+            let t0 = std::time::Instant::now();
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/sessions/{}", big.id))
+                        .body(Body::empty())
+                        .expect("sess req"),
+                )
+                .await
+                .expect("sess resp");
+            assert_eq!(resp.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+                .await
+                .expect("sess body");
+            sess_bytes = bytes.len();
+            let parsed: serde_json::Value = serde_json::from_slice(&bytes).expect("sess json");
+            assert_eq!(parsed["events"].as_array().map(Vec::len), Some(200));
+            // Every branched turn must report 2 siblings cleanly
+            let multi_sibling_count = parsed["siblings"]
+                .as_object()
+                .map(|m| m.values().filter(|v| v.as_array().is_some_and(|a| a.len() == 2)).count())
+                .unwrap_or(0);
+            assert_eq!(multi_sibling_count, 10);
+            sess_times.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        sess_times.sort_by(|a, b| a.total_cmp(b));
+
+        // 5. Static asset cache-control & log noise check
+        let logs_before = rt.logs.recent(500).len();
+        let font_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/fonts/ObelMono-VF.woff2")
+                    .body(Body::empty())
+                    .expect("font req"),
+            )
+            .await
+            .expect("font resp");
+        let font_cc = font_resp
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let logs_delta = rt.logs.recent(500).len().saturating_sub(logs_before);
+
+        println!(
+            "BENCH_METRICS vault_50_ms={:.2} sqlite_reopen_ms={:.2} bootstrap_med_ms={:.2} bootstrap_kb={:.1} bootstrap_lite_med_ms={:.2} bootstrap_lite_kb={:.1} session200_med_ms={:.2} session200_kb={:.1} font_cc={:?} asset_log_delta={}",
+            vault_ms,
+            sqlite_reopen_ms,
+            boot_times[1],
+            boot_bytes as f64 / 1024.0,
+            lite_times[1],
+            lite_bytes as f64 / 1024.0,
+            sess_times[1],
+            sess_bytes as f64 / 1024.0,
+            font_cc,
+            logs_delta
+        );
+
+        shutdown.cancel();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

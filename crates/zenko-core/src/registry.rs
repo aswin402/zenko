@@ -1993,7 +1993,20 @@ pub struct CliAgentStatus {
 }
 
 pub fn discover_cli_agents() -> Vec<CliAgentStatus> {
-    CLI_AGENT_REGISTRY
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<CliAgentStatus>)>>> = OnceLock::new();
+    let ttl = Duration::from_secs(crate::CLI_AGENT_DISCOVERY_CACHE_TTL_SECS);
+    let slot = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = slot.lock()
+        && let Some((ts, cached)) = guard.as_ref()
+        && ts.elapsed() < ttl
+    {
+        return cached.clone();
+    }
+
+    let fresh: Vec<CliAgentStatus> = CLI_AGENT_REGISTRY
         .iter()
         .map(|d| {
             let resolved = resolve_cli_binary(d.binary);
@@ -2010,7 +2023,12 @@ pub fn discover_cli_agents() -> Vec<CliAgentStatus> {
                 binary_path: resolved.map(|p| p.display().to_string()),
             }
         })
-        .collect()
+        .collect();
+
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some((Instant::now(), fresh.clone()));
+    }
+    fresh
 }
 
 /// Declarative English conciseness profile descriptor (shared by prompt builder, runtime, CLI, and WebUI).

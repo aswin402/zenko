@@ -80,10 +80,18 @@ pub fn spawn_background_services(
         }
     });
 
-    // Non-blocking zero-LLM Zenko Shield security preflight on daemon boot (<5ms)
+    // Non-blocking zero-LLM Zenko Shield security preflight (deferred slightly & run on
+    // blocking pool so cold startup / first `/api/bootstrap` never competes with repo walks).
     let shield_rt = runtime.clone();
+    let shield_cancel = cancel.clone();
     tokio::spawn(async move {
-        if let Ok(rep) = shield_rt.run_harness_audit(None) {
+        tokio::select! {
+            biased;
+            _ = shield_cancel.cancelled() => return,
+            _ = tokio::time::sleep(std::time::Duration::from_millis(600)) => {}
+        }
+        let audit_rt = shield_rt.clone();
+        if let Ok(Ok(rep)) = tokio::task::spawn_blocking(move || audit_rt.run_harness_audit(None)).await {
             let (dir, tone, msg) = match rep.critical_count > 0 || rep.high_count > 0 {
                 true => {
                     let mut top_ids: Vec<&str> = Vec::with_capacity(4);

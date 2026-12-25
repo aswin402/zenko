@@ -5,7 +5,7 @@ import {
   resolveUiFontStack,
 } from './fonts'
 import { syncComponentChromeStyleTag } from './chrome'
-import { SIGNATURE_COMPONENT_CHROME } from './zenko-styles'
+import { SIGNATURE_COMPONENT_CHROME } from './signature-chrome'
 import {
   ZENKO_DEFAULT_ACCENT_HEX,
   buildThemedKitsuneFaviconSvg,
@@ -727,6 +727,19 @@ export function setByPath(obj: any, path: string, value: any): void {
   cur[leaf] = value
 }
 
+export const DEFAULT_TOAST_NOTIFICATIONS: import('./types').ToastNotificationsConfig = {
+  enabled: true,
+  turn_completed: false,
+  task_completed: true,
+  clarifications: true,
+  approvals: true,
+  skills_workflows: true,
+  memory_graph: true,
+  research_vault: true,
+  system_actions: true,
+  errors: true,
+}
+
 export async function api<T = any>(url: string, opts: RequestInit = {}): Promise<T> {
   const { headers, ...rest } = opts
   const res = await fetch(url, {
@@ -867,6 +880,16 @@ export function applyUiCustomization(cfg: UiCustomization) {
       : cfg.mode
   root.dataset.mode = resolvedMode
   root.classList.toggle('dark', resolvedMode !== 'light')
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(
+        'zenko:boot:theme',
+        JSON.stringify({ bg: c.background, fg: c.foreground, mode: resolvedMode }),
+      )
+    }
+  } catch {
+    /* ignore storage errors */
+  }
   root.dataset.surface = cfg.surface.card_style
   root.dataset.cardBorder = cfg.surface.card_border_style || 'inherit'
   root.dataset.cardBg = cfg.surface.card_bg_style || 'inherit'

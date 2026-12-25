@@ -224,6 +224,41 @@ impl WriteEpochReadCache {
         created
     }
 
+    /// Evicts expired TTL cache entries across all sessions and drops empty idle buckets.
+    pub fn sweep_expired(&self) -> usize {
+        let Ok(mut map) = self.sessions.lock() else {
+            return 0;
+        };
+        let mut removed = 0usize;
+        let ttl = self.ttl;
+        let stale_bucket_age = ttl.saturating_mul(4).max(Duration::from_secs(60));
+        let mut empty_sessions = Vec::new();
+        for (sid, bucket) in map.iter() {
+            if let Ok(mut entries) = bucket.entries.lock() {
+                let before = entries.len();
+                entries.retain(|_, entry| entry.inserted_at.elapsed() < ttl);
+                removed = removed.saturating_add(before.saturating_sub(entries.len()));
+                let is_empty = entries.is_empty();
+                drop(entries);
+                if let Ok(mut args) = bucket.last_safe_args.lock() {
+                    args.retain(|_, (_, ts)| ts.elapsed() < stale_bucket_age);
+                }
+                if is_empty
+                    && bucket
+                        .last_touched
+                        .lock()
+                        .is_ok_and(|t| t.elapsed() >= stale_bucket_age)
+                {
+                    empty_sessions.push(sid.clone());
+                }
+            }
+        }
+        for sid in empty_sessions {
+            map.remove(&sid);
+        }
+        removed
+    }
+
     /// Snapshots the session's current `write_epoch` in O(1) before executing a read tool.
     pub fn current_epoch(&self, session_id: &str) -> u64 {
         self.bucket(session_id)

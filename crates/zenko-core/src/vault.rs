@@ -10,9 +10,30 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
+use std::time::SystemTime;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+fn read_file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(FileStamp {
+        modified: meta.modified().ok(),
+        len: meta.len(),
+    })
+}
+
+struct VaultCacheEntry {
+    vault_stamp: Option<FileStamp>,
+    key_stamp: Option<FileStamp>,
+    map: BTreeMap<String, Zeroizing<String>>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct VaultEnvelope {
@@ -36,6 +57,7 @@ pub struct SecretVault {
     vault_path: PathBuf,
     key_path: PathBuf,
     write_lock: Mutex<()>,
+    cache: RwLock<Option<VaultCacheEntry>>,
 }
 
 impl SecretVault {
@@ -44,6 +66,70 @@ impl SecretVault {
             vault_path: vault_path.into(),
             key_path: key_path.into(),
             write_lock: Mutex::new(()),
+            cache: RwLock::new(None),
+        }
+    }
+
+    fn current_stamps(&self) -> (Option<FileStamp>, Option<FileStamp>) {
+        (read_file_stamp(&self.vault_path), read_file_stamp(&self.key_path))
+    }
+
+    /// Reads the decrypted vault map using an in-memory `RwLock` cache validated by
+    /// lightweight `stat()` stamps on both `vault.enc` and `vault.key` (zero disk reads or
+    /// ChaCha20 decrypts on cache hit; fails closed immediately if `vault.key` is removed).
+    fn with_cached_map<R>(
+        &self,
+        f: impl FnOnce(&BTreeMap<String, Zeroizing<String>>) -> R,
+    ) -> Result<R> {
+        let (v_stamp, k_stamp) = self.current_stamps();
+        if let Ok(guard) = self.cache.read()
+            && let Some(entry) = guard.as_ref()
+            && entry.vault_stamp == v_stamp
+            && entry.key_stamp == k_stamp
+        {
+            return Ok(f(&entry.map));
+        }
+        let _wguard = self
+            .write_lock
+            .lock()
+            .map_err(|_| ZenkoError::Vault("vault lock poisoned".into()))?;
+        // Double-check after acquiring write lock to avoid thundering-herd decrypts.
+        let (v_stamp, k_stamp) = self.current_stamps();
+        if let Ok(guard) = self.cache.read()
+            && let Some(entry) = guard.as_ref()
+            && entry.vault_stamp == v_stamp
+            && entry.key_stamp == k_stamp
+        {
+            return Ok(f(&entry.map));
+        }
+        let raw_map = self.load_map()?;
+        let zeroized: BTreeMap<String, Zeroizing<String>> = raw_map
+            .into_iter()
+            .map(|(k, v)| (k, Zeroizing::new(v)))
+            .collect();
+        let out = f(&zeroized);
+        if let Ok(mut guard) = self.cache.write() {
+            *guard = Some(VaultCacheEntry {
+                vault_stamp: v_stamp,
+                key_stamp: k_stamp,
+                map: zeroized,
+            });
+        }
+        Ok(out)
+    }
+
+    fn refresh_cache_locked(&self, map: &BTreeMap<String, String>) {
+        let (v_stamp, k_stamp) = self.current_stamps();
+        let zeroized: BTreeMap<String, Zeroizing<String>> = map
+            .iter()
+            .map(|(k, v)| (k.clone(), Zeroizing::new(v.clone())))
+            .collect();
+        if let Ok(mut guard) = self.cache.write() {
+            *guard = Some(VaultCacheEntry {
+                vault_stamp: v_stamp,
+                key_stamp: k_stamp,
+                map: zeroized,
+            });
         }
     }
 
@@ -147,16 +233,13 @@ impl SecretVault {
             .map_err(|_| ZenkoError::Vault("vault lock poisoned".into()))?;
         let mut map = self.load_map()?;
         map.insert(name.to_string(), value.to_string());
-        self.save_map(&map)
+        self.save_map(&map)?;
+        self.refresh_cache_locked(&map);
+        Ok(())
     }
 
     pub fn get(&self, name: &str) -> Result<Option<Zeroizing<String>>> {
-        let _guard = self
-            .write_lock
-            .lock()
-            .map_err(|_| ZenkoError::Vault("vault lock poisoned".into()))?;
-        let map = self.load_map()?;
-        Ok(map.get(name).cloned().map(Zeroizing::new))
+        self.with_cached_map(|map| map.get(name).cloned())
     }
 
     pub fn remove(&self, name: &str) -> Result<bool> {
@@ -166,17 +249,15 @@ impl SecretVault {
             .map_err(|_| ZenkoError::Vault("vault lock poisoned".into()))?;
         let mut map = self.load_map()?;
         let removed = map.remove(name).is_some();
-        if removed { self.save_map(&map)? }
+        if removed {
+            self.save_map(&map)?;
+            self.refresh_cache_locked(&map);
+        }
         Ok(removed)
     }
 
     pub fn has(&self, name: &str) -> Result<bool> {
-        let _guard = self
-            .write_lock
-            .lock()
-            .map_err(|_| ZenkoError::Vault("vault lock poisoned".into()))?;
-        let map = self.load_map()?;
-        Ok(map.contains_key(name))
+        self.with_cached_map(|map| map.contains_key(name))
     }
 
     /// Returns a safe, non-reversible masked preview (e.g., `sk-o••••9f2a`) for UI inventory
@@ -201,13 +282,9 @@ impl SecretVault {
         let exists = self.vault_path.exists();
         let vault_bytes = std::fs::metadata(&self.vault_path).map(|m| m.len()).unwrap_or(0);
         let key_bytes = std::fs::metadata(&self.key_path).map(|m| m.len()).unwrap_or(0);
-        let key_names = match self.write_lock.lock() {
-            Ok(_guard) => self
-                .load_map()
-                .map(|m| m.keys().cloned().collect::<Vec<_>>())
-                .unwrap_or_default(),
-            Err(_) => Vec::new(),
-        };
+        let key_names = self
+            .with_cached_map(|m| m.keys().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
         VaultStats {
             exists,
             encrypted: exists && self.key_path.exists(),
@@ -221,12 +298,13 @@ impl SecretVault {
 
     /// Returns all currently stored secret values (used strictly in-memory by the log redactor).
     pub fn all_values(&self) -> Vec<String> {
-        let Ok(_guard) = self.write_lock.lock() else {
-            return Vec::new();
-        };
-        self.load_map()
-            .map(|map| map.into_values().filter(|v| v.len() >= 6).collect())
-            .unwrap_or_default()
+        self.with_cached_map(|map| {
+            map.values()
+                .filter(|v| v.len() >= 6)
+                .map(|v| v.to_string())
+                .collect()
+        })
+        .unwrap_or_default()
     }
 
     pub fn generate_token(bytes: usize) -> String {

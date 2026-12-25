@@ -939,27 +939,32 @@ impl AgentRuntime {
                 if cp_cfg.enabled {
                     let _ = cp_mgr.prune_checkpoints(&cp_cfg).await;
                 }
-                // One-time migration of oversized legacy raw `models.dev` JSON (~6.8 MB) into
-                // compact Zenko-only index (~145 KB), reclaiming DB + WAL disk & RAM overhead.
-                let _ = tokio::task::spawn_blocking(move || {
-                    if let Ok(Some(len)) = bg_store.kv_value_len(MODEL_KV_REGISTRY_KEY) {
-                        if len >= MODEL_KV_LEGACY_COMPACT_THRESHOLD_BYTES {
-                            if let Ok(Some(raw)) = bg_store.get_kv(MODEL_KV_REGISTRY_KEY)
-                                && let Some(compact) =
-                                    CompactModelRegistry::parse_raw_models_dev_bytes(raw.as_bytes())
-                                && let Some(compact_json) = compact.to_compact_json()
-                            {
-                                let _ = bg_store.set_kv(MODEL_KV_COMPACT_REGISTRY_KEY, &compact_json);
+                    // Defer heavy VACUUM / host sync past initial UI boot so cold startup &
+                    // first `/api/bootstrap` never contend on the SQLite mutex.
+                    tokio::time::sleep(Duration::from_secs(zenko_core::STARTUP_VACUUM_DELAY_SECS))
+                        .await;
+                    let _ = tokio::task::spawn_blocking(move || {
+                        if let Ok(Some(len)) = bg_store.kv_value_len(MODEL_KV_REGISTRY_KEY) {
+                            if len >= MODEL_KV_LEGACY_COMPACT_THRESHOLD_BYTES {
+                                if let Ok(Some(raw)) = bg_store.get_kv(MODEL_KV_REGISTRY_KEY)
+                                    && let Some(compact) =
+                                        CompactModelRegistry::parse_raw_models_dev_bytes(
+                                            raw.as_bytes(),
+                                        )
+                                    && let Some(compact_json) = compact.to_compact_json()
+                                {
+                                    let _ = bg_store
+                                        .set_kv(MODEL_KV_COMPACT_REGISTRY_KEY, &compact_json);
+                                }
+                                let _ = bg_store.delete_kv(MODEL_KV_REGISTRY_KEY);
+                            } else {
+                                let _ = bg_store.delete_kv(MODEL_KV_REGISTRY_KEY);
                             }
-                            let _ = bg_store.delete_kv(MODEL_KV_REGISTRY_KEY);
-                        } else {
-                            let _ = bg_store.delete_kv(MODEL_KV_REGISTRY_KEY);
                         }
-                    }
-                    let _ = bg_store.vacuum_if_bloated();
-                    let _ = zenko_memory::sync_host_environment(&bg_store, &zp_ws, false);
-                })
-                .await;
+                        let _ = bg_store.vacuum_if_bloated();
+                        let _ = zenko_memory::sync_host_environment(&bg_store, &zp_ws, false);
+                    })
+                    .await;
             });
         }
 
@@ -1261,6 +1266,8 @@ impl AgentRuntime {
                     let _ = self.lsp.evict_idle().await;
                     let _ = self.mcp_clients.evict_idle().await;
                     let _ = self.pty.reap_idle().await;
+                    let _ = self.read_cache.sweep_expired();
+                    self.evict_idle_session_maps();
                     if ticks.is_multiple_of(IDLE_DB_COMPACT_EVERY_TICKS) {
                         self.provider.evict_expired_metadata_cache();
                         if let Ok(mut guard) = self.cached_models.lock()
@@ -1284,6 +1291,52 @@ impl AgentRuntime {
                     }
                 }
             }
+        }
+    }
+
+    /// Reclaims expired in-memory session caches and trims idle SQLite page-cache memory
+    /// (called periodically by the idle reaper and immediately on Desktop Tray hibernation).
+    pub fn compact_idle_memory(&self) {
+        let _ = self.read_cache.sweep_expired();
+        self.evict_idle_session_maps();
+        self.provider.evict_expired_metadata_cache();
+        let is_idle = self
+            .active_cancels
+            .lock()
+            .map(|g| g.is_empty())
+            .unwrap_or(false);
+        if is_idle {
+            let _ = self.store.compact_wal();
+        }
+    }
+
+    fn evict_idle_session_maps(&self) {
+        let active: HashSet<String> = self
+            .active_cancels
+            .lock()
+            .map(|g| g.keys().cloned().collect())
+            .unwrap_or_default();
+        let cap = zenko_core::RUNTIME_IDLE_MAP_MAX_ENTRIES;
+
+        if let Ok(mut g) = self.session_controls.lock()
+            && g.len() > cap
+        {
+            g.retain(|sid, _| active.contains(sid));
+        }
+        if let Ok(mut g) = self.activated_deferred.lock()
+            && g.len() > cap
+        {
+            g.retain(|sid, _| active.contains(sid));
+        }
+        if let Ok(mut g) = self.frozen_tool_demotions.lock()
+            && g.len() > cap
+        {
+            g.retain(|sid, _| active.contains(sid));
+        }
+        if let Ok(mut g) = self.memory_deltas.lock()
+            && g.len() > cap
+        {
+            g.retain(|sid, _| active.contains(sid));
         }
     }
 

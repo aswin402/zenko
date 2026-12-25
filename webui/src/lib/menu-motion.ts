@@ -1,4 +1,5 @@
 import type { TargetAndTransition, Transition } from 'motion/react'
+import { isZenkoDesktop } from '@/lib/desktop'
 
 export type MenuOpenAnimationKey =
   | 'transitions_dropdown'
@@ -119,50 +120,88 @@ export function resolveMenuOpenMotion(
         mass: 0.82,
       },
     },
-    blur_rise: {
-      initial: {
-        opacity: 0,
-        scale: 0.95,
-        x: Math.round(vec.x * 1.1),
-        y: Math.round(vec.y * 1.35),
-        filter: 'blur(10px)',
-      },
-      animate: {
-        opacity: 1,
-        scale: 1,
-        x: 0,
-        y: 0,
-        filter: 'blur(0px)',
-      },
-      transition: {
-        duration: 0.28,
-        ease: [0.22, 1, 0.36, 1],
-      },
-    },
-    gooey_morph: {
-      initial: {
-        opacity: 0,
-        scaleX: 0.88,
-        scaleY: 0.76,
-        x: vec.x,
-        y: Math.round(vec.y * 1.15),
-        filter: 'blur(7px)',
-      },
-      animate: {
-        opacity: 1,
-        scaleX: 1,
-        scaleY: 1,
-        x: 0,
-        y: 0,
-        filter: 'blur(0px)',
-      },
-      transition: {
-        type: 'spring',
-        stiffness: 380,
-        damping: 23,
-        mass: 0.88,
-      },
-    },
+    blur_rise: isZenkoDesktop()
+      ? {
+          initial: {
+            opacity: 0,
+            scale: 0.96,
+            x: Math.round(vec.x * 1.1),
+            y: Math.round(vec.y * 1.25),
+          },
+          animate: {
+            opacity: 1,
+            scale: 1,
+            x: 0,
+            y: 0,
+          },
+          transition: {
+            duration: 0.2,
+            ease: [0.22, 1, 0.36, 1],
+          },
+        }
+      : {
+          initial: {
+            opacity: 0,
+            scale: 0.95,
+            x: Math.round(vec.x * 1.1),
+            y: Math.round(vec.y * 1.35),
+            filter: 'blur(10px)',
+          },
+          animate: {
+            opacity: 1,
+            scale: 1,
+            x: 0,
+            y: 0,
+            filter: 'blur(0px)',
+          },
+          transition: {
+            duration: 0.28,
+            ease: [0.22, 1, 0.36, 1],
+          },
+        },
+    gooey_morph: isZenkoDesktop()
+      ? {
+          initial: {
+            opacity: 0,
+            scale: 0.94,
+            x: vec.x,
+            y: Math.round(vec.y * 1.1),
+          },
+          animate: {
+            opacity: 1,
+            scale: 1,
+            x: 0,
+            y: 0,
+          },
+          transition: {
+            duration: 0.2,
+            ease: [0.22, 1, 0.36, 1],
+          },
+        }
+      : {
+          initial: {
+            opacity: 0,
+            scaleX: 0.88,
+            scaleY: 0.76,
+            x: vec.x,
+            y: Math.round(vec.y * 1.15),
+            filter: 'blur(7px)',
+          },
+          animate: {
+            opacity: 1,
+            scaleX: 1,
+            scaleY: 1,
+            x: 0,
+            y: 0,
+            filter: 'blur(0px)',
+          },
+          transition: {
+            type: 'spring',
+            stiffness: 380,
+            damping: 23,
+            mass: 0.88,
+          },
+        },
     slide_glide: {
       initial: {
         opacity: 0,

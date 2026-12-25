@@ -117,9 +117,15 @@ impl TelegramGateway {
                 break;
             }
             let cfg = self.runtime.config();
+            if !cfg.telegram.enabled {
+                self.runtime.set_telegram_connected(false);
+                tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    _ = self.reload_notify.notified() => continue,
+                }
+            }
             let token_opt = self.runtime.vault.get(VAULT_KEY_TELEGRAM).ok().flatten();
-
-            if !cfg.telegram.enabled || token_opt.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true) {
+            if token_opt.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true) {
                 self.runtime.set_telegram_connected(false);
                 tokio::select! {
                     _ = cancel.cancelled() => break,

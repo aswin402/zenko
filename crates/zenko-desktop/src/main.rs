@@ -13,7 +13,8 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use constants::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, DESKTOP_TOKIO_MAX_WORKERS, DESKTOP_WINDOW_TITLE,
-    MAIN_WINDOW_LABEL, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WINDOW_BG_RGBA, WINDOW_ICON_PNG,
+    GLIBC_MALLOC_ARENA_MAX, JSC_JIT_MEMORY_CAP_BYTES, MAIN_WINDOW_LABEL, MIN_WINDOW_HEIGHT,
+    MIN_WINDOW_WIDTH, WEBKIT_MEMORY_LIMIT_MB, WINDOW_BG_RGBA, WINDOW_ICON_PNG,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -62,9 +63,26 @@ fn build_bounded_runtime() -> Result<tokio::runtime::Runtime> {
     let workers = available.clamp(2, DESKTOP_TOKIO_MAX_WORKERS);
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
+        .max_blocking_threads(zenko_core::DEFAULT_TOKIO_BLOCKING_THREADS)
         .enable_all()
         .build()
         .context("failed to initialize bounded Tokio runtime for zenko-desktop")
+}
+
+/// Applies conservative Linux glibc & JavaScriptCore memory bounds before any threads spawn.
+fn configure_process_memory_env() {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: Called at the very start of `main()` before Tokio or GTK spawns any threads.
+        unsafe {
+            if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+                std::env::set_var("MALLOC_ARENA_MAX", GLIBC_MALLOC_ARENA_MAX);
+            }
+            if std::env::var_os("JSC_jitMemoryReservationSize").is_none() {
+                std::env::set_var("JSC_jitMemoryReservationSize", JSC_JIT_MEMORY_CAP_BYTES);
+            }
+        }
+    }
 }
 
 fn is_same_origin(target: &url::Url, workspace: &url::Url) -> bool {
@@ -74,6 +92,7 @@ fn is_same_origin(target: &url::Url, workspace: &url::Url) -> bool {
 }
 
 fn main() -> Result<()> {
+    configure_process_memory_env();
     let args = DesktopArgs::parse();
 
     // Prevent duplicate system tray icons & duplicate windows when launched while already running.
@@ -116,6 +135,19 @@ fn main() -> Result<()> {
     let setup_instance = instance_slot.clone();
     let setup_cleanup = cleanup_slot.clone();
     let wakeup_rt = rt.handle().clone();
+    let compact_backend = backend_slot.clone();
+    let hibernate = tray::TrayHibernateController::new(
+        workspace_url.clone(),
+        rt.handle().clone(),
+        move || {
+            if let Ok(guard) = compact_backend.lock()
+                && let Some(active) = guard.as_ref()
+            {
+                active.compact_idle_memory();
+            }
+        },
+    );
+    let setup_hibernate = hibernate.clone();
 
     let app = tauri::Builder::default()
         .setup(move |app| {
@@ -166,31 +198,51 @@ fn main() -> Result<()> {
             #[cfg(target_os = "linux")]
             {
                 let _ = window.with_webview(|webview| {
-                    use webkit2gtk::{HardwareAccelerationPolicy, SettingsExt, WebViewExt};
-                    if let Some(settings) = webview.inner().settings() {
+                    use webkit2gtk::{
+                        CacheModel, HardwareAccelerationPolicy, MemoryPressureSettings,
+                        SettingsExt, WebContextExt, WebViewExt, WebsiteDataManager,
+                    };
+                    let inner = webview.inner();
+                    if let Some(settings) = inner.settings() {
                         settings.set_hardware_acceleration_policy(
                             HardwareAccelerationPolicy::Always,
                         );
                         settings.set_enable_webgl(true);
-                        settings.set_enable_page_cache(true);
+                        // Zenko is an SPA — disabling back/forward page cache saves ~60-150 MB RAM.
+                        settings.set_enable_page_cache(false);
                         settings.set_enable_smooth_scrolling(true);
                     }
+                    if let Some(ctx) = inner.context() {
+                        ctx.set_cache_model(CacheModel::DocumentViewer);
+                    }
+                    let mut mps = MemoryPressureSettings::new();
+                    mps.set_memory_limit(WEBKIT_MEMORY_LIMIT_MB);
+                    mps.set_conservative_threshold(0.35);
+                    mps.set_strict_threshold(0.65);
+                    mps.set_poll_interval(15.0);
+                    WebsiteDataManager::set_memory_pressure_settings(&mut mps);
                 });
             }
 
             if enable_tray {
                 // Best-effort tray setup (still launch cleanly on minimal window managers without StatusNotifier).
-                let tray_ok =
-                    tray::setup_tray(handle, setup_url.clone(), setup_exiting.clone()).is_ok();
+                let tray_ok = tray::setup_tray(
+                    handle,
+                    setup_url.clone(),
+                    setup_exiting.clone(),
+                    setup_hibernate.clone(),
+                )
+                .is_ok();
                 if tray_ok {
                     let close_exiting = setup_exiting.clone();
-                    let close_win = window.clone();
+                    let close_handle = handle.clone();
+                    let close_hibernate = setup_hibernate.clone();
                     window.on_window_event(move |event| {
                         if let WindowEvent::CloseRequested { api, .. } = event
                             && !close_exiting.load(Ordering::SeqCst)
                         {
                             api.prevent_close();
-                            let _ = close_win.hide();
+                            close_hibernate.hide_and_schedule_hibernate(&close_handle);
                         }
                     });
                 }
@@ -200,8 +252,9 @@ fn main() -> Result<()> {
                 && let Some(instance) = guard.take()
             {
                 let wakeup_handle = handle.clone();
+                let wakeup_hibernate = setup_hibernate.clone();
                 let cleanup = instance.spawn_wakeup_listener(&wakeup_rt, move || {
-                    tray::show_main_window(&wakeup_handle);
+                    wakeup_hibernate.show_and_restore(&wakeup_handle);
                 });
                 if let Ok(mut c) = setup_cleanup.lock() {
                     *c = Some(cleanup);

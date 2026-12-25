@@ -130,6 +130,7 @@ pub struct SnapshotManager {
     data_dir: PathBuf,
     workspace_dir: RwLock<PathBuf>,
     hub_dir: RwLock<PathBuf>,
+    cached_summary: RwLock<Option<(usize, usize)>>,
 }
 
 impl SnapshotManager {
@@ -138,7 +139,18 @@ impl SnapshotManager {
             data_dir: data_dir.into(),
             workspace_dir: RwLock::new(workspace_dir.into()),
             hub_dir: RwLock::new(zenko_core::expand_tilde(zenko_core::DEFAULT_HUB_DIR)),
+            cached_summary: RwLock::new(None),
         }
+    }
+
+    /// Returns the last computed `(total_tokens_estimate, enabled_skills_count)` in O(1)
+    /// without running a recursive workspace walk on the HTTP critical path.
+    pub fn cached_summary(&self) -> (usize, usize) {
+        self.cached_summary
+            .read()
+            .ok()
+            .and_then(|g| *g)
+            .unwrap_or((0, 0))
     }
 
     pub fn with_hub_dir(self, hub_dir: impl Into<PathBuf>) -> Self {
@@ -1739,6 +1751,10 @@ impl SnapshotManager {
         let system_prompt = format!("{tier1}\n\n{tier2}\n");
         let prompt_hash = sha256_hex(&system_prompt);
         let total_tokens_estimate = estimate_tokens(&system_prompt);
+        let enabled_skills_count = skills.iter().filter(|k| k.enabled).count();
+        if let Ok(mut guard) = self.cached_summary.write() {
+            *guard = Some((total_tokens_estimate, enabled_skills_count));
+        }
 
         Ok(WorkspaceSnapshot {
             soul_md,

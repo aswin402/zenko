@@ -277,7 +277,7 @@ impl ActivityTracker {
                 self.logged_streaming.remove(turn_id);
                 let elapsed_dur = self
                     .step_starts
-                    .insert(session_id.clone(), Instant::now())
+                    .remove(session_id)
                     .map(|started| started.elapsed());
                 let elapsed = elapsed_dur.map(format_latency);
                 let (_, model) = resolve_session(session_id);
@@ -335,8 +335,12 @@ impl ActivityTracker {
                 message,
             } => {
                 self.step_starts.remove(session_id);
-                self.logged_thinking.remove(session_id);
-                self.logged_streaming.remove(session_id);
+                if self.logged_thinking.len() > 256 {
+                    self.logged_thinking.clear();
+                }
+                if self.logged_streaming.len() > 256 {
+                    self.logged_streaming.clear();
+                }
                 Some(RenderedActivity {
                     dir: LogDirection::Err,
                     channel: LogChannel::Agent,

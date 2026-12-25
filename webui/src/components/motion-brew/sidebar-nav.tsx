@@ -2985,19 +2985,11 @@ export const SidebarNav = React.forwardRef<HTMLElement, SidebarNavProps>(
           >
             {customBody ? (
               <div className="relative">
-                <div
-                  aria-hidden={collapsed}
-                  style={{ width: WIDE - 24 }}
-                  className={cn(
-                    "pt-2 transition-opacity duration-150",
-                    collapsed
-                      ? "pointer-events-none invisible absolute inset-x-0 top-0 h-0 overflow-hidden opacity-0"
-                      : "opacity-100",
-                  )}
-                >
-                  {customBody(false)}
-                </div>
-                {collapsed && collapsedBody ? (
+                {!collapsed ? (
+                  <div style={{ width: WIDE - 24 }} className="pt-2">
+                    {customBody(false)}
+                  </div>
+                ) : collapsedBody ? (
                   <div className="flex flex-col items-center pt-1">
                     {collapsedBody(() => setCollapsed(false))}
                   </div>

@@ -6,8 +6,9 @@ import {
   type MotionValue,
   useMotionValue,
   useMotionValueEvent,
-  useReducedMotion,
 } from "motion/react";
+import { isZenkoDesktop } from "@/lib/desktop";
+import { useSharedReducedMotion } from "@/lib/linear-spring";
 import {
   cloneElement,
   createContext,
@@ -267,7 +268,7 @@ export function Popover({
   gooStrength = 8,
   className,
 }: PopoverProps) {
-  const reduce = useReducedMotion() ?? false;
+  const reduce = useSharedReducedMotion();
   const gooId = useId().replace(/:/g, "");
   const contentId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -596,9 +597,10 @@ export function PopoverContent({ children, className }: PopoverContentProps) {
       ? makeHoverHandlers(panelHover, openHover, scheduleClose)
       : {};
 
-  // Match the server and first client render, then attach the portal after
-  // hydration. This preserves SSR without regenerating the page on the client.
-  if (!portalReady) return null;
+  // Unmount closed portals completely so zero idle SVG filter DOM nodes linger in document.body.
+  if (!portalReady || (!open && closedAtRest)) return null;
+
+  const enableSvgGoo = !reduce && gooStrength > 0 && !isZenkoDesktop();
 
   return createPortal(
     <div
@@ -609,27 +611,28 @@ export function PopoverContent({ children, className }: PopoverContentProps) {
         transform: `translate3d(${layout?.trigger.left ?? 0}px, ${layout?.trigger.top ?? 0}px, 0)`,
       }}
     >
-      {/* Goo filter: blur, sharpen the alpha back into solid shapes, then lay
-          the crisp original on top so blobs merge with liquid edges. */}
-      <svg aria-hidden width="0" height="0" className="absolute">
-        <title>Popover visual effects</title>
-        <defs>
-          <filter id={gooId} x="-50%" y="-50%" width="200%" height="200%">
-            <feGaussianBlur
-              in="SourceGraphic"
-              stdDeviation={gooStrength}
-              result="blur"
-            />
-            <feColorMatrix
-              in="blur"
-              mode="matrix"
-              values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 22 -10"
-              result="goo"
-            />
-            <feComposite in="SourceGraphic" in2="goo" operator="atop" />
-          </filter>
-        </defs>
-      </svg>
+      {/* Goo filter (skipped on Linux desktop WebKitGTK to avoid CPU feGaussianBlur raster stalls). */}
+      {enableSvgGoo ? (
+        <svg aria-hidden width="0" height="0" className="absolute">
+          <title>Popover visual effects</title>
+          <defs>
+            <filter id={gooId} x="-50%" y="-50%" width="200%" height="200%">
+              <feGaussianBlur
+                in="SourceGraphic"
+                stdDeviation={gooStrength}
+                result="blur"
+              />
+              <feColorMatrix
+                in="blur"
+                mode="matrix"
+                values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 22 -10"
+                result="goo"
+              />
+              <feComposite in="SourceGraphic" in2="goo" operator="atop" />
+            </filter>
+          </defs>
+        </svg>
+      ) : null}
 
       {/* Goo body: static trigger pill + morphing blob. */}
       <div
@@ -640,7 +643,7 @@ export function PopoverContent({ children, className }: PopoverContentProps) {
           top: geo.top,
           width: geo.layerW,
           height: geo.layerH,
-          filter: reduce ? undefined : `url(#${gooId})`,
+          filter: enableSvgGoo ? `url(#${gooId})` : undefined,
           clipPath: triggerCutout(geo),
         }}
       >

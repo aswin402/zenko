@@ -18,10 +18,21 @@ pub const MIN_WINDOW_HEIGHT: f64 = 640.0;
 /// Warm Terracotta dark matte background `#0e0c0a` applied before first paint (zero white flash).
 pub const WINDOW_BG_RGBA: (u8, u8, u8, u8) = (14, 12, 10, 255);
 
-/// Fast loopback probe timeout when detecting an already-running `zenko web` daemon.
+/// Fast TCP loopback probe timeout before attempting HTTP health check on an existing daemon.
+pub const DAEMON_TCP_PROBE_TIMEOUT_MS: u64 = 25;
+/// Fast loopback HTTP health probe timeout when detecting an already-running `zenko web` daemon.
 pub const DAEMON_HEALTH_PROBE_TIMEOUT_MS: u64 = 300;
-/// Bounded worker threads for the embedded async runtime inside the desktop process.
-pub const DESKTOP_TOKIO_MAX_WORKERS: usize = 4;
+/// Bounded worker threads for the embedded async runtime inside the desktop process (matches CLI).
+pub const DESKTOP_TOKIO_MAX_WORKERS: usize = 2;
+/// Idle grace period after hiding to the system tray before hibernating the WebView to `about:blank`
+/// to reclaim WebKitWebProcess JS heap, DOM & GPU textures while keeping the Rust daemon 24/7 alive.
+pub const TRAY_HIBERNATE_IDLE_SECS: u64 = 90;
+/// WebKitGTK Linux memory pressure limit (MB) applied to WebContext/WebsiteDataManager.
+pub const WEBKIT_MEMORY_LIMIT_MB: u32 = 320;
+/// Glibc malloc arena cap preventing multi-core heap fragmentation inside WebKitWebProcess.
+pub const GLIBC_MALLOC_ARENA_MAX: &str = "2";
+/// JavaScriptCore JIT memory reservation cap (128 MiB) preventing multi-GB virtual bloat.
+pub const JSC_JIT_MEMORY_CAP_BYTES: &str = "134217728";
 
 /// Embedded PNG bytes for the native window icon (256x256 obsidian squircle Kitsune badge).
 pub const WINDOW_ICON_PNG: &[u8] = include_bytes!("../icons/128x128@2x.png");

@@ -1,7 +1,8 @@
 import { memo, useState } from 'react'
 import { Check, EyeOff, Search, Shield, Zap } from 'lucide-react'
-import { motion, useReducedMotion } from 'motion/react'
+import { motion } from 'motion/react'
 import { SPRING_LAYOUT, SPRING_PRESS } from '@/lib/ease'
+import { useSharedReducedMotion } from '@/lib/linear-spring'
 import type {
   ActiveView,
   ComponentSlots,
@@ -12,6 +13,7 @@ import type {
 } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { resolveComponentChrome } from '@/lib/chrome'
+import { prefetchView } from '@/lib/view-prefetch'
 import { FALLBACK_ZMODES } from '@/components/chat/ZModeControl'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/motion/popover'
 import { ThemeToggle } from '@/components/motion/theme-toggle'
@@ -138,7 +140,7 @@ export const FloatingDock = memo(function FloatingDock({
   onToggleCollapse: () => void
   inlinePreview?: boolean
 }) {
-  const reduce = useReducedMotion()
+  const reduce = useSharedReducedMotion()
   const slot = ui.components.right_menubar
   const layoutId = inlinePreview ? 'zenko-dock-preview-pill' : 'zenko-dock-active-pill'
   const [policyOpen, setPolicyOpen] = useState(false)
@@ -639,6 +641,8 @@ export const FloatingDock = memo(function FloatingDock({
               whileTap={reduce ? undefined : { scale: 0.93 }}
               transition={SPRING_PRESS}
               onClick={() => onSelectView(item.id)}
+              onMouseEnter={() => !inlinePreview && prefetchView(item.id)}
+              onFocus={() => !inlinePreview && prefetchView(item.id)}
               className={cn(
                 'relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-[11px] transition-colors',
                 isActive
@@ -708,6 +712,8 @@ export const FloatingDock = memo(function FloatingDock({
           onClick={() =>
             activeView === 'appearance' ? onOpenQuickCustomizer() : onSelectView('appearance')
           }
+          onMouseEnter={() => !inlinePreview && prefetchView('appearance')}
+          onFocus={() => !inlinePreview && prefetchView('appearance')}
           className={cn(
             'relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-[11px] transition-colors',
             activeView === 'appearance'
@@ -746,6 +752,9 @@ export const FloatingDock = memo(function FloatingDock({
             type="button"
             aria-label="Open Widgets Sidebar"
             onClick={onToggleCollapse}
+            onMouseEnter={() => {
+              void import('@/components/widgets/RightWidgetSidebar')
+            }}
             className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-[11px] text-[var(--muted)] transition-colors hover:bg-[var(--card)]/80 hover:text-[var(--fg)]"
           >
             <ZenkoIcon slot="panelRightOpen" icons={ui.icons} size={17} />

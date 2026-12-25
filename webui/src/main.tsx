@@ -1,13 +1,12 @@
 import { Component, StrictMode, type ErrorInfo, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import 'katex/dist/katex.min.css'
 import { configureMath } from '@/components/ui/chatcn/math'
 import { TooltipProvider } from '@/components/ui/chatcn/tooltip'
 import { applyCachedAppZoomOnBoot } from '@/lib/desktop'
 import App from './App.tsx'
 import './index.css'
 
-// KaTeX CSS is bundled directly by Vite into webui/dist (100% offline, zero CDN dependency).
+// KaTeX JS & woff2-only CSS lazy-load on first math formula (zero eager boot bloat).
 configureMath({ stylesheet: false })
 // Apply saved app zoom immediately on boot (native Tauri WebView zoom on desktop).
 applyCachedAppZoomOnBoot()

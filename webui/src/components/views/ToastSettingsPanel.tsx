@@ -14,7 +14,7 @@ import {
   Workflow,
   type LucideIcon,
 } from 'lucide-react'
-import { api } from '@/lib/api'
+import { api, DEFAULT_TOAST_NOTIFICATIONS } from '@/lib/api'
 import type { ToastNotificationsConfig } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { SettingsSwitch } from './settingsPrimitives'
@@ -25,18 +25,7 @@ import { SettingsSwitch } from './settingsPrimitives'
  * 30px rounded icon wells per row, and high-contrast monochrome preset pills.
  */
 
-export const DEFAULT_TOAST_NOTIFICATIONS: ToastNotificationsConfig = {
-  enabled: true,
-  turn_completed: false,
-  task_completed: true,
-  clarifications: true,
-  approvals: true,
-  skills_workflows: true,
-  memory_graph: true,
-  research_vault: true,
-  system_actions: true,
-  errors: true,
-}
+export { DEFAULT_TOAST_NOTIFICATIONS }
 
 type ToastCategoryKey = Exclude<keyof ToastNotificationsConfig, 'enabled'>
 type ToastPreset = 'default' | 'essential' | 'mute'

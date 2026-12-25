@@ -6042,3 +6042,18 @@ pub const WIDGET_MAX_REFRESH_SECS: u32 = 86_400;
 pub const WIDGET_OPEN_METEO_GEOCODE_URL: &str = "https://geocoding-api.open-meteo.com/v1/search";
 pub const WIDGET_OPEN_METEO_FORECAST_URL: &str = "https://api.open-meteo.com/v1/forecast";
 pub const WIDGET_YAHOO_CHART_BASE_URL: &str = "https://query1.finance.yahoo.com/v8/finance/chart/";
+
+/// Desktop & Engine Performance / Caching Constants (zero hardcoding).
+pub const SQLITE_SCHEMA_VERSION: i32 = 302;
+pub const CLI_AGENT_DISCOVERY_CACHE_TTL_SECS: u64 = 60;
+pub const STARTUP_VACUUM_DELAY_SECS: u64 = 15;
+pub const RUNTIME_IDLE_MAP_MAX_ENTRIES: usize = 64;
+pub const STATIC_LOG_SKIP_PREFIXES: &[&str] = &[
+    "/assets/",
+    "/fonts/",
+    "/favicon.svg",
+    "/manifest.json",
+    "/robots.txt",
+];
+pub const IMMUTABLE_STATIC_PREFIXES: &[&str] = &["assets/", "fonts/"];
+pub const IMMUTABLE_STATIC_FILES: &[&str] = &["favicon.svg"];

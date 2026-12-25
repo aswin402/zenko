@@ -31,6 +31,8 @@ import {
 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { fuzzyMatch, splitFuzzySegments } from '@/lib/fuzzy'
+import { cancelSessionPrefetch, scheduleSessionPrefetch } from '@/lib/local-cache'
+import { useFenwickVirtualList } from '@/lib/fenwick-virtualizer'
 import type { ChatProject, ComponentSlots, Session, StudioOption } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { ZenkoTooltip } from '@/components/ui/Tooltip'
@@ -251,6 +253,7 @@ export function SidebarChatExplorer({
   const [chatMenu, setChatMenu] = useState<OpenChatMenuState | null>(null)
   const [projectMenu, setProjectMenu] = useState<OpenProjectMenuState | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
+  const chatsListRef = useRef<HTMLDivElement>(null)
   const projectMenuRef = useRef<HTMLDivElement>(null)
 
   // Live backend FTS message search when typing 2+ chars
@@ -383,6 +386,15 @@ export function SidebarChatExplorer({
     return { byProject: grouped, generalChats: general }
   }, [filteredEntries, projectById, showProjects])
 
+  const virtualChats = useFenwickVirtualList(chatsListRef, generalChats.length, {
+    estimatePx: 34,
+    overscan: 10,
+    threshold: 36,
+  })
+  const visibleGeneralChats = virtualChats.enabled
+    ? generalChats.slice(virtualChats.startIndex, virtualChats.endIndex)
+    : generalChats
+
   const openChatActionMenu = (e: React.MouseEvent<HTMLButtonElement>, session: Session) => {
     e.stopPropagation()
     const rect = e.currentTarget.getBoundingClientRect()
@@ -450,6 +462,10 @@ export function SidebarChatExplorer({
         key={s.id}
         data-chat-row={s.id}
         onClick={() => !isRenaming && handlers.onSelectChat(s.id)}
+        onMouseEnter={() => {
+          if (!inlinePreview && !isActive) scheduleSessionPrefetch(s.id)
+        }}
+        onMouseLeave={cancelSessionPrefetch}
         role="button"
         tabIndex={0}
         onKeyDown={(e) => {
@@ -457,7 +473,7 @@ export function SidebarChatExplorer({
           if (e.key === 'Enter') handlers.onSelectChat(s.id)
         }}
         className={cn(
-          'group relative flex cursor-pointer flex-col rounded-[var(--radius-sm)] transition-colors',
+          'zenko-sidebar-row group relative flex cursor-pointer flex-col rounded-[var(--radius-sm)] transition-colors',
           indented ? 'px-2.5 py-1.5' : 'px-2.5 py-1.5',
           isActive
             ? activeItemClass
@@ -751,8 +767,19 @@ export function SidebarChatExplorer({
             {trimmedQuery ? 'No matching chats' : 'No chats yet'}
           </span>
         ) : (
-          <div className="flex flex-col gap-0.5">
-            {generalChats.map((entry) => renderChatRow(entry))}
+          <div
+            ref={chatsListRef}
+            className="flex flex-col gap-0.5"
+            style={
+              virtualChats.enabled
+                ? {
+                    paddingTop: `${virtualChats.paddingTop}px`,
+                    paddingBottom: `${virtualChats.paddingBottom}px`,
+                  }
+                : undefined
+            }
+          >
+            {visibleGeneralChats.map((entry) => renderChatRow(entry))}
           </div>
         )}
       </div>

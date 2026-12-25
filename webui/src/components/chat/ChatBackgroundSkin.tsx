@@ -1,14 +1,19 @@
-import { memo, type CSSProperties } from 'react'
+import { Suspense, lazy, memo, type CSSProperties } from 'react'
 import type { ComponentSlots } from '@/lib/types'
 import { cn } from '@/lib/utils'
-import {
-  ReactBitsSkinsCanvas,
-  type ReactBitsSkinId,
-} from '@/components/chat/skins/ReactBitsSkinsCanvas'
-import {
-  BreezeSkinsLayer,
-  type BreezeSkinId,
-} from '@/components/chat/skins/BreezeSkinsLayer'
+import type { ReactBitsSkinId } from '@/components/chat/skins/ReactBitsSkinsCanvas'
+import type { BreezeSkinId } from '@/components/chat/skins/BreezeSkinsLayer'
+
+const ReactBitsSkinsCanvas = lazy(() =>
+  import('@/components/chat/skins/ReactBitsSkinsCanvas').then((m) => ({
+    default: m.ReactBitsSkinsCanvas,
+  })),
+)
+const BreezeSkinsLayer = lazy(() =>
+  import('@/components/chat/skins/BreezeSkinsLayer').then((m) => ({
+    default: m.BreezeSkinsLayer,
+  })),
+)
 
 export type ChatBackgroundSkinId = NonNullable<ComponentSlots['chat_page']['background_skin']>
 
@@ -131,17 +136,21 @@ export const ChatBackgroundSkin = memo(function ChatBackgroundSkin({
           />
         )
       ) : REACTBITS_SKINS.has(skin) ? (
-        <ReactBitsSkinsCanvas
-          skin={skin as ReactBitsSkinId}
-          speedKey={speedKey}
-          opacity={opacity}
-        />
+        <Suspense fallback={null}>
+          <ReactBitsSkinsCanvas
+            skin={skin as ReactBitsSkinId}
+            speedKey={speedKey}
+            opacity={opacity}
+          />
+        </Suspense>
       ) : BREEZE_SKINS.has(skin) ? (
-        <BreezeSkinsLayer
-          skin={skin as BreezeSkinId}
-          opacity={opacity}
-          paused={paused}
-        />
+        <Suspense fallback={null}>
+          <BreezeSkinsLayer
+            skin={skin as BreezeSkinId}
+            opacity={opacity}
+            paused={paused}
+          />
+        </Suspense>
       ) : null}
 
       {/* Theme-matched readability scrim keeping transcript contrast crisp */}

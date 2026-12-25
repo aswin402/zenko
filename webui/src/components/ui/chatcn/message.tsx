@@ -6,6 +6,7 @@ import { useConversation } from "@/components/ui/chatcn/conversation"
 import { Tooltip } from "@/components/ui/chatcn/tooltip"
 import { CircleAlertIcon, CircleStopIcon, ClockIcon, RotateCcwIcon } from "@/lib/chatcn-icons"
 import { cn } from "@/lib/utils"
+import { useSharedClockNow } from "@/lib/linear-spring"
 
 /* -------------------------------------------------------------------------------------------------
  * Types and context
@@ -300,14 +301,8 @@ function MessageMeta({
   ...props
 }: MessageMetaProps) {
   const ctx = useMessage()
-  // Starts empty and reads the clock after mount: a render must not read it (Next.js prerender).
-  const [now, setNow] = React.useState<number | null>(null)
-  React.useEffect(() => {
-    if (time === undefined) return
-    setNow(Date.now())
-    const id = window.setInterval(() => setNow(Date.now()), 30_000)
-    return () => window.clearInterval(id)
-  }, [time])
+  const sharedNow = useSharedClockNow()
+  const now = time !== undefined ? sharedNow : null
 
   const items: React.ReactNode[] = []
   if (time !== undefined) {

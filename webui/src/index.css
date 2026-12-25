@@ -1270,6 +1270,12 @@
   background: color-mix(in srgb, var(--accent) 84%, transparent) !important;
 }
 
+/* Off-screen chat rows skip layout & paint automatically via content-visibility */
+.zenko-sidebar-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 34px;
+}
+
 /* Desktop WebKitGTK compositor containment & GPU layer hygiene */
 [data-zenko-desktop="true"] .zenko-main-stage {
   contain: layout style;
@@ -1280,13 +1286,20 @@
   -webkit-backface-visibility: hidden;
   backface-visibility: hidden;
 }
-/* Cap heavy multi-pass Gaussian backdrop blurs in WebKitGTK Linux so sliding panels & scrolling stay 60fps */
+/* Cap multi-pass Gaussian backdrop blurs in WebKitGTK Linux so scrolling & panels stay 60-120fps */
+[data-zenko-desktop="true"] .backdrop-blur-md,
 [data-zenko-desktop="true"] .backdrop-blur-lg,
 [data-zenko-desktop="true"] .backdrop-blur-xl,
 [data-zenko-desktop="true"] .backdrop-blur-2xl {
-  --tw-backdrop-blur: blur(5px);
-  -webkit-backdrop-filter: blur(5px);
-  backdrop-filter: blur(5px);
+  --tw-backdrop-blur: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+/* Eliminate triple-stacked masked backdrop-filter readbacks over scrolling chat in WebKitGTK */
+[data-zenko-desktop="true"] [data-slot="composer-bottom-blur"],
+[data-zenko-desktop="true"] [data-slot="composer-halo-blur"] {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
 }
 
 @keyframes z-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }

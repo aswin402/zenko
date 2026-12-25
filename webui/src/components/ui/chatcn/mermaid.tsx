@@ -142,33 +142,70 @@ let renderCount = 0
 
 type DiagramResult = { svg: string } | { error: string }
 
+// Shared singleton Mermaid palette observer (1 observer + 1 debounced canvas read app-wide
+// instead of N per-diagram MutationObservers triggering N GPU getImageData readbacks).
+let sharedMermaidThemeKey = ""
+const mermaidThemeListeners = new Set<(key: string) => void>()
+let mermaidThemeObserver: MutationObserver | null = null
+let mermaidThemeMedia: MediaQueryList | null = null
+let mermaidThemeRaf = 0
+
+function refreshSharedMermaidPalette() {
+  if (mermaidThemeRaf) return
+  mermaidThemeRaf = window.requestAnimationFrame(() => {
+    mermaidThemeRaf = 0
+    if (typeof document === "undefined") return
+    const next = JSON.stringify(readPalette(document.documentElement))
+    if (next !== sharedMermaidThemeKey) {
+      sharedMermaidThemeKey = next
+      mermaidThemeListeners.forEach((cb) => cb(next))
+    }
+  })
+}
+
+function subscribeSharedMermaidPalette(cb: (key: string) => void): () => void {
+  mermaidThemeListeners.add(cb)
+  if (!sharedMermaidThemeKey && typeof document !== "undefined") {
+    sharedMermaidThemeKey = JSON.stringify(readPalette(document.documentElement))
+  }
+  cb(sharedMermaidThemeKey)
+
+  if (!mermaidThemeObserver && typeof document !== "undefined") {
+    mermaidThemeObserver = new MutationObserver(refreshSharedMermaidPalette)
+    mermaidThemeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "data-mode", "data-theme"],
+    })
+    mermaidThemeMedia = window.matchMedia("(prefers-color-scheme: dark)")
+    mermaidThemeMedia.addEventListener("change", refreshSharedMermaidPalette)
+  }
+
+  return () => {
+    mermaidThemeListeners.delete(cb)
+    if (mermaidThemeListeners.size === 0) {
+      mermaidThemeObserver?.disconnect()
+      mermaidThemeObserver = null
+      mermaidThemeMedia?.removeEventListener("change", refreshSharedMermaidPalette)
+      mermaidThemeMedia = null
+      if (mermaidThemeRaf) {
+        window.cancelAnimationFrame(mermaidThemeRaf)
+        mermaidThemeRaf = 0
+      }
+    }
+  }
+}
+
 /** Renders a chart once it is complete, and again when the theme changes. */
 function useMermaidSvg(
   chart: string,
   enabled: boolean,
-  scope: React.RefObject<HTMLElement | null>,
+  _scope: React.RefObject<HTMLElement | null>,
 ) {
   const [result, setResult] = React.useState<DiagramResult>()
-  const [themeKey, setThemeKey] = React.useState("")
+  const [themeKey, setThemeKey] = React.useState(() => sharedMermaidThemeKey)
 
-  // Theme flips (class on <html>, or the OS scheme) re-render with the new palette.
-  React.useEffect(() => {
-    const read = () => {
-      if (scope.current) setThemeKey(JSON.stringify(readPalette(scope.current)))
-    }
-    read()
-    const observer = new MutationObserver(read)
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["class", "style", "data-theme"],
-    })
-    const media = window.matchMedia("(prefers-color-scheme: dark)")
-    media.addEventListener("change", read)
-    return () => {
-      observer.disconnect()
-      media.removeEventListener("change", read)
-    }
-  }, [scope])
+  // Shared singleton theme observer updates all mounted diagrams in one pass.
+  React.useEffect(() => subscribeSharedMermaidPalette(setThemeKey), [])
 
   React.useEffect(() => {
     if (!enabled || !themeKey) return

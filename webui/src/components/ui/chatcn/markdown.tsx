@@ -1482,5 +1482,7 @@ function Markdown({
   )
 }
 
+const MemoizedMarkdown = React.memo(Markdown)
+
 export type { MarkdownProps }
-export { Markdown }
+export { MemoizedMarkdown as Markdown }

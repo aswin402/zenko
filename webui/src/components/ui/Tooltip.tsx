@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { AnimatePresence, motion } from 'motion/react'
+import { useSharedReducedMotion } from '@/lib/linear-spring'
 import type { UiCustomization } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { SkecherGooeyTooltip } from '@/components/skecherui/gooey-tooltip'
@@ -244,7 +245,7 @@ export function ZenkoTooltip({
   const [coords, setCoords] = useState<{ left: number; top: number } | null>(null)
   const triggerRef = useRef<HTMLDivElement>(null)
   const timer = useRef<number | undefined>(undefined)
-  const reduce = useReducedMotion() ?? false
+  const reduce = useSharedReducedMotion() ?? false
 
   const effectivelyDisabled = disabled || !cfg.enabled || !label
 
@@ -326,74 +327,75 @@ export function ZenkoTooltip({
     >
       {children}
       {typeof document !== 'undefined' &&
+        open &&
+        !effectivelyDisabled &&
+        coords &&
         createPortal(
           <AnimatePresence>
-            {open && !effectivelyDisabled && coords && (
-              <div
-                className="pointer-events-none fixed z-[10000]"
-                style={{
-                  left: coords.left,
-                  top: coords.top,
-                  transform: SIDE_TRANSFORM[side],
-                }}
-              >
-                <motion.div
-                  role="tooltip"
-                  initial={
-                    useInstant
-                      ? { opacity: 1 }
-                      : cfg.style === 'skiper43_vercel'
-                        ? { opacity: 0, scale: 0.92, y: offset.y * 0.6, clipPath: 'inset(12% 0% 12% 0% round 6px)' }
-                        : useFadeOnly
-                          ? { opacity: 0 }
-                          : { opacity: 0, x: offset.x, y: offset.y, scale: 0.95 }
-                  }
-                  animate={{ opacity: 1, x: 0, y: 0, scale: 1, clipPath: 'inset(0% 0% 0% 0% round 6px)' }}
-                  exit={
-                    useInstant
-                      ? { opacity: 0 }
+            <div
+              className="pointer-events-none fixed z-[10000]"
+              style={{
+                left: coords.left,
+                top: coords.top,
+                transform: SIDE_TRANSFORM[side],
+              }}
+            >
+              <motion.div
+                role="tooltip"
+                initial={
+                  useInstant
+                    ? { opacity: 1 }
+                    : cfg.style === 'skiper43_vercel'
+                      ? { opacity: 0, scale: 0.92, y: offset.y * 0.6, clipPath: 'inset(12% 0% 12% 0% round 6px)' }
                       : useFadeOnly
                         ? { opacity: 0 }
-                        : { opacity: 0, x: offset.x, y: offset.y, scale: 0.96 }
-                  }
-                  transition={
-                    useInstant
-                      ? { duration: 0.01 }
-                      : useFadeOnly
-                        ? { duration: 0.12, ease: 'easeOut' }
-                        : { type: 'spring', stiffness: 460, damping: 28, mass: 0.65 }
-                  }
-                  className={cn(
-                    'relative flex items-center gap-2 whitespace-nowrap text-[11.5px] font-medium tracking-[-0.01em]',
-                    cfg.style === 'skiper43_vercel' ? 'rounded-[7px] px-2.5 py-1' : shapeClass,
-                    styleSpec.className,
-                    cfg.chromeClass,
-                  )}
-                  style={styleSpec.inlineStyle}
-                >
-                  <span>{label}</span>
-                  {shortcut && (
-                    <kbd
-                      className={cn(
-                        'rounded border px-1.5 py-0.5 font-mono text-[9.5px] leading-none',
-                        styleSpec.kbdClass,
-                      )}
-                    >
-                      {shortcut}
-                    </kbd>
-                  )}
-                  {cfg.style === 'skiper101_arrow' && (
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        'pointer-events-none absolute h-2 w-2 rotate-45 border-[var(--border)] bg-[var(--surface)]',
-                        SKIPER101_ARROW_POS[side],
-                      )}
-                    />
-                  )}
-                </motion.div>
-              </div>
-            )}
+                        : { opacity: 0, x: offset.x, y: offset.y, scale: 0.95 }
+                }
+                animate={{ opacity: 1, x: 0, y: 0, scale: 1, clipPath: 'inset(0% 0% 0% 0% round 6px)' }}
+                exit={
+                  useInstant
+                    ? { opacity: 0 }
+                    : useFadeOnly
+                      ? { opacity: 0 }
+                      : { opacity: 0, x: offset.x, y: offset.y, scale: 0.96 }
+                }
+                transition={
+                  useInstant
+                    ? { duration: 0.01 }
+                    : useFadeOnly
+                      ? { duration: 0.12, ease: 'easeOut' }
+                      : { duration: 0.16, ease: [0.22, 1, 0.36, 1] }
+                }
+                className={cn(
+                  'relative flex items-center gap-2 whitespace-nowrap text-[11.5px] font-medium tracking-[-0.01em]',
+                  cfg.style === 'skiper43_vercel' ? 'rounded-[7px] px-2.5 py-1' : shapeClass,
+                  styleSpec.className,
+                  cfg.chromeClass,
+                )}
+                style={styleSpec.inlineStyle}
+              >
+                <span>{label}</span>
+                {shortcut && (
+                  <kbd
+                    className={cn(
+                      'rounded border px-1.5 py-0.5 font-mono text-[9.5px] leading-none',
+                      styleSpec.kbdClass,
+                    )}
+                  >
+                    {shortcut}
+                  </kbd>
+                )}
+                {cfg.style === 'skiper101_arrow' && (
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'pointer-events-none absolute h-2 w-2 rotate-45 border-[var(--border)] bg-[var(--surface)]',
+                      SKIPER101_ARROW_POS[side],
+                    )}
+                  />
+                )}
+              </motion.div>
+            </div>
           </AnimatePresence>,
           document.body,
         )}

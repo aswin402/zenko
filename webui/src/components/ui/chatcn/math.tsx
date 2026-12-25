@@ -77,11 +77,13 @@ function preloadFonts(): Promise<void> {
 }
 
 function loadKatex() {
-  katexTask ??= import("katex").then(async (mod) => {
+  katexTask ??= Promise.all([
+    import("katex"),
+    import("katex/dist/katex.min.css"),
+  ]).then(async ([mod]) => {
     const katex = mod.default
-    const styled = await ensureStyles(katex.version)
-    if (styled) await preloadFonts()
-    resolvedKatex = { katex, styled }
+    await preloadFonts()
+    resolvedKatex = { katex, styled: true }
     return resolvedKatex
   })
   return katexTask

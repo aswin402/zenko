@@ -161,6 +161,13 @@ impl SqliteStore {
 
     fn migrate(&self) -> Result<()> {
         self.with_conn(|conn| {
+            let current_ver: i32 = conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap_or(0);
+            if current_ver == zenko_core::SQLITE_SCHEMA_VERSION {
+                return Ok(());
+            }
+
             conn.execute_batch(
                 r#"
                 CREATE TABLE IF NOT EXISTS sessions (
@@ -1240,6 +1247,10 @@ impl SqliteStore {
                     params![DREAM_KV_FTS_BACKFILLED_KEY, now],
                 )?;
             }
+            conn.execute_batch(&format!(
+                "PRAGMA user_version = {};",
+                zenko_core::SQLITE_SCHEMA_VERSION
+            ))?;
             Ok(())
         })
     }
@@ -1461,6 +1472,14 @@ fn ensure_column(conn: &Connection, table: &str, col: &str, col_def: &str) -> ru
     }
     Ok(())
 }
+
+const SESSION_SELECT_COLS_JOINED: &str =
+    "s.id, s.title, s.channel, s.external_chat_id, s.external_thread_id, s.model_override,
+     s.permission_mode, s.status, s.head_event_id, s.frozen_system_hash, s.workspace_dir,
+     s.parent_session_id, s.agent_role, s.agent_depth, s.worktree_path, s.worktree_branch,
+     s.total_tokens, s.total_cost_usd, s.created_at, s.updated_at,
+     s.project_id, s.pinned, s.locked, s.archived,
+     COALESCE(sa_cnt.cnt, 0)";
 
 const SESSION_SELECT_COLS: &str =
     "s.id, s.title, s.channel, s.external_chat_id, s.external_thread_id, s.model_override,

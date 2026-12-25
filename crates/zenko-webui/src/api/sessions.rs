@@ -40,20 +40,14 @@ pub async fn api_get_session(
         )
             .into_response();
     };
-    let mut events = state.runtime.store.get_active_branch(&id).unwrap_or_default();
+    let (mut events, siblings) = state
+        .runtime
+        .store
+        .get_active_branch_with_siblings(&id, session.head_event_id.as_deref())
+        .unwrap_or_default();
     for ev in &mut events {
         if let Some(obj) = ev.content_json.as_object_mut() {
             obj.remove("reasoning_items");
-        }
-    }
-    let mut siblings = HashMap::new();
-    for ev in &events {
-        if let Ok(list) = state
-            .runtime
-            .store
-            .list_sibling_branches(&id, ev.parent_id.as_deref())
-        {
-            siblings.insert(ev.id.clone(), list.into_iter().map(|e| e.id).collect::<Vec<_>>());
         }
     }
     let pending_approvals: Vec<_> = state

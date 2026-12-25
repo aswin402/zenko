@@ -181,7 +181,12 @@ impl SqliteStore {
 
     pub fn list_sessions(&self, limit: usize) -> Result<Vec<Session>> {
         let sql = format!(
-            "SELECT {SESSION_SELECT_COLS} FROM sessions s ORDER BY s.archived ASC, s.pinned DESC, s.updated_at DESC LIMIT ?1"
+            "SELECT {SESSION_SELECT_COLS_JOINED}
+             FROM sessions s
+             LEFT JOIN (SELECT parent_session_id, COUNT(*) AS cnt FROM subagents GROUP BY parent_session_id) sa_cnt
+               ON sa_cnt.parent_session_id = s.id
+             ORDER BY s.archived ASC, s.pinned DESC, s.updated_at DESC
+             LIMIT ?1"
         );
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(&sql)?;
@@ -194,8 +199,10 @@ impl SqliteStore {
     /// ephemeral Temporary Chats, ordered with pinned chats first and archived chats last.
     pub fn list_root_sessions(&self, limit: usize) -> Result<Vec<Session>> {
         let sql = format!(
-            "SELECT {SESSION_SELECT_COLS}
+            "SELECT {SESSION_SELECT_COLS_JOINED}
              FROM sessions s
+             LEFT JOIN (SELECT parent_session_id, COUNT(*) AS cnt FROM subagents GROUP BY parent_session_id) sa_cnt
+               ON sa_cnt.parent_session_id = s.id
              WHERE s.parent_session_id IS NULL
                AND s.channel != ?2
              ORDER BY s.archived ASC, s.pinned DESC, s.updated_at DESC
@@ -689,6 +696,61 @@ impl SqliteStore {
             cost_usd: usage.cost_usd,
             created_at: now,
         })
+    }
+
+    /// Loads the active branch AND its sibling-branch ID map in ONE SQLite query and ONE O(N)
+    /// in-memory pass (replaces N+1 `list_sibling_branches` queries).
+    pub fn get_active_branch_with_siblings(
+        &self,
+        session_id: &str,
+        head_event_id: Option<&str>,
+    ) -> Result<(Vec<SessionEvent>, HashMap<String, Vec<String>>)> {
+        let Some(head_id) = head_event_id else {
+            return Ok((Vec::new(), HashMap::new()));
+        };
+        let all = self.list_all_session_events(session_id)?;
+        let mut by_parent: HashMap<Option<String>, Vec<(i64, String)>> =
+            HashMap::with_capacity(all.len());
+        let mut by_id = HashMap::with_capacity(all.len());
+        for ev in all {
+            by_parent
+                .entry(ev.parent_id.clone())
+                .or_default()
+                .push((ev.branch_index, ev.id.clone()));
+            by_id.insert(ev.id.clone(), ev);
+        }
+        for group in by_parent.values_mut() {
+            if group.len() > 1 {
+                group.sort_by_key(|(idx, _)| *idx);
+            }
+        }
+        let mut chain = Vec::new();
+        let mut cur = Some(head_id.to_string());
+        let mut guard = 0usize;
+        while let Some(id) = cur {
+            guard += 1;
+            if guard > 10_000 {
+                break;
+            }
+            if let Some(ev) = by_id.remove(&id) {
+                cur = ev.parent_id.clone();
+                chain.push(ev);
+            } else {
+                break;
+            }
+        }
+        chain.reverse();
+
+        let mut siblings = HashMap::with_capacity(chain.len());
+        for ev in &chain {
+            if let Some(group) = by_parent.get(&ev.parent_id) {
+                siblings.insert(
+                    ev.id.clone(),
+                    group.iter().map(|(_, eid)| eid.clone()).collect(),
+                );
+            }
+        }
+        Ok((chain, siblings))
     }
 
     pub fn get_active_branch(&self, session_id: &str) -> Result<Vec<SessionEvent>> {

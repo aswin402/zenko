@@ -6,10 +6,10 @@ import {
   useRef,
   useState,
 } from 'react'
-import Lenis from 'lenis'
-import { useReducedMotion } from 'motion/react'
+import type Lenis from 'lenis'
 import { cn } from '@/lib/utils'
 import { isZenkoDesktop } from '@/lib/desktop'
+import { useSharedReducedMotion } from '@/lib/linear-spring'
 import { ScrollEffectsOverlay } from '@/components/skiperui/scroll-effects'
 
 const MIN_THUMB_PX = 12
@@ -60,12 +60,14 @@ export function CompactScrollArea({
   maxThumbPx?: number
   insetPx?: number
 }) {
-  const reduceMotion = useReducedMotion() ?? false
+  const reduceMotion = useSharedReducedMotion()
   const viewportRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const lenisRef = useRef<Lenis | null>(null)
   const wakeLenisRef = useRef<(() => void) | null>(null)
   const pinnedBottomRef = useRef(true)
+  const globalThumbHeightRef = useRef<number>(maxThumbPx)
+  const scrollRafRef = useRef<number>(0)
   const [metrics, setMetrics] = useState({
     overflow: false,
     thumbHeight: maxThumbPx,
@@ -109,7 +111,7 @@ export function CompactScrollArea({
       return
     }
     const trackHeight = Math.max(20, clientHeight - insetPx * 2)
-    const globalHeight = readScopedThumbHeightPx(el, maxThumbPx)
+    const globalHeight = globalThumbHeightRef.current
     const effectiveMax = Math.min(trackHeight, globalHeight)
     const effectiveMin = Math.max(8, Math.min(effectiveMax, Math.min(minThumbPx, Math.round(globalHeight * 0.65))))
     const proportional = Math.round((clientHeight / scrollHeight) * trackHeight)
@@ -130,9 +132,8 @@ export function CompactScrollArea({
     )
   }, [stickToBottom, minThumbPx, maxThumbPx, insetPx])
 
-  // Optional Lenis smooth wheel scrolling bound directly to viewportRef with on-demand rAF.
-  // Inside Zenko Desktop (WebKitGTK), native C++ compositor smooth scrolling is already enabled,
-  // so bypassing JS Lenis avoids wheel hijacking and main-thread rAF jitter.
+  // Optional Lenis smooth wheel scrolling — dynamically imported ONLY in browser mode
+  // (0 KB cost on Zenko Desktop where native WebKitGTK C++ smooth scrolling is used).
   useEffect(() => {
     if (!smooth || reduceMotion || isZenkoDesktop()) {
       lenisRef.current = null
@@ -143,63 +144,75 @@ export function CompactScrollArea({
     const content = contentRef.current
     if (!wrapper || !content) return
 
-    const lenis = new Lenis({
-      wrapper,
-      content,
-      lerp: 0.1,
-      duration: 1.1,
-      smoothWheel: true,
-      syncTouch: false,
-      easing: EASE_SCROLL,
-    })
-    lenisRef.current = lenis
+    let disposed = false
+    let cleanupLenis: (() => void) | null = null
 
-    let rafId = 0
-    let idleFrames = 0
-    const tick = (time: number) => {
-      lenis.raf(time)
-      const moving =
-        Boolean(lenis.isScrolling) ||
-        Math.abs(lenis.velocity) > 0.01 ||
-        Math.abs(lenis.targetScroll - lenis.animatedScroll) > 0.5
-      if (moving) {
+    void import('lenis').then(({ default: LenisCtor }) => {
+      if (disposed) return
+      const lenis = new LenisCtor({
+        wrapper,
+        content,
+        lerp: 0.1,
+        duration: 1.1,
+        smoothWheel: true,
+        syncTouch: false,
+        easing: EASE_SCROLL,
+      })
+      lenisRef.current = lenis
+
+      let rafId = 0
+      let idleFrames = 0
+      const tick = (time: number) => {
+        lenis.raf(time)
+        const moving =
+          Boolean(lenis.isScrolling) ||
+          Math.abs(lenis.velocity) > 0.01 ||
+          Math.abs(lenis.targetScroll - lenis.animatedScroll) > 0.5
+        if (moving) {
+          idleFrames = 0
+          rafId = requestAnimationFrame(tick)
+        } else if (idleFrames < 4) {
+          idleFrames += 1
+          rafId = requestAnimationFrame(tick)
+        } else {
+          rafId = 0
+        }
+      }
+      const wake = () => {
         idleFrames = 0
-        rafId = requestAnimationFrame(tick)
-      } else if (idleFrames < 4) {
-        idleFrames += 1
-        rafId = requestAnimationFrame(tick)
-      } else {
-        rafId = 0
+        if (!rafId) {
+          rafId = requestAnimationFrame(tick)
+        }
       }
-    }
-    const wake = () => {
-      idleFrames = 0
-      if (!rafId) {
-        rafId = requestAnimationFrame(tick)
-      }
-    }
-    wakeLenisRef.current = wake
+      wakeLenisRef.current = wake
 
-    wrapper.addEventListener('wheel', wake, { passive: true })
-    wrapper.addEventListener('touchstart', wake, { passive: true })
-    wrapper.addEventListener('scroll', wake, { passive: true })
+      wrapper.addEventListener('wheel', wake, { passive: true })
+      wrapper.addEventListener('touchstart', wake, { passive: true })
+      wrapper.addEventListener('scroll', wake, { passive: true })
+
+      cleanupLenis = () => {
+        wrapper.removeEventListener('wheel', wake)
+        wrapper.removeEventListener('touchstart', wake)
+        wrapper.removeEventListener('scroll', wake)
+        if (rafId) cancelAnimationFrame(rafId)
+        wakeLenisRef.current = null
+        lenis.destroy()
+        lenisRef.current = null
+      }
+    })
 
     return () => {
-      wrapper.removeEventListener('wheel', wake)
-      wrapper.removeEventListener('touchstart', wake)
-      wrapper.removeEventListener('scroll', wake)
-      if (rafId) cancelAnimationFrame(rafId)
-      wakeLenisRef.current = null
-      lenis.destroy()
-      lenisRef.current = null
+      disposed = true
+      cleanupLenis?.()
     }
   }, [smooth, reduceMotion])
 
   useLayoutEffect(() => {
-    syncMetrics()
     const el = viewportRef.current
     const content = contentRef.current
     if (!el) return
+    globalThumbHeightRef.current = readScopedThumbHeightPx(el, maxThumbPx)
+    syncMetrics()
 
     let pendingRaf = 0
     const runChange = () => {
@@ -215,32 +228,38 @@ export function CompactScrollArea({
         pendingRaf = requestAnimationFrame(runChange)
       }
     }
+    const onScrollbarUpdated = () => {
+      globalThumbHeightRef.current = readScopedThumbHeightPx(el, maxThumbPx)
+      scheduleChange()
+    }
 
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleChange) : null
     ro?.observe(el)
     if (content) ro?.observe(content)
-
-    const mo = typeof MutationObserver !== 'undefined' ? new MutationObserver(scheduleChange) : null
-    mo?.observe(content ?? el, { childList: true, subtree: true, characterData: stickToBottom })
-    window.addEventListener('zenko-scrollbar-updated', scheduleChange)
+    window.addEventListener('zenko-scrollbar-updated', onScrollbarUpdated)
 
     return () => {
-      window.removeEventListener('zenko-scrollbar-updated', scheduleChange)
+      window.removeEventListener('zenko-scrollbar-updated', onScrollbarUpdated)
       if (pendingRaf) cancelAnimationFrame(pendingRaf)
       ro?.disconnect()
-      mo?.disconnect()
     }
-  }, [syncMetrics, stickToBottom])
+  }, [syncMetrics, stickToBottom, maxThumbPx])
 
   useEffect(
     () => () => {
       if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current)
+      if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current)
     },
     [],
   )
 
   const handleScroll = () => {
-    syncMetrics()
+    if (!scrollRafRef.current) {
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = 0
+        syncMetrics()
+      })
+    }
     setScrolling(true)
     if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current)
     hideTimerRef.current = window.setTimeout(() => setScrolling(false), 900)

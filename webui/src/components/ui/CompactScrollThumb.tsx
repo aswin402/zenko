@@ -67,6 +67,7 @@ export function CompactScrollOverlay({
   const [dragging, setDragging] = useState(false)
   const [scrolling, setScrolling] = useState(false)
   const hideTimerRef = useRef<number | undefined>(undefined)
+  const globalThumbHeightRef = useRef<number>(maxThumbPx)
   const dragStateRef = useRef<{
     pointerId: number
     startY: number
@@ -90,7 +91,7 @@ export function CompactScrollOverlay({
       return
     }
     const trackHeight = Math.max(20, usableHeight - insetPx * 2)
-    const globalHeight = readGlobalThumbHeightPx(el, maxThumbPx)
+    const globalHeight = globalThumbHeightRef.current
     const effectiveMax = enforceStrictMax
       ? Math.min(trackHeight, maxThumbPx, globalHeight)
       : Math.min(trackHeight, globalHeight)
@@ -115,6 +116,7 @@ export function CompactScrollOverlay({
   useLayoutEffect(() => {
     const el = targetRef.current
     if (!el) return
+    globalThumbHeightRef.current = readGlobalThumbHeightPx(el, maxThumbPx)
     syncMetrics()
 
     let pendingRaf = 0
@@ -127,29 +129,31 @@ export function CompactScrollOverlay({
       }
     }
 
+    const onScrollbarUpdated = () => {
+      globalThumbHeightRef.current = readGlobalThumbHeightPx(el, maxThumbPx)
+      schedule()
+    }
+
     const onScroll = () => {
-      syncMetrics()
+      schedule()
       setScrolling(true)
       if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current)
       hideTimerRef.current = window.setTimeout(() => setScrolling(false), 900)
     }
 
     el.addEventListener('scroll', onScroll, { passive: true })
-    window.addEventListener('zenko-scrollbar-updated', schedule)
+    window.addEventListener('zenko-scrollbar-updated', onScrollbarUpdated)
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null
     ro?.observe(el)
     if (el.firstElementChild) ro?.observe(el.firstElementChild)
-    const mo = typeof MutationObserver !== 'undefined' ? new MutationObserver(schedule) : null
-    mo?.observe(el, { childList: true, subtree: true })
 
     return () => {
       el.removeEventListener('scroll', onScroll)
-      window.removeEventListener('zenko-scrollbar-updated', schedule)
+      window.removeEventListener('zenko-scrollbar-updated', onScrollbarUpdated)
       if (pendingRaf) cancelAnimationFrame(pendingRaf)
       ro?.disconnect()
-      mo?.disconnect()
     }
-  }, [targetRef, syncMetrics])
+  }, [targetRef, maxThumbPx, syncMetrics])
 
   useEffect(
     () => () => {

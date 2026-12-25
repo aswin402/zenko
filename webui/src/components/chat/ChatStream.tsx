@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
   CheckCircle2,
@@ -1370,7 +1370,32 @@ export function buildEmptyStateStarters({
  * Main ChatStream Component (100% Built on Official ChatCN Primitives)
  * ========================================================================== */
 
-export function ChatStream({
+// WeakMap referential-stability caches so historical assistant turns keep identical `===`
+// array references across streaming ticks & keystrokes (preventing Markdown re-parses).
+const historicalToolsCache = new WeakMap<object, NormalizedToolStep[]>()
+const historicalTimelineCache = new WeakMap<
+  object,
+  { sig: string; entries: ExecutionTimelineEntry[] }
+>()
+
+function getMemoizedNormalizedTools(grp: AssistantGroup): NormalizedToolStep[] {
+  const hit = historicalToolsCache.get(grp)
+  if (hit) return hit
+  const built: NormalizedToolStep[] = grp.tools.map((t, i) => ({
+    id: t.call_id || `${grp.key}-tool-${i}`,
+    name: t.name,
+    args_preview: t.args_preview,
+    raw_args: t.raw_args,
+    status: t.is_error ? 'error' : 'ok',
+    duration_ms: t.duration_ms,
+    diff: t.diff ?? undefined,
+    content: t.content || '',
+  }))
+  historicalToolsCache.set(grp, built)
+  return built
+}
+
+export const ChatStream = memo(function ChatStream({
   sessionId = null,
   events,
   siblings,
@@ -2022,7 +2047,10 @@ export function ChatStream({
             const attachmentsChrome = resolveComponentChrome(chatSlot, 'composer_attachments')
 
             return (
-              <div key={ev.id} className="flex flex-col gap-4">
+              <div
+                key={ev.id}
+                className={cn('flex flex-col gap-4', !isLatestBlock && 'zenko-turn-item')}
+              >
                 {showDay && dayLabel ? (
                   <ZenkoConversationDivider
                     label={dayLabel}
@@ -2122,16 +2150,27 @@ export function ChatStream({
 
           // Assistant turn
           const grp = block.group
-          const normalizedTools: NormalizedToolStep[] = grp.tools.map((t, i) => ({
-            id: t.call_id || `${grp.key}-tool-${i}`,
-            name: t.name,
-            args_preview: t.args_preview,
-            raw_args: t.raw_args,
-            status: t.is_error ? 'error' : 'ok',
-            duration_ms: t.duration_ms,
-            diff: t.diff,
-            content: t.content,
-          }))
+          const normalizedTools = getMemoizedNormalizedTools(grp)
+          const timelineSig = `${planPlacement}|${brainstormPlacement}|${changedFilesPlacement}|${clarificationTraceStyle}`
+          const cachedTl = historicalTimelineCache.get(grp)
+          const memoizedTimeline =
+            cachedTl && cachedTl.sig === timelineSig
+              ? cachedTl.entries
+              : (() => {
+                  const built = buildTurnActivityTimeline(grp.timeline, {
+                    groupKey: grp.key,
+                    plan: grp.plan,
+                    brainstorms: grp.brainstorms,
+                    planApprovals: grp.planApprovals,
+                    tools: grp.tools,
+                    planPlacement,
+                    brainstormPlacement,
+                    changedFilesPlacement,
+                    clarificationTraceStyle,
+                  })
+                  historicalTimelineCache.set(grp, { sig: timelineSig, entries: built })
+                  return built
+                })()
           const prevUser =
             blockIdx > 0 && visibleBlocks[blockIdx - 1]?.kind === 'user'
               ? (visibleBlocks[blockIdx - 1] as { kind: 'user'; event: SessionEvent }).event
@@ -2342,6 +2381,7 @@ export function ChatStream({
               layout={messageLayout}
               latest={isLatestBlock}
               animate={false}
+              className={!isLatestBlock ? 'zenko-turn-item' : undefined}
             >
               {showAgentAvatar ? <ZenkoChatGutterAvatar role="assistant" ui={ui} /> : null}
               <MessageContent className={cn(agentSurfaceClass, agentMessageChrome)}>
@@ -2381,17 +2421,7 @@ export function ChatStream({
                 ) : null}
                 <AgentResponseFlow
                   mode={chatcnMode}
-                  timeline={buildTurnActivityTimeline(grp.timeline, {
-                    groupKey: grp.key,
-                    plan: grp.plan,
-                    brainstorms: grp.brainstorms,
-                    planApprovals: grp.planApprovals,
-                    tools: grp.tools,
-                    planPlacement,
-                    brainstormPlacement,
-                    changedFilesPlacement,
-                    clarificationTraceStyle,
-                  })}
+                  timeline={memoizedTimeline}
                   aggregatedThinking={grp.thinking}
                   aggregatedTools={normalizedTools}
                   finalText={displayAnswerText}
@@ -2764,7 +2794,6 @@ export function ChatStream({
 
   return (
     <Conversation
-      key={sessionId || 'ephemeral-session'}
       anchor={false}
       data-chat-bg={chatBgKey}
       className="zenko-chat-bg relative z-10 min-h-0 flex-1"
@@ -2805,6 +2834,6 @@ export function ChatStream({
       ) : null}
     </Conversation>
   )
-}
+})
 
 export { CheckCircle2 as _ChatStreamHealthIcon }

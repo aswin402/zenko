@@ -1,7 +1,8 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { X } from 'lucide-react'
 import {
+  DEFAULT_TOAST_NOTIFICATIONS,
   api,
   applyUiCustomization,
   normalizeUiCustomization,
@@ -14,7 +15,6 @@ import {
   trackThemeTransitionPointer,
   waitForActiveThemeTransition,
 } from '@/lib/theme-transitions'
-import { DEFAULT_TOAST_NOTIFICATIONS } from '@/components/views/ToastSettingsPanel'
 import { AnimatedToastStack as BeuiAnimatedToastStack } from '@/components/beui-kit/components/motion/animated-toast-stack'
 import { KnownsAlert, SpectrumToastStack } from '@/components/ui/extra-registry-variants'
 import { KryptoniteAlert, KryptoniteToast } from '@/components/kryptonite/KryptoniteKit'
@@ -83,7 +83,23 @@ import {
   DESKTOP_ZOOM_PRESETS,
   clampAppZoom,
   clampChatZoom,
+  isZenkoDesktop,
 } from '@/lib/desktop'
+import {
+  getCachedSession,
+  invalidateCachedSession,
+  loadSettingsSchemas,
+  loadStudioSchemas,
+  readBootCache,
+  setCachedSession,
+  writeBootCache,
+} from '@/lib/local-cache'
+import { scheduleIdlePrefetch } from '@/lib/view-prefetch'
+import {
+  getComposerDraft,
+  setComposerDraft,
+  useComposerDraft,
+} from '@/lib/linear-spring'
 import {
   Alert as EaseAlert,
   AlertDescription as EaseAlertDescription,
@@ -102,9 +118,6 @@ import {
 } from '@/components/motion/center-morph-modal'
 import { ThemeToggle } from '@/components/motion/theme-toggle'
 import { CompactScrollArea } from '@/components/ui/CompactScrollArea'
-import { FloatingActivityMonitor } from '@/components/ui/FloatingActivityMonitor'
-import { GlobalQuickSearch } from '@/components/ui/GlobalQuickSearch'
-import { ThemeSelector } from '@/components/ui/ThemeSelector'
 import { TweenlyNotificationFeedItem } from '@/components/ui/TweenlyNotificationFeed'
 import { ZenkoTooltipProvider } from '@/components/ui/Tooltip'
 import { Sidebar } from '@/components/chat/Sidebar'
@@ -114,8 +127,7 @@ import { GlobalPreviewProvider, useGlobalPreview } from '@/components/preview/Gl
 import {
   GlobalFloatingDockGuard,
   GlobalPreviewHost,
-} from '@/components/preview/GlobalPreviewSidebar'
-import { RightWidgetSidebar } from '@/components/widgets/RightWidgetSidebar'
+} from '@/components/preview/GlobalPreviewHost'
 import { useGpuHorizontalGlide } from '@/lib/gpu-flip'
 import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionChain'
 import { PromptComposer } from '@/components/chat/PromptComposer'
@@ -126,7 +138,29 @@ import {
   ChatCnAgentNotification,
   ChatCnSystemNotice,
 } from '@/components/chatcn'
-import { LoginGate } from '@/components/views/LoginGate'
+
+const LoginGate = lazy(() =>
+  import('@/components/views/LoginGate').then((m) => ({ default: m.LoginGate })),
+)
+const ThemeSelector = lazy(() =>
+  import('@/components/ui/ThemeSelector').then((m) => ({ default: m.ThemeSelector })),
+)
+
+const FloatingActivityMonitor = lazy(() =>
+  import('@/components/ui/FloatingActivityMonitor').then((m) => ({
+    default: m.FloatingActivityMonitor,
+  })),
+)
+const GlobalQuickSearch = lazy(() =>
+  import('@/components/ui/GlobalQuickSearch').then((m) => ({
+    default: m.GlobalQuickSearch,
+  })),
+)
+const RightWidgetSidebar = lazy(() =>
+  import('@/components/widgets/RightWidgetSidebar').then((m) => ({
+    default: m.RightWidgetSidebar,
+  })),
+)
 
 const AppearanceStudio = lazy(() =>
   import('@/components/views/AppearanceStudio').then((m) => ({ default: m.AppearanceStudio })),
@@ -182,6 +216,13 @@ const TOAST_POSITION_TO_BEUI: Record<
   bottom_right: 'bottom-right',
 }
 
+function ConnectedPromptComposer(
+  props: Omit<ComponentProps<typeof PromptComposer>, 'value' | 'onChange'>,
+) {
+  const value = useComposerDraft()
+  return <PromptComposer {...props} value={value} onChange={setComposerDraft} />
+}
+
 function GpuGlideMain({
   sidebarOpen,
   sidebarVisible,
@@ -211,11 +252,21 @@ function GpuGlideMain({
 }
 
 export default function App() {
+  const initialBootCache = useMemo(() => {
+    const cached = readBootCache()
+    if (cached?.ui) {
+      const normalized = normalizeUiCustomization(cached.ui)
+      applyUiCustomization(normalized)
+      return { ...cached, ui: normalized }
+    }
+    return null
+  }, [])
   const [authorized, setAuthorized] = useState(true)
-  const [loaded, setLoaded] = useState(false)
+  const [loaded, setLoaded] = useState(() => Boolean(initialBootCache?.ui))
   const [activeView, setActiveView] = useState<ActiveView>('chat')
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [rightWidgetsOpen, setRightWidgetsOpen] = useState(false)
+  const [rightWidgetsMounted, setRightWidgetsMounted] = useState(false)
   const [monitorOpen, setMonitorOpen] = useState(false)
   const [terminalBuffers, setTerminalBuffers] = useState<Record<string, string>>({})
   const [quickCustomizerOpen, setQuickCustomizerOpen] = useState(false)
@@ -227,10 +278,10 @@ export default function App() {
     subId: string
   } | null>(null)
 
-  const [config, setConfig] = useState<any>(null)
+  const [config, setConfig] = useState<any>(() => initialBootCache?.config ?? null)
   const [telemetry, setTelemetry] = useState<DaemonTelemetry | undefined>()
-  const [sessions, setSessions] = useState<Session[]>([])
-  const [projects, setProjects] = useState<ChatProject[]>([])
+  const [sessions, setSessions] = useState<Session[]>(() => initialBootCache?.sessions ?? [])
+  const [projects, setProjects] = useState<ChatProject[]>(() => initialBootCache?.projects ?? [])
   const [projectIcons, setProjectIcons] = useState<StudioOption[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
   const [isTemporaryChat, setIsTemporaryChat] = useState(false)
@@ -256,7 +307,7 @@ export default function App() {
   const [hubDir, setHubDir] = useState<string>('')
   const [hubCategories, setHubCategories] = useState<HubCategoryMeta[]>([])
 
-  const [ui, setUi] = useState<UiCustomization | null>(null)
+  const [ui, setUi] = useState<UiCustomization | null>(() => initialBootCache?.ui ?? null)
   const [presets, setPresets] = useState<ThemePresetMeta[]>([])
   const [chatUiPresets, setChatUiPresets] = useState<ChatUiStylePreset[]>([])
   const [uiProfiles, setUiProfiles] = useState<UiProfile[]>([])
@@ -284,8 +335,7 @@ export default function App() {
   const [lspRegistry, setLspRegistry] = useState<LspServerDescriptor[]>([])
   const [lspActive, setLspActive] = useState<LspServerRuntimeStatus[]>([])
 
-  // Live streaming state
-  const [composerText, setComposerText] = useState('')
+  // Live streaming state (composer draft lives in isolated external store to avoid App re-renders on typing)
   const [composerAttachments, setComposerAttachments] = useState<ComposerAttachmentItem[]>([])
   const [draftPolicy, setDraftPolicy] = useState<PermissionMode | null>(null)
   const [branchParent, setBranchParent] = useState<string | null | undefined>(undefined)
@@ -383,84 +433,114 @@ export default function App() {
     [],
   )
 
-  const loadSession = useCallback(async (sid: string, opts?: { preserveLive?: boolean }) => {
-    const seq = ++loadSessionSeqRef.current
-    loadSessionAbortRef.current?.abort()
-    const controller = new AbortController()
-    loadSessionAbortRef.current = controller
-    const switching = !opts?.preserveLive && loadedSidRef.current !== sid
-    if (switching) {
-      setIsSessionLoading(true)
+  const loadSession = useCallback(
+    async (sid: string, opts?: { preserveLive?: boolean; silent?: boolean }) => {
+      const seq = ++loadSessionSeqRef.current
+      loadSessionAbortRef.current?.abort()
+      const controller = new AbortController()
+      loadSessionAbortRef.current = controller
+      const switching = !opts?.preserveLive && !opts?.silent && loadedSidRef.current !== sid
+      if (switching) {
+        setIsSessionLoading(true)
+      }
+      try {
+        const data = await api<{
+          session: Session
+          events: SessionEvent[]
+          siblings: Record<string, string[]>
+          pending_approvals: ApprovalRecord[]
+          pending_clarifications?: ClarificationRecord[]
+          queued_prompts?: QueuedPrompt[]
+          tasks?: SessionTask[]
+          checkpoints?: WorkspaceCheckpoint[]
+        }>(`/api/sessions/${encodeURIComponent(sid)}`, { signal: controller.signal })
+        setCachedSession(sid, data)
+        if (seq !== loadSessionSeqRef.current || activeSidRef.current !== sid) {
+          return
+        }
+        loadedSidRef.current = sid
+        const running =
+          data.session.status === 'running' || data.session.status === 'waiting_approval'
+        setEvents(data.events)
+        setSiblings(data.siblings)
+        setPendingApprovals(data.pending_approvals)
+        setPendingClarifications(data.pending_clarifications || [])
+        setQueuedPrompts(data.queued_prompts || [])
+        setSessionTasks(data.tasks || [])
+        setSessionCheckpoints(data.checkpoints || [])
+        isRunningRef.current = running
+        setIsRunning(running)
+        if (!running) {
+          setTurnStartedAt(null)
+        }
+        if (!opts?.preserveLive || !running) {
+          setLiveThinking('')
+          setLiveText('')
+          setLiveTools([])
+          setLiveTimeline([])
+        }
+        if (data.session.channel === 'ephemeral') {
+          setTemporarySession(data.session)
+          setIsTemporaryChat(true)
+        } else {
+          setSessions((prev) =>
+            prev.some((s) => s.id === sid)
+              ? prev.map((s) => (s.id === sid ? data.session : s))
+              : [...prev, data.session],
+          )
+        }
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return
+        /* session might have been deleted */
+      } finally {
+        if (seq === loadSessionSeqRef.current) {
+          setIsSessionLoading(false)
+        }
+      }
+    },
+    [],
+  )
+
+  const ensureStudioSchemas = useCallback(async () => {
+    const schemas = await loadStudioSchemas()
+    if (!schemas) return
+    if (schemas.presets?.length) setPresets(schemas.presets)
+    if (schemas.chat_ui_presets?.length) setChatUiPresets(schemas.chat_ui_presets)
+    if (schemas.global_theme_schema?.length) setGlobalThemeSchema(schemas.global_theme_schema)
+    if (schemas.studio_schema?.length) setStudioSchema(schemas.studio_schema)
+  }, [])
+
+  const ensureSettingsSchemas = useCallback(async (force = false) => {
+    const schemas = await loadSettingsSchemas(force)
+    if (!schemas) return
+    if (schemas.settings_schema?.length) setSettingsSchema(schemas.settings_schema)
+    if (schemas.execution_policy_options?.length) {
+      setExecutionPolicyOptions(schemas.execution_policy_options)
     }
-    try {
-      const data = await api<{
-        session: Session
-        events: SessionEvent[]
-        siblings: Record<string, string[]>
-        pending_approvals: ApprovalRecord[]
-        pending_clarifications?: ClarificationRecord[]
-        queued_prompts?: QueuedPrompt[]
-        tasks?: SessionTask[]
-        checkpoints?: WorkspaceCheckpoint[]
-      }>(`/api/sessions/${encodeURIComponent(sid)}`, { signal: controller.signal })
-      if (seq !== loadSessionSeqRef.current || activeSidRef.current !== sid) {
-        return
-      }
-      loadedSidRef.current = sid
-      const running =
-        data.session.status === 'running' || data.session.status === 'waiting_approval'
-      setEvents(data.events)
-      setSiblings(data.siblings)
-      setPendingApprovals(data.pending_approvals)
-      setPendingClarifications(data.pending_clarifications || [])
-      setQueuedPrompts(data.queued_prompts || [])
-      setSessionTasks(data.tasks || [])
-      setSessionCheckpoints(data.checkpoints || [])
-      isRunningRef.current = running
-      setIsRunning(running)
-      if (!running) {
-        setTurnStartedAt(null)
-      }
-      if (!opts?.preserveLive || !running) {
-        setLiveThinking('')
-        setLiveText('')
-        setLiveTools([])
-        setLiveTimeline([])
-      }
-      if (data.session.channel === 'ephemeral') {
-        setTemporarySession(data.session)
-        setIsTemporaryChat(true)
-      } else {
-        setSessions((prev) =>
-          prev.some((s) => s.id === sid)
-            ? prev.map((s) => (s.id === sid ? data.session : s))
-            : [...prev, data.session],
-        )
-      }
-    } catch (err: any) {
-      if (err?.name === 'AbortError') return
-      /* session might have been deleted */
-    } finally {
-      if (seq === loadSessionSeqRef.current) {
-        setIsSessionLoading(false)
-      }
+    if (schemas.browser_engine_options?.length) {
+      setBrowserEngineOptions(schemas.browser_engine_options)
     }
+    if (schemas.browser_launch_mode_options?.length) {
+      setBrowserLaunchModeOptions(schemas.browser_launch_mode_options)
+    }
+    if (schemas.cli_agents?.length) setCliAgents(schemas.cli_agents)
   }, [])
 
   const bootstrap = useCallback(async () => {
     try {
-      const data = await api<BootstrapResponse>('/api/bootstrap')
+      const data = await api<BootstrapResponse>('/api/bootstrap?lite=1')
+      let normalizedUi: UiCustomization | null = null
       if (data.active_profile?.config) {
-        const normalized = normalizeUiCustomization(data.active_profile.config)
-        setUi(normalized)
-        applyUiCustomization(normalized)
+        normalizedUi = normalizeUiCustomization(data.active_profile.config)
+        setUi(normalizedUi)
+        applyUiCustomization(normalizedUi)
       }
       setPresets(data.presets || [])
       setChatUiPresets(data.chat_ui_presets || [])
       setUiProfiles(data.profiles || [])
-      setGlobalThemeSchema(data.global_theme_schema || [])
-      setStudioSchema(data.studio_schema || [])
-      setSettingsSchema(data.settings_schema || [])
+      if (data.global_theme_schema?.length) setGlobalThemeSchema(data.global_theme_schema)
+      if (data.studio_schema?.length) setStudioSchema(data.studio_schema)
+      if (data.settings_schema?.length) setSettingsSchema(data.settings_schema)
       setExecutionPolicyOptions(data.execution_policy_options || [])
       setBrowserEngineOptions(data.browser_engine_options || [])
       setBrowserLaunchModeOptions(data.browser_launch_mode_options || [])
@@ -504,6 +584,15 @@ export default function App() {
       setSubagents(data.subagents || [])
       setSubagentRoles(data.subagent_roles || [])
 
+      if (normalizedUi) {
+        writeBootCache({
+          ui: normalizedUi,
+          sessions: data.sessions || [],
+          projects: data.projects || [],
+          config: data.config,
+        })
+      }
+
       // Open WebUI cleanly on a fresh New Session canvas unless a session is already active
       const existingSid = activeSidRef.current
       if (existingSid && data.sessions?.some((s) => s.id === existingSid)) {
@@ -529,6 +618,35 @@ export default function App() {
   useEffect(() => {
     bootstrap()
   }, [bootstrap])
+
+  // Idle predictive warming of secondary views & static schemas
+  useEffect(() => {
+    if (!authorized || !loaded) return
+    return scheduleIdlePrefetch()
+  }, [authorized, loaded])
+
+  // Lazy-load heavy Studio & Settings schemas on demand when opening those panels or Command Palette
+  useEffect(() => {
+    if (!authorized) return
+    if (
+      (activeView === 'appearance' || quickCustomizerOpen || cmdKOpen) &&
+      studioSchema.length === 0
+    ) {
+      void ensureStudioSchemas()
+    }
+    if ((activeView === 'setup' || cmdKOpen) && settingsSchema.length === 0) {
+      void ensureSettingsSchemas()
+    }
+  }, [
+    authorized,
+    activeView,
+    quickCustomizerOpen,
+    cmdKOpen,
+    studioSchema.length,
+    settingsSchema.length,
+    ensureStudioSchemas,
+    ensureSettingsSchemas,
+  ])
 
   // Keyboard shortcuts: Cmd/Ctrl+K (Command Palette), Cmd/Ctrl+. (Quick Customizer), & Ctrl+=/Ctrl+-/Ctrl+0 (App Zoom)
   useEffect(() => {
@@ -592,7 +710,6 @@ export default function App() {
   // Live Daemon SSE Subscription with rAF-coalesced streaming buffers (max 1 React commit/frame)
   useEffect(() => {
     if (!authorized || !loaded) return
-    const es = new EventSource('/api/events')
 
     let pendingThinking = ''
     let pendingText = ''
@@ -864,6 +981,7 @@ export default function App() {
               ev.output_preview.includes('"open_right_sidebar"') &&
               ev.output_preview.includes('true')
             ) {
+              setRightWidgetsMounted(true)
               setRightWidgetsOpen(true)
             }
           }
@@ -1115,31 +1233,67 @@ export default function App() {
       },
     }
 
+    let es: EventSource | null = null
+    let hidePauseTimer: number | null = null
     let openedOnce = false
-    es.onopen = () => {
-      if (openedOnce) {
-        api<Session[]>('/api/sessions').then(setSessions).catch(() => {})
-        api<BackgroundJob[]>('/api/jobs').then(setJobs).catch(() => {})
-        api<DaemonTelemetry>('/api/telemetry').then(setTelemetry).catch(() => {})
-        if (activeSidRef.current) {
-          loadSession(activeSidRef.current)
+
+    const connectSse = () => {
+      if (es) return
+      const nextEs = new EventSource('/api/events')
+      nextEs.onopen = () => {
+        if (openedOnce) {
+          api<Session[]>('/api/sessions').then(setSessions).catch(() => {})
+          api<BackgroundJob[]>('/api/jobs').then(setJobs).catch(() => {})
+          api<DaemonTelemetry>('/api/telemetry').then(setTelemetry).catch(() => {})
+          if (activeSidRef.current) {
+            void loadSession(activeSidRef.current, { silent: true })
+          }
+        }
+        openedOnce = true
+      }
+      nextEs.onmessage = (msg) => {
+        try {
+          const ev = JSON.parse(msg.data)
+          handlers[ev.event]?.(ev, activeSidRef.current)
+        } catch {
+          /* ignore malformed SSE frame */
         }
       }
-      openedOnce = true
+      es = nextEs
     }
 
-    es.onmessage = (msg) => {
-      try {
-        const ev = JSON.parse(msg.data)
-        handlers[ev.event]?.(ev, activeSidRef.current)
-      } catch {
-        /* ignore malformed SSE frame */
+    const onVisibilityChange = () => {
+      if (!isZenkoDesktop()) return
+      if (document.visibilityState === 'hidden') {
+        if (hidePauseTimer !== null) window.clearTimeout(hidePauseTimer)
+        // Pause idle SSE stream after 15s hidden in tray to eliminate background WebKit wakeups.
+        hidePauseTimer = window.setTimeout(() => {
+          hidePauseTimer = null
+          if (document.visibilityState === 'hidden' && !isRunningRef.current && es) {
+            es.close()
+            es = null
+          }
+        }, 15_000)
+      } else {
+        if (hidePauseTimer !== null) {
+          window.clearTimeout(hidePauseTimer)
+          hidePauseTimer = null
+        }
+        if (!es) {
+          connectSse()
+        }
       }
     }
+
+    connectSse()
+    document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      if (hidePauseTimer !== null) window.clearTimeout(hidePauseTimer)
       resetSseBuffersRef.current = null
       if (flushRafId !== null) window.cancelAnimationFrame(flushRafId)
-      es.close()
+      es?.close()
+      es = null
     }
   }, [authorized, loaded, loadSession, toast])
 
@@ -1380,26 +1534,57 @@ export default function App() {
       setActiveView('chat')
       activeSidRef.current = nextId
       setActiveSessionId(nextId)
-      setEvents([])
-      setSiblings({})
-      setPendingApprovals([])
-      setPendingClarifications([])
-      setQueuedPrompts([])
-      setSessionTasks([])
-      setSessionCheckpoints([])
       setLiveThinking('')
       setLiveText('')
       setLiveTools([])
       setLiveTimeline([])
       setLiveOrchestrator(null)
-      isRunningRef.current = false
-      setIsRunning(false)
-      setTurnStartedAt(null)
       setBranchParent(undefined)
+
       if (nextId) {
+        const cached = getCachedSession(nextId)
+        if (cached) {
+          // Instant 0ms session switch from client LRU cache + silent SWR background sync!
+          loadedSidRef.current = nextId
+          const running =
+            cached.session.status === 'running' || cached.session.status === 'waiting_approval'
+          setEvents(cached.events)
+          setSiblings(cached.siblings)
+          setPendingApprovals(cached.pending_approvals)
+          setPendingClarifications(cached.pending_clarifications || [])
+          setQueuedPrompts(cached.queued_prompts || [])
+          setSessionTasks(cached.tasks || [])
+          setSessionCheckpoints(cached.checkpoints || [])
+          isRunningRef.current = running
+          setIsRunning(running)
+          if (!running) setTurnStartedAt(null)
+          setIsSessionLoading(false)
+          void loadSession(nextId, { silent: true })
+          return
+        }
+        setEvents([])
+        setSiblings({})
+        setPendingApprovals([])
+        setPendingClarifications([])
+        setQueuedPrompts([])
+        setSessionTasks([])
+        setSessionCheckpoints([])
+        isRunningRef.current = false
+        setIsRunning(false)
+        setTurnStartedAt(null)
         setIsSessionLoading(true)
         void loadSession(nextId)
       } else {
+        setEvents([])
+        setSiblings({})
+        setPendingApprovals([])
+        setPendingClarifications([])
+        setQueuedPrompts([])
+        setSessionTasks([])
+        setSessionCheckpoints([])
+        isRunningRef.current = false
+        setIsRunning(false)
+        setTurnStartedAt(null)
         loadedSidRef.current = null
         setIsSessionLoading(false)
       }
@@ -1659,7 +1844,8 @@ export default function App() {
   )
 
   const sendMessage = async (overrideText?: string, overrideParentId?: string | null) => {
-    const text = (overrideText ?? composerText).trim()
+    const draft = getComposerDraft()
+    const text = (overrideText ?? draft).trim()
     const outgoingAttachments = overrideText === undefined ? composerAttachments : []
     if (!text && outgoingAttachments.length === 0) return
     lastPromptRef.current =
@@ -1668,7 +1854,7 @@ export default function App() {
     setLiveTurnError(null)
     setStoppedRun(null)
     const wasRunning = isRunning
-    const restoreComposer = overrideText === undefined ? composerText : undefined
+    const restoreComposer = overrideText === undefined ? draft : undefined
     const restoreAttachments = overrideText === undefined ? outgoingAttachments : undefined
     let sid = activeSessionId
     try {
@@ -1735,7 +1921,7 @@ export default function App() {
         body: JSON.stringify(payload),
       })
       if (overrideText === undefined) {
-        setComposerText('')
+        setComposerDraft('')
         setComposerAttachments([])
       }
       if (res.steered) {
@@ -1749,7 +1935,7 @@ export default function App() {
         setTurnStartedAt(null)
       }
       if (restoreComposer !== undefined) {
-        setComposerText((cur) => (cur === '' ? restoreComposer : cur))
+        setComposerDraft((cur) => (cur === '' ? restoreComposer : cur))
       }
       if (restoreAttachments !== undefined && restoreAttachments.length > 0) {
         setComposerAttachments((cur) => (cur.length === 0 ? restoreAttachments : cur))
@@ -1895,7 +2081,11 @@ export default function App() {
   }
 
   if (!authorized) {
-    return <LoginGate onLoggedIn={bootstrap} />
+    return (
+      <Suspense fallback={null}>
+        <LoginGate onLoggedIn={bootstrap} />
+      </Suspense>
+    )
   }
 
   const activeTitlebarContext =
@@ -2150,11 +2340,9 @@ export default function App() {
           )
 
           const promptComposerNode = (
-            <PromptComposer
+            <ConnectedPromptComposer
               compactWrapper={useCenteredEmptyComposer}
               drawerData={composerDrawerData}
-              value={composerText}
-              onChange={setComposerText}
               attachments={composerAttachments}
               onAttachmentsChange={setComposerAttachments}
               onNotify={toast}
@@ -2412,7 +2600,7 @@ export default function App() {
               }
               onOpenSetup={() => setActiveView('setup')}
               onInjectPrompt={(snippet) =>
-                setComposerText((cur) => (cur.trim() ? `${cur}\n${snippet}` : snippet))
+                setComposerDraft((cur) => (cur.trim() ? `${cur}\n${snippet}` : snippet))
               }
               onEditBranch={(parentId, text) => {
                 void sendMessage(text, parentId)
@@ -2751,32 +2939,36 @@ export default function App() {
       {/* Global Right Multi-Tab Live Preview Sidebar (Documents, Sheets, Markdown, Code, Images & Websites) */}
       <GlobalPreviewHost hidden={activeView === 'appearance' || activeView === 'setup'} />
 
-      {/* Right Generative Widgets Sidebar — replaces the collapsed dock cleanly and hides while Preview is open */}
-      <RightWidgetSidebar
-        open={rightWidgetsOpen}
-        hidden={activeView === 'appearance' || activeView === 'setup'}
-        ui={ui}
-        activeView={activeView}
-        onSelectView={setActiveView}
-        onCloseToDock={() => setRightWidgetsOpen(false)}
-        onToggleMode={() =>
-          selectPreset(ui.preset_id || 'zenko_vermilion', ui.mode === 'light' ? 'dark' : 'light')
-        }
-        onOpenQuickSearch={() => setCmdKOpen(true)}
-        isTemporaryChat={isTemporaryChat}
-        onToggleTemporaryChat={() => {
-          setActiveView('chat')
-          void handleToggleTemporaryChat(!isTemporaryChat)
-        }}
-        monitorOpen={monitorOpen}
-        activeBgCount={activeBgCount}
-        onToggleMonitor={() => setMonitorOpen((o) => !o)}
-        onAskAgentCreateWidget={(prompt) => {
-          setActiveView('chat')
-          void sendMessage(prompt)
-        }}
-        onNotify={(msg, tone) => toast(msg, tone)}
-      />
+      {/* Right Generative Widgets Sidebar — lazy-loaded on first open, then animated smoothly */}
+      {rightWidgetsMounted || rightWidgetsOpen ? (
+        <Suspense fallback={null}>
+          <RightWidgetSidebar
+            open={rightWidgetsOpen}
+            hidden={activeView === 'appearance' || activeView === 'setup'}
+            ui={ui}
+            activeView={activeView}
+            onSelectView={setActiveView}
+            onCloseToDock={() => setRightWidgetsOpen(false)}
+            onToggleMode={() =>
+              selectPreset(ui.preset_id || 'zenko_vermilion', ui.mode === 'light' ? 'dark' : 'light')
+            }
+            onOpenQuickSearch={() => setCmdKOpen(true)}
+            isTemporaryChat={isTemporaryChat}
+            onToggleTemporaryChat={() => {
+              setActiveView('chat')
+              void handleToggleTemporaryChat(!isTemporaryChat)
+            }}
+            monitorOpen={monitorOpen}
+            activeBgCount={activeBgCount}
+            onToggleMonitor={() => setMonitorOpen((o) => !o)}
+            onAskAgentCreateWidget={(prompt) => {
+              setActiveView('chat')
+              void sendMessage(prompt)
+            }}
+            onNotify={(msg, tone) => toast(msg, tone)}
+          />
+        </Suspense>
+      ) : null}
 
       {/* Signature Floating Right Vertical Icon Dock — glides smoothly away inside Studios, Preview Sidebar, or Right Widgets Sidebar */}
       <GlobalFloatingDockGuard
@@ -2807,12 +2999,16 @@ export default function App() {
           zmodes={zmodes}
           zmode={activeZMode}
           onSelectZMode={applyZMode}
-          onToggleCollapse={() => setRightWidgetsOpen(true)}
+          onToggleCollapse={() => {
+            setRightWidgetsMounted(true)
+            setRightWidgetsOpen(true)
+          }}
         />
       </GlobalFloatingDockGuard>
 
-      {/* Compact Draggable, Hideable Live Terminal & Background Tasks Monitor */}
-      {activeView !== 'appearance' && activeView !== 'setup' && (
+      {/* Compact Draggable, Hideable Live Terminal & Background Tasks Monitor (lazy-loaded on open) */}
+      {monitorOpen && activeView !== 'appearance' && activeView !== 'setup' && (
+        <Suspense fallback={null}>
         <FloatingActivityMonitor
           open={monitorOpen}
           onClose={() => setMonitorOpen(false)}
@@ -2923,6 +3119,7 @@ export default function App() {
           }}
           onInspectAgent={(agentId) => switchToSession(agentId)}
         />
+        </Suspense>
       )}
 
       {/* Slide-Over Quick Customizer Sheet (Cmd/Ctrl + .) */}
@@ -3157,13 +3354,15 @@ export default function App() {
                     <span className="font-mono text-[10.5px] uppercase tracking-wider text-[var(--muted)]">
                       Global Color Themes
                     </span>
-                    <ThemeSelector
-                      className="grid-cols-2 sm:grid-cols-2 lg:grid-cols-2"
-                      value={ui.preset_id}
-                      mode={ui.mode === 'light' ? 'light' : 'dark'}
-                      onChange={selectPreset}
-                      themes={presets}
-                    />
+                    <Suspense fallback={null}>
+                      <ThemeSelector
+                        className="grid-cols-2 sm:grid-cols-2 lg:grid-cols-2"
+                        value={ui.preset_id}
+                        mode={ui.mode === 'light' ? 'light' : 'dark'}
+                        onChange={selectPreset}
+                        themes={presets}
+                      />
+                    </Suspense>
                   </div>
                   <button
                     type="button"
@@ -3182,8 +3381,10 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Global Fuzzy Quick Search (Right Dock Search Button & Cmd/Ctrl+K) */}
-      <GlobalQuickSearch
+      {/* Global Fuzzy Quick Search (lazy-loaded on Cmd/Ctrl+K or Search button) */}
+      {cmdKOpen ? (
+        <Suspense fallback={null}>
+        <GlobalQuickSearch
         open={cmdKOpen}
         onClose={() => setCmdKOpen(false)}
         sessions={sessions}
@@ -3214,6 +3415,8 @@ export default function App() {
         paletteStyle={ui.surface.command_palette_style || 'default'}
         className={resolveComponentChrome(ui.components.chat_page, 'command_palette')}
       />
+        </Suspense>
+      ) : null}
 
       {/* Clear Active Chat Confirmation Modal via BeUI CenterMorphModal */}
       <CenterMorphModal open={clearConfirmOpen} onOpenChange={setClearConfirmOpen}>
@@ -3239,6 +3442,7 @@ export default function App() {
                 if (!activeSessionId) return
                 try {
                   await api(`/api/sessions/${encodeURIComponent(activeSessionId)}/clear`, { method: 'POST' })
+                  invalidateCachedSession(activeSessionId)
                   setEvents([])
                   setLiveText('')
                   setLiveThinking('')
