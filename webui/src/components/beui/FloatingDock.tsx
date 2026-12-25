@@ -134,7 +134,7 @@ export const FloatingDock = memo(function FloatingDock({
   zmodes?: ZModeDescriptor[]
   zmode?: ZMode
   onSelectZMode?: (m: ZMode) => void | Promise<void>
-  collapsed: boolean
+  collapsed?: boolean
   onToggleCollapse: () => void
   inlinePreview?: boolean
 }) {
@@ -311,23 +311,6 @@ export const FloatingDock = memo(function FloatingDock({
     )
   }
 
-  if (collapsed && !inlinePreview) {
-    return (
-      <div className="fixed right-4 top-[calc(var(--zenko-topbar-offset,0px)+14px)] z-30">
-        <ZenkoTooltip label="Expand navigation dock" side="left">
-          <button
-            type="button"
-            onClick={onToggleCollapse}
-            aria-label="Expand navigation dock"
-            className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-2xl border border-[var(--border)] bg-[var(--surface)]/96 text-[var(--muted)] transition-colors hover:text-[var(--fg)]"
-          >
-            <ZenkoIcon slot="panelRightOpen" icons={ui.icons} size={17} />
-          </button>
-        </ZenkoTooltip>
-      </div>
-    )
-  }
-
   const renderActivePill = () => {
     if (slot.active_indicator === 'solid_accent') {
       return (
@@ -474,14 +457,14 @@ export const FloatingDock = memo(function FloatingDock({
                 />
               </ZenkoTooltip>
               {!inlinePreview && (
-                <ZenkoTooltip label="Collapse navigation dock" side="left">
+                <ZenkoTooltip label="Open Widgets Sidebar" side="left">
                   <button
                     type="button"
-                    aria-label="Collapse navigation dock"
+                    aria-label="Open Widgets Sidebar"
                     onClick={onToggleCollapse}
                     className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-[13px] text-[var(--muted)] transition-colors hover:bg-[var(--surface)]/80 hover:text-[var(--fg)]"
                   >
-                    <ZenkoIcon slot="panelRightClose" icons={ui.icons} size={17} />
+                    <ZenkoIcon slot="panelRightOpen" icons={ui.icons} size={17} />
                   </button>
                 </ZenkoTooltip>
               )}
@@ -571,16 +554,16 @@ export const FloatingDock = memo(function FloatingDock({
                 />
               </VtooltipItem>
               {!inlinePreview && (
-                <VtooltipItem id="collapse-dock">
+                <VtooltipItem id="open-widgets-sidebar">
                   <button
                     type="button"
-                    aria-label="Collapse navigation dock"
+                    aria-label="Open Widgets Sidebar"
                     onClick={onToggleCollapse}
                     className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-[12px] text-[var(--muted)] transition-colors hover:bg-[var(--card)]/85 hover:text-[var(--fg)]"
                   >
-                    <ZenkoIcon slot="panelRightClose" icons={ui.icons} size={17} />
+                    <ZenkoIcon slot="panelRightOpen" icons={ui.icons} size={17} />
                   </button>
-                  <VtooltipContent id="collapse-dock" label="Collapse dock" side="left" />
+                  <VtooltipContent id="open-widgets-sidebar" label="Open Widgets" side="left" />
                 </VtooltipItem>
               )}
             </>
@@ -758,14 +741,14 @@ export const FloatingDock = memo(function FloatingDock({
       </ZenkoTooltip>
 
       {!inlinePreview && (
-        <ZenkoTooltip label="Collapse navigation dock" side="left">
+        <ZenkoTooltip label="Open Widgets Sidebar" side="left">
           <button
             type="button"
-            aria-label="Collapse navigation dock"
+            aria-label="Open Widgets Sidebar"
             onClick={onToggleCollapse}
             className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-[11px] text-[var(--muted)] transition-colors hover:bg-[var(--card)]/80 hover:text-[var(--fg)]"
           >
-            <ZenkoIcon slot="panelRightClose" icons={ui.icons} size={17} />
+            <ZenkoIcon slot="panelRightOpen" icons={ui.icons} size={17} />
           </button>
         </ZenkoTooltip>
       )}

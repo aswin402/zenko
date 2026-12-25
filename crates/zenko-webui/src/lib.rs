@@ -343,6 +343,18 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/zcraft/destinations", get(api::api_zcraft_destinations))
         .route("/api/zcraft/copy", post(api::api_zcraft_copy))
         .route("/api/zcraft/quick-op", post(api::api_zcraft_quick_op))
+        // Right Sidebar Generative Widgets (`ZWidgets` — built-in + AI-created + Vault secrets)
+        .route(
+            "/api/widgets",
+            get(api::api_list_widgets).post(api::api_upsert_widget),
+        )
+        .route(
+            "/api/widgets/{id}",
+            patch(api::api_patch_widget).delete(api::api_delete_widget),
+        )
+        .route("/api/widgets/{id}/refresh", post(api::api_refresh_widget))
+        .route("/api/widgets/{id}/action", post(api::api_widget_action))
+        .route("/api/widgets/{id}/secret", post(api::api_set_widget_secret))
         .route("/api/zcraft/templates", get(api::api_zcraft_templates))
         .route("/api/zcraft/from-template", post(api::api_zcraft_from_template))
         .route("/api/zcraft/meta", get(api::api_zcraft_meta))

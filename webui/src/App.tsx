@@ -10,7 +10,10 @@ import {
 } from '@/lib/api'
 import { resolveComponentChrome } from '@/lib/chrome'
 import { SPRING_PANEL } from '@/lib/ease'
-import { trackThemeTransitionPointer } from '@/lib/theme-transitions'
+import {
+  trackThemeTransitionPointer,
+  waitForActiveThemeTransition,
+} from '@/lib/theme-transitions'
 import { DEFAULT_TOAST_NOTIFICATIONS } from '@/components/views/ToastSettingsPanel'
 import { AnimatedToastStack as BeuiAnimatedToastStack } from '@/components/beui-kit/components/motion/animated-toast-stack'
 import { KnownsAlert, SpectrumToastStack } from '@/components/ui/extra-registry-variants'
@@ -112,6 +115,7 @@ import {
   GlobalFloatingDockGuard,
   GlobalPreviewHost,
 } from '@/components/preview/GlobalPreviewSidebar'
+import { RightWidgetSidebar } from '@/components/widgets/RightWidgetSidebar'
 import { useGpuHorizontalGlide } from '@/lib/gpu-flip'
 import type { ExecutionTimelineEntry } from '@/components/chat/AgentExecutionChain'
 import { PromptComposer } from '@/components/chat/PromptComposer'
@@ -181,17 +185,20 @@ const TOAST_POSITION_TO_BEUI: Record<
 function GpuGlideMain({
   sidebarOpen,
   sidebarVisible,
+  rightWidgetsOpen,
   children,
 }: {
   sidebarOpen: boolean
   sidebarVisible: boolean
+  rightWidgetsOpen: boolean
   children: React.ReactNode
 }) {
   const { isOpen: previewOpen } = useGlobalPreview()
   const mainRef = useRef<HTMLElement>(null)
+  const rightSlotState = previewOpen ? 'preview' : rightWidgetsOpen ? 'widgets' : 'dock'
   useGpuHorizontalGlide(
     mainRef,
-    `${sidebarVisible ? 1 : 0}:${sidebarOpen ? 1 : 0}:${previewOpen ? 1 : 0}`,
+    `${sidebarVisible ? 1 : 0}:${sidebarOpen ? 1 : 0}:${rightSlotState}`,
   )
   return (
     <main
@@ -208,7 +215,7 @@ export default function App() {
   const [loaded, setLoaded] = useState(false)
   const [activeView, setActiveView] = useState<ActiveView>('chat')
   const [sidebarOpen, setSidebarOpen] = useState(true)
-  const [dockCollapsed, setDockCollapsed] = useState(false)
+  const [rightWidgetsOpen, setRightWidgetsOpen] = useState(false)
   const [monitorOpen, setMonitorOpen] = useState(false)
   const [terminalBuffers, setTerminalBuffers] = useState<Record<string, string>>({})
   const [quickCustomizerOpen, setQuickCustomizerOpen] = useState(false)
@@ -850,6 +857,16 @@ export default function App() {
         const toolMeta = ev.call_id ? inFlightToolMeta.get(String(ev.call_id)) : undefined
         if (ev.call_id) inFlightToolMeta.delete(String(ev.call_id))
         if (toolMeta) {
+          if (toolMeta.name === 'widget_tool' && !ev.is_error) {
+            window.dispatchEvent(new CustomEvent('zenko-widgets-updated'))
+            if (
+              typeof ev.output_preview === 'string' &&
+              ev.output_preview.includes('"open_right_sidebar"') &&
+              ev.output_preview.includes('true')
+            ) {
+              setRightWidgetsOpen(true)
+            }
+          }
           const activityToast = describeToolActivityToast({
             name: toolMeta.name,
             args_preview: toolMeta.args_preview,
@@ -1243,11 +1260,21 @@ export default function App() {
           `/api/ui/preset/${encodeURIComponent(presetId)}${qs}`,
           { method: 'POST' },
         )
+        // Wait for any in-flight Dark/Light View Transition to complete before updating React
+        // state or mounting a toast so nothing interrupts the reveal animation mid-flight.
+        await waitForActiveThemeTransition()
         if (res.config) {
           const normalized = normalizeUiCustomization(res.config)
+          const sameApplied =
+            uiRef.current?.preset_id === normalized.preset_id &&
+            uiRef.current?.mode === normalized.mode &&
+            uiRef.current?.colors.background === normalized.colors.background &&
+            uiRef.current?.colors.accent === normalized.colors.accent
           uiRef.current = normalized
-          setUi(normalized)
-          applyUiCustomization(normalized)
+          if (!sameApplied) {
+            setUi(normalized)
+            applyUiCustomization(normalized)
+          }
           const label =
             presets.find((p) => p.id === normalized.preset_id)?.label ||
             normalized.preset_id.split('_').join(' ')
@@ -1975,7 +2002,11 @@ export default function App() {
       )}
 
       {/* Main Open Canvas — zero top header chrome, GPU-composited FLIP horizontal glide */}
-      <GpuGlideMain sidebarOpen={sidebarOpen} sidebarVisible={sidebarVisibleOnPage}>
+      <GpuGlideMain
+        sidebarOpen={sidebarOpen}
+        sidebarVisible={sidebarVisibleOnPage}
+        rightWidgetsOpen={rightWidgetsOpen}
+      >
         {activeView === 'chat' && (() => {
           const isEmptyChat =
             !isSessionLoading &&
@@ -2720,8 +2751,38 @@ export default function App() {
       {/* Global Right Multi-Tab Live Preview Sidebar (Documents, Sheets, Markdown, Code, Images & Websites) */}
       <GlobalPreviewHost hidden={activeView === 'appearance' || activeView === 'setup'} />
 
-      {/* Signature Floating Right Vertical Icon Dock — glides smoothly away inside Studios and when the Global Preview Sidebar is open */}
-      <GlobalFloatingDockGuard hidden={activeView === 'appearance' || activeView === 'setup'}>
+      {/* Right Generative Widgets Sidebar — replaces the collapsed dock cleanly and hides while Preview is open */}
+      <RightWidgetSidebar
+        open={rightWidgetsOpen}
+        hidden={activeView === 'appearance' || activeView === 'setup'}
+        ui={ui}
+        activeView={activeView}
+        onSelectView={setActiveView}
+        onCloseToDock={() => setRightWidgetsOpen(false)}
+        onToggleMode={() =>
+          selectPreset(ui.preset_id || 'zenko_vermilion', ui.mode === 'light' ? 'dark' : 'light')
+        }
+        onOpenQuickSearch={() => setCmdKOpen(true)}
+        isTemporaryChat={isTemporaryChat}
+        onToggleTemporaryChat={() => {
+          setActiveView('chat')
+          void handleToggleTemporaryChat(!isTemporaryChat)
+        }}
+        monitorOpen={monitorOpen}
+        activeBgCount={activeBgCount}
+        onToggleMonitor={() => setMonitorOpen((o) => !o)}
+        onAskAgentCreateWidget={(prompt) => {
+          setActiveView('chat')
+          void sendMessage(prompt)
+        }}
+        onNotify={(msg, tone) => toast(msg, tone)}
+      />
+
+      {/* Signature Floating Right Vertical Icon Dock — glides smoothly away inside Studios, Preview Sidebar, or Right Widgets Sidebar */}
+      <GlobalFloatingDockGuard
+        hidden={activeView === 'appearance' || activeView === 'setup'}
+        widgetsOpen={rightWidgetsOpen}
+      >
         <FloatingDock
           activeView={activeView}
           onSelectView={setActiveView}
@@ -2746,8 +2807,7 @@ export default function App() {
           zmodes={zmodes}
           zmode={activeZMode}
           onSelectZMode={applyZMode}
-          collapsed={dockCollapsed}
-          onToggleCollapse={() => setDockCollapsed((c) => !c)}
+          onToggleCollapse={() => setRightWidgetsOpen(true)}
         />
       </GlobalFloatingDockGuard>
 

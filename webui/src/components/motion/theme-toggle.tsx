@@ -12,8 +12,12 @@ import {
 } from "@/components/skiperui/theme-toggle-icons";
 import { KnownsThemeToggle } from "@/components/ui/extra-registry-variants";
 import { EASE_OUT_CSS } from "@/lib/ease";
+import { isZenkoDesktop } from "@/lib/desktop";
 import { useMessages } from "@/lib/i18n";
-import { runThemeTransition } from "@/lib/theme-transitions";
+import {
+  registerActiveThemeTransition,
+  runThemeTransition,
+} from "@/lib/theme-transitions";
 import { cn } from "@/lib/utils";
 
 export type ThemeVariant =
@@ -79,11 +83,14 @@ html[data-beui-vt="circle-blur"]::view-transition-old(root) {
 }
 html[data-beui-vt="circle"]::view-transition-new(root) {
   mix-blend-mode: normal;
-  animation: beui-circle-reveal 680ms cubic-bezier(0.4, 0, 0.2, 1);
+  animation: beui-circle-reveal 400ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 html[data-beui-vt="circle-blur"]::view-transition-new(root) {
   mix-blend-mode: normal;
-  animation: beui-circle-blur-reveal 680ms cubic-bezier(0.4, 0, 0.2, 1);
+  animation: beui-circle-blur-reveal 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+html[data-zenko-desktop="true"][data-beui-vt="circle-blur"]::view-transition-new(root) {
+  animation: beui-circle-reveal 360ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 html[data-beui-vt="blinds"]::view-transition-old(root) {
   animation: none;
@@ -110,12 +117,12 @@ html[data-beui-vt="blinds"]::view-transition-new(root) {
   to   { clip-path: inset(0 0 0 0); }
 }
 @keyframes beui-circle-reveal {
-  from { clip-path: circle(0% at var(--beui-vt-origin, 50% 100%)); }
-  to   { clip-path: circle(150% at var(--beui-vt-origin, 50% 100%)); }
+  from { clip-path: circle(0px at var(--beui-vt-origin, 50% 100%)); }
+  to   { clip-path: circle(var(--beui-vt-radius, 150vmax) at var(--beui-vt-origin, 50% 100%)); }
 }
 @keyframes beui-circle-blur-reveal {
-  from { clip-path: circle(0% at var(--beui-vt-origin, 50% 100%)); filter: blur(10px); }
-  to   { clip-path: circle(150% at var(--beui-vt-origin, 50% 100%)); filter: blur(0px); }
+  from { clip-path: circle(0px at var(--beui-vt-origin, 50% 100%)); filter: blur(6px); }
+  to   { clip-path: circle(var(--beui-vt-radius, 150vmax) at var(--beui-vt-origin, 50% 100%)); filter: blur(0px); }
 }
 @keyframes beui-blinds-reveal {
   from { --beui-vt-slat: -20px; }
@@ -234,11 +241,20 @@ export function runThemeViewTransition(
   } else if (variant === "skiper26_diagonal") {
     root.dataset.beuiVt = "skiper26-diagonal";
   } else {
+    const ox = options?.origin?.x ?? (start.includes("left") ? 0 : start.includes("right") ? window.innerWidth : window.innerWidth / 2);
+    const oy = options?.origin?.y ?? (start.includes("top") ? 0 : start.includes("bottom") ? window.innerHeight : window.innerHeight / 2);
+    const maxR = Math.ceil(
+      Math.hypot(
+        Math.max(ox, window.innerWidth - ox),
+        Math.max(oy, window.innerHeight - oy),
+      ),
+    );
     const originStr = options?.origin
       ? `${options.origin.x}px ${options.origin.y}px`
       : CIRCLE_ORIGIN[start];
     root.style.setProperty("--beui-vt-origin", originStr);
-    root.dataset.beuiVt = variant;
+    root.style.setProperty("--beui-vt-radius", `${maxR}px`);
+    root.dataset.beuiVt = isZenkoDesktop() && variant === "circle-blur" ? "circle" : variant;
   }
 
   const vt = (
@@ -251,6 +267,7 @@ export function runThemeViewTransition(
     });
   });
 
+  registerActiveThemeTransition(vt.finished);
   vt.finished.finally(() => {
     delete root.dataset.beuiVt;
   });

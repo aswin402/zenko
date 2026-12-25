@@ -66,6 +66,7 @@ mod tasks_checkpoints;
 mod ui_models;
 mod voice;
 mod voice_live;
+mod widgets;
 mod zcraft;
 
 pub use agents::*;
@@ -85,4 +86,5 @@ pub use tasks_checkpoints::*;
 pub use ui_models::*;
 pub use voice::*;
 pub use voice_live::*;
+pub use widgets::*;
 pub use zcraft::*;

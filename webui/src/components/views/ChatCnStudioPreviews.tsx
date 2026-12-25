@@ -1894,6 +1894,10 @@ function ChatCnPromptInputPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
   const variantLabel = chatSlot.chatcn_composer_variant || 'default'
   const backdropLabel = chatSlot.composer_backdrop_style || 'soft_blur_shadow'
   const blurPx = Number(chatSlot.composer_backdrop_blur_px ?? 12)
+  const topHeightPx = Math.max(
+    8,
+    Math.min(72, Math.round(Number(chatSlot.composer_backdrop_top_height_px ?? 22))),
+  )
   const shadowDensityPct = Math.max(
     0,
     Math.min(200, Math.round(Number(chatSlot.composer_backdrop_shadow_density ?? 100))),
@@ -1907,7 +1911,7 @@ function ChatCnPromptInputPreview({ ctx }: { ctx: ChatCnPreviewCtx }) {
           shell: <strong style={{ color: 'var(--accent)' }}>{variantLabel}</strong>
         </span>
         <span>
-          backdrop: {backdropLabel} · blur: {blurPx}px · shadow: {shadowOn ? `${shadowDensityPct}%` : 'off'}
+          backdrop: {backdropLabel} · blur: {blurPx}px · height: {topHeightPx}px · shadow: {shadowOn ? `${shadowDensityPct}%` : 'off'}
         </span>
       </div>
       <div className="relative w-full min-w-0 overflow-hidden rounded-[var(--radius)] border border-[var(--border)]/60 bg-[var(--bg)]">

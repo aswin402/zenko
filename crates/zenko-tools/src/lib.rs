@@ -51,6 +51,7 @@ pub mod trigram;
 pub mod ui_greeting_tool;
 pub mod web;
 pub mod web_search;
+pub mod widgets;
 pub mod workflow_tool;
 pub mod zcraft_tool;
 pub mod zcrawl;
@@ -250,6 +251,11 @@ impl ToolRegistry {
             store.clone(),
             snapshots.clone(),
         )));
+        let widget_tool = match deps.vault {
+            Some(ref vault) => widgets::WidgetTool::new().with_vault(vault.clone()),
+            None => widgets::WidgetTool::new(),
+        };
+        reg.register(Arc::new(widget_tool));
         match deps.vault {
             Some(ref vault) => {
                 reg.register(Arc::new(brain_tool::ProjectBrainTool::new_with_vault(

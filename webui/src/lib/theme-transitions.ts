@@ -1,6 +1,7 @@
 'use client'
 
 import { flushSync } from 'react-dom'
+import { isZenkoDesktop } from '@/lib/desktop'
 
 /**
  * Great-UI Theme Transitions (`great-ui.com`):
@@ -28,6 +29,27 @@ const STYLE_ID = 'zenko-great-ui-view-transition-styles'
 
 let lastPointerOrigin: { x: number; y: number } | null = null
 let pointerListenerAttached = false
+let activeThemeTransitionPromise: Promise<void> | null = null
+
+export function registerActiveThemeTransition(p: Promise<unknown> | undefined) {
+  if (!p) return
+  const wrapped = p.then(
+    () => {},
+    () => {},
+  )
+  activeThemeTransitionPromise = wrapped
+  void wrapped.finally(() => {
+    if (activeThemeTransitionPromise === wrapped) {
+      activeThemeTransitionPromise = null
+    }
+  })
+}
+
+/** Resolves once any in-flight View Transition finishes so post-API state/toast updates never interrupt mid-reveal. */
+export async function waitForActiveThemeTransition(): Promise<void> {
+  if (!activeThemeTransitionPromise) return
+  await activeThemeTransitionPromise
+}
 
 export function trackThemeTransitionPointer() {
   if (typeof window === 'undefined' || pointerListenerAttached) return
@@ -85,18 +107,23 @@ export function runThemeTransition(
       applyChange()
     })
   })
+  registerActiveThemeTransition(transition.finished)
+
+  const desktop = isZenkoDesktop()
 
   void transition.ready
     .then(() => {
       const root = document.documentElement
       if (mode === 'greatui_blur_fade') {
         root.animate(
-          [
-            { opacity: 0, filter: 'blur(14px)' },
-            { opacity: 1, filter: 'blur(0px)' },
-          ],
+          desktop
+            ? [{ opacity: 0 }, { opacity: 1 }]
+            : [
+                { opacity: 0, filter: 'blur(8px)' },
+                { opacity: 1, filter: 'blur(0px)' },
+              ],
           {
-            duration: 460,
+            duration: desktop ? 320 : 380,
             easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
             pseudoElement: '::view-transition-new(root)',
           },
@@ -121,7 +148,7 @@ export function runThemeTransition(
             ],
           },
           {
-            duration: 520,
+            duration: desktop ? 380 : 440,
             easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
             pseudoElement: '::view-transition-new(root)',
           },
@@ -136,7 +163,7 @@ export function runThemeTransition(
             { clipPath: 'polygon(-14% 0, 118% 0, 104% 100%, -28% 100%)' },
           ],
           {
-            duration: 480,
+            duration: desktop ? 360 : 420,
             easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
             pseudoElement: '::view-transition-new(root)',
           },

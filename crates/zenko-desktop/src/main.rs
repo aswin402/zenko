@@ -6,6 +6,7 @@
 
 mod backend;
 mod constants;
+mod single_instance;
 mod tray;
 
 use anyhow::{Context, Result};
@@ -74,6 +75,16 @@ fn is_same_origin(target: &url::Url, workspace: &url::Url) -> bool {
 
 fn main() -> Result<()> {
     let args = DesktopArgs::parse();
+
+    // Prevent duplicate system tray icons & duplicate windows when launched while already running.
+    let single_instance = match args.check {
+        true => None,
+        false => match single_instance::SingleInstanceGuard::acquire_or_signal_existing() {
+            Some(guard) => Some(guard),
+            None => return Ok(()),
+        },
+    };
+
     let config_path = args.config.unwrap_or_else(ZenkoConfig::default_config_path);
     let rt = build_bounded_runtime()?;
 
@@ -99,6 +110,12 @@ fn main() -> Result<()> {
 
     let setup_url = workspace_url.clone();
     let setup_exiting = exiting.clone();
+    let instance_slot = Arc::new(Mutex::new(single_instance));
+    let cleanup_slot: Arc<Mutex<Option<single_instance::SocketCleanupGuard>>> =
+        Arc::new(Mutex::new(None));
+    let setup_instance = instance_slot.clone();
+    let setup_cleanup = cleanup_slot.clone();
+    let wakeup_rt = rt.handle().clone();
 
     let app = tauri::Builder::default()
         .setup(move |app| {
@@ -179,18 +196,35 @@ fn main() -> Result<()> {
                 }
             }
 
+            if let Ok(mut guard) = setup_instance.lock()
+                && let Some(instance) = guard.take()
+            {
+                let wakeup_handle = handle.clone();
+                let cleanup = instance.spawn_wakeup_listener(&wakeup_rt, move || {
+                    tray::show_main_window(&wakeup_handle);
+                });
+                if let Ok(mut c) = setup_cleanup.lock() {
+                    *c = Some(cleanup);
+                }
+            }
+
             Ok(())
         })
         .build(tauri::generate_context!())
         .context("failed to build Zenko Tauri v2 desktop application")?;
 
     let exit_slot = backend_slot.clone();
+    let exit_cleanup = cleanup_slot.clone();
     app.run(move |_app_handle, event| {
-        if let RunEvent::Exit = event
-            && let Ok(mut guard) = exit_slot.lock()
-            && let Some(active) = guard.take()
-        {
-            rt.block_on(active.shutdown());
+        if let RunEvent::Exit = event {
+            if let Ok(mut c) = exit_cleanup.lock() {
+                let _ = c.take();
+            }
+            if let Ok(mut guard) = exit_slot.lock()
+                && let Some(active) = guard.take()
+            {
+                rt.block_on(active.shutdown());
+            }
         }
     });
 

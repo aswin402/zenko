@@ -399,6 +399,7 @@ export const DEFAULT_COMPONENT_SLOTS: ComponentSlots = {
     composer_backdrop_blur_px: 6,
     composer_backdrop_shadow: true,
     composer_backdrop_shadow_density: 100,
+    composer_backdrop_top_height_px: 22,
     chat_page_max_width_px: 960,
     chatcn_streaming_caret_style: 'vertical_beam',
     chatcn_read_aloud_variant: 'icon_button',

@@ -2903,7 +2903,7 @@ export const SidebarNav = React.forwardRef<HTMLElement, SidebarNavProps>(
           {topSlot ? topSlot(collapsed) : null}
 
           {/* Brand: the logo and wordmark, and the fold button. */}
-          <motion.div variants={ROW} className="relative px-3">
+          <div className="relative px-3">
             <div className="flex h-10 items-center">
               <span
                 className="grid size-10 shrink-0 place-items-center"
@@ -2912,18 +2912,23 @@ export const SidebarNav = React.forwardRef<HTMLElement, SidebarNavProps>(
               >
                 {logo ?? <PinwheelMark turn={logoHover && !still} />}
               </span>
-              <div className="min-w-0 flex-1 overflow-hidden">
-                <motion.span
-                  className="block whitespace-nowrap pl-1 text-xl font-semibold tracking-[-0.03em]"
-                  {...fade(0)}
-                >
-                  {brand}
-                </motion.span>
-              </div>
+              {!collapsed ? (
+                <div className="min-w-0 flex-1 overflow-hidden">
+                  <motion.span
+                    key="brand-wordmark"
+                    initial={still ? false : { opacity: 0, x: -8 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    transition={still ? { duration: 0 } : { duration: 0.2, ease: GLIDE }}
+                    className="block whitespace-nowrap pl-1 text-xl font-semibold tracking-[-0.03em]"
+                  >
+                    {brand}
+                  </motion.span>
+                </div>
+              ) : null}
             </div>
             {/* Room under the logo for the fold button while the rail is slim. */}
             <div aria-hidden style={{ height: collapsed ? 48 : 0 }} />
-            {/* One button that glides from the end of the brand row to just under the logo. */}
+            {/* Fold button positioned cleanly without clipping across collapsed/expanded width. */}
             <motion.button
               type="button"
               aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
@@ -2933,23 +2938,21 @@ export const SidebarNav = React.forwardRef<HTMLElement, SidebarNavProps>(
               onPointerLeave={() => setTip(null)}
               onFocus={(e) => showTip(e.currentTarget, "Expand sidebar")}
               onBlur={() => setTip(null)}
-              initial={false}
-              animate={{
-                x: collapsed ? 0 : WIDE - 24 - 40,
-                y: collapsed ? 48 : 0,
-              }}
               whileTap={still ? undefined : { scale: 0.92 }}
-              transition={FOLD(still)}
-              className="absolute left-3 top-0 grid size-10 cursor-pointer place-items-center rounded-xl text-[var(--muted)] outline-none transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/40"
+              style={{
+                left: collapsed ? 12 : WIDE - 12 - 40,
+                top: collapsed ? 48 : 0,
+              }}
+              className="absolute grid size-10 cursor-pointer place-items-center rounded-xl text-[var(--muted)] outline-none transition-colors hover:bg-[var(--card)] hover:text-[var(--fg)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/40"
             >
               <motion.span
                 className="absolute inset-0 grid place-items-center"
                 initial={false}
                 animate={{
                   opacity: collapsed ? 0 : 1,
-                  scale: collapsed ? 0.7 : 1,
+                  scale: collapsed ? 0.75 : 1,
                 }}
-                transition={{ duration: still ? 0 : 0.2 }}
+                transition={{ duration: still ? 0 : 0.18, ease: GLIDE }}
               >
                 <PanelLeftCloseIcon className="size-[18px]" />
               </motion.span>
@@ -2958,17 +2961,14 @@ export const SidebarNav = React.forwardRef<HTMLElement, SidebarNavProps>(
                 initial={false}
                 animate={{
                   opacity: collapsed ? 1 : 0,
-                  scale: collapsed ? 1 : 0.7,
+                  scale: collapsed ? 1 : 0.75,
                 }}
-                transition={{
-                  duration: still ? 0 : 0.2,
-                  delay: collapsed && !still ? 0.2 : 0,
-                }}
+                transition={{ duration: still ? 0 : 0.18, ease: GLIDE }}
               >
                 <PanelLeftOpenIcon className="size-[18px]" />
               </motion.span>
             </motion.button>
-          </motion.div>
+          </div>
 
           {/* Optional themed header CTA (e.g. New Session Button honoring Theme Studio) */}
           {headerAction && (

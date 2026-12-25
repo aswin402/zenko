@@ -1644,6 +1644,8 @@ pub struct ChatPageSlotConfig {
     pub composer_backdrop_shadow: bool,
     #[serde(default = "default_composer_backdrop_shadow_density")]
     pub composer_backdrop_shadow_density: u8,
+    #[serde(default = "default_composer_backdrop_top_height_px")]
+    pub composer_backdrop_top_height_px: u8,
     #[serde(default = "default_chat_page_max_width_px")]
     pub chat_page_max_width_px: u16,
     #[serde(default = "default_chatcn_streaming_caret_style")]
@@ -2073,6 +2075,7 @@ impl Default for ChatPageSlotConfig {
             composer_backdrop_blur_px: default_composer_backdrop_blur_px(),
             composer_backdrop_shadow: true,
             composer_backdrop_shadow_density: default_composer_backdrop_shadow_density(),
+            composer_backdrop_top_height_px: default_composer_backdrop_top_height_px(),
             chat_page_max_width_px: default_chat_page_max_width_px(),
             chatcn_streaming_caret_style: default_chatcn_streaming_caret_style(),
             chatcn_read_aloud_variant: default_chatcn_read_aloud_variant(),
@@ -2362,6 +2365,7 @@ fn default_chatcn_sources_variant() -> String { "chatcn_source_document".into() 
 fn default_composer_backdrop_style() -> String { "soft_blur_shadow".into() }
 fn default_composer_backdrop_blur_px() -> u8 { 6 }
 fn default_composer_backdrop_shadow_density() -> u8 { 100 }
+fn default_composer_backdrop_top_height_px() -> u8 { 22 }
 fn default_agent_phase_vocabulary() -> String { "zenko_default".into() }
 fn default_todo_drawer_max_rows() -> u8 { 4 }
 fn default_composer_queue_style() -> String { "drawer_mono_stack".into() }
@@ -3895,6 +3899,7 @@ mod tests {
         assert!(parsed.components.chat_page.composer_focus_gradient);
         assert!(parsed.components.chat_page.composer_focus_glow);
         assert_eq!(parsed.components.chat_page.composer_backdrop_shadow_density, 100);
+        assert_eq!(parsed.components.chat_page.composer_backdrop_top_height_px, 22);
         assert_eq!(parsed.components.chat_page.chat_scroll_indicator, "heroui_scroll_shadow");
         assert_eq!(parsed.components.chat_page.chatcn_tool_variant, "inline_aui_merged");
         assert_eq!(parsed.components.chat_page.chatcn_thinking_variant, "label");

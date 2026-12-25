@@ -1966,16 +1966,18 @@ export function GlobalPreviewHost({ hidden = false }: { hidden?: boolean }) {
   )
 }
 
-/** Smoothly glides `<FloatingDock>` away whenever the Global Preview Sidebar is open and `auto_hide_dock` is enabled. */
+/** Smoothly glides `<FloatingDock>` away whenever the Right Widget Sidebar or Global Preview Sidebar is open. */
 export function GlobalFloatingDockGuard({
   hidden,
+  widgetsOpen = false,
   children,
 }: {
   hidden: boolean
+  widgetsOpen?: boolean
   children: React.ReactNode
 }) {
   const { isOpen, previewConfig } = useGlobalPreview()
-  const shouldHide = hidden || (isOpen && previewConfig.autoHideDock)
+  const shouldHide = hidden || widgetsOpen || (isOpen && previewConfig.autoHideDock)
   return (
     <AnimatePresence initial={false}>
       {!shouldHide ? (
@@ -1984,7 +1986,7 @@ export function GlobalFloatingDockGuard({
           initial={{ opacity: 0, x: 18 }}
           animate={{ opacity: 1, x: 0 }}
           exit={{ opacity: 0, x: 18 }}
-          transition={{ duration: 0.24, ease: PANEL_EASE }}
+          transition={{ duration: 0.23, ease: PANEL_EASE }}
           className="pointer-events-none fixed inset-0 z-30 [&>*]:pointer-events-auto"
         >
           {children}

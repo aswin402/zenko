@@ -180,6 +180,23 @@ import Volume2Raw from 'lucide-react/dist/esm/icons/volume-2.js'
 import VolumeXRaw from 'lucide-react/dist/esm/icons/volume-x.js'
 import MicRaw from 'lucide-react/dist/esm/icons/mic.js'
 import MicOffRaw from 'lucide-react/dist/esm/icons/mic-off.js'
+import CloudRaw from 'lucide-react/dist/esm/icons/cloud.js'
+import CloudDrizzleRaw from 'lucide-react/dist/esm/icons/cloud-drizzle.js'
+import CloudFogRaw from 'lucide-react/dist/esm/icons/cloud-fog.js'
+import CloudLightningRaw from 'lucide-react/dist/esm/icons/cloud-lightning.js'
+import CloudRainRaw from 'lucide-react/dist/esm/icons/cloud-rain.js'
+import CloudSnowRaw from 'lucide-react/dist/esm/icons/cloud-snow.js'
+import CloudSunRaw from 'lucide-react/dist/esm/icons/cloud-sun.js'
+import DropletsRaw from 'lucide-react/dist/esm/icons/droplets.js'
+import MusicRaw from 'lucide-react/dist/esm/icons/music.js'
+import Settings2Raw from 'lucide-react/dist/esm/icons/settings-2.js'
+import SkipBackRaw from 'lucide-react/dist/esm/icons/skip-back.js'
+import SkipForwardRaw from 'lucide-react/dist/esm/icons/skip-forward.js'
+import StickyNoteRaw from 'lucide-react/dist/esm/icons/sticky-note.js'
+import TimerRaw from 'lucide-react/dist/esm/icons/timer.js'
+import TrendingDownRaw from 'lucide-react/dist/esm/icons/trending-down.js'
+import TrendingUpRaw from 'lucide-react/dist/esm/icons/trending-up.js'
+import WindRaw from 'lucide-react/dist/esm/icons/wind.js'
 
 export type { LucideIcon, LucideProps }
 
@@ -441,3 +458,40 @@ export const MicOff: LucideIcon = forwardRef<SVGSVGElement, LucideProps>(functio
 ) {
   return <MicOffRaw ref={ref} {...props} />
 })
+
+function createDirectIcon(name: string, Raw: LucideIcon): LucideIcon {
+  const Direct = forwardRef<SVGSVGElement, LucideProps>(function DirectIcon(
+    { strokeWidth, className, ...props },
+    ref,
+  ) {
+    const activeIcons = useZenkoIcons()
+    return (
+      <Raw
+        ref={ref}
+        strokeWidth={strokeWidth ?? activeIcons?.stroke_width ?? 1.75}
+        className={cn('z-icon shrink-0', className)}
+        {...props}
+      />
+    )
+  })
+  Direct.displayName = `ZenkoDirect(${name})`
+  return Direct as LucideIcon
+}
+
+export const Cloud = createDirectIcon('Cloud', CloudRaw)
+export const CloudDrizzle = createDirectIcon('CloudDrizzle', CloudDrizzleRaw)
+export const CloudFog = createDirectIcon('CloudFog', CloudFogRaw)
+export const CloudLightning = createDirectIcon('CloudLightning', CloudLightningRaw)
+export const CloudRain = createDirectIcon('CloudRain', CloudRainRaw)
+export const CloudSnow = createDirectIcon('CloudSnow', CloudSnowRaw)
+export const CloudSun = createDirectIcon('CloudSun', CloudSunRaw)
+export const Droplets = createDirectIcon('Droplets', DropletsRaw)
+export const Music = createDirectIcon('Music', MusicRaw)
+export const Settings2 = createThemedIcon('sliders', Settings2Raw)
+export const SkipBack = createDirectIcon('SkipBack', SkipBackRaw)
+export const SkipForward = createDirectIcon('SkipForward', SkipForwardRaw)
+export const StickyNote = createDirectIcon('StickyNote', StickyNoteRaw)
+export const Timer = createDirectIcon('Timer', TimerRaw)
+export const TrendingDown = createDirectIcon('TrendingDown', TrendingDownRaw)
+export const TrendingUp = createDirectIcon('TrendingUp', TrendingUpRaw)
+export const Wind = createDirectIcon('Wind', WindRaw)

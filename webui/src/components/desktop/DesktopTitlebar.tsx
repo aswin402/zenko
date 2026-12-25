@@ -470,18 +470,15 @@ export function DesktopTitlebar({
   // Effective layout behavior:
   // - pinned: occupies normal top flow and exposes `--zenko-topbar-offset` so fixed docks never overlap.
   // - auto_hide: zero layout offset; smoothly slides down over canvas when hovering top edge.
-  // - sidebar_integrated: hides full top bar completely while left sidebar is mounted; falls back
-  //   to an unobtrusive auto-hide hover bar on full-screen views (Studio, Settings, Graph, Telemetry)
-  //   so the user is never stranded without Close / Minimize / Restore / Drag.
+  // - sidebar_integrated: hides the full top bar completely (never shows an auto-hide top bar).
   const effectiveMode: 'pinned' | 'auto_hide' | 'hidden' = !active
     ? 'hidden'
     : cfg.layoutMode === 'pinned'
       ? 'pinned'
       : cfg.layoutMode === 'auto_hide'
         ? 'auto_hide'
-        : sidebarVisible
-          ? 'hidden'
-          : 'auto_hide'
+        : 'hidden'
+  void sidebarVisible
 
   useLayoutEffect(() => {
     if (inlinePreview || typeof document === 'undefined') return

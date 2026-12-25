@@ -11,6 +11,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
+  Check,
+  ChevronDown,
   Compass,
   Copy,
   Download,
@@ -58,6 +60,158 @@ import {
   type GraphSizeMetric,
   type GraphVisualStyle,
 } from '@/components/graph/GraphCanvas'
+
+interface GraphSelectOption {
+  value: string
+  label: string
+}
+
+const SIZE_METRIC_OPTIONS: readonly GraphSelectOption[] = [
+  { value: 'centrality', label: 'Centrality' },
+  { value: 'utility', label: 'Outcome Utility' },
+  { value: 'degree', label: 'Link Degree' },
+]
+
+/** Strictly 60/30/10 theme-matched toggle switch replacing native browser checkboxes in Knowledge Graph. */
+function GraphToggleRow({
+  label,
+  checked,
+  onToggle,
+}: {
+  label: string
+  checked: boolean
+  onToggle: () => void
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      onClick={onToggle}
+      className="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[11.5px] text-[var(--fg)] transition-colors hover:bg-[var(--card)]/75"
+    >
+      <span className={cn('transition-colors', checked ? 'text-[var(--fg)]' : 'text-[var(--muted)]')}>
+        {label}
+      </span>
+      <span
+        aria-hidden="true"
+        className={cn(
+          'relative inline-flex h-[18px] w-8 shrink-0 items-center rounded-full border transition-colors duration-150',
+          checked
+            ? 'border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_24%,var(--surface))]'
+            : 'border-[var(--border)] bg-[var(--bg)] group-hover:border-[var(--border-strong)]',
+        )}
+      >
+        <span
+          className={cn(
+            'inline-block h-3 w-3 rounded-full transition-transform duration-150',
+            checked
+              ? 'translate-x-[15px] bg-[var(--accent)] shadow-[0_0_8px_color-mix(in_srgb,var(--accent)_45%,transparent)]'
+              : 'translate-x-[2px] bg-[var(--muted)]/70',
+          )}
+        />
+      </span>
+    </button>
+  )
+}
+
+/** Strictly 60/30/10 theme-matched custom select dropdown replacing native OS `<select>` menus. */
+function GraphThemedSelect({
+  value,
+  options,
+  placeholder = 'Select…',
+  onChange,
+  className,
+  align = 'left',
+}: {
+  value: string
+  options: readonly GraphSelectOption[]
+  placeholder?: string
+  onChange: (nextValue: string) => void
+  className?: string
+  align?: 'left' | 'right'
+}) {
+  const [open, setOpen] = useState(false)
+  const containerRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (ev: MouseEvent) => {
+      if (!containerRef.current?.contains(ev.target as Node)) setOpen(false)
+    }
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open])
+
+  const selectedLabel = options.find((opt) => opt.value === value)?.label ?? placeholder
+
+  return (
+    <div ref={containerRef} className={cn('relative', className)}>
+      <button
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className={cn(
+          'flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border bg-[var(--card)] px-2.5 py-1.5 text-[11px] text-[var(--fg)] transition-colors',
+          open
+            ? 'border-[var(--accent)]/70 bg-[var(--surface)]'
+            : 'border-[var(--border)] hover:border-[var(--border-strong)] hover:bg-[var(--surface)]/90',
+        )}
+      >
+        <span className={cn('truncate', !value && 'text-[var(--muted)]')}>{selectedLabel}</span>
+        <ChevronDown
+          size={12}
+          className={cn(
+            'shrink-0 text-[var(--muted)] transition-transform duration-150',
+            open && 'rotate-180 text-[var(--accent)]',
+          )}
+        />
+      </button>
+      {open ? (
+        <div
+          role="listbox"
+          className={cn(
+            'zenko-thin-scroll absolute top-full z-50 mt-1.5 max-h-56 min-w-full overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1 shadow-[0_14px_34px_rgba(0,0,0,0.48)]',
+            align === 'right' ? 'right-0' : 'left-0',
+          )}
+        >
+          {options.map((opt) => {
+            const active = opt.value === value
+            return (
+              <button
+                key={opt.value || '__empty__'}
+                type="button"
+                role="option"
+                aria-selected={active}
+                onClick={() => {
+                  onChange(opt.value)
+                  setOpen(false)
+                }}
+                className={cn(
+                  'flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] transition-colors',
+                  active
+                    ? 'bg-[color-mix(in_srgb,var(--accent)_14%,var(--card))] font-medium text-[var(--accent)]'
+                    : 'text-[var(--fg)] hover:bg-[var(--card)]',
+                )}
+              >
+                <span className="truncate">{opt.label}</span>
+                {active ? <Check size={12} className="shrink-0 text-[var(--accent)]" /> : null}
+              </button>
+            )
+          })}
+        </div>
+      ) : null}
+    </div>
+  )
+}
 
 const DEFAULT_FORCES: GraphForceConfig = {
   centerForce: 0.35,
@@ -1052,7 +1206,7 @@ export function KnowledgeGraphView({
                   <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
                     Visual Atmosphere
                   </span>
-                  <div className="space-y-1 pt-0.5">
+                  <div className="space-y-0.5 pt-0.5">
                     {(
                       [
                         ['Node Glow & Halos', display.showGlow, () => setDisplay((d) => ({ ...d, showGlow: !d.showGlow }))],
@@ -1065,36 +1219,23 @@ export function KnowledgeGraphView({
                         ['Accent Surprising Bridges', display.highlightSurprising, () => setDisplay((d) => ({ ...d, highlightSurprising: !d.highlightSurprising }))],
                       ] as const
                     ).map(([label, checked, toggle]) => (
-                      <label
-                        key={label}
-                        className="flex cursor-pointer items-center justify-between rounded-lg px-1.5 py-1 text-[11.5px] transition-colors hover:bg-[var(--card)]/70"
-                      >
-                        <span>{label}</span>
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={toggle}
-                          className="accent-[var(--accent)]"
-                        />
-                      </label>
+                      <GraphToggleRow key={label} label={label} checked={checked} onToggle={toggle} />
                     ))}
                   </div>
-                  <div className="flex items-center justify-between pt-1">
+                  <div className="flex items-center justify-between gap-2 pt-1.5">
                     <span className="text-[11px] text-[var(--muted)]">Size Nodes By</span>
-                    <select
+                    <GraphThemedSelect
                       value={display.sizeMetric}
-                      onChange={(e) =>
+                      options={SIZE_METRIC_OPTIONS}
+                      align="right"
+                      className="w-[144px]"
+                      onChange={(next) =>
                         setDisplay((d) => ({
                           ...d,
-                          sizeMetric: e.target.value as GraphSizeMetric,
+                          sizeMetric: next as GraphSizeMetric,
                         }))
                       }
-                      className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[11px] text-[var(--fg)]"
-                    >
-                      <option value="centrality">Centrality</option>
-                      <option value="utility">Outcome Utility</option>
-                      <option value="degree">Link Degree</option>
-                    </select>
+                    />
                   </div>
                 </section>
 
@@ -1188,7 +1329,7 @@ export function KnowledgeGraphView({
                     })}
                   </div>
 
-                  <div className="space-y-1 pt-1">
+                  <div className="space-y-0.5 pt-1">
                     {(
                       [
                         ['Include Code Subsystems', includeCode, () => setIncludeCode((v) => !v)],
@@ -1197,18 +1338,7 @@ export function KnowledgeGraphView({
                         ['Surprising Bridges Only', surprisingOnly, () => setSurprisingOnly((v) => !v)],
                       ] as const
                     ).map(([label, checked, toggle]) => (
-                      <label
-                        key={label}
-                        className="flex cursor-pointer items-center justify-between rounded-lg px-1.5 py-0.5 text-[11.5px] text-[var(--fg)] hover:bg-[var(--card)]/70"
-                      >
-                        <span>{label}</span>
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={toggle}
-                          className="accent-[var(--accent)]"
-                        />
-                      </label>
+                      <GraphToggleRow key={label} label={label} checked={checked} onToggle={toggle} />
                     ))}
                   </div>
                 </section>
@@ -1733,21 +1863,18 @@ export function KnowledgeGraphView({
                 <Route size={11} className="text-[var(--accent)]" />
                 <span>Shortest Path To...</span>
               </div>
-              <select
+              <GraphThemedSelect
                 value={pathTargetId}
-                onChange={(e) => void runShortestPath(e.target.value)}
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-[11px] text-[var(--fg)]"
-              >
-                <option value="">Select destination node...</option>
-                {(snapshot?.nodes ?? [])
-                  .filter((n) => n.id !== selectedNode.id)
-                  .slice(0, 120)
-                  .map((n) => (
-                    <option key={n.id} value={n.id}>
-                      [{n.domain}] {n.label}
-                    </option>
-                  ))}
-              </select>
+                placeholder="Select destination node..."
+                options={[
+                  { value: '', label: 'Select destination node...' },
+                  ...(snapshot?.nodes ?? [])
+                    .filter((n) => n.id !== selectedNode.id)
+                    .slice(0, 120)
+                    .map((n) => ({ value: n.id, label: `[${n.domain}] ${n.label}` })),
+                ]}
+                onChange={(next) => void runShortestPath(next)}
+              />
             </div>
 
             {/* MegaMemory Why-It-Exists Rationale */}
@@ -1873,33 +2000,25 @@ export function KnowledgeGraphView({
                 <Link2 size={11} className="text-[var(--accent)]" />
                 <span>Add Explicit Link (EXTRACTED)</span>
               </div>
-              <select
+              <GraphThemedSelect
                 value={linkTargetUri}
-                onChange={(e) => setLinkTargetUri(e.target.value)}
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-[11px] text-[var(--fg)]"
-              >
-                <option value="">Target entity...</option>
-                {(snapshot?.nodes ?? [])
-                  .filter((n) => n.id !== selectedNode.id)
-                  .slice(0, 120)
-                  .map((n) => (
-                    <option key={n.id} value={n.id}>
-                      [{n.domain}] {n.label}
-                    </option>
-                  ))}
-              </select>
+                placeholder="Target entity..."
+                options={[
+                  { value: '', label: 'Target entity...' },
+                  ...(snapshot?.nodes ?? [])
+                    .filter((n) => n.id !== selectedNode.id)
+                    .slice(0, 120)
+                    .map((n) => ({ value: n.id, label: `[${n.domain}] ${n.label}` })),
+                ]}
+                onChange={setLinkTargetUri}
+              />
               <div className="flex gap-1.5">
-                <select
+                <GraphThemedSelect
                   value={linkKind}
-                  onChange={(e) => setLinkKind(e.target.value)}
-                  className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-1 font-mono text-[10.5px] text-[var(--fg)]"
-                >
-                  {RELATION_KINDS.map((rk) => (
-                    <option key={rk} value={rk}>
-                      {rk}
-                    </option>
-                  ))}
-                </select>
+                  options={RELATION_KINDS.map((rk) => ({ value: rk, label: rk }))}
+                  className="w-[120px] shrink-0 font-mono"
+                  onChange={setLinkKind}
+                />
                 <input
                   type="text"
                   value={linkReason}
@@ -1956,17 +2075,13 @@ export function KnowledgeGraphView({
                   placeholder="Concept title (e.g. OAuth2 PKCE Flow)"
                   className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-2 text-[var(--fg)]"
                 />
-                <select
+                <GraphThemedSelect
                   value={conceptKind}
-                  onChange={(e) => setConceptKind(e.target.value)}
-                  className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-2 font-mono text-[11px] text-[var(--fg)]"
-                >
-                  {CONCEPT_KINDS.map((k) => (
-                    <option key={k} value={k}>
-                      {k}
-                    </option>
-                  ))}
-                </select>
+                  options={CONCEPT_KINDS.map((k) => ({ value: k, label: k }))}
+                  align="right"
+                  className="w-[126px] shrink-0 font-mono"
+                  onChange={setConceptKind}
+                />
               </div>
               <textarea
                 rows={3}
@@ -1982,18 +2097,17 @@ export function KnowledgeGraphView({
                 placeholder="Why it exists (optional rationale / tradeoff)"
                 className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-2 text-[var(--fg)]"
               />
-              <select
+              <GraphThemedSelect
                 value={conceptParent}
-                onChange={(e) => setConceptParent(e.target.value)}
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-2 text-[11.5px] text-[var(--fg)]"
-              >
-                <option value="">Optional parent node (hierarchy)...</option>
-                {(snapshot?.nodes ?? []).slice(0, 100).map((n) => (
-                  <option key={n.id} value={n.id}>
-                    [{n.domain}] {n.label}
-                  </option>
-                ))}
-              </select>
+                placeholder="Optional parent node (hierarchy)..."
+                options={[
+                  { value: '', label: 'Optional parent node (hierarchy)...' },
+                  ...(snapshot?.nodes ?? [])
+                    .slice(0, 100)
+                    .map((n) => ({ value: n.id, label: `[${n.domain}] ${n.label}` })),
+                ]}
+                onChange={setConceptParent}
+              />
             </div>
             <div className="flex justify-end gap-2 pt-1">
               <button

@@ -771,6 +771,11 @@ export const PromptComposer = memo(function PromptComposer({
     0,
     Math.min(200, Math.round(Number(chatSlot?.composer_backdrop_shadow_density ?? 100))),
   )
+  const backdropTopHeightPx = Math.max(
+    8,
+    Math.min(72, Math.round(Number(chatSlot?.composer_backdrop_top_height_px ?? 22))),
+  )
+  const backdropShadowTopPx = Math.max(6, Math.round(backdropTopHeightPx * 0.72))
   const showBackdropVeil =
     (!compactWrapper || previewBackdrop) && backdropSpec.hasVeil
   const showBackdropShadow =
@@ -1440,10 +1445,12 @@ export const PromptComposer = memo(function PromptComposer({
             rawComposerVariant,
             chatSlot?.component_chrome?.prompt_input,
           )
+          const topFeatherMidPx = Math.max(6, Math.round(backdropTopHeightPx * 0.38))
+          const topShadowMidPx = Math.max(5, Math.round(backdropShadowTopPx * 0.42))
           const haloFeatherMask =
-            'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.44) 14px, #000 34px, #000 calc(100% - 34px), rgba(0,0,0,0.44) calc(100% - 14px), transparent 100%), linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.44) 16px, #000 44px, #000 100%)'
+            `linear-gradient(to right, transparent 0%, rgba(0,0,0,0.44) 14px, #000 34px, #000 calc(100% - 34px), rgba(0,0,0,0.44) calc(100% - 14px), transparent 100%), linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.44) ${topFeatherMidPx}px, #000 ${backdropTopHeightPx}px, #000 100%)`
           const haloShadowMask =
-            'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.5) 12px, #000 28px, #000 calc(100% - 28px), rgba(0,0,0,0.5) calc(100% - 12px), transparent 100%), linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.5) 12px, #000 30px, #000 100%)'
+            `linear-gradient(to right, transparent 0%, rgba(0,0,0,0.5) 12px, #000 28px, #000 calc(100% - 28px), rgba(0,0,0,0.5) calc(100% - 12px), transparent 100%), linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.5) ${topShadowMidPx}px, #000 ${backdropShadowTopPx}px, #000 100%)`
           const bottomOcclusionMask =
             'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.46) 14px, #000 32px, #000 calc(100% - 32px), rgba(0,0,0,0.46) calc(100% - 14px), transparent 100%), linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.5) 26%, #000 54%, #000 100%)'
           const avgVeilPct = Math.round((backdropSpec.topFadePct + backdropSpec.botFadePct) / 2)
@@ -1506,8 +1513,9 @@ export const PromptComposer = memo(function PromptComposer({
                       <div
                         data-slot="composer-halo-blur"
                         data-corners-covered="true"
-                        className="pointer-events-none absolute -top-11 -bottom-8 -left-8 -right-8"
+                        className="pointer-events-none absolute -bottom-8 -left-8 -right-8"
                         style={{
+                          top: `${-backdropTopHeightPx}px`,
                           borderRadius: `${shellRadiusPx + 28}px`,
                           backdropFilter: `blur(${backdropBlurPx}px)`,
                           WebkitBackdropFilter: `blur(${backdropBlurPx}px)`,
@@ -1518,7 +1526,12 @@ export const PromptComposer = memo(function PromptComposer({
                         }}
                       />
                       {/* Semantic edge-zone anchors covered by unified 360° halo (zero duplicate blur pass) */}
-                      <span data-slot="composer-edge-blur-top" data-covered-by="composer-halo-blur" className="pointer-events-none absolute inset-x-0 -top-11 h-12" />
+                      <span
+                        data-slot="composer-edge-blur-top"
+                        data-covered-by="composer-halo-blur"
+                        className="pointer-events-none absolute inset-x-0"
+                        style={{ top: `${-backdropTopHeightPx}px`, height: `${backdropTopHeightPx + 4}px` }}
+                      />
                       <span data-slot="composer-edge-blur-bottom" data-covered-by="composer-halo-blur" className="pointer-events-none absolute inset-x-0 -bottom-8 h-9" />
                       <span data-slot="composer-edge-blur-left" data-covered-by="composer-halo-blur" className="pointer-events-none absolute -left-8 inset-y-0 w-9" />
                       <span data-slot="composer-edge-blur-right" data-covered-by="composer-halo-blur" className="pointer-events-none absolute -right-8 inset-y-0 w-9" />
@@ -1530,8 +1543,9 @@ export const PromptComposer = memo(function PromptComposer({
                     <div
                       data-slot="composer-halo-veil"
                       data-corners-covered="true"
-                      className="pointer-events-none absolute -top-11 -bottom-8 -left-8 -right-8"
+                      className="pointer-events-none absolute -bottom-8 -left-8 -right-8"
                       style={{
+                        top: `${-backdropTopHeightPx}px`,
                         borderRadius: `${shellRadiusPx + 28}px`,
                         background: `linear-gradient(to bottom, color-mix(in srgb, var(--bg) ${backdropSpec.topFadePct}%, transparent) 0%, color-mix(in srgb, var(--bg) ${avgVeilPct}%, transparent) 46%, color-mix(in srgb, var(--bg) ${Math.min(100, Math.max(backdropSpec.botFadePct, 94))}%, transparent) 78%, var(--bg) 100%)`,
                         maskImage: haloFeatherMask,
@@ -1549,8 +1563,9 @@ export const PromptComposer = memo(function PromptComposer({
                         data-slot="composer-halo-shadow"
                         data-corners-covered="true"
                         data-shadow-variant={backdropSpec.shadowVariant}
-                        className="zenko-composer-halo-shadow pointer-events-none absolute -top-8 -bottom-8 -left-7 -right-7"
+                        className="zenko-composer-halo-shadow pointer-events-none absolute -bottom-8 -left-7 -right-7"
                         style={{
+                          top: `${-backdropShadowTopPx}px`,
                           borderRadius: `${shellRadiusPx + 24}px`,
                           maskImage: haloShadowMask,
                           WebkitMaskImage: haloShadowMask,

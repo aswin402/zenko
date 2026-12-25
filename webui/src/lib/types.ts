@@ -1930,6 +1930,7 @@ export interface ComponentSlots {
     composer_backdrop_blur_px?: number
     composer_backdrop_shadow?: boolean
     composer_backdrop_shadow_density?: number
+    composer_backdrop_top_height_px?: number
     chat_page_max_width_px?: number
     chatcn_streaming_caret_style?:
       | 'pulse_dot'

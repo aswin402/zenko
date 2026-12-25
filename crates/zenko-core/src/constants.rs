@@ -1645,6 +1645,9 @@ pub const TOOL_NAME_ALIASES: &[(&str, &str)] = &[
     ("sql_tool", TOOL_ZDATA),
     ("csv_tool", TOOL_ZDATA),
     ("dataframe", TOOL_ZDATA),
+    ("widgets", TOOL_WIDGETS),
+    ("widget", TOOL_WIDGETS),
+    ("sidebar_widgets", TOOL_WIDGETS),
     ("workflow", TOOL_WORKFLOW),
     (TOOL_WEB_SEARCH, TOOL_ZSEARCH),
     (TOOL_JOB_LIST, TOOL_JOB_TOOL),
@@ -3400,6 +3403,7 @@ pub const ZPOWERS_KNOWLEDGE_EXEMPT_TOOLS: &[&str] = &[
     TOOL_ZCRAFT,
     TOOL_ZSTUDIO,
     TOOL_ZDATA,
+    TOOL_WIDGETS,
 ];
 
 // Provider protocol constants
@@ -4185,6 +4189,10 @@ pub const TOOL_INPUT_EXAMPLES: &[(&str, &str)] = &[
         TOOL_ZDATA,
         r#"{"action":"query_sql","path":"sales.csv","sql":"SELECT region, SUM(revenue) AS total FROM data GROUP BY region ORDER BY total DESC"}"#,
     ),
+    (
+        TOOL_WIDGETS,
+        r#"{"action":"install_catalog","catalog_id":"music_player"}"#,
+    ),
 ];
 
 /// Returns the curated canonical JSON input example for `tool_name` (if registered).
@@ -4198,7 +4206,7 @@ pub fn lookup_tool_input_example(tool_name: &str) -> Option<&'static str> {
         })
 }
 pub const APPLY_PATCH_BLOCK_ANCHOR_MIN_SIMILARITY: f64 = 0.80;
-pub const SPECIALIZED_DOMAINS_INDEX_POLICY: &str = "specialized_domains_index: Specialized domains are progressively disclosed on demand (zero upfront bloat). Call `tool_search(query=...)` then `invoke_tool(tool, args)` to load full schemas + guidance for: live browser (`zbrowser`), native pure-Rust PDF & office documents (`zcraft`), pure-Rust programmatic SVG/image/diagram/motion studio (`zstudio`), pure-Rust local data science, SQL analytics, profiling, ETL & PII redaction (`zdata`), persistent research dossiers (`research_vault`, `zcrawl`, `web_fetch`), machine apps & folders (`host_env`, `desktop_open`), codebase topology & HTML diagrams (`arch_map`), unified graph (`knowledge_graph`), skill compilation & evals (`skill_compile`, `skill_eval`, `skill_manage`), git/LSP/refactoring (`git_tool`, `lsp_tool`, `code_refactor`), and memory/brain (`memory_tool`, `project_brain`, `knowledge_catalog`).";
+pub const SPECIALIZED_DOMAINS_INDEX_POLICY: &str = "specialized_domains_index: Specialized domains are progressively disclosed on demand (zero upfront bloat). Call `tool_search(query=...)` then `invoke_tool(tool, args)` to load full schemas + guidance for: live browser (`zbrowser`), native pure-Rust PDF & office documents (`zcraft`), pure-Rust programmatic SVG/image/diagram/motion studio (`zstudio`), pure-Rust local data science, SQL analytics, profiling, ETL & PII redaction (`zdata`), interactive Right Sidebar generative widgets & encrypted Vault API keys (`widget_tool`), persistent research dossiers (`research_vault`, `zcrawl`, `web_fetch`), machine apps & folders (`host_env`, `desktop_open`), codebase topology & HTML diagrams (`arch_map`), unified graph (`knowledge_graph`), skill compilation & evals (`skill_compile`, `skill_eval`, `skill_manage`), git/LSP/refactoring (`git_tool`, `lsp_tool`, `code_refactor`), and memory/brain (`memory_tool`, `project_brain`, `knowledge_catalog`).";
 pub const ORCH_STAGE_MODEL_BOOSTER: &str = "model_booster";
 pub const IPC_METHOD_MODEL_RELIABILITY: &str = "models.reliability";
 // Deterministic Self-Improvement Benchmark & Regression Eval Harness
@@ -6015,3 +6023,22 @@ pub const MAX_CHAT_ZOOM_PERCENT: u16 = 150;
 pub const DEFAULT_DESKTOP_TITLEBAR_HEIGHT_PX: u16 = 34;
 pub const MIN_DESKTOP_TITLEBAR_HEIGHT_PX: u16 = 28;
 pub const MAX_DESKTOP_TITLEBAR_HEIGHT_PX: u16 = 46;
+
+/// Generative Right Widget Sidebar (`ZWidgets`) storage, bounds & tool identifier.
+pub const TOOL_WIDGETS: &str = "widget_tool";
+pub const WIDGETS_DIR_NAME: &str = "widgets";
+pub const WIDGETS_REGISTRY_FILE: &str = "registry.json";
+pub const WIDGET_SECRET_VAULT_PREFIX: &str = "widget_secret.";
+pub const WIDGET_SECRET_PLACEHOLDER_OPEN: &str = "{{secret:";
+pub const WIDGET_SECRET_PLACEHOLDER_CLOSE: &str = "}}";
+pub const WIDGET_MAX_INSTALLED: usize = 32;
+pub const WIDGET_MAX_HTML_BYTES: usize = 96 * 1024;
+pub const WIDGET_MAX_RESPONSE_BYTES: usize = 256 * 1024;
+pub const WIDGET_HTTP_TIMEOUT_SECS: u64 = 10;
+pub const WIDGET_CMD_TIMEOUT_SECS: u64 = 5;
+pub const WIDGET_DEFAULT_REFRESH_SECS: u32 = 300;
+pub const WIDGET_MIN_REFRESH_SECS: u32 = 15;
+pub const WIDGET_MAX_REFRESH_SECS: u32 = 86_400;
+pub const WIDGET_OPEN_METEO_GEOCODE_URL: &str = "https://geocoding-api.open-meteo.com/v1/search";
+pub const WIDGET_OPEN_METEO_FORECAST_URL: &str = "https://api.open-meteo.com/v1/forecast";
+pub const WIDGET_YAHOO_CHART_BASE_URL: &str = "https://query1.finance.yahoo.com/v8/finance/chart/";
