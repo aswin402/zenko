@@ -64,6 +64,7 @@ pub struct SqliteStore {
     conn: Arc<Mutex<Connection>>,
     log_inserts: Arc<AtomicU64>,
     memory_revision: Arc<AtomicU64>,
+    graph_epoch: Arc<AtomicU64>,
     query_cache: Arc<Mutex<SemanticQueryCache>>,
     vector_slab: Arc<Mutex<Option<TurboQuantSlab>>>,
 }
@@ -94,6 +95,7 @@ impl SqliteStore {
             conn: Arc::new(Mutex::new(conn)),
             log_inserts: Arc::new(AtomicU64::new(0)),
             memory_revision: Arc::new(AtomicU64::new(1)),
+            graph_epoch: Arc::new(AtomicU64::new(1)),
             query_cache: Arc::new(Mutex::new(SemanticQueryCache::new())),
             vector_slab: Arc::new(Mutex::new(None)),
         };
@@ -108,6 +110,7 @@ impl SqliteStore {
 
     pub fn bump_memory_revision(&self) -> u64 {
         let next = self.memory_revision.fetch_add(1, Ordering::AcqRel) + 1;
+        let _ = self.graph_epoch.fetch_add(1, Ordering::AcqRel);
         if let Ok(mut qc) = self.query_cache.lock() {
             qc.clear();
         }
@@ -115,6 +118,35 @@ impl SqliteStore {
             *slab = None;
         }
         next
+    }
+
+    /// Bumps the monotonic Knowledge Graph invalidation epoch (called on disk-backed skill/workflow/
+    /// brain mutations or explicit relation updates).
+    pub fn bump_graph_epoch(&self) -> u64 {
+        self.graph_epoch.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    /// Computes a deterministic O(1) write-epoch token combining in-process mutations, SQLite
+    /// `total_changes()`, and cross-process WAL `PRAGMA data_version` so cached Knowledge Graphs
+    /// invalidate automatically on every DB mutation without manual tracking bugs.
+    pub fn graph_write_epoch(&self) -> u64 {
+        let ep = self.graph_epoch.load(Ordering::Acquire);
+        let mem = self.memory_revision.load(Ordering::Acquire);
+        let (changes, data_ver) = self
+            .with_conn(|conn| {
+                let tc = conn.total_changes();
+                let dv: i64 = conn
+                    .query_row("PRAGMA data_version", [], |r| r.get(0))
+                    .unwrap_or(1);
+                Ok((tc, dv.max(0) as u64))
+            })
+            .unwrap_or((0, 1));
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for v in [ep, mem, changes, data_ver] {
+            h ^= v;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h
     }
 
     pub fn clear_memory_caches(&self) {

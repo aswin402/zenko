@@ -5404,6 +5404,8 @@ pub struct RetrievedContextHit {
     pub tier: ContextTier,
     pub snippet: String,
     pub matched_via: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflict_warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

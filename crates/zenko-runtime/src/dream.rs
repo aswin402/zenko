@@ -424,6 +424,16 @@ async fn execute_dream_stages(
     {
         rec.memories_merged += cons.entries_merged;
         rec.memories_archived += cons.entries_archived;
+        if cons.entries_merged > 0 || cons.entries_archived > 0 {
+            let _ = zenko_memory::invalidate_mental_models_for_scope(
+                &runtime.store,
+                &stage0_proj_scope,
+            );
+            let _ = zenko_memory::invalidate_mental_models_for_scope(
+                &runtime.store,
+                MEMORY_SCOPE_GLOBAL,
+            );
+        }
     }
 
     let stage0_mgr = SnapshotManager::new(cfg.resolved_data_dir(), &ws).with_hub_dir(&hub);
@@ -1041,6 +1051,8 @@ async fn execute_dream_stages(
         .collect();
 
     // Deterministic ID archival + contradiction resolution + scoped upsert + doc patching
+    let mut invalidated_scopes: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
     for obsolete_id in parsed.archive_ids.into_iter().take(16) {
         let trimmed = obsolete_id.trim();
         if !trimmed.is_empty()
@@ -1048,6 +1060,11 @@ async fn execute_dream_stages(
             && runtime.store.archive_memory(trimmed).unwrap_or(false)
         {
             rec.memories_archived += 1;
+            let old_uri = format!("{}memories/{trimmed}", zenko_core::CONTEXT_URI_SCHEME);
+            let _ = runtime.store.mark_tier_uri_and_ancestors_dirty(&old_uri);
+            let _ = runtime.store.propagate_supersession_staleness(&old_uri, 2);
+            invalidated_scopes.insert(default_proj_scope.clone());
+            invalidated_scopes.insert(MEMORY_SCOPE_GLOBAL.to_string());
         }
     }
 
@@ -1084,7 +1101,9 @@ async fn execute_dream_stages(
             },
         };
 
-        // Contradiction resolution: archive superseded older facts in the same scope
+        // Contradiction resolution: archive superseded older facts in the same scope and capture
+        // their IDs so explicit `Supersedes` edges and staleness propagation link new -> old.
+        let mut superseded_old_ids: Vec<String> = Vec::new();
         if let Some(sup_q) = mem
             .supersedes_query
             .as_deref()
@@ -1106,6 +1125,7 @@ async fn execute_dream_stages(
                         && runtime.store.archive_memory(&old.entry.id).unwrap_or(false)
                     {
                         rec.memories_archived += 1;
+                        superseded_old_ids.push(old.entry.id);
                     }
                 }
             }
@@ -1122,6 +1142,8 @@ async fn execute_dream_stages(
             cfg.memory.dedup_enabled,
             &known_secrets,
         ) {
+            let new_uri = format!("{}memories/{}", zenko_core::CONTEXT_URI_SCHEME, up.entry.id);
+            let _ = runtime.store.mark_tier_uri_and_ancestors_dirty(&new_uri);
             if let Some(sid) = mem
                 .source_session_id
                 .as_deref()
@@ -1129,18 +1151,40 @@ async fn execute_dream_stages(
                 .filter(|s| !s.is_empty())
             {
                 let _ = runtime.store.upsert_context_relation(
-                    &format!("{}memories/{}", zenko_core::CONTEXT_URI_SCHEME, up.entry.id),
+                    &new_uri,
                     &format!("{}sessions/{sid}", zenko_core::CONTEXT_URI_SCHEME),
                     zenko_core::ContextRelationKind::DerivedFrom,
                     "Dream consolidated memory from session",
                     None,
                 );
             }
+            for old_id in &superseded_old_ids {
+                if old_id == &up.entry.id {
+                    continue;
+                }
+                let old_uri = format!("{}memories/{old_id}", zenko_core::CONTEXT_URI_SCHEME);
+                let _ = runtime.store.upsert_context_relation(
+                    &new_uri,
+                    &old_uri,
+                    zenko_core::ContextRelationKind::Supersedes,
+                    "Dream consolidation superseded older memory",
+                    Some(1.0),
+                );
+                let _ = runtime.store.mark_tier_uri_and_ancestors_dirty(&old_uri);
+                let _ = runtime.store.propagate_supersession_staleness(&old_uri, 2);
+                invalidated_scopes.insert(scope.clone());
+            }
             match up.merged {
-                true => rec.memories_merged += 1,
+                true => {
+                    rec.memories_merged += 1;
+                    invalidated_scopes.insert(scope.clone());
+                }
                 false => rec.memories_added += 1,
             }
         }
+    }
+    for scope in invalidated_scopes {
+        let _ = zenko_memory::invalidate_mental_models_for_scope(&runtime.store, &scope);
     }
 
     if cfg.memory.dream_auto_patch_docs {

@@ -4716,3 +4716,56 @@ async fn anchored_reminders_preserve_kv_prefix_and_zmode_ultra_slashes_tool_toke
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn phase4_knowledge_graph_cache_persists_zcsr_and_invalidates_on_write_epoch() {
+    let dir = std::env::temp_dir().join(format!("zenko_kg_cache_p4_{}", zenko_core::new_id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let mut cfg = ZenkoConfig::default();
+    cfg.general.data_dir = dir.join("data").display().to_string();
+    cfg.general.hub_dir = dir.join("hub").display().to_string();
+    cfg.general.workspace_dir = dir.display().to_string();
+    let (rt, _logs) = AgentRuntime::build(dir.join("zenko.toml"), cfg).expect("build runtime");
+
+    // 1. First build populates in-memory cache AND writes `<data_dir>/cache/kg.zcsr`
+    let (snap1, _) = rt
+        .build_knowledge_graph_snapshot(None, true, true, false, 120)
+        .expect("snap1");
+    let (snap2, _) = rt
+        .build_knowledge_graph_snapshot(None, true, true, false, 120)
+        .expect("snap2");
+    assert_eq!(
+        snap1.generated_at, snap2.generated_at,
+        "repeated call at identical write epoch must hit in-memory KG cache"
+    );
+    let zcsr = rt
+        .load_cached_zcsr_graph()
+        .expect("kg.zcsr binary cache must persist on disk");
+    assert_eq!(zcsr.node_count(), snap1.node_count);
+
+    // 2. Any SQLite memory mutation automatically advances `graph_write_epoch` and rebuilds
+    rt.store
+        .upsert_memory_dedup(
+            "global",
+            "fact",
+            "Phase 4 Cache Invalidator",
+            "Writing a new fact advances SQLite total_changes and invalidates cached KG.",
+            1.0,
+            None,
+            None,
+            false,
+        )
+        .expect("insert mem");
+    let (snap3, _) = rt
+        .build_knowledge_graph_snapshot(None, true, true, false, 120)
+        .expect("snap3");
+    assert!(
+        snap3
+            .nodes
+            .iter()
+            .any(|n| n.label.contains("Phase 4 Cache Invalidator")),
+        "new memory must appear immediately after write-epoch cache invalidation"
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}

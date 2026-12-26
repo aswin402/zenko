@@ -4,6 +4,23 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.322] - 2026-12-27
+
+Shipped **Phase 4: Incremental Cached Graph Engine & Active Contradiction Self-Healing** (zero hardcoding, zero regex, zero `/commands`, zero production `.unwrap()`).
+
+### Write-Epoch + `ZCSR` Knowledge Graph Cache & Active `context_tier_cache` (`crates/zenko-core/src/constants.rs`, `crates/zenko-memory/src/{sqlite/{mod,context_graph}.rs,context_fs.rs}`, `crates/zenko-runtime/src/runtime/mod.rs`)
+- **Zero-Rebuild Incremental Graph Cache:** Added `SqliteStore::graph_write_epoch()` (combining monotonic `graph_epoch`, `memory_revision`, SQLite `total_changes()`, and cross-process WAL `PRAGMA data_version`) paired with a fast O(dirs) filesystem metadata fingerprint (`compute_kg_fs_fingerprint`) and `AgentRuntime::kg_cache` so repeated `/api/graph`, `explain`, `path`, and `query` calls serve instantly and invalidate automatically on any DB or disk mutation.
+- **Activated Binary `ZCSR` Persistence:** Persisted compact `CsrKnowledgeGraph::to_compact_bytes()` snapshots atomically to `<data_dir>/cache/kg.zcsr` on full graph builds and exposed `AgentRuntime::load_cached_zcsr_graph()`.
+- **Activated `context_tier_cache` L0/L1 Reuse & Dirty Invalidation:** Wired SHA-256 content-fingerprinted L0/L1 reads/writes into `build_node_view` (`context_fs.rs`), added `mark_tier_uri_and_ancestors_dirty`, and wired invalidation across relation, skill, workflow, and Dream mutations.
+
+### Expanded Structural Graph Coverage (`crates/zenko-memory/src/{knowledge_graph.rs,sqlite/research_vault.rs}`)
+- **Host Environment Nodes & Structural Edges:** Added `zenko://host/apps/*`, `zenko://host/dirs/*`, and `zenko://host/patterns/*` nodes with extracted `applies_to` links connecting learned patterns to their target applications and bookmarked directories.
+- **Workflow, Brain & Research Vault Structural Edges:** Added extracted `implements` edges from workflows to every `stage.skill_slug`, extracted `applies_to` edges from Project Brain / Hub Wiki `timeline.affects` targets, and indexed shared-source (`Extracted`) + bounded shared-domain (`Inferred`, capped at `KG_SHARED_DOMAIN_MAX_TOPICS`) `related_to` edges across Research Vault dossiers.
+
+### Active Contradiction & Supersession Self-Healing (`crates/zenko-core/src/types.rs`, `crates/zenko-memory/src/context_fs.rs`, `crates/zenko-runtime/src/{runtime/turn.rs,dream.rs}`)
+- **Active Recall Warnings & Newer-Truth Injection:** Added `conflict_warnings` to `RetrievedContextHit`; during `hierarchical_retrieve_for_session`, active `Contradicts` and incoming `Supersedes` edges annotate hits with `[CONTRADICTS ...]` / `[SUPERSEDED by ...]`, attenuate superseded hits by `CONTEXT_RETRIEVE_SUPERSEDED_ATTENUATION` (`0.55`), auto-inject the superseding newer artifact, and render warnings cleanly inside `<recalled_context>`.
+- **Dream `Supersedes` Edges & Mental Model Invalidation:** Wired Dream Stage-0 consolidation and Stage-2 archival/supersession to write explicit `ContextRelationKind::Supersedes` edges (new -> old), trigger `propagate_supersession_staleness`, mark tier cache entries dirty, and invalidate stale `mental_models` scopes via `invalidate_mental_models_for_scope`.
+
 ## [0.1.321] - 2026-12-27
 
 Shipped **Phase 3: Precision Loading, Progressive Disclosure & SLM-Safe Activation** (zero hardcoding, zero regex, zero `/commands`, zero production `.unwrap()`).

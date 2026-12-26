@@ -602,6 +602,74 @@ pub(crate) mod turn;
 mod tests;
 use bridges::*;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KnowledgeGraphCacheKey {
+    workspace_dir: PathBuf,
+    db_epoch: u64,
+    fs_fingerprint: u64,
+    domains: Option<std::collections::BTreeSet<zenko_core::KnowledgeNodeDomain>>,
+    include_inferred: bool,
+    include_orphans: bool,
+    include_code: bool,
+    max_nodes: usize,
+}
+
+struct CachedKnowledgeGraph {
+    key: KnowledgeGraphCacheKey,
+    snapshot: Arc<zenko_core::KnowledgeGraphSnapshot>,
+    report_md: Arc<String>,
+    _csr: Arc<zenko_memory::CsrKnowledgeGraph>,
+}
+
+/// Fast deterministic filesystem metadata fingerprint (entry counts + mtimes) over disk-backed
+/// graph roots so external edits to skills, workflows, Brain, Hub Wiki, or OKF invalidate the
+/// in-memory Knowledge Graph cache automatically in < 0.2ms.
+fn compute_kg_fs_fingerprint(data_dir: &Path, workspace_dir: &Path, hub_dir: &Path) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut mix = |v: u64| {
+        h ^= v;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    let dirs = [
+        data_dir.join("skills"),
+        data_dir.join("workflows"),
+        workspace_dir.join(".zenko").join("skills"),
+        workspace_dir.join(".zenko").join("workflows"),
+        workspace_dir.join(".zenko").join("brain"),
+        workspace_dir.join(".zenko").join("knowledge"),
+        hub_dir.join("wiki"),
+    ];
+    for dir in dirs {
+        if let Ok(meta) = std::fs::metadata(&dir) {
+            mix(1);
+            if let Ok(mt) = meta.modified()
+                && let Ok(dur) = mt.duration_since(std::time::UNIX_EPOCH)
+            {
+                mix(dur.as_secs());
+                mix(u64::from(dur.subsec_nanos()));
+            }
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                let mut count = 0u64;
+                for entry in rd.flatten().take(128) {
+                    count = count.saturating_add(1);
+                    if let Ok(em) = entry.metadata() {
+                        mix(em.len());
+                        if let Ok(emt) = em.modified()
+                            && let Ok(ed) = emt.duration_since(std::time::UNIX_EPOCH)
+                        {
+                            mix(ed.as_secs());
+                        }
+                    }
+                }
+                mix(count);
+            }
+        } else {
+            mix(0);
+        }
+    }
+    h
+}
+
 pub struct AgentRuntime {
     config_path: PathBuf,
     config: RwLock<ZenkoConfig>,
@@ -665,6 +733,9 @@ pub struct AgentRuntime {
     frozen_tool_demotions: Mutex<HashMap<String, BTreeSet<String>>>,
     /// Tier-3 volatile delta notices surfaced cleanly when memory changes mid-session.
     memory_deltas: Mutex<HashMap<String, Vec<String>>>,
+    /// Incremental epoch + filesystem-fingerprint Knowledge Graph + ZCSR cache (avoids full
+    /// graph/Louvain/TurboQuant rebuilds across `/api/graph`, `explain`, `path`, and `query`).
+    kg_cache: Mutex<Option<CachedKnowledgeGraph>>,
     cron_notify: Arc<Notify>,
     pub dream_notify: Arc<Notify>,
     pub goal_notify: Arc<Notify>,
@@ -939,6 +1010,7 @@ impl AgentRuntime {
             frozen_micro_skills: Mutex::new(HashMap::new()),
             frozen_tool_demotions: Mutex::new(HashMap::new()),
             memory_deltas: Mutex::new(HashMap::new()),
+            kg_cache: Mutex::new(None),
             cron_notify,
             dream_notify: Arc::new(Notify::new()),
             goal_notify: Arc::new(Notify::new()),
@@ -2422,6 +2494,13 @@ impl AgentRuntime {
     /// so active sessions immediately learn about newly created, patched, approved, toggled, or
     /// rolled-back skills without invalidating frozen Tier-1/Tier-2 KV prefixes.
     pub fn notify_skill_updated(&self, slug: &str, action: &str, status: &str) {
+        let uri = format!(
+            "{}skills/{}",
+            zenko_core::CONTEXT_URI_SCHEME,
+            slug.trim().to_ascii_lowercase()
+        );
+        let _ = self.store.mark_tier_uri_and_ancestors_dirty(&uri);
+        self.store.bump_graph_epoch();
         self.emit(AgentEvent::SkillUpdated {
             slug: slug.to_string(),
             action: action.to_string(),
@@ -2533,8 +2612,10 @@ impl AgentRuntime {
         zenko_memory::resolve_context_uri(&self.store, &self.snapshots, &cfg.skills, uri, tier)
     }
 
-    /// Builds the unified Zenko Knowledge Graph (all 10 `zenko://` roots + optional live code
-    /// subsystems from `arch_graph`) plus a Graphify-style `GRAPH_REPORT.md` markdown briefing.
+    /// Builds (or returns cached) unified Zenko Knowledge Graph (all 10 `zenko://` roots + optional
+    /// live code subsystems from `arch_graph`) plus a Graphify-style `GRAPH_REPORT.md` briefing.
+    /// Automatically invalidates on any SQLite write epoch or disk artifact mtime/count change,
+    /// and persists compact `ZCSR` binary snapshots to `<data_dir>/cache/kg.zcsr`.
     pub fn build_knowledge_graph_snapshot(
         &self,
         domains: Option<std::collections::BTreeSet<zenko_core::KnowledgeNodeDomain>>,
@@ -2544,7 +2625,28 @@ impl AgentRuntime {
         max_nodes: usize,
     ) -> Result<(zenko_core::KnowledgeGraphSnapshot, String)> {
         let cfg = self.config();
+        let data_dir = cfg.resolved_data_dir();
         let ws = self.snapshots.workspace_dir();
+        let hub = self.snapshots.hub_dir();
+        let db_epoch = self.store.graph_write_epoch();
+        let fs_fingerprint = compute_kg_fs_fingerprint(&data_dir, &ws, &hub);
+        let key = KnowledgeGraphCacheKey {
+            workspace_dir: ws.clone(),
+            db_epoch,
+            fs_fingerprint,
+            domains: domains.clone(),
+            include_inferred,
+            include_orphans,
+            include_code,
+            max_nodes,
+        };
+        if let Ok(guard) = self.kg_cache.lock()
+            && let Some(ref cached) = *guard
+            && cached.key == key
+        {
+            return Ok(((*cached.snapshot).clone(), (*cached.report_md).clone()));
+        }
+
         let (extra_nodes, extra_edges) = match include_code {
             true => zenko_tools::knowledge_graph_tool::extract_code_subsystem_graph_extras(&ws, 220),
             false => (Vec::new(), Vec::new()),
@@ -2563,7 +2665,38 @@ impl AgentRuntime {
             },
         )?;
         let report_md = zenko_memory::knowledge_graph::render_graph_report_markdown(&snap);
+        let csr = zenko_memory::CsrKnowledgeGraph::from_snapshot(&snap);
+        if key.domains.is_none() {
+            let cache_dir = data_dir.join("cache");
+            if std::fs::create_dir_all(&cache_dir).is_ok() {
+                let zcsr_path = cache_dir.join(zenko_core::KG_ZCSR_CACHE_FILENAME);
+                let tmp_path = cache_dir.join(format!("{}.tmp", zenko_core::KG_ZCSR_CACHE_FILENAME));
+                let bytes = csr.to_compact_bytes();
+                if std::fs::write(&tmp_path, &bytes).is_ok() {
+                    let _ = std::fs::rename(&tmp_path, &zcsr_path);
+                }
+            }
+        }
+        if let Ok(mut guard) = self.kg_cache.lock() {
+            *guard = Some(CachedKnowledgeGraph {
+                key,
+                snapshot: Arc::new(snap.clone()),
+                report_md: Arc::new(report_md.clone()),
+                _csr: Arc::new(csr),
+            });
+        }
         Ok((snap, report_md))
+    }
+
+    /// Loads the latest persisted compact `ZCSR` binary graph snapshot from `<data_dir>/cache/kg.zcsr`.
+    pub fn load_cached_zcsr_graph(&self) -> Option<zenko_memory::CsrKnowledgeGraph> {
+        let zcsr_path = self
+            .config()
+            .resolved_data_dir()
+            .join("cache")
+            .join(zenko_core::KG_ZCSR_CACHE_FILENAME);
+        let bytes = std::fs::read(zcsr_path).ok()?;
+        zenko_memory::CsrKnowledgeGraph::from_compact_bytes(&bytes)
     }
 
     pub fn explain_knowledge_graph_node(
@@ -2839,6 +2972,13 @@ impl AgentRuntime {
     /// Emits `AgentEvent::WorkflowUpdated` and broadcasts a non-cache-breaking Tier-3 `<memory_delta>`
     /// so active sessions, WebUI SSE, and Telegram owners immediately learn about workflow lifecycle updates.
     pub fn notify_workflow_updated(&self, slug: &str, action: &str, status: &str) {
+        let uri = format!(
+            "{}workflows/{}",
+            zenko_core::CONTEXT_URI_SCHEME,
+            slug.trim().to_ascii_lowercase()
+        );
+        let _ = self.store.mark_tier_uri_and_ancestors_dirty(&uri);
+        self.store.bump_graph_epoch();
         self.emit(AgentEvent::WorkflowUpdated {
             slug: slug.to_string(),
             action: action.to_string(),

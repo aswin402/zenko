@@ -4213,6 +4213,13 @@ pub const CONTEXT_RETRIEVE_PMI_BOOST_WEIGHT: f64 = 0.18;
 pub const CONTEXT_RETRIEVE_PMI_MIN_COUNT: u64 = 2;
 pub const CONTEXT_RETRIEVE_PMI_MIN_SCORE: f64 = 0.45;
 pub const CONTEXT_RETRIEVE_MAX_PMI_NEIGHBORS: usize = 3;
+/// Active contradiction & supersession self-healing during `zenko://` recall.
+pub const CONTEXT_RETRIEVE_SUPERSEDED_ATTENUATION: f64 = 0.55;
+pub const CONTEXT_RETRIEVE_MAX_CONFLICT_WARNINGS: usize = 2;
+/// Compact binary CSR knowledge-graph snapshot filename persisted under `<data_dir>/cache/`.
+pub const KG_ZCSR_CACHE_FILENAME: &str = "kg.zcsr";
+/// Maximum topics sharing one web domain before treating the domain as a generic mega-hub (e.g. `github.com`).
+pub const KG_SHARED_DOMAIN_MAX_TOPICS: usize = 6;
 /// Compact Tier-2 `<available_workflows>` index caps & Turn-0 workflow matcher thresholds.
 pub const WORKFLOW_CATALOG_MAX_TOKENS: usize = 240;
 pub const WORKFLOW_CATALOG_MAX_ITEMS: usize = 8;

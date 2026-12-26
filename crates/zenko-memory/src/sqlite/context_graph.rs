@@ -273,6 +273,9 @@ impl SqliteStore {
         if is_leaf_context_uri(&to) {
             let _ = self.ensure_stable_id_for_uri(&to);
         }
+        let _ = self.mark_tier_uri_and_ancestors_dirty(&from);
+        let _ = self.mark_tier_uri_and_ancestors_dirty(&to);
+        self.bump_graph_epoch();
         Ok(saved)
     }
 
@@ -486,7 +489,7 @@ impl SqliteStore {
         let to = self
             .resolve_context_alias(to_uri)
             .unwrap_or_else(|_| normalize_uri(to_uri));
-        self.with_conn(|conn| {
+        let res = self.with_conn(|conn| {
             let changed = match kind {
                 Some(k) => conn.execute(
                     "DELETE FROM context_relations
@@ -503,7 +506,13 @@ impl SqliteStore {
                 )?,
             };
             Ok(changed > 0)
-        })
+        });
+        if matches!(res, Ok(true)) {
+            let _ = self.mark_tier_uri_and_ancestors_dirty(&from);
+            let _ = self.mark_tier_uri_and_ancestors_dirty(&to);
+            self.bump_graph_epoch();
+        }
+        res
     }
 
     /// Updates an existing persisted relation edge (re-typing `relation_kind`, updating `reason`
@@ -524,7 +533,7 @@ impl SqliteStore {
             .resolve_context_alias(to_uri)
             .unwrap_or_else(|_| normalize_uri(to_uri));
         let target_kind = new_kind.unwrap_or(kind);
-        self.with_conn(|conn| {
+        let updated = self.with_conn(|conn| {
             let existing: Option<ContextRelation> = conn
                 .query_row(
                     "SELECT id, from_uri, to_uri, relation_kind, reason, weight, created_at
@@ -579,7 +588,13 @@ impl SqliteStore {
                 row_to_relation,
             )
             .optional()
-        })
+        })?;
+        if updated.is_some() {
+            let _ = self.mark_tier_uri_and_ancestors_dirty(&from);
+            let _ = self.mark_tier_uri_and_ancestors_dirty(&to);
+            self.bump_graph_epoch();
+        }
+        Ok(updated)
     }
 
     /// Deletes a synthesized PMI co-access pair in `context_coaccess_pairs` (matching either order).
@@ -1514,6 +1529,23 @@ impl SqliteStore {
             )?;
             Ok(())
         })
+    }
+
+    /// Marks both `uri` itself AND every ancestor directory URI along `uri` as `dirty = 1`
+    /// in `context_tier_cache` so L0/L1 cached summaries re-synthesize on next read.
+    pub fn mark_tier_uri_and_ancestors_dirty(&self, uri: &str) -> Result<usize> {
+        let norm = normalize_uri(uri);
+        if norm.is_empty() {
+            return Ok(0);
+        }
+        let self_dirty = self.with_conn(|conn| {
+            conn.execute(
+                "UPDATE context_tier_cache SET dirty = 1 WHERE uri = ?1",
+                params![norm],
+            )
+        })?;
+        let anc_dirty = self.mark_tier_ancestors_dirty(&norm)?;
+        Ok(self_dirty + anc_dirty)
     }
 
     /// Marks every ancestor directory URI along `uri` as `dirty = 1` for bottom-up L0/L1 refresh.

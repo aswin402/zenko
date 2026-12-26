@@ -250,6 +250,25 @@ fn render_okf_concept_markdown(concept: &zenko_core::OkfConcept) -> String {
     out
 }
 
+fn parent_context_uri(uri: &str) -> String {
+    let trimmed = uri.trim_end_matches('/');
+    match trimmed.rfind('/') {
+        Some(pos) if pos > CONTEXT_URI_SCHEME.len() => trimmed[..pos].to_string(),
+        _ => CONTEXT_URI_SCHEME.to_string(),
+    }
+}
+
+fn tier_content_fingerprint(raw_markdown: &str, child_count: usize, rel_count: usize) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(raw_markdown.as_bytes());
+    hasher.update(b"|c:");
+    hasher.update(child_count.to_le_bytes());
+    hasher.update(b"|r:");
+    hasher.update(rel_count.to_le_bytes());
+    hex::encode(hasher.finalize())
+}
+
 fn build_node_view(
     store: &SqliteStore,
     uri: String,
@@ -264,8 +283,52 @@ fn build_node_view(
         .list_context_relations_for_uri(&uri, CONTEXT_RELATION_MAX_PER_URI)
         .unwrap_or_default();
     let stable_id = store.find_stable_id_for_uri(&uri).ok().flatten();
-    let summary_l0 = synthesize_l0_abstract(&title, raw_markdown, children.len());
-    let body = render_context_tier(&title, raw_markdown, tier, &children, &relations);
+    let content_sha = tier_content_fingerprint(raw_markdown, children.len(), relations.len());
+    let cached = store.get_context_tier_node(&uri).ok().flatten();
+    let cache_fresh = cached.as_ref().is_some_and(|c| {
+        !c.dirty && c.content_sha256 == content_sha && c.child_count == children.len()
+    });
+    let (summary_l0, body) = match (cache_fresh, cached) {
+        (true, Some(c)) => {
+            let rendered = match tier {
+                ContextTier::L0 => c.l0_abstract.clone(),
+                ContextTier::L1 if !c.l1_overview.is_empty() => c.l1_overview,
+                _ => render_context_tier(&title, raw_markdown, tier, &children, &relations),
+            };
+            (c.l0_abstract, rendered)
+        }
+        _ => {
+            let l0 = synthesize_l0_abstract(&title, raw_markdown, children.len());
+            let l1 = render_context_tier(
+                &title,
+                raw_markdown,
+                ContextTier::L1,
+                &children,
+                &relations,
+            );
+            let root_label = root.map(ContextRoot::as_str).unwrap_or("root");
+            let parent = parent_context_uri(&uri);
+            let _ = store.upsert_context_tier_node(
+                &uri,
+                &parent,
+                root_label,
+                &title,
+                is_dir,
+                &content_sha,
+                &l0,
+                &l1,
+                children.len(),
+            );
+            let rendered = match tier {
+                ContextTier::L0 => l0.clone(),
+                ContextTier::L1 => l1,
+                ContextTier::L2 => {
+                    render_context_tier(&title, raw_markdown, ContextTier::L2, &children, &relations)
+                }
+            };
+            (l0, rendered)
+        }
+    };
     let token_estimate = estimate_tokens(&body);
     ContextNodeView {
         uri,
@@ -2122,6 +2185,7 @@ fn insert_or_merge_hit(
                     tier: ContextTier::L0,
                     snippet,
                     matched_via,
+                    conflict_warnings: Vec::new(),
                 },
             );
         }
@@ -2927,6 +2991,7 @@ pub fn hierarchical_retrieve_for_session(
                     tier: ContextTier::L0,
                     snippet: node.summary_l0,
                     matched_via: format!("relation:{}<-{seed_uri}", rel.kind.as_str()),
+                    conflict_warnings: Vec::new(),
                 },
             );
         }
@@ -2991,6 +3056,7 @@ pub fn hierarchical_retrieve_for_session(
                             tier: ContextTier::L0,
                             snippet: node.summary_l0,
                             matched_via: format!("pmi:co_accessed<-{seed_uri}"),
+                            conflict_warnings: Vec::new(),
                         },
                     );
                 }
@@ -3060,10 +3126,94 @@ pub fn hierarchical_retrieve_for_session(
                             tier: ContextTier::L0,
                             snippet: node.summary_l0,
                             matched_via: format!("relation_hop2:{}<-{h1_uri}", rel.kind.as_str()),
+                            conflict_warnings: Vec::new(),
                         },
                     );
                 }
             }
+        }
+    }
+
+    // ─── Active Contradiction & Supersession Self-Healing ────────────────────
+    let candidate_uris: Vec<(String, f64)> = candidates
+        .values()
+        .map(|h| (h.uri.clone(), h.final_score))
+        .collect();
+    let mut superseder_injections: Vec<(String, f64, String)> = Vec::new();
+    for (cand_uri, cand_score) in &candidate_uris {
+        let Ok(rels) = store.list_context_relations_for_uri(cand_uri, CONTEXT_RELATION_MAX_PER_URI)
+        else {
+            continue;
+        };
+        let key = cand_uri.to_ascii_lowercase();
+        let mut warnings: Vec<String> = Vec::new();
+        let mut superseded = false;
+        for rel in rels {
+            match rel.kind {
+                zenko_core::ContextRelationKind::Contradicts => {
+                    let other = match rel.from_uri.eq_ignore_ascii_case(cand_uri) {
+                        true => rel.to_uri,
+                        false => rel.from_uri,
+                    };
+                    if warnings.len() < zenko_core::CONTEXT_RETRIEVE_MAX_CONFLICT_WARNINGS {
+                        warnings.push(format!("CONTRADICTS {other}"));
+                    }
+                }
+                zenko_core::ContextRelationKind::Supersedes
+                    if rel.to_uri.eq_ignore_ascii_case(cand_uri) =>
+                {
+                    superseded = true;
+                    if warnings.len() < zenko_core::CONTEXT_RETRIEVE_MAX_CONFLICT_WARNINGS {
+                        warnings.push(format!("SUPERSEDED by {}", rel.from_uri));
+                    }
+                    let newer_key = rel.from_uri.to_ascii_lowercase();
+                    if !candidates.contains_key(&newer_key) {
+                        superseder_injections.push((
+                            rel.from_uri,
+                            *cand_score,
+                            cand_uri.clone(),
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(hit) = candidates.get_mut(&key) {
+            if !warnings.is_empty() {
+                hit.conflict_warnings = warnings;
+            }
+            if superseded {
+                hit.final_score *= zenko_core::CONTEXT_RETRIEVE_SUPERSEDED_ATTENUATION;
+            }
+        }
+    }
+    for (newer_uri, old_score, old_uri) in superseder_injections {
+        let nkey = newer_uri.to_ascii_lowercase();
+        if candidates.contains_key(&nkey) {
+            continue;
+        }
+        if let Ok((Some(n_root), _)) = parse_context_uri(&newer_uri)
+            && let Ok(node) =
+                resolve_context_uri(store, snapshots, skills_cfg, &newer_uri, ContextTier::L0)
+        {
+            let local = score_text_hybrid(&q_terms, &tq_codec, &tq_query, &node.summary_l0);
+            let final_score = old_score.max(propagate_score(local, old_score, alpha)) + 0.08;
+            candidates.insert(
+                nkey,
+                RetrievedContextHit {
+                    uri: node.uri,
+                    title: node.title,
+                    root: n_root,
+                    local_score: local,
+                    parent_score: old_score,
+                    relation_boost: 0.08,
+                    final_score,
+                    tier: ContextTier::L0,
+                    snippet: node.summary_l0,
+                    matched_via: format!("supersedes<-{old_uri}"),
+                    conflict_warnings: Vec::new(),
+                },
+            );
         }
     }
 
@@ -4558,6 +4708,78 @@ mod tests {
             quick.hits.iter().any(|h| h.uri == uri_b),
             "1-hop RelatedTo (0.75) neighbor must be discovered in Quick mode: {:?}",
             quick.hits.iter().map(|h| &h.uri).collect::<Vec<_>>()
+        );
+
+        // Phase 4: context_tier_cache populates on read and invalidates cleanly on dirty mark
+        let _ = resolve_context_uri(&store, &snapshots, &skills_cfg, &uri_a, ContextTier::L1)
+            .expect("resolve L1");
+        let cached_node = store
+            .get_context_tier_node(&uri_a)
+            .expect("get tier")
+            .expect("tier cached");
+        assert!(!cached_node.dirty);
+        assert!(!cached_node.l0_abstract.is_empty());
+
+        // Phase 4: Active Contradicts & Supersedes self-healing in recall
+        let m_old = store
+            .upsert_memory_dedup("global", "fact", "Legacy Port Rule", "Zenko listens on port 3000 by default", 1.0, None, None, false)
+            .expect("m_old")
+            .entry;
+        let m_new = store
+            .upsert_memory_dedup("global", "fact", "Current Port Rule", "Zenko listens on port 3939 by default", 1.0, None, None, false)
+            .expect("m_new")
+            .entry;
+        let uri_old = format!("{CONTEXT_URI_SCHEME}memories/{}", m_old.id);
+        let uri_new = format!("{CONTEXT_URI_SCHEME}memories/{}", m_new.id);
+        store
+            .upsert_context_relation(&uri_new, &uri_old, ContextRelationKind::Supersedes, "port changed", Some(1.0))
+            .expect("supersedes");
+        store
+            .upsert_context_relation(&uri_a, &uri_old, ContextRelationKind::Contradicts, "conflicting daemon config", Some(0.9))
+            .expect("contradicts");
+        // Marking relation invalidated tier cache on uri_a
+        assert!(
+            store
+                .get_context_tier_node(&uri_a)
+                .expect("get tier")
+                .is_some_and(|n| n.dirty),
+            "relation mutation must mark tier cache dirty"
+        );
+        let healed = hierarchical_retrieve(
+            &store,
+            &snapshots,
+            &skills_cfg,
+            "Zenko port 3000 default",
+            CONTEXT_URI_SCHEME,
+            ContextRetrieveMode::Quick,
+            10,
+        )
+        .expect("healed recall");
+        let old_hit = healed
+            .hits
+            .iter()
+            .find(|h| h.uri == uri_old)
+            .expect("old hit recalled with warning");
+        assert!(
+            old_hit.conflict_warnings.iter().any(|w| w.contains("SUPERSEDED")),
+            "superseded hit must carry SUPERSEDED warning: {:?}",
+            old_hit.conflict_warnings
+        );
+        assert!(
+            old_hit.conflict_warnings.iter().any(|w| w.contains("CONTRADICTS")),
+            "contradicted hit must carry CONTRADICTS warning: {:?}",
+            old_hit.conflict_warnings
+        );
+        let new_hit = healed
+            .hits
+            .iter()
+            .find(|h| h.uri == uri_new)
+            .expect("newer superseding fact must be auto-recalled");
+        assert!(
+            new_hit.final_score > old_hit.final_score,
+            "newer superseding fact ({}) must outrank attenuated obsolete fact ({})",
+            new_hit.final_score,
+            old_hit.final_score
         );
 
         let _ = std::fs::remove_dir_all(dir);

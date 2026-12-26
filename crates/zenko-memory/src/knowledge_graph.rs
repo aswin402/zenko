@@ -551,10 +551,41 @@ pub fn build_unified_knowledge_graph(
             );
             nodes_map.insert(uri.clone(), node);
 
-            // Connect workflow -> any skill slug explicitly mentioned in description/stages
+            // Connect workflow -> explicitly attached stage `skill_slug`s (structural `depends_on`)
+            let mut stage_linked: BTreeSet<String> = BTreeSet::new();
+            for st in &wf.stages {
+                if let Some(sk_slug) = st
+                    .skill_slug
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let sk_low = sk_slug.to_ascii_lowercase();
+                    if stage_linked.insert(sk_low.clone()) {
+                        let sk_uri = format!("{CONTEXT_URI_SCHEME}skills/{sk_low}");
+                        raw_edges.push(KnowledgeGraphEdge {
+                            id: format!("wf_stage_sk:{uri}->{sk_uri}"),
+                            from: uri.clone(),
+                            to: sk_uri,
+                            kind: ContextRelationKind::Implements.as_str().into(),
+                            confidence: GraphEdgeConfidence::Extracted,
+                            weight: 1.0,
+                            reason: format!(
+                                "Workflow stage `{}` executes skill `{sk_low}`",
+                                st.id
+                            ),
+                            is_surprising: false,
+                            persisted: false,
+                        });
+                    }
+                }
+            }
+
+            // Connect workflow -> any skill slug explicitly mentioned in description/triggers
             let wf_low = wf_text.to_ascii_lowercase();
             for sk_slug in &skill_slugs {
-                if wf_low.contains(&sk_slug.to_ascii_lowercase()) {
+                let sk_low = sk_slug.to_ascii_lowercase();
+                if !stage_linked.contains(&sk_low) && wf_low.contains(&sk_low) {
                     let sk_uri = format!("{CONTEXT_URI_SCHEME}skills/{sk_slug}");
                     raw_edges.push(KnowledgeGraphEdge {
                         id: format!("wf_sk:{uri}->{sk_uri}"),
@@ -640,12 +671,40 @@ pub fn build_unified_knowledge_graph(
                         });
                     }
                 }
+                // Structural Brain `timeline.affects` impact edges
+                let mut seen_affects: BTreeSet<String> = BTreeSet::new();
+                for ev in &full.timeline {
+                    for aff in &ev.affects {
+                        let clean = aff.trim();
+                        if clean.is_empty() {
+                            continue;
+                        }
+                        let target = match clean.starts_with(CONTEXT_URI_SCHEME) {
+                            true => clean.to_string(),
+                            false => format!("{CONTEXT_URI_SCHEME}{root_seg}/{clean}"),
+                        };
+                        if target != uri && seen_affects.insert(target.clone()) {
+                            raw_edges.push(KnowledgeGraphEdge {
+                                id: format!("brain_aff:{uri}->{target}"),
+                                from: uri.clone(),
+                                to: target,
+                                kind: ContextRelationKind::AppliesTo.as_str().into(),
+                                confidence: GraphEdgeConfidence::Extracted,
+                                weight: 0.92,
+                                reason: format!("Brain timeline ({}) affects target", ev.kind.as_str()),
+                                is_surprising: false,
+                                persisted: false,
+                            });
+                        }
+                    }
+                }
             }
         }
     }
 
-    // 5. Research Vault Dossiers (`zenko://research/<slug>`)
+    // 5. Research Vault Dossiers (`zenko://research/<slug>`) + shared-source / shared-domain edges
     if domain_allowed(&opts.domains, KnowledgeNodeDomain::Research) {
+        let mut topic_uris: BTreeSet<String> = BTreeSet::new();
         for t in store
             .list_research_topics(false, false, None, None, 40)
             .unwrap_or_default()
@@ -661,7 +720,67 @@ pub fn build_unified_knowledge_graph(
                 util_for(&uri),
                 Some(t.updated_at),
             );
+            topic_uris.insert(uri.clone());
             nodes_map.insert(uri, node);
+        }
+        if topic_uris.len() >= 2
+            && let Ok(links) = store.list_research_topic_source_links(400)
+        {
+            let mut by_url: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            let mut by_domain: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            for (slug, url, dom) in links {
+                let u = format!("{CONTEXT_URI_SCHEME}research/{slug}");
+                if !topic_uris.contains(&u) {
+                    continue;
+                }
+                by_url.entry(url).or_default().insert(u.clone());
+                let dom_clean = dom.trim().to_ascii_lowercase();
+                if !dom_clean.is_empty() {
+                    by_domain.entry(dom_clean).or_default().insert(u);
+                }
+            }
+            for (url, topics) in by_url {
+                if topics.len() < 2 {
+                    continue;
+                }
+                let list: Vec<&String> = topics.iter().take(6).collect();
+                for i in 0..list.len() {
+                    for j in (i + 1)..list.len() {
+                        raw_edges.push(KnowledgeGraphEdge {
+                            id: format!("rv_src:{}->{}", list[i], list[j]),
+                            from: list[i].clone(),
+                            to: list[j].clone(),
+                            kind: ContextRelationKind::RelatedTo.as_str().into(),
+                            confidence: GraphEdgeConfidence::Extracted,
+                            weight: 0.90,
+                            reason: format!("Shared primary source `{}`", compact_preview(&url, 64)),
+                            is_surprising: false,
+                            persisted: false,
+                        });
+                    }
+                }
+            }
+            for (dom, topics) in by_domain {
+                if topics.len() < 2 || topics.len() > zenko_core::KG_SHARED_DOMAIN_MAX_TOPICS {
+                    continue;
+                }
+                let list: Vec<&String> = topics.iter().collect();
+                for i in 0..list.len() {
+                    for j in (i + 1)..list.len() {
+                        raw_edges.push(KnowledgeGraphEdge {
+                            id: format!("rv_dom:{}->{}", list[i], list[j]),
+                            from: list[i].clone(),
+                            to: list[j].clone(),
+                            kind: ContextRelationKind::RelatedTo.as_str().into(),
+                            confidence: GraphEdgeConfidence::Inferred,
+                            weight: 0.72,
+                            reason: format!("Shared research domain `{dom}`"),
+                            is_surprising: false,
+                            persisted: false,
+                        });
+                    }
+                }
+            }
         }
     }
 
@@ -743,17 +862,60 @@ pub fn build_unified_knowledge_graph(
         }
     }
 
-    // 9. Host Environment Patterns & User Dirs (`zenko://host/...`)
+    // 9. Host Environment Apps, Directory Bookmarks & Learned Patterns (`zenko://host/...`)
     if domain_allowed(&opts.domains, KnowledgeNodeDomain::Host)
-        && let Ok(snap) = store.host_snapshot(12)
+        && let Ok(snap) = store.host_snapshot(24)
     {
+        for app in snap.apps.into_iter().take(16) {
+            let uri = format!("{CONTEXT_URI_SCHEME}host/apps/{}", app.id);
+            let mut tags = vec![app.category.as_str().to_string()];
+            tags.extend(app.companion_clis.iter().take(3).cloned());
+            let summary = match app.description.trim().is_empty() {
+                true => format!("{} ({})", app.name, app.exec_argv.join(" ")),
+                false => compact_preview(&app.description, 180),
+            };
+            let node = make_node(
+                uri.clone(),
+                app.name,
+                KnowledgeNodeDomain::Host,
+                format!("app:{}", app.category.as_str()),
+                summary,
+                tags,
+                util_for(&uri),
+                Some(app.verified_at),
+            );
+            nodes_map.insert(uri, node);
+        }
+        for dir in snap.dirs.into_iter().take(12) {
+            let uri = format!("{CONTEXT_URI_SCHEME}host/dirs/{}", dir.alias);
+            let mut tags = vec![dir.category.clone()];
+            tags.extend(dir.tags.into_iter().take(3));
+            let node = make_node(
+                uri.clone(),
+                format!("dir:{}", dir.alias),
+                KnowledgeNodeDomain::Host,
+                "directory".into(),
+                format!("{} ({})", dir.path, dir.trust_tier.as_str()),
+                tags,
+                util_for(&uri),
+                Some(dir.verified_at),
+            );
+            nodes_map.insert(uri, node);
+        }
         for p in snap.patterns.into_iter().take(12) {
             let uri = format!("{CONTEXT_URI_SCHEME}host/patterns/{}", p.intent_key);
+            let app_uri = format!("{CONTEXT_URI_SCHEME}host/apps/{}", p.app_id);
+            let dir_uri = p
+                .dir_alias
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|alias| format!("{CONTEXT_URI_SCHEME}host/dirs/{alias}"));
             let node = make_node(
                 uri.clone(),
                 p.label.clone(),
                 KnowledgeNodeDomain::Host,
-                format!("app:{}", p.app_id),
+                format!("pattern:{}", p.app_id),
                 format!(
                     "app `{}` -> `{}` ({} ok)",
                     p.app_id,
@@ -764,7 +926,31 @@ pub fn build_unified_knowledge_graph(
                 util_for(&uri),
                 None,
             );
-            nodes_map.insert(uri, node);
+            nodes_map.insert(uri.clone(), node);
+            raw_edges.push(KnowledgeGraphEdge {
+                id: format!("host_pat_app:{uri}->{app_uri}"),
+                from: uri.clone(),
+                to: app_uri,
+                kind: ContextRelationKind::AppliesTo.as_str().into(),
+                confidence: GraphEdgeConfidence::Extracted,
+                weight: 0.96,
+                reason: format!("Host pattern launches `{}`", p.app_id),
+                is_surprising: false,
+                persisted: false,
+            });
+            if let Some(d_uri) = dir_uri {
+                raw_edges.push(KnowledgeGraphEdge {
+                    id: format!("host_pat_dir:{uri}->{d_uri}"),
+                    from: uri,
+                    to: d_uri,
+                    kind: ContextRelationKind::AppliesTo.as_str().into(),
+                    confidence: GraphEdgeConfidence::Extracted,
+                    weight: 0.90,
+                    reason: "Host pattern targets bookmarked directory".into(),
+                    is_surprising: false,
+                    persisted: false,
+                });
+            }
         }
     }
 
@@ -2481,6 +2667,233 @@ mod tests {
                 .all(|s| s.id != wf_sess.id),
             "workflow session must not be scanned by Dream"
         );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn phase4_graph_covers_host_apps_dirs_workflow_skills_brain_affects_and_shared_research_sources() {
+        let root = std::env::temp_dir().join(format!("zenko_kg_p4_{}", zenko_core::new_id()));
+        let ws = root.join("ws");
+        let data = root.join("data");
+        std::fs::create_dir_all(&ws).expect("mkdir ws");
+        std::fs::create_dir_all(&data).expect("mkdir data");
+        let store = SqliteStore::open(data.join("zenko.db")).expect("open");
+        let snaps = SnapshotManager::new(&data, &ws);
+        let skills_cfg = SkillsConfig::default();
+
+        // 1. Host app + dir + pattern with structural `applies_to` links
+        store
+            .replace_probed_host_apps(&[zenko_core::HostApp {
+                id: "zuno".into(),
+                name: "Zuno Player".into(),
+                category: zenko_core::HostAppCategory::Music,
+                exec_argv: vec!["/usr/local/bin/zuno".into()],
+                mime_types: Vec::new(),
+                description: "Offline player".into(),
+                keywords: vec!["music".into()],
+                companion_clis: vec!["zuno-ctl".into()],
+                is_gui: true,
+                is_default: false,
+                pinned: true,
+                source: "xdg".into(),
+                use_count: 3,
+                verified: true,
+                verified_at: Utc::now(),
+            }])
+            .expect("host app");
+        store
+            .upsert_host_dir(&zenko_core::HostDirBookmark {
+                alias: "tracks".into(),
+                path: ws.display().to_string(),
+                category: "music".into(),
+                tags: vec!["audio".into()],
+                trust_tier: zenko_core::HostDirTrustTier::ReadWrite,
+                source: zenko_core::HostDirSource::User,
+                description: "Tracks dir".into(),
+                use_count: 1,
+                exists: true,
+                verified_at: Utc::now(),
+            })
+            .expect("host dir");
+        store
+            .record_host_app_pattern(
+                "play-tracks",
+                "Play Tracks",
+                "audio",
+                "zuno",
+                Some("tracks"),
+                &["/usr/local/bin/zuno".into()],
+                "Launch and play",
+                true,
+                true,
+            )
+            .expect("host pattern");
+
+        // 2. Workflow with `stage.skill_slug` pointing to a built-in skill
+        let wf_skill = crate::builtin_skills::builtin_skills()
+            .into_iter()
+            .next()
+            .expect("builtin")
+            .slug;
+        let wf = zenko_core::WorkflowSpec {
+            slug: "skill-wired-wf".into(),
+            stable_id: None,
+            name: "Skill Wired WF".into(),
+            description: "Uses stage skill".into(),
+            triggers: vec!["wired wf".into()],
+            status: zenko_core::WorkflowStatus::Active,
+            source: zenko_core::WorkflowSource::Global,
+            author: zenko_core::SkillAuthor::User,
+            auto_checkpoint: false,
+            rollback_on_failure: false,
+            stages: vec![zenko_core::WorkflowStage {
+                id: "exec".into(),
+                title: "Exec".into(),
+                kind: zenko_core::WorkflowStageKind::AgentLoop,
+                depends_on: Vec::new(),
+                command: Vec::new(),
+                parallel_commands: Vec::new(),
+                prompt: Some("Execute".into()),
+                skill_slug: Some(wf_skill.clone()),
+                allowed_tools: Vec::new(),
+                max_iterations: Some(3),
+                model_tier: None,
+                on_fail_stage: None,
+                max_retries: 0,
+            }],
+            updated_at: None,
+        };
+        crate::workflows::save_workflow(&data, &ws, wf, false, &[]).expect("save wf");
+
+        // 3. Project Brain page with `timeline.affects` pointing to another page
+        crate::brain::create_brain_page_scoped(
+            &ws,
+            &snaps.hub_dir(),
+            BrainScope::Workspace,
+            "auth-service",
+            "Auth Service",
+            zenko_core::BrainPageCategory::Concept,
+            zenko_core::BrainPageStatus::Active,
+            &["auth".into()],
+            "Handles JWT tokens.",
+            "Created auth service",
+            "test",
+            &[],
+            &[],
+        )
+        .expect("page a");
+        crate::brain::create_brain_page_scoped(
+            &ws,
+            &snaps.hub_dir(),
+            BrainScope::Workspace,
+            "api-gateway",
+            "API Gateway",
+            zenko_core::BrainPageCategory::Decision,
+            zenko_core::BrainPageStatus::Active,
+            &["api".into()],
+            "Routes external traffic.",
+            "Updated gateway policy",
+            "test",
+            &["auth-service".into()],
+            &[],
+        )
+        .expect("page b");
+
+        // 4. Two Research Vault topics sharing one canonical source URL
+        let shared_source = zenko_core::ResearchSourceInput {
+            url: "https://docs.example.org/shared-paper".into(),
+            title: Some("Shared Paper".into()),
+            source_tier: None,
+            role: zenko_core::ResearchSourceRole::Primary,
+            pinned: false,
+            etag: None,
+            last_modified: None,
+            content_sha256: None,
+            http_status: Some(200),
+            engine_consensus: None,
+            text_density: None,
+            chunks: Vec::new(),
+        };
+        store
+            .upsert_research_topic(
+                &zenko_core::ResearchTopicUpsertInput {
+                    slug: Some("topic-alpha".into()),
+                    title: "Topic Alpha".into(),
+                    category: Some("ai".into()),
+                    volatility: Some(zenko_core::ResearchVolatility::Evergreen),
+                    summary: "Alpha summary".into(),
+                    claims: Vec::new(),
+                    tags: Vec::new(),
+                    sources: vec![shared_source.clone()],
+                    pinned: Some(false),
+                    trigger: Some("test".into()),
+                    delta_summary: None,
+                    supersede_claim_ids: Vec::new(),
+                },
+                &[],
+            )
+            .expect("t1");
+        store
+            .upsert_research_topic(
+                &zenko_core::ResearchTopicUpsertInput {
+                    slug: Some("topic-beta".into()),
+                    title: "Topic Beta".into(),
+                    category: Some("ai".into()),
+                    volatility: Some(zenko_core::ResearchVolatility::Evergreen),
+                    summary: "Beta summary".into(),
+                    claims: Vec::new(),
+                    tags: Vec::new(),
+                    sources: vec![shared_source],
+                    pinned: Some(false),
+                    trigger: Some("test".into()),
+                    delta_summary: None,
+                    supersede_claim_ids: Vec::new(),
+                },
+                &[],
+            )
+            .expect("t2");
+
+        let kg = build_unified_knowledge_graph(
+            &store,
+            &snaps,
+            &skills_cfg,
+            KnowledgeGraphBuildOptions {
+                include_inferred: false,
+                include_orphans: true,
+                ..KnowledgeGraphBuildOptions::default()
+            },
+        )
+        .expect("build kg");
+
+        assert!(kg.nodes.iter().any(|n| n.id == "zenko://host/apps/zuno"));
+        assert!(kg.nodes.iter().any(|n| n.id == "zenko://host/dirs/tracks"));
+        assert!(kg.edges.iter().any(|e| {
+            e.from == "zenko://host/patterns/play-tracks"
+                && e.to == "zenko://host/apps/zuno"
+                && e.kind == "applies_to"
+        }));
+        assert!(kg.edges.iter().any(|e| {
+            e.from == "zenko://host/patterns/play-tracks"
+                && e.to == "zenko://host/dirs/tracks"
+                && e.kind == "applies_to"
+        }));
+        assert!(kg.edges.iter().any(|e| {
+            e.from == "zenko://workflows/skill-wired-wf"
+                && e.to == format!("zenko://skills/{wf_skill}")
+                && e.kind == "implements"
+        }));
+        assert!(kg.edges.iter().any(|e| {
+            e.from == "zenko://brain/api-gateway"
+                && e.to == "zenko://brain/auth-service"
+                && e.kind == "applies_to"
+        }));
+        assert!(kg.edges.iter().any(|e| {
+            ((e.from == "zenko://research/topic-alpha" && e.to == "zenko://research/topic-beta")
+                || (e.from == "zenko://research/topic-beta"
+                    && e.to == "zenko://research/topic-alpha"))
+                && e.kind == "related_to"
+        }));
 
         let _ = std::fs::remove_dir_all(root);
     }

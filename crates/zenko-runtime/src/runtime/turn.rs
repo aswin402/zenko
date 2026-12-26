@@ -1941,10 +1941,14 @@ impl AgentRuntime {
                                     true => format!(" +rel:{:.2}", hit.relation_boost),
                                     false => String::new(),
                                 };
-                                let warn_tag = tame_warn
-                                    .as_deref()
-                                    .map(|w| format!(" [{w}]"))
-                                    .unwrap_or_default();
+                                let mut warns: Vec<String> = hit.conflict_warnings.clone();
+                                if let Some(w) = tame_warn {
+                                    warns.push(w);
+                                }
+                                let warn_tag = match warns.is_empty() {
+                                    true => String::new(),
+                                    false => format!(" [{}]", warns.join(" · ")),
+                                };
                                 match self.classify_session_context_dedup(
                                     &session_id,
                                     &hit.uri,

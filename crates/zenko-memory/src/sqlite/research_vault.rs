@@ -1785,6 +1785,37 @@ impl SqliteStore {
         })
     }
 
+    /// Lists active `(topic_slug, canonical_url, domain)` links in a single indexed join so the
+    /// Knowledge Graph can synthesize shared-source & shared-domain edges without N+1 queries.
+    pub fn list_research_topic_source_links(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(String, String, String)>> {
+        let cap = limit.clamp(1, 1000) as i64;
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT t.slug, s.canonical_url, s.domain
+                 FROM research_topic_sources ts
+                 JOIN research_topics t ON t.id = ts.topic_id
+                 JOIN research_sources s ON s.canonical_url = ts.canonical_url
+                 WHERE t.archived = 0 AND s.archived = 0
+                 ORDER BY ts.linked_at DESC
+                 LIMIT ?1",
+            )?;
+            let rows = stmt
+                .query_map(params![cap], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })?
+                .filter_map(std::result::Result::ok)
+                .collect();
+            Ok(rows)
+        })
+    }
+
     pub fn export_research_vault_bundle(&self, limit: usize) -> Result<ResearchVaultBundle> {
         let topics = self.list_research_topics(false, false, None, None, limit)?;
         let mut details = Vec::with_capacity(topics.len());
