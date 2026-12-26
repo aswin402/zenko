@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use zenko_core::{
     AgentMailMessage, ApprovalConsumeOutcome, ApprovalDecision, ApprovalRecord, ApprovalStatus,
     BackgroundJobRecord,
-    BackgroundJobStatus, ChatProject, CheckpointBackend, CronJob, CronKind, DREAM_KV_FTS_BACKFILLED_KEY,
+    BackgroundJobStatus, CONTEXT_URI_SCHEME, ChatProject, CheckpointBackend, CronJob, CronKind, DREAM_KV_FTS_BACKFILLED_KEY,
     DREAM_KV_LEASE_KEY, DailyActivityPoint, DashboardCounts, DreamRunRecord,
     EXPORT_MAX_BATCH_LIMIT, EventKind, EventRole, GOAL_LOOP_LIST_DEFAULT_LIMIT,
     GOAL_LOOP_RUNS_DEFAULT_LIMIT, GatewayPeer, GoalLoopRecord, GoalLoopRun, GoalLoopStatus,
@@ -1252,6 +1252,56 @@ impl SqliteStore {
             let _ = conn.execute(
                 "DELETE FROM context_outcomes WHERE uri LIKE 'zenko://host/patterns/% %'",
                 [],
+            );
+            // Self-heal legacy Wave 4 `zenko://memories/entry/<id>` URIs -> canonical `zenko://memories/<id>`
+            let _ = conn.execute_batch(
+                "INSERT OR IGNORE INTO context_relations
+                    (id, from_uri, to_uri, relation_kind, reason, weight, created_at)
+                 SELECT id,
+                        REPLACE(from_uri, 'zenko://memories/entry/', 'zenko://memories/'),
+                        REPLACE(to_uri, 'zenko://memories/entry/', 'zenko://memories/'),
+                        relation_kind, reason, weight, created_at
+                 FROM context_relations
+                 WHERE from_uri LIKE 'zenko://memories/entry/%'
+                    OR to_uri LIKE 'zenko://memories/entry/%';
+                 DELETE FROM context_relations
+                 WHERE from_uri LIKE 'zenko://memories/entry/%'
+                    OR to_uri LIKE 'zenko://memories/entry/%';
+                 INSERT OR IGNORE INTO context_aliases (alias_uri, canonical_uri, reason, created_at)
+                 SELECT REPLACE(alias_uri, 'zenko://memories/entry/', 'zenko://memories/'),
+                        REPLACE(canonical_uri, 'zenko://memories/entry/', 'zenko://memories/'),
+                        reason, created_at
+                 FROM context_aliases
+                 WHERE alias_uri LIKE 'zenko://memories/entry/%'
+                    OR canonical_uri LIKE 'zenko://memories/entry/%';
+                 DELETE FROM context_aliases
+                 WHERE alias_uri LIKE 'zenko://memories/entry/%'
+                    OR canonical_uri LIKE 'zenko://memories/entry/%';
+                 INSERT OR IGNORE INTO context_outcomes
+                    (uri, recalls, turns_succeeded, turns_with_friction, total_tool_errors, utility_score, last_recalled_at, updated_at)
+                 SELECT REPLACE(uri, 'zenko://memories/entry/', 'zenko://memories/'),
+                        recalls, turns_succeeded, turns_with_friction, total_tool_errors, utility_score, last_recalled_at, updated_at
+                 FROM context_outcomes
+                 WHERE uri LIKE 'zenko://memories/entry/%';
+                 DELETE FROM context_outcomes WHERE uri LIKE 'zenko://memories/entry/%';
+                 INSERT OR IGNORE INTO context_coaccess_pairs (uri_a, uri_b, count, updated_at)
+                 SELECT REPLACE(uri_a, 'zenko://memories/entry/', 'zenko://memories/'),
+                        REPLACE(uri_b, 'zenko://memories/entry/', 'zenko://memories/'),
+                        count, updated_at
+                 FROM context_coaccess_pairs
+                 WHERE uri_a LIKE 'zenko://memories/entry/%'
+                    OR uri_b LIKE 'zenko://memories/entry/%';
+                 DELETE FROM context_coaccess_pairs
+                 WHERE uri_a LIKE 'zenko://memories/entry/%'
+                    OR uri_b LIKE 'zenko://memories/entry/%';
+                 INSERT OR IGNORE INTO tame_trust_ledger
+                    (uri, utility_ema, safety_ema, observations, safety_violations, last_violation_reason, updated_at)
+                 SELECT REPLACE(uri, 'zenko://memories/entry/', 'zenko://memories/'),
+                        utility_ema, safety_ema, observations, safety_violations, last_violation_reason, updated_at
+                 FROM tame_trust_ledger
+                 WHERE uri LIKE 'zenko://memories/entry/%';
+                 DELETE FROM tame_trust_ledger WHERE uri LIKE 'zenko://memories/entry/%';
+                 DELETE FROM context_tier_cache WHERE uri LIKE 'zenko://memories/entry/%';",
             );
             conn.execute_batch(
                 "CREATE INDEX IF NOT EXISTS idx_jobs_kind_started

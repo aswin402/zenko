@@ -1718,6 +1718,12 @@ impl AgentRuntime {
                     SkillManageAction::Delete => match self.snapshots.delete_skill(slug) {
                         Ok(deleted) => {
                             if deleted {
+                                let skill_uri = format!(
+                                    "{}skills/{}",
+                                    zenko_core::CONTEXT_URI_SCHEME,
+                                    slug.trim().to_ascii_lowercase()
+                                );
+                                let _ = self.store.purge_context_uri(&skill_uri);
                                 self.notify_skill_updated(slug, "deleted", "deleted");
                             }
                             json!({"ok": true, "result": {"deleted": deleted}})

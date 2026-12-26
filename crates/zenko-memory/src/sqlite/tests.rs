@@ -1044,7 +1044,7 @@
             .extend_memory(&inv.id, None, "Prefer deterministic token state machines.", 1.0, &[])
             .expect("extend");
         let rels = store
-            .list_context_relations_for_uri(&format!("zenko://memories/entry/{}", ext.id), 10)
+            .list_context_relations_for_uri(&format!("zenko://memories/{}", ext.id), 10)
             .expect("rels");
         assert!(rels.iter().any(|r| r.kind == zenko_core::ContextRelationKind::Extends));
 

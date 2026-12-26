@@ -15,8 +15,9 @@ use zenko_core::{
     CONTEXT_OUTCOME_DEFAULT_LIMIT, CONTEXT_OUTCOME_MAX_UTILITY, CONTEXT_OUTCOME_MIN_SAMPLES,
     CONTEXT_OUTCOME_MIN_UTILITY, CONTEXT_RELATION_EDGE_MAX_WEIGHT,
     CONTEXT_RELATION_EDGE_MIN_WEIGHT, CONTEXT_RELATION_EDGE_REINFORCE_STEP,
-    CONTEXT_RELATION_MAX_PER_URI, CONTEXT_URI_SCHEME, ContextAlias, ContextOutcomeRecord,
-    ContextRelation, ContextRelationKind, GraphEdgeConfidence, KG_COACCESS_MAX_URIS_PER_TURN,
+    CONTEXT_RELATION_MAX_PER_URI, CONTEXT_RELATIONS_MAX_LIST_LIMIT, CONTEXT_URI_SCHEME,
+    CONTEXT_VALID_URI_SCHEMES, ContextAlias, ContextOutcomeRecord, ContextRelation,
+    ContextRelationKind, GraphEdgeConfidence, KG_COACCESS_MAX_URIS_PER_TURN,
     KG_COACCESS_TOTAL_TURNS_KV_KEY, KnowledgeGraphEdge, MEMORY_CONSOLIDATE_JACCARD_THRESHOLD,
     MEMORY_CONSOLIDATE_MAX_CLUSTERS, MEMORY_CONSOLIDATE_MAX_SCAN,
     MEMORY_CONSOLIDATE_SIMHASH_MAX_HAMMING, MEMORY_DEFAULT_BELIEF, MEMORY_DEFAULT_UNCERTAINTY,
@@ -24,6 +25,54 @@ use zenko_core::{
     SKILL_TELEMETRY_FRICTION_ERROR_THRESHOLD, STATEMEM_MAX_CASCADE_DEPTH, TameTrustRecord,
     ZenkoError, new_id,
 };
+
+fn is_valid_context_uri(uri: &str) -> bool {
+    let low = uri.trim().to_ascii_lowercase();
+    CONTEXT_VALID_URI_SCHEMES
+        .iter()
+        .any(|scheme| low.starts_with(scheme) && low.len() > scheme.len())
+}
+
+pub(super) fn purge_context_uri_in_conn(
+    conn: &rusqlite::Connection,
+    raw_uri: &str,
+) -> rusqlite::Result<usize> {
+    let clean = normalize_uri(raw_uri);
+    if clean.is_empty() {
+        return Ok(0);
+    }
+    let mut removed = 0usize;
+    removed = removed.saturating_add(conn.execute(
+        "DELETE FROM context_relations WHERE LOWER(from_uri) = LOWER(?1) OR LOWER(to_uri) = LOWER(?1)",
+        params![&clean],
+    )?);
+    removed = removed.saturating_add(conn.execute(
+        "DELETE FROM context_aliases WHERE LOWER(alias_uri) = LOWER(?1) OR LOWER(canonical_uri) = LOWER(?1)",
+        params![&clean],
+    )?);
+    removed = removed.saturating_add(conn.execute(
+        "DELETE FROM context_outcomes WHERE LOWER(uri) = LOWER(?1)",
+        params![&clean],
+    )?);
+    removed = removed.saturating_add(conn.execute(
+        "DELETE FROM context_coaccess_pairs WHERE LOWER(uri_a) = LOWER(?1) OR LOWER(uri_b) = LOWER(?1)",
+        params![&clean],
+    )?);
+    removed = removed.saturating_add(conn.execute(
+        "DELETE FROM tame_trust_ledger WHERE LOWER(uri) = LOWER(?1)",
+        params![&clean],
+    )?);
+    removed = removed.saturating_add(conn.execute(
+        "DELETE FROM context_tier_cache WHERE LOWER(uri) = LOWER(?1)",
+        params![&clean],
+    )?);
+    let pat = format!("%\"{clean}\"%");
+    let _ = conn.execute(
+        "UPDATE mental_models SET stale = 1 WHERE stale = 0 AND source_uris_json LIKE ?1",
+        params![pat],
+    );
+    Ok(removed)
+}
 
 fn normalize_uri(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -183,10 +232,11 @@ impl SqliteStore {
         let to = self
             .resolve_context_alias(to_uri)
             .unwrap_or_else(|_| normalize_uri(to_uri));
-        if from.is_empty() || to.is_empty() {
-            return Err(ZenkoError::Tool(
-                "context relation requires non-empty `from_uri` and `to_uri`".into(),
-            ));
+        if !is_valid_context_uri(&from) || !is_valid_context_uri(&to) {
+            return Err(ZenkoError::Tool(format!(
+                "context relation URIs must use a valid scheme ({}) — received `{from}` -> `{to}`",
+                CONTEXT_VALID_URI_SCHEMES.join(", ")
+            )));
         }
         if from.eq_ignore_ascii_case(&to) {
             return Err(ZenkoError::Tool(
@@ -430,16 +480,25 @@ impl SqliteStore {
         to_uri: &str,
         kind: Option<ContextRelationKind>,
     ) -> Result<bool> {
-        let from = normalize_uri(from_uri);
-        let to = normalize_uri(to_uri);
+        let from = self
+            .resolve_context_alias(from_uri)
+            .unwrap_or_else(|_| normalize_uri(from_uri));
+        let to = self
+            .resolve_context_alias(to_uri)
+            .unwrap_or_else(|_| normalize_uri(to_uri));
         self.with_conn(|conn| {
             let changed = match kind {
                 Some(k) => conn.execute(
-                    "DELETE FROM context_relations WHERE from_uri = ?1 AND to_uri = ?2 AND relation_kind = ?3",
+                    "DELETE FROM context_relations
+                     WHERE LOWER(from_uri) = LOWER(?1)
+                       AND LOWER(to_uri) = LOWER(?2)
+                       AND relation_kind = ?3",
                     params![from, to, k.as_str()],
                 )?,
                 None => conn.execute(
-                    "DELETE FROM context_relations WHERE from_uri = ?1 AND to_uri = ?2",
+                    "DELETE FROM context_relations
+                     WHERE LOWER(from_uri) = LOWER(?1)
+                       AND LOWER(to_uri) = LOWER(?2)",
                     params![from, to],
                 )?,
             };
@@ -447,18 +506,268 @@ impl SqliteStore {
         })
     }
 
+    /// Updates an existing persisted relation edge (re-typing `relation_kind`, updating `reason`
+    /// and/or `weight`) with full alias resolution.
+    pub fn update_context_relation(
+        &self,
+        from_uri: &str,
+        to_uri: &str,
+        kind: ContextRelationKind,
+        new_kind: Option<ContextRelationKind>,
+        reason: Option<&str>,
+        weight: Option<f64>,
+    ) -> Result<Option<ContextRelation>> {
+        let from = self
+            .resolve_context_alias(from_uri)
+            .unwrap_or_else(|_| normalize_uri(from_uri));
+        let to = self
+            .resolve_context_alias(to_uri)
+            .unwrap_or_else(|_| normalize_uri(to_uri));
+        let target_kind = new_kind.unwrap_or(kind);
+        self.with_conn(|conn| {
+            let existing: Option<ContextRelation> = conn
+                .query_row(
+                    "SELECT id, from_uri, to_uri, relation_kind, reason, weight, created_at
+                     FROM context_relations
+                     WHERE LOWER(from_uri) = LOWER(?1)
+                       AND LOWER(to_uri) = LOWER(?2)
+                       AND relation_kind = ?3",
+                    params![&from, &to, kind.as_str()],
+                    row_to_relation,
+                )
+                .optional()?;
+            let Some(cur) = existing else {
+                return Ok(None);
+            };
+            let next_reason = reason
+                .map(|r| r.trim().to_string())
+                .unwrap_or(cur.reason);
+            let next_weight = weight
+                .unwrap_or(cur.weight)
+                .clamp(CONTEXT_RELATION_EDGE_MIN_WEIGHT, CONTEXT_RELATION_EDGE_MAX_WEIGHT);
+            if target_kind == kind {
+                conn.execute(
+                    "UPDATE context_relations SET reason = ?1, weight = ?2 WHERE id = ?3",
+                    params![&next_reason, next_weight, &cur.id],
+                )?;
+            } else {
+                conn.execute("DELETE FROM context_relations WHERE id = ?1", params![&cur.id])?;
+                conn.execute(
+                    "INSERT INTO context_relations (id, from_uri, to_uri, relation_kind, reason, weight, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                     ON CONFLICT(from_uri, to_uri, relation_kind) DO UPDATE SET
+                        reason = excluded.reason,
+                        weight = excluded.weight",
+                    params![
+                        &cur.id,
+                        &cur.from_uri,
+                        &cur.to_uri,
+                        target_kind.as_str(),
+                        &next_reason,
+                        next_weight,
+                        cur.created_at.to_rfc3339(),
+                    ],
+                )?;
+            }
+            conn.query_row(
+                "SELECT id, from_uri, to_uri, relation_kind, reason, weight, created_at
+                 FROM context_relations
+                 WHERE LOWER(from_uri) = LOWER(?1)
+                   AND LOWER(to_uri) = LOWER(?2)
+                   AND relation_kind = ?3",
+                params![&cur.from_uri, &cur.to_uri, target_kind.as_str()],
+                row_to_relation,
+            )
+            .optional()
+        })
+    }
+
+    /// Deletes a synthesized PMI co-access pair in `context_coaccess_pairs` (matching either order).
+    pub fn delete_context_coaccess_pair(&self, uri_a: &str, uri_b: &str) -> Result<bool> {
+        let a = self
+            .resolve_context_alias(uri_a)
+            .unwrap_or_else(|_| normalize_uri(uri_a));
+        let b = self
+            .resolve_context_alias(uri_b)
+            .unwrap_or_else(|_| normalize_uri(uri_b));
+        if a.is_empty() || b.is_empty() {
+            return Ok(false);
+        }
+        self.with_conn(|conn| {
+            let changed = conn.execute(
+                "DELETE FROM context_coaccess_pairs
+                 WHERE (LOWER(uri_a) = LOWER(?1) AND LOWER(uri_b) = LOWER(?2))
+                    OR (LOWER(uri_a) = LOWER(?2) AND LOWER(uri_b) = LOWER(?1))",
+                params![a, b],
+            )?;
+            Ok(changed > 0)
+        })
+    }
+
+    /// Invalidates cached tier summaries and standing `MentalModel` views referencing `raw_uri`
+    /// without removing structural provenance edges (used on archive / soft-forget / update).
+    pub fn invalidate_context_uri_caches(&self, raw_uri: &str) -> Result<()> {
+        let canonical = self
+            .resolve_context_alias(raw_uri)
+            .unwrap_or_else(|_| normalize_uri(raw_uri));
+        if canonical.is_empty() {
+            return Ok(());
+        }
+        self.with_conn(|conn| {
+            let _ = conn.execute(
+                "DELETE FROM context_tier_cache WHERE LOWER(uri) = LOWER(?1)",
+                params![&canonical],
+            );
+            let pat = format!("%\"{canonical}\"%");
+            let _ = conn.execute(
+                "UPDATE mental_models SET stale = 1 WHERE stale = 0 AND source_uris_json LIKE ?1",
+                params![pat],
+            );
+            Ok(())
+        })
+    }
+
+    /// Unified cascade delete across every Context Graph & telemetry overlay table for a deleted
+    /// entity URI (prevents permanent orphan edges, dead aliases, and resurrecting ghost nodes).
+    ///
+    /// Preserves intentional redirect aliases (`alias_uri == norm -> live_target`) created by
+    /// merge/rename flows so stable IDs (`zenko://id/...`) continue resolving to the merged target.
+    pub fn purge_context_uri(&self, raw_uri: &str) -> Result<usize> {
+        let norm = normalize_uri(raw_uri);
+        if norm.is_empty() {
+            return Ok(0);
+        }
+        let has_outbound_redirect = self.with_conn(|conn| {
+            let target: Option<String> = conn
+                .query_row(
+                    "SELECT canonical_uri FROM context_aliases WHERE LOWER(alias_uri) = LOWER(?1)",
+                    params![&norm],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(target.is_some_and(|t| !t.eq_ignore_ascii_case(&norm)))
+        })?;
+
+        if has_outbound_redirect {
+            // Entity was merged/redirected into another live URI: clean direct stale rows for
+            // `norm` without deleting its redirect alias or touching the live target.
+            return self.with_conn(|conn| {
+                let mut removed = 0usize;
+                removed = removed.saturating_add(conn.execute(
+                    "DELETE FROM context_relations WHERE LOWER(from_uri) = LOWER(?1) OR LOWER(to_uri) = LOWER(?1)",
+                    params![&norm],
+                )?);
+                removed = removed.saturating_add(conn.execute(
+                    "DELETE FROM context_outcomes WHERE LOWER(uri) = LOWER(?1)",
+                    params![&norm],
+                )?);
+                removed = removed.saturating_add(conn.execute(
+                    "DELETE FROM context_coaccess_pairs WHERE LOWER(uri_a) = LOWER(?1) OR LOWER(uri_b) = LOWER(?1)",
+                    params![&norm],
+                )?);
+                removed = removed.saturating_add(conn.execute(
+                    "DELETE FROM tame_trust_ledger WHERE LOWER(uri) = LOWER(?1)",
+                    params![&norm],
+                )?);
+                removed = removed.saturating_add(conn.execute(
+                    "DELETE FROM context_tier_cache WHERE LOWER(uri) = LOWER(?1)",
+                    params![&norm],
+                )?);
+                let pat = format!("%\"{norm}\"%");
+                let _ = conn.execute(
+                    "UPDATE mental_models SET stale = 1 WHERE stale = 0 AND source_uris_json LIKE ?1",
+                    params![pat],
+                );
+                Ok(removed)
+            });
+        }
+
+        let mut uris = BTreeSet::new();
+        uris.insert(norm.clone());
+        if let Ok(aliases) = self.list_context_aliases(Some(&norm), 32) {
+            for a in aliases {
+                uris.insert(a.alias_uri);
+            }
+        }
+        self.with_conn(|conn| {
+            let mut total = 0usize;
+            for u in &uris {
+                total = total.saturating_add(purge_context_uri_in_conn(conn, u)?);
+            }
+            Ok(total)
+        })
+    }
+
+    /// Repoints all incoming/outgoing `context_relations` from `from_uri` to `to_uri`, drops
+    /// resulting self-loops or conflicts, invalidates caches, and registers a rename-proof alias.
+    pub fn repoint_context_uri(
+        &self,
+        from_uri: &str,
+        to_uri: &str,
+        reason: &str,
+    ) -> Result<usize> {
+        let src = self
+            .resolve_context_alias(from_uri)
+            .unwrap_or_else(|_| normalize_uri(from_uri));
+        let dst = self
+            .resolve_context_alias(to_uri)
+            .unwrap_or_else(|_| normalize_uri(to_uri));
+        if src.is_empty() || dst.is_empty() || src.eq_ignore_ascii_case(&dst) {
+            return Ok(0);
+        }
+        let moved = self.with_conn(|conn| {
+            let mut count = 0usize;
+            // Repoint outgoing relations (ignoring conflicts / self-loops)
+            count = count.saturating_add(conn.execute(
+                "INSERT OR IGNORE INTO context_relations
+                    (id, from_uri, to_uri, relation_kind, reason, weight, created_at)
+                 SELECT id, ?2, to_uri, relation_kind, reason, weight, created_at
+                 FROM context_relations
+                 WHERE LOWER(from_uri) = LOWER(?1) AND LOWER(to_uri) != LOWER(?2)",
+                params![&src, &dst],
+            )?);
+            // Repoint incoming relations (ignoring conflicts / self-loops)
+            count = count.saturating_add(conn.execute(
+                "INSERT OR IGNORE INTO context_relations
+                    (id, from_uri, to_uri, relation_kind, reason, weight, created_at)
+                 SELECT id, from_uri, ?2, relation_kind, reason, weight, created_at
+                 FROM context_relations
+                 WHERE LOWER(to_uri) = LOWER(?1) AND LOWER(from_uri) != LOWER(?2)",
+                params![&src, &dst],
+            )?);
+            conn.execute(
+                "DELETE FROM context_relations WHERE LOWER(from_uri) = LOWER(?1) OR LOWER(to_uri) = LOWER(?1)",
+                params![&src],
+            )?;
+            let _ = conn.execute(
+                "DELETE FROM context_tier_cache WHERE LOWER(uri) = LOWER(?1)",
+                params![&src],
+            );
+            let pat = format!("%\"{src}\"%");
+            let _ = conn.execute(
+                "UPDATE mental_models SET stale = 1 WHERE stale = 0 AND source_uris_json LIKE ?1",
+                params![pat],
+            );
+            Ok(count)
+        })?;
+        let _ = self.upsert_context_alias(&src, &dst, reason);
+        Ok(moved)
+    }
+
     /// `StateMem` downstream staleness cascade: when `superseded_uri` is superseded by newer
     /// truth, traverses up to `max_depth` (`<= STATEMEM_MAX_CASCADE_DEPTH`) hops of dependent
-    /// `context_relations` (`derived_from`, `cites`, `implements`, `applies_to`, `related_to`),
-    /// marking each active dependent `zenko://memories/<id>` entry `needs_reverification = 1`
-    /// and shifting `STATEMEM_BELIEF_UNCERTAINTY_SHIFT` of its Subjective Logic `belief` mass into
-    /// `uncertainty` without mutating unrelated or superseding entries.
+    /// `context_relations` (`derived_from`, `cites`, `implements`, `applies_to`, `extends`,
+    /// `derives`, `related_to`), marking each active dependent `zenko://memories/<id>` entry
+    /// `needs_reverification = 1` and shifting `STATEMEM_BELIEF_UNCERTAINTY_SHIFT` of its
+    /// Subjective Logic `belief` mass into `uncertainty`.
     pub fn propagate_supersession_staleness(
         &self,
         superseded_uri: &str,
         max_depth: usize,
     ) -> Result<usize> {
-        let seed = normalize_uri(superseded_uri);
+        let seed = self
+            .resolve_context_alias(superseded_uri)
+            .unwrap_or_else(|_| normalize_uri(superseded_uri));
         if seed.is_empty() {
             return Ok(0);
         }
@@ -477,8 +786,8 @@ impl SqliteStore {
             let mut dep_stmt = conn.prepare(
                 "SELECT DISTINCT from_uri
                  FROM context_relations
-                 WHERE to_uri = ?1
-                   AND relation_kind IN ('derived_from', 'cites', 'implements', 'applies_to', 'related_to')",
+                 WHERE LOWER(to_uri) = LOWER(?1)
+                   AND relation_kind IN ('derived_from', 'cites', 'implements', 'applies_to', 'extends', 'derives', 'related_to')",
             )?;
             while let Some((cur_uri, depth)) = frontier.pop_front() {
                 if depth >= depth_cap {
@@ -584,13 +893,22 @@ impl SqliteStore {
         })
     }
 
+    /// Lists persisted cross-store relations, prioritizing permanent structural/user links ahead
+    /// of high-volume `zenko://sessions/*` provenance edges so session chatter never evicts
+    /// architectural relations from the Knowledge Graph or capability pack exports.
     pub fn list_recent_context_relations(&self, limit: usize) -> Result<Vec<ContextRelation>> {
-        let cap = limit.clamp(1, 100) as i64;
+        let cap = limit.clamp(1, CONTEXT_RELATIONS_MAX_LIST_LIMIT) as i64;
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, from_uri, to_uri, relation_kind, reason, weight, created_at
                  FROM context_relations
-                 ORDER BY created_at DESC
+                 ORDER BY
+                    CASE
+                        WHEN from_uri LIKE 'zenko://sessions/%' OR to_uri LIKE 'zenko://sessions/%' THEN 1
+                        ELSE 0
+                    END ASC,
+                    weight DESC,
+                    created_at DESC
                  LIMIT ?1",
             )?;
             let rows = stmt
@@ -1427,13 +1745,17 @@ impl SqliteStore {
         let clean = slug.trim().to_ascii_lowercase();
         let prefix = format!("{}resources/{clean}", zenko_core::CONTEXT_URI_SCHEME);
         let _ = self.delete_context_tier_subtree(&prefix);
-        self.with_conn(|conn| {
+        let deleted = self.with_conn(|conn| {
             let deleted = conn.execute(
                 "DELETE FROM mounted_resources WHERE slug = ?1",
                 params![clean],
             )?;
             Ok(deleted > 0)
-        })
+        })?;
+        if deleted {
+            let _ = self.purge_context_uri(&prefix);
+        }
+        Ok(deleted)
     }
 
     // ─── Committed Session Archives (`session_archives`) ─────────────────────

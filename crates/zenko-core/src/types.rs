@@ -5268,18 +5268,23 @@ pub enum ContextRelationKind {
 }
 
 impl ContextRelationKind {
-    pub fn parse(raw: &str) -> Self {
+    pub fn parse_strict(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "derived_from" | "from" | "source" => Self::DerivedFrom,
-            "implements" | "enforces" => Self::Implements,
-            "cites" | "references" => Self::Cites,
-            "supersedes" | "replaces" => Self::Supersedes,
-            "contradicts" | "conflicts" => Self::Contradicts,
-            "applies_to" | "scopes" | "targets" => Self::AppliesTo,
-            "extends" | "memory_extends" | "enriches" => Self::Extends,
-            "derives" | "infers" | "synthesizes" => Self::Derives,
-            _ => Self::RelatedTo,
+            "derived_from" | "from" | "source" => Some(Self::DerivedFrom),
+            "implements" | "enforces" => Some(Self::Implements),
+            "cites" | "references" => Some(Self::Cites),
+            "supersedes" | "replaces" => Some(Self::Supersedes),
+            "contradicts" | "conflicts" => Some(Self::Contradicts),
+            "applies_to" | "scopes" | "targets" => Some(Self::AppliesTo),
+            "extends" | "memory_extends" | "enriches" => Some(Self::Extends),
+            "derives" | "infers" | "synthesizes" => Some(Self::Derives),
+            "related_to" | "related" => Some(Self::RelatedTo),
+            _ => None,
         }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        Self::parse_strict(raw).unwrap_or(Self::RelatedTo)
     }
 
     pub fn as_str(self) -> &'static str {
@@ -11536,7 +11541,11 @@ pub enum KnowledgeGraphAction {
     Surprising,
     Report,
     UpsertConcept,
+    UpdateConcept,
+    DeleteConcept,
+    MergeConcepts,
     Link,
+    UpdateLink,
     Unlink,
     Datalog,
     Motif,
@@ -11555,7 +11564,11 @@ impl KnowledgeGraphAction {
             "surprising" | "bridges" => Some(Self::Surprising),
             "report" | "graph_report" => Some(Self::Report),
             "upsert_concept" | "create_concept" | "concept" => Some(Self::UpsertConcept),
+            "update_concept" | "edit_concept" | "patch_concept" => Some(Self::UpdateConcept),
+            "delete_concept" | "remove_concept" => Some(Self::DeleteConcept),
+            "merge_concepts" | "merge_concept" => Some(Self::MergeConcepts),
             "link" | "connect" => Some(Self::Link),
+            "update_link" | "edit_link" | "patch_link" => Some(Self::UpdateLink),
             "unlink" | "disconnect" => Some(Self::Unlink),
             "datalog" | "rules" | "reason" => Some(Self::Datalog),
             "motif" | "pattern" | "subgraph" => Some(Self::Motif),
@@ -11575,7 +11588,11 @@ impl KnowledgeGraphAction {
             Self::Surprising => "surprising",
             Self::Report => "report",
             Self::UpsertConcept => "upsert_concept",
+            Self::UpdateConcept => "update_concept",
+            Self::DeleteConcept => "delete_concept",
+            Self::MergeConcepts => "merge_concepts",
             Self::Link => "link",
+            Self::UpdateLink => "update_link",
             Self::Unlink => "unlink",
             Self::Datalog => "datalog",
             Self::Motif => "motif",
@@ -11583,7 +11600,16 @@ impl KnowledgeGraphAction {
     }
 
     pub fn is_mutating(self) -> bool {
-        matches!(self, Self::UpsertConcept | Self::Link | Self::Unlink)
+        matches!(
+            self,
+            Self::UpsertConcept
+                | Self::UpdateConcept
+                | Self::DeleteConcept
+                | Self::MergeConcepts
+                | Self::Link
+                | Self::UpdateLink
+                | Self::Unlink
+        )
     }
 }
 

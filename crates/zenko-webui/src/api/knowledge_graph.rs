@@ -177,11 +177,24 @@ pub async fn api_create_graph_link(
     State(state): State<WebState>,
     Json(req): Json<GraphLinkRequest>,
 ) -> Response {
-    let kind = req
-        .kind
-        .as_deref()
-        .map(ContextRelationKind::parse)
-        .unwrap_or(ContextRelationKind::RelatedTo);
+    let kind = match req.kind.as_deref() {
+        Some(raw) => match ContextRelationKind::parse_strict(raw) {
+            Some(k) => k,
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": format!(
+                            "unknown relation kind `{raw}`; valid: {}",
+                            zenko_core::CONTEXT_RELATION_KINDS_ALL.join(", ")
+                        )
+                    })),
+                )
+                    .into_response();
+            }
+        },
+        None => ContextRelationKind::RelatedTo,
+    };
     match state.runtime.store.upsert_context_relation(
         &req.from_uri,
         &req.to_uri,
@@ -190,6 +203,62 @@ pub async fn api_create_graph_link(
         req.weight,
     ) {
         Ok(rel) => Json(json!({ "relation": rel })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct GraphLinkUpdateRequest {
+    pub from_uri: String,
+    pub to_uri: String,
+    pub kind: String,
+    pub new_kind: Option<String>,
+    pub reason: Option<String>,
+    pub weight: Option<f64>,
+}
+
+pub async fn api_update_graph_link(
+    State(state): State<WebState>,
+    Json(req): Json<GraphLinkUpdateRequest>,
+) -> Response {
+    let Some(kind) = ContextRelationKind::parse_strict(&req.kind) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("unknown relation kind `{}`", req.kind) })),
+        )
+            .into_response();
+    };
+    let new_kind = match req.new_kind.as_deref() {
+        Some(raw) => match ContextRelationKind::parse_strict(raw) {
+            Some(k) => Some(k),
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": format!("unknown new_kind `{raw}`") })),
+                )
+                    .into_response();
+            }
+        },
+        None => None,
+    };
+    match state.runtime.store.update_context_relation(
+        &req.from_uri,
+        &req.to_uri,
+        kind,
+        new_kind,
+        req.reason.as_deref(),
+        req.weight,
+    ) {
+        Ok(Some(rel)) => Json(json!({ "relation": rel })).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "relation not found" })),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
@@ -209,12 +278,30 @@ pub async fn api_delete_graph_link(
     State(state): State<WebState>,
     Json(req): Json<GraphUnlinkRequest>,
 ) -> Response {
-    let kind = req.kind.as_deref().map(ContextRelationKind::parse);
-    match state
-        .runtime
-        .store
-        .delete_context_relation(&req.from_uri, &req.to_uri, kind)
-    {
+    let res = match req.kind.as_deref().map(str::trim) {
+        Some(raw) if raw.eq_ignore_ascii_case(zenko_core::KG_EDGE_KIND_CO_ACCESSED) => state
+            .runtime
+            .store
+            .delete_context_coaccess_pair(&req.from_uri, &req.to_uri),
+        Some(raw) if !raw.is_empty() => match ContextRelationKind::parse_strict(raw) {
+            Some(k) => state
+                .runtime
+                .store
+                .delete_context_relation(&req.from_uri, &req.to_uri, Some(k)),
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": format!("unknown relation kind `{raw}`") })),
+                )
+                    .into_response();
+            }
+        },
+        _ => state
+            .runtime
+            .store
+            .delete_context_relation(&req.from_uri, &req.to_uri, None),
+    };
+    match res {
         Ok(removed) => Json(json!({ "removed": removed })).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
@@ -259,6 +346,104 @@ pub async fn api_create_graph_concept(
         req.parent_uri.as_deref(),
     ) {
         Ok(uri) => Json(json!({ "uri": uri, "title": req.title, "concept_kind": kind })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct GraphConceptUpdateRequest {
+    pub uri: String,
+    pub title: Option<String>,
+    pub concept_kind: Option<String>,
+    pub summary: Option<String>,
+    pub why_exists: Option<Option<String>>,
+    pub parent_uri: Option<Option<String>>,
+}
+
+pub async fn api_update_graph_concept(
+    State(state): State<WebState>,
+    Json(req): Json<GraphConceptUpdateRequest>,
+) -> Response {
+    if req.uri.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "uri is required" })),
+        )
+            .into_response();
+    }
+    let why_opt = req.why_exists.as_ref().map(|o| o.as_deref());
+    let parent_opt = req.parent_uri.as_ref().map(|o| o.as_deref());
+    match state.runtime.update_knowledge_graph_concept(
+        &req.uri,
+        req.title.as_deref(),
+        req.concept_kind.as_deref(),
+        req.summary.as_deref(),
+        why_opt,
+        parent_opt,
+    ) {
+        Ok(uri) => Json(json!({ "uri": uri })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct GraphConceptDeleteRequest {
+    pub uri: String,
+}
+
+pub async fn api_delete_graph_concept(
+    State(state): State<WebState>,
+    Json(req): Json<GraphConceptDeleteRequest>,
+) -> Response {
+    if req.uri.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "uri is required" })),
+        )
+            .into_response();
+    }
+    match state.runtime.delete_knowledge_graph_concept(&req.uri) {
+        Ok(deleted) => Json(json!({ "deleted": deleted })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct GraphConceptMergeRequest {
+    pub source_uri: String,
+    pub target_uri: String,
+}
+
+pub async fn api_merge_graph_concepts(
+    State(state): State<WebState>,
+    Json(req): Json<GraphConceptMergeRequest>,
+) -> Response {
+    if req.source_uri.trim().is_empty() || req.target_uri.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "source_uri and target_uri are required" })),
+        )
+            .into_response();
+    }
+    match state
+        .runtime
+        .merge_knowledge_graph_concepts(&req.source_uri, &req.target_uri)
+    {
+        Ok((uri, moved_edges)) => {
+            Json(json!({ "uri": uri, "moved_edges": moved_edges })).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),

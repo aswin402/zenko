@@ -12,7 +12,7 @@ use zenko_core::{
 const POEM_SIGNING_KEY_KV: &str = "poem_hmac_signing_key_v1";
 
 fn memory_uri(id: &str) -> String {
-    format!("zenko://memories/entry/{id}")
+    format!("{CONTEXT_URI_SCHEME}memories/{id}")
 }
 
 impl SqliteStore {
@@ -335,6 +335,10 @@ impl SqliteStore {
         })?;
         if changed > 0 {
             self.bump_memory_revision();
+            if forgotten_at_str.is_some() {
+                let uri = memory_uri(id);
+                let _ = self.invalidate_context_uri_caches(&uri);
+            }
         }
         Ok(changed > 0)
     }
@@ -352,6 +356,8 @@ impl SqliteStore {
         })?;
         if changed > 0 {
             self.bump_memory_revision();
+            let uri = memory_uri(id);
+            let _ = self.invalidate_context_uri_caches(&uri);
         }
         Ok(changed > 0)
     }

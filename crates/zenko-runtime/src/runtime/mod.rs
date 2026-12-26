@@ -2655,6 +2655,47 @@ impl AgentRuntime {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_knowledge_graph_concept(
+        &self,
+        uri: &str,
+        title: Option<&str>,
+        concept_kind: Option<&str>,
+        summary: Option<&str>,
+        why_exists: Option<Option<&str>>,
+        parent_uri: Option<Option<&str>>,
+    ) -> Result<String> {
+        let secrets = self.vault.all_values();
+        zenko_memory::knowledge_graph::update_knowledge_concept(
+            &self.store,
+            uri,
+            title,
+            concept_kind,
+            summary,
+            why_exists,
+            parent_uri,
+            &secrets,
+        )
+    }
+
+    pub fn delete_knowledge_graph_concept(&self, uri: &str) -> Result<bool> {
+        zenko_memory::knowledge_graph::delete_knowledge_concept(&self.store, uri)
+    }
+
+    pub fn merge_knowledge_graph_concepts(
+        &self,
+        source_uri: &str,
+        target_uri: &str,
+    ) -> Result<(String, usize)> {
+        let secrets = self.vault.all_values();
+        zenko_memory::knowledge_graph::merge_knowledge_concepts(
+            &self.store,
+            source_uri,
+            target_uri,
+            &secrets,
+        )
+    }
+
     /// Runs best-first hierarchical cross-store retrieval across `zenko://` with trajectory receipts.
     pub fn retrieve_context_hierarchical(
         &self,
@@ -2830,7 +2871,11 @@ impl AgentRuntime {
             .unwrap_or_else(|| cfg.resolved_workspace_dir());
         let deleted = zenko_memory::delete_workflow(&data_dir, &ws, slug)?;
         if deleted {
-            self.notify_workflow_updated(slug, "delete", "deleted");
+            let clean = zenko_memory::sanitize_workflow_slug(slug)
+                .unwrap_or_else(|_| slug.trim().to_ascii_lowercase());
+            let wf_uri = format!("{}workflows/{clean}", zenko_core::CONTEXT_URI_SCHEME);
+            let _ = self.store.purge_context_uri(&wf_uri);
+            self.notify_workflow_updated(&clean, "delete", "deleted");
         }
         Ok(deleted)
     }

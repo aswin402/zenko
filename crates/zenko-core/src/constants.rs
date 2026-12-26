@@ -56,6 +56,14 @@ pub const DEFAULT_WEBUI_BIND: &str = "127.0.0.1";
 pub const DEFAULT_WEBUI_PORT: u16 = 7878;
 pub const SESSION_CHANNEL_WEBUI: &str = "webui";
 pub const SESSION_CHANNEL_EPHEMERAL: &str = "ephemeral";
+pub const SESSION_CHANNEL_WORKFLOW: &str = "workflow";
+pub const SESSION_CHANNEL_DREAM: &str = "dream";
+/// Internal system/automation channels excluded from user chat history, Dream scans, and end-of-turn miners.
+pub const INTERNAL_NON_USER_CHANNELS: &[&str] = &[
+    SESSION_CHANNEL_EPHEMERAL,
+    SESSION_CHANNEL_WORKFLOW,
+    SESSION_CHANNEL_DREAM,
+];
 pub const DEFAULT_SESSION_TITLE: &str = "New Chat";
 pub const LEGACY_DEFAULT_SESSION_TITLE: &str = "New Session";
 pub const DEFAULT_EPHEMERAL_SESSION_TITLE: &str = "Temporary Chat";
@@ -5797,10 +5805,39 @@ pub const KNOWLEDGE_GRAPH_ACTIONS: &[&str] = &[
     "surprising",
     "report",
     "upsert_concept",
+    "update_concept",
+    "delete_concept",
+    "merge_concepts",
     "link",
+    "update_link",
     "unlink",
     "datalog",
     "motif",
+];
+/// Declarative list of all persisted typed `ContextRelationKind` edge names shared across tools & WebUI.
+pub const CONTEXT_RELATION_KINDS_ALL: &[&str] = &[
+    "derived_from",
+    "implements",
+    "cites",
+    "supersedes",
+    "contradicts",
+    "applies_to",
+    "extends",
+    "derives",
+    "related_to",
+];
+/// Synthesized PMI co-access edge kind stored in `context_coaccess_pairs` (not `context_relations`).
+pub const KG_EDGE_KIND_CO_ACCESSED: &str = "co_accessed";
+/// Upper bound on `list_recent_context_relations` so permanent structural/user edges are never
+/// evicted by high-volume `zenko://sessions/*` provenance chatter.
+pub const CONTEXT_RELATIONS_MAX_LIST_LIMIT: usize = 1_000;
+/// Declarative valid URI schemes accepted by `context_relations` / `context_aliases`.
+pub const CONTEXT_VALID_URI_SCHEMES: &[&str] = &[
+    "zenko://",
+    "code://",
+    "http://",
+    "https://",
+    "file://",
 ];
 pub const KNOWLEDGE_GRAPH_CONCEPT_KINDS: &[&str] = &[
     "feature",

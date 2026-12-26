@@ -1522,7 +1522,7 @@ impl SqliteStore {
         })
     }
 
-    pub fn delete_research_topic(&self, slug_or_id: &str) -> Result<Option<String>> {
+    fn delete_research_topic_rows(&self, slug_or_id: &str) -> Result<Option<String>> {
         let clean = sanitize_research_slug(slug_or_id);
         self.with_conn(|conn| {
             let found: Option<(String, String)> = conn
@@ -1541,6 +1541,15 @@ impl SqliteStore {
             conn.execute("DELETE FROM research_topics WHERE id = ?1", params![id])?;
             Ok(Some(slug))
         })
+    }
+
+    pub fn delete_research_topic(&self, slug_or_id: &str) -> Result<Option<String>> {
+        let deleted_slug = self.delete_research_topic_rows(slug_or_id)?;
+        if let Some(ref slug) = deleted_slug {
+            let uri = format!("{CONTEXT_URI_SCHEME}research/{slug}");
+            let _ = self.purge_context_uri(&uri);
+        }
+        Ok(deleted_slug)
     }
 
     pub fn delete_research_source(&self, url: &str) -> Result<bool> {
@@ -1615,7 +1624,7 @@ impl SqliteStore {
             },
             secrets,
         )?;
-        let _ = self.delete_research_topic(&src.topic.slug);
+        let _ = self.delete_research_topic_rows(&src.topic.slug);
         let src_uri = format!(
             "{}research/{}",
             zenko_core::CONTEXT_URI_SCHEME,

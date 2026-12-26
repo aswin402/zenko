@@ -244,6 +244,8 @@ const RELATION_KINDS = [
   'derived_from',
   'cites',
   'applies_to',
+  'extends',
+  'derives',
   'supersedes',
   'contradicts',
 ] as const

@@ -777,7 +777,10 @@ pub fn build_unified_knowledge_graph(
     raw_edges.extend(opts.extra_edges);
 
     // 11. Persisted `context_relations` (always `EXTRACTED`, `persisted = true`)
-    for rel in store.list_recent_context_relations(400).unwrap_or_default() {
+    for rel in store
+        .list_recent_context_relations(zenko_core::CONTEXT_RELATIONS_MAX_LIST_LIMIT)
+        .unwrap_or_default()
+    {
         let from_dom = uri_domain(&rel.from_uri);
         let to_dom = uri_domain(&rel.to_uri);
         if !domain_allowed(&opts.domains, from_dom) || !domain_allowed(&opts.domains, to_dom) {
@@ -859,13 +862,28 @@ pub fn build_unified_knowledge_graph(
         nodes_map = ranked.into_iter().map(|n| (n.id.clone(), n)).collect();
     }
 
-    // 12. Deduplicate explicit edges & keep only edges whose endpoints exist in `nodes_map`
-    let mut edge_map: BTreeMap<(String, String), KnowledgeGraphEdge> = BTreeMap::new();
+    // 12. Deduplicate explicit edges by `(from, to, kind)` so distinct typed relations
+    //     (e.g., `Implements` + `Cites`) between the same pair are preserved cleanly, while
+    //     collapsing synthesized `belongs_to` parent links whenever a persisted `applies_to`
+    //     parent link already exists between the same endpoints.
+    let mut persisted_applies_pairs: BTreeSet<(String, String)> = BTreeSet::new();
+    for e in &raw_edges {
+        if e.persisted && e.kind == ContextRelationKind::AppliesTo.as_str() {
+            persisted_applies_pairs.insert((e.from.clone(), e.to.clone()));
+        }
+    }
+    let mut edge_map: BTreeMap<(String, String, String), KnowledgeGraphEdge> = BTreeMap::new();
     for e in raw_edges {
         if e.from == e.to || !nodes_map.contains_key(&e.from) || !nodes_map.contains_key(&e.to) {
             continue;
         }
-        let key = (e.from.clone(), e.to.clone());
+        if !e.persisted
+            && e.kind == "belongs_to"
+            && persisted_applies_pairs.contains(&(e.from.clone(), e.to.clone()))
+        {
+            continue;
+        }
+        let key = (e.from.clone(), e.to.clone(), e.kind.clone());
         edge_map
             .entry(key)
             .and_modify(|existing| {
@@ -1042,8 +1060,12 @@ pub fn build_unified_knowledge_graph(
 /// Deterministic zero-LLM cross-domain semantic bridge builder using TurboQuant cosine + shared terms.
 fn infer_cross_domain_semantic_bridges(
     nodes: &[KnowledgeGraphNode],
-    edge_map: &mut BTreeMap<(String, String), KnowledgeGraphEdge>,
+    edge_map: &mut BTreeMap<(String, String, String), KnowledgeGraphEdge>,
 ) {
+    let mut linked_pairs: BTreeSet<(String, String)> = edge_map
+        .keys()
+        .map(|(from, to, _)| (from.clone(), to.clone()))
+        .collect();
     let codec = TurboQuantCodec::default_memory_codec();
     let encoded: Vec<_> = nodes
         .iter()
@@ -1074,8 +1096,8 @@ fn infer_cross_domain_semantic_bridges(
             {
                 continue;
             }
-            if edge_map.contains_key(&(a.id.clone(), b.id.clone()))
-                || edge_map.contains_key(&(b.id.clone(), a.id.clone()))
+            if linked_pairs.contains(&(a.id.clone(), b.id.clone()))
+                || linked_pairs.contains(&(b.id.clone(), a.id.clone()))
             {
                 continue;
             }
@@ -1134,7 +1156,9 @@ fn infer_cross_domain_semantic_bridges(
         {
             let from = nodes[i].id.clone();
             let to = nodes[j].id.clone();
-            if edge_map.contains_key(&(to.clone(), from.clone())) {
+            if linked_pairs.contains(&(to.clone(), from.clone()))
+                || linked_pairs.contains(&(from.clone(), to.clone()))
+            {
                 continue;
             }
             let kind = match conf {
@@ -1142,17 +1166,20 @@ fn infer_cross_domain_semantic_bridges(
                 GraphEdgeConfidence::Inferred => "semantic_bridge",
                 GraphEdgeConfidence::Ambiguous => "tentative_bridge",
             };
-            edge_map.entry((from.clone(), to.clone())).or_insert(KnowledgeGraphEdge {
-                id: format!("inf:{from}->{to}"),
-                from,
-                to,
-                kind: kind.into(),
-                confidence: conf,
-                weight: (score as f64).clamp(0.35, 1.0),
-                reason,
-                is_surprising: false,
-                persisted: false,
-            });
+            linked_pairs.insert((from.clone(), to.clone()));
+            edge_map
+                .entry((from.clone(), to.clone(), kind.to_string()))
+                .or_insert(KnowledgeGraphEdge {
+                    id: format!("inf:{from}->{to}"),
+                    from,
+                    to,
+                    kind: kind.into(),
+                    confidence: conf,
+                    weight: (score as f64).clamp(0.35, 1.0),
+                    reason,
+                    is_surprising: false,
+                    persisted: false,
+                });
         }
     }
 }
@@ -1617,8 +1644,63 @@ pub fn explain_knowledge_node(
     })
 }
 
-/// MegaMemory-style typed concept creation stored cleanly in Zenko's SQLite memory & relation graph
-/// (zero duplicate databases; immediately visible in both AI queries and WebUI Knowledge Graph).
+fn render_concept_body(
+    concept_kind: &str,
+    why_exists: Option<&str>,
+    parent_uri: Option<&str>,
+    summary: &str,
+) -> String {
+    let clean_kind = concept_kind.trim().to_ascii_lowercase();
+    let mut body = format!("concept_kind: {clean_kind}\n");
+    if let Some(why) = why_exists.map(str::trim).filter(|s| !s.is_empty()) {
+        body.push_str(&format!("why_exists: {why}\n"));
+    }
+    if let Some(parent) = parent_uri.map(str::trim).filter(|s| !s.is_empty()) {
+        body.push_str(&format!("parent_uri: {parent}\n"));
+    }
+    body.push('\n');
+    body.push_str(summary.trim());
+    body
+}
+
+fn strip_concept_header(content: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let mut in_header = true;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if in_header
+            && (trimmed.starts_with("concept_kind:")
+                || trimmed.starts_with("why_exists:")
+                || trimmed.starts_with("parent_uri:")
+                || trimmed.is_empty())
+        {
+            continue;
+        }
+        in_header = false;
+        out.push(line);
+    }
+    out.join("\n").trim().to_string()
+}
+
+fn resolve_concept_memory_id(store: &SqliteStore, uri_or_id: &str) -> Option<String> {
+    let trimmed = uri_or_id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let resolved = store
+        .resolve_context_alias(trimmed)
+        .unwrap_or_else(|_| trimmed.to_string());
+    let mem_prefix = format!("{CONTEXT_URI_SCHEME}memories/");
+    resolved
+        .strip_prefix(&mem_prefix)
+        .map(|s| s.trim_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| Some(resolved))
+}
+
+/// MegaMemory-style typed concept creation/update stored cleanly in Zenko's SQLite memory &
+/// relation graph (in-place structured header replacement so updates never duplicate metadata
+/// headers or leave stale parent edges).
 #[allow(clippy::too_many_arguments)]
 pub fn upsert_knowledge_concept(
     store: &SqliteStore,
@@ -1632,32 +1714,60 @@ pub fn upsert_knowledge_concept(
     session_id: Option<&str>,
     known_secrets: &[String],
 ) -> Result<String> {
-    let clean_kind = concept_kind.trim().to_ascii_lowercase();
-    let mut body = format!("concept_kind: {clean_kind}\n");
-    if let Some(why) = why_exists.map(str::trim).filter(|s| !s.is_empty()) {
-        body.push_str(&format!("why_exists: {why}\n"));
-    }
-    if let Some(parent) = parent_uri.map(str::trim).filter(|s| !s.is_empty()) {
-        body.push_str(&format!("parent_uri: {parent}\n"));
-    }
-    body.push('\n');
-    body.push_str(summary.trim());
+    let clean_title = title.trim();
+    let clean_parent = parent_uri.map(str::trim).filter(|s| !s.is_empty());
+    let body = render_concept_body(concept_kind, why_exists, clean_parent, summary);
 
-    let res = store.upsert_memory_dedup_with_secrets(
-        scope,
-        "entity",
-        title.trim(),
-        &body,
-        1.25,
-        session_id,
-        None,
-        true,
-        known_secrets,
-    )?;
-    let uri = format!("{CONTEXT_URI_SCHEME}memories/{}", res.entry.id);
+    // Check for an existing concept with matching title in this scope and replace cleanly in place
+    // rather than letting `AdditiveMerge` append duplicate `concept_kind:`/`parent_uri:` headers.
+    let existing = store
+        .list_memories_scoped(Some(scope), false, false, 256)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|m| {
+            m.title.trim().eq_ignore_ascii_case(clean_title)
+                && (m.kind == "entity" || parse_concept_metadata(&m.content).0.is_some())
+        });
+
+    let (entry_id, old_parent) = match existing {
+        Some(prev) => {
+            let (_, _, prev_parent) = parse_concept_metadata(&prev.content);
+            store.update_memory_with_secrets(
+                &prev.id,
+                Some(clean_title),
+                Some(&body),
+                None,
+                None,
+                None,
+                known_secrets,
+            )?;
+            (prev.id, prev_parent)
+        }
+        None => {
+            let res = store.upsert_memory_dedup_with_secrets(
+                scope,
+                "entity",
+                clean_title,
+                &body,
+                1.25,
+                session_id,
+                None,
+                true,
+                known_secrets,
+            )?;
+            (res.entry.id, None)
+        }
+    };
+
+    let uri = format!("{CONTEXT_URI_SCHEME}memories/{entry_id}");
     let _ = store.ensure_stable_id_for_uri(&uri);
 
-    if let Some(parent) = parent_uri.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(prev_p) = old_parent.as_deref()
+        && clean_parent != Some(prev_p)
+    {
+        let _ = store.delete_context_relation(&uri, prev_p, Some(ContextRelationKind::AppliesTo));
+    }
+    if let Some(parent) = clean_parent {
         let _ = store.upsert_context_relation(
             &uri,
             parent,
@@ -1673,6 +1783,158 @@ pub fn upsert_knowledge_concept(
         }
     }
     Ok(uri)
+}
+
+/// Surgical in-place concept update by `uri` (or memory ID) preserving unspecified fields and
+/// cleaning up stale parent edges when `parent_uri` changes.
+#[allow(clippy::too_many_arguments)]
+pub fn update_knowledge_concept(
+    store: &SqliteStore,
+    uri_or_id: &str,
+    title: Option<&str>,
+    concept_kind: Option<&str>,
+    summary: Option<&str>,
+    why_exists: Option<Option<&str>>,
+    parent_uri: Option<Option<&str>>,
+    known_secrets: &[String],
+) -> Result<String> {
+    let mem_id = resolve_concept_memory_id(store, uri_or_id)
+        .ok_or_else(|| ZenkoError::NotFound(format!("concept `{uri_or_id}` not found")))?;
+    let prev = store
+        .get_memory(&mem_id)?
+        .ok_or_else(|| ZenkoError::NotFound(format!("concept `{uri_or_id}` not found")))?;
+    let (prev_kind, prev_why, prev_parent) = parse_concept_metadata(&prev.content);
+    let prev_summary = strip_concept_header(&prev.content);
+
+    let next_title = title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&prev.title);
+    let next_kind = concept_kind
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| prev_kind.as_deref().unwrap_or("module"));
+    let next_summary = summary
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&prev_summary);
+    let next_why: Option<&str> = match why_exists {
+        Some(opt) => opt.map(str::trim).filter(|s| !s.is_empty()),
+        None => prev_why.as_deref(),
+    };
+    let next_parent: Option<&str> = match parent_uri {
+        Some(opt) => opt.map(str::trim).filter(|s| !s.is_empty()),
+        None => prev_parent.as_deref(),
+    };
+
+    let body = render_concept_body(next_kind, next_why, next_parent, next_summary);
+    store.update_memory_with_secrets(
+        &prev.id,
+        Some(next_title),
+        Some(&body),
+        None,
+        None,
+        None,
+        known_secrets,
+    )?;
+
+    let uri = format!("{CONTEXT_URI_SCHEME}memories/{}", prev.id);
+    if let Some(old_p) = prev_parent.as_deref()
+        && next_parent != Some(old_p)
+    {
+        let _ = store.delete_context_relation(&uri, old_p, Some(ContextRelationKind::AppliesTo));
+    }
+    if let Some(new_p) = next_parent
+        && prev_parent.as_deref() != Some(new_p)
+    {
+        let _ = store.upsert_context_relation(
+            &uri,
+            new_p,
+            ContextRelationKind::AppliesTo,
+            "Parent concept hierarchy",
+            Some(1.0),
+        );
+    }
+    let _ = store.invalidate_context_uri_caches(&uri);
+    Ok(uri)
+}
+
+/// Deletes a concept cleanly with full graph/alias/telemetry cascade cleanup via `delete_memory`.
+pub fn delete_knowledge_concept(store: &SqliteStore, uri_or_id: &str) -> Result<bool> {
+    let Some(mem_id) = resolve_concept_memory_id(store, uri_or_id) else {
+        return Ok(false);
+    };
+    store.delete_memory(&mem_id)
+}
+
+/// Merges `source_uri` into `target_uri`: combines non-duplicate summary text into target,
+/// repoints all incoming/outgoing `context_relations` + registers a rename-proof alias, and
+/// removes the merged source entry without leaving orphan edges.
+pub fn merge_knowledge_concepts(
+    store: &SqliteStore,
+    source_uri_or_id: &str,
+    target_uri_or_id: &str,
+    known_secrets: &[String],
+) -> Result<(String, usize)> {
+    let src_id = resolve_concept_memory_id(store, source_uri_or_id)
+        .ok_or_else(|| ZenkoError::NotFound(format!("source concept `{source_uri_or_id}` not found")))?;
+    let dst_id = resolve_concept_memory_id(store, target_uri_or_id)
+        .ok_or_else(|| ZenkoError::NotFound(format!("target concept `{target_uri_or_id}` not found")))?;
+    if src_id == dst_id {
+        return Err(ZenkoError::Tool(
+            "cannot merge a concept into itself".into(),
+        ));
+    }
+    let src = store
+        .get_memory(&src_id)?
+        .ok_or_else(|| ZenkoError::NotFound(format!("source concept `{source_uri_or_id}` not found")))?;
+    let dst = store
+        .get_memory(&dst_id)?
+        .ok_or_else(|| ZenkoError::NotFound(format!("target concept `{target_uri_or_id}` not found")))?;
+
+    let (src_kind, src_why, _) = parse_concept_metadata(&src.content);
+    let (dst_kind, dst_why, dst_parent) = parse_concept_metadata(&dst.content);
+    let src_body = strip_concept_header(&src.content);
+    let dst_body = strip_concept_header(&dst.content);
+
+    let merged_summary = match (dst_body.is_empty(), src_body.is_empty()) {
+        (false, false)
+            if !dst_body
+                .to_ascii_lowercase()
+                .contains(&src_body.to_ascii_lowercase()) =>
+        {
+            format!("{dst_body}\n\nMerged from `{}`:\n{src_body}", src.title)
+        }
+        (true, false) => src_body,
+        _ => dst_body,
+    };
+    let merged_kind = dst_kind
+        .or(src_kind)
+        .unwrap_or_else(|| "module".to_string());
+    let merged_why = dst_why.or(src_why);
+    let body = render_concept_body(
+        &merged_kind,
+        merged_why.as_deref(),
+        dst_parent.as_deref(),
+        &merged_summary,
+    );
+    store.update_memory_with_secrets(
+        &dst.id,
+        None,
+        Some(&body),
+        None,
+        None,
+        None,
+        known_secrets,
+    )?;
+
+    let src_uri = format!("{CONTEXT_URI_SCHEME}memories/{}", src.id);
+    let dst_uri = format!("{CONTEXT_URI_SCHEME}memories/{}", dst.id);
+    let moved_edges = store.repoint_context_uri(&src_uri, &dst_uri, "Merged knowledge concepts")?;
+    let _ = store.delete_memory(&src.id)?;
+    // Re-register alias after `delete_memory` cascade purge so historical refs resolve to target
+    let _ = store.upsert_context_alias(&src_uri, &dst_uri, "Merged knowledge concepts");
+    Ok((dst_uri, moved_edges))
 }
 
 /// Renders a Graphify-style `GRAPH_REPORT.md` briefing (Communities, God Nodes, Surprising Bridges).
@@ -1995,6 +2257,229 @@ mod tests {
         assert!(
             ids.contains(&u_hop1.as_str()) || ids.contains(&u_co.as_str()),
             "PPR must surface graph-connected neighbors of PKCE: {ids:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn phase1_data_integrity_cascade_purge_concept_crud_multi_edge_and_workflow_isolation() {
+        let root = std::env::temp_dir().join(format!("zenko_phase1_{}", zenko_core::new_id()));
+        let data = root.join("data");
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&data).expect("mkdir data");
+        std::fs::create_dir_all(&ws).expect("mkdir ws");
+        let store = SqliteStore::open(data.join("test.db")).expect("open");
+        let snapshots = SnapshotManager::new(&data, &ws);
+        let scope = project_scope_for_workspace(&ws);
+
+        // 1. Wave 4 `extend_memory` writes canonical `zenko://memories/<id>` (NOT `memories/entry/<id>`)
+        //    and `propagate_supersession_staleness` traverses `Extends`!
+        let base = store
+            .upsert_memory_dedup_with_secrets(
+                &scope,
+                "fact",
+                "Base Auth Rule",
+                "Uses Ed25519 tokens.",
+                1.2,
+                None,
+                None,
+                false,
+                &[],
+            )
+            .expect("base")
+            .entry;
+        let ext = store
+            .extend_memory(&base.id, Some("Auth Extension"), "Rotate every 30d.", 1.1, &[])
+            .expect("extend");
+        let base_uri = format!("{CONTEXT_URI_SCHEME}memories/{}", base.id);
+        let ext_uri = format!("{CONTEXT_URI_SCHEME}memories/{}", ext.id);
+        let ext_rels = store
+            .list_context_relations_for_uri(&base_uri, 10)
+            .expect("ext rels");
+        assert!(
+            ext_rels
+                .iter()
+                .any(|r| r.from_uri == ext_uri && r.to_uri == base_uri && r.kind == ContextRelationKind::Extends),
+            "Extends must use canonical zenko://memories/<id>: {ext_rels:?}"
+        );
+        let stale_count = store
+            .propagate_supersession_staleness(&base_uri, 2)
+            .expect("staleness");
+        assert_eq!(stale_count, 1, "Extends dependent must be flagged stale");
+
+        // 2. Concept in-place upsert/update/merge/delete + multi-edge preservation + PMI unlink
+        let parent_a = upsert_knowledge_concept(
+            &store,
+            &scope,
+            "Gateway Layer",
+            "module",
+            "Handles ingress.",
+            Some("Central boundary"),
+            None,
+            &[],
+            None,
+            &[],
+        )
+        .expect("parent_a");
+        let parent_b = upsert_knowledge_concept(
+            &store,
+            &scope,
+            "Runtime Kernel",
+            "module",
+            "Core turn engine.",
+            None,
+            None,
+            &[],
+            None,
+            &[],
+        )
+        .expect("parent_b");
+        let c1 = upsert_knowledge_concept(
+            &store,
+            &scope,
+            "Token Verifier",
+            "component",
+            "Validates JWT.",
+            Some("Security"),
+            Some(&parent_a),
+            &[],
+            None,
+            &[],
+        )
+        .expect("c1");
+        // Re-upserting same title updates in place (no duplicate header lines!) and swaps parent edge
+        let c1_re = upsert_knowledge_concept(
+            &store,
+            &scope,
+            "Token Verifier",
+            "pattern",
+            "Validates Ed25519.",
+            Some("Zero-RSA security"),
+            Some(&parent_b),
+            &[],
+            None,
+            &[],
+        )
+        .expect("c1_re");
+        assert_eq!(c1, c1_re);
+        let c1_id = c1.strip_prefix("zenko://memories/").expect("mem id");
+        let c1_entry = store.get_memory(c1_id).expect("get").expect("some");
+        assert_eq!(
+            c1_entry.content.matches("concept_kind:").count(),
+            1,
+            "must replace structured header cleanly: {}",
+            c1_entry.content
+        );
+        assert_eq!(parse_concept_metadata(&c1_entry.content).0.as_deref(), Some("pattern"));
+        assert_eq!(
+            parse_concept_metadata(&c1_entry.content).2.as_deref(),
+            Some(parent_b.as_str())
+        );
+
+        // Two distinct typed relations between same pair must BOTH survive in graph snapshot!
+        store
+            .upsert_context_relation(&c1, &parent_a, ContextRelationKind::Implements, "impl", Some(1.0))
+            .expect("impl");
+        store
+            .upsert_context_relation(&c1, &parent_a, ContextRelationKind::Cites, "cites", Some(0.9))
+            .expect("cites");
+
+        // Also seed 110 noisy session provenance edges: structural edges must NOT be evicted!
+        for i in 0..110 {
+            let _ = store.upsert_context_relation(
+                &c1,
+                &format!("zenko://sessions/noisy_{i}"),
+                ContextRelationKind::DerivedFrom,
+                "session chatter",
+                Some(0.8),
+            );
+        }
+
+        let snap = build_unified_knowledge_graph(
+            &store,
+            &snapshots,
+            &SkillsConfig::default(),
+            KnowledgeGraphBuildOptions {
+                include_inferred: false,
+                ..KnowledgeGraphBuildOptions::default()
+            },
+        )
+        .expect("snap");
+        assert!(
+            snap.edges
+                .iter()
+                .any(|e| e.from == c1 && e.to == parent_a && e.kind == "implements")
+                && snap
+                    .edges
+                    .iter()
+                    .any(|e| e.from == c1 && e.to == parent_a && e.kind == "cites"),
+            "both typed multi-edges must survive alongside >100 session edges"
+        );
+
+        // Deleting a `co_accessed` PMI pair must NOT touch persisted `related_to` edges
+        store
+            .upsert_context_relation(&parent_a, &parent_b, ContextRelationKind::RelatedTo, "keep", Some(0.8))
+            .expect("rel");
+        let pair = BTreeSet::from([parent_a.clone(), parent_b.clone()]);
+        store.record_turn_context_outcomes(&pair, true, 0).expect("co");
+        assert!(
+            store
+                .delete_context_coaccess_pair(&parent_a, &parent_b)
+                .expect("del pmi")
+        );
+        assert!(
+            store
+                .list_context_relations_for_uri(&parent_a, 20)
+                .expect("rels")
+                .iter()
+                .any(|r| r.to_uri == parent_b && r.kind == ContextRelationKind::RelatedTo),
+            "deleting co_accessed must leave related_to intact"
+        );
+
+        // Merge concept `c1` into `parent_b`, then delete `parent_a` and verify cascade purge
+        let (merged_target, _moved) =
+            merge_knowledge_concepts(&store, &c1, &parent_b, &[]).expect("merge");
+        assert_eq!(merged_target, parent_b);
+        assert!(store.get_memory(c1_id).expect("get").is_none());
+        assert_eq!(
+            store.resolve_context_alias(&c1).expect("alias"),
+            parent_b,
+            "merged source URI must alias to target"
+        );
+        assert!(delete_knowledge_concept(&store, &parent_a).expect("delete parent_a"));
+        assert!(
+            store
+                .list_context_relations_for_uri(&parent_a, 10)
+                .expect("after purge")
+                .is_empty(),
+            "cascade purge must remove all touching relations"
+        );
+
+        // 3. Workflow stage sessions must be excluded from user root chats & Dream scans
+        let wf_sess = store
+            .create_workflow_stage_session(
+                "Workflow `demo` · step1",
+                None,
+                &ws.display().to_string(),
+                zenko_core::PermissionMode::Autonomous,
+            )
+            .expect("wf sess");
+        assert!(
+            store
+                .list_root_sessions(50)
+                .expect("roots")
+                .iter()
+                .all(|s| s.id != wf_sess.id),
+            "workflow session must not appear in user root chat list"
+        );
+        assert!(
+            store
+                .list_sessions_for_dream(None, 0, 50)
+                .expect("dream")
+                .iter()
+                .all(|s| s.id != wf_sess.id),
+            "workflow session must not be scanned by Dream"
         );
 
         let _ = std::fs::remove_dir_all(root);

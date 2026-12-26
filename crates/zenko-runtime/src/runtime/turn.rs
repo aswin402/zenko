@@ -4602,7 +4602,10 @@ impl AgentRuntime {
         )
         .await;
 
-        if session.parent_session_id.is_none() {
+        let is_user_root_session = session.parent_session_id.is_none()
+            && !zenko_core::INTERNAL_NON_USER_CHANNELS.contains(&session.channel.as_str());
+
+        if is_user_root_session {
             let lift_scope = zenko_memory::project_scope_for_workspace(&tool_ctx.workspace_dir);
             let turn_tokens = total_usage
                 .prompt_tokens
@@ -4740,7 +4743,7 @@ impl AgentRuntime {
             }
         }
 
-        if cfg.economy.enabled && session.parent_session_id.is_none() {
+        if cfg.economy.enabled && is_user_root_session {
             let mut econ_update = crate::economy::after_turn_update(
                 &self.store,
                 &cfg.economy,
@@ -4762,7 +4765,7 @@ impl AgentRuntime {
             }
         }
 
-        if cfg.memory.dream_enabled && session.parent_session_id.is_none() {
+        if cfg.memory.dream_enabled && is_user_root_session {
             self.dream_notify.notify_one();
         }
 
@@ -5089,6 +5092,23 @@ pub(crate) fn record_tool_provenance_relations(
                     if matches!(action.as_str(), "patch" | "edit" | "save" | "upsert") {
                         let _ = store.record_skill_patch_baseline(slug);
                     }
+                }
+            }
+            "delete" | "remove" => {
+                if let Some(slug) = metadata
+                    .and_then(|m| m.get("skill_crud"))
+                    .and_then(|c| c.get("slug"))
+                    .and_then(Value::as_str)
+                    .or_else(|| tool_args.get("slug").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let skill_uri = format!(
+                        "{}skills/{}",
+                        zenko_core::CONTEXT_URI_SCHEME,
+                        slug.to_ascii_lowercase()
+                    );
+                    let _ = store.purge_context_uri(&skill_uri);
                 }
             }
             _ => {}

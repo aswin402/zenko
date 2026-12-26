@@ -545,9 +545,20 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/graph/query", get(api::api_query_knowledge_graph))
         .route(
             "/api/graph/link",
-            post(api::api_create_graph_link).delete(api::api_delete_graph_link),
+            post(api::api_create_graph_link)
+                .patch(api::api_update_graph_link)
+                .delete(api::api_delete_graph_link),
         )
-        .route("/api/graph/concepts", post(api::api_create_graph_concept))
+        .route(
+            "/api/graph/concepts",
+            post(api::api_create_graph_concept)
+                .put(api::api_update_graph_concept)
+                .delete(api::api_delete_graph_concept),
+        )
+        .route(
+            "/api/graph/concepts/merge",
+            post(api::api_merge_graph_concepts),
+        )
         .route(
             "/api/context/aliases",
             get(api::api_context_aliases).post(api::api_upsert_context_alias),

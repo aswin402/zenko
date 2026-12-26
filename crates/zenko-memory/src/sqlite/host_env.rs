@@ -543,10 +543,15 @@ impl SqliteStore {
         if key.is_empty() {
             return Ok(false);
         }
-        self.with_conn(|conn| {
+        let deleted = self.with_conn(|conn| {
             let changed = conn.execute("DELETE FROM host_dirs WHERE alias = ?1", params![key])?;
             Ok(changed > 0)
-        })
+        })?;
+        if deleted {
+            let uri = format!("{CONTEXT_URI_SCHEME}host/dirs/{key}");
+            let _ = self.purge_context_uri(&uri);
+        }
+        Ok(deleted)
     }
 
     pub fn bump_host_dir_use(&self, alias: &str) -> Result<()> {
@@ -819,13 +824,18 @@ impl SqliteStore {
         if key.is_empty() {
             return Ok(false);
         }
-        self.with_conn(|conn| {
+        let deleted = self.with_conn(|conn| {
             let changed = conn.execute(
                 "DELETE FROM host_app_patterns WHERE intent_key = ?1",
                 params![key],
             )?;
             Ok(changed > 0)
-        })
+        })?;
+        if deleted {
+            let uri = format!("{CONTEXT_URI_SCHEME}host/patterns/{key}");
+            let _ = self.purge_context_uri(&uri);
+        }
+        Ok(deleted)
     }
 
     pub fn host_snapshot(&self, limit: usize) -> Result<HostSnapshot> {

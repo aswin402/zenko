@@ -9,7 +9,8 @@ use std::path::Path;
 use std::sync::{Arc, RwLock};
 use tokio_util::sync::CancellationToken;
 use zenko_core::{
-    ContextRelationKind, DATALOG_MAX_DERIVED_FACTS, GraphEdgeConfidence, KNOWLEDGE_GRAPH_ACTIONS,
+    CONTEXT_RELATION_KINDS_ALL, ContextRelationKind, DATALOG_MAX_DERIVED_FACTS,
+    GraphEdgeConfidence, KG_EDGE_KIND_CO_ACCESSED, KNOWLEDGE_GRAPH_ACTIONS,
     KNOWLEDGE_GRAPH_CONCEPT_KINDS, KNOWLEDGE_GRAPH_DEFAULT_MAX_NODES,
     KNOWLEDGE_GRAPH_DOMAIN_TABLE, KNOWLEDGE_GRAPH_MAX_NODES, KnowledgeGraphAction,
     KnowledgeGraphEdge, KnowledgeGraphNode, KnowledgeNodeDomain, MEMORY_SCOPE_GLOBAL,
@@ -18,8 +19,9 @@ use zenko_core::{
     find_knowledge_domain_descriptor, is_knowledge_graph_args_mutating,
 };
 use zenko_memory::knowledge_graph::{
-    KnowledgeGraphBuildOptions, build_unified_knowledge_graph, explain_knowledge_node,
-    query_knowledge_graph, render_graph_report_markdown, shortest_knowledge_path,
+    KnowledgeGraphBuildOptions, build_unified_knowledge_graph, delete_knowledge_concept,
+    explain_knowledge_node, merge_knowledge_concepts, query_knowledge_graph,
+    render_graph_report_markdown, shortest_knowledge_path, update_knowledge_concept,
     upsert_knowledge_concept,
 };
 use zenko_memory::{
@@ -240,8 +242,25 @@ impl Tool for KnowledgeGraphTool {
                     },
                     "relation_kind": {
                         "type": "string",
-                        "enum": ["derived_from", "implements", "cites", "supersedes", "contradicts", "applies_to", "related_to"],
-                        "description": "Relation edge kind (for `link` / `unlink`)"
+                        "enum": CONTEXT_RELATION_KINDS_ALL,
+                        "description": "Typed relation edge kind (for `link`, `update_link`, or `unlink`; `unlink` also accepts `co_accessed` for PMI edges)"
+                    },
+                    "new_relation_kind": {
+                        "type": "string",
+                        "enum": CONTEXT_RELATION_KINDS_ALL,
+                        "description": "Replacement edge kind (for `update_link`)"
+                    },
+                    "weight": {
+                        "type": "number",
+                        "description": "Optional relation edge weight in [0.1, 2.0] (for `link` / `update_link`)"
+                    },
+                    "source_uri": {
+                        "type": "string",
+                        "description": "Source concept URI to merge from (for `merge_concepts`)"
+                    },
+                    "target_uri": {
+                        "type": "string",
+                        "description": "Target concept URI to merge into (for `merge_concepts`)"
                     },
                     "reason": {
                         "type": "string",
@@ -349,6 +368,89 @@ impl Tool for KnowledgeGraphTool {
                     metadata: Some(json!({ "uri": uri, "title": title, "concept_kind": concept_kind })),
                 });
             }
+            KnowledgeGraphAction::UpdateConcept => {
+                let uri = args
+                    .get("uri")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| ZenkoError::Tool("`update_concept` requires `uri`".into()))?;
+                let title = args.get("title").and_then(Value::as_str);
+                let concept_kind = args.get("concept_kind").and_then(Value::as_str);
+                let summary = args.get("summary").and_then(Value::as_str);
+                let why_exists = args.get("why_exists").map(Value::as_str);
+                let parent_uri = args.get("parent_uri").map(Value::as_str);
+                let secrets = self.known_secrets();
+                let updated_uri = update_knowledge_concept(
+                    &self.store,
+                    uri,
+                    title,
+                    concept_kind,
+                    summary,
+                    why_exists,
+                    parent_uri,
+                    &secrets,
+                )?;
+                return Ok(ToolOutput {
+                    content: format!("Updated concept `{updated_uri}` in place."),
+                    is_error: false,
+                    diff: None,
+                    metadata: Some(json!({ "uri": updated_uri })),
+                });
+            }
+            KnowledgeGraphAction::DeleteConcept => {
+                let uri = args
+                    .get("uri")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| ZenkoError::Tool("`delete_concept` requires `uri`".into()))?;
+                let deleted = delete_knowledge_concept(&self.store, uri)?;
+                return Ok(ToolOutput {
+                    content: match deleted {
+                        true => format!("Deleted concept `{uri}` and purged its graph edges/aliases."),
+                        false => format!("Concept `{uri}` not found."),
+                    },
+                    is_error: !deleted,
+                    diff: None,
+                    metadata: Some(json!({ "uri": uri, "deleted": deleted })),
+                });
+            }
+            KnowledgeGraphAction::MergeConcepts => {
+                let source_uri = args
+                    .get("source_uri")
+                    .or_else(|| args.get("from_uri"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ZenkoError::Tool("`merge_concepts` requires `source_uri` (or `from_uri`)".into())
+                    })?;
+                let target_uri = args
+                    .get("target_uri")
+                    .or_else(|| args.get("to_uri"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ZenkoError::Tool("`merge_concepts` requires `target_uri` (or `to_uri`)".into())
+                    })?;
+                let secrets = self.known_secrets();
+                let (merged_uri, moved_edges) =
+                    merge_knowledge_concepts(&self.store, source_uri, target_uri, &secrets)?;
+                return Ok(ToolOutput {
+                    content: format!(
+                        "Merged `{source_uri}` into `{merged_uri}` ({moved_edges} relation(s) repointed, rename alias registered)."
+                    ),
+                    is_error: false,
+                    diff: None,
+                    metadata: Some(json!({
+                        "source_uri": source_uri,
+                        "target_uri": merged_uri,
+                        "moved_edges": moved_edges,
+                    })),
+                });
+            }
             KnowledgeGraphAction::Link => {
                 let from_uri = args
                     .get("from_uri")
@@ -358,15 +460,20 @@ impl Tool for KnowledgeGraphTool {
                     .get("to_uri")
                     .and_then(Value::as_str)
                     .ok_or_else(|| ZenkoError::Tool("`link` requires `to_uri`".into()))?;
-                let kind = args
-                    .get("relation_kind")
-                    .and_then(Value::as_str)
-                    .map(ContextRelationKind::parse)
-                    .unwrap_or(ContextRelationKind::RelatedTo);
+                let kind = match args.get("relation_kind").and_then(Value::as_str) {
+                    Some(raw) => ContextRelationKind::parse_strict(raw).ok_or_else(|| {
+                        ZenkoError::Tool(format!(
+                            "Unknown `relation_kind` `{raw}`. Valid: {}.",
+                            CONTEXT_RELATION_KINDS_ALL.join(", ")
+                        ))
+                    })?,
+                    None => ContextRelationKind::RelatedTo,
+                };
                 let reason = args.get("reason").and_then(Value::as_str).unwrap_or("");
+                let weight = args.get("weight").and_then(Value::as_f64);
                 let rel = self
                     .store
-                    .upsert_context_relation(from_uri, to_uri, kind, reason, None)?;
+                    .upsert_context_relation(from_uri, to_uri, kind, reason, weight)?;
                 return Ok(ToolOutput {
                     content: format!(
                         "Linked `{}` --[{}|EXTRACTED]--> `{}`.",
@@ -379,6 +486,60 @@ impl Tool for KnowledgeGraphTool {
                     metadata: serde_json::to_value(&rel).ok(),
                 });
             }
+            KnowledgeGraphAction::UpdateLink => {
+                let from_uri = args
+                    .get("from_uri")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ZenkoError::Tool("`update_link` requires `from_uri`".into()))?;
+                let to_uri = args
+                    .get("to_uri")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ZenkoError::Tool("`update_link` requires `to_uri`".into()))?;
+                let raw_kind = args
+                    .get("relation_kind")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        ZenkoError::Tool("`update_link` requires `relation_kind`".into())
+                    })?;
+                let kind = ContextRelationKind::parse_strict(raw_kind).ok_or_else(|| {
+                    ZenkoError::Tool(format!(
+                        "Unknown `relation_kind` `{raw_kind}`. Valid: {}.",
+                        CONTEXT_RELATION_KINDS_ALL.join(", ")
+                    ))
+                })?;
+                let new_kind = match args.get("new_relation_kind").and_then(Value::as_str) {
+                    Some(raw) => Some(ContextRelationKind::parse_strict(raw).ok_or_else(|| {
+                        ZenkoError::Tool(format!(
+                            "Unknown `new_relation_kind` `{raw}`. Valid: {}.",
+                            CONTEXT_RELATION_KINDS_ALL.join(", ")
+                        ))
+                    })?),
+                    None => None,
+                };
+                let reason = args.get("reason").and_then(Value::as_str);
+                let weight = args.get("weight").and_then(Value::as_f64);
+                let updated = self.store.update_context_relation(
+                    from_uri, to_uri, kind, new_kind, reason, weight,
+                )?;
+                return Ok(match updated {
+                    Some(rel) => ToolOutput {
+                        content: format!(
+                            "Updated relation `{}` --[{}|w={:.2}]--> `{}`.",
+                            rel.from_uri,
+                            rel.kind.as_str(),
+                            rel.weight,
+                            rel.to_uri
+                        ),
+                        is_error: false,
+                        diff: None,
+                        metadata: serde_json::to_value(&rel).ok(),
+                    },
+                    None => ToolOutput::err(format!(
+                        "No persisted `{}` relation found for `{from_uri}` -> `{to_uri}`.",
+                        kind.as_str()
+                    )),
+                });
+            }
             KnowledgeGraphAction::Unlink => {
                 let from_uri = args
                     .get("from_uri")
@@ -388,11 +549,22 @@ impl Tool for KnowledgeGraphTool {
                     .get("to_uri")
                     .and_then(Value::as_str)
                     .ok_or_else(|| ZenkoError::Tool("`unlink` requires `to_uri`".into()))?;
-                let kind = args
-                    .get("relation_kind")
-                    .and_then(Value::as_str)
-                    .map(ContextRelationKind::parse);
-                let removed = self.store.delete_context_relation(from_uri, to_uri, kind)?;
+                let removed = match args.get("relation_kind").and_then(Value::as_str).map(str::trim) {
+                    Some(raw) if raw.eq_ignore_ascii_case(KG_EDGE_KIND_CO_ACCESSED) => {
+                        self.store.delete_context_coaccess_pair(from_uri, to_uri)?
+                    }
+                    Some(raw) if !raw.is_empty() => {
+                        let kind = ContextRelationKind::parse_strict(raw).ok_or_else(|| {
+                            ZenkoError::Tool(format!(
+                                "Unknown `relation_kind` `{raw}`. Valid: {}, {KG_EDGE_KIND_CO_ACCESSED}.",
+                                CONTEXT_RELATION_KINDS_ALL.join(", ")
+                            ))
+                        })?;
+                        self.store
+                            .delete_context_relation(from_uri, to_uri, Some(kind))?
+                    }
+                    _ => self.store.delete_context_relation(from_uri, to_uri, None)?,
+                };
                 return Ok(ToolOutput::ok(match removed {
                     true => format!("Removed relation `{from_uri}` -> `{to_uri}`."),
                     false => format!("No persisted relation found for `{from_uri}` -> `{to_uri}`."),
@@ -714,7 +886,11 @@ impl Tool for KnowledgeGraphTool {
                 })
             }
             KnowledgeGraphAction::UpsertConcept
+            | KnowledgeGraphAction::UpdateConcept
+            | KnowledgeGraphAction::DeleteConcept
+            | KnowledgeGraphAction::MergeConcepts
             | KnowledgeGraphAction::Link
+            | KnowledgeGraphAction::UpdateLink
             | KnowledgeGraphAction::Unlink => Ok(ToolOutput::err(
                 "Mutating knowledge_graph action already dispatched",
             )),

@@ -1039,6 +1039,8 @@ impl SqliteStore {
         })?;
         if n > 0 {
             self.bump_memory_revision();
+            let uri = format!("{CONTEXT_URI_SCHEME}memories/{id}");
+            let _ = self.invalidate_context_uri_caches(&uri);
         }
         Ok(n > 0)
     }
@@ -1853,6 +1855,8 @@ impl SqliteStore {
         })?;
         if n > 0 {
             self.bump_memory_revision();
+            let uri = format!("{CONTEXT_URI_SCHEME}memories/{id}");
+            let _ = self.purge_context_uri(&uri);
         }
         Ok(n > 0)
     }
@@ -2172,10 +2176,15 @@ impl SqliteStore {
                  FROM sessions s
                  WHERE s.status = 'idle'
                    AND s.parent_session_id IS NULL
+                   AND s.channel NOT IN (?, ?, ?)
                    AND (SELECT COUNT(*) FROM session_events e WHERE e.session_id = s.id AND e.role != 'system') >= ?"
             );
-            let mut binds: Vec<rusqlite::types::Value> =
-                vec![rusqlite::types::Value::Integer(min_events as i64)];
+            let mut binds: Vec<rusqlite::types::Value> = vec![
+                rusqlite::types::Value::Text(zenko_core::SESSION_CHANNEL_EPHEMERAL.into()),
+                rusqlite::types::Value::Text(zenko_core::SESSION_CHANNEL_WORKFLOW.into()),
+                rusqlite::types::Value::Text(zenko_core::SESSION_CHANNEL_DREAM.into()),
+                rusqlite::types::Value::Integer(min_events as i64),
+            ];
             if let Some(ts) = since_ts.map(str::trim).filter(|s| !s.is_empty()) {
                 sql.push_str(" AND s.updated_at > ?");
                 binds.push(rusqlite::types::Value::Text(ts.to_string()));
@@ -2340,6 +2349,8 @@ impl SqliteStore {
                     let _ = tx.execute("DELETE FROM memory_vectors WHERE entry_id = ?1", params![id]);
                     let n = tx.execute("DELETE FROM memory_entries WHERE id = ?1", params![id])?;
                     mem_scrubbed = mem_scrubbed.saturating_add(n);
+                    let mem_uri = format!("{CONTEXT_URI_SCHEME}memories/{id}");
+                    let _ = super::context_graph::purge_context_uri_in_conn(&tx, &mem_uri);
                 }
             }
 
@@ -2477,39 +2488,45 @@ impl SqliteStore {
                 )
                 .unwrap_or(0)
                 .max(0) as usize;
+            let derived_count_sqls = [
+                "SELECT COUNT(*) FROM mental_models WHERE LOWER(title) LIKE ?1 ESCAPE '\\' OR LOWER(summary) LIKE ?1 ESCAPE '\\' OR LOWER(source_uris_json) LIKE ?1 ESCAPE '\\'",
+                "SELECT COUNT(*) FROM context_outcomes WHERE LOWER(uri) LIKE ?1 ESCAPE '\\'",
+                "SELECT COUNT(*) FROM context_coaccess_pairs WHERE LOWER(uri_a) LIKE ?1 ESCAPE '\\' OR LOWER(uri_b) LIKE ?1 ESCAPE '\\'",
+                "SELECT COUNT(*) FROM tame_trust_ledger WHERE LOWER(uri) LIKE ?1 ESCAPE '\\' OR LOWER(last_violation_reason) LIKE ?1 ESCAPE '\\'",
+                "SELECT COUNT(*) FROM research_topics WHERE LOWER(slug) LIKE ?1 ESCAPE '\\' OR LOWER(title) LIKE ?1 ESCAPE '\\' OR LOWER(summary) LIKE ?1 ESCAPE '\\'",
+                "SELECT COUNT(*) FROM research_chunks WHERE LOWER(heading) LIKE ?1 ESCAPE '\\' OR LOWER(content) LIKE ?1 ESCAPE '\\'",
+                "SELECT COUNT(*) FROM mounted_resources WHERE LOWER(slug) LIKE ?1 ESCAPE '\\' OR LOWER(title) LIKE ?1 ESCAPE '\\' OR LOWER(l0_abstract) LIKE ?1 ESCAPE '\\' OR LOWER(l1_overview) LIKE ?1 ESCAPE '\\'",
+                "SELECT COUNT(*) FROM host_app_patterns WHERE LOWER(intent_key) LIKE ?1 ESCAPE '\\' OR LOWER(label) LIKE ?1 ESCAPE '\\' OR LOWER(notes) LIKE ?1 ESCAPE '\\'",
+            ];
+            let mut derived_matched = 0usize;
+            for sql in derived_count_sqls {
+                let c: i64 = tx.query_row(sql, params![&pat], |r| r.get(0)).unwrap_or(0);
+                derived_matched = derived_matched.saturating_add(c.max(0) as usize);
+            }
             let graph_matched = rel_matched
                 .saturating_add(alias_matched)
                 .saturating_add(tier_matched)
-                .saturating_add(jargon_matched);
+                .saturating_add(jargon_matched)
+                .saturating_add(derived_matched);
             let mut graph_scrubbed = 0usize;
             if !dry_run && graph_matched > 0 {
-                graph_scrubbed = graph_scrubbed.saturating_add(tx.execute(
-                    "DELETE FROM context_relations
-                     WHERE LOWER(from_uri) LIKE ?1 ESCAPE '\\'
-                        OR LOWER(to_uri) LIKE ?1 ESCAPE '\\'
-                        OR LOWER(reason) LIKE ?1 ESCAPE '\\'",
-                    params![&pat],
-                )?);
-                graph_scrubbed = graph_scrubbed.saturating_add(tx.execute(
-                    "DELETE FROM context_aliases
-                     WHERE LOWER(alias_uri) LIKE ?1 ESCAPE '\\'
-                        OR LOWER(canonical_uri) LIKE ?1 ESCAPE '\\'
-                        OR LOWER(reason) LIKE ?1 ESCAPE '\\'",
-                    params![&pat],
-                )?);
-                graph_scrubbed = graph_scrubbed.saturating_add(tx.execute(
-                    "DELETE FROM context_tier_cache
-                     WHERE LOWER(uri) LIKE ?1 ESCAPE '\\'
-                        OR LOWER(title) LIKE ?1 ESCAPE '\\'
-                        OR LOWER(l0_abstract) LIKE ?1 ESCAPE '\\'
-                        OR LOWER(l1_overview) LIKE ?1 ESCAPE '\\'",
-                    params![&pat],
-                )?);
-                graph_scrubbed = graph_scrubbed.saturating_add(tx.execute(
-                    "DELETE FROM tool_jargon_aliases
-                     WHERE LOWER(stem) LIKE ?1 ESCAPE '\\'",
-                    params![&pat],
-                )?);
+                for del_sql in [
+                    "DELETE FROM context_relations WHERE LOWER(from_uri) LIKE ?1 ESCAPE '\\' OR LOWER(to_uri) LIKE ?1 ESCAPE '\\' OR LOWER(reason) LIKE ?1 ESCAPE '\\'",
+                    "DELETE FROM context_aliases WHERE LOWER(alias_uri) LIKE ?1 ESCAPE '\\' OR LOWER(canonical_uri) LIKE ?1 ESCAPE '\\' OR LOWER(reason) LIKE ?1 ESCAPE '\\'",
+                    "DELETE FROM context_tier_cache WHERE LOWER(uri) LIKE ?1 ESCAPE '\\' OR LOWER(title) LIKE ?1 ESCAPE '\\' OR LOWER(l0_abstract) LIKE ?1 ESCAPE '\\' OR LOWER(l1_overview) LIKE ?1 ESCAPE '\\'",
+                    "DELETE FROM tool_jargon_aliases WHERE LOWER(stem) LIKE ?1 ESCAPE '\\'",
+                    "DELETE FROM mental_models WHERE LOWER(title) LIKE ?1 ESCAPE '\\' OR LOWER(summary) LIKE ?1 ESCAPE '\\' OR LOWER(source_uris_json) LIKE ?1 ESCAPE '\\'",
+                    "DELETE FROM context_outcomes WHERE LOWER(uri) LIKE ?1 ESCAPE '\\'",
+                    "DELETE FROM context_coaccess_pairs WHERE LOWER(uri_a) LIKE ?1 ESCAPE '\\' OR LOWER(uri_b) LIKE ?1 ESCAPE '\\'",
+                    "DELETE FROM tame_trust_ledger WHERE LOWER(uri) LIKE ?1 ESCAPE '\\' OR LOWER(last_violation_reason) LIKE ?1 ESCAPE '\\'",
+                    "DELETE FROM research_fts WHERE LOWER(title) LIKE ?1 ESCAPE '\\' OR LOWER(content) LIKE ?1 ESCAPE '\\'",
+                    "DELETE FROM research_chunks WHERE LOWER(heading) LIKE ?1 ESCAPE '\\' OR LOWER(content) LIKE ?1 ESCAPE '\\'",
+                    "DELETE FROM research_topics WHERE LOWER(slug) LIKE ?1 ESCAPE '\\' OR LOWER(title) LIKE ?1 ESCAPE '\\' OR LOWER(summary) LIKE ?1 ESCAPE '\\'",
+                    "DELETE FROM mounted_resources WHERE LOWER(slug) LIKE ?1 ESCAPE '\\' OR LOWER(title) LIKE ?1 ESCAPE '\\' OR LOWER(l0_abstract) LIKE ?1 ESCAPE '\\' OR LOWER(l1_overview) LIKE ?1 ESCAPE '\\'",
+                    "DELETE FROM host_app_patterns WHERE LOWER(intent_key) LIKE ?1 ESCAPE '\\' OR LOWER(label) LIKE ?1 ESCAPE '\\' OR LOWER(notes) LIKE ?1 ESCAPE '\\'",
+                ] {
+                    graph_scrubbed = graph_scrubbed.saturating_add(tx.execute(del_sql, params![&pat])?);
+                }
             }
 
             // Record durable SuppressionTombstone directly (skipping memory_fts so it never surfaces in search)
@@ -2606,6 +2623,14 @@ impl SqliteStore {
                 "SELECT COUNT(*) FROM context_aliases WHERE LOWER(alias_uri) LIKE ?1 ESCAPE '\\' OR LOWER(canonical_uri) LIKE ?1 ESCAPE '\\' OR LOWER(reason) LIKE ?1 ESCAPE '\\'",
                 "SELECT COUNT(*) FROM context_tier_cache WHERE LOWER(uri) LIKE ?1 ESCAPE '\\' OR LOWER(title) LIKE ?1 ESCAPE '\\' OR LOWER(l0_abstract) LIKE ?1 ESCAPE '\\' OR LOWER(l1_overview) LIKE ?1 ESCAPE '\\'",
                 "SELECT COUNT(*) FROM tool_jargon_aliases WHERE LOWER(stem) LIKE ?1 ESCAPE '\\'",
+                "SELECT COUNT(*) FROM mental_models WHERE LOWER(title) LIKE ?1 ESCAPE '\\' OR LOWER(summary) LIKE ?1 ESCAPE '\\' OR LOWER(source_uris_json) LIKE ?1 ESCAPE '\\'",
+                "SELECT COUNT(*) FROM context_outcomes WHERE LOWER(uri) LIKE ?1 ESCAPE '\\'",
+                "SELECT COUNT(*) FROM context_coaccess_pairs WHERE LOWER(uri_a) LIKE ?1 ESCAPE '\\' OR LOWER(uri_b) LIKE ?1 ESCAPE '\\'",
+                "SELECT COUNT(*) FROM tame_trust_ledger WHERE LOWER(uri) LIKE ?1 ESCAPE '\\' OR LOWER(last_violation_reason) LIKE ?1 ESCAPE '\\'",
+                "SELECT COUNT(*) FROM research_topics WHERE LOWER(slug) LIKE ?1 ESCAPE '\\' OR LOWER(title) LIKE ?1 ESCAPE '\\' OR LOWER(summary) LIKE ?1 ESCAPE '\\'",
+                "SELECT COUNT(*) FROM research_chunks WHERE LOWER(heading) LIKE ?1 ESCAPE '\\' OR LOWER(content) LIKE ?1 ESCAPE '\\'",
+                "SELECT COUNT(*) FROM mounted_resources WHERE LOWER(slug) LIKE ?1 ESCAPE '\\' OR LOWER(title) LIKE ?1 ESCAPE '\\' OR LOWER(l0_abstract) LIKE ?1 ESCAPE '\\' OR LOWER(l1_overview) LIKE ?1 ESCAPE '\\'",
+                "SELECT COUNT(*) FROM host_app_patterns WHERE LOWER(intent_key) LIKE ?1 ESCAPE '\\' OR LOWER(label) LIKE ?1 ESCAPE '\\' OR LOWER(notes) LIKE ?1 ESCAPE '\\'",
             ] {
                 let c: i64 = conn.query_row(sql, params![&pat], |r| r.get(0)).unwrap_or(0);
                 total = total.saturating_add(c.max(0) as usize);

@@ -316,6 +316,12 @@ pub async fn api_delete_skill(
     match state.runtime.snapshots.delete_skill(&slug) {
         Ok(ok) => {
             if ok {
+                let skill_uri = format!(
+                    "{}skills/{}",
+                    zenko_core::CONTEXT_URI_SCHEME,
+                    slug.trim().to_ascii_lowercase()
+                );
+                let _ = state.runtime.store.purge_context_uri(&skill_uri);
                 state
                     .runtime
                     .notify_skill_updated(&slug, "deleted", "deleted");

@@ -88,6 +88,51 @@ impl SqliteStore {
         Ok(session)
     }
 
+    /// Creates an isolated workflow stage session (`channel = "workflow"`) optionally linked to
+    /// its triggering `parent_session_id` so internal stage loops never pollute user chat history,
+    /// Dream scans, skill lift baselines, or recursive end-of-turn miners.
+    pub fn create_workflow_stage_session(
+        &self,
+        title: &str,
+        parent_session_id: Option<&str>,
+        workspace_dir: &str,
+        permission_mode: PermissionMode,
+    ) -> Result<Session> {
+        let now = Utc::now();
+        let session = Session {
+            id: new_id(),
+            title: title.to_string(),
+            channel: zenko_core::SESSION_CHANNEL_WORKFLOW.to_string(),
+            external_chat_id: None,
+            external_thread_id: None,
+            model_override: None,
+            permission_mode,
+            status: SessionStatus::Idle,
+            head_event_id: None,
+            frozen_system_hash: None,
+            workspace_dir: Some(workspace_dir.to_string()),
+            parent_session_id: parent_session_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from),
+            agent_role: None,
+            agent_depth: 1,
+            worktree_path: None,
+            worktree_branch: None,
+            project_id: None,
+            pinned: false,
+            locked: false,
+            archived: false,
+            subagent_count: 0,
+            total_tokens: 0,
+            total_cost_usd: 0.0,
+            created_at: now,
+            updated_at: now,
+        };
+        self.insert_session_row(&session)?;
+        Ok(session)
+    }
+
     fn insert_session_row(&self, session: &Session) -> Result<()> {
         self.with_conn(|conn| {
             conn.execute(
@@ -196,7 +241,8 @@ impl SqliteStore {
     }
 
     /// Lists top-level user/channel root chats (`parent_session_id IS NULL`) excluding
-    /// ephemeral Temporary Chats, ordered with pinned chats first and archived chats last.
+    /// ephemeral Temporary Chats and internal automation channels (`workflow`, `dream`),
+    /// ordered with pinned chats first and archived chats last.
     pub fn list_root_sessions(&self, limit: usize) -> Result<Vec<Session>> {
         let sql = format!(
             "SELECT {SESSION_SELECT_COLS_JOINED}
@@ -204,14 +250,19 @@ impl SqliteStore {
              LEFT JOIN (SELECT parent_session_id, COUNT(*) AS cnt FROM subagents GROUP BY parent_session_id) sa_cnt
                ON sa_cnt.parent_session_id = s.id
              WHERE s.parent_session_id IS NULL
-               AND s.channel != ?2
+               AND s.channel NOT IN (?2, ?3, ?4)
              ORDER BY s.archived ASC, s.pinned DESC, s.updated_at DESC
              LIMIT ?1"
         );
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(
-                params![limit as i64, zenko_core::SESSION_CHANNEL_EPHEMERAL],
+                params![
+                    limit as i64,
+                    zenko_core::SESSION_CHANNEL_EPHEMERAL,
+                    zenko_core::SESSION_CHANNEL_WORKFLOW,
+                    zenko_core::SESSION_CHANNEL_DREAM,
+                ],
                 row_to_session,
             )?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -425,6 +476,10 @@ impl SqliteStore {
             conn.execute("DELETE FROM session_events_fts WHERE session_id = ?1", params![id])?;
             conn.execute("DELETE FROM sessions WHERE id = ?1", params![id])
         })?;
+        if n > 0 {
+            let uri = format!("{CONTEXT_URI_SCHEME}sessions/{id}");
+            let _ = self.purge_context_uri(&uri);
+        }
         Ok(n > 0)
     }
 

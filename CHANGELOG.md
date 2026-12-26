@@ -4,6 +4,23 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.319] - 2026-12-26
+
+Shipped **Phase 1: Knowledge Graph, ContextFS & Workflow Data Integrity, Cascade Hygiene & Session Isolation** (zero hardcoding, zero regex, zero `/commands`, zero production `.unwrap()`).
+
+### Canonical Memory URIs, Cascade Deletes & Full Erasure Hygiene (`crates/zenko-memory/src/sqlite/{mod,wave4,context_graph,memories,sessions,research_vault,host_env}.rs`, `crates/zenko-memory/src/context_fs.rs`, `crates/zenko-runtime/src/runtime/{mod,ipc,turn}.rs`, `crates/zenko-webui/src/api/memory_skills_automation.rs`)
+- **Fixed Wave 4 `zenko://memories/entry/<id>` URI Split:** Switched `wave4.rs` (`extend_memory` / `derive_memory`) to canonical `zenko://memories/<id>`, added an idempotent SQLite startup self-heal migration rewriting legacy `memories/entry/` rows across all overlay tables, and extended `propagate_supersession_staleness` to resolve aliases and traverse `extends` & `derives`.
+- **Unified `purge_context_uri` Cascade Cleanup:** Added `SqliteStore::purge_context_uri` (cleaning `context_relations`, `context_aliases`, `context_outcomes`, `context_coaccess_pairs`, `tame_trust_ledger`, `context_tier_cache`, and invalidating touching `mental_models` while preserving intentional merge redirect aliases) and wired it into memory, session, research topic, host dir/pattern, mounted resource, skill, and workflow deletions — plus full 10-layer semantic erasure coverage across derived graph/research/host tables.
+- **Resolved Standalone Research Source URIs:** Updated `resolve_research_node` to render `zenko://research/source:<domain>` staged sources cleanly instead of returning `NotFound`.
+
+### Knowledge Graph Full CRUD, Multi-Edge Preservation & PMI Unlink Fix (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-memory/src/knowledge_graph.rs`, `crates/zenko-tools/src/knowledge_graph_tool.rs`, `crates/zenko-webui/src/{lib,api/knowledge_graph}.rs`, `webui/src/components/views/KnowledgeGraphView.tsx`)
+- **Prevented Structural Edge Eviction & Multi-Edge Collapse:** Raised `list_recent_context_relations` cap from `100` to `1,000` (`CONTEXT_RELATIONS_MAX_LIST_LIMIT`) while prioritizing non-session structural/user edges ahead of `zenko://sessions/*` provenance chatter; keyed graph deduplication by `(from, to, kind)` so distinct typed relations between the same endpoints survive intact.
+- **Fixed Concept Corruption & Added Full CRUD:** Replaced additive-merge header duplication in `upsert_knowledge_concept` with clean in-place structured updates + stale parent-edge cleanup, and added `update_concept`, `delete_concept`, `merge_concepts` (with edge repointing & rename-proof alias), and `update_link` across `knowledge_graph` tool and `/api/graph/*` endpoints.
+- **Fixed `co_accessed` PMI Unlink & Strict Relation Parsing:** Added `ContextRelationKind::parse_strict`, `delete_context_coaccess_pair`, alias-resolved `delete_context_relation`, URI scheme validation on `upsert_context_relation`, and aligned all 9 relation kinds (`extends`, `derives` included) in tool schema and `KnowledgeGraphView`.
+
+### Workflow Sub-Session Isolation (`crates/zenko-memory/src/sqlite/sessions.rs`, `crates/zenko-runtime/src/{workflows,runtime/turn}.rs`)
+- **Eliminated Root Chat & Dream Pollution:** Added `create_workflow_stage_session` (`channel = "workflow"`, linked to triggering `parent_session_id`) and excluded `INTERNAL_NON_USER_CHANNELS` (`ephemeral`, `workflow`, `dream`) from `list_root_sessions`, `list_sessions_for_dream`, and end-of-turn `skill_lift` / `case_miner` / `workflow_miner` / `economy` / `dream_notify` triggers.
+
 ## [0.1.318] - 2026-12-26
 
 Shipped **Generalized Operational & Host-App Auto-Workflow Mining (AWM) + Automatic Verified Post-Launch Pattern Enrichment** (zero hardcoding, zero regex, zero `if/else` ladders, zero production `.unwrap()`).

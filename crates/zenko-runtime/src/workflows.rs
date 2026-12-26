@@ -68,10 +68,12 @@ fn format_upstream_context(
     parts.join("\n\n")
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_single_stage(
     runtime: &Arc<AgentRuntime>,
     workflow_slug: &str,
     stage: &WorkflowStage,
+    caller_session_id: Option<&str>,
     workspace_dir: &Path,
     goal_override: Option<&str>,
     upstream_outputs: &HashMap<String, String>,
@@ -158,16 +160,12 @@ async fn run_single_stage(
                 goal_override,
                 repair_feedback,
             );
-            let stage_session = runtime.store.create_session(
+            let stage_session = runtime.store.create_workflow_stage_session(
                 &format!("Workflow `{workflow_slug}` · {}", stage.id),
-                "workflow",
-                None,
-                None,
+                caller_session_id,
+                &workspace_dir.display().to_string(),
                 cfg.policy.mode,
             )?;
-            let _ = runtime
-                .store
-                .set_session_workspace(&stage_session.id, &workspace_dir.display().to_string());
             let directive = stage.skill_slug.as_deref().map(|sk| {
                 format!(
                     "Workflow stage `{}` contract: follow `{}skills/{sk}` and stay strictly within this stage objective.",
@@ -394,6 +392,7 @@ pub async fn execute_workflow(
                             runtime,
                             wf_slug,
                             stage,
+                            caller_session_id,
                             workspace_dir,
                             goal_ref,
                             out_ref,
@@ -467,6 +466,7 @@ pub async fn execute_workflow(
                     runtime,
                     &spec.slug,
                     stage,
+                    caller_session_id,
                     workspace_dir,
                     effective_goal.as_deref(),
                     &outputs_by_id,
@@ -503,6 +503,7 @@ pub async fn execute_workflow(
                     runtime,
                     &spec.slug,
                     repair_stage,
+                    caller_session_id,
                     workspace_dir,
                     effective_goal.as_deref(),
                     &outputs_by_id,

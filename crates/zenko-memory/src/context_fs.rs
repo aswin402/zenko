@@ -1155,6 +1155,52 @@ fn resolve_research_node(
         ));
     }
 
+    if let Some(domain_raw) = subpath.strip_prefix("source:") {
+        let target_domain = domain_raw.trim().to_ascii_lowercase();
+        let sources: Vec<_> = store
+            .list_research_sources(false, true, 64)?
+            .into_iter()
+            .filter(|s| {
+                s.domain.eq_ignore_ascii_case(&target_domain)
+                    || s.canonical_url.to_ascii_lowercase().contains(&target_domain)
+            })
+            .collect();
+        if sources.is_empty() {
+            return Err(ZenkoError::NotFound(format!(
+                "staged research source `{subpath}` not found under zenko://research/"
+            )));
+        }
+        let mut raw = format!("# Staged Research Sources (`{target_domain}`)\n\n");
+        for src in &sources {
+            raw.push_str(&format!(
+                "## {}\n- **URL:** {}\n- **Tier:** {} | **Score:** {:.2} | **Verified:** {}\n\n",
+                src.title,
+                src.canonical_url,
+                src.source_tier.as_str(),
+                src.value_score,
+                src.last_verified_at.format("%Y-%m-%d")
+            ));
+            if let Ok(chunks) = store.get_research_source_chunks(&src.canonical_url) {
+                for ch in chunks.into_iter().take(4) {
+                    if !ch.heading_path.trim().is_empty() {
+                        raw.push_str(&format!("### {}\n", ch.heading_path.trim()));
+                    }
+                    raw.push_str(&format!("{}\n\n", compact_preview(&ch.content, 600)));
+                }
+            }
+        }
+        return Ok(build_node_view(
+            store,
+            research_uri(subpath),
+            format!("Staged Source: {target_domain}"),
+            Some(ContextRoot::Research),
+            false,
+            tier,
+            &raw,
+            Vec::new(),
+        ));
+    }
+
     let Some(detail) = store.get_research_topic(subpath, false)? else {
         return Err(ZenkoError::NotFound(format!(
             "research topic `{subpath}` not found under zenko://research/"
