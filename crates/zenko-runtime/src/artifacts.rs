@@ -232,6 +232,85 @@ pub async fn persist_raw_ccr_artifact(
     }
 }
 
+/// Maps common image/media MIME types to deterministic file extensions (zero regex).
+pub fn mime_extension_for_media(mime: &str) -> &'static str {
+    let base = mime
+        .split(';')
+        .next()
+        .unwrap_or(mime)
+        .trim()
+        .to_ascii_lowercase();
+    match base.as_str() {
+        "image/png" => "png",
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "image/svg+xml" => "svg",
+        "application/pdf" => "pdf",
+        _ => "bin",
+    }
+}
+
+/// Content-addressed idempotent persistence for historical multimodal attachments (`MediaFrame`),
+/// writing raw decoded bytes once (`0600`) under `<data_dir>/artifacts/<session_id>/media_<sha16>.<ext>`
+/// so Stage-A/B media stubs remain 100% lossless and reloadable without busting Zone-1 KV prefixes.
+/// Returns `(artifact_handle, short_sha10, raw_byte_len)`.
+pub fn persist_media_artifact_sync(
+    data_dir: &Path,
+    session_id: &str,
+    mime_type: &str,
+    data_base64: &str,
+) -> Option<(String, String, usize)> {
+    use base64::Engine as _;
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    hasher.update(data_base64.as_bytes());
+    let hex_digest = hex::encode(hasher.finalize());
+    let sha16 = hex_digest.get(..16).unwrap_or(&hex_digest);
+    let sha10 = hex_digest.get(..10).unwrap_or(&hex_digest).to_string();
+
+    let safe_sid = sanitize_segment(session_id);
+    let ext = mime_extension_for_media(mime_type);
+    let filename = format!("{}{sha16}.{ext}", zenko_core::MEDIA_ARTIFACT_FILENAME_PREFIX);
+    let rel_handle = format!("{ARTIFACT_PATH_PREFIX}{safe_sid}/{filename}");
+    let session_dir = data_dir.join(ARTIFACTS_DIR_NAME).join(&safe_sid);
+    let abs_path = session_dir.join(&filename);
+
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(data_base64.trim())
+        .unwrap_or_else(|_| data_base64.as_bytes().to_vec());
+    let raw_bytes = decoded.len();
+
+    if abs_path.exists() {
+        return Some((rel_handle, sha10, raw_bytes));
+    }
+    if std::fs::create_dir_all(&session_dir).is_err() {
+        return None;
+    }
+    let tmp_path = session_dir.join(format!(".{filename}.tmp"));
+    let write_ok = {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(FILE_MODE_OWNER_ONLY);
+        }
+        opts.open(&tmp_path)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, &decoded))
+            .and_then(|()| std::fs::rename(&tmp_path, &abs_path))
+            .is_ok()
+    };
+    match write_ok {
+        true => Some((rel_handle, sha10, raw_bytes)),
+        false => {
+            let _ = std::fs::remove_file(&tmp_path);
+            None
+        }
+    }
+}
+
 /// Computes a deterministic content-addressed CCR handle (`ccr_<16-hex>`) from SHA-256.
 pub fn compute_ccr_handle(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};

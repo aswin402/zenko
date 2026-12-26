@@ -154,6 +154,63 @@ impl ContextBridge for RuntimeContextBridge {
         rt.request_focused_compaction(session_id, focus_query).await
     }
 
+    fn pin_context_with_lease(
+        &self,
+        session_id: &str,
+        target: &str,
+        reason: &str,
+        ttl_turns: Option<u64>,
+    ) -> Result<zenko_core::ContextPinLease> {
+        let Some(rt) = self.upgrade() else {
+            return Err(ZenkoError::Config(
+                "runtime context bridge unavailable".into(),
+            ));
+        };
+        rt.pin_context_with_lease(session_id, target, reason, ttl_turns)
+    }
+
+    fn unpin_context(&self, session_id: &str, target: &str) -> Result<bool> {
+        let Some(rt) = self.upgrade() else {
+            return Err(ZenkoError::Config(
+                "runtime context bridge unavailable".into(),
+            ));
+        };
+        rt.unpin_context(session_id, target)
+    }
+
+    fn list_context_pins(&self, session_id: &str) -> Vec<zenko_core::ContextPinLease> {
+        let Some(rt) = self.upgrade() else {
+            return Vec::new();
+        };
+        rt.list_context_pins(session_id)
+    }
+
+    async fn trigger_markov_horizon_reset(
+        &self,
+        session_id: &str,
+        focus_note: Option<&str>,
+    ) -> Result<String> {
+        let Some(rt) = self.upgrade() else {
+            return Err(ZenkoError::Config(
+                "runtime context bridge unavailable".into(),
+            ));
+        };
+        rt.trigger_markov_horizon_reset(session_id, focus_note)
+            .await
+    }
+
+    async fn export_universal_handoff_packet(
+        &self,
+        session_id: &str,
+    ) -> Result<zenko_core::UniversalHandoffPacket> {
+        let Some(rt) = self.upgrade() else {
+            return Err(ZenkoError::Config(
+                "runtime context bridge unavailable".into(),
+            ));
+        };
+        rt.export_universal_handoff_packet(session_id).await
+    }
+
     async fn retrieve_ranked_context(
         &self,
         session_id: &str,

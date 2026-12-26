@@ -918,6 +918,14 @@ pub fn microcompact_messages_guarded_with_protected(
     )
 }
 
+/// Optional disk archival target allowing Stage-A media stubs to persist raw image bytes
+/// content-addressed once under `artifact:<session>/media_<sha16>.<ext>` (lossless recovery!).
+#[derive(Debug, Clone, Copy)]
+pub struct MediaStubArchiveContext<'a> {
+    pub data_dir: &'a std::path::Path,
+    pub session_id: &'a str,
+}
+
 /// Pricing-adaptive Ski-Rental Stage-A microcompaction with SSA cyclic working-set protection
 /// and resolved-failure error-trace collapse.
 #[allow(clippy::too_many_arguments)]
@@ -934,6 +942,39 @@ pub fn microcompact_messages_ski_rental(
     ski_policy: SkiRentalCachePolicy,
     protected_paths: &BTreeSet<String>,
     resolved_failure_call_ids: &BTreeSet<String>,
+) -> (Vec<ChatMessage>, MicrocompactStats) {
+    microcompact_messages_ski_rental_with_media(
+        messages,
+        context_window,
+        reserve_output_tokens,
+        prefix_tokens,
+        trigger_ratio,
+        stage_b_ratio,
+        bytes_per_tok,
+        prev_cut_units,
+        enforce_cache_roi,
+        ski_policy,
+        protected_paths,
+        resolved_failure_call_ids,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn microcompact_messages_ski_rental_with_media(
+    messages: Vec<ChatMessage>,
+    context_window: u64,
+    reserve_output_tokens: u32,
+    prefix_tokens: usize,
+    trigger_ratio: f64,
+    stage_b_ratio: f64,
+    bytes_per_tok: f64,
+    prev_cut_units: usize,
+    enforce_cache_roi: bool,
+    ski_policy: SkiRentalCachePolicy,
+    protected_paths: &BTreeSet<String>,
+    resolved_failure_call_ids: &BTreeSet<String>,
+    media_ctx: Option<MediaStubArchiveContext<'_>>,
 ) -> (Vec<ChatMessage>, MicrocompactStats) {
     let ratio = trigger_ratio.clamp(0.25, 0.90);
     let usable = usable_input_window(context_window, reserve_output_tokens);
@@ -1010,13 +1051,14 @@ pub fn microcompact_messages_ski_rental(
         _ => candidate_cut,
     };
 
-    apply_microcompact_to_units_ext(
+    apply_microcompact_to_units_with_media(
         units,
         protected_start,
         held_cut,
         bytes_per_tok,
         protected_paths,
         resolved_failure_call_ids,
+        media_ctx,
     )
 }
 
@@ -1031,13 +1073,14 @@ fn is_path_in_protected_working_set(target: &str, protected: &BTreeSet<String>) 
     })
 }
 
-fn apply_microcompact_to_units_ext(
+fn apply_microcompact_to_units_with_media(
     mut units: Vec<ExchangeUnit>,
     protected_start: usize,
     fallback_cut: usize,
     bytes_per_tok: f64,
     protected_paths: &BTreeSet<String>,
     resolved_failure_call_ids: &BTreeSet<String>,
+    media_ctx: Option<MediaStubArchiveContext<'_>>,
 ) -> (Vec<ChatMessage>, MicrocompactStats) {
     let mut stats = MicrocompactStats {
         cut_units: protected_start,
@@ -1120,9 +1163,7 @@ fn apply_microcompact_to_units_ext(
                     else {
                         continue;
                     };
-                    if eff_label == TOOL_READ_FILE
-                        && is_path_in_protected_working_set(&target, protected_paths)
-                    {
+                    if is_path_in_protected_working_set(&target, protected_paths) {
                         continue;
                     }
                     let orig_bytes = msg.content.len();
@@ -1166,23 +1207,48 @@ fn apply_microcompact_to_units_ext(
                     stats.tokens_saved += saved;
                 }
                 EventRole::User => {
-                    // Cache-safe progressive multimodal tiering: collapse historical raw base64
-                    // screenshots strictly on quantized cut boundaries into compact metadata stubs.
+                    // Cache-safe progressive lossless multimodal tiering (`MediaFrame`):
+                    // persist raw bytes once content-addressed under `artifact:<sid>/media_<sha16>.<ext>`
+                    // strictly on quantized cut boundaries and replace with a compact Zone-1 stub.
                     if !msg.images.is_empty() {
                         let mut stubs = Vec::with_capacity(msg.images.len());
                         let mut img_toks_saved = 0usize;
                         for img in &msg.images {
-                            let approx_bytes = (img.data_base64.len() * 3) / 4;
                             img_toks_saved +=
-                                estimate_image_tokens(img).saturating_sub(24);
-                            let mut h = sha2::Sha256::new();
-                            sha2::Digest::update(&mut h, img.data_base64.as_bytes());
-                            let short_hash = hex::encode(sha2::Digest::finalize(h));
-                            let short = short_hash.get(..10).unwrap_or(&short_hash);
-                            stubs.push(format!(
-                                "{} mime={} bytes={} sha256={}]",
-                                zenko_core::MEDIA_STUB_MARKER, img.mime_type, approx_bytes, short
-                            ));
+                                estimate_image_tokens(img).saturating_sub(28);
+                            let archived = media_ctx.and_then(|mc| {
+                                crate::artifacts::persist_media_artifact_sync(
+                                    mc.data_dir,
+                                    mc.session_id,
+                                    &img.mime_type,
+                                    &img.data_base64,
+                                )
+                            });
+                            let stub = match archived {
+                                Some((handle, short, raw_bytes)) => format!(
+                                    "{} mime={} bytes={} sha256={} ref={}]",
+                                    zenko_core::MEDIA_STUB_MARKER,
+                                    img.mime_type,
+                                    raw_bytes,
+                                    short,
+                                    handle
+                                ),
+                                None => {
+                                    let approx_bytes = (img.data_base64.len() * 3) / 4;
+                                    let mut h = sha2::Sha256::new();
+                                    sha2::Digest::update(&mut h, img.data_base64.as_bytes());
+                                    let short_hash = hex::encode(sha2::Digest::finalize(h));
+                                    let short = short_hash.get(..10).unwrap_or(&short_hash);
+                                    format!(
+                                        "{} mime={} bytes={} sha256={}]",
+                                        zenko_core::MEDIA_STUB_MARKER,
+                                        img.mime_type,
+                                        approx_bytes,
+                                        short
+                                    )
+                                }
+                            };
+                            stubs.push(stub);
                         }
                         msg.images.clear();
                         if !msg.content.is_empty() {
@@ -1246,6 +1312,24 @@ pub fn microcompact_messages_at_pinned_cut_ext(
     protected_paths: &BTreeSet<String>,
     resolved_failure_call_ids: &BTreeSet<String>,
 ) -> (Vec<ChatMessage>, MicrocompactStats) {
+    microcompact_messages_at_pinned_cut_with_media(
+        messages,
+        bytes_per_tok,
+        pinned_cut_units,
+        protected_paths,
+        resolved_failure_call_ids,
+        None,
+    )
+}
+
+pub fn microcompact_messages_at_pinned_cut_with_media(
+    messages: Vec<ChatMessage>,
+    bytes_per_tok: f64,
+    pinned_cut_units: usize,
+    protected_paths: &BTreeSet<String>,
+    resolved_failure_call_ids: &BTreeSet<String>,
+    media_ctx: Option<MediaStubArchiveContext<'_>>,
+) -> (Vec<ChatMessage>, MicrocompactStats) {
     if pinned_cut_units == 0 {
         return (messages, MicrocompactStats::default());
     }
@@ -1258,14 +1342,395 @@ pub fn microcompact_messages_at_pinned_cut_ext(
             MicrocompactStats::default(),
         );
     }
-    apply_microcompact_to_units_ext(
+    apply_microcompact_to_units_with_media(
         units,
         cut,
         cut,
         bytes_per_tok,
         protected_paths,
         resolved_failure_call_ids,
+        media_ctx,
     )
+}
+
+// ─── LATTICE Wave A: Ski-Rental clear_thinking, Agent-R Detour Fold, MediaFrame Ref,
+//     Zero-Duplication Backstop & Zero-LLM Markov Horizon Reset ────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClearThinkingDecision {
+    Keep,
+    ClearPiggybacked,
+    ClearBreakeven,
+}
+
+/// Evaluates LATTICE's Ski-Rental amortized `clear_thinking` breakeven inequality:
+/// clears historical `reasoning_content` for free when piggybacked on a compaction cut,
+/// or strictly when remaining cached-reasoning rent exceeds one-time suffix recompute cost.
+pub fn evaluate_clear_thinking_breakeven(
+    historical_reasoning_tokens: usize,
+    suffix_tokens: usize,
+    policy: &SkiRentalCachePolicy,
+    on_compaction_cut: bool,
+) -> ClearThinkingDecision {
+    if historical_reasoning_tokens == 0 {
+        return ClearThinkingDecision::Keep;
+    }
+    if on_compaction_cut {
+        return ClearThinkingDecision::ClearPiggybacked;
+    }
+    if historical_reasoning_tokens < zenko_core::CLEAR_THINKING_MIN_REASONING_TOKENS {
+        return ClearThinkingDecision::Keep;
+    }
+    if !policy.supports_prompt_caching {
+        return ClearThinkingDecision::ClearBreakeven;
+    }
+    if policy.expected_remaining_turns < zenko_core::CLEAR_THINKING_MIN_REMAINING_TURNS {
+        return ClearThinkingDecision::Keep;
+    }
+    let read_ratio = policy.cache_read_ratio.clamp(0.01, 0.99);
+    let write_delta = (1.0 - read_ratio).max(0.01);
+    let rent = (policy.expected_remaining_turns as f64)
+        * read_ratio
+        * (historical_reasoning_tokens as f64);
+    let buy = write_delta * (suffix_tokens as f64);
+    match rent > buy {
+        true => ClearThinkingDecision::ClearBreakeven,
+        false => ClearThinkingDecision::Keep,
+    }
+}
+
+/// Applies Ski-Rental amortized `clear_thinking` strictly to completed assistant turns BEFORE
+/// the latest user message, preserving active-turn reasoning and avoiding pointless KV busts.
+pub fn apply_amortized_clear_thinking(
+    messages: &mut [ChatMessage],
+    policy: &SkiRentalCachePolicy,
+    on_compaction_cut: bool,
+    bytes_per_tok: f64,
+) -> (ClearThinkingDecision, usize) {
+    let Some(last_user_idx) = messages
+        .iter()
+        .rposition(|m| m.role == EventRole::User)
+    else {
+        return (ClearThinkingDecision::Keep, 0);
+    };
+    let mut earliest_reasoning_idx: Option<usize> = None;
+    let mut historical_reasoning_tokens = 0usize;
+    for (idx, msg) in messages.iter().enumerate().take(last_user_idx) {
+        if msg.role == EventRole::Assistant
+            && let Some(ref rc) = msg.reasoning_content
+            && !rc.trim().is_empty()
+        {
+            if earliest_reasoning_idx.is_none() {
+                earliest_reasoning_idx = Some(idx);
+            }
+            historical_reasoning_tokens = historical_reasoning_tokens
+                .saturating_add(bytes_to_tokens(rc.len(), bytes_per_tok));
+        }
+    }
+    let Some(first_idx) = earliest_reasoning_idx else {
+        return (ClearThinkingDecision::Keep, 0);
+    };
+    let suffix_tokens = estimate_messages_tokens_calibrated(&messages[first_idx..], bytes_per_tok);
+    let decision = evaluate_clear_thinking_breakeven(
+        historical_reasoning_tokens,
+        suffix_tokens,
+        policy,
+        on_compaction_cut,
+    );
+    match decision {
+        ClearThinkingDecision::Keep => (ClearThinkingDecision::Keep, 0),
+        ClearThinkingDecision::ClearPiggybacked | ClearThinkingDecision::ClearBreakeven => {
+            let mut reclaimed = 0usize;
+            for msg in messages.iter_mut().take(last_user_idx) {
+                if msg.role == EventRole::Assistant
+                    && let Some(rc) = msg.reasoning_content.take()
+                {
+                    reclaimed = reclaimed.saturating_add(bytes_to_tokens(rc.len(), bytes_per_tok));
+                }
+            }
+            (decision, reclaimed)
+        }
+    }
+}
+
+/// Extracts the most recent lossless `artifact:` handle from stubbed Zone-1 `[zenko_media_stub ...]`
+/// blocks (when the newest user turn has no raw image attached) so Tier-3 can point to it cleanly.
+pub fn extract_latest_active_media_stub_ref(messages: &[ChatMessage]) -> Option<String> {
+    if messages
+        .iter()
+        .rev()
+        .find(|m| m.role == EventRole::User)
+        .is_some_and(|m| !m.images.is_empty())
+    {
+        return None;
+    }
+    for msg in messages.iter().rev() {
+        if msg.role != EventRole::User || !msg.content.contains(zenko_core::MEDIA_STUB_MARKER) {
+            continue;
+        }
+        for line in msg.content.lines().rev() {
+            if !line.starts_with(zenko_core::MEDIA_STUB_MARKER) {
+                continue;
+            }
+            if let Some(pos) = line.find("ref=") {
+                let rest = &line[pos + 4..];
+                let handle = rest
+                    .split(|c: char| c == ']' || c.is_whitespace())
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                if handle.starts_with(zenko_core::ARTIFACT_PATH_PREFIX) {
+                    return Some(handle.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Zero-duplication Host Backstop check: returns `true` when the active user request is still
+/// present verbatim inside Zone-1 `EventRole::User` messages (so Tier-3 need not repeat it).
+pub fn is_user_ask_live_in_messages(messages: &[ChatMessage], ask_text: &str) -> bool {
+    let needle = ask_text.trim();
+    if needle.is_empty() {
+        return true;
+    }
+    let anchor: String = needle.chars().take(120).collect();
+    messages
+        .iter()
+        .any(|m| m.role == EventRole::User && m.content.contains(&anchor))
+}
+
+fn is_tool_message_error_like(msg: &ChatMessage) -> bool {
+    if msg.role != EventRole::Tool {
+        return false;
+    }
+    let trimmed = msg.content.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    trimmed.starts_with("Error:")
+        || trimmed.starts_with("Denied ")
+        || trimmed.starts_with("Tool `")
+        || lower.contains("exit code ")
+        || lower.contains("exit status:")
+        || lower.contains("command failed")
+        || lower.contains("error[e")
+        || lower.contains("traceback (most recent")
+        || lower.contains("failed:")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoopDetourFoldReport {
+    pub ancestor_index: usize,
+    pub collapsed_calls: usize,
+    pub tokens_saved: usize,
+    pub signatures: Vec<String>,
+}
+
+/// Agent-R `lowest_clean_ancestor`: locates the message index immediately preceding an active
+/// trailing failing tool-call detour (`>= LOOP_DETOUR_MIN_ERROR_STREAK` error tool messages
+/// with no intervening user turn or clean non-error tool success).
+pub fn find_lowest_clean_ancestor_index(messages: &[ChatMessage]) -> Option<usize> {
+    let mut error_tool_count = 0usize;
+    let mut earliest_error_idx: Option<usize> = None;
+
+    for (idx, msg) in messages.iter().enumerate().rev() {
+        match msg.role {
+            EventRole::User | EventRole::System => break,
+            EventRole::Tool => match is_tool_message_error_like(msg) {
+                true => {
+                    error_tool_count += 1;
+                    earliest_error_idx = Some(idx);
+                }
+                false => break,
+            },
+            EventRole::Assistant => {
+                // Assistant calling tools that failed belongs to the same failing detour.
+                if msg.tool_calls.is_empty() && error_tool_count > 0 {
+                    break;
+                }
+            }
+        }
+    }
+
+    match (
+        error_tool_count >= zenko_core::LOOP_DETOUR_MIN_ERROR_STREAK,
+        earliest_error_idx,
+    ) {
+        (true, Some(first_err)) => Some(first_err.saturating_sub(1)),
+        _ => None,
+    }
+}
+
+/// Collapses poisoned trailing failing tool outputs strictly AFTER `lowest_clean_ancestor` into
+/// compact protocol-safe stubs preserving distinct error signatures so the model pivots cleanly
+/// without repeating failed attempts or breaking `tool_call_id` wire pairing.
+pub fn fold_failed_loop_detour(
+    messages: &mut [ChatMessage],
+    bytes_per_tok: f64,
+) -> Option<LoopDetourFoldReport> {
+    let ancestor_index = find_lowest_clean_ancestor_index(messages)?;
+    let mut collapsed_calls = 0usize;
+    let mut tokens_saved = 0usize;
+    let mut signatures: Vec<String> = Vec::new();
+
+    for msg in messages.iter_mut().skip(ancestor_index) {
+        if msg.role != EventRole::Tool
+            || !is_tool_message_error_like(msg)
+            || msg.content.starts_with("[detour_fold")
+            || msg.content.len() < 140
+        {
+            continue;
+        }
+        let first_sig = msg
+            .content
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .map(|l| compact_preview(l, 110))
+            .unwrap_or_else(|| "tool failure".into());
+        if signatures.len() < zenko_core::LOOP_DETOUR_MAX_SIGNATURES
+            && !signatures.iter().any(|s| s == &first_sig)
+        {
+            signatures.push(first_sig.clone());
+        }
+        let orig_bytes = msg.content.len();
+        let tool_label = msg.name.as_deref().unwrap_or("tool");
+        let stub = format!(
+            "[detour_fold `{tool_label}` ({orig_bytes}B collapsed after Agent-R loop pivot) -> failed signature: {first_sig}]"
+        );
+        if stub.len() < orig_bytes {
+            tokens_saved = tokens_saved
+                .saturating_add(bytes_to_tokens(orig_bytes - stub.len(), bytes_per_tok));
+            msg.content = stub;
+            collapsed_calls += 1;
+        }
+    }
+
+    match collapsed_calls > 0 {
+        true => Some(LoopDetourFoldReport {
+            ancestor_index,
+            collapsed_calls,
+            tokens_saved,
+            signatures,
+        }),
+        false => None,
+    }
+}
+
+/// Zero-LLM IterResearch Markovian Horizon Reset capsule builder: constructs a clean,
+/// deterministic `CompactionCheckpointPayload` preserving the active goal, live file ledger,
+/// active `PinWithLease` targets, verified fix lessons, pending tasks, and unresolved errors.
+#[allow(clippy::too_many_arguments)]
+pub fn build_markov_horizon_reset_checkpoint(
+    original_goal: &str,
+    file_ledger: &zenko_core::CompactionFileLedger,
+    active_pins: &[zenko_core::ContextPinLease],
+    fix_lessons: &[String],
+    pending_tasks: &[zenko_core::SessionTask],
+    recent_errors: &[String],
+    focus_note: Option<&str>,
+    first_kept_event_id: String,
+    compacted_events_count: usize,
+    estimated_tokens_before: usize,
+) -> CompactionCheckpointPayload {
+    let mut summary = String::from("[MARKOV_STATE_CAPSULE · Zero-LLM Horizon Reset]\n\n");
+    summary.push_str("## Active Goal\n");
+    summary.push_str(match original_goal.trim().is_empty() {
+        true => "(see recent user instructions)",
+        false => original_goal.trim(),
+    });
+    summary.push('\n');
+
+    if let Some(focus) = focus_note.map(str::trim).filter(|s| !s.is_empty()) {
+        summary.push_str("\n## Reset Preservation Focus\n");
+        summary.push_str(focus);
+        summary.push('\n');
+    }
+
+    if !file_ledger.is_empty() {
+        summary.push_str("\n## Live File Operations\n");
+        if !file_ledger.files_modified.is_empty() {
+            summary.push_str("- Modified: ");
+            summary.push_str(&file_ledger.files_modified.join(", "));
+            summary.push('\n');
+        }
+        if !file_ledger.files_created.is_empty() {
+            summary.push_str("- Created: ");
+            summary.push_str(&file_ledger.files_created.join(", "));
+            summary.push('\n');
+        }
+        if !file_ledger.files_read.is_empty() {
+            summary.push_str("- Read: ");
+            summary.push_str(&file_ledger.files_read.join(", "));
+            summary.push('\n');
+        }
+        if !file_ledger.artifacts.is_empty() {
+            summary.push_str("- Artifacts: ");
+            summary.push_str(&file_ledger.artifacts.join(", "));
+            summary.push('\n');
+        }
+    }
+
+    if !active_pins.is_empty() {
+        summary.push_str("\n## Active Pinned Invariants (`PinWithLease`)\n");
+        for p in active_pins {
+            let reason = match p.reason.is_empty() {
+                true => String::new(),
+                false => format!(" — {}", p.reason),
+            };
+            summary.push_str(&format!("- `{}` (x{}){reason}\n", p.target, p.refcount));
+        }
+    }
+
+    if !fix_lessons.is_empty() {
+        summary.push_str("\n## Verified Fix Lessons\n");
+        for l in fix_lessons.iter().take(6) {
+            summary.push_str(&format!("- {l}\n"));
+        }
+    }
+
+    let open_tasks: Vec<&zenko_core::SessionTask> = pending_tasks
+        .iter()
+        .filter(|t| {
+            matches!(
+                t.status,
+                zenko_core::SessionTaskStatus::Pending
+                    | zenko_core::SessionTaskStatus::InProgress
+                    | zenko_core::SessionTaskStatus::Blocked
+            )
+        })
+        .take(12)
+        .collect();
+    if !open_tasks.is_empty() {
+        summary.push_str("\n## Open Session Tasks\n");
+        for t in open_tasks {
+            summary.push_str(&format!("- [{}] {}: {}\n", t.status.as_str(), t.id, t.title));
+        }
+    }
+
+    if !recent_errors.is_empty() {
+        summary.push_str("\n## Unresolved Error Signatures (Avoid Repeating)\n");
+        for err in recent_errors.iter().take(5) {
+            summary.push_str(&format!("- {err}\n"));
+        }
+    }
+
+    let estimated_tokens_after = estimate_text_tokens(&summary);
+    CompactionCheckpointPayload {
+        version: 2,
+        summary,
+        first_kept_event_id,
+        compacted_events_count,
+        estimated_tokens_before,
+        estimated_tokens_after,
+        model: "deterministic:markov_reset".into(),
+        created_at: Utc::now(),
+        original_goal: match original_goal.trim().is_empty() {
+            true => None,
+            false => Some(original_goal.trim().to_string()),
+        },
+        file_ledger: file_ledger.clone(),
+    }
 }
 
 // ─── Oh My Pi Cumulative File-Op Ledger & Hermes Turn-1 Goal Anchor ──────────
@@ -3328,5 +3793,159 @@ mod tests {
                 "expected `{protected}` to remain strictly compaction-protected"
             );
         }
+    }
+
+    #[test]
+    fn wave_a_clear_thinking_detour_fold_backstop_and_media_stub_archive() {
+        // 1. Ski-Rental amortized clear_thinking
+        let policy = SkiRentalCachePolicy {
+            supports_prompt_caching: true,
+            cache_read_ratio: 0.10,
+            expected_remaining_turns: 6,
+        };
+        assert_eq!(
+            evaluate_clear_thinking_breakeven(500, 10_000, &policy, false),
+            ClearThinkingDecision::Keep
+        );
+        assert_eq!(
+            evaluate_clear_thinking_breakeven(500, 10_000, &policy, true),
+            ClearThinkingDecision::ClearPiggybacked
+        );
+        assert_eq!(
+            evaluate_clear_thinking_breakeven(4_000, 1_500, &policy, false),
+            ClearThinkingDecision::ClearBreakeven
+        );
+
+        let mk_asst = |text: &str, tcs: Vec<zenko_core::ToolCall>| ChatMessage {
+            role: EventRole::Assistant,
+            content: text.into(),
+            tool_calls: tcs,
+            tool_call_id: None,
+            name: None,
+            reasoning_content: None,
+            reasoning_items: Vec::new(),
+            images: Vec::new(),
+        };
+        let mk_tool = |id: &str, name: &str, body: String| ChatMessage {
+            role: EventRole::Tool,
+            content: body,
+            tool_calls: Vec::new(),
+            tool_call_id: Some(id.into()),
+            name: Some(name.into()),
+            reasoning_content: None,
+            reasoning_items: Vec::new(),
+            images: Vec::new(),
+        };
+
+        let mut hist = vec![
+            user_msg("first ask"),
+            ChatMessage {
+                role: EventRole::Assistant,
+                content: "checked".into(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                name: None,
+                reasoning_content: Some("r ".repeat(4_000)),
+                reasoning_items: Vec::new(),
+                images: Vec::new(),
+            },
+            user_msg("follow up"),
+        ];
+        let (dec, reclaimed) = apply_amortized_clear_thinking(&mut hist, &policy, true, 4.0);
+        assert_eq!(dec, ClearThinkingDecision::ClearPiggybacked);
+        assert!(reclaimed > 500);
+        assert!(hist[1].reasoning_content.is_none());
+
+        // 2. Zero-duplication user-ask backstop check
+        assert!(is_user_ask_live_in_messages(&hist, "first ask"));
+        assert!(!is_user_ask_live_in_messages(&hist, "compacted original task"));
+
+        // 3. Agent-R lowest_clean_ancestor + loop detour fold
+        let mut loop_msgs = vec![
+            user_msg("fix build"),
+            mk_asst("trying", vec![zenko_core::ToolCall::new("c1", zenko_core::TOOL_SHELL_EXEC, serde_json::json!({"command": "cargo test"}))]),
+            mk_tool("c1", zenko_core::TOOL_SHELL_EXEC, format!("Error: compile failed\n{}", "x".repeat(600))),
+            mk_asst("trying 2", vec![zenko_core::ToolCall::new("c2", zenko_core::TOOL_SHELL_EXEC, serde_json::json!({"command": "cargo test"}))]),
+            mk_tool("c2", zenko_core::TOOL_SHELL_EXEC, format!("Error: compile failed\n{}", "y".repeat(600))),
+            mk_asst("trying 3", vec![zenko_core::ToolCall::new("c3", zenko_core::TOOL_SHELL_EXEC, serde_json::json!({"command": "cargo test"}))]),
+            mk_tool("c3", zenko_core::TOOL_SHELL_EXEC, format!("Error: compile failed\n{}", "z".repeat(600))),
+        ];
+        let rep = fold_failed_loop_detour(&mut loop_msgs, 4.0).expect("must fold 3-error detour");
+        assert_eq!(rep.collapsed_calls, 3);
+        assert!(rep.tokens_saved > 50);
+        assert!(loop_msgs[2].content.starts_with("[detour_fold"));
+
+        // 4. Lossless MediaFrame archive stub + active media ref extraction
+        let tmp = std::env::temp_dir().join(format!("zenko_media_stub_{}", zenko_core::new_id()));
+        let mut img_msgs = Vec::new();
+        let mut u0 = user_msg("look at screenshot");
+        u0.images.push(zenko_core::ImageAttachment {
+            mime_type: "image/png".into(),
+            data_base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=".into(),
+            label: Some("screenshot.png".into()),
+        });
+        img_msgs.push(u0);
+        img_msgs.push(mk_asst("noted", Vec::new()));
+        for i in 1..=6 {
+            img_msgs.push(user_msg(&format!("turn {i}")));
+            img_msgs.push(mk_asst(&format!("reply {i}"), Vec::new()));
+        }
+        let (compacted, stats) = microcompact_messages_at_pinned_cut_with_media(
+            img_msgs,
+            4.0,
+            2,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            Some(MediaStubArchiveContext {
+                data_dir: &tmp,
+                session_id: "sess_media",
+            }),
+        );
+        assert!(stats.compacted_tools >= 1);
+        assert!(compacted[0].images.is_empty());
+        assert!(compacted[0].content.contains("ref=artifact:sess_media/media_"));
+        let latest_ref = extract_latest_active_media_stub_ref(&compacted)
+            .expect("must extract latest lossless media ref");
+        assert!(latest_ref.starts_with("artifact:sess_media/media_"));
+        let _ = std::fs::remove_dir_all(tmp);
+
+        // 5. PinWithLease refcounting + TTL expiry + Markov Horizon Reset capsule
+        let mut pins = zenko_core::ContextPinRegistry::default();
+        let l1 = pins.pin("./src/auth.rs", "critical contract", 1, Some(3)).expect("pin1");
+        assert_eq!(l1.target, "src/auth.rs");
+        assert_eq!(l1.refcount, 1);
+        assert_eq!(l1.expires_at_turn, Some(4));
+        let l2 = pins.pin("src/auth.rs", "", 2, Some(5)).expect("pin2");
+        assert_eq!(l2.refcount, 2);
+        assert_eq!(l2.expires_at_turn, Some(7));
+        assert!(pins.unpin("src/auth.rs"));
+        assert_eq!(pins.active_pins().len(), 1);
+        assert_eq!(pins.expire_leases(6), 0);
+        assert_eq!(pins.expire_leases(7), 1);
+        assert!(pins.active_pins().is_empty());
+
+        let _ = pins.pin("Cargo.toml", "workspace manifest", 8, Some(10));
+        let ledger = zenko_core::CompactionFileLedger {
+            files_read: vec!["src/main.rs".into()],
+            files_modified: vec!["src/lib.rs".into()],
+            ..Default::default()
+        };
+        let reset = build_markov_horizon_reset_checkpoint(
+            "Ship Wave A context upgrades",
+            &ledger,
+            &pins.active_pins(),
+            &["fixed borrow checker on turn.rs".into()],
+            &[],
+            &["`shell_exec`: exit status 101".into()],
+            Some("preserve Cargo.toml"),
+            "ev_kept_1".into(),
+            14,
+            9_500,
+        );
+        assert_eq!(reset.model, "deterministic:markov_reset");
+        assert_eq!(reset.compacted_events_count, 14);
+        assert!(reset.summary.contains("[MARKOV_STATE_CAPSULE"));
+        assert!(reset.summary.contains("Cargo.toml"));
+        assert!(reset.summary.contains("src/lib.rs"));
     }
 }

@@ -11781,3 +11781,129 @@ pub struct KnowledgeGraphQueryResult {
     pub matches: Vec<KnowledgeGraphNode>,
     pub related_edges: Vec<KnowledgeGraphEdge>,
 }
+
+/// Turn-bounded saturating context pin lease (`PinWithLease`) preventing Stage-A/Stage-B
+/// eviction of critical files or invariants while automatically expiring after `ttl_turns`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ContextPinLease {
+    pub target: String,
+    #[serde(default)]
+    pub reason: String,
+    pub refcount: u32,
+    pub created_turn: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_turn: Option<u64>,
+}
+
+/// Per-session registry managing saturating `ContextPinLease` refcounts & deterministic TTL expiry.
+#[derive(Debug, Clone, Default)]
+pub struct ContextPinRegistry {
+    leases: std::collections::BTreeMap<String, ContextPinLease>,
+}
+
+impl ContextPinRegistry {
+    fn normalize_target(raw: &str) -> String {
+        raw.trim().trim_start_matches("./").to_string()
+    }
+
+    pub fn pin(
+        &mut self,
+        target: &str,
+        reason: &str,
+        current_turn: u64,
+        ttl_turns: Option<u64>,
+    ) -> Option<ContextPinLease> {
+        let key = Self::normalize_target(target);
+        if key.is_empty() {
+            return None;
+        }
+        let expiry = ttl_turns.map(|ttl| {
+            let clamped = ttl.clamp(1, crate::PIN_LEASE_MAX_TTL_TURNS);
+            current_turn.saturating_add(clamped)
+        });
+        if let Some(existing) = self.leases.get_mut(&key) {
+            existing.refcount = existing.refcount.saturating_add(1);
+            if !reason.trim().is_empty() {
+                existing.reason = reason.trim().to_string();
+            }
+            existing.expires_at_turn = match (existing.expires_at_turn, expiry) {
+                (None, _) | (_, None) => None,
+                (Some(a), Some(b)) => Some(a.max(b)),
+            };
+            return Some(existing.clone());
+        }
+        if self.leases.len() >= crate::PIN_LEASE_MAX_PER_SESSION {
+            // Evict the oldest-created pin deterministically when bounded cap is reached.
+            if let Some(oldest_key) = self
+                .leases
+                .iter()
+                .min_by_key(|(_, l)| l.created_turn)
+                .map(|(k, _)| k.clone())
+            {
+                self.leases.remove(&oldest_key);
+            }
+        }
+        let lease = ContextPinLease {
+            target: key.clone(),
+            reason: reason.trim().to_string(),
+            refcount: 1,
+            created_turn: current_turn,
+            expires_at_turn: expiry,
+        };
+        self.leases.insert(key, lease.clone());
+        Some(lease)
+    }
+
+    pub fn unpin(&mut self, target: &str) -> bool {
+        let key = Self::normalize_target(target);
+        let Some(existing) = self.leases.get_mut(&key) else {
+            return false;
+        };
+        existing.refcount = existing.refcount.saturating_sub(1);
+        if existing.refcount == 0 {
+            self.leases.remove(&key);
+        }
+        true
+    }
+
+    pub fn expire_leases(&mut self, current_turn: u64) -> usize {
+        let before = self.leases.len();
+        self.leases
+            .retain(|_, lease| lease.expires_at_turn.is_none_or(|exp| current_turn < exp));
+        before.saturating_sub(self.leases.len())
+    }
+
+    pub fn active_pins(&self) -> Vec<ContextPinLease> {
+        self.leases.values().cloned().collect()
+    }
+
+    pub fn protected_targets(&self) -> std::collections::BTreeSet<String> {
+        self.leases.keys().cloned().collect()
+    }
+}
+
+/// Deterministic cross-session / subagent handoff packet (`context_inspect(action="handoff")`),
+/// available universally regardless of `zpowers` mode.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct UniversalHandoffPacket {
+    pub session_id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_head_id: Option<String>,
+    pub active_goal: String,
+    #[serde(default)]
+    pub files_read: Vec<String>,
+    #[serde(default)]
+    pub files_modified: Vec<String>,
+    #[serde(default)]
+    pub active_pins: Vec<ContextPinLease>,
+    #[serde(default)]
+    pub verified_fix_lessons: Vec<String>,
+    #[serde(default)]
+    pub unresolved_errors: Vec<String>,
+    #[serde(default)]
+    pub pending_tasks: Vec<String>,
+    #[serde(default)]
+    pub session_var_keys: Vec<String>,
+    pub markdown: String,
+}

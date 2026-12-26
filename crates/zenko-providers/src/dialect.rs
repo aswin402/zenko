@@ -487,12 +487,18 @@ fn build_request_body_with_caps(
                     obj.insert("thinking".into(), json!({ "type": "enabled" }));
                 }
                 if is_zai {
-                    // Z.ai GLM-4.7/5/5.4 preserved thinking (`clear_thinking: false` preserves
-                    // prefix cache across turns and respects GLM-5+ forced-thinking invariant).
-                    obj.insert(
-                        "thinking".into(),
-                        json!({ "type": "enabled", "clear_thinking": false }),
-                    );
+                    // Z.ai GLM-4.7/5/5.4 thinking models preserve KV prefix via `clear_thinking: false`;
+                    // non-thinking GLM-4-flash/air models without explicit effort stay clean without invalid fields.
+                    let is_glm_thinking_family = model_lower.contains("glm-4.7")
+                        || model_lower.contains("glm-5")
+                        || model_lower.contains("glm-z")
+                        || req.reasoning_effort.is_some();
+                    if is_glm_thinking_family {
+                        obj.insert(
+                            "thinking".into(),
+                            json!({ "type": "enabled", "clear_thinking": false }),
+                        );
+                    }
                 }
                 if supports_reasoning_effort && let Some(effort) = req.reasoning_effort {
                     obj.insert(

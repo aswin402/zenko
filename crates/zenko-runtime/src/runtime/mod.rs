@@ -514,6 +514,9 @@ pub(crate) struct SessionControl {
     /// Session-persisted `<system_reminder>` blocks anchored by event ID so multi-turn prompt
     /// histories remain byte-identical across consecutive user turns (zero `HistoryDiverged` drift).
     anchored_reminders: Mutex<HashMap<String, Vec<String>>>,
+    /// Turn-bounded saturating context pin leases (`PinWithLease`) shielding files/invariants from eviction.
+    pin_leases: Mutex<zenko_core::ContextPinRegistry>,
+    session_turn_counter: AtomicU64,
 }
 
 /// RAII guard binding the live `SessionToolScope` while a turn executes (restores previous scope on drop).
@@ -3418,6 +3421,330 @@ impl AgentRuntime {
                 "Queued focused Stage-B context compaction for next iteration (preserving `{q}`)."
             ),
             None => "Queued Stage-B context compaction for next iteration.".to_string(),
+        })
+    }
+
+    pub fn pin_context_with_lease(
+        &self,
+        session_id: &str,
+        target: &str,
+        reason: &str,
+        ttl_turns: Option<u64>,
+    ) -> Result<zenko_core::ContextPinLease> {
+        let ctrl = self.session_control(session_id);
+        let turn = ctrl.session_turn_counter.load(Ordering::Relaxed);
+        let effective_ttl = ttl_turns.or(Some(zenko_core::PIN_LEASE_DEFAULT_TTL_TURNS));
+        let mut reg = ctrl
+            .pin_leases
+            .lock()
+            .map_err(|_| ZenkoError::Config("pin_leases lock poisoned".into()))?;
+        reg.pin(target, reason, turn, effective_ttl)
+            .ok_or_else(|| ZenkoError::Tool("Pin target cannot be empty.".into()))
+    }
+
+    pub fn unpin_context(&self, session_id: &str, target: &str) -> Result<bool> {
+        let ctrl = self.session_control(session_id);
+        let mut reg = ctrl
+            .pin_leases
+            .lock()
+            .map_err(|_| ZenkoError::Config("pin_leases lock poisoned".into()))?;
+        Ok(reg.unpin(target))
+    }
+
+    pub fn list_context_pins(&self, session_id: &str) -> Vec<zenko_core::ContextPinLease> {
+        let ctrl = self.session_control(session_id);
+        ctrl.pin_leases
+            .lock()
+            .map(|r| r.active_pins())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn advance_session_turn_and_expire_pins(&self, session_id: &str) -> u64 {
+        let ctrl = self.session_control(session_id);
+        let next_turn = ctrl
+            .session_turn_counter
+            .fetch_add(1, Ordering::AcqRel)
+            .saturating_add(1);
+        if let Ok(mut reg) = ctrl.pin_leases.lock() {
+            let _ = reg.expire_leases(next_turn);
+        }
+        next_turn
+    }
+
+    pub(crate) fn active_pinned_targets(&self, session_id: &str) -> BTreeSet<String> {
+        let ctrl = self.session_control(session_id);
+        ctrl.pin_leases
+            .lock()
+            .map(|r| r.protected_targets())
+            .unwrap_or_default()
+    }
+
+    /// Zero-LLM IterResearch Markovian Horizon Reset: compiles a deterministic
+    /// `[MARKOV_STATE_CAPSULE]` checkpoint from SQLite session state (goal, file ledger,
+    /// active pins, verified fix lessons, tasks, recent errors) without any LLM API call.
+    pub async fn trigger_markov_horizon_reset(
+        &self,
+        session_id: &str,
+        focus_note: Option<&str>,
+    ) -> Result<String> {
+        let branch = self.store.get_active_branch(session_id)?;
+        let ckpt_slice = slice_from_latest_checkpoint(&branch);
+        if ckpt_slice.kept_events.len() <= zenko_core::MARKOV_RESET_KEEP_RECENT_EVENTS {
+            return Ok(format!(
+                "Session `{session_id}` already has only {} active event(s); Markovian horizon reset not needed.",
+                ckpt_slice.kept_events.len()
+            ));
+        }
+
+        let keep_n = zenko_core::MARKOV_RESET_KEEP_RECENT_EVENTS;
+        let split_at = ckpt_slice.kept_events.len().saturating_sub(keep_n);
+        let first_kept_id = ckpt_slice
+            .kept_events
+            .get(split_at)
+            .map(|e| e.id.clone())
+            .unwrap_or_default();
+        let file_ledger = crate::compaction::extract_compaction_file_ledger(
+            &ckpt_slice.kept_events,
+            ckpt_slice.checkpoint.as_ref().map(|c| &c.file_ledger),
+        );
+        let original_goal = ckpt_slice
+            .checkpoint
+            .as_ref()
+            .and_then(|c| c.original_goal.clone())
+            .or_else(|| {
+                branch
+                    .iter()
+                    .find(|e| e.role == EventRole::User)
+                    .and_then(|e| e.content_json.get("text").and_then(Value::as_str))
+                    .map(|s| compact_preview(s, 360))
+            })
+            .unwrap_or_default();
+        let active_pins = self.list_context_pins(session_id);
+        let fix_lessons = self.prefix_cache.verified_fix_lessons(session_id);
+        let pending_tasks = self
+            .clarifications
+            .list_session_tasks(session_id)
+            .unwrap_or_default();
+        let recent_errors: Vec<String> = ckpt_slice
+            .kept_events
+            .iter()
+            .rev()
+            .filter(|e| {
+                e.role == EventRole::Tool
+                    && e.content_json
+                        .get("is_error")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+            })
+            .filter_map(|e| {
+                let tool = e
+                    .content_json
+                    .get("tool_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("tool");
+                let text = e
+                    .content_json
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+                Some(format!("`{tool}`: {}", compact_preview(line, 110)))
+            })
+            .take(5)
+            .collect();
+
+        let est_before: usize = ckpt_slice
+            .kept_events
+            .iter()
+            .take(split_at)
+            .map(|e| estimate_text_tokens(&e.content_json.to_string()))
+            .sum();
+        let payload = crate::compaction::build_markov_horizon_reset_checkpoint(
+            &original_goal,
+            &file_ledger,
+            &active_pins,
+            &fix_lessons,
+            &pending_tasks,
+            &recent_errors,
+            focus_note,
+            first_kept_id,
+            split_at,
+            est_before,
+        );
+        let head_id = branch.last().map(|e| e.id.as_str());
+        let ckpt_json = serde_json::to_value(&payload).unwrap_or_else(|_| json!({}));
+        let _ = self.store.append_event(
+            session_id,
+            head_id,
+            EventRole::System,
+            EventKind::CompactionCheckpoint,
+            ckpt_json,
+            &UsageStats::default(),
+        )?;
+        self.clear_session_output_dedup(session_id);
+        self.clear_session_scoped_rules(session_id);
+        self.clear_session_loaded_skills(session_id);
+        self.set_session_microcompact_cut(session_id, 0);
+        self.emit(AgentEvent::OrchestratorUpdated {
+            session_id: session_id.to_string(),
+            stage: zenko_core::ORCH_STAGE_MARKOV_RESET.into(),
+            tier: zenko_core::ExecutionTier::Standard,
+            detail: format!(
+                "Zero-LLM Markovian horizon reset: compacted {} event(s) (~{} -> ~{} tok)",
+                split_at, payload.estimated_tokens_before, payload.estimated_tokens_after
+            ),
+            model: None,
+        });
+        Ok(format!(
+            "Markovian horizon reset complete (zero LLM calls): compacted {} event(s) into `[MARKOV_STATE_CAPSULE]` (~{} -> ~{} tok, {} pin(s), {} fix lesson(s), {} open task(s)).",
+            split_at,
+            payload.estimated_tokens_before,
+            payload.estimated_tokens_after,
+            active_pins.len(),
+            fix_lessons.len(),
+            pending_tasks
+                .iter()
+                .filter(|t| !matches!(t.status, SessionTaskStatus::Done | SessionTaskStatus::Failed))
+                .count()
+        ))
+    }
+
+    /// Exports a deterministic cross-session & subagent-safe structured handoff packet
+    /// (`context_inspect(action="handoff")`), independent of `zpowers` mode.
+    pub async fn export_universal_handoff_packet(
+        &self,
+        session_id: &str,
+    ) -> Result<zenko_core::UniversalHandoffPacket> {
+        let session = self
+            .store
+            .get_session(session_id)?
+            .ok_or_else(|| ZenkoError::NotFound(format!("session `{session_id}` not found")))?;
+        let branch = self.store.get_active_branch(session_id)?;
+        let ckpt_slice = slice_from_latest_checkpoint(&branch);
+        let file_ledger = crate::compaction::extract_compaction_file_ledger(
+            &ckpt_slice.kept_events,
+            ckpt_slice.checkpoint.as_ref().map(|c| &c.file_ledger),
+        );
+        let active_goal = ckpt_slice
+            .checkpoint
+            .as_ref()
+            .and_then(|c| c.original_goal.clone())
+            .or_else(|| {
+                branch
+                    .iter()
+                    .find(|e| e.role == EventRole::User)
+                    .and_then(|e| e.content_json.get("text").and_then(Value::as_str))
+                    .map(|s| compact_preview(s, 360))
+            })
+            .unwrap_or_else(|| session.title.clone());
+        let active_pins = self.list_context_pins(session_id);
+        let verified_fix_lessons = self.prefix_cache.verified_fix_lessons(session_id);
+        let unresolved_errors: Vec<String> = ckpt_slice
+            .kept_events
+            .iter()
+            .rev()
+            .take(12)
+            .filter(|e| {
+                e.role == EventRole::Tool
+                    && e.content_json
+                        .get("is_error")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+            })
+            .filter_map(|e| {
+                let tool = e
+                    .content_json
+                    .get("tool_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("tool");
+                let text = e
+                    .content_json
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+                Some(format!("`{tool}`: {}", compact_preview(line, 110)))
+            })
+            .take(5)
+            .collect();
+        let pending_tasks: Vec<String> = self
+            .clarifications
+            .list_session_tasks(session_id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| !matches!(t.status, SessionTaskStatus::Done | SessionTaskStatus::Failed))
+            .take(16)
+            .map(|t| format!("[{}] {}: {}", t.status.as_str(), t.id, t.title))
+            .collect();
+        let session_var_keys: Vec<String> = self
+            .store
+            .list_session_vars(session_id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|v| v.key)
+            .take(24)
+            .collect();
+
+        let mut md = format!(
+            "# Zenko Universal Handoff Packet\n- Session: `{}` ({})\n- Branch Head: `{}`\n- Active Goal: {}\n",
+            session.id,
+            session.title,
+            session.head_event_id.as_deref().unwrap_or("root"),
+            active_goal
+        );
+        if !file_ledger.files_modified.is_empty() {
+            md.push_str(&format!(
+                "- Modified Files: {}\n",
+                file_ledger.files_modified.join(", ")
+            ));
+        }
+        if !file_ledger.files_read.is_empty() {
+            md.push_str(&format!(
+                "- Read Files: {}\n",
+                file_ledger.files_read.join(", ")
+            ));
+        }
+        if !active_pins.is_empty() {
+            md.push_str("- Active Pin Leases:\n");
+            for p in &active_pins {
+                md.push_str(&format!("  - `{}` (x{}): {}\n", p.target, p.refcount, p.reason));
+            }
+        }
+        if !verified_fix_lessons.is_empty() {
+            md.push_str("- Verified Fix Lessons:\n");
+            for l in &verified_fix_lessons {
+                md.push_str(&format!("  - {l}\n"));
+            }
+        }
+        if !pending_tasks.is_empty() {
+            md.push_str("- Pending Tasks:\n");
+            for t in &pending_tasks {
+                md.push_str(&format!("  - {t}\n"));
+            }
+        }
+        if !unresolved_errors.is_empty() {
+            md.push_str("- Recent Unresolved Errors:\n");
+            for e in &unresolved_errors {
+                md.push_str(&format!("  - {e}\n"));
+            }
+        }
+        if !session_var_keys.is_empty() {
+            md.push_str(&format!("- Session Vars: {}\n", session_var_keys.join(", ")));
+        }
+
+        Ok(zenko_core::UniversalHandoffPacket {
+            session_id: session.id,
+            title: session.title,
+            branch_head_id: session.head_event_id,
+            active_goal,
+            files_read: file_ledger.files_read,
+            files_modified: file_ledger.files_modified,
+            active_pins,
+            verified_fix_lessons,
+            unresolved_errors,
+            pending_tasks,
+            session_var_keys,
+            markdown: md,
         })
     }
 

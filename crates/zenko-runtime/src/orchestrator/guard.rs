@@ -2339,6 +2339,74 @@ fn extract_micro_surgical_edit_target(
     }
 }
 
+/// Pure zero-regex GLM / SLM dropped-prefix transcription drift detector:
+/// catches cases where the assistant's own reasoning explicitly planned `cd <dir>` before
+/// running a shell command, yet the emitted `shell_exec` arguments omitted `cd <dir>` and failed.
+pub fn detect_transcription_prefix_drift(
+    reasoning_text: &str,
+    tool_name: &str,
+    tool_args: &Value,
+    is_error: bool,
+) -> Option<String> {
+    if !is_error || tool_name != TOOL_SHELL_EXEC || reasoning_text.trim().is_empty() {
+        return None;
+    }
+    let cmd = tool_args
+        .get("command")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if cmd.is_empty() || cmd.starts_with("cd ") || cmd.contains("&& cd ") || cmd.contains("; cd ") {
+        return None;
+    }
+    // Scan reasoning for explicit `cd <dir>` token (ignoring bare `cd` or option flags `-`).
+    let mut planned_dir: Option<String> = None;
+    let mut rest = reasoning_text;
+    while let Some(pos) = rest.find("cd ") {
+        let before_ok = pos == 0
+            || rest.as_bytes()[pos - 1].is_ascii_whitespace()
+            || matches!(rest.as_bytes()[pos - 1], b'`' | b'"' | b'\'' | b'(' | b';');
+        let after = rest[pos + 3..].trim_start();
+        if before_ok {
+            let candidate = after
+                .split(|c: char| {
+                    c.is_ascii_whitespace() || matches!(c, '`' | '"' | '\'' | ';' | '&' | ')' | ',')
+                })
+                .next()
+                .unwrap_or("")
+                .trim_matches(|c| matches!(c, '.' | '/'));
+            if !candidate.is_empty()
+                && !candidate.starts_with('-')
+                && candidate.len() <= 96
+                && candidate
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-' | b'.'))
+            {
+                let raw_tok = after
+                    .split(|c: char| {
+                        c.is_ascii_whitespace()
+                            || matches!(c, '`' | '"' | '\'' | ';' | '&' | ')' | ',')
+                    })
+                    .next()
+                    .unwrap_or("");
+                planned_dir = Some(raw_tok.to_string());
+                break;
+            }
+        }
+        rest = &rest[pos + 3..];
+    }
+    let dir = planned_dir?;
+    if cmd.contains(&dir) {
+        return None;
+    }
+    Some(format!(
+        "<orchestrator_hint type=\"transcription_prefix_drift\">\n\
+         Your reasoning planned `cd {dir}`, but the failing `shell_exec` command `{}` omitted that working-directory prefix. Re-run from `{dir}` (e.g. `cd {dir} && ...`) or pass explicit paths.\n\
+         </orchestrator_hint>",
+        compact_preview(cmd, 80)
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3561,5 +3629,29 @@ mod tests {
             ));
         }
         assert!(detect_midstream_marathon_thinking(&diverse).is_none());
+    }
+
+    #[test]
+    fn transcription_prefix_drift_detects_dropped_cd_prefix_on_failed_shell() {
+        let reasoning = "First I need to run `cd webui && npm run build` to verify TypeScript.";
+        let failed_args = json!({ "command": "npm run build" });
+        let hint = detect_transcription_prefix_drift(reasoning, TOOL_SHELL_EXEC, &failed_args, true)
+            .expect("must detect dropped cd webui prefix");
+        assert!(hint.contains("cd webui"));
+
+        // Non-error calls or commands that already kept `cd webui` must not fire.
+        assert!(
+            detect_transcription_prefix_drift(reasoning, TOOL_SHELL_EXEC, &failed_args, false)
+                .is_none()
+        );
+        assert!(
+            detect_transcription_prefix_drift(
+                reasoning,
+                TOOL_SHELL_EXEC,
+                &json!({ "command": "cd webui && npm run build" }),
+                true
+            )
+            .is_none()
+        );
     }
 }

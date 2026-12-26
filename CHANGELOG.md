@@ -4,6 +4,24 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.312] - 2026-12-26
+
+Shipped **LATTICE Wave A — Lossless Multimodal Tiering, Ski-Rental Thinking Control, Self-Healing Loop Detour Folding & Context Pinning/Reset** (100% pure Rust, zero new crates, zero regex, zero production `.unwrap()`).
+
+### Cache-Safe Lossless Multimodal Tiering & Marathon-Thinking Offload (`crates/zenko-runtime/src/{artifacts,compaction,runtime/turn}.rs`, `crates/zenko-providers/src/dialect.rs`)
+- **Lossless `MediaFrame` Archival (`persist_media_artifact_sync`):** Stage-A quantized cuts now persist historical image attachments once content-addressed under `artifact:<session>/media_<sha16>.<ext>` (`0600`) and replace raw base64 payloads with compact reloadable Zone-1 stubs (`[zenko_media_stub ... ref=artifact:...]`) plus a Tier-3 `<active_visual_frame>` pointer — preserving Zone-1 KV prefixes with zero data loss.
+- **Lossless Marathon-Thinking Offload & Ski-Rental `clear_thinking`:** Aborted runaway reasoning traces are now archived verbatim via `persist_raw_ccr_artifact` instead of lossy 600-char truncation; added `evaluate_clear_thinking_breakeven` / `apply_amortized_clear_thinking` to clear completed historical `reasoning_content` for free when piggybacked on a Stage-A/B cut or strictly when cached-reasoning rent exceeds suffix recompute cost, and scoped Z.ai GLM `thinking` emission cleanly to thinking-capable GLM models or explicit `reasoning_effort`.
+
+### Agent-R Detour Folding, Zero-Duplication Host Backstops & Transcription Drift Guard (`crates/zenko-runtime/src/{compaction,orchestrator/guard,runtime/turn}.rs`)
+- **Agent-R `lowest_clean_ancestor` Detour Fold (`fold_failed_loop_detour`):** On verified circuit-breaker pivots, collapses poisoned trailing failing tool outputs (`>= 3` consecutive errors) into protocol-safe stubs preserving distinct error signatures so the model pivots cleanly without repeating failed attempts or breaking `tool_call_id` wire pairing.
+- **Zero-Duplication Host Backstops (`is_user_ask_live_in_messages`):** Re-injects `<pending_user_ask_backstop>` into Tier-3 strictly when compaction or a Markov reset removed the active user prompt from Zone 1 (zero duplicate tokens while still visible).
+- **GLM / SLM Dropped-Prefix Transcription Drift (`detect_transcription_prefix_drift`):** Zero-regex detector catching failed `shell_exec` calls that dropped a `cd <dir>` prefix planned in the assistant's own reasoning.
+
+### `PinWithLease`, Zero-LLM `TriggerMarkovReset` & Universal `ExportHandoffPacket` (`crates/zenko-core/src/{constants,types,traits}.rs`, `crates/zenko-runtime/src/runtime/{mod,bridges,turn}.rs`, `crates/zenko-tools/src/context_tools.rs`)
+- **Turn-Bounded `PinWithLease` (`ContextPinRegistry`):** Saturating refcounted context pins with automatic turn-TTL expiry (`context_inspect(action="pin"|"unpin"|"list_pins")`), merged directly into Stage-A eviction protection.
+- **Zero-LLM Markovian Horizon Reset (`context_inspect(action="markov_reset")`):** Deterministic IterResearch `[MARKOV_STATE_CAPSULE]` checkpoint preserving goal, `CompactionFileLedger`, active pins, verified fix lessons, open tasks, and recent error signatures with zero LLM API calls.
+- **Universal `ExportHandoffPacket` (`context_inspect(action="handoff")`):** Structured Markdown + JSON handoff packet available across all main sessions and subagents independent of `zpowers` mode.
+
 ## [0.1.311] - 2026-12-26
 
 Fixed a cross-provider model-sync bug where switching providers (for example from a local `llama_cpp` model to ChatGPT / `openai_codex` `gpt-6.2-sol`) left stale `session.model_override` values shadowing the active provider's model in the Chatbox UI and outgoing turns.

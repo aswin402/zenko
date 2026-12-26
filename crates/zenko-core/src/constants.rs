@@ -5912,11 +5912,24 @@ pub const IMAGE_TOKEN_ESTIMATE_HIGH_RES: usize = 1_100;
 pub const IMAGE_TOKEN_ESTIMATE_LOW_RES: usize = 280;
 pub const IMAGE_HIGH_RES_BYTES_THRESHOLD: usize = 120_000;
 pub const MEDIA_STUB_MARKER: &str = "[zenko_media_stub";
+pub const MEDIA_ARTIFACT_FILENAME_PREFIX: &str = "media_";
 
 /// Compact superseded stub token ceiling & SSA page-fault cyclic working-set bounds.
 pub const COMPACT_STUB_MAX_BYTES: usize = 220;
 pub const SSA_LOOKAHEAD_HISTORY_CAP: usize = 64;
 pub const SSA_CYCLIC_PROTECT_MIN_SCORE: f64 = 0.35;
+
+/// LATTICE Wave A: Ski-Rental `clear_thinking`, `PinWithLease`, Agent-R detour folding & Markov reset.
+pub const CLEAR_THINKING_MIN_REASONING_TOKENS: usize = 1_024;
+pub const CLEAR_THINKING_MIN_REMAINING_TURNS: usize = 2;
+pub const PIN_LEASE_MAX_PER_SESSION: usize = 32;
+pub const PIN_LEASE_DEFAULT_TTL_TURNS: u64 = 12;
+pub const PIN_LEASE_MAX_TTL_TURNS: u64 = 128;
+pub const LOOP_DETOUR_MIN_ERROR_STREAK: usize = 3;
+pub const LOOP_DETOUR_MAX_SIGNATURES: usize = 6;
+pub const MARKOV_RESET_KEEP_RECENT_EVENTS: usize = 4;
+pub const ORCH_STAGE_MARKOV_RESET: &str = "markov_reset";
+pub const ORCH_STAGE_DETOUR_FOLD: &str = "detour_fold";
 
 /// `context_inspect` action modes, OKF v0.3 `generated` frontmatter keys & PageRank RepoMap defaults.
 pub const CONTEXT_INSPECT_ACTIONS: &[&str] = &[
@@ -5924,6 +5937,11 @@ pub const CONTEXT_INSPECT_ACTIONS: &[&str] = &[
     "attribution",
     "forecast",
     "compact_focus",
+    "pin",
+    "unpin",
+    "list_pins",
+    "markov_reset",
+    "handoff",
 ];
 pub const OKF_KEY_GENERATED: &str = "generated";
 pub const OKF_KEY_GENERATED_AT: &str = "generated_at";

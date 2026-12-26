@@ -388,6 +388,54 @@ pub trait ContextBridge: Send + Sync {
         Ok("Focused compaction queued for next turn boundary.".into())
     }
 
+    /// Pins a file path or context invariant with a saturating refcount & optional turn-bounded TTL lease.
+    fn pin_context_with_lease(
+        &self,
+        _session_id: &str,
+        target: &str,
+        reason: &str,
+        ttl_turns: Option<u64>,
+    ) -> Result<crate::ContextPinLease> {
+        Ok(crate::ContextPinLease {
+            target: target.trim().to_string(),
+            reason: reason.trim().to_string(),
+            refcount: 1,
+            created_turn: 0,
+            expires_at_turn: ttl_turns,
+        })
+    }
+
+    /// Decrements a context pin refcount (removing the pin once refcount reaches 0).
+    fn unpin_context(&self, _session_id: &str, _target: &str) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Lists all active turn-bounded context pin leases on `session_id`.
+    fn list_context_pins(&self, _session_id: &str) -> Vec<crate::ContextPinLease> {
+        Vec::new()
+    }
+
+    /// Performs a zero-LLM IterResearch Markovian Horizon Reset on `session_id`, persisting a
+    /// deterministic `[MARKOV_STATE_CAPSULE]` checkpoint and clearing stale pre-tail bloat.
+    async fn trigger_markov_horizon_reset(
+        &self,
+        _session_id: &str,
+        _focus_note: Option<&str>,
+    ) -> Result<String> {
+        Ok("Markovian horizon reset unavailable in this context.".into())
+    }
+
+    /// Exports a deterministic cross-session & subagent-safe structured handoff packet.
+    async fn export_universal_handoff_packet(
+        &self,
+        session_id: &str,
+    ) -> Result<crate::UniversalHandoffPacket> {
+        Ok(crate::UniversalHandoffPacket {
+            session_id: session_id.to_string(),
+            ..crate::UniversalHandoffPacket::default()
+        })
+    }
+
     /// Runs unified multi-source context retrieval across SQLite memories, repo Project Brain,
     /// personal Hub Wiki, OKF Knowledge Catalog, and Skills with explicit precedence + relevance scoring.
     async fn retrieve_ranked_context(

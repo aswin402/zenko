@@ -1101,7 +1101,9 @@ impl AgentRuntime {
         let mut last_iter_microcompacted = false;
         let mut last_microcompact_cut: usize = self.session_microcompact_cut(&session_id);
         let mut last_logged_microcompact_tools: usize = 0;
+        self.advance_session_turn_and_expire_pins(&session_id);
         let mut pending_compact_request: Option<Option<String>> = None;
+        let mut pending_detour_fold = false;
         let mut strategic_compactions_this_turn = 0usize;
         let turn_checkpoint_event_id = parent_for_user.clone();
         let turn_checkpoint_label =
@@ -1270,9 +1272,10 @@ impl AgentRuntime {
                 remaining_iters <= zenko_core::ORCH_ITER_WRAPUP_REMAINING && !near_stage_b;
 
             // Stage A: Cache-safe, pricing-adaptive Ski-Rental selective microcompaction (clamped
-            // to ZMode proactive ceiling; shields verified SSA cyclic working-set files, collapses
-            // resolved failure traces, and tiers old images safely).
-            let ssa_protected_paths = self.prefix_cache.protected_working_set(&session_id);
+            // to ZMode proactive ceiling; shields verified SSA cyclic working-set files & active
+            // `PinWithLease` targets, collapses resolved failure traces, and tiers old media losslessly).
+            let mut ssa_protected_paths = self.prefix_cache.protected_working_set(&session_id);
+            ssa_protected_paths.extend(self.active_pinned_targets(&session_id));
             let resolved_fail_ids = self.prefix_cache.resolved_failure_call_ids(&session_id);
             let active_provider_desc = zenko_core::find_provider(&last_served_provider);
             let ski_policy = crate::compaction::SkiRentalCachePolicy {
@@ -1282,8 +1285,12 @@ impl AgentRuntime {
                     .max(1)
                     .min(zenko_core::SKI_RENTAL_DEFAULT_REMAINING_TURNS * 3),
             };
+            let media_ctx = Some(crate::compaction::MediaStubArchiveContext {
+                data_dir: &tool_ctx.data_dir,
+                session_id: &session_id,
+            });
             let (mut messages, mc_stats) = match (cfg.context.enabled, defer_wrapup_mc) {
-                (true, false) => crate::compaction::microcompact_messages_ski_rental(
+                (true, false) => crate::compaction::microcompact_messages_ski_rental_with_media(
                     raw_messages,
                     proactive_window,
                     active_max_tokens,
@@ -1296,14 +1303,16 @@ impl AgentRuntime {
                     ski_policy,
                     &ssa_protected_paths,
                     &resolved_fail_ids,
+                    media_ctx,
                 ),
                 (true, true) => {
-                    crate::compaction::microcompact_messages_at_pinned_cut_ext(
+                    crate::compaction::microcompact_messages_at_pinned_cut_with_media(
                         raw_messages,
                         live_bpt,
                         last_microcompact_cut,
                         &ssa_protected_paths,
                         &resolved_fail_ids,
+                        media_ctx,
                     )
                 }
                 (false, _) => (raw_messages, Default::default()),
@@ -1432,9 +1441,66 @@ impl AgentRuntime {
                     .is_some_and(|m| m.content.contains("<compacted_history>"));
             let compacted_now = compacted_this_iter || hard_compacted_now;
 
+            // Ski-Rental amortized `clear_thinking`: clears completed prior-turn `reasoning_content`
+            // for free when piggybacked on a Stage-A/B cut, or strictly when cached rent > recompute.
+            if cfg.context.enabled {
+                let _ = crate::compaction::apply_amortized_clear_thinking(
+                    &mut messages,
+                    &ski_policy,
+                    stage_a_advanced || compacted_now,
+                    live_bpt,
+                );
+            }
+
+            // Agent-R `lowest_clean_ancestor` self-healing loop detour fold: when the prior
+            // iteration hit a circuit-breaker pivot, collapse poisoned failing tool outputs while
+            // preserving their exact error signatures and atomic `tool_call_id` wire pairing.
+            if std::mem::take(&mut pending_detour_fold)
+                && let Some(fold_rep) =
+                    crate::compaction::fold_failed_loop_detour(&mut messages, live_bpt)
+            {
+                self.emit(AgentEvent::OrchestratorUpdated {
+                    session_id: session_id.clone(),
+                    stage: zenko_core::ORCH_STAGE_DETOUR_FOLD.into(),
+                    tier: orch.triage.tier,
+                    detail: format!(
+                        "Agent-R detour fold collapsed {} failed tool output(s) (~{} tok reclaimed)",
+                        fold_rep.collapsed_calls, fold_rep.tokens_saved
+                    ),
+                    model: None,
+                });
+            }
+
             // Assemble volatile Tier-3 tail via the precedence-ordered, budget-guarded
             // Context Assembly Engine (never mutating Tier-1/Tier-2 frozen KV-cache prefixes!).
             let mut tail_builder = crate::context_engine::TailContextBuilder::new();
+            // Zero-duplication Host Backstop: re-surface the active user ask in Tier-3 ONLY when
+            // compaction or a Markov reset removed it from Zone-1 messages.
+            if (compacted_now || ckpt_slice.checkpoint.is_some())
+                && !crate::compaction::is_user_ask_live_in_messages(&messages, user_text)
+            {
+                tail_builder.push(
+                    zenko_core::InstructionPrecedence::ActiveTaskState,
+                    "pending_user_ask_backstop",
+                    true,
+                    format!(
+                        "<pending_user_ask_backstop>\n{}\n</pending_user_ask_backstop>",
+                        compact_preview(user_text, 480)
+                    ),
+                );
+            }
+            if let Some(media_ref) =
+                crate::compaction::extract_latest_active_media_stub_ref(&messages)
+            {
+                tail_builder.push(
+                    zenko_core::InstructionPrecedence::RuntimeSignals,
+                    "active_visual_frame",
+                    false,
+                    format!(
+                        "<active_visual_frame ref=\"{media_ref}\">Latest archived visual attachment is losslessly persisted at `{media_ref}` (inspect via `read_file` if needed).</active_visual_frame>"
+                    ),
+                );
+            }
             if iter_idx == 0 {
                 if effective_permission == PermissionMode::Plan {
                     tail_builder.push(
@@ -2463,11 +2529,24 @@ impl AgentRuntime {
                 }
 
                 if marathon_thinking_abort.is_some() && thinking_buf.len() > 2_048 {
-                    let head: String = thinking_buf.chars().take(600).collect();
+                    let head: String = thinking_buf.chars().take(400).collect();
                     let raw_len = thinking_buf.len();
-                    thinking_buf = format!(
-                        "{head}\n... [marathon thinking aborted mid-stream at {raw_len} bytes to preserve context & token budget]"
-                    );
+                    let offloaded = crate::artifacts::persist_raw_ccr_artifact(
+                        &tool_ctx.data_dir,
+                        &session_id,
+                        &format!("thinking_{}", new_id()),
+                        &thinking_buf,
+                    )
+                    .await;
+                    thinking_buf = match offloaded {
+                        Some(rec) => format!(
+                            "{head}\n... [marathon thinking offloaded losslessly ({raw_len} bytes) -> `{}`; inspect via `read_file` if needed]",
+                            rec.handle
+                        ),
+                        None => format!(
+                            "{head}\n... [marathon thinking aborted mid-stream at {raw_len} bytes to preserve context & token budget]"
+                        ),
+                    };
                 }
 
                 break 'stream_retry (
@@ -3435,6 +3514,16 @@ impl AgentRuntime {
                                 .entry(eff_tool_name.to_string())
                                 .or_insert(0) += 1;
                             turn_failed_tools.insert(eff_tool_name.to_string());
+                            if let Some(drift_hint) =
+                                crate::orchestrator::guard::detect_transcription_prefix_drift(
+                                    &thinking_buf,
+                                    eff_tool_name,
+                                    eff_tool_args,
+                                    true,
+                                )
+                            {
+                                pending_orch_hints.push(drift_hint);
+                            }
                             if let Some(action) = adaptive_loop.on_tool_failure(
                                 &self.store,
                                 &tool_ctx.workspace_dir,
@@ -3706,6 +3795,7 @@ impl AgentRuntime {
                             }
                         }
                         GuardVerdict::Pivot { reason, mut hint } => {
+                            pending_detour_fold = true;
                             if orch.guard.zpowers_debug_triggered() {
                                 orch.guard.clear_zpowers_debug_triggered();
                                 let _ = crate::zpowers::log_debug_entry(

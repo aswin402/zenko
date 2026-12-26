@@ -473,14 +473,26 @@ impl Tool for ContextInspectTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_CONTEXT_INSPECT.into(),
-            description: "Inspect live token budget breakdown (`summary`), per-file/per-tool top token hogs (`attribution`), compaction horizon forecast & security/SSA stats (`forecast`), queue query-focused compaction (`compact_focus`), pass `query` for unified multi-source ranked context retrieval, OR set `include_audit=true` to run Zenko Shield's 8-domain security audit.".into(),
+            description: "Inspect live token budget (`summary`), top token hogs (`attribution`), compaction horizon & security stats (`forecast`), queue focused compaction (`compact_focus`), manage turn-bounded context pins (`pin`, `unpin`, `list_pins`), trigger a zero-LLM Markovian horizon reset (`markov_reset`), export a universal handoff packet (`handoff`), pass `query` for ranked retrieval, or set `include_audit=true`.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
                         "enum": zenko_core::CONTEXT_INSPECT_ACTIONS,
-                        "description": "Optional mode: `summary` (default), `attribution` (top per-file/tool token consumers), `forecast` (compaction horizon + SSA/IFC stats), or `compact_focus` (queue focused compaction preserving `focus_query`)."
+                        "description": "Mode: `summary` (default), `attribution`, `forecast`, `compact_focus`, `pin`, `unpin`, `list_pins`, `markov_reset`, or `handoff`."
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "File path or invariant key for `pin` / `unpin`."
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "Optional rationale stored with `pin`."
+                    },
+                    "ttl_turns": {
+                        "type": "integer",
+                        "description": "Optional turn-bounded TTL lease for `pin` (auto-expires after N turns, default 12)."
                     },
                     "top_k": {
                         "type": "integer",
@@ -524,23 +536,138 @@ impl Tool for ContextInspectTool {
             .unwrap_or("summary")
             .trim()
             .to_ascii_lowercase();
-        if mode == "compact_focus" {
-            let focus = args
-                .get("focus_query")
-                .or_else(|| args.get("query"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let msg = self
-                .bridge
-                .request_focused_compaction(&ctx.session_id, focus)
-                .await?;
-            return Ok(ToolOutput {
-                content: msg,
-                is_error: false,
-                diff: None,
-                metadata: Some(json!({ "action": "compact_focus", "focus_query": focus })),
-            });
+        match mode.as_str() {
+            "pin" => {
+                let target = args
+                    .get("target")
+                    .or_else(|| args.get("path"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ZenkoError::Tool("`pin` requires a non-empty `target` path or key.".into())
+                    })?;
+                let reason = args
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let ttl = args.get("ttl_turns").and_then(Value::as_u64);
+                let lease = self
+                    .bridge
+                    .pin_context_with_lease(&ctx.session_id, target, reason, ttl)?;
+                let exp_note = match lease.expires_at_turn {
+                    Some(t) => format!("expires at turn {t}"),
+                    None => "no TTL expiry".into(),
+                };
+                return Ok(ToolOutput {
+                    content: format!(
+                        "Pinned `{}` (refcount={}, {exp_note}) — protected from Stage-A compaction eviction.",
+                        lease.target, lease.refcount
+                    ),
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&lease).ok(),
+                });
+            }
+            "unpin" => {
+                let target = args
+                    .get("target")
+                    .or_else(|| args.get("path"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ZenkoError::Tool("`unpin` requires a non-empty `target` path or key.".into())
+                    })?;
+                let removed = self.bridge.unpin_context(&ctx.session_id, target)?;
+                return Ok(ToolOutput {
+                    content: match removed {
+                        true => format!("Decremented/released pin lease for `{target}`."),
+                        false => format!("No active pin lease found for `{target}`."),
+                    },
+                    is_error: false,
+                    diff: None,
+                    metadata: Some(json!({ "target": target, "removed": removed })),
+                });
+            }
+            "list_pins" => {
+                let pins = self.bridge.list_context_pins(&ctx.session_id);
+                let content = match pins.is_empty() {
+                    true => "No active context pin leases on this session.".into(),
+                    false => pins
+                        .iter()
+                        .map(|p| {
+                            let exp = p
+                                .expires_at_turn
+                                .map(|t| format!("expires@turn {t}"))
+                                .unwrap_or_else(|| "permanent".into());
+                            match p.reason.is_empty() {
+                                true => format!("- `{}` (x{}, {exp})", p.target, p.refcount),
+                                false => {
+                                    format!("- `{}` (x{}, {exp}) — {}", p.target, p.refcount, p.reason)
+                                }
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                };
+                return Ok(ToolOutput {
+                    content,
+                    is_error: false,
+                    diff: None,
+                    metadata: Some(json!({ "pins": pins })),
+                });
+            }
+            "markov_reset" => {
+                let focus = args
+                    .get("focus_query")
+                    .or_else(|| args.get("query"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let msg = self
+                    .bridge
+                    .trigger_markov_horizon_reset(&ctx.session_id, focus)
+                    .await?;
+                return Ok(ToolOutput {
+                    content: msg,
+                    is_error: false,
+                    diff: None,
+                    metadata: Some(json!({ "action": "markov_reset", "focus_query": focus })),
+                });
+            }
+            "handoff" => {
+                let packet = self
+                    .bridge
+                    .export_universal_handoff_packet(&ctx.session_id)
+                    .await?;
+                return Ok(ToolOutput {
+                    content: packet.markdown.clone(),
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&packet).ok(),
+                });
+            }
+            "compact_focus" => {
+                let focus = args
+                    .get("focus_query")
+                    .or_else(|| args.get("query"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let msg = self
+                    .bridge
+                    .request_focused_compaction(&ctx.session_id, focus)
+                    .await?;
+                return Ok(ToolOutput {
+                    content: msg,
+                    is_error: false,
+                    diff: None,
+                    metadata: Some(json!({ "action": "compact_focus", "focus_query": focus })),
+                });
+            }
+            _ => {}
         }
         if matches!(mode.as_str(), "attribution" | "forecast") {
             let top_k = args
