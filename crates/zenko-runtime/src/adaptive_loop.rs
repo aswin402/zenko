@@ -384,13 +384,68 @@ where
     )
 }
 
-/// Empirical utility-per-token density knapsack selector:
-/// 1. Always retains the 11 Orthogonal Core invariants (`MODEL_BOOSTER_DIET_CORE_TOOLS`), any
+fn embed_tool_spec_for_knapsack(spec: &ToolSpec) -> [f32; zenko_core::TOOL_HYBRID_EMBED_DIM] {
+    let raw = format!("{} {}", spec.name, spec.description);
+    let tokens: Vec<String> = raw
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .map(|s| s.to_ascii_lowercase())
+        .filter(|s| s.len() >= 2)
+        .collect();
+    zenko_tools::hybrid_search::embed_tokens_256(&tokens).0
+}
+
+#[inline]
+fn cosine_sim_256(
+    a: &[f32; zenko_core::TOOL_HYBRID_EMBED_DIM],
+    b: &[f32; zenko_core::TOOL_HYBRID_EMBED_DIM],
+) -> f64 {
+    let mut dot = 0.0f64;
+    for i in 0..zenko_core::TOOL_HYBRID_EMBED_DIM {
+        dot += (a[i] as f64) * (b[i] as f64);
+    }
+    dot.max(0.0)
+}
+
+fn knapsack_excess_entropy(utilities: &[f64]) -> f64 {
+    if utilities.len() <= 1 {
+        return 0.0;
+    }
+    let max_u = utilities
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    let temp = zenko_core::TOOL_KNAPSACK_ENTROPY_TEMP.max(0.05);
+    let weights: Vec<f64> = utilities
+        .iter()
+        .map(|&u| ((u - max_u) / temp).exp())
+        .collect();
+    let sum: f64 = weights.iter().sum();
+    if sum <= 1e-12 {
+        return 0.0;
+    }
+    let entropy: f64 = weights
+        .iter()
+        .map(|&w| {
+            let p = w / sum;
+            match p > 1e-12 {
+                true => -p * p.ln(),
+                false => 0.0,
+            }
+        })
+        .sum();
+    (entropy - zenko_core::TOOL_KNAPSACK_ENTROPY_CAP).max(0.0)
+}
+
+/// Jevons-Invariant Submodular Empirical Utility Knapsack Selector:
+/// 1. Always retains the Orthogonal Core invariants (`MODEL_BOOSTER_DIET_CORE_TOOLS`), any
 ///    `activated_deferred`, and any tool with `manually_pinned == true` in `repo_usage`.
-/// 2. Ranks remaining optional eager tools by descending `compute_empirical_tool_utility / max(tok, 1)`
-///    with deterministic name tie-breaking so `tools[]` stays 100% KV-cache-stable within a turn.
-/// 3. Greedily admits optional tools while within `budget_tokens` and demotes the overflow tail
-///    into `SessionToolScope.demoted_tools` (100% discoverable via `tool_search` & `invoke_tool`).
+/// 2. Iteratively selects optional eager tools maximizing net marginal gain:
+///    `u(t) - lambda_card (Jevons cognitive tax) - gamma * sibling_confusion(t, S) - delta * ΔH_excess(S)`
+///    normalized by token footprint, with deterministic name tie-breaking so `tools[]` stays
+///    100% KV-cache-stable across turns and never packs low-value distractor clones even when
+///    schemas are compressed.
+/// 3. Overflow or negative-marginal-gain optional tools are demoted into
+///    `SessionToolScope.demoted_tools` (100% discoverable via `tool_search` & `invoke_tool`).
 pub fn compute_knapsack_tool_demotions_with_usage<F>(
     eager_specs: &[ToolSpec],
     activated_deferred: &BTreeSet<String>,
@@ -406,32 +461,82 @@ where
         .map(|u| (u.tool_name.as_str(), u))
         .collect();
     let mut used_tokens = 0usize;
-    let mut optional: Vec<(&ToolSpec, usize, f64)> = Vec::new();
+    let mut kept_embeds: Vec<[f32; zenko_core::TOOL_HYBRID_EMBED_DIM]> = Vec::new();
+    let mut kept_utilities: Vec<f64> = Vec::new();
+    let mut optional: Vec<(&ToolSpec, usize, f64, [f32; zenko_core::TOOL_HYBRID_EMBED_DIM])> =
+        Vec::new();
 
     for spec in eager_specs {
         let tok = token_estimator(spec).max(1);
         let usage = usage_by_name.get(spec.name.as_str()).copied();
+        let utility = compute_empirical_tool_utility(&spec.name, usage);
+        let emb = embed_tool_spec_for_knapsack(spec);
         let is_pinned = MODEL_BOOSTER_DIET_CORE_TOOLS.contains(&spec.name.as_str())
             || activated_deferred.contains(&spec.name)
             || usage.is_some_and(|u| u.manually_pinned);
         if is_pinned {
             used_tokens = used_tokens.saturating_add(tok);
+            kept_embeds.push(emb);
+            kept_utilities.push(utility);
         } else {
-            let density = compute_empirical_tool_utility(&spec.name, usage) / (tok as f64);
-            optional.push((spec, tok, density));
+            optional.push((spec, tok, utility, emb));
         }
     }
 
-    optional.sort_by(|a, b| {
-        b.2.total_cmp(&a.2)
-            .then_with(|| a.0.name.cmp(&b.0.name))
-    });
+    let mut chosen = vec![false; optional.len()];
+    let mut cur_excess_entropy = knapsack_excess_entropy(&kept_utilities);
+
+    loop {
+        let mut best: Option<(usize, f64, f64)> = None;
+        for (idx, (spec, tok, utility, emb)) in optional.iter().enumerate() {
+            if chosen[idx] || used_tokens.saturating_add(*tok) > budget_tokens {
+                continue;
+            }
+            let confusion: f64 = kept_embeds
+                .iter()
+                .map(|ke| (cosine_sim_256(emb, ke) - zenko_core::TOOL_KNAPSACK_CONFUSION_THRESHOLD).max(0.0))
+                .sum();
+            let mut next_utils = kept_utilities.clone();
+            next_utils.push(*utility);
+            let next_excess_entropy = knapsack_excess_entropy(&next_utils);
+            let delta_entropy = (next_excess_entropy - cur_excess_entropy).max(0.0);
+
+            let marginal = *utility
+                - zenko_core::TOOL_KNAPSACK_JEVONS_CARD_PENALTY
+                - zenko_core::TOOL_KNAPSACK_CONFUSION_PENALTY * confusion
+                - zenko_core::TOOL_KNAPSACK_ENTROPY_PENALTY * delta_entropy;
+            if marginal <= 0.0 {
+                continue;
+            }
+            let density = marginal / (*tok as f64);
+            let is_better = match best {
+                None => true,
+                Some((best_idx, best_density, _)) => match density.total_cmp(&best_density) {
+                    std::cmp::Ordering::Greater => true,
+                    std::cmp::Ordering::Equal => spec.name < optional[best_idx].0.name,
+                    std::cmp::Ordering::Less => false,
+                },
+            };
+            if is_better {
+                best = Some((idx, density, next_excess_entropy));
+            }
+        }
+
+        match best {
+            Some((idx, _, next_excess_entropy)) => {
+                chosen[idx] = true;
+                used_tokens = used_tokens.saturating_add(optional[idx].1);
+                kept_embeds.push(optional[idx].3);
+                kept_utilities.push(optional[idx].2);
+                cur_excess_entropy = next_excess_entropy;
+            }
+            None => break,
+        }
+    }
 
     let mut demoted = BTreeSet::new();
-    for (spec, tok, _) in optional {
-        if used_tokens.saturating_add(tok) <= budget_tokens {
-            used_tokens = used_tokens.saturating_add(tok);
-        } else {
+    for (idx, (spec, _, _, _)) in optional.into_iter().enumerate() {
+        if !chosen[idx] {
             demoted.insert(spec.name.clone());
         }
     }
@@ -844,5 +949,40 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn jevons_knapsack_demotes_redundant_sibling_clones_and_keeps_distinct_tools() {
+        let specs = vec![
+            ToolSpec {
+                name: "read_file".into(),
+                description: "Read local file contents from workspace".into(),
+                parameters: json!({}),
+                risk: zenko_core::RiskLevel::Safe,
+            },
+            ToolSpec {
+                name: "read_file_clone_a".into(),
+                description: "Read local file contents from workspace mirror".into(),
+                parameters: json!({}),
+                risk: zenko_core::RiskLevel::Safe,
+            },
+            ToolSpec {
+                name: "postgres_query".into(),
+                description: "Execute SQL select queries against PostgreSQL database tables".into(),
+                parameters: json!({}),
+                risk: zenko_core::RiskLevel::Safe,
+            },
+        ];
+        // Even with a tight budget for only 1 optional tool, distinct `postgres_query` beats
+        // the redundant `read_file_clone_a` sibling due to pairwise confusion penalty!
+        let demoted = compute_knapsack_tool_demotions_with_usage(
+            &specs,
+            &BTreeSet::new(),
+            &[],
+            400,
+            |_| 200,
+        );
+        assert!(!demoted.contains("postgres_query"));
+        assert!(demoted.contains("read_file_clone_a"));
     }
 }

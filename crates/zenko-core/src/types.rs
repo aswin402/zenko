@@ -520,6 +520,132 @@ pub struct ToolSpec {
     pub risk: RiskLevel,
 }
 
+/// Optional STRIPS/Horn symbolic precondition, effect, and negative-routing contract attached to
+/// any built-in, skill, or MCP tool (`_meta.tool_lattice`) for deductive backward chaining,
+/// dynamic ready-frontier gating, and compact TSCG wire rendering.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolPreconditionContract {
+    #[serde(default)]
+    pub preconditions: Vec<String>,
+    #[serde(default)]
+    pub add_effects: Vec<String>,
+    #[serde(default)]
+    pub del_effects: Vec<String>,
+    #[serde(default)]
+    pub anti_patterns: Vec<String>,
+    #[serde(default)]
+    pub synthetic_queries: Vec<String>,
+}
+
+impl ToolPreconditionContract {
+    pub fn is_empty(&self) -> bool {
+        self.preconditions.is_empty()
+            && self.add_effects.is_empty()
+            && self.del_effects.is_empty()
+            && self.anti_patterns.is_empty()
+            && self.synthetic_queries.is_empty()
+    }
+}
+
+/// Session-scoped symbolic `WorldState` predicate set tracking satisfied preconditions
+/// (e.g. `skill:<slug>:loaded`, `auth:<svc>`, `git:committed`, MCP custom predicates).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldState {
+    #[serde(default)]
+    pub predicates: std::collections::BTreeSet<String>,
+}
+
+impl WorldState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn normalize_predicate(raw: &str) -> Option<String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.len() > crate::TOOL_LOGIC_PRED_MAX_LEN {
+            return None;
+        }
+        Some(trimmed.to_ascii_lowercase())
+    }
+
+    pub fn skill_loaded_predicate(slug: &str) -> String {
+        format!(
+            "{}{}{}",
+            crate::TOOL_LOGIC_SKILL_LOADED_PREFIX,
+            slug.trim().to_ascii_lowercase(),
+            crate::TOOL_LOGIC_SKILL_LOADED_SUFFIX
+        )
+    }
+
+    pub fn insert(&mut self, pred: &str) -> bool {
+        let Some(norm) = Self::normalize_predicate(pred) else {
+            return false;
+        };
+        if self.predicates.len() >= crate::TOOL_LOGIC_MAX_WORLD_PREDICATES
+            && !self.predicates.contains(&norm)
+        {
+            return false;
+        }
+        self.predicates.insert(norm)
+    }
+
+    pub fn remove(&mut self, pred: &str) -> bool {
+        match Self::normalize_predicate(pred) {
+            Some(norm) => self.predicates.remove(&norm),
+            None => false,
+        }
+    }
+
+    pub fn contains(&self, pred: &str) -> bool {
+        Self::normalize_predicate(pred)
+            .is_some_and(|norm| self.predicates.contains(&norm))
+    }
+
+    pub fn satisfies(&self, preconditions: &[String]) -> bool {
+        preconditions.iter().all(|p| self.contains(p))
+    }
+
+    pub fn missing<'a>(&self, preconditions: &'a [String]) -> Vec<&'a str> {
+        preconditions
+            .iter()
+            .filter(|p| !self.contains(p))
+            .map(String::as_str)
+            .collect()
+    }
+
+    pub fn apply_effects(&mut self, add_effects: &[String], del_effects: &[String]) {
+        for del in del_effects {
+            self.remove(del);
+        }
+        for add in add_effects {
+            self.insert(add);
+        }
+    }
+
+    pub fn clear_skill_predicates(&mut self) {
+        self.predicates.retain(|p| {
+            !(p.starts_with(crate::TOOL_LOGIC_SKILL_LOADED_PREFIX)
+                && p.ends_with(crate::TOOL_LOGIC_SKILL_LOADED_SUFFIX))
+        });
+    }
+}
+
+/// Dynamic Ready-Frontier projection `F*(S*, W)` for deferred tool discovery:
+/// enforces Pink-Elephant Opacity by exposing only ready tools, ready prerequisite order,
+/// and an opaque `locked_count` (never naming locked downstream tools in prose).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReadyFrontierReport {
+    pub ready_tools: Vec<ToolSpec>,
+    #[serde(default)]
+    pub contracts: std::collections::BTreeMap<String, ToolPreconditionContract>,
+    #[serde(default)]
+    pub prerequisite_order: Vec<String>,
+    #[serde(default)]
+    pub locked_count: usize,
+    #[serde(default)]
+    pub completed_prereq_count: usize,
+}
+
 /// Declarative operational metadata for a tool, unifying taint tracking, circuit-breaker scope,
 /// router deadline tier, and Stage-A compaction eligibility in one single source of truth.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -4617,6 +4743,8 @@ pub struct McpDiscoveredTool {
     pub input_schema: serde_json::Value,
     #[serde(default)]
     pub annotations: McpToolAnnotations,
+    #[serde(default)]
+    pub contract: ToolPreconditionContract,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

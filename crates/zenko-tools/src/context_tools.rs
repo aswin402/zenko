@@ -3,7 +3,8 @@
 //! - `tool_search`: Zero-regex deterministic BM25 deferred tool schema loader
 //! - `context_inspect`: Live per-tier token budget, cache hit %, checkpoint & artifact report
 
-use crate::coerce::format_tool_search_schema_doc_for_query;
+use crate::logic_lattice::format_ready_frontier_banner;
+use crate::tscg::format_tool_search_tscg_doc;
 use async_trait::async_trait;
 use chrono::Utc;
 use serde_json::{Value, json};
@@ -385,7 +386,7 @@ impl Tool for ToolSearchTool {
             .unwrap_or(TOOL_SEARCH_DEFAULT_LIMIT as u64)
             .clamp(1, TOOL_SEARCH_MAX_LIMIT as u64) as usize;
 
-        let matched = self.bridge.activate_deferred_by_scope(
+        let report = self.bridge.activate_deferred_with_frontier(
             &ctx.session_id,
             parsed_toolset,
             activate_all,
@@ -393,6 +394,7 @@ impl Tool for ToolSearchTool {
             query,
             limit,
         );
+        let matched = &report.ready_tools;
         if matched.is_empty() {
             return Ok(ToolOutput::ok(
                 "No permitted deferred tools matched that request. Use `tool_search(action=\"list_toolsets\")` to inspect available domains in your current scope.",
@@ -410,29 +412,36 @@ impl Tool for ToolSearchTool {
                 {
                     domain_policies.push(dp.policy.to_string());
                 }
-                let schema_doc = format_tool_search_schema_doc_for_query(t, query);
-                format!(
-                    "- `{}` [{}]: {}\n{schema_doc}",
-                    t.name,
-                    t.risk.as_str(),
-                    t.description
-                )
+                let contract = report.contracts.get(&t.name);
+                format_tool_search_tscg_doc(t, contract, query)
             })
             .collect::<Vec<_>>()
             .join("\n");
+        let frontier_banner = format_ready_frontier_banner(&report);
+        let frontier_section = match frontier_banner.is_empty() {
+            true => String::new(),
+            false => format!("\n\n{frontier_banner}"),
+        };
         let policy_section = match domain_policies.is_empty() {
             true => String::new(),
-            false => format!("\n\n<domain_guidance>\n{}\n</domain_guidance>", domain_policies.join("\n")),
+            false => format!(
+                "\n\n<domain_guidance>\n{}\n</domain_guidance>",
+                domain_policies.join("\n")
+            ),
         };
 
         Ok(ToolOutput {
             content: format!(
-                "Discovered {} deferred tool(s) (call via `{TOOL_INVOKE_TOOL}(tool, args)` or `batch_tools` to keep the KV prompt cache 100% frozen):\n{details}{policy_section}",
+                "Discovered {} ready deferred tool(s) (TSCG compact wire — call via `{TOOL_INVOKE_TOOL}(tool, args)` or `batch_tools` to keep the KV prompt cache 100% frozen):\n{details}{frontier_section}{policy_section}",
                 matched.len()
             ),
             is_error: false,
             diff: None,
-            metadata: Some(json!({ "activated_tools": activated_names })),
+            metadata: Some(json!({
+                "activated_tools": activated_names,
+                "locked_downstream_count": report.locked_count,
+                "completed_prereq_count": report.completed_prereq_count,
+            })),
         })
     }
 }

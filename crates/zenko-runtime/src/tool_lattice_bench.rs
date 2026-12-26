@@ -576,13 +576,19 @@ mod tests {
             "full-catalog MRR={:.3} < 0.85",
             report.discovery.mrr
         );
-        // Subagent Tier-1 must be substantially lighter than Main Agent (policy gating!)
+        // Subagent Tier-1 must remain lighter than Main Agent while Main Agent itself stays lean
+        // after v0.1.306 prompt deduplication (1,241 tok main vs 1,028 tok subagent).
         let main_sc = &report.scopes[0];
         let sub_sc = &report.scopes[1];
         assert!(
-            sub_sc.tier1_tokens + 600 < main_sc.tier1_tokens,
-            "subagent Tier-1 ({}) should save >600 tok vs main ({})",
+            sub_sc.tier1_tokens + 150 < main_sc.tier1_tokens,
+            "subagent Tier-1 ({}) should save >150 tok vs main ({})",
             sub_sc.tier1_tokens,
+            main_sc.tier1_tokens
+        );
+        assert!(
+            main_sc.tier1_tokens <= 1_600,
+            "main Tier-1 tokens regressed above 1,600: {}",
             main_sc.tier1_tokens
         );
         assert!(

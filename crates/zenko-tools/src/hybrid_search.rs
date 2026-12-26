@@ -307,7 +307,7 @@ fn l2_normalize_slice(slice: &mut [f32]) {
 
 /// Computes Zenko's zero-dep 256-D hybrid embedding (`[192-D char-3/4-gram CountSketch | 64-D domain concepts]`)
 /// plus a 64-bit `concept_mask` for O(1) concept overlap gating.
-pub(crate) fn embed_tokens_256(tokens: &[String]) -> ([f32; TOOL_HYBRID_EMBED_DIM], u64) {
+pub fn embed_tokens_256(tokens: &[String]) -> ([f32; TOOL_HYBRID_EMBED_DIM], u64) {
     let mut vec = [0.0f32; TOOL_HYBRID_EMBED_DIM];
     let mut concept_mask = 0u64;
 
@@ -902,12 +902,17 @@ pub(crate) fn rank_indexed_tools(
         };
 
         // Apply verified online org-jargon alias boost (Batch 2).
-        if let Some(&boost) = overrides.jargon_boosts.get(&doc.spec.name)
-            && boost > 0.0
-        {
-            combined += boost;
-            if combined >= TOOL_HYBRID_FINAL_MIN_SCORE {
-                ok = true;
+        if let Some(&boost) = overrides.jargon_boosts.get(&doc.spec.name) {
+            if boost > 0.0 {
+                combined += boost;
+                if combined >= TOOL_HYBRID_FINAL_MIN_SCORE {
+                    ok = true;
+                }
+            } else if boost < 0.0 {
+                combined = (combined + boost).max(0.0);
+                if combined < TOOL_HYBRID_FINAL_MIN_SCORE {
+                    ok = false;
+                }
             }
         }
 
@@ -1116,12 +1121,17 @@ pub(crate) fn select_goldilocks_indexed_tools(
             }
         };
 
-        if let Some(&boost) = overrides.jargon_boosts.get(&doc.spec.name)
-            && boost > 0.0
-        {
-            combined += boost;
-            if combined >= TOOL_HYBRID_FINAL_MIN_SCORE {
-                ok = true;
+        if let Some(&boost) = overrides.jargon_boosts.get(&doc.spec.name) {
+            if boost > 0.0 {
+                combined += boost;
+                if combined >= TOOL_HYBRID_FINAL_MIN_SCORE {
+                    ok = true;
+                }
+            } else if boost < 0.0 {
+                combined = (combined + boost).max(0.0);
+                if combined < TOOL_HYBRID_FINAL_MIN_SCORE {
+                    ok = false;
+                }
             }
         }
         if ok

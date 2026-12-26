@@ -4,6 +4,22 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.308] - 2026-12-26
+
+Shipped **Tool-Lattice Wave 1 — SLM & Retrieval Leap** (100% pure Rust, zero new external crates, zero regex, zero production `.unwrap()`): symbolic `WorldState` precondition lattice + Horn-clause backward chaining + Pink-Elephant Ready-Frontier gating, compact TSCG deferred wire compiler, safety-stratified numeric range enforcement, Jevons-invariant submodular upfront knapsack, and online diagonal triplet metric-learning alignment with SQLite persistence.
+
+### Symbolic `WorldState` Precondition Lattice & Ready-Frontier Gating (`crates/zenko-core/src/{constants,types,traits}.rs`, `crates/zenko-tools/src/{logic_lattice,mcp_client,lib,context_tools}.rs`, `crates/zenko-runtime/src/{runtime/mod,runtime/bridges,tool_router}.rs`)
+- **STRIPS/Horn Precondition Engine (`LogicLatticeEngine`):** Added `ToolPreconditionContract` (`preconditions`, `add_effects`, `del_effects`, `anti_patterns`, `synthetic_queries`) on `Tool::precondition_contract`, live MCP `_meta.tool_lattice` ingestion in `mcp_client.rs`, and session-scoped `WorldState` predicate tracking on `SessionControl` (including automatic `skill:<slug>:loaded` predicates synced with `skill_view` and Stage-B compaction).
+- **Dynamic Ready-Frontier & Pink-Elephant Opacity (`select_deferred_with_frontier`):** Deductively backward-chains zero-lexical-overlap prerequisites up to depth 3 with cycle detection, prunes unsatisfiable (`Blocked`) tools and completed prerequisites, enforces structural precondition checks in `tool_router.rs`, and reports locked downstream tools strictly as an opaque step count (`WORKFLOW PROGRESS: N downstream step(s) will unlock automatically...`) — never leaking locked tool names into prose.
+
+### Compact TSCG Wire Grammar, Safety-Stratified Validation & Jevons Upfront Knapsack (`crates/zenko-tools/src/{tscg,coerce,context_tools}.rs`, `crates/zenko-runtime/src/adaptive_loop.rs`)
+- **TSCG Deferred Wire Compiler (`tscg.rs`):** Deterministic single-line tool signatures (`tool(req:str,opt?:int[1..100]=10) [safe] # desc [PRE:...] [NOT:...]`) wired into `tool_search`, cutting deferred schema tokens by ~55–65% while surfacing `[PRE:]` and `[NOT:]` hints directly.
+- **Safety-Stratified Numeric Range Guard (`coerce.rs`):** Enforced JSON Schema `minimum`/`maximum`/`exclusiveMinimum`/`exclusiveMaximum` checks in `validate_tool_arguments_for_invocation` after `coerce_and_repair_args_for_tool` soft-clamps optional read-only params — auto-recovering benign read-only overflows while strictly rejecting required or mutating/financial out-of-range inputs.
+- **Jevons-Invariant Submodular Upfront Knapsack (`adaptive_loop.rs`):** Upgraded `compute_knapsack_tool_demotions_with_usage` with Jevons cognitive cardinality tax (`TOOL_KNAPSACK_JEVONS_CARD_PENALTY`), 256-D pairwise sibling-confusion penalties, and excess Shannon decision entropy damping.
+
+### Online Diagonal Triplet Metric-Learning Alignment (`crates/zenko-tools/src/{jargon_aligner,hybrid_search}.rs`, `crates/zenko-runtime/src/{runtime/mod,tool_router}.rs`)
+- **Triplet-Hinge Metric Learning + OOV-IDF Dominance:** Upgraded `JargonAligner` with diagonal Mahalanobis metric weights (`w ∈ [0.5, 2.5]^256`), closed-form triplet-hinge pull/repel updates against unselected search siblings (`hard_negatives`), verified failure centroid repulsion, OOV-IDF dominance (`<= 0.94`), symmetric hard-negative suppression (`>= -0.32`) wired into `hybrid_search.rs`, and durable JSON state persistence in SQLite `kv_state` (`tool_jargon_metric_state_v1`).
+
 ## [0.1.307] - 2026-12-26
 
 Native **Local Model Runtime Supervisor** for `llama_cpp`, `ollama`, and `custom` local providers — eliminating manual terminal server management with 24/7 always-on readiness by default, optional user-configured idle unloading, automatic process-group switching, and WebUI/Desktop launcher management.

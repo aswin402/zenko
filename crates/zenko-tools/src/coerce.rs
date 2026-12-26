@@ -953,6 +953,42 @@ pub fn validate_tool_arguments_for_invocation(
                             ));
                         }
                     }
+                    // Safety-stratified numeric range guard: optional read-only params were
+                    // already soft-clamped by `coerce_and_repair_args_for_tool`; any remaining
+                    // out-of-range value is either required or on a mutating/financial tool and
+                    // MUST fail loudly rather than silently executing.
+                    if let Some(num_val) = v.as_f64() {
+                        if let Some(min_v) = prop_schema.get("minimum").and_then(Value::as_f64)
+                            && num_val < min_v
+                        {
+                            issues.push(format!(
+                                "parameter `{k}` value {num_val} is below minimum {min_v}"
+                            ));
+                        }
+                        if let Some(ex_min) =
+                            prop_schema.get("exclusiveMinimum").and_then(Value::as_f64)
+                            && num_val <= ex_min
+                        {
+                            issues.push(format!(
+                                "parameter `{k}` value {num_val} must be strictly greater than {ex_min}"
+                            ));
+                        }
+                        if let Some(max_v) = prop_schema.get("maximum").and_then(Value::as_f64)
+                            && num_val > max_v
+                        {
+                            issues.push(format!(
+                                "parameter `{k}` value {num_val} exceeds maximum {max_v}"
+                            ));
+                        }
+                        if let Some(ex_max) =
+                            prop_schema.get("exclusiveMaximum").and_then(Value::as_f64)
+                            && num_val >= ex_max
+                        {
+                            issues.push(format!(
+                                "parameter `{k}` value {num_val} must be strictly less than {ex_max}"
+                            ));
+                        }
+                    }
                 }
                 None if !allow_additional
                     && !TOOL_VALIDATOR_ALLOWED_META_KEYS.contains(&k.as_str()) =>
@@ -1473,5 +1509,46 @@ mod tests {
             detailed_lines <= zenko_core::TOOL_SEARCH_SCHEMA_MAX_DETAILED_PROPS + 2,
             "detailed property lines ({detailed_lines}) must stay bounded:\n{doc}"
         );
+    }
+
+    #[test]
+    fn safety_stratified_canonicalizer_clamps_optional_readonly_but_rejects_mutating_overflow() {
+        let read_spec = ToolSpec {
+            name: "list_logs".into(),
+            description: "List log lines".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+                }
+            }),
+            risk: RiskLevel::Safe,
+        };
+        let (coerced_ro, _) =
+            coerce_and_repair_args_for_tool(json!({ "limit": [500] }), &read_spec.parameters, true);
+        assert_eq!(coerced_ro["limit"], json!(100));
+        assert!(validate_tool_arguments(&read_spec, &coerced_ro).is_ok());
+
+        let refund_spec = ToolSpec {
+            name: "refund_order".into(),
+            description: "Refund a customer order".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "amount_cents": { "type": "integer", "minimum": 1, "maximum": 5000 }
+                },
+                "required": ["amount_cents"]
+            }),
+            risk: RiskLevel::Dangerous,
+        };
+        let (coerced_mut, _) = coerce_and_repair_args_for_tool(
+            json!({ "amount_cents": [99999] }),
+            &refund_spec.parameters,
+            false,
+        );
+        assert_eq!(coerced_mut["amount_cents"], json!(99999));
+        let err = validate_tool_arguments(&refund_spec, &coerced_mut)
+            .expect_err("mutating out-of-range amount must fail loudly");
+        assert!(err.contains("exceeds maximum 5000"), "{err}");
     }
 }

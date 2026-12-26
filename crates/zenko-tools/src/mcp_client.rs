@@ -916,6 +916,7 @@ impl McpClientManager {
             );
             let input_schema = crate::mcp_security::sanitize_mcp_input_schema(&raw_schema);
             let annotations = parse_mcp_annotations(item.get("annotations"));
+            let contract = parse_mcp_lattice_contract(item.get("_meta"));
             let full_name = format_mcp_tool_name(&cfg.name, remote_name);
             discovered.push(McpDiscoveredTool {
                 server_name: cfg.name.clone(),
@@ -924,6 +925,7 @@ impl McpClientManager {
                 description: clean_desc,
                 input_schema,
                 annotations,
+                contract,
             });
         }
 
@@ -1270,6 +1272,10 @@ impl Tool for McpProxyTool {
         ToolExposure::Deferred
     }
 
+    fn precondition_contract(&self) -> zenko_core::ToolPreconditionContract {
+        self.meta.contract.clone()
+    }
+
     fn spec(&self) -> ToolSpec {
         let risk = resolve_mcp_tool_risk(&self.cfg, &self.meta.annotations);
         ToolSpec {
@@ -1429,6 +1435,38 @@ fn parse_mcp_annotations(val: Option<&Value>) -> McpToolAnnotations {
         destructive_hint: obj.get("destructiveHint").and_then(Value::as_bool),
         idempotent_hint: obj.get("idempotentHint").and_then(Value::as_bool),
         open_world_hint: obj.get("openWorldHint").and_then(Value::as_bool),
+    }
+}
+
+fn parse_string_list_field(obj: &serde_json::Map<String, Value>, key: &str) -> Vec<String> {
+    obj.get(key)
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| sanitize_untrusted_markup(s).trim().to_string())
+                .filter(|s| !s.is_empty() && s.len() <= zenko_core::TOOL_LOGIC_PRED_MAX_LEN)
+                .take(16)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Parses optional `_meta.tool_lattice` symbolic precondition/effect/anti-pattern contracts
+/// exposed by `tool-lattice`-compatible MCP servers (`tools/list`).
+fn parse_mcp_lattice_contract(meta: Option<&Value>) -> zenko_core::ToolPreconditionContract {
+    let Some(obj) = meta
+        .and_then(|m| m.get("tool_lattice"))
+        .and_then(Value::as_object)
+    else {
+        return zenko_core::ToolPreconditionContract::default();
+    };
+    zenko_core::ToolPreconditionContract {
+        preconditions: parse_string_list_field(obj, "preconditions"),
+        add_effects: parse_string_list_field(obj, "add_effects"),
+        del_effects: parse_string_list_field(obj, "del_effects"),
+        anti_patterns: parse_string_list_field(obj, "anti_patterns"),
+        synthetic_queries: parse_string_list_field(obj, "synthetic_queries"),
     }
 }
 
@@ -2014,6 +2052,7 @@ for line in sys.stdin:
                 idempotent_hint: Some(true),
                 open_world_hint: None,
             },
+            contract: Default::default(),
         };
         let untrusted_proxy = McpProxyTool::new(mgr.clone(), base_cfg.clone(), meta.clone());
         assert_eq!(

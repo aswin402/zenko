@@ -495,6 +495,9 @@ pub(crate) struct SessionControl {
     /// Session-scoped skills already loaded via `skill_view` since session boot or last
     /// Stage-B compaction checkpoint (enforces cross-turn Loaded-Skill Idempotence).
     loaded_skills: Mutex<BTreeSet<String>>,
+    /// Session-scoped symbolic `WorldState` predicates for Horn-clause precondition chaining
+    /// and dynamic Ready-Frontier gating (`F*(S*, W)`).
+    world_state: Mutex<zenko_core::WorldState>,
     /// Per-session cross-turn `zenko://` recall deduplication window (`dedup_turns`),
     /// reset cleanly alongside `loaded_skills` on Stage-B compaction.
     context_dedup: Mutex<zenko_memory::SessionContextDedupWindow>,
@@ -840,6 +843,9 @@ impl AgentRuntime {
         let jargon_aligner = Arc::new(zenko_tools::JargonAligner::new());
         if let Ok(rows) = store.list_jargon_aliases() {
             jargon_aligner.hydrate_from_records(&rows);
+        }
+        if let Ok(Some(metric_json)) = store.get_kv(zenko_core::TOOL_JARGON_STATE_KV_KEY) {
+            let _ = jargon_aligner.import_metric_state_json(&metric_json);
         }
         let tool_graph = Arc::new(zenko_tools::ToolTransitionGraph::new());
         if let Ok(rows) = store.list_tool_transitions() {
@@ -5213,22 +5219,73 @@ impl AgentRuntime {
     }
 
     /// Consumes the pending `tool_search` query (single-use `slot.take()`) ONLY when `tool_name`
-    /// was surfaced by that search (or when candidate list is empty), preventing cross-turn or
-    /// unrelated-tool poisoning of `JargonAligner`.
-    pub(crate) fn take_last_search_query_for_tool(
+    /// was surfaced by that search (or when candidate list is empty), returning `(query, hard_negatives)`
+    /// where `hard_negatives` are the unselected sibling tools surfaced by that same search.
+    pub(crate) fn take_last_search_query_and_siblings_for_tool(
         &self,
         session_id: &str,
         tool_name: &str,
-    ) -> Option<String> {
+    ) -> Option<(String, Vec<String>)> {
         let ctrl = self.session_control(session_id);
         let mut slot = ctrl.last_search_query.lock().ok()?;
         let matches_candidate = slot
             .as_ref()
             .is_some_and(|(_, cands)| cands.is_empty() || cands.iter().any(|c| c == tool_name));
         match matches_candidate {
-            true => slot.take().map(|(q, _)| q),
+            true => slot.take().map(|(q, cands)| {
+                let hard_negatives = cands
+                    .into_iter()
+                    .filter(|c| c != tool_name)
+                    .collect();
+                (q, hard_negatives)
+            }),
             false => None,
         }
+    }
+
+    pub(crate) fn snapshot_session_world_state(&self, session_id: &str) -> zenko_core::WorldState {
+        let ctrl = self.session_control(session_id);
+        ctrl.world_state
+            .lock()
+            .ok()
+            .map(|ws| ws.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn apply_session_world_effects(
+        &self,
+        session_id: &str,
+        add_effects: &[String],
+        del_effects: &[String],
+    ) {
+        if add_effects.is_empty() && del_effects.is_empty() {
+            return;
+        }
+        let ctrl = self.session_control(session_id);
+        if let Ok(mut ws) = ctrl.world_state.lock() {
+            ws.apply_effects(add_effects, del_effects);
+        }
+    }
+
+    pub(crate) fn session_world_missing_preconditions(
+        &self,
+        session_id: &str,
+        preconditions: &[String],
+    ) -> Vec<String> {
+        if preconditions.is_empty() {
+            return Vec::new();
+        }
+        let ctrl = self.session_control(session_id);
+        ctrl.world_state
+            .lock()
+            .ok()
+            .map(|ws| {
+                ws.missing(preconditions)
+                    .into_iter()
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_else(|| preconditions.to_vec())
     }
 
     pub(crate) fn frozen_tool_demotions_for(&self, session_id: &str) -> Option<BTreeSet<String>> {
@@ -5305,6 +5362,9 @@ impl AgentRuntime {
         {
             set.insert(trimmed.to_ascii_lowercase());
         }
+        if let Ok(mut ws) = ctrl.world_state.lock() {
+            ws.insert(&zenko_core::WorldState::skill_loaded_predicate(trimmed));
+        }
     }
 
     pub(crate) fn snapshot_session_loaded_skills(&self, session_id: &str) -> BTreeSet<String> {
@@ -5320,6 +5380,9 @@ impl AgentRuntime {
         let ctrl = self.session_control(session_id);
         if let Ok(mut set) = ctrl.loaded_skills.lock() {
             set.clear();
+        }
+        if let Ok(mut ws) = ctrl.world_state.lock() {
+            ws.clear_skill_predicates();
         }
         if let Ok(mut dedup) = ctrl.context_dedup.lock() {
             dedup.clear();

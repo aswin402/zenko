@@ -2228,6 +2228,33 @@ pub const TOOL_JARGON_EMA_ALPHA: f32 = 0.25;
 pub const TOOL_JARGON_CENTROID_MIN_SAMPLES: u32 = 2;
 pub const TOOL_JARGON_CENTROID_MAX_BOOST: f64 = 0.18;
 pub const TOOL_JARGON_MAX_TERMS: usize = 512;
+pub const TOOL_JARGON_TRIPLET_MARGIN: f32 = 0.28;
+pub const TOOL_JARGON_METRIC_LR: f32 = 0.08;
+pub const TOOL_JARGON_METRIC_MIN_WEIGHT: f32 = 0.50;
+pub const TOOL_JARGON_METRIC_MAX_WEIGHT: f32 = 2.50;
+pub const TOOL_JARGON_NEGATIVE_REPEL_LR: f32 = 0.25;
+pub const TOOL_JARGON_HARD_NEG_PENALTY_CAP: f64 = 0.32;
+pub const TOOL_JARGON_HARD_NEG_UNIT_PENALTY: f64 = 0.24;
+pub const TOOL_JARGON_OOV_DOMINANCE_MAX_BOOST: f64 = 0.94;
+pub const TOOL_JARGON_STATE_KV_KEY: &str = "tool_jargon_metric_state_v1";
+
+// ── Symbolic WorldState Precondition Lattice, Ready-Frontier & TSCG Wire Compiler ──
+pub const TOOL_LOGIC_MAX_CHAIN_DEPTH: usize = 3;
+pub const TOOL_LOGIC_DEPTH_DECAY: f64 = 0.96;
+pub const TOOL_LOGIC_SKILL_LOADED_PREFIX: &str = "skill:";
+pub const TOOL_LOGIC_SKILL_LOADED_SUFFIX: &str = ":loaded";
+pub const TOOL_LOGIC_SKILL_IDEMPOTENCE_DAMPING: f64 = 0.15;
+pub const TOOL_LOGIC_PRED_MAX_LEN: usize = 128;
+pub const TOOL_LOGIC_MAX_WORLD_PREDICATES: usize = 256;
+pub const TOOL_TSCG_MAX_DESC_CHARS: usize = 96;
+pub const TOOL_TSCG_MAX_ANTI_CHARS: usize = 64;
+pub const TOOL_TSCG_MAX_PARAMS: usize = 16;
+pub const TOOL_KNAPSACK_JEVONS_CARD_PENALTY: f64 = 0.18;
+pub const TOOL_KNAPSACK_CONFUSION_PENALTY: f64 = 0.35;
+pub const TOOL_KNAPSACK_CONFUSION_THRESHOLD: f64 = 0.42;
+pub const TOOL_KNAPSACK_ENTROPY_PENALTY: f64 = 0.14;
+pub const TOOL_KNAPSACK_ENTROPY_CAP: f64 = 2.40;
+pub const TOOL_KNAPSACK_ENTROPY_TEMP: f64 = 0.30;
 
 // ── Durable Tool Intelligence Persistence, Co-Invocation Graph & Argument Resource Scope ──
 pub const TOOL_HEALTH_PERSIST_HALFLIFE_HOURS: f64 = 12.0;

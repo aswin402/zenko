@@ -40,8 +40,21 @@ impl ContextBridge for RuntimeContextBridge {
         query: Option<&str>,
         limit: usize,
     ) -> Vec<ToolSpec> {
+        self.activate_deferred_with_frontier(session_id, toolset, activate_all, names, query, limit)
+            .ready_tools
+    }
+
+    fn activate_deferred_with_frontier(
+        &self,
+        session_id: &str,
+        toolset: Option<ToolSet>,
+        activate_all: bool,
+        names: &[String],
+        query: Option<&str>,
+        limit: usize,
+    ) -> zenko_core::ReadyFrontierReport {
         let Some(rt) = self.upgrade() else {
-            return Vec::new();
+            return zenko_core::ReadyFrontierReport::default();
         };
         let scope = rt.effective_session_scope(session_id);
         let demoted = rt.economy_demoted_tools_for_session(session_id);
@@ -62,7 +75,8 @@ impl ContextBridge for RuntimeContextBridge {
             jargon_boosts,
             graph_boosts,
         };
-        let matched = rt.tools.select_deferred_by_scope_with_overrides(
+        let world = rt.snapshot_session_world_state(session_id);
+        let report = rt.tools.select_deferred_with_frontier(
             toolset,
             activate_all,
             names,
@@ -72,8 +86,9 @@ impl ContextBridge for RuntimeContextBridge {
             &scope.availability,
             |spec| scope.permits_spec(spec),
             &overrides,
+            &world,
         );
-        let selected_names: Vec<String> = matched.iter().map(|s| s.name.clone()).collect();
+        let selected_names: Vec<String> = report.ready_tools.iter().map(|s| s.name.clone()).collect();
         if let Some(q) = query.filter(|s| !s.trim().is_empty()) {
             rt.set_last_search_query(session_id, q, &selected_names);
         }
@@ -87,7 +102,7 @@ impl ContextBridge for RuntimeContextBridge {
                 model: None,
             });
         }
-        matched
+        report
     }
 
     fn list_permitted_toolsets(&self, session_id: &str) -> Vec<ToolSetSummary> {

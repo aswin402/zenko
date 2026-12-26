@@ -24,6 +24,7 @@ pub mod jail;
 pub mod jargon_aligner;
 pub mod jobs;
 pub mod knowledge_graph_tool;
+pub mod logic_lattice;
 pub mod lsp;
 pub mod mcp_client;
 pub mod mcp_security;
@@ -49,6 +50,7 @@ pub mod struct_code;
 pub mod tool_graph;
 pub mod tool_health;
 pub mod trigram;
+pub mod tscg;
 pub mod ui_greeting_tool;
 pub mod web;
 pub mod web_search;
@@ -83,9 +85,11 @@ pub use hybrid_search::{
     shannon_decision_entropy,
 };
 pub use jargon_aligner::{JargonAligner, JargonOutcomeTrust};
+pub use logic_lattice::{LogicLatticeEngine, ToolFeasibility, format_ready_frontier_banner};
 pub use read_cache::{FileFingerprint, PrefetchSlotGuard, ReadCacheStats, WriteEpochReadCache};
 pub use tool_graph::ToolTransitionGraph;
 pub use tool_health::{ToolHealthState, ToolHealthTracker};
+pub use tscg::{TscgCompiledTool, compile_tool_tscg, compile_tool_tscg_for_query, format_tool_search_tscg_doc};
 
 struct CachedSearchIndex {
     generation: u64,
@@ -1328,6 +1332,140 @@ fn compact_deferred_brief(desc: &str, max_chars: usize) -> String {
             (false, None, None, false) => {}
         }
         selected
+    }
+
+    /// Returns the declarative STRIPS/Horn precondition/effect contract for `name` (if registered).
+    pub fn precondition_contract(&self, name: &str) -> zenko_core::ToolPreconditionContract {
+        self.tools
+            .read()
+            .ok()
+            .and_then(|map| map.get(name).map(|t| t.precondition_contract()))
+            .unwrap_or_default()
+    }
+
+    /// Ready-Frontier deferred selector (`select_deferred_by_scope_with_overrides` + symbolic
+    /// Horn-clause backward chaining + `WorldState` gating + Pink-Elephant Opacity):
+    /// 1. Selects candidate deferred tools via Goldilocks hybrid retrieval / explicit scope.
+    /// 2. Evaluates preconditions against `world` over ALL permitted tools (eager + deferred) so
+    ///    zero-lexical-overlap prerequisites are deductively chained in topological order.
+    /// 3. Masks `Blocked` (unsatisfiable) tools and projects the Dynamic Ready Frontier `F*(S*, W)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn select_deferred_with_frontier<F>(
+        &self,
+        toolset: Option<ToolSet>,
+        activate_all: bool,
+        names: &[String],
+        query: Option<&str>,
+        limit: usize,
+        demoted_tools: &BTreeSet<String>,
+        avail: &ToolAvailabilityContext,
+        allow: F,
+        overrides: &HybridSearchOverrides,
+        world: &zenko_core::WorldState,
+    ) -> zenko_core::ReadyFrontierReport
+    where
+        F: Fn(&ToolSpec) -> bool,
+    {
+        let primary_specs = self.select_deferred_by_scope_with_overrides(
+            toolset,
+            activate_all,
+            names,
+            query,
+            limit,
+            demoted_tools,
+            avail,
+            &allow,
+            overrides,
+        );
+        if primary_specs.is_empty() {
+            return zenko_core::ReadyFrontierReport::default();
+        }
+
+        let mut all_contracts: BTreeMap<String, zenko_core::ToolPreconditionContract> =
+            BTreeMap::new();
+        let mut all_risks: BTreeMap<String, zenko_core::RiskLevel> = BTreeMap::new();
+        let mut all_specs: HashMap<String, ToolSpec> = HashMap::new();
+        let mut any_has_preconditions = false;
+
+        if let Ok(map) = self.tools.read() {
+            for (name, tool) in map.iter() {
+                if !tool.is_available(avail) {
+                    continue;
+                }
+                let spec = tool.spec();
+                if !allow(&spec) {
+                    continue;
+                }
+                let contract = tool.precondition_contract();
+                if !contract.preconditions.is_empty() {
+                    any_has_preconditions = true;
+                }
+                all_risks.insert(name.clone(), spec.risk);
+                if !contract.is_empty() {
+                    all_contracts.insert(name.clone(), contract);
+                }
+                all_specs.insert(name.clone(), spec);
+            }
+        }
+
+        // Fast path: if no permitted tool declares preconditions, preserve zero-overhead order
+        // while still forwarding any `[NOT:...]` anti-patterns / contracts for TSCG rendering.
+        if !any_has_preconditions {
+            let mut ready_contracts = BTreeMap::new();
+            for spec in &primary_specs {
+                if let Some(c) = all_contracts.get(&spec.name) {
+                    ready_contracts.insert(spec.name.clone(), c.clone());
+                }
+            }
+            return zenko_core::ReadyFrontierReport {
+                ready_tools: primary_specs,
+                contracts: ready_contracts,
+                prerequisite_order: Vec::new(),
+                locked_count: 0,
+                completed_prereq_count: 0,
+            };
+        }
+
+        let target_names: Vec<String> = primary_specs.iter().map(|s| s.name.clone()).collect();
+        let engine = LogicLatticeEngine::default();
+        let eval = engine.evaluate_targets(&target_names, &all_contracts, &all_risks, world);
+
+        let mut combined_specs: Vec<ToolSpec> = Vec::with_capacity(primary_specs.len() + 4);
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut prereq_names: BTreeSet<String> = BTreeSet::new();
+
+        for spec in primary_specs {
+            match eval.get(&spec.name) {
+                Some(ToolFeasibility::Blocked { .. }) => continue,
+                Some(ToolFeasibility::Reachable {
+                    prerequisite_chain, ..
+                }) => {
+                    for pre_name in prerequisite_chain {
+                        prereq_names.insert(pre_name.clone());
+                        if seen.insert(pre_name.clone())
+                            && let Some(pre_spec) = all_specs.get(pre_name)
+                        {
+                            combined_specs.push(pre_spec.clone());
+                        }
+                    }
+                    if seen.insert(spec.name.clone()) {
+                        combined_specs.push(spec);
+                    }
+                }
+                Some(ToolFeasibility::Ready) | None => {
+                    if seen.insert(spec.name.clone()) {
+                        combined_specs.push(spec);
+                    }
+                }
+            }
+        }
+
+        LogicLatticeEngine::project_ready_frontier(
+            combined_specs,
+            &prereq_names,
+            &all_contracts,
+            world,
+        )
     }
 }
 

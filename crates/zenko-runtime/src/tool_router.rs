@@ -343,6 +343,21 @@ async fn authorize_and_invoke(
     args_preview: &str,
     cancel: &CancellationToken,
 ) -> Result<ToolOutput> {
+    // Symbolic WorldState precondition gate: structurally prevents out-of-order calls on
+    // tools declaring STRIPS/Horn preconditions before their prerequisite enablers succeed.
+    let contract = tool.precondition_contract();
+    if !contract.preconditions.is_empty() {
+        let missing = rt.session_world_missing_preconditions(session_id, &contract.preconditions);
+        if !missing.is_empty() {
+            return Ok(ToolOutput::err(format!(
+                "Precondition(s) not yet satisfied for `{}`: [{}]. Run `{}` to discover the ready prerequisite enabler(s) first.",
+                tc.name,
+                missing.join(", "),
+                zenko_core::TOOL_TOOL_SEARCH
+            )));
+        }
+    }
+
     // Built-in zero-subprocess secret-leak pre-write guard (`Minimal+`, blocking)
     let known_vault_secrets = rt.vault.all_values();
     if let Some(blocked) = crate::quality_hooks::check_pre_tool_secret_guard(
@@ -1579,28 +1594,52 @@ pub(crate) async fn dispatch_tool_call_with_options(
         }
     }
 
-    // Integrity-gated online OOV-IDF org-jargon learning: evaluate taint from PRIOR tool outputs
-    // in this turn BEFORE marking the current tool's output as taint for subsequent calls.
+    // Apply STRIPS/Horn post-execution `WorldState` effects on success so downstream locked
+    // tools unlock automatically on the next turn.
+    if !tool_output.is_error {
+        let contract = rt.tools.precondition_contract(&tc.name);
+        if !contract.add_effects.is_empty() || !contract.del_effects.is_empty() {
+            rt.apply_session_world_effects(
+                session_id,
+                &contract.add_effects,
+                &contract.del_effects,
+            );
+        }
+    }
+
+    // Integrity-gated online diagonal triplet metric-learning + OOV-IDF org-jargon learning:
+    // evaluate taint from PRIOR tool outputs in this turn BEFORE marking the current tool's
+    // output as taint for subsequent calls.
     let session_demoted = rt.economy_demoted_tools_for_session(session_id);
-    if !tool_output.is_error
-        && rt.tools.is_deferred_or_demoted(&tc.name, &session_demoted)
+    if rt.tools.is_deferred_or_demoted(&tc.name, &session_demoted)
         && tc.name != zenko_core::TOOL_TOOL_SEARCH
-        && let Some(last_q) = rt.take_last_search_query_for_tool(session_id, &tc.name)
+        && let Some((last_q, hard_negatives)) =
+            rt.take_last_search_query_and_siblings_for_tool(session_id, &tc.name)
     {
         let trust = match rt.is_session_untrusted_tainted(session_id) {
             true => zenko_tools::JargonOutcomeTrust::UntrustedTainted,
             false => zenko_tools::JargonOutcomeTrust::VerifiedTrusted,
         };
         let vocab = rt.tools.known_vocabulary();
-        let (_, deltas) = rt.jargon_aligner.record_verified_outcome_with_deltas(
-            &last_q,
-            &tc.name,
-            true,
-            trust,
-            &vocab,
-        );
+        let (updated, deltas) = rt
+            .jargon_aligner
+            .record_verified_outcome_with_hard_negatives(
+                &last_q,
+                &tc.name,
+                &hard_negatives,
+                !tool_output.is_error,
+                trust,
+                &vocab,
+            );
         for rec in &deltas {
             let _ = rt.store.upsert_jargon_alias(rec);
+        }
+        if updated
+            && let Some(metric_json) = rt.jargon_aligner.export_metric_state_json()
+        {
+            let _ = rt
+                .store
+                .set_kv(zenko_core::TOOL_JARGON_STATE_KV_KEY, &metric_json);
         }
     }
 

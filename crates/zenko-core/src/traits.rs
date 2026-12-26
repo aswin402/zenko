@@ -110,6 +110,12 @@ pub trait Tool: Send + Sync {
         crate::resolve_tool_metadata(&self.spec().name)
     }
 
+    /// Optional STRIPS/Horn symbolic precondition, effect, and negative-routing contract
+    /// (zero-lexical-overlap prerequisite resolution, ready-frontier gating, and TSCG hints).
+    fn precondition_contract(&self) -> crate::ToolPreconditionContract {
+        crate::ToolPreconditionContract::default()
+    }
+
     async fn execute(
         &self,
         ctx: &ToolContext,
@@ -328,6 +334,32 @@ pub trait ContextBridge: Send + Sync {
         query: Option<&str>,
         limit: usize,
     ) -> Vec<ToolSpec>;
+
+    /// Ready-Frontier variant of `activate_deferred_by_scope`: resolves symbolic Horn-clause
+    /// prerequisites against the session's `WorldState`, prunes already-satisfied prerequisites,
+    /// and enforces Pink-Elephant Opacity on locked downstream tools.
+    fn activate_deferred_with_frontier(
+        &self,
+        session_id: &str,
+        toolset: Option<ToolSet>,
+        activate_all: bool,
+        names: &[String],
+        query: Option<&str>,
+        limit: usize,
+    ) -> crate::ReadyFrontierReport {
+        let ready_tools = self.activate_deferred_by_scope(
+            session_id,
+            toolset,
+            activate_all,
+            names,
+            query,
+            limit,
+        );
+        crate::ReadyFrontierReport {
+            ready_tools,
+            ..crate::ReadyFrontierReport::default()
+        }
+    }
 
     /// Lists all `ToolSet` domains containing at least one tool permitted for `session_id`.
     fn list_permitted_toolsets(&self, session_id: &str) -> Vec<ToolSetSummary>;
