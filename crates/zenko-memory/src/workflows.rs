@@ -1126,8 +1126,28 @@ pub fn render_workflow_markdown(
     out
 }
 
+fn contains_phrase_word_bounded(haystack_lower: &str, needle_lower: &str) -> bool {
+    let needle = needle_lower.trim();
+    if needle.is_empty() || haystack_lower.len() < needle.len() {
+        return false;
+    }
+    let bytes = haystack_lower.as_bytes();
+    let mut offset = 0usize;
+    while let Some(rel) = haystack_lower[offset..].find(needle) {
+        let start = offset + rel;
+        let end = start + needle.len();
+        let left_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        offset = start.saturating_add(1);
+    }
+    false
+}
+
 /// Zero-LLM deterministic workflow matcher for Turn-0 automatic orchestrator recommendations.
-/// Combines trigger phrase matches, token overlap, and observed pass-rate reliability.
+/// Combines word-bounded exact triggers/slugs, stopword-filtered overlap, and pass-rate reliability.
 pub fn match_relevant_workflows(
     data_dir: &Path,
     workspace_dir: &Path,
@@ -1135,21 +1155,36 @@ pub fn match_relevant_workflows(
     telemetry: &HashMap<String, WorkflowTelemetry>,
     limit: usize,
 ) -> Vec<(WorkflowSpec, f64)> {
+    match_relevant_workflows_with_policy(data_dir, workspace_dir, prompt, telemetry, limit, true)
+}
+
+/// Policy-aware Turn-0 workflow matcher honoring `allow_workspace_overrides`, short prompts
+/// (`>= WORKFLOW_MATCH_MIN_CHARS`), word-bounded trigger/slug matches, and observed pass rates.
+pub fn match_relevant_workflows_with_policy(
+    data_dir: &Path,
+    workspace_dir: &Path,
+    prompt: &str,
+    telemetry: &HashMap<String, WorkflowTelemetry>,
+    limit: usize,
+    allow_workspace_overrides: bool,
+) -> Vec<(WorkflowSpec, f64)> {
     let lower_prompt = prompt.trim().to_ascii_lowercase();
-    if lower_prompt.len() < 8 || limit == 0 {
+    if lower_prompt.len() < zenko_core::WORKFLOW_MATCH_MIN_CHARS || limit == 0 {
         return Vec::new();
     }
     let q_terms: BTreeSet<String> = filter_query_terms(prompt).into_iter().collect();
     let mut scored: Vec<(WorkflowSpec, f64)> = Vec::new();
 
-    for wf in list_workflows(data_dir, workspace_dir) {
+    for wf in list_workflows_with_policy(data_dir, workspace_dir, allow_workspace_overrides) {
         if wf.status != WorkflowStatus::Active {
             continue;
         }
-        let trigger_hit = wf
-            .triggers
-            .iter()
-            .any(|t| !t.trim().is_empty() && lower_prompt.contains(&t.trim().to_ascii_lowercase()));
+        let slug_hit = contains_phrase_word_bounded(&lower_prompt, &wf.slug.to_ascii_lowercase());
+        let trigger_hit = slug_hit
+            || wf.triggers.iter().any(|t| {
+                let clean = t.trim().to_ascii_lowercase();
+                !clean.is_empty() && contains_phrase_word_bounded(&lower_prompt, &clean)
+            });
         let hay = format!(
             "{} {} {} {}",
             wf.slug,
@@ -1165,9 +1200,10 @@ pub fn match_relevant_workflows(
                 hits / (q_terms.len().min(6) as f64)
             }
         };
-        let mut score = match trigger_hit {
-            true => 0.58 + 0.35 * overlap,
-            false => 0.72 * overlap,
+        let mut score = match (slug_hit, trigger_hit) {
+            (true, _) => 0.72 + 0.28 * overlap,
+            (false, true) => 0.58 + 0.35 * overlap,
+            (false, false) => 0.72 * overlap,
         };
         if let Some(tel) = telemetry.get(&wf.slug)
             && tel.total_runs >= 2
@@ -1175,7 +1211,7 @@ pub fn match_relevant_workflows(
             let reliability = (0.75 + 0.45 * tel.pass_rate).clamp(0.60, 1.20);
             score *= reliability;
         }
-        if score >= 0.45 {
+        if score >= zenko_core::WORKFLOW_MATCH_MIN_SCORE {
             scored.push((wf, score));
         }
     }
@@ -1559,6 +1595,47 @@ mod tests {
             .find(|w| w.slug == "untrusted-ws")
             .expect("ws wf listed");
         assert_eq!(found.status, WorkflowStatus::Draft);
+
+        // 6. Phase 3: short prompts ("run ci", "fix bug") match word-bounded triggers without substring collisions
+        let ci_wf = WorkflowSpec {
+            slug: "run-ci".into(),
+            stable_id: None,
+            name: "Run CI".into(),
+            description: "Quick CI verification".into(),
+            triggers: vec!["ci".into(), "fix bug".into()],
+            status: WorkflowStatus::Active,
+            source: WorkflowSource::Global,
+            author: SkillAuthor::User,
+            auto_checkpoint: false,
+            rollback_on_failure: false,
+            stages: restored.stages.clone(),
+            updated_at: None,
+        };
+        save_workflow(&data_dir, &ws_dir, ci_wf, false, &[]).expect("save ci");
+        let short_hits = match_relevant_workflows_with_policy(
+            &data_dir,
+            &ws_dir,
+            "run ci",
+            &HashMap::new(),
+            3,
+            false,
+        );
+        assert!(
+            short_hits.iter().any(|(w, _)| w.slug == "run-ci"),
+            "short 6-char prompt 'run ci' must match active workflow"
+        );
+        let substr_noise = match_relevant_workflows_with_policy(
+            &data_dir,
+            &ws_dir,
+            "explain special decisions",
+            &HashMap::new(),
+            3,
+            false,
+        );
+        assert!(
+            !substr_noise.iter().any(|(w, _)| w.slug == "run-ci"),
+            "trigger 'ci' must not substring-match inside 'special'/'decisions'"
+        );
 
         let _ = std::fs::remove_dir_all(root);
     }

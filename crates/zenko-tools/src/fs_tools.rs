@@ -306,6 +306,7 @@ impl ContextFsHandle {
 #[derive(Default)]
 pub struct ReadFileTool {
     context: ContextFsHandle,
+    viewed_skills: Option<crate::context_tools::ViewedSkillsTracker>,
 }
 
 impl ReadFileTool {
@@ -319,7 +320,16 @@ impl ReadFileTool {
     ) -> Self {
         Self {
             context: ContextFsHandle::new(store, skills_cfg),
+            viewed_skills: None,
         }
+    }
+
+    pub fn with_viewed_tracker(
+        mut self,
+        tracker: crate::context_tools::ViewedSkillsTracker,
+    ) -> Self {
+        self.viewed_skills = Some(tracker);
+        self
     }
 }
 
@@ -517,18 +527,28 @@ impl Tool for ReadFileTool {
             );
             let mut out = ToolOutput::ok(rendered);
             let mut meta = serde_json::to_value(&node).ok();
+            // Only count non-directory L1/L2 skill reads as full skill loads (never L0 peeks),
+            // satisfying Hermes read-before-write and propagating `skill_allowed_tools` cleanly.
             if node.root == Some(ContextRoot::Skills)
+                && !node.is_dir
+                && node.tier != ContextTier::L0
                 && let Ok((_, sub)) = parse_context_uri(&node.uri)
                 && let Some(slug) = sub.split('/').next().map(str::trim).filter(|s| !s.is_empty())
                 && let Ok((skill, _)) = mgr.read_skill_with_config(slug, None, &cfg)
                 && let Some(obj) = meta.as_mut().and_then(Value::as_object_mut)
             {
+                crate::context_tools::mark_session_skill_viewed(
+                    &self.viewed_skills,
+                    &ctx.session_id,
+                    &skill.slug,
+                );
                 obj.insert("skill_slug".into(), Value::String(skill.slug));
+                obj.insert(
+                    "context_mode".into(),
+                    Value::String(skill.context_mode.as_str().into()),
+                );
                 if !skill.allowed_tools.is_empty() {
-                    obj.insert(
-                        "activated_tools".into(),
-                        json!(skill.allowed_tools),
-                    );
+                    obj.insert("skill_allowed_tools".into(), json!(skill.allowed_tools));
                 }
             }
             out.metadata = meta;

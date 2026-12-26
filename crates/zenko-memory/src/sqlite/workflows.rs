@@ -130,7 +130,58 @@ impl SqliteStore {
         })
     }
 
-    /// Computes aggregated pass-rate, retry, and duration telemetry across all executed workflows.
+    /// Records Turn-0 workflow recommendations for adoption-rate closed-loop telemetry.
+    pub fn record_workflow_recommended(&self, slugs: &[String]) -> Result<usize> {
+        let unique: BTreeSet<String> = slugs
+            .iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if unique.is_empty() {
+            return Ok(0);
+        }
+        let now_str = Utc::now().to_rfc3339();
+        self.with_conn(|conn| {
+            let mut count = 0usize;
+            for slug in &unique {
+                conn.execute(
+                    "INSERT INTO workflow_adoption
+                     (workflow_slug, recommended_count, adopted_count, last_recommended_at, updated_at)
+                     VALUES (?1, 1, 0, ?2, ?2)
+                     ON CONFLICT(workflow_slug) DO UPDATE SET
+                        recommended_count = workflow_adoption.recommended_count + 1,
+                        last_recommended_at = excluded.last_recommended_at,
+                        updated_at = excluded.updated_at",
+                    params![slug, now_str],
+                )?;
+                count += 1;
+            }
+            Ok(count)
+        })
+    }
+
+    /// Records a workflow execution triggered from a live session (tracks adoption vs recommendations).
+    pub fn record_workflow_adopted(&self, slug: &str) -> Result<()> {
+        let clean = slug.trim().to_ascii_lowercase();
+        if clean.is_empty() {
+            return Ok(());
+        }
+        let now_str = Utc::now().to_rfc3339();
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO workflow_adoption
+                 (workflow_slug, recommended_count, adopted_count, last_recommended_at, updated_at)
+                 VALUES (?1, 0, 1, NULL, ?2)
+                 ON CONFLICT(workflow_slug) DO UPDATE SET
+                    adopted_count = workflow_adoption.adopted_count + 1,
+                    updated_at = excluded.updated_at",
+                params![clean, now_str],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Computes aggregated pass-rate, retry, duration, and adoption telemetry across all workflows.
     pub fn workflow_telemetry_map(&self) -> Result<HashMap<String, WorkflowTelemetry>> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
@@ -166,10 +217,42 @@ impl SqliteStore {
                     avg_duration_ms,
                     pass_rate,
                     last_run_at,
+                    recommended_count: 0,
+                    adopted_count: 0,
+                    adoption_rate: 0.0,
+                    last_recommended_at: None,
                 })
             })?;
             for rec in iter.filter_map(std::result::Result::ok) {
                 map.insert(rec.slug.clone(), rec);
+            }
+
+            if let Ok(mut adopt_stmt) = conn.prepare(
+                "SELECT workflow_slug, recommended_count, adopted_count, last_recommended_at
+                 FROM workflow_adoption",
+            ) && let Ok(rows) = adopt_stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?.max(0) as u64,
+                    r.get::<_, i64>(2)?.max(0) as u64,
+                    r.get::<_, Option<String>>(3)?.map(|s| parse_dt(&s)),
+                ))
+            }) {
+                for (slug, rec_cnt, adopt_cnt, last_rec) in rows.filter_map(std::result::Result::ok)
+                {
+                    let rate = match rec_cnt > 0 {
+                        true => ((adopt_cnt as f64) / (rec_cnt as f64)).clamp(0.0, 1.0),
+                        false => 0.0,
+                    };
+                    let entry = map.entry(slug.clone()).or_insert_with(|| WorkflowTelemetry {
+                        slug,
+                        ..WorkflowTelemetry::default()
+                    });
+                    entry.recommended_count = rec_cnt;
+                    entry.adopted_count = adopt_cnt;
+                    entry.adoption_rate = rate;
+                    entry.last_recommended_at = last_rec;
+                }
             }
             Ok(map)
         })
@@ -434,6 +517,23 @@ mod tests {
         assert_eq!(tel.failed_runs, 1);
         assert_eq!(tel.total_retries, 3);
         assert!((tel.pass_rate - 0.5).abs() < 1e-6);
+
+        // Phase 3: workflow adoption telemetry joins cleanly with run stats (and recommended-only slugs)
+        store
+            .record_workflow_recommended(&["bugfix-verify-loop".into(), "never-run-wf".into()])
+            .expect("rec1");
+        store
+            .record_workflow_recommended(&["bugfix-verify-loop".into()])
+            .expect("rec2");
+        store.record_workflow_adopted("bugfix-verify-loop").expect("adopt");
+        let tel_after = store.workflow_telemetry_for("bugfix-verify-loop");
+        assert_eq!(tel_after.recommended_count, 2);
+        assert_eq!(tel_after.adopted_count, 1);
+        assert!((tel_after.adoption_rate - 0.5).abs() < 1e-6);
+        let rec_only = store.workflow_telemetry_for("never-run-wf");
+        assert_eq!(rec_only.recommended_count, 1);
+        assert_eq!(rec_only.adopted_count, 0);
+        assert_eq!(rec_only.total_runs, 0);
 
         let _ = std::fs::remove_file(path);
     }

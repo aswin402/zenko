@@ -628,7 +628,101 @@ fn skill_term_matches(query_term: &str, skill_term: &str) -> bool {
 }
 
 fn is_ignored_skill_term(term: &str) -> bool {
-    SKILL_MATCH_IGNORED_TERMS.contains(&term)
+    SKILL_MATCH_IGNORED_TERMS.contains(&term) || zenko_memory::is_stopword(term)
+}
+
+/// Deterministic zero-regex word-boundary phrase check on lowercase ASCII/UTF-8 text so short
+/// triggers like `"erd"` or `"ui"` never false-match inside `"yesterday"` or `"build"`.
+pub fn contains_phrase_word_bounded(haystack_lower: &str, needle_lower: &str) -> bool {
+    let needle = needle_lower.trim();
+    if needle.is_empty() || haystack_lower.len() < needle.len() {
+        return false;
+    }
+    let h_bytes = haystack_lower.as_bytes();
+    let mut offset = 0usize;
+    while let Some(rel) = haystack_lower[offset..].find(needle) {
+        let start = offset + rel;
+        let end = start + needle.len();
+        let left_ok = start == 0 || !h_bytes[start - 1].is_ascii_alphanumeric();
+        let right_ok = end == h_bytes.len() || !h_bytes[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        offset = start.saturating_add(1);
+    }
+    false
+}
+
+/// Tokenizes skill/query terms with stopword filtering AND valid 2-char domain allowlist support
+/// (`SKILL_MATCH_SHORT_ALLOWLIST`, e.g. `ui`, `qa`, `ci`, `db`, `go`, `rs`, `ts`, `py`).
+fn tokenize_skill_terms(text: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut cur = String::new();
+    let flush = |buf: &mut String, dst: &mut BTreeSet<String>| {
+        if !buf.is_empty() {
+            let keep = match buf.len() {
+                0 | 1 => false,
+                2 => zenko_core::SKILL_MATCH_SHORT_ALLOWLIST
+                    .binary_search(&buf.as_str())
+                    .is_ok(),
+                _ => !is_ignored_skill_term(buf.as_str()),
+            };
+            if keep {
+                dst.insert(buf.clone());
+            }
+            buf.clear();
+        }
+    };
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() {
+            cur.push(ch.to_ascii_lowercase());
+        } else {
+            flush(&mut cur, &mut out);
+        }
+    }
+    flush(&mut cur, &mut out);
+    out
+}
+
+/// Deterministic zero-regex extractor for file paths mentioned inside a user prompt
+/// (used to evaluate `paths:` globs in skill YAML frontmatter).
+pub fn extract_prompt_path_candidates(text: &str) -> Vec<String> {
+    let mut paths: Vec<String> = Vec::new();
+    for raw in text.split_whitespace() {
+        let trimmed = raw
+            .trim_matches(|c: char| {
+                matches!(
+                    c,
+                    '`' | '\'' | '"' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | ':' | '!' | '?'
+                )
+            })
+            .trim_start_matches("./");
+        if trimmed.len() < 3 || trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            continue;
+        }
+        let has_slash = trimmed.contains('/');
+        let has_ext = trimmed
+            .rsplit_once('.')
+            .is_some_and(|(stem, ext)| {
+                !stem.is_empty()
+                    && (1..=6).contains(&ext.len())
+                    && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+            });
+        if (has_slash || has_ext) && !paths.iter().any(|p| p == trimmed) {
+            paths.push(trimmed.to_string());
+        }
+    }
+    paths
+}
+
+/// Rich deterministic skill match outcome carrying score, path-glob hits, and exact-match flag
+/// so Turn-0 routing can perform SLM-safe high-confidence L1 auto-inlining and `context: fork` hints.
+#[derive(Debug, Clone)]
+pub struct SkillMatchResult<'a> {
+    pub skill: &'a SkillDoc,
+    pub score: u32,
+    pub matched_paths: Vec<String>,
+    pub exact_trigger_or_slug: bool,
 }
 
 /// Zero-token deterministic Turn-0 matcher that ranks active installed skills against a user
@@ -666,6 +760,30 @@ pub fn match_relevant_skills_with_session_state<'a>(
     score_adjustments: Option<&std::collections::BTreeMap<String, i32>>,
     already_loaded_slugs: Option<&BTreeSet<String>>,
 ) -> Vec<&'a SkillDoc> {
+    match_relevant_skills_detailed(
+        user_text,
+        skills,
+        max_results,
+        score_adjustments,
+        already_loaded_slugs,
+        &[],
+    )
+    .into_iter()
+    .map(|m| m.skill)
+    .collect()
+}
+
+/// Full precision Turn-0 skill matcher combining word-bounded exact triggers, stopword-filtered &
+/// 2-char-allowlist tokens, `paths:` glob activation, Skill Lift deltas, loaded-skill idempotence,
+/// and semantic duplicate suppression.
+pub fn match_relevant_skills_detailed<'a>(
+    user_text: &str,
+    skills: &'a [SkillDoc],
+    max_results: usize,
+    score_adjustments: Option<&std::collections::BTreeMap<String, i32>>,
+    already_loaded_slugs: Option<&BTreeSet<String>>,
+    active_paths: &[String],
+) -> Vec<SkillMatchResult<'a>> {
     if max_results == 0 || skills.is_empty() {
         return Vec::new();
     }
@@ -674,15 +792,19 @@ pub fn match_relevant_skills_with_session_state<'a>(
         return Vec::new();
     }
     let user_lower = trimmed.to_ascii_lowercase();
-    let q_terms: BTreeSet<String> = tokenize_terms(trimmed)
-        .into_iter()
-        .filter(|t| !is_ignored_skill_term(t))
-        .collect();
-    if q_terms.is_empty() {
+    let q_terms = tokenize_skill_terms(trimmed);
+    let mut candidate_paths = extract_prompt_path_candidates(trimmed);
+    for p in active_paths {
+        let clean = p.trim().trim_start_matches("./");
+        if !clean.is_empty() && !candidate_paths.iter().any(|x| x == clean) {
+            candidate_paths.push(clean.to_string());
+        }
+    }
+    if q_terms.is_empty() && candidate_paths.is_empty() {
         return Vec::new();
     }
 
-    let mut scored: Vec<(u32, &'a SkillDoc)> = Vec::new();
+    let mut scored: Vec<SkillMatchResult<'a>> = Vec::new();
     for sk in skills.iter().filter(|s| {
         s.enabled
             && s.status == SkillStatus::Active
@@ -692,26 +814,35 @@ pub fn match_relevant_skills_with_session_state<'a>(
             })
     }) {
         let mut score: u32 = 0;
+        let mut exact_trigger_or_slug = false;
+        let mut matched_paths: Vec<String> = Vec::new();
 
+        // 1. Exact slug word-bounded match (strongest explicit intent)
+        let slug_lower = sk.slug.to_ascii_lowercase();
+        if contains_phrase_word_bounded(&user_lower, &slug_lower) {
+            score = score.saturating_add(SKILL_MATCH_WEIGHT_EXACT_TRIGGER);
+            exact_trigger_or_slug = true;
+        }
+
+        // 2. Word-bounded trigger phrases + stopword-filtered trigger token overlap
         for trigger in &sk.triggers {
             let trig_norm = trigger.trim().to_ascii_lowercase();
-            if trig_norm.len() < 3 {
+            let allow_short = trig_norm.len() == 2
+                && zenko_core::SKILL_MATCH_SHORT_ALLOWLIST
+                    .binary_search(&trig_norm.as_str())
+                    .is_ok();
+            if trig_norm.len() < 3 && !allow_short {
                 continue;
             }
-            if user_lower.contains(&trig_norm) {
+            if contains_phrase_word_bounded(&user_lower, &trig_norm) {
                 score = score.saturating_add(SKILL_MATCH_WEIGHT_EXACT_TRIGGER);
+                exact_trigger_or_slug = true;
             } else {
-                let t_terms: BTreeSet<String> = tokenize_terms(&trig_norm)
-                    .into_iter()
-                    .filter(|t| !is_ignored_skill_term(t))
-                    .collect();
+                let t_terms = tokenize_skill_terms(&trig_norm);
                 let trig_hits = t_terms
                     .iter()
                     .filter(|st| q_terms.iter().any(|qt| skill_term_matches(qt, st)))
                     .count() as u32;
-                // Require at least 2 matching terms for multi-word triggers (e.g. "open website",
-                // "web app") so a single generic verb/noun ("open" or "app") never false-triggers
-                // an unrelated skill like browser automation on a native desktop app request.
                 let min_required = match t_terms.len() {
                     0 => u32::MAX,
                     1 => 1,
@@ -724,19 +855,36 @@ pub fn match_relevant_skills_with_session_state<'a>(
             }
         }
 
-        let slug_name_terms: BTreeSet<String> = tokenize_terms(&format!("{} {}", sk.slug, sk.name))
-            .into_iter()
-            .filter(|t| !is_ignored_skill_term(t))
-            .collect();
+        // 3. `paths:` glob activation against prompt-referenced & active workspace paths
+        if !sk.paths.is_empty() && !candidate_paths.is_empty() {
+            for pat in &sk.paths {
+                let clean_pat = pat.trim();
+                if clean_pat.is_empty() {
+                    continue;
+                }
+                let glob = zenko_tools::glob::CompiledGlob::compile(clean_pat);
+                for cand in &candidate_paths {
+                    if glob.matches(cand) && !matched_paths.iter().any(|m| m == cand) {
+                        matched_paths.push(cand.clone());
+                    }
+                }
+            }
+            if !matched_paths.is_empty() {
+                score = score.saturating_add(zenko_core::SKILL_MATCH_WEIGHT_PATH_GLOB);
+            }
+        }
+
+        // 4. Slug/name & description stopword-filtered tokens
+        let slug_name_terms = tokenize_skill_terms(&format!("{} {}", sk.slug, sk.name));
         let slug_hits = slug_name_terms
             .iter()
             .filter(|st| q_terms.iter().any(|qt| skill_term_matches(qt, st)))
             .count() as u32;
         score = score.saturating_add(slug_hits.saturating_mul(SKILL_MATCH_WEIGHT_SLUG_NAME));
 
-        let desc_terms: BTreeSet<String> = tokenize_terms(&sk.description)
+        let desc_terms: BTreeSet<String> = tokenize_skill_terms(&sk.description)
             .into_iter()
-            .filter(|t| !is_ignored_skill_term(t) && !slug_name_terms.contains(t))
+            .filter(|t| !slug_name_terms.contains(t))
             .collect();
         let desc_hits = desc_terms
             .iter()
@@ -746,38 +894,44 @@ pub fn match_relevant_skills_with_session_state<'a>(
 
         let effective_score = match (score > 0, score_adjustments) {
             (true, Some(adj)) => {
-                let delta = adj
-                    .get(&sk.slug.to_ascii_lowercase())
-                    .copied()
-                    .unwrap_or(0);
+                let delta = adj.get(&slug_lower).copied().unwrap_or(0);
                 i64::from(score).saturating_add(i64::from(delta)).max(0) as u32
             }
             _ => score,
         };
 
         if effective_score >= SKILL_MATCH_MIN_SCORE {
-            scored.push((effective_score, sk));
+            scored.push(SkillMatchResult {
+                skill: sk,
+                score: effective_score,
+                matched_paths,
+                exact_trigger_or_slug,
+            });
         }
     }
 
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.slug.cmp(&b.1.slug)));
+    scored.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| a.skill.slug.cmp(&b.skill.slug))
+    });
 
     // Autonomous Tier-2 Turn-0 deduplication: suppress lower-ranked skills whose instructions
     // semantically duplicate an already-selected higher-ranked skill for this turn.
-    let mut selected: Vec<&'a SkillDoc> = Vec::with_capacity(max_results);
-    for (_, sk) in scored {
+    let mut selected: Vec<SkillMatchResult<'a>> = Vec::with_capacity(max_results);
+    for item in scored {
         if selected.len() >= max_results {
             break;
         }
         let redundant = selected.iter().any(|prev| {
             zenko_memory::are_skills_semantically_redundant(
-                sk,
-                prev,
+                item.skill,
+                prev.skill,
                 zenko_core::SKILL_OVERLAP_TURN0_SUPPRESS_THRESHOLD,
             )
         });
         if !redundant {
-            selected.push(sk);
+            selected.push(item);
         }
     }
     selected
@@ -1162,5 +1316,72 @@ mod tests {
             web_hits.first().map(|s| s.slug.as_str()),
             Some("browser-automation-core")
         );
+    }
+
+    #[test]
+    fn phase3_skill_matcher_enforces_word_boundaries_short_allowlist_paths_and_fork_metadata() {
+        let erd_skill = SkillDoc {
+            slug: "db-erd-diagram".into(),
+            name: "Database ERD".into(),
+            description: "Generate entity relationship diagrams".into(),
+            content: "Draw tables".into(),
+            enabled: true,
+            status: SkillStatus::Active,
+            author: zenko_core::SkillAuthor::User,
+            source: zenko_core::SkillSource::Global,
+            triggers: vec!["erd".into(), "db".into()],
+            allowed_tools: Vec::new(),
+            paths: vec!["migrations/**/*.sql".into()],
+            context_mode: zenko_core::SkillContextMode::Fork,
+            token_estimate: 60,
+            subfiles: Vec::new(),
+            source_dir: None,
+            file_path: None,
+        };
+        let ui_skill = SkillDoc {
+            slug: "ui-polish".into(),
+            name: "UI Polish".into(),
+            description: "Visual hierarchy and spacing".into(),
+            content: "Polish layout".into(),
+            enabled: true,
+            status: SkillStatus::Active,
+            author: zenko_core::SkillAuthor::User,
+            source: zenko_core::SkillSource::Global,
+            triggers: vec!["ui".into()],
+            allowed_tools: Vec::new(),
+            paths: Vec::new(),
+            context_mode: zenko_core::SkillContextMode::Inline,
+            token_estimate: 50,
+            subfiles: Vec::new(),
+            source_dir: None,
+            file_path: None,
+        };
+        let catalog = [erd_skill, ui_skill];
+
+        // 1. Word-boundary guard: "erd" must NOT match inside "yesterday"
+        let false_hits = match_relevant_skills("What happened yesterday morning?", &catalog, 3);
+        assert!(
+            false_hits.is_empty(),
+            "substring trigger 'erd' must not match 'yesterday': {:?}",
+            false_hits.iter().map(|s| &s.slug).collect::<Vec<_>>()
+        );
+
+        // 2. 2-char domain allowlist: "ui" matches cleanly on word boundary
+        let ui_hits = match_relevant_skills_detailed("improve the ui layout", &catalog, 3, None, None, &[]);
+        assert_eq!(ui_hits.first().map(|m| m.skill.slug.as_str()), Some("ui-polish"));
+        assert!(ui_hits[0].exact_trigger_or_slug);
+
+        // 3. `paths:` glob activation triggers on prompt-mentioned SQL migration path
+        let path_hits = match_relevant_skills_detailed(
+            "Please review migrations/001_init.sql for constraints",
+            &catalog,
+            3,
+            None,
+            None,
+            &[],
+        );
+        assert_eq!(path_hits.first().map(|m| m.skill.slug.as_str()), Some("db-erd-diagram"));
+        assert_eq!(path_hits[0].matched_paths, vec!["migrations/001_init.sql"]);
+        assert_eq!(path_hits[0].skill.context_mode, zenko_core::SkillContextMode::Fork);
     }
 }

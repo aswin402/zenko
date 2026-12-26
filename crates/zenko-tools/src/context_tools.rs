@@ -75,7 +75,11 @@ fn format_lint_warnings(findings: &[zenko_core::SkillLintFinding]) -> Vec<String
 
 pub type ViewedSkillsTracker = Arc<RwLock<std::collections::HashMap<String, std::collections::BTreeSet<String>>>>;
 
-fn mark_session_skill_viewed(tracker: &Option<ViewedSkillsTracker>, session_id: &str, slug: &str) {
+pub(crate) fn mark_session_skill_viewed(
+    tracker: &Option<ViewedSkillsTracker>,
+    session_id: &str,
+    slug: &str,
+) {
     let sid = session_id.trim();
     let key = slug.trim().to_ascii_lowercase();
     if sid.is_empty() || key.is_empty() {
@@ -260,6 +264,10 @@ impl Tool for SkillViewTool {
                             skill.allowed_tools.join("`, `")
                         ),
                     };
+                    let fork_line = match skill.context_mode {
+                        zenko_core::SkillContextMode::Fork => "\n\nExecution mode: `context: fork` — delegate multi-step execution of this playbook to an isolated subagent via `spawn_agent` so the main session context stays clean.",
+                        zenko_core::SkillContextMode::Inline => "",
+                    };
                     let sub_footer = match skill.subfiles.is_empty() {
                         true => String::new(),
                         false => format!(
@@ -269,7 +277,7 @@ impl Tool for SkillViewTool {
                     };
                     Ok(ToolOutput {
                         content: format!(
-                            "# Skill: {} (`{}` · {})\n\n{}{tools_line}{sub_footer}",
+                            "# Skill: {} (`{}` · {})\n\n{}{tools_line}{fork_line}{sub_footer}",
                             skill.name,
                             skill.slug,
                             skill.source.as_str(),
@@ -283,6 +291,8 @@ impl Tool for SkillViewTool {
                                 "name": skill.name,
                                 "source": skill.source,
                                 "allowed_tools": skill.allowed_tools,
+                                "context_mode": skill.context_mode.as_str(),
+                                "paths": skill.paths,
                             }
                         })),
                     })

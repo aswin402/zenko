@@ -42,7 +42,8 @@ pub use algorithms::{
     extract_consolidation_provenance, extract_memory_file_paths, extract_normative_tokens,
     extract_searchable_event_text, filter_query_terms, find_missing_workspace_paths,
     hamming_distance, hybrid_memory_score, hybrid_memory_score_with_vector, is_generic_code_term,
-    parse_since_window, project_scope_for_workspace, relaxed_term_overlap, resolve_git_root,
+    is_stopword, parse_since_window, project_scope_for_workspace, relaxed_term_overlap,
+    resolve_git_root,
     sanitize_memory_text, sanitize_memory_text_with_secrets, shingle_jaccard,
     stamp_consolidation_metadata, tokenize_terms,
 };
@@ -145,7 +146,7 @@ pub use turboquant::{
 pub use workflows::{
     approve_workflow, builtin_workflows, delete_workflow, get_workflow, get_workflow_with_policy,
     list_workflow_snapshots, list_workflows, list_workflows_with_policy, match_relevant_workflows,
-    patch_workflow, render_workflow_markdown, rollback_workflow, sanitize_workflow_slug,
-    save_workflow, set_workflow_status, validate_and_order_workflow,
-    validate_and_partition_workflow_waves,
+    match_relevant_workflows_with_policy, patch_workflow, render_workflow_markdown,
+    rollback_workflow, sanitize_workflow_slug, save_workflow, set_workflow_status,
+    validate_and_order_workflow, validate_and_partition_workflow_waves,
 };

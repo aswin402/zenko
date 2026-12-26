@@ -2561,15 +2561,21 @@ pub(crate) async fn dispatch_tool_call_with_options(
         });
     }
 
-    if tc.name == TOOL_SKILL_VIEW
-        && !tool_output.is_error
-        && let Some(allowed) = tool_output
+    let loaded_skill_allowed_tools = match (tc.name.as_str(), tool_output.is_error) {
+        (TOOL_SKILL_VIEW, false) => tool_output
             .metadata
             .as_ref()
             .and_then(|m| m.get("skill"))
             .and_then(|s| s.get("allowed_tools"))
-            .and_then(Value::as_array)
-    {
+            .and_then(Value::as_array),
+        (TOOL_READ_FILE, false) => tool_output
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("skill_allowed_tools"))
+            .and_then(Value::as_array),
+        _ => None,
+    };
+    if let Some(allowed) = loaded_skill_allowed_tools {
         let scope = rt.effective_session_scope(session_id);
         let permitted: Vec<String> = allowed
             .iter()

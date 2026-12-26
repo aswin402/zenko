@@ -29,7 +29,7 @@ use zenko_core::{
     WorkflowSpec, WorkflowStage, WorkflowStageKind, WorkflowStageOutcome, WorkflowStatus,
     ZenkoError, compact_preview, new_id,
 };
-use zenko_memory::{get_workflow, validate_and_partition_workflow_waves};
+use zenko_memory::{get_workflow_with_policy, validate_and_partition_workflow_waves};
 
 fn format_upstream_context(
     stage: &WorkflowStage,
@@ -166,11 +166,52 @@ async fn run_single_stage(
                 &workspace_dir.display().to_string(),
                 cfg.policy.mode,
             )?;
+            let mut effective_tool_subset = stage.allowed_tools.clone();
             let directive = stage.skill_slug.as_deref().map(|sk| {
-                format!(
-                    "Workflow stage `{}` contract: follow `{}skills/{sk}` and stay strictly within this stage objective.",
-                    stage.id, CONTEXT_URI_SCHEME
-                )
+                let mgr = zenko_memory::SnapshotManager::new(&cfg.resolved_data_dir(), workspace_dir)
+                    .with_hub_dir(cfg.resolved_hub_dir());
+                match mgr.read_skill_with_config(sk, None, &cfg.skills) {
+                    Ok((skill_doc, _)) => {
+                        if !skill_doc.allowed_tools.is_empty() {
+                            let _ = runtime
+                                .activate_deferred_tools(&stage_session.id, &skill_doc.allowed_tools);
+                            if !effective_tool_subset.is_empty() {
+                                for t in &skill_doc.allowed_tools {
+                                    if !effective_tool_subset
+                                        .iter()
+                                        .any(|e| e.eq_ignore_ascii_case(t))
+                                    {
+                                        effective_tool_subset.push(t.clone());
+                                    }
+                                }
+                            }
+                        }
+                        let sub_note = match skill_doc.subfiles.is_empty() {
+                            true => String::new(),
+                            false => format!(
+                                "\nReference subfiles available via `skill_view(slug=\"{}\", file_path=...)`: {}",
+                                skill_doc.slug,
+                                skill_doc.subfiles.join(", ")
+                            ),
+                        };
+                        format!(
+                            "Workflow stage `{}` contract: follow pre-loaded skill `{}` ({}skills/{}) strictly within this stage objective.\n\n<preloaded_skill slug=\"{}\">\n{}\n</preloaded_skill>{sub_note}",
+                            stage.id,
+                            skill_doc.name,
+                            CONTEXT_URI_SCHEME,
+                            skill_doc.slug,
+                            skill_doc.slug,
+                            compact_preview(
+                                &skill_doc.content,
+                                zenko_core::WORKFLOW_STAGE_SKILL_PRELOAD_MAX_CHARS
+                            )
+                        )
+                    }
+                    Err(_) => format!(
+                        "Workflow stage `{}` contract: follow `{}skills/{sk}` and stay strictly within this stage objective.",
+                        stage.id, CONTEXT_URI_SCHEME
+                    ),
+                }
             });
             let stage_model = stage
                 .model_tier
@@ -187,7 +228,7 @@ async fn run_single_stage(
                         max_iterations_override: stage.max_iterations.map(|n| n as usize),
                         external_cancel: Some(cancel.clone()),
                         custom_directive: directive,
-                        custom_tool_subset: stage.allowed_tools.clone(),
+                        custom_tool_subset: effective_tool_subset,
                         ..TurnOptions::default()
                     },
                 )
@@ -225,7 +266,13 @@ pub async fn execute_workflow(
     let started = Instant::now();
     let cfg = runtime.config();
     let data_dir = cfg.resolved_data_dir();
-    let spec: WorkflowSpec = get_workflow(&data_dir, workspace_dir, slug).ok_or_else(|| {
+    let spec: WorkflowSpec = get_workflow_with_policy(
+        &data_dir,
+        workspace_dir,
+        slug,
+        cfg.skills.allow_workspace_overrides,
+    )
+    .ok_or_else(|| {
         ZenkoError::NotFound(format!("workflow `{slug}` not found under zenko://workflows/"))
     })?;
     if spec.status == WorkflowStatus::Draft {
@@ -242,6 +289,9 @@ pub async fn execute_workflow(
     }
 
     let waves = validate_and_partition_workflow_waves(&spec)?;
+    if caller_session_id.is_some() {
+        let _ = runtime.store.record_workflow_adopted(&spec.slug);
+    }
     let stage_by_id: HashMap<String, &WorkflowStage> = spec
         .stages
         .iter()

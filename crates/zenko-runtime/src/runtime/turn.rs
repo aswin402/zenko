@@ -1583,6 +1583,26 @@ impl AgentRuntime {
                     && orch.triage.tier != zenko_core::ExecutionTier::Instant
                     && active_role.is_none()
                 {
+                    // Wave 4 + Phase 3: Run zero-LLM multi-turn coreference rewrite and GlossaryGraph
+                    // synonym expansion FIRST so skills, workflows, FAQ, and ContextFS recall all
+                    // benefit from resolved pronouns and domain acronyms.
+                    let recent_user_turns: Vec<String> = messages
+                        .iter()
+                        .filter(|m| m.role == EventRole::User)
+                        .map(|m| m.content.clone())
+                        .rev()
+                        .skip(1)
+                        .take(zenko_core::QUERY_REWRITE_MAX_HISTORY_TURNS)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
+                    let rewritten_q =
+                        zenko_memory::rewrite_followup_query(user_text, &recent_user_turns, &[]);
+                    let rewritten_text = rewritten_q.rewritten_query.as_str();
+                    let expanded_recall_owned = self.expand_query_with_glossary(rewritten_text);
+                    let recall_query = expanded_recall_owned.as_str();
+
                     let live_skills = self.live_skills_for_workspace(&tool_ctx.workspace_dir, cfg);
                     let skill_tel = self.store.list_skill_telemetry().unwrap_or_default();
                     let lift_scope =
@@ -1598,14 +1618,14 @@ impl AgentRuntime {
                         lift_base.as_ref(),
                     );
                     let session_loaded_skills = self.snapshot_session_loaded_skills(&session_id);
-                    let matched_skills =
-                        crate::context_engine::match_relevant_skills_with_session_state(
-                            user_text,
-                            &live_skills,
-                            zenko_core::SKILL_MATCH_MAX_SUGGESTIONS,
-                            Some(&lift_adj),
-                            Some(&session_loaded_skills),
-                        );
+                    let matched_skills = crate::context_engine::match_relevant_skills_detailed(
+                        rewritten_text,
+                        &live_skills,
+                        zenko_core::SKILL_MATCH_MAX_SUGGESTIONS,
+                        Some(&lift_adj),
+                        Some(&session_loaded_skills),
+                        &[],
+                    );
                     if !matched_skills.is_empty() {
                         let mut rec = format!(
                             "<recommended_skills max_eager_load=\"{}\">\n\
@@ -1613,9 +1633,23 @@ impl AgentRuntime {
                             zenko_core::SKILL_LOAD_MAX_RECOMMENDED_PER_TURN,
                             zenko_core::SKILL_LOAD_MAX_RECOMMENDED_PER_TURN
                         );
-                        for sk in matched_skills {
-                            turn_recommended_skills.insert(sk.slug.clone());
-                            rec.push_str(&format!("- `{}`: {}\n", sk.slug, sk.description));
+                        for m in &matched_skills {
+                            turn_recommended_skills.insert(m.skill.slug.clone());
+                            let mut tags: Vec<String> = Vec::new();
+                            if m.skill.context_mode == zenko_core::SkillContextMode::Fork {
+                                tags.push("context: fork -> spawn_agent".into());
+                            }
+                            if !m.matched_paths.is_empty() {
+                                tags.push(format!("paths: {}", m.matched_paths.join(", ")));
+                            }
+                            let tag_str = match tags.is_empty() {
+                                true => String::new(),
+                                false => format!(" [{}]", tags.join(" · ")),
+                            };
+                            rec.push_str(&format!(
+                                "- `{}`{tag_str}: {}\n",
+                                m.skill.slug, m.skill.description
+                            ));
                         }
                         rec.push_str("</recommended_skills>");
                         tail_builder.push(
@@ -1624,14 +1658,66 @@ impl AgentRuntime {
                             false,
                             rec,
                         );
+
+                        // SLM-safe high-confidence L1 auto-inline: when the top match is a strong
+                        // exact/path hit with compact inline instructions, surface it directly on
+                        // Turn 0 to eliminate an extra round-trip (while keeping `skill_view` for
+                        // full L2/subfiles).
+                        if let Some(top) = matched_skills.first()
+                            && top.score >= zenko_core::SKILL_AUTO_INLINE_MIN_SCORE
+                            && (top.exact_trigger_or_slug || !top.matched_paths.is_empty())
+                            && top.skill.context_mode == zenko_core::SkillContextMode::Inline
+                            && top.skill.token_estimate <= zenko_core::SKILL_AUTO_INLINE_MAX_TOKENS
+                        {
+                            let body = top.skill.content.trim();
+                            let truncated =
+                                body.chars().count() > zenko_core::SKILL_AUTO_INLINE_MAX_CHARS;
+                            let excerpt = compact_preview(
+                                body,
+                                zenko_core::SKILL_AUTO_INLINE_MAX_CHARS,
+                            );
+                            if !top.skill.allowed_tools.is_empty() && !cfg.context.freeze_tool_schemas {
+                                let _ = self.activate_deferred_tools(
+                                    &session_id,
+                                    &top.skill.allowed_tools,
+                                );
+                            }
+                            let sub_hint = match (truncated, top.skill.subfiles.is_empty()) {
+                                (true, _) => format!(
+                                    "\n[Truncated preview — call `skill_view(slug=\"{}\")` for full L2 instructions]",
+                                    top.skill.slug
+                                ),
+                                (false, false) => format!(
+                                    "\n[Reference subfiles available via `skill_view(slug=\"{}\", file_path=...)`: {}]",
+                                    top.skill.slug,
+                                    top.skill.subfiles.join(", ")
+                                ),
+                                (false, true) => String::new(),
+                            };
+                            if !truncated {
+                                self.mark_session_skill_loaded(&session_id, &top.skill.slug);
+                                turn_loaded_skills.insert(top.skill.slug.clone());
+                            }
+                            tail_builder.push(
+                                zenko_core::InstructionPrecedence::ScopedMemory,
+                                "auto_inlined_skill",
+                                false,
+                                format!(
+                                    "<auto_inlined_skill slug=\"{}\" score=\"{}\">\n{excerpt}{sub_hint}\n</auto_inlined_skill>",
+                                    top.skill.slug, top.score
+                                ),
+                            );
+                        }
                     }
+
                     let wf_tel = self.store.workflow_telemetry_map().unwrap_or_default();
-                    let matched_workflows = zenko_memory::match_relevant_workflows(
+                    let matched_workflows = zenko_memory::match_relevant_workflows_with_policy(
                         &tool_ctx.data_dir,
                         &tool_ctx.workspace_dir,
-                        user_text,
+                        recall_query,
                         &wf_tel,
                         zenko_core::WORKFLOW_RECON_MAX_MATCHES,
+                        cfg.skills.allow_workspace_overrides,
                     );
                     let mut turn_recommended_workflows: BTreeSet<String> = BTreeSet::new();
                     if !matched_workflows.is_empty() {
@@ -1671,22 +1757,14 @@ impl AgentRuntime {
                             false,
                             wf_block,
                         );
+                        if !zenko_core::INTERNAL_NON_USER_CHANNELS
+                            .contains(&session.channel.as_str())
+                        {
+                            let rec_slugs: Vec<String> =
+                                turn_recommended_workflows.iter().cloned().collect();
+                            let _ = self.store.record_workflow_recommended(&rec_slugs);
+                        }
                     }
-                    // Wave 4: Zero-LLM multi-turn coreference rewrite + Direct-Hit FAQ + Dynamic Focus profile
-                    let recent_user_turns: Vec<String> = messages
-                        .iter()
-                        .filter(|m| m.role == EventRole::User)
-                        .map(|m| m.content.clone())
-                        .rev()
-                        .skip(1)
-                        .take(zenko_core::QUERY_REWRITE_MAX_HISTORY_TURNS)
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .rev()
-                        .collect();
-                    let rewritten_q =
-                        zenko_memory::rewrite_followup_query(user_text, &recent_user_turns, &[]);
-                    let recall_query = rewritten_q.rewritten_query.as_str();
 
                     if let Ok(faq_hits) = self.store.match_faq(recall_query, Some(&lift_scope), 1)
                         && let Some(direct) = faq_hits.into_iter().find(|h| h.direct_hit)
@@ -5026,23 +5104,24 @@ pub(crate) fn extract_loaded_skill_slug(
             .and_then(Value::as_str)
             .or_else(|| tool_args.get("slug").and_then(Value::as_str))
             .map(str::to_string),
-        zenko_core::TOOL_READ_FILE => metadata
-            .and_then(|m| m.get("skill_slug"))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .or_else(|| {
-                let path = tool_args.get("path").and_then(Value::as_str)?;
-                let (root, sub) = zenko_memory::parse_context_uri(path).ok()?;
-                match root {
-                    Some(zenko_core::ContextRoot::Skills) => sub
-                        .split('/')
-                        .next()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string),
-                    _ => None,
-                }
-            }),
+        zenko_core::TOOL_READ_FILE => {
+            let tier_is_l0 = metadata
+                .and_then(|m| m.get("tier"))
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.eq_ignore_ascii_case("l0"))
+                || tool_args
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .is_some_and(|m| m.eq_ignore_ascii_case("l0"));
+            if tier_is_l0 {
+                None
+            } else {
+                metadata
+                    .and_then(|m| m.get("skill_slug"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            }
+        }
         _ => None,
     }?;
     let trimmed = raw.trim();

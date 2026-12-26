@@ -413,10 +413,42 @@ fn count_root_entries(
                             }
                         })
                         .unwrap_or_else(|| std::env::consts::OS.to_string());
+                    let mut highlights: Vec<String> = Vec::new();
+                    let app_names: Vec<&str> = s
+                        .apps
+                        .iter()
+                        .take(6)
+                        .map(|a| a.name.as_str())
+                        .collect();
+                    if !app_names.is_empty() {
+                        highlights.push(format!("apps: {}", app_names.join(", ")));
+                    }
+                    let dir_aliases: Vec<&str> = s
+                        .dirs
+                        .iter()
+                        .take(4)
+                        .map(|d| d.alias.as_str())
+                        .collect();
+                    if !dir_aliases.is_empty() {
+                        highlights.push(format!("dirs: {}", dir_aliases.join(", ")));
+                    }
+                    let pat_intents: Vec<&str> = s
+                        .patterns
+                        .iter()
+                        .take(4)
+                        .map(|p| p.intent_key.as_str())
+                        .collect();
+                    if !pat_intents.is_empty() {
+                        highlights.push(format!("patterns: {}", pat_intents.join(", ")));
+                    }
+                    let extra = match highlights.is_empty() {
+                        true => String::new(),
+                        false => format!(" [{}]", highlights.join("; ")),
+                    };
                     (
                         count,
                         format!(
-                            "{} — {}, {} app(s), {} dir bookmark(s), {} learned pattern(s)",
+                            "{} — {}, {} app(s), {} dir bookmark(s), {} learned pattern(s){extra}",
                             root.description(),
                             os_label,
                             s.total_apps,
@@ -2203,7 +2235,9 @@ pub fn hierarchical_retrieve_for_session(
     }
 
     let max_scopes = match mode {
-        ContextRetrieveMode::Quick => 7usize.min(CONTEXT_RETRIEVE_MAX_VISITED_SCOPES),
+        ContextRetrieveMode::Quick => {
+            zenko_core::CONTEXT_RETRIEVE_QUICK_MAX_SCOPES.min(CONTEXT_RETRIEVE_MAX_VISITED_SCOPES)
+        }
         ContextRetrieveMode::Deep => CONTEXT_RETRIEVE_MAX_VISITED_SCOPES,
     };
     let per_store_cap = match mode {
@@ -2867,7 +2901,8 @@ pub fn hierarchical_retrieve_for_session(
             }
             continue;
         }
-        let allow_discover = mode == ContextRetrieveMode::Deep || rel.weight >= 0.85;
+        let allow_discover =
+            mode == ContextRetrieveMode::Deep || rel.weight >= zenko_core::CONTEXT_RETRIEVE_1HOP_MIN_WEIGHT;
         if !allow_discover || discovered_neighbors >= max_discovered {
             continue;
         }
@@ -2894,6 +2929,72 @@ pub fn hierarchical_retrieve_for_session(
                     matched_via: format!("relation:{}<-{seed_uri}", rel.kind.as_str()),
                 },
             );
+        }
+    }
+
+    // ─── Empirical PMI Co-Access Neighbor Boost (`context_coaccess_pairs`) ───
+    if !seed_hits.is_empty()
+        && let Ok(pmi_edges) = store.discover_coaccessed_pmi_edges(
+            zenko_core::CONTEXT_RETRIEVE_PMI_MIN_COUNT,
+            zenko_core::CONTEXT_RETRIEVE_PMI_MIN_SCORE,
+            64,
+        )
+        && !pmi_edges.is_empty()
+    {
+        let mut pmi_discovered = 0usize;
+        for (seed_uri, seed_score) in &seed_hits {
+            for edge in &pmi_edges {
+                let partner = if edge.from.eq_ignore_ascii_case(seed_uri) {
+                    edge.to.as_str()
+                } else if edge.to.eq_ignore_ascii_case(seed_uri) {
+                    edge.from.as_str()
+                } else {
+                    continue;
+                };
+                let delta = (zenko_core::CONTEXT_RETRIEVE_PMI_BOOST_WEIGHT
+                    * edge.weight
+                    * seed_score)
+                    .clamp(0.0, 0.28);
+                if delta <= 0.01 {
+                    continue;
+                }
+                let pkey = partner.to_ascii_lowercase();
+                if let Some(existing) = candidates.get_mut(&pkey) {
+                    let added = (existing.relation_boost + delta).min(0.42) - existing.relation_boost;
+                    if added > 0.0 {
+                        existing.relation_boost += added;
+                        existing.final_score += added;
+                        existing.matched_via.push_str("+pmi");
+                    }
+                    continue;
+                }
+                if pmi_discovered >= zenko_core::CONTEXT_RETRIEVE_MAX_PMI_NEIGHBORS {
+                    continue;
+                }
+                if let Ok((Some(n_root), _)) = parse_context_uri(partner)
+                    && let Ok(node) =
+                        resolve_context_uri(store, snapshots, skills_cfg, partner, ContextTier::L0)
+                {
+                    pmi_discovered += 1;
+                    let local = score_text_hybrid(&q_terms, &tq_codec, &tq_query, &node.summary_l0);
+                    let final_score = propagate_score(local, *seed_score, alpha) + delta;
+                    candidates.insert(
+                        pkey,
+                        RetrievedContextHit {
+                            uri: node.uri,
+                            title: node.title,
+                            root: n_root,
+                            local_score: local,
+                            parent_score: *seed_score,
+                            relation_boost: delta,
+                            final_score,
+                            tier: ContextTier::L0,
+                            snippet: node.summary_l0,
+                            matched_via: format!("pmi:co_accessed<-{seed_uri}"),
+                        },
+                    );
+                }
+            }
         }
     }
 
@@ -4422,6 +4523,42 @@ mod tests {
         assert!(view.body.contains("play-fav-music"));
         assert!(view.body.contains("zuno-mcp play"));
         assert!(view.body.contains(&music.display().to_string()));
+
+        // Phase 3: Host root preview exposes semantic app/dir/pattern names so Quick retrieval scores it
+        let (_cnt, preview) = count_root_entries(&store, &snapshots, &skills_cfg, ContextRoot::Host);
+        assert!(preview.contains("Zuno"), "host root preview must include app names: {preview}");
+        assert!(preview.contains("favsongs"), "host root preview must include dir aliases: {preview}");
+        assert!(preview.contains("play-fav-music"), "host root preview must include pattern intents: {preview}");
+
+        // Phase 3: 1-hop RelatedTo (0.75 >= 0.70) discovers linked memory in Quick mode
+        let m_a = store
+            .upsert_memory_dedup("global", "fact", "Zuno Audio Setup", "Zuno audio daemon runs on PipeWire", 1.0, None, None, false)
+            .expect("m_a")
+            .entry;
+        let m_b = store
+            .upsert_memory_dedup("global", "fact", "Latency Buffer Tuning", "Quantum 256 samples prevents crackling", 1.0, None, None, false)
+            .expect("m_b")
+            .entry;
+        let uri_a = format!("{CONTEXT_URI_SCHEME}memories/{}", m_a.id);
+        let uri_b = format!("{CONTEXT_URI_SCHEME}memories/{}", m_b.id);
+        store
+            .upsert_context_relation(&uri_a, &uri_b, ContextRelationKind::RelatedTo, "linked tuning", Some(0.75))
+            .expect("link");
+        let quick = hierarchical_retrieve(
+            &store,
+            &snapshots,
+            &skills_cfg,
+            "Zuno PipeWire audio daemon",
+            CONTEXT_URI_SCHEME,
+            ContextRetrieveMode::Quick,
+            10,
+        )
+        .expect("quick retrieve");
+        assert!(
+            quick.hits.iter().any(|h| h.uri == uri_b),
+            "1-hop RelatedTo (0.75) neighbor must be discovered in Quick mode: {:?}",
+            quick.hits.iter().map(|h| &h.uri).collect::<Vec<_>>()
+        );
 
         let _ = std::fs::remove_dir_all(dir);
     }

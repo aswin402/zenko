@@ -3165,6 +3165,10 @@ export interface WorkflowTelemetry {
   avg_duration_ms: number
   pass_rate: number
   last_run_at?: string | null
+  recommended_count?: number
+  adopted_count?: number
+  adoption_rate?: number
+  last_recommended_at?: string | null
 }
 
 export interface WorkflowStageOutcome {

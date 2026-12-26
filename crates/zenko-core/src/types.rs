@@ -8816,6 +8816,14 @@ pub struct WorkflowTelemetry {
     pub pass_rate: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_run_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub recommended_count: u64,
+    #[serde(default)]
+    pub adopted_count: u64,
+    #[serde(default)]
+    pub adoption_rate: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_recommended_at: Option<DateTime<Utc>>,
 }
 
 /// Persisted cross-session recurring trajectory observed by Zenko's zero-LLM AWM Workflow Miner.

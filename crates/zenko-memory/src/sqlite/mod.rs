@@ -739,6 +739,14 @@ impl SqliteStore {
                 CREATE INDEX IF NOT EXISTS idx_workflow_trajectories_scope
                     ON workflow_trajectories(repo_scope, occurrences DESC);
 
+                CREATE TABLE IF NOT EXISTS workflow_adoption (
+                    workflow_slug TEXT PRIMARY KEY,
+                    recommended_count INTEGER NOT NULL DEFAULT 0,
+                    adopted_count INTEGER NOT NULL DEFAULT 0,
+                    last_recommended_at TEXT,
+                    updated_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS repo_tool_usage (
                     repo_scope TEXT NOT NULL,
                     tool_name TEXT NOT NULL,

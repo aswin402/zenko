@@ -430,9 +430,14 @@ export function WorkflowsPanel({
                         id:{wf.stable_id}
                       </button>
                     )}
-                    {tel.total_runs > 0 && (
+                    {(tel.total_runs > 0 || (tel.recommended_count ?? 0) > 0) && (
                       <span className="font-mono text-[10.5px] text-[var(--muted)] tabular-nums">
-                        · {Math.round(tel.pass_rate * 100)}% pass ({tel.total_runs} runs · {tel.avg_duration_ms}ms)
+                        {tel.total_runs > 0
+                          ? `· ${Math.round(tel.pass_rate * 100)}% pass (${tel.total_runs} runs · ${tel.avg_duration_ms}ms)`
+                          : ''}
+                        {(tel.recommended_count ?? 0) > 0
+                          ? ` · ${Math.round((tel.adoption_rate ?? 0) * 100)}% adopted (${tel.adopted_count ?? 0}/${tel.recommended_count})`
+                          : ''}
                       </span>
                     )}
                   </div>

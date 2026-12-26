@@ -2161,6 +2161,60 @@ impl SnapshotManager {
             }
             tier2.push_str("</available_skills>");
         }
+
+        let mut active_workflows: Vec<zenko_core::WorkflowSpec> =
+            crate::workflows::list_workflows_with_policy(
+                &self.data_dir,
+                &ws_for_rank,
+                skills_cfg.allow_workspace_overrides,
+            )
+            .into_iter()
+            .filter(|wf| wf.status == zenko_core::WorkflowStatus::Active)
+            .collect();
+        active_workflows.sort_by(|a, b| {
+            let wf_rank = |src: zenko_core::WorkflowSource| -> u8 {
+                match src {
+                    zenko_core::WorkflowSource::Workspace => 0,
+                    zenko_core::WorkflowSource::Global => 1,
+                    zenko_core::WorkflowSource::Builtin => 2,
+                }
+            };
+            wf_rank(a.source)
+                .cmp(&wf_rank(b.source))
+                .then_with(|| a.slug.cmp(&b.slug))
+        });
+        if !active_workflows.is_empty() {
+            let wf_header = "\n\n<available_workflows>\nApproved declarative DAG workflows — run via `workflow_tool(action=\"run\", slug=\"...\")` when a multi-stage task matches:\n";
+            tier2.push_str(wf_header);
+            let mut wf_used_tokens = estimate_tokens(wf_header);
+            let total_wf = active_workflows.len();
+            let mut wf_rendered = 0usize;
+            for wf in active_workflows {
+                if wf_rendered >= zenko_core::WORKFLOW_CATALOG_MAX_ITEMS {
+                    break;
+                }
+                let chain: Vec<&str> = wf.stages.iter().map(|s| s.id.as_str()).collect();
+                let desc = zenko_core::compact_preview(&wf.description, 90);
+                let line = format!("- `{}` [{}]: {desc}\n", wf.slug, chain.join("->"));
+                let line_toks = estimate_tokens(&line);
+                if wf_rendered > 0
+                    && wf_used_tokens.saturating_add(line_toks)
+                        > zenko_core::WORKFLOW_CATALOG_MAX_TOKENS
+                {
+                    break;
+                }
+                tier2.push_str(&line);
+                wf_used_tokens = wf_used_tokens.saturating_add(line_toks);
+                wf_rendered += 1;
+            }
+            if total_wf > wf_rendered {
+                tier2.push_str(&format!(
+                    "- ... (+{} additional active workflow(s); call `workflow_tool(action=\"list\")`)\n",
+                    total_wf - wf_rendered
+                ));
+            }
+            tier2.push_str("</available_workflows>");
+        }
         let tier2_tokens = estimate_tokens(&tier2);
 
         let system_prompt = format!("{tier1}\n\n{tier2}\n");
@@ -3982,6 +4036,16 @@ mod tests {
                 "curated built-in `{slug}` must not be starved out of Tier-2 catalog"
             );
         }
+        assert!(
+            snap.tier2_prompt.contains("<available_workflows>"),
+            "Tier-2 snapshot must expose compact <available_workflows> catalog"
+        );
+        assert!(
+            zenko_core::SKILL_MATCH_SHORT_ALLOWLIST
+                .windows(2)
+                .all(|w| w[0] < w[1]),
+            "SKILL_MATCH_SHORT_ALLOWLIST must stay strictly sorted for binary search"
+        );
 
         // 3. Workspace skill stays fail-closed until explicitly approved, then toggles via overrides
         let ws_skill_dir = ws.join(".zenko").join("skills");

@@ -114,6 +114,7 @@ pub struct ToolRegistry {
     tools: RwLock<BTreeMap<String, Arc<dyn Tool>>>,
     registry_gen: AtomicU64,
     search_index: RwLock<Option<Arc<CachedSearchIndex>>>,
+    viewed_skills: context_tools::ViewedSkillsTracker,
 }
 
 impl ToolRegistry {
@@ -122,6 +123,7 @@ impl ToolRegistry {
             tools: RwLock::new(BTreeMap::new()),
             registry_gen: AtomicU64::new(1),
             search_index: RwLock::new(None),
+            viewed_skills: context_tools::ViewedSkillsTracker::default(),
         }
     }
 
@@ -202,10 +204,10 @@ impl ToolRegistry {
         let os_sandbox = deps
             .os_sandbox
             .unwrap_or_else(|| Arc::new(std::sync::atomic::AtomicBool::new(true)));
-        reg.register(Arc::new(fs_tools::ReadFileTool::with_context_fs(
-            store.clone(),
-            deps.skills_cfg.clone(),
-        )));
+        reg.register(Arc::new(
+            fs_tools::ReadFileTool::with_context_fs(store.clone(), deps.skills_cfg.clone())
+                .with_viewed_tracker(reg.viewed_skills.clone()),
+        ));
         reg.register(Arc::new(fs_tools::HashEditTool));
         reg.register(Arc::new(fs_tools::ApplyPatchTool));
         reg.register(Arc::new(fs_tools::WriteFileTool));
@@ -381,8 +383,7 @@ impl ToolRegistry {
         skills_cfg: Arc<RwLock<SkillsConfig>>,
         goal_bridge: Arc<dyn GoalLoopBridge>,
     ) {
-        let viewed_tracker: context_tools::ViewedSkillsTracker =
-            Arc::new(RwLock::new(std::collections::HashMap::new()));
+        let viewed_tracker = self.viewed_skills.clone();
         let known_tools_snapshot = Arc::new(RwLock::new(
             self.specs().into_iter().map(|s| s.name).collect::<Vec<_>>(),
         ));

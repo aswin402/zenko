@@ -1401,6 +1401,15 @@ pub const SKILL_MATCH_WEIGHT_EXACT_TRIGGER: u32 = 5;
 pub const SKILL_MATCH_WEIGHT_TRIGGER_TERM: u32 = 2;
 pub const SKILL_MATCH_WEIGHT_SLUG_NAME: u32 = 3;
 pub const SKILL_MATCH_WEIGHT_DESCRIPTION: u32 = 1;
+pub const SKILL_MATCH_WEIGHT_PATH_GLOB: u32 = 5;
+/// Sorted allowlist of domain-significant 2-character tokens allowed in word-bounded skill matching.
+pub const SKILL_MATCH_SHORT_ALLOWLIST: &[&str] = &[
+    "3d", "ai", "ci", "db", "go", "js", "ml", "os", "pr", "py", "qa", "rs", "ts", "ui", "ux",
+];
+/// High-confidence single-skill Turn-0 L1 auto-inline thresholds (SLM-safe zero-extra-hop activation).
+pub const SKILL_AUTO_INLINE_MIN_SCORE: u32 = 8;
+pub const SKILL_AUTO_INLINE_MAX_TOKENS: usize = 420;
+pub const SKILL_AUTO_INLINE_MAX_CHARS: usize = 1_500;
 /// Generic meta-terms ignored during Turn-0 skill matching so mentioning "zpowers" or "skills"
 /// does not cause every ZPowers playbook to tie.
 pub const SKILL_MATCH_IGNORED_TERMS: &[&str] = &["zpowers", "skill", "skills", "zenko"];
@@ -1569,6 +1578,9 @@ pub const MEMORY_INJECTION_BLOCKED_TAGS: &[&str] = &[
     "deferred_tools",
     "available_skills",
     "recommended_skills",
+    "auto_inlined_skill",
+    "available_workflows",
+    "recommended_workflows",
     "environment",
     "repo_micro_skills",
     "agent_mailbox",
@@ -4193,8 +4205,21 @@ pub const CONTEXT_RETRIEVE_ALPHA: f64 = 0.30;
 pub const CONTEXT_RETRIEVE_RELATION_BOOST: f64 = 0.22;
 pub const CONTEXT_RETRIEVE_DEFAULT_LIMIT: usize = 8;
 pub const CONTEXT_RETRIEVE_MAX_LIMIT: usize = 24;
+pub const CONTEXT_RETRIEVE_QUICK_MAX_SCOPES: usize = 12;
 pub const CONTEXT_RETRIEVE_MAX_VISITED_SCOPES: usize = 16;
 pub const CONTEXT_RETRIEVE_MIN_SCORE: f64 = 0.05;
+pub const CONTEXT_RETRIEVE_1HOP_MIN_WEIGHT: f64 = 0.70;
+pub const CONTEXT_RETRIEVE_PMI_BOOST_WEIGHT: f64 = 0.18;
+pub const CONTEXT_RETRIEVE_PMI_MIN_COUNT: u64 = 2;
+pub const CONTEXT_RETRIEVE_PMI_MIN_SCORE: f64 = 0.45;
+pub const CONTEXT_RETRIEVE_MAX_PMI_NEIGHBORS: usize = 3;
+/// Compact Tier-2 `<available_workflows>` index caps & Turn-0 workflow matcher thresholds.
+pub const WORKFLOW_CATALOG_MAX_TOKENS: usize = 240;
+pub const WORKFLOW_CATALOG_MAX_ITEMS: usize = 8;
+pub const WORKFLOW_MATCH_MIN_CHARS: usize = 3;
+pub const WORKFLOW_MATCH_MIN_SCORE: f64 = 0.42;
+/// Bounded pre-loaded skill prompt slice for workflow `AgentLoop` stages with `skill_slug`.
+pub const WORKFLOW_STAGE_SKILL_PRELOAD_MAX_CHARS: usize = 4_000;
 pub const CONTEXT_RELATION_MAX_PER_URI: usize = 32;
 pub const CONTEXT_RECON_MAX_HITS: usize = 4;
 pub const MEMORY_CONSOLIDATE_JACCARD_THRESHOLD: f64 = 0.55;
@@ -4306,6 +4331,7 @@ pub const MODEL_BOOSTER_DIET_CORE_TOOLS: &[&str] = &[
     TOOL_TOOL_SEARCH,
     TOOL_INVOKE_TOOL,
     TOOL_BATCH_TOOLS,
+    TOOL_SKILL_VIEW,
 ];
 // Unified Goldilocks Schema Budget (continuous Beta-Binomial friction + utility-density knapsack + ZMode caps)
 pub const TOOL_BUDGET_CONTEXT_FRACTION: f64 = 0.10;

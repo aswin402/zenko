@@ -4,6 +4,25 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.321] - 2026-12-27
+
+Shipped **Phase 3: Precision Loading, Progressive Disclosure & SLM-Safe Activation** (zero hardcoding, zero regex, zero `/commands`, zero production `.unwrap()`).
+
+### ContextFS 10-Root Retrieval, Semantic `zenko://host` Preview, PMI & `GlossaryGraph` Recall (`crates/zenko-core/src/constants.rs`, `crates/zenko-memory/src/context_fs.rs`, `crates/zenko-runtime/src/runtime/turn.rs`)
+- **Eliminated `Quick` Root Starvation:** Raised `CONTEXT_RETRIEVE_QUICK_MAX_SCOPES` from `7` to `12` so all 10 `zenko://` roots (`resources`, `workflows`, `host`, etc.) are inspected before budget pruning.
+- **Semantic `zenko://host` Root Preview:** Enriched `ContextRoot::Host` root preview with top app names, bookmarked directory aliases, and learned pattern intents so hierarchical scoring matches desktop/app queries accurately instead of seeing bare integer counts.
+- **1-Hop `RelatedTo` & PMI Co-Access Boosts:** Lowered 1-hop discovery threshold to `CONTEXT_RETRIEVE_1HOP_MIN_WEIGHT` (`0.70`) so `RelatedTo` (`0.75`) participates in `Quick` mode, and wired `discover_coaccessed_pmi_edges` into live hierarchical retrieval to boost/discover empirically co-accessed artifacts.
+- **Live Coreference + `GlossaryGraph` Expansion:** Moved `rewrite_followup_query` and `expand_query_with_glossary` ahead of Turn-0 skill/workflow matching, FAQ, dynamic focus filtering, and ContextFS recall so follow-ups and domain acronyms resolve cleanly.
+
+### Precision Skill Matching, `paths:` Globs, `context: fork`, Auto-Inline & Unified `read_file` Activation (`crates/zenko-runtime/src/{context_engine,tool_router,runtime/turn}.rs`, `crates/zenko-tools/src/{fs_tools,context_tools,lib}.rs`)
+- **Word-Boundary, Stopword-Filtered & 2-Char-Aware Matching:** Replaced substring trigger checks with zero-regex `contains_phrase_word_bounded` (so `"erd"` never hits `"yesterday"`), filtered stopwords via `zenko_memory::is_stopword`, added sorted 2-char domain allowlist (`SKILL_MATCH_SHORT_ALLOWLIST` for `ui`, `qa`, `ci`, `db`, `go`, `rs`, `ts`, `py`, etc.), and added `CompiledGlob`-backed `paths:` matching against prompt paths.
+- **SLM-Safe High-Confidence L1 Auto-Inline & Diet Pinning:** Pinned `skill_view` inside `MODEL_BOOSTER_DIET_CORE_TOOLS`, surfaced `context: fork` isolation hints in `<recommended_skills>` and `SkillViewTool`, and auto-inlined compact high-confidence Turn-0 matches (`<auto_inlined_skill>`) with automatic deferred tool activation so both SLMs and LLMs get 0-hop guidance without bloating context.
+- **Fixed `read_file("zenko://skills/...")` Activation & L0-Peek Telemetry:** Shared `ToolRegistry`'s `ViewedSkillsTracker` across `ReadFileTool`, `SkillViewTool`, and `SkillManageTool`, skipped `L0` peeks and directory listings from counting as full skill loads or marking viewed, and unified live `allowed_tools` activation in `tool_router.rs` across both `skill_view` and `read_file`.
+
+### Workflow Tier-2 Catalog, Short-Prompt Matching, Stage Pre-Load & Adoption Telemetry (`crates/zenko-core/src/types.rs`, `crates/zenko-memory/src/{snapshot,workflows,lib,sqlite/{mod,workflows}}.rs`, `crates/zenko-runtime/src/workflows.rs`, `webui/src/{lib/types.ts,components/views/WorkflowsPanel.tsx}`)
+- **Tier-2 `<available_workflows>` & Short-Prompt Word-Bounded Matcher:** Rendered a compact token-capped `<available_workflows>` index in Tier-2 (`WORKFLOW_CATALOG_MAX_TOKENS`), replaced the `len() < 8` cutoff with `WORKFLOW_MATCH_MIN_CHARS = 3` and word-bounded triggers (`match_relevant_workflows_with_policy`), and enforced `get_workflow_with_policy` during execution.
+- **`AgentLoop` `skill_slug` Pre-Load & Adoption Telemetry:** Pre-loaded full `stage.skill_slug` instructions and pre-activated `skill.allowed_tools` on isolated workflow stage sessions, added SQLite `workflow_adoption` tracking (`recommended_count`, `adopted_count`, `adoption_rate`) joined into `WorkflowTelemetry`, and surfaced adoption rates in `WorkflowsPanel`.
+
 ## [0.1.320] - 2026-12-26
 
 Shipped **Phase 2: Unified Patch-First CRUD & Governance Parity for Skills & Workflows** (zero hardcoding, zero regex, zero `/commands`, zero production `.unwrap()`).
