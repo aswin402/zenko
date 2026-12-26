@@ -29,8 +29,8 @@ use zenko_memory::{SnapshotManager, SqliteStore, lint_skill, tokenize_terms};
 /// exponential age half-life decay (zero LLM cost).
 pub fn compute_micro_skill_confidence(skill: &RepoMicroSkill, now: DateTime<Utc>) -> (f64, i64) {
     let age_days = (now - skill.updated_at).num_days().max(0);
-    let corr_boost = ((skill.corroborations.saturating_sub(1)) as f64 * 0.14).min(0.42);
-    let sess_boost = ((skill.session_ids.len().saturating_sub(1)) as f64 * 0.08).min(0.16);
+    let corr_boost = ((skill.corroborations.saturating_sub(1)) as f64 * 0.18).min(0.42);
+    let sess_boost = ((skill.session_ids.len().saturating_sub(1)) as f64 * 0.10).min(0.18);
     let utility_adj = match skill.exposures >= 2 {
         true => {
             let rate = (skill.need_hits as f64) / (skill.exposures as f64);
@@ -572,6 +572,18 @@ mod tests {
         let (c_stale, age) = compute_micro_skill_confidence(&stale, now);
         assert!(c_stale < INSTINCT_DECAY_RETIRE_MAX_CONFIDENCE);
         assert!(should_retire_by_decay(&RepoMicroSkill { need_hits: 0, ..stale }, c_stale, age));
+
+        // Phase 5: 2 corroborations across 2 distinct sessions cleanly reaches evolve threshold (0.70)
+        let two_sess = RepoMicroSkill {
+            need_hits: 0,
+            exposures: 0,
+            ..sample_skill(2, 0, 0)
+        };
+        let (c_two, _) = compute_micro_skill_confidence(&two_sess, now);
+        assert!(
+            c_two >= INSTINCT_EVOLVE_MIN_CONFIDENCE,
+            "2 corroborations across 2 sessions must reach evolve threshold (got {c_two})"
+        );
     }
 
     #[test]

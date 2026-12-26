@@ -130,6 +130,7 @@ pub use skill_splitter::{
 };
 pub use snapshot::{
     SkillDoc, SnapshotManager, SnapshotPolicyFlags, WorkspaceSnapshot, estimate_tokens,
+    parse_skill_doc_from_markdown,
 };
 pub use sqlite::{SqliteDashboardMetrics, SqliteStore};
 pub use starter_packs::{

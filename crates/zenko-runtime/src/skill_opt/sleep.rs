@@ -372,9 +372,24 @@ pub async fn validate_and_gate_proposed_patch(
             "proposed patch `old_text` does not match skill `{slug}`"
         )));
     }
-    let mut candidate = baseline.clone();
-    candidate.content = baseline.content.replacen(old_text, new_text, 1);
-    candidate.token_estimate = estimate_tokens(&candidate.content);
+    let updated_md = baseline.content.replacen(old_text, new_text, 1);
+    let candidate = zenko_memory::parse_skill_doc_from_markdown(&baseline.slug, &updated_md, baseline);
+    if let Err(err) = crate::skill_opt::evalkit::validate_candidate_frontmatter_integrity(&candidate)
+    {
+        let _ = store.record_rejected_skill_edit(
+            slug,
+            "patch",
+            reason,
+            old_text,
+            new_text,
+            &err,
+            1.0,
+            0.0,
+            None,
+            0,
+        );
+        return Err(ZenkoError::Tool(format!("rejected: {err}")));
+    }
 
     // 1. Fail-closed security & static lint gate
     let sec = scan_skill_security(&candidate, candidate.source_dir.as_deref().map(Path::new));
@@ -502,6 +517,109 @@ pub async fn validate_and_gate_proposed_patch(
     }
 
     Ok(cmp)
+}
+
+/// Applies bounded `SkillEditOp` mutations (or upserts a rule inside the protected
+/// `<!-- zenko:learned:start/end -->` block via `skill_splitter`) and gates the resulting
+/// candidate through security, lint, frontmatter validation, and `evalkit` paired A/B evaluation.
+#[allow(clippy::too_many_arguments)]
+pub async fn apply_bounded_ops_with_gate(
+    store: &SqliteStore,
+    snapshots: &SnapshotManager,
+    skills_cfg: &SkillsConfig,
+    policy: &zenko_core::PolicyConfig,
+    known_secrets: &[String],
+    known_tools: Option<&BTreeSet<String>>,
+    workspace_dir: &Path,
+    slug: &str,
+    ops: &[zenko_core::SkillEditOp],
+    learned_note: Option<&str>,
+    reason: &str,
+    cancel: &CancellationToken,
+) -> Result<(zenko_memory::SkillDoc, String, EvalKitComparison)> {
+    let catalog = snapshots.list_skills_with_config(skills_cfg)?;
+    let baseline = catalog
+        .iter()
+        .find(|s| s.slug.eq_ignore_ascii_case(slug))
+        .ok_or_else(|| ZenkoError::Tool(format!("skill `{slug}` not found")))?;
+
+    let mut working = baseline.content.clone();
+    let mut extra_subfiles: Vec<(String, String)> = Vec::new();
+    if !ops.is_empty() {
+        let applied = zenko_memory::apply_bounded_skill_edit_ops(
+            baseline,
+            ops,
+            skills_cfg.opt.edit_budget.max(1),
+        );
+        working = applied.content;
+        extra_subfiles = applied.extra_subfiles;
+    }
+    if let Some(note) = learned_note.map(str::trim).filter(|s| !s.is_empty()) {
+        let lines: Vec<String> = note
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect();
+        working = zenko_memory::upsert_protected_learned_block(&working, &lines);
+    }
+    if working == baseline.content {
+        return Err(ZenkoError::Tool(format!(
+            "bounded SkillOpt edit produced no changes to `{slug}`"
+        )));
+    }
+
+    let cmp = validate_and_gate_proposed_patch(
+        store,
+        snapshots,
+        skills_cfg,
+        policy,
+        known_secrets,
+        known_tools,
+        workspace_dir,
+        slug,
+        &baseline.content,
+        &working,
+        reason,
+        cancel,
+    )
+    .await?;
+
+    let (mut saved, diff, backup_snap) = snapshots.patch_skill_with_secrets(
+        slug,
+        &baseline.content,
+        &working,
+        reason,
+        known_secrets,
+        skills_cfg.max_history_snapshots,
+    )?;
+    for (rel_path, sub_content) in extra_subfiles {
+        if let Ok(updated_doc) = snapshots.write_skill_subfile_with_secrets(
+            &saved.slug,
+            &rel_path,
+            &sub_content,
+            known_secrets,
+        ) {
+            saved = updated_doc;
+        }
+    }
+    if let Ok(staged) = store.upsert_skill_patch_proposal_with_evidence(
+        &saved.slug,
+        reason,
+        &baseline.content,
+        &working,
+        &diff,
+        zenko_core::SkillAuthor::Dream,
+        &[],
+        serde_json::to_string(&cmp).ok().as_deref(),
+    ) {
+        let _ = store.mark_skill_patch_applied_with_snapshot(
+            &staged.id,
+            backup_snap.as_ref().map(|s| s.id.as_str()),
+        );
+    }
+    let _ = store.record_skill_patch_baseline(&saved.slug);
+    Ok((saved, diff, cmp))
 }
 
 /// Executes the zero-LLM SkillOpt-Sleep Stage-0 pass (safe on-demand or inside Dream Stage 0):
@@ -658,6 +776,65 @@ mod tests {
         assert_eq!(rejected.len(), 1);
         assert_eq!(rejected[0].op_kind, "live_regression_rollback");
         assert!(format_rejected_edits_prompt_block(&store, 10).contains("rust-sqlx-guide"));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn phase5_apply_bounded_ops_updates_protected_learned_block_and_records_rollback() {
+        let root = std::env::temp_dir().join(format!("zenko_p5_ops_{}", new_id()));
+        let data_dir = root.join("data");
+        let ws_dir = root.join("ws");
+        std::fs::create_dir_all(&data_dir).expect("data");
+        std::fs::create_dir_all(&ws_dir).expect("ws");
+
+        let store = SqliteStore::open(data_dir.join("zenko.db")).expect("db");
+        let snaps = SnapshotManager::new(&data_dir, &ws_dir);
+        let cfg = SkillsConfig::default();
+
+        snaps
+            .create_skill_structured(
+                "rust-ops-guide",
+                Some("Rust Ops Guide"),
+                "Reliable Rust verification and release discipline.",
+                "# Rust Ops Guide\n\n## Core Workflow\n- Run `cargo test --lib` before shipping.\n",
+                true,
+                SkillStatus::Active,
+                SkillAuthor::User,
+                &["rust ops".into(), "cargo test".into()],
+                &["read_file".into()],
+                "init",
+                &[],
+                cfg.max_history_snapshots,
+            )
+            .expect("create");
+
+        let (saved, diff, _cmp) = apply_bounded_ops_with_gate(
+            &store,
+            &snaps,
+            &cfg,
+            &zenko_core::PolicyConfig::default(),
+            &[],
+            None,
+            &ws_dir,
+            "rust-ops-guide",
+            &[],
+            Some("- Prefer `forge check --workspace` for zero-LLVM checks."),
+            "learned_rule",
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("apply bounded ops");
+
+        assert!(saved.content.contains("<!-- zenko:learned:start -->"));
+        assert!(saved.content.contains("forge check --workspace"));
+        assert!(saved.content.contains("Run `cargo test --lib` before shipping."));
+        assert!(!diff.is_empty());
+        let latest = store
+            .latest_applied_patch_for_slug("rust-ops-guide")
+            .expect("latest")
+            .expect("recorded");
+        assert!(latest.rollback_snapshot_id.is_some());
 
         let _ = std::fs::remove_dir_all(root);
     }

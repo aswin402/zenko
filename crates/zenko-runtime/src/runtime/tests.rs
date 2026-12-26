@@ -2522,7 +2522,7 @@
                 zenko_core::SkillStatus::Active,
                 zenko_core::SkillAuthor::User,
                 &["polish check".into()],
-                &["zsearch".into()],
+                &["zsearch".into(), "zbrowser".into()],
                 "test",
                 &[],
                 10,
@@ -2550,11 +2550,39 @@
             sk_read
                 .metadata
                 .as_ref()
-                .and_then(|m| m.get("activated_tools"))
+                .and_then(|m| m.get("skill_allowed_tools"))
                 .and_then(|a| a.as_array())
                 .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("zsearch"))),
-            "read_file on zenko://skills/<slug> must emit activated_tools: {:?}",
+            "read_file on zenko://skills/<slug> must emit skill_allowed_tools: {:?}",
             sk_read.metadata
+        );
+        let routed_sk_read = rt
+            .execute_single_tool_call(
+                &cfg_now,
+                &sess.id,
+                PermissionMode::Autonomous,
+                &tool_ctx,
+                true,
+                ToolCall {
+                    id: "rf_skill_activate".into(),
+                    name: zenko_core::TOOL_READ_FILE.into(),
+                    arguments: json!({ "path": "zenko://skills/ctx-polish-skill", "mode": "l1" }),
+                    extra_content: None,
+                },
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("routed read skill uri");
+        assert!(
+            routed_sk_read
+                .output
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get("activated_tools"))
+                .and_then(|a| a.as_array())
+                .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("zbrowser"))),
+            "tool_router read_file on zenko://skills/<slug> must live-activate deferred skill_allowed_tools: {:?}",
+            routed_sk_read.output.metadata
         );
 
         // 6. Post-tool provenance auto-linker writes DerivedFrom & RelatedTo edges automatically
@@ -2887,6 +2915,21 @@
             .expect("workflow stable_id minted")
             .to_string();
 
+        // Fail-closed workspace trust gate: draft workspace workflow must be approved before execution.
+        let wf_approve = wf_tool
+            .execute(
+                &tool_ctx,
+                json!({ "action": "approve", "slug": "e2e-echo-dag" }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("workflow approve");
+        assert!(
+            !wf_approve.is_error,
+            "wf_approve err: {}",
+            wf_approve.content
+        );
+
         let wf_run = wf_tool
             .execute(
                 &tool_ctx,
@@ -3008,6 +3051,15 @@
             .await
             .expect("create diamond workflow");
         assert!(!diamond_create.is_error, "diamond_create err: {}", diamond_create.content);
+        let diamond_approve = wf_tool
+            .execute(
+                &tool_ctx,
+                json!({ "action": "approve", "slug": "diamond-resume-e2e" }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("approve diamond workflow");
+        assert!(!diamond_approve.is_error, "diamond_approve err: {}", diamond_approve.content);
 
         let failed_run = rt
             .run_workflow(
@@ -3075,6 +3127,15 @@
             .await
             .expect("create rollback workflow");
         assert!(!rb_create.is_error, "rb_create err: {}", rb_create.content);
+        let rb_approve = wf_tool
+            .execute(
+                &tool_ctx,
+                json!({ "action": "approve", "slug": "rollback-e2e" }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("approve rollback workflow");
+        assert!(!rb_approve.is_error, "rb_approve err: {}", rb_approve.content);
 
         let rb_run = rt
             .run_workflow(
@@ -3986,8 +4047,9 @@ async fn tool_system_hardening_script_block_disk_check_invoke_single_pass_and_zb
         search_demoted.output.content
     );
     assert!(
-        search_demoted.output.content.contains("Example: `invoke_tool("),
-        "tool_search must include canonical invoke_tool example"
+        search_demoted.output.content.contains("call: `invoke_tool("),
+        "tool_search must include canonical TSCG invoke_tool call example: {}",
+        search_demoted.output.content
     );
 
     let _ = std::fs::remove_dir_all(dir);
@@ -4175,13 +4237,13 @@ async fn milestone3_mid_stream_sse_retry_failover_and_input_examples() {
     let seen_models_srv = Arc::clone(&seen_models);
 
     let server = tokio::spawn(async move {
-        for _ in 0..3 {
+        while req_count_srv.load(Ordering::SeqCst) < 3 {
             let Ok((mut sock, _)) = listener.accept().await else {
                 break;
             };
-            let n = req_count_srv.fetch_add(1, Ordering::SeqCst);
             let mut buf: Vec<u8> = Vec::with_capacity(64 * 1024);
             let mut tmp = [0u8; 8192];
+            let mut is_get_probe = false;
             loop {
                 let Ok(read_n) = sock.read(&mut tmp).await else {
                     break;
@@ -4192,6 +4254,7 @@ async fn milestone3_mid_stream_sse_retry_failover_and_input_examples() {
                 buf.extend_from_slice(&tmp[..read_n]);
                 if let Some(hdr_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
                     let headers = String::from_utf8_lossy(&buf[..hdr_end]);
+                    is_get_probe = headers.starts_with("GET ");
                     let content_len: usize = headers
                         .lines()
                         .find_map(|l| {
@@ -4203,7 +4266,8 @@ async fn milestone3_mid_stream_sse_retry_failover_and_input_examples() {
                         .unwrap_or(0);
                     if buf.len() >= hdr_end + 4 + content_len {
                         let body = &buf[hdr_end + 4..hdr_end + 4 + content_len];
-                        if let Ok(v) = serde_json::from_slice::<Value>(body)
+                        if !is_get_probe
+                            && let Ok(v) = serde_json::from_slice::<Value>(body)
                             && let Some(m) = v.get("model").and_then(Value::as_str)
                         {
                             seen_models_srv.lock().expect("lock").push(m.to_string());
@@ -4212,6 +4276,14 @@ async fn milestone3_mid_stream_sse_retry_failover_and_input_examples() {
                     }
                 }
             }
+
+            if is_get_probe {
+                let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+                continue;
+            }
+            let n = req_count_srv.fetch_add(1, Ordering::SeqCst);
 
             if n < 2 {
                 // Simulate free-tier endpoint dropping chunked SSE mid-thinking with truncated body
@@ -4768,4 +4840,46 @@ async fn phase4_knowledge_graph_cache_persists_zcsr_and_invalidates_on_write_epo
     );
 
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn phase5_batch_tools_unwraps_inner_steps_into_case_and_workflow_traces() {
+    let mut case_trace = crate::case_miner::TurnCaseTrace::default();
+    let mut workflow_trace = crate::workflow_miner::TurnWorkflowTrace::default();
+    let batch_args = json!({
+        "calls": [
+            { "tool": "shell_exec", "args": { "command": "cargo test --lib" } },
+            { "tool": "hash_edit", "args": { "path": "src/parser.rs" } },
+            { "tool": "shell_exec", "args": { "command": "cargo test --lib" } }
+        ]
+    });
+    let batch_meta = json!({
+        "steps": [
+            { "index": 0, "tool": "shell_exec", "status": "error", "shell_command": "cargo test --lib", "output_preview": "error[E0308]: mismatched types in src/parser.rs" },
+            { "index": 1, "tool": "hash_edit", "status": "ok" },
+            { "index": 2, "tool": "shell_exec", "status": "ok", "shell_command": "cargo test --lib", "output_preview": "test result: ok. 12 passed" }
+        ]
+    });
+    super::turn::unwrap_batch_steps_into_traces(
+        &batch_args,
+        Some(&batch_meta),
+        &mut case_trace,
+        &mut workflow_trace,
+    );
+    assert!(
+        workflow_trace.has_mutation,
+        "batched hash_edit must mark workflow_trace.has_mutation"
+    );
+    assert!(
+        workflow_trace.passing_verify_argv.is_some(),
+        "batched passing shell_exec must populate workflow_trace.passing_verify_argv"
+    );
+    assert!(
+        case_trace.mutated_files().iter().any(|f| f.contains("src/parser.rs")),
+        "batched hash_edit must populate case_trace.mutated_files"
+    );
+    assert!(
+        case_trace.is_recovered(),
+        "batched fail -> edit -> pass sequence must be visible to case_miner"
+    );
 }

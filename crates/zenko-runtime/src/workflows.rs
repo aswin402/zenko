@@ -31,6 +31,37 @@ use zenko_core::{
 };
 use zenko_memory::{get_workflow_with_policy, validate_and_partition_workflow_waves};
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct WorkflowStageHandoff {
+    stage_id: String,
+    kind: String,
+    succeeded: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    touched_files: Vec<String>,
+    summary: String,
+}
+
+fn encode_stage_handoff(
+    stage: &WorkflowStage,
+    succeeded: bool,
+    exit_code: Option<i32>,
+    touched_files: Vec<String>,
+    raw_output: &str,
+) -> String {
+    let handoff = WorkflowStageHandoff {
+        stage_id: stage.id.clone(),
+        kind: stage.kind.as_str().into(),
+        succeeded,
+        exit_code,
+        touched_files,
+        summary: compact_preview(raw_output, zenko_core::WORKFLOW_STAGE_HANDOFF_MAX_CHARS),
+    };
+    serde_json::to_string_pretty(&handoff)
+        .unwrap_or_else(|_| compact_preview(raw_output, zenko_core::WORKFLOW_STAGE_HANDOFF_MAX_CHARS))
+}
+
 fn format_upstream_context(
     stage: &WorkflowStage,
     outputs: &HashMap<String, String>,
@@ -49,15 +80,15 @@ fn format_upstream_context(
     }
     if let Some(ref sk) = stage.skill_slug {
         parts.push(format!(
-            "Attached Skill: read `{}skills/{sk}` before acting.",
-            CONTEXT_URI_SCHEME
+            "Attached Skill: `{}` ({}skills/{sk}) is pre-loaded in your stage contract.",
+            sk, CONTEXT_URI_SCHEME
         ));
     }
     if !stage.depends_on.is_empty() {
-        let mut upstream = String::from("Upstream Stage Outputs:");
+        let mut upstream = String::from("Upstream Stage Handoffs (structured JSON):");
         for dep in &stage.depends_on {
             if let Some(out) = outputs.get(&dep.to_ascii_lowercase()) {
-                upstream.push_str(&format!("\n### [{dep}]\n{}", compact_preview(out, 1_200)));
+                upstream.push_str(&format!("\n### [{dep}]\n```json\n{out}\n```"));
             }
         }
         parts.push(upstream);
@@ -108,12 +139,16 @@ async fn run_single_stage(
             };
             let excerpt = match outcome.output_excerpt.trim().is_empty() {
                 true => format!("exit {}{receipt_note}", outcome.exit_code),
-                false => format!("{}{receipt_note}", compact_preview(&outcome.output_excerpt, 1_500)),
+                false => format!(
+                    "{}{receipt_note}",
+                    compact_preview(&outcome.output_excerpt, zenko_core::WORKFLOW_STAGE_HANDOFF_MAX_CHARS)
+                ),
             };
+            let handoff = encode_stage_handoff(stage, ok, Some(outcome.exit_code), Vec::new(), &excerpt);
             Ok((
                 ok,
                 Some(outcome.exit_code),
-                excerpt,
+                handoff,
                 started.elapsed().as_millis() as u64,
             ))
         }
@@ -146,10 +181,17 @@ async fn run_single_stage(
                     compact_preview(&res.output_excerpt, 600)
                 ));
             }
+            let handoff = encode_stage_handoff(
+                stage,
+                all_ok,
+                first_err_code,
+                Vec::new(),
+                merged.trim(),
+            );
             Ok((
                 all_ok,
                 first_err_code,
-                compact_preview(merged.trim(), 2_000),
+                handoff,
                 started.elapsed().as_millis() as u64,
             ))
         }
@@ -234,18 +276,32 @@ async fn run_single_stage(
                 )
                 .await;
             match turn_res {
-                Ok(res) => Ok((
-                    true,
-                    Some(0),
-                    compact_preview(&res.reply, 1_500),
-                    started.elapsed().as_millis() as u64,
-                )),
-                Err(e) => Ok((
-                    false,
-                    Some(1),
-                    compact_preview(&format!("agent_loop error: {e}"), 600),
-                    started.elapsed().as_millis() as u64,
-                )),
+                Ok(res) => {
+                    // Real AgentLoop success detection: hitting max_iterations without finishing
+                    // or returning an empty reply after cancellation is a stage failure, never green.
+                    let ok = !res.hit_max_iterations
+                        && !cancel.is_cancelled()
+                        && !res.reply.trim().is_empty();
+                    let exit_code = match ok {
+                        true => Some(0),
+                        false => Some(1),
+                    };
+                    let body = match res.hit_max_iterations {
+                        true => format!(
+                            "[agent_loop reached max_iterations without completion (tool_errors={})] {}",
+                            res.tool_errors, res.reply
+                        ),
+                        false => res.reply,
+                    };
+                    let handoff =
+                        encode_stage_handoff(stage, ok, exit_code, res.touched_files, &body);
+                    Ok((ok, exit_code, handoff, started.elapsed().as_millis() as u64))
+                }
+                Err(e) => {
+                    let msg = format!("agent_loop error: {e}");
+                    let handoff = encode_stage_handoff(stage, false, Some(1), Vec::new(), &msg);
+                    Ok((false, Some(1), handoff, started.elapsed().as_millis() as u64))
+                }
             }
         }
     }

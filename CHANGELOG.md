@@ -4,6 +4,27 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.323] - 2026-12-27
+
+Shipped **Phase 5: Unified Continual Self-Improvement Loop** — completing the 5-phase redesign of Zenko's Skills, Workflows, Knowledge Graph, ContextFS & Continual Self-Improvement (zero hardcoding, zero regex, zero `/commands`, zero production `.unwrap()`).
+
+### Instinct Evolution Calibration, Soft Decay/Re-Learning & Contextual Exposure (`crates/zenko-core/src/constants.rs`, `crates/zenko-memory/src/sqlite/economy.rs`, `crates/zenko-runtime/src/economy/{evolve,mod}.rs`)
+- **Resolved Instinct Evolution Deadlock:** Calibrated `INSTINCT_CONFIDENCE_BASE` (`0.42`) and corroboration/session curves in `compute_instinct_confidence` so 2 corroborations across 2 sessions reach `0.70 >= INSTINCT_EVOLVE_MIN_CONFIDENCE` while 1-corroboration 90-day-stale instincts decay cleanly below retirement threshold (`0.33 < 0.34`).
+- **Soft Demotion & Non-Contradicted Re-Learning:** Updated `record_micro_skill_exposures` to soft-demote low-need-rate active micro-skills back to `Candidate` (resetting exposure counters) instead of permanently retiring them, and allowed `upsert_micro_skill_evidence` to re-activate non-contradicted `Retired` micro-skills (`contradictions == 0`) while keeping contradicted ones strictly retired.
+- **Contextual Exposure Filtering:** Filtered micro-skill exposure accounting in `EconomyLedger` so only micro-skills whose command head or tool name actually appeared in the turn's shell/tool traces (or hit) accrue exposure.
+
+### `batch_tools` Trace Unwrapping & Fair Stratified `skill_lift` Telemetry (`crates/zenko-memory/src/sqlite/skills.rs`, `crates/zenko-runtime/src/{case_miner,runtime/turn}.rs`)
+- **Full `batch_tools` Visibility:** Added `unwrap_batch_steps_into_traces` in `turn.rs` so non-skipped inner calls from `batch_tools` (`args.calls` + `metadata.steps`) feed directly into both `TurnCaseTrace` and `TurnWorkflowTrace`, and exposed `TurnCaseTrace::{mutated_files, is_recovered}`.
+- **Stratified `skill_lift` Baselines & Skill-Attributed Tokens:** Added `record_turn_skill_lift_observation_stratified` so trivial 0-tool Q&A turns without skill recommendations never pollute `skill_lift_baselines`, and attributed `completion_tokens + loaded_skill_tokens` fairly instead of penalizing skills with unrelated chat-history prompt size.
+
+### `evalkit` Frontmatter Integrity Gate, Protected Learned Blocks & Unified Rollback (`crates/zenko-memory/src/{snapshot,lib}.rs`, `crates/zenko-runtime/src/{skill_opt/{evalkit,sleep},tool_router}.rs`)
+- **Frontmatter Re-Parse & Integrity Gate:** Exported `parse_skill_doc_from_markdown`, added `validate_candidate_frontmatter_integrity`, and wired candidate frontmatter re-parsing into `score_skill_candidate_ab` and `validate_and_gate_proposed_patch` so corrupted frontmatter is rejected and newly patched triggers/tags are evaluated accurately.
+- **Activated `SkillEditOp` / `<!-- zenko:learned -->` Blocks & Unified Rollback:** Wired `apply_bounded_ops_with_gate` in `skill_opt/sleep.rs` (writing factored `extra_subfiles`, gating via `evalkit`, saving `.history/` snapshots, and recording rollback baselines) and unified post-patch rollback snapshot tracking across agent `skill_manage` mutations (`patch`, `update_metadata`, `patch_subfile`) in `tool_router.rs`.
+
+### Dream Cross-Subsystem Visibility & Structured Workflow Stage Handoffs (`crates/zenko-runtime/src/{dream,workflows,runtime/{mod,turn}}.rs`)
+- **Unified Dream Self-Improvement Visibility:** Surfaced `workflow_trajectories`, `repo_micro_skills`, `host_app_patterns`, and workflow adoption metrics into Dream Stage-1 consolidation; added `ProposedWorkflowPatch` (applied via `AgentRuntime::patch_workflow` in Stage-2) and protected `learned_note` on `ProposedSkillPatch` (upserted into `<!-- zenko:learned:start/end -->`).
+- **Structured JSON Workflow Handoffs & Real `AgentLoop` Success Detection:** Extended `TurnResult` with `hit_max_iterations`, `tool_errors`, and `touched_files`; replaced double-truncated prose handoffs with structured `WorkflowStageHandoff` JSON (`WORKFLOW_STAGE_HANDOFF_MAX_CHARS = 1_800`) and gated `AgentLoop` stage success on `!hit_max_iterations && !cancel.is_cancelled() && !reply.trim().is_empty()`.
+
 ## [0.1.322] - 2026-12-27
 
 Shipped **Phase 4: Incremental Cached Graph Engine & Active Contradiction Self-Healing** (zero hardcoding, zero regex, zero `/commands`, zero production `.unwrap()`).

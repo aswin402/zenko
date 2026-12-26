@@ -145,7 +145,16 @@ impl SqliteStore {
             match existing {
                 Some(mut rec) => {
                     if rec.status == MicroSkillStatus::Retired {
-                        return Ok(rec);
+                        // Permanently retired only when explicitly contradicted; non-contradicted
+                        // decay/manual retirements can be cleanly re-learned on fresh evidence.
+                        if rec.contradictions > 0 {
+                            return Ok(rec);
+                        }
+                        rec.status = MicroSkillStatus::Candidate;
+                        rec.corroborations = 0;
+                        rec.session_ids.clear();
+                        rec.exposures = 0;
+                        rec.need_hits = 0;
                     }
                     if !session_id.trim().is_empty()
                         && !rec.session_ids.iter().any(|s| s == session_id)
@@ -380,8 +389,12 @@ impl SqliteStore {
                     && (exp as u32) >= ECONOMY_MICRO_SKILL_MIN_EXPOSURES_FOR_RATE
                     && (hits as f64) / (exp.max(1) as f64) < ECONOMY_MICRO_SKILL_MIN_NEED_RATE
                 {
+                    // Soft-decay back to `candidate` instead of permanent retirement so useful
+                    // recipes can be re-corroborated if needed again later.
                     conn.execute(
-                        "UPDATE repo_micro_skills SET status = 'retired', updated_at = ?1 WHERE id = ?2",
+                        "UPDATE repo_micro_skills
+                         SET status = 'candidate', exposures = 0, need_hits = 0, updated_at = ?1
+                         WHERE id = ?2",
                         params![now_str, id],
                     )?;
                     retired_count += 1;
@@ -1443,6 +1456,43 @@ mod tests {
         assert_eq!(m.new_files_created, 2);
         assert_eq!(m.bloat_hints_issued, 1);
         assert_eq!(m.debt_markers_last_seen, 7);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn phase5_low_need_rate_soft_demotes_to_candidate_and_allows_relearning_non_contradicted() {
+        let (store, dir) = temp_store();
+        let scope = "project:p5-soft";
+        let ms = store
+            .upsert_micro_skill_evidence(scope, "sig_soft", "Use cargo nextest", "cargo test", "cargo nextest", "s1", 1)
+            .expect("ms");
+        assert_eq!(ms.status, MicroSkillStatus::Active);
+
+        // Repeated exposures with 0 hits soft-demote Active -> Candidate (not permanent Retired ban)
+        let empty = BTreeSet::new();
+        for _ in 0..ECONOMY_MICRO_SKILL_MIN_EXPOSURES_FOR_RATE {
+            let _ = store.record_micro_skill_exposures(&[ms.id.clone()], &empty);
+        }
+        let after_decay = store
+            .list_repo_micro_skills(scope, true)
+            .expect("list")
+            .into_iter()
+            .find(|r| r.id == ms.id)
+            .expect("exists");
+        assert_eq!(
+            after_decay.status,
+            MicroSkillStatus::Candidate,
+            "low need-rate must soft-demote to candidate instead of permanent retirement"
+        );
+
+        // Explicitly retired (non-contradicted) micro-skill can be re-learned on fresh evidence
+        assert!(store.retire_micro_skill(&ms.id).expect("retire"));
+        let relearned = store
+            .upsert_micro_skill_evidence(scope, "sig_soft", "Use cargo nextest", "cargo test", "cargo nextest", "s2", 2)
+            .expect("relearn");
+        assert_eq!(relearned.status, MicroSkillStatus::Candidate);
+        assert_eq!(relearned.corroborations, 1);
 
         let _ = std::fs::remove_dir_all(dir);
     }

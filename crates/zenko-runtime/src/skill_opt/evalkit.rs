@@ -238,6 +238,29 @@ pub fn evaluate_paired_ab_gate(
     }
 }
 
+/// Deterministic zero-regex structural frontmatter integrity check for candidate skill Markdown:
+/// catches unclosed YAML fences or empty descriptions/bodies before paired A/B scoring runs.
+pub fn validate_candidate_frontmatter_integrity(candidate: &SkillDoc) -> std::result::Result<(), String> {
+    let trimmed = candidate.content.trim();
+    if trimmed.is_empty() {
+        return Err("candidate skill markdown is empty".into());
+    }
+    if let Some(after_open) = trimmed.strip_prefix("---") {
+        let rest = after_open
+            .strip_prefix("\r\n")
+            .or_else(|| after_open.strip_prefix('\n'))
+            .ok_or_else(|| "candidate frontmatter opening `---` must be followed by a newline".to_string())?;
+        let has_close = rest.lines().any(|l| l.trim() == "---");
+        if !has_close {
+            return Err("candidate YAML frontmatter is missing closing `---` delimiter".into());
+        }
+    }
+    if candidate.name.trim().is_empty() || candidate.description.trim().is_empty() {
+        return Err("candidate skill frontmatter must declare non-empty `name` and `description`".into());
+    }
+    Ok(())
+}
+
 /// Evaluates `baseline` vs `candidate` skill documents across a set of `(split, SkillEvalTaskSpec)`
 /// pairs (combining trigger matching, expected/forbidden rule contracts, declarative quality score,
 /// and optional safe argv `verify_cmd` execution).
@@ -255,6 +278,26 @@ pub async fn score_skill_candidate_ab(
     run_verifiers: bool,
     cancel: &CancellationToken,
 ) -> EvalKitComparison {
+    let parsed_candidate =
+        zenko_memory::parse_skill_doc_from_markdown(&candidate.slug, &candidate.content, candidate);
+    if let Err(err) = validate_candidate_frontmatter_integrity(&parsed_candidate) {
+        return EvalKitComparison {
+            pairs_evaluated: 0,
+            baseline_mean: 1.0,
+            candidate_mean: 0.0,
+            mean_delta: -1.0,
+            b_only_wins: 0,
+            a_only_wins: 1,
+            mcnemar_p_value: 1.0,
+            bootstrap_ci_low: -1.0,
+            bootstrap_ci_high: -1.0,
+            regressions: 1,
+            gate_passed: false,
+            gate_reason: format!("rejected: {err}"),
+            outcomes: Vec::new(),
+        };
+    }
+    let candidate = &parsed_candidate;
     let base_quality = score_skill_quality(baseline, catalog, known_tools, None, cfg.quality_min_score);
     let cand_quality = score_skill_quality(candidate, catalog, known_tools, None, cfg.quality_min_score);
 
@@ -433,5 +476,45 @@ mod tests {
             }
         }
         assert!(counts[0] > 80 && counts[1] > 15 && counts[2] > 15, "counts={counts:?}");
+    }
+
+    #[tokio::test]
+    async fn phase5_evalkit_rejects_corrupted_candidate_frontmatter_and_reparses_triggers() {
+        let base = SkillDoc {
+            slug: "sample-skill".into(),
+            name: "Sample Skill".into(),
+            description: "Good baseline description".into(),
+            content: "---\nname: Sample Skill\ndescription: Good baseline description\ntriggers:\n  - build rust\n---\n\nRun cargo check.\n".into(),
+            enabled: true,
+            status: zenko_core::SkillStatus::Active,
+            author: zenko_core::SkillAuthor::User,
+            source: zenko_core::SkillSource::Global,
+            triggers: vec!["build rust".into()],
+            allowed_tools: Vec::new(),
+            paths: Vec::new(),
+            context_mode: zenko_core::SkillContextMode::Inline,
+            token_estimate: 40,
+            subfiles: Vec::new(),
+            source_dir: None,
+            file_path: None,
+        };
+        let mut broken = base.clone();
+        broken.content = "---\nname: Broken\ndescription: Missing closing fence\nRun cargo check.\n".into();
+        let cmp = score_skill_candidate_ab(
+            &base,
+            &broken,
+            std::slice::from_ref(&base),
+            None,
+            &[],
+            &SkillOptConfig::default(),
+            &PolicyConfig::default(),
+            &[],
+            Path::new("."),
+            false,
+            &CancellationToken::new(),
+        )
+        .await;
+        assert!(!cmp.gate_passed, "unclosed YAML frontmatter must fail evalkit gate");
+        assert!(cmp.gate_reason.contains("closing `---`"));
     }
 }

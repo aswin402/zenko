@@ -2633,6 +2633,53 @@ pub(crate) async fn dispatch_tool_call_with_options(
             .unwrap_or("active")
             .to_string();
         if !slug.is_empty() {
+            // Unify post-patch rollback snapshot tracking across agent `skill_manage` edits
+            // and Dream/SkillOpt patches so regressed skills always have a rollback anchor.
+            if matches!(
+                action,
+                SkillManageAction::Patch
+                    | SkillManageAction::UpdateMetadata
+                    | SkillManageAction::PatchSubfile
+            ) && let Some(snap_id) = meta_crud
+                .and_then(|c| c.get("snapshot_id"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                let old_txt = tc
+                    .arguments
+                    .get("old_text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let new_txt = tc
+                    .arguments
+                    .get("new_text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let diff_txt = meta_crud
+                    .and_then(|c| c.get("diff"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let reason = tc
+                    .arguments
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("agent_skill_manage_patch");
+                if let Ok(prop) = rt.store.upsert_skill_patch_proposal_with_evidence(
+                    &slug,
+                    reason,
+                    old_txt,
+                    new_txt,
+                    diff_txt,
+                    zenko_core::SkillAuthor::Agent,
+                    &[session_id.to_string()],
+                    None,
+                ) {
+                    let _ = rt
+                        .store
+                        .mark_skill_patch_applied_with_snapshot(&prop.id, Some(snap_id));
+                }
+                let _ = rt.store.record_skill_patch_baseline(&slug);
+            }
             rt.notify_skill_updated(&slug, action_raw, &status);
         }
     }

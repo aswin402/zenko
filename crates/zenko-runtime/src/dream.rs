@@ -58,7 +58,25 @@ struct DreamExtractionPayload {
     #[serde(default)]
     proposed_workflows: Vec<ProposedWorkflow>,
     #[serde(default)]
+    proposed_workflow_patches: Vec<ProposedWorkflowPatch>,
+    #[serde(default)]
     research_topics: Vec<ExtractedResearchTopic>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProposedWorkflowPatch {
+    #[serde(default)]
+    slug: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    add_triggers: Vec<String>,
+    #[serde(default)]
+    remove_triggers: Vec<String>,
+    #[serde(default)]
+    auto_checkpoint: Option<bool>,
+    #[serde(default)]
+    reason: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -83,6 +101,8 @@ struct ProposedSkillPatch {
     old_text: String,
     #[serde(default)]
     new_text: String,
+    #[serde(default)]
+    learned_note: Option<String>,
     #[serde(default)]
     reason: String,
 }
@@ -829,8 +849,17 @@ async fn execute_dream_stages(
         .unwrap_or_default()
         .into_iter()
         .map(|(wf, tel)| {
+            let adopt_note = match tel.recommended_count > 0 {
+                true => format!(
+                    "|adopted={}/{} ({:.0}%)",
+                    tel.adopted_count,
+                    tel.recommended_count,
+                    tel.adoption_rate * 100.0
+                ),
+                false => String::new(),
+            };
             format!(
-                "- `{}` [{}|{} stages|runs={}, pass={:.0}%]: {}",
+                "- `{}` [{}|{} stages|runs={}, pass={:.0}%{adopt_note}]: {}",
                 wf.slug,
                 wf.status.as_str(),
                 wf.stages.len(),
@@ -840,6 +869,66 @@ async fn execute_dream_stages(
             )
         })
         .collect();
+    let workflow_trajectory_lines: Vec<String> = runtime
+        .store
+        .list_workflow_trajectories(Some(&default_proj_scope), zenko_core::DREAM_MAX_TRAJECTORIES_PROMPT)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|tr| {
+            format!(
+                "- `{}` ({}x across {} sess, tools=[{}], verify=`{}`{})",
+                tr.label,
+                tr.occurrences,
+                tr.sample_sessions.len(),
+                tr.tool_subset.join(","),
+                compact_preview(&tr.verify_argv.join(" "), 64),
+                tr.promoted_slug
+                    .as_deref()
+                    .map(|s| format!(", promoted=`{s}`"))
+                    .unwrap_or_default()
+            )
+        })
+        .collect();
+    let micro_skill_lines: Vec<String> = runtime
+        .store
+        .list_repo_micro_skills(&default_proj_scope, false)
+        .unwrap_or_default()
+        .into_iter()
+        .take(zenko_core::DREAM_MAX_MICRO_SKILLS_PROMPT)
+        .map(|ms| {
+            let (conf, _) = crate::economy::evolve::compute_micro_skill_confidence(&ms, Utc::now());
+            format!(
+                "- [{}|conf={:.2}|corr={}x] {} (`{}` -> `{}`)",
+                ms.status.as_str(),
+                conf,
+                ms.corroborations,
+                compact_preview(&ms.fact, 96),
+                compact_preview(&ms.failed_cmd, 40),
+                compact_preview(&ms.fixed_cmd, 40)
+            )
+        })
+        .collect();
+    let host_pattern_lines: Vec<String> = runtime
+        .store
+        .host_snapshot(zenko_core::DREAM_MAX_HOST_PATTERNS_PROMPT)
+        .ok()
+        .map(|snap| {
+            snap.patterns
+                .into_iter()
+                .take(zenko_core::DREAM_MAX_HOST_PATTERNS_PROMPT)
+                .map(|p| {
+                    format!(
+                        "- `{}` (app=`{}`, {} ok): {} | notes={}",
+                        p.intent_key,
+                        p.app_id,
+                        p.success_count,
+                        compact_preview(&p.command_template.join(" "), 60),
+                        compact_preview(&p.notes, 80)
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let outcome_lines: Vec<String> = runtime
         .store
         .list_context_outcomes(12)
@@ -884,10 +973,11 @@ async fn execute_dream_stages(
          4. Only propose `doc_patches` for high-value curated updates: global habits -> `USER.md`, cross-repo notes -> `MEMORY.md`, repo-specific architecture -> `PROJECT_MEMORY.md`.\n\
          5. Only populate `proposed_skills` (max {DREAM_MAX_PROPOSED_SKILLS}) when a session resolved a genuinely reusable multi-step debugging/engineering recipe not already in `<existing_skills>` (saved safely as `draft` for human review).\n\
          6. Only populate `proposed_skill_patches` (bounded learning-rate cap: max {patch_budget}) when `<skill_health_telemetry>` shows a `regressed`, `high_friction`, or `low_adoption` skill in `<underperforming_skill_excerpts>`; NEVER re-propose edits similar to `<rejected_edits_buffer>`; ground fixes in `<contrastive_episodes>`; `old_text` MUST be an exact verbatim substring of that skill (evaluated by held-out SkillOpt gate before staging).\n\
-         7. Only populate `proposed_workflows` (max {DREAM_MAX_PROPOSED_WORKFLOWS}) when recent sessions demonstrated a repeatable multi-stage DAG pipeline (mixing deterministic/verify_gate argv checks with scoped `agent_loop` stages) not already in `<existing_workflows>` (saved safely as `draft`).\n\
+         7. Only populate `proposed_workflows` (max {DREAM_MAX_PROPOSED_WORKFLOWS}) when recent sessions or `<workflow_trajectories>` demonstrated a repeatable multi-stage DAG pipeline not already in `<existing_workflows>` (saved safely as `draft`), or `proposed_workflow_patches` (max {}) when an existing workflow has low adoption or missing triggers.\n\
          8. Populate `research_topics` (max {RESEARCH_VAULT_DREAM_MAX_TOPICS_PER_RUN}) ONLY when recent sessions researched external topics/tools/repos/papers via web tools and gathered verified URLs & high-value findings that should be created or updated in the persistent Research Vault (ONLY cite URLs literally observed in `<recent_sessions>`).\n\
          {}Return STRICT JSON ONLY (no prose outside JSON):\n\
-         {{\"memories\":[{{\"kind\":\"project\",\"scope\":\"project\",\"title\":\"...\",\"content\":\"...\",\"salience\":1.2,\"supersedes_query\":null,\"source_session_id\":\"...\"}}],\"archive_ids\":[],\"doc_patches\":[{{\"doc\":\"PROJECT_MEMORY.md\",\"action\":\"append\",\"old_text\":null,\"new_text\":\"...\"}}],\"proposed_skills\":[{{\"slug\":\"my-skill\",\"name\":\"My Skill\",\"description\":\"When to use this recipe\",\"content\":\"1. Step one...\",\"triggers\":[\"keyword\"],\"allowed_tools\":[\"read_file\"]}}],\"proposed_skill_patches\":[{{\"slug\":\"existing-skill\",\"old_text\":\"exact line\",\"new_text\":\"improved line\",\"reason\":\"Why this fixes observed friction\"}}],\"proposed_workflows\":[{{\"slug\":\"repo-test-gate\",\"name\":\"Repo Test Gate\",\"description\":\"When to run this DAG\",\"triggers\":[\"keyword\"],\"stages\":[{{\"id\":\"fix\",\"title\":\"Fix\",\"kind\":\"agent_loop\",\"prompt\":\"...\",\"allowed_tools\":[\"read_file\",\"hash_edit\"]}},{{\"id\":\"verify\",\"title\":\"Verify\",\"kind\":\"verify_gate\",\"depends_on\":[\"fix\"],\"command\":[\"cargo\",\"test\"],\"on_fail_stage\":\"fix\",\"max_retries\":2}}]}}],\"research_topics\":[{{\"slug\":\"hermes-agent\",\"title\":\"Hermes Agent\",\"category\":\"ai\",\"volatility\":\"fast_moving\",\"summary\":\"...\",\"claims\":[\"...\"],\"urls\":[\"https://...\"],\"tags\":[\"agents\"],\"delta_summary\":\"...\"}}]}}",
+         {{\"memories\":[{{\"kind\":\"project\",\"scope\":\"project\",\"title\":\"...\",\"content\":\"...\",\"salience\":1.2,\"supersedes_query\":null,\"source_session_id\":\"...\"}}],\"archive_ids\":[],\"doc_patches\":[{{\"doc\":\"PROJECT_MEMORY.md\",\"action\":\"append\",\"old_text\":null,\"new_text\":\"...\"}}],\"proposed_skills\":[{{\"slug\":\"my-skill\",\"name\":\"My Skill\",\"description\":\"When to use this recipe\",\"content\":\"1. Step one...\",\"triggers\":[\"keyword\"],\"allowed_tools\":[\"read_file\"]}}],\"proposed_skill_patches\":[{{\"slug\":\"existing-skill\",\"old_text\":\"exact line\",\"new_text\":\"improved line\",\"learned_note\":null,\"reason\":\"Why this fixes observed friction\"}}],\"proposed_workflows\":[{{\"slug\":\"repo-test-gate\",\"name\":\"Repo Test Gate\",\"description\":\"When to run this DAG\",\"triggers\":[\"keyword\"],\"stages\":[{{\"id\":\"fix\",\"title\":\"Fix\",\"kind\":\"agent_loop\",\"prompt\":\"...\",\"allowed_tools\":[\"read_file\",\"hash_edit\"]}},{{\"id\":\"verify\",\"title\":\"Verify\",\"kind\":\"verify_gate\",\"depends_on\":[\"fix\"],\"command\":[\"cargo\",\"test\"],\"on_fail_stage\":\"fix\",\"max_retries\":2}}]}}],\"proposed_workflow_patches\":[{{\"slug\":\"existing-wf\",\"description\":null,\"add_triggers\":[\"better trigger\"],\"remove_triggers\":[],\"auto_checkpoint\":null,\"reason\":\"Improve adoption\"}}],\"research_topics\":[{{\"slug\":\"hermes-agent\",\"title\":\"Hermes Agent\",\"category\":\"ai\",\"volatility\":\"fast_moving\",\"summary\":\"...\",\"claims\":[\"...\"],\"urls\":[\"https://...\"],\"tags\":[\"agents\"],\"delta_summary\":\"...\"}}]}}",
+        zenko_core::DREAM_MAX_PROPOSED_WORKFLOW_PATCHES,
         match opt_prefs.is_empty() {
             true => String::new(),
             false => format!("9. User SkillOpt house rules: {opt_prefs}\n"),
@@ -902,6 +992,9 @@ async fn execute_dream_stages(
          <rejected_edits_buffer>\n{}\n</rejected_edits_buffer>\n\n\
          <contrastive_episodes>\n{}\n</contrastive_episodes>\n\n\
          <existing_workflows>\n{}\n</existing_workflows>\n\n\
+         <workflow_trajectories>\n{}\n</workflow_trajectories>\n\n\
+         <repo_micro_skills>\n{}\n</repo_micro_skills>\n\n\
+         <host_app_patterns>\n{}\n</host_app_patterns>\n\n\
          <context_outcomes_summary>\n{}\n</context_outcomes_summary>\n\n\
          <stage0_wiki_lint_findings>\n{}\n</stage0_wiki_lint_findings>\n\n\
          <existing_research_topics>\n{}\n</existing_research_topics>\n\n\
@@ -930,6 +1023,18 @@ async fn execute_dream_stages(
         match existing_workflow_lines.is_empty() {
             true => "(none)".to_string(),
             false => existing_workflow_lines.join("\n"),
+        },
+        match workflow_trajectory_lines.is_empty() {
+            true => "(none)".to_string(),
+            false => workflow_trajectory_lines.join("\n"),
+        },
+        match micro_skill_lines.is_empty() {
+            true => "(none)".to_string(),
+            false => micro_skill_lines.join("\n"),
+        },
+        match host_pattern_lines.is_empty() {
+            true => "(none)".to_string(),
+            false => host_pattern_lines.join("\n"),
         },
         match outcome_lines.is_empty() {
             true => "(none)".to_string(),
@@ -1338,6 +1443,33 @@ async fn execute_dream_stages(
                 true => "Dream friction-driven skill refinement",
                 false => pp.reason.trim(),
             };
+            let (eff_old, eff_new) = match (
+                pp.old_text.trim().is_empty(),
+                pp.learned_note.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            ) {
+                (true, Some(note)) => {
+                    let Some(existing_doc) = snapshot
+                        .skills
+                        .iter()
+                        .find(|s| s.slug.eq_ignore_ascii_case(slug))
+                    else {
+                        continue;
+                    };
+                    let lines: Vec<String> = note
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .map(String::from)
+                        .collect();
+                    let updated =
+                        zenko_memory::upsert_protected_learned_block(&existing_doc.content, &lines);
+                    if updated == existing_doc.content {
+                        continue;
+                    }
+                    (existing_doc.content.clone(), updated)
+                }
+                _ => (pp.old_text.clone(), pp.new_text.clone()),
+            };
             let Ok(evidence) = crate::skill_opt::validate_and_gate_proposed_patch(
                 &runtime.store,
                 &runtime.snapshots,
@@ -1347,8 +1479,8 @@ async fn execute_dream_stages(
                 Some(&known_tool_set),
                 &ws,
                 slug,
-                &pp.old_text,
-                &pp.new_text,
+                &eff_old,
+                &eff_new,
                 reason_str,
                 &dream_cancel,
             )
@@ -1359,14 +1491,14 @@ async fn execute_dream_stages(
             let evidence_json = serde_json::to_string(&evidence).ok();
             if let Ok(diff_preview) = runtime.snapshots.preview_skill_patch(
                 slug,
-                &pp.old_text,
-                &pp.new_text,
+                &eff_old,
+                &eff_new,
                 &known_secrets,
             ) && let Ok(staged) = runtime.store.upsert_skill_patch_proposal_with_evidence(
                 slug,
                 reason_str,
-                &pp.old_text,
-                &pp.new_text,
+                &eff_old,
+                &eff_new,
                 &diff_preview,
                 SkillAuthor::Dream,
                 &scanned_session_ids,
@@ -1450,6 +1582,49 @@ async fn execute_dream_stages(
                     &format!("{}sessions/{}", zenko_core::CONTEXT_URI_SCHEME, first_sess.id),
                     zenko_core::ContextRelationKind::DerivedFrom,
                     "Dream proposed declarative DAG workflow draft from session",
+                    None,
+                );
+            }
+        }
+    }
+
+    // Target 3b (Declarative Workflow Refinements): apply metadata/trigger patches via
+    // `patch_workflow` (enforces DAG + ExecPolicy + `.history/` rollback snapshot automatically).
+    for wp in parsed
+        .proposed_workflow_patches
+        .into_iter()
+        .take(zenko_core::DREAM_MAX_PROPOSED_WORKFLOW_PATCHES)
+    {
+        let slug = wp.slug.trim();
+        if slug.is_empty() {
+            continue;
+        }
+        let has_delta = wp.description.as_deref().is_some_and(|d| !d.trim().is_empty())
+            || !wp.add_triggers.is_empty()
+            || !wp.remove_triggers.is_empty()
+            || wp.auto_checkpoint.is_some();
+        if !has_delta {
+            continue;
+        }
+        let patch = zenko_core::WorkflowPatchSpec {
+            description: wp.description,
+            add_triggers: wp.add_triggers,
+            remove_triggers: wp.remove_triggers,
+            auto_checkpoint: wp.auto_checkpoint,
+            ..zenko_core::WorkflowPatchSpec::default()
+        };
+        if let Ok((patched, _snap)) = runtime.patch_workflow(Some(&ws), slug, patch) {
+            workflows_proposed += 1;
+            if let Some(first_sess) = sessions.first() {
+                let reason = match wp.reason.trim().is_empty() {
+                    true => "Dream refined workflow metadata/triggers",
+                    false => wp.reason.trim(),
+                };
+                let _ = runtime.store.upsert_context_relation(
+                    &format!("{}workflows/{}", zenko_core::CONTEXT_URI_SCHEME, patched.slug),
+                    &format!("{}sessions/{}", zenko_core::CONTEXT_URI_SCHEME, first_sess.id),
+                    zenko_core::ContextRelationKind::DerivedFrom,
+                    reason,
                     None,
                 );
             }
@@ -1873,6 +2048,15 @@ mod tests {
             store.list_suppression_tombstones(50).expect("after hygiene").len(),
             1
         );
+
+        // Phase 5: DreamExtractionPayload parses `proposed_workflow_patches` and `learned_note`
+        let p5_json = r#"{"memories":[],"archive_ids":[],"doc_patches":[],"proposed_skills":[],"proposed_skill_patches":[{"slug":"rust-guide","old_text":"","new_text":"","learned_note":"- Always check WAL mode","reason":"recurring sqlite tip"}],"proposed_workflows":[],"proposed_workflow_patches":[{"slug":"rust-verify","description":"Updated desc","add_triggers":["run verify"],"remove_triggers":[],"auto_checkpoint":true,"reason":"improve adoption"}],"research_topics":[]}"#;
+        let parsed: DreamExtractionPayload =
+            serde_json::from_str(p5_json).expect("parse p5 dream json");
+        assert_eq!(parsed.proposed_skill_patches[0].learned_note.as_deref(), Some("- Always check WAL mode"));
+        assert_eq!(parsed.proposed_workflow_patches.len(), 1);
+        assert_eq!(parsed.proposed_workflow_patches[0].slug, "rust-verify");
+        assert_eq!(parsed.proposed_workflow_patches[0].add_triggers, vec!["run verify"]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -2883,6 +2883,31 @@ pub(crate) fn parse_virtual_skill_doc(slug: &str, content: &str, source: SkillSo
     }
 }
 
+/// Re-parses YAML frontmatter & body from an in-memory candidate Markdown document so
+/// SkillOpt `evalkit` gates always evaluate actual mutated `triggers`, `description`,
+/// `allowed_tools`, `paths`, and `context_mode` (never stale baseline metadata).
+pub fn parse_skill_doc_from_markdown(slug: &str, content: &str, template: &SkillDoc) -> SkillDoc {
+    let fm = parse_skill_frontmatter(slug, content);
+    SkillDoc {
+        slug: slug.to_string(),
+        name: fm.name,
+        description: fm.description,
+        content: content.to_string(),
+        enabled: fm.enabled,
+        status: fm.status,
+        author: fm.author,
+        source: template.source,
+        triggers: fm.triggers,
+        allowed_tools: fm.allowed_tools,
+        paths: fm.paths,
+        context_mode: fm.context_mode,
+        token_estimate: estimate_tokens(content),
+        subfiles: template.subfiles.clone(),
+        source_dir: template.source_dir.clone(),
+        file_path: template.file_path.clone(),
+    }
+}
+
 fn load_skill_doc_from_file(slug: &str, file_path: &Path, content: &str) -> SkillDoc {
     load_skill_doc_from_file_with_source(slug, file_path, content, SkillSource::Global)
 }

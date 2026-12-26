@@ -39,6 +39,16 @@ pub struct TurnCaseTrace {
     explicit_case_written: bool,
 }
 
+impl TurnCaseTrace {
+    pub fn mutated_files(&self) -> Vec<String> {
+        self.mutated_files.iter().cloned().collect()
+    }
+
+    pub fn is_recovered(&self) -> bool {
+        self.phase == CaseMinerPhase::VerifiedRecovery
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MinedCaseCandidate {
     pub title: String,

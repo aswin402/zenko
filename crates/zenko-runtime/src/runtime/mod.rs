@@ -590,6 +590,12 @@ pub struct TurnResult {
     pub model: String,
     pub usage: UsageStats,
     pub tool_calls_count: usize,
+    #[serde(default)]
+    pub hit_max_iterations: bool,
+    #[serde(default)]
+    pub tool_errors: u32,
+    #[serde(default)]
+    pub touched_files: Vec<String>,
 }
 
 /// Leak-free `Weak<AgentRuntime>` bridge connecting `tool_search` & `context_inspect`

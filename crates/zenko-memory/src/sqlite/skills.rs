@@ -180,6 +180,33 @@ impl SqliteStore {
         turn_tool_errors: u32,
         turn_total_tokens: u64,
     ) -> Result<()> {
+        self.record_turn_skill_lift_observation_stratified(
+            scope,
+            recommended_slugs,
+            loaded_slugs,
+            per_skill_errors,
+            turn_succeeded,
+            turn_tool_errors,
+            turn_total_tokens,
+            true,
+        )
+    }
+
+    /// Complexity-stratified Skill Lift recorder: when `record_domain_baseline` is `false`
+    /// (e.g., trivial 0-tool Q&A turns), no-skill turns are excluded from `skill_lift_baselines`
+    /// so hard multi-tool skill turns are benchmarked strictly against comparable non-trivial turns.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_turn_skill_lift_observation_stratified(
+        &self,
+        scope: &str,
+        recommended_slugs: &BTreeSet<String>,
+        loaded_slugs: &BTreeSet<String>,
+        per_skill_errors: Option<&BTreeMap<String, u32>>,
+        turn_succeeded: bool,
+        turn_tool_errors: u32,
+        turn_total_tokens: u64,
+        record_domain_baseline: bool,
+    ) -> Result<()> {
         let now_str = Utc::now().to_rfc3339();
         let turn_had_friction: i64 = match turn_tool_errors >= SKILL_TELEMETRY_FRICTION_ERROR_THRESHOLD {
             true => 1,
@@ -257,8 +284,8 @@ impl SqliteStore {
                 )?;
             }
 
-            // Record no-skill turns into the rolling domain baseline (`scope` + global fallback)
-            if loaded_lower.is_empty() {
+            // Record stratified no-skill turns into the rolling domain baseline (`scope` + global fallback)
+            if loaded_lower.is_empty() && record_domain_baseline {
                 let norm_scope = match scope.trim().is_empty() {
                     true => zenko_core::MEMORY_SCOPE_GLOBAL,
                     false => scope.trim(),

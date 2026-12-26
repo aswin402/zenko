@@ -310,6 +310,9 @@ impl AgentRuntime {
                             model: cfg.provider.lead_model,
                             usage: UsageStats::default(),
                             tool_calls_count: 0,
+                            hit_max_iterations: false,
+                            tool_errors: 0,
+                            touched_files: Vec::new(),
                         });
                     }
                 }
@@ -324,6 +327,9 @@ impl AgentRuntime {
                         model: cfg.provider.lead_model,
                         usage: UsageStats::default(),
                         tool_calls_count: 0,
+                        hit_max_iterations: false,
+                        tool_errors: 0,
+                        touched_files: Vec::new(),
                     });
                 }
                 AutoDispatchDecision::StartTurn => {}
@@ -3792,12 +3798,21 @@ impl AgentRuntime {
                         eff_tool_args,
                         &done.output,
                     );
-                    case_trace.record_tool_outcome(
-                        eff_tool_name,
-                        eff_tool_args,
-                        done.output.is_error,
-                        &done.output.content,
-                    );
+                    if eff_tool_name == TOOL_BATCH_TOOLS {
+                        unwrap_batch_steps_into_traces(
+                            eff_tool_args,
+                            done.output.metadata.as_ref(),
+                            &mut case_trace,
+                            &mut workflow_trace,
+                        );
+                    } else {
+                        case_trace.record_tool_outcome(
+                            eff_tool_name,
+                            eff_tool_args,
+                            done.output.is_error,
+                            &done.output.content,
+                        );
+                    }
                     if eff_tool_name == TOOL_SHELL_EXEC {
                         let cmd = eff_tool_args
                             .get("command")
@@ -3837,12 +3852,14 @@ impl AgentRuntime {
                                 .record_post_failure_mutation(&session_id, &touched);
                         }
                     }
-                    workflow_trace.record_tool_outcome_with_meta(
-                        eff_tool_name,
-                        eff_tool_args,
-                        done.output.metadata.as_ref(),
-                        done.output.is_error,
-                    );
+                    if eff_tool_name != TOOL_BATCH_TOOLS {
+                        workflow_trace.record_tool_outcome_with_meta(
+                            eff_tool_name,
+                            eff_tool_args,
+                            done.output.metadata.as_ref(),
+                            done.output.is_error,
+                        );
+                    }
                     if cfg.economy.enabled
                         && cfg.economy.auto_bloat_hint
                         && !(orch.short_trivial_turn && iter_idx == 0)
@@ -4692,17 +4709,32 @@ impl AgentRuntime {
 
         if is_user_root_session {
             let lift_scope = zenko_memory::project_scope_for_workspace(&tool_ctx.workspace_dir);
-            let turn_tokens = total_usage
-                .prompt_tokens
-                .saturating_add(total_usage.completion_tokens);
+            let live_skills_for_lift =
+                self.live_skills_for_workspace(&tool_ctx.workspace_dir, &cfg);
+            // Fair skill-attributed turn work tokens (completion output + loaded skill footprint)
+            // instead of blaming skills for 50k+ tokens of pre-existing conversation history.
+            let loaded_skill_tokens: u64 = turn_loaded_skills
+                .iter()
+                .filter_map(|slug| {
+                    live_skills_for_lift
+                        .iter()
+                        .find(|s| s.slug.eq_ignore_ascii_case(slug))
+                        .map(|s| s.token_estimate as u64)
+                })
+                .sum();
+            let attributed_turn_tokens = total_usage
+                .completion_tokens
+                .saturating_add(loaded_skill_tokens);
+            // Stratify baseline: exclude trivial 0-tool Q&A turns from skill_lift_baselines.
+            let record_domain_baseline =
+                tool_calls_count > 0 || !turn_recommended_skills.is_empty();
             let per_skill_errors: Option<std::collections::BTreeMap<String, u32>> =
                 match turn_loaded_skills.len() > 1 && turn_tool_errors > 0 {
                     true => {
-                        let live = self.live_skills_for_workspace(&tool_ctx.workspace_dir, &cfg);
                         let mut map = std::collections::BTreeMap::new();
                         for slug in &turn_loaded_skills {
                             let low = slug.trim().to_ascii_lowercase();
-                            let attributed = live
+                            let attributed = live_skills_for_lift
                                 .iter()
                                 .find(|s| s.slug.eq_ignore_ascii_case(&low))
                                 .filter(|s| !s.allowed_tools.is_empty())
@@ -4719,14 +4751,15 @@ impl AgentRuntime {
                     }
                     false => None,
                 };
-            let _ = self.store.record_turn_skill_lift_observation_scoped(
+            let _ = self.store.record_turn_skill_lift_observation_stratified(
                 &lift_scope,
                 &turn_recommended_skills,
                 &turn_loaded_skills,
                 per_skill_errors.as_ref(),
                 ended_with_final_text,
                 turn_tool_errors,
-                turn_tokens,
+                attributed_turn_tokens,
+                record_domain_baseline,
             );
             let _ = self.store.record_turn_context_outcomes(
                 adaptive_loop.recalled_uris(),
@@ -4854,12 +4887,16 @@ impl AgentRuntime {
             self.dream_notify.notify_one();
         }
 
+        let touched_files = case_trace.mutated_files();
         Ok(TurnResult {
             session_id,
             reply: final_assistant_text,
             model: last_served_model,
             usage: total_usage,
             tool_calls_count,
+            hit_max_iterations: !ended_with_final_text && !cancel.is_cancelled(),
+            tool_errors: turn_tool_errors,
+            touched_files,
         })
     }
 
@@ -5091,6 +5128,72 @@ pub(crate) fn is_broad_orientation_prompt(prompt: &str) -> bool {
             .iter()
             .any(|sig| tok.eq_ignore_ascii_case(sig))
     })
+}
+
+/// Unwraps inner `batch_tools` step executions into both `case_trace` and `workflow_trace` so
+/// batched edits, verification shells, desktop launches, and research writes are never blind spots
+/// for Case Mining or AWM Workflow Mining.
+pub(crate) fn unwrap_batch_steps_into_traces(
+    batch_args: &Value,
+    batch_meta: Option<&Value>,
+    case_trace: &mut crate::case_miner::TurnCaseTrace,
+    workflow_trace: &mut crate::workflow_miner::TurnWorkflowTrace,
+) {
+    let calls = batch_args
+        .get("calls")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let Some(steps) = batch_meta
+        .and_then(|m| m.get("steps"))
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    for step in steps {
+        let status = step.get("status").and_then(Value::as_str).unwrap_or("");
+        if status.eq_ignore_ascii_case("skipped") {
+            continue;
+        }
+        let is_err = status.eq_ignore_ascii_case("error");
+        let idx = step.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let tool_name = step
+            .get("tool")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                calls
+                    .get(idx)
+                    .and_then(|c| c.get("tool").or_else(|| c.get("name")))
+                    .and_then(Value::as_str)
+            });
+        let Some(tool_name) = tool_name else {
+            continue;
+        };
+        let mut inner_args = calls
+            .get(idx)
+            .and_then(|c| {
+                zenko_core::PROXY_ARG_CONTAINER_KEYS
+                    .iter()
+                    .find_map(|k| c.get(*k))
+                    .cloned()
+                    .or_else(|| Some(c.clone()))
+            })
+            .unwrap_or_else(|| json!({}));
+        if let Some(cmd) = step.get("shell_command").and_then(Value::as_str)
+            && let Some(obj) = inner_args.as_object_mut()
+            && !obj.contains_key("command")
+        {
+            obj.insert("command".into(), Value::String(cmd.to_string()));
+        }
+        let preview = step
+            .get("output_preview")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        case_trace.record_tool_outcome(tool_name, &inner_args, is_err, preview);
+        workflow_trace.record_tool_outcome_with_meta(tool_name, &inner_args, Some(step), is_err);
+    }
 }
 
 /// Extracts the canonical lowercase skill slug when either `skill_view` or

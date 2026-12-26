@@ -383,22 +383,58 @@ pub fn after_turn_update(
                 update.retired_micro_skills += 1;
             }
         }
-        let injected_ids: Vec<String> = trace.injected_skills.iter().map(|s| s.id.clone()).collect();
         let mut hits = detect_hit_micro_skills(&trace.injected_skills, &trace.shell_traces);
         hits.extend(detect_hit_tool_micro_skills(
             &trace.injected_skills,
             &trace.tool_traces,
         ));
-        if let Ok(retired_low_rate) = store.record_micro_skill_exposures(&injected_ids, &hits) {
-            update.retired_micro_skills += retired_low_rate;
+        // Contextual exposure tracking: only count an exposure on turns that actually invoked
+        // the micro-skill's toolchain/command head (or hit it), so unrelated turns never decay
+        // dormant micro-skills unfairly.
+        let active_shell_heads: BTreeSet<String> = trace
+            .shell_traces
+            .iter()
+            .filter_map(|s| micro_skills::extract_command_head(&s.command))
+            .collect();
+        let active_tool_names: BTreeSet<String> = trace
+            .tool_traces
+            .iter()
+            .map(|t| t.tool_name.to_ascii_lowercase())
+            .collect();
+        let relevant_injected_ids: Vec<String> = trace
+            .injected_skills
+            .iter()
+            .filter(|s| {
+                if hits.contains(&s.id) {
+                    return true;
+                }
+                let head_match = micro_skills::extract_command_head(&s.fixed_cmd)
+                    .or_else(|| micro_skills::extract_command_head(&s.failed_cmd))
+                    .is_some_and(|h| active_shell_heads.contains(&h));
+                let tool_match = s
+                    .failed_cmd
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|tok| active_tool_names.contains(&tok.to_ascii_lowercase()));
+                head_match || tool_match
+            })
+            .map(|s| s.id.clone())
+            .collect();
+        if let Ok(demoted_low_rate) =
+            store.record_micro_skill_exposures(&relevant_injected_ids, &hits)
+        {
+            update.retired_micro_skills += demoted_low_rate;
         }
-        if !injected_ids.is_empty() {
+        if !relevant_injected_ids.is_empty() {
             let _ = store.record_economy_ledger_event(
                 scope,
                 EconomyLedgerKind::MicroSkill,
                 0,
                 0.0,
-                &format!("injected {} active micro-skill(s)", injected_ids.len()),
+                &format!(
+                    "contextually exposed {} active micro-skill(s)",
+                    relevant_injected_ids.len()
+                ),
             );
         }
 
