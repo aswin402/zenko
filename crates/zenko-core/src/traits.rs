@@ -572,6 +572,25 @@ pub trait ToolBatchBridge: Send + Sync {
 /// `agent_wait`, `agent_kill`) in `zenko-tools` to `AgentRuntime` without circular dependencies.
 #[async_trait]
 pub trait SubagentBridge: Send + Sync {
+    /// Analytical pre-spawn ROI gate (`EvaluateSubagentSplit`) comparing cold child bootstrap cost
+    /// against parent context pressure without spending any LLM tokens.
+    async fn evaluate_subagent_split(
+        &self,
+        req: &SubagentSpawnRequest,
+    ) -> Result<crate::SubagentSplitEvaluation> {
+        let _ = req;
+        Ok(crate::SubagentSplitEvaluation {
+            verdict: crate::SubagentSplitVerdict::Approve,
+            parent_fill_ratio: 0.0,
+            cold_bootstrap_tokens: crate::SUBAGENT_SPLIT_COLD_BOOTSTRAP_TOKENS,
+            estimated_child_work_tokens: 2_000,
+            inline_marginal_cost_tokens: 2_000.0,
+            split_total_cost_tokens: 2_000.0,
+            net_token_savings: 0.0,
+            reason: "Default approval (analytical bridge unavailable).".into(),
+        })
+    }
+
     /// Spawns a scoped child agent (blocking until completion or returning immediately when `run_in_background`).
     async fn spawn_agent(&self, req: SubagentSpawnRequest) -> Result<SubagentRecord>;
 

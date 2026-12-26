@@ -1388,6 +1388,7 @@ impl SqliteStore {
                     }
                 }
 
+                let _ = slab.compact_cold_tier(zenko_core::TURBOQUANT_SLAB_HOT_CAPACITY);
                 if let Ok(mut guard) = self.vector_slab.lock() {
                     *guard = Some(slab);
                 }

@@ -820,12 +820,15 @@ impl Tool for ContextInspectTool {
                 rep.stage_b_budget_tokens
             ));
             lines.push(format!(
-                "- Runtime Telemetry: SSA faults={} · external refreshes={} · hoisted volatile tokens={} · 2D IFC tier=`{}` · quarantined outputs={}",
+                "- Runtime Telemetry: SSA faults={} · external refreshes={} · hoisted volatile tokens={} · 2D IFC tier=`{}` · quarantined outputs={} · DtACI safety={:.2} · BOCPD p_cp={:.2} (shift={})",
                 rep.ssa_page_faults,
                 rep.ssa_external_refreshes,
                 rep.hoisted_volatile_tokens,
                 rep.confidentiality_tier,
-                rep.quarantined_outputs
+                rep.quarantined_outputs,
+                rep.dtaci_safety_ratio,
+                rep.bocpd_changepoint_prob,
+                rep.bocpd_regime_shifted
             ));
             if rep.top_consumers.is_empty() {
                 lines.push("- Top consumers: none yet".into());

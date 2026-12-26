@@ -872,6 +872,14 @@ impl RuntimeSubagentBridge {
 
 #[async_trait]
 impl SubagentBridge for RuntimeSubagentBridge {
+    async fn evaluate_subagent_split(
+        &self,
+        req: &SubagentSpawnRequest,
+    ) -> Result<zenko_core::SubagentSplitEvaluation> {
+        let rt = self.upgrade()?;
+        Ok(rt.subagents.evaluate_subagent_split(&rt, req).await)
+    }
+
     async fn spawn_agent(&self, req: SubagentSpawnRequest) -> Result<SubagentRecord> {
         let rt = self.upgrade()?;
         rt.subagents.spawn_agent(&rt, req).await

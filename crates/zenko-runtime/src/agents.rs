@@ -203,6 +203,50 @@ impl SubagentSupervisor {
         }))
     }
 
+    /// Analytical pre-spawn ROI gate (`EvaluateSubagentSplit`): compares cold subagent bootstrap
+    /// cost against parent context pressure & specialist model tier before allocating a child turn.
+    pub async fn evaluate_subagent_split(
+        &self,
+        rt: &AgentRuntime,
+        req: &SubagentSpawnRequest,
+    ) -> zenko_core::SubagentSplitEvaluation {
+        let cfg = rt.config();
+        let role_desc = find_subagent_role(&req.role);
+        let default_worktree = role_desc
+            .is_some_and(|r| r.default_workspace == SubagentWorkspaceDefault::Worktree);
+        let worktree_requested = match req.workspace_mode {
+            Some(SubagentWorkspaceMode::Worktree) => true,
+            Some(SubagentWorkspaceMode::Inherit) => false,
+            None => default_worktree && cfg.subagents.worktrees_enabled,
+        };
+        let cheaper_model_ratio = match (req.cognitive_tier, role_desc.map(|r| r.model_tier)) {
+            (Some(ModelRoutingRole::Fast), _) | (None, Some(SubagentModelTier::Fast)) => 0.35,
+            (Some(ModelRoutingRole::Plan | ModelRoutingRole::Advisor), _) => 1.25,
+            _ => 1.0,
+        };
+        let (parent_tokens, parent_window) = match req.parent_session_id.trim().is_empty() {
+            true => (0usize, zenko_core::DEFAULT_CONTEXT_WINDOW_FALLBACK as usize),
+            false => match rt.inspect_session_context(&req.parent_session_id).await {
+                Ok(b) => (b.total_tokens, b.context_window.max(1) as usize),
+                Err(_) => (0usize, zenko_core::DEFAULT_CONTEXT_WINDOW_FALLBACK as usize),
+            },
+        };
+        crate::control_math::evaluate_subagent_split_analytical(
+            &crate::control_math::SubagentSplitInputs {
+                role_id: req.role.as_str(),
+                goal: req.goal.as_str(),
+                context: req.context.as_deref(),
+                parent_context_tokens: parent_tokens,
+                parent_context_window: parent_window,
+                run_in_background: req.run_in_background,
+                worktree_requested,
+                fork_context: req.fork_context,
+                has_output_schema: req.output_schema.is_some(),
+                cheaper_model_ratio,
+            },
+        )
+    }
+
     /// Spawns a scoped child agent (blocking until done or non-blocking when `run_in_background`).
     pub async fn spawn_agent(
         &self,
@@ -228,6 +272,20 @@ impl SubagentSupervisor {
         let goal = req.goal.trim().to_string();
         if goal.is_empty() {
             return Err(ZenkoError::Tool("Subagent `goal` cannot be empty.".into()));
+        }
+
+        // Analytical pre-spawn ROI telemetry (emits advisory event when inline execution would save tokens)
+        let split_eval = self.evaluate_subagent_split(rt, &req).await;
+        if split_eval.verdict == zenko_core::SubagentSplitVerdict::InlinePreferred
+            && !req.parent_session_id.trim().is_empty()
+        {
+            rt.emit(AgentEvent::OrchestratorUpdated {
+                session_id: req.parent_session_id.clone(),
+                stage: ORCH_STAGE_SUBAGENT.into(),
+                tier: zenko_core::ExecutionTier::Standard,
+                detail: format!("Split Gate Advisory: {}", split_eval.reason),
+                model: None,
+            });
         }
 
         if req.fork_context && !cfg.subagents.allow_fork_context {

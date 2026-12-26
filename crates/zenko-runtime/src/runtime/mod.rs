@@ -3377,6 +3377,8 @@ impl AgentRuntime {
             .div_ceil(avg_per_exchange);
         let (ssa_faults, ssa_refreshes, hoisted_volatile) =
             self.prefix_cache.ssa_and_hoist_stats(session_id);
+        let (dtaci_safety_ratio, bocpd_changepoint_prob, bocpd_regime_shifted) =
+            self.prefix_cache.control_math_telemetry(session_id);
 
         Ok(zenko_core::ContextAttributionForecast {
             session_id: session_id.to_string(),
@@ -3393,6 +3395,9 @@ impl AgentRuntime {
             hoisted_volatile_tokens: hoisted_volatile,
             quarantined_outputs: self.session_quarantined_count(session_id),
             confidentiality_tier: self.session_confidentiality(session_id).as_str().to_string(),
+            dtaci_safety_ratio,
+            bocpd_changepoint_prob,
+            bocpd_regime_shifted,
             top_consumers: consumers,
         })
     }

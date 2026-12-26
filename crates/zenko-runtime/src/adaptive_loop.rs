@@ -275,8 +275,13 @@ pub fn compute_empirical_tool_utility(
     let ln_calls = (1.0 + u.call_count as f64).ln();
     let freq_boost = ln_calls / (ln_calls + zenko_core::TOOL_UTILITY_EMPIRICAL_HALF_LIFE_LOG);
     let recency = (-(u.prompts_since_used as f64) / zenko_core::TOOL_UTILITY_IDLE_DECAY_PROMPTS).exp();
+    // Wilson-UCB exploration term prevents small-sample starvation while converging cleanly
+    let wilson = crate::control_math::wilson_ucb_90(
+        u.call_count as f64,
+        u.call_count as f64 + u.prompts_since_used as f64,
+    );
     let mult = (zenko_core::TOOL_UTILITY_EMPIRICAL_MIN_MULT
-        + zenko_core::TOOL_UTILITY_RECENCY_WEIGHT * recency
+        + zenko_core::TOOL_UTILITY_RECENCY_WEIGHT * (0.85 * recency + 0.15 * wilson)
         + zenko_core::TOOL_UTILITY_FREQ_WEIGHT * freq_boost * (0.5 + 0.5 * recency))
         .clamp(
             zenko_core::TOOL_UTILITY_EMPIRICAL_MIN_MULT,

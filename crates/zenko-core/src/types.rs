@@ -10368,6 +10368,12 @@ pub struct ContextAttributionForecast {
     pub hoisted_volatile_tokens: u64,
     pub quarantined_outputs: u64,
     pub confidentiality_tier: String,
+    #[serde(default)]
+    pub dtaci_safety_ratio: f64,
+    #[serde(default)]
+    pub bocpd_changepoint_prob: f64,
+    #[serde(default)]
+    pub bocpd_regime_shifted: bool,
     pub top_consumers: Vec<TokenAttributionEntry>,
 }
 
@@ -11984,4 +11990,34 @@ pub struct GlossaryLink {
     pub source: String,
     pub target: String,
     pub kind: GlossaryLinkKind,
+}
+
+/// Analytical verdict for pre-spawn subagent cost-benefit evaluation (`EvaluateSubagentSplit`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentSplitVerdict {
+    Approve,
+    InlinePreferred,
+}
+
+impl SubagentSplitVerdict {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Approve => "approve",
+            Self::InlinePreferred => "inline_preferred",
+        }
+    }
+}
+
+/// Analytical pre-spawn ROI report comparing cold child bootstrap cost against parent context pressure.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubagentSplitEvaluation {
+    pub verdict: SubagentSplitVerdict,
+    pub parent_fill_ratio: f64,
+    pub cold_bootstrap_tokens: usize,
+    pub estimated_child_work_tokens: usize,
+    pub inline_marginal_cost_tokens: f64,
+    pub split_total_cost_tokens: f64,
+    pub net_token_savings: f64,
+    pub reason: String,
 }

@@ -17,7 +17,11 @@ pub enum OutlineSyntax {
     BraceJsTs,
     BraceGo,
     BraceCLike,
+    BraceCss,
     IndentPython,
+    IndentYaml,
+    KeywordEnd,
+    MarkupSql,
     MarkupMarkdown,
     ConfigToml,
 }
@@ -35,7 +39,14 @@ const OUTLINE_EXT_TABLE: &[(&[&str], OutlineSyntax)] = &[
         ],
         OutlineSyntax::BraceCLike,
     ),
+    (&["css", "scss", "less"], OutlineSyntax::BraceCss),
     (&["py", "pyi"], OutlineSyntax::IndentPython),
+    (&["yaml", "yml"], OutlineSyntax::IndentYaml),
+    (
+        &["rb", "lua", "ex", "exs", "sh", "bash", "zsh"],
+        OutlineSyntax::KeywordEnd,
+    ),
+    (&["sql"], OutlineSyntax::MarkupSql),
     (&["md", "mdx", "markdown"], OutlineSyntax::MarkupMarkdown),
     (&["toml"], OutlineSyntax::ConfigToml),
 ];
@@ -145,9 +156,13 @@ pub fn extract_outline(path: &Path, content: &str, max_entries: usize) -> Outlin
             s @ (OutlineSyntax::BraceRust
             | OutlineSyntax::BraceJsTs
             | OutlineSyntax::BraceGo
-            | OutlineSyntax::BraceCLike),
+            | OutlineSyntax::BraceCLike
+            | OutlineSyntax::BraceCss),
         ) => extract_brace_outline(&lines, s),
         Some(OutlineSyntax::IndentPython) => extract_python_outline(&lines),
+        Some(OutlineSyntax::IndentYaml) => extract_yaml_outline(&lines),
+        Some(OutlineSyntax::KeywordEnd) => extract_keyword_end_outline(&lines),
+        Some(OutlineSyntax::MarkupSql) => extract_sql_outline(&lines),
         Some(OutlineSyntax::MarkupMarkdown) => extract_markdown_outline(&lines),
         Some(OutlineSyntax::ConfigToml) => extract_toml_outline(&lines),
         None => Vec::new(),
@@ -295,8 +310,11 @@ pub fn find_outline_symbol_spans<'a>(
 
 #[derive(Default)]
 struct BraceLexState {
-    in_block_comment: bool,
+    /// Supports nested `/* /* ... */ */` block comments cleanly in Rust while staying 0/1 elsewhere.
+    block_comment_depth: u16,
     in_backtick_string: bool,
+    /// Tracks nested `{...}` brace depth inside JS/TS template `${ ... }` expressions.
+    template_expr_stack: Vec<i32>,
     rust_raw_hashes: Option<usize>,
 }
 
@@ -314,7 +332,7 @@ fn extract_brace_outline(lines: &[&str], syntax: OutlineSyntax) -> Vec<OutlineEn
 
     for (idx, &raw_line) in lines.iter().enumerate() {
         let line_no = idx + 1;
-        let was_in_comment = lex.in_block_comment;
+        let was_in_comment = lex.block_comment_depth > 0;
         let (opens, closes, code_prefix) = scan_brace_line(raw_line, syntax, &mut lex);
         let trimmed = code_prefix.trim();
 
@@ -417,6 +435,9 @@ fn scan_brace_line(
     let mut code_bytes: Vec<u8> = Vec::with_capacity(len);
     let mut in_double = false;
     let mut in_single = false;
+    let mut in_js_regex = false;
+    let mut in_js_regex_class = false;
+    let mut prev_sig_byte: u8 = 0;
 
     while i < len {
         if let Some(hashes) = state.rust_raw_hashes {
@@ -432,10 +453,14 @@ fn scan_brace_line(
             }
             continue;
         }
-        if state.in_block_comment {
+        if state.block_comment_depth > 0 {
             match (bytes[i], bytes.get(i + 1)) {
+                (b'/', Some(b'*')) if syntax == OutlineSyntax::BraceRust => {
+                    state.block_comment_depth = state.block_comment_depth.saturating_add(1);
+                    i += 2;
+                }
                 (b'*', Some(b'/')) => {
-                    state.in_block_comment = false;
+                    state.block_comment_depth = state.block_comment_depth.saturating_sub(1);
                     i += 2;
                 }
                 _ => i += 1,
@@ -443,10 +468,34 @@ fn scan_brace_line(
             continue;
         }
         if state.in_backtick_string {
+            match (bytes[i], bytes.get(i + 1)) {
+                (b'\\', Some(_)) => i += 2,
+                (b'$', Some(b'{')) if syntax == OutlineSyntax::BraceJsTs => {
+                    state.in_backtick_string = false;
+                    state.template_expr_stack.push(0);
+                    i += 2;
+                }
+                (b'`', _) => {
+                    state.in_backtick_string = false;
+                    i += 1;
+                }
+                _ => i += 1,
+            }
+            continue;
+        }
+        if in_js_regex {
             match bytes[i] {
                 b'\\' if i + 1 < len => i += 2,
-                b'`' => {
-                    state.in_backtick_string = false;
+                b'[' => {
+                    in_js_regex_class = true;
+                    i += 1;
+                }
+                b']' if in_js_regex_class => {
+                    in_js_regex_class = false;
+                    i += 1;
+                }
+                b'/' if !in_js_regex_class => {
+                    in_js_regex = false;
                     i += 1;
                 }
                 _ => i += 1,
@@ -480,8 +529,22 @@ fn scan_brace_line(
         match (bytes[i], bytes.get(i + 1)) {
             (b'/', Some(b'/')) => break,
             (b'/', Some(b'*')) => {
-                state.in_block_comment = true;
+                state.block_comment_depth = state.block_comment_depth.saturating_add(1);
                 i += 2;
+                continue;
+            }
+            (b'/', Some(next))
+                if syntax == OutlineSyntax::BraceJsTs
+                    && *next != b'/'
+                    && *next != b'*'
+                    && matches!(
+                        prev_sig_byte,
+                        0 | b'(' | b'[' | b'{' | b',' | b'=' | b':' | b'?' | b'!' | b'&' | b'|' | b';' | b'~'
+                    ) =>
+            {
+                in_js_regex = true;
+                in_js_regex_class = false;
+                i += 1;
                 continue;
             }
             _ => {}
@@ -496,7 +559,11 @@ fn scan_brace_line(
             continue;
         }
 
-        match bytes[i] {
+        let b = bytes[i];
+        if !b.is_ascii_whitespace() {
+            prev_sig_byte = b;
+        }
+        match b {
             b'"' => {
                 in_double = true;
                 code_bytes.push(b'"');
@@ -523,13 +590,26 @@ fn scan_brace_line(
                 i += 1;
             }
             b'{' => {
-                opens += 1;
-                code_bytes.push(b'{');
+                if let Some(top) = state.template_expr_stack.last_mut() {
+                    *top += 1;
+                } else {
+                    opens += 1;
+                    code_bytes.push(b'{');
+                }
                 i += 1;
             }
             b'}' => {
-                closes += 1;
-                code_bytes.push(b'}');
+                if let Some(top) = state.template_expr_stack.last_mut() {
+                    if *top == 0 {
+                        state.template_expr_stack.pop();
+                        state.in_backtick_string = true;
+                    } else {
+                        *top -= 1;
+                    }
+                } else {
+                    closes += 1;
+                    code_bytes.push(b'}');
+                }
                 i += 1;
             }
             b => {
@@ -553,7 +633,26 @@ fn classify_brace_declaration(
         OutlineSyntax::BraceJsTs => classify_js_ts_decl(trimmed, depth),
         OutlineSyntax::BraceGo => classify_go_decl(trimmed, depth),
         OutlineSyntax::BraceCLike => classify_c_like_decl(trimmed, depth),
+        OutlineSyntax::BraceCss => classify_css_decl(trimmed, depth),
         _ => None,
+    }
+}
+
+fn classify_css_decl(trimmed: &str, depth: i32) -> Option<(&'static str, String)> {
+    if depth > 1 {
+        return None;
+    }
+    if trimmed.starts_with("@media")
+        || trimmed.starts_with("@keyframes")
+        || trimmed.starts_with("@layer")
+        || trimmed.starts_with("@mixin")
+        || trimmed.starts_with("@container")
+    {
+        return Some(("at_rule", trimmed.to_string()));
+    }
+    match depth == 0 && trimmed.contains('{') && !trimmed.starts_with('@') {
+        true => Some(("selector", trimmed.to_string())),
+        false => None,
     }
 }
 
@@ -686,15 +785,66 @@ fn classify_c_like_decl(trimmed: &str, depth: i32) -> Option<(&'static str, Stri
     }
 }
 
-// ─── Indentation-Scoped Python Scanner ───────────────────────────────────────
+// ─── Indentation-Scoped Python Scanner (with Triple-Quoted String FSM) ────────
+
+fn advance_python_triple_quote_state(line: &str, state: &mut Option<u8>) {
+    let b = line.as_bytes();
+    let mut i = 0usize;
+    let mut in_single_quote: Option<u8> = None;
+    while i < b.len() {
+        if let Some(tq) = *state {
+            if b[i] == b'\\' && i + 1 < b.len() {
+                i += 2;
+                continue;
+            }
+            if i + 2 < b.len() && b[i] == tq && b[i + 1] == tq && b[i + 2] == tq {
+                *state = None;
+                i += 3;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(sq) = in_single_quote {
+            if b[i] == b'\\' && i + 1 < b.len() {
+                i += 2;
+                continue;
+            }
+            if b[i] == sq {
+                in_single_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b[i] {
+            b'#' => break,
+            q @ (b'"' | b'\'') if i + 2 < b.len() && b[i + 1] == q && b[i + 2] == q => {
+                *state = Some(q);
+                i += 3;
+            }
+            q @ (b'"' | b'\'') => {
+                in_single_quote = Some(q);
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+}
 
 fn extract_python_outline(lines: &[&str]) -> Vec<OutlineEntry> {
     let mut entries: Vec<OutlineEntry> = Vec::new();
     let mut stack: Vec<(usize, usize)> = Vec::new();
     let mut last_code_line = 1usize;
+    let mut triple_quote: Option<u8> = None;
 
     for (idx, &raw_line) in lines.iter().enumerate() {
         let line_no = idx + 1;
+        let started_in_multiline = triple_quote.is_some();
+        advance_python_triple_quote_state(raw_line, &mut triple_quote);
+        if started_in_multiline {
+            last_code_line = line_no;
+            continue;
+        }
         let trimmed = raw_line.trim_start();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
@@ -737,6 +887,235 @@ fn extract_python_outline(lines: &[&str]) -> Vec<OutlineEntry> {
 
     for (entry_idx, _) in stack {
         entries[entry_idx].end_line = last_code_line.max(entries[entry_idx].line);
+    }
+    entries
+}
+
+// ─── Polyglot Scanners: YAML, Ruby/Lua/Elixir/Shell (`KeywordEnd`) & SQL ──────
+
+fn extract_yaml_outline(lines: &[&str]) -> Vec<OutlineEntry> {
+    let mut entries: Vec<OutlineEntry> = Vec::new();
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    let mut block_scalar_indent: Option<usize> = None;
+    let mut last_line = 1usize;
+
+    for (idx, &raw_line) in lines.iter().enumerate() {
+        let line_no = idx + 1;
+        let trimmed = raw_line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "---" || trimmed == "..." {
+            continue;
+        }
+        let indent = raw_line.len().saturating_sub(trimmed.len());
+        if let Some(bs_indent) = block_scalar_indent {
+            if indent > bs_indent {
+                last_line = line_no;
+                continue;
+            }
+            block_scalar_indent = None;
+        }
+        while let Some(&(eidx, sym_indent)) = stack.last() {
+            if indent <= sym_indent {
+                stack.pop();
+                entries[eidx].end_line = last_line.max(entries[eidx].line);
+            } else {
+                break;
+            }
+        }
+        if indent <= 2
+            && !trimmed.starts_with("- ")
+            && let Some((key_raw, val_raw)) = trimmed.split_once(':')
+        {
+            let key = key_raw.trim();
+            let val = val_raw.trim();
+            let key_ok = !key.is_empty()
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/'));
+            if key_ok {
+                let eidx = entries.len();
+                entries.push(OutlineEntry {
+                    line: line_no,
+                    end_line: line_no,
+                    hash: line_hash(raw_line),
+                    kind: "section",
+                    depth: stack.len(),
+                    signature: compact_signature(key),
+                    visibility: "pub",
+                    doc_summary: None,
+                    members: Vec::new(),
+                    body_lines: 1,
+                });
+                stack.push((eidx, indent));
+                if val.starts_with('|') || val.starts_with('>') {
+                    block_scalar_indent = Some(indent);
+                }
+            }
+        }
+        last_line = line_no;
+    }
+    for (eidx, _) in stack {
+        entries[eidx].end_line = last_line.max(entries[eidx].line);
+    }
+    entries
+}
+
+const KEYWORD_END_DECLS: &[(&str, &str)] = &[
+    ("defmodule ", "module"),
+    ("module ", "module"),
+    ("class ", "class"),
+    ("defp ", "fn"),
+    ("def ", "fn"),
+    ("local function ", "fn"),
+    ("function ", "fn"),
+];
+
+fn extract_keyword_end_outline(lines: &[&str]) -> Vec<OutlineEntry> {
+    let mut entries: Vec<OutlineEntry> = Vec::new();
+    let mut stack: Vec<(usize, bool)> = Vec::new(); // (entry_idx, closes_with_brace)
+
+    for (idx, &raw_line) in lines.iter().enumerate() {
+        let line_no = idx + 1;
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("--") {
+            continue;
+        }
+        if let Some(&(_, kind)) = KEYWORD_END_DECLS
+            .iter()
+            .find(|&&(p, _)| trimmed.starts_with(p))
+        {
+            let closes_brace = trimmed.ends_with('{');
+            let eidx = entries.len();
+            entries.push(OutlineEntry {
+                line: line_no,
+                end_line: line_no,
+                hash: line_hash(raw_line),
+                kind,
+                depth: stack.len(),
+                signature: compact_signature(trimmed),
+                visibility: match trimmed.starts_with("defp ") || trimmed.starts_with("local ") {
+                    true => "private",
+                    false => "pub",
+                },
+                doc_summary: None,
+                members: Vec::new(),
+                body_lines: 1,
+            });
+            if !trimmed.ends_with(" end") && !trimmed.ends_with('}') {
+                stack.push((eidx, closes_brace));
+            }
+            continue;
+        }
+        // Shell `foo() {` function declaration
+        if let Some(paren) = trimmed.find("()")
+            && trimmed.ends_with('{')
+            && trimmed[..paren]
+                .trim()
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            let eidx = entries.len();
+            entries.push(OutlineEntry {
+                line: line_no,
+                end_line: line_no,
+                hash: line_hash(raw_line),
+                kind: "fn",
+                depth: stack.len(),
+                signature: compact_signature(trimmed),
+                visibility: "pub",
+                doc_summary: None,
+                members: Vec::new(),
+                body_lines: 1,
+            });
+            stack.push((eidx, true));
+            continue;
+        }
+        if let Some(&(_, closes_brace)) = stack.last() {
+            let is_close = match closes_brace {
+                true => trimmed == "}",
+                false => trimmed == "end" || trimmed.starts_with("end "),
+            };
+            if is_close && let Some((eidx, _)) = stack.pop() {
+                entries[eidx].end_line = line_no;
+            }
+        }
+    }
+    let final_line = lines.len().max(1);
+    for (eidx, _) in stack {
+        entries[eidx].end_line = final_line;
+    }
+    entries
+}
+
+const SQL_OBJECT_KINDS: &[(&str, &str)] = &[
+    ("table", "table"),
+    ("view", "view"),
+    ("index", "index"),
+    ("function", "fn"),
+    ("procedure", "fn"),
+    ("trigger", "trigger"),
+];
+
+fn extract_sql_outline(lines: &[&str]) -> Vec<OutlineEntry> {
+    let mut entries: Vec<OutlineEntry> = Vec::new();
+    let mut in_block_comment = false;
+    let mut open_entry: Option<usize> = None;
+
+    for (idx, &raw_line) in lines.iter().enumerate() {
+        let line_no = idx + 1;
+        let trimmed = raw_line.trim();
+        if in_block_comment {
+            if trimmed.contains("*/") {
+                in_block_comment = false;
+            }
+            continue;
+        }
+        if trimmed.is_empty() || trimmed.starts_with("--") {
+            continue;
+        }
+        if trimmed.starts_with("/*") {
+            if !trimmed.contains("*/") {
+                in_block_comment = true;
+            }
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("create ") {
+            let words: Vec<&str> = lower.split_whitespace().collect();
+            if let Some(kind) = words.iter().take(6).find_map(|w| {
+                SQL_OBJECT_KINDS
+                    .iter()
+                    .find(|&&(kw, _)| kw == *w)
+                    .map(|&(_, k)| k)
+            }) {
+                let eidx = entries.len();
+                entries.push(OutlineEntry {
+                    line: line_no,
+                    end_line: line_no,
+                    hash: line_hash(raw_line),
+                    kind,
+                    depth: 0,
+                    signature: compact_signature(trimmed),
+                    visibility: "pub",
+                    doc_summary: None,
+                    members: Vec::new(),
+                    body_lines: 1,
+                });
+                open_entry = match trimmed.ends_with(';') {
+                    true => None,
+                    false => Some(eidx),
+                };
+                continue;
+            }
+        }
+        if let Some(eidx) = open_entry
+            && trimmed.ends_with(';')
+        {
+            entries[eidx].end_line = line_no;
+            open_entry = None;
+        }
+    }
+    if let Some(eidx) = open_entry {
+        entries[eidx].end_line = lines.len().max(1);
     }
     entries
 }
@@ -1202,5 +1581,42 @@ pub(crate) enum Decision {
         let formatted = format_outline_report("belief.rs", &rep);
         assert!(formatted.contains("{belief, uncertainty, claim_key}"));
         assert!(formatted.contains("Manages bi-temporal belief state"));
+    }
+
+    #[test]
+    fn polyglot_lexical_fsm_handles_nested_rust_comments_py_docstrings_js_templates_sql_ruby_yaml() {
+        // 1. Nested Rust block comments must not emit inner fake symbols
+        let nested_rs = "/* outer /* inner */ pub fn fake_nested() {} */\npub fn real_fn() {}\n";
+        let rs_rep = extract_outline(Path::new("nested.rs"), nested_rs, 20);
+        assert_eq!(rs_rep.entries.len(), 1, "rs={:?}", rs_rep.entries);
+        assert!(rs_rep.entries[0].signature.contains("real_fn"));
+
+        // 2. Python triple-quoted docstrings containing `def fake():` must be ignored
+        let py_src = "class Engine:\n    \"\"\"\n    def fake_in_doc():\n        pass\n    \"\"\"\n    def real_method(self):\n        return 1\n";
+        let py_rep = extract_outline(Path::new("engine.py"), py_src, 20);
+        assert_eq!(py_rep.entries.len(), 2, "py={:?}", py_rep.entries);
+        assert!(py_rep.entries[1].signature.contains("real_method"));
+
+        // 3. JS template literal `${ ... }` & regex `/\{/` must preserve brace balance
+        let js_src = "export function render(x) {\n  const s = `val=${({ a: 1 }).a}`;\n  const re = /\\{foo\\}/;\n  return s + re;\n}\nexport function afterRender() { return 2; }\n";
+        let js_rep = extract_outline(Path::new("render.ts"), js_src, 20);
+        assert_eq!(js_rep.entries.len(), 2, "js={:?}", js_rep.entries);
+        assert!(js_rep.entries[1].signature.contains("afterRender"));
+
+        // 4. SQL DDL, Ruby/Shell `KeywordEnd`, and YAML sections
+        let sql = "-- CREATE TABLE fake (id INT);\nCREATE TABLE users (\n  id INT PRIMARY KEY\n);\nCREATE VIEW active_users AS SELECT * FROM users;\n";
+        let sql_rep = extract_outline(Path::new("schema.sql"), sql, 20);
+        assert_eq!(sql_rep.entries.len(), 2);
+        assert_eq!(sql_rep.entries[0].kind, "table");
+        assert_eq!(sql_rep.entries[1].kind, "view");
+
+        let rb = "module Core\n  def run\n    1\n  end\nend\n";
+        let rb_rep = extract_outline(Path::new("core.rb"), rb, 20);
+        assert_eq!(rb_rep.entries.len(), 2);
+        assert_eq!(rb_rep.entries[0].end_line, 5);
+
+        let yml = "services:\n  api:\n    image: rust\nvolumes:\n  data: {}\n";
+        let yml_rep = extract_outline(Path::new("compose.yaml"), yml, 20);
+        assert!(yml_rep.entries.len() >= 3);
     }
 }

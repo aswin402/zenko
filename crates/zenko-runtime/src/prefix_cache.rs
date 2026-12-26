@@ -97,6 +97,10 @@ struct SessionPrefixState {
     /// Monotonic per-session execution step counter so cross-turn `[zenko_chunk_ref]` and
     /// `[zenko_delta_ref]` hits survive per-turn `iter_idx` resets.
     monotonic_step: usize,
+    /// Online DtACI conformal budget safety controller (Gibbs & Candès 2024).
+    dtaci: crate::control_math::DtAciController,
+    /// Online BOCPD token-burn regime-shift detector (Adams & MacKay 2007).
+    bocpd: crate::control_math::BocpdChangePointDetector,
 }
 
 impl Default for SessionPrefixState {
@@ -123,6 +127,8 @@ impl Default for SessionPrefixState {
             verified_fix_lessons: Vec::new(),
             resolved_failure_call_ids: BTreeSet::new(),
             monotonic_step: 0,
+            dtaci: crate::control_math::DtAciController::default(),
+            bocpd: crate::control_math::BocpdChangePointDetector::default(),
         }
     }
 }
@@ -592,7 +598,8 @@ impl SessionPrefixTracker {
             .unwrap_or(zenko_core::TOKEN_CALIBRATION_DEFAULT_BYTES_PER_TOK)
     }
 
-    /// Updates the session's EMA bytes-per-token ratio from actual provider `usage.prompt_tokens`.
+    /// Updates the session's EMA bytes-per-token ratio, DtACI conformal safety controller,
+    /// and BOCPD token-burn regime detector from actual provider `usage.prompt_tokens`.
     pub fn record_prompt_token_sample(
         &self,
         session_id: &str,
@@ -604,6 +611,12 @@ impl SessionPrefixTracker {
         };
         guard.touch(session_id);
         let state = guard.sessions.entry(session_id.to_string()).or_default();
+        if actual_prompt_tokens > 0 && request_bytes > 0 {
+            let est_tokens = (request_bytes as f64) / state.calibrated_bpt.max(1.0);
+            let miscovered = (actual_prompt_tokens as f64) > est_tokens * 1.15;
+            let _ = state.dtaci.update(miscovered);
+            let _ = state.bocpd.update(actual_prompt_tokens as f64);
+        }
         state.calibrated_bpt = crate::compaction::calibrate_bytes_per_token(
             state.calibrated_bpt,
             request_bytes,
@@ -612,6 +625,25 @@ impl SessionPrefixTracker {
         let updated = state.calibrated_bpt;
         guard.evict_if_needed();
         updated
+    }
+
+    /// Returns closed-loop `(dtaci_safety_ratio, bocpd_changepoint_prob, bocpd_regime_shifted)`
+    /// telemetry for `session_id`.
+    pub fn control_math_telemetry(&self, session_id: &str) -> (f64, f64, bool) {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| {
+                g.sessions.get(session_id).map(|s| {
+                    let obs = s.bocpd.last_observation();
+                    (
+                        s.dtaci.budget_safety_ratio(),
+                        obs.changepoint_prob,
+                        obs.regime_shifted,
+                    )
+                })
+            })
+            .unwrap_or((0.90, 0.0, false))
     }
 
     /// Checks whether a large read-only file/OKF output is already verbatim inside the active

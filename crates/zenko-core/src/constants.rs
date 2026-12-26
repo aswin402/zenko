@@ -5963,6 +5963,25 @@ pub const FASTCDC_MIN_CHUNK_BYTES: usize = 256;
 pub const FASTCDC_AVG_CHUNK_BYTES: usize = 768;
 pub const FASTCDC_MAX_CHUNK_BYTES: usize = 2_048;
 pub const FASTCDC_MIN_FILE_BYTES: usize = 2_048;
+
+/// LATTICE Wave C: Cold-tier `b4 -> b2` TurboQuant compaction, Analytical Subagent Split Gate,
+/// and Closed-Loop Mathematical Control (`DtACI`, `BOCPD`, `Twilight`, `AdaGReS`, `Wilson-UCB`).
+pub const TURBOQUANT_SLAB_HOT_CAPACITY: usize = 1_024;
+pub const SUBAGENT_SPLIT_COLD_BOOTSTRAP_TOKENS: usize = 2_800;
+pub const SUBAGENT_SPLIT_FORK_OVERHEAD_TOKENS: usize = 1_200;
+pub const SUBAGENT_SPLIT_RETURN_OVERHEAD_TOKENS: usize = 450;
+pub const SUBAGENT_SPLIT_PRESSURE_APPROVE_RATIO: f64 = 0.60;
+pub const SUBAGENT_SPLIT_WASTE_THRESHOLD_TOKENS: f64 = 1_500.0;
+pub const DTACI_TARGET_ALPHA: f64 = 0.10;
+pub const DTACI_GAMMA_EXPERTS: &[f64] = &[0.005, 0.015, 0.04, 0.08, 0.16];
+pub const BOCPD_HAZARD_LAMBDA: f64 = 12.0;
+pub const BOCPD_MAX_RUN_LENGTH: usize = 32;
+pub const BOCPD_CHANGEPOINT_THRESHOLD: f64 = 0.45;
+pub const TWILIGHT_MASS_THRESHOLD: f64 = 0.92;
+pub const TWILIGHT_MIN_KEEP_ITEMS: usize = 3;
+pub const TWILIGHT_MIN_TAIL_SCORE_RATIO: f64 = 0.35;
+pub const ADAGRES_BASE_REDUNDANCY_LAMBDA: f64 = 0.32;
+pub const WILSON_UCB_Z_90: f64 = 1.645;
 pub const OKF_KEY_GENERATED: &str = "generated";
 pub const OKF_KEY_GENERATED_AT: &str = "generated_at";
 pub const REPO_MAP_DEFAULT_TOKEN_BUDGET: usize = 1_800;

@@ -4,6 +4,25 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.314] - 2026-12-26
+
+Shipped **LATTICE Wave C — Polyglot Lexical FSM, `b4 -> b2` Cold-Tier Vector Compaction, Analytical Subagent Split Gate & Closed-Loop Mathematical Control** (100% pure Rust, zero new crates, zero regex, zero production `.unwrap()`).
+
+### Zero-Regex Polyglot Lexical FSM (`crates/zenko-tools/src/outline.rs`)
+- **Hardened Brace & Indentation Lexers:** Added nested Rust block-comment depth tracking (`/* /* ... */ */`), JS/TS template-literal `${ ... }` brace-stack + slash-regex literal guards, and Python triple-quoted multiline string FSM (`"""..."""` / `'''...'''`) so comments, docstrings, and regexes never corrupt symbol spans.
+- **Expanded Polyglot Language Coverage:** Added declarative table-driven scanners for YAML (`.yaml`/`.yml` with block-scalar skipping), `KeywordEnd` (`.rb`/`.lua`/`.ex`/`.exs`/`.sh`/`.bash`/`.zsh`), SQL DDL (`.sql`), and CSS/SCSS/LESS (`@media`/`@keyframes`/`@layer`/`@mixin` + selectors).
+
+### `b4 -> b2` Cold-Tier Compaction in `TurboQuantSlab` (`crates/zenko-memory/src/{turboquant,sqlite/memories}.rs`, `crates/zenko-core/src/constants.rs`)
+- **Zero-FWHT Direct `b4 -> b2` Repacking (`repack_4bit_to_2bit`):** Added compile-time 4-bit -> 2-bit Gaussian Lloyd-Max centroid lookup (`TURBOQUANT_4BIT_TO_2BIT_LUT`) and 2-bit Byte-Chunk LUT scoring (`build_2bit_byte_lut` / `score_2bit_lut_slice`).
+- **Dual-Tier Hot/Cold Memory Slab (`TurboQuantSlab::compact_cold_tier`):** Keeps the newest `1,024` active memories in `b4 + 1-bit QJL` hot tier while automatically compacting older cold-tier vectors to `b2` (2.5x lower RAM than hot tier, 16x smaller than `f32`) with unified 2-tier recall in `search_memory_hybrid`.
+
+### Analytical `EvaluateSubagentSplit` Pre-Spawn Gate (`crates/zenko-core/src/{constants,traits,types}.rs`, `crates/zenko-runtime/src/{control_math,agents,runtime/bridges}.rs`, `crates/zenko-tools/src/agents.rs`)
+- **Zero-Token Pre-Spawn ROI Model (`evaluate_subagent_split_analytical`):** Compares cold child bootstrap + fork + return overhead against parent context-fill pressure, cheaper specialist tiers, worktree isolation, and parallel background fan-out; exposed via `spawn_agent(evaluate_only=true)` and live advisory telemetry in `SubagentSupervisor::spawn_agent`.
+
+### Closed-Loop Control Math (`crates/zenko-runtime/src/{control_math,prefix_cache,context_engine,adaptive_loop,runtime/mod}.rs`, `crates/zenko-tools/src/context_tools.rs`)
+- **`DtAciController` & `BocpdChangePointDetector`:** Wired Gibbs & Candès (2024) multi-rate conformal safety inference (`DtACI`) and Adams & MacKay (2007) Normal-Inverse-Gamma Student-t Bayesian Online Change-Point Detection (`BOCPD`) into `SessionPrefixTracker::record_prompt_token_sample` and `context_inspect(action="forecast")`.
+- **`AdaGReS`, `Twilight` & `Wilson-UCB`:** Wired adaptive greedy redundancy-penalized selection (`adagres_select_default`) + heavy-hitter cumulative-mass tail pruning (`twilight_prune_default`) into `retrieve_ranked_context`, and closed-form Wilson-UCB exploration (`wilson_ucb_90`) into `compute_empirical_tool_utility`.
+
 ## [0.1.313] - 2026-12-26
 
 Shipped **LATTICE Wave B — 10-Layer Signed Semantic Erasure, Provider Wire Hygiene & FastCDC-2020 / Union-Find Glossary** (100% pure Rust, zero new crates, zero regex, zero production `.unwrap()`).

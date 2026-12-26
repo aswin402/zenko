@@ -9,6 +9,7 @@ pub mod checkpoint;
 pub mod compaction;
 pub mod context_bench;
 pub mod context_engine;
+pub mod control_math;
 pub mod dream;
 pub mod economy;
 pub mod erasure;

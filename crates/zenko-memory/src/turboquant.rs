@@ -273,6 +273,41 @@ impl PreparedTurboQuery {
         lut
     }
 
+    /// Precomputes a `(dim/4) * 256`-entry Byte-Chunk Lookup Table for packed 2-bit cold-tier
+    /// codes so cold slab scans run as pure table lookups with zero per-coordinate shifts.
+    pub fn build_2bit_byte_lut(&self) -> Vec<f32> {
+        let quads = self.dim / 4;
+        let mut lut = vec![0.0f32; quads * 256];
+        for quad_idx in 0..quads {
+            let base_q = quad_idx << 2;
+            let q0 = self.rotated_scaled[base_q];
+            let q1 = self.rotated_scaled[base_q + 1];
+            let q2 = self.rotated_scaled[base_q + 2];
+            let q3 = self.rotated_scaled[base_q + 3];
+            let base = quad_idx * 256;
+            for byte in 0..256usize {
+                let c0 = byte & 0x03;
+                let c1 = (byte >> 2) & 0x03;
+                let c2 = (byte >> 4) & 0x03;
+                let c3 = (byte >> 6) & 0x03;
+                lut[base + byte] = q0 * TURBOQUANT_LLOYD_MAX_2BIT_CENTROIDS[c0]
+                    + q1 * TURBOQUANT_LLOYD_MAX_2BIT_CENTROIDS[c1]
+                    + q2 * TURBOQUANT_LLOYD_MAX_2BIT_CENTROIDS[c2]
+                    + q3 * TURBOQUANT_LLOYD_MAX_2BIT_CENTROIDS[c3];
+            }
+        }
+        lut
+    }
+
+    #[inline]
+    pub fn score_2bit_lut_slice(&self, lut: &[f32], packed: &[u8]) -> f32 {
+        let mut acc = 0.0f32;
+        for (quad_idx, &byte) in packed.iter().enumerate() {
+            acc += lut[(quad_idx << 8) + (byte as usize)];
+        }
+        acc
+    }
+
     #[inline]
     pub fn score_4bit_lut_slice(&self, lut: &[f32], packed: &[u8]) -> f32 {
         let mut acc = 0.0f32;
@@ -295,15 +330,55 @@ impl PreparedTurboQuery {
     }
 }
 
-/// Contiguous flat in-memory slab of 4-bit TurboQuant vectors (+ optional 1-bit QJL signs)
-/// keyed by SQLite `memory_revision` + `model_tag`. Eliminates per-query BLOB deserialization
-/// and executes 2-stage Byte-LUT -> shortlist QJL rescoring in microseconds.
+/// Compile-time exact centroid mapping from 4-bit Gaussian Lloyd-Max codes (`0..16`) down to
+/// 2-bit Lloyd-Max codes (`0..4`) for zero-FWHT `b4 -> b2` cold-tier slab compaction.
+const fn build_4bit_to_2bit_lut() -> [u8; 16] {
+    let mut lut = [0u8; 16];
+    let mut c4 = 0usize;
+    while c4 < 16 {
+        let val = TURBOQUANT_LLOYD_MAX_4BIT_CENTROIDS[c4];
+        let mut code2 = 0u8;
+        let mut t_idx = 0usize;
+        while t_idx < 3 {
+            if val >= TURBOQUANT_LLOYD_MAX_2BIT_THRESHOLDS[t_idx] {
+                code2 += 1;
+            }
+            t_idx += 1;
+        }
+        lut[c4] = code2;
+        c4 += 1;
+    }
+    lut
+}
+
+const TURBOQUANT_4BIT_TO_2BIT_LUT: [u8; 16] = build_4bit_to_2bit_lut();
+
+/// Repacks a 4-bit packed TurboQuant vector (`dim/2` bytes) directly into 2-bit packed form
+/// (`dim/4` bytes, 2x smaller than 4-bit and 16x smaller than `f32`) with zero decompression.
+pub fn repack_4bit_to_2bit(packed_4bit: &[u8]) -> Vec<u8> {
+    let out_len = packed_4bit.len() / 2;
+    let mut out = Vec::with_capacity(out_len);
+    for pair in packed_4bit.chunks_exact(2) {
+        let c0 = TURBOQUANT_4BIT_TO_2BIT_LUT[(pair[0] & 0x0F) as usize];
+        let c1 = TURBOQUANT_4BIT_TO_2BIT_LUT[(pair[0] >> 4) as usize];
+        let c2 = TURBOQUANT_4BIT_TO_2BIT_LUT[(pair[1] & 0x0F) as usize];
+        let c3 = TURBOQUANT_4BIT_TO_2BIT_LUT[(pair[1] >> 4) as usize];
+        out.push((c0 & 0x03) | ((c1 & 0x03) << 2) | ((c2 & 0x03) << 4) | ((c3 & 0x03) << 6));
+    }
+    out
+}
+
+/// Contiguous dual-tier in-memory slab of TurboQuant vectors:
+/// - **Hot tier (`b4` + 1-bit QJL):** newest/active vectors scored with 4-bit Byte-LUT + QJL.
+/// - **Cold tier (`b2` compacted):** older vectors repacked via `compact_cold_tier` from `b4 -> b2`
+///   with zero QJL overhead (2.5x lower RAM than hot tier, 16x smaller than `f32`).
 #[derive(Debug, Clone)]
 pub struct TurboQuantSlab {
     pub revision: u64,
     pub model_tag: String,
     pub dim: usize,
     code_stride: usize,
+    cold_code_stride: usize,
     qjl_stride: usize,
     ids: Vec<String>,
     scopes: Vec<String>,
@@ -311,17 +386,22 @@ pub struct TurboQuantSlab {
     qjl_norms: Vec<f32>,
     qjl_signs_slab: Vec<u8>,
     has_qjl: Vec<bool>,
+    cold_ids: Vec<String>,
+    cold_scopes: Vec<String>,
+    cold_codes_slab: Vec<u8>,
 }
 
 impl TurboQuantSlab {
     pub fn new(revision: u64, model_tag: String, dim: usize, capacity: usize) -> Self {
         let code_stride = dim / 2;
+        let cold_code_stride = dim / 4;
         let qjl_stride = dim / 8;
         Self {
             revision,
             model_tag,
             dim,
             code_stride,
+            cold_code_stride,
             qjl_stride,
             ids: Vec::with_capacity(capacity),
             scopes: Vec::with_capacity(capacity),
@@ -329,42 +409,100 @@ impl TurboQuantSlab {
             qjl_norms: Vec::with_capacity(capacity),
             qjl_signs_slab: Vec::with_capacity(capacity.saturating_mul(qjl_stride)),
             has_qjl: Vec::with_capacity(capacity),
+            cold_ids: Vec::new(),
+            cold_scopes: Vec::new(),
+            cold_codes_slab: Vec::new(),
         }
     }
 
     pub fn push(&mut self, id: String, scope: String, vec: &TurboQuantVector) {
-        if (vec.dim as usize) != self.dim
-            || vec.bits != TurboQuantBits::Bits4
-            || vec.packed_codes.len() != self.code_stride
-            || vec.norm <= f32::EPSILON
-        {
+        if (vec.dim as usize) != self.dim || vec.norm <= f32::EPSILON {
             return;
         }
-        self.ids.push(id);
-        self.scopes.push(scope);
-        self.codes_slab.extend_from_slice(&vec.packed_codes);
-        if vec.has_qjl() && vec.qjl_signs.len() == self.qjl_stride {
-            self.qjl_norms.push(vec.qjl_norm);
-            self.qjl_signs_slab.extend_from_slice(&vec.qjl_signs);
-            self.has_qjl.push(true);
-        } else {
-            self.qjl_norms.push(0.0);
-            self.qjl_signs_slab
-                .resize(self.qjl_signs_slab.len() + self.qjl_stride, 0);
-            self.has_qjl.push(false);
+        match vec.bits {
+            TurboQuantBits::Bits4 if vec.packed_codes.len() == self.code_stride => {
+                self.ids.push(id);
+                self.scopes.push(scope);
+                self.codes_slab.extend_from_slice(&vec.packed_codes);
+                if vec.has_qjl() && vec.qjl_signs.len() == self.qjl_stride {
+                    self.qjl_norms.push(vec.qjl_norm);
+                    self.qjl_signs_slab.extend_from_slice(&vec.qjl_signs);
+                    self.has_qjl.push(true);
+                } else {
+                    self.qjl_norms.push(0.0);
+                    self.qjl_signs_slab
+                        .resize(self.qjl_signs_slab.len() + self.qjl_stride, 0);
+                    self.has_qjl.push(false);
+                }
+            }
+            TurboQuantBits::Bits2 if vec.packed_codes.len() == self.cold_code_stride => {
+                self.cold_ids.push(id);
+                self.cold_scopes.push(scope);
+                self.cold_codes_slab.extend_from_slice(&vec.packed_codes);
+            }
+            _ => {}
         }
     }
 
-    pub fn len(&self) -> usize {
+    /// Compacts hot-tier tail entries beyond `keep_hot` from `b4 + QJL` down to `b2` cold tier,
+    /// reclaiming RAM while preserving every entry for unified 2-tier search. Returns bytes saved.
+    pub fn compact_cold_tier(&mut self, keep_hot: usize) -> usize {
+        if self.ids.len() <= keep_hot {
+            return 0;
+        }
+        let before_bytes = self.slab_memory_bytes();
+        let tail_count = self.ids.len() - keep_hot;
+        self.cold_ids.reserve(tail_count);
+        self.cold_scopes.reserve(tail_count);
+        self.cold_codes_slab
+            .reserve(tail_count.saturating_mul(self.cold_code_stride));
+
+        for idx in keep_hot..self.ids.len() {
+            let c_start = idx * self.code_stride;
+            let repacked = repack_4bit_to_2bit(&self.codes_slab[c_start..c_start + self.code_stride]);
+            self.cold_codes_slab.extend_from_slice(&repacked);
+        }
+        self.cold_ids.extend(self.ids.drain(keep_hot..));
+        self.cold_scopes.extend(self.scopes.drain(keep_hot..));
+        self.codes_slab.truncate(keep_hot.saturating_mul(self.code_stride));
+        self.codes_slab.shrink_to_fit();
+        self.qjl_norms.truncate(keep_hot);
+        self.qjl_norms.shrink_to_fit();
+        self.qjl_signs_slab.truncate(keep_hot.saturating_mul(self.qjl_stride));
+        self.qjl_signs_slab.shrink_to_fit();
+        self.has_qjl.truncate(keep_hot);
+        self.has_qjl.shrink_to_fit();
+
+        before_bytes.saturating_sub(self.slab_memory_bytes())
+    }
+
+    pub fn hot_len(&self) -> usize {
         self.ids.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.ids.is_empty()
+    pub fn cold_len(&self) -> usize {
+        self.cold_ids.len()
     }
 
-    /// 2-stage search: (1) Byte-Chunk LUT over flat `codes_slab`, (2) 1-bit QJL residual
-    /// rescoring over top shortlist candidates for unbiased inner-product accuracy.
+    pub fn len(&self) -> usize {
+        self.ids.len().saturating_add(self.cold_ids.len())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty() && self.cold_ids.is_empty()
+    }
+
+    /// Returns packed vector-payload RAM usage across hot (`b4 + QJL`) and cold (`b2`) slabs.
+    pub fn slab_memory_bytes(&self) -> usize {
+        self.codes_slab.len()
+            + self.qjl_signs_slab.len()
+            + self.qjl_norms.len() * std::mem::size_of::<f32>()
+            + self.cold_codes_slab.len()
+    }
+
+    /// Unified 2-tier search:
+    /// - Hot tier (`b4`): 4-bit Byte-Chunk LUT -> 1-bit QJL shortlist rescoring
+    /// - Cold tier (`b2`): 2-bit Byte-Chunk LUT merged cleanly into the top-K result set
     pub fn search_top_k(
         &self,
         query: &PreparedTurboQuery,
@@ -376,56 +514,81 @@ impl TurboQuantSlab {
         if self.is_empty() || query.is_zero() || query.dim() != self.dim || top_k == 0 {
             return Vec::new();
         }
-        let lut = query.build_4bit_byte_lut();
-        let shortlist_cap = (top_k * 4).max(32);
-        let stage1_floor = (min_cos - 0.08).max(-1.0);
-        let mut stage1: Vec<(usize, f32)> = Vec::with_capacity(shortlist_cap.min(self.ids.len()));
+        let scope_matches = |s: &str| match (project_scope, include_global) {
+            (Some(ps), true) => s == ps || s == zenko_core::MEMORY_SCOPE_GLOBAL,
+            (Some(ps), false) => s == ps,
+            (None, true) => true,
+            (None, false) => s == zenko_core::MEMORY_SCOPE_GLOBAL,
+        };
 
-        for idx in 0..self.ids.len() {
-            let s = self.scopes[idx].as_str();
-            let scope_ok = match (project_scope, include_global) {
-                (Some(ps), true) => s == ps || s == zenko_core::MEMORY_SCOPE_GLOBAL,
-                (Some(ps), false) => s == ps,
-                (None, true) => true,
-                (None, false) => s == zenko_core::MEMORY_SCOPE_GLOBAL,
-            };
-            if !scope_ok {
-                continue;
-            }
-            let c_start = idx * self.code_stride;
-            let base = query.score_4bit_lut_slice(
-                &lut,
-                &self.codes_slab[c_start..c_start + self.code_stride],
-            );
-            if base >= stage1_floor {
-                stage1.push((idx, base));
-            }
-        }
+        let mut rescored: Vec<(String, f32)> = Vec::new();
 
-        if stage1.len() > shortlist_cap {
-            stage1.select_nth_unstable_by(shortlist_cap, |a, b| {
-                b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
-            });
-            stage1.truncate(shortlist_cap);
-        }
+        // Tier 1: Hot 4-bit Byte-LUT + 1-bit QJL rescoring
+        if !self.ids.is_empty() {
+            let lut4 = query.build_4bit_byte_lut();
+            let shortlist_cap = (top_k * 4).max(32);
+            let stage1_floor = (min_cos - 0.08).max(-1.0);
+            let mut stage1: Vec<(usize, f32)> = Vec::with_capacity(shortlist_cap.min(self.ids.len()));
 
-        let mut rescored: Vec<(String, f32)> = Vec::with_capacity(stage1.len());
-        for (idx, base) in stage1 {
-            let corr = match self.has_qjl[idx] {
-                true => {
-                    let q_start = idx * self.qjl_stride;
-                    query.qjl_correction_slice(
-                        self.qjl_norms[idx],
-                        &self.qjl_signs_slab[q_start..q_start + self.qjl_stride],
-                    )
+            for idx in 0..self.ids.len() {
+                if !scope_matches(self.scopes[idx].as_str()) {
+                    continue;
                 }
-                false => 0.0,
-            };
-            let cos = (base + corr).clamp(-1.0, 1.0);
-            if cos >= min_cos {
-                rescored.push((self.ids[idx].clone(), cos));
+                let c_start = idx * self.code_stride;
+                let base = query.score_4bit_lut_slice(
+                    &lut4,
+                    &self.codes_slab[c_start..c_start + self.code_stride],
+                );
+                if base >= stage1_floor {
+                    stage1.push((idx, base));
+                }
+            }
+
+            if stage1.len() > shortlist_cap {
+                stage1.select_nth_unstable_by(shortlist_cap, |a, b| {
+                    b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
+                });
+                stage1.truncate(shortlist_cap);
+            }
+
+            for (idx, base) in stage1 {
+                let corr = match self.has_qjl[idx] {
+                    true => {
+                        let q_start = idx * self.qjl_stride;
+                        query.qjl_correction_slice(
+                            self.qjl_norms[idx],
+                            &self.qjl_signs_slab[q_start..q_start + self.qjl_stride],
+                        )
+                    }
+                    false => 0.0,
+                };
+                let cos = (base + corr).clamp(-1.0, 1.0);
+                if cos >= min_cos {
+                    rescored.push((self.ids[idx].clone(), cos));
+                }
             }
         }
+
+        // Tier 2: Cold 2-bit Byte-LUT scan
+        if !self.cold_ids.is_empty() {
+            let lut2 = query.build_2bit_byte_lut();
+            for idx in 0..self.cold_ids.len() {
+                if !scope_matches(self.cold_scopes[idx].as_str()) {
+                    continue;
+                }
+                let c_start = idx * self.cold_code_stride;
+                let cos = query
+                    .score_2bit_lut_slice(
+                        &lut2,
+                        &self.cold_codes_slab[c_start..c_start + self.cold_code_stride],
+                    )
+                    .clamp(-1.0, 1.0);
+                if cos >= min_cos {
+                    rescored.push((self.cold_ids[idx].clone(), cos));
+                }
+            }
+        }
+
         rescored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         rescored.truncate(top_k);
         rescored
@@ -824,5 +987,38 @@ mod tests {
             sim_hit > sim_miss + 0.15,
             "expected morphological match ({sim_hit}) to clearly outrank unrelated doc ({sim_miss})"
         );
+    }
+
+    #[test]
+    fn turboquant_slab_b4_to_b2_cold_compaction_reclaims_ram_and_preserves_recall() {
+        let codec = TurboQuantCodec::default_memory_codec();
+        let mut slab = TurboQuantSlab::new(1, "offline".into(), codec.dim(), 16);
+
+        let docs = [
+            ("hot_0", "Rust ownership borrow checker lifetimes zero cost abstraction"),
+            ("hot_1", "PostgreSQL B-tree index vacuum query plan explain analyze"),
+            ("cold_2", "Kubernetes horizontal pod autoscaler deployment ingress cluster"),
+            ("cold_3", "FastCDC rolling gear hash content defined chunking deduplication"),
+            ("cold_4", "CSS grid container queries dark obsidian vermilion theme"),
+            ("cold_5", "SQLite WAL journal mode busy timeout pragma cache size"),
+        ];
+        for (id, text) in docs {
+            let v = codec.encode_text(text);
+            slab.push(id.into(), "global".into(), &v);
+        }
+
+        let before = slab.slab_memory_bytes();
+        let reclaimed = slab.compact_cold_tier(2);
+        let after = slab.slab_memory_bytes();
+        assert_eq!(slab.hot_len(), 2);
+        assert_eq!(slab.cold_len(), 4);
+        assert_eq!(slab.len(), 6);
+        assert!(reclaimed > 0 && after < before, "before={before}, after={after}, reclaimed={reclaimed}");
+
+        // Cold-tier 2-bit entry must still rank #1 for its exact topic!
+        let q = codec.prepare_text_query("FastCDC gear hash chunking dedup");
+        let hits = slab.search_top_k(&q, None, true, 0.10, 3);
+        assert!(!hits.is_empty(), "cold-tier search should return hits");
+        assert_eq!(hits[0].0, "cold_3", "hits={hits:?}");
     }
 }

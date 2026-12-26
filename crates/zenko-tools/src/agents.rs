@@ -66,7 +66,8 @@ impl Tool for SpawnAgentTool {
                     "fork_context": { "type": "boolean", "description": "Inject bounded parent branch digest." },
                     "include_uncommitted": { "type": "boolean", "description": "Snapshot uncommitted changes into worktree." },
                     "max_duration_secs": { "type": "integer", "description": "Wall-clock timeout cap (seconds)." },
-                    "max_cost_usd": { "type": "number", "description": "USD spend ceiling." }
+                    "max_cost_usd": { "type": "number", "description": "USD spend ceiling." },
+                    "evaluate_only": { "type": "boolean", "description": "When true, runs the zero-token analytical `EvaluateSubagentSplit` ROI gate without spawning a child." }
                 },
                 "required": ["role", "goal"]
             }),
@@ -170,29 +171,50 @@ impl Tool for SpawnAgentTool {
             })
             .unwrap_or_default();
         let resource_scope = zenko_core::ResourceScope::from_raw(&allowed_paths, &allowed_domains);
+        let evaluate_only = args
+            .get("evaluate_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
 
-        let rec = self
-            .bridge
-            .spawn_agent(SubagentSpawnRequest {
-                parent_session_id: ctx.session_id.clone(),
-                role,
-                goal,
-                context,
-                run_in_background,
-                workspace_mode,
-                output_schema,
-                model_override,
-                fork_context,
-                include_uncommitted,
-                max_duration_secs,
-                max_cost_usd,
-                custom_directive,
-                cognitive_tier,
-                read_only,
-                tool_subset,
-                resource_scope,
-            })
-            .await?;
+        let spawn_req = SubagentSpawnRequest {
+            parent_session_id: ctx.session_id.clone(),
+            role,
+            goal,
+            context,
+            run_in_background,
+            workspace_mode,
+            output_schema,
+            model_override,
+            fork_context,
+            include_uncommitted,
+            max_duration_secs,
+            max_cost_usd,
+            custom_directive,
+            cognitive_tier,
+            read_only,
+            tool_subset,
+            resource_scope,
+        };
+
+        if evaluate_only {
+            let eval = self.bridge.evaluate_subagent_split(&spawn_req).await?;
+            return Ok(ToolOutput {
+                content: format!(
+                    "EvaluateSubagentSplit verdict=`{}` (parent_fill={:.0}%, bootstrap={} tok, est_work={} tok, net={:+.0} tok): {}",
+                    eval.verdict.as_str(),
+                    eval.parent_fill_ratio * 100.0,
+                    eval.cold_bootstrap_tokens,
+                    eval.estimated_child_work_tokens,
+                    eval.net_token_savings,
+                    eval.reason
+                ),
+                is_error: false,
+                diff: None,
+                metadata: serde_json::to_value(&eval).ok(),
+            });
+        }
+
+        let rec = self.bridge.spawn_agent(spawn_req).await?;
 
         let content = match run_in_background {
             true => format!(

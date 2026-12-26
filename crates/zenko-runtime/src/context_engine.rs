@@ -571,7 +571,34 @@ pub fn retrieve_ranked_context(
             .then_with(|| a.precedence.rank().cmp(&b.precedence.rank()))
             .then_with(|| a.id.cmp(&b.id))
     });
-    items.truncate(cap);
+
+    // Closed-loop AdaGReS redundancy-penalized selection + Twilight heavy-hitter mass cutoff
+    // (suppresses cross-source near-duplicates and low-utility noise tails).
+    if items.len() > 1 {
+        let scores: Vec<f64> = items.iter().map(|i| i.score).collect();
+        let token_sets: Vec<BTreeSet<String>> = items
+            .iter()
+            .map(|i| {
+                tokenize_terms(&format!("{} {}", i.title, i.summary))
+                    .into_iter()
+                    .collect()
+            })
+            .collect();
+        let selected_idx = crate::control_math::adagres_select_default(&scores, &token_sets, cap);
+        let mut diversified: Vec<RankedContextItem> = Vec::with_capacity(selected_idx.len());
+        let mut slots: Vec<Option<RankedContextItem>> = items.into_iter().map(Some).collect();
+        for idx in selected_idx {
+            if let Some(item) = slots.get_mut(idx).and_then(Option::take) {
+                diversified.push(item);
+            }
+        }
+        let div_scores: Vec<f64> = diversified.iter().map(|i| i.score).collect();
+        let keep = crate::control_math::twilight_prune_default(&div_scores);
+        diversified.truncate(keep);
+        items = diversified;
+    } else {
+        items.truncate(cap);
+    }
 
     ContextRetrievalReport {
         query: trimmed.to_string(),
