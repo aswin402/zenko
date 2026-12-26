@@ -8,8 +8,9 @@ use tokio_util::sync::CancellationToken;
 use zenko_core::{
     ResourceLockKey, Result, RiskLevel, SkillAuthor, TOOL_WORKFLOW, Tool, ToolAvailabilityContext,
     ToolConcurrency, ToolContext, ToolExposure, ToolOutput, ToolSet, ToolSpec,
-    WORKFLOW_RUN_DEFAULT_LIMIT, WorkflowAction, WorkflowBridge, WorkflowSource, WorkflowSpec,
-    WorkflowStage, WorkflowStatus, ZenkoError, compact_preview,
+    WORKFLOW_ACTIONS_ALL, WORKFLOW_RUN_DEFAULT_LIMIT, WorkflowAction, WorkflowBridge,
+    WorkflowPatchSpec, WorkflowSource, WorkflowSpec, WorkflowStage, WorkflowStatus, ZenkoError,
+    compact_preview,
 };
 use zenko_memory::{render_workflow_markdown, validate_and_partition_workflow_waves};
 
@@ -63,19 +64,22 @@ impl Tool for WorkflowTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_WORKFLOW.into(),
-            description: "Manage and execute declarative multi-stage DAG Workflows (`zenko://workflows/<slug>`): `list`, `get`, `validate`, `create`, `approve`, `delete`, `run`, `history`. Combines zero-token deterministic/fan-out checks, bounded scoped `agent_loop` stages, and deterministic `verify_gate` repair loops.".into(),
+            description: "Manage and execute declarative multi-stage DAG Workflows (`zenko://workflows/<slug>`): `list`, `get`, `validate`, `create`, `patch`, `approve`, `archive`, `delete`, `run`, `history`, `snapshots`, `rollback`. Prefer `patch` for partial edits (metadata, triggers, stage upserts/removals) with automatic `.history/` backups.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["list", "get", "validate", "create", "approve", "delete", "run", "history"],
+                        "enum": WORKFLOW_ACTIONS_ALL,
                         "description": "Workflow operation"
                     },
                     "slug": { "type": "string", "description": "Workflow kebab-case slug (e.g. `bugfix-verify-loop`)" },
-                    "name": { "type": "string", "description": "Human-readable workflow title (for `create`)" },
-                    "description": { "type": "string", "description": "Concise purpose & when to use this workflow (for `create`)" },
+                    "name": { "type": "string", "description": "Human-readable workflow title (for `create` / `patch`)" },
+                    "description": { "type": "string", "description": "Concise purpose & when to use this workflow (for `create` / `patch`)" },
+                    "status": { "type": "string", "enum": ["active", "draft", "archived"], "description": "Workflow lifecycle status (for `create` / `patch`)" },
                     "triggers": { "type": "array", "items": { "type": "string" }, "description": "Trigger phrases for automatic orchestrator matching" },
+                    "add_triggers": { "type": "array", "items": { "type": "string" }, "description": "Trigger phrases to append (for `patch`)" },
+                    "remove_triggers": { "type": "array", "items": { "type": "string" }, "description": "Trigger phrases to remove (for `patch`)" },
                     "workspace_scope": { "type": "boolean", "description": "Save into repo `.zenko/workflows/` (true) vs global `~/.zenko/workflows/` (false, default)" },
                     "auto_checkpoint": { "type": "boolean", "description": "Capture a Shadow-Git / ContentBlobs workspace checkpoint before executing mutating stages" },
                     "rollback_on_failure": { "type": "boolean", "description": "Automatically restore the pre-run checkpoint if the workflow terminates with `failed`" },
@@ -102,6 +106,16 @@ impl Tool for WorkflowTool {
                             "required": ["id", "title", "kind"]
                         }
                     },
+                    "upsert_stages": {
+                        "type": "array",
+                        "description": "Stages to add or replace by `id` (for `patch`)"
+                    },
+                    "remove_stage_ids": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Stage IDs to remove (for `patch`)"
+                    },
+                    "snapshot_id": { "type": "string", "description": "Snapshot ID from `snapshots` (for `rollback`)" },
                     "goal": { "type": "string", "description": "Task-specific objective passed into `agent_loop` stages (for `run`)" },
                     "resume_run_id": { "type": "string", "description": "Optional prior failed run ID (`wfr_...`) to skip already-succeeded stages and resume from failure (for `run`)" },
                     "limit": { "type": "integer", "description": "Max run records to return (for `history`)" }
@@ -176,6 +190,7 @@ impl Tool for WorkflowTool {
             WorkflowAction::Validate => {
                 let spec = parse_workflow_spec_arg(&args, WorkflowStatus::Active)?;
                 let waves = validate_and_partition_workflow_waves(&spec)?;
+                self.bridge.validate_workflow_policy(&spec)?;
                 let wave_ids: Vec<Vec<&str>> = waves
                     .iter()
                     .map(|w| w.iter().map(|&i| spec.stages[i].id.as_str()).collect())
@@ -222,6 +237,66 @@ impl Tool for WorkflowTool {
                     metadata: serde_json::to_value(&saved).ok(),
                 })
             }
+            WorkflowAction::Patch => {
+                let slug = args
+                    .get("slug")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ZenkoError::Tool("`patch` requires `slug`".into()))?;
+                let parse_str_vec = |k: &str| -> Vec<String> {
+                    args.get(k)
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(String::from)
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                let upsert_stages: Vec<WorkflowStage> = match args.get("upsert_stages") {
+                    Some(v) => serde_json::from_value(v.clone())
+                        .map_err(|e| ZenkoError::Tool(format!("invalid `upsert_stages`: {e}")))?,
+                    None => Vec::new(),
+                };
+                let patch = WorkflowPatchSpec {
+                    name: args.get("name").and_then(Value::as_str).map(String::from),
+                    description: args
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(String::from),
+                    triggers: args
+                        .get("triggers")
+                        .and_then(Value::as_array)
+                        .map(|_| parse_str_vec("triggers")),
+                    add_triggers: parse_str_vec("add_triggers"),
+                    remove_triggers: parse_str_vec("remove_triggers"),
+                    status: args
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .map(WorkflowStatus::from_str_loose),
+                    auto_checkpoint: args.get("auto_checkpoint").and_then(Value::as_bool),
+                    rollback_on_failure: args.get("rollback_on_failure").and_then(Value::as_bool),
+                    upsert_stages,
+                    remove_stage_ids: parse_str_vec("remove_stage_ids"),
+                };
+                let (saved, snap) = self
+                    .bridge
+                    .patch_workflow(&ctx.workspace_dir, slug, patch)?;
+                Ok(ToolOutput {
+                    content: format!(
+                        "Patched workflow `zenko://workflows/{}` ({} stages, status={}, backup={}).",
+                        saved.slug,
+                        saved.stages.len(),
+                        saved.status.as_str(),
+                        snap.as_ref().map(|s| s.id.as_str()).unwrap_or("none")
+                    ),
+                    is_error: false,
+                    diff: None,
+                    metadata: Some(json!({ "workflow": saved, "backup_snapshot": snap })),
+                })
+            }
             WorkflowAction::Approve => {
                 let slug = args
                     .get("slug")
@@ -237,6 +312,77 @@ impl Tool for WorkflowTool {
                     is_error: false,
                     diff: None,
                     metadata: serde_json::to_value(&approved).ok(),
+                })
+            }
+            WorkflowAction::Archive => {
+                let slug = args
+                    .get("slug")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ZenkoError::Tool("`archive` requires `slug`".into()))?;
+                let archived = self.bridge.set_workflow_status(
+                    &ctx.workspace_dir,
+                    slug,
+                    WorkflowStatus::Archived,
+                )?;
+                Ok(ToolOutput {
+                    content: format!(
+                        "Archived workflow `zenko://workflows/{}` (status={}).",
+                        archived.slug,
+                        archived.status.as_str()
+                    ),
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&archived).ok(),
+                })
+            }
+            WorkflowAction::Snapshots => {
+                let slug = args.get("slug").and_then(Value::as_str);
+                let snaps = self
+                    .bridge
+                    .list_workflow_snapshots(&ctx.workspace_dir, slug)?;
+                if snaps.is_empty() {
+                    return Ok(ToolOutput::ok("No workflow version snapshots found."));
+                }
+                let lines = snaps
+                    .iter()
+                    .take(25)
+                    .map(|s| {
+                        format!(
+                            "- `{}` (slug=`{}`, reason={}, {}B, {})",
+                            s.id,
+                            s.slug,
+                            s.reason,
+                            s.bytes,
+                            s.created_at.format("%Y-%m-%d %H:%M UTC")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Ok(ToolOutput {
+                    content: lines,
+                    is_error: false,
+                    diff: None,
+                    metadata: Some(json!({ "snapshots": snaps })),
+                })
+            }
+            WorkflowAction::Rollback => {
+                let snapshot_id = args
+                    .get("snapshot_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ZenkoError::Tool("`rollback` requires `snapshot_id`".into()))?;
+                let restored = self
+                    .bridge
+                    .rollback_workflow(&ctx.workspace_dir, snapshot_id)?;
+                Ok(ToolOutput {
+                    content: format!(
+                        "Rolled back workflow `zenko://workflows/{}` from snapshot `{snapshot_id}` ({} stages, status={}).",
+                        restored.slug,
+                        restored.stages.len(),
+                        restored.status.as_str()
+                    ),
+                    is_error: false,
+                    diff: None,
+                    metadata: serde_json::to_value(&restored).ok(),
                 })
             }
             WorkflowAction::Delete => {

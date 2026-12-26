@@ -570,8 +570,22 @@ pub fn build_router(state: WebState) -> Router {
         )
         .route("/api/workflows/runs", get(api::api_list_workflow_runs))
         .route(
+            "/api/workflows/snapshots",
+            get(api::api_list_workflow_snapshots),
+        )
+        .route(
             "/api/workflows/{slug}",
-            get(api::api_get_workflow).delete(api::api_delete_workflow),
+            get(api::api_get_workflow)
+                .patch(api::api_patch_workflow)
+                .delete(api::api_delete_workflow),
+        )
+        .route(
+            "/api/workflows/{slug}/snapshots",
+            get(api::api_list_workflow_snapshots_for_slug),
+        )
+        .route(
+            "/api/workflows/{slug}/rollback",
+            post(api::api_rollback_workflow),
         )
         .route(
             "/api/workflows/{slug}/approve",
@@ -598,7 +612,17 @@ pub fn build_router(state: WebState) -> Router {
         )
         .route(
             "/api/skills/{slug}",
-            put(api::api_save_skill).delete(api::api_delete_skill),
+            get(api::api_get_skill)
+                .put(api::api_save_skill)
+                .patch(api::api_patch_skill)
+                .delete(api::api_delete_skill),
+        )
+        .route(
+            "/api/skills/{slug}/subfile",
+            get(api::api_get_skill_subfile)
+                .put(api::api_put_skill_subfile)
+                .patch(api::api_patch_skill_subfile)
+                .delete(api::api_delete_skill_subfile),
         )
         .route("/api/skills/{slug}/approve", post(api::api_approve_skill))
         .route("/api/skills/{slug}/toggle", post(api::api_toggle_skill))

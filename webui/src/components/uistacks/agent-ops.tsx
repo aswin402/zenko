@@ -394,7 +394,11 @@ export function UiStacksScheduledTask({
               </span>
             </div>
             <p className="mt-1 line-clamp-2 text-[12.5px] leading-relaxed text-[var(--muted)]">
-              {job.script_path ? `hub:scripts/${job.script_path}` : job.prompt}
+              {job.workflow_slug
+                ? `zenko://workflows/${job.workflow_slug}`
+                : job.script_path
+                  ? `hub:scripts/${job.script_path}`
+                  : job.prompt}
             </p>
           </div>
         </div>
@@ -492,7 +496,11 @@ export function UiStacksRunSchedule({
             </code>
           </div>
           <p className="mt-1 truncate text-[12px] text-[var(--muted)]">
-            {job.script_path ? `hub:scripts/${job.script_path}` : job.prompt}
+            {job.workflow_slug
+              ? `zenko://workflows/${job.workflow_slug}`
+              : job.script_path
+                ? `hub:scripts/${job.script_path}`
+                : job.prompt}
           </p>
         </div>
 

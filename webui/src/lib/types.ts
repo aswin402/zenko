@@ -2428,6 +2428,7 @@ export interface PairingCode {
 }
 
 export type SkillSource = 'builtin' | 'global' | 'workspace'
+export type SkillContextMode = 'inline' | 'fork'
 
 export interface SkillDoc {
   slug: string
@@ -2440,6 +2441,8 @@ export interface SkillDoc {
   source?: SkillSource
   triggers?: string[]
   allowed_tools?: string[]
+  paths?: string[]
+  context_mode?: SkillContextMode
   token_estimate: number
   subfiles?: string[]
   source_dir?: string | null
@@ -3174,6 +3177,14 @@ export interface WorkflowStageOutcome {
   output_excerpt: string
 }
 
+export interface WorkflowVersionSnapshot {
+  id: string
+  slug: string
+  created_at: string
+  reason: string
+  size_bytes: number
+}
+
 export interface WorkflowRunRecord {
   id: string
   workflow_slug: string
@@ -3245,9 +3256,10 @@ export interface CronJob {
   id: string
   name: string
   cron_expr: string
-  kind: 'cron' | 'heartbeat' | 'script'
+  kind: 'cron' | 'heartbeat' | 'script' | 'workflow'
   prompt: string
   script_path?: string | null
+  workflow_slug?: string | null
   target_channel: string
   enabled: boolean
   next_run_at?: string | null

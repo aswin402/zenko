@@ -10,15 +10,26 @@
 //!   surfaces proven multi-stage pipelines automatically without `/commands`.
 
 use crate::algorithms::{filter_query_terms, sanitize_memory_text_with_secrets};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use zenko_core::{
-    ModelRoutingRole, Result, SKILL_SLUG_MAX_CHARS, SkillAuthor, WORKFLOW_MAX_STAGE_RETRIES,
-    WORKFLOW_MAX_STAGES, WORKFLOWS_DIR_NAME, WorkflowSource, WorkflowSpec, WorkflowStage,
-    WorkflowStageKind, WorkflowStatus, WorkflowTelemetry, ZenkoError, compact_preview,
-    new_stable_context_id, write_owner_only_atomic,
+    ModelRoutingRole, Result, SKILL_SLUG_MAX_CHARS, SkillAuthor, WORKFLOW_HISTORY_DIR_NAME,
+    WORKFLOW_MAX_HISTORY_SNAPSHOTS, WORKFLOW_MAX_STAGE_RETRIES, WORKFLOW_MAX_STAGES,
+    WORKFLOW_OVERRIDES_FILE_NAME, WORKFLOWS_DIR_NAME, WorkflowPatchSpec, WorkflowSource,
+    WorkflowSpec, WorkflowStage, WorkflowStageKind, WorkflowStatus, WorkflowTelemetry,
+    WorkflowVersionSnapshot, ZenkoError, compact_preview, new_stable_context_id,
+    write_owner_only_atomic,
 };
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct WorkflowOverridesFile {
+    #[serde(default)]
+    disabled_builtins: BTreeSet<String>,
+    #[serde(default)]
+    approved_workspace_workflows: BTreeSet<String>,
+}
 
 /// Sanitizes a workflow slug into strict kebab-case (`[a-z0-9_-]`, zero path traversal).
 pub fn sanitize_workflow_slug(raw: &str) -> Result<String> {
@@ -67,6 +78,13 @@ pub fn validate_and_partition_workflow_waves(spec: &WorkflowSpec) -> Result<Vec<
     if spec.stages.is_empty() || spec.stages.len() > WORKFLOW_MAX_STAGES {
         return Err(ZenkoError::Tool(format!(
             "workflow `{}` must define between 1 and {WORKFLOW_MAX_STAGES} stages",
+            spec.slug
+        )));
+    }
+
+    if spec.rollback_on_failure && !spec.auto_checkpoint {
+        return Err(ZenkoError::Tool(format!(
+            "workflow `{}` sets `rollback_on_failure=true` without `auto_checkpoint=true`",
             spec.slug
         )));
     }
@@ -152,11 +170,27 @@ pub fn validate_and_partition_workflow_waves(spec: &WorkflowSpec) -> Result<Vec<
         }
         if let Some(ref repair_target) = st.on_fail_stage {
             let key = repair_target.trim().to_ascii_lowercase();
-            if !key.is_empty() && !id_to_idx.contains_key(&key) {
-                return Err(ZenkoError::Tool(format!(
-                    "workflow `{}` stage `{}` references unknown `on_fail_stage` `{repair_target}`",
-                    spec.slug, st.id
-                )));
+            if !key.is_empty() {
+                if st.kind != WorkflowStageKind::VerifyGate {
+                    return Err(ZenkoError::Tool(format!(
+                        "workflow `{}` stage `{}` sets `on_fail_stage` on non-`verify_gate` stage ({})",
+                        spec.slug,
+                        st.id,
+                        st.kind.as_str()
+                    )));
+                }
+                let Some(&repair_idx) = id_to_idx.get(&key) else {
+                    return Err(ZenkoError::Tool(format!(
+                        "workflow `{}` stage `{}` references unknown `on_fail_stage` `{repair_target}`",
+                        spec.slug, st.id
+                    )));
+                };
+                if repair_idx == idx {
+                    return Err(ZenkoError::Tool(format!(
+                        "workflow `{}` stage `{}` cannot set `on_fail_stage` to itself",
+                        spec.slug, st.id
+                    )));
+                }
             }
         }
     }
@@ -190,6 +224,27 @@ pub fn validate_and_partition_workflow_waves(spec: &WorkflowSpec) -> Result<Vec<
             "workflow `{}` stage dependency graph contains a cycle",
             spec.slug
         )));
+    }
+
+    // Verify `on_fail_stage` back-edges strictly point to an earlier topological wave.
+    let mut wave_of = vec![0usize; n];
+    for (w_idx, wave) in waves.iter().enumerate() {
+        for &st_idx in wave {
+            wave_of[st_idx] = w_idx;
+        }
+    }
+    for (idx, st) in spec.stages.iter().enumerate() {
+        if let Some(ref repair_target) = st.on_fail_stage {
+            let key = repair_target.trim().to_ascii_lowercase();
+            if let Some(&repair_idx) = id_to_idx.get(&key)
+                && wave_of[repair_idx] >= wave_of[idx]
+            {
+                return Err(ZenkoError::Tool(format!(
+                    "workflow `{}` stage `{}` `on_fail_stage` `{repair_target}` must belong to an earlier wave",
+                    spec.slug, st.id
+                )));
+            }
+        }
     }
     Ok(waves)
 }
@@ -454,8 +509,180 @@ pub fn global_workflows_dir(data_dir: &Path) -> PathBuf {
     data_dir.join(WORKFLOWS_DIR_NAME)
 }
 
+pub fn workflow_history_dir(data_dir: &Path) -> PathBuf {
+    global_workflows_dir(data_dir).join(WORKFLOW_HISTORY_DIR_NAME)
+}
+
+fn workflow_overrides_path(data_dir: &Path) -> PathBuf {
+    global_workflows_dir(data_dir).join(WORKFLOW_OVERRIDES_FILE_NAME)
+}
+
+fn read_workflow_overrides(data_dir: &Path) -> WorkflowOverridesFile {
+    std::fs::read_to_string(workflow_overrides_path(data_dir))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<WorkflowOverridesFile>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn write_workflow_overrides(data_dir: &Path, overrides: &WorkflowOverridesFile) -> Result<()> {
+    let dir = global_workflows_dir(data_dir);
+    std::fs::create_dir_all(&dir)?;
+    let bytes = serde_json::to_vec_pretty(overrides)
+        .map_err(|e| ZenkoError::Tool(format!("failed to serialize workflow overrides: {e}")))?;
+    write_owner_only_atomic(&workflow_overrides_path(data_dir), &bytes)?;
+    Ok(())
+}
+
 pub fn workspace_workflows_dir(workspace_dir: &Path) -> PathBuf {
     workspace_dir.join(".zenko").join(WORKFLOWS_DIR_NAME)
+}
+
+fn parse_workflow_history_filename(stem: &str, path: &Path) -> Option<WorkflowVersionSnapshot> {
+    let parts: Vec<&str> = stem.split("__").collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    let ts_raw = parts[0];
+    let slug = parts[1].to_string();
+    let reason = parts[2].to_string();
+    let created_at = DateTime::parse_from_str(ts_raw, "%Y%m%dT%H%M%S%.3fZ")
+        .map(|dt| dt.with_timezone(&Utc))
+        .or_else(|_| {
+            std::fs::metadata(path)
+                .and_then(|m| m.modified())
+                .map(DateTime::<Utc>::from)
+        })
+        .unwrap_or_else(|_| Utc::now());
+    let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    Some(WorkflowVersionSnapshot {
+        id: stem.to_string(),
+        slug,
+        reason,
+        bytes,
+        created_at,
+    })
+}
+
+fn snapshot_workflow_before_edit(
+    data_dir: &Path,
+    existing_path: &Path,
+    slug: &str,
+    reason: &str,
+) -> Result<Option<WorkflowVersionSnapshot>> {
+    if !existing_path.is_file() {
+        return Ok(None);
+    }
+    let raw = std::fs::read_to_string(existing_path)?;
+    if raw.trim().is_empty() {
+        return Ok(None);
+    }
+    let hist_dir = workflow_history_dir(data_dir);
+    std::fs::create_dir_all(&hist_dir)?;
+    let now = Utc::now();
+    let clean_reason: String = reason
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(24)
+        .collect();
+    let tag = match clean_reason.is_empty() {
+        true => "edit".to_string(),
+        false => clean_reason,
+    };
+    let id = format!(
+        "{}__{}__{}__{}",
+        now.format("%Y%m%dT%H%M%S%.3fZ"),
+        slug,
+        tag,
+        zenko_core::new_random_suffix(8)
+    );
+    let snap_path = hist_dir.join(format!("{id}.json"));
+    write_owner_only_atomic(&snap_path, raw.as_bytes())?;
+
+    // Prune oldest snapshots strictly for `slug`
+    let mut mine: Vec<(DateTime<Utc>, PathBuf)> = std::fs::read_dir(&hist_dir)?
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if p.extension().and_then(|x| x.to_str()) != Some("json") {
+                return None;
+            }
+            let stem = p.file_stem().and_then(|s| s.to_str())?;
+            let meta = parse_workflow_history_filename(stem, &p)?;
+            meta.slug.eq_ignore_ascii_case(slug).then_some((meta.created_at, p))
+        })
+        .collect();
+    mine.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, stale) in mine.into_iter().skip(WORKFLOW_MAX_HISTORY_SNAPSHOTS) {
+        let _ = std::fs::remove_file(stale);
+    }
+
+    Ok(Some(WorkflowVersionSnapshot {
+        id,
+        slug: slug.to_string(),
+        reason: tag,
+        bytes: raw.len() as u64,
+        created_at: now,
+    }))
+}
+
+pub fn list_workflow_snapshots(
+    data_dir: &Path,
+    slug_filter: Option<&str>,
+) -> Result<Vec<WorkflowVersionSnapshot>> {
+    let hist_dir = workflow_history_dir(data_dir);
+    if !hist_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let filter = slug_filter
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+        .map(|s| s.to_ascii_lowercase());
+    let mut items = Vec::new();
+    for ent in std::fs::read_dir(&hist_dir)?.flatten() {
+        let path = ent.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some(snap) = parse_workflow_history_filename(stem, &path) else {
+            continue;
+        };
+        if let Some(ref want) = filter
+            && !snap.slug.eq_ignore_ascii_case(want)
+        {
+            continue;
+        }
+        items.push(snap);
+    }
+    items.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| b.id.cmp(&a.id)));
+    Ok(items)
+}
+
+pub fn rollback_workflow(
+    data_dir: &Path,
+    workspace_dir: &Path,
+    snapshot_id: &str,
+    known_secrets: &[String],
+) -> Result<WorkflowSpec> {
+    let clean_id = snapshot_id.trim().trim_end_matches(".json");
+    if clean_id.is_empty() || clean_id.contains('/') || clean_id.contains("..") {
+        return Err(ZenkoError::PolicyDenied(format!(
+            "invalid workflow snapshot id `{snapshot_id}`"
+        )));
+    }
+    let snap_path = workflow_history_dir(data_dir).join(format!("{clean_id}.json"));
+    if !snap_path.is_file() {
+        return Err(ZenkoError::NotFound(format!(
+            "workflow snapshot `{clean_id}` not found"
+        )));
+    }
+    let raw = std::fs::read_to_string(&snap_path)?;
+    let spec: WorkflowSpec = serde_json::from_str(&raw)
+        .map_err(|e| ZenkoError::Tool(format!("corrupt workflow snapshot `{clean_id}`: {e}")))?;
+    let ws_scope = spec.source == WorkflowSource::Workspace;
+    save_workflow(data_dir, workspace_dir, spec, ws_scope, known_secrets)
 }
 
 fn load_workflows_from_dir(dir: &Path, source: WorkflowSource) -> Vec<WorkflowSpec> {
@@ -465,6 +692,9 @@ fn load_workflows_from_dir(dir: &Path, source: WorkflowSource) -> Vec<WorkflowSp
     let mut out = Vec::new();
     for entry in rd.flatten() {
         let path = entry.path();
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
         if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
@@ -484,36 +714,70 @@ fn load_workflows_from_dir(dir: &Path, source: WorkflowSource) -> Vec<WorkflowSp
     out
 }
 
-/// Lists all workflows merged with precedence: Workspace > Global > Builtin, sorted by slug.
-pub fn list_workflows(data_dir: &Path, workspace_dir: &Path) -> Vec<WorkflowSpec> {
+/// Lists all workflows honoring `allow_workspace_overrides` trust policy:
+/// when `allow_workspace_overrides == false`, untrusted `.zenko/workflows/` files cannot silently
+/// shadow built-in/global workflows, and unapproved workspace workflows stage as `Draft`.
+pub fn list_workflows_with_policy(
+    data_dir: &Path,
+    workspace_dir: &Path,
+    allow_workspace_overrides: bool,
+) -> Vec<WorkflowSpec> {
+    let overrides = read_workflow_overrides(data_dir);
     let mut by_slug: BTreeMap<String, WorkflowSpec> = BTreeMap::new();
-    for wf in builtin_workflows()
+    for mut wf in builtin_workflows()
         .into_iter()
         .chain(crate::starter_packs::auto_active_starter_workflows(workspace_dir))
     {
+        if overrides.disabled_builtins.contains(&wf.slug) {
+            wf.status = WorkflowStatus::Archived;
+        }
         by_slug.insert(wf.slug.clone(), wf);
     }
     for wf in load_workflows_from_dir(&global_workflows_dir(data_dir), WorkflowSource::Global) {
         by_slug.insert(wf.slug.clone(), wf);
     }
-    for wf in load_workflows_from_dir(
+    for mut wf in load_workflows_from_dir(
         &workspace_workflows_dir(workspace_dir),
         WorkflowSource::Workspace,
     ) {
+        if !allow_workspace_overrides && by_slug.contains_key(&wf.slug) {
+            continue;
+        }
+        if !allow_workspace_overrides
+            && wf.status == WorkflowStatus::Active
+            && !overrides.approved_workspace_workflows.contains(&wf.slug)
+        {
+            wf.status = WorkflowStatus::Draft;
+        }
         by_slug.insert(wf.slug.clone(), wf);
     }
     by_slug.into_values().collect()
 }
 
-pub fn get_workflow(data_dir: &Path, workspace_dir: &Path, raw_slug: &str) -> Option<WorkflowSpec> {
+/// Lists all workflows merged with precedence: Workspace > Global > Builtin, sorted by slug.
+pub fn list_workflows(data_dir: &Path, workspace_dir: &Path) -> Vec<WorkflowSpec> {
+    list_workflows_with_policy(data_dir, workspace_dir, true)
+}
+
+pub fn get_workflow_with_policy(
+    data_dir: &Path,
+    workspace_dir: &Path,
+    raw_slug: &str,
+    allow_workspace_overrides: bool,
+) -> Option<WorkflowSpec> {
     let slug = sanitize_workflow_slug(raw_slug).ok()?;
-    list_workflows(data_dir, workspace_dir)
+    list_workflows_with_policy(data_dir, workspace_dir, allow_workspace_overrides)
         .into_iter()
         .find(|w| w.slug == slug)
 }
 
-/// Validates, sanitizes secrets, mints/preserves a git-portable `stable_id`, and atomically
-/// persists a workflow JSON file in Global (`<data_dir>/workflows/`) or Workspace (`.zenko/workflows/`).
+pub fn get_workflow(data_dir: &Path, workspace_dir: &Path, raw_slug: &str) -> Option<WorkflowSpec> {
+    get_workflow_with_policy(data_dir, workspace_dir, raw_slug, true)
+}
+
+/// Validates, sanitizes secrets, snapshots previous version to `.history/`, mints/preserves a
+/// git-portable `stable_id`, cleans up any cross-scope shadow file, and atomically persists a
+/// workflow JSON file in Global (`<data_dir>/workflows/`) or Workspace (`.zenko/workflows/`).
 pub fn save_workflow(
     data_dir: &Path,
     workspace_dir: &Path,
@@ -542,12 +806,22 @@ pub fn save_workflow(
     }
     let _ = validate_and_order_workflow(&spec)?;
 
-    let (dir, src) = match workspace_scope {
-        true => (workspace_workflows_dir(workspace_dir), WorkflowSource::Workspace),
-        false => (global_workflows_dir(data_dir), WorkflowSource::Global),
+    let (dir, other_dir, src) = match workspace_scope {
+        true => (
+            workspace_workflows_dir(workspace_dir),
+            global_workflows_dir(data_dir),
+            WorkflowSource::Workspace,
+        ),
+        false => (
+            global_workflows_dir(data_dir),
+            workspace_workflows_dir(workspace_dir),
+            WorkflowSource::Global,
+        ),
     };
     let target = dir.join(format!("{}.json", spec.slug));
+    let other_target = other_dir.join(format!("{}.json", spec.slug));
     let preserved_sid = std::fs::read_to_string(&target)
+        .or_else(|_| std::fs::read_to_string(&other_target))
         .ok()
         .and_then(|raw| serde_json::from_str::<WorkflowSpec>(&raw).ok())
         .and_then(|old| old.stable_id)
@@ -560,55 +834,199 @@ pub fn save_workflow(
     spec.source = src;
     spec.updated_at = Some(Utc::now().to_rfc3339());
 
+    let _ = snapshot_workflow_before_edit(data_dir, &target, &spec.slug, "save");
     std::fs::create_dir_all(&dir)?;
     let bytes = serde_json::to_vec_pretty(&spec)
         .map_err(|e| ZenkoError::Tool(format!("failed to serialize workflow: {e}")))?;
     write_owner_only_atomic(&target, &bytes)?;
+    // Clean up shadowed copy in the other scope when migrating Global <-> Workspace
+    if other_target.is_file() {
+        let _ = snapshot_workflow_before_edit(data_dir, &other_target, &spec.slug, "scope_move");
+        let _ = std::fs::remove_file(&other_target);
+    }
     Ok(spec)
 }
 
-/// Activates a `Draft` workflow into `Active` status in its stored directory.
+/// Surgical partial update over an existing workflow (metadata, triggers, status, stage upserts
+/// and removals) preserving untouched fields and recording a `.history/` version snapshot.
+pub fn patch_workflow(
+    data_dir: &Path,
+    workspace_dir: &Path,
+    raw_slug: &str,
+    patch: WorkflowPatchSpec,
+    known_secrets: &[String],
+) -> Result<(WorkflowSpec, Option<WorkflowVersionSnapshot>)> {
+    let slug = sanitize_workflow_slug(raw_slug)?;
+    let mut spec = get_workflow(data_dir, workspace_dir, &slug).ok_or_else(|| {
+        ZenkoError::NotFound(format!("workflow `{slug}` not found"))
+    })?;
+    let ws_scope = spec.source == WorkflowSource::Workspace;
+    let existing_path = match ws_scope {
+        true => workspace_workflows_dir(workspace_dir).join(format!("{slug}.json")),
+        false => global_workflows_dir(data_dir).join(format!("{slug}.json")),
+    };
+    let snap = snapshot_workflow_before_edit(data_dir, &existing_path, &slug, "patch")?;
+
+    if let Some(name) = patch.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        spec.name = name.to_string();
+    }
+    if let Some(desc) = patch
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        spec.description = desc.to_string();
+    }
+    if let Some(trigs) = patch.triggers {
+        spec.triggers = trigs;
+    }
+    for t in &patch.add_triggers {
+        let clean = t.trim();
+        if !clean.is_empty() && !spec.triggers.iter().any(|x| x.eq_ignore_ascii_case(clean)) {
+            spec.triggers.push(clean.to_string());
+        }
+    }
+    if !patch.remove_triggers.is_empty() {
+        spec.triggers.retain(|x| {
+            !patch
+                .remove_triggers
+                .iter()
+                .any(|r| x.eq_ignore_ascii_case(r.trim()))
+        });
+    }
+    if let Some(st) = patch.status {
+        spec.status = st;
+    }
+    if let Some(cp) = patch.auto_checkpoint {
+        spec.auto_checkpoint = cp;
+    }
+    if let Some(rb) = patch.rollback_on_failure {
+        spec.rollback_on_failure = rb;
+    }
+    if !patch.remove_stage_ids.is_empty() {
+        spec.stages.retain(|st| {
+            !patch
+                .remove_stage_ids
+                .iter()
+                .any(|rid| st.id.eq_ignore_ascii_case(rid.trim()))
+        });
+    }
+    for up in patch.upsert_stages {
+        if let Some(slot) = spec
+            .stages
+            .iter_mut()
+            .find(|s| s.id.eq_ignore_ascii_case(&up.id))
+        {
+            *slot = up;
+        } else {
+            spec.stages.push(up);
+        }
+    }
+    let saved = save_workflow(data_dir, workspace_dir, spec, ws_scope, known_secrets)?;
+    Ok((saved, snap))
+}
+
+/// Sets workflow lifecycle status (`Active` | `Draft` | `Archived`) across Workspace, Global, or
+/// Builtin (persisting built-in archive/restore & workspace approval cleanly in `.overrides.json`).
+pub fn set_workflow_status(
+    data_dir: &Path,
+    workspace_dir: &Path,
+    raw_slug: &str,
+    status: WorkflowStatus,
+) -> Result<WorkflowSpec> {
+    let slug = sanitize_workflow_slug(raw_slug)?;
+    let ws_path = workspace_workflows_dir(workspace_dir).join(format!("{slug}.json"));
+    let gl_path = global_workflows_dir(data_dir).join(format!("{slug}.json"));
+    if ws_path.is_file() || gl_path.is_file() {
+        let (target, src) = match (ws_path.is_file(), gl_path.is_file()) {
+            (true, _) => (ws_path, WorkflowSource::Workspace),
+            (false, true) => (gl_path, WorkflowSource::Global),
+            (false, false) => unreachable!(),
+        };
+        let raw = std::fs::read_to_string(&target)?;
+        let mut spec: WorkflowSpec = serde_json::from_str(&raw)
+            .map_err(|e| ZenkoError::Tool(format!("corrupt workflow `{slug}`: {e}")))?;
+        let _ = validate_and_order_workflow(&spec)?;
+        let _ = snapshot_workflow_before_edit(data_dir, &target, &slug, status.as_str());
+        spec.status = status;
+        spec.source = src;
+        spec.updated_at = Some(Utc::now().to_rfc3339());
+        let bytes = serde_json::to_vec_pretty(&spec)
+            .map_err(|e| ZenkoError::Tool(format!("failed to serialize workflow: {e}")))?;
+        write_owner_only_atomic(&target, &bytes)?;
+        if src == WorkflowSource::Workspace {
+            let mut ov = read_workflow_overrides(data_dir);
+            match status {
+                WorkflowStatus::Active => {
+                    ov.approved_workspace_workflows.insert(slug);
+                }
+                WorkflowStatus::Draft | WorkflowStatus::Archived => {
+                    ov.approved_workspace_workflows.remove(&slug);
+                }
+            }
+            let _ = write_workflow_overrides(data_dir, &ov);
+        }
+        return Ok(spec);
+    }
+
+    if let Some(mut builtin) = builtin_workflows()
+        .into_iter()
+        .chain(crate::starter_packs::auto_active_starter_workflows(workspace_dir))
+        .find(|w| w.slug == slug)
+    {
+        let mut ov = read_workflow_overrides(data_dir);
+        match status {
+            WorkflowStatus::Archived => {
+                ov.disabled_builtins.insert(slug);
+            }
+            WorkflowStatus::Active | WorkflowStatus::Draft => {
+                ov.disabled_builtins.remove(&slug);
+            }
+        }
+        write_workflow_overrides(data_dir, &ov)?;
+        builtin.status = status;
+        return Ok(builtin);
+    }
+
+    Err(ZenkoError::NotFound(format!(
+        "workflow `{slug}` not found on disk or in built-in registry"
+    )))
+}
+
+/// Activates a `Draft` workflow into `Active` status after re-validating its DAG.
 pub fn approve_workflow(
     data_dir: &Path,
     workspace_dir: &Path,
     raw_slug: &str,
 ) -> Result<WorkflowSpec> {
-    let slug = sanitize_workflow_slug(raw_slug)?;
-    let ws_path = workspace_workflows_dir(workspace_dir).join(format!("{slug}.json"));
-    let gl_path = global_workflows_dir(data_dir).join(format!("{slug}.json"));
-    let (target, src) = match (ws_path.is_file(), gl_path.is_file()) {
-        (true, _) => (ws_path, WorkflowSource::Workspace),
-        (false, true) => (gl_path, WorkflowSource::Global),
-        (false, false) => {
-            return Err(ZenkoError::NotFound(format!(
-                "workflow `{slug}` not found on disk"
-            )));
-        }
-    };
-    let raw = std::fs::read_to_string(&target)?;
-    let mut spec: WorkflowSpec = serde_json::from_str(&raw)
-        .map_err(|e| ZenkoError::Tool(format!("corrupt workflow `{slug}`: {e}")))?;
-    spec.status = WorkflowStatus::Active;
-    spec.source = src;
-    spec.updated_at = Some(Utc::now().to_rfc3339());
-    let bytes = serde_json::to_vec_pretty(&spec)
-        .map_err(|e| ZenkoError::Tool(format!("failed to serialize workflow: {e}")))?;
-    write_owner_only_atomic(&target, &bytes)?;
-    Ok(spec)
+    set_workflow_status(data_dir, workspace_dir, raw_slug, WorkflowStatus::Active)
 }
 
-/// Removes a custom workflow JSON file from Workspace or Global directory (built-ins cannot be deleted).
+/// Removes a custom workflow JSON file from Workspace and/or Global directory after saving a
+/// `.history/` backup (built-ins cannot be deleted; use `archive` instead).
 pub fn delete_workflow(data_dir: &Path, workspace_dir: &Path, raw_slug: &str) -> Result<bool> {
     let slug = sanitize_workflow_slug(raw_slug)?;
     let ws_path = workspace_workflows_dir(workspace_dir).join(format!("{slug}.json"));
+    let gl_path = global_workflows_dir(data_dir).join(format!("{slug}.json"));
+    let mut deleted = false;
     if ws_path.is_file() {
+        let _ = snapshot_workflow_before_edit(data_dir, &ws_path, &slug, "delete");
         std::fs::remove_file(&ws_path)?;
+        deleted = true;
+    }
+    if gl_path.is_file() {
+        let _ = snapshot_workflow_before_edit(data_dir, &gl_path, &slug, "delete");
+        std::fs::remove_file(&gl_path)?;
+        deleted = true;
+    }
+    if deleted {
         return Ok(true);
     }
-    let gl_path = global_workflows_dir(data_dir).join(format!("{slug}.json"));
-    if gl_path.is_file() {
-        std::fs::remove_file(&gl_path)?;
-        return Ok(true);
+    if builtin_workflows().iter().any(|w| w.slug == slug) {
+        return Err(ZenkoError::PolicyDenied(format!(
+            "built-in workflow `{slug}` cannot be deleted; archive it with `archive` instead"
+        )));
     }
     Ok(false)
 }
@@ -971,6 +1389,176 @@ mod tests {
         );
         assert!(post.iter().any(|(w, _)| w.slug == "custom-lint-gate"));
         assert!(delete_workflow(&data_dir, &ws_dir, "custom-lint-gate").expect("delete"));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn phase2_workflow_dag_strict_validation_patch_archive_rollback_and_trust_policy() {
+        let root = std::env::temp_dir().join(format!("zenko_wf_p2_{}", zenko_core::new_id()));
+        let data_dir = root.join("data");
+        let ws_dir = root.join("ws");
+        std::fs::create_dir_all(&data_dir).expect("mkdir data");
+        std::fs::create_dir_all(&ws_dir).expect("mkdir ws");
+
+        // 1. Reject rollback_on_failure without auto_checkpoint
+        let bad_rb = WorkflowSpec {
+            slug: "bad-rb".into(),
+            stable_id: None,
+            name: "Bad Rollback".into(),
+            description: "Invalid".into(),
+            triggers: Vec::new(),
+            status: WorkflowStatus::Active,
+            source: WorkflowSource::Global,
+            author: SkillAuthor::User,
+            auto_checkpoint: false,
+            rollback_on_failure: true,
+            stages: vec![WorkflowStage {
+                id: "s1".into(),
+                title: "S1".into(),
+                kind: WorkflowStageKind::Deterministic,
+                depends_on: Vec::new(),
+                command: vec!["git".into(), "status".into()],
+                parallel_commands: Vec::new(),
+                prompt: None,
+                skill_slug: None,
+                allowed_tools: Vec::new(),
+                max_iterations: None,
+                model_tier: None,
+                on_fail_stage: None,
+                max_retries: 0,
+            }],
+            updated_at: None,
+        };
+        assert!(validate_and_partition_workflow_waves(&bad_rb).is_err());
+
+        // 2. Reject on_fail_stage targeting a non-earlier wave (same/later wave)
+        let bad_backedge = WorkflowSpec {
+            slug: "bad-backedge".into(),
+            stable_id: None,
+            name: "Bad Backedge".into(),
+            description: "Invalid".into(),
+            triggers: Vec::new(),
+            status: WorkflowStatus::Active,
+            source: WorkflowSource::Global,
+            author: SkillAuthor::User,
+            auto_checkpoint: false,
+            rollback_on_failure: false,
+            stages: vec![
+                WorkflowStage {
+                    id: "gate".into(),
+                    title: "Gate".into(),
+                    kind: WorkflowStageKind::VerifyGate,
+                    depends_on: Vec::new(),
+                    command: vec!["git".into(), "status".into()],
+                    parallel_commands: Vec::new(),
+                    prompt: None,
+                    skill_slug: None,
+                    allowed_tools: Vec::new(),
+                    max_iterations: None,
+                    model_tier: None,
+                    on_fail_stage: Some("later".into()),
+                    max_retries: 1,
+                },
+                WorkflowStage {
+                    id: "later".into(),
+                    title: "Later".into(),
+                    kind: WorkflowStageKind::Deterministic,
+                    depends_on: vec!["gate".into()],
+                    command: vec!["git".into(), "diff".into()],
+                    parallel_commands: Vec::new(),
+                    prompt: None,
+                    skill_slug: None,
+                    allowed_tools: Vec::new(),
+                    max_iterations: None,
+                    model_tier: None,
+                    on_fail_stage: None,
+                    max_retries: 0,
+                },
+            ],
+            updated_at: None,
+        };
+        assert!(validate_and_partition_workflow_waves(&bad_backedge).is_err());
+
+        // 3. Patch creates snapshot, rollback restores prior spec
+        let base_wf = WorkflowSpec {
+            slug: "release-check".into(),
+            stable_id: None,
+            name: "Release Check v1".into(),
+            description: "v1".into(),
+            triggers: vec!["release check".into()],
+            status: WorkflowStatus::Active,
+            source: WorkflowSource::Global,
+            author: SkillAuthor::User,
+            auto_checkpoint: false,
+            rollback_on_failure: false,
+            stages: vec![WorkflowStage {
+                id: "status".into(),
+                title: "Status".into(),
+                kind: WorkflowStageKind::Deterministic,
+                depends_on: Vec::new(),
+                command: vec!["git".into(), "status".into()],
+                parallel_commands: Vec::new(),
+                prompt: None,
+                skill_slug: None,
+                allowed_tools: Vec::new(),
+                max_iterations: None,
+                model_tier: None,
+                on_fail_stage: None,
+                max_retries: 0,
+            }],
+            updated_at: None,
+        };
+        save_workflow(&data_dir, &ws_dir, base_wf, false, &[]).expect("save v1");
+        let (patched, snap) = patch_workflow(
+            &data_dir,
+            &ws_dir,
+            "release-check",
+            WorkflowPatchSpec {
+                name: Some("Release Check v2".into()),
+                add_triggers: vec!["ship gate".into()],
+                ..WorkflowPatchSpec::default()
+            },
+            &[],
+        )
+        .expect("patch v2");
+        assert_eq!(patched.name, "Release Check v2");
+        assert!(patched.triggers.iter().any(|t| t == "ship gate"));
+        let snap_id = snap.expect("snapshot").id;
+        assert!(!list_workflow_snapshots(&data_dir, Some("release-check")).expect("snaps").is_empty());
+
+        let restored = rollback_workflow(&data_dir, &ws_dir, &snap_id, &[]).expect("rollback");
+        assert_eq!(restored.name, "Release Check v1");
+
+        // 4. Built-in workflows archive via .overrides.json and refuse delete
+        let first_builtin = builtin_workflows().into_iter().next().expect("builtin").slug;
+        let archived = set_workflow_status(&data_dir, &ws_dir, &first_builtin, WorkflowStatus::Archived)
+            .expect("archive builtin");
+        assert_eq!(archived.status, WorkflowStatus::Archived);
+        assert!(delete_workflow(&data_dir, &ws_dir, &first_builtin).is_err());
+
+        // 5. Workspace workflow trust policy fail-closed when allow_workspace_overrides=false
+        let ws_wf = WorkflowSpec {
+            slug: "untrusted-ws".into(),
+            stable_id: None,
+            name: "Untrusted WS".into(),
+            description: "Workspace workflow".into(),
+            triggers: vec!["untrusted".into()],
+            status: WorkflowStatus::Active,
+            source: WorkflowSource::Workspace,
+            author: SkillAuthor::User,
+            auto_checkpoint: false,
+            rollback_on_failure: false,
+            stages: restored.stages.clone(),
+            updated_at: None,
+        };
+        save_workflow(&data_dir, &ws_dir, ws_wf, true, &[]).expect("save ws wf");
+        let untrusted_list = list_workflows_with_policy(&data_dir, &ws_dir, false);
+        let found = untrusted_list
+            .iter()
+            .find(|w| w.slug == "untrusted-ws")
+            .expect("ws wf listed");
+        assert_eq!(found.status, WorkflowStatus::Draft);
 
         let _ = std::fs::remove_dir_all(root);
     }

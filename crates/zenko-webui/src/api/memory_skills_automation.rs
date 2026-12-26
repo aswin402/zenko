@@ -195,6 +195,21 @@ pub async fn api_list_skills(State(state): State<WebState>) -> Response {
     }
 }
 
+pub async fn api_get_skill(
+    State(state): State<WebState>,
+    Path(slug): Path<String>,
+) -> Response {
+    let skills_cfg = state.runtime.config().skills;
+    match state
+        .runtime
+        .snapshots
+        .read_skill_with_config(&slug, None, &skills_cfg)
+    {
+        Ok((skill, _)) => Json(json!({ "skill": skill })).into_response(),
+        Err(e) => (StatusCode::NOT_FOUND, Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
 pub async fn api_save_skill(
     State(state): State<WebState>,
     Path(slug): Path<String>,
@@ -214,6 +229,195 @@ pub async fn api_save_skill(
                 .runtime
                 .notify_skill_updated(&sk.slug, "saved", sk.status.as_str());
             Json(json!({"skill": sk, "snapshot": snap})).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct PatchSkillReq {
+    #[serde(default)]
+    old_text: Option<String>,
+    #[serde(default)]
+    new_text: Option<String>,
+    #[serde(default)]
+    metadata: Option<zenko_core::SkillMetadataPatch>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+pub async fn api_patch_skill(
+    State(state): State<WebState>,
+    Path(slug): Path<String>,
+    Json(req): Json<PatchSkillReq>,
+) -> Response {
+    let cfg = state.runtime.config().skills;
+    let secrets = state.runtime.vault.all_values();
+    let reason = req.reason.as_deref().unwrap_or("webui_patch");
+    match (req.old_text.as_deref(), req.new_text.as_deref(), req.metadata) {
+        (Some(old_text), Some(new_text), _) => match state.runtime.snapshots.patch_skill_guarded(
+            &slug,
+            old_text,
+            new_text,
+            reason,
+            &secrets,
+            cfg.max_history_snapshots,
+            false,
+        ) {
+            Ok((sk, diff, snap)) => {
+                state
+                    .runtime
+                    .notify_skill_updated(&sk.slug, "patched", sk.status.as_str());
+                Json(json!({"skill": sk, "diff": diff, "snapshot": snap})).into_response()
+            }
+            Err(e) => {
+                (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))).into_response()
+            }
+        },
+        (_, _, Some(meta_patch)) => match state.runtime.snapshots.update_skill_metadata_guarded(
+            &slug,
+            &meta_patch,
+            reason,
+            &secrets,
+            cfg.max_history_snapshots,
+            false,
+        ) {
+            Ok((sk, diff, snap)) => {
+                state
+                    .runtime
+                    .notify_skill_updated(&sk.slug, "metadata_updated", sk.status.as_str());
+                Json(json!({"skill": sk, "diff": diff, "snapshot": snap})).into_response()
+            }
+            Err(e) => {
+                (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))).into_response()
+            }
+        },
+        _ => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "provide either (`old_text` + `new_text`) or `metadata`"})),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct SkillSubfileQuery {
+    file_path: String,
+}
+
+pub async fn api_get_skill_subfile(
+    State(state): State<WebState>,
+    Path(slug): Path<String>,
+    Query(q): Query<SkillSubfileQuery>,
+) -> Response {
+    let skills_cfg = state.runtime.config().skills;
+    match state
+        .runtime
+        .snapshots
+        .read_skill_with_config(&slug, Some(&q.file_path), &skills_cfg)
+    {
+        Ok((skill, Some(content))) => Json(json!({
+            "skill": skill,
+            "file_path": q.file_path,
+            "content": content,
+        }))
+        .into_response(),
+        Ok((_, None)) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": format!("subfile `{}` not found", q.file_path)})),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct PutSkillSubfileReq {
+    file_path: String,
+    content: String,
+}
+
+pub async fn api_put_skill_subfile(
+    State(state): State<WebState>,
+    Path(slug): Path<String>,
+    Json(req): Json<PutSkillSubfileReq>,
+) -> Response {
+    let secrets = state.runtime.vault.all_values();
+    match state.runtime.snapshots.write_skill_subfile_with_secrets(
+        &slug,
+        &req.file_path,
+        &req.content,
+        &secrets,
+    ) {
+        Ok(sk) => {
+            state
+                .runtime
+                .notify_skill_updated(&sk.slug, "subfile_written", sk.status.as_str());
+            Json(json!({"skill": sk, "file_path": req.file_path})).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct PatchSkillSubfileReq {
+    file_path: String,
+    old_text: String,
+    new_text: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+pub async fn api_patch_skill_subfile(
+    State(state): State<WebState>,
+    Path(slug): Path<String>,
+    Json(req): Json<PatchSkillSubfileReq>,
+) -> Response {
+    let cfg = state.runtime.config().skills;
+    let secrets = state.runtime.vault.all_values();
+    let reason = req.reason.as_deref().unwrap_or("webui_subfile_patch");
+    match state.runtime.snapshots.patch_skill_subfile_with_secrets(
+        &slug,
+        &req.file_path,
+        &req.old_text,
+        &req.new_text,
+        reason,
+        &secrets,
+        cfg.max_history_snapshots,
+    ) {
+        Ok((sk, diff, snap)) => {
+            state
+                .runtime
+                .notify_skill_updated(&sk.slug, "subfile_patched", sk.status.as_str());
+            Json(json!({
+                "skill": sk,
+                "file_path": req.file_path,
+                "diff": diff,
+                "snapshot": snap,
+            }))
+            .into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+pub async fn api_delete_skill_subfile(
+    State(state): State<WebState>,
+    Path(slug): Path<String>,
+    Query(q): Query<SkillSubfileQuery>,
+) -> Response {
+    match state
+        .runtime
+        .snapshots
+        .remove_skill_subfile(&slug, &q.file_path)
+    {
+        Ok(removed) => {
+            if removed {
+                state
+                    .runtime
+                    .notify_skill_updated(&slug, "subfile_removed", "active");
+            }
+            Json(json!({"removed": removed, "file_path": q.file_path})).into_response()
         }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))).into_response(),
     }
@@ -1471,6 +1675,105 @@ pub async fn api_save_workflow(
         .save_workflow(None, req.workflow, req.workspace_scope)
     {
         Ok(saved) => Json(json!({ "workflow": saved })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn api_patch_workflow(
+    State(state): State<WebState>,
+    Path(slug): Path<String>,
+    Json(patch): Json<zenko_core::WorkflowPatchSpec>,
+) -> Response {
+    let status_only = patch.status.is_some()
+        && patch.name.is_none()
+        && patch.description.is_none()
+        && patch.triggers.is_none()
+        && patch.add_triggers.is_empty()
+        && patch.remove_triggers.is_empty()
+        && patch.auto_checkpoint.is_none()
+        && patch.rollback_on_failure.is_none()
+        && patch.upsert_stages.is_empty()
+        && patch.remove_stage_ids.is_empty();
+    match (status_only, patch.status) {
+        (true, Some(status)) => match state.runtime.set_workflow_status(None, &slug, status) {
+            Ok(wf) => Json(json!({ "workflow": wf, "snapshot": null })).into_response(),
+            Err(e) => (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response(),
+        },
+        _ => match state.runtime.patch_workflow(None, &slug, patch) {
+            Ok((wf, snap)) => Json(json!({ "workflow": wf, "snapshot": snap })).into_response(),
+            Err(e) => (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response(),
+        },
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct WorkflowSnapshotsQuery {
+    slug: Option<String>,
+}
+
+pub async fn api_list_workflow_snapshots(
+    State(state): State<WebState>,
+    Query(q): Query<WorkflowSnapshotsQuery>,
+) -> Response {
+    match state.runtime.list_workflow_snapshots(q.slug.as_deref()) {
+        Ok(snapshots) => Json(json!({ "snapshots": snapshots })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn api_list_workflow_snapshots_for_slug(
+    State(state): State<WebState>,
+    Path(slug): Path<String>,
+) -> Response {
+    match state.runtime.list_workflow_snapshots(Some(&slug)) {
+        Ok(snapshots) => Json(json!({ "snapshots": snapshots })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct WorkflowRollbackReq {
+    snapshot_id: String,
+}
+
+pub async fn api_rollback_workflow(
+    State(state): State<WebState>,
+    Path(slug): Path<String>,
+    Json(req): Json<WorkflowRollbackReq>,
+) -> Response {
+    if let Ok(snaps) = state.runtime.list_workflow_snapshots(Some(&slug))
+        && !snaps.iter().any(|s| s.id == req.snapshot_id)
+    {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": format!("snapshot `{}` not found for workflow `{slug}`", req.snapshot_id)
+            })),
+        )
+            .into_response();
+    }
+    match state.runtime.rollback_workflow(None, &req.snapshot_id) {
+        Ok(wf) => Json(json!({ "ok": true, "workflow": wf })).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),

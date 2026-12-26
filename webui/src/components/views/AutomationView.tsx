@@ -33,6 +33,7 @@ import {
 import { ScrollPage, splitShellArgs, type SecondaryTabsVariant } from './shared'
 import { HookProfilePanel } from './HookProfilePanel'
 import { ShieldAuditPanel } from './ShieldAuditPanel'
+import { WorkflowsPanel } from './WorkflowsPanel'
 
 // ─── Skills, Cron & Policy View ───────────────────────────────────────────────
 
@@ -73,9 +74,10 @@ export function AutomationView({
   const { openFile: openInGlobalPreview } = useGlobalPreview()
   const [name, setName] = useState('')
   const [expr, setExpr] = useState('0 9 * * *')
-  const [kind, setKind] = useState<'cron' | 'heartbeat' | 'script'>('cron')
+  const [kind, setKind] = useState<'cron' | 'heartbeat' | 'script' | 'workflow'>('cron')
   const [prompt, setPrompt] = useState('')
   const [scriptPath, setScriptPath] = useState('')
+  const [cronWorkflowSlug, setCronWorkflowSlug] = useState('')
   const [goalName, setGoalName] = useState('')
   const [goalText, setGoalText] = useState('')
   const [goalVerify, setGoalVerify] = useState('')
@@ -90,10 +92,11 @@ export function AutomationView({
   const [whPointer, setWhPointer] = useState('')
   const [whValues, setWhValues] = useState('')
   const [whPrompt, setWhPrompt] = useState('')
+  const [whWorkflowSlug, setWhWorkflowSlug] = useState('')
   const [wtId, setWtId] = useState('')
   const [wtPath, setWtPath] = useState('.')
   const [wtGlob, setWtGlob] = useState('**/*.rs')
-  const [wtAction, setWtAction] = useState<'prompt' | 'script' | 'goal_loop'>('prompt')
+  const [wtAction, setWtAction] = useState<'prompt' | 'script' | 'goal_loop' | 'workflow'>('prompt')
   const [wtTarget, setWtTarget] = useState('')
 
   const toggleGoalRuns = async (gid: string) => {
@@ -155,6 +158,7 @@ export function AutomationView({
                 { value: 'cron', label: 'Cron Job (LLM)' },
                 { value: 'heartbeat', label: 'Autonomous Heartbeat' },
                 { value: 'script', label: 'Script Only (0 tokens)' },
+                { value: 'workflow', label: 'DAG Workflow' },
               ]}
             />
           </div>
@@ -165,6 +169,21 @@ export function AutomationView({
               placeholder="Script file inside ~/zenko_hub/scripts/ (e.g. backup.sh or health.py)"
               className="w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-3 py-2 font-mono text-[13px]"
             />
+          ) : kind === 'workflow' ? (
+            <div className="grid gap-2 sm:grid-cols-2">
+              <input
+                value={cronWorkflowSlug}
+                onChange={(e) => setCronWorkflowSlug(e.target.value)}
+                placeholder="Workflow slug (e.g. rust-test-fix-loop)"
+                className="w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-3 py-2 font-mono text-[13px]"
+              />
+              <input
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                placeholder="Optional goal override passed to workflow stages..."
+                className="w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-[13px]"
+              />
+            </div>
           ) : (
             <textarea
               value={prompt}
@@ -187,11 +206,13 @@ export function AutomationView({
                     kind,
                     prompt: kind === 'script' ? '' : prompt,
                     script_path: kind === 'script' ? scriptPath.trim() : null,
+                    workflow_slug: kind === 'workflow' ? cronWorkflowSlug.trim() || null : null,
                   }),
                 })
                 setName('')
                 setPrompt('')
                 setScriptPath('')
+                setCronWorkflowSlug('')
                 toast('Job scheduled', 'success')
                 load()
               } catch (e: any) {
@@ -288,7 +309,11 @@ export function AutomationView({
                     <span className="ml-1.5 font-mono text-[10.5px] text-[var(--muted)]">paused</span>
                   )}
                   <div className="mt-0.5 truncate font-mono text-[11.5px] text-[var(--muted)]">
-                    {j.script_path ? `hub:scripts/${j.script_path}` : j.prompt}
+                    {j.workflow_slug
+                      ? `zenko://workflows/${j.workflow_slug}`
+                      : j.script_path
+                        ? `hub:scripts/${j.script_path}`
+                        : j.prompt}
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
@@ -809,11 +834,17 @@ export function AutomationView({
                   className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 font-mono text-[12px]"
                 />
               </div>
-              <div className="grid gap-2 sm:grid-cols-2">
+              <div className="grid gap-2 sm:grid-cols-3">
                 <input
                   value={whValues}
                   onChange={(e) => setWhValues(e.target.value)}
                   placeholder="Match values comma-separated (optional)"
+                  className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 font-mono text-[12px]"
+                />
+                <input
+                  value={whWorkflowSlug}
+                  onChange={(e) => setWhWorkflowSlug(e.target.value)}
+                  placeholder="Optional workflow slug (e.g. ci-triage)"
                   className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 font-mono text-[12px]"
                 />
                 <input
@@ -845,6 +876,7 @@ export function AutomationView({
                         match_pointer: whPointer.trim() || null,
                         match_values,
                         prompt_template: whPrompt.trim(),
+                        workflow_slug: whWorkflowSlug.trim() || null,
                       }),
                     })
                     setWhId('')
@@ -852,6 +884,7 @@ export function AutomationView({
                     setWhPointer('')
                     setWhValues('')
                     setWhPrompt('')
+                    setWhWorkflowSlug('')
                     setTriggerForm('none')
                     toast('Webhook rule saved', 'success')
                     load()
@@ -890,12 +923,13 @@ export function AutomationView({
                   mono
                   ariaLabel="Watcher Action"
                   value={wtAction}
-                  onChange={(v) => setWtAction(v as 'prompt' | 'script' | 'goal_loop')}
+                  onChange={(v) => setWtAction(v as 'prompt' | 'script' | 'goal_loop' | 'workflow')}
                   className="bg-[var(--surface)] py-1.5"
                   options={[
                     { value: 'prompt', label: 'Action: Prompt' },
                     { value: 'script', label: 'Action: Script (0 tok)' },
                     { value: 'goal_loop', label: 'Action: Wake Goal' },
+                    { value: 'workflow', label: 'Action: Workflow' },
                   ]}
                 />
               </div>
@@ -907,7 +941,9 @@ export function AutomationView({
                     ? 'Script file inside ~/zenko_hub/scripts/ (e.g. test.sh)'
                     : wtAction === 'goal_loop'
                       ? 'Goal Loop ID to wake (e.g. goal_...)'
-                      : 'Prompt template ({files}, {watcher_id})'
+                      : wtAction === 'workflow'
+                        ? 'Workflow slug to trigger (e.g. rust-test-fix-loop)'
+                        : 'Prompt template ({files}, {watcher_id})'
                 }
                 className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-[12px]"
               />
@@ -931,6 +967,7 @@ export function AutomationView({
                         prompt: wtAction === 'prompt' ? wtTarget.trim() : '',
                         script_path: wtAction === 'script' ? wtTarget.trim() || null : null,
                         goal_loop_id: wtAction === 'goal_loop' ? wtTarget.trim() || null : null,
+                        workflow_slug: wtAction === 'workflow' ? wtTarget.trim() || null : null,
                       }),
                     })
                     setWtId('')
@@ -992,6 +1029,8 @@ export function AutomationView({
             </div>
           )}
         </div>
+
+        <WorkflowsPanel toast={toast} />
 
         <ShieldAuditPanel toast={toast} />
 

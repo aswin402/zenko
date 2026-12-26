@@ -687,6 +687,8 @@ impl SkillCompileTool {
             source: zenko_core::SkillSource::Global,
             triggers: triggers.clone(),
             allowed_tools: allowed_vec.clone(),
+            paths: Vec::new(),
+            context_mode: zenko_core::SkillContextMode::Inline,
             token_estimate: estimate_tokens(&raw_body),
             subfiles: Vec::new(),
             source_dir: None,
@@ -778,6 +780,19 @@ impl SkillCompileTool {
         };
 
         if !dry_run {
+            let exists_global = snapshots.get_global_skill(&draft_doc.slug)?.is_some();
+            let exists_builtin =
+                zenko_memory::builtin_skills::find_any_virtual_skill(&draft_doc.slug).is_some();
+            if exists_global || exists_builtin {
+                return Err(ZenkoError::PolicyDenied(format!(
+                    "Skill `{}` already exists ({}); pick a distinct `slug` or use `skill_manage(action=\"patch\")` instead of overwriting it with a draft.",
+                    draft_doc.slug,
+                    match exists_global {
+                        true => "global",
+                        false => "built-in",
+                    }
+                )));
+            }
             let (saved, _) = snapshots.create_skill_structured(
                 &draft_doc.slug,
                 Some(&title),

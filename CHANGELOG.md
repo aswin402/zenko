@@ -4,6 +4,28 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.320] - 2026-12-26
+
+Shipped **Phase 2: Unified Patch-First CRUD & Governance Parity for Skills & Workflows** (zero hardcoding, zero regex, zero `/commands`, zero production `.unwrap()`).
+
+### Virtual Default Skill Templates, Un-Starved Tier-2 Catalog & Full Skill Governance (`crates/zenko-core/src/{constants,types}.rs`, `crates/zenko-memory/src/{builtin_skills,snapshot,starter_packs,skill_*}.rs`)
+- **Eliminated Disk Seeding & Zombie Deletes:** Removed the 25-file `DEFAULT_SKILL_TEMPLATES` disk-seeding loop from `SnapshotManager::ensure_defaults()` and promoted them to virtual `SkillSource::Builtin` entries (`default_template_skills()` / `find_any_virtual_skill()`) with auto-derived triggers, skipping unmodified legacy disk copies automatically.
+- **Un-Starved Tier-2 `<available_skills>` Ranking:** Ordered `<available_skills>` deterministically as `Workspace > User Global > Curated Built-in / Starter Pack > Virtual Default Template` so all 14 curated built-in skills remain visible instead of being starved behind 25 templates; enforced deterministic `<slug>/SKILL.md` > `<slug>.md` precedence on disk.
+- **Structured Frontmatter & Metadata Patching:** Added `paths` and `context_mode` (`inline` | `fork`) to `SkillDoc` and YAML frontmatter parsing (also fixing multiline `description: |`/`>` blocks and YAML `false`/`no`/`off` booleans), plus `update_skill_metadata_guarded` (body-preserving metadata edits) and `patch_skill_subfile_with_secrets` (surgical subfile patches).
+- **Whole-Directory Subfile Rollback & Workspace Overrides:** Extended `snapshot_skill_before_edit` to save `.bundle.json` subfile archives alongside `SKILL.md` so `rollback_skill` restores directory skills losslessly; unified `toggle_skill`, `approve_skill`, `patch_skill_guarded`, `write_skill_subfile_with_secrets`, and `delete_skill` across global, workspace (`.overrides.json` with fail-closed security gate), and virtual built-in skills.
+
+### Hermes Read-Before-Write Invariant & Unified Skill Tools (`crates/zenko-tools/src/{context_tools,lib,skill_compile/mod}.rs`, `crates/zenko-runtime/src/runtime/{ipc,turn}.rs`)
+- **Enforced Read-Before-Write Guard (`ViewedSkillsTracker`):** Shared per-session viewed-skill tracker between `skill_view` and `skill_manage` so `patch`, `update_metadata`, `write_subfile`, `patch_subfile`, and `remove_subfile` require prior `skill_view(slug)` in the active session (freshly `create`d skills auto-mark viewed).
+- **Anti-Shadow Guard & Live Tool Linting:** Blocked `skill_manage(create)` and `skill_compile(compile)` from silently overwriting active global/built-in slugs; wired live `ToolRegistry` names into `SkillManageTool` for accurate `allowed_tools` lint validation; persisted `NOTE_KIND_SKILL_CRUD` for `skill_compile` as well.
+
+### Patch-First Workflow CRUD, Strict DAG/Policy Validation & Versioned Rollback (`crates/zenko-core/src/{constants,types,traits}.rs`, `crates/zenko-memory/src/workflows.rs`, `crates/zenko-tools/src/workflow_tool.rs`, `crates/zenko-runtime/src/runtime/{mod,bridges}.rs`)
+- **Strengthened DAG & Policy Validation:** Rejected `rollback_on_failure && !auto_checkpoint`, `on_fail_stage` on non-`VerifyGate`, self-loop retries, and non-earlier-wave back-edges in `validate_and_partition_workflow_waves`; enforced `ExecPolicy` validation via `AgentRuntime::validate_workflow_policy` at `validate`, `save`, `patch`, `approve`, and `rollback` time.
+- **Patch, Archive, Snapshots, Rollback & Trust Gate:** Added `WorkflowOverridesFile`, `.history/` versioned snapshots (`list_workflow_snapshots` / `rollback_workflow`), `patch_workflow`, `set_workflow_status` (built-in archive via `.overrides.json` + built-in delete protection), cross-scope shadow cleanup on `save_workflow`, and fail-closed `list_workflows_with_policy` / `get_workflow_with_policy`; exposed `patch`, `archive`, `snapshots`, and `rollback` in `workflow_tool`.
+
+### HTTP API & WebUI Parity (`crates/zenko-webui/src/{lib,api/memory_skills_automation}.rs`, `webui/src/{lib/types.ts,components/uistacks/agent-ops.tsx,components/views/{AutomationView,WorkflowsPanel,WorkflowEditorModal}.tsx}`)
+- **Full REST Parity:** Added `GET`/`PATCH /api/skills/{slug}`, `GET`/`PUT`/`PATCH`/`DELETE /api/skills/{slug}/subfile`, `PATCH /api/workflows/{slug}`, `GET /api/workflows/snapshots`, `GET /api/workflows/{slug}/snapshots`, and `POST /api/workflows/{slug}/rollback`.
+- **AutomationView & WorkflowsPanel Parity:** Mounted `WorkflowsPanel` (with Archive/Restore and Snapshots/Rollback controls) inside `AutomationView`, added `archived` status option in `WorkflowEditorModal`, and added DAG Workflow trigger support to Cron jobs (`kind: 'workflow'`), Workspace Watchers (`action: 'workflow'`), and Webhook Rules (`workflow_slug`).
+
 ## [0.1.319] - 2026-12-26
 
 Shipped **Phase 1: Knowledge Graph, ContextFS & Workflow Data Integrity, Cascade Hygiene & Session Isolation** (zero hardcoding, zero regex, zero `/commands`, zero production `.unwrap()`).

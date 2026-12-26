@@ -2762,7 +2762,30 @@ impl AgentRuntime {
         self.store.list_context_outcomes(limit)
     }
 
-    /// Lists all declarative workflows (Workspace > Global > Builtin) paired with live telemetry.
+    /// Validates every executable command in a workflow DAG against `ExecPolicy` at authoring/approval time.
+    pub fn validate_workflow_policy(&self, spec: &zenko_core::WorkflowSpec) -> Result<()> {
+        let cfg = self.config();
+        let _ = zenko_memory::validate_and_partition_workflow_waves(spec)?;
+        for st in &spec.stages {
+            match st.kind {
+                zenko_core::WorkflowStageKind::Deterministic
+                | zenko_core::WorkflowStageKind::VerifyGate => {
+                    crate::policy::evaluate_verify_command_safety(&cfg.policy, &st.command)
+                        .map_err(ZenkoError::PolicyDenied)?;
+                }
+                zenko_core::WorkflowStageKind::ParallelFanOut => {
+                    for argv in &st.parallel_commands {
+                        crate::policy::evaluate_verify_command_safety(&cfg.policy, argv)
+                            .map_err(ZenkoError::PolicyDenied)?;
+                    }
+                }
+                zenko_core::WorkflowStageKind::AgentLoop => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Lists all declarative workflows honoring workspace trust policy paired with live telemetry.
     pub fn list_workflows(
         &self,
         workspace_override: Option<&Path>,
@@ -2773,18 +2796,22 @@ impl AgentRuntime {
             .map(PathBuf::from)
             .unwrap_or_else(|| cfg.resolved_workspace_dir());
         let tel_map = self.store.workflow_telemetry_map().unwrap_or_default();
-        Ok(zenko_memory::list_workflows(&data_dir, &ws)
-            .into_iter()
-            .map(|wf| {
-                let tel = tel_map.get(&wf.slug).cloned().unwrap_or_else(|| {
-                    zenko_core::WorkflowTelemetry {
-                        slug: wf.slug.clone(),
-                        ..Default::default()
-                    }
-                });
-                (wf, tel)
-            })
-            .collect())
+        Ok(zenko_memory::list_workflows_with_policy(
+            &data_dir,
+            &ws,
+            cfg.skills.allow_workspace_overrides,
+        )
+        .into_iter()
+        .map(|wf| {
+            let tel = tel_map.get(&wf.slug).cloned().unwrap_or_else(|| {
+                zenko_core::WorkflowTelemetry {
+                    slug: wf.slug.clone(),
+                    ..Default::default()
+                }
+            });
+            (wf, tel)
+        })
+        .collect())
     }
 
     pub fn get_workflow(
@@ -2797,7 +2824,13 @@ impl AgentRuntime {
         let ws = workspace_override
             .map(PathBuf::from)
             .unwrap_or_else(|| cfg.resolved_workspace_dir());
-        Ok(zenko_memory::get_workflow(&data_dir, &ws, slug).map(|wf| {
+        Ok(zenko_memory::get_workflow_with_policy(
+            &data_dir,
+            &ws,
+            slug,
+            cfg.skills.allow_workspace_overrides,
+        )
+        .map(|wf| {
             let tel = self.store.workflow_telemetry_for(&wf.slug);
             (wf, tel)
         }))
@@ -2822,6 +2855,7 @@ impl AgentRuntime {
         spec: zenko_core::WorkflowSpec,
         workspace_scope: bool,
     ) -> Result<zenko_core::WorkflowSpec> {
+        self.validate_workflow_policy(&spec)?;
         let cfg = self.config();
         let data_dir = cfg.resolved_data_dir();
         let ws = workspace_override
@@ -2844,19 +2878,84 @@ impl AgentRuntime {
         Ok(saved)
     }
 
-    pub fn approve_workflow(
+    pub fn patch_workflow(
         &self,
         workspace_override: Option<&Path>,
         slug: &str,
+        patch: zenko_core::WorkflowPatchSpec,
+    ) -> Result<(
+        zenko_core::WorkflowSpec,
+        Option<zenko_core::WorkflowVersionSnapshot>,
+    )> {
+        let cfg = self.config();
+        let data_dir = cfg.resolved_data_dir();
+        let ws = workspace_override
+            .map(PathBuf::from)
+            .unwrap_or_else(|| cfg.resolved_workspace_dir());
+        let secrets = self.vault.all_values();
+        let (saved, snap) = zenko_memory::patch_workflow(&data_dir, &ws, slug, patch, &secrets)?;
+        if let Err(err) = self.validate_workflow_policy(&saved) {
+            if let Some(ref prev) = snap {
+                let _ = zenko_memory::rollback_workflow(&data_dir, &ws, &prev.id, &secrets);
+            }
+            return Err(err);
+        }
+        self.notify_workflow_updated(&saved.slug, "patch", saved.status.as_str());
+        Ok((saved, snap))
+    }
+
+    pub fn set_workflow_status(
+        &self,
+        workspace_override: Option<&Path>,
+        slug: &str,
+        status: zenko_core::WorkflowStatus,
     ) -> Result<zenko_core::WorkflowSpec> {
         let cfg = self.config();
         let data_dir = cfg.resolved_data_dir();
         let ws = workspace_override
             .map(PathBuf::from)
             .unwrap_or_else(|| cfg.resolved_workspace_dir());
-        let approved = zenko_memory::approve_workflow(&data_dir, &ws, slug)?;
-        self.notify_workflow_updated(&approved.slug, "approve", approved.status.as_str());
-        Ok(approved)
+        if status == zenko_core::WorkflowStatus::Active
+            && let Some(candidate) = zenko_memory::get_workflow(&data_dir, &ws, slug)
+        {
+            self.validate_workflow_policy(&candidate)?;
+        }
+        let updated = zenko_memory::set_workflow_status(&data_dir, &ws, slug, status)?;
+        self.notify_workflow_updated(&updated.slug, status.as_str(), updated.status.as_str());
+        Ok(updated)
+    }
+
+    pub fn approve_workflow(
+        &self,
+        workspace_override: Option<&Path>,
+        slug: &str,
+    ) -> Result<zenko_core::WorkflowSpec> {
+        self.set_workflow_status(workspace_override, slug, zenko_core::WorkflowStatus::Active)
+    }
+
+    pub fn list_workflow_snapshots(
+        &self,
+        slug: Option<&str>,
+    ) -> Result<Vec<zenko_core::WorkflowVersionSnapshot>> {
+        let data_dir = self.config().resolved_data_dir();
+        zenko_memory::list_workflow_snapshots(&data_dir, slug)
+    }
+
+    pub fn rollback_workflow(
+        &self,
+        workspace_override: Option<&Path>,
+        snapshot_id: &str,
+    ) -> Result<zenko_core::WorkflowSpec> {
+        let cfg = self.config();
+        let data_dir = cfg.resolved_data_dir();
+        let ws = workspace_override
+            .map(PathBuf::from)
+            .unwrap_or_else(|| cfg.resolved_workspace_dir());
+        let secrets = self.vault.all_values();
+        let restored = zenko_memory::rollback_workflow(&data_dir, &ws, snapshot_id, &secrets)?;
+        self.validate_workflow_policy(&restored)?;
+        self.notify_workflow_updated(&restored.slug, "rollback", restored.status.as_str());
+        Ok(restored)
     }
 
     pub fn delete_workflow(

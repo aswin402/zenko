@@ -8,8 +8,8 @@ use crate::types::{
     ModelInfo, OrchestrateControlReceipt, OrchestrateControlRequest, RepoMicroSkill, SessionTask,
     SessionTaskPatch, SubagentRecord, SubagentSpawnRequest, TaskKind, TokenEconomyReport,
     ToolAvailabilityContext, ToolConcurrency, ToolExposure, ToolOutput, ToolSet, ToolSetSummary,
-    ToolSpec, WorkflowRunRecord, WorkflowSpec, WorkflowTelemetry, WorktreeDiffReport,
-    WorktreePruneReport,
+    ToolSpec, WorkflowPatchSpec, WorkflowRunRecord, WorkflowSpec, WorkflowStatus,
+    WorkflowTelemetry, WorkflowVersionSnapshot, WorktreeDiffReport, WorktreePruneReport,
 };
 use async_trait::async_trait;
 use futures_core::Stream;
@@ -684,8 +684,31 @@ pub trait WorkflowBridge: Send + Sync {
         spec: WorkflowSpec,
         workspace_scope: bool,
     ) -> Result<WorkflowSpec>;
+    fn patch_workflow(
+        &self,
+        workspace_dir: &Path,
+        slug: &str,
+        patch: WorkflowPatchSpec,
+    ) -> Result<(WorkflowSpec, Option<WorkflowVersionSnapshot>)>;
+    fn set_workflow_status(
+        &self,
+        workspace_dir: &Path,
+        slug: &str,
+        status: WorkflowStatus,
+    ) -> Result<WorkflowSpec>;
     fn approve_workflow(&self, workspace_dir: &Path, slug: &str) -> Result<WorkflowSpec>;
     fn delete_workflow(&self, workspace_dir: &Path, slug: &str) -> Result<bool>;
+    fn validate_workflow_policy(&self, spec: &WorkflowSpec) -> Result<()>;
+    fn list_workflow_snapshots(
+        &self,
+        workspace_dir: &Path,
+        slug: Option<&str>,
+    ) -> Result<Vec<WorkflowVersionSnapshot>>;
+    fn rollback_workflow(
+        &self,
+        workspace_dir: &Path,
+        snapshot_id: &str,
+    ) -> Result<WorkflowSpec>;
     fn list_workflow_runs(
         &self,
         slug: Option<&str>,

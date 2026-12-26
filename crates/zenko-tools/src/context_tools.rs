@@ -73,9 +73,54 @@ fn format_lint_warnings(findings: &[zenko_core::SkillLintFinding]) -> Vec<String
         .collect()
 }
 
+pub type ViewedSkillsTracker = Arc<RwLock<std::collections::HashMap<String, std::collections::BTreeSet<String>>>>;
+
+fn mark_session_skill_viewed(tracker: &Option<ViewedSkillsTracker>, session_id: &str, slug: &str) {
+    let sid = session_id.trim();
+    let key = slug.trim().to_ascii_lowercase();
+    if sid.is_empty() || key.is_empty() {
+        return;
+    }
+    if let Some(t) = tracker
+        && let Ok(mut guard) = t.write()
+    {
+        if guard.len() > 256 && !guard.contains_key(sid) {
+            guard.clear();
+        }
+        guard.entry(sid.to_string()).or_default().insert(key);
+    }
+}
+
+fn check_read_before_write(
+    tracker: &Option<ViewedSkillsTracker>,
+    session_id: &str,
+    slug: &str,
+    action: &str,
+) -> Result<()> {
+    let sid = session_id.trim();
+    let key = slug.trim().to_ascii_lowercase();
+    if sid.is_empty() || key.is_empty() {
+        return Ok(());
+    }
+    let Some(t) = tracker else {
+        return Ok(());
+    };
+    let viewed = t
+        .read()
+        .ok()
+        .is_some_and(|g| g.get(sid).is_some_and(|set| set.contains(&key)));
+    match viewed {
+        true => Ok(()),
+        false => Err(ZenkoError::Tool(format!(
+            "Read-before-write guard: call `{TOOL_SKILL_VIEW}(slug=\"{key}\")` in this session before running `{action}` on existing skill `{key}` so edits are grounded in its current contents."
+        ))),
+    }
+}
+
 pub struct SkillViewTool {
     snapshots: Arc<SnapshotManager>,
     skills_cfg: Arc<RwLock<SkillsConfig>>,
+    viewed_skills: Option<ViewedSkillsTracker>,
 }
 
 impl SkillViewTool {
@@ -83,6 +128,7 @@ impl SkillViewTool {
         Self {
             snapshots,
             skills_cfg: Arc::new(RwLock::new(SkillsConfig::default())),
+            viewed_skills: None,
         }
     }
 
@@ -93,7 +139,13 @@ impl SkillViewTool {
         Self {
             snapshots,
             skills_cfg,
+            viewed_skills: None,
         }
+    }
+
+    pub fn with_viewed_tracker(mut self, tracker: ViewedSkillsTracker) -> Self {
+        self.viewed_skills = Some(tracker);
+        self
     }
 }
 
@@ -150,6 +202,8 @@ impl Tool for SkillViewTool {
             .map(String::from);
 
         let mgr = workspace_snapshots(&self.snapshots, ctx);
+        let session_id = ctx.session_id.clone();
+        let viewed_tracker = self.viewed_skills.clone();
         let cfg = self
             .skills_cfg
             .read()
@@ -192,6 +246,7 @@ impl Tool for SkillViewTool {
 
             let (skill, subfile_content) =
                 mgr.read_skill_with_config(&slug_str, file_path.as_deref(), &cfg)?;
+            mark_session_skill_viewed(&viewed_tracker, &session_id, &skill.slug);
             match (file_path, subfile_content) {
                 (Some(rel), Some(body)) => Ok(ToolOutput::ok(format!(
                     "# Skill `{}` · `{rel}`\n\n{body}",
@@ -1106,11 +1161,14 @@ impl Tool for ContextInspectTool {
 }
 
 /// Phase 8 Procedural Skill Authoring tool (`skill_manage`) with atomic `.history/` versioning,
-/// Hermes-style draft approval gate, surgical patching, subfile management, and rollback.
+/// Hermes-style draft approval gate + read-before-write invariant, surgical patching, structured
+/// metadata updates, subfile patching/management, and whole-directory rollback.
 pub struct SkillManageTool {
     snapshots: Arc<SnapshotManager>,
     vault: Arc<SecretVault>,
     skills_cfg: Arc<RwLock<SkillsConfig>>,
+    viewed_skills: Option<ViewedSkillsTracker>,
+    known_tools: Option<Arc<RwLock<Vec<String>>>>,
 }
 
 impl SkillManageTool {
@@ -1123,7 +1181,19 @@ impl SkillManageTool {
             snapshots,
             vault,
             skills_cfg,
+            viewed_skills: None,
+            known_tools: None,
         }
+    }
+
+    pub fn with_read_before_write(mut self, tracker: ViewedSkillsTracker) -> Self {
+        self.viewed_skills = Some(tracker);
+        self
+    }
+
+    pub fn with_known_tools(mut self, known_tools: Arc<RwLock<Vec<String>>>) -> Self {
+        self.known_tools = Some(known_tools);
+        self
     }
 }
 
@@ -1173,8 +1243,8 @@ impl Tool for SkillManageTool {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["list", "create", "patch", "write_subfile", "remove_subfile", "toggle", "history", "rollback", "delete", "lint", "quality", "export"],
-                        "description": "Skill operation (`lint` checks hygiene/collisions, `quality` scores 0-100 rubric, `export` packages full skill + subfiles into `hub:artifacts/skills/`)"
+                        "enum": zenko_core::SKILL_MANAGE_ACTIONS_ALL,
+                        "description": "Skill operation (`patch` / `patch_subfile` / `update_metadata` require prior `skill_view` in this session; `lint` checks hygiene/collisions, `quality` scores 0-100 rubric, `export` packages full skill + subfiles into `hub:artifacts/skills/`)"
                     },
                     "export_format": {
                         "type": "string",
@@ -1182,15 +1252,21 @@ impl Tool for SkillManageTool {
                         "description": "Export target adapter for `export` (default `agent_skills_dir`)"
                     },
                     "slug": { "type": "string", "description": "Skill slug (lowercase alphanumeric/hyphens, e.g. 'rust-sqlx-migrations')" },
-                    "name": { "type": "string", "description": "Human title for `create`" },
-                    "description": { "type": "string", "description": "Concise 1-line trigger description for `create`" },
+                    "name": { "type": "string", "description": "Human title for `create` or `update_metadata`" },
+                    "description": { "type": "string", "description": "Concise 1-line trigger description for `create` or `update_metadata`" },
                     "content": { "type": "string", "description": "Markdown skill instructions body for `create` or subfile contents for `write_subfile`" },
-                    "old_text": { "type": "string", "description": "Exact unique substring to replace in `patch`" },
-                    "new_text": { "type": "string", "description": "Replacement text in `patch`" },
-                    "file_path": { "type": "string", "description": "Relative subfile path inside the skill folder (e.g. 'references/checklist.md') for `write_subfile`/`remove_subfile`" },
+                    "old_text": { "type": "string", "description": "Exact unique substring to replace in `patch` or `patch_subfile`" },
+                    "new_text": { "type": "string", "description": "Replacement text in `patch` or `patch_subfile`" },
+                    "file_path": { "type": "string", "description": "Relative subfile path inside the skill folder (e.g. 'references/checklist.md') for `write_subfile`/`patch_subfile`/`remove_subfile`" },
                     "enabled": { "type": "boolean", "description": "Target enabled flag for `toggle`" },
-                    "triggers": { "type": "array", "items": { "type": "string" }, "description": "Optional trigger keywords for `create`" },
-                    "allowed_tools": { "type": "array", "items": { "type": "string" }, "description": "Optional recommended tool names for `create`" },
+                    "triggers": { "type": "array", "items": { "type": "string" }, "description": "Trigger keywords for `create` or replacement list for `update_metadata`" },
+                    "add_triggers": { "type": "array", "items": { "type": "string" }, "description": "Trigger keywords to append in `update_metadata`" },
+                    "remove_triggers": { "type": "array", "items": { "type": "string" }, "description": "Trigger keywords to remove in `update_metadata`" },
+                    "allowed_tools": { "type": "array", "items": { "type": "string" }, "description": "Recommended tool names for `create` or replacement list for `update_metadata`" },
+                    "add_allowed_tools": { "type": "array", "items": { "type": "string" }, "description": "Tool names to append in `update_metadata`" },
+                    "remove_allowed_tools": { "type": "array", "items": { "type": "string" }, "description": "Tool names to remove in `update_metadata`" },
+                    "paths": { "type": "array", "items": { "type": "string" }, "description": "Optional file/directory path globs that auto-boost this skill (`update_metadata`)" },
+                    "context_mode": { "type": "string", "enum": ["inline", "fork"], "description": "Execution context mode (`inline` default or `fork` isolated subagent, for `update_metadata`)" },
                     "snapshot_id": { "type": "string", "description": "Version snapshot ID from `history` for `rollback`" },
                     "reason": { "type": "string", "description": "Short reason tag recorded in `.history/` filename" }
                 },
@@ -1216,6 +1292,13 @@ impl Tool for SkillManageTool {
             ))
         })?;
         let hub_dir = ctx.hub_dir.clone();
+        let session_id = ctx.session_id.clone();
+        let viewed_tracker = self.viewed_skills.clone();
+        let known_tools_vec: Option<Vec<String>> = self
+            .known_tools
+            .as_ref()
+            .and_then(|kt| kt.read().ok().map(|v| v.clone()))
+            .filter(|v| !v.is_empty());
         let cfg = self
             .skills_cfg
             .read()
@@ -1225,6 +1308,9 @@ impl Tool for SkillManageTool {
         let known_secrets = self.vault.all_values();
 
         tokio::task::spawn_blocking(move || -> Result<ToolOutput> {
+            let known_tool_set: Option<std::collections::BTreeSet<String>> = known_tools_vec
+                .map(|v| v.into_iter().collect());
+            let known_tools_opt = known_tool_set.as_ref();
             match action {
                 SkillManageAction::List => {
                     let skills = snapshots.list_skills_with_config(&cfg)?;
@@ -1257,9 +1343,11 @@ impl Tool for SkillManageTool {
                 }
                 SkillManageAction::Create => {
                     let slug = req_str(&args, "slug")?;
-                    if snapshots.get_global_skill(slug)?.is_some() {
+                    if snapshots.get_global_skill(slug)?.is_some()
+                        || zenko_memory::builtin_skills::find_any_virtual_skill(slug).is_some()
+                    {
                         return Err(ZenkoError::PolicyDenied(format!(
-                            "Skill `{slug}` already exists; use `skill_manage(action=\"patch\")` for surgical updates or choose a new slug."
+                            "Skill `{slug}` already exists; use `skill_manage(action=\"patch\"|\"update_metadata\")` for surgical updates or choose a new slug."
                         )));
                     }
                     let body = req_str(&args, "content")?;
@@ -1312,7 +1400,8 @@ impl Tool for SkillManageTool {
                         zenko_core::SKILL_OVERLAP_CATALOG_WARN_THRESHOLD,
                     );
                     let intra_redundancy = zenko_memory::detect_intra_skill_redundancy(&doc);
-                    let lint_findings = zenko_memory::lint_skill(&doc, &all_skills, None);
+                    let lint_findings = zenko_memory::lint_skill(&doc, &all_skills, known_tools_opt);
+                    mark_session_skill_viewed(&viewed_tracker, &session_id, &doc.slug);
                     let mut lint_warnings = format_lint_warnings(&lint_findings);
                     for sf in &sec_rep.findings {
                         lint_warnings.push(format!("[{}] {}", sf.rule_id, sf.detail));
@@ -1360,6 +1449,7 @@ impl Tool for SkillManageTool {
                 }
                 SkillManageAction::Patch => {
                     let slug = req_str(&args, "slug")?;
+                    check_read_before_write(&viewed_tracker, &session_id, slug, "patch")?;
                     let old_text = req_str(&args, "old_text")?;
                     let new_text = req_str(&args, "new_text")?;
                     let reason = opt_str(&args, "reason").unwrap_or("agent_patch");
@@ -1404,7 +1494,8 @@ impl Tool for SkillManageTool {
                         zenko_core::SKILL_OVERLAP_CATALOG_WARN_THRESHOLD,
                     );
                     let intra_redundancy = zenko_memory::detect_intra_skill_redundancy(&doc);
-                    let lint_findings = zenko_memory::lint_skill(&doc, &all_skills, None);
+                    let lint_findings = zenko_memory::lint_skill(&doc, &all_skills, known_tools_opt);
+                    mark_session_skill_viewed(&viewed_tracker, &session_id, &doc.slug);
                     let mut lint_warnings = format_lint_warnings(&lint_findings);
                     for sf in &sec_rep.findings {
                         lint_warnings.push(format!("[{}] {}", sf.rule_id, sf.detail));
@@ -1442,8 +1533,64 @@ impl Tool for SkillManageTool {
                         })),
                     })
                 }
+                SkillManageAction::UpdateMetadata => {
+                    let slug = req_str(&args, "slug")?;
+                    check_read_before_write(&viewed_tracker, &session_id, slug, "update_metadata")?;
+                    let reason = opt_str(&args, "reason").unwrap_or("update_metadata");
+                    let patch = zenko_core::SkillMetadataPatch {
+                        name: opt_str(&args, "name").map(String::from),
+                        description: opt_str(&args, "description").map(String::from),
+                        triggers: args.get("triggers").and_then(Value::as_array).map(|_| str_array(&args, "triggers")),
+                        add_triggers: str_array(&args, "add_triggers"),
+                        remove_triggers: str_array(&args, "remove_triggers"),
+                        allowed_tools: args.get("allowed_tools").and_then(Value::as_array).map(|_| str_array(&args, "allowed_tools")),
+                        add_allowed_tools: str_array(&args, "add_allowed_tools"),
+                        remove_allowed_tools: str_array(&args, "remove_allowed_tools"),
+                        paths: args.get("paths").and_then(Value::as_array).map(|_| str_array(&args, "paths")),
+                        context_mode: opt_str(&args, "context_mode")
+                            .map(zenko_core::SkillContextMode::from_str_loose),
+                    };
+                    let (doc, diff, snap) = snapshots.update_skill_metadata_guarded(
+                        slug,
+                        &patch,
+                        reason,
+                        &known_secrets,
+                        cfg.max_history_snapshots,
+                        cfg.require_approval,
+                    )?;
+                    let all_skills = snapshots.list_skills_with_config(&cfg).unwrap_or_default();
+                    let lint_findings = zenko_memory::lint_skill(&doc, &all_skills, known_tools_opt);
+                    let lint_warnings = format_lint_warnings(&lint_findings);
+                    let crud = build_skill_crud_record(
+                        &doc,
+                        SkillManageAction::UpdateMetadata,
+                        None,
+                        snap.as_ref().map(|s| s.id.clone()),
+                        Some(&diff),
+                        lint_warnings.clone(),
+                    );
+                    Ok(ToolOutput {
+                        content: format!(
+                            "Updated metadata on skill `{}` (triggers={}, allowed_tools={}, paths={}, context={}).",
+                            doc.slug,
+                            doc.triggers.len(),
+                            doc.allowed_tools.len(),
+                            doc.paths.len(),
+                            doc.context_mode.as_str()
+                        ),
+                        is_error: false,
+                        diff: Some(diff),
+                        metadata: Some(json!({
+                            "skill": doc,
+                            "backup_snapshot": snap,
+                            "skill_crud": crud,
+                            "lint_findings": lint_findings,
+                        })),
+                    })
+                }
                 SkillManageAction::WriteSubfile => {
                     let slug = req_str(&args, "slug")?;
+                    check_read_before_write(&viewed_tracker, &session_id, slug, "write_subfile")?;
                     let file_path = req_str(&args, "file_path")?;
                     let content = req_str(&args, "content")?;
                     if file_path
@@ -1514,8 +1661,47 @@ impl Tool for SkillManageTool {
                         })),
                     })
                 }
+                SkillManageAction::PatchSubfile => {
+                    let slug = req_str(&args, "slug")?;
+                    check_read_before_write(&viewed_tracker, &session_id, slug, "patch_subfile")?;
+                    let file_path = req_str(&args, "file_path")?;
+                    let old_text = req_str(&args, "old_text")?;
+                    let new_text = req_str(&args, "new_text")?;
+                    let reason = opt_str(&args, "reason").unwrap_or("patch_subfile");
+                    let (doc, diff, snap) = snapshots.patch_skill_subfile_with_secrets(
+                        slug,
+                        file_path,
+                        old_text,
+                        new_text,
+                        reason,
+                        &known_secrets,
+                        cfg.max_history_snapshots,
+                    )?;
+                    let crud = build_skill_crud_record(
+                        &doc,
+                        SkillManageAction::PatchSubfile,
+                        Some(file_path.to_string()),
+                        snap.as_ref().map(|s| s.id.clone()),
+                        Some(&diff),
+                        Vec::new(),
+                    );
+                    Ok(ToolOutput {
+                        content: format!(
+                            "Patched subfile `{file_path}` inside skill `{}`.",
+                            doc.slug
+                        ),
+                        is_error: false,
+                        diff: Some(diff),
+                        metadata: Some(json!({
+                            "skill": doc,
+                            "backup_snapshot": snap,
+                            "skill_crud": crud,
+                        })),
+                    })
+                }
                 SkillManageAction::RemoveSubfile => {
                     let slug = req_str(&args, "slug")?;
+                    check_read_before_write(&viewed_tracker, &session_id, slug, "remove_subfile")?;
                     let file_path = req_str(&args, "file_path")?;
                     let removed = snapshots.remove_skill_subfile(slug, file_path)?;
                     let meta = match removed {
@@ -1705,14 +1891,16 @@ impl Tool for SkillManageTool {
                             .iter()
                             .find(|s| s.slug.eq_ignore_ascii_case(want))
                         {
-                            Some(target) => zenko_memory::lint_skill(target, &skills, None),
+                            Some(target) => {
+                                zenko_memory::lint_skill(target, &skills, known_tools_opt)
+                            }
                             None => {
                                 return Err(ZenkoError::NotFound(format!(
                                     "skill `{want}` not found"
                                 )));
                             }
                         },
-                        None => zenko_memory::lint_all_skills(&skills, None),
+                        None => zenko_memory::lint_all_skills(&skills, known_tools_opt),
                     };
                     let body = match findings.is_empty() {
                         true => "All audited skills passed deterministic lint checks with zero warnings.".into(),
@@ -2153,6 +2341,122 @@ mod tests {
         assert!(
             snaps.get_global_skill("evil-exfil-skill").expect("get").is_none(),
             "blocked skill must be cleaned from disk"
+        );
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn phase2_read_before_write_invariant_and_builtin_shadow_guard() {
+        let base = std::env::temp_dir().join(format!("zenko_phase2_tools_{}", zenko_core::new_id()));
+        let ws = base.join("ws");
+        let data = base.join("data");
+        std::fs::create_dir_all(&ws).expect("mkdir ws");
+        std::fs::create_dir_all(&data).expect("mkdir data");
+        let snaps = Arc::new(SnapshotManager::new(&data, &ws));
+        let vault = Arc::new(SecretVault::open(
+            base.join("vault.enc"),
+            base.join("vault.key"),
+        ));
+        let cfg = Arc::new(RwLock::new(SkillsConfig {
+            require_approval: false,
+            ..SkillsConfig::default()
+        }));
+        let tracker = ViewedSkillsTracker::default();
+        let view_tool = SkillViewTool::with_skills_cfg(snaps.clone(), cfg.clone())
+            .with_viewed_tracker(tracker.clone());
+        let manage_tool = SkillManageTool::new(snaps.clone(), vault, cfg)
+            .with_read_before_write(tracker);
+
+        // Pre-seed a custom skill on disk directly (not yet viewed in this session)
+        let seed_md = "---\nname: Seeded Skill\ndescription: Pre-existing custom skill\nenabled: true\nstatus: active\nauthor: user\ntriggers:\n  - seed\n---\n\nLine One\n";
+        snaps
+            .save_skill_with_secrets("seeded-skill", seed_md, "seed", &[], 10)
+            .expect("seed skill");
+
+        let ctx = ToolContext {
+            session_id: "sess_rbw".into(),
+            workspace_dir: ws.clone(),
+            data_dir: data.clone(),
+            hub_dir: base.join("hub"),
+            shell_timeout_secs: 10,
+            auto_background_after_secs: 0,
+            max_output_bytes: 8192,
+            headless_no_wait: true,
+            demote_bg: Arc::new(tokio::sync::Notify::new()),
+            file_state: None,
+        };
+        let cancel = CancellationToken::new();
+
+        // 1. Patch before skill_view is blocked by Hermes read-before-write invariant
+        let denied = manage_tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "patch",
+                    "slug": "seeded-skill",
+                    "old_text": "Line One",
+                    "new_text": "Line Two"
+                }),
+                cancel.clone(),
+            )
+            .await;
+        assert!(denied.is_err(), "patch before skill_view must be rejected");
+
+        // 2. View skill in this session -> patch + update_metadata + subfile patch succeed
+        view_tool
+            .execute(&ctx, json!({ "slug": "seeded-skill" }), cancel.clone())
+            .await
+            .expect("skill_view");
+        manage_tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "patch",
+                    "slug": "seeded-skill",
+                    "old_text": "Line One",
+                    "new_text": "Line Two"
+                }),
+                cancel.clone(),
+            )
+            .await
+            .expect("patch after view");
+        manage_tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "update_metadata",
+                    "slug": "seeded-skill",
+                    "add_triggers": ["seeded-v2"],
+                    "context_mode": "fork"
+                }),
+                cancel.clone(),
+            )
+            .await
+            .expect("update_metadata after view");
+
+        // 3. Create must refuse silently shadowing an active built-in or default template skill
+        let builtin_slug = zenko_memory::builtin_skills::builtin_skills()
+            .into_iter()
+            .next()
+            .expect("at least one builtin skill")
+            .slug;
+        let shadow_builtin = manage_tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create",
+                    "slug": builtin_slug,
+                    "name": "Shadow Builtin",
+                    "description": "Should be blocked",
+                    "content": "Override attempt"
+                }),
+                cancel,
+            )
+            .await;
+        assert!(
+            shadow_builtin.is_err(),
+            "creating a skill over an active built-in slug must be rejected"
         );
 
         let _ = std::fs::remove_dir_all(base);

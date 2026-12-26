@@ -619,6 +619,8 @@ mod tests {
             source: SkillSource::Workspace,
             triggers: vec!["billing".into()],
             allowed_tools: vec![],
+            paths: vec![],
+            context_mode: zenko_core::SkillContextMode::Inline,
             token_estimate: 50,
             subfiles: vec![],
             source_dir: None,

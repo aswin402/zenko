@@ -143,7 +143,9 @@ pub use turboquant::{
     PreparedTurboQuery, TurboQuantCodec, TurboQuantVector, fwht_inplace, normalize_turboquant_dim,
 };
 pub use workflows::{
-    approve_workflow, builtin_workflows, delete_workflow, get_workflow, list_workflows,
-    match_relevant_workflows, render_workflow_markdown, sanitize_workflow_slug, save_workflow,
-    validate_and_order_workflow, validate_and_partition_workflow_waves,
+    approve_workflow, builtin_workflows, delete_workflow, get_workflow, get_workflow_with_policy,
+    list_workflow_snapshots, list_workflows, list_workflows_with_policy, match_relevant_workflows,
+    patch_workflow, render_workflow_markdown, rollback_workflow, sanitize_workflow_slug,
+    save_workflow, set_workflow_status, validate_and_order_workflow,
+    validate_and_partition_workflow_waves,
 };

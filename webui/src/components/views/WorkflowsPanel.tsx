@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Activity,
+  Archive,
   Check,
   Copy,
   Download,
   GitBranch,
+  History,
   Layers,
   Pencil,
   PlayIcon,
@@ -25,6 +27,7 @@ import type {
   WorkflowRunRecord,
   WorkflowSpec,
   WorkflowTelemetry,
+  WorkflowVersionSnapshot,
 } from '@/lib/types'
 import { SmoothCaretInput } from '@/components/skiperui/smooth-caret'
 import { StarterPacksPanel } from './StarterPacksPanel'
@@ -72,6 +75,8 @@ export function WorkflowsPanel({
   const [evalRunning, setEvalRunning] = useState(false)
   const [packBusy, setPackBusy] = useState(false)
   const [starterPacksOpen, setStarterPacksOpen] = useState(false)
+  const [historySlug, setHistorySlug] = useState<string | null>(null)
+  const [snapshotsBySlug, setSnapshotsBySlug] = useState<Record<string, WorkflowVersionSnapshot[]>>({})
   const packInputRef = useRef<HTMLInputElement | null>(null)
 
   const refresh = useCallback(async () => {
@@ -188,6 +193,58 @@ export function WorkflowsPanel({
       await refresh()
     } catch (e: any) {
       toast(e?.message || 'Failed to delete workflow', 'error')
+    }
+  }
+
+  const handleToggleArchive = async (wf: WorkflowSpec) => {
+    const nextStatus = wf.status === 'archived' ? 'active' : 'archived'
+    try {
+      await api(`/api/workflows/${encodeURIComponent(wf.slug)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: nextStatus }),
+      })
+      toast(
+        nextStatus === 'archived'
+          ? `Archived workflow ${wf.slug}`
+          : `Restored workflow ${wf.slug} to active`,
+        'success',
+      )
+      await refresh()
+    } catch (e: any) {
+      toast(e?.message || 'Failed to update workflow status', 'error')
+    }
+  }
+
+  const handleToggleHistory = async (slug: string) => {
+    if (historySlug === slug) {
+      setHistorySlug(null)
+      return
+    }
+    setHistorySlug(slug)
+    try {
+      const res = await api<{ snapshots: WorkflowVersionSnapshot[] }>(
+        `/api/workflows/${encodeURIComponent(slug)}/snapshots`,
+      )
+      setSnapshotsBySlug((prev) => ({ ...prev, [slug]: res.snapshots ?? [] }))
+    } catch (e: any) {
+      toast(e?.message || 'Failed to load workflow snapshots', 'error')
+    }
+  }
+
+  const handleRollback = async (slug: string, snapshotId: string) => {
+    try {
+      await api(`/api/workflows/${encodeURIComponent(slug)}/rollback`, {
+        method: 'POST',
+        body: JSON.stringify({ snapshot_id: snapshotId }),
+      })
+      toast(`Rolled back ${slug} to ${snapshotId}`, 'success')
+      await refresh()
+      const res = await api<{ snapshots: WorkflowVersionSnapshot[] }>(
+        `/api/workflows/${encodeURIComponent(slug)}/snapshots`,
+      )
+      setSnapshotsBySlug((prev) => ({ ...prev, [slug]: res.snapshots ?? [] }))
+    } catch (e: any) {
+      toast(e?.message || 'Failed to roll back workflow', 'error')
     }
   }
 
@@ -328,7 +385,10 @@ export function WorkflowsPanel({
         <div className="flex flex-col gap-2">
           {items.map(([wf, tel]) => {
             const isDraft = wf.status === 'draft'
+            const isArchived = wf.status === 'archived'
             const isRunning = runningSlug === wf.slug
+            const isHistoryOpen = historySlug === wf.slug
+            const snaps = snapshotsBySlug[wf.slug] ?? []
             return (
               <div
                 key={wf.slug}
@@ -388,7 +448,7 @@ export function WorkflowsPanel({
                         Approve
                       </button>
                     )}
-                    {!isDraft && (
+                    {!isDraft && !isArchived && (
                       <button
                         type="button"
                         disabled={runningSlug !== null}
@@ -401,6 +461,14 @@ export function WorkflowsPanel({
                     )}
                     <button
                       type="button"
+                      onClick={() => void handleToggleArchive(wf)}
+                      className="z-btn z-btn-ghost z-btn-sm"
+                      title={isArchived ? 'Restore workflow to active' : 'Archive workflow'}
+                    >
+                      <Archive size={11.5} />
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setEditorState({ mode: 'fork', workflow: wf })}
                       className="z-btn z-btn-ghost z-btn-sm"
                       title="Fork workflow into a customizable copy"
@@ -409,6 +477,18 @@ export function WorkflowsPanel({
                     </button>
                     {wf.source !== 'builtin' && (
                       <>
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleHistory(wf.slug)}
+                          className={
+                            isHistoryOpen
+                              ? 'z-btn z-btn-vermilion-soft z-btn-sm'
+                              : 'z-btn z-btn-ghost z-btn-sm'
+                          }
+                          title="Version snapshots & rollback"
+                        >
+                          <History size={11.5} />
+                        </button>
                         <button
                           type="button"
                           onClick={() => setEditorState({ mode: 'edit', workflow: wf })}
@@ -448,6 +528,41 @@ export function WorkflowsPanel({
                     </span>
                   ))}
                 </div>
+
+                {isHistoryOpen && (
+                  <div className="mt-1 flex flex-col gap-1 border-t border-[var(--border)] pt-2">
+                    <span className="font-mono text-[10px] text-[var(--muted)]">
+                      Snapshots ({snaps.length})
+                    </span>
+                    {snaps.length === 0 ? (
+                      <span className="font-mono text-[10.5px] text-[var(--muted)]">
+                        No snapshots recorded yet — snapshots are created automatically before edits.
+                      </span>
+                    ) : (
+                      snaps.map((snap) => (
+                        <div
+                          key={snap.id}
+                          className="flex items-center justify-between gap-2 rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-1 font-mono text-[10.5px]"
+                        >
+                          <span className="min-w-0 flex-1 truncate text-[var(--fg)]">
+                            {snap.id}
+                            <span className="ml-2 text-[var(--muted)]">
+                              {snap.reason} · {snap.size_bytes}B
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void handleRollback(wf.slug, snap.id)}
+                            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-[var(--accent)]/40 px-1.5 py-0.5 text-[10px] text-[var(--accent)] transition-colors hover:border-[var(--accent)]"
+                          >
+                            <RotateCcw size={10} />
+                            Rollback
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
               </div>
             )
           })}

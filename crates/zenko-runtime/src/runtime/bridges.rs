@@ -1239,6 +1239,29 @@ impl zenko_core::WorkflowBridge for RuntimeWorkflowBridge {
         rt.save_workflow(Some(workspace_dir), spec, workspace_scope)
     }
 
+    fn patch_workflow(
+        &self,
+        workspace_dir: &Path,
+        slug: &str,
+        patch: zenko_core::WorkflowPatchSpec,
+    ) -> Result<(
+        zenko_core::WorkflowSpec,
+        Option<zenko_core::WorkflowVersionSnapshot>,
+    )> {
+        let rt = self.upgrade()?;
+        rt.patch_workflow(Some(workspace_dir), slug, patch)
+    }
+
+    fn set_workflow_status(
+        &self,
+        workspace_dir: &Path,
+        slug: &str,
+        status: zenko_core::WorkflowStatus,
+    ) -> Result<zenko_core::WorkflowSpec> {
+        let rt = self.upgrade()?;
+        rt.set_workflow_status(Some(workspace_dir), slug, status)
+    }
+
     fn approve_workflow(
         &self,
         workspace_dir: &Path,
@@ -1251,6 +1274,29 @@ impl zenko_core::WorkflowBridge for RuntimeWorkflowBridge {
     fn delete_workflow(&self, workspace_dir: &Path, slug: &str) -> Result<bool> {
         let rt = self.upgrade()?;
         rt.delete_workflow(Some(workspace_dir), slug)
+    }
+
+    fn validate_workflow_policy(&self, spec: &zenko_core::WorkflowSpec) -> Result<()> {
+        let rt = self.upgrade()?;
+        rt.validate_workflow_policy(spec)
+    }
+
+    fn list_workflow_snapshots(
+        &self,
+        _workspace_dir: &Path,
+        slug: Option<&str>,
+    ) -> Result<Vec<zenko_core::WorkflowVersionSnapshot>> {
+        let rt = self.upgrade()?;
+        rt.list_workflow_snapshots(slug)
+    }
+
+    fn rollback_workflow(
+        &self,
+        workspace_dir: &Path,
+        snapshot_id: &str,
+    ) -> Result<zenko_core::WorkflowSpec> {
+        let rt = self.upgrade()?;
+        rt.rollback_workflow(Some(workspace_dir), snapshot_id)
     }
 
     fn list_workflow_runs(

@@ -4123,7 +4123,10 @@ impl AgentRuntime {
                 // Persist structured Skill CRUD operations independently so both deferred-tool
                 // activation and turn-end WebUI Skill CRUD badges survive reloads seamlessly.
                 if !was_phase_redirect
-                    && eff_tool_name == zenko_core::TOOL_SKILL_MANAGE
+                    && matches!(
+                        eff_tool_name,
+                        zenko_core::TOOL_SKILL_MANAGE | zenko_core::TOOL_SKILL_COMPILE
+                    )
                     && !done.output.is_error
                     && let Some(crud_op) = done
                         .output

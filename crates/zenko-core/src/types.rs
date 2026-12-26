@@ -5538,13 +5538,65 @@ pub struct SkillVersionSnapshot {
     pub created_at: DateTime<Utc>,
 }
 
+/// Skill execution context mode (Claude Code `context: fork` frontmatter contract).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillContextMode {
+    #[default]
+    Inline,
+    Fork,
+}
+
+impl SkillContextMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Inline => "inline",
+            Self::Fork => "fork",
+        }
+    }
+
+    pub fn from_str_loose(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "fork" | "isolated" | "subagent" => Self::Fork,
+            _ => Self::Inline,
+        }
+    }
+}
+
+/// Structured partial metadata patch for `skill_manage(action="update_metadata")` and `PATCH /api/skills/{slug}`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SkillMetadataPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triggers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub add_triggers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove_triggers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_tools: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub add_allowed_tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove_allowed_tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paths: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_mode: Option<SkillContextMode>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SkillManageAction {
     List,
     Create,
     Patch,
+    UpdateMetadata,
     WriteSubfile,
+    PatchSubfile,
     RemoveSubfile,
     Toggle,
     Approve,
@@ -5562,7 +5614,9 @@ impl SkillManageAction {
             "list" | "ls" => Some(Self::List),
             "create" | "save" | "upsert" => Some(Self::Create),
             "patch" | "edit" => Some(Self::Patch),
+            "update_metadata" | "set_metadata" | "metadata" => Some(Self::UpdateMetadata),
             "write_subfile" | "write_file" => Some(Self::WriteSubfile),
+            "patch_subfile" | "edit_subfile" | "patch_file" => Some(Self::PatchSubfile),
             "remove_subfile" | "remove_file" => Some(Self::RemoveSubfile),
             "toggle" | "enable" | "disable" => Some(Self::Toggle),
             "approve" => Some(Self::Approve),
@@ -5581,7 +5635,9 @@ impl SkillManageAction {
             Self::List => "list",
             Self::Create => "create",
             Self::Patch => "patch",
+            Self::UpdateMetadata => "update_metadata",
             Self::WriteSubfile => "write_subfile",
+            Self::PatchSubfile => "patch_subfile",
             Self::RemoveSubfile => "remove_subfile",
             Self::Toggle => "toggle",
             Self::Approve => "approve",
@@ -8777,16 +8833,55 @@ pub struct WorkflowTrajectoryRecord {
     pub last_seen_at: DateTime<Utc>,
 }
 
+/// Version snapshot metadata stored under `workflows/.history/` before mutating a workflow.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowVersionSnapshot {
+    pub id: String,
+    pub slug: String,
+    pub reason: String,
+    pub bytes: u64,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Surgical partial patch payload for `workflow_tool(action="patch")` and `PATCH /api/workflows/{slug}`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WorkflowPatchSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triggers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub add_triggers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove_triggers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<WorkflowStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_checkpoint: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollback_on_failure: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upsert_stages: Vec<WorkflowStage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove_stage_ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkflowAction {
     List,
     Get,
     Create,
+    Patch,
     Approve,
+    Archive,
     Delete,
     Run,
     History,
+    Snapshots,
+    Rollback,
     Validate,
 }
 
@@ -8796,10 +8891,14 @@ impl WorkflowAction {
             "list" | "ls" => Some(Self::List),
             "get" | "show" | "inspect" | "view" => Some(Self::Get),
             "create" | "save" | "upsert" => Some(Self::Create),
+            "patch" | "edit" | "update" => Some(Self::Patch),
             "approve" | "activate" => Some(Self::Approve),
+            "archive" | "disable" | "pause" => Some(Self::Archive),
             "delete" | "remove" => Some(Self::Delete),
             "run" | "execute" | "trigger" => Some(Self::Run),
             "history" | "runs" => Some(Self::History),
+            "snapshots" | "versions" => Some(Self::Snapshots),
+            "rollback" | "restore" => Some(Self::Rollback),
             "validate" | "check" => Some(Self::Validate),
             _ => None,
         }
@@ -8808,7 +8907,13 @@ impl WorkflowAction {
     pub fn is_mutating(self) -> bool {
         matches!(
             self,
-            Self::Create | Self::Approve | Self::Delete | Self::Run
+            Self::Create
+                | Self::Patch
+                | Self::Approve
+                | Self::Archive
+                | Self::Delete
+                | Self::Rollback
+                | Self::Run
         )
     }
 }

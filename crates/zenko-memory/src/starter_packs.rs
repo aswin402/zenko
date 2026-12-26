@@ -434,6 +434,8 @@ fn pack_skill_to_builtin_doc(ps: CapabilityPackSkill) -> SkillDoc {
         source: SkillSource::Builtin,
         triggers: ps.triggers,
         allowed_tools: ps.allowed_tools,
+        paths: Vec::new(),
+        context_mode: zenko_core::SkillContextMode::Inline,
         token_estimate,
         subfiles: Vec::new(),
         source_dir: None,

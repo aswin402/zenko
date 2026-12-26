@@ -212,8 +212,10 @@ export function WorkflowEditorModal({
   const [workspaceScope, setWorkspaceScope] = useState(initial?.source === 'workspace')
   const [autoCheckpoint, setAutoCheckpoint] = useState(Boolean(initial?.auto_checkpoint))
   const [rollbackOnFailure, setRollbackOnFailure] = useState(Boolean(initial?.rollback_on_failure))
-  const [status, setStatus] = useState<'active' | 'draft'>(
-    mode === 'edit' && initial?.status === 'draft' ? 'draft' : 'active',
+  const [status, setStatus] = useState<'active' | 'draft' | 'archived'>(
+    mode === 'edit' && (initial?.status === 'draft' || initial?.status === 'archived')
+      ? initial.status
+      : 'active',
   )
   const [stages, setStages] = useState<StageDraft[]>(() =>
     initial && initial.stages.length > 0
@@ -418,7 +420,7 @@ export function WorkflowEditorModal({
         </label>
         <div className="ml-auto flex items-center gap-1.5">
           <span className="text-[10px] text-[var(--muted)]">Status:</span>
-          {(['active', 'draft'] as const).map((s) => (
+          {(['active', 'draft', 'archived'] as const).map((s) => (
             <button
               key={s}
               type="button"

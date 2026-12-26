@@ -381,15 +381,24 @@ impl ToolRegistry {
         skills_cfg: Arc<RwLock<SkillsConfig>>,
         goal_bridge: Arc<dyn GoalLoopBridge>,
     ) {
-        self.register(Arc::new(context_tools::SkillViewTool::with_skills_cfg(
-            snapshots.clone(),
-            skills_cfg.clone(),
-        )));
-        self.register(Arc::new(context_tools::SkillManageTool::new(
-            snapshots.clone(),
-            vault.clone(),
-            skills_cfg.clone(),
-        )));
+        let viewed_tracker: context_tools::ViewedSkillsTracker =
+            Arc::new(RwLock::new(std::collections::HashMap::new()));
+        let known_tools_snapshot = Arc::new(RwLock::new(
+            self.specs().into_iter().map(|s| s.name).collect::<Vec<_>>(),
+        ));
+        self.register(Arc::new(
+            context_tools::SkillViewTool::with_skills_cfg(snapshots.clone(), skills_cfg.clone())
+                .with_viewed_tracker(viewed_tracker.clone()),
+        ));
+        self.register(Arc::new(
+            context_tools::SkillManageTool::new(
+                snapshots.clone(),
+                vault.clone(),
+                skills_cfg.clone(),
+            )
+            .with_read_before_write(viewed_tracker)
+            .with_known_tools(known_tools_snapshot),
+        ));
         if let Ok(http) = web::build_ssrf_safe_http_client() {
             self.register(Arc::new(skill_compile::SkillCompileTool::new(
                 http,

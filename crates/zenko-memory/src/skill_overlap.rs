@@ -475,6 +475,8 @@ mod tests {
             source: SkillSource::Global,
             triggers: triggers.iter().map(|s| (*s).to_string()).collect(),
             allowed_tools: Vec::new(),
+            paths: Vec::new(),
+            context_mode: zenko_core::SkillContextMode::Inline,
             token_estimate: 120,
             subfiles: Vec::new(),
             source_dir: None,

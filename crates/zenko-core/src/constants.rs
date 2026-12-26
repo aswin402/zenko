@@ -1292,7 +1292,42 @@ pub const TOOL_CHAT_GREETING: &str = "chat_greeting";
 pub const TOOL_GOAL_LOOP: &str = "goal_loop";
 pub const TOOL_WORKFLOW: &str = "workflow_tool";
 pub const WORKFLOWS_DIR_NAME: &str = "workflows";
+pub const WORKFLOW_HISTORY_DIR_NAME: &str = ".history";
+pub const WORKFLOW_OVERRIDES_FILE_NAME: &str = ".overrides.json";
+pub const WORKFLOW_MAX_HISTORY_SNAPSHOTS: usize = 24;
 pub const WORKFLOW_MAX_STAGES: usize = 24;
+/// Declarative list of all `workflow_tool` actions shared across schemas and validation.
+pub const WORKFLOW_ACTIONS_ALL: &[&str] = &[
+    "list",
+    "get",
+    "validate",
+    "create",
+    "patch",
+    "approve",
+    "archive",
+    "delete",
+    "run",
+    "history",
+    "snapshots",
+    "rollback",
+];
+/// Declarative list of all `skill_manage` actions shared across schemas and validation.
+pub const SKILL_MANAGE_ACTIONS_ALL: &[&str] = &[
+    "list",
+    "create",
+    "patch",
+    "update_metadata",
+    "write_subfile",
+    "patch_subfile",
+    "remove_subfile",
+    "toggle",
+    "history",
+    "rollback",
+    "delete",
+    "lint",
+    "quality",
+    "export",
+];
 pub const WORKFLOW_MAX_STAGE_RETRIES: u32 = 4;
 pub const WORKFLOW_STAGE_TIMEOUT_SECS: u64 = 120;
 pub const WORKFLOW_RUN_DEFAULT_LIMIT: usize = 32;

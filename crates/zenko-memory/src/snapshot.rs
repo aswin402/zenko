@@ -20,14 +20,24 @@ use zenko_core::{
     SKILL_HISTORY_DIR_NAME, SKILL_MAX_CONTENT_BYTES, SKILL_MAX_HISTORY_SNAPSHOTS,
     SKILL_OVERRIDES_FILE_NAME, SKILL_REASON_MAX_CHARS, SKILL_SLUG_MAX_CHARS,
     SKILL_SUBFILE_MAX_COUNT, SKILL_SUBFILE_MAX_DEPTH, SUPERSEDED_SKILL_TEMPLATES, SkillAuthor,
-    SkillSource, SkillStatus, SkillVersionSnapshot, SkillsConfig, TOOL_SKILL_VIEW,
-    WORKSPACE_SKILL_DIRS, WorkspaceSkillPolicy, ZenkoError,
+    SkillContextMode, SkillMetadataPatch, SkillSource, SkillStatus, SkillVersionSnapshot,
+    SkillsConfig, TOOL_SKILL_VIEW, WORKSPACE_SKILL_DIRS, WorkspaceSkillPolicy, ZenkoError,
 };
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct SkillOverridesFile {
     #[serde(default)]
     disabled_builtins: BTreeSet<String>,
+    #[serde(default)]
+    approved_workspace_skills: BTreeSet<String>,
+    #[serde(default)]
+    disabled_workspace_skills: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct SkillSubfileBundle {
+    #[serde(default)]
+    subfiles: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,6 +57,10 @@ pub struct SkillDoc {
     pub triggers: Vec<String>,
     #[serde(default)]
     pub allowed_tools: Vec<String>,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub context_mode: SkillContextMode,
     pub token_estimate: usize,
     #[serde(default)]
     pub subfiles: Vec<String>,
@@ -241,9 +255,9 @@ impl SnapshotManager {
              - Keep entries concise (~800 tokens target) to preserve prompt cache efficiency.\n",
         )?;
 
-        for tmpl in zenko_core::DEFAULT_SKILL_TEMPLATES {
-            write_if_missing(&skills_dir.join(tmpl.filename), tmpl.content)?;
-        }
+        // Starter templates (`DEFAULT_SKILL_TEMPLATES`) are served virtually as `SkillSource::Builtin`
+        // (zero zombie deletes, auto-upgradable across releases, never starving curated built-ins).
+        let _ = skills_dir;
 
         Ok(())
     }
@@ -584,15 +598,18 @@ impl SnapshotManager {
         self.list_skills_with_config(&SkillsConfig::default())
     }
 
-    /// Discovers skills honoring `SkillsConfig` (built-in toggle overrides, unmodified legacy
-    /// template deduplication, case-insensitive slug merging, workspace sanitization & trust gate).
+    /// Discovers skills honoring `SkillsConfig` (virtual default templates -> curated built-ins ->
+    /// auto-active starter packs -> global user disk overrides -> workspace skills with trust gate).
     pub fn list_skills_with_config(&self, cfg: &SkillsConfig) -> Result<Vec<SkillDoc>> {
         let overrides = self.read_skill_overrides();
         let mut by_slug: BTreeMap<String, SkillDoc> = BTreeMap::new();
         let ws_for_stacks = self.workspace_dir();
-        for mut skill in crate::builtin_skills::builtin_skills()
+        for mut skill in crate::builtin_skills::default_template_skills()
             .into_iter()
-            .chain(crate::starter_packs::auto_active_starter_skills(&ws_for_stacks))
+            .chain(crate::builtin_skills::builtin_skills())
+            .chain(crate::starter_packs::auto_active_starter_skills(
+                &ws_for_stacks,
+            ))
         {
             let key = skill.slug.to_ascii_lowercase();
             if overrides.disabled_builtins.contains(&key) {
@@ -627,17 +644,26 @@ impl SnapshotManager {
             }
         }
 
-        // Autonomous compound security gate: auto-quarantine any untrusted workspace skill
-        // whose `SKILL.md` or Level-2 subfiles receive a `Block` verdict before Turn-0 injection.
-        for skill in by_slug.values_mut() {
-            if skill.source == SkillSource::Workspace && skill.enabled {
-                let sec = crate::skill_security::scan_skill_security(
-                    skill,
-                    skill.source_dir.as_deref().map(Path::new),
-                );
-                if sec.verdict.is_blocked() {
+        // Apply operator workspace overrides (approve/toggle) and run the fail-closed compound
+        // security gate before activating any untrusted workspace skill.
+        for (key, skill) in by_slug.iter_mut() {
+            if skill.source == SkillSource::Workspace {
+                if overrides.approved_workspace_skills.contains(key) {
+                    skill.status = SkillStatus::Active;
+                    skill.enabled = true;
+                }
+                if overrides.disabled_workspace_skills.contains(key) {
                     skill.enabled = false;
-                    skill.status = SkillStatus::Draft;
+                }
+                if skill.enabled {
+                    let sec = crate::skill_security::scan_skill_security(
+                        skill,
+                        skill.source_dir.as_deref().map(Path::new),
+                    );
+                    if sec.verdict.is_blocked() {
+                        skill.enabled = false;
+                        skill.status = SkillStatus::Draft;
+                    }
                 }
             }
         }
@@ -777,6 +803,25 @@ impl SnapshotManager {
         );
         let snap_path = hist_dir.join(format!("{id}.md"));
         write_file_atomic_owner_only(&snap_path, cur.as_bytes())?;
+        // Whole-directory subfile backup so `delete`/`subfile` mutations can roll back losslessly.
+        let skill_dir = self.skills_dir().join(&safe_slug);
+        if skill_dir.is_dir() {
+            let subfiles = list_skill_subfiles(&skill_dir);
+            if !subfiles.is_empty() {
+                let mut bundle = SkillSubfileBundle::default();
+                for rel in subfiles {
+                    if let Ok(text) = std::fs::read_to_string(skill_dir.join(&rel)) {
+                        bundle.subfiles.insert(rel, text);
+                    }
+                }
+                if !bundle.subfiles.is_empty()
+                    && let Ok(bytes) = serde_json::to_vec_pretty(&bundle)
+                {
+                    let bundle_path = hist_dir.join(format!("{id}.bundle.json"));
+                    let _ = write_file_atomic_owner_only(&bundle_path, &bytes);
+                }
+            }
+        }
         prune_skill_history_for_slug(&hist_dir, &safe_slug, max_keep.max(1));
 
         Ok(Some(SkillVersionSnapshot {
@@ -935,11 +980,11 @@ impl SnapshotManager {
         let target = self.resolve_global_skill_file(&safe_slug);
         let current = match target.is_file() {
             true => std::fs::read_to_string(&target)?,
-            false => match crate::builtin_skills::find_builtin_skill(&safe_slug) {
+            false => match crate::builtin_skills::find_any_virtual_skill(&safe_slug) {
                 Some(builtin) => {
                     let overrides = self.read_skill_overrides();
                     let enabled = !overrides.disabled_builtins.contains(&safe_slug);
-                    format_skill_document(
+                    format_skill_document_full(
                         &builtin.name,
                         &builtin.description,
                         enabled,
@@ -947,7 +992,9 @@ impl SnapshotManager {
                         SkillAuthor::Builtin,
                         &builtin.triggers,
                         &builtin.allowed_tools,
-                        &builtin.content,
+                        &builtin.paths,
+                        builtin.context_mode,
+                        strip_yaml_frontmatter_body(&builtin.content),
                     )
                 }
                 None => {
@@ -1003,7 +1050,7 @@ impl SnapshotManager {
         let target = self.resolve_global_skill_file(&safe_slug);
         let (current, is_materializing_builtin) = match target.is_file() {
             true => (std::fs::read_to_string(&target)?, false),
-            false => match crate::builtin_skills::find_builtin_skill(&safe_slug) {
+            false => match crate::builtin_skills::find_any_virtual_skill(&safe_slug) {
                 Some(builtin) => {
                     if forbid_draft_elevation {
                         return Err(ZenkoError::PolicyDenied(format!(
@@ -1012,7 +1059,7 @@ impl SnapshotManager {
                     }
                     let overrides = self.read_skill_overrides();
                     let enabled = !overrides.disabled_builtins.contains(&safe_slug);
-                    let materialized = format_skill_document(
+                    let materialized = format_skill_document_full(
                         &builtin.name,
                         &builtin.description,
                         enabled,
@@ -1020,7 +1067,9 @@ impl SnapshotManager {
                         SkillAuthor::Builtin,
                         &builtin.triggers,
                         &builtin.allowed_tools,
-                        &builtin.content,
+                        &builtin.paths,
+                        builtin.context_mode,
+                        strip_yaml_frontmatter_body(&builtin.content),
                     );
                     (materialized, true)
                 }
@@ -1078,8 +1127,136 @@ impl SnapshotManager {
         Ok((doc, diff, snap))
     }
 
+    /// Structured frontmatter metadata update (`name`, `description`, `triggers`, `allowed_tools`,
+    /// `paths`, `context_mode`) preserving the Markdown body verbatim, with `.history/` backup
+    /// and compound security gate enforcement.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_skill_metadata_guarded(
+        &self,
+        slug: &str,
+        patch: &SkillMetadataPatch,
+        reason: &str,
+        known_secrets: &[String],
+        max_history: usize,
+        forbid_draft_elevation: bool,
+    ) -> Result<(SkillDoc, String, Option<SkillVersionSnapshot>)> {
+        let safe_slug = sanitize_skill_slug(slug)?;
+        let target = self.resolve_global_skill_file(&safe_slug);
+        let (current, is_materializing) = match target.is_file() {
+            true => (std::fs::read_to_string(&target)?, false),
+            false => match crate::builtin_skills::find_any_virtual_skill(&safe_slug) {
+                Some(builtin) => {
+                    if forbid_draft_elevation {
+                        return Err(ZenkoError::PolicyDenied(format!(
+                            "Built-in skill `{safe_slug}` is read-only when `require_approval = true`; create a new custom skill or ask the operator to customize it."
+                        )));
+                    }
+                    let overrides = self.read_skill_overrides();
+                    let enabled = !overrides.disabled_builtins.contains(&safe_slug);
+                    let materialized = format_skill_document_full(
+                        &builtin.name,
+                        &builtin.description,
+                        enabled,
+                        SkillStatus::Active,
+                        SkillAuthor::Builtin,
+                        &builtin.triggers,
+                        &builtin.allowed_tools,
+                        &builtin.paths,
+                        builtin.context_mode,
+                        strip_yaml_frontmatter_body(&builtin.content),
+                    );
+                    (materialized, true)
+                }
+                None => {
+                    return Err(ZenkoError::NotFound(format!(
+                        "global skill `{safe_slug}` not found"
+                    )));
+                }
+            },
+        };
+        let fm = parse_skill_frontmatter(&safe_slug, &current);
+        let body = strip_yaml_frontmatter_body(&current);
+        let next_name = patch
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| sanitize_memory_text_with_secrets(s, known_secrets))
+            .unwrap_or(fm.name);
+        let next_desc = patch
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| sanitize_memory_text_with_secrets(s, known_secrets))
+            .unwrap_or(fm.description);
+
+        let merge_list =
+            |base: Vec<String>, replace: Option<&Vec<String>>, add: &[String], remove: &[String]| {
+                let mut list: Vec<String> = match replace {
+                    Some(r) => r.clone(),
+                    None => base,
+                };
+                for item in add {
+                    let clean = item.trim();
+                    if !clean.is_empty() && !list.iter().any(|x| x.eq_ignore_ascii_case(clean)) {
+                        list.push(clean.to_string());
+                    }
+                }
+                if !remove.is_empty() {
+                    list.retain(|x| !remove.iter().any(|r| x.eq_ignore_ascii_case(r.trim())));
+                }
+                list
+            };
+
+        let next_triggers = merge_list(
+            fm.triggers,
+            patch.triggers.as_ref(),
+            &patch.add_triggers,
+            &patch.remove_triggers,
+        );
+        let next_tools = merge_list(
+            fm.allowed_tools,
+            patch.allowed_tools.as_ref(),
+            &patch.add_allowed_tools,
+            &patch.remove_allowed_tools,
+        );
+        let next_paths = match patch.paths.as_ref() {
+            Some(p) => p.clone(),
+            None => fm.paths,
+        };
+        let next_ctx_mode = patch.context_mode.unwrap_or(fm.context_mode);
+
+        let updated = format_skill_document_full(
+            &next_name,
+            &next_desc,
+            fm.enabled,
+            fm.status,
+            fm.author,
+            &next_triggers,
+            &next_tools,
+            &next_paths,
+            next_ctx_mode,
+            body,
+        );
+        self.enforce_skill_security_gate(&safe_slug, &updated, &target)?;
+        std::fs::create_dir_all(self.skills_dir())?;
+        let snap = match is_materializing {
+            true => {
+                write_file_atomic_owner_only(&target, current.as_bytes())?;
+                self.snapshot_skill_before_edit(&safe_slug, reason, max_history)?
+            }
+            false => self.snapshot_skill_before_edit(&safe_slug, reason, max_history)?,
+        };
+        write_file_atomic_owner_only(&target, updated.as_bytes())?;
+        let diff = build_doc_diff(&format!("skills/{safe_slug}.md"), &current, &updated);
+        let doc = load_skill_doc_from_file(&safe_slug, &target, &updated);
+        Ok((doc, diff, snap))
+    }
+
     /// Writes a reference/script subfile inside `~/.zenko/skills/<slug>/<rel_path>`,
-    /// automatically promoting a flat `<slug>.md` to `<slug>/SKILL.md` if needed.
+    /// automatically promoting a flat `<slug>.md` or virtual built-in to `<slug>/SKILL.md`
+    /// and writing a whole-directory `.history/` backup before modifying.
     pub fn write_skill_subfile_with_secrets(
         &self,
         slug: &str,
@@ -1105,12 +1282,31 @@ impl SnapshotManager {
                 let existing = std::fs::read_to_string(&flat_skill)?;
                 write_file_atomic_owner_only(&dir_skill, existing.as_bytes())?;
                 let _ = std::fs::remove_file(&flat_skill);
+            } else if let Some(virtual_sk) = crate::builtin_skills::find_any_virtual_skill(&safe_slug)
+            {
+                std::fs::create_dir_all(&skill_dir)?;
+                let overrides = self.read_skill_overrides();
+                let enabled = !overrides.disabled_builtins.contains(&safe_slug);
+                let materialized = format_skill_document_full(
+                    &virtual_sk.name,
+                    &virtual_sk.description,
+                    enabled,
+                    SkillStatus::Active,
+                    SkillAuthor::Builtin,
+                    &virtual_sk.triggers,
+                    &virtual_sk.allowed_tools,
+                    &virtual_sk.paths,
+                    virtual_sk.context_mode,
+                    strip_yaml_frontmatter_body(&virtual_sk.content),
+                );
+                write_file_atomic_owner_only(&dir_skill, materialized.as_bytes())?;
             } else {
                 return Err(ZenkoError::NotFound(format!(
                     "skill `{safe_slug}` does not exist; create it before adding subfiles"
                 )));
             }
         }
+        let _ = self.snapshot_skill_before_edit(&safe_slug, "subfile_write", SKILL_MAX_HISTORY_SNAPSHOTS);
         let canon_root = std::fs::canonicalize(&skill_dir)?;
         let target = skill_dir.join(rel_path);
         // Walk every relative component BEFORE creating any directory so a pre-existing
@@ -1168,6 +1364,76 @@ impl SnapshotManager {
         Ok(load_skill_doc_from_file(&safe_slug, &dir_skill, &main_content))
     }
 
+    /// Surgical unique-substring patch inside an existing jailed skill subfile with `.history/` backup.
+    #[allow(clippy::too_many_arguments)]
+    pub fn patch_skill_subfile_with_secrets(
+        &self,
+        slug: &str,
+        rel_path: &str,
+        old_text: &str,
+        new_text: &str,
+        reason: &str,
+        known_secrets: &[String],
+        max_history: usize,
+    ) -> Result<(SkillDoc, String, Option<SkillVersionSnapshot>)> {
+        if old_text.is_empty() || old_text == new_text {
+            return Err(ZenkoError::Tool(
+                "subfile patch requires non-empty distinct `old_text` and `new_text`".into(),
+            ));
+        }
+        let safe_slug = sanitize_skill_slug(slug)?;
+        validate_skill_subfile_rel_path(rel_path)?;
+        let skill_dir = self.skills_dir().join(&safe_slug);
+        let dir_skill = skill_dir.join("SKILL.md");
+        if !dir_skill.is_file() {
+            return Err(ZenkoError::NotFound(format!(
+                "skill directory `{safe_slug}` does not exist"
+            )));
+        }
+        let canon_root = std::fs::canonicalize(&skill_dir)?;
+        let target = skill_dir.join(rel_path);
+        let canon_target = std::fs::canonicalize(&target).map_err(|_| {
+            ZenkoError::NotFound(format!("subfile `{rel_path}` not found in skill `{safe_slug}`"))
+        })?;
+        if !canon_target.starts_with(&canon_root) || !canon_target.is_file() {
+            return Err(ZenkoError::PolicyDenied(format!(
+                "subfile path `{rel_path}` escapes skill `{safe_slug}` directory"
+            )));
+        }
+        let current = std::fs::read_to_string(&canon_target)?;
+        match current.matches(old_text).count() {
+            0 => {
+                return Err(ZenkoError::Tool(format!(
+                    "`old_text` not found in `{safe_slug}/{rel_path}`"
+                )));
+            }
+            n if n > 1 => {
+                return Err(ZenkoError::Tool(format!(
+                    "`old_text` matched {n} places in `{safe_slug}/{rel_path}`"
+                )));
+            }
+            _ => {}
+        }
+        let sanitized_new = sanitize_memory_text_with_secrets(new_text, known_secrets);
+        let updated = current.replacen(old_text, &sanitized_new, 1);
+        if updated.len() as u64 > MAX_SKILL_SUBFILE_BYTES {
+            return Err(ZenkoError::Tool(format!(
+                "patched subfile `{rel_path}` exceeds {} byte limit",
+                MAX_SKILL_SUBFILE_BYTES
+            )));
+        }
+        let snap = self.snapshot_skill_before_edit(&safe_slug, reason, max_history)?;
+        write_file_atomic_owner_only(&canon_target, updated.as_bytes())?;
+        let main_content = std::fs::read_to_string(&dir_skill)?;
+        if let Err(err) = self.enforce_skill_security_gate(&safe_slug, &main_content, &dir_skill) {
+            let _ = write_file_atomic_owner_only(&canon_target, current.as_bytes());
+            return Err(err);
+        }
+        let diff = build_doc_diff(&format!("skills/{safe_slug}/{rel_path}"), &current, &updated);
+        let doc = load_skill_doc_from_file(&safe_slug, &dir_skill, &main_content);
+        Ok((doc, diff, snap))
+    }
+
     pub fn remove_skill_subfile(&self, slug: &str, rel_path: &str) -> Result<bool> {
         let safe_slug = sanitize_skill_slug(slug)?;
         validate_skill_subfile_rel_path(rel_path)?;
@@ -1187,6 +1453,11 @@ impl SnapshotManager {
             )));
         }
         if canon_target.is_file() {
+            let _ = self.snapshot_skill_before_edit(
+                &safe_slug,
+                "subfile_remove",
+                SKILL_MAX_HISTORY_SNAPSHOTS,
+            );
             std::fs::remove_file(&canon_target)?;
             return Ok(true);
         }
@@ -1243,9 +1514,7 @@ impl SnapshotManager {
             return Ok((load_skill_doc_from_file(&safe_slug, &target, &updated), snap));
         }
 
-        if let Some(mut builtin) = crate::builtin_skills::find_builtin_skill(&safe_slug)
-            .or_else(|| crate::starter_packs::find_starter_pack_skill(&safe_slug))
-        {
+        if let Some(mut builtin) = crate::builtin_skills::find_any_virtual_skill(&safe_slug) {
             let mut overrides = self.read_skill_overrides();
             match enabled {
                 true => {
@@ -1260,12 +1529,54 @@ impl SnapshotManager {
             return Ok((builtin, None));
         }
 
+        if let Some(mut ws_skill) = self.find_workspace_skill(&safe_slug) {
+            if enabled {
+                let sec = crate::skill_security::scan_skill_security(
+                    &ws_skill,
+                    ws_skill.source_dir.as_deref().map(Path::new),
+                );
+                if sec.verdict.is_blocked() {
+                    return Err(ZenkoError::PolicyDenied(format!(
+                        "Workspace skill `{safe_slug}` blocked by security scan (score {}/100); fix findings before enabling.",
+                        sec.score
+                    )));
+                }
+            }
+            let mut overrides = self.read_skill_overrides();
+            match enabled {
+                true => {
+                    overrides.disabled_workspace_skills.remove(&safe_slug);
+                }
+                false => {
+                    overrides.disabled_workspace_skills.insert(safe_slug);
+                }
+            }
+            self.write_skill_overrides(&overrides)?;
+            ws_skill.enabled = enabled;
+            return Ok((ws_skill, None));
+        }
+
         Err(ZenkoError::NotFound(format!(
-            "skill `{safe_slug}` not found in global or built-in registry"
+            "skill `{safe_slug}` not found in global, workspace, or built-in registry"
         )))
     }
 
-    /// Promotes a `draft` skill to `status: active` and `enabled: true` (Hermes approval gate).
+    fn find_workspace_skill(&self, safe_slug: &str) -> Option<SkillDoc> {
+        let mut by_slug: BTreeMap<String, SkillDoc> = BTreeMap::new();
+        let ws = self.workspace_dir();
+        for rel in WORKSPACE_SKILL_DIRS {
+            scan_skills_dir(
+                &ws.join(rel),
+                &mut by_slug,
+                SkillScanLayer::WorkspaceSanitized,
+                true,
+            );
+        }
+        by_slug.remove(&safe_slug.to_ascii_lowercase())
+    }
+
+    /// Promotes a `draft` skill (global OR workspace) to `status: active` and `enabled: true`
+    /// after passing the fail-closed compound security gate.
     pub fn approve_skill(
         &self,
         slug: &str,
@@ -1273,17 +1584,36 @@ impl SnapshotManager {
     ) -> Result<(SkillDoc, Option<SkillVersionSnapshot>)> {
         let safe_slug = sanitize_skill_slug(slug)?;
         let target = self.resolve_global_skill_file(&safe_slug);
-        if !target.is_file() {
-            return Err(ZenkoError::NotFound(format!(
-                "global skill `{safe_slug}` not found"
-            )));
+        if target.is_file() {
+            let cur = std::fs::read_to_string(&target)?;
+            let updated = set_skill_frontmatter_flags(&cur, Some(true), Some(SkillStatus::Active));
+            self.enforce_skill_security_gate(&safe_slug, &updated, &target)?;
+            let snap = self.snapshot_skill_before_edit(&safe_slug, "approve", max_history)?;
+            write_file_atomic_owner_only(&target, updated.as_bytes())?;
+            return Ok((load_skill_doc_from_file(&safe_slug, &target, &updated), snap));
         }
-        let cur = std::fs::read_to_string(&target)?;
-        let updated = set_skill_frontmatter_flags(&cur, Some(true), Some(SkillStatus::Active));
-        self.enforce_skill_security_gate(&safe_slug, &updated, &target)?;
-        let snap = self.snapshot_skill_before_edit(&safe_slug, "approve", max_history)?;
-        write_file_atomic_owner_only(&target, updated.as_bytes())?;
-        Ok((load_skill_doc_from_file(&safe_slug, &target, &updated), snap))
+        if let Some(mut ws_skill) = self.find_workspace_skill(&safe_slug) {
+            let sec = crate::skill_security::scan_skill_security(
+                &ws_skill,
+                ws_skill.source_dir.as_deref().map(Path::new),
+            );
+            if sec.verdict.is_blocked() {
+                return Err(ZenkoError::PolicyDenied(format!(
+                    "Workspace skill `{safe_slug}` blocked by security scan (score {}/100); cannot approve.",
+                    sec.score
+                )));
+            }
+            let mut overrides = self.read_skill_overrides();
+            overrides.disabled_workspace_skills.remove(&safe_slug);
+            overrides.approved_workspace_skills.insert(safe_slug);
+            self.write_skill_overrides(&overrides)?;
+            ws_skill.status = SkillStatus::Active;
+            ws_skill.enabled = true;
+            return Ok((ws_skill, None));
+        }
+        Err(ZenkoError::NotFound(format!(
+            "skill `{safe_slug}` not found in global or workspace registry"
+        )))
     }
 
     /// Lists versioned `.history/` snapshots for skills (newest first).
@@ -1351,7 +1681,14 @@ impl SnapshotManager {
             ZenkoError::Tool(format!("malformed skill snapshot filename `{clean_id}`"))
         })?;
         let mut restored = std::fs::read_to_string(&snap_path)?;
-        let target = self.resolve_global_skill_file(&meta.slug);
+        let bundle_path = self.skills_history_dir().join(format!("{clean_id}.bundle.json"));
+        let bundle_opt = std::fs::read_to_string(&bundle_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<SkillSubfileBundle>(&raw).ok());
+        let target = match bundle_opt.is_some() {
+            true => self.skills_dir().join(&meta.slug).join("SKILL.md"),
+            false => self.resolve_global_skill_file(&meta.slug),
+        };
         let current_opt = std::fs::read_to_string(&target).ok();
         if preserve_draft_gate {
             let currently_unapproved = match current_opt.as_deref() {
@@ -1366,7 +1703,22 @@ impl SnapshotManager {
         self.enforce_skill_security_gate(&meta.slug, &restored, &target)?;
         let current = current_opt.unwrap_or_default();
         let _ = self.snapshot_skill_before_edit(&meta.slug, "pre_rollback", max_history);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
         write_file_atomic_owner_only(&target, restored.as_bytes())?;
+        if let Some(bundle) = bundle_opt {
+            let skill_dir = self.skills_dir().join(&meta.slug);
+            for (rel, content) in bundle.subfiles {
+                if validate_skill_subfile_rel_path(&rel).is_ok() {
+                    let dst = skill_dir.join(&rel);
+                    if let Some(parent) = dst.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let _ = write_file_atomic_owner_only(&dst, content.as_bytes());
+                }
+            }
+        }
         let diff = build_doc_diff(&format!("skills/{}.md", meta.slug), &current, &restored);
         let doc = load_skill_doc_from_file(&meta.slug, &target, &restored);
         Ok((doc, diff))
@@ -1376,16 +1728,20 @@ impl SnapshotManager {
         let safe_slug = sanitize_skill_slug(slug)?;
         let _ = self.snapshot_skill_before_edit(&safe_slug, "delete", SKILL_MAX_HISTORY_SNAPSHOTS);
         let path = self.skills_dir().join(format!("{safe_slug}.md"));
-        if path.exists() {
-            std::fs::remove_file(path)?;
-            return Ok(true);
-        }
         let dir = self.skills_dir().join(&safe_slug);
+        let mut deleted = false;
+        if path.exists() {
+            std::fs::remove_file(&path)?;
+            deleted = true;
+        }
         if dir.is_dir() {
-            std::fs::remove_dir_all(dir)?;
+            std::fs::remove_dir_all(&dir)?;
+            deleted = true;
+        }
+        if deleted {
             return Ok(true);
         }
-        if crate::builtin_skills::find_builtin_skill(&safe_slug).is_some() {
+        if crate::builtin_skills::find_any_virtual_skill(&safe_slug).is_some() {
             return Err(ZenkoError::PolicyDenied(format!(
                 "built-in skill `{safe_slug}` cannot be deleted; disable it with `toggle(enabled=false)` instead"
             )));
@@ -1735,14 +2091,22 @@ impl SnapshotManager {
             .iter()
             .filter(|s| s.enabled && s.status == SkillStatus::Active)
             .collect();
-        // Utility-ordered Tier-2 catalog ranking (Workspace > verified evals/refs > User/Global > Builtin)
-        // so token-budget truncation never drops high-signal workspace or custom skills alphabetically.
+        // Utility-ordered Tier-2 catalog ranking:
+        // Workspace (0) > User Global (1) > Curated Builtin / Stack Starter Pack (2) > Virtual Default Templates (3)
+        // so token-budget truncation never lets 25 legacy default templates starve curated built-ins.
+        let ws_for_rank = self.workspace_dir();
         active_skills.sort_by(|a, b| {
             let priority = |s: &SkillDoc| -> (u8, u8, u8) {
                 let src_rank = match s.source {
                     SkillSource::Workspace => 0u8,
                     SkillSource::Global => 1u8,
-                    SkillSource::Builtin => 2u8,
+                    SkillSource::Builtin => match crate::builtin_skills::is_curated_builtin_or_starter(
+                        &s.slug,
+                        &ws_for_rank,
+                    ) {
+                        true => 2u8,
+                        false => 3u8,
+                    },
                 };
                 let eval_rank = match s
                     .subfiles
@@ -2083,39 +2447,40 @@ fn scan_skills_dir(
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
+    // Deterministic ordering: flat `<slug>.md` scanned BEFORE `<slug>/SKILL.md` so directory
+    // skills always take deterministic precedence over legacy flat files regardless of FS order.
+    let mut discovered: Vec<(bool, String, PathBuf)> = Vec::new();
     for entry in rd.flatten() {
         let path = entry.path();
         if entry.file_name().to_string_lossy().starts_with('.') {
             continue;
         }
-        let target: Option<(String, PathBuf)> = match (path.is_file(), path.is_dir()) {
+        match (path.is_file(), path.is_dir()) {
             (true, _) if path.extension().and_then(|e| e.to_str()) == Some("md") => {
                 let slug = path
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or("skill")
                     .to_string();
-                Some((slug, path))
+                discovered.push((false, slug, path));
             }
             (_, true) => {
                 let skill_file = path.join("SKILL.md");
-                match skill_file.is_file() {
-                    true => {
-                        let slug = path
-                            .file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("skill")
-                            .to_string();
-                        Some((slug, skill_file))
-                    }
-                    false => None,
+                if skill_file.is_file() {
+                    let slug = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("skill")
+                        .to_string();
+                    discovered.push((true, slug, skill_file));
                 }
             }
-            _ => None,
-        };
-        let Some((raw_slug, file_path)) = target else {
-            continue;
-        };
+            _ => {}
+        }
+    }
+    discovered.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+    for (_, raw_slug, file_path) in discovered {
         let slug_key = raw_slug.to_ascii_lowercase();
         if !allow_override && by_slug.contains_key(&slug_key) {
             continue;
@@ -2123,6 +2488,13 @@ fn scan_skills_dir(
         let Ok(raw_content) = std::fs::read_to_string(&file_path) else {
             continue;
         };
+        // Unmodified stock copies of legacy `DEFAULT_SKILL_TEMPLATES` left on disk by earlier
+        // versions stay at virtual Builtin precedence instead of starving curated built-ins.
+        if matches!(layer, SkillScanLayer::Global)
+            && crate::builtin_skills::is_unmodified_default_template(&slug_key, &raw_content)
+        {
+            continue;
+        }
         let content = match layer.is_workspace() {
             true => sanitize_memory_text_with_secrets(&raw_content, &[]),
             false => raw_content,
@@ -2355,6 +2727,8 @@ struct ParsedSkillFrontmatter {
     author: SkillAuthor,
     triggers: Vec<String>,
     allowed_tools: Vec<String>,
+    paths: Vec<String>,
+    context_mode: SkillContextMode,
 }
 
 /// Collapses runs of consecutive `_` into a single `_` so the `__` snapshot filename delimiter
@@ -2433,6 +2807,28 @@ fn validate_skill_subfile_rel_path(rel_path: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn parse_virtual_skill_doc(slug: &str, content: &str, source: SkillSource) -> SkillDoc {
+    let fm = parse_skill_frontmatter(slug, content);
+    SkillDoc {
+        slug: slug.to_string(),
+        name: fm.name,
+        description: fm.description,
+        content: content.to_string(),
+        enabled: fm.enabled,
+        status: fm.status,
+        author: fm.author,
+        source,
+        triggers: fm.triggers,
+        allowed_tools: fm.allowed_tools,
+        paths: fm.paths,
+        context_mode: fm.context_mode,
+        token_estimate: estimate_tokens(content),
+        subfiles: Vec::new(),
+        source_dir: None,
+        file_path: None,
+    }
+}
+
 fn load_skill_doc_from_file(slug: &str, file_path: &Path, content: &str) -> SkillDoc {
     load_skill_doc_from_file_with_source(slug, file_path, content, SkillSource::Global)
 }
@@ -2467,6 +2863,8 @@ fn load_skill_doc_from_file_with_source(
         source,
         triggers: fm.triggers,
         allowed_tools: fm.allowed_tools,
+        paths: fm.paths,
+        context_mode: fm.context_mode,
         token_estimate: estimate_tokens(content),
         subfiles,
         source_dir,
@@ -2499,6 +2897,21 @@ fn is_default_skill_template_slug(slug: &str) -> bool {
     })
 }
 
+fn strip_yaml_frontmatter_body(content: &str) -> &str {
+    let trimmed = content.trim_start();
+    if let Some(rest) = trimmed.strip_prefix("---\n").or_else(|| trimmed.strip_prefix("---\r\n")) {
+        let mut offset = 0usize;
+        for seg in rest.split_inclusive('\n') {
+            let line = seg.trim_end_matches(['\r', '\n']);
+            offset += seg.len();
+            if line.trim() == "---" {
+                return rest[offset..].trim_start_matches(['\r', '\n']);
+            }
+        }
+    }
+    content
+}
+
 fn parse_skill_frontmatter(slug: &str, content: &str) -> ParsedSkillFrontmatter {
     let mut name = slug.replace('-', " ");
     let mut description = String::from(SKILL_DEFAULT_DESCRIPTION);
@@ -2510,11 +2923,29 @@ fn parse_skill_frontmatter(slug: &str, content: &str) -> ParsedSkillFrontmatter 
     };
     let mut triggers = Vec::new();
     let mut allowed_tools = Vec::new();
+    let mut paths = Vec::new();
+    let mut context_mode = SkillContextMode::Inline;
     let mut active_list: Option<&str> = None;
+    let mut multiline_desc = false;
+    let mut desc_lines: Vec<String> = Vec::new();
 
     let normalized = content.replace("\r\n", "\n");
     if let Some((front, _body)) = split_yaml_frontmatter(&normalized) {
         for line in front.lines() {
+            if multiline_desc {
+                if line.starts_with(' ') || line.starts_with('\t') || line.trim().is_empty() {
+                    let t = line.trim();
+                    if !t.is_empty() {
+                        desc_lines.push(t.to_string());
+                    }
+                    continue;
+                }
+                if !desc_lines.is_empty() {
+                    description = desc_lines.join(" ");
+                }
+                multiline_desc = false;
+                desc_lines.clear();
+            }
             let trimmed = line.trim();
             if let Some(item) = trimmed.strip_prefix("- ") {
                 let clean = item.trim().trim_matches('"').trim_matches('\'').to_string();
@@ -2522,6 +2953,7 @@ fn parse_skill_frontmatter(slug: &str, content: &str) -> ParsedSkillFrontmatter 
                     match active_list {
                         Some("triggers") => triggers.push(clean),
                         Some("allowed_tools") => allowed_tools.push(clean),
+                        Some("paths") => paths.push(clean),
                         _ => {}
                     }
                 }
@@ -2533,10 +2965,25 @@ fn parse_skill_frontmatter(slug: &str, content: &str) -> ParsedSkillFrontmatter 
                 let val = v.trim().trim_matches('"').trim_matches('\'');
                 match key {
                     "name" if !val.is_empty() => name = val.to_string(),
-                    "description" if !val.is_empty() => description = val.to_string(),
-                    "enabled" => enabled = !val.eq_ignore_ascii_case("false"),
+                    "description" => match val {
+                        "|" | ">" | "|-" | ">-" => {
+                            multiline_desc = true;
+                            desc_lines.clear();
+                        }
+                        v if !v.is_empty() => description = v.to_string(),
+                        _ => {}
+                    },
+                    "enabled" => {
+                        enabled = !matches!(
+                            val.to_ascii_lowercase().as_str(),
+                            "false" | "no" | "0" | "off"
+                        );
+                    }
                     "status" => status = SkillStatus::from_str_loose(val),
                     "author" => author = SkillAuthor::from_str_loose(val),
+                    "context" | "context_mode" | "context-mode" => {
+                        context_mode = SkillContextMode::from_str_loose(val);
+                    }
                     "triggers" => {
                         let inline = parse_yaml_list_inline(v);
                         match inline.is_empty() {
@@ -2551,9 +2998,19 @@ fn parse_skill_frontmatter(slug: &str, content: &str) -> ParsedSkillFrontmatter 
                             false => allowed_tools.extend(inline),
                         }
                     }
+                    "paths" => {
+                        let inline = parse_yaml_list_inline(v);
+                        match inline.is_empty() {
+                            true => active_list = Some("paths"),
+                            false => paths.extend(inline),
+                        }
+                    }
                     _ => {}
                 }
             }
+        }
+        if multiline_desc && !desc_lines.is_empty() {
+            description = desc_lines.join(" ");
         }
     }
     ParsedSkillFrontmatter {
@@ -2564,6 +3021,8 @@ fn parse_skill_frontmatter(slug: &str, content: &str) -> ParsedSkillFrontmatter 
         author,
         triggers,
         allowed_tools,
+        paths,
+        context_mode,
     }
 }
 
@@ -2603,6 +3062,33 @@ fn format_skill_document(
     allowed_tools: &[String],
     body: &str,
 ) -> String {
+    format_skill_document_full(
+        name,
+        description,
+        enabled,
+        status,
+        author,
+        triggers,
+        allowed_tools,
+        &[],
+        SkillContextMode::Inline,
+        body,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn format_skill_document_full(
+    name: &str,
+    description: &str,
+    enabled: bool,
+    status: SkillStatus,
+    author: SkillAuthor,
+    triggers: &[String],
+    allowed_tools: &[String],
+    paths: &[String],
+    context_mode: SkillContextMode,
+    body: &str,
+) -> String {
     let mut out = String::with_capacity(body.len() + 256);
     out.push_str("---\n");
     out.push_str(&format!("name: {}\n", sanitize_frontmatter_scalar(name)));
@@ -2625,6 +3111,17 @@ fn format_skill_document(
         .collect();
     if !clean_tools.is_empty() {
         out.push_str(&format!("allowed_tools: [{}]\n", clean_tools.join(", ")));
+    }
+    let clean_paths: Vec<String> = paths
+        .iter()
+        .map(|p| sanitize_frontmatter_list_item(p))
+        .filter(|p| !p.is_empty())
+        .collect();
+    if !clean_paths.is_empty() {
+        out.push_str(&format!("paths: [{}]\n", clean_paths.join(", ")));
+    }
+    if context_mode != SkillContextMode::Inline {
+        out.push_str(&format!("context: {}\n", context_mode.as_str()));
     }
     // Emit authoritative governance flags last after sanitizing all user/agent-supplied fields.
     out.push_str(&format!("enabled: {enabled}\n"));
@@ -3451,6 +3948,141 @@ mod tests {
             capped.tier1_prompt.contains("truncated at 4 KiB repo-rule cap"),
             "oversized AGENTS.md must truncate at ZMode cap"
         );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn phase2_virtual_templates_unstarve_builtins_workspace_approve_metadata_and_bundle_rollback() {
+        let base = std::env::temp_dir().join(format!("zenko_phase2_sk_{}", zenko_core::new_id()));
+        let ws = base.join("ws");
+        let data = base.join("data");
+        std::fs::create_dir_all(&ws).expect("mkdir ws");
+        std::fs::create_dir_all(&data).expect("mkdir data");
+        let mgr = SnapshotManager::new(&data, &ws);
+
+        // 1. ensure_defaults writes zero template .md files to ~/.zenko/skills/ (no zombie deletes)
+        mgr.ensure_defaults().expect("ensure defaults");
+        let disk_md_count = std::fs::read_dir(mgr.skills_dir())
+            .expect("read skills dir")
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("md"))
+            .count();
+        assert_eq!(disk_md_count, 0, "default templates must stay virtual, never disk-seeded");
+
+        // 2. Curated built-ins are ranked ahead of virtual templates inside Tier-2 catalog
+        let snap = mgr.load_snapshot().expect("load snap");
+        let curated_slugs: Vec<String> = crate::builtin_skills::builtin_skills()
+            .into_iter()
+            .map(|s| s.slug)
+            .collect();
+        for slug in &curated_slugs {
+            assert!(
+                snap.tier2_prompt.contains(&format!("`{slug}`")),
+                "curated built-in `{slug}` must not be starved out of Tier-2 catalog"
+            );
+        }
+
+        // 3. Workspace skill stays fail-closed until explicitly approved, then toggles via overrides
+        let ws_skill_dir = ws.join(".zenko").join("skills");
+        std::fs::create_dir_all(&ws_skill_dir).expect("mkdir ws skills");
+        std::fs::write(
+            ws_skill_dir.join("repo-deploy.md"),
+            "---\nname: Repo Deploy\ndescription: |\n  Safe release checklist\n  with multiline YAML\nenabled: true\ntriggers:\n  - release deploy\npaths:\n  - Cargo.toml\ncontext: fork\n---\n\nRun checks before deploy.\n",
+        )
+        .expect("write ws skill");
+        let strict_cfg = SkillsConfig {
+            workspace_policy: WorkspaceSkillPolicy::Draft,
+            allow_workspace_overrides: false,
+            ..SkillsConfig::default()
+        };
+        let before_approve = mgr.list_skills_with_config(&strict_cfg).expect("list");
+        let ws_doc = before_approve
+            .iter()
+            .find(|s| s.slug == "repo-deploy")
+            .expect("ws skill present");
+        assert_eq!(ws_doc.status, SkillStatus::Draft);
+        assert!(!ws_doc.enabled);
+        assert_eq!(ws_doc.paths, vec!["Cargo.toml"]);
+        assert_eq!(ws_doc.context_mode, SkillContextMode::Fork);
+        assert!(ws_doc.description.contains("multiline YAML"));
+
+        let (approved, _) = mgr.approve_skill("repo-deploy", 10).expect("approve ws");
+        assert_eq!(approved.status, SkillStatus::Active);
+        assert!(approved.enabled);
+        let after_approve = mgr.list_skills_with_config(&strict_cfg).expect("list after");
+        let ws_active = after_approve
+            .iter()
+            .find(|s| s.slug == "repo-deploy")
+            .expect("ws active");
+        assert_eq!(ws_active.status, SkillStatus::Active);
+        assert!(ws_active.enabled);
+
+        let (toggled_off, _) = mgr.toggle_skill("repo-deploy", false, 10).expect("toggle ws off");
+        assert!(!toggled_off.enabled);
+
+        // 4. Structured metadata update preserves body + subfile patch + whole-dir rollback
+        let initial_md = format_skill_document(
+            "Ops Playbook",
+            "Initial description",
+            true,
+            SkillStatus::Active,
+            SkillAuthor::User,
+            &["ops".into()],
+            &["shell".into()],
+            "Body line stays verbatim.\n",
+        );
+        mgr.save_skill_with_secrets("ops-playbook", &initial_md, "test", &[], 10)
+            .expect("save ops");
+        let (meta_doc, _, _) = mgr
+            .update_skill_metadata_guarded(
+                "ops-playbook",
+                &SkillMetadataPatch {
+                    add_triggers: vec!["deploy ops".into()],
+                    paths: Some(vec!["deploy/**".into()]),
+                    context_mode: Some(SkillContextMode::Fork),
+                    ..SkillMetadataPatch::default()
+                },
+                "test_meta",
+                &[],
+                10,
+                false,
+            )
+            .expect("update metadata");
+        assert!(meta_doc.content.contains("Body line stays verbatim."));
+        assert!(meta_doc.triggers.iter().any(|t| t == "deploy ops"));
+        assert_eq!(meta_doc.paths, vec!["deploy/**"]);
+        assert_eq!(meta_doc.context_mode, SkillContextMode::Fork);
+
+        mgr.write_skill_subfile_with_secrets(
+            "ops-playbook",
+            "references/check.md",
+            "CHECK_V1\n",
+            &[],
+        )
+        .expect("write subfile");
+        let (_, _, snap_before_patch) = mgr
+            .patch_skill_subfile_with_secrets(
+                "ops-playbook",
+                "references/check.md",
+                "CHECK_V1",
+                "CHECK_V2",
+                "sub_patch",
+                &[],
+                10,
+            )
+            .expect("patch subfile");
+        let (_, sub_v2) = mgr
+            .read_skill("ops-playbook", Some("references/check.md"))
+            .expect("read v2");
+        assert_eq!(sub_v2.as_deref(), Some("CHECK_V2\n"));
+
+        let snap_id = snap_before_patch.expect("snapshot id").id;
+        mgr.rollback_skill(&snap_id, 10).expect("rollback bundle");
+        let (_, sub_restored) = mgr
+            .read_skill("ops-playbook", Some("references/check.md"))
+            .expect("read restored");
+        assert_eq!(sub_restored.as_deref(), Some("CHECK_V1\n"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

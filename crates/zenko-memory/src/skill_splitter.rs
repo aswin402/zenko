@@ -389,6 +389,8 @@ mod tests {
             source: SkillSource::Global,
             triggers: vec!["cargo test".into()],
             allowed_tools: vec!["shell_exec".into()],
+            paths: vec![],
+            context_mode: zenko_core::SkillContextMode::Inline,
             token_estimate: estimate_tokens(content),
             subfiles: vec![],
             source_dir: None,

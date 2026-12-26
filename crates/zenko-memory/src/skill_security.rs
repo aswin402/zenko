@@ -616,6 +616,8 @@ mod tests {
             source: SkillSource::Workspace,
             triggers: vec!["run security scan".into()],
             allowed_tools: allowed_tools.iter().map(|s| (*s).to_string()).collect(),
+            paths: Vec::new(),
+            context_mode: zenko_core::SkillContextMode::Inline,
             token_estimate: 64,
             subfiles: Vec::new(),
             source_dir: None,

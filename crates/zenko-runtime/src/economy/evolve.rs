@@ -387,6 +387,8 @@ pub fn run_instinct_evolution(
             source: zenko_core::SkillSource::Global,
             triggers: triggers.clone(),
             allowed_tools: Vec::new(),
+            paths: Vec::new(),
+            context_mode: zenko_core::SkillContextMode::Inline,
             token_estimate: zenko_memory::estimate_tokens(&content),
             subfiles: Vec::new(),
             source_dir: None,

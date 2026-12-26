@@ -1754,6 +1754,54 @@ impl AgentRuntime {
                             Err(e) => json!({"ok": false, "error": e.to_string()}),
                         }
                     }
+                    SkillManageAction::UpdateMetadata => {
+                        let patch: zenko_core::SkillMetadataPatch = params
+                            .and_then(|p| serde_json::from_value(p.clone()).ok())
+                            .unwrap_or_default();
+                        match self.snapshots.update_skill_metadata_guarded(
+                            slug,
+                            &patch,
+                            "ipc_meta",
+                            &secrets,
+                            cfg.max_history_snapshots,
+                            false,
+                        ) {
+                            Ok((doc, diff, snap)) => {
+                                self.notify_skill_updated(&doc.slug, "patched", doc.status.as_str());
+                                json!({"ok": true, "result": {"skill": doc, "diff": diff, "snapshot": snap}})
+                            }
+                            Err(e) => json!({"ok": false, "error": e.to_string()}),
+                        }
+                    }
+                    SkillManageAction::PatchSubfile => {
+                        let file_path = params
+                            .and_then(|p| p.get("file_path"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let old_text = params
+                            .and_then(|p| p.get("old_text"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let new_text = params
+                            .and_then(|p| p.get("new_text"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        match self.snapshots.patch_skill_subfile_with_secrets(
+                            slug,
+                            file_path,
+                            old_text,
+                            new_text,
+                            "ipc_subfile",
+                            &secrets,
+                            cfg.max_history_snapshots,
+                        ) {
+                            Ok((doc, diff, snap)) => {
+                                self.notify_skill_updated(&doc.slug, "patched", doc.status.as_str());
+                                json!({"ok": true, "result": {"skill": doc, "diff": diff, "snapshot": snap}})
+                            }
+                            Err(e) => json!({"ok": false, "error": e.to_string()}),
+                        }
+                    }
                     _ => json!({"ok": false, "error": format!("unsupported IPC skill action `{action_s}`")}),
                 }
             }

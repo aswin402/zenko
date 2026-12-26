@@ -561,6 +561,8 @@ fn spec_to_doc(spec: &BuiltinSkillSpec) -> SkillDoc {
         source: SkillSource::Builtin,
         triggers: spec.triggers.iter().map(|s| (*s).to_string()).collect(),
         allowed_tools: spec.allowed_tools.iter().map(|s| (*s).to_string()).collect(),
+        paths: Vec::new(),
+        context_mode: zenko_core::SkillContextMode::Inline,
         token_estimate: (spec.content.len() / 4).max(1),
         subfiles: Vec::new(),
         source_dir: None,
@@ -580,6 +582,93 @@ pub fn find_builtin_skill(slug: &str) -> Option<SkillDoc> {
         .iter()
         .find(|spec| spec.slug.eq_ignore_ascii_case(needle))
         .map(spec_to_doc)
+}
+
+fn default_template_slug(filename: &str) -> String {
+    filename
+        .strip_suffix(".md")
+        .unwrap_or(filename)
+        .to_ascii_lowercase()
+}
+
+fn derive_fallback_triggers(slug: &str, name: &str) -> Vec<String> {
+    let mut triggers: Vec<String> = Vec::new();
+    let slug_phrase = slug.replace(['-', '_'], " ").trim().to_ascii_lowercase();
+    if !slug_phrase.is_empty() {
+        triggers.push(slug_phrase.clone());
+    }
+    let name_phrase = name.trim().to_ascii_lowercase();
+    if !name_phrase.is_empty() && name_phrase != slug_phrase {
+        triggers.push(name_phrase);
+    }
+    triggers
+}
+
+fn template_to_virtual_doc(tmpl: &zenko_core::DefaultSkillTemplate) -> SkillDoc {
+    let slug = default_template_slug(tmpl.filename);
+    let mut doc = crate::snapshot::parse_virtual_skill_doc(&slug, tmpl.content, SkillSource::Builtin);
+    doc.author = SkillAuthor::Builtin;
+    doc.source = SkillSource::Builtin;
+    if doc.triggers.is_empty() {
+        doc.triggers = derive_fallback_triggers(&doc.slug, &doc.name);
+    }
+    doc
+}
+
+/// Returns Zenko's 25 starter default skill templates as virtual `SkillSource::Builtin` entries
+/// (zero disk materialization, zero zombie deletes, auto-upgradable across releases).
+pub fn default_template_skills() -> Vec<SkillDoc> {
+    let curated_slugs: std::collections::BTreeSet<&str> =
+        BUILTIN_SKILL_SPECS.iter().map(|s| s.slug).collect();
+    zenko_core::DEFAULT_SKILL_TEMPLATES
+        .iter()
+        .filter(|tmpl| {
+            let slug = default_template_slug(tmpl.filename);
+            !zenko_core::SUPERSEDED_SKILL_TEMPLATES
+                .iter()
+                .any(|(legacy, canonical, _)| {
+                    slug == *legacy && curated_slugs.contains(*canonical)
+                })
+        })
+        .map(template_to_virtual_doc)
+        .collect()
+}
+
+/// Looks up one of the 25 virtual default templates by slug (case-insensitive).
+pub fn find_default_template_skill(slug: &str) -> Option<SkillDoc> {
+    let needle = slug.trim().to_ascii_lowercase();
+    zenko_core::DEFAULT_SKILL_TEMPLATES
+        .iter()
+        .find(|tmpl| default_template_slug(tmpl.filename) == needle)
+        .map(template_to_virtual_doc)
+}
+
+/// Returns `true` when a disk file under `~/.zenko/skills/` is an unmodified stock copy of one of
+/// the legacy `DEFAULT_SKILL_TEMPLATES` written by an older Zenko version (so it does not starve
+/// curated built-ins or starter packs out of Tier-2 `<available_skills>`).
+pub fn is_unmodified_default_template(slug: &str, disk_content: &str) -> bool {
+    let needle = slug.trim().to_ascii_lowercase();
+    zenko_core::DEFAULT_SKILL_TEMPLATES.iter().any(|tmpl| {
+        default_template_slug(tmpl.filename) == needle
+            && tmpl.content.trim() == disk_content.trim()
+    })
+}
+
+/// Returns `true` when `slug` belongs to the curated `BUILTIN_SKILL_SPECS` or auto-active starter packs
+/// (ranked above legacy `DEFAULT_SKILL_TEMPLATES` in Tier-2 `<available_skills>`).
+pub fn is_curated_builtin_or_starter(slug: &str, workspace_dir: &std::path::Path) -> bool {
+    find_builtin_skill(slug).is_some()
+        || crate::starter_packs::auto_active_starter_skills(workspace_dir)
+            .iter()
+            .any(|s| s.slug.eq_ignore_ascii_case(slug))
+}
+
+/// Looks up ANY virtual built-in skill (curated `BUILTIN_SKILL_SPECS`, starter packs, or
+/// virtual `DEFAULT_SKILL_TEMPLATES`).
+pub fn find_any_virtual_skill(slug: &str) -> Option<SkillDoc> {
+    find_builtin_skill(slug)
+        .or_else(|| crate::starter_packs::find_starter_pack_skill(slug))
+        .or_else(|| find_default_template_skill(slug))
 }
 
 #[cfg(test)]
