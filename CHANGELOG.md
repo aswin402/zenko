@@ -4,6 +4,23 @@ All notable changes to **Zenko** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.317] - 2026-12-26
+
+Shipped **Autonomous-Mode Research Vault IFC Fix, Responsive Right-Dock Clearance, Borderless Transparent Source/Citation Favicons & Streaming Thought-Process Auto-Scroll** (zero hardcoding, zero regex, zero production `.unwrap()`).
+
+### Autonomous-Mode IFC Policy & Approval Persistence (`crates/zenko-runtime/src/{tool_router,runtime/mod,runtime/tests}.rs`)
+- **Zero False Approvals for Clean `research_vault` / Autonomous Persistent Writes:** Preserved hard `Deny` on Stage 1 literal secrets and Stage 2 MIND prompt-injection / stealth-Unicode / Base64 smuggling across all modes, while updating Stage 3 (`IfcSinkVerdict::RequireApproval`) to auto-allow clean MIND-verified writes in `PermissionMode::Autonomous` and for `research_vault` (explicitly designed to store vetted web research after `zsearch`/`web_fetch`).
+- **No Double Approval Prompts in `Balanced`/`Strict`:** Recorded `approve_session_ifc_tool` on `ApprovalDecision::Approve` in `resolve_approval` so approving an IFC memory write once does not re-prompt on subsequent writes in the same session.
+
+### Responsive Right Dock Clearance (`webui/src/App.tsx`)
+- **Zero Message Bubble & Composer Overlap on Narrow/Minimized Windows:** Added declarative `DOCK_RIGHT_GUTTER_PX` clearance table (`54px`–`68px` by dock style) applied dynamically to `GpuGlideMain` whenever the right dock is visible (automatically `0px` when hidden or replaced by sidebars/studios), preventing floating right docks from covering right-aligned messages or the prompt shell.
+
+### Transparent Source & Inline Citation Favicons (`webui/src/components/{ui/SiteFavicon,ui/chatcn/sources,uistacks/chat-primitives,beui-kit/components/agents/citations,agents/citations,smoothui/ai-extras,kokonutui/ai-citations,ai-elements/shimmer-and-cot}.tsx`)
+- **Removed White/Light Circular Rings & Borders:** Stripped solid background fills (when loaded), border strokes, and halo rings across all 7 source/citation favicon renderers so website logos sit cleanly on transparent surfaces.
+
+### Streaming Thought-Process Auto-Scroll (`webui/src/components/{chat/AgentResponseFlow,transitions/TransitionsPack,aicss/AiCssKit,kokonutui/ai-extended}.tsx`)
+- **Continuous Bottom-Pinned Streaming Across Local & Cloud Models:** Added `streaming` tracking, `requestAnimationFrame` + `ResizeObserver` bottom pinning, and `28px` user-scroll-up unpin detection to `WorkedForThoughtsStreamBody` (active inline BeUI reasoning renderer), `VerticalThinkingStreamBox`, `TransitionsReasoningStream`, `AiCssThinkingReasoning`, and `KokonutReasoning` so live thoughts always scroll smoothly as tokens stream in.
+
 ## [0.1.316] - 2026-12-26
 
 Shipped **Real-Time Context Window Meter Fixes, Cross-Provider Favorite Models, Transparent/Theme-Synced Desktop Outer Border & Host Registry Upgrades** (zero hardcoding, zero regex, zero production `.unwrap()`).

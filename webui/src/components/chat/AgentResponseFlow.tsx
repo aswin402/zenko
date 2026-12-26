@@ -1124,6 +1124,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
               text={entry.text}
               streamStyle="terminal_monologue"
               maxHeightPx={isStreaming ? 104 : 180}
+              streaming={isStreaming}
             />
           </div>
         </SmoothDisclosure>
@@ -1275,6 +1276,7 @@ const ThoughtTreeRow = memo(function ThoughtTreeRow({
             streamStyle={normStream}
             maxHeightPx={isStreaming ? 104 : 180}
             hideLeftRail={normVariant === 'inline'}
+            streaming={isStreaming}
           />
         </div>
       </SmoothDisclosure>
@@ -2228,6 +2230,12 @@ const VerticalScrollableThinkingStream = memo(function VerticalScrollableThinkin
     const el = scrollRef.current
     if (!el || !pinnedRef.current) return
     el.scrollTop = el.scrollHeight
+    const raf = window.requestAnimationFrame(() => {
+      if (scrollRef.current && pinnedRef.current) {
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+      }
+    })
+    return () => window.cancelAnimationFrame(raf)
   }, [content, open])
 
   const headerLabel = thinkingActive
@@ -3114,14 +3122,51 @@ export function WorkedForThoughtsStreamBody({
   streamStyle = 'transitions_reasoning',
   maxHeightPx = 168,
   hideLeftRail = false,
+  streaming = false,
 }: {
   text: string
   streamStyle?: string
   maxHeightPx?: number
   hideLeftRail?: boolean
+  streaming?: boolean
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const pinnedRef = useRef(true)
   const normStream = normalizeReasoningStreamStyle(streamStyle)
+
+  useEffect(() => {
+    if (!streaming) return
+    const el = scrollRef.current
+    if (!el || !pinnedRef.current) return
+    el.scrollTop = el.scrollHeight
+    const raf = window.requestAnimationFrame(() => {
+      if (scrollRef.current && pinnedRef.current) {
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+      }
+    })
+    return () => window.cancelAnimationFrame(raf)
+  }, [text, streaming])
+
+  useEffect(() => {
+    if (!streaming || typeof ResizeObserver === 'undefined') return
+    const inner = contentRef.current
+    if (!inner) return
+    const ro = new ResizeObserver(() => {
+      const el = scrollRef.current
+      if (el && pinnedRef.current) {
+        el.scrollTop = el.scrollHeight
+      }
+    })
+    ro.observe(inner)
+    return () => ro.disconnect()
+  }, [streaming])
+
+  const handleScroll = () => {
+    const el = scrollRef.current
+    if (!el) return
+    pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 28
+  }
 
   if (normStream === 'beui_agent_activity') {
     const activityItems = splitReasoningToActivityItems(text)
@@ -3129,10 +3174,11 @@ export function WorkedForThoughtsStreamBody({
       <div className="relative min-w-0">
         <div
           ref={scrollRef}
+          onScroll={handleScroll}
           data-slot="worked-for-thoughts-scroll"
           data-stream-style="beui_agent_activity"
           data-scrollable="true"
-          className="scrollbar-hide flex flex-col gap-1.5 overflow-y-auto overflow-x-hidden pr-3 py-1 text-[12px] leading-[1.6] text-[var(--muted)]"
+          className="scrollbar-hide overflow-y-auto overflow-x-hidden pr-3 py-1 text-[12px] leading-[1.6] text-[var(--muted)]"
           style={{
             maxHeight: maxHeightPx,
             maskImage:
@@ -3141,13 +3187,15 @@ export function WorkedForThoughtsStreamBody({
               'linear-gradient(to bottom, transparent 0px, black 12px, black calc(100% - 10px), transparent 100%)',
           }}
         >
-          {activityItems.map((item) =>
-            item.type === 'text' ? (
-              <div key={item.id} className="min-w-0 whitespace-pre-wrap">
-                {renderThoughtInline(item.content)}
-              </div>
-            ) : null,
-          )}
+          <div ref={contentRef} className="flex flex-col gap-1.5">
+            {activityItems.map((item) =>
+              item.type === 'text' ? (
+                <div key={item.id} className="min-w-0 whitespace-pre-wrap">
+                  {renderThoughtInline(item.content)}
+                </div>
+              ) : null,
+            )}
+          </div>
         </div>
         <CompactScrollOverlay
           targetRef={scrollRef}
@@ -3169,6 +3217,7 @@ export function WorkedForThoughtsStreamBody({
     <div className="relative min-w-0">
       <div
         ref={scrollRef}
+        onScroll={handleScroll}
         data-slot="worked-for-thoughts-scroll"
         data-stream-style={normStream}
         data-scrollable="true"
@@ -3194,12 +3243,14 @@ export function WorkedForThoughtsStreamBody({
             'linear-gradient(to bottom, transparent 0px, black 12px, black calc(100% - 10px), transparent 100%)',
         }}
       >
-        {isTerminal ? (
-          <div className="mb-1 text-[10px] uppercase tracking-wider text-[var(--accent)]">
-            $ thought stream
-          </div>
-        ) : null}
-        {renderThoughtInline(text)}
+        <div ref={contentRef} className="min-w-0">
+          {isTerminal ? (
+            <div className="mb-1 text-[10px] uppercase tracking-wider text-[var(--accent)]">
+              $ thought stream
+            </div>
+          ) : null}
+          {renderThoughtInline(text)}
+        </div>
       </div>
       <CompactScrollOverlay
         targetRef={scrollRef}

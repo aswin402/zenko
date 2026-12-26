@@ -350,7 +350,7 @@ export default function KokonutAICitations({
                     key={source.id}
                     source={source}
                     index={idx}
-                    className="size-4.5 rounded-full ring-2 ring-[var(--surface)]"
+                    className="size-4.5 rounded-full border-0 bg-transparent ring-0"
                   />
                 ))}
               </span>

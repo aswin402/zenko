@@ -201,6 +201,7 @@ export function TransitionsReasoningStream({
 }) {
   const reduce = useReducedMotion() ?? false;
   const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
   const [localOpen, setLocalOpen] = useState<boolean>(
     defaultOpen !== undefined ? defaultOpen : autoOpenOnStream && streaming,
@@ -223,7 +224,27 @@ export function TransitionsReasoningStream({
     const el = scrollRef.current;
     if (!el || !pinnedRef.current) return;
     el.scrollTop = el.scrollHeight;
+    const raf = window.requestAnimationFrame(() => {
+      if (scrollRef.current && pinnedRef.current) {
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
   }, [text, open, streaming]);
+
+  useEffect(() => {
+    if (!open || !streaming || typeof ResizeObserver === "undefined") return;
+    const inner = contentRef.current;
+    if (!inner) return;
+    const ro = new ResizeObserver(() => {
+      const el = scrollRef.current;
+      if (el && pinnedRef.current) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+    ro.observe(inner);
+    return () => ro.disconnect();
+  }, [open, streaming]);
 
   const heading = title ?? (streaming ? "Thinking" : "Thought process");
   const hasBody = text.trim().length > 0;
@@ -324,7 +345,9 @@ export function TransitionsReasoningStream({
                     "linear-gradient(to bottom, transparent 0px, black 10px, black calc(100% - 6px), transparent 100%)",
                 }}
               >
-                {renderThoughtInline(text)}
+                <div ref={contentRef} className="min-w-0">
+                  {renderThoughtInline(text)}
+                </div>
               </div>
               <CompactScrollOverlay
                 targetRef={scrollRef}

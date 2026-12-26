@@ -203,7 +203,7 @@ export const AiElementsSources = memo(function AiElementsSources({
               url={src.url}
               domain={src.domain}
               size={16}
-              className="border border-[var(--bg)]"
+              className="border-0 bg-transparent"
             />
           ))}
         </span>

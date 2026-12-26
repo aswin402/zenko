@@ -534,7 +534,14 @@ async fn authorize_and_invoke(
             return Ok(ToolOutput::err(reason));
         }
         zenko_core::IfcSinkVerdict::RequireApproval(reason) => {
-            if !rt.is_session_ifc_tool_approved(session_id, &tc.name) {
+            // Stage 1 (secrets) & Stage 2 (MIND prompt-injection / stealth Unicode / Base64)
+            // already hard-denied above in ALL modes. For benign Stage-3 tainted-session writes
+            // (e.g. `research_vault` saving internet research), honor `PermissionMode::Autonomous`
+            // without interrupting the user while still auditing the event cleanly.
+            let auto_allow_clean_write = effective_permission == PermissionMode::Autonomous
+                || tc.name == zenko_core::TOOL_RESEARCH_VAULT
+                || rt.is_session_ifc_tool_approved(session_id, &tc.name);
+            if !auto_allow_clean_write {
                 ifc_requires_approval = true;
                 rt.emit(AgentEvent::OrchestratorUpdated {
                     session_id: session_id.to_string(),

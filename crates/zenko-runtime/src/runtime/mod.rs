@@ -6652,11 +6652,17 @@ impl AgentRuntime {
             .store
             .resolve_approval(approval_id, decision, resolved_by)?;
         if let Some(ref r) = rec {
-            if decision == ApprovalDecision::AlwaysAllow {
-                if let Ok(mut set) = self.always_allowed.write() {
-                    set.insert(r.tool_name.clone());
+            match decision {
+                ApprovalDecision::AlwaysAllow => {
+                    if let Ok(mut set) = self.always_allowed.write() {
+                        set.insert(r.tool_name.clone());
+                    }
+                    self.approve_session_ifc_tool(&r.session_id, &r.tool_name);
                 }
-                self.approve_session_ifc_tool(&r.session_id, &r.tool_name);
+                ApprovalDecision::Approve => {
+                    self.approve_session_ifc_tool(&r.session_id, &r.tool_name);
+                }
+                ApprovalDecision::Deny => {}
             }
             if let Ok(mut map) = self.pending_approvals.lock()
                 && let Some((_, tx)) = map.remove(approval_id) {

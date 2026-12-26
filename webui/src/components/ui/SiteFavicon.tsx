@@ -42,7 +42,8 @@ export function SiteFavicon({
       data-favicon-host={host || undefined}
       aria-hidden="true"
       className={cn(
-        'relative inline-grid shrink-0 place-items-center overflow-hidden rounded-full bg-[var(--card)] font-mono text-[9.5px] font-semibold text-[var(--fg)]/80 select-none',
+        'relative inline-grid shrink-0 place-items-center overflow-hidden rounded-full border-0 ring-0 font-mono text-[9.5px] font-semibold text-[var(--fg)]/80 select-none',
+        activeSrc ? 'bg-transparent' : 'bg-[var(--card)]',
         className,
       )}
       style={{ width: size, height: size }}

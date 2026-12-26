@@ -180,7 +180,7 @@ export function SmoothUiSources({
               url={src.url}
               domain={src.domain || hostOf(src.url)}
               size={20}
-              className="border border-[var(--surface)]"
+              className="border-0 bg-transparent"
             />
           ))}
         </span>

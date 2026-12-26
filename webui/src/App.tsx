@@ -223,20 +223,38 @@ function ConnectedPromptComposer(
   return <PromptComposer {...props} value={value} onChange={setComposerDraft} />
 }
 
+const DOCK_RIGHT_GUTTER_PX: Readonly<
+  Record<UiCustomization['components']['right_menubar']['dock_style'], number>
+> = {
+  attached_rail: 54,
+  minimal_strip: 56,
+  floating_capsule: 68,
+  glass_pill: 68,
+  vengeance_glass_dock: 68,
+  skiper98_vtooltip: 68,
+}
+
 function GpuGlideMain({
   sidebarOpen,
   sidebarVisible,
   rightWidgetsOpen,
+  dockHidden,
+  dockStyle,
   children,
 }: {
   sidebarOpen: boolean
   sidebarVisible: boolean
   rightWidgetsOpen: boolean
+  dockHidden: boolean
+  dockStyle: UiCustomization['components']['right_menubar']['dock_style']
   children: React.ReactNode
 }) {
-  const { isOpen: previewOpen } = useGlobalPreview()
+  const { isOpen: previewOpen, previewConfig } = useGlobalPreview()
   const mainRef = useRef<HTMLElement>(null)
+  const dockVisible =
+    !dockHidden && !rightWidgetsOpen && !(previewOpen && previewConfig.autoHideDock)
   const rightSlotState = previewOpen ? 'preview' : rightWidgetsOpen ? 'widgets' : 'dock'
+  const dockGutterPx = dockVisible ? (DOCK_RIGHT_GUTTER_PX[dockStyle] ?? 68) : 0
   useGpuHorizontalGlide(
     mainRef,
     `${sidebarVisible ? 1 : 0}:${sidebarOpen ? 1 : 0}:${rightSlotState}`,
@@ -244,6 +262,8 @@ function GpuGlideMain({
   return (
     <main
       ref={mainRef}
+      data-right-dock={dockVisible ? 'visible' : 'hidden'}
+      style={dockGutterPx > 0 ? { paddingRight: `${dockGutterPx}px` } : undefined}
       className="zenko-main-stage relative flex min-w-0 flex-1 flex-col overflow-hidden"
     >
       {children}
@@ -2314,6 +2334,8 @@ export default function App() {
         sidebarOpen={sidebarOpen}
         sidebarVisible={sidebarVisibleOnPage}
         rightWidgetsOpen={rightWidgetsOpen}
+        dockHidden={activeView === 'appearance' || activeView === 'setup'}
+        dockStyle={ui.components.right_menubar.dock_style || 'floating_capsule'}
       >
         {activeView === 'chat' && (() => {
           const isEmptyChat =

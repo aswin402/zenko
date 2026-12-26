@@ -140,6 +140,7 @@ export function AiCssThinkingReasoning({
     onOpenChange?.(next)
   }
   const scrollRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
   const pinnedRef = useRef(true)
 
   useEffect(() => {
@@ -155,7 +156,27 @@ export function AiCssThinkingReasoning({
     const el = scrollRef.current
     if (!el || !pinnedRef.current) return
     el.scrollTop = el.scrollHeight
+    const raf = window.requestAnimationFrame(() => {
+      if (scrollRef.current && pinnedRef.current) {
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+      }
+    })
+    return () => window.cancelAnimationFrame(raf)
   }, [content, open, useScrollViewport])
+
+  useEffect(() => {
+    if (!open || !streaming || !useScrollViewport || typeof ResizeObserver === 'undefined') return
+    const inner = contentRef.current
+    if (!inner) return
+    const ro = new ResizeObserver(() => {
+      const el = scrollRef.current
+      if (el && pinnedRef.current) {
+        el.scrollTop = el.scrollHeight
+      }
+    })
+    ro.observe(inner)
+    return () => ro.disconnect()
+  }, [open, streaming, useScrollViewport])
 
   const handleScroll = () => {
     const el = scrollRef.current
@@ -268,7 +289,9 @@ export function AiCssThinkingReasoning({
                     : undefined
                 }
               >
-                {renderThoughtInline(content)}
+                <div ref={contentRef} className="min-w-0">
+                  {renderThoughtInline(content)}
+                </div>
               </div>
             </div>
           </motion.div>

@@ -179,7 +179,7 @@ export function CitationStack({
           key={citation.id}
           url={citation.url}
           icon={citation.icon}
-          className="size-6 rounded-full bg-background ring-2 ring-background"
+          className="size-6 rounded-full border-0 bg-transparent ring-0"
         />
       ))}
     </span>

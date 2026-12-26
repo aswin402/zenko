@@ -249,7 +249,7 @@ export function UiStacksCitationRow({
               <CitationFavicon
                 source={s}
                 size={19}
-                className="border border-[var(--border)] bg-[var(--bg)] shadow-[0_0_0_1.5px_var(--surface)]"
+                className="border-0 ring-0 bg-transparent"
               />
             </motion.span>
           ))}

@@ -75,7 +75,8 @@ function SourceTile({ source, className, ...props }: SourceTileProps) {
       data-favicon-host={domain}
       aria-hidden="true"
       className={cn(
-        "bg-chatcn-fill-active text-chatcn-fg-muted relative grid size-[1.125rem] shrink-0 place-items-center overflow-hidden rounded-full",
+        "text-chatcn-fg-muted relative grid size-[1.125rem] shrink-0 place-items-center overflow-hidden rounded-full border-0 ring-0",
+        activeSrc ? "bg-transparent" : "bg-chatcn-fill-active",
         "chatcn-text-12 leading-none font-medium select-none",
         className,
       )}
@@ -154,8 +155,7 @@ function Sources({
             <SourceTile
               key={source.id ?? source.url}
               source={source}
-              // Overlap by 4 px; the ring cuts each tile out of the one beneath it.
-              className={cn("ring-chatcn-bg size-5 ring-2", i > 0 && "-ms-1")}
+              className={cn("size-5 border-0 ring-0", i > 0 && "-ms-1")}
             />
           ))}
         </span>

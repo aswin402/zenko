@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Brain,
   Check,
@@ -53,11 +53,41 @@ export function KokonutReasoning({
   className?: string
 }) {
   const reduce = useReducedMotion() ?? false
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const pinnedRef = useRef(true)
   const [localOpen, setLocalOpen] = useState(defaultOpen || (autoOpenOnStream && streaming))
   const isOpen =
     controlledOpen !== undefined
       ? controlledOpen
       : (autoOpenOnStream && streaming) || localOpen
+
+  useEffect(() => {
+    if (!isOpen || !streaming) return
+    const el = scrollRef.current
+    if (!el || !pinnedRef.current) return
+    el.scrollTop = el.scrollHeight
+    const raf = window.requestAnimationFrame(() => {
+      if (scrollRef.current && pinnedRef.current) {
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+      }
+    })
+    return () => window.cancelAnimationFrame(raf)
+  }, [content, isOpen, streaming])
+
+  useEffect(() => {
+    if (!isOpen || !streaming || typeof ResizeObserver === 'undefined') return
+    const inner = contentRef.current
+    if (!inner) return
+    const ro = new ResizeObserver(() => {
+      const el = scrollRef.current
+      if (el && pinnedRef.current) {
+        el.scrollTop = el.scrollHeight
+      }
+    })
+    ro.observe(inner)
+    return () => ro.disconnect()
+  }, [isOpen, streaming])
 
   return (
     <div
@@ -114,8 +144,19 @@ export function KokonutReasoning({
             className="overflow-hidden border-t border-[var(--border)]/60"
           >
             <div className="px-3.5 py-2.5">
-              <div className="border-l-2 border-[var(--accent)]/45 pl-3 text-[12.5px] leading-relaxed whitespace-pre-wrap text-[var(--muted)]">
-                {content}
+              <div
+                ref={scrollRef}
+                onScroll={() => {
+                  const el = scrollRef.current
+                  if (!el) return
+                  pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 28
+                }}
+                className="scrollbar-hide overflow-y-auto border-l-2 border-[var(--accent)]/45 pl-3 text-[12.5px] leading-relaxed whitespace-pre-wrap text-[var(--muted)]"
+                style={{ maxHeight: streaming ? 140 : 220 }}
+              >
+                <div ref={contentRef} className="min-w-0">
+                  {content}
+                </div>
               </div>
             </div>
           </motion.div>
